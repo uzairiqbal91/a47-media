@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { NextRequest } from 'next/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GET, POST } from '@/app/api/mcp/chat-photo/route'
+import { POST as mcpPost } from '@/app/api/mcp/route'
 import { SEEDREAM_MODEL } from '@/lib/ai/ai-image-models'
 import {
   CHAT_PHOTO_MAX_BYTES,
@@ -28,8 +29,10 @@ import {
   saveChatPhotoFromHost,
   type ChatPhotoStore,
 } from '@/lib/mcp/chat-photo'
+import { CANNOT_SPEND } from '@/lib/mcp/start-media'
 import { createServiceClient } from '@/lib/supabase/server'
-import { PUBLISHER_ID } from '../v1/test-helpers'
+import { EXTERNAL_REVIEW_ONLY_MESSAGE } from '@/lib/workspace/mc-capability-gates'
+import { makeChain, PUBLISHER_ID } from '../v1/test-helpers'
 
 vi.mock('@/lib/supabase/server', () => ({
   createServiceClient: vi.fn(),
@@ -311,5 +314,219 @@ describe('one drop, one photo', () => {
     expect(await chatPhotoForRequest(PUBLISHER_ID, missing, deps)).toEqual({ ok: false, message: PHOTO_WAITING })
     expect(await chatPhotoForRequest(OTHER_PUBLISHER, first, deps)).toEqual({ ok: false, message: PHOTO_EXPIRED_ERROR })
     expect(PHOTO_WAITING).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-/i)
+  })
+})
+
+const WRITE_KEY = 'chat-photo-write-key-chat-photo-write'
+const ALLOWLISTED_WORKSPACE = '11111111-1111-4111-8111-111111111111'
+
+function installAccess(external: { current: boolean }) {
+  const signed = vi.fn(async () => ({
+    data: { signedUrl: 'https://proj.supabase.co/storage/v1/object/upload/sign/photo?token=signed' },
+    error: null,
+  }))
+  const download = vi.fn(async () => {
+    const bytes = png()
+    const copy = new Uint8Array(bytes.byteLength)
+    copy.set(bytes)
+    return { data: new Blob([copy]), error: null }
+  })
+  const insert = vi.fn(async () => ({ error: null }))
+  const rpc = vi.fn(async (fn: string) => {
+    if (fn === 'is_staff') return { data: false, error: null }
+    if (fn === 'get_allowlisted_workspaces') {
+      return { data: external.current ? [ALLOWLISTED_WORKSPACE] : [], error: null }
+    }
+    return { data: null, error: null }
+  })
+  const apiKeys = makeChain({
+    data: {
+      publisher_id: PUBLISHER_ID,
+      scopes: ['media:read', 'media:write'],
+      revoked_at: null,
+    },
+    error: null,
+  })
+  vi.mocked(createServiceClient).mockImplementation(async () => ({
+    rpc,
+    auth: {
+      admin: {
+        getUserById: async (id: string) => ({
+          data: {
+            user: {
+              id,
+              email: 'reviewer@gmail.com',
+              email_confirmed_at: '2026-01-01T00:00:00.000Z',
+            },
+          },
+          error: null,
+        }),
+      },
+    },
+    from: (table: string) => {
+      if (table === 'external_workspace_allowlist_block') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({ data: null, error: null }),
+            }),
+          }),
+        }
+      }
+      if (table === 'ai_image_generations') return { insert }
+      if (table === 'api_keys') return apiKeys
+      throw new Error(`unexpected table ${table}`)
+    },
+    storage: {
+      from: () => ({
+        createSignedUploadUrl: signed,
+        download,
+        remove: async () => ({ error: null }),
+        upload: async () => ({ error: null }),
+      }),
+    },
+  }) as never)
+  return { signed, download, insert }
+}
+
+function chatPhotoRequest(body: unknown) {
+  return new NextRequest('http://localhost/api/mcp/chat-photo', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+}
+
+async function callChatPhotoTool(name: string, args: Record<string, unknown>) {
+  const res = await mcpPost(new Request('http://localhost:3000/api/mcp', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+      authorization: `Bearer ${WRITE_KEY}`,
+      host: 'localhost:3000',
+    },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name, arguments: args },
+    }),
+  }))
+  const raw = await res.text()
+  const dataLines = raw
+    .split('\n')
+    .filter((line) => line.startsWith('data:'))
+    .map((line) => line.slice('data:'.length).trim())
+    .filter((line) => line && line !== '[DONE]')
+  const jsonLine = dataLines.at(-1) ?? raw
+  return JSON.parse(jsonLine) as {
+    result?: {
+      content?: { text?: string }[]
+      structuredContent?: { token?: string; signedUrl?: string; id?: string }
+    }
+    error?: { message?: string }
+  }
+}
+
+describe('chat photo review-only gate', () => {
+  it('refuses a review-only user on the route and still prepares and finishes for a normal user', async () => {
+    process.env.SUPABASE_SERVICE_ROLE_KEY = SECRET
+    const external = { current: true }
+    const access = installAccess(external)
+    const photoId = randomUUID()
+    const requestToken = mintChatPhotoToken(
+      { kind: 'request', publisherId: PUBLISHER_ID, photoId },
+      SECRET,
+    )
+    const uploadToken = mintChatPhotoToken({
+      kind: 'upload',
+      publisherId: PUBLISHER_ID,
+      path: `${PUBLISHER_ID}/chat-photos/${photoId}.png`,
+    }, SECRET)
+
+    const refusedPrepare = await POST(chatPhotoRequest({
+      action: 'prepare',
+      token: requestToken,
+      contentType: 'image/png',
+      fileSize: 32,
+    }))
+    expect(refusedPrepare.status).toBe(403)
+    await expect(refusedPrepare.json()).resolves.toMatchObject({ message: EXTERNAL_REVIEW_ONLY_MESSAGE })
+    expect(access.signed).not.toHaveBeenCalled()
+
+    const refusedFinish = await POST(chatPhotoRequest({ action: 'finish', token: uploadToken }))
+    expect(refusedFinish.status).toBe(403)
+    await expect(refusedFinish.json()).resolves.toMatchObject({ message: EXTERNAL_REVIEW_ONLY_MESSAGE })
+    expect(access.download).not.toHaveBeenCalled()
+    expect(access.insert).not.toHaveBeenCalled()
+
+    external.current = false
+    const prepared = await POST(chatPhotoRequest({
+      action: 'prepare',
+      token: requestToken,
+      contentType: 'image/png',
+      fileSize: 32,
+    }))
+    expect(prepared.status).toBe(200)
+    const ready = await prepared.json() as { signedUrl: string; token: string }
+    expect(ready.signedUrl).toContain('proj.supabase.co')
+    expect(ready.token.length).toBeGreaterThan(20)
+
+    const finished = await POST(chatPhotoRequest({ action: 'finish', token: ready.token }))
+    expect(finished.status).toBe(200)
+    await expect(finished.json()).resolves.toEqual({ saved: true })
+    expect(access.insert).toHaveBeenCalled()
+  })
+
+  it('refuses a review-only user on the chat photo tools and still works for a normal user', async () => {
+    process.env.SUPABASE_SERVICE_ROLE_KEY = SECRET
+    const external = { current: true }
+    const access = installAccess(external)
+    const photoId = randomUUID()
+    const requestToken = mintChatPhotoToken(
+      { kind: 'request', publisherId: PUBLISHER_ID, photoId },
+      SECRET,
+    )
+    const uploadToken = mintChatPhotoToken({
+      kind: 'upload',
+      publisherId: PUBLISHER_ID,
+      path: `${PUBLISHER_ID}/chat-photos/${photoId}.png`,
+    }, SECRET)
+
+    const refusedSave = await callChatPhotoTool('save_chat_photo', { prompt: 'animate this', kind: 'image' })
+    expect(refusedSave.result?.content?.[0]?.text).toBe(CANNOT_SPEND)
+    expect(refusedSave.result?.structuredContent?.token).toBeUndefined()
+
+    const refusedPrepare = await callChatPhotoTool('prepare_chat_photo_upload', {
+      requestToken,
+      contentType: 'image/png',
+      fileSize: 32,
+    })
+    expect(refusedPrepare.result?.content?.[0]?.text).toBe(CANNOT_SPEND)
+    expect(access.signed).not.toHaveBeenCalled()
+
+    const refusedFinish = await callChatPhotoTool('finish_chat_photo_upload', { token: uploadToken })
+    expect(refusedFinish.result?.content?.[0]?.text).toBe(CANNOT_SPEND)
+    expect(access.download).not.toHaveBeenCalled()
+    expect(access.insert).not.toHaveBeenCalled()
+
+    external.current = false
+    const saved = await callChatPhotoTool('save_chat_photo', { prompt: 'animate this', kind: 'image' })
+    expect(saved.result?.structuredContent?.token).toEqual(expect.any(String))
+    expect(saved.result?.content?.[0]?.text).not.toBe(CANNOT_SPEND)
+
+    const prepared = await callChatPhotoTool('prepare_chat_photo_upload', {
+      requestToken,
+      contentType: 'image/png',
+      fileSize: 32,
+    })
+    expect(prepared.result?.structuredContent?.signedUrl).toContain('proj.supabase.co')
+    const preparedToken = prepared.result?.structuredContent?.token
+    expect(preparedToken).toEqual(expect.any(String))
+
+    const finished = await callChatPhotoTool('finish_chat_photo_upload', { token: preparedToken })
+    expect(finished.result?.structuredContent?.id).toBe(photoId)
+    expect(access.insert).toHaveBeenCalled()
   })
 })

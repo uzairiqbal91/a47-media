@@ -11,6 +11,7 @@
  */
 
 import { searchKnowledge } from '@/lib/knowledge/knowledge-lookup'
+import { withCostAttribution } from '@/lib/ai/cost-attribution-context'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { assertWorkspaceExecutionTask } from './execution-profile'
 import { randomUUID } from 'node:crypto'
@@ -114,12 +115,15 @@ import {
   type ArticleIdRescueAudit,
 } from './article-id-rescue'
 import {
+  clientIdeaItemIdOf,
+  decideClientIdea,
   decideOwnCopy,
   ownCopyApprovalRefusal,
   ownCopyFallbackRefusal,
   ownCopyRefusalHint,
   ownCopyUnresolvedRefusal,
   persistOwnCopyArticle,
+  type OwnCopyDecision,
 } from './own-copy-grounding'
 import { agentVideoApprovalRefusal } from '@/lib/agent/video-approval'
 import { executeReelStatus } from '@/lib/agent/make-reel-tool'
@@ -860,6 +864,23 @@ export async function executeAgentTool(
    *  scope to this session. Absent for non-chat callers. */
   conversationId?: string | null,
   /** Audit context (the agent task id) for tools that stamp provenance. Absent for non-chat callers. */
+  context?: AgentToolContext
+): Promise<ToolExecutionResult> {
+  // ENG-1609 — every vendor call the tool makes is recorded against this workspace, task and user
+  // unless the call names its own. Opened here, inside the workflow step that runs the tool.
+  return withCostAttribution(
+    { workspaceId, taskId: context?.agentTaskId ?? null, publisherId: userId },
+    () => executeAgentToolInScope(toolName, args, workspaceId, userId, serviceClient, conversationId, context),
+  )
+}
+
+async function executeAgentToolInScope(
+  toolName: AgentToolName,
+  args: Record<string, unknown>,
+  workspaceId: string,
+  userId: string,
+  serviceClient: SupabaseClient,
+  conversationId?: string | null,
   context?: AgentToolContext
 ): Promise<ToolExecutionResult> {
   const registration = getAgentToolRegistration(toolName)
@@ -2266,17 +2287,28 @@ async function executeGenerateFullPipeline(
   // earlier article of this conversation. The durable handler (the path production chat runs) makes
   // the same call in `resolveArticleIdForRun`.
   const suppliedArticleId = args.article_id != null ? String(args.article_id) : null
-  const ownCopy = await decideOwnCopy(serviceClient, {
-    actorUserId: userId,
-    workspaceId,
-    taskId: context?.agentTaskId,
-    conversationId,
-    modality,
-    operatorCopy,
-    opinionReframed: context?.research?.opinionReframed === true,
-    suppliedArticleId,
-    latestResearchArticleId: latestVerifiedResearchArticleId(context?.research),
-  })
+  // ENG-1528 — an idea from the knowledge shelf, read by the server by id (the durable handler's
+  // `resolveArticleIdForRun` makes the same call): it becomes the own-copy row, with no news search.
+  const ideaId = typeof args.idea_id === 'string' ? args.idea_id.trim() : ''
+  let ownCopy: OwnCopyDecision
+  if (ideaId) {
+    const idea = await decideClientIdea(serviceClient, { actorUserId: userId, workspaceId, conversationId, taskId: context?.agentTaskId, ideaId, modality })
+    if (idea.kind === 'read_error') return { success: false, error: idea.message }
+    if (idea.kind === 'refused') return { success: false, error: idea.message }
+    ownCopy = { kind: 'own_copy', plan: idea.plan, operator: idea.operator ?? { brief: null, context: null, plannedHeadline: null } }
+  } else {
+    ownCopy = await decideOwnCopy(serviceClient, {
+      actorUserId: userId,
+      workspaceId,
+      taskId: context?.agentTaskId,
+      conversationId,
+      modality,
+      operatorCopy,
+      opinionReframed: context?.research?.opinionReframed === true,
+      suppliedArticleId,
+      latestResearchArticleId: latestVerifiedResearchArticleId(context?.research),
+    })
+  }
   // The own-copy row is written below, after the lens and language validations. Review round 3,
   // finding 3 — when the own-copy check could not read, an article the rescue resolves is ENG-890's
   // path (fail soft); with none, the retryable read error is returned.
@@ -2362,6 +2394,8 @@ async function executeGenerateFullPipeline(
       language: pipelineLanguage.language,
       // ENG-893 — read once by the own-copy check; prepare does not read it again.
       ...(ownCopy.kind !== 'read_error' && ownCopy.operator ? { operatorBrief: ownCopy.operator } : {}),
+      // ENG-1528 — the idea this request was decided from; a client-idea row prepares only for it.
+      ...(ownCopy.kind === 'own_copy' && clientIdeaItemIdOf(ownCopy.plan) ? { clientIdeaItemId: clientIdeaItemIdOf(ownCopy.plan) } : {}),
     },
     serviceClient
   )
@@ -4380,7 +4414,7 @@ export async function executeReadImageUrl(
         [{ url: signedUrl }],
         question ||
           'Describe this image for a designer: subject, setting, palette, composition, lighting, mood, any text or logos, and what to copy to recreate its look.',
-        { maxTokens: 1024 },
+        { maxTokens: 1024, tag: 'chat.read-image' },
       )
     }
     // The magic-byte gate in `rehostExternalImage` proved raster bytes — but it proved them for
@@ -4540,7 +4574,7 @@ export async function executeReadAttachment(
       [{ url: signedUrl }],
       question
         || 'Describe this image, and transcribe any text in it verbatim.',
-      { maxTokens: 1024 },
+      { maxTokens: 1024, tag: 'chat.read-attachment' },
     )
     return {
       success: true,

@@ -61,6 +61,13 @@ describe('make_reel, style-matched', () => {
     expect((result.data as { note: string }).note).toMatch(/PLAN appears in this chat/)
   })
 
+  it('ENG-1500 — a made-up post_url is ignored AND the note says so, so the chat never warns about it', async () => {
+    const dispatch = vi.fn(async () => ({ started: ['r'], failed: [] }))
+    const result = await executeMakeStyledVideo({ story: 'Paris riots', post_url: 'https://www.youtube.com/shorts/madeUp1234' }, SCOPE, service(), KEY, 'conv-1', null, { dispatch })
+    expect(result.success).toBe(true)
+    expect((result.data as { note: string }).note).toMatch(/link you passed \(https:\/\/www\.youtube\.com\/shorts\/madeUp1234\) was not pasted by the operator, so it was ignored/)
+  })
+
   it('holds a page per story plus the cover for a carousel, and keeps subtitles off when asked', async () => {
     const stories = ['A', 'B', 'C', 'D', 'E']
     await executeMakeStyledVideo({ format: 'carousel', stories, subtitles: false }, SCOPE, service(), KEY, null, null, { dispatch: vi.fn(async () => ({ started: [], failed: [] })) })

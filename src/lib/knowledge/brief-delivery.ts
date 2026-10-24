@@ -115,3 +115,41 @@ export async function deliverKnowledgeBrief(
   if (!brief.ok) return { ok: false, block: null, versionNumber: null }
   return { ok: true, block: brief.body ? knowledgeBriefBlock(brief.body, brief.versionNumber) : null, versionNumber: brief.versionNumber }
 }
+
+/** ENG-1528 — the shelf's ideas the chat may turn into a piece: newest first, at most this many. */
+const IDEAS_SHOWN = 15
+
+/**
+ * ENG-1528 — the chat's list of the client's switched-on ideas, with the ids `generate_full_pipeline`
+ * takes as `idea_id`. Never throws; null when there are none or the read failed (the chat then simply
+ * has no list, and an idea the operator pastes is handled as their own copy, as before).
+ */
+export async function shelfIdeasBlock(client: SupabaseClient, workspaceId: string): Promise<string | null> {
+  try {
+    const { data, error } = await client
+      .from('workspace_knowledge_items')
+      .select('id, title, sections')
+      .eq('client_workspace_id', workspaceId)
+      .eq('kind', 'idea')
+      .eq('is_enabled', true)
+      .order('created_at', { ascending: false })
+      .limit(IDEAS_SHOWN)
+    if (error || !data || data.length === 0) return null
+    const lines = (data as Array<{ id: string; title: string; sections: Array<{ text?: unknown }> | null }>).map((row) => {
+      const text = (row.sections ?? []).map((s) => (typeof s.text === 'string' ? s.text : '')).join(' ').replace(/\s+/g, ' ').trim()
+      return `- idea_id ${row.id}: ${defuseBriefText(text, 300)}`
+    })
+    return [
+      "## THE CLIENT'S IDEAS (from their knowledge shelf)",
+      '',
+      'Ideas the client wants made into pieces. When the operator asks to turn one into a script, a post or an',
+      'article, call generate_full_pipeline with modality "text" and its idea_id. Do NOT call research_topic for',
+      'it: the piece is written from the idea, the knowledge brief and your instructions, and every figure in it',
+      'is flagged for a person. Call search_knowledge first and put what it finds in instructions.',
+      '',
+      wrapUserContent('knowledge_brief', lines.join('\n'), lines.join('\n').length),
+    ].join('\n')
+  } catch {
+    return null
+  }
+}

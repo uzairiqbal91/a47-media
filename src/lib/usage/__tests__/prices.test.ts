@@ -8,6 +8,14 @@ import {
   VOICE_CLONE_CENTS,
   formatUsageDollars,
   genjutsuCents,
+  STYLE_REDO_COST_USD,
+  STYLE_ROUND_COST_TOTAL_USD,
+  STYLE_ROUND_COST_USD,
+  STYLE_ROUNDS_PER_BRAND_PER_WEEK,
+  STYLE_SET_ROUND_SIZE,
+  styleRedoHoldCents,
+  styleRoundHoldCents,
+  styleSetHoldCents,
   MINIMAX_H3_BILLING_POLICY,
   imageUsageCents,
   isExactCostImageModel,
@@ -166,5 +174,21 @@ describe('Topaz upscale (ENG-1250) — credits × $0.10 × 1.08 tax × 2.25', ()
     expect(topazCostUsd(10)).toBeCloseTo(1.08)
     expect(topazCostUsd(0)).toBe(0)
     expect(topazUpscaleCents(0)).toBe(0)
+  })
+})
+
+describe('ENG-1541 — a style round and a redo', () => {
+  it('locks the prototype parts, the ×2.25 usage, and the redo', () => {
+    expect(STYLE_ROUND_COST_USD).toEqual({ planning: 0.35, flareSlides: 0.67, checks: 0.09, referenceRead: 0.05 })
+    expect(STYLE_ROUND_COST_TOTAL_USD).toBeCloseTo(1.16, 10)
+    expect(usageCents(STYLE_ROUND_COST_TOTAL_USD)).toBe(261)
+    expect(formatUsageDollars(usageCents(STYLE_ROUND_COST_TOTAL_USD))).toBe('$2.61')
+    expect(STYLE_SET_ROUND_SIZE).toBe(5)
+    expect(styleSetHoldCents()).toBe(53)
+    expect(styleRoundHoldCents()).toBe(265)
+    expect(STYLE_REDO_COST_USD).toBe(0.2)
+    expect(styleRedoHoldCents()).toBe(45)
+    expect(formatUsageDollars(styleRedoHoldCents())).toBe('$0.45')
+    expect(STYLE_ROUNDS_PER_BRAND_PER_WEEK).toBe(3)
   })
 })

@@ -457,3 +457,22 @@ export function galleryToolResult(page: GallerySuccess) {
     _meta: { [MEDIA_META_KEY]: page.media },
   }
 }
+
+/** Thumbnails only. Signed playback URLs stay off the tool result. */
+export async function thumbsForLibraryItems(
+  items: MediaLibraryItem[],
+  fetchImpl?: PreviewFetch,
+): Promise<GalleryMediaItem[]> {
+  const budget = { remaining: GALLERY_THUMB_BASE64_BUDGET }
+  const deadline = Date.now() + GALLERY_THUMB_TIME_BUDGET_MS
+  const media = await mapWithConcurrency(
+    items,
+    GALLERY_THUMB_CONCURRENCY,
+    (item) => mediaForItem(item, null, budget, fetchImpl, true, deadline),
+  )
+  return media.map((item) => ({
+    id: item.id,
+    type: item.type,
+    ...(item.thumbnail ? { thumbnail: item.thumbnail } : {}),
+  }))
+}

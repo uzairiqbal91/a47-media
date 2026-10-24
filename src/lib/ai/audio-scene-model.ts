@@ -8,7 +8,7 @@ export const AUDIO_SCENE_MAX_REFERENCE_BYTES = 10 * 1024 * 1024
 
 export type AudioStudioMode = 'sound-scene' | 'voiceover' | 'music'
 export type AudioSceneSourceMode = 'text' | 'image'
-export type AudioSceneStatus = 'queued' | 'generating' | 'completed' | 'failed' | 'indeterminate'
+export type AudioSceneStatus = 'queued' | 'generating' | 'completed' | 'failed' | 'indeterminate' | 'cancelled'
 export type AudioSceneReferenceKind = 'stock-voice' | 'cloned-voice' | 'upload' | 'voiceover' | 'sound-scene'
 
 export type AudioScenePromptPart =

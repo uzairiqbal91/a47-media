@@ -201,8 +201,9 @@ describe('ENG-1525 — the Knowledge card', () => {
     expect(card).toHaveAttribute('href', '/w/ws-1/brand?screen=knowledge')
     expect(card).toHaveTextContent('21 items on the shelf.')
     expect(card).toHaveTextContent('19 switched on, 2 off.')
-    // Honest until the agents read it (ENG-1527).
-    expect(card).toHaveTextContent('Not used by the writers yet')
+    // ENG-1577 — the agents read it now (ENG-1527).
+    expect(card).not.toHaveTextContent('Not used by the writers yet')
+    expect(card).toHaveTextContent('Chat assistant')
     expect(screen.getByTestId('brand-setup-meter')).toHaveTextContent('2 of 4 set.')
   })
 

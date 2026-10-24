@@ -28,6 +28,8 @@ export interface ExactCostSettlement {
 export interface ExactCostSettled {
   chargedCents: number
   refundedCents: number
+  /** True when the settle RPC failed: the whole hold stands and the settle may be replayed (it is deduplicated). */
+  failed?: boolean
 }
 
 export async function settleExactCost(
@@ -67,6 +69,6 @@ export async function settleExactCost(
       // Callers rely on this never throwing (a throw would read as a failed item and refund it in full).
       console.error('[usage] settle-failure alert also failed:', alertError)
     }
-    return { chargedCents: settlement.holdCents, refundedCents: 0 }
+    return { chargedCents: settlement.holdCents, refundedCents: 0, failed: true }
   }
 }

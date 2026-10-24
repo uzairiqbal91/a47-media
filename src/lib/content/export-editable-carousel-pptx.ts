@@ -15,7 +15,12 @@ import {
 } from './seedream-canva-manifest'
 
 const PAGE_WIDTH_IN = 8
-const PAGE_HEIGHT_IN = 10
+
+/** ENG-1591 — the page is the deck's own shape: 8 x 10.67 in for a 3:4 deck, 8 x 10 in for an older 4:5 one. */
+function pageHeightIn(canvas: { width: number; height: number } | undefined): number {
+  if (!canvas || !(canvas.width > 0) || !(canvas.height > 0)) return 10
+  return Math.round(((PAGE_WIDTH_IN * canvas.height) / canvas.width) * 1000) / 1000
+}
 
 export type EditableCarouselAssetResolver = (src: string) => Promise<string>
 
@@ -328,12 +333,12 @@ function color(value: string): string {
   return hex ? hex[1].toUpperCase() : '000000'
 }
 
-function position(element: EditableCarouselElement) {
+function position(element: EditableCarouselElement, pageHeight: number) {
   return {
     x: element.box.x * PAGE_WIDTH_IN,
-    y: element.box.y * PAGE_HEIGHT_IN,
+    y: element.box.y * pageHeight,
     w: element.box.width * PAGE_WIDTH_IN,
-    h: element.box.height * PAGE_HEIGHT_IN,
+    h: element.box.height * pageHeight,
   }
 }
 
@@ -448,8 +453,9 @@ export async function exportEditableCarouselPptx(params: {
   pptx.company = 'A47 Media'
   pptx.subject = 'Canva-editable carousel export'
   pptx.title = 'Carousel export'
-  pptx.defineLayout({ name: 'A47_CAROUSEL_4X5', width: PAGE_WIDTH_IN, height: PAGE_HEIGHT_IN })
-  pptx.layout = 'A47_CAROUSEL_4X5'
+  const PAGE_HEIGHT_IN = pageHeightIn(document.slides[0]?.canvas)
+  pptx.defineLayout({ name: 'A47_CAROUSEL', width: PAGE_WIDTH_IN, height: PAGE_HEIGHT_IN })
+  pptx.layout = 'A47_CAROUSEL'
 
   for (const manifest of document.slides) {
     const pxToPt = Math.min(
@@ -459,7 +465,7 @@ export async function exportEditableCarouselPptx(params: {
     const slide = pptx.addSlide()
     slide.background = { color: color(manifest.canvas.background) }
     for (const element of [...manifest.elements].sort((a, b) => a.zIndex - b.zIndex)) {
-      const box = position(element)
+      const box = position(element, PAGE_HEIGHT_IN)
       if (element.type === 'image') {
         const resolvedData = params.fitImagesToCanvasPixels && element.fit === 'fill'
           ? await fitImageToCanvasPixels(

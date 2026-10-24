@@ -1,131 +1,158 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { CreditBalanceContext } from '@/components/credits/credit-balance-context'
+import type { UsageActivityItem, UsageActivityPage } from '@/lib/usage/usage-activity'
+import type { UsageSnapshot } from '@/lib/usage/usage-snapshot'
 import { UsageTab } from '../UsageTab'
 
-// ENG-1142: when the database switched to usage cents; rows after it are dollars.
-const SWITCHED_AT = '2026-08-01T00:00:00.000Z'
+// Creator: a $3.75 week (375 cents), 40% used. The page must never print the week in dollars.
+const USAGE: UsageSnapshot = {
+  plan: 'creator', weeklyLimitCents: 375, usedCents: 150, resetsAt: '2026-10-28T07:00:00.000Z', extraCents: 10_000, isStaff: false,
+} as UsageSnapshot
 
 function response(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 }
 
+function job(over: Partial<UsageActivityItem> = {}): UsageActivityItem {
+  return {
+    id: 'mr:1', at: '2026-10-24T08:29:00.000Z', kind: 'job', category: 'video', title: 'Seedance 2.5 video', detail: '5s @ 480p',
+    weeklyCents: 68, extraCents: 0, unsplitCents: 0, returnedInFull: false, resultHref: null, ledgerId: 'ledger-1', hasRequestDetails: false, ...over,
+  }
+}
+
+function page(over: Partial<UsageActivityPage> = {}): UsageActivityPage {
+  return { items: [], nextBefore: null, week: { rows: [], extraSpentCents: 0 }, ...over }
+}
+
+function renderTab(usage: UsageSnapshot | null = USAGE) {
+  return render(
+    <CreditBalanceContext.Provider value={{ balance: null, usage, refresh: async () => {} }}>
+      <UsageTab />
+    </CreditBalanceContext.Provider>,
+  )
+}
+
 afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks() })
 
-describe('UsageTab', () => {
-  it('shows the empty state when the transaction history is empty', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(response({ transactions: [] }))
+describe('UsageTab (ENG-1637)', () => {
+  it('shows the empty state when there is no activity', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(response(page()))
     vi.stubGlobal('fetch', fetchMock)
-    render(<UsageTab />)
+    renderTab()
 
     expect(await screen.findByText('No usage activity yet.')).toBeInTheDocument()
-    expect(fetchMock).toHaveBeenCalledWith('/api/credits/transactions?limit=20')
+    expect(fetchMock).toHaveBeenCalledWith('/api/usage/activity')
+    expect(screen.getByText("Nothing has used this week's usage yet.")).toBeInTheDocument()
   })
 
-  it('retries a failed transaction-history request', async () => {
+  it('retries a failed activity request', async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(response({ error: 'History unavailable' }, 500))
-      .mockResolvedValueOnce(response({ transactions: [] }))
+      .mockResolvedValueOnce(response(page()))
     vi.stubGlobal('fetch', fetchMock)
-    render(<UsageTab />)
+    renderTab()
 
     expect(await screen.findByRole('alert')).toHaveTextContent('History unavailable')
     expect(screen.getByRole('heading', { name: 'Usage activity unavailable' })).toBeInTheDocument()
-    expect(screen.queryByText('Generation failed')).not.toBeInTheDocument()
-    expect(screen.queryByText('No usage activity yet.')).not.toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Retry activity' }))
     expect(await screen.findByText('No usage activity yet.')).toBeInTheDocument()
   })
 
-  it('uses primary and destructive tones for added and used usage, in dollars', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({ switchedAt: SWITCHED_AT, transactions: [
-      { id: 'credit-30', publisher_id: 'publisher-1', type: 'purchase', amount: 30, description: 'Credit purchase', related_run_id: null, stripe_payment_id: 'stripe-1', balance_after: 30, created_at: '2026-09-01T08:00:00.000Z' },
-      { id: 'credit-4', publisher_id: 'publisher-1', type: 'deduction', amount: -4, description: 'Image generation', related_run_id: 'run-1', stripe_payment_id: null, balance_after: 26, created_at: '2026-09-01T07:00:00.000Z' },
-    ] })))
-    render(<UsageTab />)
+  it('shows the week bar, where the week went, and one row per job — the week as a share, never dollars', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response(page({
+      week: { rows: [{ category: 'video', jobs: 2, weeklyCents: 105 }, { category: 'image', jobs: 1, weeklyCents: 27 }], extraSpentCents: 420 },
+      items: [
+        job(),
+        job({ id: 'mr:2', category: 'image', title: 'AI image', detail: null, weeklyCents: 27, resultHref: '/dashboard/library?item=img-1' }),
+        job({ id: 'mr:3', weeklyCents: 0, extraCents: 101 }),
+        job({ id: 'mr:4', weeklyCents: 0, returnedInFull: true }),
+        job({ id: 'tx-9', kind: 'added', category: null, title: 'Extra usage bought', detail: null, weeklyCents: 0, extraCents: 2000 }),
+      ],
+    }))))
+    const { container } = renderTab()
 
-    await screen.findByText('+$0.30')
-    expect(screen.getByText('+$0.30')).toHaveClass('text-primary')
-    expect(screen.getByText('-$0.04')).toHaveClass('text-destructive')
+    const list = await screen.findByRole('list', { name: 'Usage activity' })
+    expect(screen.getByText('40% used')).toBeInTheDocument()
+    const byType = screen.getByRole('list', { name: 'This week by type' })
+    expect(within(byType).getByText('Videos').closest('li')).toHaveTextContent('2 jobs28% of week')
+    expect(within(byType).getByText('Images').closest('li')).toHaveTextContent('1 job7% of week')
+    expect(screen.getByText('$4.20')).toBeInTheDocument()
+
+    const rows = within(list).getAllByRole('listitem')
+    expect(rows).toHaveLength(5)
+    expect(rows[0]).toHaveTextContent('18% of week')
+    expect(rows[1]).toHaveTextContent('7% of week')
+    expect(within(rows[1]).getByRole('link', { name: 'Open result' })).toHaveAttribute('href', '/dashboard/library?item=img-1')
+    expect(rows[2]).toHaveTextContent('$1.01 extra usage')
+    expect(rows[3]).toHaveTextContent('Returned in full')
+    expect(rows[4]).toHaveTextContent('+$20.00 extra usage')
+    // $0.68 / $1.05 / $3.75 would be the week in dollars.
+    expect(container).not.toHaveTextContent(/\$0\.68|\$1\.05|\$0\.27|\$3\.75|\$2\.25/)
   })
 
-  it('fetches a linked request prompt only after the user expands its transaction', async () => {
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(response({ transactions: [
-        { id: 'credit-request-1', publisher_id: 'publisher-1', type: 'deduction', amount: -5, description: 'Seedance 2.0 video', related_run_id: null, stripe_payment_id: null, balance_after: 25, created_at: '2026-09-01T07:00:00.000Z', media_request_id: '11111111-1111-4111-8111-111111111111' },
-      ] }))
-      .mockResolvedValueOnce(response({
-        request: {
-          kind: 'video',
-          prompt: 'A quiet cinematic interview in a sunlit studio.',
-          negativePrompt: null,
-          settings: { model: 'gpt-image-2', duration: 5, resolution: '720p' },
-        },
-      }))
+  it('filters by type, downloads the same filter as CSV, and loads more without repeating a job', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === '/api/usage/activity') return response(page({ items: [job()], nextBefore: '2026-10-24T08:00:00.000Z~11111111-1111-4111-8111-111111111111' }))
+      if (url === '/api/usage/activity?before=2026-10-24T08%3A00%3A00.000Z%7E11111111-1111-4111-8111-111111111111') return response(page({ week: null, items: [job(), job({ id: 'mr:5', title: 'Kling video' })] }))
+      if (url === '/api/usage/activity?type=image') return response(page({ items: [job({ id: 'mr:2', category: 'image', title: 'AI image' })] }))
+      return response({ error: 'unexpected' }, 500)
+    })
     vi.stubGlobal('fetch', fetchMock)
-    const user = userEvent.setup()
-    render(<UsageTab />)
+    renderTab()
 
-    const detailsButton = await screen.findByRole('button', { name: 'View request details' })
-    expect(screen.queryByText('A quiet cinematic interview in a sunlit studio.')).not.toBeInTheDocument()
+    await screen.findByText('Seedance 2.5 video')
+    expect(screen.getByRole('link', { name: 'Download CSV' })).toHaveAttribute('href', '/api/usage/activity?format=csv')
+    await userEvent.click(screen.getByRole('button', { name: 'Show more' }))
+    expect(await screen.findByText('Kling video')).toBeInTheDocument()
+    expect(screen.getAllByText('Seedance 2.5 video')).toHaveLength(1)
+    expect(screen.queryByRole('button', { name: 'Show more' })).not.toBeInTheDocument()
 
-    await user.click(detailsButton)
-
-    expect(await screen.findByText('A quiet cinematic interview in a sunlit studio.')).toBeInTheDocument()
-    expect(fetchMock).toHaveBeenLastCalledWith('/api/credits/transactions/credit-request-1')
-    expect(detailsButton).toHaveAttribute('aria-expanded', 'true')
-    expect(screen.getByRole('button', { name: 'Hide request details' })).toBeInTheDocument()
-    expect(screen.getByText('Original request')).toBeInTheDocument()
-    expect(screen.getByText('Model: GPT Image 2 · Duration: 5 · Resolution: 720p')).toBeInTheDocument()
-    expect(screen.queryByText(/gpt-image-2/i)).not.toBeInTheDocument()
+    await userEvent.click(within(screen.getByRole('group', { name: 'Filter by type' })).getByRole('button', { name: 'Images' }))
+    expect(await screen.findByText('AI image')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Download CSV' })).toHaveAttribute('href', '/api/usage/activity?format=csv&type=image')
   })
 
-  it('explains when a linked request has no retained details', async () => {
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(response({ transactions: [
-        { id: 'credit-request-missing', publisher_id: 'publisher-1', type: 'deduction', amount: -1, description: 'Image generation', related_run_id: null, stripe_payment_id: null, balance_after: 24, created_at: '2026-09-01T07:00:00.000Z', media_request_id: '22222222-2222-4222-8222-222222222222' },
-      ] }))
-      .mockResolvedValueOnce(response({ request: null }))
+  it('never lets a slow reply for an old filter overwrite the list for the new one', async () => {
+    let releaseVideos: (value: Response) => void = () => {}
+    const fetchMock = vi.fn((url: string) => {
+      if (url === '/api/usage/activity') return Promise.resolve(response(page({ items: [job({ title: 'Everything row' })] })))
+      if (url === '/api/usage/activity?type=video') return new Promise<Response>((resolve) => { releaseVideos = resolve })
+      if (url === '/api/usage/activity?type=music') return Promise.resolve(response(page({ items: [job({ id: 'mu:1', category: 'music', title: 'Music generation' })] })))
+      return Promise.resolve(response({ error: 'unexpected' }, 500))
+    })
     vi.stubGlobal('fetch', fetchMock)
-    const user = userEvent.setup()
-    render(<UsageTab />)
-
-    await user.click(await screen.findByRole('button', { name: 'View request details' }))
-
-    expect(await screen.findByText('No request details are available for this activity.')).toBeInTheDocument()
+    renderTab()
+    await screen.findByText('Everything row')
+    const filters = screen.getByRole('group', { name: 'Filter by type' })
+    await userEvent.click(within(filters).getByRole('button', { name: 'Videos' }))
+    await userEvent.click(within(filters).getByRole('button', { name: 'Music & sound' }))
+    expect(await screen.findByText('Music generation')).toBeInTheDocument()
+    releaseVideos(response(page({ items: [job({ title: 'Late video reply' })] })))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(screen.queryByText('Late video reply')).not.toBeInTheDocument()
+    expect(screen.getByText('Music generation')).toBeInTheDocument()
   })
 
-  it('shows rows from before the switch as old credits, never dollars', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({ switchedAt: SWITCHED_AT, transactions: [
-      { id: 'old-1', publisher_id: 'publisher-1', type: 'deduction', amount: -4, description: 'Image generation', related_run_id: null, stripe_payment_id: null, balance_after: 26, created_at: '2026-07-01T07:00:00.000Z' },
-    ] })))
-    render(<UsageTab />)
+  it('fetches a linked request prompt only after the user expands its row', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(response(page({ items: [job({ hasRequestDetails: true })] })))
+      .mockResolvedValueOnce(response({ request: { kind: 'video', prompt: 'A quiet cinematic interview.', negativePrompt: null, settings: { model: 'seedance-2-5', duration: 5 } } }))
+    vi.stubGlobal('fetch', fetchMock)
+    renderTab()
 
-    expect(await screen.findByText('-4 credits (before weekly limits)')).toBeInTheDocument()
-    expect(screen.queryByText('$0.26 left')).not.toBeInTheDocument()
+    await userEvent.click(await screen.findByRole('button', { name: 'View request details' }))
+    expect(fetchMock).toHaveBeenLastCalledWith('/api/credits/transactions/ledger-1')
+    expect(await screen.findByText('A quiet cinematic interview.')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Hide request details' }))
+    expect(screen.queryByText('A quiet cinematic interview.')).not.toBeInTheDocument()
   })
 
-  it('groups activity as a list and removes internal model identifiers from visible copy', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({ switchedAt: SWITCHED_AT, transactions: [
-      { id: 'voice-1', publisher_id: 'publisher-1', type: 'deduction', amount: -1, description: 'AI Voice — 58 characters (qwen3-tts-vc-2026-01-22/3de4e2c7-e56c-486d-b029-3c2b45771748) — 1 credits', related_run_id: 'run-1', stripe_payment_id: null, balance_after: 29, created_at: '2026-09-01T07:00:00.000Z' },
-      { id: 'refund-1', publisher_id: 'publisher-1', type: 'refund', amount: 1, description: 'AI Voice refund — provider failed — 1 credit — gen 3de4e2c7-e56c-486d-b029-3c2b45771748', related_run_id: null, stripe_payment_id: null, balance_after: 30, created_at: '2026-09-01T06:00:00.000Z' },
-      { id: 'agent-video-1', publisher_id: 'publisher-1', type: 'deduction', amount: -4, description: 'Agent video — single scene (5s)', related_run_id: 'run-2', stripe_payment_id: null, balance_after: 26, created_at: '2026-09-01T05:00:00.000Z' },
-      { id: 'portrait-1', publisher_id: 'publisher-1', type: 'deduction', amount: -2, description: 'AI Avatar portrait (GPT Image 2) — 2 credits', related_run_id: 'run-3', stripe_payment_id: null, balance_after: 24, created_at: '2026-09-01T04:00:00.000Z' },
-    ] })))
-    render(<UsageTab />)
-
-    expect(await screen.findByRole('list', { name: 'Usage activity' })).toHaveClass(
-      'rounded-xl',
-      'border',
-      'bg-card',
-    )
-    expect(screen.getAllByRole('listitem')[0]).toHaveTextContent('AI Voice')
-    expect(screen.getAllByRole('listitem')[0]).toHaveTextContent('58 characters')
-    expect(screen.getAllByRole('listitem')[0]).toHaveTextContent('$0.29 left')
-    expect(screen.getAllByRole('listitem')[2]).toHaveTextContent('single scene (5s)')
-    expect(screen.getAllByRole('listitem')[3]).toHaveTextContent('AI Avatar portrait')
-    expect(screen.getByRole('list', { name: 'Usage activity' })).not.toHaveTextContent('qwen3-tts-vc')
-    expect(screen.getByRole('list', { name: 'Usage activity' })).not.toHaveTextContent('3de4e2c7')
-    expect(screen.getByRole('list', { name: 'Usage activity' })).not.toHaveTextContent('GPT Image 2')
+  it('says a charge recorded while unlimited was not charged', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response(page({ items: [job({ weeklyCents: 0, unsplitCents: 53 })] }))))
+    renderTab()
+    expect(await screen.findByText('Not charged (unlimited)')).toBeInTheDocument()
+    expect(screen.queryByText(/\$0\.53/)).not.toBeInTheDocument()
   })
 })

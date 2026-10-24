@@ -69,7 +69,7 @@ function MarkdownText({ content }: { content: string }) {
         '[&_h1]:text-sm [&_h1]:font-semibold [&_h1]:mt-2 [&_h2]:text-sm [&_h2]:font-semibold [&_h2]:mt-2 [&_h3]:font-semibold',
         '[&_strong]:font-semibold',
         '[&_a]:text-primary [&_a]:underline [&_a]:underline-offset-2',
-        '[&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:text-[12px]',
+        '[&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:text-xs',
         '[&_pre]:my-2 [&_pre]:overflow-x-auto [&_pre]:rounded-lg [&_pre]:bg-muted [&_pre]:p-3',
         '[&_pre_code]:bg-transparent [&_pre_code]:p-0',
       )}
@@ -196,7 +196,7 @@ export const ChatMessage = memo(function ChatMessage({ message, onPromoteAttachm
   // assistant reply instead of a raw text blob.
   return (
     <div className="flex justify-start" data-message-id={message.id}>
-      <div className="max-w-[85%] px-4 py-3 bg-card border border-black/10 rounded-2xl rounded-bl-sm">
+      <div className="max-w-[85%] px-4 py-3 bg-card border border-border rounded-2xl rounded-bl-sm">
         <MarkdownText content={message.content} />
       </div>
     </div>
@@ -238,7 +238,7 @@ function UserMessage({
         <span className="text-[11px] text-muted-foreground pr-1.5">{label}</span>
       )}
       {message.content && (
-        <div className="max-w-[85%] px-4 py-3 bg-primary text-white rounded-2xl rounded-br-sm text-[13px] leading-relaxed">
+        <div className="max-w-[85%] px-4 py-3 bg-primary text-primary-foreground rounded-2xl rounded-br-sm text-[13px] leading-relaxed">
           {message.content}
         </div>
       )}
@@ -255,7 +255,7 @@ function UserMessage({
                 target="_blank"
                 rel="noopener noreferrer"
                 title={a.name || 'Attached document'}
-                className="h-16 max-w-[10rem] rounded-lg border border-black/10 bg-muted flex items-center gap-1.5 px-2 text-[10px] text-muted-foreground hover:text-foreground"
+                className="h-16 max-w-[10rem] rounded-lg border border-border bg-muted flex items-center gap-1.5 px-2 text-[10px] text-muted-foreground hover:text-foreground"
               >
                 <FileText className="h-4 w-4 flex-shrink-0" />
                 <span className="line-clamp-3 break-all">{a.name || 'Document'}</span>
@@ -264,7 +264,7 @@ function UserMessage({
               <span
                 key={`${a.path ?? i}`}
                 title={a.name || 'Attached video'}
-                className="h-16 w-16 rounded-lg border border-black/10 bg-muted flex flex-col items-center justify-center gap-1 text-[9px] text-muted-foreground"
+                className="h-16 w-16 rounded-lg border border-border bg-muted flex flex-col items-center justify-center gap-1 text-[9px] text-muted-foreground"
               >
                 <Film className="h-4 w-4" />
                 Video
@@ -275,7 +275,7 @@ function UserMessage({
                 <img
                   src={a.url}
                   alt={a.name || 'Attached image'}
-                  className="h-16 w-16 rounded-lg border border-black/10 object-cover"
+                  className="h-16 w-16 rounded-lg border border-border object-cover"
                 />
                 {onPromoteAttachment && a.path && (
                   <button
@@ -302,7 +302,7 @@ function UserMessage({
               <span
                 key={`${a.path ?? i}`}
                 title={a.name || (isDocument ? 'Attached document (expired)' : isVideo ? 'Attached video (expired)' : 'Attached image (expired)')}
-                className="h-16 w-16 rounded-lg border border-black/10 bg-muted flex items-center justify-center text-[9px] text-muted-foreground text-center px-1"
+                className="h-16 w-16 rounded-lg border border-border bg-muted flex items-center justify-center text-[9px] text-muted-foreground text-center px-1"
               >
                 expired
               </span>
@@ -327,7 +327,7 @@ function StatusMessage({ messageId, content }: { messageId: string; content: str
 
   return (
     <div className="flex justify-start" data-message-id={messageId}>
-      <div className="max-w-[85%] px-3.5 py-2.5 bg-card border border-black/10 rounded-xl text-xs text-muted-foreground">
+      <div className="max-w-[85%] px-3.5 py-2.5 bg-card border border-border rounded-xl text-xs text-muted-foreground">
         <div className="flex items-center gap-2">
           <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
           <span>{content}</span>
@@ -442,7 +442,7 @@ function ToolStepRow({
           aria-hidden="true"
         />
       )}
-      <span className="absolute left-0 top-0 flex h-[22px] w-[22px] items-center justify-center rounded-md border border-black/10 bg-card">
+      <span className="absolute left-0 top-0 flex h-[22px] w-[22px] items-center justify-center rounded-md border border-border bg-card">
         <StepIcon className={cn('h-3 w-3', iconClass)} />
       </span>
 
@@ -559,7 +559,7 @@ function ResearchResult({ data }: { data: ResearchResultData }) {
         </p>
       )}
       {data.unread_urls?.length ? (
-        <p className="rounded-md border border-black/10 bg-card p-2 text-[11px] leading-relaxed text-muted-foreground">
+        <p className="rounded-md border border-border bg-card p-2 text-[11px] leading-relaxed text-muted-foreground">
           Could not read: {data.unread_urls.join(', ')}
         </p>
       ) : null}
@@ -567,11 +567,11 @@ function ResearchResult({ data }: { data: ResearchResultData }) {
         // Capped and scrollable rather than clamped to the first few: the count is the operator's
         // check on how well-sourced the piece is, so a long list must stay countable without pushing
         // the reply itself off screen.
-        <ul className="max-h-52 overflow-y-auto rounded-md border border-black/10 bg-card/60">
+        <ul className="max-h-52 overflow-y-auto rounded-md border border-border bg-card/60">
           {sources.map((s, i) => {
             const fresh = freshnessLabel(s.published_date)
             return (
-              <li key={`${s.url}-${i}`} className="border-b border-black/5 last:border-b-0">
+              <li key={`${s.url}-${i}`} className="border-b border-border/60 last:border-b-0">
                 <a
                   href={s.url}
                   target="_blank"
@@ -684,17 +684,17 @@ function ScanTrendingResult({ data }: { data: ScanResultData }) {
       )}
 
       {notice && (
-        <p className="rounded-md border border-black/10 bg-card p-2 text-[11px] leading-relaxed text-muted-foreground">
+        <p className="rounded-md border border-border bg-card p-2 text-[11px] leading-relaxed text-muted-foreground">
           {notice}
         </p>
       )}
 
       {topics.length > 0 && (
-        <ul className="max-h-72 overflow-y-auto rounded-md border border-black/10 bg-card/60">
+        <ul className="max-h-72 overflow-y-auto rounded-md border border-border bg-card/60">
           {topics.map((t, i) => {
             const links = Array.isArray(t.discussion_links) ? t.discussion_links : []
             return (
-              <li key={`${t.topic}-${i}`} className="border-b border-black/5 px-2.5 py-2 last:border-b-0">
+              <li key={`${t.topic}-${i}`} className="border-b border-border/60 px-2.5 py-2 last:border-b-0">
                 <div className="flex items-baseline gap-1.5">
                   <span className="text-[10px] tabular-nums text-muted-foreground">{t.rank ?? i + 1}.</span>
                   <span className="text-[11px] font-medium leading-snug text-foreground">{t.topic}</span>
@@ -722,7 +722,7 @@ function ScanTrendingResult({ data }: { data: ScanResultData }) {
                         target="_blank"
                         rel="noopener noreferrer"
                         title={url}
-                        className="rounded border border-black/10 px-1.5 py-0.5 text-[10px] text-muted-foreground transition-colors hover:bg-black/[0.03]"
+                        className="rounded border border-border px-1.5 py-0.5 text-[10px] text-muted-foreground transition-colors hover:bg-black/[0.03]"
                       >
                         {hostOf(url)} post {j + 1}
                       </a>
@@ -783,7 +783,7 @@ function JsonBlock({
       </h4>
       <pre
         className={cn(
-          'max-h-56 overflow-auto rounded border border-black/10 bg-card p-2 font-mono text-[10px] leading-relaxed whitespace-pre-wrap break-words',
+          'max-h-56 overflow-auto rounded border border-border bg-card p-2 font-mono text-[10px] leading-relaxed whitespace-pre-wrap break-words',
           tone === 'error' ? 'text-destructive' : 'text-muted-foreground',
         )}
       >

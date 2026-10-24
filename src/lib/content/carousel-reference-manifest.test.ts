@@ -27,7 +27,7 @@ const input: CarouselRenderInput = {
   runId: 'run-1',
   contentOutputId: 'output-1',
   width: 1080,
-  height: 1350,
+  height: 1440,
   theme: {
     background: '#000000',
     surface: '#111111',

@@ -15,6 +15,8 @@ import {
   ownCopyDraftProblem,
   ownCopyExactAskedFor,
   readOwnCopyArticle,
+  isClientIdeaArticle,
+  CLIENT_IDEA_MODALITIES,
   researchIsAboutDraft,
   sharedDraftWords,
   asksForNewsPiece,
@@ -26,6 +28,8 @@ import { normalizeSources } from '@/lib/content/sources'
 import { readBrandClaimsIn } from '@/lib/content/brand-claims'
 import { loadBrandClaimContext } from '@/lib/brand/brand-kit-claims'
 import { loadConversationDocumentTexts } from '@/lib/agent/chat-documents'
+import { canUseShelf } from '@/lib/knowledge/shelf-access-rule'
+import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 
 /**
  * ENG-893 — does this `generate_full_pipeline` call make a carousel from the operator's own copy,
@@ -76,6 +80,12 @@ export interface OwnCopyPlan {
   supportingArticleId: string | null
   actorUserId: string
   workspaceId: string
+}
+
+/** ENG-1528 — the shelf idea a plan was built from (`decideClientIdea`), else undefined. */
+export function clientIdeaItemIdOf(plan: OwnCopyPlan | null | undefined): string | undefined {
+  const origin = plan?.fields.article_detail_json.own_copy.origin
+  return origin?.kind === 'knowledge_idea' ? origin.item_id : undefined
 }
 
 export type OwnCopyDecision =
@@ -163,7 +173,9 @@ export async function decideOwnCopy(client: SupabaseClient, input: OwnCopyGround
     .order('created_at', { ascending: false })
     .limit(PRIOR_OWN_COPY_ROWS)
   if (priorError) return readError('The own-copy articles', priorError.message)
-  const priorRows = (priorData ?? []) as NewsRow[]
+  // ENG-1528 — a client idea's row is the shelf's words, not the operator's: it is never a draft their
+  // copy could be a revision of, and never support for it.
+  const priorRows = ((priorData ?? []) as NewsRow[]).filter((row) => !isClientIdeaArticle(readOwnCopyArticle(row)))
   const latestPriorDraft = readOwnCopyArticle(priorRows[0])?.draft ?? ''
 
   // The ask, from the operator's own words only.
@@ -247,6 +259,83 @@ export async function decideOwnCopy(client: SupabaseClient, input: OwnCopyGround
       actorUserId: input.actorUserId,
       workspaceId: input.workspaceId,
     },
+  }
+}
+
+export type ClientIdeaDecision =
+  | { kind: 'own_copy'; plan: OwnCopyPlan; operator: OperatorBriefLoaded | null }
+  | { kind: 'refused'; message: string }
+  | { kind: 'read_error'; message: string }
+
+/**
+ * ENG-1528 — "turn this idea into a script": the draft is a client idea the SERVER reads off the
+ * knowledge shelf by its id, never text the model passes. That is why the own-copy ask, the 40-word
+ * minimum and the operator's-own-words check do not apply here: the idea was put on the shelf by the
+ * client's owner or the A47 team (`shelf-access.ts`; no agent tool writes the shelf), so the model
+ * cannot launder its own words through it.
+ *
+ * Re-checks the turn's actor exactly as the shelf routes do — owner or staff, never a review-only guest
+ * — because the durable handler's context carries no capability. No news search: the row has no
+ * support, so every figure in the idea is flagged, and the piece's class comes from the check on the
+ * WRITTEN piece (`pipeline.ts`), failing closed to `own_copy_unsupported`.
+ */
+export async function decideClientIdea(
+  client: SupabaseClient,
+  input: { actorUserId: string; workspaceId: string; conversationId: string | null | undefined; taskId: string | null | undefined; ideaId: string; modality: string },
+): Promise<ClientIdeaDecision> {
+  if (!CLIENT_IDEA_MODALITIES.has(input.modality)) {
+    return { kind: 'refused', message: 'An idea from the knowledge shelf can be turned into a script or an article (modality "text") for now. Ask for that, or write the carousel from the idea in your own words.' }
+  }
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(input.ideaId)) {
+    return { kind: 'refused', message: 'That idea_id is not an idea on this client\'s knowledge shelf. Use an id from the ideas listed in your context.' }
+  }
+  const actor = await resolveWorkspaceActor(input.workspaceId, input.actorUserId, client)
+  if (!actor.ok) {
+    return actor.reason === 'infra_error'
+      ? { kind: 'read_error', message: 'Who may use the knowledge shelf could not be checked; retry the run' }
+      : { kind: 'refused', message: 'The knowledge shelf is private to the client\'s owner and the A47 team.' }
+  }
+  if (!(await canUseShelf(client, input.actorUserId, actor.via))) {
+    return { kind: 'refused', message: 'The knowledge shelf is private to the client\'s owner and the A47 team.' }
+  }
+  const { data, error } = await client
+    .from('workspace_knowledge_items')
+    .select('id, kind, title, sections, is_enabled, updated_at')
+    .eq('id', input.ideaId)
+    .eq('client_workspace_id', input.workspaceId)
+    .maybeSingle()
+  if (error) return { kind: 'read_error', message: `The idea could not be read; retry the run (${error.message})` }
+  const item = data as { id: string; kind: string; sections: Array<{ text?: unknown }> | null; is_enabled: boolean; updated_at: string } | null
+  if (!item || item.kind !== 'idea') {
+    return { kind: 'refused', message: 'That idea_id is not an idea on this client\'s knowledge shelf. Use an id from the ideas listed in your context.' }
+  }
+  if (!item.is_enabled) return { kind: 'refused', message: 'That idea is switched off on the knowledge shelf. Ask the operator to switch it on first.' }
+  const idea = (item.sections ?? []).map((section) => (typeof section.text === 'string' ? section.text : '')).join('\n').trim()
+  if (!idea) return { kind: 'refused', message: 'That idea on the knowledge shelf is empty.' }
+
+  // The operator's request around the idea ("a 60-second script, for parents") still reaches the writer
+  // as their brief, exactly as for any other piece. A failed read is no brief, never a failed run.
+  const taskId = (input.taskId ?? '').trim()
+  const words = taskId
+    ? await loadOperatorWords(client, { taskId, workspaceId: input.workspaceId, conversationId: input.conversationId }).catch(() => null)
+    : null
+  const operator: OperatorBriefLoaded | null = words && !words.readFailed
+    ? { brief: words.brief, context: words.context, plannedHeadline: words.plannedHeadline }
+    : null
+
+  const conversation = input.conversationId?.trim() || `task:${taskId || 'none'}`
+  // One row per idea per conversation, and a new one when the idea is edited on the shelf.
+  const key = createHash('sha256').update([conversation, 'client_idea', item.id, item.updated_at].join('\n')).digest('hex')
+  return {
+    kind: 'own_copy',
+    plan: {
+      fields: buildOwnCopyArticle(idea, null, { key, conversation, origin: { kind: 'knowledge_idea', item_id: item.id } }),
+      sources: [],
+      supportingArticleId: null,
+      actorUserId: input.actorUserId,
+      workspaceId: input.workspaceId,
+    },
+    operator,
   }
 }
 

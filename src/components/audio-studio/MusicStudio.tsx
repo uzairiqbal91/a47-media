@@ -256,7 +256,7 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
       <div className="flex flex-col gap-2">
         <GenerateButton state={submitting ? 'loading' : canGenerate ? 'default' : 'disabled'} credits={creditsLabel} label="Generate music" onClick={() => void generate()} />
         <UsageCostHint cents={cost} className="type-caption" />
-        {balance !== null && balance < cost && <p className="type-body-sm text-muted-foreground">This needs {formatUsageDollars(cost)} of usage. You have {formatUsageDollars(balance)} left.</p>}
+        {balance !== null && balance < cost && <p className="type-body-sm text-muted-foreground">This needs {formatUsageDollars(cost)} of usage, and you don&apos;t have enough left.</p>}
         {balance === null && <p className="type-body-sm text-muted-foreground">Checking your usage…</p>}
       </div>
     </>
@@ -353,7 +353,7 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
           Generate music · {formatUsageDollars(cost)}
         </Button>
         <UsageCostHint cents={cost} className="mt-2" />
-        {balance !== null && balance < cost && <p className="mt-3 text-sm text-muted-foreground">This needs {formatUsageDollars(cost)} of usage. You have {formatUsageDollars(balance)} left.</p>}
+        {balance !== null && balance < cost && <p className="mt-3 text-sm text-muted-foreground">This needs {formatUsageDollars(cost)} of usage, and you don&apos;t have enough left.</p>}
         {balance === null && <p className="mt-3 text-sm text-muted-foreground">Checking your usage…</p>}
         {error && <p role="alert" className="mt-3 text-sm text-destructive">{error}</p>}
       </div>

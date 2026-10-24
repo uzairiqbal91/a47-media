@@ -1099,7 +1099,23 @@ describe('POST /api/mcp', () => {
     expect(modelTools.map((tool) => tool.name).sort()).toEqual(
       [...MCP_PUBLIC_TOOLS].map((tool) => tool.name).sort(),
     )
+    // #1903 removed MCP_REPLY_GUIDE on purpose from start_video, save_chat_photo and
+    // latest_chat_photo. The new copy says "Do not show an id" (latest_chat_photo
+    // says "Do not show the token or an id").
+    const replyGuideDropped = new Set(['start_video', 'save_chat_photo', 'latest_chat_photo', 'pick_reference'])
     for (const tool of modelTools) {
+      if (replyGuideDropped.has(tool.name)) {
+        expect(tool.description).toContain(
+          tool.name === 'latest_chat_photo' ? 'Do not show the token or an id' : 'Do not show an id',
+        )
+        continue
+      }
+      if (tool.name === 'start_image') {
+        expect(tool.description).toContain('Do not show an id')
+        expect(tool.description).not.toContain('Put the id on the next line')
+        expect(tool.description).toContain('Lead with one plain sentence')
+        continue
+      }
       expect(tool.description).toContain(MCP_REPLY_GUIDE)
     }
   })

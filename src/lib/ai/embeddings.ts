@@ -15,10 +15,10 @@ interface EmbeddingResponseItem {
 }
 
 /**
- * Generate embeddings for a single text string.
+ * Generate embeddings for a single text string. `tag` is the job, as `ai_call_usage.tag` (ENG-1609).
  */
-export async function generateEmbedding(text: string): Promise<number[]> {
-  const results = await generateEmbeddings([text])
+export async function generateEmbedding(text: string, tag?: string): Promise<number[]> {
+  const results = await generateEmbeddings([text], tag)
   return results[0]
 }
 
@@ -26,14 +26,14 @@ export async function generateEmbedding(text: string): Promise<number[]> {
  * Generate embeddings for multiple text strings in a single API call.
  * OpenRouter supports batched embedding requests.
  */
-export async function generateEmbeddings(texts: string[]): Promise<number[][]> {
+export async function generateEmbeddings(texts: string[], tag?: string): Promise<number[][]> {
   if (texts.length === 0) return []
 
   // Bound the call so a slow (not down) endpoint can't burn the whole cron budget — matches the
   // timeout discipline elsewhere (ai-video-providers, poll-postforme, feed-ingest). AbortSignal
   // rejects the fetch, which the feed-embed cron now treats as a transient, retryable failure.
   const started = nowMs()
-  const meterBase = { label: 'embeddings', requestedModel: EMBEDDING_MODEL }
+  const meterBase = { label: 'embeddings', tag: tag ?? null, requestedModel: EMBEDDING_MODEL }
   let response: Response
   try {
     response = await fetch(OPENROUTER_EMBEDDINGS_URL, {
@@ -91,13 +91,14 @@ export async function generateEmbeddings(texts: string[]): Promise<number[][]> {
  */
 export async function generateEmbeddingsBatched(
   texts: string[],
-  batchSize: number = 20
+  batchSize: number = 20,
+  tag?: string,
 ): Promise<number[][]> {
   const allEmbeddings: number[][] = []
 
   for (let i = 0; i < texts.length; i += batchSize) {
     const batch = texts.slice(i, i + batchSize)
-    const embeddings = await generateEmbeddings(batch)
+    const embeddings = await generateEmbeddings(batch, tag)
     allEmbeddings.push(...embeddings)
   }
 

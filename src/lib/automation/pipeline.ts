@@ -87,6 +87,7 @@ import { readConfirmedSourceMinimum } from '@/lib/brand/guideline-source-minimum
 import { buildProtectedTopicPrompt } from '@/lib/content/topic-adherence'
 import { operatorBriefPromptBlock, readOperatorBrief } from '@/lib/content/operator-brief'
 import { enforceSourceNumbers, operatorNumberTexts } from '@/lib/content/source-numbers'
+import { clientIdeaClaims, withoutBrandNames } from '@/lib/content/client-idea-claims'
 import { brandClaimKind, brandNamesFor, textCarriesClaim, type BrandClaim } from '@/lib/content/brand-claims'
 import { claimsCarriedExactly, labelledKitClaims, loadBrandClaimContext } from '@/lib/brand/brand-kit-claims'
 import { enforceReaderNotesOnCaption, enforceReaderNotesOnText, recheckReaderNotesOnText } from '@/lib/content/reader-notes'
@@ -103,7 +104,7 @@ import { brandEndCardAsked, brandEndCardCopy, readsAsEndCard } from '@/lib/conte
 import { loadBrandEndCardSetting, NO_BRAND_END_CARD_SETTING, type BrandEndCardSetting } from '@/lib/brand/end-card-setting'
 import { buildCarouselVoiceBlock } from '@/lib/lens/carousel-voice-block'
 import { derivePipelineContentClass, hasNonSocialSource } from '@/lib/content/content-class'
-import { exactCopyCaption, exactCopyDeck, NO_SUPPORT_NOTE, ownCopyDraftSlideCap, ownCopySlideCount, ownCopyUnsupportedClaims, readOwnCopyArticle, withoutBrandExemptions, type ExactCopyDeck } from '@/lib/content/own-copy'
+import { exactCopyCaption, exactCopyDeck, isClientIdeaArticle, NO_SUPPORT_NOTE, ownCopyDraftSlideCap, ownCopySlideCount, ownCopyUnsupportedClaims, readOwnCopyArticle, withoutBrandExemptions, type ExactCopyDeck } from '@/lib/content/own-copy'
 import { namedSubjects } from '@/lib/content/carousel-subject-requirement'
 import { assembleLensText } from '@/lib/lens/lens-assembly'
 import { appliedArticleLength, choiceReplacesClientBand, type LengthChoice } from '@/lib/content/article-length'
@@ -215,6 +216,7 @@ import {
   type WriterAttemptResult,
   type WriterRetryReason,
 } from '@/lib/automation/writer-retry'
+import { addCostAttribution, withCostAttribution } from '@/lib/ai/cost-attribution-context'
 import { runCostAttribution } from '@/lib/costs/attribution'
 import { CAPTION_STORY_MAX_WORDS, fitCaptionStory } from '@/lib/content/carousel-caption'
 import { OWN_POST_SOURCE_NOTE, companyPostSource, pastedByPerson } from '@/lib/content/own-post-source'
@@ -273,15 +275,18 @@ function protectedTopicContext(
     ? generationContext.protectedTopic.trim()
     : article?.search_keyword?.trim() || article?.title?.trim() || ''
   const posture = generationContext.researchPosture === 'evergreen' ? 'evergreen' : 'current_news'
+  const ownCopy = readOwnCopyArticle(article)
+  // ENG-1528 — a client idea's topic is its first line, the subject of the piece: never its title.
+  const clientIdea = isClientIdeaArticle(ownCopy)
   return {
     protectedTopic,
     posture,
     prompt: buildProtectedTopicPrompt({
       protectedTopic,
       posture,
-      ...(options.titleRule === false ? { titleRule: false } : {}),
+      ...(options.titleRule === false || clientIdea ? { titleRule: false } : {}),
       // ENG-893 — an own-copy carousel: the operator's lines may be the cover, as they wrote them.
-      ...(options.titleRule === false && readOwnCopyArticle(article) ? { operatorLinesAreCopy: true } : {}),
+      ...(options.titleRule === false && ownCopy && !clientIdea ? { operatorLinesAreCopy: true } : {}),
     }),
   } as const
 }
@@ -400,13 +405,15 @@ function readerNoteInputs(
   news: { title?: string | null; source_type?: string | null; article_detail_json?: unknown } | null | undefined,
   intent: ReturnType<typeof readFormatIntent>,
   sources: Parameters<typeof carouselSourceNames>[0],
-): { sourceNames: string[]; operatorTexts: string[]; operatorCopyOnly: boolean } {
+): { sourceNames: string[]; operatorTexts: string[]; operatorCopyOnly: boolean; clientIdea: boolean } {
   const { brief, context } = readOperatorBrief(metadata)
   const ownCopy = readOwnCopyArticle(news)
   return {
     sourceNames: carouselSourceNames(sources, { storyTexts: [news?.title] }),
     operatorTexts: operatorNumberTexts({ brief, context, operatorCopy: operatorCopyFor(news, intent) }),
     operatorCopyOnly: ownCopy?.exact === true,
+    // ENG-1528 — a piece from a client idea: the notes only such a piece has are read too.
+    clientIdea: isClientIdeaArticle(ownCopy),
   }
 }
 
@@ -717,7 +724,13 @@ function planningWriterCall(
  * Generate story angles for a run.
  * Extracted from /api/runs/[id]/angles/route.ts
  */
-export async function generateAnglesForRun(
+// ENG-1609 — every vendor call of this stage is recorded against the piece's run (its workspace and
+// agent task are added once the row is read).
+export async function generateAnglesForRun(...args: Parameters<typeof generateAnglesForRunInScope>): ReturnType<typeof generateAnglesForRunInScope> {
+  return withCostAttribution({ runId: args[0] }, () => generateAnglesForRunInScope(...args))
+}
+
+async function generateAnglesForRunInScope(
   runId: string,
   client: SupabaseClient
 ): Promise<PipelineResult> {
@@ -748,6 +761,8 @@ export async function generateAnglesForRun(
   if (runError || !run) {
     throw new Error(`Run not found: ${runError?.message || runId}`)
   }
+  // ENG-1609 — this stage's vendor calls now also name the piece's workspace, user and agent task.
+  addCostAttribution(runId, runCostAttribution(runId, run))
 
   const article = run.news
   const lensVersion = run.lens_versions
@@ -879,7 +894,13 @@ async function styleClosesOnCallToAction(
  * Generate storyboard for a run based on selected angle.
  * Extracted from /api/runs/[id]/storyboard/route.ts
  */
-export async function generateStoryboardForRun(
+// ENG-1609 — every vendor call of this stage is recorded against the piece's run (its workspace and
+// agent task are added once the row is read).
+export async function generateStoryboardForRun(...args: Parameters<typeof generateStoryboardForRunInScope>): ReturnType<typeof generateStoryboardForRunInScope> {
+  return withCostAttribution({ runId: args[0] }, () => generateStoryboardForRunInScope(...args))
+}
+
+async function generateStoryboardForRunInScope(
   runId: string,
   client: SupabaseClient
 ): Promise<PipelineResult> {
@@ -910,6 +931,8 @@ export async function generateStoryboardForRun(
   if (runError || !run) {
     throw new Error(`Run not found: ${runError?.message || runId}`)
   }
+  // ENG-1609 — this stage's vendor calls now also name the piece's workspace, user and agent task.
+  addCostAttribution(runId, runCostAttribution(runId, run))
 
   const { data: anglesArtifact, error: anglesError } = await client
     .from('artifacts')
@@ -1357,7 +1380,13 @@ async function fetchSelectedAngleContext(
 `
 }
 
-export async function generateContentForRun(
+// ENG-1609 — every vendor call of this stage is recorded against the piece's run (its workspace and
+// agent task are added once the row is read).
+export async function generateContentForRun(...args: Parameters<typeof generateContentForRunInScope>): ReturnType<typeof generateContentForRunInScope> {
+  return withCostAttribution({ runId: args[0] }, () => generateContentForRunInScope(...args))
+}
+
+async function generateContentForRunInScope(
   runId: string,
   client: SupabaseClient
 ): Promise<ContentResult> {
@@ -1392,6 +1421,8 @@ export async function generateContentForRun(
   if (runError || !run) {
     throw new Error(`Run not found: ${runError?.message || runId}`)
   }
+  // ENG-1609 — this stage's vendor calls now also name the piece's workspace, user and agent task.
+  addCostAttribution(runId, runCostAttribution(runId, run))
 
   // ─── ENG-447 U3 (R14, KTD8) — the piece's LANGUAGE, resolved ONCE, as early as the row allows ───
   //
@@ -3987,12 +4018,43 @@ Transform this storyboard into publish-ready content that matches the creator's 
   // from the PERSISTED sources rather than threaded through the pipeline, so it is read off the same
   // array the publish gate and the claim check will see, and reuses the verifier's suffix list so one
   // list governs both the search-path rejection and this check.
+  // ENG-1528 — a piece written from a client idea on the knowledge shelf. The idea is two lines, so
+  // checking only the idea (above) would leave every figure the WRITER added unchecked: the written
+  // piece itself is checked too, against what supports it — the supporting research (none: no news
+  // search) and the confirmed facts — never the brief, the shelf or the instructions. Fails closed: with
+  // no readable text there is no count, and the class stays `own_copy_unsupported` (a person decides).
+  let ownCopyClassClaims: string[] | undefined = ownCopyClaims
+  if (isClientIdeaArticle(ownCopyArticle) && ownCopyArticle) {
+    const confirmedFacts = (generationContext as { confirmedFacts?: { block?: string } }).confirmedFacts?.block ?? ''
+    // The idea's and the written piece's own-copy claims, against the support AND the confirmed facts
+    // (a figure the client confirmed is not something to flag again).
+    const backedBy = { ...ownCopyArticle, supportingResearch: [ownCopyArticle.supportingResearch, confirmedFacts].filter(Boolean).join('\n') }
+    const content = insertPayload.content as { title?: unknown; content?: { title?: unknown } } | string | null
+    const title = typeof content === 'object' && content ? (typeof content.content?.title === 'string' ? content.content.title : typeof content.title === 'string' ? content.title : '') : ''
+    const written = [title, resolveArticleBody(insertPayload.content)?.body ?? ''].filter(Boolean).join('\n')
+    insertPayload.own_copy_claims = clientIdeaClaims({
+      written: resolveArticleBody(insertPayload.content)?.body ? written : '',
+      idea: ownCopyArticle.draft,
+      ideaClaims: ownCopyUnsupportedClaims(backedBy, provenanceSources),
+      // The brand's own name is not a claim ("Torchlight 10" is not the figure 10).
+      writtenClaims: written ? ownCopyUnsupportedClaims({ ...backedBy, draft: withoutBrandNames(written, brandClaimContext.names) }, provenanceSources) : undefined,
+      supportingResearch: ownCopyArticle.supportingResearch,
+      confirmedFacts,
+      sources: provenanceSources,
+      brandNames: brandClaimContext.names,
+      now: new Date(),
+    })
+    // ALWAYS a person's call (`client-idea-claims.ts`): no count, so the class is own_copy_unsupported
+    // and it waits; the panel lists what to check. Flagged, never removed.
+    ownCopyClassClaims = undefined
+    insertPayload.review_status = 'pending_review'
+  }
   insertPayload.content_class = derivePipelineContentClass(
     (news as { source_type?: string | null } | null)?.source_type,
     provenanceSources.length > 0,
     hasNonSocialSource(provenanceSources),
     // ENG-893 — an own-copy piece: `own_copy`, or `own_copy_unsupported` while a claim is flagged.
-    ownCopyClaims ? { unsupportedClaims: ownCopyClaims.length } : undefined,
+    ownCopyClassClaims ? { unsupportedClaims: ownCopyClassClaims.length } : undefined,
   )
   // ENG-1303 (Andre, 14 Oct) — a carousel resting only on the company's own post that a PERSON pasted
   // in this chat, about that company: the post is its source (never a morning-picked or searched one),
@@ -4556,7 +4618,12 @@ export async function resolveAutomationVoice(
  * Uses shared synthesizeAudio utility for TTS orchestration.
  * Resolves voice from publisher's brand kit (cloned voice) or falls back to stock.
  */
-export async function synthesizeAudioForRun(
+// ENG-1609 — every vendor call of the voiceover is recorded against the piece's run.
+export async function synthesizeAudioForRun(...args: Parameters<typeof synthesizeAudioForRunInScope>): ReturnType<typeof synthesizeAudioForRunInScope> {
+  return withCostAttribution({ runId: args[0], publisherId: args[1] }, () => synthesizeAudioForRunInScope(...args))
+}
+
+async function synthesizeAudioForRunInScope(
   runId: string,
   publisherId: string,
   client: SupabaseClient

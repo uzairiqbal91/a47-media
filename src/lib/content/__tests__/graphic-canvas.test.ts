@@ -17,8 +17,9 @@ import { paintedTextSafeArea } from '@/lib/content/carousel-painted-text'
 import { DEFAULT_GRAPHIC_ASPECT_RATIO } from '@/lib/content/format-intent'
 
 describe('graphic canvas', () => {
-  it('maps every shape to a 1080-wide canvas, 4:5 being the carousel slide', () => {
-    expect(graphicCanvasFor('4:5')).toEqual({ width: WIDTH, height: HEIGHT })
+  it('maps every shape to a 1080-wide canvas; the carousel slide is 3:4 (ENG-1591), not a Graphic shape', () => {
+    expect(graphicCanvasFor('4:5')).toEqual({ width: 1080, height: 1350 })
+    expect({ width: WIDTH, height: HEIGHT }).toEqual({ width: 1080, height: 1440 })
     expect(graphicCanvasFor('1:1')).toEqual({ width: 1080, height: 1080 })
     expect(graphicCanvasFor('9:16')).toEqual({ width: 1080, height: 1920 })
   })
@@ -29,10 +30,10 @@ describe('graphic canvas', () => {
     expect(graphicAspectRatioFrom('9:16')).toBe('9:16')
   })
 
-  it('only GPT Image at 4:5 paints a different (3:4) canvas and is trimmed — the carousel numbers', () => {
+  it('only GPT Image at 4:5 paints a different (3:4) canvas and is trimmed; a 3:4 carousel is not', () => {
     expect(graphicProviderCanvasFor('gpt-image-2', '4:5')).toEqual({ aspect: { width: 3, height: 4 } })
-    expect(graphicCropPxFor('gpt-image-2', '4:5')).toBe(cropPxFor('gpt-image-2'))
-    expect(graphicCropPxFor('gpt-image-2', '4:5')).toBeGreaterThan(0)
+    expect(graphicCropPxFor('gpt-image-2', '4:5')).toBe(45)
+    expect(cropPxFor('gpt-image-2')).toBe(0)
     for (const shape of ['1:1', '9:16'] as const) {
       expect(graphicProviderCanvasFor('gpt-image-2', shape)).toBeUndefined()
       expect(graphicCropPxFor('gpt-image-2', shape)).toBe(0)
@@ -45,7 +46,7 @@ describe('graphic canvas', () => {
     expect(seedreamSizeFor(graphicCanvasFor('4:5'))).toBe('1080x1350')
   })
 
-  it('reads a variant canvas back from render_metadata, defaulting to the carousel slide', () => {
+  it('reads a variant canvas back from render_metadata, defaulting to the 4:5 slide every older row is', () => {
     expect(readVariantCanvas({ width: 1080, height: 1920 })).toEqual({ width: 1080, height: 1920 })
     expect(readVariantCanvas({ renderer: 'html_css', legacy: true })).toEqual({ width: 1080, height: 1350 })
     expect(readVariantCanvas({ width: '1080', height: 1080 })).toEqual({ width: 1080, height: 1350 })
@@ -77,8 +78,9 @@ describe('normalizePaintedSlide with a target canvas', () => {
   })
 })
 
-describe('ENG-993 — normalizePaintedSlide keeps the painted logo', () => {
+describe('ENG-993 — normalizePaintedSlide keeps the painted logo (a 4:5 Graphic: GPT Image paints 3:4)', () => {
   const contract = paintedTextSafeArea({ protectedRegions: [] })
+  const target = { width: 1080, height: 1350 }
   // A47's masthead slot, as the manifest hands it to the prompt (normalized on the delivered slide).
   const logoBox = { x: 0.866, y: 0.038, width: 0.093, height: 0.045 }
   // Staging deck 532f734a slide 4: copy low on the 1080x1440 canvas, the mark painted from row 62.
@@ -113,7 +115,7 @@ describe('ENG-993 — normalizePaintedSlide keeps the painted logo', () => {
 
   it('the whole mark is on the slide, clear of the top edge; the record says the band was kept', async () => {
     const out = await normalizePaintedSlide({
-      bytes: await paintWithMark(), ocr: ocr as never, contract, brandTokens: new Set(), logoBox,
+      bytes: await paintWithMark(), ocr: ocr as never, contract, brandTokens: new Set(), logoBox, target,
     })
     expect(out.geometry).toMatchObject({ crop_offset_px: 32, crop_mark_short_px: 0, status: 'inside_margin' })
     // The mark's first row (62) lands at row 30 of the slide; nothing red touches the top edge.
@@ -122,15 +124,23 @@ describe('ENG-993 — normalizePaintedSlide keeps the painted logo', () => {
   })
 
   it('without the logo box the same slide is cropped as before — the mark loses its top rows', async () => {
-    const out = await normalizePaintedSlide({ bytes: await paintWithMark(), ocr: ocr as never, contract, brandTokens: new Set() })
+    const out = await normalizePaintedSlide({ bytes: await paintWithMark(), ocr: ocr as never, contract, brandTokens: new Set(), target })
     expect(out.geometry.crop_offset_px).toBe(90)
     expect(out.geometry.crop_mark_short_px).toBeUndefined()
     expect(await redAt(out.png, 990, 0)).toBe(true)
   })
 
   it('when OCR could not read the slide, the box is not used: the centre crop, as before', async () => {
-    const out = await normalizePaintedSlide({ bytes: await paintWithMark(), ocr: null, contract, brandTokens: new Set(), logoBox })
+    const out = await normalizePaintedSlide({ bytes: await paintWithMark(), ocr: null, contract, brandTokens: new Set(), logoBox, target })
     expect(out.geometry.crop_offset_px).toBe(45)
     expect(out.geometry.crop_mark_short_px).toBeUndefined()
+  })
+
+  it('ENG-1591 — a 3:4 carousel slide keeps every painted row: nothing is trimmed, the mark is whole', async () => {
+    const out = await normalizePaintedSlide({ bytes: await paintWithMark(), ocr: ocr as never, contract, brandTokens: new Set(), logoBox })
+    const meta = await sharp(out.png).metadata()
+    expect([meta.width, meta.height]).toEqual([1080, 1440])
+    expect(out.geometry.crop_offset_px ?? 0).toBe(0)
+    expect(await redAt(out.png, 990, 62)).toBe(true)
   })
 })

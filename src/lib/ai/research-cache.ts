@@ -191,7 +191,7 @@ async function pinnedUrlsCovered(
  */
 async function embedTopic(topic: string): Promise<number[] | null> {
   try {
-    return await generateEmbedding(topic.trim())
+    return await generateEmbedding(topic.trim(), 'embed.research-cache-lookup')
   } catch (err) {
     console.warn('[research-cache] embedding failed, researching fresh:', (err as Error).message)
     return null

@@ -2,7 +2,13 @@
  * ENG-1039 — a person approves the FINISHED video (the only way it posts), takes it back, or asks
  * for a change. Run against the editorial fake database, so the assertions are about rows.
  */
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+// ENG-1625 — a reel's video style, resolved from its stamped preset.
+vi.mock('@/lib/clip-reel/video-kit-store', async () => {
+  const { videoPreset } = await import('@/lib/clip-reel/video-kit-presets')
+  return { resolveVideoKit: async (_s: unknown, _w: unknown, _f: unknown, ref: string) => ({ ref, kit: videoPreset(ref.slice('preset:'.length) as never), styleId: null, name: 'x' }) }
+})
 
 import { HELD_REASONS } from '../types'
 import { VideoReviewRefusedError, approveFinishedVideo, requestVideoChange, videoChangeProblem, withdrawVideoApproval } from '../video-review'
@@ -118,6 +124,17 @@ describe('requestVideoChange', () => {
     expect(db.row('content_outputs', 'out-1')).toMatchObject({ review_status: 'pending_review' })
   })
 
+  it('ENG-1625 — a line a video style plainly has no room for is refused before the approval is taken back', async () => {
+    seed({ item: { video_approved_at: NOW.toISOString(), video_approved_by: USER }, reel: { kit_ref: 'preset:evolving_reel', headline: 'Ben Affleck says AI will never write a good film, and explains why in a long talk' } })
+    await expect(requestVideoChange(fakeClient(db), { workspaceId: WS, itemId: 'item-1', actorUserId: USER, change: { kind: 'context', context: 'He spoke at a festival in Toronto.' }, now: NOW }))
+      .rejects.toMatchObject({ code: 'bad_change', message: expect.stringMatching(/no room under its headline/) })
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ video_approved_by: USER })
+    // Where the style has room, it is queued.
+    seed({ reel: { kit_ref: 'preset:a47_reel', headline: 'A rider stops to help a stranded driver' } })
+    await requestVideoChange(fakeClient(db), { workspaceId: WS, itemId: 'item-1', actorUserId: USER, change: { kind: 'context', context: 'He pushed the car for ten minutes.' }, now: NOW })
+    expect(db.row('editorial_reels', 'reel-1')).toMatchObject({ status: 'queued', edit: { kind: 'context', context: 'He pushed the car for ten minutes.' } })
+  })
+
   it('ENG-569 — a swap from an uploaded file keeps the path and the handle the person named', async () => {
     await requestVideoChange(fakeClient(db), { workspaceId: WS, itemId: 'item-1', actorUserId: USER, change: { kind: 'swap', url: 'https://www.instagram.com/reel/zzz/', storagePath: 'agent-chat-video/ws-1/abc.mp4', account: 'gulfnews' }, now: NOW })
     expect(db.row('editorial_reels', 'reel-1')!.edit).toMatchObject({ kind: 'swap', storage_path: 'agent-chat-video/ws-1/abc.mp4', account: '@gulfnews' })
@@ -164,6 +181,25 @@ describe('videoChangeProblem', () => {
     const problem = videoChangeProblem(change, reel)
     if (expected === null) expect(problem).toBeNull()
     else expect(problem).toMatch(expected)
+  })
+})
+
+describe('ENG-1625 — the line under the headline', () => {
+  const reel = { source_seconds: 60, headline: 'Old.', window_start: 10, window_end: 34, context_line: 'Kept line.' }
+  it('a new line, or taking it off, is fine; too long, unchanged, nothing to take off, or no headline is refused', () => {
+    expect(videoChangeProblem({ kind: 'context', context: 'A new line.' }, reel)).toBeNull()
+    expect(videoChangeProblem({ kind: 'context', context: '  ' }, reel)).toBeNull()
+    expect(videoChangeProblem({ kind: 'context', context: 'x'.repeat(81) }, reel)).toMatch(/80 characters/)
+    expect(videoChangeProblem({ kind: 'context', context: ' Kept line. ' }, reel)).toMatch(/already has/)
+    expect(videoChangeProblem({ kind: 'context', context: '' }, { ...reel, context_line: null })).toMatch(/no line to take off/)
+    expect(videoChangeProblem({ kind: 'context', context: 'A line.' }, { ...reel, headline: null })).toMatch(/no headline on it/)
+    // Review: refused before the approval goes or a render is paid for.
+    expect(videoChangeProblem({ kind: 'context', context: 'A line.' }, { ...reel, headline_note: 'No headline: faces fill every spot.' })).toMatch(/no headline on it/)
+    // A video style takes a line where its headline space has room (checked when it is drawn).
+    expect(videoChangeProblem({ kind: 'context', context: 'A line.' }, { ...reel, kit_ref: 'preset:bold' })).toBeNull()
+    expect(videoChangeProblem({ kind: 'context', context: '🔥🔥' }, reel)).toMatch(/emoji/)
+    // Taking a line off is fine even where a new one could not go.
+    expect(videoChangeProblem({ kind: 'context', context: '' }, { ...reel, kit_ref: 'preset:bold' })).toBeNull()
   })
 })
 

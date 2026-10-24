@@ -611,7 +611,8 @@ describe('Power Studio canvas', () => {
     fireEvent.click(within(container.querySelector('[data-node-id="video-short"]') as HTMLElement).getByRole('button', { name: /^Run Model/ }))
 
     const panel = await screen.findByLabelText('Not enough usage left')
-    expect(panel).toHaveTextContent('UGC clip needs $4.00. You have $0.60 left.')
+    expect(panel).toHaveTextContent('UGC clip needs $4.00.')
+    expect(panel).not.toHaveTextContent('$0.60')
     expect(panel).toHaveTextContent('Buy a pack')
     expect(panel).toHaveTextContent('switch to 480p for $1.82')
     expect(within(container.querySelector('[data-node-id="video-short"]') as HTMLElement).queryByText("Didn't work. Try again.")).toBeNull()

@@ -265,8 +265,8 @@ export async function ledgerDailyBurn(
  * burn averaged over the days of the current usage cycle.
  */
 export async function readApifyWallet(fetchJson: JsonFetch = defaultJsonFetch, now = new Date()): Promise<WalletRead> {
-  const token = process.env.APIFY_TOKEN?.trim() || process.env.APIFY_API_KEY?.trim()
-  if (!token) return { ok: false, provider: 'apify', reason: 'missing_key', detail: 'APIFY_TOKEN and APIFY_API_KEY are unset' }
+  const token = process.env.APIFY_TOKEN?.trim()
+  if (!token) return { ok: false, provider: 'apify', reason: 'missing_key', detail: 'APIFY_TOKEN is unset' }
   const { status, json } = await fetchJson('https://api.apify.com/v2/users/me/limits', {
     Authorization: `Bearer ${token}`,
     Accept: 'application/json',

@@ -82,6 +82,7 @@ vi.mock('@/lib/content/graphic-word-check', async (original) => ({
 import { DEFAULT_CAROUSEL_STYLE_PROFILE, type CarouselStyleProfile } from '@/lib/content/carousel-style-profile'
 import {
   ARTWORK_REPEATS_COVER_SUBJECT_CODE,
+  ARTWORK_REPEATS_OTHER_SLIDE_CODE,
   ARTWORK_OFF_COPY_CODE,
   CAROUSEL_COPY_REPAINT_USAGE_TAG,
   PAINTED_ARTWORK_READS_AS_PHOTO_CODE,
@@ -113,8 +114,8 @@ async function png(width: number, height: number, paint: (x: number, y: number) 
 /** A natural-colour photo (four colours: no tint the treatment step would read as a duotone). */
 const PHOTO = await png(1200, 800, (x, y) => (x < 600 ? (y < 400 ? [200, 60, 50] : [40, 160, 70]) : (y < 400 ? [50, 70, 190] : [220, 190, 40])))
 const REFERENCE = await png(540, 675, (x, y) => (y < 405 ? (x < 270 ? [180, 90, 60] : [60, 120, 170]) : [18, 18, 22]))
-/** GPT paints 1080x1440; the window is asked for from the top edge to 855 px (45 trimmed + 60% of 1350). */
-const windowPaint = (key: [number, number, number], bottom = 855) => png(1080, 1440, (_x, y) => (y < bottom ? key : [18, 18, 22]))
+/** GPT paints 1080x1440, the slide itself (ENG-1591); the window is asked for from the top edge to 864 px (60%). */
+const windowPaint = (key: [number, number, number], bottom = 864) => png(1080, 1440, (_x, y) => (y < bottom ? key : [18, 18, 22]))
 const plainPaint = await png(1080, 1440, () => [18, 18, 22])
 
 const profileWithSpots = (spots: typeof SPOT[], options: { mediaBox?: false } = {}): CarouselStyleProfile => ({
@@ -176,6 +177,8 @@ function setup(options: {
   referenceNotReady?: true
   /** ENG-917 — further reason codes on the artwork slide 2 (why it may be artwork on a "no illustrations" deck). */
   secondCodes?: string[]
+  /** ENG-1579 — more artwork slides after slide 2 (positions 3, 4, …), each headed "Story point N". */
+  moreArtwork?: number
 }) {
   const photoData = `data:image/png;base64,${PHOTO.toString('base64')}`
   const slides = [
@@ -198,6 +201,10 @@ function setup(options: {
         ? { assetType: 'typographic_fallback', reasonCode: 'no_semantic_image_match', reasonCodes: [PHOTO_DESK_NO_PHOTO_ARTWORK, ...(options.secondCodes ?? [])], ...(options.secondFigureBan ? { figureBan: 'slide' } : {}) }
         : { assetType: 'typographic_fallback', reasonCode: 'layout_has_no_picture' },
     },
+    ...Array.from({ length: options.moreArtwork ?? 0 }, (_, offset) => ({
+      position: offset + 3, kind: 'body', headline: `Story point ${offset + 3}`, body: `Body copy for slide ${offset + 3}.`,
+      asset: { assetType: 'typographic_fallback', reasonCode: 'no_semantic_image_match', reasonCodes: [PHOTO_DESK_NO_PHOTO_ARTWORK] },
+    })),
   ] as unknown as CarouselRenderSlide[]
   const styleUrls = options.styleUrls ?? [STYLE_URL]
   const prepared = {
@@ -207,7 +214,7 @@ function setup(options: {
   }
   mocks.loadContext.mockResolvedValue({
     input: {
-      runId: 'run-w', contentOutputId: 'output-w', width: 1080, height: 1350,
+      runId: 'run-w', contentOutputId: 'output-w', width: 1080, height: 1440,
       theme: {
         background: '#111111', surface: '#1a1a1a', foreground: '#ffffff', muted: '#888888', accent: '#ff5a1f', headingFont: 'Fraunces', bodyFont: 'Inter', brandName: 'A47',
         ...(options.logo ? { brandMarkUrl: LOGO_URL, logoPlacement: { position: 'top-left', size: 'large' } } : {}),
@@ -316,7 +323,7 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
     expect(options.referenceImageUrls[0]).toMatch(/^https:\/\/photo-window\.invalid\/slide-1-(magenta|green)\.png$/)
     const prompt = promptOf(first)
     expect(prompt).toContain('PHOTO WINDOW — HARD CONSTRAINT')
-    expect(prompt).toContain('x 0 to 1080 px and y 0 to 855 px of your 1080 x 1440 canvas')
+    expect(prompt).toContain('x 0 to 1080 px and y 0 to 864 px of your 1080 x 1440 canvas')
     expect(prompt).toContain('already shows the window as a flat')
     expect(prompt).toContain('The PHOTO WINDOW is the only picture on this slide.')
     expect(prompt).not.toContain('NO CONTENT REFERENCE IS AVAILABLE')
@@ -661,6 +668,30 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
       expect(await pixel(uploaded(0)!, 100, 800)).not.toEqual([18, 18, 22])
     })
 
+    it('ENG-1506 review — a refused composite on a short full-bleed window is never tried again on the same paint after the height repaint loses', async () => {
+      setup({ profile: profileWithSpots([FULL_BLEED]) })
+      const words = ['Blue', 'Line', 'opens'].map((text, index) => ({ text, confidence: 95, bbox: { x0: 120 + index * 200, y0: 900, x1: 280 + index * 200, y1: 960 } }))
+      const paint = await png(1080, 1440, (x, y) => (words.some((w) => x >= w.bbox.x0 + 4 && x < w.bbox.x1 - 4 && y >= w.bbox.y0 + 6 && y < w.bbox.y1 - 6)
+        ? [250, 250, 250]
+        : y < 700 ? keyOf('') : [18, 18, 22]))
+      mocks.generate.mockImplementation(async () => ({ bytes: paint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))
+      mocks.recognize.mockResolvedValue({ data: { blocks: [{ confidence: 90, paragraphs: [{ confidence: 90, text: '', bbox: { x0: 0, y0: 0, x1: 1080, y1: 1440 }, lines: [{ text: '', words }] }] }] } })
+      let coverChecks = 0
+      mocks.words.mockImplementation(async (_png: Buffer, params: { expected: string[] }) => {
+        if (!params.expected.includes('Blue Line opens')) return { status: 'match', cutAtEdge: [] }
+        coverChecks += 1
+        // The paint reads right; the composite lost a line; the height repaint is garbled; a second
+        // read of the same composite would pass.
+        if (coverChecks === 2) return { status: 'mismatch', misspelled: [], missing: ['Blue Line opens'], unexpectedText: [], cutAtEdge: [] }
+        if (coverChecks === 3) return { status: 'mismatch', misspelled: ['Blue Lnie opens'], missing: [], unexpectedText: [], cutAtEdge: [] }
+        return { status: 'match', cutAtEdge: [] }
+      })
+      const { slides } = await render()
+      const attempts = (slides[0].photo_window as { attempts: Array<Record<string, unknown>> }).attempts
+      expect(attempts.filter((attempt) => attempt.attempt === 'full_bleed_composite')).toEqual([{ attempt: 'full_bleed_composite', refused: 'words_after_paste' }])
+      expect(slides[0].photo_window).not.toMatchObject({ outcome: 'full_bleed_composite' })
+    })
+
     it('a composite whose words fail the re-read is not shipped: the old chain (repaint, then the template) takes the slide', async () => {
       setup({ profile: profileWithSpots([FULL_BLEED]) })
       const paint = await copyOnPanel()
@@ -873,7 +904,7 @@ describe('staging 29 Sep — Design 3: the photo reaches as far as the set\'s do
       code_fade: boolean[]
       spot_reading: { analysedBox: typeof SPOT; runOn: number; fade?: 'top' | 'bottom' }
       attempts: Array<{ requested_boxes: Array<{ y1: number }>; windows: Array<{ run_on_px?: number }> }>
-      placed_boxes: Array<{ y1: number }>
+      placed_boxes: Array<{ y0?: number; y1: number }>
     }
     expect(record.outcome).toBe('window')
     expect(record.spot_reading).toMatchObject({ analysedBox: SPOT, fade: 'bottom' })
@@ -898,14 +929,16 @@ describe('staging 29 Sep — Design 3: the photo reaches as far as the set\'s do
 
   it('ENG-1379 — a paint OCR read no words of is read again as the composite that ships: its geometry and copy check complete', async () => {
     setup({ noAsk: true })
-    // Prod 4d9c9ad9 slide 5: nothing trusted on the painted canvas (1080x1440), the copy clear on the
-    // 1080x1350 slide that ships; texture in the photo read as a "word" at the very edge is not copy.
-    const shippedWords = { data: { blocks: [{ confidence: 90, paragraphs: [{ confidence: 90, text: '', bbox: { x0: 0, y0: 0, x1: 1080, y1: 1350 }, lines: [{ text: '', words: [
+    // Prod 4d9c9ad9 slide 5: nothing trusted on the painted canvas, the copy clear on the composite
+    // that ships (1080x1440); texture in the photo read as a "word" at the very edge is not copy.
+    const shippedWords = { data: { blocks: [{ confidence: 90, paragraphs: [{ confidence: 90, text: '', bbox: { x0: 0, y0: 0, x1: 1080, y1: 1440 }, lines: [{ text: '', words: [
       { text: 'Blue', confidence: 91, bbox: { x0: 100, y0: 1080, x1: 300, y1: 1160 } },
       { text: 'Line', confidence: 92, bbox: { x0: 320, y0: 1080, x1: 500, y1: 1160 } },
       { text: 'Za)', confidence: 70, bbox: { x0: 2, y0: 4, x1: 60, y1: 40 } },
     ] }] }] }] } }
-    mocks.recognize.mockImplementation(async (image: Buffer) => ((await sharp(image).metadata()).height === 1350 ? shippedWords : { data: { blocks: null } }))
+    // The paint still shows the window's key colour; the composite that ships shows the photo there.
+    const keyed = (rgb: number[]) => [MAGENTA, GREEN].some((key) => key.every((channel, i) => Math.abs(channel - rgb[i]) < 12))
+    mocks.recognize.mockImplementation(async (image: Buffer) => (keyed(await pixel(image, 540, 100)) ? { data: { blocks: null } } : shippedWords))
     const { slides } = await render()
     expect(slides[0].photo_window).toMatchObject({ outcome: 'window' })
     expect(slides[0].text_geometry).toMatchObject({ status: 'inside_safe_area', words: 2, read_from: 'shipped_slide' })
@@ -926,7 +959,7 @@ describe('staging 29 Sep — Design 3: the photo reaches as far as the set\'s do
   it('a reference whose photo ends on a hard edge over its panel is asked for exactly as analysed, with no fade', async () => {
     setup({ noAsk: true })
     const { slides } = await render()
-    expect(promptOf(coverCalls()[0])).toContain('x 0 to 1080 px and y 0 to 855 px of your 1080 x 1440 canvas')
+    expect(promptOf(coverCalls()[0])).toContain('x 0 to 1080 px and y 0 to 864 px of your 1080 x 1440 canvas')
     expect(slides[0].photo_window).not.toHaveProperty('spot_reading')
     expect(slides[0].photo_window).toMatchObject({ code_fade: [false] })
   })
@@ -960,10 +993,10 @@ describe('staging 29 Sep — the painted logo follows each slide\'s own STYLE re
     // ENG-1501 — the brand's own file is stamped there after the paint; the painter never gets it.
     expect(optionsOf(cover).referenceLabels).not.toContain('logo')
     expect(optionsOf(cover).referenceImageUrls).not.toContain(LOGO_URL)
-    // On GPT Image's 1080x1440 canvas: 45 trimmed rows + 0.645 x 1350 down. The brand's mark is a
-    // square: fitted to the 74 px slot's HEIGHT at its own proportions, centred where the masthead is
+    // On the 1080x1440 slide (ENG-1591: nothing trimmed): 0.645 of the height down. The brand's mark is a
+    // square: fitted to the 79 px slot's HEIGHT at its own proportions, centred where the masthead is
     // (staging run 51373c39: a stacked mark was painted across the slot's width and ate the photo).
-    expect(promptOf(cover)).toContain('The brand logo is added to this slide AFTER you paint, inside x 500 to 574 px and y 916 to 990 px of your 1080 x 1440 canvas, where STYLE shows a publisher\'s mark')
+    expect(promptOf(cover)).toContain('The brand logo is added to this slide AFTER you paint, inside x 498 to 577 px and y 929 to 1008 px of your 1080 x 1440 canvas, where STYLE shows a publisher\'s mark')
     expect(promptOf(cover)).not.toContain('LOGO PLACEMENT')
     expect(promptOf(cover)).not.toContain('NO LOGO MARK ON THIS SLIDE')
     const second = secondCall()
@@ -989,7 +1022,7 @@ describe('staging 29 Sep — the painted logo follows each slide\'s own STYLE re
     const { slides } = await render()
     for (const call of [coverCalls()[0], secondCall()]) {
       expect(optionsOf(call).referenceLabels).not.toContain('logo')
-      expect(promptOf(call)).toContain('The brand logo is added to this slide AFTER you paint, inside x 886 to 1037 px and y 99 to 261 px of your 1080 x 1440 canvas.')
+      expect(promptOf(call)).toContain('The brand logo is added to this slide AFTER you paint, inside x 886 to 1037 px and y 58 to 230 px of your 1080 x 1440 canvas.')
     }
     for (const slide of slides) expect(slide.reason_codes).toContain('workspace_logo_stamped')
   })
@@ -1043,7 +1076,7 @@ describe('staging 29 Sep — the painted logo follows each slide\'s own STYLE re
     expect(optionsOf(cover).referenceLabels).not.toContain('logo')
     expect(optionsOf(cover).referenceImageUrls).not.toContain(LOGO_URL)
     expect(promptOf(cover)).toContain('LOGO AREA — HARD CONSTRAINT')
-    expect(promptOf(cover)).toContain('inside x 500 to 574 px and y 916 to 990 px of your 1080 x 1440 canvas, where STYLE shows a publisher\'s mark')
+    expect(promptOf(cover)).toContain('inside x 498 to 577 px and y 929 to 1008 px of your 1080 x 1440 canvas, where STYLE shows a publisher\'s mark')
     expect(promptOf(cover)).not.toContain('LOGO PLACEMENT')
     expect(slides[0].reason_codes).toContain('workspace_logo_stamped')
     expect(slides[0].reason_codes).not.toContain('workspace_logo_fidelity_review_required')
@@ -1052,7 +1085,7 @@ describe('staging 29 Sep — the painted logo follows each slide\'s own STYLE re
     const box = (slides[0].logo_stamp as { box: { x: number; y: number; width: number; height: number } }).box
     expect(box.y).toBeCloseTo(0.645, 2)
     expect(box.height).toBeCloseTo(0.055, 2)
-    const centre = await pixel(uploaded(0)!, Math.round((box.x + box.width / 2) * 1080), Math.round((box.y + box.height / 2) * 1350))
+    const centre = await pixel(uploaded(0)!, Math.round((box.x + box.width / 2) * 1080), Math.round((box.y + box.height / 2) * 1440))
     expect(centre).toEqual([255, 0, 0])
     const second = secondCall()
     expect(optionsOf(second).referenceLabels).not.toContain('logo')
@@ -1242,15 +1275,41 @@ describe('staging 29 Sep (item 16) — no two slides show the cover\'s picture s
   it('ENG-1501 — a repeat that survives its repaint is flagged on the slide and the summary, which holds an unattended publish', async () => {
     setup({ second: 'artwork', noAsk: true })
     mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.5 })
-    mocks.repeats
-      .mockResolvedValueOnce({ status: 'checked', repeats: [{ positions: [1, 2], subject: 'factory building' }], unrelated: [], pictures: [] })
-      .mockResolvedValueOnce({ status: 'checked', repeats: [{ positions: [1, 2], subject: 'factory building' }], unrelated: [], pictures: [] })
-    const { completed, slides } = await render({ deckAnchor: true })
-    expect(secondCalls()).toHaveLength(2)
+    const still = { status: 'checked' as const, repeats: [{ positions: [1, 2], subject: 'factory building' }], unrelated: [], pictures: [{ position: 1, shows: 'factory building' }, { position: 2, shows: 'factory building' }] }
+    mocks.repeats.mockResolvedValueOnce(still).mockResolvedValueOnce(still).mockResolvedValueOnce(still)
+    const { completed, slides, uploadedAt } = await render({ deckAnchor: true })
+    // ENG-1579 — the kept repaint still repeats: ONE more, told last what not to draw, under its own name. Never a third.
+    expect(secondCalls()).toHaveLength(3)
+    expect(mocks.repeats).toHaveBeenCalledTimes(3)
+    const [, repaint, again] = secondCalls()
+    expect((optionsOf(repaint) as { closingNote?: string }).closingNote).toContain('LAST WORD ON THIS SLIDE\'S PICTURE: other slides of this carousel already show factory building.')
+    expect((optionsOf(again) as { closingNote?: string }).closingNote).toContain('Do not draw any of these')
+    expect(uploadedAt('slide-2-repeat2.png')).toBeDefined()
+    // ENG-1579 — shipped, but no fix: neither repaint is "kept" while the check still finds the repeat.
+    expect(completed.renderMetadata.picture_repeats).toMatchObject({
+      repainted: [{ position: 2, status: 'still_repeats', repeats: [1] }, { position: 2, status: 'still_repeats', repeats: [1], round: 2 }],
+    })
+    expect((completed.renderMetadata.picture_repeats as { repainted: Array<Record<string, unknown>> }).repainted[0]).not.toHaveProperty('new_repeat')
     expect(slides[1].reason_codes).toContain(ARTWORK_REPEATS_COVER_SUBJECT_CODE)
     expect(slides[1].picture_repeats).toEqual([{ positions: [1], subject: 'factory building' }])
     expect(completed.qaSnapshot.reasonCodes).toContain(ARTWORK_REPEATS_COVER_SUBJECT_CODE)
     expect((completed.qaSnapshot as unknown as { safeSummary: string }).safeSummary).toContain('Slide 2 repeats the cover\'s picture subject')
+  })
+
+  it('ENG-1579 (review) — a round-2 check that cannot run is no all-clear: the round-1 repeat is still flagged', async () => {
+    setup({ second: 'artwork', noAsk: true })
+    mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.5 })
+    const still = { status: 'checked' as const, repeats: [{ positions: [1, 2], subject: 'factory building' }], unrelated: [], pictures: [] }
+    mocks.repeats.mockResolvedValueOnce(still).mockResolvedValueOnce(still).mockResolvedValueOnce({ status: 'unavailable', reason: 'timeout' })
+    const { completed, slides } = await render({ deckAnchor: true })
+    expect(secondCalls()).toHaveLength(3)
+    expect(slides[1].reason_codes).toContain(ARTWORK_REPEATS_COVER_SUBJECT_CODE)
+    expect(completed.qaSnapshot.reasonCodes).toContain(ARTWORK_REPEATS_COVER_SUBJECT_CODE)
+    expect(completed.renderMetadata.picture_repeats).toMatchObject({
+      after_round_1: { status: 'checked' },
+      final: { status: 'unavailable' },
+      repainted: [{ position: 2, status: 'still_repeats' }, { position: 2, status: 'unverified', round: 2 }],
+    })
   })
 
   it('ENG-1501 (C6) — a picture with nothing to do with its words is repainted once, told so; still off, it is a review note', async () => {
@@ -1292,8 +1351,9 @@ describe('staging 29 Sep (item 16) — no two slides show the cover\'s picture s
     const { completed, slides } = await render({ deckAnchor: true })
     expect(secondCalls()).toHaveLength(2)
     expect(slides[1].reason_codes).not.toContain(ARTWORK_REPEATS_COVER_SUBJECT_CODE)
+    // ENG-1579 (review) — shipped, but with no verdict: "unverified", never a clean "kept".
     expect(completed.renderMetadata.picture_repeats).toMatchObject({
-      repainted: [{ position: 2, status: 'kept' }],
+      repainted: [{ position: 2, status: 'unverified' }],
       final: { status: 'unavailable' },
     })
   })
@@ -1336,10 +1396,12 @@ describe('staging 29 Sep (item 16) — no two slides show the cover\'s picture s
     mocks.repeats
       .mockResolvedValueOnce({ status: 'checked', repeats: [{ positions: [1, 2], subject: 'a train' }], unrelated: [{ position: 1, picture: 'a train' }], pictures: [] })
       .mockResolvedValueOnce({ status: 'checked', repeats: [{ positions: [1, 2], subject: 'a train' }], unrelated: [{ position: 1, picture: 'a train' }], pictures: [] })
+      .mockResolvedValueOnce({ status: 'checked', repeats: [{ positions: [1, 2], subject: 'a train' }], unrelated: [{ position: 1, picture: 'a train' }], pictures: [] })
     const { slides } = await render({ deckAnchor: true })
-    // The cover (a real photo in its window) is painted once; the painted slide 2 is the one repainted.
+    // The cover (a real photo in its window) is painted once; the painted slide 2 is the one repainted
+    // (twice: ENG-1579's one more for a kept repaint that still repeats).
     expect(coverCalls().filter((call) => !promptOf(call).includes('Built for riders'))).toHaveLength(1)
-    expect(secondCalls()).toHaveLength(2)
+    expect(secondCalls()).toHaveLength(3)
     expect(slides[0].reason_codes).not.toContain(ARTWORK_OFF_COPY_CODE)
     expect(slides[0].reason_codes).not.toContain(ARTWORK_REPEATS_COVER_SUBJECT_CODE)
     expect(slides[1].reason_codes).toContain(ARTWORK_REPEATS_COVER_SUBJECT_CODE)
@@ -1356,6 +1418,98 @@ describe('staging 29 Sep (item 16) — no two slides show the cover\'s picture s
     expect(promptOf(repaint)).toContain('- THE OTHER SLIDES ALREADY SHOW: slide 1, a train at a platform. This slide\'s picture is none of those.')
     expect(slides[1].picture_subject).not.toHaveProperty('other_pictures')
     expect(completed.renderMetadata.picture_repeats).toMatchObject({ first: { pictures: [{ position: 1, shows: 'a train at a platform' }, { position: 2, shows: 'a train at a platform' }] } })
+  })
+
+  describe('ENG-1579 (production 6ef34692, 23 Oct) — repaints side by side land on different subjects, and a repaint that repeats is no fix', () => {
+    const callsFor = (headline: string) => mocks.generate.mock.calls.filter((call) => promptOf(call).includes(headline))
+    const noteOf = (call: unknown[]) => (optionsOf(call) as { closingNote?: string }).closingNote ?? ''
+    const coins = (positions: number[]) => positions.map((position) => ({ position, shows: 'stacks of gold coins on a desk' }))
+
+    it('each repaint of a round gets its own target, told the other slides\' subjects and the other repaints\' targets as do-not-draw', async () => {
+      setup({ second: 'artwork', noAsk: true, moreArtwork: 2 })
+      mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.5 })
+      mocks.repeats
+        .mockResolvedValueOnce({
+          status: 'checked',
+          repeats: [{ positions: [1, 2, 3, 4], subject: 'stacks of gold coins' }],
+          unrelated: [],
+          pictures: coins([1, 2, 3, 4]),
+          // Slide 4's suggestion is slide 3's thing again: it is dropped, never handed to two repaints.
+          instead: [{ position: 2, subject: 'a brass gavel' }, { position: 3, subject: 'a sukuk certificate' }, { position: 4, subject: 'a certificate in a frame' }],
+        } as never)
+        .mockResolvedValueOnce({ status: 'checked', repeats: [], unrelated: [], pictures: [] })
+      const { completed, slides } = await render({ deckAnchor: true })
+      // The check is asked for a THING for a photographic slide (ENG-1358).
+      expect(mocks.repeats.mock.calls[0][1]).toMatchObject({ thingsOnly: true })
+      const [, repaint2] = callsFor('Built for riders')
+      const [, repaint3] = callsFor('Story point 3')
+      const [, repaint4] = callsFor('Story point 4')
+      // (a) the other slides' subjects and the sibling repaints' targets, as do-not-draw, said last.
+      expect(noteOf(repaint2)).toContain('other slides of this carousel already show stacks of gold coins; stacks of gold coins on a desk.')
+      expect(noteOf(repaint2)).toContain('Other slides being repainted now will show a sukuk certificate.')
+      expect(noteOf(repaint2)).toContain('Draw this instead: a brass gavel.')
+      expect(noteOf(repaint3)).toContain('Other slides being repainted now will show a brass gavel.')
+      expect(noteOf(repaint3)).toContain('Draw this instead: a sukuk certificate.')
+      // (b) no two repaints of the round share a target: slide 4's clashing one is dropped.
+      expect(noteOf(repaint4)).toContain('Other slides being repainted now will show a brass gavel; a sukuk certificate.')
+      expect(noteOf(repaint4)).not.toContain('Draw this instead')
+      expect(noteOf(repaint4)).toContain('Draw one clearly different subject that fits this slide\'s own words.')
+      expect(promptOf(repaint2)).toContain('- DRAW THIS INSTEAD: a brass gavel.')
+      expect(promptOf(repaint2)).toContain('- OTHER SLIDES BEING REPAINTED NOW WILL SHOW: a sukuk certificate.')
+      expect(slides[1].picture_subject).toMatchObject({ target: 'a brass gavel', sibling_targets: ['a sukuk certificate'] })
+      expect(completed.renderMetadata.picture_repeats).toMatchObject({
+        repainted: [
+          { position: 2, status: 'kept', target: 'a brass gavel' },
+          { position: 3, status: 'kept', target: 'a sukuk certificate' },
+          { position: 4, status: 'kept' },
+        ],
+      })
+    })
+
+    it('a repaint that lands on an untouched slide\'s subject is not "kept": it is the one flagged and repainted again, the untouched slide keeps its picture', async () => {
+      setup({ second: 'artwork', noAsk: true, moreArtwork: 2 })
+      mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.5 })
+      const papers = { status: 'checked' as const, repeats: [{ positions: [3, 4], subject: 'stacks of papers' }], unrelated: [], pictures: [{ position: 1, shows: 'a train' }, { position: 2, shows: 'a ticket gate' }, { position: 3, shows: 'stacks of papers' }, { position: 4, shows: 'stacks of papers' }] }
+      mocks.repeats
+        // Slide 4 repeats the cover's train; slide 3 is clean and never repainted.
+        .mockResolvedValueOnce({ status: 'checked', repeats: [{ positions: [1, 4], subject: 'a train' }], unrelated: [], pictures: [{ position: 1, shows: 'a train' }, { position: 2, shows: 'a ticket gate' }, { position: 3, shows: 'stacks of papers' }, { position: 4, shows: 'a train' }] })
+        // Its repaint drew slide 3's papers: a NEW repeat it made.
+        .mockResolvedValueOnce(papers)
+        .mockResolvedValueOnce({ status: 'checked', repeats: [], unrelated: [], pictures: [] })
+      const { completed, slides } = await render({ deckAnchor: true })
+      // Slide 3 (untouched) is the keeper: never repainted, never flagged. Slide 4 gets its one retry.
+      expect(callsFor('Story point 3')).toHaveLength(1)
+      expect(callsFor('Story point 4')).toHaveLength(3)
+      expect(slides[2].reason_codes).not.toContain(ARTWORK_REPEATS_OTHER_SLIDE_CODE)
+      expect(completed.renderMetadata.picture_repeats).toMatchObject({
+        repainted: [
+          { position: 4, status: 'still_repeats', repeats: [3], new_repeat: true },
+          { position: 4, status: 'kept', round: 2 },
+        ],
+      })
+    })
+
+    it('a repaint still repeating when no round is left ships flagged, recorded as still repeating — never as a clean "kept"', async () => {
+      setup({ second: 'artwork', noAsk: true, moreArtwork: 1 })
+      mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.5 })
+      const still = { status: 'checked' as const, repeats: [{ positions: [2, 3], subject: 'documents' }], unrelated: [], pictures: [{ position: 2, shows: 'documents' }, { position: 3, shows: 'documents' }] }
+      mocks.repeats
+        .mockResolvedValueOnce({ status: 'checked', repeats: [{ positions: [2, 3], subject: 'coins' }], unrelated: [], pictures: [{ position: 2, shows: 'coins' }, { position: 3, shows: 'coins' }] })
+        .mockResolvedValueOnce(still)
+        .mockResolvedValueOnce(still)
+      const { completed, slides } = await render({ deckAnchor: true })
+      // Two repaints of slide 3 at most: no third, no extra check.
+      expect(callsFor('Story point 3')).toHaveLength(3)
+      expect(mocks.repeats).toHaveBeenCalledTimes(3)
+      const repainted = (completed.renderMetadata.picture_repeats as { repainted: Array<Record<string, unknown>> }).repainted
+      expect(repainted.some((entry) => entry.status === 'kept')).toBe(false)
+      expect(repainted).toEqual([
+        { position: 3, status: 'still_repeats', repeats: [2] },
+        { position: 3, status: 'still_repeats', repeats: [2], round: 2 },
+      ])
+      expect(slides[2].reason_codes).toContain(ARTWORK_REPEATS_OTHER_SLIDE_CODE)
+      expect(completed.qaSnapshot.reasonCodes).toContain(ARTWORK_REPEATS_OTHER_SLIDE_CODE)
+    })
   })
 
   it('ENG-1501 — a repeat check that breaks never fails the render: the slides ship as painted, and the record says why', async () => {
@@ -1477,7 +1631,7 @@ describe('ENG-891 (staging run 51373c39) — a window the painter left short is 
   type ShortRecord = {
     outcome: string
     window_short?: { measured_px: number; target_px: number; coverage: number; short_edge?: string }
-    placed_boxes: Array<{ y1: number }>
+    placed_boxes: Array<{ y0?: number; y1: number }>
     attempts: Array<{ attempt: string; usable?: boolean }>
   }
   const heightRepaints = () => mocks.generate.mock.calls.filter((call) => optionsOf(call).usageTag === PHOTO_WINDOW_HEIGHT_REPAINT_USAGE_TAG)
@@ -1493,8 +1647,8 @@ describe('ENG-891 (staging run 51373c39) — a window the painter left short is 
   it('review, round 1 — EVERY slide with measured sizes is told them, window or not; the cover\'s prompt names no DECK ANCHOR', async () => {
     setup({ profile: profileWithType(), noAsk: true })
     await render({ deckAnchor: true })
-    // 52 px type: capitals about 36 px, 2.7% of 1,350; 38 px body: about 27 px, 2%.
-    const sizes = '- TYPE SIZE — HARD LIMIT: this slide\'s STYLE reference sets its headline with capital letters about 2.7% of the slide\'s height tall (about 36 px on your canvas), and its body text at about 38 px type (capital letters about 27 px, 2% of the height), in the case the copy is written in. Set this slide\'s copy at those sizes, never larger.'
+    // 52 px type: capitals about 36 px, 2.5% of 1,440; 38 px body: about 27 px, 1.9%.
+    const sizes = '- TYPE SIZE — HARD LIMIT: this slide\'s STYLE reference sets its headline with capital letters about 2.5% of the slide\'s height tall (about 36 px on your canvas), and its body text at about 38 px type (capital letters about 27 px, 1.9% of the height), in the case the copy is written in. Set this slide\'s copy at those sizes, never larger.'
     const cover = promptOf(coverCalls()[0])
     expect(cover).toContain(sizes)
     expect(cover).toContain('Small type is what leaves the PHOTO WINDOW its full height')
@@ -1513,9 +1667,9 @@ describe('ENG-891 (staging run 51373c39) — a window the painter left short is 
     expect(heightRepaints()).toHaveLength(1)
     const [repaint] = heightRepaints()
     expect(optionsOf(repaint)).toMatchObject({ model: 'gpt-image-2.5-flare', fallbackModels: [] })
-    // The run-on stopped at 608 (12 rows above the headline at 620): 563 of the 810 slide rows asked for.
+    // The run-on stopped at 608 (12 rows above the headline at 620): 608 of the 864 slide rows asked for.
     // STYLE's headline is not over its photo here (0.63 under a spot to 0.6): the line does not say so.
-    expect(promptOf(repaint)).toContain('- WINDOW HEIGHT — YOUR LAST PAINT LEFT THE WINDOW SHORT: it stopped at y 608 px; this slide\'s window runs from y 0 to y 855 px. Paint it that full height. Fit the copy in the space STYLE gives it outside the window, at the sizes in the TYPE SIZE line: set the type smaller, never the window shorter.')
+    expect(promptOf(repaint)).toContain('- WINDOW HEIGHT — YOUR LAST PAINT LEFT THE WINDOW SHORT: it stopped at y 608 px; this slide\'s window runs from y 0 to y 864 px. Paint it that full height. Fit the copy in the space STYLE gives it outside the window, at the sizes in the TYPE SIZE line: set the type smaller, never the window shorter.')
     expect(promptOf(repaint)).toContain('set the type smaller, never the window shorter')
     expect(promptOf(repaint)).toContain('TYPE SIZE — HARD LIMIT')
     // The same key and pre-keyed reference as the first paint.
@@ -1523,7 +1677,7 @@ describe('ENG-891 (staging run 51373c39) — a window the painter left short is 
     const record = slides[0].photo_window as ShortRecord
     expect(record.outcome).toBe('window_height_repainted')
     expect(record.attempts.map((attempt) => attempt.attempt)).toEqual(['first', 'height_repaint'])
-    expect(record.placed_boxes[0].y1).toBe(810)
+    expect(record.placed_boxes[0].y1).toBe(864)
     expect(record.window_short).toBeUndefined()
     expect(slides[0].reason_codes).toEqual(expect.arrayContaining(['photo_window', 'photo_window_repainted']))
     expect(slides[0].reason_codes).not.toContain('photo_window_short')
@@ -1531,13 +1685,14 @@ describe('ENG-891 (staging run 51373c39) — a window the painter left short is 
     expect(completed.qaSnapshot.reasonCodes).not.toContain('photo_window_short')
   })
 
-  it('still short after the repaint: the better of the two ships (never the repaint for being one), and a review note carries both heights', async () => {
-    // The repaint is WORSE (523 of 810 rows after 563): the first paint ships.
+  it('still short after the repaint and no photo under the copy (no OCR): the better of the two ships (never the repaint for being one), and a review note carries both heights', async () => {
+    // The repaint is WORSE (568 of 864 rows after 608): the first paint ships.
     setup({ profile: profileWithType(), noAsk: true })
+    mocks.recognize.mockRejectedValue(new Error('ocr down'))
     paintWith((key) => shortPaint(key, 600), (key) => shortPaint(key, 560))
     const worse = await render()
     expect(heightRepaints()).toHaveLength(1)
-    expect(worse.slides[0].photo_window).toMatchObject({ outcome: 'window', placed_boxes: [{ y1: 563 }], window_short: { measured_px: 563, target_px: 810 } })
+    expect(worse.slides[0].photo_window).toMatchObject({ outcome: 'window', placed_boxes: [{ y1: 608 }], window_short: { measured_px: 608, target_px: 864 } })
     vi.clearAllMocks()
     mocks.words.mockResolvedValue({ status: 'match', cutAtEdge: [] })
     mocks.createVariant.mockResolvedValue({ id: 'variant-w', status: 'rendering' })
@@ -1547,14 +1702,15 @@ describe('ENG-891 (staging run 51373c39) — a window the painter left short is 
     mocks.probe.mockResolvedValue({ status: 'unavailable', reason: 'not configured in this test' })
     mocks.figure.mockResolvedValue({ status: 'clear', confidence: 0.9 })
     mocks.download.mockImplementation(async (url: string) => (url === LOGO_URL ? { base64: LOGO.toString('base64'), mime: 'image/png' } : null))
-    // The repaint is BETTER (523, then 563): it ships, still short.
+    // The repaint is BETTER (568, then 608): it ships, still short.
     setup({ profile: profileWithType(), noAsk: true })
+    mocks.recognize.mockRejectedValue(new Error('ocr down'))
     paintWith((key) => shortPaint(key, 560), (key) => shortPaint(key, 600))
     const { slides, completed } = await render()
     expect(heightRepaints()).toHaveLength(1)
     const record = slides[0].photo_window as ShortRecord
     expect(record.outcome).toBe('window_height_repainted')
-    expect(record.window_short).toEqual({ measured_px: 563, target_px: 810, coverage: 0.695, short_edge: 'bottom' })
+    expect(record.window_short).toEqual({ measured_px: 608, target_px: 864, coverage: 0.704, short_edge: 'bottom' })
     expect(slides[0].reason_codes).toContain('photo_window_short')
     // A review note, never a publish hold.
     expect(completed.qaSnapshot.reasonCodes).toContain('photo_window_short')
@@ -1575,8 +1731,8 @@ describe('ENG-891 (staging run 51373c39) — a window the painter left short is 
     expect(heightRepaints()).toHaveLength(1)
     const record = slides[0].photo_window as ShortRecord
     expect(record.outcome).toBe('window')
-    expect(record.placed_boxes[0].y1).toBe(563)
-    expect(record.window_short).toMatchObject({ measured_px: 563, target_px: 810 })
+    expect(record.placed_boxes[0].y1).toBe(608)
+    expect(record.window_short).toMatchObject({ measured_px: 608, target_px: 864 })
     expect(slides[0].reason_codes).not.toContain('painted_text_mismatch')
   })
 
@@ -1621,52 +1777,54 @@ describe('ENG-891 (staging run 51373c39) — a window the painter left short is 
     png(1080, 1440, (_x, y) => (y >= top && y < bottom ? key : headlineBelow && y >= bottom + 20 && y < bottom + 140 ? [245, 245, 245] : [18, 18, 22]))
 
   it('review, round 2 — a window as tall as asked but shifted off its box loses to the repaint ON its box (the tie on height is no tie)', async () => {
-    // A spot in the middle: 0.1–0.7 of the slide, rows 135–945 (canvas 180–990).
+    // A spot in the middle: 0.1–0.7 of the slide, rows 144–1008.
     const profile = profileWithType()
     profile.referenceSequence[0].layout = { ...profile.referenceSequence[0].layout!, mediaBox: { x: 0, y: 0.1, width: 1, height: 0.6 }, photoSpots: [{ box: { x: 0, y: 0.1, width: 1, height: 0.6 }, overlayRoles: [] }] }
     setup({ profile, noAsk: true })
-    // First: rows 305–1115 (canvas 350–1160) — the right height, 0.79 of the box. Repaint: on it.
-    paintWith((key) => bandPaint(key, 350, 1160), (key) => bandPaint(key, 180, 990))
+    // First: rows 324–1188 — the right height, 0.79 of the box. Repaint: on it.
+    paintWith((key) => bandPaint(key, 324, 1188), (key) => bandPaint(key, 144, 1008))
     const { slides } = await render()
     expect(heightRepaints()).toHaveLength(1)
     const record = slides[0].photo_window as ShortRecord & { attempts: Array<{ attempt: string }> }
     expect(record.attempts.map((attempt) => attempt.attempt)).toEqual(['first', 'height_repaint'])
     expect(record.outcome).toBe('window_height_repainted')
-    expect(record.placed_boxes[0]).toMatchObject({ y0: 135, y1: 945 })
+    expect(record.placed_boxes[0]).toMatchObject({ y0: 144, y1: 1008 })
     expect(record.window_short).toBeUndefined()
     expect(slides[0].reason_codes).not.toContain('photo_window_short')
   })
 
   it('review, round 2 — a repaint that is no longer short beats a first paint closer to the height asked for', async () => {
     setup({ profile: profileWithType(), noAsk: true })
-    // Target rows 0–810. First: 150–960 (canvas 195–1005), height 1.0 of the target, 0.81 of its rows:
-    // short. Repaint: 0–728 (the run-on stops 12 rows above its headline), 0.9 of the rows: not short.
-    paintWith((key) => bandPaint(key, 195, 1005), (key) => bandPaint(key, 0, 765, true))
+    // Target rows 0–864. First: 164–1028, height 1.0 of the target, 0.81 of its rows: short.
+    // Repaint: 0–778 (the run-on stops 12 rows above its headline), 0.9 of the rows: not short.
+    paintWith((key) => bandPaint(key, 164, 1028), (key) => bandPaint(key, 0, 770, true))
     const { slides } = await render()
     const record = slides[0].photo_window as ShortRecord
     expect(record.outcome).toBe('window_height_repainted')
-    expect(record.placed_boxes[0]).toMatchObject({ y0: 0, y1: 728 })
+    expect(record.placed_boxes[0]).toMatchObject({ y0: 0, y1: 778 })
     expect(record.window_short).toBeUndefined()
   })
 
   it('review, round 2 — the reverse: a repaint as tall as asked but shifted down into the copy never replaces a closer fit', async () => {
     setup({ profile: profileWithType(), noAsk: true })
-    // First: 0–653 of 810 (0.81). Repaint: 190–1000 (canvas 235–1045), height 1.0 but 0.77 of the rows.
-    paintWith((key) => shortPaint(key, 685), (key) => bandPaint(key, 235, 1045))
+    mocks.recognize.mockRejectedValue(new Error('ocr down'))
+    // First: 0–693 of 864 (0.8). Repaint: 199–1063, height 1.0 but 0.77 of the rows.
+    paintWith((key) => shortPaint(key, 685), (key) => bandPaint(key, 199, 1063))
     const { slides } = await render()
     expect(heightRepaints()).toHaveLength(1)
     const record = slides[0].photo_window as ShortRecord
     expect(record.outcome).toBe('window')
-    expect(record.placed_boxes[0]).toMatchObject({ y0: 0, y1: 648 })
-    expect(record.window_short).toMatchObject({ measured_px: 648, target_px: 810, short_edge: 'bottom' })
+    expect(record.placed_boxes[0]).toMatchObject({ y0: 0, y1: 693 })
+    expect(record.window_short).toMatchObject({ measured_px: 693, target_px: 864, short_edge: 'bottom' })
   })
 
-  it('review, round 2 — a window the other-key repaint leaves short is flagged too, with no second repaint', async () => {
+  it('review, round 2 — a window the other-key repaint leaves short is flagged too (no photo under the copy without OCR), with no second repaint', async () => {
     setup({ profile: profileWithType(), noAsk: true })
+    mocks.recognize.mockRejectedValue(new Error('ocr down'))
     mocks.generate.mockImplementation(async (options: PaintOptions) => {
       const prompt = options.prompt(options.model)
       if (!prompt.includes('PHOTO WINDOW — HARD CONSTRAINT')) return { bytes: plainPaint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }
-      // The first key's paint forgets the window; the other key's is usable but short (523 of 810 rows).
+      // The first key's paint forgets the window; the other key's is usable but short (568 of 864 rows).
       const bytes = options.usageTag === PHOTO_WINDOW_REPAINT_USAGE_TAG ? await shortPaint(keyOf(prompt), 560) : plainPaint
       return { bytes, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }
     })
@@ -1674,9 +1832,65 @@ describe('ENG-891 (staging run 51373c39) — a window the painter left short is 
     expect(heightRepaints()).toHaveLength(0)
     const record = slides[0].photo_window as ShortRecord
     expect(record.outcome).toBe('window_repainted')
-    expect(record.window_short).toMatchObject({ measured_px: 523, target_px: 810, short_edge: 'bottom' })
+    expect(record.window_short).toMatchObject({ measured_px: 568, target_px: 864, short_edge: 'bottom' })
     expect(slides[0].reason_codes).toEqual(expect.arrayContaining(['photo_window_repainted', 'photo_window_gate_failed', 'photo_window_short']))
     expect(completed.qaSnapshot.reasonCodes).toContain('photo_window_short')
+  })
+
+  /** OCR's words for `shortPaint`'s headline band (canvas rows bottom+20 to bottom+140). */
+  const headlineWords = (bottom: number) => {
+    const words = ['Blue', 'Line', 'opens'].map((text, index) => ({ text, confidence: 95, bbox: { x0: 120 + index * 300, y0: bottom + 30, x1: 360 + index * 300, y1: bottom + 130 } }))
+    return { data: { blocks: [{ confidence: 90, paragraphs: [{ confidence: 90, text: '', bbox: { x0: 0, y0: 0, x1: 1080, y1: 1440 }, lines: [{ text: '', words }] }] }] } }
+  }
+  /** `shortPaint` with its headline set as words (white inside `headlineWords`' boxes), not one band. */
+  const shortWordsPaint = (key: [number, number, number], bottom: number) => {
+    const boxes = headlineWords(bottom).data.blocks[0].paragraphs[0].lines[0].words.map((word) => word.bbox)
+    return png(1080, 1440, (x, y) => (boxes.some((b) => x >= b.x0 + 4 && x < b.x1 - 4 && y >= b.y0 + 6 && y < b.y1 - 6) ? [250, 250, 250] : y < bottom ? key : [18, 18, 22]))
+  }
+
+  it('ENG-1506 — still short after the height repaint: the real photo goes under the copy over the whole spot, so no second picture fills the rest', async () => {
+    setup({ profile: profileWithType(), noAsk: true })
+    mocks.recognize.mockResolvedValue(headlineWords(600))
+    paintWith((key) => shortWordsPaint(key, 600), (key) => shortWordsPaint(key, 560))
+    const { slides, uploaded, completed } = await render()
+    expect(heightRepaints()).toHaveLength(1)
+    const record = slides[0].photo_window as ShortRecord & { full_bleed_trigger?: string }
+    expect(record.outcome).toBe('full_bleed_composite')
+    expect(record.full_bleed_trigger).toBe('short')
+    expect(record.attempts.map((attempt) => attempt.attempt)).toEqual(['first', 'height_repaint'])
+    // The whole box the window was asked for, past the 864 rows the short gate measures.
+    expect(record.placed_boxes[0]).toMatchObject({ y0: 0 })
+    expect(record.placed_boxes[0].y1).toBeGreaterThanOrEqual(864)
+    expect(record.window_short).toBeUndefined()
+    expect(slides[0].reason_codes).toEqual(expect.arrayContaining(['photo_window', 'photo_full_bleed_composite']))
+    expect(slides[0].reason_codes).not.toContain('photo_window_short')
+    expect(slides[0].reason_codes).not.toContain('photo_window_gate_failed')
+    expect(completed.qaSnapshot.reasonCodes).not.toContain('photo_window_short')
+    // Between the short window's foot (608) and the headline (620), the painter's panel is now photo…
+    expect(await pixel(uploaded(0)!, 540, 613)).not.toEqual([18, 18, 22])
+    // …and the headline is lifted back on top of it.
+    expect((await pixel(uploaded(0)!, 240, 680)).every((channel) => channel >= 230)).toBe(true)
+  })
+
+  it('ENG-1506 — a window the other-key repaint leaves short also gets the photo under the copy; the first paint\'s failed gate stays on the record', async () => {
+    setup({ profile: profileWithType(), noAsk: true })
+    mocks.recognize.mockResolvedValue(headlineWords(560))
+    mocks.generate.mockImplementation(async (options: PaintOptions) => {
+      const prompt = options.prompt(options.model)
+      if (!prompt.includes('PHOTO WINDOW — HARD CONSTRAINT')) return { bytes: plainPaint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }
+      const bytes = options.usageTag === PHOTO_WINDOW_REPAINT_USAGE_TAG ? await shortWordsPaint(keyOf(prompt), 560) : plainPaint
+      return { bytes, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }
+    })
+    const { slides } = await render()
+    const record = slides[0].photo_window as ShortRecord & { full_bleed_trigger?: string }
+    expect(record.outcome).toBe('full_bleed_composite')
+    expect(record.full_bleed_trigger).toBe('repaint_short')
+    // The whole box the window was asked for, past the 864 rows the short gate measures.
+    expect(record.placed_boxes[0]).toMatchObject({ y0: 0 })
+    expect(record.placed_boxes[0].y1).toBeGreaterThanOrEqual(864)
+    expect(record.window_short).toBeUndefined()
+    expect(slides[0].reason_codes).toEqual(expect.arrayContaining(['photo_window', 'photo_full_bleed_composite', 'photo_window_gate_failed']))
+    expect(slides[0].reason_codes).not.toContain('photo_window_short')
   })
 
   it('review, round 1 — no height repaint for a paint whose words were never read: the window is recorded short', async () => {
@@ -1688,7 +1902,7 @@ describe('ENG-891 (staging run 51373c39) — a window the painter left short is 
     const record = slides[0].photo_window as ShortRecord & { attempts: Array<{ attempt: string; skipped?: string }> }
     expect(record.attempts).toContainEqual({ attempt: 'height_repaint', skipped: 'words_unread' })
     expect(record.outcome).toBe('window')
-    expect(record.window_short).toMatchObject({ measured_px: 563, target_px: 810, short_edge: 'bottom' })
+    expect(record.window_short).toMatchObject({ measured_px: 608, target_px: 864, short_edge: 'bottom' })
     expect(slides[0].reason_codes).toContain('photo_window_short')
   })
 
@@ -1751,7 +1965,7 @@ describe('ENG-916 — a window slide whose style reference is not ready is retri
     const prompt = promptOf(first)
     expect(prompt).toContain('PHOTO SPOT — HARD CONSTRAINT')
     expect(prompt).not.toContain('PHOTO WINDOW — HARD CONSTRAINT')
-    expect(prompt).toContain('x 0 to 1080 px and y 0 to 855 px of your 1080 x 1440 canvas')
+    expect(prompt).toContain('x 0 to 1080 px and y 0 to 864 px of your 1080 x 1440 canvas')
     // No CONTENT reference: the photo is never handed to the painter to repaint.
     expect(optionsOf(first).referenceLabels).not.toContain('content')
     expect(slides[0].photo_window).toMatchObject({
@@ -1849,7 +2063,7 @@ describe('ENG-917 — "no illustrations" slides with no photo: unattended artwor
 
   it('the operator\'s artwork choice repaints ONLY slide 2; slide 1 keeps its image and record untouched', async () => {
     setup({ second: 'artwork', secondCodes: ['no_real_photo_artwork_chosen'] })
-    const storage = repaintClient({ id: SOURCE_VARIANT, image_urls: SOURCE_URLS, render_metadata: { slides: sourceRecords, deck_anchor: { enabled: true, used: true } } })
+    const storage = repaintClient({ id: SOURCE_VARIANT, image_urls: SOURCE_URLS, render_metadata: { width: 1080, height: 1440, slides: sourceRecords, deck_anchor: { enabled: true, used: true } } })
     const result = await renderAiReferenceCarouselForRun({
       runId: 'run-w', serviceClient: storage.client, expectedWorkspaceId: 'workspace-w', referenceMode: 'raw', deckAnchor: true,
       repaint: { sourceVariantId: SOURCE_VARIANT, positions: [2], artwork: true },
@@ -1882,7 +2096,7 @@ describe('ENG-917 — "no illustrations" slides with no photo: unattended artwor
   it('ENG-976 — slides ADDED: the deck with them in is rendered from the given copy; kept slides keep their images at their new places, only the new one is painted', async () => {
     setup({ second: 'artwork' })
     // The source render was the cover alone; slide 2 is added after it.
-    const storage = repaintClient({ id: SOURCE_VARIANT, image_urls: [SOURCE_URLS[0]], render_metadata: { slides: [sourceRecords[0]], deck_anchor: { used: true } } })
+    const storage = repaintClient({ id: SOURCE_VARIANT, image_urls: [SOURCE_URLS[0]], render_metadata: { width: 1080, height: 1440, slides: [sourceRecords[0]], deck_anchor: { used: true } } })
     const carouselCopy = { slides: [{ position: 1 }, { position: 2 }] }
     const result = await renderAiReferenceCarouselForRun({
       runId: 'run-w', serviceClient: storage.client, expectedWorkspaceId: 'workspace-w', referenceMode: 'raw',
@@ -1901,12 +2115,12 @@ describe('ENG-917 — "no illustrations" slides with no photo: unattended artwor
 
   it('ENG-976 — a source deck painted without an anchor gives its repaint none; a repaint of a repaint follows the anchor to its render', async () => {
     setup({ second: 'artwork' })
-    const unanchored = repaintClient({ id: SOURCE_VARIANT, image_urls: SOURCE_URLS, render_metadata: { slides: sourceRecords, deck_anchor: { enabled: true, used: false } } })
+    const unanchored = repaintClient({ id: SOURCE_VARIANT, image_urls: SOURCE_URLS, render_metadata: { width: 1080, height: 1440, slides: sourceRecords, deck_anchor: { enabled: true, used: false } } })
     await renderAiReferenceCarouselForRun({ runId: 'run-w', serviceClient: unanchored.client, expectedWorkspaceId: 'workspace-w', referenceMode: 'raw', repaint: { sourceVariantId: SOURCE_VARIANT, positions: [2], artwork: false } })
     for (const call of mocks.generate.mock.calls) expect(optionsOf(call).referenceImageUrls.some((url: string) => url.includes('deck-anchor'))).toBe(false)
     mocks.generate.mockClear()
     const ORIGINAL = '90000000-0000-4000-8000-000000000001'
-    const repainted = repaintClient({ id: SOURCE_VARIANT, image_urls: SOURCE_URLS, render_metadata: { slides: sourceRecords, deck_anchor: { enabled: true, used: true, kept_cover: { variant_id: ORIGINAL } } } })
+    const repainted = repaintClient({ id: SOURCE_VARIANT, image_urls: SOURCE_URLS, render_metadata: { width: 1080, height: 1440, slides: sourceRecords, deck_anchor: { enabled: true, used: true, kept_cover: { variant_id: ORIGINAL } } } })
     await renderAiReferenceCarouselForRun({ runId: 'run-w', serviceClient: repainted.client, expectedWorkspaceId: 'workspace-w', referenceMode: 'raw', repaint: { sourceVariantId: SOURCE_VARIANT, positions: [2], artwork: false } })
     for (const call of mocks.generate.mock.calls) expect(optionsOf(call).referenceImageUrls).toContain(`https://storage.example/CarouselVariants/run-w/${ORIGINAL}/references/deck-anchor.png`)
     const completed = mocks.completeVariant.mock.calls.at(-1)![0] as { renderMetadata: Record<string, unknown> }
@@ -1916,8 +2130,8 @@ describe('ENG-917 — "no illustrations" slides with no photo: unattended artwor
   it('review round 2 — an anchor file that is not there, or a targeted edit\'s inherited anchor, is no anchor', async () => {
     setup({ second: 'artwork' })
     for (const row of [
-      { id: MISSING_ANCHOR_VARIANT, image_urls: SOURCE_URLS, render_metadata: { slides: sourceRecords, deck_anchor: { used: true } } },
-      { id: SOURCE_VARIANT, image_urls: SOURCE_URLS, render_metadata: { slides: sourceRecords, deck_anchor: { used: true }, renderer: 'seedream_targeted_edit', parent_variant_id: 'p' } },
+      { id: MISSING_ANCHOR_VARIANT, image_urls: SOURCE_URLS, render_metadata: { width: 1080, height: 1440, slides: sourceRecords, deck_anchor: { used: true } } },
+      { id: SOURCE_VARIANT, image_urls: SOURCE_URLS, render_metadata: { width: 1080, height: 1440, slides: sourceRecords, deck_anchor: { used: true }, renderer: 'seedream_targeted_edit', parent_variant_id: 'p' } },
     ]) {
       mocks.generate.mockClear()
       const storage = repaintClient(row)
@@ -1931,14 +2145,14 @@ describe('ENG-917 — "no illustrations" slides with no photo: unattended artwor
 
   it('ENG-453 — a redone slide that was artwork on a "no illustrations" deck is painted as artwork again', async () => {
     setup({ second: 'artwork' })
-    const storage = repaintClient({ id: SOURCE_VARIANT, image_urls: SOURCE_URLS, render_metadata: { slides: sourceRecords } })
+    const storage = repaintClient({ id: SOURCE_VARIANT, image_urls: SOURCE_URLS, render_metadata: { width: 1080, height: 1440, slides: sourceRecords } })
     await renderAiReferenceCarouselForRun({ runId: 'run-w', serviceClient: storage.client, expectedWorkspaceId: 'workspace-w', referenceMode: 'raw', repaint: { sourceVariantId: SOURCE_VARIANT, positions: [2], artwork: false, artworkPositions: [2] } })
     expect(mocks.loadContext.mock.calls[0][3]).toMatchObject({ noPhotoArtwork: { by: 'operator', positions: [2] } })
   })
 
   it('ENG-976 — a kept slide that moves takes its image and record to its new place, saying where it came from', async () => {
     setup({ second: 'artwork' })
-    const storage = repaintClient({ id: SOURCE_VARIANT, image_urls: SOURCE_URLS, render_metadata: { slides: sourceRecords, layout_metrics: [{ position: 2, backgroundUrl: 'https://storage.example/bg-2.png' }] } })
+    const storage = repaintClient({ id: SOURCE_VARIANT, image_urls: SOURCE_URLS, render_metadata: { width: 1080, height: 1440, slides: sourceRecords, layout_metrics: [{ position: 2, backgroundUrl: 'https://storage.example/bg-2.png' }] } })
     const result = await renderAiReferenceCarouselForRun({
       runId: 'run-w', serviceClient: storage.client, expectedWorkspaceId: 'workspace-w', referenceMode: 'raw',
       repaint: { sourceVariantId: SOURCE_VARIANT, positions: [2], artwork: false, added: { carouselCopy: { slides: [] }, keptFrom: [2, null] } },
@@ -1953,7 +2167,7 @@ describe('ENG-917 — "no illustrations" slides with no photo: unattended artwor
     setup({ second: 'artwork' })
     for (const keptFrom of [[1, 1], [3, null], [1, 2]] as Array<Array<number | null>>) {
       mocks.createVariant.mockClear()
-      const storage = repaintClient({ id: SOURCE_VARIANT, image_urls: SOURCE_URLS, render_metadata: { slides: sourceRecords } })
+      const storage = repaintClient({ id: SOURCE_VARIANT, image_urls: SOURCE_URLS, render_metadata: { width: 1080, height: 1440, slides: sourceRecords } })
       const result = await renderAiReferenceCarouselForRun({
         runId: 'run-w', serviceClient: storage.client, expectedWorkspaceId: 'workspace-w', referenceMode: 'raw',
         repaint: { sourceVariantId: SOURCE_VARIANT, positions: [2], artwork: false, added: { carouselCopy: { slides: [] }, keptFrom } },
@@ -1970,7 +2184,7 @@ describe('ENG-917 — "no illustrations" slides with no photo: unattended artwor
       { ...sourceRecords[0], photo_desk: { outcome: 'placed', image_url: 'https://cdn.example/cover.jpg' } },
       { ...sourceRecords[1], photo_desk: { outcome: 'placed', image_url: 'https://cdn.example/second.jpg' } },
     ]
-    const storage = repaintClient({ id: SOURCE_VARIANT, image_urls: SOURCE_URLS, render_metadata: { slides: records } })
+    const storage = repaintClient({ id: SOURCE_VARIANT, image_urls: SOURCE_URLS, render_metadata: { width: 1080, height: 1440, slides: records } })
     await renderAiReferenceCarouselForRun({
       runId: 'run-w', serviceClient: storage.client, expectedWorkspaceId: 'workspace-w', referenceMode: 'raw',
       repaint: { sourceVariantId: SOURCE_VARIANT, positions: [2], artwork: false, avoidRedonePhotos: true },
@@ -1987,12 +2201,26 @@ describe('ENG-917 — "no illustrations" slides with no photo: unattended artwor
 
   it('a source render that is missing, or missing a slide, repaints nothing and spends nothing', async () => {
     setup({ second: 'artwork' })
-    for (const row of [null, { id: SOURCE_VARIANT, image_urls: [SOURCE_URLS[0], ''], render_metadata: { slides: sourceRecords } }]) {
+    for (const row of [null, { id: SOURCE_VARIANT, image_urls: [SOURCE_URLS[0], ''], render_metadata: { width: 1080, height: 1440, slides: sourceRecords } }]) {
       mocks.loadContext.mockClear()
       mocks.createVariant.mockClear()
       const storage = repaintClient(row)
       const result = await renderAiReferenceCarouselForRun({ runId: 'run-w', serviceClient: storage.client, expectedWorkspaceId: 'workspace-w', referenceMode: 'raw', repaint: { sourceVariantId: SOURCE_VARIANT, positions: [2], artwork: true } })
       expect(result.ok).toBe(false)
+      expect(mocks.loadContext).not.toHaveBeenCalled()
+      expect(mocks.createVariant).not.toHaveBeenCalled()
+    }
+    expect(mocks.generate).not.toHaveBeenCalled()
+  })
+
+  it('ENG-1591 — a deck painted 4:5 before the 3:4 switch (or with no size saved) repaints nothing and spends nothing', async () => {
+    setup({ second: 'artwork' })
+    for (const size of [{ width: 1080, height: 1350 }, {}]) {
+      mocks.loadContext.mockClear()
+      mocks.createVariant.mockClear()
+      const storage = repaintClient({ id: SOURCE_VARIANT, image_urls: SOURCE_URLS, render_metadata: { ...size, slides: sourceRecords } })
+      const result = await renderAiReferenceCarouselForRun({ runId: 'run-w', serviceClient: storage.client, expectedWorkspaceId: 'workspace-w', referenceMode: 'raw', repaint: { sourceVariantId: SOURCE_VARIANT, positions: [2], artwork: false } })
+      expect(result).toMatchObject({ ok: false, error: expect.stringContaining('old 4:5 shape') })
       expect(mocks.loadContext).not.toHaveBeenCalled()
       expect(mocks.createVariant).not.toHaveBeenCalled()
     }

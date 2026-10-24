@@ -6,8 +6,10 @@ import {
   finishChatPhotoUpload,
   prepareChatPhotoUpload,
   readRequestToken,
+  readUploadToken,
 } from '@/lib/mcp/chat-photo'
 import { chatPhotoExpiredPage, chatPhotoUploadPage } from '@/lib/mcp/chat-photo-page'
+import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
 export const dynamic = 'force-dynamic'
 
@@ -59,6 +61,8 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   if (prepare.success) {
     const drop = readRequestToken(prepare.data.token, key)
     if (!drop) return json({ message: PHOTO_EXPIRED_ERROR }, 401)
+    const denied = await forbidExternalUser(drop.publisherId)
+    if (denied) return denied
     const ready = await prepareChatPhotoUpload(drop.publisherId, {
       contentType: prepare.data.contentType,
       fileSize: prepare.data.fileSize,
@@ -69,7 +73,11 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   }
   const finish = finishBody.safeParse(body)
   if (!finish.success) return json({ message: PHOTO_SAVE_ERROR }, 400)
-  const saved = await finishChatPhotoUpload(null, finish.data.token)
+  const upload = readUploadToken(finish.data.token, key)
+  if (!upload) return json({ message: PHOTO_EXPIRED_ERROR }, 400)
+  const denied = await forbidExternalUser(upload.publisherId)
+  if (denied) return denied
+  const saved = await finishChatPhotoUpload(upload.publisherId, finish.data.token)
   if (!saved.ok) return json({ message: saved.message }, 400)
   return json({ saved: true }, 200)
 }

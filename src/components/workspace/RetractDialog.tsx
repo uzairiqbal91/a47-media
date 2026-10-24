@@ -83,7 +83,7 @@ export function RetractDialog({ open, onOpenChange, onConfirm }: RetractDialogPr
           value={reason}
           onChange={(e) => setReason(e.target.value)}
           placeholder="Required — the audit trail keeps this reason."
-          className="h-24 w-full resize-none rounded-lg border border-black/10 p-3 font-sans text-[13px] outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
+          className="h-24 w-full resize-none rounded-lg border border-border p-3 font-sans text-[13px] outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
           autoFocus={!isPhone}
         />
       </div>
@@ -128,9 +128,9 @@ export function RetractDialog({ open, onOpenChange, onConfirm }: RetractDialogPr
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[480px]">
+      <DialogContent className="theme-creator theme-a47 sm:max-w-[480px]">
         <DialogHeader>
-          <DialogTitle className="font-display text-lg">Retract this piece</DialogTitle>
+          <DialogTitle className="text-lg">Retract this piece</DialogTitle>
           <DialogDescription className="text-[13px]">
             A reason is required. Some platforms must be taken down by hand.
           </DialogDescription>

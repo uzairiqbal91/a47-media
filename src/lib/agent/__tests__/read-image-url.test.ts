@@ -239,11 +239,9 @@ describe('refusals — no spend, no store', () => {
     resolveSocialMock.mockResolvedValueOnce(null)
     const prev = {
       APIFY_TOKEN: process.env.APIFY_TOKEN,
-      APIFY_API_KEY: process.env.APIFY_API_KEY,
       MONID_API_KEY: process.env.MONID_API_KEY,
     }
     delete process.env.APIFY_TOKEN
-    delete process.env.APIFY_API_KEY
     delete process.env.MONID_API_KEY
     try {
       const res = await executeAgentTool(

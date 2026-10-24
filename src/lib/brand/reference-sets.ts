@@ -17,7 +17,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
  * "not found", never a cross-tenant write.
  */
 
-export type ReferenceSetOrigin = 'upload' | 'instagram_post' | 'instagram_carousel'
+export type ReferenceSetOrigin = 'upload' | 'instagram_post' | 'instagram_carousel' | 'generated'
 export type ReferenceSetItemRole = 'cover' | 'closing'
 
 export interface ReferenceSetItem {

@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
+import { readVariantCanvas } from '@/lib/content/variant-canvas'
 import { loadHtmlCarouselContext } from './render-html-carousel'
 import {
   patchCarouselRenderVariantMetadata,
@@ -424,7 +425,7 @@ export async function prepareCarouselEditableExport(params: {
     variant.runId,
     params.client,
     variant.clientWorkspaceId,
-    { assetResolution: 'stored_only', semanticAssignmentSource: variant.renderMetadata },
+    { assetResolution: 'stored_only', semanticAssignmentSource: variant.renderMetadata, canvasHeight: readVariantCanvas(variant.renderMetadata).height },
   )
   if (!context || context.input.contentOutputId !== variant.contentOutputId) {
     throw new Error('Carousel export context is unavailable')

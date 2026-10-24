@@ -69,7 +69,7 @@ export async function GET(request: NextRequest) {
   if (embeddable.length > 0) {
     try {
       const inputs = embeddable.map((a) => embedInput(a.title, a.summary))
-      const vectors = await generateEmbeddings(inputs)
+      const vectors = await generateEmbeddings(inputs, 'embed.feed-articles')
 
       for (let i = 0; i < embeddable.length; i++) {
         const vector = vectors[i]

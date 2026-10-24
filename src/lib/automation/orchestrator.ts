@@ -43,6 +43,7 @@ import {
 import { accessibleArticleFilter, articleNotFoundGuidance, unsourcedArticleGuidance } from '@/lib/agent/article-id-rescue'
 import { articleHasSources } from '@/lib/content/sources'
 import { OPERATOR_COPY_SOURCE_TYPE } from '@/lib/content/content-class'
+import { isClientIdeaArticle, ownCopyRowAllowsModality, readOwnCopyArticle } from '@/lib/content/own-copy'
 import { prefetchCarouselSourcePhotosForRun } from '@/lib/content/source-photo-prefetch'
 import { loadOperatorBrief, type OperatorBriefLoaded } from '@/lib/content/operator-brief'
 
@@ -123,6 +124,12 @@ export interface PrepareRunInput {
    * operator's words before the run exists). Supplied, it is used as read; absent, it is loaded here.
    */
   operatorBrief?: OperatorBriefLoaded
+  /**
+   * ENG-1528 — the shelf idea THIS request was decided from (`decideClientIdea`, which re-checks who may
+   * use the shelf). A client-idea row prepares only for its own idea: a carried or pasted id never
+   * turns another request into a piece written from the client's idea.
+   */
+  clientIdeaItemId?: string
 }
 
 export interface RunGenerationContext {
@@ -484,6 +491,12 @@ export function createDefaultContentPipelineOperations(): ContentPipelineOperati
 export const OWN_COPY_CAROUSEL_ONLY = 'Not generated. That article is the operator\'s own copy, which is made into a carousel '
   + 'only. For another format, research the topic (research_topic) and generate from that article; to use their '
   + 'copy, make the carousel.'
+/** ENG-1528 — the refusal for a client-idea row reached without its idea (a carried or pasted id). */
+export const CLIENT_IDEA_NEEDS_ITS_ID = 'Not generated. That article is a client idea from the knowledge shelf. To write from '
+  + 'that idea, call again with its idea_id; for any other topic, research it (research_topic) and generate from that article.'
+/** ENG-1528 — the refusal for any format but a script or an article on a client-idea row. */
+export const CLIENT_IDEA_TEXT_ONLY = 'Not generated. That article is a client idea from the knowledge shelf, which is made into '
+  + 'a script or an article (modality "text") only for now. Ask for that, or write the piece from the idea in your own words.'
 
 export async function prepareRun(
   input: PrepareRunInput,
@@ -596,8 +609,9 @@ export async function prepareRun(
     // this branch, so no non-agent surface changes.
     const { data: existingArticle, error: articleError } = await client
       .from('news')
-      // ENG-298 R7: `sources, source_type` join the projection for the sourced-ness refusal below.
-      .select('news_id, title, summary, search_keyword, research_posture, sources, source_type')
+      // ENG-298 R7: `sources, source_type` join the projection for the sourced-ness refusal below;
+      // ENG-1528: `article_detail_json` for an own-copy row's origin (a client idea or the operator's draft).
+      .select('news_id, title, summary, search_keyword, research_posture, sources, source_type, article_detail_json')
       .eq('news_id', articleNewsId)
       .or(accessibleArticleFilter(publisherId))
       .single()
@@ -626,8 +640,16 @@ export async function prepareRun(
     // ENG-893 review round 3, finding 9 — an own-copy grounding row is the operator's DRAFT, made into a
     // carousel only. Any other piece that reaches it (the conversation carry, a pasted id) would be
     // written from their draft as if it were a researched article. Both producers prepare through here.
-    if (existingArticle.source_type === OPERATOR_COPY_SOURCE_TYPE && formatIntent?.modality !== 'carousel') {
-      throw new Error(OWN_COPY_CAROUSEL_ONLY)
+    // ENG-1528 — a client idea row (its origin is on the row, server-written) is made into a script or an
+    // article only; its pipeline check holds every such piece for a person.
+    if (existingArticle.source_type === OPERATOR_COPY_SOURCE_TYPE) {
+      const ownCopy = readOwnCopyArticle(existingArticle)
+      if (!ownCopy || !ownCopyRowAllowsModality(ownCopy, formatIntent?.modality)) {
+        throw new Error(ownCopy && isClientIdeaArticle(ownCopy) ? CLIENT_IDEA_TEXT_ONLY : OWN_COPY_CAROUSEL_ONLY)
+      }
+      if (isClientIdeaArticle(ownCopy) && input.clientIdeaItemId !== ownCopy.origin?.item_id) {
+        throw new Error(CLIENT_IDEA_NEEDS_ITS_ID)
+      }
     }
     article = existingArticle
   } else if (selectionCriteria) {

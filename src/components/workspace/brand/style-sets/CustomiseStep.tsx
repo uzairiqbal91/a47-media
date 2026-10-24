@@ -1,0 +1,150 @@
+'use client'
+
+import { useEffect, useState } from 'react'
+import { Loader2 } from 'lucide-react'
+import { cn } from '@/lib/utils'
+import type { StyleVariationLetter } from '@/lib/brand/style-generations'
+import type { StyleRound, StyleRoundVariation } from '@/lib/brand/style-set-generator'
+import { failedSetLine, isChargeUnderReview, readyCount, slideWordWarning, styleRoundEtaLabel } from '@/lib/brand/style-set-generator'
+
+/**
+ * ENG-1544 step 3 — Customise, round 2 (Fish, 23 Oct): five named sets in a row, no letters and no
+ * "closest to your example" axis. Tap a cover and that set opens large below with its four slides
+ * and Pick. Covers fill in as each set finishes; a painting set shows which slide it is on; a failed
+ * set says why and, when its charge is settled either way and the round is still open, offers to try
+ * again in its own place.
+ */
+export function CustomiseStep({
+  round,
+  busyLetters,
+  onRetry,
+  onPick,
+}: {
+  round: StyleRound
+  busyLetters: ReadonlySet<StyleVariationLetter>
+  onRetry: (letter: StyleVariationLetter) => void
+  onPick: (variation: StyleRoundVariation) => void
+}) {
+  const ready = readyCount(round)
+  const total = round.variations.length
+  const firstReady = round.variations.find((v) => v.status === 'ready')?.letter ?? null
+  const [selected, setSelected] = useState<StyleVariationLetter | null>(firstReady)
+  const [touched, setTouched] = useState(false)
+  useEffect(() => {
+    if (!touched && firstReady && selected === null) setSelected(firstReady)
+  }, [firstReady, selected, touched])
+  const chosen = round.variations.find((v) => v.letter === selected) ?? null
+
+  return (
+    <div className="mx-auto flex w-full max-w-[1060px] flex-col gap-5" data-testid="style-set-customise">
+      <div role="status" className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <h2 className="font-sans text-base font-semibold text-foreground">Pick the set that feels most like you</h2>
+        <span className="flex-1" />
+        <span className="block h-1.5 w-[120px] overflow-hidden rounded-full bg-border" aria-hidden="true">
+          <span className="block h-full bg-foreground transition-[width]" style={{ width: `${(ready / total) * 100}%` }} />
+        </span>
+        <span className="font-sans text-sm font-medium text-foreground">{ready} of {total} ready</span>
+        {round.stage === 'painting' && round.eta && <span className="font-sans text-sm text-muted-foreground">{styleRoundEtaLabel(round.eta.secondsLeft)} · you can leave this page</span>}
+      </div>
+
+      <div role="radiogroup" aria-label="Sets" className="grid grid-cols-5 gap-4">
+        {round.variations.map((variation) => {
+          const cover = variation.slides[0]?.url ?? null
+          const isSelected = variation.letter === selected
+          const failed = variation.status === 'failed'
+          return (
+            <div key={variation.letter} className="flex flex-col gap-2" data-testid={`set-${variation.letter}`} data-status={variation.status}>
+              {failed ? (
+                <span className="flex aspect-[3/4] w-full flex-col items-center justify-center gap-2.5 rounded-md border border-border bg-card p-3 text-center">
+                  <span className="font-sans text-sm leading-snug text-muted-foreground" data-testid={`set-${variation.letter}-reason`}>{failedSetLine(variation)}</span>
+                  {variation.error && isChargeUnderReview(variation) && (
+                    <span className="font-sans text-xs leading-snug text-muted-foreground">The A47 team is checking this set’s charge.</span>
+                  )}
+                  {round.status !== 'failed' && !isChargeUnderReview(variation) && (
+                    <button
+                      type="button"
+                      onClick={() => onRetry(variation.letter)}
+                      disabled={busyLetters.has(variation.letter)}
+                      className="inline-flex h-[34px] items-center gap-1.5 rounded-md border border-border bg-card px-3 font-sans text-sm font-medium text-foreground hover:border-foreground disabled:opacity-50"
+                    >
+                      {busyLetters.has(variation.letter) && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+                      Try again
+                    </button>
+                  )}
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={isSelected}
+                  aria-label={variation.name}
+                  disabled={!cover}
+                  onClick={() => { setSelected(variation.letter); setTouched(true) }}
+                  className={cn('relative block aspect-[3/4] w-full overflow-hidden rounded-md border border-border bg-muted text-left', isSelected && 'outline outline-2 outline-offset-2 outline-primary', cover && !isSelected && 'hover:outline hover:outline-2 hover:outline-offset-2 hover:outline-border')}
+                >
+                  {cover ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={cover} alt="" className="h-full w-full object-cover" />
+                  ) : (
+                    <span className="flex h-full w-full items-center justify-center font-sans text-sm text-muted-foreground">{variation.status === 'painting' ? 'Painting the cover' : 'Waiting'}</span>
+                  )}
+                  {variation.status === 'painting' && (
+                    <span className="absolute inset-x-0 bottom-0 flex flex-col gap-1.5 bg-card/95 px-2.5 py-2 font-sans text-xs font-medium text-foreground">
+                      Painting slide {Math.min(variation.progress.done + 1, variation.progress.total)} of {variation.progress.total}
+                      <span className="block h-[3px] overflow-hidden rounded-full bg-border"><span className="block h-full bg-foreground" style={{ width: `${(variation.progress.done / variation.progress.total) * 100}%` }} /></span>
+                    </span>
+                  )}
+                </button>
+              )}
+              <span className={cn('font-sans text-sm font-semibold', failed ? 'text-muted-foreground' : isSelected ? 'text-primary' : 'text-foreground')}>{variation.name}</span>
+            </div>
+          )
+        })}
+      </div>
+
+      {chosen ? (
+        <section className="flex flex-col gap-4 rounded-lg border border-border bg-card p-6" data-testid="customise-deck">
+          <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
+            <div className="flex max-w-[620px] flex-col gap-1">
+              <h3 className="font-sans text-lg font-semibold text-foreground">{chosen.name}</h3>
+              <span className="font-sans text-sm text-muted-foreground">{chosen.fonts.heading} · {chosen.fonts.body}</span>
+              <p className="mt-1.5 font-sans text-sm leading-relaxed text-muted-foreground">{chosen.description}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onPick(chosen)}
+              disabled={chosen.status !== 'ready'}
+              className="inline-flex h-11 items-center rounded-md bg-primary px-5 font-sans text-sm font-semibold text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+              data-testid="customise-pick"
+            >
+              Pick {chosen.name}
+            </button>
+          </div>
+          <div className="grid grid-cols-4 gap-3">
+            {chosen.slides.map((slide) => (
+              // Keyed by set and slide: a shared key kept the last set's picture up until the new one loaded.
+              <figure key={`${chosen.letter}-${slide.label}`} className="m-0 flex flex-col gap-1.5">
+                {slide.url ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={slide.url} alt={`${chosen.name}, ${slide.label} slide`} className="aspect-[3/4] w-full rounded-md border border-border object-cover" />
+                ) : (
+                  <span className="flex aspect-[3/4] w-full items-center justify-center rounded-md border border-dashed border-border bg-muted/40 font-sans text-xs text-muted-foreground">Painting</span>
+                )}
+                <figcaption className="font-sans text-xs text-muted-foreground">{slide.label}</figcaption>
+                {slideWordWarning(slide) && (
+                  <span className="font-sans text-xs text-destructive" data-testid="slide-word-warning">{slideWordWarning(slide)}</span>
+                )}
+              </figure>
+            ))}
+          </div>
+          {round.story && <p className="font-sans text-sm text-muted-foreground">Every set shows the same recent story, {round.story.title}, so you judge the set, not one cover.</p>}
+        </section>
+      ) : (
+        <section className="flex items-center gap-2 rounded-lg border border-border bg-card p-6 font-sans text-sm text-muted-foreground" role="status">
+          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+          The first set opens here as soon as it is painted.
+        </section>
+      )}
+    </div>
+  )
+}

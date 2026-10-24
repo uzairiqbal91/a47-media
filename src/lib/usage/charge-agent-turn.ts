@@ -3,8 +3,8 @@
  * its exact OpenRouter cost × 2.25, to whoever pays for the workspace. Once per turn: the dedupe
  * key is the task id, so a retried workflow step cannot charge twice.
  *
- * Only the model loop's own calls are summed (`ai_call_usage` rows tagged `agent.*` for the task
- * with no run id). Tools and pieces made inside the turn are charged at their own prices.
+ * Only the model loop's own calls are summed (`ai_call_usage` rows with the loop's tag for the task
+ * and no run id). Tools and pieces made inside the turn are charged at their own prices.
  * The work already happened, so an out-of-usage client does not block anything here: A47 pays and
  * it is recorded (`client_out_of_usage`); the NEXT message is the one that asks first.
  *
@@ -26,6 +26,14 @@ export interface ChargeAgentTurnInput {
   executionProfile: string
 }
 
+/**
+ * The model loop's own tags (`meterTagFor`: `agent.<trigger type>`, or `agent.preview`). Named
+ * exactly, not `agent.%`: since ENG-1609 a tool's internal calls (a trend scan's `agent.scan-trending`,
+ * a read) carry the turn's task id from the ambient cost scope, and they are already charged at the
+ * tool's own price — a prefix match would bill them a second time.
+ */
+export const AGENT_LOOP_TAGS = ['agent.chat', 'agent.automation', 'agent.cron', 'agent.preview'] as const
+
 /** `ai_call_usage` inserts are fire-and-forget with a 5 s timeout; wait them out before summing. */
 export const TURN_USAGE_SETTLE_MS = 6_000
 
@@ -37,7 +45,7 @@ export async function sumTurnModelCostUsd(service: SupabaseClient, taskId: strin
       .from('ai_call_usage')
       .select('cost_usd')
       .eq('task_id', taskId)
-      .like('tag', 'agent.%')
+      .in('tag', [...AGENT_LOOP_TAGS])
       .is('run_id', null)
       .range(from, from + pageSize - 1)
     if (error) throw new Error(`Could not read the turn's model cost: ${error.message}`)
