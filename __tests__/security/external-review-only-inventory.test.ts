@@ -112,6 +112,8 @@ const MACHINE: Record<string, string> = {
   'api/cron/editorial-reels/route.ts': 'internal cron hand-off (CRON_SECRET)',
   // PR 1518 — the showcase logo burn worker; CRON_SECRET bearer only, no user session.
   'api/internal/showcase-logo/route.ts': 'internal worker hand-off (CRON_SECRET)',
+  // ENG-1249 — Reframe's AI fill webhook; refused without fal's signature, then only a status read.
+  'api/webhook/fal-reframe/route.ts': 'provider webhook (fal signature; only triggers a status read)',
   // ENG-947 — OAuth protocol calls from Claude/ChatGPT. No newsroom session to gate.
   // Consent (human click) and API-key revoke are gated; these two are not a user.
   'oauth/mcp/register/route.ts': 'public dynamic client registration; redirect URIs are allowlisted in code',
@@ -125,6 +127,10 @@ const SERVER_ACTIONS_EXEMPT: Record<string, string> = {
   '(site)/about-us/actions.ts': 'public About us closing box (ENG-1300): emails the team, honeypot + per-IP limit, no database write',
   'mission-control/demo/actions.ts': 'Mission Control demo popup: a signed-in user writes their own publishers row (RLS)',
   'dashboard/showcase-review/actions.ts': 'staff and named showcase reviewers; a signed-in creator may open a published card in Power Studio',
+  // ENG-1242 — owner-only: isOwner (confirmed owner email) redirects everyone else, externals included.
+  'mission-control/(staff)/spend/actions.ts': 'owner-only spend limits (isOwner on every call)',
+  // ENG-1412 — observe-only tags and play links; canOpenAbuseWatch is rechecked on every call.
+  'mission-control/abuse-watch/actions.ts': 'Abuse watch reviewers only (canOpenAbuseWatch on every call); tags block nothing',
 }
 
 const MUTATING_EXPORT =
