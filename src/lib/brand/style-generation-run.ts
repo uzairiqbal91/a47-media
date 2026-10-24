@@ -623,13 +623,15 @@ export async function paintOneVariation(service: SupabaseClient, job: StyleGener
         })
         sawBytes = true
         let png = await fitPaintedToCarousel(image.bytes)
+        // Read the words before the logo goes on: the check judges what the painter drew, and a
+        // lettered logo file (ENG-1648, "ATP") is ours, not a stray word.
+        const words = await wordCheck(png, line, allowed, attribution)
         let logo: StyleSlideCheck['logo'] = 'missing'
         if (logoBytes) {
           const laid = await layLogoOnPaintedSlide({ painted: png, logo: logoBytes, placement: brand.logoPlacement })
           png = laid.png
           logo = 'laid'
         }
-        const words = await wordCheck(png, line, allowed, attribution)
         const zones = spec.roles[index]?.zones.map((zone) => zone.box) ?? []
         const layout = checkPlannedBoxes(zones, plan.logoBox)
         const assetId = await storePaintedPng(service, round, slide.path, png)
