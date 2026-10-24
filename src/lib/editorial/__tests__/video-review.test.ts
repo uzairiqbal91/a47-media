@@ -167,6 +167,24 @@ describe('videoChangeProblem', () => {
   })
 })
 
+describe('ENG-1625 — the line under the headline', () => {
+  const reel = { source_seconds: 60, headline: 'Old.', window_start: 10, window_end: 34, context_line: 'Kept line.' }
+  it('a new line, or taking it off, is fine; too long, unchanged, nothing to take off, or no headline is refused', () => {
+    expect(videoChangeProblem({ kind: 'context', context: 'A new line.' }, reel)).toBeNull()
+    expect(videoChangeProblem({ kind: 'context', context: '  ' }, reel)).toBeNull()
+    expect(videoChangeProblem({ kind: 'context', context: 'x'.repeat(81) }, reel)).toMatch(/80 characters/)
+    expect(videoChangeProblem({ kind: 'context', context: ' Kept line. ' }, reel)).toMatch(/already has/)
+    expect(videoChangeProblem({ kind: 'context', context: '' }, { ...reel, context_line: null })).toMatch(/no line to take off/)
+    expect(videoChangeProblem({ kind: 'context', context: 'A line.' }, { ...reel, headline: null })).toMatch(/no headline on it/)
+    // Review: refused before the approval goes or a render is paid for.
+    expect(videoChangeProblem({ kind: 'context', context: 'A line.' }, { ...reel, headline_note: 'No headline: faces fill every spot.' })).toMatch(/no headline on it/)
+    expect(videoChangeProblem({ kind: 'context', context: 'A line.' }, { ...reel, kit_ref: 'preset:bold' })).toMatch(/headline only/)
+    expect(videoChangeProblem({ kind: 'context', context: '🔥🔥' }, reel)).toMatch(/emoji/)
+    // Taking a line off is fine even where a new one could not go.
+    expect(videoChangeProblem({ kind: 'context', context: '' }, { ...reel, kit_ref: 'preset:bold' })).toBeNull()
+  })
+})
+
 describe('ENG-1175 — a style change', () => {
   const reel = { source_seconds: 40, headline: 'h', window_start: 0, window_end: 20, style_id: null, template: 'headline_top', source_video_url: 'https://cdn/src.mp4' }
   it('the style it already has is refused; another is fine; a reel with no kept clip cannot change', () => {

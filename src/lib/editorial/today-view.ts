@@ -180,6 +180,9 @@ export interface TodayReel {
   headlineNote: string | null
   /** True when the headline is burned into the video; false when it was left off (the note says why). */
   headlineOnVideo: boolean
+  /** ENG-1625 — the line of context under the headline (null = none), and whether it went on the video. */
+  contextLine?: string | null
+  contextOnVideo?: boolean
   account: string
   platform: 'instagram' | 'tiktok' | 'x' | 'youtube'
   sourcePostUrl: string
@@ -187,7 +190,7 @@ export interface TodayReel {
   windowStart: number | null
   windowEnd: number | null
   /** A change is waiting or being made; the video shown is the previous one. */
-  changing: 'headline' | 'trim' | 'swap' | 'style' | null
+  changing: 'headline' | 'context' | 'trim' | 'swap' | 'style' | null
   changeError: string | null
   version: number
   /** ENG-1175 — the style it was made in (`builtin:<template>` or a learned style's id) and its name. */
@@ -267,7 +270,7 @@ async function loadTodayReels(client: SupabaseClient, items: readonly DailyPlanI
   if (ids.length === 0) return undefined
   const { data, error } = await client
     .from('editorial_reels')
-    .select('id, plan_item_id, client_workspace_id, status, error, video_url, cover_url, headline, caption, headline_note, account, platform, source_post_url, source_seconds, window_start, window_end, edit, edit_error, version, template, style_id, kit_ref, montage_clips, cover_note, candidate_id, source_note:analysis->clean_copy->>note')
+    .select('id, plan_item_id, client_workspace_id, status, error, video_url, cover_url, headline, context_line, layout, caption, headline_note, account, platform, source_post_url, source_seconds, window_start, window_end, edit, edit_error, version, template, style_id, kit_ref, montage_clips, cover_note, candidate_id, source_note:analysis->clean_copy->>note')
     .in('plan_item_id', ids)
   if (error) {
     console.error('[today-view] editorial_reels read failed', { error: error.message })
@@ -296,6 +299,8 @@ async function loadTodayReels(client: SupabaseClient, items: readonly DailyPlanI
       headlineNote: (row.headline_note as string | null) ?? null,
       // `prepareReel` writes a note exactly when the headline did not go on the video.
       headlineOnVideo: Boolean(row.headline) && !row.headline_note,
+      contextLine: (row.context_line as string | null) ?? null,
+      contextOnVideo: (row.layout as { contextShown?: unknown } | null)?.contextShown === true,
       account: row.account as string,
       platform: row.platform as TodayReel['platform'],
       sourcePostUrl: row.source_post_url as string,

@@ -4,7 +4,7 @@
  * version and only takes a newer one when the version changes or the kept link stops loading.
  */
 import { describe, expect, it, vi } from 'vitest'
-import { fireEvent, render } from '@testing-library/react'
+import { fireEvent, render, waitFor } from '@testing-library/react'
 
 import { TodayVideoReview } from '../TodayVideoReview'
 
@@ -75,5 +75,25 @@ describe('ENG-1624 — asking the creator for permission', () => {
     expect(box.value).toContain('Hi @georgebxckley!')
     expect(box.value).toContain('https://www.tiktok.com/@georgebxckley/video/1')
     expect(box.value).not.toContain('lovindubai')
+  })
+})
+
+describe('ENG-1625 — the line under the headline', () => {
+  it('shows the line, says when it is not on the video, and sends a new one', async () => {
+    const onAction = vi.fn(async () => ({ ok: true }))
+    const view = render(
+      <TodayVideoReview workspaceId="ws" reel={{ ...REEL, contextLine: 'He pushed the car for ten minutes.', contextOnVideo: false } as typeof REEL} plannedAt={new Date().toISOString()} approvedAt={null}
+        slot="13:45" editable onAction={onAction} />,
+    )
+    expect(view.getByTestId('video-context-line').textContent).toContain('Line under it (not on the video): He pushed the car for ten minutes.')
+    fireEvent.click(view.getByRole('button', { name: 'Edit line under headline' }))
+    fireEvent.change(view.getByLabelText('Line under the headline'), { target: { value: 'He says nobody else stopped.' } })
+    fireEvent.click(view.getByRole('button', { name: 'Make the video again' }))
+    await waitFor(() => expect(onAction).toHaveBeenCalledWith({ action: 'context', context: 'He says nobody else stopped.' }))
+  })
+
+  it('a card with no headline offers no line', () => {
+    const view = render(card({ ...REEL, headline: null } as unknown as typeof REEL))
+    expect(view.queryByRole('button', { name: /line under headline/ })).toBeNull()
   })
 })

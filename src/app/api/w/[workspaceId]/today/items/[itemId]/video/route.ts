@@ -34,6 +34,8 @@ const bodySchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('approve') }),
   z.object({ action: z.literal('withdraw') }),
   z.object({ action: z.literal('headline'), headline: z.string().max(400) }),
+  // ENG-1625 — the line of context under the headline (empty takes it off).
+  z.object({ action: z.literal('context'), context: z.string().max(400) }),
   z.object({ action: z.literal('trim'), start: z.number(), end: z.number() }),
   // ENG-1175 — re-make the video in another of the brand's styles.
   z.object({ action: z.literal('style'), ref: z.string().max(80) }),
@@ -96,11 +98,13 @@ export async function POST(request: NextRequest, { params }: Params) {
     }
     const change = body.action === 'headline'
       ? { kind: 'headline' as const, headline: body.headline }
-      : body.action === 'trim'
-        ? { kind: 'trim' as const, start: body.start, end: body.end }
-        : body.action === 'use_clip'
-          ? { kind: 'clip' as const, candidateId: body.candidateId }
-          : { kind: 'swap' as const, url: body.url, storagePath: undefined as string | undefined, account: body.account }
+      : body.action === 'context'
+        ? { kind: 'context' as const, context: body.context }
+        : body.action === 'trim'
+          ? { kind: 'trim' as const, start: body.start, end: body.end }
+          : body.action === 'use_clip'
+            ? { kind: 'clip' as const, candidateId: body.candidateId }
+            : { kind: 'swap' as const, url: body.url, storagePath: undefined as string | undefined, account: body.account }
     if (body.action === 'swap' && body.storagePath) {
       // The path is caller-supplied: only this workspace's own object, existing, and sniffing as a video.
       const uploaded = await verifyUploadedClip(actor.client, workspaceId, body.storagePath)

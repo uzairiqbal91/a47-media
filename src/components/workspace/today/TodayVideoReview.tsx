@@ -13,6 +13,7 @@ import { useRef, useState } from 'react'
 import { Loader2 } from 'lucide-react'
 
 import {
+  REEL_CONTEXT_MAX_CHARS,
   REEL_HEADLINE_MAX_CHARS,
   REVIEW_TRIM_MAX_SECONDS,
   REVIEW_TRIM_MIN_SECONDS,
@@ -27,6 +28,8 @@ export type VideoReviewAction =
   | { action: 'approve' }
   | { action: 'withdraw' }
   | { action: 'headline'; headline: string }
+  /** ENG-1625 — the line of context under the headline; empty takes it off. */
+  | { action: 'context'; context: string }
   | { action: 'trim'; start: number; end: number }
   | { action: 'swap'; url: string; storagePath?: string; account?: string }
   /** ENG-1503 — one of the clips today's hunt watched. */
@@ -46,6 +49,7 @@ export function clock(seconds: number | null | undefined): string {
 
 const CHANGE_LABEL: Record<NonNullable<TodayReel['changing']>, string> = {
   headline: 'Making the video with your new headline',
+  context: 'Making the video with your new line under the headline',
   trim: 'Making the video with your new trim',
   swap: 'Making a new video from the clip you chose',
   style: 'Making the video in the style you chose',
@@ -80,7 +84,7 @@ export function TodayVideoReview({
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [editing, setEditing] = useState<'headline' | 'trim' | 'swap' | 'style' | null>(null)
+  const [editing, setEditing] = useState<'headline' | 'context' | 'trim' | 'swap' | 'style' | null>(null)
   // ENG-1175 — the brand's styles, loaded when "Change style" is opened.
   const [styles, setStyles] = useState<Array<{ ref: string; name: string }> | null>(null)
   const [styleRef, setStyleRef] = useState<string>('')
@@ -114,6 +118,7 @@ export function TodayVideoReview({
     }
   }
   const [headline, setHeadline] = useState(reel?.headline ?? '')
+  const [contextText, setContextText] = useState(reel?.contextLine ?? '')
   const [start, setStart] = useState(reel?.windowStart ?? 0)
   const [end, setEnd] = useState(reel?.windowEnd ?? 0)
   const [swapUrl, setSwapUrl] = useState('')
@@ -418,6 +423,11 @@ export function TodayVideoReview({
             {reel.headline ?? <span className="text-muted-foreground">none</span>}
           </p>
           {reel.headlineNote && <p className="text-muted-foreground">{reel.headlineNote}</p>}
+          {reel.contextLine && !reel.style?.kit && (
+            <p className="text-foreground" data-testid="video-context-line">
+              <span className="font-semibold">{reel.contextOnVideo ? 'Line under it:' : 'Line under it (not on the video):'}</span> {reel.contextLine}
+            </p>
+          )}
           {montage.length > 0 ? (
             <p className="text-muted-foreground" data-testid="video-montage">
               Cut from {montage.length + 1} clips of the same story ({Math.round((reel.windowEnd ?? 0) - (reel.windowStart ?? 0))} s).
@@ -480,6 +490,22 @@ export function TodayVideoReview({
         </div>
       )}
 
+      {editing === 'context' && (
+        <div className="space-y-1.5">
+          <label className="block text-[11.5px] font-semibold text-foreground" htmlFor={`context-${reel.id}`}>Line under the headline</label>
+          <textarea
+            id={`context-${reel.id}`}
+            value={contextText}
+            maxLength={REEL_CONTEXT_MAX_CHARS}
+            onChange={(event) => setContextText(event.target.value)}
+            rows={2}
+            className="w-full rounded-md border border-black/15 bg-card p-2 text-[13px]"
+          />
+          <p className="text-[11px] text-muted-foreground">{contextText.length} of {REEL_CONTEXT_MAX_CHARS} characters. One fact the clip does not say. Leave it empty to take the line off.</p>
+          <EditButtons busy={busy} disabled={contextText.trim() === (reel.contextLine ?? '').trim()} onSave={() => void run({ action: 'context', context: contextText })} onCancel={() => setEditing(null)} />
+        </div>
+      )}
+
       {editing === 'trim' && (
         <div className="space-y-1.5" data-testid="trim-editor">
           <NudgeRow label="Start" value={start} onLess={() => nudge('start', -1)} onMore={() => nudge('start', 1)} />
@@ -520,13 +546,14 @@ export function TodayVideoReview({
 
       {editable && !editing && (
         <div className="flex flex-wrap gap-1.5">
-          {(['headline', 'trim', 'swap'] as const).map((kind) => (
+          {(reel.headline && reel.headlineOnVideo && !reel.style?.kit ? ['headline', 'context', 'trim', 'swap'] as const : ['headline', 'trim', 'swap'] as const).map((kind) => (
             <button
               key={kind}
               type="button"
               disabled={!canChange}
               onClick={() => {
                 setHeadline(reel.headline ?? '')
+                setContextText(reel.contextLine ?? '')
                 setStart(reel.windowStart ?? 0)
                 setEnd(reel.windowEnd ?? 0)
                 resetSwap()
@@ -535,7 +562,7 @@ export function TodayVideoReview({
               }}
               className="min-h-[44px] rounded-md border border-black/15 bg-card px-3 text-[12px] font-semibold text-foreground disabled:opacity-50"
             >
-              {kind === 'headline' ? 'Edit headline' : kind === 'trim' ? 'Change trim' : 'Use a different video'}
+              {kind === 'headline' ? 'Edit headline' : kind === 'context' ? (reel.contextLine ? 'Edit line under headline' : 'Add line under headline') : kind === 'trim' ? 'Change trim' : 'Use a different video'}
             </button>
           ))}
           <button

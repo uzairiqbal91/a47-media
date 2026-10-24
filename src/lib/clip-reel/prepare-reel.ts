@@ -532,6 +532,8 @@ async function prepareReelInScope(
     /** ENG-1180 — the clip's burned-in captions as they stand after any crop (a cropped-off one is gone). */
     let captionsLeft: ClutterItem[] | null = null
     let headline: string | null
+    /** ENG-1625 — the line of context under the headline (written with it; kept, or set, on a change). */
+    let contextLine: string | null = null
     let caption: string
     let headlineError: string | undefined
     let prewatched: Prewatched | null = null
@@ -556,6 +558,7 @@ async function prepareReelInScope(
       const end = edit.kind === 'trim' ? edit.end : reel.window_end ?? Math.min(reel.source_seconds ?? 30, 30)
       window = { startSeconds: start, endSeconds: end, reason: edit.kind === 'trim' ? 'Set by the reviewer.' : reel.window_reason ?? '', trimChecked: true, adjustments: edit.kind === 'trim' ? ['set by the reviewer'] : reel.trim_adjustments ?? [] }
       headline = edit.kind === 'headline' ? edit.headline : reel.headline
+      contextLine = edit.kind === 'context' ? edit.context.trim() || null : reel.context_line ?? null
       caption = reel.caption ?? ''
     } else if (swap?.storage_path) {
       // ENG-569 — a file the reviewer uploaded (a post Instagram would not let us download). No paid
@@ -909,6 +912,7 @@ async function prepareReelInScope(
       costRefs.push(...copy.costRefs)
       await saveCosts()
       headline = copy.headline
+      contextLine = copy.context ?? null
       caption = copy.caption
       headlineError = copy.error
     } else if (window.endSeconds > probed.durationSeconds + 0.5 || window.startSeconds < 0 || window.endSeconds <= window.startSeconds) {
@@ -1020,6 +1024,7 @@ async function prepareReelInScope(
       recipe: context.style.recipe,
       branding,
       headline: headline ?? '',
+      contextLine,
       keepClear: analysis?.keepClear,
       ownLogoCorners: analysis?.ownLogoCorners,
       spokenWords,
@@ -1090,6 +1095,12 @@ async function prepareReelInScope(
     // A reviewer's headline (or a style switch that loses it) that cannot be placed is refused.
     if ((edit?.kind === 'headline' || edit?.kind === 'style') && rendered.headlineLeftOut) {
       return finish('failed', `${headlineNote(rendered.headlineLeftOut)} The previous video is kept.`)
+    }
+    // ENG-1625 — a reviewer's context line that does not go on the video is refused, never silently dropped.
+    if (edit?.kind === 'context' && contextLine && !('headlineFit' in rendered && rendered.headlineFit?.context)) {
+      return finish('failed', context.kit
+        ? 'This video\'s style shows the headline only, so the line cannot go on it. The previous video is kept.'
+        : 'That line does not fit under the headline on this video. Try a shorter one. The previous video is kept.')
     }
     // ENG-1288 review — a style draws a too-long headline whole, over its space: a reviewer's is refused.
     if ((edit?.kind === 'headline' || edit?.kind === 'style') && 'headlineOverflow' in rendered && rendered.headlineOverflow) {
@@ -1233,6 +1244,8 @@ async function prepareReelInScope(
       const branded = timeLeft() > COVER_STILL_RENDER_MS + AFTER_RENDER_MS
         ? await brandCoverStill(cleanedFrame.png, {
           ...renderParams,
+          // ENG-1625 review — the cover's line only when the video has it (its cleared bands can make room the video lacked).
+          contextLine: 'headlineFit' in rendered && rendered.headlineFit?.context ? contextLine : null,
           // Only what was really cleared may be used by the headline and logo.
           keepClear: (renderParams.keepClear ?? []).filter((band) => !(band.kind === 'text' && cleared.bands.some((c) => c.top === band.top && c.bottom === band.bottom))),
           ownLogoCorners: (renderParams.ownLogoCorners ?? []).filter((corner) => !cleared.corners.includes(corner)),
@@ -1351,6 +1364,7 @@ async function prepareReelInScope(
       trim_adjustments: window.adjustments,
       analysis: (context.kit && analysis ? { ...analysis, render_clutter: renderClutter, ...(montageSubtitled ? { words_unplaced: true } : {}) } : analysis) as unknown as Record<string, unknown> | null,
       headline,
+      context_line: contextLine,
       caption,
       headline_note: headline
         ? (rendered.headlineLeftOut ? headlineNote(rendered.headlineLeftOut) : null)
@@ -1361,7 +1375,7 @@ async function prepareReelInScope(
       template: context.kit || context.style.styleId ? null : context.template,
       style_id: !context.kit && context.style.styleId && await styleStillExists(service, context.style.styleId) ? context.style.styleId : null,
       layout: rendered.layout
-        ? { mode: rendered.layout.mode, shape: rendered.layout.shape, position: rendered.layout.headline?.position ?? null, logo: Boolean(rendered.layout.logo), coversClipText: Boolean(rendered.layout.headline?.coversClipText) }
+        ? { mode: rendered.layout.mode, shape: rendered.layout.shape, position: rendered.layout.headline?.position ?? null, logo: Boolean(rendered.layout.logo), coversClipText: Boolean(rendered.layout.headline?.coversClipText), contextShown: Boolean('headlineFit' in rendered && rendered.headlineFit?.context) }
         : { mode: 'kit', shape: null, position: null, logo: Boolean(branding.logo), coversClipText: false },
       content_output_id: contentOutputId,
       video_url: finished.videoUrl,

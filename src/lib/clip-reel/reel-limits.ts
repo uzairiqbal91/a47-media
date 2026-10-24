@@ -6,6 +6,12 @@
 /** ENG-1038 — the longest headline that renders on a reel without cutting it (Phase 1 measure). */
 export const REEL_HEADLINE_MAX_CHARS = 90
 
+/**
+ * ENG-1625 — the line of context drawn under the headline (Andre, 24 Oct: the brand layer is on-screen
+ * text, no voiceover). Two short lines at most at its size.
+ */
+export const REEL_CONTEXT_MAX_CHARS = 80
+
 /** ENG-1039 — a reel's shortest and longest window when a person sets the trim. */
 export const REVIEW_TRIM_MIN_SECONDS = 8
 export const REVIEW_TRIM_MAX_SECONDS = 60
