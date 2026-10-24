@@ -1,7 +1,7 @@
 import { publicBaseUrl } from '@/lib/net/public-base-url'
 
+/** Staff actions only. The automatic burn of a held post is the route's own scheduled GET (ENG-1520). */
 export type ShowcaseLogoJob =
-  | { op: 'publish-auto'; id: string }
   | { op: 'publish-held'; id: string; actorId: string; title?: string }
   | { op: 'promote'; input: Record<string, unknown> }
 

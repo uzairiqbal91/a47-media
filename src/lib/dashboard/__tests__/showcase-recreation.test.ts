@@ -18,6 +18,7 @@ const {
   studioUrlForVendorFetch,
   getKeyForAccount,
   reportOpsAlert,
+  postShowcaseLogoJob,
 } = vi.hoisted(() => ({
   generateGptImage: vi.fn(),
   submitSeedance2Job: vi.fn(),
@@ -36,6 +37,7 @@ const {
   studioUrlForVendorFetch: vi.fn((url: string) => Promise.resolve(url)),
   getKeyForAccount: vi.fn((index: number) => `key-${index}`),
   reportOpsAlert: vi.fn(),
+  postShowcaseLogoJob: vi.fn(),
 }))
 
 vi.mock('@/lib/ai/gpt-image', () => ({ generateGptImage }))
@@ -53,6 +55,7 @@ vi.mock('@/lib/ai/ai-video-providers', async () => {
 })
 vi.mock('@/lib/ai/byteplus-accounts', () => ({ getKeyForAccount }))
 vi.mock('@/lib/ops/report-ops-alert', () => ({ reportOpsAlert }))
+vi.mock('@/lib/dashboard/showcase-logo-dispatch', () => ({ postShowcaseLogoJob }))
 vi.mock('@/lib/ai/image-storage', () => ({ uploadImageToStorage }))
 vi.mock('@/lib/ai/byteplus-library', async () => {
   const actual = await vi.importActual<typeof import('@/lib/ai/byteplus-library')>('@/lib/ai/byteplus-library')
@@ -178,6 +181,7 @@ describe('showcase recreation', () => {
     uploadVideoToStorage.mockResolvedValue({ videoUrl: 'https://cdn.example/logo.mp4' })
     burnShowcaseLogo.mockResolvedValue(Buffer.from('mp4'))
     reportOpsAlert.mockResolvedValue({ outcome: 'inserted' })
+    postShowcaseLogoJob.mockRejectedValue(new Error('Showcase logo worker failed (504)'))
   })
 
   it('submits a 480p draft from every source still and does not publish', async () => {
@@ -486,12 +490,7 @@ describe('showcase recreation', () => {
     expect((rerun.settings as { taskWait?: { taskId: string } }).taskWait?.taskId).toBe('final-task-2')
   })
 
-  it('publishes only after the logo settings are stored and the mark is burned', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => ({
-      ok: true,
-      status: 200,
-      arrayBuffer: async () => Uint8Array.from([9, 9]).buffer,
-    })))
+  it('leaves a held post ready for its logo to the scheduled logo run (ENG-1520)', async () => {
     const stored = row({
       status: 'held',
       final_video_url: 'https://v3b.fal.media/files/final.mp4',
@@ -502,11 +501,35 @@ describe('showcase recreation', () => {
       model_key: 'seedance-2-5',
     })
     const result = await advanceShowcaseRecreations(client([stored]) as never)
-    expect(result.published).toBe(1)
-    expect(burnShowcaseLogo).toHaveBeenCalledWith(expect.objectContaining({ corner: 'bottom-right', widthRatio: 0.12, marginPx: 16, modelKey: 'seedance-2-5' }))
-    expect(stored.status).toBe('published')
-    expect(stored.owned_video_url).toBe('https://cdn.example/logo.mp4')
-    vi.unstubAllGlobals()
+    expect(result).toEqual({ published: 0, failed: 0, preview: 0, held: 0 })
+    expect(postShowcaseLogoJob).not.toHaveBeenCalled()
+    expect(burnShowcaseLogo).not.toHaveBeenCalled()
+    expect(stored.status).toBe('held')
+    expect(stored.owned_video_url).toBeNull()
+    await expect(hasShowcaseRecreationWork(client([stored]) as never)).resolves.toBe(false)
+  })
+
+  it('still reports a generating or finalizing post as work', async () => {
+    await expect(hasShowcaseRecreationWork(client([row({ status: 'generating' })]) as never)).resolves.toBe(true)
+    await expect(hasShowcaseRecreationWork(client([row({ status: 'finalizing' })]) as never)).resolves.toBe(true)
+  })
+
+  it('advances active posts even while the logo worker is failing', async () => {
+    const generating = row({ id: 'row-gen' })
+    const held = row({
+      id: 'row-held',
+      status: 'held',
+      final_video_url: 'https://v3b.fal.media/files/final.mp4',
+      logo_corner: 'top-right',
+      logo_width_ratio: 0.3,
+      logo_margin_px: 48,
+      reviewed_at: '2026-10-01T00:00:00.000Z',
+    })
+    await expect(advanceShowcaseRecreations(client([held, generating]) as never)).resolves.toEqual({ published: 0, failed: 0, preview: 0, held: 0 })
+    expect(submitSeedance2Job).toHaveBeenCalledTimes(1)
+    expect(generating.byteplus_task_id).toBe('draft-task-1')
+    expect(postShowcaseLogoJob).not.toHaveBeenCalled()
+    expect(held.status).toBe('held')
   })
 
   it('does not treat a held file without a logo as work', async () => {

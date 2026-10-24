@@ -20,9 +20,7 @@ import {
 } from '@/lib/dashboard/showcase-intake'
 import { showcaseStorageTarget } from '@/lib/dashboard/showcase-playback'
 import { repairSupabaseObjectUrl } from '@/lib/storage/parseSupabaseVideoUrl'
-import { postShowcaseLogoJob } from '@/lib/dashboard/showcase-logo-dispatch'
-import { publishStoredShowcaseLogo } from '@/lib/dashboard/showcase-logo-publish'
-import { showcaseFfmpegPath, showcaseLogoChoice, showcaseLogoReady } from '@/lib/dashboard/showcase-logo'
+import { showcaseLogoChoice } from '@/lib/dashboard/showcase-logo'
 import { isGenjutsuModel, genjutsuToolOf, type GenjutsuTool } from '@/lib/ai/genjutsu-rules'
 import { submitGeneration, getGenerationStatus, type HiggsfieldStatusResult } from '@/lib/studio/higgsfield-client'
 import { studioUrlForVendorFetch } from '@/lib/storage/studio-signed-playback'
@@ -91,15 +89,15 @@ function missingTable(error: { code?: string; message?: string } | null): boolea
   return error?.code === '42P01' || error?.code === 'PGRST205' || /showcase_intake/.test(error?.message ?? '')
 }
 
-function missingColumn(error: { code?: string; message?: string } | null): boolean {
-  return error?.code === '42703' || error?.code === 'PGRST204'
-}
-
 function clip(error: unknown): string {
   const message = error instanceof Error ? error.message : 'Showcase recreation failed'
   return message.slice(0, 200)
 }
 
+/**
+ * Generating and finalizing posts only. A held post waiting for its logo is the scheduled logo
+ * run's work (`GET /api/internal/showcase-logo`, ENG-1520), so it does not wake the video cron.
+ */
 export async function hasShowcaseRecreationWork(service: SupabaseClient): Promise<boolean> {
   const { data, error } = await service
     .from('showcase_intake')
@@ -110,19 +108,7 @@ export async function hasShowcaseRecreationWork(service: SupabaseClient): Promis
     if (missingTable(error)) return false
     throw new Error('Unable to read showcase recreation')
   }
-  if ((data ?? []).length > 0) return true
-  const held = await service
-    .from('showcase_intake')
-    .select('id, logo_corner, logo_width_ratio, logo_margin_px, final_video_url, owned_video_url')
-    .eq('status', 'held')
-    .not('logo_corner', 'is', null)
-    .limit(5)
-  if (held.error) {
-    if (missingTable(held.error) || missingColumn(held.error)) return false
-    throw new Error('Unable to read showcase recreation')
-  }
-  return ((held.data ?? []) as Pick<WorkRow, 'logo_corner' | 'logo_width_ratio' | 'logo_margin_px' | 'final_video_url' | 'owned_video_url'>[])
-    .some((row) => showcaseLogoReady(row) && row.final_video_url?.startsWith('https://') && !row.owned_video_url?.startsWith('https://'))
+  return (data ?? []).length > 0
 }
 
 async function refundShowcaseCharge(service: SupabaseClient, row: WorkRow): Promise<void> {
@@ -618,44 +604,16 @@ async function claimRow(service: SupabaseClient, id: string, status: 'generating
   return Boolean(data)
 }
 
-async function publishWithLogo(service: SupabaseClient, row: WorkRow): Promise<Outcome> {
-  const plan = showcaseLogoReady(row)
-  if (!plan || !row.final_video_url?.startsWith('https://') || !row.reviewed_by) return 'waiting'
-  // The review page and this cron are too large to also carry the 78MB binary.
-  // The logo route has it. Locally the staged file is on disk, so the burn stays in-process.
-  if (!showcaseFfmpegPath()) {
-    const payload = await postShowcaseLogoJob({ op: 'publish-auto', id: row.id })
-    return payload.outcome === 'published' ? 'published' : 'waiting'
-  }
-  return publishStoredShowcaseLogo(service, row, showcaseFfmpegPath())
-}
-
 function add(a: ShowcaseAdvance, b: ShowcaseAdvance): ShowcaseAdvance {
   return { published: a.published + b.published, failed: a.failed + b.failed, preview: a.preview + b.preview, held: a.held + b.held }
-}
-
-async function publishNextHeld(service: SupabaseClient): Promise<ShowcaseAdvance> {
-  const held = await service
-    .from('showcase_intake')
-    .select(WORK_COLUMNS)
-    .eq('status', 'held')
-    .not('logo_corner', 'is', null)
-    .order('reviewed_at', { ascending: true })
-    .limit(5)
-  if (held.error) {
-    if (missingTable(held.error) || missingColumn(held.error)) return IDLE
-    throw new Error('Unable to read showcase recreation')
-  }
-  const ready = ((held.data ?? []) as WorkRow[]).find((candidate) =>
-    showcaseLogoReady(candidate) && candidate.final_video_url?.startsWith('https://') && !candidate.owned_video_url?.startsWith('https://'))
-  return ready ? tally(await publishWithLogo(service, ready)) : IDLE
 }
 
 /**
  * Every active post per run, oldest first, so one post stuck on its vendor never holds up the
  * ones behind it (ENG-1454). Posts already handed to ops go last. The 480p draft stays off Home.
- * 1080p stays off Home until the logo corner, width, and margin are all stored. A thrown submit
- * is marked failed and is not sent again.
+ * A finished 1080p file is held off Home. The logo burn that publishes it runs on its own schedule
+ * in `GET /api/internal/showcase-logo` (ENG-1520), never here. A thrown submit is marked failed
+ * and is not sent again.
  */
 export async function advanceShowcaseRecreations(service: SupabaseClient): Promise<ShowcaseAdvance> {
   const started = Date.now()
@@ -680,8 +638,7 @@ export async function advanceShowcaseRecreations(service: SupabaseClient): Promi
       console.error(`[showcase-recreation] ${row.id} step failed:`, err)
     }
   }
-  if (Date.now() - started > RUN_BUDGET_MS) return total
-  return add(total, await publishNextHeld(service))
+  return total
 }
 
 async function advanceRow(service: SupabaseClient, row: WorkRow): Promise<ShowcaseAdvance> {

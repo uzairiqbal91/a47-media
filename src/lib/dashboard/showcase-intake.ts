@@ -75,6 +75,9 @@ export type ShowcaseDraft = {
     madeDuration?: number
     /** Run Again paid for a new draft and the 1080p finish of that draft. */
     rerunFinal?: boolean
+    /** Failed scheduled logo burns of the held 1080p file, and when the last one failed (ENG-1520). */
+    logoBurnFailures?: number
+    logoBurnFailedAt?: string
   }
   reviewVideoUrl: string | null
   referenceImageUrl: string | null
@@ -425,8 +428,11 @@ export function showcaseCardResolution(row: {
 }
 
 /** Settings written when a 1080p file is held. Fills pixel size only when the row has none. */
+/** A new 1080p file also starts a new count of failed logo burns. */
 export function heldShowcaseSettings(settings: ShowcaseDraft['settings']): ShowcaseDraft['settings'] {
   const next: ShowcaseDraft['settings'] = { ...settings, resolution: '1080p' }
+  delete next.logoBurnFailures
+  delete next.logoBurnFailedAt
   if (typeof next.width !== 'number' || typeof next.height !== 'number') {
     const pixels = showcasePixelSize(next.aspectRatio, '1080p')
     if (pixels) {

@@ -8,6 +8,14 @@ const MEDIA_LIMIT = 5 * 1024 * 1024
 const MEDIA = /\.(png|jpe?g|gif|webp|avif|svg|mp4|webm|mov|m4v|mp3|wav|ogg|flac|ttf|otf|woff2?|pdf)$/i
 const GENERATED = /(^|\/)(\.next|node_modules)\/|^(build|dist|dist-ssr|out|coverage)\//
 const REQUIRED_ROUTES = ['api/internal/agent-effects', 'api/content-feed/[id]/render-carousel', '.well-known/workflow/v1/step']
+/**
+ * Files a route needs at load time that a Turbopack exclude once stripped (ENG-1520: `./src/**`
+ * on the logo route also removed `node_modules/debug/src/**`, which `@volcengine/tos-sdk` requires).
+ * Checked only when the route was built.
+ */
+export const ROUTE_LOAD_FILES = {
+  'api/internal/showcase-logo': ['node_modules/debug/src/index.js', 'node_modules/debug/src/node.js', 'node_modules/ms/index.js'],
+}
 
 export function auditTrackedFiles(rootDir = process.cwd(), exceptions = {}) {
   const entries = execFileSync('git', ['ls-files', '--stage', '-z'], { cwd: rootDir, maxBuffer: 16 * 1024 * 1024 })
@@ -58,7 +66,7 @@ function runtimeFiles(rootDir) {
   return files
 }
 
-export function auditServerTraces(rootDir = process.cwd(), required = runtimeFiles(rootDir)) {
+export function auditServerTraces(rootDir = process.cwd(), required = runtimeFiles(rootDir), loadFiles = ROUTE_LOAD_FILES) {
   const errors = []
   const server = join(rootDir, '.next/server/app')
   const walk = dir => {
@@ -84,6 +92,12 @@ export function auditServerTraces(rootDir = process.cwd(), required = runtimeFil
     }
     const files = new Set(JSON.parse(readFileSync(path, 'utf8')).files.map(file => resolve(dirname(path), file)))
     for (const file of required) if (!files.has(resolve(rootDir, file))) errors.push(`${route}: missing runtime file: ${file}`)
+  }
+  for (const [route, needed] of Object.entries(loadFiles)) {
+    const path = join(server, route, 'route.js.nft.json')
+    if (!existsSync(path)) continue
+    const files = new Set(JSON.parse(readFileSync(path, 'utf8')).files.map(file => resolve(dirname(path), file)))
+    for (const file of needed) if (!files.has(resolve(rootDir, file))) errors.push(`${route}: missing file it loads: ${file}`)
   }
   return errors
 }

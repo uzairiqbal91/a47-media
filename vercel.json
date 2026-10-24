@@ -168,6 +168,10 @@
     {
       "path": "/api/cron/showcase-intake",
       "schedule": "0 2 * * *"
+    },
+    {
+      "path": "/api/internal/showcase-logo",
+      "schedule": "* * * * *"
     }
   ]
 }
