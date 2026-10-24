@@ -130,7 +130,8 @@ export function resolveConfirmedFacts(guidelinePayload: unknown): ResolvedFacts 
     const facts = grouped.get(key)
     if (!facts?.length) continue
     lines.push(`${FIELD_LABELS[key]}:`)
-    for (const f of facts) lines.push(`- ${f.value} (source: ${f.sourceUrl})`)
+    // ENG-1526 — a fact confirmed from the knowledge shelf points at an in-app page, not the web.
+    for (const f of facts) lines.push(`- ${f.value} (source: ${f.sourceUrl.startsWith('/') ? "the client's own material" : f.sourceUrl})`)
     lines.push('')
   }
 

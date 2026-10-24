@@ -20,6 +20,7 @@ import {
   DEFAULT_REFERENCE_SLOT_COUNT,
   FIRST_FRAME_HANDLE,
   LAST_FRAME_HANDLE,
+  REMOVE_BG_MEDIA_HANDLE,
   type PowerNodeData,
   type PortKind,
   referenceHandleId,
@@ -54,6 +55,8 @@ const TEXT: PortSpec = { id: 'text', kind: 'text', accept: ['text'], need: 'requ
 const TEXT_OPT: PortSpec = { id: 'text', kind: 'text', accept: ['text'], need: 'optional', label: 'Text' }
 const IMAGE: PortSpec = { id: 'image', kind: 'image', accept: ['image'], need: 'required', label: 'Image' }
 const VIDEO: PortSpec = { id: 'video', kind: 'video', accept: ['video'], need: 'required', label: 'Video' }
+/** ENG-1495 — Remove background takes either media on one port. */
+const MEDIA: PortSpec = { id: REMOVE_BG_MEDIA_HANDLE, kind: 'image', accept: ['image', 'video'], need: 'required', label: 'Photo or video' }
 const FIRST_FRAME: PortSpec = {
   id: FIRST_FRAME_HANDLE,
   kind: 'image',
@@ -160,6 +163,17 @@ export function runRequirementsFor(data: PowerNodeData): RunRequirements {
         inputs: [VIDEO],
         output: 'video',
         summary: ['Wire in a video, then pick 1080p or 4K on the block.', 'Output: the sharper video, also saved to your library.'],
+        canAddReferenceSlot: false,
+      }
+    case 'removeBgImage':
+    case 'removeBgVideo':
+      return {
+        inputs: [{ ...MEDIA, kind: data.kind === 'removeBgVideo' ? 'video' : 'image' }],
+        output: data.kind === 'removeBgVideo' ? 'video' : 'image',
+        summary: [
+          'Wire in a photo or a video, pick what is in it, then Start.',
+          'Output: the subject on a see-through background (PNG or WebM), also saved to your library.',
+        ],
         canAddReferenceSlot: false,
       }
     case 'imageGen':

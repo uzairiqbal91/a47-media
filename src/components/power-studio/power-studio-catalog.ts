@@ -145,6 +145,19 @@ const UPSCALE_ENTRY: CatalogEntry = {
   provider: 'Topaz',
 }
 
+/**
+ * ENG-1495 — Remove background (fal BiRefNet). Starts as the photo kind; wiring a video in turns it
+ * into the video kind (the canvas swaps it on connect).
+ */
+const REMOVE_BG_ENTRY: CatalogEntry = {
+  id: 'tool-remove-background',
+  category: 'tools',
+  boxKind: 'removeBgImage',
+  title: POWER_NODE_KIND_LABEL.removeBgImage,
+  subtitle: 'Cut out a photo or video subject',
+  provider: 'fal',
+}
+
 /** ENG-1191 — "Keep it consistent" blocks: image gen blocks that write their own prompt. */
 const CONSISTENT_ENTRIES: CatalogEntry[] = [
   {
@@ -268,6 +281,7 @@ export function getPowerStudioCatalog(): CatalogEntry[] {
       ...TOOL_ENTRIES,
       ...(seedanceReference ? [cyberCastingEntry(seedanceReference)] : []),
       ...(process.env.NEXT_PUBLIC_VIDEO_UPSCALE_ENABLED === 'true' ? [UPSCALE_ENTRY] : []),
+      ...(process.env.NEXT_PUBLIC_BACKGROUND_REMOVAL_ENABLED === 'true' ? [REMOVE_BG_ENTRY] : []),
     ]
     cachedCatalog = [...tools, ...CONSISTENT_ENTRIES, ...imageEntries(), ...videos].map(entry => ({
       ...entry,

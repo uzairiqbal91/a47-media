@@ -120,6 +120,9 @@ describe('priceVideo', () => {
   it('prices Genjutsu on the source clip’s seconds', () => {
     expect(priceVideo({ provider: 'higgsfield', model: 'genjutsu-restyle', resolution: '720p', outputSeconds: 5, inputSeconds: 10 })?.costUsd)
       .toBeCloseTo(6.81, 6)
+    // Genjutsu Light bills output + input seconds at $0.10 a second at 720p (ENG-1532).
+    expect(priceVideo({ provider: 'higgsfield', model: 'genjutsu-light-motion-transfer', resolution: '720p', outputSeconds: 10, inputSeconds: 10 })?.costUsd)
+      .toBeCloseTo(2, 6)
   })
 
   it('records nothing for a model with no rate, rather than a guess', () => {

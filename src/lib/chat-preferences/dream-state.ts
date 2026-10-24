@@ -1,5 +1,8 @@
+import { createHash } from 'crypto'
+
 import type { SupabaseClient } from '@supabase/supabase-js'
 
+import { passiveNapIsRecent } from './detect'
 import { DREAM_CONVERSATION_HARD_CAP, DREAM_MESSAGE_WINDOW } from './store'
 
 /** md5('') — the fingerprint SQL returns this when a desk has no user-message windows. */
@@ -134,20 +137,126 @@ export async function claimPreferenceDream(
   if (error) throw error
 }
 
+export function preferenceWindowHash(messageIds: string[]): string {
+  return createHash('md5').update(messageIds.join(',')).digest('hex')
+}
+
+export function samePreferenceWindow(stored: string | null, next: string): boolean {
+  return stored !== null && stored === next
+}
+
+export function isSchemaGap(error: unknown, hint: string): boolean {
+  if (!error || typeof error !== 'object') return false
+  const record = error as { code?: unknown; message?: unknown }
+  const message = typeof record.message === 'string' ? record.message : ''
+  if (!message.toLowerCase().includes(hint.toLowerCase())) return false
+  const code = typeof record.code === 'string' ? record.code : ''
+  return (
+    code === '42P01' ||
+    code === '42703' ||
+    code === 'PGRST204' ||
+    code === 'PGRST205' ||
+    /schema cache|does not exist/i.test(message)
+  )
+}
+
+function parseChatHashes(value: unknown): Record<string, string> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+  const out: Record<string, string> = {}
+  for (const [key, hash] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof hash === 'string' && /^[a-f0-9]{32}$/.test(hash)) out[key] = hash
+  }
+  return out
+}
+
+/**
+ * Per-chat memory for the dream. `persist: false` means the column is not
+ * applied yet: distill every chat on a due desk, and do not write the column.
+ */
+export async function loadPreferenceDreamChatMemory(
+  client: SupabaseClient,
+  workspaceId: string,
+): Promise<{ hashes: Record<string, string>; persist: boolean }> {
+  const { data, error } = await client
+    .from('workspace_preference_dreams')
+    .select('chat_hashes')
+    .eq('workspace_id', workspaceId)
+    .maybeSingle()
+  if (error) {
+    if (isSchemaGap(error, 'chat_hashes')) return { hashes: {}, persist: false }
+    throw error
+  }
+  return { hashes: parseChatHashes(data?.chat_hashes), persist: true }
+}
+
 export async function finishPreferenceDream(
   client: SupabaseClient,
-  params: { workspaceId: string; inputHash: string; status: 'dreamed' | 'failed' },
+  params: {
+    workspaceId: string
+    inputHash: string
+    status: 'dreamed' | 'failed'
+    chatHashes?: Record<string, string> | null
+  },
 ): Promise<void> {
   const now = new Date().toISOString()
-  const { error } = await client.from('workspace_preference_dreams').upsert(
-    {
-      workspace_id: params.workspaceId,
-      input_hash: params.inputHash,
-      status: params.status,
-      dreamed_at: params.status === 'dreamed' ? now : null,
-      updated_at: now,
-    },
-    { onConflict: 'workspace_id' },
-  )
+  const row: Record<string, unknown> = {
+    workspace_id: params.workspaceId,
+    input_hash: params.inputHash,
+    status: params.status,
+    dreamed_at: params.status === 'dreamed' ? now : null,
+    updated_at: now,
+  }
+  if (params.chatHashes) row.chat_hashes = params.chatHashes
+  let { error } = await client.from('workspace_preference_dreams').upsert(row, { onConflict: 'workspace_id' })
+  if (error && params.chatHashes && isSchemaGap(error, 'chat_hashes')) {
+    delete row.chat_hashes
+    const retry = await client.from('workspace_preference_dreams').upsert(row, { onConflict: 'workspace_id' })
+    error = retry.error
+  }
   if (error) throw error
+}
+
+export async function passiveNapRanRecently(
+  client: SupabaseClient,
+  conversationId: string,
+  nowMs = Date.now(),
+): Promise<boolean> {
+  const { data, error } = await client
+    .from('conversation_preference_naps')
+    .select('napped_at')
+    .eq('conversation_id', conversationId)
+    .maybeSingle()
+  if (error) {
+    if (isSchemaGap(error, 'conversation_preference_naps')) return false
+    throw error
+  }
+  const nappedAt = data && typeof data.napped_at === 'string' ? data.napped_at : null
+  return passiveNapIsRecent(nappedAt, nowMs)
+}
+
+export async function stampPassiveNap(
+  client: SupabaseClient,
+  workspaceId: string,
+  conversationId: string,
+): Promise<void> {
+  const { error } = await client.from('conversation_preference_naps').upsert(
+    {
+      conversation_id: conversationId,
+      workspace_id: workspaceId,
+      napped_at: new Date().toISOString(),
+    },
+    { onConflict: 'conversation_id' },
+  )
+  if (error && !isSchemaGap(error, 'conversation_preference_naps')) throw error
+}
+
+export async function clearPassiveNapStamp(
+  client: SupabaseClient,
+  conversationId: string,
+): Promise<void> {
+  const { error } = await client
+    .from('conversation_preference_naps')
+    .delete()
+    .eq('conversation_id', conversationId)
+  if (error && !isSchemaGap(error, 'conversation_preference_naps')) throw error
 }

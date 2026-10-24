@@ -35,12 +35,18 @@ export const WRITER_INPUT_SECTIONS = [
   'house_lens',
   'brand_kit',
   'visual_identity',
+  /** ENG-1547 — the brand's style sets and the topics they are for. */
+  'style_sets',
   'editorial_guideline',
   'learned_rules',
   'recent_production',
   'custom_instructions',
   'desk_habits',
   'confirmed_facts',
+  /** ENG-1504 — the notes reviewers left when approving ("keep doing"). */
+  'approval_notes',
+  /** ENG-1527 — what the client knows, from their knowledge shelf (background, never a source). */
+  'knowledge_brief',
 ] as const
 
 export type WriterInputSection = (typeof WRITER_INPUT_SECTIONS)[number]

@@ -1,10 +1,9 @@
 /**
- * /pricing (ENG-1301) must not reach production before Andre's weekly-limits switch (ENG-1139):
- * the page shows plans that only exist once that switch is live.
+ * /pricing (ENG-1301). Fish, 19 Oct: switched on everywhere. It first waited for Andre's weekly-limits
+ * switch (ENG-1139); that wait is lifted.
  *
- * Unset: on in `next dev` (`NODE_ENV=development`), off in production builds (staging and prod
- * both run `NODE_ENV=production`). `PRICING_PAGE_ENABLED=true|false` always wins, so staging can
- * turn it on for review while production stays off.
+ * Unset: on. `PRICING_PAGE_ENABLED=false` turns the page, its footer links and its sitemap entry off
+ * again without a code change (a kill switch); `true` is accepted too.
  */
 export interface PricingPageEnv {
   NODE_ENV?: string
@@ -12,7 +11,5 @@ export interface PricingPageEnv {
 }
 
 export function isPricingPageEnabled(env: PricingPageEnv = process.env as PricingPageEnv): boolean {
-  if (env.PRICING_PAGE_ENABLED === 'true') return true
-  if (env.PRICING_PAGE_ENABLED === 'false') return false
-  return env.NODE_ENV === 'development'
+  return env.PRICING_PAGE_ENABLED !== 'false'
 }

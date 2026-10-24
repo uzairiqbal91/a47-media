@@ -20,6 +20,7 @@ vi.mock('../keep-source', async (orig) => ({ ...(await orig<typeof import('../ke
 vi.mock('../compose-seventy-thirty', async (orig) => ({ ...(await orig<typeof import('../compose-seventy-thirty')>()), probeMedia: async () => ({ durationSeconds: 90, width: 960, height: 720, hasAudio: true }) }))
 
 import { keepSource } from '../prepare-reel'
+import { shrinkLimitMs, shrinkNeedsMs, smallerCopyFrame } from '../keep-source'
 
 let dir = ''
 const service = {} as never
@@ -62,7 +63,8 @@ describe('keepSource (ENG-1230)', () => {
     const path = await file('src.mp4', 62_893_481)
     const onCompute = vi.fn(async () => undefined)
     const out = await keepSource(service, 'owner-1', 'chat-reel-src-1', path, fit({ onCompute }))
-    expect(out).toMatchObject({ kept: { source_storage_path: 'owner-1/chat-reel-src-1.mp4' }, cut: { fromSeconds: 170, seconds: 90, originalSeconds: 285 }, path: `${path}.kept.mp4` })
+    // ENG-1600 — with the copy's own frame (as read), for the makers' crops.
+    expect(out).toMatchObject({ kept: { source_storage_path: 'owner-1/chat-reel-src-1.mp4' }, cut: { fromSeconds: 170, seconds: 90, originalSeconds: 285, width: 960, height: 720 }, path: `${path}.kept.mp4` })
     expect(m.shrink).toHaveBeenCalledWith(path, `${path}.kept.mp4`, expect.objectContaining({ fromSeconds: 170, seconds: 90 }), expect.any(Number))
     // What reached the bucket is the copy, under its limit.
     expect(m.upload).toHaveBeenCalledTimes(1)
@@ -87,7 +89,8 @@ describe('keepSource (ENG-1230)', () => {
 
   it('no time left for the copy: too large, and nothing is started', async () => {
     const path = await file('src.mp4', 62_893_481)
-    expect(await keepSource(service, 'owner-1', 'r', path, fit({ budgetMs: () => 5_000 }))).toEqual({ kept: null, why: 'too_large' })
+    // ENG-1600 — said to be for want of time: a longer slot may keep it.
+    expect(await keepSource(service, 'owner-1', 'r', path, fit({ budgetMs: () => 5_000 }))).toEqual({ kept: null, why: 'too_large', noTime: true })
     expect(m.shrink).not.toHaveBeenCalled()
   })
 
@@ -95,6 +98,29 @@ describe('keepSource (ENG-1230)', () => {
     m.shrink.mockRejectedValueOnce(new Error('ffmpeg exited 1'))
     const path = await file('src.mp4', 62_893_481)
     expect(await keepSource(service, 'owner-1', 'r', path, fit())).toEqual({ kept: null, why: 'too_large' })
+  })
+
+  it('ENG-1600 — a copy stopped at its slot\'s room is for want of time; one stopped at its own limit, or failed, is not', async () => {
+    const path = await file('src.mp4', 62_893_481)
+    const killed = () => Object.assign(new Error('Command failed: ffmpeg'), { killed: true, signal: 'SIGKILL' })
+    // Prod, 24 Oct: the 85.7 s full-HD clip's 720p copy (~119 s estimated) killed in a slot with 167 s left.
+    const prod = fit({ durationSeconds: 85.73, window: { startSeconds: 0, endSeconds: 85.73 }, ...smallerCopyFrame(1920, 1080) })
+    m.shrink.mockRejectedValueOnce(killed())
+    expect(await keepSource(service, 'owner-1', 'r', path, { ...prod, budgetMs: () => 167_000 })).toEqual({ kept: null, why: 'too_large', noTime: true })
+    expect(m.shrink.mock.calls[0][3]).toBe(167_000)
+    // A long slot gives it twice its estimate, past ffmpeg's usual 2 minutes; stopped there, it is not put off again.
+    m.shrink.mockRejectedValueOnce(killed())
+    expect(await keepSource(service, 'owner-1', 'r', path, { ...prod, budgetMs: () => 330_000 })).toEqual({ kept: null, why: 'too_large' })
+    expect(m.shrink.mock.calls[1][3]).toBe(shrinkLimitMs(shrinkNeedsMs({ seconds: 85.73 }, smallerCopyFrame(1920, 1080).pixels), 330_000))
+    expect(m.shrink.mock.calls[1][3]).toBeGreaterThan(120_000)
+    m.shrink.mockRejectedValueOnce(new Error('ffmpeg exited 1'))
+    expect(await keepSource(service, 'owner-1', 'r', path, { ...prod, budgetMs: () => 167_000 })).toEqual({ kept: null, why: 'too_large' })
+  })
+
+  it('ENG-1600 — a copy with no frame known still stops near ffmpeg\'s usual 2 minutes, however long the slot', async () => {
+    const path = await file('src.mp4', 62_893_481)
+    await keepSource(service, 'owner-1', 'r', path, fit({ budgetMs: () => 400_000 }))
+    expect(m.shrink.mock.calls[0][3]).toBe(120_000)
   })
 
   it('an upload that fails for another reason is a plain failure', async () => {

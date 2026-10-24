@@ -96,13 +96,13 @@ export function WorkspaceTabs({ workspaceId }: WorkspaceTabsProps) {
   return (
     <>
       {/* ─── Desktop: the tab strip (filtered for external users) ─── */}
-      <div className="hidden lg:flex gap-0 border-b border-black/10 bg-card px-4 lg:px-8 flex-shrink-0">
+      <div className="hidden lg:flex gap-0 border-b border-border bg-card px-4 lg:px-8 flex-shrink-0">
         {desktopTabs.map((tab) => (
           <Link
             key={tab.label}
             href={`${basePath}${tab.href}`}
             className={cn(
-              'shrink-0 flex items-center min-h-[44px] px-4 lg:px-5 py-3 text-[13px] font-medium border-b-2 transition-colors',
+              'shrink-0 flex items-center min-h-[44px] px-4 lg:px-5 py-3 type-label-sm border-b-2 transition-colors',
               isActive(tab.href)
                 ? 'text-primary border-primary font-semibold'
                 : 'text-muted-foreground border-transparent hover:text-foreground'
@@ -116,8 +116,8 @@ export function WorkspaceTabs({ workspaceId }: WorkspaceTabsProps) {
       {/* ─── Phone: a two-option pill plus an overflow control (R1, R2) ───
           Replaces release 1's sideways-scrolling strip, which buried both primary destinations
           among six small targets. ENG-885: filtered for external users. */}
-      <div className="lg:hidden flex items-center gap-2 border-b border-black/10 bg-card px-4 py-2 flex-shrink-0">
-        <div className="flex flex-1 rounded-full border border-black/10 bg-background p-0.5">
+      <div className="lg:hidden flex items-center gap-2 border-b border-border bg-card px-4 py-2 flex-shrink-0">
+        <div className="flex flex-1 rounded-full border border-border bg-background p-0.5">
           {visiblePrimaryTabs.map((tab) => {
             const active = isActive(tab.href)
             const showCount = tab.href === '/library' && awaitingReviewCount > 0
@@ -129,9 +129,9 @@ export function WorkspaceTabs({ workspaceId }: WorkspaceTabsProps) {
                 // Without this the segment reads as "Feed 3", which does not say what the 3 counts.
                 aria-label={showCount ? `${tab.phoneLabel}, ${awaitingReviewCount} awaiting review` : undefined}
                 className={cn(
-                  'flex flex-1 items-center justify-center gap-1.5 min-h-[44px] rounded-full px-3 text-[13px] font-semibold transition-colors',
+                  'flex flex-1 items-center justify-center gap-1.5 min-h-[44px] rounded-full px-3 type-label-sm font-semibold transition-colors',
                   active
-                    ? 'bg-card text-foreground border border-black/10'
+                    ? 'bg-card text-foreground border border-border'
                     : 'text-muted-foreground'
                 )}
               >
@@ -139,7 +139,7 @@ export function WorkspaceTabs({ workspaceId }: WorkspaceTabsProps) {
                 {showCount && (
                   <span
                     aria-hidden="true"
-                    className="rounded-full bg-primary px-1.5 text-[11px] font-bold leading-5 text-primary-foreground"
+                    className="rounded-full bg-primary px-1.5 text-xs font-bold leading-5 text-primary-foreground"
                   >
                     {awaitingReviewCount}
                   </span>
@@ -160,10 +160,10 @@ export function WorkspaceTabs({ workspaceId }: WorkspaceTabsProps) {
           onClick={() => setOverflowOpen(true)}
           aria-expanded={overflowOpen}
           className={cn(
-            'flex min-h-[44px] shrink-0 items-center rounded-lg border px-3 text-[13px] font-semibold transition-colors',
+            'flex min-h-[44px] shrink-0 items-center rounded-lg border px-3 type-label-sm font-semibold transition-colors',
             overflowActive
               ? 'border-primary bg-primary text-primary-foreground'
-              : 'border-black/10 bg-card text-foreground'
+              : 'border-border bg-card text-foreground'
           )}
         >
           Setup
@@ -176,6 +176,7 @@ export function WorkspaceTabs({ workspaceId }: WorkspaceTabsProps) {
         <BottomSheet
           open={overflowOpen}
           onOpenChange={setOverflowOpen}
+          className="theme-creator theme-a47"
           title="Set up this client"
           description={isExternalUser
             ? "Brand Setup and Connectors are view only."
@@ -187,14 +188,14 @@ export function WorkspaceTabs({ workspaceId }: WorkspaceTabsProps) {
               key={tab.label}
               href={`${basePath}${tab.href}`}
               onClick={() => setOverflowOpen(false)}
-              className="flex min-h-[44px] items-center gap-3 border-b border-black/10 py-3 text-[14px] last:border-b-0"
+              className="flex min-h-[44px] items-center gap-3 border-b border-border py-3 type-body-sm last:border-b-0"
             >
               <span className="flex-1 font-medium">{tab.label}</span>
               {/* Marked BEFORE the tap, not after it (R2). A row that looks ordinary and then
                   refuses reads as broken; a row that says so first reads as honest — and a row
                   that opens fine must NOT carry the mark, or the mark stops meaning anything. */}
               {!tab.phoneReady && (
-                <span className="rounded border border-black/10 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-muted-foreground">
+                <span className="rounded border border-border px-1.5 py-0.5 text-xs font-bold uppercase tracking-wide text-muted-foreground">
                   Desktop
                 </span>
               )}

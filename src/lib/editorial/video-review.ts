@@ -15,8 +15,13 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 
+import { clipPickProblem } from '@/lib/clip-reel/candidate-store'
 import { getReelForItem, type EditorialReelRow, type ReelEdit } from '@/lib/clip-reel/reel-store'
-import { REEL_HEADLINE_MAX_CHARS, REVIEW_TRIM_MAX_SECONDS, REVIEW_TRIM_MIN_SECONDS, handleFromPostUrl, isInstagramOrTikTokUrl } from '@/lib/clip-reel/reel-limits'
+import { sanitizeReelHeadline } from '@/lib/clip-reel/render-brand-reel-overlay'
+import { contextCanFitUnderHeadline } from '@/lib/clip-reel/render-kit-page'
+import { fullFrameKitPage, kitPageFor } from '@/lib/clip-reel/video-kit'
+import { resolveVideoKit } from '@/lib/clip-reel/video-kit-store'
+import { REEL_CONTEXT_MAX_CHARS, REEL_HEADLINE_MAX_CHARS, REVIEW_TRIM_MAX_SECONDS, REVIEW_TRIM_MIN_SECONDS, handleFromPostUrl, isInstagramOrTikTokUrl } from '@/lib/clip-reel/reel-limits'
 import type { DailyPlanItemRow } from '@/types/database'
 
 import { REOPENABLE_TODAY, isAnswerable } from './outlet-trust'
@@ -202,13 +207,20 @@ export async function withdrawVideoApproval(
 
 export type VideoChange =
   | { kind: 'headline'; headline: string }
+  /** ENG-1625 — the line of context under the headline; empty takes it off. */
+  | { kind: 'context'; context: string }
   | { kind: 'trim'; start: number; end: number }
   | { kind: 'swap'; url: string; storagePath?: string; account?: string }
+  /**
+   * ENG-1503 — one of the clips the morning hunt watched for THIS day: the server reads its link and
+   * credit off the candidate row, never from the request.
+   */
+  | { kind: 'clip'; candidateId: string }
   /** ENG-1175 — the route has checked the style is the brand's own (built-in, or learned and confirmed). */
   | { kind: 'style'; ref: string }
 
 /** The change, checked against the kept facts of the reel. Null when it is fine. */
-export function videoChangeProblem(change: VideoChange, reel: Pick<EditorialReelRow, 'source_seconds' | 'headline' | 'window_start' | 'window_end'> & Partial<Pick<EditorialReelRow, 'style_id' | 'template' | 'source_video_url' | 'kit_ref'>>): string | null {
+export function videoChangeProblem(change: Exclude<VideoChange, { kind: 'clip' }>, reel: Pick<EditorialReelRow, 'source_seconds' | 'headline' | 'window_start' | 'window_end'> & Partial<Pick<EditorialReelRow, 'style_id' | 'template' | 'source_video_url' | 'kit_ref' | 'context_line' | 'headline_note'>>): string | null {
   if (change.kind === 'style') {
     const current = reel.kit_ref ?? reel.style_id ?? (reel.template ? `builtin:${reel.template}` : null)
     if (change.ref === current) return 'The video is already in that style.'
@@ -220,6 +232,16 @@ export function videoChangeProblem(change: VideoChange, reel: Pick<EditorialReel
     if (!headline) return 'Write a headline, or keep the one it has.'
     if (headline.length > REEL_HEADLINE_MAX_CHARS) return `Keep the headline to ${REEL_HEADLINE_MAX_CHARS} characters so it fits on the video.`
     if (headline === (reel.headline ?? '').trim()) return 'That is the headline it already has.'
+    return null
+  }
+  if (change.kind === 'context') {
+    // As it will be drawn: emoji are never drawn, so a line of only emoji is no line (review).
+    const line = sanitizeReelHeadline(change.context)
+    if (change.context.trim() && !line) return 'Write the line in words; emoji cannot be shown on the video.'
+    if (line.length > REEL_CONTEXT_MAX_CHARS) return `Keep the line to ${REEL_CONTEXT_MAX_CHARS} characters so it fits under the headline.`
+    if (line === (reel.context_line ?? '').trim()) return line ? 'That is the line it already has.' : 'The video has no line to take off.'
+    // Refused before the approval is taken back or a render is paid for (review): a line that cannot go on.
+    if (line && (!(reel.headline ?? '').trim() || reel.headline_note)) return 'The line goes under the headline, and this video has no headline on it.'
     return null
   }
   if (change.kind === 'trim') {
@@ -251,6 +273,33 @@ export function normaliseHandle(raw: string): string {
   return `@${trimmed.replace(/^@+/, '')}`
 }
 
+/**
+ * ENG-1503 — the day's watched clip a reviewer picked, as a swap. Refused unless it is a candidate of
+ * this very day's hunt (same plan, so the same workspace), an Instagram or TikTok post, watched, and not
+ * the clip the video already uses. A clean copy is credited to the ORIGINAL creator (ENG-1173): its
+ * `analysis.credit` link is the provenance when there is one.
+ */
+async function swapForCandidate(service: SupabaseClient, loaded: Loaded, candidateId: string): Promise<Extract<VideoChange, { kind: 'swap' }> & { candidateId: string }> {
+  const { data, error } = await service
+    .from('editorial_video_candidates')
+    .select('id, plan_id, client_workspace_id, status, platform, post_url, account, analysis, source_storage_path')
+    .eq('id', candidateId)
+    .maybeSingle()
+  if (error) throw new Error(`editorial_video_candidates read failed: ${error.message}`)
+  const row = data as { id: string; plan_id: string; client_workspace_id: string; status: string; platform: string; post_url: string; account: string; source_storage_path: string | null; analysis: { credit?: { post_url?: unknown; account?: unknown }; clean_plan?: { kind?: unknown } } | null } | null
+  if (!row || row.plan_id !== loaded.planId || row.client_workspace_id !== loaded.plan.client_workspace_id) {
+    throw new VideoReviewRefusedError('bad_change', 'That clip is not one of today’s videos for this newsroom.')
+  }
+  const notPickable = clipPickProblem({ status: row.status, source_storage_path: row.source_storage_path, clean_plan_kind: typeof row.analysis?.clean_plan?.kind === 'string' ? row.analysis.clean_plan.kind : null })
+  if (notPickable) throw new VideoReviewRefusedError('bad_change', notPickable)
+  if (loaded.reel.candidate_id === row.id) throw new VideoReviewRefusedError('bad_change', 'The video already uses that clip.')
+  const credit = row.analysis?.credit
+  const url = typeof credit?.post_url === 'string' && isInstagramOrTikTokUrl(credit.post_url) ? credit.post_url : row.post_url
+  const account = typeof credit?.post_url === 'string' && url === credit.post_url && typeof credit.account === 'string' ? credit.account : row.account
+  if (!isInstagramOrTikTokUrl(url)) throw new VideoReviewRefusedError('bad_change', 'Only an Instagram or TikTok clip can be used for the video.')
+  return { kind: 'swap', url, ...(account ? { account } : {}), candidateId: row.id }
+}
+
 /** Ask for a change. Returns the reel to hand to a making slot. */
 export async function requestVideoChange(
   service: SupabaseClient,
@@ -258,30 +307,44 @@ export async function requestVideoChange(
 ): Promise<{ reelId: string; approvalWithdrawn: boolean }> {
   const loaded = await load(service, params)
   const { reel } = loaded
+  // ENG-1503 — a picked clip is a swap to the link and credit its row names.
+  const picked = params.change.kind === 'clip' ? await swapForCandidate(service, loaded, params.change.candidateId) : null
+  const change: Exclude<VideoChange, { kind: 'clip' }> = picked ?? (params.change as Exclude<VideoChange, { kind: 'clip' }>)
   // ENG-1148 — a video that FAILED (its download refused, our reader out of budget) can be rescued
   // with a different clip — an uploaded file or another link. Nothing else can change a failed video.
-  const rescue = reel.status === 'failed' && !reel.content_output_id && params.change.kind === 'swap'
+  const rescue = reel.status === 'failed' && !reel.content_output_id && change.kind === 'swap'
   if (!rescue && (reel.status !== 'ready' || !reel.content_output_id)) {
     throw new VideoReviewRefusedError('not_ready', 'Wait for the video to finish before changing it.')
   }
   if (reel.edit) throw new VideoReviewRefusedError('change_waiting', 'A change is already being made.')
-  const problem = videoChangeProblem(params.change, reel)
+  const problem = videoChangeProblem(change, reel)
   if (problem) throw new VideoReviewRefusedError('bad_change', problem)
+  // ENG-1625 review — a video style whose headline space plainly has no room for the line: refused here,
+  // before the approval is taken back or a render is paid for.
+  if (change.kind === 'context' && reel.kit_ref && reel.headline && sanitizeReelHeadline(change.context)) {
+    const kit = await resolveVideoKit(service, reel.client_workspace_id, 'reel', reel.kit_ref).catch(() => null)
+    if (kit && !contextCanFitUnderHeadline(fullFrameKitPage(kitPageFor(kit.kit, 'reel')), 'reel', reel.headline, sanitizeReelHeadline(change.context))) {
+      throw new VideoReviewRefusedError('bad_change', 'This video\'s style has no room under its headline for that line. Try a shorter line or a shorter headline.')
+    }
+  }
 
   const requested = { requested_by: params.actorUserId, requested_at: params.now.toISOString() }
-  const edit: ReelEdit = params.change.kind === 'headline'
-    ? { kind: 'headline', headline: params.change.headline.trim(), ...requested }
-    : params.change.kind === 'trim'
-      ? { kind: 'trim', start: Math.round(params.change.start * 10) / 10, end: Math.round(params.change.end * 10) / 10, ...requested }
-      : params.change.kind === 'style'
-        ? { kind: 'style', ref: params.change.ref, ...requested }
-        : {
-          kind: 'swap',
-          url: params.change.url.trim(),
-          ...(params.change.storagePath ? { storage_path: params.change.storagePath } : {}),
-          ...(params.change.account ? { account: normaliseHandle(params.change.account) } : {}),
-          ...requested,
-        }
+  const edit: ReelEdit = change.kind === 'headline'
+    ? { kind: 'headline', headline: change.headline.trim(), ...requested }
+    : change.kind === 'context'
+      ? { kind: 'context', context: sanitizeReelHeadline(change.context), ...requested }
+      : change.kind === 'trim'
+        ? { kind: 'trim', start: Math.round(change.start * 10) / 10, end: Math.round(change.end * 10) / 10, ...requested }
+        : change.kind === 'style'
+          ? { kind: 'style', ref: change.ref, ...requested }
+          : {
+            kind: 'swap',
+            url: change.url.trim(),
+            ...(change.storagePath ? { storage_path: change.storagePath } : {}),
+            ...(change.account ? { account: normaliseHandle(change.account) } : {}),
+            ...(picked ? { candidate_id: picked.candidateId } : {}),
+            ...requested,
+          }
 
   // The video they approved is no longer the one that would post.
   const approvalWithdrawn = await clearApproval(service, loaded, params.workspaceId)

@@ -181,7 +181,7 @@ export function LinkedInPostModal({
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent className="theme-creator sm:max-w-lg">
+      <DialogContent kind="form" className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle className="font-display text-xl font-bold flex items-center gap-2">
             <Linkedin className="h-5 w-5 text-[#0A66C2]" />
@@ -225,7 +225,7 @@ export function LinkedInPostModal({
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
-                <SelectContent>
+                <SelectContent className="theme-creator">
                   <SelectItem value="PUBLIC">Public</SelectItem>
                   <SelectItem value="CONNECTIONS">Connections only</SelectItem>
                 </SelectContent>

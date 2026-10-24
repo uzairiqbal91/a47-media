@@ -22,7 +22,7 @@ export function PieceBrandClaims({ claims }: { claims?: PieceBrandClaimsData | n
         <ul className="space-y-1.5">
           {claims.labelled.map((claim) => (
             <li key={claim.text} className="flex items-baseline gap-2 text-[13px]">
-              <span className="shrink-0 rounded-full border border-black/10 bg-muted px-2 py-0.5 text-[11px] font-medium text-foreground">
+              <span className="shrink-0 rounded-full border border-border bg-muted px-2 py-0.5 text-[11px] font-medium text-foreground">
                 {claim.label}
               </span>
               <span className="min-w-0">

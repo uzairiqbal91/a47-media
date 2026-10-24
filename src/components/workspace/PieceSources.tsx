@@ -16,6 +16,8 @@ const OUTCOME_LABEL: Record<SlidePhotoOutcome, string> = {
   photo: 'Photo',
   photo_redrawn: 'Drawn from a photo',
   no_photo: 'No photo',
+  // ENG-1358 — the slide's picture is a photo-style AI picture, not a real photo.
+  ai_photo_style: 'AI-generated picture (photo style)',
   no_picture_by_design: 'No picture',
 }
 
@@ -50,7 +52,7 @@ export function PieceSources({
             Sources{sources.length > 0 ? ` (${sources.length})` : ''}
           </p>
           {sources.length === 0 ? (
-            <p className="text-[12px] text-muted-foreground">This piece cites no sources.</p>
+            <p className="text-xs text-muted-foreground">This piece cites no sources.</p>
           ) : (
             <ol className="space-y-2">
               {sources.map((source, index) => (
@@ -73,7 +75,7 @@ export function PieceSources({
           <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Why each photo</p>
           <ul className="space-y-2.5">
             {slidePhotos.map((slide) => (
-              <li key={slide.position} className="text-[12px]" data-testid={`slide-photo-${slide.position}`}>
+              <li key={slide.position} className="text-xs" data-testid={`slide-photo-${slide.position}`}>
                 <p className="font-medium text-foreground">
                   Slide {slide.position} · {OUTCOME_LABEL[slide.outcome]}
                   {slide.from && (

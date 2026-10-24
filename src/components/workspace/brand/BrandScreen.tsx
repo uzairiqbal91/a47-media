@@ -7,10 +7,12 @@ import { RulesReviewNotice } from '@/components/clients/RulesReviewNotice'
 import { WorkspaceBrandGuideline } from '@/components/workspace/WorkspaceBrandGuideline'
 import { BrandSources } from '@/components/workspace/BrandSources'
 import { VideoStylesSection } from './VideoStylesSection'
+import type { StyleSetGeneratorAccess } from './style-sets/GeneratorTiles'
 import { WatermarkSection } from '@/components/workspace/brand/WatermarkSection'
 import { BrandVoiceSection } from '@/components/workspace/brand/BrandVoiceSection'
 import { BrandClaimsSection } from '@/components/workspace/brand/BrandClaimsSection'
 import { VoiceScreen } from '@/components/workspace/brand/VoiceScreen'
+import { KnowledgeScreen } from '@/components/workspace/brand/KnowledgeScreen'
 import { UsedByChips } from '@/components/workspace/brand/BrandSetupOverview'
 import { brandSetupHref, type BrandScreen as BrandScreenId } from '@/lib/clients/brand-screen-param'
 import { BRAND_SECTION_META } from '@/lib/clients/brand-setup-copy'
@@ -56,12 +58,37 @@ export interface BrandScreenProps {
   currentUserDisplayName: string
   /** Where the lens review stands; read only for the Voice screen. */
   reviewGate: LensReviewGateState | null
+  /**
+   * ENG-1525 — the knowledge shelf is wider than `canEdit`: the client's OWNER adds to it too
+   * (Andre, 21 Oct), and a review-only guest may not even read it (`shelf-access.ts`).
+   */
+  canUseKnowledge?: boolean
+  /** ENG-1544 — the style set generator on Styles: set for staff while its flag is on. */
+  generator?: StyleSetGeneratorAccess | null
 }
 
-export function BrandScreen({ screen, data, canEdit, currentUserDisplayName, reviewGate }: BrandScreenProps) {
+export function BrandScreen({ screen, data, canEdit, currentUserDisplayName, reviewGate, canUseKnowledge = false, generator = null }: BrandScreenProps) {
   const meta = BRAND_SECTION_META[screen]
   return (
-    <div className="flex-1 space-y-5 p-6" data-testid={`brand-screen-${screen}`}>
+    <div className="flex-1 space-y-5 p-4 lg:p-6" data-testid={`brand-screen-${screen}`}>
+      {screen === 'styles' ? (
+        // ENG-1544 round 2 (Fish, 23 Oct): on Styles the back action sits on its own row and the
+        // title under it, no lede; the two columns say what each kind is.
+        <div className="space-y-4">
+          <Button asChild variant="outline" className="gap-1.5">
+            <Link href={brandSetupHref(data.workspaceId)} data-testid="brand-screen-back">
+              <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+              Brand Setup
+            </Link>
+          </Button>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <h1 className="font-display text-3xl font-semibold text-foreground">{meta.title}</h1>
+            <div className="ml-auto">
+              <UsedByChips section={screen} />
+            </div>
+          </div>
+        </div>
+      ) : (
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <Button asChild variant="outline" className="gap-1.5">
           <Link href={brandSetupHref(data.workspaceId)} data-testid="brand-screen-back">
@@ -75,6 +102,7 @@ export function BrandScreen({ screen, data, canEdit, currentUserDisplayName, rev
           <UsedByChips section={screen} />
         </div>
       </div>
+      )}
 
       {screen === 'voice' && (
         <VoiceScreen
@@ -95,7 +123,8 @@ export function BrandScreen({ screen, data, canEdit, currentUserDisplayName, rev
         </p>
       )}
       {screen === 'identity' && <IdentityScreen data={data} canEdit={canEdit} />}
-      {screen === 'styles' && <StylesScreen data={data} canEdit={canEdit} />}
+      {screen === 'styles' && <StylesScreen data={data} canEdit={canEdit} generator={generator} />}
+      {screen === 'knowledge' && <KnowledgeScreen workspaceId={data.workspaceId} canUse={canUseKnowledge} isStaff={canEdit} />}
     </div>
   )
 }
@@ -250,13 +279,15 @@ function IdentityScreen({ data, canEdit }: { data: BrandBookData; canEdit: boole
  * learned styles) left the page: every video now follows Video styles; a brand's saved reel look is
  * still the fallback when a video style cannot be drawn.
  */
-function StylesScreen({ data, canEdit }: { data: BrandBookData; canEdit: boolean }) {
+function StylesScreen({ data, canEdit, generator }: { data: BrandBookData; canEdit: boolean; generator: StyleSetGeneratorAccess | null }) {
+  // ENG-1544 round 2 (Fish's pick C, 23 Oct): Carousels left, Video right, equal columns, the same
+  // tile height in both so the rows line up.
   return (
-    <div className="mx-auto w-full max-w-[960px] space-y-4">
+    <div className="grid w-full max-w-[1064px] gap-6 lg:grid-cols-2" data-testid="styles-columns">
       {/* The carousel styles gallery; the sources and pictures they are learned from open from it. */}
-      <BrandSources workspaceId={data.workspaceId} canEdit={canEdit} view="styles" />
+      <BrandSources workspaceId={data.workspaceId} canEdit={canEdit} view="styles" generator={generator} layout="column" />
       {/* ENG-1273 — the looks of every new video: morning and chat reels, video carousels, slideshows. */}
-      <VideoStylesSection workspaceId={data.workspaceId} canEdit={canEdit} />
+      <VideoStylesSection workspaceId={data.workspaceId} canEdit={canEdit} layout="column" />
     </div>
   )
 }

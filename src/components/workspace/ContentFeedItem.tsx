@@ -92,12 +92,14 @@ export interface FeedItem {
   hasImages: boolean
   heroImage: Record<string, unknown> | null
   versionNumber: number
-  /** ENG-1256 — versions of this piece. The chat list turns each one into its own card. */
+  /** Versions of this piece. The chat list turns each one into its own card. */
   contentLog?: Array<{
     version: number
+    generatedAt?: string | null
     changed?: string | null
     variantId?: string
     imageUrls?: string[]
+    rejection?: { issue?: string | null; feedback?: string | null } | null
   }>
   /** Set when this row is one version in the "From this chat" list. */
   versionChip?: number
@@ -229,7 +231,7 @@ interface ContentFeedItemProps {
 
 const FORMAT_BADGES: Record<string, { label: string; className: string }> = {
   carousel: { label: 'Carousel', className: 'bg-secondary/10 text-secondary' },
-  video: { label: 'Video', className: 'bg-editorial-callout text-editorial-teal' },
+  video: { label: 'Video', className: 'bg-muted text-foreground' },
   text: { label: 'Text', className: 'bg-secondary/10 text-secondary' },
   audio: { label: 'Audio', className: 'bg-amber-500/10 text-amber-600' },
   graphic: { label: 'Graphic', className: 'bg-teal-600/10 text-teal-600' },
@@ -241,6 +243,8 @@ const STATUS_LABELS: Record<string, { text: string; className: string }> = {
   approved: { text: 'Approved', className: 'text-teal-600' },
   rejected: { text: 'Rejected', className: 'text-destructive' },
   published: { text: 'Published', className: 'text-teal-600' },
+  // ENG-1498 — marked published by hand, and no social post of it went out.
+  marked_published: { text: 'Marked published (not posted)', className: 'text-muted-foreground' },
 }
 
 const BORDER_STYLES: Record<string, string> = {
@@ -365,7 +369,7 @@ function ItemFooterMeta({ item, className }: { item: FeedItem; className?: strin
               read. The visible sibling below is the phone treatment, because a `title` never fires
               on a touchscreen (R14). Both carry the same explanation. */}
           <span
-            className="flex-shrink-0 self-start rounded px-1.5 py-0.5 font-semibold bg-[#F6E7E1] text-[#B8451E]"
+            className="flex-shrink-0 self-start rounded px-1.5 py-0.5 font-semibold bg-accent text-primary"
             title="This piece breaks one of the publication's own standing editorial rules. A member of the A47 team has to clear it before it can be published."
           >
             Awaiting clearance
@@ -562,7 +566,12 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
   // `published` when the post completes (Andre, 2026-09-17), so a routine-posted piece reads like
   // a hand-published one on the ordinary feed. The social-record read stays for pieces posted
   // before that shipped and for the Published filter, which is the only place it is resolved.
-  const displayStatus = item.sociallyPublished === true ? 'published' : item.reviewStatus
+  const displayStatus =
+    item.sociallyPublished === true
+      ? 'published'
+      : item.reviewStatus === 'published' && item.sociallyPublished === false && item.compliancePieceStatus !== 'retracted'
+        ? 'marked_published'
+        : item.reviewStatus
   const statusLabel = STATUS_LABELS[displayStatus] ?? STATUS_LABELS.draft
   const borderStyle = BORDER_STYLES[displayStatus] ?? ''
 
@@ -571,7 +580,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
     return (
       <div
         className={cn(
-          'bg-card rounded-2xl border border-black/10 overflow-hidden flex flex-col transition-all hover:border-black/20',
+          'bg-card rounded-2xl border border-border overflow-hidden flex flex-col transition-colors hover:border-foreground/30',
           fromThisChat && 'border-primary/30 ring-1 ring-primary/20',
           borderStyle
         )}
@@ -619,7 +628,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
                   Automation
                 </span>
               )}
-              <span className={cn('font-display font-semibold text-sm truncate', item.reviewStatus === 'rejected' && 'line-through')}>
+              <span className={cn('font-semibold text-sm truncate', item.reviewStatus === 'rejected' && 'line-through')}>
                 {item.title}
               </span>
             </div>
@@ -641,7 +650,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
   return (
     <div
       className={cn(
-        'bg-card rounded-2xl border border-black/10 p-4 transition-all',
+        'bg-card rounded-2xl border border-border p-4 transition-colors',
         fromThisChat && 'border-primary/30 ring-1 ring-primary/20',
         borderStyle
       )}
@@ -661,7 +670,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
             src={item.thumbnailUrl}
             alt=""
             loading="lazy"
-            className="w-16 h-16 lg:w-20 lg:h-20 rounded-lg flex-shrink-0 object-cover border border-black/5"
+            className="w-16 h-16 lg:w-20 lg:h-20 rounded-lg flex-shrink-0 object-cover border border-border/60"
           />
         ) : (
           <div className="w-16 h-16 lg:w-20 lg:h-20 rounded-lg flex-shrink-0 bg-muted flex items-center justify-center p-1">
@@ -710,7 +719,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
           )}
           <span
             className={cn(
-              'font-display font-semibold text-sm',
+              'font-semibold text-sm',
               item.reviewStatus === 'rejected' && 'line-through'
             )}
           >

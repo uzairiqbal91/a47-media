@@ -2,17 +2,19 @@
    (Figma "A47 · Mission Control Preview v2", 1 Oct 2026). Every rule is scoped under .mc-demo and every
    keyframe is prefixed mcd- so nothing leaks into the app. Light only (Fish, 5 Oct 2026). */
 .mc-demo {
-    --paper: #FAF8F4; --panel: #FFFFFF; --panel-2: #F4F1EB; --field: #EFEBE4;
-    --ink: #242424; --muted: #5F6368; --line: rgba(36,36,36,.11); --control: #8C9198;
-    --rust: #973126; --on-rust: #FFFFFF; --rust-wash: rgba(151,49,38,.08);
+    /* Shared colours and the easing come from src/styles/tokens.css (ENG-1459). The warm paper, the step tints and the
+       Dhow sample palette are this page's own (demo content), so they stay here. */
+    --paper: #FAF8F4; --panel: var(--color-white); --panel-2: #F4F1EB; --field: #EFEBE4;
+    --ink: var(--color-charcoal); --muted: var(--color-muted); --line: rgb(var(--color-charcoal-rgb) / .11); --control: var(--color-control);
+    --rust: var(--color-rust); --on-rust: var(--color-white); --rust-wash: rgb(var(--color-rust-rgb) / .08);
     --ok: #1E6B45; --ok-wash: rgba(30,107,69,.10);
-    --t-samples: #FDEED8; --t-interview: #FAE8E7; --t-lens: #E4E9EB; --t-brief: #FFF1C9; --t-draft: #EEECE8; --finale: #242424;
-    --tone-samples: #973126; --tone-interview: #973126; --tone-lens: #37505C; --tone-brief: #973126; --tone-draft: #973126; --tone-auto: #E9A48F;
-    --glass: rgba(255,255,255,.74); --glass-line: rgba(36,36,36,.08);
+    --t-samples: #FDEED8; --t-interview: #FAE8E7; --t-lens: #E4E9EB; --t-brief: #FFF1C9; --t-draft: #EEECE8; --finale: var(--color-charcoal);
+    --tone-samples: var(--color-rust); --tone-interview: var(--color-rust); --tone-lens: #37505C; --tone-brief: var(--color-rust); --tone-draft: var(--color-rust); --tone-auto: #E9A48F;
+    --glass: rgba(255,255,255,.74); --glass-line: rgb(var(--color-charcoal-rgb) / .08);
     --shadow: none;
     --display: var(--font-fraunces), Georgia, 'Times New Roman', serif;
     --ui: var(--font-inter), ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
-    --ease: cubic-bezier(.23, 1, .32, 1);
+    --ease: var(--ease-out);
     --dhow-cream: #F8F7F3; --dhow-navy: #000F30;
     color-scheme: light;
   }

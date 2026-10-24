@@ -5,7 +5,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Play } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { a47Button } from '@/components/creation/button-types'
 import { TemplateTitleBand } from '@/components/power-studio/TemplatePage'
 import { EXTEND_LENGTHS, type ExtendLength } from '@/lib/power-studio/extend-graph'
 import { cn } from '@/lib/utils'
@@ -178,7 +177,7 @@ export function ExtendTemplatePage({
               Add your finished clip in the template. Nothing runs until you press Run.
             </p>
           </div>
-          <Button type="button" onClick={onUse} disabled={busy} className={cn(a47Button({ type: 'outline' }), 'shrink-0')}>
+          <Button type="button" onClick={onUse} disabled={busy} kind="outline" className={cn('shrink-0')}>
             Use my own clip
           </Button>
         </div>

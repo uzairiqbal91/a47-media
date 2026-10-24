@@ -115,6 +115,9 @@
     --ring: 15 72% 42%;                 /* rust */
     --radius: 0.375rem;                 /* 6px → lg 6 / md 4 / sm 2 (editorial-flat) */
 
+    /* Motion tokens (--motion-fast/base/slow, --ease-out, --ease-in-out) live in src/styles/tokens.css,
+       generated from tokens/a47.tokens.json (ENG-1459). */
+
     /* Mobile shell geometry (ENG-303) — the bottom tab bar is a `fixed` element
        below `lg`, so every scroll region and every fixed sibling has to reserve
        its height plus whatever the device reserves for its own home indicator.
@@ -222,66 +225,11 @@
   }
 
   .theme-creator {
-    /* Unchanged: today's block, verbatim. */
-    --background: 240 8% 97%;
-    --foreground: 0 0% 9%;
-    --card: 0 0% 100%;
-    --card-foreground: 0 0% 9%;
-    --popover: 0 0% 100%;
-    --popover-foreground: 0 0% 9%;
-    --primary: 18 82% 48%;
-    --primary-foreground: 0 0% 100%;
-    --primary-dark: 18 84% 40%;
-    --secondary: 0 0% 13%;
-    --secondary-foreground: 0 0% 100%;
-    --muted: 240 5% 94%;
-    --muted-foreground: 240 3% 45%;
-    --accent: 18 100% 96%;
-    --accent-foreground: 18 82% 40%;
-    --border: 240 6% 88%;
-    --input: 240 6% 88%;
-    --input-background: 240 8% 97%;
-    --ring: 18 82% 48%;
-    --radius: 0.875rem;
-    --sidebar-background: 0 0% 100%;
-    --sidebar-foreground: 0 0% 13%;
-    --sidebar-primary: 18 82% 48%;
-    --sidebar-accent: 240 5% 94%;
-    --sidebar-border: 240 6% 88%;
-    --sidebar-ring: 18 82% 48%;
-
-    /* New 25 Sep (A47 New Direction). Live values, so nothing visible changes. */
-    --stage: 240 8% 97%;              /* surface/stage            #F7F7F8 */
-    --stage-deep: 240 8% 97%;         /* surface/stage-deep       #F7F7F8 */
-    --stage-card: 0 0% 100%;          /* surface/stage-raised     #FFFFFF */
-    --stage-control: 240 5% 94%;      /* surface/stage-control    #EFEFF1 */
-    --stage-control-alpha: 1;
-    --overlay: 0 0% 0%;               /* surface/overlay          #000 @ 60% */
-    --overlay-alpha: 0.6;
-    --stage-input: 240 6% 88%;        /* border/on-stage-control  #DEDEE2 */
-    --stage-input-alpha: 1;
-    --stage-accent: 18 82% 48%;       /* accent/on-stage          #DE5216 */
-    --stage-foreground: 0 0% 9%;      /* text/on-stage            #171717 */
-    --stage-muted: 240 3% 45%;        /* text/on-stage-muted      #6F6F76 */
-    --stage-muted-alpha: 1;
-    --stage-border: 240 6% 88%;       /* border/on-stage          #DEDEE2 */
-    --stage-border-alpha: 1;
-    --placeholder: 240 3% 45%;        /* text/placeholder         #6F6F76 */
-    --radius-control: 0.625rem;       /* radius/control           10 */
-    --radius-pill: 999px;             /* radius/pill              999 */
-    /* Power Studio ports (Live = the original sky / emerald / amber). */
-    --port-text: 198.6 88.7% 48.4%;   /* port/text                #0EA5E9 */
-    --port-image: 160.1 84.1% 39.4%;  /* port/image               #10B981 */
-    --port-video: 37.7 92.1% 50.2%;   /* port/video               #F59E0B */
-    /* --destructive is deliberately not set: it inherits :root (#DA1241), which is the Live value.
-       theme-a47.css sets the A47 value. */
-
-    /* Companions and non-colour tokens the new components read (Live = today's look). */
-    --accent-alpha: 1;                /* accent/wash opacity. A47: 8% */
-    --font-heading: var(--font-inter), system-ui, sans-serif;  /* font/heading: Inter in Live */
-    --font-heading-features: "ss01", "cv11", "calt";          /* same features the block applies below */
-    --stage-texture: none;            /* Fish's texture image. A47 only ("hide it in Live", README open question 0) */
-    --hero-halftone: none;            /* corner halftone on the Home hero. A47 only */
+    /* Every colour, radius and font variable for this scope is generated into src/styles/tokens.css from
+       tokens/a47.tokens.json (ENG-1459): `.theme-creator` is an alias of `.theme-product`. Values change only
+       through the JSON. Only the two art images live here (assets, not tokens). */
+    --stage-texture: url("/studio/stage-texture.png");
+    --hero-halftone: url("/studio/hero-halftone.png");
 
     /* Unchanged. */
     color: hsl(var(--foreground));
@@ -643,30 +591,11 @@
 }
 
 /* ═══ A47 New Direction (25 Sep 2026): text styles, surfaces, motion. Inert until used. ═══ */
-/* ───────────────────── Block 2 · text styles + surfaces ─────────────────────
- * Text styles are the Figma text styles 1:1 (README › Type). They are scoped `.theme-creator .type-*`
- * on purpose: the existing rule `.theme-creator h1…h6 { font-family: Inter; letter-spacing: -0.02em }`
- * (specificity 0,1,1) beats any single utility class on a heading, so a plain `font-heading` or
- * `tracking-*` class on an <h2> would be ignored. 0,2,0 wins without `!important` and without touching
- * that rule (touching it would move today's headings).
- * Colours stay separate utilities (`text-stage-foreground`, …).
+/* ───────────────────── Block 2 · surfaces ─────────────────────
+ * The `.type-*` text styles are generated into src/styles/tokens.css (ENG-1459): usable anywhere, and inside a
+ * theme they keep specificity 0,2,0 so they still beat `.theme-creator h1…h6 { font-family; letter-spacing }`.
  */
 @layer components {
-  .theme-creator .type-display-lg { font-family: var(--font-heading); font-feature-settings: var(--font-heading-features); font-weight: 400; font-size: 3.25rem;   line-height: 3.625rem; letter-spacing: -0.015em; }
-  .theme-creator .type-heading-lg { font-family: var(--font-heading); font-feature-settings: var(--font-heading-features); font-weight: 400; font-size: 2.5rem;    line-height: 2.875rem; letter-spacing: -0.01em; }
-  .theme-creator .type-heading-md { font-family: var(--font-heading); font-feature-settings: var(--font-heading-features); font-weight: 400; font-size: 1.875rem;  line-height: 2.25rem;  letter-spacing: -0.01em; }
-  .theme-creator .type-heading-sm { font-family: var(--font-heading); font-feature-settings: var(--font-heading-features); font-weight: 400; font-size: 1.5rem;    line-height: 1.875rem; letter-spacing: -0.005em; }
-  .theme-creator .type-title-lg   { font-family: var(--font-inter), system-ui, sans-serif; font-weight: 600; font-size: 1.125rem;  line-height: 1.5rem;   letter-spacing: -0.005em; }
-  .theme-creator .type-title-md   { font-family: var(--font-inter), system-ui, sans-serif; font-weight: 600; font-size: 0.9375rem; line-height: 1.25rem;  letter-spacing: -0.002em; }
-  .theme-creator .type-body-lg    { font-family: var(--font-inter), system-ui, sans-serif; font-weight: 400; font-size: 1.0625rem; line-height: 1.625rem; letter-spacing: 0; }
-  .theme-creator .type-body-md    { font-family: var(--font-inter), system-ui, sans-serif; font-weight: 400; font-size: 0.9375rem; line-height: 1.375rem; letter-spacing: 0; }
-  .theme-creator .type-body-sm    { font-family: var(--font-inter), system-ui, sans-serif; font-weight: 400; font-size: 0.875rem;  line-height: 1.25rem;  letter-spacing: 0; }
-  .theme-creator .type-label-md   { font-family: var(--font-inter), system-ui, sans-serif; font-weight: 500; font-size: 0.875rem;  line-height: 1.25rem;  letter-spacing: 0; }
-  .theme-creator .type-label-sm   { font-family: var(--font-inter), system-ui, sans-serif; font-weight: 500; font-size: 0.8125rem; line-height: 1rem;     letter-spacing: 0; }
-  .theme-creator .type-nav-md     { font-family: var(--font-inter), system-ui, sans-serif; font-weight: 500; font-size: 1rem;      line-height: 1.25rem;  letter-spacing: -0.002em; }
-  .theme-creator .type-caption    { font-family: var(--font-inter), system-ui, sans-serif; font-weight: 400; font-size: 0.75rem;   line-height: 1rem;     letter-spacing: 0; }
-  .theme-creator .type-eyebrow    { font-family: var(--font-inter), system-ui, sans-serif; font-weight: 600; font-size: 0.8125rem; line-height: 1rem;     letter-spacing: 0.08em; text-transform: uppercase; }
-  .theme-creator .type-tab        { font-family: var(--font-inter), system-ui, sans-serif; font-weight: 600; font-size: 0.8125rem; line-height: 1rem;     letter-spacing: 0.06em; text-transform: uppercase; }
 
   /* Stage: surface/stage (the Home hero: surface/stage-deep). In A47 a <StageMesh> layer
      (src/components/shell/stage-mesh.tsx) draws "Mesh drift" behind the content; in Live the layer is
@@ -741,103 +670,170 @@
   }
 }
 
-/*
- * A47 New Direction · the A47 look, as ONE opt-in class.
- *
- * Goes to: src/app/globals.css, after the `.theme-creator` block from tokens/theme-creator.css.
- * Switch it on: add `theme-a47` to <html> in src/app/layout.tsx (or behind a flag). See CODE.md › "Switching the look on".
- *   - `.theme-a47 .theme-creator` covers the dashboard AND every portalled dialog / sheet that carries
- *     `theme-creator` itself (SettingsDialog, CreditPurchaseSheet, the new PreviewDialog, …), because <html>
- *     is an ancestor of the portal root.
- *   - `.theme-creator.theme-a47` lets you try it on one subtree (e.g. one route's wrapper) without <html>.
- * Specificity is 0,2,0, so order against the Live block doesn't matter.
- *
- * Values: the "A47" column of 04_Design/design-system/A47-Theme-Tokens_v2_2026-09-25.md, as HSL triplets
- * that round-trip exactly to the hex in the comment. Vars the token table does not cover are NOT
- * overridden here (they keep the Live value) and are listed as TBC at the bottom.
+/* ───────────────────── Block 4 · shell nav collapse (21 Oct 2026) ─────────────────────
+ * One Sidebar for both states (src/components/shell/sidebar.tsx, Figma 24:396 Open = true / false). The
+ * nav carries data-open; AppShell adds data-variant and data-animate. The tiles sit at x 12 in both states,
+ * so closing only moves the right edge (width on --motion-slow / --ease-out; main is flex-1 and follows),
+ * fades the labels and other open-only parts (`shell-nav-reveal`: opacity on --motion-fast out /
+ * --motion-base in, then visibility: hidden so they leave the tab order and can't sit on the closed nav's
+ * buttons), clips the lockup to its A47 glyphs and shrinks the workspace row to a square.
+ * Amended 23 Oct (Fish, after the staging check): 320 ms (--motion-slow; at 200 ms the ease-out put 60% of the
+ * travel in the first 43 ms, a snap), the lockup on the tile column (x 12, was x 20), the workspace row inside
+ * the nav with its name on two lines (it bled 12 px into the padding and clipped), no Create row (the four
+ * studios are full rows), and a hover tint on the tiles.
+ * Transitions only run once the nav carries data-animate (a page load never animates).
+ * App variant at 1024–1279: the closed look whatever data-open says (the old "Rail on Home" rule).
+ * Reduced motion: the width snaps and nothing slides; the labels still fade, at most --motion-fast (the
+ * global reduced-motion rule above zeroes every duration, hence the !important).
+ * Geometry: closed 72 / open 216, padding 16 / 12, gap 12; row 48, tile 44 at x 12.
  */
-@layer base {
-  .theme-a47 .theme-creator,
-  .theme-creator.theme-a47 {
-    /* Surfaces */
-    --background: 210 14.3% 97.3%;   /* surface/background   #F7F8F9 */
-    --card: 0 0% 100%;               /* surface/panel        #FFFFFF */
-    --muted: 210 13% 94%;            /* surface/field        #EEF0F2 */
-    --stage: 0 0% 14%;               /* surface/stage        #242424 (brand Charcoal, changed 25 Sep) */
-    --stage-deep: 0 0% 4.3%;         /* surface/stage-deep   #0B0B0B */
-    --stage-mesh: 208 10% 40%;       /* surface/stage-mesh   #5C6670 (slate: the brightest point of <StageMesh>) */
-    --stage-card: 0 0% 8%;           /* surface/stage-raised #141414 */
-    --stage-control: 210 14.3% 97.3%;/* surface/stage-control #F7F8F9 @ 14% */
-    --stage-control-alpha: 0.14;
-    --overlay: 0 0% 0%;              /* surface/overlay      #000 @ 60% (same in both modes) */
-    --overlay-alpha: 0.6;
+@layer components {
+  .shell-nav {
+    --shell-nav-closed: 72px;
+    --shell-nav-open: 216px;
+    --shell-nav-duration: var(--motion-slow);
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    height: 100%;
+    width: var(--shell-nav-closed);
+    flex-shrink: 0;
+    overflow: hidden;
+    padding: 16px 12px;
+  }
+  @media (max-height: 720px) {
+    .shell-nav { gap: 8px; }
+  }
+  .shell-nav[data-open="true"] { width: var(--shell-nav-open); }
 
-    /* Text */
-    --foreground: 0 0% 14%;          /* text/primary         #242424 */
-    --muted-foreground: 213.3 4.5% 39%; /* text/muted        #5F6368 */
-    --placeholder: 213 4% 43%;       /* text/placeholder     #696D72 (changed 25 Sep: 4.56:1 on the field) */
-    --stage-foreground: 210 14.3% 97.3%; /* text/on-stage    #F7F8F9 */
-    --stage-muted: 210 14.3% 97.3%;  /* text/on-stage-muted  #F7F8F9 @ 72% */
-    --stage-muted-alpha: 0.72;
-    --primary-foreground: 0 0% 100%; /* text/on-action      #FFFFFF */
+  /* Open-only parts. Closed: faded, then hidden. */
+  .shell-nav-reveal {
+    opacity: 0;
+    visibility: hidden;
+    white-space: nowrap;
+  }
+  .shell-nav[data-open="true"] .shell-nav-reveal {
+    opacity: 1;
+    visibility: visible;
+  }
 
-    /* Borders */
-    --border: 214 14% 90%;           /* border/default       #E2E5E9 */
-    --input: 215 5.5% 57.3%;         /* border/control       #8C9198 (changed 28 Sep: 3:1 on white, WCAG 1.4.11; was #CDD1D6 at 1.5:1) */
-    --stage-border: 210 14.3% 97.3%; /* border/on-stage      #F7F8F9 @ 8% (changed 25 Sep) */
-    --stage-border-alpha: 0.08;
-    --stage-input: 210 14.3% 97.3%;  /* border/on-stage-control #F7F8F9 @ 40% */
-    --stage-input-alpha: 0.4;
+  /* Header: the lockup clips to its glyphs (46) when closed and grows to 120 when open. Closed, the cell is the
+     expand button: on hover / focus the glyphs give way to the panel-left icon. */
+  .shell-nav-head { position: relative; display: flex; height: 44px; flex-shrink: 0; align-items: center; }
+  .shell-nav-logo { position: relative; display: block; height: 44px; width: 44px; flex-shrink: 0; }
+  .shell-nav-lockup { position: absolute; left: 0; top: 12.5px; display: block; height: 19px; width: 46px; overflow: hidden; }
+  .shell-nav-lockup > img { display: block; height: 18.89px; width: 120px; max-width: none; }
+  .shell-nav[data-open="true"] .shell-nav-lockup { width: 120px; }
+  .shell-nav-swap { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; opacity: 0; }
+  .shell-nav-logo-button:hover .shell-nav-swap,
+  .shell-nav-logo-button:focus-visible .shell-nav-swap { opacity: 1; }
+  .shell-nav-logo-button:hover .shell-nav-lockup,
+  .shell-nav-logo-button:focus-visible .shell-nav-lockup { opacity: 0; }
+  .shell-nav-collapse { position: absolute; right: 0; top: 2px; }
 
-    /* Action + accent */
-    --primary-dark: 6 60% 37%;       /* action/primary (Generate) #973126 */
-    --secondary: 0 0% 14%;           /* action/primary-hover #242424 */
-    --primary: 6 60% 37%;            /* accent/brand         #973126 */
-    --accent: 6 60% 37%;             /* accent/wash          #973126 @ 8% */
-    --accent-alpha: 0.08;
-    --stage-accent: 9.8 61.6% 61.2%; /* accent/on-stage      #D9735F (4.85:1 on charcoal) */
-    --port-text: 197.6 24.3% 72.5%;  /* port/text            #A8C0CA (Figma 06 · Power Studio) */
-    --port-image: 45 100% 82%;       /* port/image           #FFE8A3 */
-    --port-video: 9.8 61.6% 61.2%;   /* port/video           #D9735F */
-    --port-video-text: 12.8 73.6% 76.3%;  /* port/video-text      #EFA996 (port names only: 8:1 on #242424; #D9735F is 4.85:1) */
-    --node-border-alpha: 0.18;       /* block border at rest: #F7F8F9 @ 18% (1.76:1 vs canvas; 8% was 1.26:1) */
-    --ring: 6 60% 37%;               /* focus/ring           #973126 */
-    --destructive: 4 76% 40%;        /* status/destructive   #B42318 (a pick, Fish to confirm: README open question 5) */
+  /* Workspace: closed, a 44 square with the icon centred. Open, the row stays inside the nav (no bleed into the
+     padding) and the name wraps to two lines in a fixed 116 px column, so it never clips and never re-wraps while
+     the width moves. */
+  .shell-nav-ws { display: flex; align-items: center; gap: 8px; flex-shrink: 0; overflow: hidden; height: 44px; width: 44px; padding: 0 12px; }
+  /* Open: at least the signed 56px. A longer name wraps in the 116px column and the row grows so the
+     lines stay inside the nav instead of being clipped. */
+  .shell-nav[data-open="true"] .shell-nav-ws { height: auto; min-height: 56px; width: 100%; }
+  .shell-nav-ws-label { flex: 0 0 116px; width: 116px; white-space: normal; overflow-wrap: break-word; line-height: 1.25; }
+  @media (max-height: 720px) {
+    .shell-nav[data-open="true"] .shell-nav-ws { height: auto; min-height: 48px; }
+  }
 
-    /* Sidebar: aliases, as in the Figma variables */
-    --sidebar-background: var(--card);         /* → surface/panel */
-    --sidebar-foreground: var(--muted-foreground); /* → text/muted */
-    --sidebar-primary: var(--primary);         /* → accent/brand */
-    --sidebar-accent: var(--muted);            /* → surface/field */
-    --sidebar-border: var(--border);           /* → border/default */
-    --sidebar-ring: var(--ring);               /* not in the token table; follows focus/ring (README: focus = focus/ring) */
+  /* ENG-1486: the product switcher. Same cell as the workspace row, but it stays inside the nav: Mission
+     Control's layout has no padding for the row's overhang to hide under, so the chevron clipped. */
+  .shell-nav-product { display: flex; align-items: center; gap: 12px; flex-shrink: 0; overflow: hidden; height: 44px; width: 44px; padding: 0 12px; }
+  .shell-nav[data-open="true"] .shell-nav-product { height: 56px; width: 100%; gap: 10px; }
+  @media (max-height: 720px) {
+    .shell-nav[data-open="true"] .shell-nav-product { height: 48px; }
+  }
 
-    /* Radius */
-    --radius: 0.5rem;                /* radius/card 8 (changed 25 Sep; a pick, Fish to confirm) */
-    --radius-control: 0.375rem;      /* radius/control 6 */
-    --radius-pill: 999px;            /* radius/pill */
+  /* The list is the only part that scrolls; -4 / 4 leaves room for the focus rings. */
+  .shell-nav-list { margin: 0 -4px; min-height: 0; flex: 1; overflow-y: auto; overflow-x: hidden; padding: 8px 4px 4px; }
+  .shell-nav-items { display: flex; flex-direction: column; gap: 8px; }
+  .shell-nav-row { display: flex; height: 48px; width: 100%; align-items: center; gap: 16px; }
+  .shell-nav-tile { display: flex; width: 44px; height: 44px; flex-shrink: 0; align-items: center; justify-content: center; overflow: hidden; }
 
-    /* Type: Fraunces for headings. Needs `--font-fraunces` loaded app-wide (CODE.md › Dependencies). */
-    --font-heading: var(--font-fraunces), Georgia, "Times New Roman", serif;
-    --font-heading-features: normal; /* Inter's ss01/cv11 don't apply to Fraunces */
 
-    /* Images (public/studio/*, CODE.md › Assets). Stand-ins until Fish sends the final art (README open question 6). */
-    --stage-texture: url("/studio/stage-texture.png");
-    --hero-halftone: url("/studio/hero-halftone.png");
+  /* Usage: both meters in one cell, cross-faded. The compact one sits under the tile column. */
+  /* min-width: 0 so the hidden wide meter cannot stretch this row past the rail. */
+  .shell-nav-usage { display: grid; flex-shrink: 0; width: 100%; min-width: 0; }
+  .shell-nav-usage > * { grid-area: 1 / 1; min-width: 0; max-width: 100%; }
+  .shell-nav-usage-panel { opacity: 0; visibility: hidden; pointer-events: none; overflow: hidden; }
+  .shell-nav-usage-compact { width: 100%; justify-self: stretch; }
+  .shell-nav-usage-compact a { width: 100%; min-width: 0; padding-left: 0; padding-right: 0; text-align: center; }
+  .shell-nav-usage-compact a > span { max-width: 100%; text-align: center; line-height: 1.15; }
+  .shell-nav[data-open="true"] .shell-nav-usage-panel { opacity: 1; visibility: visible; pointer-events: auto; }
+  .shell-nav[data-open="true"] .shell-nav-usage-compact { opacity: 0; visibility: hidden; pointer-events: none; }
+
+  .shell-nav-account { position: relative; display: flex; flex-shrink: 0; align-items: center; gap: 12px; }
+  .shell-nav-settings { position: absolute; right: 0; }
+
+  /* App variant at 1024–1279: closed, whatever is stored. Same declarations as the closed defaults. */
+  @media (max-width: 1279.98px) {
+    .shell-nav[data-variant="app"] { width: var(--shell-nav-closed); }
+    .shell-nav[data-variant="app"] .shell-nav-reveal { opacity: 0; visibility: hidden; }
+    .shell-nav[data-variant="app"] .shell-nav-lockup { width: 46px; }
+    .shell-nav[data-variant="app"] .shell-nav-ws { height: 44px; width: 44px; }
+    .shell-nav[data-variant="app"] .shell-nav-product { height: 44px; width: 44px; gap: 12px; }
+    .shell-nav[data-variant="app"] .shell-nav-usage-panel { opacity: 0; visibility: hidden; pointer-events: none; }
+    .shell-nav[data-variant="app"] .shell-nav-usage-compact { opacity: 1; visibility: visible; pointer-events: auto; }
+  }
+
+  /* Stored collapse, before React hydrates (dashboard layout boot script). Holds the closed look
+     while data-open is still the server's "true", so a reload never plays the open-to-closed curve. */
+  html[data-sidebar-collapsed="true"] .shell-nav[data-variant="app"]:not([data-open="false"]) { width: var(--shell-nav-closed); }
+  html[data-sidebar-collapsed="true"] .shell-nav[data-variant="app"]:not([data-open="false"]) .shell-nav-reveal { opacity: 0; visibility: hidden; }
+  html[data-sidebar-collapsed="true"] .shell-nav[data-variant="app"]:not([data-open="false"]) .shell-nav-lockup { width: 46px; }
+  html[data-sidebar-collapsed="true"] .shell-nav[data-variant="app"]:not([data-open="false"]) .shell-nav-ws { height: 44px; width: 44px; }
+  html[data-sidebar-collapsed="true"] .shell-nav[data-variant="app"]:not([data-open="false"]) .shell-nav-product { height: 44px; width: 44px; gap: 12px; }
+  html[data-sidebar-collapsed="true"] .shell-nav[data-variant="app"]:not([data-open="false"]) .shell-nav-usage-panel { opacity: 0; visibility: hidden; pointer-events: none; }
+  html[data-sidebar-collapsed="true"] .shell-nav[data-variant="app"]:not([data-open="false"]) .shell-nav-usage-compact { opacity: 1; visibility: visible; pointer-events: auto; }
+
+  /* Motion, on the D8 tokens. Width, lockup and workspace row share one curve;
+     the open-only parts fade out on fast (then hide) and in on base. */
+  .shell-nav[data-animate] { transition: width var(--shell-nav-duration) var(--ease-out); }
+  .shell-nav[data-animate] .shell-nav-lockup { transition: width var(--shell-nav-duration) var(--ease-out), opacity var(--motion-fast) var(--ease-out); }
+  .shell-nav[data-animate] .shell-nav-swap { transition: opacity var(--motion-fast) var(--ease-out); }
+  .shell-nav[data-animate] .shell-nav-ws { transition: width var(--shell-nav-duration) var(--ease-out), height var(--shell-nav-duration) var(--ease-out); }
+  .shell-nav[data-animate] .shell-nav-product { transition: width var(--shell-nav-duration) var(--ease-out), height var(--shell-nav-duration) var(--ease-out), gap var(--shell-nav-duration) var(--ease-out); }
+  .shell-nav[data-animate] .shell-nav-usage > * { transition: opacity var(--motion-fast) var(--ease-out), visibility 0s linear var(--motion-fast); }
+  .shell-nav[data-animate] .shell-nav-reveal { transition: opacity var(--motion-fast) var(--ease-out), visibility 0s linear var(--motion-fast); }
+  .shell-nav[data-animate][data-open="true"] .shell-nav-reveal,
+  .shell-nav[data-animate][data-open="true"] .shell-nav-usage-panel { transition: opacity var(--motion-base) var(--ease-out), visibility 0s linear 0s; }
+  .shell-nav[data-animate]:not([data-open="true"]) .shell-nav-usage-compact { transition: opacity var(--motion-fast) var(--ease-out), visibility 0s linear 0s; }
+  @media (prefers-reduced-motion: reduce) {
+    .shell-nav[data-animate],
+    .shell-nav[data-animate] .shell-nav-lockup,
+    .shell-nav[data-animate] .shell-nav-ws,
+    .shell-nav[data-animate] .shell-nav-product { transition: none; }
+    .shell-nav[data-animate] .shell-nav-reveal,
+    .shell-nav[data-animate] .shell-nav-usage > * { transition-duration: var(--motion-fast), 0s !important; }
   }
 }
 
-/*
- * TBC: not in the token table, so left at the Live value in A47 mode. Each is used by existing shadcn
- * components inside `.theme-creator`, so they will look slightly off next to the A47 values until
- * Fish picks them:
- *   --card-foreground, --popover-foreground  (Live #171717; text/primary is #242424 in A47)
- *   --popover                                 (#FFFFFF, probably fine)
- *   --accent-foreground                       (Live #BC4410 on the rust wash; the new components use accent/brand instead)
- *   --secondary-foreground                    (#FFFFFF, probably fine)
- *   --input-background                        (Live #F7F7F8)
- *   --destructive-foreground                  (inherits #FFFFFF from :root)
- */
+/* Block 4 · nav tile hover (Fish, 23 Oct). In the utilities layer so it beats the tile's bg-sidebar-accent utility.
+   A non-active tile goes one step darker on hover or keyboard focus, open or closed; the rust active tile keeps its look. */
+@layer utilities {
+  .shell-nav-tile { transition: background-color var(--motion-fast) var(--ease-out); }
+  .shell-nav-row:not([aria-current="page"]):is(:hover, :focus-visible) .shell-nav-tile {
+    background-color: color-mix(in srgb, hsl(var(--sidebar-accent)) 96%, hsl(var(--foreground)));
+  }
+}
+
+/* Sonner injects an unlayered stylesheet, so this stays outside @layer or its gray (#171717)
+   wins. Scoped to the A47 shell: Mission Control's toaster is not inside .theme-creator. */
+.theme-a47 .theme-creator [data-sonner-toaster][data-sonner-theme='light'] {
+  --normal-bg: hsl(var(--card));
+  --normal-text: hsl(var(--foreground));
+  --normal-border: hsl(var(--border));
+  --border-radius: var(--radius);
+  font-family: var(--font-inter), system-ui, sans-serif;
+}
 
 /* Power Studio · template wall: on hover / focus, a rust glow on the tile's edge (Fish, 6 Oct: glow only, no trail). */
 .ugc-tile { transition: box-shadow 0.25s ease-out; }

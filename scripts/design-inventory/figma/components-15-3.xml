@@ -1,0 +1,766 @@
+<canvas id="15:3" name="01 · Components" x="0" y="0" width="0" height="0">
+  <frame id="18:4" name="Components · A47 mode" x="0" y="0" width="4230" height="24618.888671875">
+    <frame id="18:5" name="Icons" x="64" y="64" width="1200" height="205">
+      <text id="18:6" name="Icons" x="0" y="0" width="75" height="36" />
+      <text id="18:7" name="24 × 24, stroke 1.75, round caps. Colour comes from a token on the stroke or fill (text/primary by default); instances override it. In code: one SVG sprite with currentColor." x="0" y="60" width="1118" height="17" />
+      <frame id="18:8" name="grid" x="0" y="101" width="1200" height="104">
+        <symbol id="18:11" name="Icon/home" x="0" y="0" width="24" height="24" />
+        <symbol id="18:15" name="Icon/spark" x="40" y="0" width="24" height="24" />
+        <symbol id="18:19" name="Icon/compass" x="80" y="0" width="24" height="24" />
+        <symbol id="18:22" name="Icon/folder" x="120" y="0" width="24" height="24" />
+        <symbol id="18:26" name="Icon/search" x="160" y="0" width="24" height="24" />
+        <symbol id="18:30" name="Icon/bell" x="200" y="0" width="24" height="24" />
+        <symbol id="18:33" name="Icon/bolt" x="240" y="0" width="24" height="24" />
+        <symbol id="18:36" name="Icon/check" x="280" y="0" width="24" height="24" />
+        <symbol id="18:40" name="Icon/checkCircle" x="320" y="0" width="24" height="24" />
+        <symbol id="18:44" name="Icon/alert" x="360" y="0" width="24" height="24" />
+        <symbol id="18:48" name="Icon/info" x="400" y="0" width="24" height="24" />
+        <symbol id="18:51" name="Icon/x" x="440" y="0" width="24" height="24" />
+        <symbol id="18:54" name="Icon/plus" x="480" y="0" width="24" height="24" />
+        <symbol id="18:57" name="Icon/minus" x="520" y="0" width="24" height="24" />
+        <symbol id="18:60" name="Icon/download" x="560" y="0" width="24" height="24" />
+        <symbol id="18:63" name="Icon/upload" x="600" y="0" width="24" height="24" />
+        <symbol id="18:66" name="Icon/heart" x="640" y="0" width="24" height="24" />
+        <symbol id="18:71" name="Icon/image" x="680" y="0" width="24" height="24" />
+        <symbol id="18:75" name="Icon/video" x="720" y="0" width="24" height="24" />
+        <symbol id="18:79" name="Icon/mic" x="760" y="0" width="24" height="24" />
+        <symbol id="18:82" name="Icon/wave" x="800" y="0" width="24" height="24" />
+        <symbol id="18:85" name="Icon/chevDown" x="840" y="0" width="24" height="24" />
+        <symbol id="18:88" name="Icon/chevUp" x="880" y="0" width="24" height="24" />
+        <symbol id="18:91" name="Icon/chevRight" x="920" y="0" width="24" height="24" />
+        <symbol id="18:94" name="Icon/chevLeft" x="960" y="0" width="24" height="24" />
+        <symbol id="18:97" name="Icon/arrowUp" x="1000" y="0" width="24" height="24" />
+        <symbol id="18:100" name="Icon/arrowRight" x="1040" y="0" width="24" height="24" />
+        <symbol id="18:103" name="Icon/trash" x="1080" y="0" width="24" height="24" />
+        <symbol id="18:106" name="Icon/pencil" x="1120" y="0" width="24" height="24" />
+        <symbol id="18:110" name="Icon/lock" x="1160" y="0" width="24" height="24" />
+        <symbol id="18:114" name="Icon/user" x="0" y="40" width="24" height="24" />
+        <symbol id="18:119" name="Icon/sliders" x="40" y="40" width="24" height="24" />
+        <symbol id="18:123" name="Icon/card" x="80" y="40" width="24" height="24" />
+        <symbol id="18:127" name="Icon/help" x="120" y="40" width="24" height="24" />
+        <symbol id="18:130" name="Icon/refresh" x="160" y="40" width="24" height="24" />
+        <symbol id="18:133" name="Icon/wifiOff" x="200" y="40" width="24" height="24" />
+        <symbol id="18:137" name="Icon/clock" x="240" y="40" width="24" height="24" />
+        <symbol id="18:141" name="Icon/eye" x="280" y="40" width="24" height="24" />
+        <symbol id="18:145" name="Icon/mail" x="320" y="40" width="24" height="24" />
+        <symbol id="18:148" name="Icon/shield" x="360" y="40" width="24" height="24" />
+        <symbol id="18:152" name="Icon/copy" x="400" y="40" width="24" height="24" />
+        <symbol id="18:158" name="Icon/grid" x="440" y="40" width="24" height="24" />
+        <symbol id="18:161" name="Icon/list" x="480" y="40" width="24" height="24" />
+        <symbol id="18:164" name="Icon/external" x="520" y="40" width="24" height="24" />
+        <symbol id="18:167" name="Icon/pause" x="560" y="40" width="24" height="24" />
+        <symbol id="18:170" name="Icon/filter" x="600" y="40" width="24" height="24" />
+        <symbol id="18:174" name="Icon/sound" x="640" y="40" width="24" height="24" />
+        <symbol id="18:177" name="Icon/expand" x="680" y="40" width="24" height="24" />
+        <symbol id="18:180" name="Icon/logout" x="720" y="40" width="24" height="24" />
+        <symbol id="18:185" name="Icon/scissors" x="760" y="40" width="24" height="24" />
+        <symbol id="18:188" name="Icon/play" x="800" y="40" width="24" height="24" />
+        <symbol id="18:193" name="Icon/more" x="840" y="40" width="24" height="24" />
+        <symbol id="18:196" name="Icon/folderFill" x="880" y="40" width="24" height="24" />
+        <symbol id="18:199" name="Icon/chevronsLeft" x="920" y="40" width="24" height="24" />
+        <symbol id="18:204" name="Icon/music" x="960" y="40" width="24" height="24" />
+        <symbol id="18:208" name="Icon/settings" x="1000" y="40" width="24" height="24" />
+        <symbol id="18:213" name="Icon/userCircle" x="1040" y="40" width="24" height="24" />
+        <symbol id="18:217" name="Icon/megaphone" x="1080" y="40" width="24" height="24" />
+        <symbol id="18:222" name="Icon/layers" x="1120" y="40" width="24" height="24" />
+        <symbol id="589:1515" name="Icon/workflow" x="1160" y="40" width="24" height="24" />
+        <symbol id="600:12347" name="Icon/key-round" x="0" y="80" width="24" height="24" />
+        <symbol id="18:225" name="Icon/sparkFill" x="40" y="80" width="24" height="24" />
+        <symbol id="18:228" name="Icon/arrowRightSm" x="80" y="80" width="24" height="24" />
+        <symbol id="18:231" name="Icon/nav/home" x="120" y="80" width="20" height="20" />
+        <symbol id="18:235" name="Icon/nav/create" x="156" y="80" width="20" height="20" />
+        <symbol id="18:238" name="Icon/nav/explore" x="192" y="80" width="20" height="20" />
+        <symbol id="18:241" name="Icon/nav/library" x="228" y="80" width="20" height="20" />
+        <symbol id="591:1567" name="Icon/nav/mission-control" x="264" y="80" width="24" height="24" />
+        <symbol id="178:1239" name="Icon/type" x="304" y="80" width="24" height="24" />
+        <symbol id="178:1245" name="Icon/package" x="344" y="80" width="24" height="24" />
+        <symbol id="640:1951" name="Icon/panel-left" x="384" y="80" width="24" height="24" />
+      </frame>
+    </frame>
+    <frame id="20:2" name="Logo" x="64" y="333" width="814" height="122.88888549804688">
+      <text id="20:3" name="Logo" x="0" y="0" width="69" height="36" />
+      <text id="20:4" name="note" x="0" y="60" width="814" height="20" />
+      <frame id="20:5" name="row" x="0" y="104" width="204" height="18.88888931274414">
+        <symbol id="20:15" name="Logo/A47 Media" x="0" y="0" width="120" height="18.88888931274414" />
+        <symbol id="20:20" name="Logo/A47" x="168" y="2.2444448471069336" width="36" height="14.399999618530273" />
+      </frame>
+    </frame>
+    <frame id="20:21" name="Button" x="64" y="519.888916015625" width="1184" height="384">
+      <text id="20:22" name="Button" x="0" y="0" width="94" height="36" />
+      <text id="20:23" name="note" x="0" y="60" width="1184" height="20" />
+      <frame id="20:71" name="Button" x="0" y="104" width="899" height="168">
+        <symbol id="20:24" name="Type=Primary" x="24" y="24" width="69" height="44" />
+        <symbol id="20:31" name="Type=Primary pill" x="284" y="24" width="85" height="44" />
+        <symbol id="20:38" name="Type=Secondary" x="544" y="24" width="71" height="44" />
+        <symbol id="20:44" name="Type=Outline" x="804" y="24" width="71" height="40" />
+        <symbol id="20:51" name="Type=Outline pill" x="24" y="96" width="103" height="48" />
+        <symbol id="20:58" name="Type=Link" x="284" y="96" width="40" height="24" />
+        <symbol id="20:65" name="Type=Destructive" x="544" y="96" width="69" height="40" />
+        <symbol id="25:584" name="Type=Ghost" x="804" y="96" width="61" height="40" />
+      </frame>
+      <frame id="21:6" name="Preview on the stage (instances)" x="0" y="296" width="403" height="88">
+        <instance id="21:7" name="Button" x="24" y="24" width="71" height="40" />
+        <instance id="21:11" name="Button" x="119" y="24" width="103" height="40" />
+        <instance id="21:15" name="Button" x="246" y="32" width="40" height="24" />
+        <instance id="21:19" name="Button" x="310" y="24" width="69" height="40" />
+      </frame>
+    </frame>
+    <frame id="20:72" name="Icon button" x="64" y="967.888916015625" width="1330" height="304">
+      <text id="20:73" name="Icon button" x="0" y="0" width="158" height="36" />
+      <text id="20:74" name="note" x="0" y="60" width="1330" height="20" />
+      <frame id="20:87" name="Icon button" x="0" y="104" width="328" height="88">
+        <symbol id="20:75" name="Style=Light" x="24" y="24" width="36" height="36" />
+        <symbol id="20:78" name="Style=Stage" x="104" y="24" width="40" height="40" />
+        <symbol id="20:81" name="Style=Ghost" x="184" y="24" width="40" height="40" />
+        <symbol id="20:84" name="Style=Ghost stage" x="264" y="24" width="40" height="40" />
+      </frame>
+      <frame id="21:23" name="Preview on the stage (instances)" x="0" y="216" width="152" height="88">
+        <instance id="21:24" name="Icon button" x="24" y="24" width="40" height="40" />
+        <instance id="21:27" name="Icon button" x="88" y="24" width="40" height="40" />
+      </frame>
+    </frame>
+    <frame id="20:88" name="Generate" x="64" y="1335.888916015625" width="619" height="344">
+      <text id="20:89" name="Generate" x="0" y="0" width="125" height="36" />
+      <text id="20:90" name="note" x="0" y="60" width="619" height="20" />
+      <frame id="48:1537" name="Generate button" x="0" y="104" width="432" height="240">
+        <symbol id="20:91" name="State=Default" x="24" y="24" width="384" height="48" />
+        <symbol id="48:1529" name="State=Disabled" x="24" y="96" width="384" height="48" />
+        <symbol id="48:1532" name="State=Loading" x="24" y="168" width="384" height="48" />
+      </frame>
+    </frame>
+    <frame id="20:94" name="Note" x="64" y="1743.888916015625" width="915" height="232">
+      <text id="20:95" name="Note" x="0" y="0" width="66" height="36" />
+      <text id="20:96" name="note" x="0" y="60" width="915" height="20" />
+      <frame id="20:103" name="Note" x="0" y="104" width="808" height="128">
+        <symbol id="20:97" name="Kind=Note" x="24" y="24" width="360" height="80" />
+        <symbol id="20:100" name="Kind=Open" x="424" y="24" width="360" height="80" />
+      </frame>
+    </frame>
+    <frame id="21:30" name="Pill" x="64" y="2039.888916015625" width="1181" height="252">
+      <text id="21:31" name="Pill" x="0" y="0" width="46" height="36" />
+      <text id="21:32" name="note" x="0" y="60" width="1181" height="20" />
+      <frame id="21:41" name="Pill" x="0" y="104" width="284" height="148">
+        <symbol id="21:33" name="Kind=Tab, State=Default" x="24" y="24" width="96" height="40" />
+        <symbol id="21:35" name="Kind=Tab, State=Selected" x="164" y="24" width="96" height="40" />
+        <symbol id="21:37" name="Kind=Option, State=Default" x="24" y="84" width="75" height="40" />
+        <symbol id="21:39" name="Kind=Option, State=Selected" x="164" y="84" width="75" height="40" />
+      </frame>
+    </frame>
+    <frame id="21:42" name="Option" x="64" y="2355.888916015625" width="1141" height="196">
+      <text id="21:43" name="Option" x="0" y="0" width="96" height="36" />
+      <text id="21:44" name="note" x="0" y="60" width="1141" height="20" />
+      <frame id="21:49" name="Option" x="0" y="104" width="242" height="92">
+        <symbol id="21:45" name="State=Default" x="24" y="24" width="84" height="44" />
+        <symbol id="21:47" name="State=Selected" x="134" y="24" width="84" height="44" />
+      </frame>
+    </frame>
+    <frame id="21:50" name="Type chip" x="64" y="2615.888916015625" width="779" height="192">
+      <text id="21:51" name="Type chip" x="0" y="0" width="134" height="36" />
+      <text id="21:52" name="note" x="0" y="60" width="779" height="20" />
+      <frame id="21:63" name="Type chip" x="0" y="104" width="285" height="88">
+        <symbol id="21:53" name="State=Default" x="24" y="24" width="99" height="40" />
+        <symbol id="21:58" name="State=Selected" x="164" y="24" width="99" height="40" />
+      </frame>
+    </frame>
+    <frame id="21:64" name="Filter chip" x="64" y="2871.888916015625" width="792" height="244">
+      <text id="21:65" name="Filter chip" x="0" y="0" width="138" height="36" />
+      <text id="21:66" name="note" x="0" y="60" width="792" height="20" />
+      <frame id="21:75" name="Filter chip" x="0" y="104" width="207" height="140">
+        <symbol id="21:67" name="Surface=Stage, State=Default" x="24" y="24" width="51" height="36" />
+        <symbol id="21:69" name="Surface=Stage, State=Selected" x="134" y="24" width="49" height="36" />
+        <symbol id="21:71" name="Surface=Light, State=Default" x="24" y="80" width="49" height="36" />
+        <symbol id="21:73" name="Surface=Light, State=Selected" x="134" y="80" width="49" height="36" />
+      </frame>
+    </frame>
+    <frame id="21:76" name="Stage tab" x="64" y="3179.888916015625" width="637" height="216">
+      <text id="21:77" name="Stage tab" x="0" y="0" width="125" height="36" />
+      <text id="21:78" name="note" x="0" y="60" width="637" height="20" />
+      <frame id="21:85" name="Stage tab" x="0" y="104" width="348" height="112">
+        <symbol id="21:79" name="State=Default" x="24" y="24" width="84" height="64" />
+        <symbol id="21:82" name="State=Active" x="204" y="24" width="84" height="64" />
+      </frame>
+    </frame>
+    <frame id="21:86" name="Select" x="64" y="3459.888916015625" width="409" height="192">
+      <text id="21:87" name="Select" x="0" y="0" width="82" height="36" />
+      <text id="21:88" name="note" x="0" y="60" width="409" height="20" />
+      <frame id="21:97" name="Select" x="0" y="104" width="313" height="88">
+        <symbol id="21:89" name="Surface=Stage" x="24" y="24" width="107" height="40" />
+        <symbol id="21:93" name="Surface=Field" x="184" y="24" width="105" height="40" />
+      </frame>
+    </frame>
+    <frame id="21:98" name="View toggle" x="64" y="3715.888916015625" width="836" height="192">
+      <text id="21:99" name="View toggle" x="0" y="0" width="157" height="36" />
+      <text id="21:100" name="note" x="0" y="60" width="836" height="20" />
+      <frame id="21:121" name="View toggle" x="0" y="104" width="252" height="88">
+        <symbol id="21:101" name="Selected=Grid" x="24" y="24" width="84" height="40" />
+        <symbol id="21:111" name="Selected=List" x="144" y="24" width="84" height="40" />
+      </frame>
+    </frame>
+    <frame id="21:122" name="Search field" x="64" y="3971.888916015625" width="560" height="272">
+      <text id="21:123" name="Search field" x="0" y="0" width="161" height="36" />
+      <text id="21:124" name="note" x="0" y="60" width="481" height="20" />
+      <frame id="21:135" name="Search field" x="0" y="104" width="560" height="168">
+        <symbol id="21:125" name="Surface=Stage" x="24" y="24" width="512" height="48" />
+        <symbol id="21:130" name="Surface=Light" x="24" y="96" width="512" height="48" />
+      </frame>
+    </frame>
+    <frame id="21:136" name="Create panel controls" x="64" y="4307.888671875" width="852" height="536">
+      <text id="21:137" name="Create panel controls" x="0" y="0" width="290" height="36" />
+      <text id="21:138" name="note" x="0" y="60" width="534" height="20" />
+      <frame id="21:139" name="row" x="0" y="104" width="639" height="60">
+        <symbol id="21:140" name="Model select" x="0" y="0" width="384" height="60" />
+        <symbol id="21:146" name="Enhance chip" x="416" y="0" width="100" height="32" />
+        <symbol id="21:150" name="Info line" x="548" y="0" width="91" height="20" />
+      </frame>
+      <frame id="21:155" name="row 2" x="0" y="188" width="768" height="244">
+        <symbol id="21:156" name="Attachment" x="0" y="0" width="352" height="82" />
+        <symbol id="21:166" name="Prompt box" x="384" y="0" width="384" height="244" />
+      </frame>
+      <frame id="21:191" name="accordion" x="0" y="456" width="852" height="80">
+        <frame id="21:192" name="Accordion row" x="0" y="0" width="852" height="80">
+          <symbol id="21:183" name="State=Closed" x="24" y="24" width="384" height="32" />
+          <symbol id="21:187" name="State=Open" x="444" y="24" width="384" height="32" />
+        </frame>
+      </frame>
+    </frame>
+    <frame id="24:63" name="Nav item" x="64" y="4907.888671875" width="957" height="296">
+      <text id="24:64" name="Nav item" x="0" y="0" width="122" height="36" />
+      <text id="24:65" name="note" x="0" y="60" width="957" height="20" />
+      <frame id="24:86" name="Nav item" x="0" y="104" width="480" height="192">
+        <symbol id="24:66" name="Layout=Row, State=Default" x="24" y="24" width="192" height="48" />
+        <symbol id="24:71" name="Layout=Row, State=Active" x="264" y="24" width="192" height="48" />
+        <symbol id="24:76" name="Layout=Tile, State=Default" x="24" y="104" width="44" height="64" />
+        <symbol id="24:81" name="Layout=Tile, State=Active" x="264" y="104" width="44" height="64" />
+      </frame>
+    </frame>
+    <frame id="24:87" name="Shell parts" x="64" y="5267.888671875" width="1419" height="198">
+      <text id="24:88" name="Shell parts" x="0" y="0" width="145" height="36" />
+      <text id="24:89" name="note" x="0" y="60" width="447" height="20" />
+      <frame id="24:90" name="row" x="0" y="104" width="1419" height="94">
+        <frame id="589:1531" name="Tool item" x="0" y="13" width="536" height="68">
+          <symbol id="24:91" name="Layout=Row, State=Default" x="16" y="16" width="192" height="36" />
+          <symbol id="589:1516" name="Layout=Row, State=Current" x="224" y="16" width="192" height="36" />
+          <symbol id="589:1521" name="Layout=Icon, State=Default" x="432" y="16" width="36" height="36" />
+          <symbol id="589:1526" name="Layout=Icon, State=Current" x="484" y="16" width="36" height="36" />
+        </frame>
+        <frame id="589:1541" name="Usage meter" x="576" y="0" width="304" height="94">
+          <symbol id="589:1532" name="Layout=Panel" x="16" y="16" width="192" height="62" />
+          <symbol id="589:1537" name="Layout=Compact" x="232" y="16" width="56" height="36" />
+        </frame>
+        <symbol id="24:96" name="Workspace switcher" x="920" y="19" width="192" height="56" />
+        <frame id="24:110" name="credits" x="1152" y="3" width="187" height="88">
+          <frame id="24:111" name="Credits" x="0" y="0" width="187" height="88">
+            <symbol id="24:104" name="Align=Left" x="24" y="24" width="39" height="40" />
+            <symbol id="24:107" name="Align=Center" x="124" y="24" width="39" height="40" />
+          </frame>
+        </frame>
+        <symbol id="24:112" name="Avatar" x="1379" y="27" width="40" height="40" />
+      </frame>
+    </frame>
+    <frame id="24:114" name="Sidebar" x="64" y="5529.888671875" width="2124" height="1052">
+      <text id="24:115" name="Sidebar" x="0" y="0" width="105" height="36" />
+      <text id="24:116" name="note" x="0" y="60" width="1987" height="20" />
+      <frame id="24:396" name="Sidebar" x="0" y="104" width="2124" height="948">
+        <symbol id="24:117" name="Open=True, Active=Home" x="24" y="24" width="216" height="900" />
+        <symbol id="24:210" name="Open=True, Active=Create" x="284" y="24" width="216" height="900" />
+        <symbol id="24:303" name="Open=True, Active=Library" x="544" y="24" width="217" height="900" />
+        <symbol id="88:1240" name="Open=True, Active=None" x="804" y="24" width="216" height="900" />
+        <symbol id="640:1963" name="Open=False, Active=Home" x="1104" y="24" width="72" height="900" />
+        <symbol id="640:2054" name="Open=False, Active=Create" x="1364" y="24" width="72" height="900" />
+        <symbol id="640:2146" name="Open=False, Active=Library" x="1624" y="24" width="72" height="900" />
+        <symbol id="640:2238" name="Open=False, Active=None" x="1884" y="24" width="72" height="900" />
+      </frame>
+    </frame>
+    <frame id="24:397" name="Rail · retired 21 Oct (use Sidebar Open=False)" x="64" y="6645.888671875" width="681" height="1052">
+      <text id="24:398" name="Rail" x="0" y="0" width="54" height="36" />
+      <text id="24:399" name="note" x="0" y="60" width="681" height="20" />
+      <frame id="24:621" name="Rail" x="0" y="104" width="616" height="948">
+        <symbol id="24:400" name="Active=Home" x="24" y="24" width="88" height="900" />
+        <symbol id="24:445" name="Active=Create" x="144" y="24" width="88" height="900" />
+        <symbol id="24:535" name="Active=Library" x="264" y="24" width="88" height="900" />
+        <symbol id="24:580" name="Active=None" x="384" y="24" width="88" height="900" />
+      </frame>
+    </frame>
+    <frame id="26:316" name="Stage header" x="64" y="7761.888671875" width="1128" height="316">
+      <text id="26:317" name="Stage header" x="0" y="0" width="176" height="36" />
+      <text id="26:318" name="note" x="0" y="60" width="1128" height="20" />
+      <frame id="26:367" name="Stage header" x="0" y="104" width="968" height="212">
+        <symbol id="26:319" name="Tab=Creations" x="24" y="24" width="920" height="64" />
+        <symbol id="26:343" name="Tab=Template Library" x="24" y="124" width="920" height="64" />
+      </frame>
+    </frame>
+    <frame id="26:368" name="Stage content" x="64" y="8141.888671875" width="4102" height="563">
+      <text id="26:369" name="Stage content" x="0" y="0" width="185" height="36" />
+      <text id="26:370" name="note" x="0" y="60" width="1402" height="20" />
+      <frame id="26:371" name="on stage" x="0" y="104" width="4102" height="459">
+        <frame id="598:1766" name="Studio intro" x="32" y="32" width="1114" height="276">
+          <symbol id="26:372" name="Studio=Image" x="24" y="24" width="334" height="228" />
+          <symbol id="598:1758" name="Studio=Video" x="390" y="24" width="334" height="228" />
+          <symbol id="598:1762" name="Studio=Audio" x="756" y="24" width="334" height="228" />
+        </frame>
+        <frame id="26:403" name="template card" x="1178" y="32" width="1142" height="362">
+          <frame id="26:404" name="Template card" x="0" y="0" width="1142" height="362">
+            <symbol id="26:376" name="Kind=Starter, State=Default" x="25" y="25" width="260" height="280" />
+            <symbol id="26:391" name="Kind=Library, State=Default" x="309" y="25" width="250" height="312" />
+            <symbol id="598:1767" name="Kind=Starter, State=Hover" x="583" y="25" width="260" height="280" />
+            <symbol id="598:1773" name="Kind=Library, State=Hover" x="867" y="25" width="250" height="312" />
+          </frame>
+        </frame>
+        <frame id="26:420" name="creation card" x="2352" y="32" width="1396" height="356">
+          <frame id="26:421" name="Creation card" x="0" y="0" width="1396" height="356">
+            <symbol id="26:405" name="State=Default" x="25" y="25" width="250" height="250" />
+            <symbol id="594:1759" name="State=Hover" x="299" y="25" width="250" height="250" />
+            <symbol id="26:409" name="State=Selected" x="573" y="25" width="250" height="250" />
+            <symbol id="26:413" name="State=Generating" x="847" y="25" width="250" height="250" />
+            <symbol id="48:1538" name="State=Failed" x="1121" y="25" width="250" height="306" />
+          </frame>
+        </frame>
+        <frame id="26:422" name="tiles" x="3780" y="32" width="290" height="395">
+          <symbol id="26:423" name="Media tile" x="0" y="0" width="232" height="200" />
+          <symbol id="26:424" name="Use-case card" x="0" y="232" width="290" height="163" />
+        </frame>
+      </frame>
+    </frame>
+    <frame id="26:431" name="Section header" x="64" y="8768.888671875" width="1224" height="268">
+      <text id="26:432" name="Section header" x="0" y="0" width="202" height="36" />
+      <text id="26:433" name="note" x="0" y="60" width="672" height="20" />
+      <frame id="26:446" name="Section header" x="0" y="104" width="1224" height="164">
+        <symbol id="26:434" name="Kind=Eyebrow" x="24" y="24" width="1176" height="29" />
+        <symbol id="26:440" name="Kind=Heading" x="24" y="104" width="1176" height="49" />
+      </frame>
+    </frame>
+    <frame id="26:447" name="Hero prompt" x="64" y="9100.888671875" width="968" height="528">
+      <text id="26:448" name="Hero prompt" x="0" y="0" width="179" height="36" />
+      <text id="26:449" name="note" x="0" y="60" width="639" height="20" />
+      <frame id="26:450" name="on stage" x="0" y="104" width="968" height="424">
+        <frame id="48:1573" name="Hero prompt" x="32" y="32" width="904" height="360">
+          <symbol id="26:451" name="State=Filled" x="24" y="24" width="856" height="142" />
+          <symbol id="48:1547" name="State=Empty" x="24" y="194" width="856" height="142" />
+        </frame>
+      </frame>
+    </frame>
+    <frame id="26:488" name="Preview" x="64" y="9692.888671875" width="1048" height="1571">
+      <text id="26:489" name="Preview" x="0" y="0" width="111" height="36" />
+      <text id="26:490" name="note" x="0" y="60" width="925" height="20" />
+      <frame id="26:491" name="on stage" x="0" y="104" width="1048" height="760">
+        <symbol id="26:492" name="Preview panel" x="32" y="32" width="356" height="683" />
+        <symbol id="26:599" name="Preview media" x="420" y="32" width="596" height="696" />
+      </frame>
+      <symbol id="26:611" name="Preview dialog" x="0" y="888" width="952" height="683" />
+    </frame>
+    <frame id="50:527" name="States" x="64" y="11327.888671875" width="2676" height="674">
+      <text id="50:528" name="States" x="0" y="0" width="83" height="36" />
+      <text id="50:529" name="Hover changes colour only (150 ms, fine pointers). Press = scale .97 (icon buttons .94), 160 ms ease-out. Focus = 2 px ring with a 2 px gap: focus/ring on light, accent/on-stage on the stage. Disabled = 40% opacity, no hover. Text fields show focus by a text/primary border, no ring." x="0" y="60" width="1853" height="20" />
+      <frame id="50:530" name="On light" x="0" y="104" width="2676" height="148">
+        <frame id="50:541" name="Primary · default" x="32" y="32" width="139" height="72">
+          <instance id="50:531" name="Button" x="0" y="0" width="139" height="44" />
+          <text id="50:542" name="Primary · default" x="0" y="56" width="94" height="16" />
+        </frame>
+        <frame id="50:550" name="Primary · hover (action/primary-hover)" x="203" y="32" width="218" height="72">
+          <instance id="50:543" name="Button" x="0" y="0" width="139" height="44" />
+          <text id="50:551" name="Primary · hover (action/primary-hover)" x="0" y="56" width="218" height="16" />
+        </frame>
+        <frame id="50:560" name="Primary · focus" x="453" y="32" width="151" height="84">
+          <frame id="50:559" name="focus ring" x="0" y="0" width="151" height="56">
+            <instance id="50:552" name="Button" x="6" y="6" width="139" height="44" />
+          </frame>
+          <text id="50:561" name="Primary · focus" x="0" y="68" width="85" height="16" />
+        </frame>
+        <frame id="50:569" name="Primary · press (scale .97)" x="636" y="32" width="147" height="70.68000030517578">
+          <instance id="50:562" name="Button" x="0" y="0" width="135.04000854492188" height="42.679996490478516" />
+          <text id="50:570" name="Primary · press (scale .97)" x="0" y="54.68000030517578" width="147" height="16" />
+        </frame>
+        <frame id="50:578" name="Primary · disabled (40%)" x="815" y="32" width="139" height="72">
+          <instance id="50:571" name="Button" x="0" y="0" width="139" height="44" />
+          <text id="50:579" name="Primary · disabled (40%)" x="0" y="56" width="139" height="16" />
+        </frame>
+        <frame id="50:582" name="Option · hover (surface/field)" x="986" y="32" width="164" height="72">
+          <instance id="50:580" name="Option" x="0" y="0" width="84" height="44" />
+          <text id="50:583" name="Option · hover (surface/field)" x="0" y="56" width="164" height="16" />
+        </frame>
+        <frame id="50:587" name="Option · focus" x="1182" y="32" width="96" height="84">
+          <frame id="50:586" name="focus ring" x="0" y="0" width="96" height="56">
+            <instance id="50:584" name="Option" x="6" y="6" width="84" height="44" />
+          </frame>
+          <text id="50:588" name="Option · focus" x="0" y="68" width="80" height="16" />
+        </frame>
+        <frame id="50:591" name="Option · picked" x="1310" y="32" width="86" height="72">
+          <instance id="50:589" name="Option" x="0" y="0" width="84" height="44" />
+          <text id="50:592" name="Option · picked" x="0" y="56" width="86" height="16" />
+        </frame>
+        <frame id="50:596" name="Generate · default" x="1428" y="32" width="384" height="76">
+          <instance id="50:593" name="Generate button" x="0" y="0" width="384" height="48" />
+          <text id="50:597" name="Generate · default" x="0" y="60" width="102" height="16" />
+        </frame>
+        <frame id="50:601" name="Generate · disabled" x="1844" y="32" width="384" height="76">
+          <instance id="50:598" name="Generate button" x="0" y="0" width="384" height="48" />
+          <text id="50:602" name="Generate · disabled" x="0" y="60" width="111" height="16" />
+        </frame>
+        <frame id="50:608" name="Generate · loading" x="2260" y="32" width="384" height="76">
+          <instance id="50:603" name="Generate button" x="0" y="0" width="384" height="48" />
+          <text id="50:609" name="Generate · loading" x="0" y="60" width="104" height="16" />
+        </frame>
+      </frame>
+      <frame id="50:610" name="On the stage" x="0" y="276" width="1244" height="398">
+        <frame id="50:613" name="Filter · default" x="32" y="32" width="118" height="64">
+          <instance id="50:611" name="Filter chip" x="0" y="0" width="118" height="36" />
+          <text id="50:614" name="Filter · default" x="0" y="48" width="79" height="16" />
+        </frame>
+        <frame id="50:617" name="Filter · hover (surface/stage-control)" x="182" y="32" width="207" height="64">
+          <instance id="50:615" name="Filter chip" x="0" y="0" width="118" height="36" />
+          <text id="50:618" name="Filter · hover (surface/stage-control)" x="0" y="48" width="207" height="16" />
+        </frame>
+        <frame id="50:622" name="Filter · focus" x="421" y="32" width="130" height="76">
+          <frame id="50:621" name="focus ring" x="0" y="0" width="130" height="48">
+            <instance id="50:619" name="Filter chip" x="6" y="6" width="118" height="36" />
+          </frame>
+          <text id="50:623" name="Filter · focus" x="0" y="60" width="70" height="16" />
+        </frame>
+        <frame id="50:626" name="Filter · on" x="583" y="32" width="53" height="64">
+          <instance id="50:624" name="Filter chip" x="0" y="0" width="49" height="36" />
+          <text id="50:627" name="Filter · on" x="0" y="48" width="53" height="16" />
+        </frame>
+        <frame id="50:633" name="Creation card · focus" x="668" y="32" width="262" height="290">
+          <frame id="50:632" name="focus ring" x="0" y="0" width="262" height="262">
+            <instance id="50:628" name="Creation card" x="6" y="6" width="250" height="250" />
+          </frame>
+          <text id="50:634" name="Creation card · focus" x="0" y="274" width="118" height="16" />
+        </frame>
+        <frame id="50:642" name="Creation card · failed" x="962" y="32" width="250" height="334">
+          <instance id="50:635" name="Creation card" x="0" y="0" width="250" height="306" />
+          <text id="50:643" name="Creation card · failed" x="0" y="318" width="118" height="16" />
+        </frame>
+      </frame>
+    </frame>
+    <frame id="87:1012" name="Text field" x="64" y="12065.888671875" width="2208" height="232">
+      <text id="87:1013" name="Text field" x="0" y="0" width="126" height="36" />
+      <text id="87:1014" name="note" x="0" y="60" width="1488" height="20" />
+      <frame id="87:1063" name="Text field" x="0" y="104" width="2208" height="128">
+        <symbol id="87:1015" name="State=Default" x="24" y="24" width="400" height="80" />
+        <symbol id="87:1024" name="State=Filled" x="464" y="24" width="400" height="80" />
+        <symbol id="87:1033" name="State=Focus" x="904" y="24" width="400" height="80" />
+        <symbol id="87:1042" name="State=Error" x="1344" y="24" width="400" height="80" />
+        <symbol id="87:1054" name="State=Disabled" x="1784" y="24" width="400" height="80" />
+      </frame>
+    </frame>
+    <frame id="87:1064" name="Sign-in options" x="64" y="12361.888671875" width="880" height="260">
+      <text id="87:1065" name="Sign-in options" x="0" y="0" width="207" height="36" />
+      <text id="87:1066" name="note" x="0" y="60" width="615" height="20" />
+      <frame id="87:1067" name="row" x="0" y="104" width="880" height="156">
+        <frame id="87:1080" name="social" x="0" y="0" width="448" height="156">
+          <frame id="87:1081" name="Social button" x="0" y="0" width="448" height="156">
+            <symbol id="87:1068" name="Provider=Google" x="24" y="24" width="400" height="44" />
+            <symbol id="87:1075" name="Provider=Email link" x="24" y="88" width="400" height="44" />
+          </frame>
+        </frame>
+        <symbol id="87:1082" name="Divider · or" x="480" y="70" width="400" height="16" />
+      </frame>
+    </frame>
+    <frame id="87:1086" name="Pills, progress, toggle" x="64" y="12685.888671875" width="1018" height="188">
+      <text id="87:1087" name="Pills, progress, toggle" x="0" y="0" width="289" height="36" />
+      <text id="87:1088" name="note" x="0" y="60" width="1018" height="20" />
+      <frame id="87:1089" name="row" x="0" y="104" width="889" height="84">
+        <frame id="87:1098" name="credit pill" x="0" y="0" width="389" height="84">
+          <frame id="87:1099" name="Credit pill" x="0" y="0" width="389" height="84">
+            <symbol id="87:1090" name="Tone=Gift" x="24" y="24" width="139" height="36" />
+            <symbol id="87:1094" name="Tone=Balance" x="224" y="24" width="141" height="36" />
+          </frame>
+        </frame>
+        <frame id="87:1110" name="progress" x="429" y="4" width="252" height="76">
+          <frame id="87:1111" name="Progress" x="0" y="0" width="252" height="76">
+            <symbol id="87:1100" name="Step=1" x="24" y="24" width="84" height="28" />
+            <symbol id="87:1105" name="Step=2" x="144" y="24" width="84" height="28" />
+          </frame>
+        </frame>
+        <frame id="87:1116" name="toggle" x="721" y="6" width="168" height="72">
+          <frame id="87:1117" name="Toggle" x="0" y="0" width="168" height="72">
+            <symbol id="87:1112" name="State=On" x="24" y="24" width="40" height="24" />
+            <symbol id="87:1114" name="State=Off" x="104" y="24" width="40" height="24" />
+          </frame>
+        </frame>
+      </frame>
+    </frame>
+    <frame id="87:1118" name="Onboarding pieces" x="64" y="12937.888671875" width="1400" height="608">
+      <text id="87:1119" name="Onboarding pieces" x="0" y="0" width="255" height="36" />
+      <text id="87:1120" name="note" x="0" y="60" width="996" height="20" />
+      <frame id="87:1121" name="row" x="0" y="104" width="1400" height="504">
+        <frame id="87:1148" name="choice" x="0" y="0" width="808" height="504">
+          <frame id="87:1149" name="Choice card" x="0" y="0" width="808" height="504">
+            <symbol id="87:1122" name="State=Default, Layout=Card" x="24" y="24" width="360" height="320" />
+            <symbol id="87:1135" name="State=Selected, Layout=Card" x="424" y="24" width="360" height="320" />
+            <symbol id="93:1144" name="State=Default, Layout=Compact" x="24" y="384" width="342" height="96" />
+            <symbol id="93:1156" name="State=Selected, Layout=Compact" x="424" y="384" width="342" height="96" />
+          </frame>
+        </frame>
+        <symbol id="87:1150" name="Drop zone" x="840" y="0" width="560" height="120" />
+      </frame>
+    </frame>
+    <frame id="87:1155" name="Auth wall" x="64" y="13609.888671875" width="939" height="1004">
+      <text id="87:1156" name="Auth wall" x="0" y="0" width="130" height="36" />
+      <text id="87:1157" name="note" x="0" y="60" width="939" height="20" />
+      <symbol id="87:1158" name="Auth wall" x="0" y="104" width="720" height="900" />
+    </frame>
+    <frame id="88:1024" name="Settings pieces" x="64" y="14677.888671875" width="1156" height="720">
+      <text id="88:1025" name="Settings pieces" x="0" y="0" width="201" height="36" />
+      <text id="88:1026" name="note" x="0" y="60" width="846" height="20" />
+      <frame id="88:1027" name="row" x="0" y="104" width="1156" height="188">
+        <frame id="88:1038" name="settings nav" x="0" y="0" width="288" height="152">
+          <frame id="88:1039" name="Settings nav item" x="0" y="0" width="288" height="152">
+            <symbol id="88:1028" name="State=Default" x="24" y="24" width="240" height="44" />
+            <symbol id="88:1033" name="State=Active" x="24" y="84" width="240" height="44" />
+          </frame>
+        </frame>
+        <symbol id="88:1040" name="Avatar upload" x="328" y="0" width="372" height="96" />
+        <frame id="88:1085" name="pack" x="740" y="0" width="416" height="188">
+          <frame id="88:1086" name="Pack card" x="0" y="0" width="416" height="188">
+            <symbol id="88:1067" name="State=Default" x="24" y="24" width="168" height="140" />
+            <symbol id="88:1076" name="State=Selected" x="224" y="24" width="168" height="140" />
+          </frame>
+        </frame>
+      </frame>
+      <frame id="88:1126" name="activity" x="0" y="316" width="768" height="404">
+        <frame id="88:1127" name="Activity row" x="0" y="0" width="768" height="404">
+          <symbol id="88:1087" name="Kind=Debit" x="24" y="24" width="720" height="63" />
+          <symbol id="88:1099" name="Kind=Credit" x="24" y="174" width="720" height="63" />
+          <symbol id="88:1111" name="Kind=Debit expanded" x="24" y="324" width="720" height="147" />
+        </frame>
+      </frame>
+    </frame>
+    <frame id="88:1128" name="Feedback &amp; overlays" x="64" y="15461.888671875" width="1440" height="1004">
+      <text id="88:1129" name="Feedback &amp; overlays" x="0" y="0" width="284" height="36" />
+      <text id="88:1130" name="note" x="0" y="60" width="1007" height="20" />
+      <frame id="88:1131" name="row" x="0" y="104" width="1440" height="900">
+        <symbol id="88:1132" name="Toast" x="0" y="0" width="480" height="72" />
+        <symbol id="88:1150" name="Dialog" x="520" y="0" width="440" height="200" />
+        <symbol id="88:1171" name="Purchase sheet" x="1000" y="0" width="440" height="900" />
+      </frame>
+    </frame>
+    <frame id="88:1216" name="Help pieces" x="64" y="16529.888671875" width="880" height="300">
+      <text id="88:1217" name="Help pieces" x="0" y="0" width="157" height="36" />
+      <text id="88:1218" name="note" x="0" y="60" width="608" height="20" />
+      <frame id="88:1219" name="col" x="0" y="104" width="880" height="196">
+        <symbol id="88:1220" name="Help row" x="0" y="0" width="880" height="56" />
+        <symbol id="88:1225" name="Topic tile" x="0" y="80" width="428" height="72" />
+        <symbol id="88:1235" name="Status line" x="0" y="176" width="158" height="20" />
+      </frame>
+    </frame>
+    <frame id="88:1314" name="Phone shell" x="64" y="16893.888671875" width="1056" height="763">
+      <text id="88:1315" name="Phone shell" x="0" y="0" width="158" height="36" />
+      <text id="88:1316" name="note" x="0" y="60" width="1056" height="20" />
+      <frame id="88:1317" name="col" x="0" y="104" width="440" height="659">
+        <symbol id="88:1318" name="Mobile header" x="0" y="0" width="390" height="69" />
+        <frame id="88:1380" name="tab bar" x="0" y="93" width="440" height="566">
+          <frame id="88:1381" name="Mobile tab bar" x="0" y="0" width="440" height="566">
+            <symbol id="88:1338" name="Active=Home" x="25" y="25" width="390" height="84" />
+            <symbol id="88:1352" name="Active=Create" x="25" y="133" width="390" height="84" />
+            <symbol id="88:1366" name="Active=Library" x="25" y="241" width="390" height="84" />
+            <symbol id="93:1169" name="Active=None" x="25" y="349" width="390" height="84" />
+            <symbol id="620:2097" name="Active=More" x="25" y="457" width="390" height="84" />
+          </frame>
+        </frame>
+      </frame>
+    </frame>
+    <frame id="98:1155" name="More panel controls" x="64" y="17720.888671875" width="1668" height="316">
+      <text id="98:1156" name="More panel controls" x="0" y="0" width="271" height="36" />
+      <text id="98:1157" name="note" x="0" y="60" width="975" height="20" />
+      <frame id="98:1158" name="on light" x="0" y="104" width="1668" height="212">
+        <symbol id="98:1159" name="Slider row" x="32" y="32" width="384" height="32" />
+        <frame id="98:1176" name="segmented" x="448" y="32" width="356" height="148">
+          <frame id="98:1177" name="Segmented" x="0" y="0" width="356" height="148">
+            <symbol id="98:1166" name="Selected=First" x="24" y="24" width="308" height="40" />
+            <symbol id="98:1171" name="Selected=Second" x="24" y="84" width="308" height="40" />
+          </frame>
+        </frame>
+        <symbol id="98:1178" name="Applied banner" x="836" y="32" width="384" height="48" />
+        <symbol id="98:1193" name="Voice select" x="1252" y="32" width="384" height="68" />
+      </frame>
+    </frame>
+    <frame id="98:1207" name="Media on the stage" x="64" y="18100.888671875" width="1500" height="1240">
+      <text id="98:1208" name="Media on the stage" x="0" y="0" width="252" height="36" />
+      <text id="98:1209" name="note" x="0" y="60" width="1032" height="20" />
+      <frame id="98:1210" name="on stage" x="0" y="104" width="1500" height="1136">
+        <symbol id="98:1211" name="Player controls" x="32" y="32" width="420" height="48" />
+        <symbol id="98:1228" name="Sound card" x="484" y="32" width="260" height="340" />
+        <frame id="98:1271" name="voice card" x="776" y="32" width="518" height="348">
+          <frame id="98:1272" name="Voice card" x="0" y="0" width="518" height="348">
+            <symbol id="98:1241" name="State=Default" x="24" y="24" width="260" height="294" />
+            <symbol id="98:1255" name="State=Selected" x="274" y="24" width="260" height="294" />
+          </frame>
+        </frame>
+        <frame id="98:1331" name="audio row" x="32" y="412" width="920" height="412">
+          <frame id="98:1332" name="Audio row" x="0" y="0" width="920" height="412">
+            <symbol id="98:1273" name="State=Default" x="24" y="24" width="872" height="182" />
+            <symbol id="98:1302" name="State=Generating" x="24" y="214" width="872" height="182" />
+          </frame>
+        </frame>
+        <frame id="98:1372" name="library row" x="32" y="856" width="922" height="242">
+          <frame id="98:1373" name="Library row" x="0" y="0" width="922" height="242">
+            <symbol id="98:1333" name="Kind=Image" x="25" y="25" width="872" height="64" />
+            <symbol id="98:1345" name="Kind=Video" x="25" y="89" width="872" height="64" />
+            <symbol id="98:1360" name="Kind=Audio" x="25" y="153" width="872" height="64" />
+          </frame>
+        </frame>
+        <frame id="98:1383" name="camera move" x="986" y="856" width="416" height="248">
+          <frame id="98:1384" name="Camera move" x="0" y="0" width="416" height="248">
+            <symbol id="98:1374" name="State=Default" x="24" y="24" width="168" height="200" />
+            <symbol id="98:1377" name="State=Selected" x="224" y="24" width="168" height="200" />
+          </frame>
+        </frame>
+      </frame>
+    </frame>
+    <frame id="98:1385" name="Template preview panel" x="64" y="19404.888671875" width="867" height="695">
+      <text id="98:1386" name="Template preview panel" x="0" y="0" width="325" height="36" />
+      <text id="98:1387" name="note" x="0" y="60" width="867" height="20" />
+      <symbol id="98:1388" name="Template panel" x="0" y="104" width="356" height="591" />
+    </frame>
+    <frame id="178:1246" name="Power Studio canvas" x="64" y="20163.888671875" width="2676" height="2274">
+      <text id="178:1247" name="Power Studio canvas" x="0" y="0" width="281" height="36" />
+      <text id="178:1248" name="New 28 Sep. Canvas blocks (nodes), ports, status, the canvas top bar and cost bar, the template Fill-in slot. Stage pieces sit on the charcoal stage; panel pieces on white. Port dots use port/text, port/image, port/video; every edge is accent/on-stage." x="0" y="60" width="1651" height="20" />
+      <frame id="178:1249" name="On the stage" x="0" y="104" width="2676" height="924" />
+      <frame id="178:1250" name="On panels" x="0" y="1052" width="2676" height="1222">
+        <frame id="178:1311" name="Panel tab" x="0" y="0" width="144" height="92">
+          <symbol id="178:1307" name="State=Default" x="25" y="25" width="35" height="40" />
+          <symbol id="178:1309" name="State=Active" x="84" y="25" width="35" height="42" />
+        </frame>
+        <symbol id="178:1312" name="Catalog item" x="192" y="0" width="248" height="66" />
+        <symbol id="178:1320" name="Canvas controls" x="488" y="0" width="138" height="50" />
+        <frame id="180:1585" name="Canvas top bar" x="674" y="0" width="1418" height="330">
+          <symbol id="180:1508" name="Save=Saved" x="33" y="33" width="1352" height="56" />
+          <symbol id="180:1534" name="Save=Saving" x="33" y="137" width="1352" height="56" />
+          <symbol id="180:1559" name="Save=Failed" x="33" y="241" width="1352" height="56" />
+        </frame>
+        <frame id="180:1614" name="Template slot" x="0" y="378" width="610" height="242">
+          <symbol id="180:1586" name="State=Empty" x="33" y="33" width="248" height="176" />
+          <symbol id="180:1598" name="State=Filled" x="329" y="33" width="248" height="138" />
+        </frame>
+        <symbol id="184:1402" name="Canvas side rail" x="658" y="378" width="64" height="844" />
+      </frame>
+    </frame>
+    <frame id="24:622" name="Mock images" x="64" y="22501.888671875" width="1600" height="2053">
+      <text id="24:623" name="Mock images" x="0" y="0" width="178" height="36" />
+      <text id="24:624" name="Cut from the screenshots (AI-made Aurora campaign). Mock content only: the app shows the user&#39;s own media and our template covers. Local copies: 04_Design/screens/New-Direction_crops_2026-09-25/." x="0" y="60" width="1364" height="20" />
+      <frame id="24:625" name="grid" x="0" y="104" width="1600" height="1949">
+        <rounded-rectangle id="24:626" name="mock/attach-aurora-serum" x="0" y="0" width="74" height="74" />
+        <rounded-rectangle id="24:627" name="mock/home-ugc-1" x="90" y="0" width="238" height="73" />
+        <rounded-rectangle id="24:628" name="mock/home-ugc-2" x="344" y="0" width="246" height="73" />
+        <rounded-rectangle id="24:629" name="mock/home-ugc-3" x="606" y="0" width="254" height="73" />
+        <rounded-rectangle id="24:630" name="mock/home-ugc-4" x="876" y="0" width="253" height="73" />
+        <rounded-rectangle id="24:631" name="mock/home-ugc-5" x="1145" y="0" width="254" height="73" />
+        <rounded-rectangle id="24:632" name="mock/home-usecase-music" x="0" y="90" width="316" height="156" />
+        <rounded-rectangle id="24:633" name="mock/home-usecase-product-ads" x="332" y="90" width="312" height="156" />
+        <rounded-rectangle id="24:634" name="mock/home-usecase-short-films" x="660" y="90" width="314" height="156" />
+        <rounded-rectangle id="24:635" name="mock/home-usecase-social" x="990" y="90" width="314" height="156" />
+        <rounded-rectangle id="24:636" name="mock/image-creation-01" x="0" y="262" width="297" height="294" />
+        <rounded-rectangle id="24:637" name="mock/image-creation-02" x="313" y="262" width="305" height="302" />
+        <rounded-rectangle id="24:638" name="mock/image-creation-03" x="634" y="262" width="305" height="302" />
+        <rounded-rectangle id="24:639" name="mock/image-creation-04" x="955" y="262" width="305" height="302" />
+        <rounded-rectangle id="24:640" name="mock/image-creation-05" x="1276" y="262" width="305" height="302" />
+        <rounded-rectangle id="24:641" name="mock/image-creation-06" x="0" y="580" width="305" height="302" />
+        <rounded-rectangle id="24:642" name="mock/image-preview-main" x="321" y="580" width="516" height="507" />
+        <rounded-rectangle id="24:643" name="mock/image-starter-product" x="853" y="580" width="298" height="196" />
+        <rounded-rectangle id="24:644" name="mock/image-starter-story" x="1167" y="580" width="298" height="196" />
+        <rounded-rectangle id="24:645" name="mock/image-starter-ugc" x="0" y="1103" width="298" height="196" />
+        <rounded-rectangle id="24:646" name="mock/image-studio-illustration" x="314" y="1103" width="180" height="130" />
+        <rounded-rectangle id="24:647" name="mock/image-tpl-brighter" x="510" y="1103" width="298" height="191" />
+        <rounded-rectangle id="24:648" name="mock/image-tpl-everyday-glow" x="824" y="1103" width="300" height="191" />
+        <rounded-rectangle id="24:649" name="mock/image-tpl-morning-portrait" x="1140" y="1103" width="300" height="194" />
+        <rounded-rectangle id="24:650" name="mock/image-tpl-olive" x="0" y="1315" width="300" height="194" />
+        <rounded-rectangle id="24:651" name="mock/image-tpl-quiet" x="316" y="1315" width="298" height="194" />
+        <rounded-rectangle id="24:652" name="mock/image-tpl-travertine" x="630" y="1315" width="300" height="191" />
+        <rounded-rectangle id="86:1012" name="real/dune" x="946" y="1315" width="192" height="108" />
+        <rounded-rectangle id="86:1013" name="real/perfume" x="1154" y="1315" width="108" height="192" />
+        <rounded-rectangle id="86:1014" name="real/necklace" x="1278" y="1315" width="150" height="150" />
+        <rounded-rectangle id="86:1015" name="real/knafeh" x="1444" y="1315" width="108" height="192" />
+        <rounded-rectangle id="86:1016" name="real/rooftop" x="0" y="1525" width="192" height="108" />
+        <rounded-rectangle id="86:1017" name="real/sneakerbox" x="208" y="1525" width="108" height="192" />
+        <rounded-rectangle id="86:1018" name="real/run" x="332" y="1525" width="108" height="192" />
+        <rounded-rectangle id="86:1019" name="real/car" x="456" y="1525" width="108" height="192" />
+        <rounded-rectangle id="86:1020" name="real/kitchen" x="580" y="1525" width="108" height="192" />
+        <rounded-rectangle id="86:1021" name="real/poster" x="704" y="1525" width="108" height="192" />
+        <rounded-rectangle id="86:1022" name="real/flatlay" x="828" y="1525" width="108" height="192" />
+        <rounded-rectangle id="86:1023" name="real/sprinkler" x="952" y="1525" width="150" height="150" />
+        <rounded-rectangle id="86:1024" name="real/voice-cover" x="1118" y="1525" width="192" height="120" />
+        <rounded-rectangle id="96:1155" name="mock/video-starter-ugc" x="1326" y="1525" width="150" height="100" />
+        <rounded-rectangle id="96:1156" name="mock/video-starter-story" x="0" y="1733" width="150" height="100" />
+        <rounded-rectangle id="96:1157" name="mock/video-starter-product" x="166" y="1733" width="150" height="100" />
+        <rounded-rectangle id="96:1158" name="mock/video-studio-illustration" x="332" y="1733" width="150" height="100" />
+        <rounded-rectangle id="96:1159" name="mock/video-tpl-1" x="498" y="1733" width="150" height="100" />
+        <rounded-rectangle id="96:1160" name="mock/video-tpl-2" x="664" y="1733" width="150" height="100" />
+        <rounded-rectangle id="96:1161" name="mock/video-tpl-3" x="830" y="1733" width="150" height="100" />
+        <rounded-rectangle id="96:1162" name="mock/video-tpl-4" x="996" y="1733" width="150" height="100" />
+        <rounded-rectangle id="96:1163" name="mock/video-tpl-5" x="1162" y="1733" width="150" height="100" />
+        <rounded-rectangle id="96:1164" name="mock/video-tpl-6" x="1328" y="1733" width="150" height="100" />
+        <rounded-rectangle id="96:1165" name="mock/video-preview-main" x="0" y="1849" width="150" height="100" />
+        <rounded-rectangle id="96:1166" name="mock/sound-morning" x="166" y="1849" width="150" height="100" />
+        <rounded-rectangle id="96:1167" name="mock/sound-product" x="332" y="1849" width="150" height="100" />
+        <rounded-rectangle id="96:1168" name="mock/sound-soft" x="498" y="1849" width="150" height="100" />
+        <rounded-rectangle id="96:1169" name="mock/wave-bars" x="664" y="1849" width="150" height="100" />
+      </frame>
+    </frame>
+  </frame>
+  <frame id="595:3137" name="Assets · from code (20 Oct)" x="3130" y="0" width="6184" height="964">
+    <rounded-rectangle id="595:3138" name="Stage mesh · still (StageMesh, 1440×900)" x="32" y="32" width="1440" height="900" />
+    <rounded-rectangle id="595:3139" name="Studio art · Image" x="1504" y="32" width="309" height="240" />
+    <rounded-rectangle id="595:3140" name="Studio art · Video" x="1845" y="32" width="321" height="240" />
+    <rounded-rectangle id="595:3141" name="Studio art · Audio" x="2198" y="32" width="330" height="240" />
+    <rounded-rectangle id="595:3142" name="Audio cover · waveform (voice-cover.jpg)" x="2560" y="32" width="960" height="600" />
+    <rounded-rectangle id="600:1757" name="Voice · Maia" x="3552" y="32" width="320" height="320" />
+    <rounded-rectangle id="600:1758" name="Voice · Serena" x="3904" y="32" width="320" height="320" />
+    <rounded-rectangle id="600:1759" name="Voice · Ethan" x="4256" y="32" width="320" height="320" />
+    <rounded-rectangle id="600:1760" name="Music · Café morning" x="4608" y="32" width="420" height="452" />
+    <rounded-rectangle id="600:1761" name="Music · Golden hour ride" x="5060" y="32" width="420" height="452" />
+    <rounded-rectangle id="600:1762" name="Music · Red carpet" x="5512" y="32" width="420" height="452" />
+    <symbol id="606:1639" name="Mark/ByteDance Seed" x="5964" y="32" width="12" height="12" />
+    <symbol id="606:1640" name="Mark/Google" x="6008" y="32" width="12" height="12" />
+    <symbol id="606:1641" name="Mark/OpenAI" x="6052" y="32" width="12" height="12" />
+    <symbol id="666:2158" name="Mark/Luma" x="6096" y="32" width="12" height="12" />
+    <symbol id="666:2161" name="Mark/Topaz" x="6140" y="32" width="12" height="12" />
+  </frame>
+  <frame id="614:1782" name="Create panel · parts from staging (20 Oct)" x="9426" y="0" width="2496" height="2153">
+    <text id="614:1783" name="Create panel · parts from staging (20 Oct)" x="48" y="48" width="485" height="32" />
+    <text id="614:1784" name="Measured from local staging f171f019f (real AiImageStudio / AiVideoStudio / AudioStudio, fixture page, no sign-in). Captures: 04_Design/screens/Studio-Panels_Staging-Ref_2026-10-20/. Radii use radius/control 8 (D4); staging still renders 4–6 px until ENG-1459." x="48" y="128" width="900" height="60" />
+    <frame id="614:1785" name="Frame" x="48" y="236" width="848" height="268">
+      <frame id="614:1804" name="Prompt field" x="0" y="0" width="848" height="268">
+        <symbol id="614:1786" name="Style=Bordered" x="24" y="24" width="384" height="110" />
+        <symbol id="614:1795" name="Style=Filled" x="440" y="24" width="384" height="220" />
+      </frame>
+    </frame>
+    <frame id="614:1805" name="Frame" x="48" y="552" width="554" height="99">
+      <frame id="614:1814" name="Chip option" x="0" y="0" width="356" height="78">
+        <symbol id="614:1806" name="Size=M, State=Default" x="24" y="24" width="67" height="30" />
+        <symbol id="614:1808" name="Size=M, State=Selected" x="107" y="24" width="67" height="30" />
+        <symbol id="614:1810" name="Size=S, State=Default" x="190" y="26" width="63" height="26" />
+        <symbol id="614:1812" name="Size=S, State=Selected" x="269" y="26" width="63" height="26" />
+      </frame>
+      <frame id="614:1827" name="Aspect tile" x="404" y="0" width="150" height="99">
+        <symbol id="614:1815" name="State=Default" x="24" y="24" width="43" height="51" />
+        <symbol id="614:1821" name="State=Selected" x="83" y="24" width="43" height="51" />
+      </frame>
+    </frame>
+    <frame id="614:1828" name="Frame" x="48" y="699" width="1050" height="112">
+      <symbol id="614:1829" name="Frame slot" x="0" y="0" width="186" height="112" />
+      <symbol id="614:1836" name="Upload row" x="234" y="0" width="384" height="40" />
+      <symbol id="614:1840" name="Settings disclosure" x="666" y="0" width="384" height="46" />
+    </frame>
+    <frame id="614:1844" name="Frame" x="48" y="859" width="1320" height="218">
+      <frame id="614:1856" name="Model picker" x="0" y="0" width="840" height="98">
+        <symbol id="614:1845" name="Kind=Logo" x="24" y="24" width="384" height="50" />
+        <symbol id="614:1852" name="Kind=Plain" x="432" y="24" width="384" height="42" />
+      </frame>
+      <frame id="614:1878" name="Audio mode switcher" x="888" y="0" width="432" height="218">
+        <symbol id="614:1857" name="Mode=Sound scene" x="24" y="24" width="384" height="46" />
+        <symbol id="614:1864" name="Mode=Voiceover" x="24" y="86" width="384" height="46" />
+        <symbol id="614:1871" name="Mode=Music" x="24" y="148" width="384" height="46" />
+      </frame>
+    </frame>
+    <frame id="617:2079" name="row · Create panel" x="48" y="1125" width="2400" height="980">
+      <frame id="617:2080" name="Create panel" x="0" y="0" width="2400" height="980">
+        <symbol id="617:1792" name="Studio=Image" x="40" y="40" width="432" height="900" />
+        <symbol id="617:1837" name="Studio=Video" x="512" y="40" width="432" height="900" />
+        <symbol id="617:1959" name="Studio=Sound scene" x="984" y="40" width="432" height="900" />
+        <symbol id="617:2005" name="Studio=Voiceover" x="1456" y="40" width="432" height="900" />
+        <symbol id="617:2037" name="Studio=Music" x="1928" y="40" width="432" height="900" />
+      </frame>
+    </frame>
+  </frame>
+</canvas>

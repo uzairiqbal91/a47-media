@@ -44,12 +44,17 @@ export async function morningKitFor(
   service: SupabaseClient,
   reel: Pick<EditorialReelRow, 'client_workspace_id' | 'kit_ref'>,
   edit: EditorialReelRow['edit'],
+  /** ENG-1547 — a video style set already matched to this story. Ignored on an edit. */
+  matchedSetId?: string | null,
 ): Promise<ResolvedVideoKit | null> {
   if (!morningVideoKitsEnabled()) return null
   if (edit?.kind === 'style') {
     return await isReelKitRef(service, reel.client_workspace_id, edit.ref) ? resolveVideoKit(service, reel.client_workspace_id, 'reel', edit.ref) : null
   }
   if (edit) return reel.kit_ref ? resolveVideoKit(service, reel.client_workspace_id, 'reel', reel.kit_ref) : null
+  if (matchedSetId && await isReelKitRef(service, reel.client_workspace_id, matchedSetId)) {
+    return resolveVideoKit(service, reel.client_workspace_id, 'reel', matchedSetId)
+  }
   return resolveVideoKit(service, reel.client_workspace_id, 'reel', null)
 }
 

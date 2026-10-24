@@ -499,7 +499,7 @@ export function VoiceLibrary({
           <p className="mt-1 text-xs text-muted-foreground">Creation temporarily reserves {formatUsageDollars(VOICE_CLONE_COST)} of usage and charges it only after provider acceptance. Voiceover generation keeps its normal word price.</p>
           {availableCredits !== null && availableCredits < VOICE_CLONE_COST && (
             <p className="mt-2 text-xs text-destructive">
-              Your extra usage left is {formatUsageDollars(availableCredits)}.{' '}
+              You don&apos;t have enough usage left.{' '}
               <Link href="/dashboard/settings?tab=billing" className="font-medium underline underline-offset-2">
                 Get more usage
               </Link>
@@ -664,7 +664,7 @@ export function VoiceLibrary({
                           {busyId === voice.id ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <MoreHorizontal className="h-4 w-4" aria-hidden="true" />}
                         </Button>
                       </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end">
+                      <DropdownMenuContent align="end" className="theme-creator">
                         <DropdownMenuItem onSelect={() => openRename(voice)} className="min-h-[44px]"><Pencil aria-hidden="true" /> Rename</DropdownMenuItem>
                         <DropdownMenuItem onSelect={() => { setError(null); setDeleteVoice(voice) }} className="min-h-[44px] text-destructive focus:text-destructive"><Trash2 aria-hidden="true" /> Delete</DropdownMenuItem>
                       </DropdownMenuContent>
@@ -678,7 +678,7 @@ export function VoiceLibrary({
       )}
 
       <Dialog open={Boolean(renameVoice)} onOpenChange={(open) => { if (!open) setRenameVoice(null) }}>
-        <DialogContent className="theme-creator max-w-md [&>button]:h-11 [&>button]:w-11">
+        <DialogContent kind="form" className="max-w-md [&>button]:h-11 [&>button]:w-11">
           <DialogHeader>
             <DialogTitle className="font-display font-medium">Rename voice</DialogTitle>
             <DialogDescription>The display name changes; the voice itself is not recreated or charged again.</DialogDescription>
@@ -696,7 +696,7 @@ export function VoiceLibrary({
       </Dialog>
 
       <Dialog open={Boolean(deleteVoice)} onOpenChange={(open) => { if (!open) setDeleteVoice(null) }}>
-        <DialogContent className="theme-creator max-w-md [&>button]:h-11 [&>button]:w-11">
+        <DialogContent kind="form" className="max-w-md [&>button]:h-11 [&>button]:w-11">
           <DialogHeader>
             <DialogTitle className="font-display font-medium">Delete {deleteVoice?.name}?</DialogTitle>
             <DialogDescription>

@@ -96,7 +96,7 @@ export function WordPressPublishModal({
   return (
     <>
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="theme-creator sm:max-w-md">
+      <DialogContent kind="form">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 font-display text-lg">
             <Globe className="w-5 h-5 text-[#21759B]" />

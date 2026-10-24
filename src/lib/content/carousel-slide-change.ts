@@ -207,3 +207,93 @@ export function addedSlideProblems(copy: Copy, params: { insertAfter: number; sl
   })
   return problems
 }
+
+/** ENG-1500 — the new words for ONE redone slide: only the fields given change. */
+export interface RewrittenSlideCopy {
+  headline?: string
+  body?: string
+}
+
+/**
+ * ENG-1500 — the piece's copy with slide `position`'s words replaced (only the fields given), in both
+ * its painted and its source text. Its place, its writing contract and every other slide are kept.
+ */
+export function copyWithRewrittenSlide(copy: Copy, params: { position: number; words: RewrittenSlideCopy }): Copy {
+  const all = slidesOf(copy)
+  // ENG-1581 — a slide with no phrase of its own, in a deck whose story slides split their headlines
+  // (another story slide has one), takes the length of the first such phrase. Never the cover's or the
+  // end card's (the end card always carries the handle): that would add an accent the deck has not.
+  const endCard = deckClosesOnCallToAction(copy) ? all.length - 1 : -1
+  const isStory = (slide: Slide, index: number) => index > 0 && index !== endCard && roleOf(slide) !== 'close_cta'
+  const deckPhrase = all
+    .map((slide, index) => (index + 1 === params.position || !isStory(slide, index) ? '' : slide.content?.highlight_phrase))
+    .find((phrase): phrase is string => typeof phrase === 'string' && phrase.trim().length > 0)
+  const slides = all.map((slide, index) => {
+    if (index + 1 !== params.position) return slide
+    const changed: Record<string, string> = {}
+    if (params.words.headline !== undefined) {
+      changed.headline = params.words.headline
+      // Staging, 21 Oct — the old headline's highlighted phrase stayed ("regained control"), and the
+      // painter set it under the new headline. It follows the new headline instead.
+      // ENG-1581 — and it is always written, '' included: with none stored the painter filled the second
+      // banner from the body ("CNY6,000 PER TONNE."), so the phrase comes only from the new headline.
+      const highlight = slide.content?.highlight_phrase
+      changed.highlight_phrase = typeof highlight === 'string' && highlight.trim()
+        ? followingHighlight(highlight, params.words.headline)
+        : deckPhrase && isStory(slide, index) ? lastWords(params.words.headline, words(deckPhrase)) : ''
+      // An older slide's `accent_text` stands in for a missing phrase (render-html-carousel), so it follows too.
+      if (typeof slide.content?.accent_text === 'string') changed.accent_text = changed.highlight_phrase
+    }
+    if (params.words.body !== undefined) changed.body = params.words.body
+    const source = slide.source_content && typeof slide.source_content === 'object' ? slide.source_content as Record<string, unknown> : null
+    return { ...slide, content: { ...(slide.content ?? {}), ...changed }, ...(source ? { source_content: { ...source, ...changed } } : {}) }
+  })
+  return { ...copy, slides }
+}
+
+/**
+ * ENG-1500 — the highlighted phrase for a slide's new headline: the old one when the new headline still
+ * has it, else the new headline's last words (as many as the old phrase had, never the whole headline).
+ */
+export function followingHighlight(previous: string, headline: string): string {
+  if (normalised(headline).includes(normalised(previous))) return previous
+  return lastWords(headline, words(previous))
+}
+
+/** The headline's last `count` words, never the whole headline ('' for a one-word headline). */
+function lastWords(headline: string, count: number): string {
+  const headlineWords = headline.trim().split(/\s+/).filter(Boolean)
+  const kept = Math.min(count, headlineWords.length - 1)
+  return kept > 0 ? headlineWords.slice(-kept).join(' ') : ''
+}
+
+/**
+ * ENG-1500 — why the new words for a redone slide cannot be painted, or none: a field left empty that
+ * the operator did not ask to clear, words longer than this slide holds, or (an exact-copy deck) words
+ * that are not the operator's own.
+ */
+export function rewrittenSlideProblems(copy: Copy, params: { position: number; words: RewrittenSlideCopy; operatorWords?: string }): string[] {
+  const problems: string[] = []
+  const slide = slidesOf(copy)[params.position - 1]
+  const fields = (['headline', 'body'] as const).filter((field) => params.words[field] !== undefined)
+  if (fields.length === 0 || fields.every((field) => !String(params.words[field]).trim())) {
+    return ['Pass the slide\'s new words (new_copy: its headline, its body, or both).']
+  }
+  const said = normalised(params.operatorWords ?? '')
+  const meaning = copy.copy_meaning && typeof copy.copy_meaning === 'object' ? copy.copy_meaning as Record<string, unknown> : {}
+  const exact = isExactCopyDeck(copy)
+  for (const field of fields) {
+    const text = normalised(String(params.words[field]))
+    if (!text) continue
+    if (exact) {
+      if (!said.includes(text)) problems.push(`This deck is the operator's copy word for word, so the slide's new ${field} must be their own words, exactly as they wrote them: pass their message in operator_words, and copy the ${field} from it unchanged.`)
+      continue
+    }
+    // On a painted deck the operator's own words are set smaller, never cut or sent back.
+    if (meaning.painted === true && said.includes(text)) continue
+    const cap = maxWords(slide?.copy_policy, field)
+    const count = words(String(params.words[field]))
+    if (cap && count > cap) problems.push(`The slide's new ${field} is ${count} words; this slide holds at most ${cap}. Shorten it and call again.`)
+  }
+  return problems
+}

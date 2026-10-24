@@ -123,6 +123,22 @@ describe('estimateVideoRunCredits', () => {
   })
 })
 
+describe('Genjutsu Light estimate (ENG-1532)', () => {
+  it('quotes $2.25 for 10 seconds at 480p and refuses a clip over 15 seconds', () => {
+    const data = createDataFromCatalogEntry(findCatalogEntry('video-genjutsu-light-motion-transfer')!)
+    data.options = { ...data.options, resolution: '480p' }
+    const priced = estimateVideoRunCredits(data, { sourceSeconds: 10 })
+    expect(priced?.credits).toBe(225)
+    expect(priced?.label).toBe('$2.25')
+    const refused = estimateVideoRunCredits(data, { sourceSeconds: 20 })
+    expect(refused?.credits).toBe(0)
+    expect(refused?.label).toBe('Clip too long')
+    expect(refused?.detail).toBe(
+      'Clips must be 4 to 15 seconds. Trim this clip to 15 seconds or less and upload it again.',
+    )
+  })
+})
+
 describe('edit estimate (ENG-1155)', () => {
   it('holds an edit like any -1 job: the 30 s maximum plus the clip at its 30 s cap (ENG-1193)', () => {
     const data = createDataFromCatalogEntry(findCatalogEntry('video-seedance-2-5')!)

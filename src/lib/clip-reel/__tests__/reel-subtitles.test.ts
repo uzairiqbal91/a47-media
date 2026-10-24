@@ -163,7 +163,7 @@ describe('transcribeReelWindow', () => {
       } as never,
     }
   }
-  const params = { clipPath: '/clip.mp4', startSeconds: 12, durationSeconds: 20, workDir: '/tmp', workspaceId: 'ws-1', ownerUserId: 'u-1', planItemId: 'pi-1', externalId: 'reel-1:reel-subtitles:1:1', language: 'en', budgetMs: 120_000 }
+  const params = { clipPath: '/clip.mp4', startSeconds: 12, durationSeconds: 20, workDir: '/tmp', workspaceId: 'ws-1', ownerUserId: 'u-1', planItemId: '44444444-4444-4444-8444-444444444444', externalId: 'reel-1:reel-subtitles:1:1', language: 'en', budgetMs: 120_000 }
 
   const or = (words: unknown[], cost = 0.0005) => new Response(JSON.stringify({ text: 'x', words, usage: { cost, seconds: 20 } }))
   const route = (handlers: Record<string, () => Response | Promise<Response>>) => vi.fn(async (url: string) => {
@@ -184,7 +184,7 @@ describe('transcribeReelWindow', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1)
     expect(io.execArgs[0]).toEqual(expect.arrayContaining(['-ss', '12.000', '-t', '20.000', '-vn']))
     expect(JSON.parse((fetchImpl.mock.calls[0] as unknown as [string, RequestInit])[1].body as string)).toMatchObject({ audio_url: 'https://signed/audio.m4a', chunk_level: 'word', language: 'en' })
-    expect(s.inserted[0]).toMatchObject({ provider: 'fal', operation: 'reel_subtitles', external_id: 'reel-1:reel-subtitles:1:1', plan_item_id: 'pi-1' })
+    expect(s.inserted[0]).toMatchObject({ provider: 'fal', operation: 'reel_subtitles', external_id: 'reel-1:reel-subtitles:1:1', plan_item_id: '44444444-4444-4444-8444-444444444444' })
     expect(s.removed).toHaveLength(1)
     // WAV: the private bucket refuses audio/mp4 (review, 9 Oct).
     expect(s.uploads[0][1]).toBe('audio/wav')
@@ -320,5 +320,23 @@ describe('ENG-1294 — a clip\'s own subtitles switch ours off (Andre, 14 Oct)',
     const words = [{ text: 'a', start: 3, end: 3.4 }, { text: 'b', start: 11, end: 11.5 }, { text: 'c', start: 9.8, end: 10.4 }, { text: 'd', start: 17, end: 17.3 }]
     // "c" straddles the cut: it belongs where its middle (10.1 s) falls.
     expect(wordsOutside(words, spans).map((w) => w.text)).toEqual(['b', 'c'])
+  })
+})
+
+describe('ENG-1504 (V6) — a song\'s lyrics are not subtitled', () => {
+  it('a clip whose words are sung gets no subtitles; spoken words still do', async () => {
+    const { subtitleSkipReason } = await import('../reel-subtitles')
+    const window = { startSeconds: 0, endSeconds: 20 }
+    expect(subtitleSkipReason({ language: 'Arabic', spoken_words: 'ya habibi ya nour el ein', sung: true }, window)).toBe('no_speech')
+    expect(subtitleSkipReason({ language: 'Arabic', spoken_words: 'the food here is great', sung: false }, window)).toBeNull()
+    expect(subtitleSkipReason({ language: 'Arabic', spoken_words: 'the food here is great' }, window)).toBeNull()
+  })
+
+  it('the watch is asked whether the words are sung, and never to translate lyrics', async () => {
+    const { REEL_WATCH_SYSTEM, reelWatchReplySchema, REEL_WATCH_EXAMPLE } = await import('../reel-watch')
+    expect(REEL_WATCH_SYSTEM).toContain('- sung: true when the words heard in your window are mostly SUNG')
+    expect(REEL_WATCH_SYSTEM).toContain('(never a song\'s lyrics)')
+    expect(reelWatchReplySchema.parse({ ...REEL_WATCH_EXAMPLE, sung: true }).sung).toBe(true)
+    expect(reelWatchReplySchema.parse({ ...REEL_WATCH_EXAMPLE, sung: 'maybe' }).sung).toBe(false)
   })
 })

@@ -273,6 +273,8 @@ export interface ResolvedSourceImage {
   outlet?: string
   /** ENG-891 — the page's own words about the photo (alt text, title, description); see `parsePageText`. */
   pageText?: string
+  /** ENG-1500 — a web photo the slide already showed, kept for its new words: credited as the web photo it is. */
+  kept?: true
 }
 
 /**

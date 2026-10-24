@@ -262,14 +262,33 @@ export function withOperatorLogoStamped(
   theme: Pick<CarouselRenderInput['theme'], 'brandMarkUrl' | 'operatorLogo' | 'logoPlacement'>,
 ): CarouselReferenceManifest[] {
   if (!theme.operatorLogo || !theme.brandMarkUrl?.trim()) return manifests
+  return stampedWhereShown(manifests, true)
+}
+
+/**
+ * ENG-1501 (Amna, 20 Oct: "the logo was never placed right", so the team added it in Canva) — the
+ * brand kit's own logo is STAMPED too, never painted: the exact file in the same box the painted mark
+ * was asked for (the style's mark box, fitted to the logo's proportions; the corner mark where the
+ * piece's style shows none), after the crop. A slide whose style shows no mark stays without one.
+ * Raw mode only, where each slide's box is known (`withStyleLogoPlacement`).
+ */
+export function withBrandLogoStamped(
+  manifests: CarouselReferenceManifest[],
+  theme: Pick<CarouselRenderInput['theme'], 'brandMarkUrl'>,
+): CarouselReferenceManifest[] {
+  if (!theme.brandMarkUrl?.trim()) return manifests
+  return stampedWhereShown(manifests, false)
+}
+
+function stampedWhereShown(manifests: CarouselReferenceManifest[], operatorLogo: boolean): CarouselReferenceManifest[] {
   return manifests.map((manifest) => {
     if (manifest.logo?.placement === 'none') return manifest
-    if (manifest.logoStamped) return { ...manifest, operatorLogo: true }
+    if (manifest.logoStamped) return operatorLogo ? { ...manifest, operatorLogo: true } : manifest
     return {
       ...manifest,
       entries: manifest.entries.filter((entry) => entry.role !== 'logo'),
       logoStamped: true,
-      operatorLogo: true,
+      ...(operatorLogo ? { operatorLogo: true as const } : {}),
       logo: manifest.logo ?? { placement: 'corner', box: { ...DEFAULT_CAROUSEL_LOGO_BOX } },
     }
   })

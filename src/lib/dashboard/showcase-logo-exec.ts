@@ -112,6 +112,24 @@ export function showcaseFfmpegPath(explicit?: string | null): string | null {
   return existsSync('/usr/bin/ffmpeg') ? '/usr/bin/ffmpeg' : null
 }
 
+/**
+ * A 30s 1080p burn takes about 50s on one vCPU at `veryfast` (ENG-1455). The logo route's
+ * maxDuration is 300s, which also has to cover the download and the upload.
+ */
+const BURN_TIMEOUT_MS = 240_000
+
+/** A short reason for `generation_error`: the end of ffmpeg's stderr, not the command line. */
+export function describeFfmpegFailure(error: unknown, elapsedMs: number): string {
+  const failure = (error ?? {}) as { killed?: boolean; signal?: string | null; code?: unknown; stderr?: unknown }
+  const seconds = Math.round(elapsedMs / 1000)
+  if (failure.killed) return `ffmpeg timed out after ${seconds}s`
+  if (failure.signal) return `ffmpeg was stopped by ${failure.signal} after ${seconds}s`
+  if (typeof failure.code === 'string') return `ffmpeg could not start (${failure.code})`
+  const stderr = typeof failure.stderr === 'string' ? failure.stderr.replace(/\s+/g, ' ').trim() : ''
+  const reason = stderr.length > 140 ? `…${stderr.slice(-140)}` : stderr
+  return `ffmpeg failed (exit ${String(failure.code ?? '?')}) after ${seconds}s${reason ? `: ${reason}` : ''}`
+}
+
 export async function burnShowcaseLogo(input: {
   video: Buffer
   corner: ShowcaseLogoCorner
@@ -134,19 +152,28 @@ export async function burnShowcaseLogo(input: {
     await writeFile(videoPath, input.video)
     await writeFile(logoPath, logo)
     const width = await videoWidth(videoPath, binary)
-    await execFileAsync(binary, [
-      '-y',
-      '-i', videoPath,
-      '-i', logoPath,
-      '-filter_complex', showcaseLogoOverlay(input.corner, input.widthRatio, input.marginPx, width),
-      '-map', '[v]',
-      '-map', '0:a?',
-      '-c:v', 'libx264',
-      '-pix_fmt', 'yuv420p',
-      '-c:a', 'copy',
-      '-movflags', '+faststart',
-      outPath,
-    ], { timeout: 120_000 })
+    const startedAt = Date.now()
+    try {
+      await execFileAsync(binary, [
+        '-y',
+        '-hide_banner',
+        '-loglevel', 'error',
+        '-i', videoPath,
+        '-i', logoPath,
+        '-filter_complex', showcaseLogoOverlay(input.corner, input.widthRatio, input.marginPx, width),
+        '-map', '[v]',
+        '-map', '0:a?',
+        '-c:v', 'libx264',
+        '-preset', 'veryfast',
+        '-crf', '20',
+        '-pix_fmt', 'yuv420p',
+        '-c:a', 'copy',
+        '-movflags', '+faststart',
+        outPath,
+      ], { timeout: BURN_TIMEOUT_MS })
+    } catch (error) {
+      throw new Error(describeFfmpegFailure(error, Date.now() - startedAt))
+    }
     return await readFile(outPath)
   } finally {
     await rm(dir, { recursive: true, force: true })

@@ -1,5 +1,6 @@
 /**
- * ENG-1272 (V8) — YouTube as a clip source for style-matched videos only (ENG-1264): a search of
+ * ENG-1272 (V8) — YouTube as a clip source for style-matched videos (ENG-1264), and since ENG-1617 for a
+ * clean copy of any clip (`findCleanCopy`): a search of
  * recent Shorts and short videos about a story, and a paid download of one (Andre approved the paid
  * downloader on 13 Oct, knowing it breaks YouTube's terms). Nothing else in the app downloads from
  * YouTube: `acquireSocialVideo` takes it only when its caller opts in.
@@ -12,7 +13,8 @@
  *    are offered, and the run's charge is capped at the price of that length.
  *
  * Both runs are bounded (deadline, dollars, memory) and recorded in the cost ledger under their own
- * operation names, so the morning's daily cap never counts them.
+ * operation names, so the morning's daily cap never counts them — except the clean-copy hunt's
+ * (ENG-1617), which names its own search operation and keeps its downloads on the clip's row.
  */
 import type { CostSink } from '@/lib/clip-reel/fetch-instagram-clip'
 import { recordApifyCost } from '@/lib/clip-reel/fetch-instagram-clip'
@@ -128,6 +130,8 @@ export async function searchYouTubeClips(params: {
   /** Null: any date (Andre, 15 Oct — a particular video to find). */
   sinceHours: number | null
   sink: CostSink
+  /** ENG-1617 — the ledger operation the search is written under (a morning copy hunt's counts toward the cap). */
+  operation?: string
   now?: Date
   runActor?: typeof runActorBounded
   readDataset?: typeof fetchDatasetItems
@@ -149,7 +153,7 @@ export async function searchYouTubeClips(params: {
     return []
   }
   // Written before the rows are judged: a run that found nothing still billed.
-  await recordApifyCost(params.sink, run, YOUTUBE_SEARCH_OPERATION)
+  await recordApifyCost(params.sink, run, params.operation ?? YOUTUBE_SEARCH_OPERATION)
   if (!run.datasetId || !['SUCCEEDED', 'ABORTED', 'TIMED-OUT'].includes(run.status)) return []
   const items = await (params.readDataset ?? fetchDatasetItems)(run.datasetId).catch(() => [] as unknown[])
   const since = params.sinceHours == null ? -Infinity : (params.now ?? new Date()).getTime() - params.sinceHours * 3_600_000
@@ -241,7 +245,7 @@ export async function downloadYouTubeClip(url: string, options: {
   const row = items[0] as { status?: unknown; output?: unknown; durationSeconds?: unknown; error?: unknown } | undefined
   const fileUrl = row && row.status === 'succeeded' ? downloadedFileUrl(row.output) : null
   if (!fileUrl) return { ok: false, code: 'unavailable', reason: 'YouTube did not hand over that video.', ...spent }
-  const token = process.env.APIFY_TOKEN?.trim() || process.env.APIFY_API_KEY?.trim()
+  const token = process.env.APIFY_TOKEN?.trim()
   const download = await downloadBoundedVideo(fileUrl, {
     destPath: options.destPath,
     maxBytes: options.maxBytes,

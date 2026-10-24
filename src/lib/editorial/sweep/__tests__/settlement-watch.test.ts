@@ -764,6 +764,20 @@ describe('ENG-991 — nothing new in the window holds the pick instead of failin
     expect(String(db.row('daily_plan_items', 'item-1')?.failure_reason)).toContain(FAILURE_REASONS.outputMissing)
   })
 
+  it('ENG-1580 — a run that stopped on purpose fails with its own reason, not the generic sentence', async () => {
+    const db = buildDb({
+      plans: [confirmed()],
+      items: [making()],
+      agentTasks: [task({ output: { runtime: 'workflow', assistantMessageCount: 1, stopReason: 'The source is about a homestay cleaning bill, not a fine, so I made nothing.' } })],
+    })
+
+    const summary = await runSettlementWatch(await buildContext(db))
+
+    expect(summary).toMatchObject({ failed: 1 })
+    const reason = String(db.row('daily_plan_items', 'item-1')?.failure_reason)
+    expect(reason).toBe(`${FAILURE_REASONS.outputMissing}: The source is about a homestay cleaning bill, not a fine, so I made nothing.`)
+  })
+
   it('never holds over a piece the run did make', async () => {
     const db = buildDb({
       plans: [confirmed()],

@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   insertDreamedPreference: vi.fn(),
   loadChatPreferences: vi.fn(),
   loadRecentUserMessages: vi.fn(),
+  loadRecentUserMessageWindow: vi.fn(),
   loadWorkspaceConversationsForNap: vi.fn(),
 }))
 
@@ -28,6 +29,7 @@ vi.mock('./store', async (importOriginal) => {
     insertDreamedPreference: mocks.insertDreamedPreference,
     loadChatPreferences: mocks.loadChatPreferences,
     loadRecentUserMessages: mocks.loadRecentUserMessages,
+    loadRecentUserMessageWindow: mocks.loadRecentUserMessageWindow,
     loadWorkspaceConversationsForNap: mocks.loadWorkspaceConversationsForNap,
   }
 })
@@ -39,6 +41,15 @@ describe('runPreferenceNap', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.createServiceClient.mockResolvedValue({})
+    mocks.loadRecentUserMessageWindow.mockImplementation(async (client: unknown, conversationId: string, limit?: number) => {
+      const texts = await mocks.loadRecentUserMessages(client, conversationId, limit)
+      const list = Array.isArray(texts) ? texts : []
+      return list.map((content: string, index: number) => ({
+        id: `m-${index}`,
+        content,
+        createdAt: `2026-10-01T00:00:${String(index).padStart(2, '0')}.000Z`,
+      }))
+    })
   })
 
   it('skips ordinary chat', async () => {
@@ -160,7 +171,7 @@ describe('runPreferenceNap', () => {
       status: 'recorded',
       rule_text: 'Default to LinkedIn carousel.',
       signature: 'default_format_linkedin',
-      source: 'dreamed',
+      source: 'passive',
     })
     expect(mocks.upsertExplicitPreference).not.toHaveBeenCalled()
     expect(mocks.insertDreamedPreference).toHaveBeenCalledWith(
@@ -224,7 +235,7 @@ describe('runPreferenceNap', () => {
       rule_text: 'Default to LinkedIn carousel.',
       signature: 'default_format_linkedin',
       drop_reason: '',
-      source: 'dreamed',
+      source: 'passive',
       window: [
         'Make a LinkedIn carousel about coffee.',
         'Another LinkedIn carousel please.',
@@ -423,6 +434,14 @@ describe('runPreferenceNap', () => {
       expect.anything(),
       '11111111-1111-4111-8111-111111111111',
       DREAM_CONVERSATION_HARD_CAP,
+    )
+    expect(mocks.insertDreamedPreference).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        signature: 'default_format_linkedin',
+        source: 'dreamed',
+        evidenceAt: '2026-10-01T00:00:00.000Z',
+      }),
     )
   })
 })

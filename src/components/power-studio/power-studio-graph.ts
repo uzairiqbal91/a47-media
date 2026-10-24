@@ -3,7 +3,31 @@ import type { Node } from '@xyflow/react'
 /** Port kinds for typed Power Studio wires (B1+). */
 export type PortKind = 'text' | 'image' | 'video'
 
-export type PowerNodeKind = 'prompt' | 'uploadImage' | 'uploadVideo' | 'imageGen' | 'videoGen' | 'upscale'
+export type PowerNodeKind =
+  | 'prompt'
+  | 'uploadImage'
+  | 'uploadVideo'
+  | 'imageGen'
+  | 'videoGen'
+  | 'upscale'
+  | 'removeBgImage'
+  | 'removeBgVideo'
+
+/**
+ * ENG-1495 — one "Remove background" block, stored as two kinds so every port lookup stays static:
+ * the block becomes the photo or the video kind from whatever is wired into its `media` input.
+ */
+export const REMOVE_BG_KINDS = ['removeBgImage', 'removeBgVideo'] as const
+export const REMOVE_BG_MEDIA_HANDLE = 'media'
+
+export function isRemoveBgKind(kind: PowerNodeKind | null | undefined): kind is (typeof REMOVE_BG_KINDS)[number] {
+  return kind === 'removeBgImage' || kind === 'removeBgVideo'
+}
+
+/** The Remove background kind for a wire of this media, or null for text. */
+export function removeBgKindFor(out: PortKind): (typeof REMOVE_BG_KINDS)[number] | null {
+  return out === 'image' ? 'removeBgImage' : out === 'video' ? 'removeBgVideo' : null
+}
 
 export type PowerNodeStatus = 'idle' | 'running' | 'done' | 'error'
 
@@ -133,6 +157,8 @@ export const POWER_NODE_KIND_LABEL: Record<PowerNodeKind, string> = {
   imageGen: 'Image gen',
   videoGen: 'Video gen',
   upscale: 'Topaz',
+  removeBgImage: 'Remove background',
+  removeBgVideo: 'Remove background',
 }
 
 /** Output port kind produced by each node type. */
@@ -143,6 +169,8 @@ export const NODE_OUTPUT_KIND: Record<PowerNodeKind, PortKind> = {
   imageGen: 'image',
   videoGen: 'video',
   upscale: 'video',
+  removeBgImage: 'image',
+  removeBgVideo: 'video',
 }
 
 /** Input ports accepted by each node type (media kinds; text is always separate). */
@@ -153,6 +181,9 @@ export const NODE_INPUT_KINDS: Record<PowerNodeKind, PortKind[]> = {
   imageGen: ['text', 'image'],
   videoGen: ['text', 'image', 'video'],
   upscale: ['video'],
+  // Either media: the block switches kind to match the wire (see onConnect).
+  removeBgImage: ['image', 'video'],
+  removeBgVideo: ['image', 'video'],
 }
 
 const REFERENCE_HANDLE_RE = /^ref-(\d+)$/
@@ -263,5 +294,6 @@ export function isValidPowerConnection(args: {
     return out === 'image' || out === 'video'
   }
   if (isFrameHandle(targetHandle)) return out === 'image'
+  if (targetHandle === REMOVE_BG_MEDIA_HANDLE) return isRemoveBgKind(targetKind) && (out === 'image' || out === 'video')
   return false
 }

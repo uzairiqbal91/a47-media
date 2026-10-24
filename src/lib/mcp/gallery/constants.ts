@@ -2,11 +2,15 @@
 export const MEDIA_GALLERY_URI = 'ui://a47/media-gallery/v1.html'
 /** One generation, separate from the browse gallery. */
 export const MEDIA_ITEM_URI = 'ui://a47/media-item/v1.html'
+/** One chat photo drop, separate from the gallery. */
+export const CHAT_PHOTO_URI = 'ui://a47/chat-photo/v1.html'
 export const ITEM_META_KEY = 'a47/item'
 
 export const GALLERY_PAGE_DEFAULT = 12
 export const GALLERY_PAGE_MAX = 12
 export const GALLERY_THUMB_EDGE = 384
+export const GALLERY_THUMB_CONCURRENCY = 4
+export const GALLERY_THUMB_TIME_BUDGET_MS = 8_000
 /** A finished image can be larger than this and still needs a grid thumbnail. */
 export const GALLERY_THUMB_DOWNLOAD_MAX_BYTES = 12_000_000
 /** Sum of inline thumbnail base64 strings on one page. */

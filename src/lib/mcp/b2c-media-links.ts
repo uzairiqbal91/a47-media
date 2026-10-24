@@ -2,6 +2,7 @@ import { headers } from 'next/headers'
 import { readPublisherMediaJob } from '@/lib/api/v1/desk-reads'
 import { readPublisherGeneration } from '@/lib/api/v1/generation-status'
 import { readPublisherMediaLibrary } from '@/lib/api/v1/read-publisher-media-library'
+import { STORAGE_BUCKET as AI_IMAGE_BUCKET } from '@/lib/ai/ai-image-models'
 import { AI_VOICE_BUCKET } from '@/lib/ai/ai-voice-models'
 import type { MediaType } from '@/lib/media-library/types'
 import {
@@ -25,6 +26,7 @@ import { studioUrlForVendorFetch } from '@/lib/storage/studio-signed-playback'
 export const LINK_NOT_FOUND = 'Not found. This account has no item with that id.'
 export const LINK_NOT_READY = 'Not ready. The file is not available yet.'
 export const LINK_NONE = 'No ready files.'
+export const LINK_SERVER_ERROR = 'Something went wrong. Try again.'
 
 /**
  * MCP tool payload. Text is always present.
@@ -38,6 +40,8 @@ export type GenerationViewItem = {
   title: string
   src?: string
   poster?: string
+  /** Set when the job has gone on long enough to cancel for a refund. */
+  stuck?: boolean
 }
 
 export type MediaLinkResult = {
@@ -46,6 +50,8 @@ export type MediaLinkResult = {
   audio?: McpAudioBlock
   /** App hosts read this from `_meta`. It is not structuredContent. */
   item?: GenerationViewItem
+  /** Tool failures. A missing row stays a normal result whose text is LINK_NOT_FOUND. */
+  error?: boolean
 }
 
 type McpContentBlock =
@@ -64,6 +70,7 @@ export function generationViewItem(input: GenerationViewItem): GenerationViewIte
     title,
     ...(src ? { src } : {}),
     ...(poster ? { poster } : {}),
+    ...(input.stuck ? { stuck: true } : {}),
   }
 }
 
@@ -82,6 +89,7 @@ export function generationResultMeta(item: GenerationViewItem, headerStore: Head
       ...(src ? { src } : {}),
       ...(poster ? { poster } : {}),
       ...(openUrl ? { openUrl } : {}),
+      ...(item.stuck ? { stuck: true } : {}),
     },
   }
 }
@@ -106,7 +114,7 @@ function textOnly(text: string): MediaLinkResult {
 export const MCP_REPLY_GUIDE = [
   'How to answer the person:',
   'Lead with one plain sentence.',
-  'Show each file as a clickable link, with its type (Image, Video, or Voice) as the label.',
+  'Show each file as a clickable link, with its type (Image, Video, Voice, or Sound scene) as the label.',
   'Put the id on the next line.',
   'If a picture appears in the tool result, leave it visible; still show the link and id.',
   'If audio appears in the tool result, leave it playable; still show the link and id.',
@@ -184,6 +192,25 @@ async function openable(url: string): Promise<string> {
   } catch {
     return url
   }
+}
+
+async function imageStorageUrl(
+  supabase: Awaited<ReturnType<typeof createServiceClient>>,
+  publisherId: string,
+  id: string,
+): Promise<string | null> {
+  const { data, error } = await supabase
+    .from('ai_image_generations')
+    .select('publisher_id, storage_path, status')
+    .eq('id', id)
+    .maybeSingle()
+  if (error || !data || data.publisher_id !== publisherId || data.status !== 'completed') return null
+  const path = typeof data.storage_path === 'string' ? data.storage_path.trim() : ''
+  if (!path.startsWith(`${publisherId}/`) || path.includes('..')) return null
+  const { data: signed } = await supabase.storage.from(AI_IMAGE_BUCKET).createSignedUrls([path], 3600)
+  const item = signed?.[0]
+  if (!item?.signedUrl || item.error) return null
+  return item.signedUrl
 }
 
 async function voiceStorageUrl(
@@ -307,6 +334,9 @@ export async function getGenerationLink(
   let url = result.data.output_url?.trim() ?? ''
   if (!url && input.kind === 'voice') {
     url = (await voiceStorageUrl(supabase, publisherId, input.id)) ?? ''
+  }
+  if (!url && input.kind === 'image') {
+    url = (await imageStorageUrl(supabase, publisherId, input.id)) ?? ''
   }
   if (!kind) return textOnly(LINK_NOT_FOUND)
   if (!url) {

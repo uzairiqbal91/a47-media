@@ -53,9 +53,9 @@ export function FirstPieceVerdict({
   return (
     <aside
       data-testid="first-piece-verdict"
-      className="mx-3 mb-3 flex flex-wrap items-center gap-3 border border-editorial-rule bg-editorial-callout px-4 py-3"
+      className="mx-3 mb-3 flex flex-wrap items-center gap-3 rounded-card border border-border bg-muted px-4 py-3"
     >
-      <p className="mr-auto font-display text-sm font-medium text-editorial-ink">
+      <p className="mr-auto text-sm font-medium text-foreground">
         Does this sound like {workspaceName}?
       </p>
 

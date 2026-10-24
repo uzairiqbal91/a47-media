@@ -37,6 +37,7 @@ import {
   COMPUTE_SLOT_TIMEOUT_MID_TURN_NOTICE,
   COMPUTE_SLOT_TIMEOUT_NOTICE,
   createProductionAgentRuntime,
+  GREETING_FAST_PATH_INSTRUCTION,
   observeToolResults,
   runProductionAgent,
   observeSoleCompletions,
@@ -459,6 +460,119 @@ describe('production agent turn', () => {
     expect(sent.messages[sent.messages.length - 1].content).toBe('Write the story')
   })
 
+  it('ENG-1260 — a greeting skips House Lens and sends no tools', async () => {
+    const deps = runtime({
+      loadTask: vi.fn(async () => ({
+        id: taskId,
+        triggerType: 'chat',
+        workspaceId,
+        actorUserId,
+        conversationId,
+        input: { message: 'hi' },
+        status: 'dispatching',
+      })),
+    })
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toMatchObject({
+      status: 'completed',
+    })
+
+    expect(deps.buildSystemPrompt).not.toHaveBeenCalled()
+    expect(deps.upsertMessage).toHaveBeenCalledWith(expect.objectContaining({
+      role: 'user',
+      content: 'hi',
+      conversationId,
+    }))
+    expect(deps.upsertMessage).toHaveBeenCalledWith(expect.objectContaining({
+      role: 'agent',
+      content: 'Done',
+      conversationId,
+    }))
+    expect(deps.runAgentStream).toHaveBeenCalledWith(expect.objectContaining({
+      greetingFastPath: true,
+      systemPrompt: GREETING_FAST_PATH_INSTRUCTION,
+      enabledTools: [],
+      userInstruction: 'hi',
+    }))
+  })
+
+  it.each([
+    'Make a 3-slide carousel',
+    'hi, make a carousel',
+    'hi, make me a reel',
+    'hi, write me a short headline about tea',
+    'ok',
+    'what can you do?',
+    'Make a 3-slide Instagram carousel about tea. Do not ask questions.',
+  ])('ENG-1260 — %j keeps the system prompt and the tool list', async (message) => {
+    const deps = runtime({
+      loadTask: vi.fn(async () => ({
+        id: taskId,
+        triggerType: 'chat',
+        workspaceId,
+        actorUserId,
+        conversationId,
+        input: { message },
+        status: 'dispatching',
+      })),
+    })
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    expect(deps.buildSystemPrompt).toHaveBeenCalledWith(workspaceId, actorUserId)
+    const sent = vi.mocked(deps.runAgentStream).mock.calls[0][0] as {
+      greetingFastPath?: boolean
+      systemPrompt: string
+      enabledTools: string[]
+    }
+    expect(sent.greetingFastPath).toBeUndefined()
+    expect(sent.systemPrompt).toBe('System prompt')
+    expect(sent.enabledTools).toEqual([])
+  })
+
+  it('ENG-1260 — an unattended "hi" still loads the system prompt', async () => {
+    const deps = runtime({
+      loadTask: vi.fn(async () => ({
+        id: taskId,
+        triggerType: 'automation',
+        workspaceId,
+        actorUserId,
+        conversationId,
+        input: { message: 'hi' },
+        status: 'dispatching',
+      })),
+    })
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    expect(deps.buildSystemPrompt).toHaveBeenCalledWith(workspaceId, actorUserId)
+    const sent = vi.mocked(deps.runAgentStream).mock.calls[0][0] as { greetingFastPath?: boolean }
+    expect(sent.greetingFastPath).toBeUndefined()
+  })
+
+  it('ENG-1260 — a greeting with an attachment still loads the system prompt', async () => {
+    const deps = runtime({
+      loadTask: vi.fn(async () => ({
+        id: taskId,
+        triggerType: 'chat',
+        workspaceId,
+        actorUserId,
+        conversationId,
+        input: {
+          message: 'hi',
+          attachments: [{ path: 'agent-chat-attachments/ws-1/fresh.png' }],
+        },
+        status: 'dispatching',
+      })),
+    })
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    expect(deps.buildSystemPrompt).toHaveBeenCalledWith(workspaceId, actorUserId)
+    const sent = vi.mocked(deps.runAgentStream).mock.calls[0][0] as { greetingFastPath?: boolean }
+    expect(sent.greetingFastPath).toBeUndefined()
+  })
+
   it('persists assistant output with stable event keys after the stream result', async () => {
     const deps = runtime()
 
@@ -501,6 +615,8 @@ describe('production agent turn', () => {
     expect(deps.generateConversationTitle).toHaveBeenCalledWith(
       conversationId,
       'Write the story',
+      // ENG-1609 — the title call is recorded against the turn's workspace and task.
+      expect.objectContaining({ workspaceId: expect.any(String), taskId }),
     )
   })
 
@@ -2224,6 +2340,44 @@ describe('ENG-848 unattended finish line', () => {
       status: 'completed',
       output: expect.objectContaining({ nothingNew: true }),
     }))
+  })
+
+  it('ENG-1580 — an unattended turn that stops on purpose records its reason on the task', async () => {
+    const deps = runtime({
+      loadTask: vi.fn(async () => automationTask()),
+      runAgentStream: vi.fn(async () => ({
+        messages: [
+          { role: 'user' as const, content: 'Write the story' },
+          { role: 'assistant' as const, content: 'I stopped: the **source** is about a homestay cleaning bill, not a fine for alcohol.' },
+        ],
+        inputMessageCount: 1,
+      })),
+    })
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    expect(deps.markTaskTerminal).toHaveBeenCalledWith(expect.objectContaining({
+      status: 'completed',
+      output: expect.objectContaining({ stopReason: 'I stopped: the source is about a homestay cleaning bill, not a fine for alcohol.' }),
+    }))
+  })
+
+  it('ENG-1580 (review) — a turn cut off mid-tool-call records no stop reason (its narration is not one)', async () => {
+    const deps = runtime({
+      loadTask: vi.fn(async () => automationTask()),
+      runAgentStream: vi.fn(async () => ({
+        messages: [
+          { role: 'user' as const, content: 'Write the story' },
+          { role: 'assistant' as const, content: [{ type: 'text' as const, text: 'Let me make the reel now.' }, { type: 'tool-call' as const, toolCallId: 'c1', toolName: 'make_reel', input: {} }] },
+        ],
+        inputMessageCount: 1,
+      })) as never,
+    })
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    const output = ((deps.markTaskTerminal as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[0] as { output?: Record<string, unknown> })?.output
+    expect(output).not.toHaveProperty('stopReason')
   })
 
   it('ENG-991 — one "nothing new" then the model stops itself: its reply stands, the task still records it', async () => {

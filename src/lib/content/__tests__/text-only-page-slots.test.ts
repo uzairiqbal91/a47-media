@@ -12,13 +12,13 @@ describe('ENG-1132 — a picture-less slide takes the page', () => {
     expect(page.headline.box.width).toBeGreaterThan(0.8)
     expect(page.body.box.y).toBeGreaterThan(page.headline.box.y + page.headline.box.height - 0.001)
     // Review of PR 1489 — a big brand headline is raised only as far as four lines still fit its box
-    // (0.30 × 1350 px ÷ (4 × 1.1) = 92 px), so it can never spill down into the body.
+    // (0.30 × 1440 px ÷ (4 × 1.1) = 98 px on the 3:4 page), so it can never spill down into the body.
     const big = textOnlyPageSlots({ ...headline, typography: { ...headline.typography, sizePx: 90 } } as never, body as never)
-    expect(big.headline.typography!.sizePx).toBe(92)
+    expect(big.headline.typography!.sizePx).toBe(98)
     // Round 2 — a brand size already bigger than the box allows is brought down to fit, not kept.
     const huge = textOnlyPageSlots({ ...headline, maxLines: 5, typography: { ...headline.typography, sizePx: 110 } } as never, body as never)
-    expect(5 * huge.headline.typography!.sizePx * 1.1).toBeLessThanOrEqual(0.3 * 1350)
+    expect(5 * huge.headline.typography!.sizePx * 1.1).toBeLessThanOrEqual(0.3 * 1440)
     const lines = big.headline.maxLines
-    expect(lines * big.headline.typography!.sizePx * big.headline.typography!.lineHeight).toBeLessThanOrEqual(big.headline.box.height * 1350)
+    expect(lines * big.headline.typography!.sizePx * big.headline.typography!.lineHeight).toBeLessThanOrEqual(big.headline.box.height * 1440)
   })
 })

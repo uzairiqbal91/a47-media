@@ -21,6 +21,8 @@ export const EXPECTED_AGENT_TOOLS = [
   'get_workspace_status',
   // ENG-404 U8 (R29) — the agent's half of the writer-inputs panel.
   'get_writer_inputs',
+  // ENG-1527 — a keyword look-up into the client's knowledge shelf. Background, never a source.
+  'search_knowledge',
   'review_content',
   'list_content_feed',
   'publish_content',

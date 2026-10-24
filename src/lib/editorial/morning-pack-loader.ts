@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { knowledgeBriefExcerpt, loadKnowledgeBrief, MORNING_BRIEF_EXCERPT_CHARS } from '@/lib/knowledge/brief-delivery'
 
 import { APIFY_QUOTA_REASON, isApifyQuotaError, reportApifyQuotaExhausted } from '@/lib/ops/apify-quota'
 import { loadWorkspaceBeat } from '@/lib/agent/workspace-beat-loader'
@@ -92,7 +93,7 @@ import {
 import { normalizeFootageHandle } from './footage-accounts'
 import { loadVideoCandidates } from './video-candidates'
 import { isWeekendInTz, maxPiecesForDay, resolveRoutineTimezone } from './time'
-import { TREND_SCAN_CREDITS, clipReelsEnabled, type ClearedFootageAccount, type PlanScanSummary } from './types'
+import { MORNING_ONLY_SCAN_PLATFORMS, TREND_SCAN_CREDITS, chargedScanPlatforms, clipReelsEnabled, type ClearedFootageAccount, type PlanScanSummary } from './types'
 import type { CostAttribution } from '@/lib/ai/usage-meter'
 
 /**
@@ -335,6 +336,8 @@ export interface MorningIo {
    */
   recentPicks?: string[]
   recentOutput?: string[]
+  /** ENG-1504 — `false` skips reading the brand's own Instagram (replay; tests inject their own lines). */
+  ownPosts?: false | string[]
 }
 
 /**
@@ -379,7 +382,7 @@ export async function assembleMorningPack(
   const startedAt = Date.now()
   const sinceIso = new Date(now.getTime() - CANDIDATE_WINDOW_HOURS * 3_600_000).toISOString()
 
-  const [feeds, articles, beat, guardrails, regulated, audience] = await Promise.all([
+  const [feeds, articles, beat, guardrails, regulated, audience, brief] = await Promise.all([
     // Read alongside the articles rather than derived from them: `listFeedArticlesForWorkspace`
     // reads the same small table internally, but only returns the ARTICLES. The feed rows are what
     // carry `last_fetch_status`, and without them "nothing came back" cannot be told apart from
@@ -404,6 +407,8 @@ export async function assembleMorningPack(
       return true
     }),
     readBrandAudience(client, routine),
+    // ENG-1527 — never throws: a failed read is no excerpt, never a failed morning.
+    loadKnowledgeBrief(client, routine.client_workspace_id),
   ])
 
   /**
@@ -516,7 +521,16 @@ export async function assembleMorningPack(
   // them in series would add a minute to every morning for no reason.
   const beatSearchAllowed = input.io?.beatSearch !== false && !input.io?.asOf && !input.refresh
   const [recentOutput, recentPicks, footage, watched, dismissals, openLeads, thinStreak] = await Promise.all([
-    input.io?.recentOutput ? Promise.resolve(input.io.recentOutput) : readRecentOutput(client, routine.client_workspace_id, now, input.io?.asOf),
+    input.io?.recentOutput
+      ? Promise.resolve(input.io.recentOutput)
+      : Promise.all([
+        readRecentOutput(client, routine.client_workspace_id, now, input.io?.asOf),
+        // ENG-1504 (D2) — what the brand posted itself (Canva, by hand), so yesterday's story is not
+        // planned again when it was never made here. Not on a replay or a refresh.
+        Array.isArray(input.io?.ownPosts)
+          ? Promise.resolve(input.io.ownPosts)
+          : input.io?.ownPosts === false || input.io?.asOf || input.refresh ? Promise.resolve([]) : readOwnRecentPosts(client, routine.client_workspace_id, sink),
+      ]).then(([made, posted]) => [...made, ...posted]),
     input.io?.recentPicks ? Promise.resolve(input.io.recentPicks) : readRecentPicks(client, routine.client_workspace_id, now, input.io?.asOf),
     input.io?.footage === false ? Promise.resolve([]) : loadFootageCandidates(client, { routine, accounts: clearedAccounts ?? [] }),
     loadWatchedAccountLeads(
@@ -830,6 +844,7 @@ export async function assembleMorningPack(
       ...guardrails,
       offLimits: expandOffLimits(routine.off_limits),
       regulated,
+      knowledge: brief.ok && brief.body ? knowledgeBriefExcerpt(brief.body, MORNING_BRIEF_EXCERPT_CHARS) : null,
     },
     scanSummaries: [
       ...scans.summaries,
@@ -863,6 +878,9 @@ interface ScanOutcome {
  * second has already spent. A failure is recorded and the morning continues — a dead platform is
  * not a dead day.
  */
+/** ENG-1369 — Instagram and TikTok topics a morning offers the planner, each (its strongest). */
+const MORNING_SOCIAL_TOPICS = 3
+
 async function runScans(
   client: SupabaseClient,
   params: { routine: EditorialRoutineRow; planId: string; attempt: number; refreshKey?: string; attribution?: CostAttribution },
@@ -872,7 +890,10 @@ async function runScans(
   const summaries: PlanScanSummary[] = []
   let creditsCharged = 0
 
-  for (const platform of routine.scan_platforms ?? []) {
+  // ENG-1369 (Andre, 20 Oct: no price change) — a refresh is charged per scan: it scans X and Reddit
+  // alone, as before; Instagram and TikTok are the morning's own.
+  const platforms = refreshKey ? chargedScanPlatforms(routine.scan_platforms ?? []) : routine.scan_platforms ?? []
+  const scanOne = async (platform: string): Promise<{ summary: PlanScanSummary; leads: MorningLead[]; charged: boolean }> => {
     const outcome = await scanTrendingForWorkspace(client, {
       workspaceId: routine.client_workspace_id,
       // The routine's owner is who the run acts as. ENG-1144: the charge goes to whoever pays for the
@@ -884,6 +905,8 @@ async function runScans(
       ...(params.attribution ? { attribution: params.attribution } : {}),
       // Never a subject: the workspace's own beat IS the subject of a morning scan.
       subject: null,
+      // ENG-1369 — TikTok searches the routine's own audience.
+      region: routine.audience_region ?? null,
       // One charge per platform per ATTEMPT. A reclaimed day is a genuinely new vendor call and
       // pays for itself; a retry inside one attempt cannot double-charge.
       idempotencyKey: refreshKey
@@ -892,17 +915,19 @@ async function runScans(
     })
 
     if (!outcome.ok) {
-      summaries.push({
-        platform,
-        platform_label: SCAN_PLATFORM_SPECS[platform as ScanPlatform]?.label ?? platform,
-        status: `error:${outcome.reason}`,
-        note: outcome.message,
-      })
-      continue
+      return {
+        summary: {
+          platform,
+          platform_label: SCAN_PLATFORM_SPECS[platform as ScanPlatform]?.label ?? platform,
+          status: `error:${outcome.reason}`,
+          note: outcome.message,
+        },
+        leads: [],
+        charged: false,
+      }
     }
-    if (outcome.charged) creditsCharged += TREND_SCAN_CREDITS
 
-    summaries.push({
+    const summary: PlanScanSummary = {
       platform,
       // ENG-556 — recorded, not re-derived. The card cannot import `SCAN_PLATFORM_SPECS` (that
       // module pulls in OpenRouter and `node:crypto`), and title-casing the platform key on the
@@ -918,17 +943,32 @@ async function runScans(
         ?? (outcome.result.discarded_uncorroborated
           ? `${outcome.result.discarded_uncorroborated} topic(s) had no post behind them`
           : undefined),
-    })
-
-    for (const topic of outcome.result.topics) {
-      leads.push({
-        platform,
-        rank: topic.rank,
-        topic: topic.topic,
-        whyTrending: topic.why_trending,
-        traction: topic.traction,
-      })
     }
+    // ENG-1369 — an Instagram or TikTok scan offers its strongest few: the planner's chatter block
+    // drops from its end, and the watch list's own leads come after the scans'.
+    const kept = MORNING_ONLY_SCAN_PLATFORMS.includes(platform) ? outcome.result.topics.slice(0, MORNING_SOCIAL_TOPICS) : outcome.result.topics
+    return {
+      summary,
+      leads: kept.map((topic) => ({ platform, rank: topic.rank, topic: topic.topic, whyTrending: topic.why_trending, traction: topic.traction })),
+      charged: outcome.charged,
+    }
+  }
+
+  // ENG-1369 — the morning's own (unbilled) Instagram and TikTok scans run side by side, beside the
+  // others: each is several calls, and in series they would push the pack past its time. The charged
+  // scans stay one after another (an "insufficient usage" answer must arrive before the next spends).
+  const social = Promise.all(platforms.filter((p) => !refreshKey && MORNING_ONLY_SCAN_PLATFORMS.includes(p)).map(scanOne))
+  // Handled even if a scan below throws first (it is still awaited, and still rejects, after the loop).
+  social.catch(() => undefined)
+  const done = new Map<string, Awaited<ReturnType<typeof scanOne>>>()
+  for (const platform of platforms.filter((p) => refreshKey || !MORNING_ONLY_SCAN_PLATFORMS.includes(p))) done.set(platform, await scanOne(platform))
+  for (const result of await social) done.set(result.summary.platform, result)
+  for (const platform of platforms) {
+    const result = done.get(platform)
+    if (!result) continue
+    summaries.push(result.summary)
+    leads.push(...result.leads)
+    if (result.charged) creditsCharged += TREND_SCAN_CREDITS
   }
 
   return { leads, summaries, creditsCharged }
@@ -1378,6 +1418,50 @@ async function readRecentOutput(
         .filter((title): title is string => Boolean(title)),
     ),
   ]
+}
+
+/** ENG-1504 — how much of a post's caption names its story for the repeat gate. */
+const OWN_POST_CAPTION_CHARS = 160
+/** ENG-1504 — the most the morning waits for the brand's own posts (the watched reads take longer). */
+export const OWN_POSTS_WAIT_MS = 25_000
+
+/**
+ * ENG-1504 (Asad, 20 Oct, D2: "it suggested yesterday's story again") — the brand's own recent
+ * Instagram posts, for the repeat gate (G5). The team posts outside the Workbench too (Canva, by hand),
+ * and the gate only saw what was made here. The account is the one connected for posting, and only
+ * that: a handle typed elsewhere (the end card's) may be another platform's, and a stranger's posts
+ * would block stories (review). One read of the last 48 hours under the account tool's own spend cap,
+ * given at most {@link OWN_POSTS_WAIT_MS}: a slow, failed or missing read adds nothing (the gate falls
+ * back to what was made here) and never holds the morning up.
+ */
+export async function readOwnRecentPosts(
+  client: SupabaseClient,
+  workspaceId: string,
+  sink: CostSink,
+  read: typeof readRecentPostsForAccount = readRecentPostsForAccount,
+  waitMs = OWN_POSTS_WAIT_MS,
+): Promise<string[]> {
+  try {
+    const { data: connection } = await client.from('social_connections').select('platform_username').eq('client_workspace_id', workspaceId).eq('platform', 'instagram').eq('connected', true).not('platform_username', 'is', null).limit(1).maybeSingle()
+    const handle = ((connection as { platform_username?: string | null } | null)?.platform_username ?? '').replace(/^@+/, '').trim()
+    if (!/^[A-Za-z0-9._]{1,30}$/.test(handle)) return []
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const read_ = await Promise.race([
+      read({ handle, limit: 12, windowHours: 48 }, sink),
+      new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), waitMs) }),
+    ]).finally(() => clearTimeout(timer))
+    if (!read_ || read_.status !== 'ok') return []
+    return read_.posts
+      .map((post) => post.caption.replace(/\s+/g, ' ').trim().slice(0, OWN_POST_CAPTION_CHARS))
+      .filter(Boolean)
+      .map((caption) => `Posted on our own Instagram (@${handle}): ${caption}`)
+  } catch (error) {
+    console.warn('[morning-pack] the brand\'s own posts could not be read; the repeat gate sees only what was made here', {
+      workspaceId,
+      error: error instanceof Error ? error.message : String(error),
+    })
+    return []
+  }
 }
 
 /** The last seven days of PROPOSED picks. Longer than the output window: a proposal is a commitment. */

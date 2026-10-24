@@ -7,7 +7,6 @@ import { HeroPrompt, HomeHero, type HeroType } from '@/components/home/hero-prom
 import { SectionHeader } from '@/components/home/section-header'
 import { UseCaseCard } from '@/components/home/use-case-card'
 import { GallerySkeleton, StreamedGallery } from '@/components/creation/streamed-gallery'
-import { a47Button } from '@/components/creation/button-types'
 import type { InspirationVariation } from '@/components/dashboard/InspirationVariationSheet'
 import { HomeRecipeDialog, variationFor } from '@/components/home/home-recipe-dialog'
 import { saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
@@ -301,10 +300,10 @@ export function CreatorNewDirectionHome({
             <div className="flex flex-wrap items-center justify-between gap-3">
               <p className="type-body-md text-stage-foreground">Saved to Library.</p>
               <div className="flex flex-wrap gap-2">
-                <Button type="button" className={a47Button({ type: 'outline' })} onClick={() => router.push(result.libraryHref)}>
+                <Button type="button" kind="outline" onClick={() => router.push(result.libraryHref)}>
                   Open Library
                 </Button>
-                <Button type="button" className={a47Button({ type: 'primary' })} onClick={() => openStudio(result)}>
+                <Button type="button" kind="primary" onClick={() => openStudio(result)}>
                   {result.studioLabel}
                 </Button>
               </div>

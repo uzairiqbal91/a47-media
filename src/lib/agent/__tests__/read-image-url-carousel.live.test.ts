@@ -15,7 +15,7 @@ import { callOpenRouterVision, GEMINI_FLASH_MODEL } from '@/lib/ai/openrouter'
 const LIVE =
   process.env.LIVE_SMOKE === '1' &&
   Boolean(process.env.OPENROUTER_API_KEY) &&
-  Boolean(process.env.APIFY_TOKEN || process.env.APIFY_API_KEY)
+  Boolean(process.env.APIFY_TOKEN)
 
 // An @a47news.ai carousel (8 slides on 2026-09-07).
 const CAROUSEL = process.env.SMOKE_CAROUSEL_URL || 'https://www.instagram.com/p/Dc8TZ_hDmk8/'

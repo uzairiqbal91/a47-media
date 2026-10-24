@@ -281,48 +281,30 @@ describe('every scannable platform is a social host, so its links can never be c
 
 describe('platform table — kill-or-keep recorded, not guessed', () => {
   /**
-   * X and Reddit only — Andre's call, 2026-09-03. TikTok and Instagram cannot be read at all;
-   * LinkedIn measurably could, but answered inconsistently (five topics one day, nothing the next)
-   * and could not be held to a recent window, so months-old posts read as current conversation.
+   * X and Reddit (Andre, 2026-09-03), and Instagram and TikTok through Monid's TikHub search
+   * (ENG-1369, 20 Oct). LinkedIn measurably could be read, but answered inconsistently (five topics
+   * one day, nothing the next) and could not be held to a recent window.
    */
-  it('scans X and Reddit, and nothing else', () => {
+  it('scans X, Reddit, TikTok and Instagram', () => {
     const scannable = SCAN_PLATFORMS.filter((p) => !SCAN_PLATFORM_SPECS[p].unreadable)
-    expect(scannable).toEqual(['x', 'reddit'])
+    expect(scannable).toEqual(['x', 'reddit', 'tiktok', 'instagram'])
   })
 
-  it('refuses the other three by name, each with its own reason', () => {
+  it('refuses LinkedIn by name, with its own reason', () => {
     const refused = SCAN_PLATFORMS.filter((p) => Boolean(SCAN_PLATFORM_SPECS[p].unreadable))
-    expect(refused).toEqual(['linkedin', 'tiktok', 'instagram'])
+    expect(refused).toEqual(['linkedin'])
   })
 
   /**
-   * TikTok and Instagram stay in the enum on purpose. Removing them would leave the model to answer
-   * "can you check TikTok?" from memory — a guess — instead of from a fact the tool returned.
+   * LinkedIn stays in the enum on purpose. Removing it would leave the model to answer "can you
+   * check LinkedIn?" from memory — a guess — instead of from a fact the tool returned.
    */
-  it('still offers every refused platform, each carrying its own reason', () => {
-    for (const p of ['linkedin', 'tiktok', 'instagram'] as const) {
-      expect(SCAN_PLATFORMS).toContain(p)
-      expect(SCAN_PLATFORM_SPECS[p].unreadable!.length).toBeGreaterThan(40)
-    }
-    // The two refusals are NOT the same claim: TikTok's search genuinely returns nothing usable,
-    // LinkedIn's works and is declined on evidence. Collapsing them would make the agent tell a
-    // client something false about a platform we simply chose not to trust.
-    expect(SCAN_PLATFORM_SPECS.tiktok.unreadable).toMatch(/cannot be searched/i)
-    expect(SCAN_PLATFORM_SPECS.tiktok.unreadable).toMatch(/measured check/i)
+  it('still offers LinkedIn, declined on evidence, never "cannot be searched"', () => {
+    expect(SCAN_PLATFORMS).toContain('linkedin')
+    expect(SCAN_PLATFORM_SPECS.linkedin.unreadable!.length).toBeGreaterThan(40)
     expect(SCAN_PLATFORM_SPECS.linkedin.unreadable).toMatch(/inconsistent/i)
     expect(SCAN_PLATFORM_SPECS.linkedin.unreadable).not.toMatch(/cannot be searched/i)
-
-    /**
-     * ⚠ And neither social refusal may say the platform cannot be READ.
-     *
-     * It said exactly that until 2026-09-10, and ENG-594 had made it false — the watch list reads
-     * named Instagram and TikTok accounts every morning. On the card's receipt the two sentences
-     * appeared four lines apart and contradicted each other. The narrower claim is the true one.
-     */
-    for (const p of ['tiktok', 'instagram'] as const) {
-      expect(SCAN_PLATFORM_SPECS[p].unreadable).not.toMatch(/cannot be read/i)
-      expect(SCAN_PLATFORM_SPECS[p].unreadable).toMatch(/watch list/i)
-    }
+    expect(SCAN_PLATFORM_SPECS.linkedin.unreadable).toMatch(/X, Reddit, Instagram and TikTok/)
   })
 
   /**
@@ -331,6 +313,9 @@ describe('platform table — kill-or-keep recorded, not guessed', () => {
    */
   it('claims an enforced window only where the provider can enforce one', () => {
     expect(SCAN_PLATFORM_SPECS.x.windowEnforced).toBe(true)
+    // ENG-1369 — held by each post's own timestamp.
+    expect(SCAN_PLATFORM_SPECS.tiktok.windowEnforced).toBe(true)
+    expect(SCAN_PLATFORM_SPECS.instagram.windowEnforced).toBe(true)
     expect(SCAN_PLATFORM_SPECS.reddit.windowEnforced).toBe(false)
     expect(SCAN_PLATFORM_SPECS.linkedin.windowEnforced).toBe(false)
   })

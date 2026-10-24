@@ -30,7 +30,7 @@ import {
   visibleVideoModels,
 } from '../knowledge-facts'
 import { DEFAULT_CREDIT_BALANCE } from '@/lib/credits/constants'
-import { PAID_PLANS, EXTRA_USAGE_AMOUNTS_USD } from '@/lib/billing/plans'
+import { PAID_PLANS, EXTRA_USAGE_AMOUNTS_USD, usageTimesFree } from '@/lib/billing/plans'
 import { CONTENT_CREDIT_COSTS } from '@/lib/credits/content-costs'
 import { AI_VIDEO_MODELS, PROVIDER_LABELS } from '@/lib/ai/ai-video-models'
 import {
@@ -272,13 +272,14 @@ describe('Audio Studio facts — derived from the model registry', () => {
 })
 
 describe('renderPlanPrices — the plans and extra usage Settings → Billing sells (ENG-1143)', () => {
-  it('lists every plan with its monthly price and weekly usage, from PAID_PLANS', () => {
+  it('lists every plan with its monthly price and its usage compared with Free, from PAID_PLANS (ENG-1637)', () => {
     const out = renderPlanPrices()
     for (const plan of PAID_PLANS) {
-      expect(out).toContain(`- ${plan.label}: $${plan.monthlyCents / 100} a month for`)
+      expect(out).toContain(`- ${plan.label}: $${plan.monthlyCents / 100} a month, about ${usageTimesFree(plan.plan)}× the usage of Free`)
     }
-    expect(out).toContain('$3.75 of usage a week')
-    expect(out).toContain('$69 of usage a week')
+    expect(out).toContain('Creator: $19 a month, about 4×')
+    expect(out).toContain('Publisher: $300 a month, about 69×')
+    expect(out).not.toMatch(/of usage a week/)
   })
 
   it('names every extra-usage amount, the 12-month validity and auto-reload', () => {
@@ -308,18 +309,20 @@ describe('renderContentCosts — key-for-key with CONTENT_CREDIT_COSTS', () => {
 describe('renderNewAccountBalance', () => {
   it('reads DEFAULT_CREDIT_BALANCE and the free weekly limit rather than restating numbers', () => {
     expect(renderNewAccountBalance()).toContain(`${formatUsageDollars(DEFAULT_CREDIT_BALANCE)} of extra usage`)
-    expect(renderNewAccountBalance()).toContain(`$${PLAN_WEEKLY_LIMIT_CENTS.free / 100} of free usage every week`)
+    expect(renderNewAccountBalance()).toContain('free usage every week once the email is confirmed')
+    expect(renderNewAccountBalance()).not.toContain(`$${PLAN_WEEKLY_LIMIT_CENTS.free / 100} of free usage`)
   })
 })
 
 describe('renderUsagePlans — weekly limits from PLAN_WEEKLY_LIMIT_CENTS', () => {
-  it('states every paid plan’s weekly limit and the confirmed-email free tier', () => {
+  it('compares every paid plan with Free and never gives a week in dollars (ENG-1637)', () => {
     const out = renderUsagePlans()
-    expect(out).toContain(`Free: $${PLAN_WEEKLY_LIMIT_CENTS.free / 100} of usage every week once your email is confirmed`)
-    expect(out).toContain(`Creator ${formatUsageDollars(PLAN_WEEKLY_LIMIT_CENTS.creator)}`)
-    expect(out).toContain(`Editor ${formatUsageDollars(PLAN_WEEKLY_LIMIT_CENTS.editor)}`)
-    expect(out).toContain(`Producer ${formatUsageDollars(PLAN_WEEKLY_LIMIT_CENTS.producer)}`)
-    expect(out).toContain(`Publisher $${PLAN_WEEKLY_LIMIT_CENTS.publisher / 100}`)
+    expect(out).toContain('Free: free usage every week once your email is confirmed')
+    expect(out).toContain('Creator about 4×, Editor about 10×, Producer about 22×, Publisher about 69×')
+    for (const cents of Object.values(PLAN_WEEKLY_LIMIT_CENTS).filter(Boolean)) {
+      expect(out).not.toContain(formatUsageDollars(cents))
+    }
+    expect(out).toContain('Never state how many dollars of usage a plan or the Free plan gives per week')
     expect(out).not.toMatch(/credit/i)
   })
 })

@@ -96,7 +96,9 @@ describe('DashboardNav — collapsible desktop creator rail', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Open account menu for Publisher One' }))
     expect(screen.getByRole('menu')).toHaveAttribute('data-side', 'top')
-    expect(screen.getByRole('menu')).toHaveClass('rounded-xl')
+    // ENG-1444: the menu is portalled to <body>, so it carries the theme itself and follows --radius.
+    expect(screen.getByRole('menu')).toHaveClass('theme-creator', 'rounded-lg')
+    expect(screen.getByRole('menu')).not.toHaveClass('rounded-xl')
     expect(screen.getByRole('menu')).toHaveClass('w-48')
     expect(screen.getByRole('menu')).not.toHaveClass('w-56')
     expect(screen.getByRole('menuitem', { name: 'Settings' })).toBeInTheDocument()

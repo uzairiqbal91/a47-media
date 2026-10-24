@@ -15,6 +15,7 @@ import {
  */
 
 const SUPABASE_URL = 'https://example.supabase.co'
+const TASK_ID = '55555555-5555-4555-8555-555555555555'
 
 function enableMeter() {
   process.env.AI_USAGE_METER = 'on'
@@ -173,7 +174,7 @@ describe('meteredFetch', () => {
         { status: 200, headers: { 'content-type': 'application/json' } },
       )
     })
-    const wrapped = meteredFetch(upstream as unknown as typeof fetch, { label: 'agent', tag: 'agent.chat', taskId: 't1' })
+    const wrapped = meteredFetch(upstream as unknown as typeof fetch, { label: 'agent', tag: 'agent.chat', taskId: TASK_ID })
     const res = await wrapped('https://openrouter.ai/api/v1/chat/completions', {
       method: 'POST',
       body: JSON.stringify({ model: 'openai/gpt-5.6-sol', messages: [] }),
@@ -186,7 +187,7 @@ describe('meteredFetch', () => {
     expect(row).toMatchObject({
       label: 'agent',
       tag: 'agent.chat',
-      task_id: 't1',
+      task_id: TASK_ID,
       requested_model: 'openai/gpt-5.6-sol',
       returned_model: 'openai/gpt-5.6-sol',
       prompt_tokens: 11,

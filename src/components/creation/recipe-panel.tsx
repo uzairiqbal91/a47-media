@@ -22,13 +22,12 @@
 import { useLayoutEffect, useRef, useState, type ElementType, type ReactNode } from 'react'
 import { Check, Copy, Image as ImageIcon, Package, User, Video, type LucideIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { a47Button } from '@/components/creation/button-types'
 import { useCopyText } from '@/components/creation/use-copy-text'
 import { cn } from '@/lib/utils'
 
 export type RecipeTone = 'stage' | 'light'
 
-/** Secondary actions on the dark panel: a soft fill, no outline (Fish, 6 Oct). Goes on a47Button({ type: 'outline' }). */
+/** Secondary actions on the dark panel: a soft fill, no outline (Fish, 6 Oct). Goes on <Button kind="outline">. */
 export const RECIPE_STAGE_SECONDARY = 'border-transparent bg-stage-foreground/[0.08] hover:bg-stage-foreground/[0.08] hover-fine:bg-stage-foreground/[0.12]'
 
 const TONE = {
@@ -239,7 +238,7 @@ export function RecipePanel({
         {children}
       </div>
       <footer className={cn('sticky bottom-0 flex shrink-0 flex-col gap-2.5 px-6 pb-6 pt-4', t.footer)}>
-        <Button type="button" disabled={primary.disabled} onClick={primary.onSelect} className={cn(a47Button({ type: 'primary' }), 'w-full')}>
+        <Button type="button" disabled={primary.disabled} onClick={primary.onSelect} kind="primary" className={cn('w-full')}>
           {primary.icon && <primary.icon strokeWidth={1.75} aria-hidden="true" />}
           {primary.label}
         </Button>
@@ -249,7 +248,8 @@ export function RecipePanel({
             type="button"
             disabled={action.disabled}
             onClick={action.onSelect}
-            className={cn(a47Button({ type: tone === 'stage' ? 'outline' : 'secondary' }), 'h-11 w-full', t.secondary)}
+            kind={tone === 'stage' ? 'outline' : 'secondary'}
+            className={cn('h-11 w-full', t.secondary)}
           >
             {action.icon && <action.icon strokeWidth={1.75} aria-hidden="true" />}
             {action.label}

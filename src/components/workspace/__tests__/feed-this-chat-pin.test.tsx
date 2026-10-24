@@ -185,6 +185,54 @@ describe('ENG-497 — marking the open chat’s pieces in a workspace-wide feed'
     expect(screen.getByText('v1')).toBeInTheDocument()
   })
 
+  it('keeps each version’s own reject note on its card', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/api/content-feed')) {
+        return new Response(JSON.stringify({
+          items: [feedItem({
+            id: 'co-mine',
+            title: 'Turning posts into a strategy',
+            conversationId: OPEN_CHAT,
+            thumbnailUrl: 'https://img/current.png',
+            reviewStatus: 'rejected',
+            rejectionReason: 'The photo on slide 2 is wrong.',
+            reviewedAt: '2026-10-19T07:09:00.000Z',
+            contentLog: [
+              {
+                version: 1,
+                variantId: 'old',
+                generatedAt: '2026-10-13T06:15:00.000Z',
+                imageUrls: ['https://img/v1.png'],
+                rejection: { issue: null, feedback: 'The photo on slide 1 is wrong.' },
+              },
+              {
+                version: 2,
+                variantId: 'new',
+                generatedAt: '2026-10-19T06:54:00.000Z',
+                changed: 'Redid slide 1.',
+                imageUrls: ['https://img/v2.png'],
+                rejection: { issue: null, feedback: 'The photo on slide 2 is wrong.' },
+              },
+            ],
+          })],
+          nextCursor: null,
+          hasMore: false,
+          regulated: false,
+        }), { status: 200 })
+      }
+      if (url.includes('/active-runs')) return new Response(JSON.stringify({ runs: [] }), { status: 200 })
+      throw new Error(`unexpected fetch: ${url}`)
+    }))
+
+    renderFeed(OPEN_CHAT)
+    await waitFor(() => expect(screen.getAllByText('Turning posts into a strategy')).toHaveLength(2))
+    expect(screen.getByText('Rejected — The photo on slide 1 is wrong.')).toBeInTheDocument()
+    expect(screen.getByText('Rejected — The photo on slide 2 is wrong.')).toBeInTheDocument()
+    const stamps = screen.getAllByText(/^Rejected \d/).map((node) => node.textContent)
+    expect(new Set(stamps).size).toBe(stamps.length)
+  })
+
   it('groups the open chat’s pieces under a heading and leaves the rest visible under another', async () => {
     renderFeed(OPEN_CHAT)
     await waitFor(() => expect(screen.getByText('Made by the open chat')).toBeInTheDocument())

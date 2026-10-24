@@ -65,11 +65,14 @@ import {
   FIRST_FRAME_HANDLE,
   isLongRunning,
   isReferenceHandle,
+  isRemoveBgKind,
   isValidPowerConnection,
   NODE_OUTPUT_KIND,
   POWER_NODE_KIND_LABEL,
   prependOutputRun,
   referenceHandleId,
+  REMOVE_BG_MEDIA_HANDLE,
+  removeBgKindFor,
   selectOutputRunPatch,
   wiredVideoDurationSec,
   type PowerNodeData,
@@ -108,6 +111,7 @@ import {
   referenceVideoLimitMessage,
   SEEDANCE_EDIT_REFUSAL_TOAST,
   seedanceEditState,
+  canvasRatioChip,
   canvasRatioLockedAdaptive,
   canvasSettingChoiceLabel,
   hideCanvasVideoSetting,
@@ -144,6 +148,7 @@ import {
 } from './power-studio-scale-chart'
 import { CHARACTER_LOCK_CATALOG_ID, SCALE_CHART_CATALOG_ID } from '@/lib/studio/scale-chart'
 import { CHARACTER_LOCK_QUALITY, CHARACTER_LOCK_SIZE, isCharacterLockAnswered } from '@/lib/studio/character-lock'
+import { HISTORY_LIMIT, layoutKey, restoreLayout, type CanvasSnapshot } from './power-studio-history'
 import {
   GRID_STEP,
   UNMEASURED_BLOCK,
@@ -169,6 +174,11 @@ import { ProviderMark } from '@/components/shared/ProviderMark'
 import { Download, Keyboard, Loader2, Menu, Plus, Upload } from 'lucide-react'
 import { toast } from 'sonner'
 import { UpscaleBlockControls, UpscaleInspectorFields, upscaleSourceForNode } from './UpscaleBlockControls'
+import {
+  RemoveBackgroundBlockControls,
+  RemoveBackgroundInspectorFields,
+  removeBgSourceForNode,
+} from './RemoveBackgroundBlockControls'
 import type { UgcAdBrief } from '@/lib/ai/ugc-ad-brief'
 import { productSizeFromOptions, withProductSizeOptions, type ProductSize } from '@/lib/studio/product-size'
 import {
@@ -186,6 +196,32 @@ const runVideoNodeContext = createContext<(id: string) => void>(() => {})
 const openPortMenuContext = createContext<
   (args: { nodeId: string; handleId: string; clientX: number; clientY: number }) => void
 >(() => {})
+/** Id of the wire being moved with ⌘/Ctrl + drag (ENG-1488), so its input dot can glow. */
+const movingWireContext = createContext<string | null>(null)
+const unplugPortContext = createContext<(nodeId: string, handleId: string, type: 'source' | 'target') => void>(
+  () => {},
+)
+
+/**
+ * ENG-1488 — while ⌘ (Mac) / Ctrl (Windows) is held, every wire's input end can be dragged to another input,
+ * like Unreal's Ctrl-drag. Raised above the blocks so the drag handle React Flow draws on the wire's end
+ * sits over the input dot instead of under it.
+ */
+const WIRE_MOVE_Z_INDEX = 2000
+/** Grab spot radius: a 24 px target, the same as the dot's own hit area. */
+const WIRE_GRAB_RADIUS = 12
+const MOVING_WIRE_STYLE: CSSProperties = { stroke: 'hsl(var(--primary))', strokeWidth: 3 }
+
+const CANVAS_SHORTCUTS_HINT = [
+  '⌘/Ctrl+Z undo · ⇧⌘Z or Ctrl+Y redo',
+  '⌘/Ctrl+A select every block',
+  '⌘/Ctrl+C copy · ⌘/Ctrl+V paste',
+  '⌘/Ctrl+Enter run the selected block',
+  'Delete removes the selected blocks',
+  'Option/Alt + click a dot unplugs its wires',
+  'Hold ⌘/Ctrl and drag an input dot to move its wire',
+  'Drag from a dot into space to add a block that fits',
+].join('\n')
 
 /** Pixel widths matching NODE_WIDTH, for placing a block before it is measured. */
 const NODE_WIDTH_PX: Record<PowerNodeKind, number> = {
@@ -195,6 +231,8 @@ const NODE_WIDTH_PX: Record<PowerNodeKind, number> = {
   imageGen: 288,
   videoGen: 288,
   upscale: 256,
+  removeBgImage: 256,
+  removeBgVideo: 256,
 }
 
 const NODE_WIDTH: Record<PowerNodeKind, string> = {
@@ -204,6 +242,8 @@ const NODE_WIDTH: Record<PowerNodeKind, string> = {
   imageGen: 'w-72',
   videoGen: 'w-72',
   upscale: 'w-64',
+  removeBgImage: 'w-64',
+  removeBgVideo: 'w-64',
 }
 
 const fieldClass =
@@ -227,7 +267,9 @@ function PortHandle({
   label,
   empty,
   connected = false,
+  moving = false,
   onEmptyClick,
+  onUnplug,
 }: {
   kind: PortKind
   type: 'source' | 'target'
@@ -238,7 +280,11 @@ function PortHandle({
   label?: string
   empty?: boolean
   connected?: boolean
+  /** Its wire is picked up with ⌘/Ctrl (ENG-1488). */
+  moving?: boolean
   onEmptyClick?: (event: ReactMouseEvent) => void
+  /** Option/Alt + click removes every wire on this dot (ENG-1494). */
+  onUnplug?: () => void
 }) {
   const top = count <= 1 ? '50%' : `${((index + 1) / (count + 1)) * 100}%`
   const color = PORT_HEX[kind]
@@ -257,18 +303,30 @@ function PortHandle({
         type={type}
         position={type === 'source' ? Position.Right : Position.Left}
         data-connected={connected || undefined}
+        data-moving={moving || undefined}
         className={cn(
           '!h-2.5 !w-2.5 !cursor-crosshair !rounded-full !border-2 !bg-stage-card',
           'transition-[scale,background-color] [transition-duration:120ms] ease-out motion-reduce:transition-none',
           'hover:!bg-[var(--port-color)] hover:[scale:1.2] focus-visible:!bg-[var(--port-color)] focus-visible:[scale:1.2]',
           'data-[connected]:!bg-[var(--port-color)]',
+          'data-[moving]:[scale:1.4] data-[moving]:!shadow-[0_0_0_4px_color-mix(in_srgb,var(--port-color)_45%,transparent)]',
           // 24 × 24 hit area around the 10 px dot. `scale`, not `transform`: React Flow positions the dot with transform.
           "after:absolute after:-inset-[7px] after:content-['']",
         )}
         style={style}
         aria-label={`${type} ${label ?? kind}${need === 'required' ? ' required' : ''}${empty && type === 'target' ? ' empty — click to add' : ''}`}
         tabIndex={0}
+        // Option/Alt + press must not start a wire drag or move the block.
+        onMouseDownCapture={event => {
+          if (event.altKey) event.stopPropagation()
+        }}
         onClick={event => {
+          if (event.altKey) {
+            event.stopPropagation()
+            event.preventDefault()
+            onUnplug?.()
+            return
+          }
           if (type !== 'target' || !empty || !onEmptyClick) return
           event.stopPropagation()
           onEmptyClick(event)
@@ -320,14 +378,20 @@ function referenceVideoWired(nodeId: string, nodes: PowerStudioNode[], edges: Ed
   })
 }
 
-function optionChips(data: PowerNodeData, editing: boolean): string | null {
+function optionChips(data: PowerNodeData, editing: boolean, ratio: string | null): string | null {
   const parts: string[] = []
   if (editing) parts.push('Edit · clip length')
   else if (typeof data.options.duration === 'number') parts.push(`${data.options.duration}s`)
   if (typeof data.options.resolution === 'string') parts.push(data.options.resolution)
   if (typeof data.options.quality === 'string') parts.push(String(data.options.quality))
-  if (typeof data.options.size === 'string') parts.push(String(data.options.size))
+  if (typeof data.options.size === 'string' && data.kind !== 'imageGen') parts.push(String(data.options.size))
+  if (ratio) parts.push(ratio)
   return parts.length ? parts.join(' · ') : null
+}
+
+/** GPT Image and Nano Banana take a shape from the Size menu (default 1:1); Seedream does not. */
+function imageModelPicksShape(modelId: string): boolean {
+  return isGptImageModelId(modelId) || modelId === 'nano-banana-pro' || modelId === 'nano-banana-flash'
 }
 
 function isVideoMediaUrl(url: string): boolean {
@@ -455,6 +519,12 @@ function GenerationWait({
   )
 }
 
+/** The usual "this is see-through" pattern, light squares over the well's dark base. */
+const TRANSPARENCY_CHECKERBOARD = {
+  backgroundImage: 'repeating-conic-gradient(rgb(255 255 255 / 0.16) 0% 25%, transparent 0% 50%)',
+  backgroundSize: '16px 16px',
+} as const
+
 function MediaWell({
   kind,
   url,
@@ -464,6 +534,7 @@ function MediaWell({
   runs = [],
   activeRunId = null,
   onSelectRun,
+  transparent = false,
 }: {
   kind: 'image' | 'video'
   url: string | null
@@ -473,6 +544,8 @@ function MediaWell({
   runs?: Array<{ id: string; at: string; versions: Array<{ generationId: string; url: string }> }>
   activeRunId?: string | null
   onSelectRun?: (runId: string) => void
+  /** ENG-1495 — a cut-out: draw a checkerboard behind it so the see-through parts show. */
+  transparent?: boolean
 }) {
   const runPickId = useId()
   const items =
@@ -509,6 +582,7 @@ function MediaWell({
       data-media-layout={multi ? layout : 'single'}
       aria-label={kind === 'video' ? 'Video output' : 'Image'}
       className="mt-2 overflow-hidden rounded-card bg-stage-deep"
+      style={transparent && items.length > 0 ? TRANSPARENCY_CHECKERBOARD : undefined}
     >
       {showToolbar ? (
         <div className="nodrag nopan flex flex-wrap items-center justify-end gap-1 border-b border-stage-border bg-stage-card px-2 py-1">
@@ -637,7 +711,7 @@ function MediaWell({
           {items.map((item, index) => (
             <div
               key={`${item.generationId}-${index}`}
-              className="relative min-w-0 overflow-hidden rounded-control bg-black/80"
+              className={cn('relative min-w-0 overflow-hidden rounded-control', !transparent && 'bg-black/80')}
             >
               {multi ? (
                 <span className="absolute left-1 top-1 z-10 rounded-control bg-black/60 px-1.5 text-xs font-medium text-white">
@@ -657,7 +731,8 @@ function MediaWell({
                   src={item.url}
                   controls
                   className={cn(
-                    'nodrag nopan nowheel mx-auto block w-full bg-black object-contain',
+                    'nodrag nopan nowheel mx-auto block w-full object-contain',
+                    !transparent && 'bg-black',
                     mediaMaxH,
                   )}
                 />
@@ -922,6 +997,8 @@ const BLOCK_KIND_LABEL: Record<PowerNodeKind, string> = {
   imageGen: 'Image block',
   videoGen: 'Video block',
   upscale: 'Topaz block',
+  removeBgImage: 'Cut-out block',
+  removeBgVideo: 'Cut-out block',
 }
 
 const STATUS_LABEL: Record<PowerNodeData['status'], string> = {
@@ -971,7 +1048,9 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
   const runImageNode = useContext(runImageNodeContext)
   const runVideoNode = useContext(runVideoNodeContext)
   const openPortMenu = useContext(openPortMenuContext)
+  const unplugPort = useContext(unplugPortContext)
   const selectNode = useContext(selectNodeContext)
+  const movingWireId = useContext(movingWireContext)
   const edges = useEdges()
   const flowNodes = useNodes<PowerStudioNode>()
   const updateNodeInternals = useUpdateNodeInternals()
@@ -1049,7 +1128,7 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
     : null
   const provider = providerForNode(data)
   const mediaKind =
-    data.kind === 'videoGen' || data.kind === 'uploadVideo' || data.kind === 'upscale'
+    data.kind === 'videoGen' || data.kind === 'uploadVideo' || data.kind === 'upscale' || data.kind === 'removeBgVideo'
       ? 'video'
       : data.kind === 'prompt'
         ? null
@@ -1072,7 +1151,19 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
     ? wiredVideoDurationSec(id, flowNodes, edges)
     : null
   const creditEstimate = estimateRunCredits(data, { hasWiredVideo, sourceSeconds, editing })
-  const chips = optionChips(data, editing)
+  const ratioChip =
+    data.kind === 'videoGen'
+      ? canvasRatioChip(data, {
+          editing,
+          hasStartFrame: edges.some(
+            edge => edge.target === id && (edge.targetHandle === FIRST_FRAME_HANDLE || edge.targetHandle === 'image'),
+          ),
+          hasFirstFrame: edges.some(edge => edge.target === id && edge.targetHandle === FIRST_FRAME_HANDLE),
+        })
+      : data.kind === 'imageGen' && data.modelId && imageModelPicksShape(data.modelId)
+        ? String(data.options.size ?? '1:1')
+        : null
+  const chips = optionChips(data, editing, ratioChip)
   // ENG-1142 (b): "about X% of your week" for a Run above 2% of it.
   const weekPreview = useCostPreview(creditEstimate?.credits)
   const canRunImage = data.kind === 'imageGen'
@@ -1125,7 +1216,8 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
   return (
     <div className={cn('group/node relative', NODE_WIDTH[data.kind])} data-selected={selected || undefined}>
       {inputs.map((port: PortSpec, index: number) => {
-        const empty = !edges.some(edge => edge.target === id && edge.targetHandle === port.id)
+        const wire = edges.find(edge => edge.target === id && edge.targetHandle === port.id)
+        const empty = !wire
         return (
           <PortHandle
             key={`in-${port.id}`}
@@ -1138,6 +1230,7 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
             label={port.label}
             empty={empty}
             connected={!empty}
+            moving={Boolean(wire && wire.id === movingWireId)}
             onEmptyClick={event =>
               openPortMenu({
                 nodeId: id,
@@ -1146,6 +1239,7 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
                 clientY: event.clientY,
               })
             }
+            onUnplug={() => unplugPort(id, port.id, 'target')}
           />
         )
       })}
@@ -1277,6 +1371,30 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
             <UpscaleBlockControls
               data={data}
               source={upscaleSourceForNode(id, flowNodes, edges)}
+              onPatch={partial => patchNode(id, partial)}
+            />
+          </>
+        ) : isRemoveBgKind(data.kind) ? (
+          <>
+            {runBusy ? (
+              <GenerationWait kind={mediaKind === 'video' ? 'video' : 'image'} startedAt={data.runStartedAt} />
+            ) : (
+              <MediaWell
+                kind={mediaKind === 'video' ? 'video' : 'image'}
+                transparent
+                url={data.previewUrl}
+                versions={data.outputVersions}
+                runs={data.outputRuns}
+                activeRunId={data.activeOutputRunId}
+                onSelectRun={runId => {
+                  const next = selectOutputRunPatch(data.outputRuns, runId)
+                  if (next) patchNode(id, next)
+                }}
+              />
+            )}
+            <RemoveBackgroundBlockControls
+              data={data}
+              source={removeBgSourceForNode(id, flowNodes, edges)}
               onPatch={partial => patchNode(id, partial)}
             />
           </>
@@ -1418,6 +1536,7 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
         id={output}
         label={OUTPUT_PORT_NAME[output]}
         connected={edges.some(edge => edge.source === id)}
+        onUnplug={() => unplugPort(id, output, 'source')}
       />
     </div>
   )
@@ -1430,6 +1549,8 @@ const nodeTypes = {
   imageGen: NodeFace,
   videoGen: NodeFace,
   upscale: NodeFace,
+  removeBgImage: NodeFace,
+  removeBgVideo: NodeFace,
 }
 
 let nodeSeq = 0
@@ -2158,7 +2279,7 @@ function isPortKind(value: string | null | undefined): value is PortKind {
 }
 
 function isConnectableHandle(value: string | null | undefined): value is string {
-  return isPortKind(value) || isReferenceHandle(value)
+  return isPortKind(value) || isReferenceHandle(value) || value === REMOVE_BG_MEDIA_HANDLE
 }
 
 /** Resolve which source kinds the add-source menu should offer for this handle. */
@@ -2166,12 +2287,32 @@ function acceptKindsForHandle(handleId: string, targetData: PowerNodeData | unde
   if (isPortKind(handleId) && handleId === 'text') return ['text']
   if (handleId === 'image') return ['image']
   if (handleId === 'video') return ['video']
+  if (handleId === REMOVE_BG_MEDIA_HANDLE) return ['image', 'video']
   if (isReferenceHandle(handleId) && targetData) {
     const port = runRequirementsFor(targetData).inputs.find(item => item.id === handleId)
     if (port) return port.accept
     return targetData.kind === 'imageGen' ? ['image'] : ['image', 'video']
   }
   return isPortKind(handleId) ? [handleId] : ['image']
+}
+
+/** ENG-1495 — the same Remove background block as the other media kind, its old cut-outs cleared. */
+export function switchRemoveBgKind(node: PowerStudioNode, kind: 'removeBgImage' | 'removeBgVideo'): PowerStudioNode {
+  return {
+    ...node,
+    type: kind,
+    data: {
+      ...node.data,
+      kind,
+      status: 'idle',
+      previewUrl: null,
+      generationId: null,
+      outputVersions: [],
+      outputRuns: [],
+      activeOutputRunId: null,
+      runProblem: null,
+    },
+  }
 }
 
 /** Pick the target handle on a new cube when wiring from a source output kind. */
@@ -2465,12 +2606,39 @@ export function PowerStudioCanvas({
   /** Wide panel stays open after a rail click, even while a block stays selected. */
   const [railPinnedOpen, setRailPinnedOpen] = useState(false)
   const { balance, refresh: refreshBalance } = useCreditBalance()
+  /** ENG-1494 — undo/redo boards. `quiet` marks a change that is not a step of its own. */
+  const historyRef = useRef<{
+    past: CanvasSnapshot[]
+    future: CanvasSnapshot[]
+    last: (CanvasSnapshot & { key: string }) | null
+    quiet: boolean
+  }>({ past: [], future: [], last: null, quiet: false })
+  // Automatic tidy-ups after a block lands are part of the step that added it.
   const moveBlocks = useCallback((positions: Map<string, { x: number; y: number }>) => {
+    historyRef.current.quiet = true
     setNodes(prev => prev.map(node => {
       const position = positions.get(node.id)
       return position ? { ...node, position } : node
     }))
   }, [])
+  // Runs before the tidy-up effect below, so a block's landing move never swallows its own step.
+  useEffect(() => {
+    const history = historyRef.current
+    // A drag is one step, recorded when the block is let go.
+    if (nodes.some(node => node.dragging)) return
+    const last = history.last
+    const key = layoutKey(nodes, edges)
+    history.last = { nodes, edges, key }
+    if (!last || key === last.key) return
+    // `quiet` waits for the layout change it was set for, which may land a render later.
+    if (history.quiet) {
+      history.quiet = false
+      return
+    }
+    history.past = [...history.past.slice(1 - HISTORY_LIMIT), { nodes: last.nodes, edges: last.edges }]
+    history.future = []
+  }, [nodes, edges])
+
   /** Blocks added by hand whose real size is not known yet; once measured, they move clear of others. */
   const unsettledRef = useRef(new Set<string>())
   // ENG-1190 — the Character lock whose questions are open; its panel Run button stays hidden meanwhile.
@@ -2504,6 +2672,11 @@ export function PowerStudioCanvas({
   const paneRef = useRef<HTMLDivElement>(null)
   /** React Flow fires a pane click after connect-end; keep the add menu open. */
   const ignoreNextPaneClickRef = useRef(false)
+  /** ENG-1488 — ⌘ (Mac) / Ctrl (Windows) is down, so wires' input ends can be picked up and moved. */
+  const [wireMoveKeyHeld, setWireMoveKeyHeld] = useState(false)
+  const [movingWireId, setMovingWireId] = useState<string | null>(null)
+  /** React Flow fires connect-end for a wire move too; this keeps the add menu shut, so a missed drop snaps back. */
+  const wireMoveActiveRef = useRef(false)
 
   const selected = useMemo(() => nodes.find(node => node.id === selectedId) ?? null, [nodes, selectedId])
   const selectedCanEdit = selected?.data.kind === 'videoGen'
@@ -2568,6 +2741,40 @@ export function PowerStudioCanvas({
 
   const onEdgesChange = useCallback((changes: EdgeChange[]) => {
     setEdges(prev => applyEdgeChanges(changes, prev))
+  }, [])
+
+  function stepHistory(direction: 'undo' | 'redo') {
+    const history = historyRef.current
+    const from = direction === 'undo' ? history.past : history.future
+    const target = from.at(-1)
+    if (!target) return
+    const current = { nodes, edges }
+    const next = restoreLayout(target, current)
+    if (direction === 'undo') {
+      history.past = from.slice(0, -1)
+      history.future = [...history.future, current]
+    } else {
+      history.future = from.slice(0, -1)
+      history.past = [...history.past, current]
+    }
+    history.quiet = layoutKey(next.nodes, next.edges) !== layoutKey(nodes, edges)
+    setNodes(next.nodes)
+    setEdges(next.edges)
+    if (selectedId && !next.nodes.some(node => node.id === selectedId)) setSelectedId(null)
+    const targetIds = new Set(target.nodes.map(node => node.id))
+    if (next.nodes.some(node => !targetIds.has(node.id))) {
+      toast.message('Blocks with a run or a take stay on the board.')
+    }
+  }
+
+  const unplugPort = useCallback((nodeId: string, handleId: string, type: 'source' | 'target') => {
+    setEdges(prev =>
+      prev.filter(edge =>
+        type === 'source'
+          ? edge.source !== nodeId
+          : !(edge.target === nodeId && edge.targetHandle === handleId),
+      ),
+    )
   }, [])
 
   const onGraphChangeRef = useRef(onGraphChange)
@@ -2636,17 +2843,23 @@ export function PowerStudioCanvas({
     [kindById, nodes],
   )
 
-  function wiredReferenceVideoCount(targetId: string, replacingHandle: string | null | undefined): number {
+  function wiredReferenceVideoCount(
+    targetId: string,
+    replacingHandle: string | null | undefined,
+    movingEdgeId?: string,
+  ): number {
     return edges.filter(edge => {
       if (edge.target !== targetId || !isReferenceHandle(edge.targetHandle)) return false
       if (replacingHandle && edge.targetHandle === replacingHandle) return false
+      if (edge.id === movingEdgeId) return false
       const source = nodes.find(node => node.id === edge.source)
       return Boolean(source && NODE_OUTPUT_KIND[source.data.kind] === 'video')
     }).length
   }
 
-  const onConnect = useCallback(
-    (connection: Connection) => {
+  /** Plugs a wire into an input, replacing that input's wire. `movingEdgeId` is unplugged too (ENG-1488 move). */
+  const connectWire = useCallback(
+    (connection: Connection, movingEdgeId?: string) => {
       if (!isValidConnection(connection)) return
       const target = nodes.find(node => node.id === connection.target)
       const source = nodes.find(node => node.id === connection.source)
@@ -2658,16 +2871,18 @@ export function PowerStudioCanvas({
       ) {
         const message = referenceVideoLimitMessage(
           target.data.modelId,
-          wiredReferenceVideoCount(connection.target ?? '', connection.targetHandle),
+          wiredReferenceVideoCount(connection.target ?? '', connection.targetHandle, movingEdgeId),
         )
         if (message) {
           toast.error(message)
           return
         }
       }
+      if (target && source && !matchRemoveBgTarget(target, NODE_OUTPUT_KIND[source.data.kind])) return
       setEdges(prev => {
         const withoutSameHandle = prev.filter(
           edge =>
+            edge.id !== movingEdgeId &&
             !(edge.target === connection.target && edge.targetHandle === connection.targetHandle),
         )
         return addEdge(
@@ -2680,6 +2895,32 @@ export function PowerStudioCanvas({
       })
     },
     [edges, isValidConnection, nodes],
+  )
+
+  /**
+   * ENG-1495 — a Remove background block becomes the photo or video kind of what is wired in. Its old
+   * output was the other media, so its outgoing wires go. False while a run is in flight.
+   */
+  function matchRemoveBgTarget(target: PowerStudioNode, out: PortKind): boolean {
+    const kind = isRemoveBgKind(target.data.kind) ? removeBgKindFor(out) : null
+    if (!kind || kind === target.data.kind) return true
+    if (target.data.status === 'running') {
+      toast.error('Wait for this cut-out to finish before wiring in a different kind of media')
+      return false
+    }
+    setNodes(prev => prev.map(node => (node.id === target.id ? switchRemoveBgKind(node, kind) : node)))
+    setEdges(prev => prev.filter(edge => edge.source !== target.id))
+    return true
+  }
+
+  const onConnect = useCallback((connection: Connection) => connectWire(connection), [connectWire])
+
+  const onReconnect = useCallback(
+    (oldEdge: Edge, connection: Connection) => {
+      if (connection.target === oldEdge.target && connection.targetHandle === oldEdge.targetHandle) return
+      connectWire(connection, oldEdge.id)
+    },
+    [connectWire],
   )
 
   const patchNode = useCallback((id: string, partial: Partial<PowerNodeData>) => {
@@ -2865,6 +3106,7 @@ export function PowerStudioCanvas({
         return
       }
     }
+    if (!matchRemoveBgTarget(target, out)) return
     placeNewNode(node)
     setEdges(prev => [
       ...prev.filter(edge => !(edge.target === targetId && edge.targetHandle === handleId)),
@@ -2891,11 +3133,13 @@ export function PowerStudioCanvas({
       x: source.position.x + 300,
       y: source.position.y,
     }
-    const node = createNodeFromEntry(
+    const created = createNodeFromEntry(
       entry,
       position,
       nodes.map(n => n.id),
     )
+    const removeBgKind = isRemoveBgKind(created.data.kind) ? removeBgKindFor(sourceOut) : null
+    const node = removeBgKind ? switchRemoveBgKind(created, removeBgKind) : created
     const targetHandle = targetHandleForIncoming(node.data, sourceOut)
     if (
       !targetHandle ||
@@ -2968,6 +3212,29 @@ export function PowerStudioCanvas({
     setNodes(prev => [...prev.map(node => ({ ...node, selected: false })), ...pastedNodes])
     setEdges(prev => [...prev, ...pastedEdges])
     setSelectedId(pastedNodes[0]?.id ?? null)
+  }
+
+  function selectAll() {
+    setNodes(prev => prev.map(node => (node.selected ? node : { ...node, selected: true })))
+    setSelectedId(nodes.length === 1 ? nodes[0]!.id : null)
+  }
+
+  /** ⌘/Ctrl+Enter — same gates as the block's Run button; the server still checks credits. */
+  function runSelected() {
+    if (selectedIds.length !== 1) return
+    const node = nodes.find(item => item.id === selectedIds[0])
+    if (!node || (node.data.kind !== 'imageGen' && node.data.kind !== 'videoGen')) return
+    if (node.data.status === 'running' || node.data.runProblem === 'lost') return
+    if (isCharacterLockData(node.data) && !isCharacterLockAnswered(node.data.options)) return
+    if (needsPrompt(node, nodes, edges)) {
+      toast.error('Add a prompt first')
+      return
+    }
+    // Extend has no price until the wired clip's length is known; its Run button waits too.
+    if (node.data.options.extendTask === true && !((wiredVideoDurationSec(node.id, nodes, edges) ?? 0) > 0)) return
+    if (onRequestRun) onRequestRun()
+    else if (node.data.kind === 'imageGen') void runImageNode(node.id)
+    else void runVideoNode(node.id)
   }
 
   function deleteSelected() {
@@ -3307,30 +3574,94 @@ export function PowerStudioCanvas({
     void runVideoNodeRef.current('video-1')
   }, [runRequest])
 
-  const copySelectedRef = useRef(copySelected)
-  copySelectedRef.current = copySelected
-  const pasteClipboardRef = useRef(pasteClipboard)
-  pasteClipboardRef.current = pasteClipboard
+  const shortcutsRef = useRef({ copySelected, pasteClipboard, selectAll, runSelected, stepHistory })
+  shortcutsRef.current = { copySelected, pasteClipboard, selectAll, runSelected, stepHistory }
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
+      // Typing wins: a text box keeps its own select-all, undo, and Enter.
       const target = event.target
       if (target instanceof HTMLElement && target.closest('input, textarea, select, [contenteditable="true"]')) {
         return
       }
       const mod = event.metaKey || event.ctrlKey
       if (!mod) return
+      const shortcuts = shortcutsRef.current
       const key = event.key.toLowerCase()
       if (key === 'c') {
         event.preventDefault()
-        copySelectedRef.current()
+        shortcuts.copySelected()
       } else if (key === 'v') {
         event.preventDefault()
-        pasteClipboardRef.current()
+        shortcuts.pasteClipboard()
+      } else if (key === 'a') {
+        event.preventDefault()
+        shortcuts.selectAll()
+      } else if (key === 'enter') {
+        event.preventDefault()
+        shortcuts.runSelected()
+      } else if (key === 'z') {
+        event.preventDefault()
+        shortcuts.stepHistory(event.shiftKey ? 'redo' : 'undo')
+      } else if (key === 'y' && event.ctrlKey) {
+        event.preventDefault()
+        shortcuts.stepHistory('redo')
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
+
+  useEffect(() => {
+    // ⌘ on Mac: there Ctrl+click is a right-click.
+    const moveKey = /Mac/.test(navigator.userAgent) ? 'Meta' : 'Control'
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === moveKey) setWireMoveKeyHeld(true)
+    }
+    function onKeyUp(event: KeyboardEvent) {
+      if (event.key === moveKey) setWireMoveKeyHeld(false)
+    }
+    function release() {
+      setWireMoveKeyHeld(false)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('keyup', onKeyUp)
+    window.addEventListener('blur', release)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keyup', onKeyUp)
+      window.removeEventListener('blur', release)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!movingWireId) return
+    // A press that never drags ends without a reconnect-end, so drop the highlight on release.
+    function release() {
+      if (!wireMoveActiveRef.current) setMovingWireId(null)
+    }
+    window.addEventListener('pointerup', release)
+    return () => window.removeEventListener('pointerup', release)
+  }, [movingWireId])
+
+  const flowEdges = useMemo(() => {
+    if (!wireMoveKeyHeld && !movingWireId) return edges
+    return edges.map(edge => ({
+      ...edge,
+      reconnectable: 'target' as const,
+      zIndex: WIRE_MOVE_Z_INDEX,
+      ...(edge.id === movingWireId ? { style: { ...edge.style, ...MOVING_WIRE_STYLE } } : {}),
+    }))
+  }, [edges, movingWireId, wireMoveKeyHeld])
+
+  const onReconnectStart = useCallback((_event: unknown, edge: Edge) => {
+    wireMoveActiveRef.current = true
+    setMovingWireId(edge.id)
+  }, [])
+
+  const onReconnectEnd = useCallback(() => {
+    wireMoveActiveRef.current = false
+    setMovingWireId(null)
   }, [])
 
   function openPortMenuFromHandle(args: {
@@ -3360,6 +3691,7 @@ export function PowerStudioCanvas({
   }
 
   const onConnectEnd = useCallback((event: MouseEvent | TouchEvent, connectionState: FinalConnectionState) => {
+    if (wireMoveActiveRef.current) return
     const intent = portMenuFromConnectEnd(connectionState)
     if (!intent) return
     const client = clientPointFromEvent(event)
@@ -3466,7 +3798,7 @@ export function PowerStudioCanvas({
           >
             <p className="font-medium">Not enough usage left</p>
             <p className="text-muted-foreground">
-              {shortfall.name} needs {formatUsageDollars(shortfall.required)}. You have {formatUsageDollars(balance ?? 0)} left.{' '}
+              {shortfall.name} needs {formatUsageDollars(shortfall.required)}.{' '}
               <a href="/dashboard/settings?tab=billing" className="underline">
                 Buy a pack
               </a>
@@ -3505,20 +3837,33 @@ export function PowerStudioCanvas({
         <div
           ref={paneRef}
           className="theme-creator theme-a47 isolate bg-stage text-stage-foreground relative min-h-[22rem] min-w-0 flex-1 overflow-hidden lg:min-h-0"
+          onPointerDownCapture={event => {
+            // ENG-1488 — light up the picked wire and its input dot on press, before any drag.
+            const target = event.target
+            if (!(target instanceof Element) || !target.closest('.react-flow__edgeupdater-target')) return
+            setMovingWireId(target.closest('.react-flow__edge')?.getAttribute('data-id') ?? null)
+          }}
         >
           <selectNodeContext.Provider value={setSelectedId}>
             <patchNodeContext.Provider value={patchNode}>
               <runImageNodeContext.Provider value={onRequestRun ? () => onRequestRun() : id => void runImageNode(id)}>
               <runVideoNodeContext.Provider value={onRequestRun ? () => onRequestRun() : id => void runVideoNode(id)}>
                 <openPortMenuContext.Provider value={openPortMenuFromHandle}>
+                <movingWireContext.Provider value={movingWireId}>
+                <unplugPortContext.Provider value={unplugPort}>
                   <ReactFlow
                     nodes={nodes}
-                    edges={edges}
+                    edges={flowEdges}
                     nodeTypes={nodeTypes}
                     onNodesChange={onNodesChange}
                     onEdgesChange={onEdgesChange}
                     onConnect={onConnect}
                     onConnectEnd={onConnectEnd}
+                    edgesReconnectable={false}
+                    onReconnect={onReconnect}
+                    onReconnectStart={onReconnectStart}
+                    onReconnectEnd={onReconnectEnd}
+                    connectionLineStyle={movingWireId ? MOVING_WIRE_STYLE : undefined}
                     isValidConnection={isValidConnection}
                     onNodeClick={(_, node) => {
                       setSelectedId(node.id)
@@ -3561,7 +3906,10 @@ export function PowerStudioCanvas({
                     snapToGrid
                     snapGrid={SNAP_GRID}
                     // A hovered or selected block sits above its neighbours so its port names are never covered.
-                    className="[&_.react-flow\_\_node:hover]:!z-[1000] [&_.react-flow\_\_node.selected]:!z-[999]"
+                    // ENG-1488: React Flow draws a wire's grab spot one radius outside the input dot; shift it
+                    // (radius + half the 10 px dot) so pressing the dot itself picks the wire up.
+                    reconnectRadius={WIRE_GRAB_RADIUS}
+                    className="[&_.react-flow\_\_node:hover]:!z-[1000] [&_.react-flow\_\_node.selected]:!z-[999] [&_.react-flow\_\_edgeupdater-target]:[transform:translateX(17px)]"
                   >
                     <Controls
                       showInteractive={false}
@@ -3572,6 +3920,8 @@ export function PowerStudioCanvas({
                     <AlignmentGuides guides={guides} />
                     <TidyOverlapsOnce onMove={moveBlocks} />
                   </ReactFlow>
+                </unplugPortContext.Provider>
+                </movingWireContext.Provider>
                 </openPortMenuContext.Provider>
               </runVideoNodeContext.Provider>
             </runImageNodeContext.Provider>
@@ -3612,7 +3962,7 @@ export function PowerStudioCanvas({
           <button
             type="button"
             aria-label="Canvas shortcuts"
-            title="⌘/Ctrl+C copies a block, ⌘/Ctrl+V pastes it. Drag from a port into space to add a block that fits."
+            title={CANVAS_SHORTCUTS_HINT}
             className="absolute bottom-4 right-4 z-10 hidden h-9 w-9 items-center justify-center rounded-control border border-stage-border bg-stage-card text-stage-muted hover:text-stage-foreground lg:flex"
           >
             <Keyboard className="h-4 w-4" aria-hidden />
@@ -3638,7 +3988,7 @@ export function PowerStudioCanvas({
             {(() => {
               const takes = takesForNode(selected.data)
               if (takes.length === 0) return null
-              const mediaKind = selected.data.kind === 'videoGen' || selected.data.kind === 'uploadVideo' || selected.data.kind === 'upscale' ? 'video' : 'image'
+              const mediaKind = selected.data.kind === 'videoGen' || selected.data.kind === 'uploadVideo' || selected.data.kind === 'upscale' || selected.data.kind === 'removeBgVideo' ? 'video' : 'image'
               return (
                 <div className="grid gap-2" aria-label="Takes">
                   <p className="text-sm text-muted-foreground">Takes</p>
@@ -3838,6 +4188,13 @@ export function PowerStudioCanvas({
             ) : null}
             {selected.data.kind === 'upscale' ? (
               <UpscaleInspectorFields
+                data={selected.data}
+                fieldClassName={fieldClass}
+                onPatch={partial => patchNode(selected.id, partial)}
+              />
+            ) : null}
+            {isRemoveBgKind(selected.data.kind) ? (
+              <RemoveBackgroundInspectorFields
                 data={selected.data}
                 fieldClassName={fieldClass}
                 onPatch={partial => patchNode(selected.id, partial)}

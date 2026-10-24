@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Send } from 'lucide-react'
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import { postAgentTaskInput } from '@/lib/agent/client/post-task-input'
@@ -12,23 +12,27 @@ interface AgentTaskInputCardProps {
   onSubmitted?: () => void
 }
 
+interface DelayedTaskInputCardProps extends AgentTaskInputCardProps {
+  /** True when this wait is `ask_operator` and the question buttons have not landed yet. */
+  questionsComing?: boolean
+}
+
+export function isAskOperatorHold(currentStage: string | null | undefined): boolean {
+  return currentStage === 'ask_operator'
+}
+
 /**
- * ENG-491 — do not flash "Agent needs input" while the question set is still landing.
- *
- * `beginWait` flips the task to `user_input` before `createQuestionSet` writes the questions, so a
- * poll in that window used to paint the July textarea for a beat and then swap it for the card.
- * Hold a quiet line first; if no questions arrive, the textarea is still the real fallback.
+ * ENG-1253 — an `ask_operator` park writes `user_input` before the question set exists. Do not
+ * mount Reply to continue in that window: the buttons are coming. A genuine free-text continue
+ * still gets the textarea.
  */
-export function DelayedTaskInputCard(props: AgentTaskInputCardProps) {
-  const [showFallback, setShowFallback] = useState(false)
-  useEffect(() => {
-    setShowFallback(false)
-    const timer = window.setTimeout(() => setShowFallback(true), 1_200)
-    return () => window.clearTimeout(timer)
-  }, [props.taskId, props.waitSequence])
-  if (!showFallback) {
+export function DelayedTaskInputCard({ questionsComing = false, ...props }: DelayedTaskInputCardProps) {
+  if (questionsComing) {
     return (
-      <p className="mx-4 mt-3 text-[12px] leading-snug text-muted-foreground">
+      <p
+        className="mx-4 mt-3 text-xs leading-snug text-muted-foreground"
+        data-testid="questions-ready-hold"
+      >
         Getting the questions ready…
       </p>
     )
@@ -64,7 +68,7 @@ export function AgentTaskInputCard({
   }
 
   return (
-    <div className="mx-4 mt-3 rounded-lg border border-black/10 bg-background px-3 py-3">
+    <div className="mx-4 mt-3 rounded-lg border border-border bg-background px-3 py-3">
       <div className="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
         Reply to continue
       </div>
@@ -77,7 +81,7 @@ export function AgentTaskInputCard({
           expandLabel="Edit reply"
           wrapperClassName="flex-1 min-w-0"
           maxLength={10_000}
-          className="w-full rounded-lg border border-black/10 px-3 py-2 text-[13px] outline-none transition-colors focus:border-primary focus:ring-2 focus:ring-primary/20 disabled:cursor-not-allowed disabled:bg-muted/40"
+          className="w-full rounded-lg border border-border px-3 py-2 text-[13px] outline-none transition-colors focus:border-primary focus:ring-2 focus:ring-primary/20 disabled:cursor-not-allowed disabled:bg-muted/40"
           placeholder="Reply to continue this task..."
           disabled={submitting}
         />
@@ -86,7 +90,7 @@ export function AgentTaskInputCard({
           onClick={submitInput}
           disabled={!trimmed || submitting}
           title="Send input"
-          className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full bg-primary text-white transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
+          className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
         >
           <Send className="h-4 w-4" />
         </button>

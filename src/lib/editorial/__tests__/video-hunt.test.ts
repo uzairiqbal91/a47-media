@@ -56,6 +56,7 @@ vi.mock('@/lib/brand/brand-identity', () => ({ loadBrandIdentity: async () => ({
 vi.mock('@/lib/ai/openrouter-cost-ledger', () => ({ recordOpenRouterCost: async () => ({ recorded: true }) }))
 vi.mock('@/lib/storage/upload-video', () => ({ deleteVideoFromStorage: vi.fn(async () => undefined) }))
 
+import { currentCostAttribution } from '@/lib/ai/cost-attribution-context'
 import { HUNT_CONTENDERS, NOTHING_FOUND_NOTE, NO_FIT_NOTE, NOT_CHOSEN_REASON, OUT_OF_TIME_REASON, advanceVideoHunt, startVideoHunt } from '../video-hunt'
 
 const NOW = new Date('2026-10-09T05:00:00.000Z')
@@ -249,6 +250,19 @@ describe('advanceVideoHunt', () => {
     expect(m.dispatchReels).not.toHaveBeenCalled()
   })
 
+  it('ENG-1503 — only the two best fitting spares keep their downloads; the rest are deleted', async () => {
+    m.candidates = [candidate('a', 'fit'), candidate('b', 'fit'), candidate('d', 'fit', { fit: { fits: true, score: 9, reason: 'd', hard_rule: null, viral_score: 7 } }), candidate('e', 'fit', { fit: { fits: true, score: 5, reason: 'e', hard_rule: null, viral_score: 7 } })]
+    m.recordChoice.mockImplementation(async (_s: unknown, _p: string, ids: readonly string[]) => [...ids])
+    m.append.mockImplementation(async (_s: unknown, _p: string, drafts: Array<{ material: unknown }>) => ({ written: true, inserted: drafts.map((d, i) => ({ id: `item-${i}`, material: d.material })) }))
+    // Offered best first: d (9) = c1, a (8) = c2, b (8) = c3, e (5) = c4. The reel takes a.
+    const callModel = answer(JSON.stringify({ picks: [{ id: 'c2', headline: 'Rain', bucket: 'daily_brief', reason: 'r' }], passed: [] }))
+    expect(await advanceVideoHunt(service as never, 'plan-1', NOW, { callModel: callModel as never })).toBe('done')
+    const cleared = (id: string) => m.updateCandidate.mock.calls.some((call) => call[1] === id && (call[2] as { source_storage_path?: unknown }).source_storage_path === null)
+    expect(cleared('d')).toBe(false)
+    expect(cleared('b')).toBe(false)
+    expect(cleared('e')).toBe(true)
+  })
+
   it('chooses from the fits, records the choice BEFORE writing items, and reuses each candidate for its reel', async () => {
     m.candidates = [candidate('a', 'fit'), candidate('b', 'fit'), candidate('c', 'unfit')]
     const order: string[] = []
@@ -265,7 +279,8 @@ describe('advanceVideoHunt', () => {
     expect((m.insertReels.mock.calls[0] as unknown[])[1]).toEqual([expect.objectContaining({ planItemId: 'item-0', candidateId: 'b', sourcePostUrl: 'https://www.instagram.com/reel/b/' })])
     expect(m.dispatchReels).toHaveBeenCalledWith(['reel-0'])
     expect(m.updateCandidate).toHaveBeenCalledWith(expect.anything(), 'b', { status: 'chosen' })
-    expect(m.updateCandidate).toHaveBeenCalledWith(expect.anything(), 'a', expect.objectContaining({ status: 'not_chosen', reason: 'same story as a carousel today', source_storage_path: null }))
+    // ENG-1503 — a fitting spare keeps its download for the day's clip picker.
+    expect(m.updateCandidate).toHaveBeenCalledWith(expect.anything(), 'a', { status: 'not_chosen', reason: 'same story as a carousel today' })
     // The choice prompt carries what each video SHOWS and why it fits, plus the live day and recent output.
     const [system, user] = (callModel.mock.calls[0] as unknown as [string, string])
     expect(system).toContain('AT MOST 3')
@@ -451,10 +466,41 @@ describe('startVideoHunt', () => {
     expect(m.insertHunt).not.toHaveBeenCalled()
   })
 
-  it('the $2 cap is checked before any spend, at a conservative estimate per contender', async () => {
-    m.spend.mockResolvedValueOnce({ totalUsd: 1.75, fromLedgerUsd: 1.75, reportedUsd: 0, unknownCalls: 0 })
+  it('the $2.50 cap is checked before any spend, at a conservative estimate per contender', async () => {
+    m.spend.mockResolvedValueOnce({ totalUsd: 2.25, fromLedgerUsd: 2.25, reportedUsd: 0, unknownCalls: 0 })
     expect(await startVideoHunt(service as never, input(6))).toEqual({ started: true, candidates: 2 })
-    m.spend.mockResolvedValueOnce({ totalUsd: 1.95, fromLedgerUsd: 1.95, reportedUsd: 0, unknownCalls: 0 })
+    m.spend.mockResolvedValueOnce({ totalUsd: 2.45, fromLedgerUsd: 2.45, reportedUsd: 0, unknownCalls: 0 })
     expect(await startVideoHunt(service as never, input(6))).toEqual({ started: false, reason: 'over_budget' })
+  })
+})
+
+describe('ENG-1503 — sweepSpareClipFiles', () => {
+  it('deletes the kept downloads of spares whose day is over, and only theirs', async () => {
+    const { FakeSupabase, fakeClient } = await import('./fake-supabase')
+    const { sweepSpareClipFiles } = await import('../video-hunt')
+    const db = new FakeSupabase({
+      editorial_video_candidates: [
+        { id: 'old', status: 'not_chosen', plan_date: '2026-10-07', source_storage_path: 'u/old.mp4', source_storage_provider: 'supabase', source_video_url: 'x' },
+        { id: 'today', status: 'not_chosen', plan_date: '2026-10-09', source_storage_path: 'u/today.mp4', source_storage_provider: 'supabase', source_video_url: 'x' },
+        { id: 'picked', status: 'chosen', plan_date: '2026-10-07', source_storage_path: 'u/picked.mp4', source_storage_provider: 'supabase', source_video_url: 'x' },
+      ],
+    })
+    expect(await sweepSpareClipFiles(fakeClient(db), new Date('2026-10-09T08:00:00Z'))).toBe(1)
+    expect(db.row('editorial_video_candidates', 'old')).toMatchObject({ source_storage_path: null })
+    expect(db.row('editorial_video_candidates', 'today')).toMatchObject({ source_storage_path: 'u/today.mp4' })
+    expect(db.row('editorial_video_candidates', 'picked')).toMatchObject({ source_storage_path: 'u/picked.mp4' })
+  })
+})
+
+describe('ENG-1627 — the hunt\'s own AI calls carry its client and the morning run', () => {
+  it('the choice is made inside a scope naming the workspace, the morning run and the owner', async () => {
+    m.candidates = [candidate('a', 'fit')]
+    m.hunt = { ...m.hunt, brief: { ...(m.hunt as { brief: Record<string, unknown> }).brief, runId: 'routine-run-1', ownerUserId: 'owner-1' } }
+    let seen: ReturnType<typeof currentCostAttribution> = null
+    const reply = answer(JSON.stringify({ picks: [{ id: 'c1', headline: 'A', bucket: 'local_flavor', reason: 'r' }], passed: [] }))
+    const callModel = vi.fn(async (...a: unknown[]) => { seen = currentCostAttribution(); return (reply as (...x: unknown[]) => unknown)(...a) })
+    await advanceVideoHunt(service as never, 'plan-1', NOW, { callModel: callModel as never })
+    expect(callModel).toHaveBeenCalled()
+    expect(seen).toMatchObject({ workspaceId: (m.hunt as { client_workspace_id: string }).client_workspace_id, runId: 'routine-run-1', publisherId: 'owner-1' })
   })
 })

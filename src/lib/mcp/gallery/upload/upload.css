@@ -1,0 +1,116 @@
+:root {
+  color-scheme: light dark;
+  --photo-bg: var(--color-background-primary, canvas);
+  --photo-fg: var(--color-text-primary, canvastext);
+  --photo-muted: var(--color-text-secondary, gray);
+  --photo-card: var(--color-background-secondary, color-mix(in srgb, canvastext 6%, canvas));
+  --photo-line: var(--color-border-primary, color-mix(in srgb, canvastext 28%, transparent));
+  --photo-font: var(--font-sans, system-ui, sans-serif);
+}
+
+[data-theme="dark"] { color-scheme: dark; }
+[data-theme="light"] { color-scheme: light; }
+
+html, body {
+  margin: 0;
+  background: var(--photo-bg);
+  color: var(--photo-fg);
+  font: 15px/1.4 var(--photo-font);
+}
+
+#root { padding: 16px; }
+
+.drop {
+  display: grid;
+  gap: 8px;
+  place-items: center;
+  min-height: 148px;
+  padding: 20px;
+  border: 1.5px dashed var(--photo-line);
+  border-radius: 16px;
+  background: var(--photo-card);
+  text-align: center;
+}
+
+.drop.over { border-style: solid; }
+
+h1 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 650;
+}
+
+p { margin: 0; }
+
+.muted { color: var(--photo-muted); font-size: 13px; }
+
+button, .choose {
+  appearance: none;
+  border: 0;
+  border-radius: 999px;
+  padding: 8px 14px;
+  background: var(--photo-fg);
+  color: var(--photo-bg);
+  font: inherit;
+  cursor: pointer;
+}
+
+input { display: none; }
+
+.saved { font-weight: 650; }
+
+video, img {
+  width: 100%;
+  border-radius: 12px;
+  background: var(--photo-card);
+}
+
+.stack { display: grid; gap: 12px; }
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+button.tile {
+  padding: 0;
+  border-radius: 12px;
+  background: var(--photo-card);
+  aspect-ratio: 1;
+  overflow: hidden;
+}
+
+button.tile.on { outline: 2px solid var(--photo-fg); outline-offset: 2px; }
+
+button.tile img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 0;
+}
+
+.tile-name {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  padding: 6px;
+  color: var(--photo-muted);
+  font-size: 11px;
+}
+
+.confirm { display: grid; gap: 8px; width: 100%; }
+
+textarea {
+  width: 100%;
+  min-height: 72px;
+  box-sizing: border-box;
+  border-radius: 12px;
+  border: 1px solid var(--photo-line);
+  background: var(--photo-bg);
+  color: var(--photo-fg);
+  font: inherit;
+  padding: 8px;
+}
+
+.more { justify-self: center; }

@@ -93,7 +93,7 @@ describe('Auto capability policy', () => {
   it('makes an explicit decision for every visible model', () => {
     const visible = getVisibleModelGroups().flatMap(group => group.models)
     const manualOnly = visible.filter(id => id.startsWith('genjutsu-') || id.startsWith('minimax-'))
-    expect(manualOnly).toEqual(['minimax-h3-max', 'minimax-h3-max-reference', 'genjutsu-motion-transfer', 'genjutsu-object-swap', 'genjutsu-restyle'])
+    expect(manualOnly).toEqual(['minimax-h3-max', 'minimax-h3-max-reference', 'genjutsu-motion-transfer', 'genjutsu-object-swap', 'genjutsu-restyle', 'genjutsu-light-motion-transfer', 'genjutsu-light-object-swap'])
     expect(visible.filter(id => !manualOnly.includes(id)).sort()).toEqual(Object.keys(AUTO_VIDEO_CAPABILITIES).sort())
     expect(() => normalizeAutoVideoCandidate(candidate('genjutsu-restyle', 'create'), inputs(), allAvailable)).toThrow()
     const fixtures = [

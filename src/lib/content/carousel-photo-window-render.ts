@@ -13,6 +13,7 @@ import {
   type CarouselPhotoPromptRules,
   type CarouselReferenceTypeSizes,
 } from '@/lib/content/carousel-ai-reference-prompt'
+import type { NoPhotoPictureRegister } from '@/lib/content/carousel-qa-snapshot'
 import { PHOTO_DESK_NO_PHOTO_ARTWORK } from '@/lib/content/carousel-photo-desk'
 import {
   applyPhotoTreatment,
@@ -40,6 +41,10 @@ import {
   otherPhotoWindowKey,
   PHOTO_DESK_ARTWORK_CLOSING_NOTE,
   PHOTO_DESK_ARTWORK_RULE,
+  PHOTO_DESK_PHOTOGRAPHIC_CLOSING_NOTE,
+  PHOTO_DESK_PHOTOGRAPHIC_RULE,
+  PHOTOGRAPHIC_REPAINT_CLOSING_NOTE,
+  PHOTOGRAPHIC_REPAINT_RULE,
   PHOTO_SPOT_CLOSING_NOTE,
   PHOTO_SPOT_OUTPUT_RULE,
   PHOTO_WINDOW_KEYS,
@@ -824,8 +829,18 @@ function photoWindowShortRule(short: PhotoWindowShortPaint, target: PixelBox, si
  * The artwork slide's picture rule; with the slide's figure ban (ENG-889), no people at all. The same
  * on every deck, photo ask or not, and said again after the STYLE description (`closingNote`), whose
  * treatment line otherwise has the last word (staging, 29 Sep).
+ *
+ * ENG-1358 — `register: 'photographic'` (every deck but "illustrations only" / "no illustrations"):
+ * the desk's no-photo slide is a photo-style picture of a thing, with no people, writing or places.
+ * Absent, the illustrated artwork rules, word for word.
  */
-export function photoArtworkPromptRules(options: { figureBan?: boolean } = {}): CarouselPhotoPromptRules {
+export function photoArtworkPromptRules(options: { figureBan?: boolean; register?: NoPhotoPictureRegister } = {}): CarouselPhotoPromptRules {
+  if (options.register === 'photographic') {
+    return {
+      picture: `${noContentPictureRule({ register: 'photographic' })}\n${PHOTO_DESK_PHOTOGRAPHIC_RULE}`,
+      closingNote: PHOTO_DESK_PHOTOGRAPHIC_CLOSING_NOTE,
+    }
+  }
   return {
     picture: `${noContentPictureRule({ figureBan: options.figureBan })}\n${PHOTO_DESK_ARTWORK_RULE}`,
     closingNote: PHOTO_DESK_ARTWORK_CLOSING_NOTE,
@@ -833,11 +848,22 @@ export function photoArtworkPromptRules(options: { figureBan?: boolean } = {}): 
 }
 
 /**
+ * ENG-1358 — the picture rules of the FIRST repaint of a photographic slide whose paint showed people,
+ * signs or a real-looking place: the photographic rules, then one photographed object, last.
+ */
+export function photographicRepaintPromptRules(): CarouselPhotoPromptRules {
+  const photographic = photoArtworkPromptRules({ register: 'photographic' })
+  return { picture: `${photographic.picture}\n${PHOTOGRAPHIC_REPAINT_RULE}`, closingNote: PHOTOGRAPHIC_REPAINT_CLOSING_NOTE }
+}
+
+/**
  * ENG-985 — the picture rules of the ONE repaint of a slide whose paint read as a photograph of
  * people or real-world signs: the artwork rules, then the illustrated rule, which has the last word.
+ * ENG-1358 — always the illustrated artwork rules, whatever the deck's register: on a photographic
+ * slide this is the SECOND repaint's flat icon (`simplified`).
  */
 export function photorealRepaintPromptRules(options: { figureBan?: boolean; simplified?: boolean } = {}): CarouselPhotoPromptRules {
-  const artwork = photoArtworkPromptRules(options)
+  const artwork = photoArtworkPromptRules({ figureBan: options.figureBan })
   // ENG-1132 — the second repaint keeps the illustrated rule and adds the one-object rule, last.
   return options.simplified
     ? { picture: `${artwork.picture}\n${PHOTOREAL_REPAINT_RULE}\n${SIMPLIFIED_REPAINT_RULE}`, closingNote: SIMPLIFIED_REPAINT_CLOSING_NOTE }

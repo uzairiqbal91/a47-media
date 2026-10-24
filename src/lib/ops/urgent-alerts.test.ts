@@ -23,6 +23,8 @@ describe('isUrgentAlert', () => {
     ['workspace_unlock_failure', 'ws-1'],
     ['editorial_source_watchdog', 'daily'],
     ['free_tier_spend', 'free_tier_spend_daily'],
+    ['farm_watch', 'farm_watch_daily'],
+    ['farm_watch', 'farm_watch_test'],
   ])('%s %s is urgent', (kind, dedupeKey) => {
     expect(isUrgentAlert({ kind, dedupeKey })).toBe(true)
   })
@@ -36,6 +38,7 @@ describe('isUrgentAlert', () => {
     ['guideline_never_approved', 'ws-1'],
     ['billing_promo_repeat_use', 'promo-1'],
     ['free_tier_spend_probe', 'free_tier_spend_probe_failed'],
+    ['farm_watch_probe', 'farm_watch_probe_failed'],
   ])('%s %s stays in the panel only', (kind, dedupeKey) => {
     expect(isUrgentAlert({ kind, dedupeKey })).toBe(false)
   })
@@ -92,6 +95,7 @@ describe('recipients', () => {
     expect(URGENT_ALERT_RECIPIENTS.map((person) => person.email)).toEqual([
       'ken@a47.ae',
       'andreteow01@gmail.com',
+      'andre@a47.ae',
       'haris@a47.ae',
     ])
     expect(PING_USERS.map((user) => user.label)).toEqual(['ken', 'andreteow01', 'haris'])

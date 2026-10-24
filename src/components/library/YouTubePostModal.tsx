@@ -230,7 +230,7 @@ export function YouTubePostModal({
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent className="theme-creator sm:max-w-lg">
+      <DialogContent kind="form" className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle className="font-display text-xl font-bold flex items-center gap-2">
             <Youtube className="h-5 w-5 text-[#FF0000]" />
@@ -358,7 +358,7 @@ export function YouTubePostModal({
                 <SelectTrigger className="h-11">
                   <SelectValue />
                 </SelectTrigger>
-                <SelectContent>
+                <SelectContent className="theme-creator">
                   <SelectItem value="unlisted">Unlisted — Accessible via link only</SelectItem>
                   <SelectItem value="public">Public — Visible to everyone</SelectItem>
                   <SelectItem value="private">Private — Only you can see it</SelectItem>

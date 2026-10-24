@@ -26,6 +26,8 @@ import {
   type CarouselPaintedCopyCorrections,
   type CarouselPhotoPromptRules,
   type CarouselPictureSubject,
+  assignRepaintTargets,
+  repeatRepaintClosingNote,
   slidePictureSubject,
   paintedLogoArea,
 } from '@/lib/content/carousel-ai-reference-prompt'
@@ -42,11 +44,11 @@ import {
 } from '@/lib/content/graphic-word-check'
 import type { GraphicModel } from '@/lib/ai/graphic-ladder-limits'
 import {
-  compareCarouselPictureSubjects,
+  findRepeatedCarouselPictures,
   probeCarouselSlideMedia,
   probeCarouselSlideMediaAt,
   slideMediaIsPicture,
-  type CarouselPictureSubjectComparison,
+  type CarouselPictureRepeats,
   type CarouselSlideMediaProbe,
 } from '@/lib/content/extract-carousel-media-layer'
 import { describeStyleReference } from '@/lib/ai/describe-style-reference'
@@ -55,6 +57,7 @@ import {
   GPT_IMAGE_PROVIDER_ASPECT,
   projectSafeMarginsOntoProviderCanvas,
   resolveCarouselSafeAreaContract,
+  resolveInstagramCarouselSafeZone,
   type StampedLogoBox,
 } from '@/lib/content/carousel-safe-areas'
 import {
@@ -90,6 +93,7 @@ import {
   slideShowsBrandMark,
   fitStyleMarksToLogo,
   withOperatorLogoStamped,
+  withBrandLogoStamped,
   withLogoOnEverySlide,
   withStyleLogoPlacement,
   type CarouselReferenceManifest,
@@ -110,7 +114,14 @@ import {
   slideCarriesStoryPicture,
   type PaintHedgeRecord,
 } from '@/lib/content/carousel-paint-hedge'
-import { isNamedPersonSlideAsset, type CarouselRenderSlide } from '@/lib/content/carousel-render-contract'
+import { readVariantCanvas } from '@/lib/content/variant-canvas'
+import {
+  CAROUSEL_ASPECT_RATIO,
+  CAROUSEL_RENDER_HEIGHT,
+  CAROUSEL_RENDER_WIDTH,
+  isNamedPersonSlideAsset,
+  type CarouselRenderSlide,
+} from '@/lib/content/carousel-render-contract'
 import { composeHtmlFallbackSlide, loadHtmlCarouselContext, type CarouselContentStageRecord } from '@/lib/content/render-html-carousel'
 import { referencePrewarmTimings } from '@/lib/content/carousel-reference-prewarm'
 import { carouselCopyFingerprint } from '@/lib/content/carousel-no-photo-slides'
@@ -122,11 +133,13 @@ import {
   NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE,
   NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE,
   NO_REAL_PHOTO_TEXT_ONLY_CODE,
+  noPhotoPictureRegister,
   paintsNoPictureByRequest,
   noRealPhotoArtworkNote,
   noRealPhotoTextOnlyNote,
   paintedSlideReviewNote,
   withTextOnlyNote,
+  type NoPhotoPictureRegister,
 } from '@/lib/content/carousel-qa-snapshot'
 import {
   CAROUSEL_AI_PAINT_CONCURRENCY,
@@ -150,7 +163,7 @@ import { PHOTO_DESK_NO_PHOTO_ARTWORK } from '@/lib/content/carousel-photo-desk'
 import { carouselPhotoAsk } from '@/lib/content/format-intent'
 import { dataImagePayload } from '@/lib/content/data-image-payload'
 import { carouselSetHasPhotoSpot, type CarouselPhotoSpot } from '@/lib/content/carousel-photo-spots'
-import { PHOTOREAL_REPAINT_CLOSING_NOTE, SIMPLIFIED_REPAINT_CLOSING_NOTE, slideWindowBox, type PhotoWindowKey, type PixelBox } from '@/lib/content/carousel-photo-window'
+import { PHOTOGRAPHIC_REPAINT_CLOSING_NOTE, PHOTOREAL_REPAINT_CLOSING_NOTE, SIMPLIFIED_REPAINT_CLOSING_NOTE, slideWindowBox, type PhotoWindowKey, type PixelBox } from '@/lib/content/carousel-photo-window'
 import { isFullBleedSpot } from '@/lib/content/carousel-photo-full-bleed'
 import {
   approvedPhotoBytes,
@@ -165,6 +178,7 @@ import {
   isRetryablePhotoWindowReason,
   otherPhotoWindowKey,
   photoArtworkPromptRules,
+  photographicRepaintPromptRules,
   photorealRepaintPromptRules,
   PHOTO_WINDOW_CODES,
   PHOTO_WINDOW_SUMMARY_CODES,
@@ -192,18 +206,20 @@ import {
   DEFAULT_CAROUSEL_TYPOGRAPHY_MODE,
   type CarouselTypographyMode,
 } from '@/lib/content/carousel-typography-mode'
+import { withCostAttribution } from '@/lib/ai/cost-attribution-context'
 import { runCostAttribution } from '@/lib/costs/attribution'
 
-export const WIDTH = 1080
-export const HEIGHT = 1350
+export const WIDTH = CAROUSEL_RENDER_WIDTH
+export const HEIGHT = CAROUSEL_RENDER_HEIGHT
 
 /**
- * ENG-853 — the size the Seedream rung is asked for: 4:5 at twice the slide, 5.8 MP.
+ * ENG-853 — the size the Seedream rung is asked for: the slide's shape at twice its size (2160x2880
+ * since ENG-1591's 3:4, 6.2 MP; it was 2160x2700 at 4:5).
  *
  * Seedream 5.0 Lite refuses anything under 3,686,400 px ("image size must be at least 3686400
- * pixels", prod variant d626ef25, 17 Sept), and the slide itself (1080x1350) is 1.46 MP — so this
- * rung, asked for the slide's own size, could never paint. It paints 2160x2700 instead, the same
- * 4:5, and {@link normalizePaintedSlide} scales it down to 1080x1350 (sharp, as every painted slide
+ * pixels", prod variant d626ef25, 17 Sept), and the slide itself is about 1.5 MP — so this rung,
+ * asked for the slide's own size, could never paint. It paints twice the size instead, the same
+ * shape, and {@link normalizePaintedSlide} scales it down to the slide (sharp, as every painted slide
  * is scaled) before its words are read; nothing is cropped.
  */
 export const CAROUSEL_SEEDREAM_SIZE = `${WIDTH * 2}x${HEIGHT * 2}`
@@ -242,9 +258,21 @@ export const PAINTED_ARTWORK_READS_AS_PHOTO_CODE = 'painted_artwork_reads_as_pho
 /**
  * Staging, 29 Sep (review round 2, item 16) — a slide painted with no story picture under the deck
  * anchor whose picture shows the SAME main subject as the cover's (run 7bd4c0d9: the cover's factory on
- * slides 2 and 6; A47's reviewer rejects "repetitive building imagery"). A review note, not a hold.
+ * slides 2 and 6; A47's reviewer rejects "repetitive building imagery"). ENG-1501 — found by the deck's
+ * repeat check (every slide against every other), still so after its one repeat repaint: a publish hold.
  */
 export const ARTWORK_REPEATS_COVER_SUBJECT_CODE = 'artwork_repeats_cover_subject'
+/**
+ * ENG-1501 — a slide's picture shows the same main subject as another slide's (not the cover's), still
+ * so after its one repeat repaint, or with no time for one. Like the cover's, it holds an unattended
+ * publish (`painted_picture_repeated`).
+ */
+export const ARTWORK_REPEATS_OTHER_SLIDE_CODE = 'artwork_repeats_other_slide'
+/**
+ * ENG-1501 (C6, Aurum 13d3668a: a mountain path on "use of proceeds") — a slide's picture has nothing to
+ * do with its words, still so after its one repaint. A review note, not a hold.
+ */
+export const ARTWORK_OFF_COPY_CODE = 'artwork_off_copy'
 /**
  * How long a slide's prompt waits for the cover's picture subject (or its own reference's probe) before
  * painting without it — review, round 3: not the paint's critical path (it was 12 s on every anchored
@@ -252,15 +280,19 @@ export const ARTWORK_REPEATS_COVER_SUBJECT_CODE = 'artwork_repeats_cover_subject
  * not assumed.
  */
 const COVER_SUBJECT_WAIT_MS = 2_000
-/** The cover comparison's own ceiling, out of the slide's budget. */
-const COVER_SUBJECT_COMPARE_TIMEOUT_MS = 20_000
-const COVER_SUBJECT_COMPARE_MIN_MS = 4_000
+/** ENG-1501 — the deck's repeat check: its ceiling, and the least time worth starting it with. */
+const PICTURE_REPEAT_CHECK_TIMEOUT_MS = 45_000
+const PICTURE_REPEAT_CHECK_MIN_MS = 20_000
+/** ENG-1501 — the least slide time a repeat repaint starts with (a paint and its own checks). */
+const PICTURE_REPEAT_REPAINT_MIN_MS = 75_000
 /**
  * ENG-889 — OCR read a confident word that is in neither the copy nor the brand name: a real
  * company's logo or signage painted in (Paramount, OpenAI, Avengers in the 28 Sep audit), or stray
  * lettering. A review note; never a repaint.
  */
 export const PAINTED_UNEXPECTED_TEXT_CODE = 'painted_unexpected_text'
+/** ENG-1609 — `ai_call_usage.tag` on a slide's own paint (no repaint or hedge tag of its own). */
+export const CAROUSEL_PAINT_USAGE_TAG = 'carousel.paint'
 /** ENG-889 — `ai_call_usage.tag` on the one repaint after the painted-words check failed. */
 export const CAROUSEL_COPY_REPAINT_USAGE_TAG = 'carousel.copy-repaint'
 /** ENG-891 — `ai_call_usage.tag` on a photo window's repaint (the other key). */
@@ -300,6 +332,11 @@ export const PHOTOREAL_REPAINT_CODES: ReadonlySet<string> = new Set([
 /** ENG-985 — the slide was drawn text-only with the template: its paint read as a fake photo. */
 export const PAINTED_PHOTOREAL_TEXT_ONLY_CODE = 'painted_photoreal_text_only'
 /**
+ * ENG-1358 — the slide was drawn text-only with the template: its photo-style picture could not be
+ * checked for people, signs or places (and no repaint read clean), so it was not shipped unread.
+ */
+export const PHOTO_STYLE_UNREAD_TEXT_ONLY_CODE = 'photo_style_unread_text_only'
+/**
  * ENG-1377 — the brand END CARD was drawn with the template on purpose: its paint still failed the word
  * check after its repaint. The template sets its fixed line exactly, so it does not hold the piece.
  */
@@ -311,6 +348,11 @@ export const END_CARD_TEMPLATE_AFTER_WORD_CHECK_CODE = 'end_card_template_after_
 export const PAINTED_PICTURE_UNCHECKED_CODE = 'painted_picture_unchecked'
 /** ENG-985 — `ai_call_usage.tag` on the one repaint as an illustration (with any copy corrections). */
 export const CAROUSEL_ILLUSTRATED_REPAINT_USAGE_TAG = 'carousel.illustrated-repaint'
+/**
+ * ENG-1358 — `ai_call_usage.tag` on a photographic slide's FIRST repaint (one photographed object, with
+ * any copy corrections). Its second is the ENG-1132 flat icon, tagged as an illustrated repaint.
+ */
+export const CAROUSEL_PHOTOGRAPHIC_REPAINT_USAGE_TAG = 'carousel.photographic-repaint'
 /**
  * ENG-985 — the time an illustrated repaint needs left in the slide's budget: one paint's floor, then
  * its word check's and its picture check's, so the repaint is read before it can ship. With less, the
@@ -324,6 +366,12 @@ interface PaintedPictureCheck {
   reasonCodes: string[]
   record: Record<string, unknown> | null
   unread?: true
+}
+
+/** ENG-1358 — the picture check read this paint and found no picture on it (not unread: unknown is not none). */
+function probeReadNoPicture(record: Record<string, unknown> | null): boolean {
+  const output = record?.output as CarouselSlideMediaProbe | undefined
+  return output?.status === 'none' || (output?.status === 'found' && !slideMediaIsPicture(output))
 }
 
 /** ENG-985 — the picture codes of a check that buy the illustrated repaint. */
@@ -373,8 +421,11 @@ function ownStyleReferenceUrl(manifest: CarouselReferenceManifest): string | und
  * had, and 35% of a week's slides (343 measured, 2026-09-10 → 16) ended with text inside the bottom
  * margin, 15% cut through. Telling the model the truth moved nothing (measured 2026-09-16: it keeps
  * ~45–56 px above ITS bottom edge whatever number it is given), so ENG-712 chooses WHICH 90 rows go
- * from the words themselves — see {@link normalizePaintedSlide}. Seedream paints 4:5 exactly
- * ({@link CAROUSEL_SEEDREAM_SIZE}, scaled down to the slide), so nothing of it is trimmed.
+ * from the words themselves — see {@link normalizePaintedSlide}. Seedream paints the slide's shape
+ * exactly ({@link CAROUSEL_SEEDREAM_SIZE}, scaled down to the slide), so nothing of it is trimmed.
+ *
+ * ENG-1591 — the carousel is 3:4 now, the same shape GPT Image paints, so a carousel slide loses no
+ * rows (`cropPxFor` is 0). The trim still applies to a 4:5 Graphic.
  */
 export function providerCanvasFor(model: string): CarouselAiProviderCanvas | undefined {
   return isGptImageModelId(model) ? { aspect: GPT_IMAGE_PROVIDER_ASPECT } : undefined
@@ -455,7 +506,7 @@ export interface PaintedTextGeometry {
 }
 
 export interface NormalizedPaintedSlide {
-  /** The 1080x1350 slide, cropped where the words leave the most room. */
+  /** The slide at its target size, cropped where the words leave the most room. */
   png: Buffer
   verdict: PaintedTextVerdict | null
   geometry: PaintedTextGeometry
@@ -489,7 +540,7 @@ export async function normalizePaintedSlide(params: {
   ocr: CarouselOcrWorker | null
   contract: PaintedTextBoundary
   brandTokens: Set<string>
-  /** ENG-708 — the canvas to keep. A carousel slide is always 1080x1350; a Graphic's shape varies. */
+  /** ENG-708 — the canvas to keep. A carousel slide is always the carousel canvas (1080x1440); a Graphic's shape varies. */
   target?: { width: number; height: number }
   /**
    * ENG-993 — the box the painter was told to paint the LOGO in, normalized on the delivered slide
@@ -653,7 +704,7 @@ export function paintedTextReasonCodes(geometry: PaintedTextGeometry): string[] 
 // ENG-856 — so is `no_real_photo_text_only`: the operator said no illustrations and no photo passed.
 // ENG-891 — and `photo_desk_no_photo_artwork`: no photo passed the desk, the set's picture is artwork.
 // ENG-917 — and the two that say a "no illustrations" slide was painted as artwork anyway, and why.
-const CONTENT_ASSET_REVIEW_CODES = new Set(['generated_figure_refused', 'generated_figure_redrawn', 'generated_figure_redraw_failed', 'generated_incidental_figure_kept', 'generated_figure_check_unavailable', 'content_picture_out_of_time', 'illustrations_by_request', NO_REAL_PHOTO_TEXT_ONLY_CODE, PHOTO_DESK_NO_PHOTO_ARTWORK, NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE, NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE])
+const CONTENT_ASSET_REVIEW_CODES = new Set(['photo_style_picture_refused', 'generated_figure_refused', 'generated_figure_redrawn', 'generated_figure_redraw_failed', 'generated_incidental_figure_kept', 'generated_figure_check_unavailable', 'content_picture_out_of_time', 'illustrations_by_request', NO_REAL_PHOTO_TEXT_ONLY_CODE, PHOTO_DESK_NO_PHOTO_ARTWORK, NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE, NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE])
 /**
  * ENG-891 — thrown inside a slide's paint to send it to the template: its real photo has no window
  * to go in (or the window failed), and a real photo is never repainted. The catch places it untouched.
@@ -679,10 +730,22 @@ const PAINTED_SLIDE_REVIEW_CODES = [
   PAINTED_UNEXPECTED_TEXT_CODE,
   PAINTED_ARTWORK_READS_AS_PHOTO_CODE,
   ARTWORK_REPEATS_COVER_SUBJECT_CODE,
+  ARTWORK_REPEATS_OTHER_SLIDE_CODE,
+  ARTWORK_OFF_COPY_CODE,
   PAINTED_PHOTOREAL_PEOPLE_OR_SIGNS_CODE,
   PAINTED_PHOTOREAL_TEXT_ONLY_CODE,
+  PHOTO_STYLE_UNREAD_TEXT_ONLY_CODE,
   PAINTED_PICTURE_UNCHECKED_CODE,
 ]
+
+/**
+ * ENG-1501 — a slide's review problems a repeat repaint must not bring that its first paint did not
+ * have: the painted-slide codes (bar the repeat codes it exists to clear) and words past the safe area.
+ */
+const REPEAT_REPAINT_PROBLEM_CODES: ReadonlySet<string> = new Set([
+  ...PAINTED_SLIDE_REVIEW_CODES.filter((code) => code !== ARTWORK_REPEATS_COVER_SUBJECT_CODE && code !== ARTWORK_REPEATS_OTHER_SLIDE_CODE && code !== ARTWORK_OFF_COPY_CODE),
+  'text_outside_safe_area',
+])
 
 /**
  * ENG-889 — the word check's review codes for the paint that shipped, as the Graphic writes them: a
@@ -824,6 +887,19 @@ export function settlePaintedWordCheck(
   return { check: { ...check, unexpectedText, ...(repeated.length ? { repeated } : {}) } }
 }
 
+/**
+ * ENG-1499 — the words that ship after a real photo is pasted onto a paint (spot, full-bleed or hard
+ * composite). The paste puts the photo under or beside the paint's words without moving them, so
+ * whether a line is cut at the slide's edge is the PAINT's reading. A cut that only the pasted read
+ * sees is the photo's own text or its contrast: on 20 Oct "ON YOU SPURS" (a fan banner in the
+ * photo) and a headline the first read had cleared each held a morning carousel as "words cut off".
+ * A paint that could not be read leaves the pasted read as it is.
+ */
+export function pastedWordCheck(pasted: GraphicWordCheck, paint: GraphicWordCheck | null): GraphicWordCheck {
+  if (pasted.status === 'unavailable' || !paint || paint.status === 'unavailable') return pasted
+  return { ...pasted, cutAtEdge: paint.cutAtEdge }
+}
+
 function wordCheckAttemptRecord(attempt: 'first' | 'repaint' | 'repaint_simplified' | 'photo_window' | 'hard_composite' | 'full_bleed_composite', settled: SettledPaintedWordCheck): Record<string, unknown> {
   const { check } = settled
   return {
@@ -856,6 +932,10 @@ function contentAssetRecord(slide: CarouselRenderSlide): Record<string, unknown>
     // ENG-723 — 'slide' when this slide names the person, 'piece' when only the deck does.
     ...(slide.asset?.figureBan ? { figure_ban: slide.asset.figureBan } : {}),
     ...(slide.asset?.figureCheck ? { figure_check: slide.asset.figureCheck } : {}),
+    // ENG-1358 — a photo-style story picture's own check.
+    ...(slide.asset?.photoStyleCheck ? { photo_style_check: slide.asset.photoStyleCheck } : {}),
+    // ENG-1358 — what a generated story picture was made AS.
+    ...(slide.asset?.imageRegister ? { image_register: slide.asset.imageRegister } : {}),
     // The sentence the panel points the operator at — what was drawn, or how many seconds were left.
     ...(slide.asset?.rationale ? { rationale: slide.asset.rationale } : {}),
     // ENG-825 — why the story picture failed (class, detail, provider, model), when it did.
@@ -1049,6 +1129,11 @@ export async function loadRepaintSource(
     return { ok: false, error: 'The slides to keep and to paint do not line up with that render, so no slide was painted.' }
   }
   const metadata = (row.render_metadata && typeof row.render_metadata === 'object' ? row.render_metadata : {}) as Record<string, unknown>
+  // ENG-1591 — a deck painted 4:5 before the 3:4 switch: a slide painted now would be 3:4 beside its
+  // 4:5 slides, and Instagram cuts every slide to the first one's shape.
+  if (readVariantCanvas(metadata).height !== HEIGHT) {
+    return { ok: false, error: 'This carousel was made in the old 4:5 shape, before carousels moved to 3:4, so one slide cannot be redone without mixing the two shapes. Nothing was painted. Make the carousel again to change it; the new one comes out 3:4.' }
+  }
   const slides = (Array.isArray(metadata.slides) ? metadata.slides : [])
     .filter((entry): entry is Record<string, unknown> & { position: number } => Boolean(entry) && typeof (entry as { position?: unknown }).position === 'number')
   const layoutMetrics = (Array.isArray(metadata.layout_metrics) ? metadata.layout_metrics : [])
@@ -1080,7 +1165,13 @@ export interface RenderAiReferenceCarouselResult {
   error?: string
 }
 
-export async function renderAiReferenceCarouselForRun(params: {
+// ENG-1609 — every vendor call painting this carousel is recorded against its run (its workspace and
+// agent task are added once the row is read).
+export async function renderAiReferenceCarouselForRun(params: Parameters<typeof renderAiReferenceCarouselForRunInScope>[0]): ReturnType<typeof renderAiReferenceCarouselForRunInScope> {
+  return withCostAttribution({ runId: params.runId, workspaceId: params.expectedWorkspaceId ?? null }, () => renderAiReferenceCarouselForRunInScope(params))
+}
+
+async function renderAiReferenceCarouselForRunInScope(params: {
   runId: string
   serviceClient: SupabaseClient
   expectedWorkspaceId?: string | null
@@ -1308,6 +1399,19 @@ export async function renderAiReferenceCarouselForRun(params: {
     : context.referencePrewarm
   let setupStage = 'materialize_content_references'
   let ocr: LazyCarouselOcrSession | null = null
+  // ENG-1501 — the deck's repeat check: each painted slide's shipped pixels, the slides painted with a
+  // picture of their own (the only ones it repaints), and, for a repeat repaint, what not to show again.
+  const shippedSlidePngs = new Map<number, Buffer>()
+  /** Painted with a picture of their own (flagged by the check); of those, told their subject (repaintable). */
+  const aiPictureSlides = new Set<number>()
+  const ownPictureSlides = new Set<number>()
+  const repeatRepaints = new Map<number, Pick<CarouselPictureSubject, 'avoid' | 'offCopy' | 'otherPictures' | 'target' | 'siblingTargets'>>()
+  /** ENG-1579 — the slides painted in the photographic register: the repeat check suggests things for them. */
+  const photographicSlides = new Set<number>()
+  /** ENG-1579 — the slides on their second repeat repaint, which ship under their own file name. */
+  const secondRepaints = new Set<number>()
+  const repeatSuffix = (index: number) => (secondRepaints.has(index) ? '-repeat2' : repeatRepaints.has(index) ? '-repeat' : '')
+  let pictureRepeatsRecord: Record<string, unknown> | null = null
   try {
     // ENG-615 — the workspace brand mark for an HTML fallback, downloaded LAZILY: a render with no
     // refusal (the common case) pays no extra network round-trip. The promise is memoized so the
@@ -1357,6 +1461,9 @@ export async function renderAiReferenceCarouselForRun(params: {
         const logoAspect = await brandMarkAspect(await loadFallbackLogo())
         if (logoAspect) manifests = fitStyleMarksToLogo(manifests, logoAspect, { width: WIDTH, height: HEIGHT })
       }
+      // ENG-1501 — the brand's own logo file is stamped in that box, never painted. Only a file that
+      // loads: one that cannot be fetched leaves the painter its LOGO reference, as before.
+      if (context.input.theme.brandMarkUrl && await loadFallbackLogo()) manifests = withBrandLogoStamped(manifests, context.input.theme)
     }
     // ENG-979 — the operator's attached logo is stamped where each slide shows a logo, never painted.
     manifests = withOperatorLogoStamped(manifests, context.input.theme)
@@ -1434,7 +1541,7 @@ export async function renderAiReferenceCarouselForRun(params: {
 
     /**
      * ENG-803 — the brand set where its logo goes, so the painter was told to leave that corner
-     * clear and the exact logo file is stamped there now, on the final 1080x1350 slide (after the
+     * clear and the exact logo file is stamped there now, on the final slide (after the
      * crop, so it cannot be trimmed). A logo that cannot be fetched leaves the slide unstamped and
      * says so on the record — never a painted stand-in.
      */
@@ -1469,6 +1576,11 @@ export async function renderAiReferenceCarouselForRun(params: {
                 ? { detectedBox: croppedLogoBox(manifest.logo.box, crop, HEIGHT) }
                 : {}),
               avoid: textBoxes,
+              // ENG-1539 — a generated set's stamp stays inside the Instagram zone, clear of the counter.
+              instagram: resolveInstagramCarouselSafeZone({
+                enforcement: context.input.styleProfile?.safeZoneEnforcement ?? 'advisory',
+                canvas: { width: WIDTH, height: HEIGHT },
+              }),
               // ENG-979 follow-up — a logo that would not read on the painted pixels under it gets a plate.
               background: png,
             })
@@ -1501,7 +1613,7 @@ export async function renderAiReferenceCarouselForRun(params: {
       index: number
       slide: CarouselRenderSlide
       manifest: CarouselReferenceManifest
-      causeCode: 'image_model_refused' | 'ai_reference_render_failed' | 'text_outside_safe_area' | typeof PHOTO_WINDOW_CODES.inTemplate | typeof PAINTED_PHOTOREAL_TEXT_ONLY_CODE | typeof END_CARD_TEMPLATE_AFTER_WORD_CHECK_CODE
+      causeCode: 'image_model_refused' | 'ai_reference_render_failed' | 'text_outside_safe_area' | typeof PHOTO_WINDOW_CODES.inTemplate | typeof PAINTED_PHOTOREAL_TEXT_ONLY_CODE | typeof PHOTO_STYLE_UNREAD_TEXT_ONLY_CODE | typeof END_CARD_TEMPLATE_AFTER_WORD_CHECK_CODE
       fellBackFrom: Array<{ model: string; error: string }>
       /** ENG-891 — further codes for the row (the photo window's outcome). */
       reasonCodes?: string[]
@@ -1517,16 +1629,18 @@ export async function renderAiReferenceCarouselForRun(params: {
         slide,
         logo: manifest.logo?.placement === 'none' ? undefined : await loadFallbackLogo(),
       })
-      const path = `CarouselVariants/${params.runId}/${variant.id}/slide-${index + 1}.png`
+      const fileStem = `slide-${index + 1}${repeatSuffix(index)}`
+      const path = `CarouselVariants/${params.runId}/${variant.id}/${fileStem}.png`
       const { error: uploadError } = await params.serviceClient.storage.from('A47').upload(path, fallback.composite, {
         contentType: 'image/png',
         upsert: true,
       })
       if (uploadError) throw new Error(`fallback upload failed: ${uploadError.message}`)
       urls[index] = params.serviceClient.storage.from('A47').getPublicUrl(path).data.publicUrl
+      shippedSlidePngs.set(index, fallback.composite)
       // The clean background beside the composite, so the editable export prefers it over the
       // flattened composite (which carries baked text).
-      const bgPath = `CarouselVariants/${params.runId}/${variant.id}/slide-${index + 1}-bg.png`
+      const bgPath = `CarouselVariants/${params.runId}/${variant.id}/${fileStem}-bg.png`
       const { error: bgError } = await params.serviceClient.storage.from('A47').upload(bgPath, fallback.background, {
         contentType: 'image/png',
         upsert: true,
@@ -1558,6 +1672,11 @@ export async function renderAiReferenceCarouselForRun(params: {
         ...(rescue.guidance ? { guidance_contract: rescue.guidance } : {}),
         ...(rescue.typographyResolution ? { typography_resolution: rescue.typographyResolution } : {}),
         reference_mode: referenceMode,
+        // ENG-1358 (review, 20 Oct) — the template draws the slide's story picture when it keeps one: a
+        // photo-style one is labelled (review card, caption line) as on a painted slide.
+        ...(slide.resolvedImageUrl && slide.asset?.assetType === 'ai_fallback' && slide.asset.imageRegister === 'photographic'
+          ? { picture_register: 'photographic' }
+          : {}),
         ...(rescue.extra ?? {}),
       }
     }
@@ -1609,13 +1728,11 @@ export async function renderAiReferenceCarouselForRun(params: {
     /** How many of slides 2..n were painted with the anchor in their references. */
     let anchoredSlides = 0
     /**
-     * Staging, 29 Sep (item 16) — the cover as anchored, and what its picture shows (the style
-     * describer's subjects), read once when the anchor goes up: before slides 2..n paint.
+     * Staging, 29 Sep (item 16) — what the cover's picture shows (the style describer's subjects), read
+     * once when the anchor goes up: before slides 2..n paint.
      */
-    let coverAnchorPng: Buffer | undefined
     let coverSubjects: Promise<string[]> | undefined
     const rememberCoverAnchor = (png: Buffer) => {
-      coverAnchorPng = png
       // The describer the painter's own references use (one vision call; the anchor's prewarm shares
       // its cache). With no key nothing is read, and slides paint with the cover's headline alone.
       coverSubjects = process.env.OPENROUTER_API_KEY?.trim()
@@ -1645,6 +1762,8 @@ export async function renderAiReferenceCarouselForRun(params: {
       anchorUrl = keptCoverUrl
       context.referencePrewarm?.warm([keptCoverUrl], 'style', { describeStyle: true })
       rememberCoverAnchor(Buffer.from(keptAnchor.base64, 'base64'))
+      // ENG-1501 — the kept cover is compared with the repainted slides (it keeps its picture).
+      shippedSlidePngs.set(0, Buffer.from(keptAnchor.base64, 'base64'))
     }
 
     /**
@@ -1731,7 +1850,7 @@ export async function renderAiReferenceCarouselForRun(params: {
     const probeReference = (url: string): Promise<CarouselSlideMediaProbe> => {
       let pending = referenceMedia.get(url)
       if (!pending) {
-        pending = probeCarouselSlideMediaAt(url, { timeoutMs: STYLE_MEDIA_PROBE_TIMEOUT_MS })
+        pending = probeCarouselSlideMediaAt(url, { timeoutMs: STYLE_MEDIA_PROBE_TIMEOUT_MS, attribution: paintAttribution })
         referenceMedia.set(url, pending)
       }
       return pending
@@ -1751,8 +1870,12 @@ export async function renderAiReferenceCarouselForRun(params: {
       png: Buffer
       /** What the slide's own budget has left, read at each step. */
       leftMs: () => number
-      /** The slide's picture must read as made, never as a photograph: artwork. */
-      made?: 'artwork'
+      /**
+       * The slide's picture must read as made, never as a photograph: artwork. ENG-1358 — or it is a
+       * photo-style AI picture (`photographic`): a photo-like read is expected, so it never earns
+       * `painted_artwork_reads_as_photo`; people, signs and buildings and the figure check still do.
+       */
+      made?: 'artwork' | 'photographic'
       /**
        * ENG-985 (review, round 1) — the illustrated repaint's read: its STYLE reference only feeds the
        * text-only check, and reading it there for the first time could eat the repaint's last seconds.
@@ -1780,7 +1903,7 @@ export async function renderAiReferenceCarouselForRun(params: {
         if (probeMs < STYLE_MEDIA_PROBE_MIN_TIMEOUT_MS) {
           return { reasonCodes: [], record: { ...base, output: { status: 'unavailable', reason: 'no time left in the slide\'s budget' }, ...madeRecord(null, 'no_time_left') }, unread: true }
         }
-        const output = await probeCarouselSlideMedia(check.png, { timeoutMs: probeMs })
+        const output = await probeCarouselSlideMedia(check.png, { timeoutMs: probeMs, attribution: paintAttribution })
         if (output.status === 'unavailable') return { reasonCodes: [], record: { ...base, output, ...madeRecord(null, 'probe_unavailable') }, unread: true }
         if (!generatedPicture && referenceShowsPicture && !slideMediaIsPicture(output)) {
           return { reasonCodes: [STYLE_TEXT_ONLY_SLIDE_CODE], record: { ...base, output, ...madeRecord(false) } }
@@ -1788,26 +1911,37 @@ export async function renderAiReferenceCarouselForRun(params: {
         // A picture that would pass for a photograph, person or not.
         const photoLike = output.status === 'found' && slideMediaIsPicture(output)
           && (output.mediaType === 'editorial_photo' || output.photoreal === true)
-        // It must read as made (artwork), and does not.
-        const readsAsPhoto = check.made !== undefined && photoLike
+        // It must read as made (artwork), and does not. ENG-1358 — a photographic picture may.
+        const readsAsPhoto = check.made === 'artwork' && photoLike
+        // The record says how a photographic picture read, as an artwork one's does.
+        const madeRead = check.made === 'photographic' ? photoLike : readsAsPhoto
+        // ENG-1358 (review, 20 Oct) — a photographic picture may show no person, sign or place however
+        // it reads (photo-like or not): ANY picture read is held to that, and a read that names none of
+        // them but does not say all three is no read at all, as on the layered path.
+        const photographicRead = check.made === 'photographic' && output.status === 'found' && slideMediaIsPicture(output)
+        if (photographicRead && output.status === 'found' && output.people !== true && output.signage !== true && output.buildings !== true
+          && (output.people === undefined || output.signage === undefined || output.buildings === undefined)) {
+          return { reasonCodes: [], record: { ...base, output, ...madeRecord(null, 'subjects_not_read') }, unread: true }
+        }
         const pictureCodes = [
           ...(readsAsPhoto ? [PAINTED_ARTWORK_READS_AS_PHOTO_CODE] : []),
           // ENG-985 — a photo-like picture of people, real-world signs or (follow-up) buildings and
           // landmarks is a fake photo, made or not.
-          ...(photoLike && output.status === 'found' && (output.people === true || output.signage === true || output.buildings === true) ? [PAINTED_PHOTOREAL_PEOPLE_OR_SIGNS_CODE] : []),
+          ...((photoLike || photographicRead) && output.status === 'found' && (output.people === true || output.signage === true || output.buildings === true) ? [PAINTED_PHOTOREAL_PEOPLE_OR_SIGNS_CODE] : []),
         ]
         // The person check runs on any photographic read, as before ENG-985 (a small one included) —
         // unless the probe already named people or signs: the slide is repainted either way, so the
-        // figure check's time is the repaint's (review, round 1).
-        if (output.status !== 'found' || (output.mediaType !== 'editorial_photo' && output.photoreal !== true)
+        // figure check's time is the repaint's (review, round 1). ENG-1358 — and on any picture of a
+        // photographic slide.
+        if (output.status !== 'found' || (output.mediaType !== 'editorial_photo' && output.photoreal !== true && !photographicRead)
           || pictureCodes.includes(PAINTED_PHOTOREAL_PEOPLE_OR_SIGNS_CODE)) {
-          return { reasonCodes: pictureCodes, record: { ...base, output, ...madeRecord(readsAsPhoto) } }
+          return { reasonCodes: pictureCodes, record: { ...base, output, ...madeRecord(madeRead) } }
         }
         // Below its own floor the figure check answers `unavailable` without calling out.
         const figure = await checkGeneratedFigure(check.png, { timeoutMs: check.leftMs() })
         return {
           reasonCodes: [...pictureCodes, ...(figure.status === 'figure' ? [PAINTED_PERSON_WITHOUT_SOURCE_CODE] : [])],
-          record: { ...base, output, figure, ...madeRecord(readsAsPhoto) },
+          record: { ...base, output, figure, ...madeRecord(madeRead) },
         }
       } catch (error) {
         // A review check never costs the slide: it ships unflagged, and the record says why.
@@ -1819,6 +1953,9 @@ export async function renderAiReferenceCarouselForRun(params: {
     const paintSlots = createPaintSlots(CAROUSEL_AI_PAINT_CONCURRENCY)
     const renderSlide = async (index: number): Promise<void> => {
       const slideStartedAt = Date.now()
+      // ENG-1501 — a repeat repaint ships under its own file name, so the first paint survives until
+      // the repaint is known to be better (`repaintRepeatedPictures`).
+      const fileStem = `slide-${index + 1}${repeatSuffix(index)}`
       const timing: SlideTiming = {
         wait: slideStartedAt - (paintingStartedAt ?? slideStartedAt),
         paint: null,
@@ -1879,19 +2016,39 @@ export async function renderAiReferenceCarouselForRun(params: {
       const spotPlan = windowUnprepared && approvedPhoto && photoPlan?.spots?.length
         ? { photo: approvedPhoto, spots: photoPlan.spots }
         : null
+      // ENG-1501 (staging, 21 Oct: the same woman at a desk on slides 1 and 2) — a GENERATED story picture
+      // that repeated another slide's is dropped on its repeat repaint: the painter paints the slide's own
+      // picture, told what not to show again. A real photo is never dropped (never repainted at all).
+      const dropStoryPicture = repeatRepaints.has(index) && slide.asset?.assetType === 'ai_fallback'
       const baseManifest = windowPlan
         ? windowPlan.window.manifest
-        : photoPlan?.mode === 'artwork' || spotPlan
+        : photoPlan?.mode === 'artwork' || spotPlan || dropStoryPicture
           ? { ...manifests[index], entries: manifests[index].entries.filter((entry) => entry.role !== 'content') }
           : manifests[index]
       // ENG-889 — slides 2..n carry the painted cover as their DECK ANCHOR once there is one.
       const manifest = withAnchor(baseManifest)
-      if (manifest !== baseManifest) anchoredSlides += 1
+      if (manifest !== baseManifest && !repeatRepaints.has(index)) anchoredSlides += 1
+      // ENG-1358 (Andre, 20 Oct) — a slide with no real photo on it (the desk's artwork slide, STYLE's
+      // picture kept with no CONTENT, or a generated story picture) is painted PHOTOGRAPHIC: a photo-style
+      // picture of a thing, with no people, writing or places. Never a window or photo-spot slide (a
+      // real photo), a text-only one, or an end card (left as it was). "Illustrations only" and a
+      // "no illustrations" deck keep today's artwork (`noPhotoPictureRegister`).
+      const pictureRegister: NoPhotoPictureRegister = slide.endCard
+        ? 'illustration'
+        : noPhotoPictureRegister({ photoPolicy: context.photoPolicy, noIllustrations: context.noIllustrations, reasonCodes: slide.asset?.reasonCodes })
+      const photographic = pictureRegister === 'photographic' && !windowPlan && !spotPlan
+        && !textOnlyByRequest(slide) && !carriesRealPhoto(slide, manifest)
+      if (photographic) photographicSlides.add(index)
       // Staging, 29 Sep (item 16) — a slide painted with no story picture under the anchor (artwork,
       // or STYLE's picture kept) is told its OWN subject and the cover's by name, never to repeat it.
       // ENG-995 — an end card in its cover's look has no picture at all (`END_CARD_COVER_LOOK_CLOSING_NOTE`).
-      const ownPicture = manifest !== baseManifest && !windowPlan && !textOnlyByRequest(slide) && manifest.endCard !== 'cover'
+      // ENG-1501 — a slide painted with a picture of its own (no real photo, no story picture), anchored
+      // or not: the deck's repeat check reads it.
+      const paintedOwnPicture = !windowPlan && !spotPlan && !textOnlyByRequest(slide) && manifest.endCard !== 'cover'
         && (photoPlan?.mode === 'artwork' || ((!photoPlan || photoPlan.mode === 'standard') && !slideCarriesStoryPicture(manifest)))
+      const ownPicture = manifest !== baseManifest && paintedOwnPicture
+      /** A generated (not real) story picture the painter is handed as CONTENT. */
+      const aiStoryPicture = !windowPlan && !spotPlan && slide.asset?.assetType === 'ai_fallback' && slideCarriesStoryPicture(manifest)
       let pictureSubject: CarouselPictureSubject | undefined
       if (ownPicture) {
         const ownStyleUrl = ownStyleReferenceUrl(manifest)
@@ -1904,10 +2061,22 @@ export async function renderAiReferenceCarouselForRun(params: {
           cover: { headline: context.input.slides[0]?.headline ?? '', subjects: subjects ?? [] },
           // Its own STYLE shows no picture (read, not unknown): it gets none.
           ...(reference && reference.status !== 'unavailable' ? { stylePicture: slideMediaIsPicture(reference) } : {}),
+          ...(photographic ? { register: 'photographic' as const } : {}),
+          ...repeatRepaints.get(index),
         }
       }
+      // ENG-1501 — the repeat check flags such a slide, or one carrying a generated story picture; one
+      // painted under the anchor may be repainted.
+      if ((paintedOwnPicture && pictureSubject?.stylePicture !== false) || aiStoryPicture) {
+        aiPictureSlides.add(index)
+        // Repainted under the anchor, a story-picture slide paints its own picture and is told its subject.
+        if (pictureSubject || (aiStoryPicture && manifest !== baseManifest)) ownPictureSlides.add(index)
+      }
       // An artwork slide (no photo passed the desk) keeps ENG-889's figure ban for a CONFIRMED person.
-      const slidePhotoRules = photoPlan?.mode === 'artwork' ? photoArtworkPromptRules({ figureBan: isNamedPersonSlideAsset(slide.asset) }) : undefined
+      // ENG-1358 — in the photographic register, a photo-style picture of a thing instead.
+      const slidePhotoRules = photoPlan?.mode === 'artwork'
+        ? photoArtworkPromptRules({ figureBan: isNamedPersonSlideAsset(slide.asset), ...(photographic ? { register: 'photographic' as const } : {}) })
+        : undefined
       let photoWindowRecord: Record<string, unknown> | null = photoPlan && photoPlan.mode !== 'standard'
         ? {
             mode: windowUnprepared ? (spotPlan ? 'spot_composite' : 'template') : photoPlan.mode,
@@ -1999,11 +2168,16 @@ export async function renderAiReferenceCarouselForRun(params: {
          * no scene, after the first illustrated repaint still read as a photograph.
          */
         simplifiedIllustration?: true
+        /**
+         * ENG-1358 — a photographic slide's FIRST repaint after its paint showed people, signs or a
+         * real-looking place: one photographed object, painted without the story picture. Never a window slide.
+         */
+        photographic?: true
       }) => {
         const window = options.window ?? windowPlan?.window ?? null
         const paintManifest = window
           ? withAnchor(window.manifest)
-          : options.illustrated ? withoutContentReference(manifest) : manifest
+          : options.illustrated || options.photographic ? withoutContentReference(manifest) : manifest
         // ENG-891 — this paint's picture rules, on the model's own canvas: the PHOTO WINDOW block, the
         // photo spot's, or the slide's own (artwork). One source for the prompt AND for the closing
         // note said after the STYLE descriptions, so a rule that must not look photographic always has
@@ -2021,6 +2195,7 @@ export async function renderAiReferenceCarouselForRun(params: {
               ...(options.windowShort ? { short: options.windowShort } : {}),
             })
           : spotPlan ? photoSpotPromptRules({ spots: spotPlan.spots, slide: { width: WIDTH, height: HEIGHT }, cropPx: cropPxFor(model) })
+          : options.photographic ? photographicRepaintPromptRules()
           : options.illustrated ? photorealRepaintPromptRules({ figureBan: isNamedPersonSlideAsset(slide.asset), simplified: options.simplifiedIllustration === true }) : slidePhotoRules
         // Review, round 3 — a slide whose own STYLE shows no picture is never told its picture is
         // artwork: its last word is that it has none.
@@ -2030,18 +2205,23 @@ export async function renderAiReferenceCarouselForRun(params: {
           ? END_CARD_COVER_LOOK_CLOSING_NOTE
           : noPicture && referenceMode === 'raw'
           ? NO_PICTURE_CLOSING_NOTE
+          : options.photographic
+            ? PHOTOGRAPHIC_REPAINT_CLOSING_NOTE
           : options.illustrated
             ? (options.simplifiedIllustration ? SIMPLIFIED_REPAINT_CLOSING_NOTE : PHOTOREAL_REPAINT_CLOSING_NOTE)
             : referenceMode !== 'raw' ? undefined : paintRules(options.model ?? requestedModel)?.closingNote
         // ENG-1366 — an end card painted from the set's own Ending is told, last, that STYLE's other
         // text boxes stay empty: the STYLE description just before names them, and the painter
         // filled them with the follow line again or with STYLE's own words.
-        const closingNote = slide.endCard && manifest.endCard === 'set_ending' && !window && referenceMode === 'raw'
+        const endingNote = slide.endCard && manifest.endCard === 'set_ending' && !window && referenceMode === 'raw'
           ? [lookNote, END_CARD_SET_ENDING_CLOSING_NOTE].filter(Boolean).join('\n\n')
           : lookNote
+        // ENG-1579 — a repeat repaint is told, last, the subjects it must not draw.
+        const repeatNote = pictureSubject && repeatRepaints.has(index) && !noPicture ? repeatRepaintClosingNote(pictureSubject) : undefined
+        const closingNote = [endingNote, repeatNote].filter(Boolean).join('\n\n') || undefined
         return generateGraphicImage({
         // ENG-616 — built PER RUNG, not once for the primary: the prompt states the canvas
-        // (ENG-711 — GPT paints 2:3 with rows trimmed; Nano and Seedream paint 4:5 exactly),
+        // (ENG-711 — GPT paints its own shape with rows trimmed; Nano and Seedream paint the slide's exactly),
         // so the availability fallback on the other vendor, and every rung of the `auto`
         // ladder, is told ITS margins rather than the model's that was tried first.
         prompt: (model) => {
@@ -2066,10 +2246,12 @@ export async function renderAiReferenceCarouselForRun(params: {
             ...(options.copyCorrections ? { copyCorrections: options.copyCorrections } : {}),
             ...(rules ? { photoRules: rules } : {}),
             ...(pictureSubject && !window ? { pictureSubject } : {}),
+            // ENG-1358 — STYLE's picture kept with no CONTENT: photographic, as the slide's register says.
+            ...(photographic ? { pictureRegister: 'photographic' as const } : {}),
           })
         },
         model: options.model ?? requestedModel,
-        aspectRatio: '4:5',
+        aspectRatio: CAROUSEL_ASPECT_RATIO,
         // ENG-853 — at least Seedream 5.0 Lite's 3.69 MP; scaled down to the slide below.
         seedreamSize: CAROUSEL_SEEDREAM_SIZE,
         referenceImageUrls: paintManifest.entries.map((entry) => entry.url),
@@ -2087,7 +2269,7 @@ export async function renderAiReferenceCarouselForRun(params: {
         budgetMs: options.budgetMs,
         fallbackModels: options.fallbackModels,
         quality: 'medium',
-        // The carousel is normalized to 1080x1350 below. Asking GPT Image 2 for 2K only adds
+        // The carousel is normalized to the slide size below. Asking GPT Image 2 for 2K only adds
         // provider latency and was the last avoidable source of 180-second foreground aborts.
         resolution: '1K',
         // ENG-808 — the style references began preparing while the photo search ran. ENG-891 — and
@@ -2095,7 +2277,7 @@ export async function renderAiReferenceCarouselForRun(params: {
         ...(painterPrewarm ? { referencePrewarm: painterPrewarm } : {}),
         ...(options.signal ? { signal: options.signal } : {}),
         ...(options.onProviderCall ? { onProviderCall: options.onProviderCall } : {}),
-        ...(options.usageTag ? { usageTag: options.usageTag } : {}),
+        usageTag: options.usageTag ?? CAROUSEL_PAINT_USAGE_TAG,
         attribution: paintAttribution,
         })
       }
@@ -2298,21 +2480,34 @@ export async function renderAiReferenceCarouselForRun(params: {
          * (it carries a real photo); an illustrated repaint is read as the artwork it must be, without
          * the story picture it was painted without.
          */
-        /** `keepMs`: what the check leaves of the slide's budget for the steps after it (ENG-1346's second read). */
-        const pictureCheckOf = (slidePaint: NormalizedPaintedSlide, illustrated = false, keepMs = 0): Promise<PaintedPictureCheck> => (windowPlan || spotPlan)
+        /**
+         * `keepMs`: what the check leaves of the slide's budget for the steps after it (ENG-1346's second read).
+         * `repaint`: the repaint it reads, painted without the story picture — an illustrated one is read as
+         * artwork, ENG-1358's photographed object as a photographic picture (as a photographic slide is).
+         */
+        const pictureCheckOf = (slidePaint: NormalizedPaintedSlide, repaint?: 'illustrated' | 'photographic', keepMs = 0): Promise<PaintedPictureCheck> => (windowPlan || spotPlan)
           ? Promise.resolve({ reasonCodes: [], record: null })
           : checkPaintedPicture({
               slide,
-              manifest: illustrated ? withoutContentReference(manifest) : manifest,
+              manifest: repaint ? withoutContentReference(manifest) : manifest,
               png: slidePaint.png,
               leftMs: keepMs ? () => slideLeftMs() - keepMs : slideLeftMs,
-              ...(illustrated || photoWindowRecord?.mode === 'artwork' ? { made: 'artwork' as const } : {}),
-              ...(illustrated ? { skipReference: true as const } : {}),
+              ...(repaint === 'illustrated'
+                ? { made: 'artwork' as const }
+                : repaint === 'photographic' || photographic
+                  ? { made: 'photographic' as const }
+                  : photoWindowRecord?.mode === 'artwork' ? { made: 'artwork' as const } : {}),
+              ...(repaint ? { skipReference: true as const } : {}),
             })
         /** ENG-985 — the picture check of the paint that ships (the first, or its kept repaint). */
         let shippedPicture: PaintedPictureCheck | null = null
         /** ENG-985 — the paint that ships reads as a photograph of people or signs: the slide goes text-only. */
         let photorealTextOnly = false
+        /**
+         * ENG-1358 — the register of the picture that ships: a photographic slide's, until a repaint as
+         * an illustration (the ENG-1132 flat icon) is kept in its place.
+         */
+        let shippedRegister: NoPhotoPictureRegister | undefined = photographic ? 'photographic' : undefined
         let pictureRepaintRecord: Record<string, unknown> | null = null
         if (normalized.verdict?.status !== 'outside_safe_area') {
           // ENG-985 — the picture check reads the first paint beside its word check (not after the
@@ -2325,6 +2520,9 @@ export async function renderAiReferenceCarouselForRun(params: {
           let repaintRecord: Record<string, unknown> | null = null
           let repaintKept = false
           const firstPhotoreal = photorealRepaintCodes(firstPicture.reasonCodes)
+          // ENG-1358 — a photographic paint the probe could not read is never shipped: it enters the
+          // photographic ladder exactly as a flagged one does (the illustration register keeps ENG-1346).
+          const firstUnreadPhotographic = photographic && firstPicture.unread === true
           // ENG-889 — words that are not the copy fail the paint: ONE repaint, told the CORRECT
           // lines to paint (never the garbled ones), pinned to the model that painted the kept paint
           // (no ladder, no fallback — with `auto` too), inside what the slide's budget has left less
@@ -2333,12 +2531,12 @@ export async function renderAiReferenceCarouselForRun(params: {
           // repaint that fails or is refused leaves the first standing (never shopped to a model).
           // ENG-985 — a paint that reads as a photograph of people or signs buys the SAME one repaint,
           // as an illustration: a slide never gets two. Both failed: the one repaint carries both.
-          if (wordCheck.status === 'mismatch' || firstPhotoreal.length > 0) {
+          if (wordCheck.status === 'mismatch' || firstPhotoreal.length > 0 || firstUnreadPhotographic) {
             const first = wordCheck
             const corrections = first.status === 'mismatch' ? paintedCopyCorrections(first, expectedLines) : null
             const correctWords = hasCopyCorrections(corrections)
-            const illustrate = firstPhotoreal.length > 0
-            const repaintFor = [...(correctWords ? ['words'] : []), ...(illustrate ? ['photoreal'] : [])]
+            const illustrate = firstPhotoreal.length > 0 || firstUnreadPhotographic
+            const repaintFor = [...(correctWords ? ['words'] : []), ...(illustrate ? [firstPhotoreal.length > 0 ? 'photoreal' : 'picture_unread'] : [])]
             const leftMs = slideLeftMs()
             // The repaint is read before it can ship: its word check, and an illustrated one's picture check.
             const reserveMs = illustrate ? ILLUSTRATED_REPAINT_RESERVE_MS : FALLBACK_RUNG_RESERVE_MS + WORD_CHECK_MIN_TIMEOUT_MS
@@ -2354,8 +2552,13 @@ export async function renderAiReferenceCarouselForRun(params: {
               // DROPPED a body line, so it was refused for its words and, being no photograph, bought
               // no second try: the slide went text-only. A repaint refused for its words buys the same
               // one more, told the lines it got wrong. Never a third: round 2 is the last either way.
+              // ENG-1358 — on a photographic slide the ladder is: one photographed object (READ clean to
+              // ship, never kept unread), then the ENG-1132 flat icon below, then text-only.
+              const photographicLadder = illustrate && photographic
               type RepaintRound = {
                 record: Record<string, unknown>
+                /** The repaint is the slide's paint now. */
+                kept: boolean
                 stillPhotoreal: boolean
                 /** The repaint read as made but broke the words (or pushed them out of the safe area). */
                 wordsFailed: boolean
@@ -2365,15 +2568,20 @@ export async function renderAiReferenceCarouselForRun(params: {
               const repaintOnce = async (round: 1 | 2, roundCorrections: CarouselPaintedCopyCorrections | null = correctWords ? corrections : null, unreadMayShip = true): Promise<RepaintRound> => {
                 const repaintStartedAt = Date.now()
                 const roundLeftMs = round === 1 ? leftMs : slideLeftMs()
+                // ENG-1358 — a photographic slide's first round is the photographed object, not an illustration.
+                const photographed = photographicLadder && round === 1
                 try {
                   const repainted = withPaintProvenance(await paintOnce({
-                    // What is left less the floors of the checks that read it.
-                    budgetMs: roundLeftMs - (reserveMs - FALLBACK_RUNG_RESERVE_MS),
+                    // What is left less the floors of the checks that read it. ENG-1583 — the photographed
+                    // object also leaves the flat icon its whole reserve: it is never kept unread.
+                    budgetMs: roundLeftMs - (reserveMs - FALLBACK_RUNG_RESERVE_MS) - (photographed ? reserveMs : 0),
                     model: result.model,
                     fallbackModels: [],
-                    usageTag: illustrate ? CAROUSEL_ILLUSTRATED_REPAINT_USAGE_TAG : CAROUSEL_COPY_REPAINT_USAGE_TAG,
+                    usageTag: photographed
+                      ? CAROUSEL_PHOTOGRAPHIC_REPAINT_USAGE_TAG
+                      : illustrate ? CAROUSEL_ILLUSTRATED_REPAINT_USAGE_TAG : CAROUSEL_COPY_REPAINT_USAGE_TAG,
                     ...(roundCorrections ? { copyCorrections: roundCorrections } : {}),
-                    ...(illustrate ? { illustrated: true as const } : {}),
+                    ...(photographed ? { photographic: true as const } : illustrate ? { illustrated: true as const } : {}),
                     ...(round === 2 ? { simplifiedIllustration: true as const } : {}),
                   }), result)
                   const repaintNormalized = await normalizeSlide(repainted.bytes)
@@ -2382,7 +2590,8 @@ export async function renderAiReferenceCarouselForRun(params: {
                     : await Promise.all([
                         checkWords(repaintNormalized),
                         // An illustrated repaint must read as made, and is read without the picture it dropped.
-                        pictureCheckOf(repaintNormalized, illustrate),
+                        // ENG-1358 — the photographed object is read as the photographic picture it is.
+                        pictureCheckOf(repaintNormalized, photographed ? 'photographic' : illustrate ? 'illustrated' : undefined),
                       ])
                   let repaintPicture = firstRead
                   // ENG-1346 (15 Oct: berita ks slides 3–5, A47 social posts slide 7) — an illustrated
@@ -2390,21 +2599,23 @@ export async function renderAiReferenceCarouselForRun(params: {
                   // the slide went text-only. Its picture is read once more while there is time; still
                   // unread, it ships flagged for a person (`painted_picture_unchecked`), never text-only.
                   // Not after a repaint that itself still read as a photo (review): that slide goes text-only.
+                  // ENG-1358 — never the photographed object: unread, the flat icon is tried in its place.
                   const wordsPassed = repaintCheck?.check.status === 'match'
                   let pictureReads = 1
                   // The second read leaves the slide one check's floor for what comes after it (review).
-                  if (illustrate && wordsPassed && repaintPicture?.unread && slideLeftMs() >= 2 * STYLE_MEDIA_PROBE_MIN_TIMEOUT_MS) {
-                    repaintPicture = await pictureCheckOf(repaintNormalized, illustrate, STYLE_MEDIA_PROBE_MIN_TIMEOUT_MS)
+                  if (illustrate && !photographed && wordsPassed && repaintPicture?.unread && slideLeftMs() >= 2 * STYLE_MEDIA_PROBE_MIN_TIMEOUT_MS) {
+                    repaintPicture = await pictureCheckOf(repaintNormalized, 'illustrated', STYLE_MEDIA_PROBE_MIN_TIMEOUT_MS)
                     pictureReads = 2
                   }
-                  const keptUnread = illustrate && unreadMayShip && wordsPassed && repaintPicture?.unread === true
+                  const keptUnread = illustrate && !photographed && unreadMayShip && wordsPassed && repaintPicture?.unread === true
                   // ENG-985 — a paint that reads as a fake photo never ships over one that does not; a
                   // repaint of a flagged paint must be READ clean (unread is not clean, unless its words
                   // passed: ENG-1346 above). Between two clean paints, ENG-889/891's choice: correct
                   // words first, then a usable window.
+                  // ENG-1358 — on a photographic slide unread is never clean, a copy-only repaint's included.
                   const repaintClean = repaintCheck !== null && repaintPicture !== null
                     && photorealRepaintCodes(repaintPicture.reasonCodes).length === 0
-                    && (!repaintPicture.unread || !illustrate || keptUnread)
+                    && (!repaintPicture.unread || (!illustrate && !photographic) || keptUnread)
                   // An illustrated repaint that broke words the first paint had right is not kept either:
                   // the text-only template carries the exact copy (review, round 1).
                   repaintKept = repaintClean && (illustrate
@@ -2422,6 +2633,7 @@ export async function renderAiReferenceCarouselForRun(params: {
                     model: result.model,
                     ms: Date.now() - repaintStartedAt,
                     for: repaintFor,
+                    ...(photographed ? { register: 'photographic' } : {}),
                     ...(illustrate
                       ? {
                           picture: repaintPicture
@@ -2443,6 +2655,8 @@ export async function renderAiReferenceCarouselForRun(params: {
                     shippedPicture = keptUnread
                       ? { ...repaintPicture, reasonCodes: [...repaintPicture.reasonCodes, PAINTED_PICTURE_UNCHECKED_CODE] }
                       : repaintPicture
+                    // ENG-1358 — what ships now: the photographed object, or an illustration.
+                    if (illustrate) shippedRegister = photographed ? 'photographic' : 'illustration'
                   }
                   const stillPhotoreal = !repaintKept && repaintPicture !== null && photorealRepaintCodes(repaintPicture.reasonCodes).length > 0
                   const readAsMade = repaintPicture !== null && photorealRepaintCodes(repaintPicture.reasonCodes).length === 0 && !repaintPicture.unread
@@ -2451,6 +2665,7 @@ export async function renderAiReferenceCarouselForRun(params: {
                   const repaintWords = repaintCheck?.check
                   return {
                     record,
+                    kept: repaintKept,
                     stillPhotoreal,
                     wordsFailed: !repaintKept && !stillPhotoreal && brokeWords,
                     wordCorrections: repaintWords?.status === 'mismatch' ? paintedCopyCorrections(repaintWords, expectedLines) : null,
@@ -2464,17 +2679,33 @@ export async function renderAiReferenceCarouselForRun(params: {
                       ms: Date.now() - repaintStartedAt,
                       for: repaintFor,
                     },
+                    kept: false,
                     stillPhotoreal: false,
                     wordsFailed: false,
                     wordCorrections: null,
                   }
                 }
               }
-              const firstRepaint = await repaintOnce(1)
+              // ENG-1583 — with too little time for the photographed object AND the flat icon after it
+              // (22 Oct, berita ks 62849f24: the object took the time, the icon was skipped, the slide went
+              // text-only), the photographed object is skipped and the flat icon goes first.
+              const firstRepaint: RepaintRound = photographicLadder && leftMs < 2 * reserveMs
+                ? {
+                    record: { status: 'skipped', reason: 'no_time_for_flat_icon_after', left_ms: leftMs, reserve_ms: reserveMs, for: repaintFor },
+                    kept: false,
+                    stillPhotoreal: false,
+                    wordsFailed: false,
+                    wordCorrections: null,
+                  }
+                : await repaintOnce(1)
               repaintRecord = firstRepaint.record
-              if (illustrate && (firstRepaint.stillPhotoreal || firstRepaint.wordsFailed)) {
+              // ENG-1358 — on a photographic slide ANY photographed object not kept (still flagged, unread,
+              // words broken, or failed) is followed by the flat icon.
+              if (illustrate && (firstRepaint.stillPhotoreal || firstRepaint.wordsFailed || (photographicLadder && !firstRepaint.kept))) {
                 const secondLeftMs = slideLeftMs()
-                const secondFor = firstRepaint.wordsFailed ? 'words' : 'photoreal'
+                const secondFor = firstRepaint.wordsFailed
+                  ? 'words'
+                  : firstRepaint.stillPhotoreal || !photographicLadder ? 'photoreal' : 'photographic_not_kept'
                 // The words the first repaint got wrong are what the second is told to paint right.
                 const secondCorrections = hasCopyCorrections(firstRepaint.wordCorrections)
                   ? firstRepaint.wordCorrections
@@ -2493,9 +2724,12 @@ export async function renderAiReferenceCarouselForRun(params: {
           }
           // ENG-985 — the paint that ships still reads as a fake photo (no repaint, no time for one, or
           // the repaint did too): the slide is drawn text-only below, and is never the deck's anchor.
+          // ENG-1358 — and a photographic paint that ships unread (no repaint read clean, or no time for
+          // one) is drawn text-only too: no photo-style picture ships unchecked.
           photorealTextOnly = photorealRepaintCodes(shippedPicture?.reasonCodes ?? []).length > 0
-          if (firstPhotoreal.length > 0) {
-            pictureRepaintRecord = { first: firstPhotoreal, outcome: photorealTextOnly ? 'text_only' : 'repainted' }
+            || (shippedRegister === 'photographic' && shippedPicture?.unread === true)
+          if (firstPhotoreal.length > 0 || firstUnreadPhotographic) {
+            pictureRepaintRecord = { first: firstPhotoreal.length > 0 ? firstPhotoreal : ['picture_unread'], outcome: photorealTextOnly ? 'text_only' : 'repainted' }
           }
           // ENG-889 — the cover becomes slides 2..n's DECK ANCHOR only as a paint that PASSED its word
           // check (the first paint, or its repaint); anything else and the deck paints with its
@@ -2573,7 +2807,7 @@ export async function renderAiReferenceCarouselForRun(params: {
             photoWindowRecord = { ...photoWindowRecord, outcome: 'template', spot_refused: 'words_after_paste' }
             throw new PhotoPlacedInTemplate('the photo spot paste covered or changed the copy')
           }
-          if (pasted.check.status !== 'mismatch') wordCheck = pasted.check
+          if (pasted.check.status !== 'mismatch') wordCheck = pastedWordCheck(pasted.check, wordCheck)
           wordChecked = normalized
           windowFinish = spotFinish
           photoWindowRecord = { ...photoWindowRecord, outcome: 'spot_composite', ...spotFinish.record }
@@ -2594,35 +2828,45 @@ export async function renderAiReferenceCarouselForRun(params: {
           // again. No repaint is spent first (0 of 6 Design 12 window repaints passed); refused, the
           // chain goes on as before.
           const firstReach = photoWindowReach(firstCheck)
-          let fullBleed: { finish: PhotoWindowFinish; words: SettledPaintedWordCheck } | null = null
-          if (isFullBleedSpot(windowPlan.spots[0].box) && (!firstCheck.gate.usable || firstReach?.short)) {
+          /** Paints the composite already ran on: a refusal stands (a second word read could pass a covered line). */
+          const underCopyTried = new WeakSet<NormalizedPaintedSlide>()
+          /** The photo under `paint`'s copy over the whole spot, its words read again; null when refused. */
+          const underCopyComposite = async (paint: NormalizedPaintedSlide, check: PhotoWindowCheck, model: string) => {
+            if (underCopyTried.has(paint)) return null
+            underCopyTried.add(paint)
             const finish = await fullBleedCompositeApprovedPhoto({
-              png: normalized.png,
-              check: firstCheck,
+              png: paint.png,
+              check,
               photo: windowPlan.photo,
               spots: windowPlan.spots,
-              textBoxes: normalized.wordBoxes,
-              markBoxes: [paintedMarkBoxOnSlide(manifest, { cropPx: cropPxFor(result.model), offsetPx: normalized.geometry.crop_offset_px })].filter((box): box is PixelBox => box !== null),
+              textBoxes: paint.wordBoxes,
+              markBoxes: [paintedMarkBoxOnSlide(manifest, { cropPx: cropPxFor(model), offsetPx: paint.geometry.crop_offset_px })].filter((box): box is PixelBox => box !== null),
               treatment,
-              ocrUnavailable: normalized.geometry.status === 'unmeasured',
+              ocrUnavailable: paint.geometry.status === 'unmeasured',
             })
             if ('refused' in finish) {
               attempts.push({ attempt: 'full_bleed_composite', refused: finish.refused, ...(finish.detail ?? {}) })
-            } else {
-              const pasted = await checkWords({ ...normalized, png: finish.png })
-              recordWordAttempt('full_bleed_composite', pasted)
-              if (pasted.check.status === 'mismatch' && (pasted.check.missing.length > 0 || pasted.check.misspelled.length > 0)) {
-                attempts.push({ attempt: 'full_bleed_composite', refused: 'words_after_paste' })
-              } else if (pasted.check.status === 'unavailable') {
-                attempts.push({ attempt: 'full_bleed_composite', refused: 'words_unread' })
-              } else {
-                fullBleed = { finish, words: pasted }
-              }
+              return null
             }
+            const pasted = await checkWords({ ...paint, png: finish.png })
+            recordWordAttempt('full_bleed_composite', pasted)
+            if (pasted.check.status === 'mismatch' && (pasted.check.missing.length > 0 || pasted.check.misspelled.length > 0)) {
+              attempts.push({ attempt: 'full_bleed_composite', refused: 'words_after_paste' })
+              return null
+            }
+            if (pasted.check.status === 'unavailable') {
+              attempts.push({ attempt: 'full_bleed_composite', refused: 'words_unread' })
+              return null
+            }
+            return { finish, words: pasted }
+          }
+          let fullBleed: { finish: PhotoWindowFinish; words: SettledPaintedWordCheck } | null = null
+          if (isFullBleedSpot(windowPlan.spots[0].box) && (!firstCheck.gate.usable || firstReach?.short)) {
+            fullBleed = await underCopyComposite(normalized, firstCheck, result.model)
           }
           if (fullBleed) {
             // Words the photo itself carries (a sign, a shirt) are not the copy's: the paint's verdict stands.
-            if (fullBleed.words.check.status !== 'mismatch') wordCheck = fullBleed.words.check
+            if (fullBleed.words.check.status !== 'mismatch') wordCheck = pastedWordCheck(fullBleed.words.check, wordCheck)
             wordChecked = normalized
             // What sent the slide here: a window that failed the gate, or one that passed but fell short.
             windowFinish = { ...fullBleed.finish, record: { ...fullBleed.finish.record, full_bleed_trigger: firstCheck.gate.usable ? 'short' : 'gate_failed' } }
@@ -2683,7 +2927,18 @@ export async function renderAiReferenceCarouselForRun(params: {
               : await windowFinishOf(normalized, result.model)
             outcome = heightRepaintKept ? 'window_height_repainted' : 'window'
             if (kept.reach?.short) {
-              windowShort = { measured_px: kept.reach.measuredPx, target_px: kept.reach.targetPx, coverage: kept.reach.coverage, short_edge: kept.reach.edge }
+              // ENG-1506 — still short: the painter fills the rest of the spot with a second, invented
+              // picture under the copy (prod, 30 days: 85 of 120 height repaints stayed short). The real
+              // photo goes under the copy over the whole spot instead, as a full-bleed spot's does.
+              const under = await underCopyComposite(normalized, kept.check, result.model)
+              if (under) {
+                if (under.words.check.status !== 'mismatch') wordCheck = pastedWordCheck(under.words.check, wordCheck)
+                wordChecked = normalized
+                windowFinish = { ...under.finish, record: { ...under.finish.record, full_bleed_trigger: 'short' } }
+                outcome = 'full_bleed_composite'
+              } else {
+                windowShort = { measured_px: kept.reach.measuredPx, target_px: kept.reach.targetPx, coverage: kept.reach.coverage, short_edge: kept.reach.edge }
+              }
             }
           } else {
             let repaint: { result: GraphicImageResult; normalized: NormalizedPaintedSlide; check: PhotoWindowCheck; words: SettledPaintedWordCheck | null } | null = null
@@ -2733,7 +2988,16 @@ export async function renderAiReferenceCarouselForRun(params: {
               // again (one repaint per slide).
               const repaintReach = photoWindowReach(repaint.check)
               if (repaintReach?.short) {
-                windowShort = { measured_px: repaintReach.measuredPx, target_px: repaintReach.targetPx, coverage: repaintReach.coverage, short_edge: repaintReach.edge }
+                // ENG-1506 — as a short height repaint: the photo under the copy over the whole spot.
+                const under = await underCopyComposite(normalized, repaint.check, result.model)
+                if (under) {
+                  if (under.words.check.status !== 'mismatch') wordCheck = pastedWordCheck(under.words.check, wordCheck)
+                  // The first paint's window failed the gate: the reason codes keep that (not 'short').
+                  windowFinish = { ...under.finish, record: { ...under.finish.record, full_bleed_trigger: 'repaint_short' } }
+                  outcome = 'full_bleed_composite'
+                } else {
+                  windowShort = { measured_px: repaintReach.measuredPx, target_px: repaintReach.targetPx, coverage: repaintReach.coverage, short_edge: repaintReach.edge }
+                }
               }
             } else {
               // No paint has both: the one with the better words carries the photo, pasted in.
@@ -2768,7 +3032,7 @@ export async function renderAiReferenceCarouselForRun(params: {
                 painted = result
                 // The shipped words: the pasted slide's, just read, unless the only complaint was the
                 // photo's own words — then the paint's own verdict stands.
-                if (pastedWords && pastedWords.check.status !== 'mismatch') wordCheck = pastedWords.check
+                if (pastedWords && pastedWords.check.status !== 'mismatch') wordCheck = pastedWordCheck(pastedWords.check, base.words?.check ?? wordCheck)
                 else if (base.words) wordCheck = base.words.check
                 wordChecked = normalized
                 windowFinish = hard
@@ -2809,7 +3073,7 @@ export async function renderAiReferenceCarouselForRun(params: {
           // ENG-711 — the canvas the painting model was given and what the normalization cut.
           provider_aspect: providerCanvasFor(result.model)
             ? `${GPT_IMAGE_PROVIDER_ASPECT.width}:${GPT_IMAGE_PROVIDER_ASPECT.height}`
-            : '4:5',
+            : CAROUSEL_ASPECT_RATIO,
           crop_px: cropPxFor(result.model),
           text_geometry: normalized.geometry,
         }
@@ -2819,7 +3083,7 @@ export async function renderAiReferenceCarouselForRun(params: {
           // A word is past the safe area on the best crop there is. The painted slide is kept
           // beside the row as evidence (never as the slide), and the template draws this one —
           // the compositor audits its own placement, so its words cannot leave the safe area.
-          const paintedPath = `CarouselVariants/${params.runId}/${variant.id}/slide-${index + 1}-painted.png`
+          const paintedPath = `CarouselVariants/${params.runId}/${variant.id}/${fileStem}-painted.png`
           const { error: paintedUploadError } = await params.serviceClient.storage.from('A47').upload(paintedPath, normalized.png, {
             contentType: 'image/png',
             upsert: true,
@@ -2852,7 +3116,7 @@ export async function renderAiReferenceCarouselForRun(params: {
             // The template could not be composed. A hole fails the whole piece; the painted slide
             // is a slide, cut word and all, and `text_outside_safe_area` holds a routine publish
             // for a human (publish-headless). Ship it flagged rather than fail the card.
-            const path = `CarouselVariants/${params.runId}/${variant.id}/slide-${index + 1}.png`
+            const path = `CarouselVariants/${params.runId}/${variant.id}/${fileStem}.png`
             const stampedFlagged = await stampLogo(normalized.png, manifest, normalized.wordBoxes, { cropPx: cropPxFor(result.model), offsetPx: normalized.geometry.crop_offset_px })
             const { error: uploadError } = await params.serviceClient.storage.from('A47').upload(path, stampedFlagged.png, {
               contentType: 'image/png',
@@ -2860,6 +3124,7 @@ export async function renderAiReferenceCarouselForRun(params: {
             })
             if (uploadError) throw new Error(`upload failed: ${uploadError.message}`)
             urls[index] = params.serviceClient.storage.from('A47').getPublicUrl(path).data.publicUrl
+            shippedSlidePngs.set(index, stampedFlagged.png)
             slideMetadata[index] = {
               position: slide.position,
               status: 'needs_review',
@@ -2884,6 +3149,8 @@ export async function renderAiReferenceCarouselForRun(params: {
               reference_mode: referenceMode,
               ...paintedGeometry,
               ...(stampedFlagged.logoStamp ? { logo_stamp: stampedFlagged.logoStamp } : {}),
+              // ENG-1358 — the photographic paint itself ships (flagged and held): it is labelled.
+              ...(shippedRegister === 'photographic' ? { picture_register: 'photographic' } : {}),
             }
           }
           recordTiming()
@@ -2894,20 +3161,22 @@ export async function renderAiReferenceCarouselForRun(params: {
           // the slide is drawn text-only with the template (no picture: the story picture we generated
           // is dropped too), and the template's own hold keeps it from an unattended publish. The
           // painted slide is kept beside the row as evidence, never as the slide.
-          const paintedPath = `CarouselVariants/${params.runId}/${variant.id}/slide-${index + 1}-painted.png`
+          const paintedPath = `CarouselVariants/${params.runId}/${variant.id}/${fileStem}-painted.png`
           const { error: paintedUploadError } = await params.serviceClient.storage.from('A47').upload(paintedPath, normalized.png, {
             contentType: 'image/png',
             upsert: true,
           })
           const flagged = photorealRepaintCodes(shippedPicture?.reasonCodes ?? [])
+          // ENG-1358 — a photographic paint that went unread names that, not a photo-like read it never had.
+          const unreadOnly = flagged.length === 0
           const rescueStartedAt = Date.now()
           try {
             await rescueWithTemplate({
               index,
               slide: { ...slide, resolvedImageUrl: undefined },
               manifest,
-              causeCode: PAINTED_PHOTOREAL_TEXT_ONLY_CODE,
-              fellBackFrom: [...result.fellBackFrom, { model: result.model, error: `the painted picture read as a photograph (${flagged.join(', ')})` }],
+              causeCode: unreadOnly ? PHOTO_STYLE_UNREAD_TEXT_ONLY_CODE : PAINTED_PHOTOREAL_TEXT_ONLY_CODE,
+              fellBackFrom: [...result.fellBackFrom, { model: result.model, error: unreadOnly ? 'the photo-style picture could not be checked' : `the painted picture read as a photograph (${flagged.join(', ')})` }],
               guidance,
               typographyResolution,
               extra: {
@@ -2936,7 +3205,7 @@ export async function renderAiReferenceCarouselForRun(params: {
           // the brand's fixed sign-off, which the template sets exactly: a painted end card that still
           // fails its word check is drawn with the template so the piece posts. A story slide keeps its
           // flag (and the routine hold). The painted end card is kept beside the row as evidence.
-          const paintedPath = `CarouselVariants/${params.runId}/${variant.id}/slide-${index + 1}-painted.png`
+          const paintedPath = `CarouselVariants/${params.runId}/${variant.id}/${fileStem}-painted.png`
           const { error: paintedUploadError } = await params.serviceClient.storage.from('A47').upload(paintedPath, normalized.png, {
             contentType: 'image/png',
             upsert: true,
@@ -3005,19 +3274,11 @@ export async function renderAiReferenceCarouselForRun(params: {
               manifest,
               png: slidePng,
               leftMs: slideLeftMs,
-              ...(photoWindowRecord?.mode === 'artwork' ? { made: 'artwork' as const } : {}),
+              ...(photographic ? { made: 'photographic' as const } : photoWindowRecord?.mode === 'artwork' ? { made: 'artwork' as const } : {}),
             })
-        // Staging, 29 Sep (item 16) — the slide's picture against the cover's, beside the picture check:
-        // the same main subject is a review note. Out of the slide's own budget; unread is no verdict.
-        // Review, round 3 — not on a slide whose STYLE shows no picture: there is none to compare.
-        const coverSubjectCheck: Promise<CarouselPictureSubjectComparison | null> = pictureSubject && pictureSubject.stylePicture !== false && coverAnchorPng && !windowFinish
-          ? (slideLeftMs() >= COVER_SUBJECT_COMPARE_MIN_MS
-            ? compareCarouselPictureSubjects(coverAnchorPng, slidePng, { timeoutMs: Math.min(COVER_SUBJECT_COMPARE_TIMEOUT_MS, slideLeftMs()) })
-            : Promise.resolve({ status: 'unavailable' as const, reason: 'no time left in the slide\'s budget' }))
-          : Promise.resolve(null)
         // Deliberately outside Graphic/{runId}: that namespace has a storage trigger which projects
         // uploads into the legacy selected output. A comparison render must remain isolated.
-        const path = `CarouselVariants/${params.runId}/${variant.id}/slide-${index + 1}.png`
+        const path = `CarouselVariants/${params.runId}/${variant.id}/${fileStem}.png`
         const stamped = await stampLogo(slidePng, manifest, normalized.wordBoxes, { cropPx: cropPxFor(result.model), offsetPx: normalized.geometry.crop_offset_px })
         const uploadStartedAt = Date.now()
         const { error: uploadError } = await params.serviceClient.storage.from('A47').upload(path, stamped.png, {
@@ -3027,8 +3288,13 @@ export async function renderAiReferenceCarouselForRun(params: {
         timing.upload = Date.now() - uploadStartedAt
         if (uploadError) throw new Error(`upload failed: ${uploadError.message}`)
         urls[index] = params.serviceClient.storage.from('A47').getPublicUrl(path).data.publicUrl
+        shippedSlidePngs.set(index, stamped.png)
         const styleMedia = await styleMediaCheck
-        const coverSubject = await coverSubjectCheck
+        // ENG-1358 — the slide ships a photo-style AI picture: the register that shipped is photographic,
+        // and the slide has a picture (its STYLE shows one, and the probe did not read the paint as none).
+        // The review card's note and the caption's "Some images are AI-generated." read this record.
+        const photoStylePicture = shippedRegister === 'photographic' && !windowFinish
+          && pictureSubject?.stylePicture !== false && !probeReadNoPicture(styleMedia.record)
         slideMetadata[index] = {
           position: slide.position,
           status: 'needs_review',
@@ -3041,7 +3307,6 @@ export async function renderAiReferenceCarouselForRun(params: {
             // ENG-889 — what the word check said of the paint that shipped (after its one repaint).
             ...(wordCheck ? paintedWordCheckReasonCodes(wordCheck) : []),
             ...styleMedia.reasonCodes,
-            ...(coverSubject?.status === 'same' ? [ARTWORK_REPEATS_COVER_SUBJECT_CODE] : []),
             ...carouselBrandIsolationReasonCodes(manifest),
             ...stamped.reasonCodes,
             ...contentAssetReviewCodes(slide),
@@ -3073,7 +3338,8 @@ export async function renderAiReferenceCarouselForRun(params: {
           ...(wordCheckRecord ? { word_check: wordCheckRecord } : {}),
           ...(styleMedia.record ? { style_media: styleMedia.record } : {}),
           ...(pictureRepaintRecord ? { picture_repaint: pictureRepaintRecord } : {}),
-          ...(pictureSubject ? { picture_subject: { own: pictureSubject.own, cover_subjects: pictureSubject.cover.subjects, ...(pictureSubject.stylePicture !== undefined ? { style_picture: pictureSubject.stylePicture } : {}), ...(coverSubject ? { cover_check: coverSubject } : {}) } } : {}),
+          ...(photoStylePicture ? { picture_register: 'photographic' } : {}),
+          ...(pictureSubject ? { picture_subject: { own: pictureSubject.own, cover_subjects: pictureSubject.cover.subjects, ...(pictureSubject.stylePicture !== undefined ? { style_picture: pictureSubject.stylePicture } : {}), ...(pictureSubject.avoid ? { avoid: pictureSubject.avoid } : {}), ...(pictureSubject.offCopy ? { off_copy: pictureSubject.offCopy } : {}), ...(pictureSubject.target ? { target: pictureSubject.target } : {}), ...(pictureSubject.siblingTargets?.length ? { sibling_targets: pictureSubject.siblingTargets } : {}) } } : {}),
         }
       } catch (error) {
         // ENG-615 — the image model refused this slide (safety) or failed to render it (timeout,
@@ -3151,6 +3417,220 @@ export async function renderAiReferenceCarouselForRun(params: {
       }
       recordTiming()
     }
+    /**
+     * ENG-1501 (Amna, 20 Oct: "two slides get the same image") — every shipped slide's picture against
+     * every other's, the cover's included, in ONE check after the slides are painted (they paint side by
+     * side, so none can see the others'). In each group of slides showing the same subject the earliest
+     * slide (or one carrying a real photo) keeps its picture; every other slide painted with a picture of
+     * its own is repainted ONCE, told what those slides show, when the deadline leaves a slide's time.
+     * C6 — a slide whose picture has nothing to do with its words takes the same one repaint, told so.
+     * The repaint ships only when it painted (not the template) and is checked again; a repeat still
+     * standing holds an unattended publish for a person (`publish-headless`). Unread is no verdict.
+     */
+    const repaintRepeatedPictures = async (): Promise<void> => {
+      if (aiPictureSlides.size === 0) return
+      const positionOf = (index: number) => context.input.slides[index].position
+      /** The slides whose repaint shipped in place of their first paint. */
+      const kept = new Set<number>()
+      const checkShipped = async (): Promise<CarouselPictureRepeats> => {
+        const timeoutMs = carouselAiSlideBudgetMs({ planBudgetMs: PICTURE_REPEAT_CHECK_TIMEOUT_MS, deadlineAt: params.deadlineAt })
+        if (timeoutMs < PICTURE_REPEAT_CHECK_MIN_MS) return { status: 'unavailable', reason: 'no time left before the deadline' }
+        const shown = [...shippedSlidePngs.entries()]
+          .filter(([index]) => urls[index])
+          .sort(([a], [b]) => a - b)
+          .map(([index, png]) => ({ position: positionOf(index), png }))
+        // ENG-1579 — a photographic slide's new subject is a thing (ENG-1358): the check suggests one.
+        const thingsOnly = [...aiPictureSlides].some((index) => photographicSlides.has(index))
+        return findRepeatedCarouselPictures(shown, { timeoutMs, ...(thingsOnly ? { thingsOnly } : {}) })
+      }
+      /** Per repeated slide, what the slides it repeats show; the keeper of each group is left out. */
+      const repeatedSlides = (check: CarouselPictureRepeats) => {
+        const repeated = new Map<number, Array<{ positions: number[]; subject?: string }>>()
+        if (check.status !== 'checked') return repeated
+        for (const group of check.repeats) {
+          const indexes = group.positions
+            .map((position) => context.input.slides.findIndex((slide) => slide.position === position))
+            .filter((index) => index >= 0)
+          // Only a painted picture of a slide's own is ever flagged: a real photo is never the repeat.
+          const flaggable = (index: number) => index > 0 && aiPictureSlides.has(index)
+          // ENG-1579 (production 6ef34692: slide 8's repaint drew slide 7's papers, and slide 7 — never
+          // repainted — was flagged) — a slide still showing its first paint keeps it over a repaint that
+          // came to look like it: the repaint is the newcomer, and the one repainted again.
+          const keeper = indexes.find((index) => !flaggable(index)) ?? indexes.find((index) => !kept.has(index)) ?? indexes[0]
+          for (const index of indexes) {
+            if (index === keeper || !flaggable(index)) continue
+            const others = group.positions.filter((position) => position !== positionOf(index))
+            repeated.set(index, [...(repeated.get(index) ?? []), { positions: others, ...(group.subject ? { subject: group.subject } : {}) }])
+          }
+        }
+        return repeated
+      }
+      /** ENG-1501 (C6) — the slides whose picture has nothing to do with their words, by index. */
+      const offCopySlides = (check: CarouselPictureRepeats) => new Map(check.status === 'checked'
+        ? check.unrelated.flatMap((entry) => {
+          const index = context.input.slides.findIndex((slide) => slide.position === entry.position)
+          return index > 0 && aiPictureSlides.has(index) ? [[index, { ...(entry.picture ? { picture: entry.picture } : {}) }] as const] : []
+        })
+        : [])
+      const first = await checkShipped()
+      const firstRepeats = repeatedSlides(first)
+      const firstOffCopy = offCopySlides(first)
+      // The cover is the deck's anchor and is never repainted here; nor is a slide carrying a real photo.
+      const toRepaint = Array.from(new Set([...firstRepeats.keys(), ...firstOffCopy.keys()]))
+        .filter((index) => index > 0 && ownPictureSlides.has(index))
+        .sort((a, b) => a - b)
+      const repaintBudgetMs = carouselAiSlideBudgetMs({ planBudgetMs: slidePlan?.budgetMs ?? 0, deadlineAt: params.deadlineAt })
+      const repainted: Array<Record<string, unknown>> = []
+      // Found, but painted without the cover to steer by: there is no subject rule to tell its repaint.
+      for (const index of new Set([...firstRepeats.keys(), ...firstOffCopy.keys()])) {
+        if (!toRepaint.includes(index)) repainted.push({ position: positionOf(index), status: 'skipped', reason: 'not_anchored' })
+      }
+      let final = first
+      /** ENG-1579 — the check after round 1, kept when a round 2 runs (its own check may not). */
+      let afterRound1: CarouselPictureRepeats | null = null
+      // The repaint's time, and the second check's after it.
+      if (toRepaint.length > 0 && repaintBudgetMs < PICTURE_REPEAT_REPAINT_MIN_MS + PICTURE_REPEAT_CHECK_MIN_MS) {
+        repainted.push(...toRepaint.map((index) => ({ position: positionOf(index), status: 'skipped', reason: 'no_time_left', left_ms: repaintBudgetMs })))
+      } else if (toRepaint.length > 0) {
+        const templateBefore = models.has('html')
+        /** One round of repaints, told what `check` found; a repaint not kept leaves the slide as it was. */
+        const repaintRound = async (indexes: number[], check: CarouselPictureRepeats, round: 1 | 2): Promise<void> => {
+          const roundRepeats = repeatedSlides(check)
+          const roundOffCopy = offCopySlides(check)
+          const before = new Map(indexes.map((index) => [index, { url: urls[index], record: slideMetadata[index], png: shippedSlidePngs.get(index) }]))
+          const roundTag = round === 2 ? { round: 2 } : {}
+          // ENG-1579 (production 6ef34692, 23 Oct: six repaints side by side, each told only what not to
+          // draw, all drew documents) — each slide of the round gets its own target up front, unlike every
+          // other slide's picture and every other target, and is told the others' targets.
+          const targets = check.status === 'checked'
+            ? assignRepaintTargets({ positions: indexes.map(positionOf), suggestions: check.instead ?? [], pictures: check.pictures })
+            : new Map<number, string>()
+          for (const index of indexes) {
+            // What every OTHER slide shows (as the check read it): a repaint lands on none of them.
+            const otherPictures = check.status === 'checked' ? check.pictures.filter((picture) => picture.position !== positionOf(index)) : []
+            const target = targets.get(positionOf(index))
+            const siblingTargets = [...targets].filter(([position]) => position !== positionOf(index)).map(([, subject]) => subject)
+            repeatRepaints.set(index, {
+              ...(roundRepeats.has(index) ? { avoid: roundRepeats.get(index) } : {}),
+              ...(roundOffCopy.has(index) ? { offCopy: roundOffCopy.get(index) } : {}),
+              ...(otherPictures.length > 0 ? { otherPictures } : {}),
+              ...(target ? { target } : {}),
+              ...(siblingTargets.length > 0 ? { siblingTargets } : {}),
+            })
+            if (round === 2) secondRepaints.add(index)
+          }
+          await Promise.all(indexes.map(async (index) => {
+            const previous = before.get(index)!
+            await paintSlots.hold()
+            try {
+              // A repaint that waited for a slot is started only with its time still there.
+              const leftMs = carouselAiSlideBudgetMs({ planBudgetMs: slidePlan?.budgetMs ?? 0, deadlineAt: params.deadlineAt })
+              if (leftMs < PICTURE_REPEAT_REPAINT_MIN_MS + PICTURE_REPEAT_CHECK_MIN_MS) {
+                repainted.push({ position: positionOf(index), status: 'skipped', reason: 'no_time_left', left_ms: leftMs, ...roundTag })
+                return
+              }
+              await renderSlide(index)
+            } catch (error) {
+              console.warn('[ai-reference-carousel] repeat repaint failed', { runId: params.runId, position: positionOf(index), round, error: error instanceof Error ? error.message : String(error) })
+            } finally {
+              paintSlots.release()
+            }
+            const record = slideMetadata[index]
+            // Kept only when it painted (not the template) and brings no review problem the first paint did
+            // not have: a repeat is never traded for cut words or a failed word check.
+            const problems = (value: Record<string, unknown> | undefined) => new Set((Array.isArray(value?.reason_codes) ? value.reason_codes as string[] : []).filter((code) => REPEAT_REPAINT_PROBLEM_CODES.has(code)))
+            const firstProblems = problems(previous.record)
+            const painted = Boolean(urls[index]) && urls[index] !== previous.url && record?.status === 'needs_review' && record.model !== 'html'
+              && [...problems(record)].every((code) => firstProblems.has(code))
+            const ownBackground = (metric: { position: number; backgroundUrl: string }) => metric.position !== positionOf(index) || metric.backgroundUrl.includes(`/slide-${index + 1}${repeatSuffix(index)}-bg.png`) === painted
+            fallbackLayoutMetrics.splice(0, fallbackLayoutMetrics.length, ...fallbackLayoutMetrics.filter(ownBackground))
+            const target = repeatRepaints.get(index)?.target
+            if (painted) {
+              kept.add(index)
+              repainted.push({ position: positionOf(index), status: 'kept', ...(target ? { target } : {}), ...roundTag })
+              return
+            }
+            const reason = record?.model === 'html' ? 'template' : urls[index] !== previous.url && record?.status === 'needs_review' ? 'new_problem' : 'not_painted'
+            urls[index] = previous.url
+            slideMetadata[index] = previous.record
+            if (previous.png) shippedSlidePngs.set(index, previous.png)
+            repainted.push({ position: positionOf(index), status: 'not_kept', reason, ...(target ? { target } : {}), ...roundTag })
+          }))
+        }
+        /**
+         * ENG-1579 — a repaint is "kept" only as far as the check after its round says: one the check
+         * still finds repeating a slide shipped, but is no fix, and says which slides it repeats and
+         * whether it landed on a subject it was never told about (a NEW repeat it made). One the check
+         * could not read is `unverified`: shipped, with no verdict either way.
+         */
+        const settleRound = (check: CarouselPictureRepeats, round: 1 | 2) => {
+          const still = repeatedSlides(check)
+          for (const entry of repainted) {
+            if (entry.status !== 'kept' || (entry.round ?? 1) !== round) continue
+            if (check.status !== 'checked') {
+              entry.status = 'unverified'
+              continue
+            }
+            const index = context.input.slides.findIndex((slide) => slide.position === entry.position)
+            const repeats = still.get(index)
+            if (!repeats) continue
+            const positions = [...new Set(repeats.flatMap((repeat) => repeat.positions))].sort((a, b) => a - b)
+            const toldAbout = new Set((repeatRepaints.get(index)?.avoid ?? []).flatMap((repeat) => repeat.positions))
+            entry.status = 'still_repeats'
+            entry.repeats = positions
+            if (positions.some((position) => !toldAbout.has(position))) entry.new_repeat = true
+          }
+        }
+        await repaintRound(toRepaint, first, 1)
+        final = await checkShipped()
+        settleRound(final, 1)
+        // ENG-1579 (production, 22 Oct: 2 of 3 repaints drew another slide's subject) — a kept repaint that
+        // STILL repeats gets one more, told what the deck shows now (the other repaints included). Never a third.
+        const again = final.status === 'checked' ? [...repeatedSlides(final).keys()].filter((index) => kept.has(index)).sort((a, b) => a - b) : []
+        if (again.length > 0) {
+          const againLeftMs = carouselAiSlideBudgetMs({ planBudgetMs: slidePlan?.budgetMs ?? 0, deadlineAt: params.deadlineAt })
+          if (againLeftMs < PICTURE_REPEAT_REPAINT_MIN_MS + PICTURE_REPEAT_CHECK_MIN_MS) {
+            repainted.push(...again.map((index) => ({ position: positionOf(index), status: 'skipped', reason: 'no_time_left', left_ms: againLeftMs, round: 2 })))
+          } else {
+            afterRound1 = final
+            await repaintRound(again, final, 2)
+            final = await checkShipped()
+            settleRound(final, 2)
+          }
+        }
+        // A template repaint that was not kept leaves no template slide behind: no `html_fallback` hold.
+        if (!templateBefore && !toRepaint.some((index) => slideMetadata[index]?.model === 'html')) models.delete('html')
+      }
+      // Whatever still repeats is flagged on the slide (the cover's subject, or another slide's), and so
+      // is a picture still off its words (a review note, not a hold: "fits loosely" is a judgement).
+      const flag = (index: number, code: string, extra: Record<string, unknown>) => {
+        const record = slideMetadata[index]
+        if (!record) return
+        const codes = Array.isArray(record.reason_codes) ? record.reason_codes as string[] : []
+        slideMetadata[index] = { ...record, reason_codes: Array.from(new Set([...codes, code])), ...extra }
+      }
+      // A second check that could not run is no all-clear: what the first found stands on every slide
+      // whose repaint did not ship.
+      const unchanged = <T,>(found: Map<number, T>) => new Map([...found].filter(([index]) => !kept.has(index)))
+      // ENG-1579 (review) — a round-2 check that could not run is no all-clear either: the round-1 check
+      // stands (its repeats were confirmed; a round-2 repaint that shipped has no newer verdict).
+      const verdict = final.status === 'checked' ? final : afterRound1?.status === 'checked' ? afterRound1 : null
+      const finalRepeats = verdict ? repeatedSlides(verdict) : unchanged(firstRepeats)
+      const finalOffCopy = verdict ? offCopySlides(verdict) : unchanged(firstOffCopy)
+      for (const [index, repeats] of finalRepeats) {
+        flag(index, repeats.some((repeat) => repeat.positions.includes(positionOf(0))) ? ARTWORK_REPEATS_COVER_SUBJECT_CODE : ARTWORK_REPEATS_OTHER_SLIDE_CODE, { picture_repeats: repeats })
+      }
+      for (const [index, offCopy] of finalOffCopy) flag(index, ARTWORK_OFF_COPY_CODE, { picture_off_copy: offCopy })
+      const checkRecord = (check: CarouselPictureRepeats) => check.status === 'checked'
+        ? { status: 'checked', repeats: check.repeats, ...(check.unrelated.length > 0 ? { unrelated: check.unrelated } : {}), ...(check.pictures.length > 0 ? { pictures: check.pictures } : {}) }
+        : check
+      pictureRepeatsRecord = {
+        first: checkRecord(first),
+        ...(repainted.length > 0 ? { repainted: repainted.sort((a, b) => Number(a.position) - Number(b.position)) } : {}),
+        ...(afterRound1 ? { after_round_1: checkRecord(afterRound1) } : {}),
+        ...(final !== first ? { final: checkRecord(final) } : {}),
+      }
+    }
     paintingStartedAt = Date.now()
     const allIndexes = repaintIndexes ?? context.input.slides.map((_, index) => index)
     // One queue for every worker. With the anchor the cover is not in it: its own worker paints it
@@ -3211,6 +3691,12 @@ export async function renderAiReferenceCarouselForRun(params: {
         deckAnchor = { enabled: true, used: anchoredSlides > 0, anchored_slides: anchoredSlides, kept_cover: { variant_id: repaintSource!.anchorVariantId! } }
       }
     }
+    // A review step never costs the render: a check that breaks leaves the slides as painted, and says so.
+    await repaintRepeatedPictures().catch((error: unknown) => {
+      const message = error instanceof Error ? error.message.slice(0, 200) : String(error)
+      console.warn('[ai-reference-carousel] picture repeat check failed', { runId: params.runId, error: message })
+      pictureRepeatsRecord = { ...(pictureRepeatsRecord ?? {}), error: message }
+    })
     paintingMs = Date.now() - paintingStartedAt
     await paintProgress.close()
   } catch (error) {
@@ -3367,6 +3853,8 @@ export async function renderAiReferenceCarouselForRun(params: {
             personWithoutSource: slidePositionsWith(slideMetadata, PAINTED_PERSON_WITHOUT_SOURCE_CODE),
             artworkReadsAsPhoto: slidePositionsWith(slideMetadata, PAINTED_ARTWORK_READS_AS_PHOTO_CODE),
             repeatsCoverSubject: slidePositionsWith(slideMetadata, ARTWORK_REPEATS_COVER_SUBJECT_CODE),
+            repeatsOtherSlide: slidePositionsWith(slideMetadata, ARTWORK_REPEATS_OTHER_SLIDE_CODE),
+            offCopy: slidePositionsWith(slideMetadata, ARTWORK_OFF_COPY_CODE),
             windowShort: slidePositionsWith(slideMetadata, PHOTO_WINDOW_CODES.short),
             photorealTextOnly: slidePositionsWith(slideMetadata, PAINTED_PHOTOREAL_TEXT_ONLY_CODE),
             photorealPeopleOrSigns: slidePositionsWith(slideMetadata, PAINTED_PHOTOREAL_PEOPLE_OR_SIGNS_CODE),
@@ -3450,6 +3938,8 @@ export async function renderAiReferenceCarouselForRun(params: {
         : AUTO_GRAPHIC_LADDER,
       concurrency: CAROUSEL_AI_PAINT_CONCURRENCY,
       per_slide_budget_ms: plannedSlides.budgetMs,
+      // ENG-1501 — the deck's repeat check: what it found, what was repainted, and what it found after.
+      ...(pictureRepeatsRecord ? { picture_repeats: pictureRepeatsRecord } : {}),
       // ENG-616 — `provider_ladder` above is the ladder each slide was given, in order: the
       // requested model and, when the window had room for one, its availability fallback;
       // `fell_back_from` on a slide says whether that rung was reached. `provider_window_ms` is the

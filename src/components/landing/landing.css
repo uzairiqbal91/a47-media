@@ -3,21 +3,21 @@
    nothing leaks into the app. Decisions are logged in ~/A47/04_Design/Landing-Design-Decisions.md:
    read it before changing anything here. */
 .landing-r5 {
-  --bg: #F7F8F9;          /* official background */
-  --ink: #242424;         /* official text */
-  --accent: #973126;      /* official coral (brand book "Rust") — the only accent */
-  --surface: #FFFFFF;
-  --fill: #EEF0F2;        /* neutral panels behind mocks */
-  --muted: #5F6368;       /* secondary text, 5.9:1 on --bg */
-  --soft: #8A8F96;        /* placeholders only */
-  --rule: #E2E5E9;
-  --rule-strong: #CDD1D6;
-  --accent-wash: rgba(151, 49, 38, .08);
-  --ink-deep: #1C1C1C;    /* ink, one step darker: the ground of the dark bands and the footer */
-  --accent-hi: #D9735F;   /* rust for TEXT on a dark band: 5.3:1 on --ink-deep, where #973126 is 2.3:1 (v40) */
+  /* Colours and --ease-out come from src/styles/tokens.css (tokens/a47.tokens.json, ENG-1459). */
+  --bg: var(--color-paper);          /* official background */
+  --ink: var(--color-charcoal);      /* official text */
+  --accent: var(--color-rust);       /* brand book "Rust": the only accent */
+  --surface: var(--color-white);
+  --fill: var(--color-field);        /* neutral panels behind mocks */
+  --muted: var(--color-muted);       /* secondary text, 5.9:1 on --bg */
+  --soft: var(--color-soft);         /* placeholders only */
+  --rule: var(--color-rule);
+  --rule-strong: var(--color-rule-strong);
+  --accent-wash: rgb(var(--color-rust-rgb) / .08);
+  --ink-deep: var(--color-charcoal-deep); /* ink, one step darker: the ground of the dark bands and the footer */
+  --accent-hi: var(--color-rust-light);   /* rust for TEXT on a dark band: 5.3:1 on --ink-deep, where #973126 is 2.3:1 (v40) */
   --serif: var(--font-fraunces), Georgia, serif;
   --sans: var(--font-inter), ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
-  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --cw: 148px;
   --ch: 263px;
   color-scheme: light;
@@ -192,9 +192,9 @@
    re-themes itself. Rust stays the button colour; rust TEXT uses --accent-hi. Hard edges,
    no gradients between bands. */
 .landing-r5 .band-dark {
-  --bg: var(--ink-deep); --ink: #F7F8F9; --muted: rgba(247, 248, 249, .68);
-  --rule: rgba(247, 248, 249, .14); --rule-strong: rgba(247, 248, 249, .4); /* .4: control outlines hold 3.6:1 */
-  --surface: #242424; --fill: #2A2A2A;
+  --bg: var(--ink-deep); --ink: var(--color-paper); --muted: rgb(var(--color-paper-rgb) / .68);
+  --rule: rgb(var(--color-paper-rgb) / .14); --rule-strong: rgb(var(--color-paper-rgb) / .4); /* .4: control outlines hold 3.6:1 */
+  --surface: var(--color-charcoal); --fill: #2A2A2A;
   background: var(--bg); color: var(--ink);
 }
 .landing-r5 .band-dark .eyebrow { color: var(--accent-hi); }           /* rust text on dark: #973126 is only 2.3:1 here */
@@ -256,23 +256,9 @@
 .landing-r5 .vc-sound .au-row { padding: 14px 0; }
 .landing-r5 .vc-sound .st-cap { min-height: 0; margin-top: 14px; }
 .landing-r5 .vc-sound .st-prompt { -webkit-line-clamp: 4; } /* the voices' shared script, shown whole */
-/* Audio (Fish's Figma frame 64:673): the makers in one quiet row under the lede; Voiceover is a portrait per
+/* Audio (Fish's Figma frame 64:673): Voiceover is a portrait per
    voice; Sound is two MusicCards (components/ui/music-card, after 21st.dev's card-6) with the rust button.
    Both demos close on a hairline, so the two cards end on the same line above their points. */
-.landing-r5 .au-makers { display: grid; justify-items: start; gap: 10px; margin-top: 14px; }
-.landing-r5 .vc-head .sec-head p.au-made { font-size: 14px; }
-.landing-r5 .au-logos { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 12px 32px; color: var(--ink); }
-.landing-r5 .au-logo { display: inline-flex; align-items: center; gap: 7px; height: 30px; font: 600 21px/1 var(--sans); letter-spacing: -.02em; white-space: nowrap; }
-.landing-r5 .au-logo img { display: block; width: auto; height: 25px; }
-.landing-r5 .au-logo img[alt="ILMU"] { height: 29px; }
-.landing-r5 .au-ver { padding: 3px 5px 2px; border-radius: 4px; background: var(--ink); color: var(--bg); font-size: 16px; letter-spacing: 0; }
-@media (max-width: 600px) {
-  .landing-r5 .au-logos { gap: 10px 24px; }
-  .landing-r5 .au-logo { height: 24px; font-size: 17px; }
-  .landing-r5 .au-logo img { height: 20px; }
-  .landing-r5 .au-logo img[alt="ILMU"] { height: 23px; }
-  .landing-r5 .au-ver { font-size: 13px; }
-}
 .landing-r5 .vc-sound { container-type: inline-size; }
 .landing-r5 :is(.vo-list, .sn-list) { list-style: none; margin: 0; padding: 4px 0 28px; border-bottom: 1px solid var(--rule); }
 .landing-r5 .vo-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
@@ -495,22 +481,7 @@
 .landing-r5 .mc-copy .mc-cta { margin-top: 6px; }
 .landing-r5 .mc-cta svg { width: 15px; height: 15px; }
 
-/* build-mc-art.py writes the pieces into the MC-ART block, placed in percentages of this box,
-   which has the reference's shape, so the whole scene scales as one piece. */
-.landing-r5 .mc-art { position: relative; container-type: inline-size; aspect-ratio: 1566 / 808; width: 100%; }
-.landing-r5 .mc-art > * { position: absolute; }
-.landing-r5 .mc-p { height: auto; max-width: none; user-select: none; }
-/* The lines the cut-outs don't carry: a hairline across the sun, the first post's tick down to
-   the timeline, and the cable looping round the joystick. Drawn in the reference's own pixels,
-   in the cut-outs' own ink, between the blocks and the arm. */
-.landing-r5 .mc-wire { inset: 0; width: 100%; height: 100%; z-index: 35; overflow: visible; }
-.landing-r5 .mc-wire path { fill: none; stroke: #140A05; stroke-width: 3; stroke-linecap: round; }
-.landing-r5 .mc-wire .hair { stroke-width: 1.4; }
-.landing-r5 .mc-wire circle { fill: #F5EDE0; stroke: #140A05; stroke-width: 2.6; }
-/* The approve step, set on Fish's red block. On a phone-sized scene it's too small to read,
-   so it goes and the lede carries it. */
-.landing-r5 .mc-say { display: grid; place-items: center; z-index: 120; color: #fff; font: 600 1.3cqw/1 var(--sans); letter-spacing: .1em; text-transform: uppercase; white-space: nowrap; }
-@container (max-width: 560px) { .landing-r5 .mc-say { display: none; } }
+/* The collage (.mc-art) lives in mc-art.css. The landing is its only user. */
 
 /* ── FAQ ─────────────────────────────────────────────────────────── */
 .landing-r5 .faq-grid { display: grid; grid-template-columns: minmax(0, .7fr) minmax(0, 2fr); gap: clamp(24px, 4vw, 56px); }
@@ -551,22 +522,15 @@
 .landing-r5 .col ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
 /* .72, not .62: the ground moves now, so the text has to sit on top of it (v35). Worst case 5.1:1 over the clip's brightest frame. */
 .landing-r5 .col a { color: rgba(247, 248, 249, .72); text-decoration: none; font-size: 14px; transition: color .15s ease; }
-/* The strip that carries the one thing the footer still does. The prototype's credit line ("Every example on this
-   page was made with A47") is gone: the team's clips aren't traced to A47 yet, and Café rush credits no model. So
-   the newsletter keeps its place on the right, under the link columns. */
+/* The rule under the link columns. The prototype's credit line is gone (the team's clips aren't traced to A47
+   yet), and so is the newsletter signup (Fish, 19 Oct). The strip stays empty: the rule and the room for the
+   ghost wordmark. */
 .landing-r5 .foot-base { display: flex; flex-wrap: wrap; align-items: start; justify-content: flex-end; gap: 18px 40px;
              margin-top: clamp(40px, 4.6vw, 60px); padding-top: 20px; padding-bottom: clamp(96px, 12vw, 168px);
              border-top: 1px solid rgba(247, 248, 249, .2); }
-.landing-r5 .news { display: grid; gap: 10px; justify-items: end; }
-.landing-r5 .news-label { font-size: 13px; color: rgba(247, 248, 249, .72); }
-.landing-r5 .news form { display: flex; align-items: center; gap: 8px; }
-.landing-r5 .news input { width: 210px; height: 36px; border: 1px solid rgba(247, 248, 249, .3); border-radius: 6px; background: rgba(28, 28, 28, .45); color: var(--bg); outline: none; font-size: 14px; padding: 0 14px; transition: border-color .15s ease; }
-.landing-r5 .news input::placeholder { color: rgba(247, 248, 249, .62); }
-.landing-r5 .news input:focus { border-color: rgba(247, 248, 249, .6); }
 .landing-r5 .foot :focus-visible { outline-color: var(--bg); }
 @media (hover: hover) and (pointer: fine) {
   .landing-r5 .col a:hover, .landing-r5 .social a:hover { color: var(--bg); }
-  .landing-r5 .foot .pill:hover { background: var(--bg); border-color: var(--bg); color: var(--ink); }
 }
 
 /* ── Dialogs: fade + slight scale in, instant out ────────────────── */
@@ -654,10 +618,6 @@
   .landing-r5 .qs { grid-template-columns: 1fr; }
   .landing-r5 .foot-grid { grid-template-columns: 1fr 1fr; gap: 34px 24px; }
   .landing-r5 .foot-ghost { left: -10%; right: -10%; transform: translateY(18%); }
-  .landing-r5 .foot-base { flex-direction: column; align-items: stretch; }
-  .landing-r5 .news { justify-items: start; }
-  .landing-r5 .news form { width: 100%; }
-  .landing-r5 .news input { flex: 1; width: auto; min-width: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
   /* The app's global reduced-motion rule gives every element a 0.01ms transition, which holds the flat
@@ -671,3 +631,23 @@
   .landing-r5 .vc-toggle { display: none !important; } /* posters only: nothing moves, nothing to pause */
   .landing-r5 .foot-vid { opacity: .5 !important; } /* the poster frame stays, nothing moves */
 }
+
+/* Runs on (Fish, 20 Oct): the pricing page's moving "Runs on" strip, on the light page. Same layout, sizes, gaps and
+   speed as .pricing .runs; the files are painted one grey (they arrive dark, white or in colour). */
+.landing-r5 .runs { display: flex; align-items: center; gap: 32px; padding-block: 28px 36px; }
+.landing-r5 .runs p { flex: none; margin: 0; font: 500 14px/1 var(--sans); color: var(--muted); }
+.landing-r5 .runs .vp { flex: 1; min-width: 0; overflow: hidden; }
+/* The trailing 56px makes half the track exactly one set plus its gaps, so the -50% loop has no seam jump. */
+.landing-r5 .runs .lt { display: flex; align-items: center; gap: 56px; width: max-content; padding-right: 56px; animation: landing-runs 30s linear infinite; }
+.landing-r5 .runs .dup { display: contents; }
+.landing-r5 .runs img { display: block; height: 22px; width: auto; filter: brightness(0) opacity(.5); transition: filter .15s ease; }
+.landing-r5 .runs img.mm { height: 28px; }
+.landing-r5 .runs img.sd { height: 17px; }
+.landing-r5 .runs img.oa { height: 18px; }
+.landing-r5 .runs img.gg { height: 20px; }
+.landing-r5 .runs img.il { height: 24px; }
+.landing-r5 .runs .lk { display: inline-flex; align-items: center; gap: 8px; flex: none; color: color-mix(in srgb, var(--ink) 50%, transparent); font: 600 19px/1 var(--sans); letter-spacing: -0.015em; white-space: nowrap; transition: color .15s ease; }
+@media (hover: hover) and (pointer: fine) { .landing-r5 .runs img:hover, .landing-r5 .runs .lk:hover img { filter: brightness(0) opacity(.85); } .landing-r5 .runs .lk:hover { color: color-mix(in srgb, var(--ink) 85%, transparent); } }
+@keyframes landing-runs { to { transform: translateX(-50%); } }
+@media (prefers-reduced-motion: reduce) { .landing-r5 .runs .lt { animation: none; flex-wrap: wrap; gap: 24px 40px; width: auto; padding-right: 0; } .landing-r5 .runs .dup { display: none; } }
+@media (max-width: 520px) { .landing-r5 .runs { flex-direction: column; align-items: flex-start; gap: 16px; } .landing-r5 .runs .vp { width: 100%; } }

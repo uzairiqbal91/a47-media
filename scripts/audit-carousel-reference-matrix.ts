@@ -127,7 +127,7 @@ async function main() {
     runId: `audit-${isolation.frozenFingerprint}`,
     contentOutputId: `audit-${isolation.frozenFingerprint}`,
     width: 1080,
-    height: 1350,
+    height: 1440,
     theme,
     styleProfile: DEFAULT_CAROUSEL_STYLE_PROFILE,
     slides: probeSlides,

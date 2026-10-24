@@ -44,7 +44,13 @@ export function InstagramPreview({
   title,
   faded,
 }: InstagramPreviewProps) {
+  const pictureKey = images.join('\n')
   const [index, setIndex] = useState(0)
+  const [pictureKeySeen, setPictureKeySeen] = useState(pictureKey)
+  if (pictureKey !== pictureKeySeen) {
+    setPictureKeySeen(pictureKey)
+    setIndex(0)
+  }
   const count = images.length
   const current = Math.min(index, Math.max(count - 1, 0))
   const isCarousel = count > 1
@@ -83,7 +89,8 @@ export function InstagramPreview({
       <img
         src={images[current]}
         alt={isCarousel ? `Slide ${current + 1} of ${count}: ${title}` : title}
-        className="block size-full object-cover"
+        // ENG-1591 — contain: an older 4:5 slide in a 3:4 frame shows whole, never cropped.
+        className="block size-full object-contain"
       />
     )
   }

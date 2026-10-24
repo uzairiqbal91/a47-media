@@ -1,4 +1,5 @@
 import type { Metadata } from 'next'
+import { SITE_OG_IMAGE } from '@/lib/seo/site'
 import { MissionControlDemo } from '@/components/mission-control-demo/MissionControlDemo'
 
 const title = 'Mission Control preview: A47 Media'
@@ -14,7 +15,7 @@ export const metadata: Metadata = {
   description,
   alternates: { canonical: '/mission-control/demo' },
   robots: { index: false, follow: false },
-  openGraph: { title, description, type: 'website', locale: 'en_US', siteName: 'A47 Media' },
+  openGraph: { title, description, type: 'website', locale: 'en_US', siteName: 'A47 Media', images: [SITE_OG_IMAGE] },
 }
 
 export default function MissionControlPreviewPage() {

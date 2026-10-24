@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
+import { plainReasonOrNull } from '@/lib/editorial/plain-reason'
 import {
   carouselQaHasHardBlocker,
   carouselRequiresQaEvidence,
@@ -256,7 +257,8 @@ async function settleOne(
       FAILURE_REASONS.outputMissing,
       task.status_reason || (sites
         ? `the source link could not be read (${sites}), so nothing was made from it`
-        : 'the run finished without producing a piece'),
+        // ENG-1580 — the run's own reason when it stopped on purpose (`output.stopReason`).
+        : taskStopReason(task) ?? 'the run finished without producing a piece'),
     )
     // ENG-1131 — a pick that died on an unreadable source gets a backup waiting for Approve.
     if (outcome === 'failed') await replaceUnreadablePick(ctx, entry, task.id, unreadable ?? undefined)
@@ -673,6 +675,13 @@ async function describeRenderShortfall(
     return `slide ${Number.isFinite(position) ? position : '?'} ${label}`
   })
   return `${head} — ${reasons.join('; ')}`
+}
+
+/** ENG-1580 — why a run that made nothing stopped, in its own words (`output.stopReason`), plain; or null. */
+export function taskStopReason(task: Pick<AgentTaskProbe, 'output'>): string | null {
+  const output = task.output
+  const reason = output && typeof output === 'object' ? (output as { stopReason?: unknown }).stopReason : null
+  return typeof reason === 'string' ? plainReasonOrNull(reason) : null
 }
 
 /** ENG-991 — the run ended because its strict window had nothing new (`output.nothingNew`). */

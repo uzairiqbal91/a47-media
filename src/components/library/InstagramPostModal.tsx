@@ -207,7 +207,7 @@ export function InstagramPostModal({
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent className="theme-creator sm:max-w-lg">
+      <DialogContent kind="form" className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle className="font-display text-xl font-bold flex items-center gap-2">
             <Instagram className="h-5 w-5 text-[#E4405F]" />
@@ -272,7 +272,7 @@ export function InstagramPostModal({
                 <SelectTrigger>
                   <SelectValue placeholder={loadingAccounts ? 'Loading...' : accounts.length ? 'Select account' : 'No accounts found'} />
                 </SelectTrigger>
-                <SelectContent>
+                <SelectContent className="theme-creator">
                   {accounts.map(a => (
                     <SelectItem key={a.instagram_account_id} value={a.instagram_account_id}>
                       {a.page_name}

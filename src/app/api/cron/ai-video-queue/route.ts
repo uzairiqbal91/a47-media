@@ -90,9 +90,16 @@ export async function GET(request: NextRequest) {
   const customerHiggsfield = hasCustomerHiggsfield
     ? await pollHiggsfieldCustomerVideos(client)
     : { checked: 0, completed: 0, failed: 0 }
-  const showcase = showcaseDue
-    ? await advanceShowcaseRecreations(client)
-    : { published: 0, failed: 0, preview: 0, held: 0 }
+  // A showcase failure must not stop the customer settle below (ENG-1520). The logo burn is not
+  // here at all: it runs on its own schedule in /api/internal/showcase-logo.
+  let showcase = { published: 0, failed: 0, preview: 0, held: 0 }
+  if (showcaseDue) {
+    try {
+      showcase = await advanceShowcaseRecreations(client)
+    } catch (error) {
+      console.error('[ai-video-queue] showcase step failed:', error)
+    }
+  }
   // Submits that got no answer (ENG-1335): adopt the provider's job, refund once it provably
   // doesn't exist, or alert ops. Never resends, never refunds on a timer.
   const indeterminate = hasIndeterminate

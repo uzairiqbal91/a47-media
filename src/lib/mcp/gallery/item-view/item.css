@@ -12,13 +12,19 @@
 
 html, body {
   margin: 0;
+  height: 100%;
   background: var(--item-bg);
   color: var(--item-fg);
   font: 14px/1.4 var(--item-font);
 }
 
 body { overflow: hidden; }
-#root { padding: 12px; }
+#root {
+  height: 100%;
+  overflow: auto;
+  box-sizing: border-box;
+  padding: 12px;
+}
 
 .stage {
   min-height: 180px;
@@ -34,7 +40,7 @@ body { overflow: hidden; }
   height: 420px;
   object-fit: contain;
   display: block;
-  background: #111;
+  background: var(--item-card);
 }
 .stage audio { width: 100%; display: block; padding: 24px 12px; box-sizing: border-box; background: var(--item-card); }
 
@@ -51,4 +57,9 @@ button {
   background: var(--item-card);
   color: var(--item-fg);
   cursor: pointer;
+}
+
+button:focus-visible {
+  outline: 2px solid var(--item-fg);
+  outline-offset: 2px;
 }

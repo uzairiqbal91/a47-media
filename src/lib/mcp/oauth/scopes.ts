@@ -5,9 +5,15 @@ import { MCP_OAUTH_OFFLINE_SCOPE, MCP_OAUTH_SCOPES } from '@/lib/mcp/oauth/const
 export const MCP_OAUTH_REQUESTED_SCOPE = MCP_OAUTH_SCOPES.join(' ')
 
 /** Consent checkbox. On by default only when the client asked for write. */
-export const MCP_CONSENT_CREATE_LABEL = 'View and create media (uses credits)'
+export const MCP_CONSENT_CREATE_LABEL = 'View and create media (uses usage)'
 
-const SPEND_TOOL_NAMES = new Set(['start_image', 'start_video', 'start_sound_scene'])
+const SPEND_TOOL_NAMES = new Set([
+  'start_image',
+  'start_video',
+  'start_speech',
+  'start_sound_scene',
+  'cancel_generation',
+])
 
 export function scopeQueryValue(params: URLSearchParams): string | null {
   const joined = params.getAll('scope').join(' ').trim()

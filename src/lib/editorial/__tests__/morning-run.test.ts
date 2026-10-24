@@ -6,6 +6,7 @@ import type { MorningPack } from '../morning-pack'
 import { morningWillRetry, runMorningPlan } from '../morning-run'
 import { MORNING_MODEL, MORNING_SYSTEM_PROMPT, MORNING_USER_PROMPT_MAX_CHARS } from '../morning-prompt'
 import { FakeSupabase, fakeClient } from './fake-supabase'
+import { currentCostAttribution } from '@/lib/ai/cost-attribution-context'
 
 // ENG-1032 — the reels table write is the one store call replaced here (the fake has no upsert).
 // ENG-1171 — the morning only STARTS the video hunt; the hunt has its own tests (video-hunt.test.ts).
@@ -228,6 +229,23 @@ describe('runMorningPlan — the happy path', () => {
     expect(run.summary).toMatchObject({ outcome: 'proposed', picks: 1, backups: 1 })
     // ENG-1375 — a prompt under the size budget is sent whole, and nothing is recorded as cut.
     expect(run.summary).not.toHaveProperty('prompt_trim')
+  })
+
+  it('ENG-1609 — every vendor call of the morning runs inside its run\'s cost attribution', async () => {
+    const seen: unknown[] = []
+    await runMorningPlan(fakeClient(db), {
+      routine: routine(),
+      now: NOW,
+      deps: {
+        assemblePack: async () => { seen.push(currentCostAttribution()); return pack() },
+        callModel: async () => { seen.push(currentCostAttribution()); return GOOD_RESPONSE },
+      },
+    })
+
+    const run = db.rows('editorial_routine_runs')[0]
+    expect(seen).toHaveLength(2)
+    for (const attribution of seen) expect(attribution).toEqual({ workspaceId: WS, publisherId: OWNER, runId: run.id })
+    expect(currentCostAttribution()).toBeNull()
   })
 
   it('ENG-1375 — an over-budget prompt is trimmed before the call, and the run summary says by how much', async () => {

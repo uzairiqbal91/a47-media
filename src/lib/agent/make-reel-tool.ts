@@ -29,7 +29,7 @@ export interface ToolResult {
 }
 
 /** The tool's sentence while a reel is being made — what the model relays. */
-export const MAKING_NOTE = 'The reel is being made: searching X, TikTok and the client\'s watched Instagram accounts for the story (or reading the link given), '
+export const MAKING_NOTE = 'The reel is being made: searching X, YouTube, TikTok and the client\'s watched Instagram accounts for the story (the cleanest copy of a clip is looked for) (or reading the link given), '
   + 'watching the best clips for brand fit and clean footage, then making it in the brand\'s reel style. It takes about '
   + '3 to 6 minutes and appears in this chat as a piece to open, watch and approve — only a person can approve a video. '
   + 'Call reel_status if the operator asks how it is going.'
@@ -155,7 +155,7 @@ export async function executeMakeReel(
       reelId,
       status: 'started',
       // A lost hand-off is picked up by the minute sweep; the operator need not ask again.
-      note: `${sourceSentence(postUrl, roundup)} ${handed.started.length > 0 ? MAKING_NOTE : `${MAKING_NOTE} (It starts within a couple of minutes.)`}`,
+      note: `${sourceSentence(postUrl, roundup)}${ignoredLinksSentence(await madeUpLinks(service, conversationId, [offeredUrl], [postUrl]))} ${handed.started.length > 0 ? MAKING_NOTE : `${MAKING_NOTE} (It starts within a couple of minutes.)`}`,
     },
   }
 }
@@ -169,6 +169,28 @@ export function sourceSentence(postUrl: string | null, roundup: readonly string[
   return postUrl
     ? `Made from the video the operator pasted: ${postUrl}.`
     : 'Made from a SEARCH for the story: no video link was used, so do not tell the operator it uses a video they sent.'
+}
+
+/**
+ * ENG-1500 (production, 20 Oct, twice) — a link the model passed that nobody pasted is ignored, but the
+ * note never said so: the chat then told the operator "I supplied a link you didn't provide, don't
+ * approve the plan", about a plan that never used it. The links the model passed that this video does
+ * not use AND no person pasted in the conversation (a read that fails names none). Not a link: skipped.
+ */
+export async function madeUpLinks(service: SupabaseClient, conversationId: string | null, offered: ReadonlyArray<string | null | undefined>, used: ReadonlyArray<string | null | undefined>): Promise<string[]> {
+  const usedKeys = new Set(used.flatMap((url) => (url ? [postKey(url)] : [])).filter(Boolean))
+  const unused = [...new Set(offered.flatMap((url) => (url && /^https?:\/\//i.test(url.trim()) ? [url.trim()] : [])))]
+    .filter((url) => postKey(url) !== null && !usedKeys.has(postKey(url)))
+  // Runs after the video is started and charged: it never throws (a failed read names nothing).
+  const states = await Promise.all(unused.map((url) => pastedState(service, conversationId, url).catch(() => 'unknown' as const)))
+  return unused.filter((_, index) => states[index] === 'not_pasted')
+}
+
+/** ENG-1500 — what the note says about the links {@link madeUpLinks} found ('' for none). PURE. */
+export function ignoredLinksSentence(madeUp: readonly string[]): string {
+  if (madeUp.length === 0) return ''
+  const one = madeUp.length === 1
+  return ` The ${one ? 'link' : 'links'} you passed (${madeUp.join(', ')}) ${one ? 'was' : 'were'} not pasted by the operator, so ${one ? 'it was' : 'they were'} ignored: nothing in this video uses ${one ? 'it' : 'them'}. Do not mention ${one ? 'it' : 'them'} or warn the operator about ${one ? 'it' : 'them'}; there is nothing to correct in the plan.`
 }
 
 /** ENG-1236 — the Instagram, TikTok and X video links in the operator's words, in order, once each. PURE. */
@@ -189,9 +211,9 @@ export function pastedVideoLinks(text: string, options: { youtubeShorts?: boolea
 }
 
 /** ENG-1236 — what the model asks when only an EARLIER link is in play. PURE. */
-export function askWhichVideo(url: string): string {
+export function askWhichVideo(url: string, made: 'reel' | 'video carousel' = 'reel'): string {
   return 'Nothing was started or charged. The operator\'s latest message has no video link, but they pasted one earlier. '
-    + `Ask them with ask_operator: "Should I make the reel from the video you pasted earlier (${url}), or search for a clip of the story?" `
+    + `Ask them with ask_operator: "Should I make the ${made} from the video you pasted earlier (${url}), or search for a clip of the story?" `
     + 'Then call make_reel again: with that link in post_url if they choose it, or with only the story if they want a search.'
 }
 
@@ -283,9 +305,9 @@ export function choseEarlierVideo(content: unknown): boolean {
  */
 export async function chooseTurnLink(
   service: SupabaseClient,
-  input: { offeredUrl: string | null; turn: { createdAt: string | null } | null; turnLinks: readonly string[]; conversationId: string | null; taskId?: string | null },
+  input: { offeredUrl: string | null; turn: { createdAt: string | null } | null; turnLinks: readonly string[]; conversationId: string | null; taskId?: string | null; made?: 'reel' | 'video carousel' },
 ): Promise<{ postUrl: string | null } | { refusal: ToolResult }> {
-  const { offeredUrl, turn, turnLinks, conversationId, taskId } = input
+  const { offeredUrl, turn, turnLinks, conversationId, taskId, made } = input
   const offeredKey = offeredUrl ? postKey(offeredUrl) : null
   const named = turnLinks.find((link) => offeredKey !== null && postKey(link) === offeredKey) ?? null
   // Each link of this message makes one reel: a second call in the same turn ("a reel from this link,
@@ -305,7 +327,7 @@ export async function chooseTurnLink(
     // question about that very link (Andre, 11 Oct: ask which video). Nothing is made or charged before.
     // An unreadable turn (no task row) asks too: never fails open.
     const answered = !taskId || (turn !== null && await askedAboutLink(service, { conversationId, taskId, before: turn.createdAt, url: offeredUrl }))
-    if (!answered) return { refusal: { success: false, data: { needsOperatorChoice: true }, error: askWhichVideo(offeredUrl) } }
+    if (!answered) return { refusal: { success: false, data: { needsOperatorChoice: true }, error: askWhichVideo(offeredUrl, made) } }
     postUrl = offeredUrl
   } else {
     // A link nobody pasted (staging, 9 Oct: an Instagram link nobody gave) is ignored: the story is searched.
@@ -360,9 +382,14 @@ export function postKey(url: string): string | null {
 
 /** Whether a person (not the agent) pasted this post link in the conversation. */
 export async function operatorPasted(service: SupabaseClient, conversationId: string | null, url: string): Promise<boolean> {
-  if (!conversationId) return false
+  return (await pastedState(service, conversationId, url)) === 'pasted'
+}
+
+/** Whether a person pasted this post link in the conversation; 'unknown' when it could not be read. */
+async function pastedState(service: SupabaseClient, conversationId: string | null, url: string): Promise<'pasted' | 'not_pasted' | 'unknown'> {
+  if (!conversationId) return 'unknown'
   const key = postKey(url)
-  if (!key) return false
+  if (!key) return 'unknown'
   const path = key.slice(key.indexOf('/'))
   const { data, error } = await service
     .from('agent_messages')
@@ -373,7 +400,8 @@ export async function operatorPasted(service: SupabaseClient, conversationId: st
     // out broke every link with one in it (staging, 9 Oct: x.com/L_ThinkTank/… was searched for instead).
     .ilike('content', `%${path.replace(/%/g, '')}%`)
     .limit(1)
-  return !error && Array.isArray(data) && data.length > 0
+  if (error || !Array.isArray(data)) return 'unknown'
+  return data.length > 0 ? 'pasted' : 'not_pasted'
 }
 
 /** The plain step a chat reel is at. PURE. */
@@ -384,6 +412,12 @@ export function chatReelStep(row: { status: string; chat_stage: string | null })
   if (row.chat_stage === 'planning') return 'planning: researching the stories and finding a clip for each page'
   if (row.chat_stage === 'plan_ready') return 'waiting for a person to check and approve the plan in this chat'
   return row.chat_stage === 'making' ? 'making the video' : 'finding a clip'
+}
+
+/** ENG-1617 — the one line on a clean copy that replaced a reel's cluttered clip, or null. PURE. */
+export function cleanCopyNoteOf(analysis: unknown): string | null {
+  const note = (analysis as { clean_copy?: { note?: unknown } } | null)?.clean_copy?.note
+  return typeof note === 'string' && note.trim() ? note.slice(0, 300) : null
 }
 
 export async function executeReelStatus(
@@ -402,10 +436,11 @@ export async function executeReelStatus(
         contentOutputId: reel.content_output_id ?? null,
         creditedTo: reel.account || null,
         sourcePostUrl: reel.source_post_url || null,
+        sourceNote: cleanCopyNoteOf(reel.analysis),
       })),
       note: reels.length === 0
         ? 'No reel has been asked for in this conversation.'
-        : 'A ready reel is in this chat as a piece to open, watch and approve. A failed one was refunded; say why in plain words.',
+        : 'A ready reel is in this chat as a piece to open, watch and approve. A failed one was refunded; say why in plain words. A sourceNote says where its clip came from (a clean copy that replaced a cluttered one): tell the person in one line.',
     },
   }
 }

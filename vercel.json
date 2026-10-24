@@ -46,6 +46,10 @@
       "schedule": "*/2 * * * *"
     },
     {
+      "path": "/api/cron/background-removals",
+      "schedule": "*/2 * * * *"
+    },
+    {
       "path": "/api/cron/image-layer-decompositions",
       "schedule": "* * * * *"
     },
@@ -84,6 +88,10 @@
     {
       "path": "/api/cron/content-exports-cleanup",
       "schedule": "37 4 * * *"
+    },
+    {
+      "path": "/api/cron/knowledge-shelf-orphans",
+      "schedule": "47 4 * * *"
     },
     {
       "path": "/api/cron/compliance-audit-anchor",
@@ -130,6 +138,10 @@
       "schedule": "55 * * * *"
     },
     {
+      "path": "/api/cron/farm-watch",
+      "schedule": "46 0 * * *"
+    },
+    {
       "path": "/api/cron/vendor-wallets",
       "schedule": "0 4,10,16,22 * * *"
     },
@@ -160,6 +172,10 @@
     {
       "path": "/api/cron/showcase-intake",
       "schedule": "0 2 * * *"
+    },
+    {
+      "path": "/api/internal/showcase-logo",
+      "schedule": "* * * * *"
     }
   ]
 }

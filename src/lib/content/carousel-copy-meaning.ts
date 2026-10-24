@@ -1206,7 +1206,7 @@ export function readOperatorWordFields(raw: unknown): OperatorWordsField[] {
   return OPERATOR_WORDS_FIELDS.filter((field) => raw.includes(field))
 }
 
-const MONTH = /^(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)$/i
+export const MONTH = /^(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)$/i
 
 /**
  * ENG-893 — a figure written as a word of scale ("employs hundreds of people", "two million
@@ -1276,8 +1276,10 @@ export function operatorClaimsUnsupported(operatorCopy: string | undefined, arti
       const figure = /\d/.test(token) || SCALE_WORD.test(token) || MARKETING_CLAIM_WORDS.has(token.toLocaleLowerCase())
       const date = MONTH.test(token) && /^\p{Lu}/u.test(token)
       const pronoun = /^i(?:['’`´]\p{L}+)?$/iu.test(token)
+      // ENG-1622 — an auxiliary verb is never a name: "Does" opening a quoted question mid-sentence
+      // (prod, 24 Oct: 'The useful question is not, "Does this card give me lounge access?"').
       const name = !sentenceStart && !pronoun && /^\p{Lu}/u.test(token) && token.length > 1
-        && !FUNCTION_WORDS.has(token.toLocaleLowerCase())
+        && !FUNCTION_WORDS.has(token.toLocaleLowerCase()) && !AUXILIARIES.has(token.toLocaleLowerCase())
       if ((figure || date || name) && !evidenceHasClaim(haystack, token) && !claims.includes(token)) claims.push(token)
     })
   }

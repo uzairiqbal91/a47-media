@@ -11,6 +11,7 @@
  *
  * ENG-1442 (Andre, 19 Oct) — "captions" it finds no longer crop or drop a clip (`COUNTED_CLUTTER`):
  * they only switch our subtitles off for it. Another outlet's logo and a watermark still count.
+ * ENG-1502 (Andre, 21 Oct) — a news outlet's or aggregator's logo counts on its own posts too (`outletLogoRule`).
  */
 import { join } from 'node:path'
 import type { SupabaseClient } from '@supabase/supabase-js'
@@ -20,7 +21,7 @@ import { z } from 'zod'
 import { GEMINI_FLASH_MODEL, callOpenRouterVisionWithFinishReason, parseAIResponse } from '@/lib/ai/openrouter'
 import { recordOpenRouterCost, type LedgerLink } from '@/lib/ai/openrouter-cost-ledger'
 import { extractClipFrame } from './compose-seventy-thirty'
-import { CLUTTER_KINDS, type ClutterItem, type ReelCostRef } from './reel-watch'
+import { CLUTTER_KINDS, outletLogoRule, type ClutterItem, type ReelCostRef } from './reel-watch'
 
 export const OVERLAY_CHECK_TAG = 'reel.overlay_check'
 /** Where in the window the frames are taken. */
@@ -47,10 +48,10 @@ export function overlayCheckPrompt(account: string | null): string {
   const handle = account ? account.replace(/^@+/, '') : ''
   return [
     `You see three frames of one short social video, in order${handle ? `, posted by @${handle}` : ''}.`,
-    'List ONLY marks someone OTHER than the video\'s creator put on top of the picture. Exactly three kinds:',
+    'List ONLY marks someone OTHER than the video\'s creator put on top of the picture (a news outlet\'s or aggregator\'s own mark counts, even on a video it posted). Exactly three kinds:',
     '"captions": a caption, headline or reaction line written ON TOP of the footage in a social-post style (a text block above or',
     'below the picture, a headline bar, big text over it), WHOEVER posted it;',
-    '"outlet_logo": another outlet\'s, channel\'s or account\'s logo or handle' + (handle ? ` (NOT @${handle}'s own)` : '') + ';',
+    `${outletLogoRule(handle)};`,
     '"watermark": a platform or app watermark (TikTok, CapCut, a reposting app).',
     'NOT listed: the produced video\'s own titles, name banners, lower thirds, graphics, score bars, tickers, on-screen text, app',
     'screens or chat boxes; text that is part of the filmed scene (signs, screens, clothing); subtitles of the words being spoken.',

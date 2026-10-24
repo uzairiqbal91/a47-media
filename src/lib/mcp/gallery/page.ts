@@ -9,8 +9,10 @@ import {
   GALLERY_PAGE_MAX,
   GALLERY_RESULT_MAX_BYTES,
   GALLERY_THUMB_BASE64_BUDGET,
+  GALLERY_THUMB_CONCURRENCY,
   GALLERY_THUMB_DOWNLOAD_MAX_BYTES,
   GALLERY_THUMB_EDGE,
+  GALLERY_THUMB_TIME_BUDGET_MS,
   MEDIA_META_KEY,
 } from '@/lib/mcp/gallery/constants'
 import { videoFrameWebp } from '@/lib/mcp/gallery/poster'
@@ -144,8 +146,9 @@ async function thumbnailFor(
   url: string | undefined,
   budget: { remaining: number },
   fetchImpl: PreviewFetch | undefined,
+  deadline: number,
 ): Promise<string | null> {
-  if (!url) return null
+  if (!url || Date.now() > deadline) return null
   const downloaded = await readAllowlistedPreview(url, {
     fetchImpl,
     maxBytes: GALLERY_THUMB_DOWNLOAD_MAX_BYTES,
@@ -179,6 +182,7 @@ async function mediaForItem(
   budget: { remaining: number },
   fetchImpl: PreviewFetch | undefined,
   withThumbnail: boolean,
+  deadline: number,
 ): Promise<GalleryMediaItem> {
   const completed = item.status === 'completed'
   const src = completed ? playableUrl(item.mediaUrl) : undefined
@@ -186,11 +190,11 @@ async function mediaForItem(
   let thumbnailData: string | null = null
   if (withThumbnail && completed) {
     if (item.type === 'image') {
-      thumbnailData = await thumbnailFor(playableUrl(item.posterUrl), budget, fetchImpl)
-      if (!thumbnailData) thumbnailData = await thumbnailFor(src, budget, fetchImpl)
+      thumbnailData = await thumbnailFor(playableUrl(item.posterUrl), budget, fetchImpl, deadline)
+      if (!thumbnailData) thumbnailData = await thumbnailFor(src, budget, fetchImpl, deadline)
     } else if (item.type === 'video') {
-      thumbnailData = await thumbnailFor(poster, budget, fetchImpl)
-      if (!thumbnailData && src) thumbnailData = await frameThumbnail(src, budget)
+      thumbnailData = await thumbnailFor(poster, budget, fetchImpl, deadline)
+      if (!thumbnailData && src) thumbnailData = await frameThumbnail(src, budget, deadline)
     }
   }
   const expiresAt = expiresAtFor(item.type, src)
@@ -206,7 +210,8 @@ async function mediaForItem(
   }
 }
 
-async function frameThumbnail(url: string, budget: { remaining: number }): Promise<string | null> {
+async function frameThumbnail(url: string, budget: { remaining: number }, deadline: number): Promise<string | null> {
+  if (Date.now() > deadline) return null
   const frame = await videoFrameWebp(url)
   if (!frame) return null
   const data = frame.toString('base64')
@@ -242,14 +247,40 @@ export function fitGalleryResult(page: GallerySuccess): GallerySuccess {
   return { ...page, media: { items } }
 }
 
+function stillProcessingLine(count: number): string {
+  return count === 1 ? '1 file is still processing.' : `${count} files are still processing.`
+}
+
+function processingCount(items: MediaLibraryItem[]): number {
+  return items.filter((item) => item.status !== 'completed' && item.status !== 'failed' && item.status !== 'cancelled').length
+}
+
 async function readyText(items: MediaLibraryItem[]): Promise<string> {
   const files: { type: string; id: string; url: string }[] = []
   for (const item of items) {
     if (typeof item.mediaUrl !== 'string' || item.mediaUrl.trim().length === 0) continue
     files.push({ type: item.type, id: item.id, url: await displayUrl(item.mediaUrl) })
   }
-  if (files.length === 0) return LINK_NONE
-  return formatReadyFilesText(files)
+  const processing = processingCount(items)
+  if (files.length === 0) return processing > 0 ? stillProcessingLine(processing) : LINK_NONE
+  const ready = formatReadyFilesText(files)
+  return processing > 0 ? `${ready}\n${stillProcessingLine(processing)}` : ready
+}
+
+async function mapWithConcurrency<T, R>(items: T[], limit: number, run: (item: T) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length)
+  let next = 0
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const index = next
+      next += 1
+      const item = items[index]
+      if (item === undefined) return
+      results[index] = await run(item)
+    }
+  })
+  await Promise.all(workers)
+  return results
 }
 
 export async function loadGalleryPage(
@@ -284,10 +315,12 @@ export async function loadGalleryPage(
   }
 
   const budget = { remaining: options?.thumbnailBudget ?? GALLERY_THUMB_BASE64_BUDGET }
-  const media: GalleryMediaItem[] = []
-  for (const item of result.data.items) {
-    media.push(await mediaForItem(item, headerStore, budget, options?.fetchImpl, true))
-  }
+  const deadline = Date.now() + GALLERY_THUMB_TIME_BUDGET_MS
+  const media = await mapWithConcurrency(
+    result.data.items,
+    GALLERY_THUMB_CONCURRENCY,
+    (item) => mediaForItem(item, headerStore, budget, options?.fetchImpl, true, deadline),
+  )
   return fitGalleryResult({
     kind: 'ok',
     text: await readyText(result.data.items),
@@ -407,7 +440,7 @@ export async function refreshGalleryUrls(
   if (!items) return { kind: 'not_found' }
   const media: GalleryMediaItem[] = []
   for (const item of items) {
-    media.push(await mediaForItem(item, headerStore, { remaining: 0 }, undefined, false))
+    media.push(await mediaForItem(item, headerStore, { remaining: 0 }, undefined, false, Date.now()))
   }
   return {
     kind: 'ok',
@@ -423,4 +456,23 @@ export function galleryToolResult(page: GallerySuccess) {
     structuredContent: page.structuredContent,
     _meta: { [MEDIA_META_KEY]: page.media },
   }
+}
+
+/** Thumbnails only. Signed playback URLs stay off the tool result. */
+export async function thumbsForLibraryItems(
+  items: MediaLibraryItem[],
+  fetchImpl?: PreviewFetch,
+): Promise<GalleryMediaItem[]> {
+  const budget = { remaining: GALLERY_THUMB_BASE64_BUDGET }
+  const deadline = Date.now() + GALLERY_THUMB_TIME_BUDGET_MS
+  const media = await mapWithConcurrency(
+    items,
+    GALLERY_THUMB_CONCURRENCY,
+    (item) => mediaForItem(item, null, budget, fetchImpl, true, deadline),
+  )
+  return media.map((item) => ({
+    id: item.id,
+    type: item.type,
+    ...(item.thumbnail ? { thumbnail: item.thumbnail } : {}),
+  }))
 }

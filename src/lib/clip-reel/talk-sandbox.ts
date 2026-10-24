@@ -149,7 +149,7 @@ export async function openTalkSandbox(options: { deadline: number; deps?: { crea
     stop: async () => { await sandbox.stop().catch(() => undefined) },
     shrink: async (parts, { destDir }) => {
       const results = new Map<string, SandboxResult>()
-      const token = process.env.APIFY_TOKEN?.trim() || process.env.APIFY_API_KEY?.trim()
+      const token = process.env.APIFY_TOKEN?.trim()
       const safe = parts.filter((part) => isApifyFileUrl(part.fileUrl))
       for (const part of parts) if (!safe.includes(part)) results.set(part.key, { ok: false, reason: 'its part came from an unexpected address' })
       if (!safe.length) return results

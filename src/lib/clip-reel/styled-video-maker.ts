@@ -36,12 +36,15 @@ import { refundChatReel, settleChatReelCharge } from './chat-reel-store'
 import { composeKitStill } from './compose-kit-page'
 import { ffmpegBinaryPath } from './compose-seventy-thirty'
 import { renderKitVideoPage, type KitVideoClip } from './kit-video-page'
+import { reelContextLine } from './reel-limits'
 import { fetchKeptSource } from './prepare-reel'
 import { loadReelBranding } from './reel-brand'
-import { costRefRows } from './reel-store'
+import { costRefRows, reelLedgerLink } from './reel-store'
+import { addCostAttribution, withCostAttribution } from '@/lib/ai/cost-attribution-context'
 import { transcribeReelWindow, type SpokenWord } from './reel-subtitles'
 import type { ReelCostRef } from './reel-watch'
 import { renderKitPage, type KitPageText } from './render-kit-page'
+import { pageReviewNotes, splitEvidenceHedges } from './reel-review-notes'
 import { readStyledRequest, videoPagesOf, type StyledClip, type StyledMadePage, type StyledPage, type StyledRequest } from './styled-request'
 import { closeDraftPiece, freePlanClips, pastedVideoIsTheSource, setDraftContent } from './styled-video-planner'
 import { VIDEO_CANVAS, kitPageFor, type KitPage, type VideoKit } from './video-kit'
@@ -81,13 +84,14 @@ const CAROUSEL_PAGE_MAX_SECONDS = 60
 const REEL_MAX_SECONDS = 60
 const STILL_BUCKET = 'ai_videos'
 
-const ROW_COLUMNS = 'id, client_workspace_id, requested_by, conversation_id, status, chat_stage, chat_charge, cost_refs, styled, content_output_id, updated_at'
+const ROW_COLUMNS = 'id, client_workspace_id, requested_by, conversation_id, status, chat_stage, chat_charge, cost_refs, styled, content_output_id, updated_at, chat_request'
 
 interface MakeRow {
   id: string
   client_workspace_id: string
   requested_by: string
   conversation_id: string | null
+  chat_request: object | null
   status: string
   chat_stage: string | null
   chat_charge: unknown
@@ -189,7 +193,7 @@ export function clipsOfPage(pages: readonly StyledPage[], index: number): Styled
 function videoPageSeconds(ctx: MakeContext, index: number): number {
   const pages = ctx.request.plan.pages
   const page = pages[index]
-  return clipWindows(clipsOfPage(pages, index), page.role, ctx.kit, Boolean(page.useClipOfPage))
+  return clipWindows(clipsOfPage(pages, index), page.role, ctx.kit, Boolean(page.useClipOfPage), ctx.request.moments?.highlight?.maxSeconds)
     .reduce((sum, w) => sum + Math.max(0, w.endSeconds - w.startSeconds), 0)
 }
 
@@ -198,9 +202,10 @@ function videoPageSeconds(ctx: MakeContext, index: number): number {
  * is as long as its clip's moment, up to Instagram's 60 s; the style's length no longer cuts it, nor a
  * reel's (60 s). A cover showing another page's clip (`borrowed`) plays a few seconds of it, to a clean
  * break. A reel's clips share its 60 s: a clip that does not fit ends at its last clean break inside the
- * time left (a sentence end or a scene change), or is left out; only a reel's first clip is ever cut blind. PURE.
+ * time left (a sentence end or a scene change), or is left out; only a reel's first clip is ever cut blind.
+ * ENG-1341 — a highlight reel's clips share the operator's own limit (`reelSeconds`, 60 s at most). PURE.
  */
-export function clipWindows(clips: readonly StyledClip[], role: StyledPage['role'], kit: VideoKit, borrowed = false): Array<{ clip: StyledClip; startSeconds: number; endSeconds: number }> {
+export function clipWindows(clips: readonly StyledClip[], role: StyledPage['role'], kit: VideoKit, borrowed = false, reelSeconds?: number): Array<{ clip: StyledClip; startSeconds: number; endSeconds: number }> {
   if (role === 'cover' && borrowed && clips[0]) {
     const clip = clips[0]
     const { startSeconds, endSeconds } = clip.window
@@ -208,7 +213,7 @@ export function clipWindows(clips: readonly StyledClip[], role: StyledPage['role
     const end = ends.filter((t) => t <= startSeconds + BORROWED_COVER_SECONDS.aim).at(-1) ?? ends[0] ?? Math.min(endSeconds, startSeconds + BORROWED_COVER_SECONDS.aim)
     return [{ clip, startSeconds, endSeconds: end }]
   }
-  const most = role === 'reel' ? REEL_MAX_SECONDS : CAROUSEL_PAGE_MAX_SECONDS
+  const most = role === 'reel' ? Math.min(REEL_MAX_SECONDS, reelSeconds ?? REEL_MAX_SECONDS) : CAROUSEL_PAGE_MAX_SECONDS
   let left = most
   const windows: Array<{ clip: StyledClip; startSeconds: number; endSeconds: number }> = []
   for (const clip of clips) {
@@ -236,10 +241,13 @@ export function kitPageOf(kit: VideoKit, page: StyledPage, hasPhoto: boolean): K
   return drawn
 }
 
-export function pageText(page: StyledPage, index: number, total: number, brandName: string): KitPageText {
+export function pageText(page: StyledPage, index: number, total: number, brandName: string, opts: { highlightReel?: boolean } = {}): KitPageText {
   const base = { brandName, page: { index: index + 1, total }, highlight: page.highlight, kicker: page.kicker }
   if (page.role === 'end') return { ...base, cta_title: page.headline, cta_body: page.body }
-  return { ...base, headline: page.headline, body: page.body, dek: page.dek, stat: page.stat }
+  // ENG-1625 — a reel shows its body's first sentence under the headline, where the style has room. Not a
+  // highlight reel: its words say only what the video shows (review: a description of the picture).
+  const context = page.role === 'reel' && !opts.highlightReel ? reelContextLine(page.body) : null
+  return { ...base, headline: page.headline, body: page.body, dek: page.dek, stat: page.stat, ...(context ? { context } : {}) }
 }
 
 /** "Sources: a.com, CNN." from the stories' own sources, by name, once each. PURE. */
@@ -376,10 +384,19 @@ function existingCosts(row: MakeRow): ReelCostRef[] {
   return (row.cost_refs ?? []).map((r) => ({ provider: r.provider as ReelCostRef['provider'], externalId: r.external_id, costUsd: r.cost_usd, recorded: r.recorded }))
 }
 
-export async function makeStyledVideo(service: SupabaseClient, reelId: string, deps: Deps = {}): Promise<void> {
+// ENG-1609 — every vendor call making this styled video's pages is recorded against its workspace, user
+// and chat task once the row is claimed.
+export async function makeStyledVideo(
+  ...args: Parameters<typeof makeStyledVideoInScope>
+): ReturnType<typeof makeStyledVideoInScope> {
+  return withCostAttribution(null, () => makeStyledVideoInScope(...args), args[1])
+}
+
+async function makeStyledVideoInScope(service: SupabaseClient, reelId: string, deps: Deps = {}): Promise<void> {
   const claimed = await claimForMake(service, reelId)
   if (!claimed) return
   const { row } = claimed
+  addCostAttribution(reelId, { workspaceId: row.client_workspace_id, publisherId: row.requested_by, taskId: reelLedgerLink(row).taskId })
   let request = claimed.request
   const deadline = Date.now() + STEP_BUDGET_MS
   const costRefs = existingCosts(row)
@@ -503,7 +520,7 @@ export async function makePage(ctx: MakeContext, index: number): Promise<StyledM
   const kitPage = kitPageOf(kit, page, Boolean(photo))
   // The A47 News reel's top picture is the story's photo (fetched only where the page has a box for it).
   const still = page.kind === 'video' && kitPage.still ? await photoOf() : null
-  const text = pageText(page, index, pages.length, ctx.brandName)
+  const text = pageText(page, index, pages.length, ctx.brandName, { highlightReel: Boolean(request.moments?.highlight) })
   // V7 — a change makes its pages under new names: the video on screen stays whole until it finishes.
   const name = `${row.id}-p${index + 1}${request.remakeRev ? `-r${request.remakeRev}` : ''}`
 
@@ -515,14 +532,22 @@ export async function makePage(ctx: MakeContext, index: number): Promise<StyledM
     return { index, kind: photo ? 'photo' : 'text', url, storagePath, storageProvider: 'supabase', warnings: drawn.warnings }
   }
 
-  const windows = clipWindows(clipsOfPage(pages, index), page.role, kit, Boolean(page.useClipOfPage))
+  const windows = clipWindows(clipsOfPage(pages, index), page.role, kit, Boolean(page.useClipOfPage), request.moments?.highlight?.maxSeconds)
   if (!windows.length) throw new Error(`page ${index + 1} has no clip to show`)
   const clips: KitVideoClip[] = []
+  // ENG-1341 — a highlight reel of a short video is that one kept file, five times: read back once.
+  const readBack = new Map<string, string>()
   for (const [i, { clip, ...window }] of windows.entries()) {
-    const local = await fetchKeptSource(service, { source_storage_path: clip.storagePath, source_storage_provider: clip.storageProvider as never, source_video_url: clip.storageUrl ?? null }, join(ctx.workDir, `${name}-c${i}.mp4`))
-    if (!local) throw new Error(`the clip for page ${index + 1} could not be read back`)
+    const kept = `${clip.storageProvider}:${clip.storagePath}`
+    let path = readBack.get(kept)
+    if (!path) {
+      const local = await fetchKeptSource(service, { source_storage_path: clip.storagePath, source_storage_provider: clip.storageProvider as never, source_video_url: clip.storageUrl ?? null }, join(ctx.workDir, `${name}-c${i}.mp4`))
+      if (!local) throw new Error(`the clip for page ${index + 1} could not be read back`)
+      path = local.path
+      readBack.set(kept, path)
+    }
     clips.push({
-      path: local.path,
+      path,
       ...window,
       clean: { x: clip.clean.x * clip.width, y: clip.clean.y * clip.height, width: clip.clean.width * clip.width, height: clip.clean.height * clip.height },
       focus: { x: clip.focus.x * clip.width, y: clip.focus.y * clip.height },
@@ -531,11 +556,12 @@ export async function makePage(ctx: MakeContext, index: number): Promise<StyledM
       ...(clip.patches?.length ? { patches: clip.patches.map((r) => pixels(r, clip.width, clip.height)) } : {}),
       hasAudio: clip.hasAudio,
       ...(clip.ownSubtitles ? { ownSubtitles: true } : {}),
+      ...(clip.sung ? { sung: true } : {}),
       ...(clip.ownSubtitles && clip.ownSubtitleRows ? { ownSubtitleRows: clip.ownSubtitleRows.map((b) => ({ top: b.top * clip.height, bottom: b.bottom * clip.height })) } : {}),
     })
   }
   const outPath = join(ctx.workDir, `${name}.mp4`)
-  const { seconds, warnings } = await renderKitVideoPage({
+  const { seconds, warnings, drawn } = await renderKitVideoPage({
     page: kitPage,
     format: request.format,
     colours: ctx.colours,
@@ -571,11 +597,13 @@ export async function makePage(ctx: MakeContext, index: number): Promise<StyledM
     // ENG-1344 — the slot's deadline is the bound (upload, poster and save after it), not a fixed 2 minutes.
     timeoutMs: () => Math.max(30_000, ctx.timeLeft() - AFTER_CUT_MS),
     label: `page ${index + 1}`,
+    // ENG-1602 — our headline never sits on the clip's own (a news clip's headline card).
+    headlineOffClipWords: true,
   })
   const uploaded = await uploadVideoToStorage(await readFile(outPath), row.requested_by, name, service, true)
   const poster = await posterFrame(outPath, ctx.workDir).catch(() => null)
   const posterUrl = poster ? await uploadStill(service, `${row.requested_by}/${name}-poster.jpg`, poster).catch(() => undefined) : undefined
-  return { index, kind: 'video', url: uploaded.videoUrl, storagePath: uploaded.storagePath, storageProvider: uploaded.storageProvider, seconds, ...(posterUrl ? { posterUrl } : {}), warnings }
+  return { index, kind: 'video', url: uploaded.videoUrl, storagePath: uploaded.storagePath, storageProvider: uploaded.storageProvider, seconds, ...(posterUrl ? { posterUrl } : {}), warnings, ...(text.context ? { contextShown: drawn?.contextDrawn === true } : {}) }
 }
 
 async function downloadPhoto(url: string): Promise<Buffer | null> {
@@ -636,13 +664,16 @@ async function finishMake(ctx: MakeContext, request: StyledRequest): Promise<voi
   const sources = uniqueSources(pages)
   // ENG-1303 — a carousel's caption tells its whole story (written once, from the pages as made).
   // Only with time for it: a slot cut off mid-write loses every page made (review of #1696).
-  const story = request.format === 'carousel' && ctx.timeLeft() > 60_000 ? await carouselStory(ctx, pages).catch(() => null) : null
+  const written = request.format === 'carousel' && ctx.timeLeft() > 60_000 ? await carouselStory(ctx, pages).catch(() => null) : null
+  // ENG-1601 — the caption writer's own hedge about the research is never posted: the reviewer reads it.
+  const storyHedges = written ? splitEvidenceHedges(written) : null
+  const story = storyHedges ? storyHedges.text.trim() || null : null
   const contentClass = styledContentClass(request, pages, sources)
   // ENG-1383 — a highlight reel of the operator's own pasted video says so in its caption (the publish
   // gate puts the line back on any caption that ships without it).
   const flag = contentClass === 'pasted_video' ? pastedVideoFlagLine(sources) : null
-  const written = styledCaption(request.format, pages, story)
-  const caption = flag ? withPastedVideoFlag(written, flag) : written
+  const captionText = styledCaption(request.format, pages, story)
+  const caption = flag ? withPastedVideoFlag(captionText, flag) : captionText
   const credits = videoCredits(pages)
   const content: StyledVideoContent & Record<string, unknown> = {
     kind: STYLED_VIDEO_KIND,
@@ -657,11 +688,14 @@ async function finishMake(ctx: MakeContext, request: StyledRequest): Promise<voi
     pages: made.map((m) => {
       const page = pages[m.index]
       const clips = clipsOfPage(pages, m.index)
+      // ENG-1633 — the line under the headline, and whether it went on (the finished card says so).
+      const line = m.contextShown !== undefined ? reelContextLine(page.body) : null
       return {
         kind: m.kind,
         url: m.url,
         ...(m.seconds ? { seconds: m.seconds } : {}),
         headline: page.headline,
+        ...(line ? { context: { line, shown: m.contextShown === true } } : {}),
         credits: clips.map((c) => ({ name: c.account, platform: c.platform, url: c.postUrl })),
         flags: { sensitive: page.flags.sensitive || clips.some((c) => c.sensitive), fan_upload: clips.some((c) => c.sourceKind === 'fan'), promo: clips.some((c) => c.promo), graphics: clips.some((c) => c.graphics), off_limits: clips.find((c) => c.offLimits)?.offLimits ?? null },
       }
@@ -671,6 +705,9 @@ async function finishMake(ctx: MakeContext, request: StyledRequest): Promise<voi
       ...(ctx.styleNote ? [ctx.styleNote] : []),
       // V7 — a clip a person picked after the video was made, and refused.
       ...pages.flatMap((p, i) => (p.swapNote ? [`Page ${i + 1}: ${p.swapNote}`] : [])),
+      // ENG-1601 — what the research could not confirm or tie to the clip: for the reviewer, never posted.
+      ...pages.flatMap((p, i) => pageReviewNotes(request, p).map((note) => (request.format === 'reel' ? note : `Page ${i + 1}: ${note}`))),
+      ...(storyHedges?.hedges ?? []).map((hedge) => `Left out of the caption: ${hedge}`),
       ...made.flatMap((m) => m.warnings.map((w) => `Page ${m.index + 1}: ${w}`)),
     ],
   }

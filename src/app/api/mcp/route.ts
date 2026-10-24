@@ -4,6 +4,8 @@ import { createMcpHandler, withMcpAuth } from 'mcp-handler'
 import { headers } from 'next/headers'
 import { z } from 'zod'
 import { authenticatePersonalApiKey, MEDIA_READ_SCOPE, MEDIA_WRITE_SCOPE } from '@/lib/api/v1/api-key-auth'
+import { cancelOwnedGeneration } from '@/lib/media/cancel-generation'
+import { createServiceClient } from '@/lib/supabase/server'
 import {
   advertiseConnectorScopes,
   insufficientScopeChallenge,
@@ -17,25 +19,38 @@ import {
   generationResultMeta,
   getGenerationLink,
   getVideoJobLink,
-  LINK_NOT_FOUND,
+  LINK_SERVER_ERROR,
   listLibraryLinks,
   mcpMediaContent,
   MCP_REPLY_GUIDE,
   MediaLinkUnavailable,
   type MediaLinkResult,
 } from '@/lib/mcp/b2c-media-links'
-import { MEDIA_ITEM_URI } from '@/lib/mcp/gallery/constants'
+import { GALLERY_PAGE_MAX, MEDIA_ITEM_URI } from '@/lib/mcp/gallery/constants'
 import {
   CANNOT_SPEND,
+  estimateVideoCost,
   getSoundSceneLink,
+  listVideoModels,
   RECONNECT_FOR_WRITE,
   startImage,
   startSoundScene,
   startVideo,
 } from '@/lib/mcp/start-media'
+import { mcpOpenAiFileSchema } from '@/lib/mcp/chat-photo-file'
+import { CHAT_PHOTO_GUIDE, registerChatPhoto } from '@/lib/mcp/chat-photo-tools'
+import { mcpImageReferencesSchema } from '@/lib/mcp/image-references'
+import { listVoices, speechStartSchema, startSpeech } from '@/lib/mcp/speech'
 import { registerMediaGallery } from '@/lib/mcp/gallery/register'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
-import { MCP_IMAGE_PRICE_LINE, MCP_SOUND_PRICE_LINE, MCP_SOUND_SECONDS, MCP_VIDEO, MCP_VIDEO_PRICE_LINE } from '@/lib/mcp/public-tools'
+import {
+  MCP_IMAGE_PRICE_LINE,
+  MCP_SOUND_PRICE_LINE,
+  MCP_SOUND_SECONDS,
+  MCP_VIDEO,
+  MCP_VIDEO_PRICE_LINE,
+} from '@/lib/mcp/public-tools'
+import { mcpVideoStartSchema } from '@/lib/mcp/video-catalog'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 300
@@ -47,7 +62,13 @@ const ITEM_UI = {
     visibility: ['model', 'app'] as Array<'model' | 'app'>,
   },
 }
+const FILE_ITEM_UI = {
+  ...ITEM_UI,
+  'openai/fileParams': ['photo'],
+}
 const ITEM_VIEW_LINE = 'App hosts show this file in the chat.'
+/** start_image keeps the reply guide except the id line, which fights "Do not show an id". */
+const IMAGE_REPLY_GUIDE = MCP_REPLY_GUIDE.replace('Put the id on the next line. ', '')
 
 const handler = createMcpHandler(
   (server) => {
@@ -55,7 +76,7 @@ const handler = createMcpHandler(
       'list_library_links',
       {
         title: 'List library links',
-        description: `List this person's newest image, video, and voice files. Items without a file are skipped. ${MCP_REPLY_GUIDE}`,
+        description: `List this person's newest image, video, and voice files. Filter name is type (image, video, or voice). Limit is 1 to 10. The gallery uses the same type filter and shows up to 12. Items without a file are skipped. ${MCP_REPLY_GUIDE}`,
         inputSchema: z.object({
           type: mediaTypeSchema.optional(),
           limit: z.number().int().min(1).max(10).optional(),
@@ -64,7 +85,7 @@ const handler = createMcpHandler(
       },
       async ({ type, limit }, ctx) => {
         const publisherId = publisherIdFromAuth(ctx.http?.authInfo)
-        if (!publisherId) return textResult(LINK_NOT_FOUND)
+        if (!publisherId) return serverError()
         return readMedia(listLibraryLinks(publisherId, { type, limit }), ctx)
       },
     )
@@ -84,7 +105,7 @@ const handler = createMcpHandler(
       },
       async ({ kind, id }, ctx) => {
         const publisherId = publisherIdFromAuth(ctx.http?.authInfo)
-        if (!publisherId) return textResult(LINK_NOT_FOUND)
+        if (!publisherId) return serverError()
         return readMedia(getGenerationLink(publisherId, { kind, id }), ctx)
       },
     )
@@ -103,7 +124,7 @@ const handler = createMcpHandler(
       },
       async ({ id }, ctx) => {
         const publisherId = publisherIdFromAuth(ctx.http?.authInfo)
-        if (!publisherId) return textResult(LINK_NOT_FOUND)
+        if (!publisherId) return serverError()
         return readMedia(getVideoJobLink(publisherId, id), ctx)
       },
     )
@@ -113,23 +134,58 @@ const handler = createMcpHandler(
       'start_image',
       {
         title: 'Start an image',
-        description: `${MCP_IMAGE_PRICE_LINE}. Makes one image for this account. Ask first, unless they already answered or said to just make it. Questions: what it shows; shape Square, Portrait, Landscape, or Auto; model Auto or a listed model; quality Low, Medium, High, or Auto; how many from 1 to 4. Pass auto when they choose Auto. The call waits until the file is ready. ${ITEM_VIEW_LINE} ${MCP_REPLY_GUIDE}`,
+        description: `${MCP_IMAGE_PRICE_LINE}. A prompt alone makes the usual image. Optional references are library image ids, never a URL. ${CHAT_PHOTO_GUIDE} Offer 2 or 3 choices only when the ask is ambiguous or a named option costs notably more. The call waits until the file is ready. ${ITEM_VIEW_LINE} ${IMAGE_REPLY_GUIDE}`,
         inputSchema: z.object({
           prompt: z.string().trim().min(1).max(4000),
           model: z.string().trim().min(1).max(40).optional(),
           shape: z.string().trim().min(1).max(20).optional(),
           quality: z.string().trim().min(1).max(20).optional(),
           count: z.number().int().min(1).max(4).optional(),
+          references: mcpImageReferencesSchema.optional(),
+          photo: mcpOpenAiFileSchema.optional(),
+          photoToken: z.string().trim().min(20).max(4000).optional(),
+          referenceChoice: z.number().int().min(1).max(GALLERY_PAGE_MAX).optional(),
         }),
         annotations: { readOnlyHint: false },
-        _meta: ITEM_UI,
+        _meta: FILE_ITEM_UI,
       },
-      async ({ prompt, model, shape, quality, count }, ctx) => {
+      async ({ prompt, model, shape, quality, count, references, photo, photoToken, referenceChoice }, ctx) => {
         const actor = actorFromAuth(ctx.http?.authInfo)
-        if (!actor) return textResult(LINK_NOT_FOUND)
+        if (!actor) return serverError()
         if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
         if (await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
-        return readMedia(startImage(actor.publisherId, { prompt, model, shape, quality, count }), ctx)
+        return readMedia(startImage(actor.publisherId, { prompt, model, shape, quality, count, references, photo, photoToken, referenceChoice }), ctx)
+      },
+    )
+
+    server.registerTool(
+      'list_video_models',
+      {
+        title: 'List video models',
+        description: `Lists the video models, durations, shapes, and reference roles. Free. Skip this for a plain video request. ${MCP_REPLY_GUIDE}`,
+        inputSchema: z.object({}),
+        annotations: { readOnlyHint: true },
+      },
+      async (_args, ctx) => {
+        const publisherId = publisherIdFromAuth(ctx.http?.authInfo)
+        if (!publisherId) return serverError()
+        return readMedia(listVideoModels(), ctx)
+      },
+    )
+
+    server.registerTool(
+      'estimate_video_cost',
+      {
+        title: 'Estimate video cost',
+        description: `Quotes one video in one line and returns confirmedUsageCents. Same arguments as start_video. If photo or photoToken is set, quote it as the first frame. photoToken is the drop from save_chat_photo. referenceChoice is a number from pick_reference. This does not download a file and does not charge. A bad combination returns an error. Free. ${MCP_REPLY_GUIDE}`,
+        inputSchema: mcpVideoStartSchema,
+        annotations: { readOnlyHint: true },
+        _meta: { 'openai/fileParams': ['photo'] },
+      },
+      async (input, ctx) => {
+        const publisherId = publisherIdFromAuth(ctx.http?.authInfo)
+        if (!publisherId) return serverError()
+        return readMedia(estimateVideoCost(publisherId, input), ctx)
       },
     )
 
@@ -138,17 +194,51 @@ const handler = createMcpHandler(
       'start_video',
       {
         title: 'Start a video',
-        description: `${MCP_VIDEO_PRICE_LINE}. Starts a ${MCP_VIDEO.seconds}-second video for this account. The file is not ready in this reply. Poll get_video_job_link with the id. ${ITEM_VIEW_LINE} ${MCP_REPLY_GUIDE}`,
-        inputSchema: z.object({ prompt: z.string().trim().min(1).max(2500) }),
+        description: `A prompt alone is Kling 3.0, ${MCP_VIDEO.seconds}s, 720p, 16:9, silent. ${MCP_VIDEO_PRICE_LINE}. Do not offer a menu. Offer 2 or 3 priced choices only when the ask is ambiguous or a named option costs notably more. Any other option needs confirmedUsageCents from estimate_video_cost. References are library ids. A dropped photo is photoToken from save_chat_photo, never another library image. ${CHAT_PHOTO_GUIDE} The card shows progress and then the video. Do not poll. Do not show an id. Do not say the file is missing. ${ITEM_VIEW_LINE}`,
+        inputSchema: mcpVideoStartSchema,
+        annotations: { readOnlyHint: false },
+        _meta: FILE_ITEM_UI,
+      },
+      async (input, ctx) => {
+        const actor = actorFromAuth(ctx.http?.authInfo)
+        if (!actor) return serverError()
+        if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
+        if (await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
+        return readMedia(startVideo(actor.publisherId, input), ctx)
+      },
+    )
+
+    server.registerTool(
+      'list_voices',
+      {
+        title: 'List voices',
+        description: `Lists stock voices for a reading. Free. A plain request uses Maia and does not need this list. ${MCP_REPLY_GUIDE}`,
+        inputSchema: z.object({}),
+        annotations: { readOnlyHint: true },
+      },
+      async (_args, ctx) => {
+        const publisherId = publisherIdFromAuth(ctx.http?.authInfo)
+        if (!publisherId) return serverError()
+        return readMedia(listVoices(), ctx)
+      },
+    )
+
+    registerAppTool(
+      server,
+      'start_speech',
+      {
+        title: 'Start a voice reading',
+        description: `Reads text in a stock voice. A plain request uses Maia. One yes: pass confirmedUsageCents. Pass the same idempotencyKey on retry. A long script returns an id. Poll get_generation_link. ${ITEM_VIEW_LINE} ${MCP_REPLY_GUIDE}`,
+        inputSchema: speechStartSchema,
         annotations: { readOnlyHint: false },
         _meta: ITEM_UI,
       },
-      async ({ prompt }, ctx) => {
+      async (input, ctx) => {
         const actor = actorFromAuth(ctx.http?.authInfo)
-        if (!actor) return textResult(LINK_NOT_FOUND)
+        if (!actor) return serverError()
         if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
         if (await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
-        return readMedia(startVideo(actor.publisherId, prompt), ctx)
+        return readMedia(startSpeech(actor.publisherId, input), ctx)
       },
     )
 
@@ -164,7 +254,7 @@ const handler = createMcpHandler(
       },
       async ({ prompt }, ctx) => {
         const actor = actorFromAuth(ctx.http?.authInfo)
-        if (!actor) return textResult(LINK_NOT_FOUND)
+        if (!actor) return serverError()
         if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
         if (await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
         return readMedia(startSoundScene(actor.publisherId, prompt), ctx)
@@ -183,12 +273,38 @@ const handler = createMcpHandler(
       },
       async ({ id }, ctx) => {
         const actor = actorFromAuth(ctx.http?.authInfo)
-        if (!actor) return textResult(LINK_NOT_FOUND)
+        if (!actor) return serverError()
         return readMedia(getSoundSceneLink(actor.publisherId, id), ctx)
       },
     )
 
+    server.registerTool(
+      'cancel_generation',
+      {
+        title: 'Cancel a generation',
+        description: `Cancels one image, video, reading, or sound scene that is not finished. Pass the job id when you have it. With no id, cancels the only unfinished job. If more than one is unfinished, names them and cancels none. A job that never started returns the usage. A job that already started is left to finish. A job that has gone on too long can be stopped, and the usage stays. Do not show an id. ${MCP_REPLY_GUIDE}`,
+        inputSchema: z.object({
+          id: z.uuid().optional(),
+        }),
+        annotations: { readOnlyHint: false },
+      },
+      async ({ id }, ctx) => {
+        const actor = actorFromAuth(ctx.http?.authInfo)
+        if (!actor) return serverError()
+        if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
+        try {
+          const supabase = await createServiceClient()
+          const result = await cancelOwnedGeneration(supabase, actor.publisherId, { id })
+          return textResult(result.text)
+        } catch (error) {
+          if (!(error instanceof MediaLinkUnavailable)) console.error('[api/mcp] cancel failed')
+          return serverError()
+        }
+      },
+    )
+
     registerMediaGallery(server)
+    registerChatPhoto(server)
   },
   {
     serverInfo: { name: 'a47', version: '0.1.0' },
@@ -220,6 +336,10 @@ function textResult(text: string) {
   return { content: [{ type: 'text' as const, text }] }
 }
 
+function serverError() {
+  return { isError: true as const, content: [{ type: 'text' as const, text: LINK_SERVER_ERROR }] }
+}
+
 type ToolCtx = { http?: { req?: Request } }
 
 async function headerStore(ctx: ToolCtx): Promise<Headers | null> {
@@ -241,8 +361,9 @@ async function headerStore(ctx: ToolCtx): Promise<Headers | null> {
  */
 async function mediaResult(result: MediaLinkResult, ctx: ToolCtx) {
   const content = mcpMediaContent(result)
-  if (!result.item) return { content }
-  return { content, _meta: generationResultMeta(result.item, await headerStore(ctx)) }
+  const failure = result.error ? { isError: true as const } : {}
+  if (!result.item) return { content, ...failure }
+  return { content, ...failure, _meta: generationResultMeta(result.item, await headerStore(ctx)) }
 }
 
 async function readMedia(read: Promise<MediaLinkResult>, ctx: ToolCtx) {
@@ -250,7 +371,7 @@ async function readMedia(read: Promise<MediaLinkResult>, ctx: ToolCtx) {
     return mediaResult(await read, ctx)
   } catch (error) {
     if (!(error instanceof MediaLinkUnavailable)) console.error('[api/mcp] media link read failed')
-    return { isError: true as const, content: [{ type: 'text' as const, text: LINK_NOT_FOUND }] }
+    return serverError()
   }
 }
 

@@ -127,6 +127,8 @@ describe('model family presentation', () => {
       'Motion transfer',
       'Object swap',
       'Restyle',
+      'Motion transfer Light',
+      'Object swap Light',
     ])
     expect(groups.find(group => group.provider === 'byteplus')?.products.map(product => product.label)).toEqual([
       'Seedance 2.5',
@@ -399,6 +401,8 @@ describe('Kling registry entries (ENG-205)', () => {
       'genjutsu-motion-transfer',
       'genjutsu-object-swap',
       'genjutsu-restyle',
+      'genjutsu-light-motion-transfer',
+      'genjutsu-light-object-swap',
     ])
   })
 
@@ -507,9 +511,9 @@ describe('registry-derived bounds match the pre-refactor route behaviour (ENG-20
     ['wan2.7-t2v',         { min: 2, max: 15, resDefault: '720P', audio: undefined }],
     ['wan2.7-i2v',         { min: 2, max: 15, resDefault: '720P', audio: undefined }],
     ['wan2.7-r2v',         { min: 2, max: 10, resDefault: '720P', audio: undefined }], // ← intended tightening (was 15 via fall-through)
-    ['wan3.0-t2v',         { min: 2, max: 15, resDefault: '720P', audio: undefined }],
-    ['wan3.0-i2v',         { min: 2, max: 15, resDefault: '720P', audio: undefined }],
-    ['wan3.0-r2v',         { min: 2, max: 10, resDefault: '720P', audio: undefined }],
+    ['wan3.0-t2v',         { min: 2, max: 30, resDefault: '720P', audio: undefined }],
+    ['wan3.0-i2v',         { min: 2, max: 30, resDefault: '720P', audio: undefined }],
+    ['wan3.0-r2v',         { min: 2, max: 30, resDefault: '720P', audio: undefined }],
     ['kling-3-0',          { min: 3, max: 15, resDefault: '720p', audio: false }],
     ['kling-3-0-turbo',    { min: 3, max: 15, resDefault: '720p', audio: undefined }], // audio always-on native, no toggle
     ['kling-3-0-omni',     { min: 3, max: 15, resDefault: '720p', audio: false }],
@@ -519,6 +523,8 @@ describe('registry-derived bounds match the pre-refactor route behaviour (ENG-20
     ['genjutsu-motion-transfer', { min: 4, max: 30, resDefault: '720p', audio: undefined }],
     ['genjutsu-object-swap', { min: 4, max: 30, resDefault: '720p', audio: undefined }],
     ['genjutsu-restyle', { min: 4, max: 30, resDefault: '720p', audio: undefined }],
+    ['genjutsu-light-motion-transfer', { min: 4, max: 15, resDefault: '720p', audio: undefined }],
+    ['genjutsu-light-object-swap', { min: 4, max: 15, resDefault: '720p', audio: undefined }],
   ]
 
   it('covers every model in the registry — a new model must be added to this table deliberately', () => {

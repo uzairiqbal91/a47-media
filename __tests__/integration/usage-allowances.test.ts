@@ -459,6 +459,43 @@ describe('unlimited usage is its own switch, not staff (20261014_01/_02)', () =>
     expect(byId[customer]).toBe(400)
     expect(outcome.audit).toEqual([{ amount: 37_508, description: expect.stringContaining('$473.30 of extra usage') }])
   })
+
+  it('ends unlimited usage for everyone once: ×15 less $1,000, at least $100 (20261024_02)', async () => {
+    const big = await seedPublisher({ isStaff: true, unlimitedUsage: true, confirmed: true, extra: 10_023 })
+    const small = await seedPublisher({ isStaff: true, unlimitedUsage: true, confirmed: true, extra: 6_846 })
+    const paid = await seedPublisher({ isStaff: true, unlimitedUsage: true, confirmed: true, extra: 7_225, plan: 'creator' })
+    const staff = await seedPublisher({ isStaff: true, unlimitedUsage: false, confirmed: true, extra: 27_485 })
+    const outcome = await asAdmin(async (db) => {
+      await db.query('BEGIN')
+      try {
+        await db.query(`DELETE FROM usage_conversions WHERE id = 'unlimited-off-everyone-x15-less-1000-min-100'`)
+        const first = await db.query<{ r: string }>('SELECT usage_end_unlimited_for_everyone() AS r')
+        const second = await db.query<{ r: string }>('SELECT usage_end_unlimited_for_everyone() AS r')
+        const rows = await db.query<{ id: string; unlimited_usage: boolean; is_staff: boolean; balance: number; plan: string }>(
+          `SELECT p.id, p.unlimited_usage, p.is_staff, c.balance, a.plan
+             FROM publishers p JOIN credits c ON c.publisher_id = p.id JOIN usage_allowances a ON a.publisher_id = p.id
+            WHERE p.id = ANY($1)`,
+          [[big, small, paid, staff]],
+        )
+        const audit = await db.query<{ amount: number; description: string }>(
+          `SELECT amount, description FROM credit_transactions WHERE publisher_id = $1 AND type = 'bonus'`, [small],
+        )
+        const unlimitedLeft = await db.query<{ n: number }>('SELECT count(*)::int AS n FROM publishers WHERE unlimited_usage')
+        return { first: first.rows[0].r, second: second.rows[0].r, rows: rows.rows, audit: audit.rows, left: unlimitedLeft.rows[0].n }
+      } finally {
+        await db.query('ROLLBACK')
+      }
+    })
+    expect(outcome.first).toMatch(/^converted/)
+    expect(outcome.second).toBe('already converted')
+    expect(outcome.left).toBe(0)
+    const byId = Object.fromEntries(outcome.rows.map(row => [row.id, row]))
+    expect(byId[big]).toMatchObject({ unlimited_usage: false, is_staff: true, balance: 50_345, plan: 'free' })
+    expect(byId[small]).toMatchObject({ unlimited_usage: false, is_staff: true, balance: 10_000, plan: 'free' })
+    expect(byId[paid]).toMatchObject({ unlimited_usage: false, balance: 10_000, plan: 'creator' })
+    expect(byId[staff]).toMatchObject({ balance: 27_485 })
+    expect(outcome.audit).toEqual([{ amount: 3_154, description: expect.stringContaining('$100.00 of extra usage') }])
+  })
 })
 
 describe('free plan needs a trusted identity (ENG-1362, 20261016_01/_02, 20261020_01)', () => {

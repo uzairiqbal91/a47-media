@@ -53,7 +53,7 @@ const analysis: ReferenceSlideAnalysis = {
 
 function input(): CarouselRenderInput {
   return {
-    runId: 'run-1', contentOutputId: 'output-1', width: 1080, height: 1350,
+    runId: 'run-1', contentOutputId: 'output-1', width: 1080, height: 1440,
     theme: {
       background: '#f7f2e8', surface: '#ffffff', foreground: '#111111', muted: '#777777', accent: '#2468ee',
       headingFont: 'Montserrat', headingFontWeight: 800, bodyFont: 'Inter', accentFont: 'Inter',

@@ -1,5 +1,5 @@
 import type { VideoInspirationItem } from '@/lib/dashboard/inspiration-catalog'
-import { isGenjutsuModel, genjutsuCreditCost, genjutsuBillableSeconds } from '@/lib/ai/genjutsu-rules'
+import { isGenjutsuModel, genjutsuCreditCost, genjutsuBillableSeconds, genjutsuMaxSourceSeconds } from '@/lib/ai/genjutsu-rules'
 import { AI_VIDEO_MODELS, calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
 import { repairSupabaseObjectUrl } from '@/lib/storage/parseSupabaseVideoUrl'
 
@@ -69,10 +69,15 @@ export type ShowcaseDraft = {
     attachedVideoUrl?: string | null
     /** BytePlus keeps a Seedance draft on the account that made it. Set when the draft came from a library video. */
     draftAccount?: { taskId: string; index: number }
+    /** First poll of the current vendor task, and when ops was told it is stuck. Stale once the task id changes. */
+    taskWait?: { taskId: string; since: string; alertedAt?: string }
     /** Seconds actually sent for the Seedance draft. Absent on rows made before ENG-1296. */
     madeDuration?: number
     /** Run Again paid for a new draft and the 1080p finish of that draft. */
     rerunFinal?: boolean
+    /** Failed scheduled logo burns of the held 1080p file, and when the last one failed (ENG-1520). */
+    logoBurnFailures?: number
+    logoBurnFailedAt?: string
   }
   reviewVideoUrl: string | null
   referenceImageUrl: string | null
@@ -343,9 +348,9 @@ export function showcaseCreateDuration(
   const source = number(settings?.duration) ?? number(settings?.prefillDuration)
   if (modelKey && isGenjutsuModel(modelKey)) {
     if (source === null) return 10
-    const billed = genjutsuBillableSeconds(source)
+    const billed = genjutsuBillableSeconds(modelKey, source)
     if (billed !== null) return billed
-    return Math.min(30, Math.max(1, Math.ceil(source)))
+    return Math.min(genjutsuMaxSourceSeconds(modelKey), Math.max(1, Math.ceil(source)))
   }
   return showcaseVideoDuration(source)
 }
@@ -423,8 +428,11 @@ export function showcaseCardResolution(row: {
 }
 
 /** Settings written when a 1080p file is held. Fills pixel size only when the row has none. */
+/** A new 1080p file also starts a new count of failed logo burns. */
 export function heldShowcaseSettings(settings: ShowcaseDraft['settings']): ShowcaseDraft['settings'] {
   const next: ShowcaseDraft['settings'] = { ...settings, resolution: '1080p' }
+  delete next.logoBurnFailures
+  delete next.logoBurnFailedAt
   if (typeof next.width !== 'number' || typeof next.height !== 'number') {
     const pixels = showcasePixelSize(next.aspectRatio, '1080p')
     if (pixels) {
@@ -464,7 +472,8 @@ export function showcaseReviewPatch(
   decision: ShowcaseReviewDecision,
 ): { status: string; byteplus_task_id?: null; generation_error: null } | null {
   if (decision === 'rejected') {
-    if (!['pending', 'generating', 'failed', 'preview', 'held'].includes(row.status)) return null
+    // A 1080p that never finishes can be closed (ENG-1521). Rejecting never refunds: it may be paid for.
+    if (!['pending', 'generating', 'finalizing', 'failed', 'preview', 'held'].includes(row.status)) return null
     return { status: 'rejected', generation_error: null }
   }
   if (decision === 'approve') {
@@ -581,8 +590,8 @@ export function calculateShowcaseCreditCost(
 ): number {
   const duration = durationSec && Number.isFinite(durationSec) ? durationSec : 10
   if (modelKey && isGenjutsuModel(modelKey)) {
-    const billedSeconds = genjutsuBillableSeconds(duration) ?? duration
-    return genjutsuCreditCost(resolution, billedSeconds)
+    const billedSeconds = genjutsuBillableSeconds(modelKey, duration) ?? duration
+    return genjutsuCreditCost(modelKey, resolution, billedSeconds)
   }
   return calculateVideoCreditCost(modelKey || 'seedance-2-5', duration, resolution)
 }

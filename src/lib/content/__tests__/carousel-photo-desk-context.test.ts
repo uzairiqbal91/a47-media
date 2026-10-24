@@ -24,6 +24,11 @@ const mocks = vi.hoisted(() => ({
   referenceImages: new Map<string, { base64: string; mime: string }>(),
 }))
 
+// ENG-1358 — the photo-style story picture's check reads every picture clean here: no model call.
+vi.mock('@/lib/content/extract-carousel-media-layer', async (original) => ({
+  ...(await original<typeof import('@/lib/content/extract-carousel-media-layer')>()),
+  probeCarouselSlideMedia: async () => ({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.9, photoreal: true, people: false, signage: false, buildings: false }),
+}))
 vi.mock('@/lib/net/safe-fetch', async (original) => {
   const actual = await original<typeof import('@/lib/net/safe-fetch')>()
   return {
@@ -577,11 +582,11 @@ describe('ENG-891 — the photo desk in the context load', () => {
       expect(spot.box.height).toBeLessThan(0.709)
       expect(spot.pixelReading).toMatchObject({ analysedBox: cut })
       // The desk measured exactly that window (the painter's requested box on the slide).
-      expect(context!.photoDesk!.windows['1']).toEqual({ width: 1080, height: Math.round(spot.box.height * 1350), photoSpot: true })
+      expect(context!.photoDesk!.windows['1']).toEqual({ width: 1080, height: Math.round(spot.box.height * 1440), photoSpot: true })
       expect(context!.photoDesk).toMatchObject({ spot_reading: { read: [1], unread: [] } })
       // And the search was sized from it too.
       const search = mocks.runPhotoDeskSearch.mock.calls[0][0] as { windows: Array<{ width: number; height: number }> }
-      expect(search.windows).toContainEqual({ width: 1080, height: Math.round(spot.box.height * 1350) })
+      expect(search.windows).toContainEqual({ width: 1080, height: Math.round(spot.box.height * 1440) })
     } finally {
       profile = PICTURE_PROFILE
       mocks.referenceImages.clear()

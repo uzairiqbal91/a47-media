@@ -679,11 +679,10 @@ export const AI_VIDEO_MODELS = {
   // the exact payload buildWanOptions()/submitWanJob() emit reached SUCCEEDED
   // (415658ec-a95c-4986-9a8b-9c3066335d22). No provider-client change was needed.
   //
-  // Duration is capped at the Wan 2.7 ceilings (15s / 10s R2V) even though the model does 30s
-  // (verified: task 8e8ee1b9-7102-46d3-9541-5a92c0d3f82b returned output_video_duration 30.0).
-  // 30s is a BLAST-RADIUS decision, not a capability one: at 2 cr/s a 30s 1080p clip is 60
-  // credits — an entire Starter pack ($15) on one mis-click. Raising the ceiling is a product
-  // call tracked separately; margin is unaffected either way (~60%).
+  // Duration runs to the model's 30s ceiling (verified: task 8e8ee1b9-7102-46d3-9541-5a92c0d3f82b
+  // returned output_video_duration 30.0). ENG-1531 lifted the old 15s / 10s R2V caps for everyone;
+  // the usage hold still refuses a clip the balance can't cover. With a reference video, input +
+  // output must stay within 30s (enforced in the submit route).
   //
   // 480P is likewise omitted despite working (both live tasks above ran at SR:480). Our credit
   // rate is resolution-only and integer — 480P would bill identically to 720P at 1 cr/s, which
@@ -714,7 +713,7 @@ export const AI_VIDEO_MODELS = {
         label: 'Duration',
         type: 'range' as const,
         min: 2,
-        max: 15,
+        max: 30,
         step: 1,
         default: 5,
         suffix: 's',
@@ -760,7 +759,7 @@ export const AI_VIDEO_MODELS = {
         label: 'Duration',
         type: 'range' as const,
         min: 2,
-        max: 15,
+        max: 30,
         step: 1,
         default: 5,
         suffix: 's',
@@ -796,12 +795,12 @@ export const AI_VIDEO_MODELS = {
         default: '16:9',
       },
       duration: {
-        // 10s, matching wan2.7-r2v. Reference-video input is reserved at its 15s provider
-        // cap and reconciled to DashScope's server-reported input/output durations.
+        // Reference-video input is reserved at its 15s provider cap and reconciled to
+        // DashScope's server-reported input/output durations.
         label: 'Duration',
         type: 'range' as const,
         min: 2,
-        max: 10,
+        max: 30,
         step: 1,
         default: 5,
         suffix: 's',
@@ -1238,6 +1237,81 @@ export const AI_VIDEO_MODELS = {
       },
     },
   },
+  // Genjutsu Light (ENG-1532): cheaper, uses only the first 15 seconds, keeps the source audio.
+  'genjutsu-light-motion-transfer': {
+    label: 'Motion transfer Light',
+    provider: 'higgsfield' as const,
+    modelId: 'higgsfield/genjutsu-light/motion-transfer/v1.0',
+    description: 'Genjutsu Light — copy the motion from a clip of up to 15 seconds onto pictures you upload',
+    maxPromptChars: 10000,
+    maxNegativePromptChars: 500,
+    requiresImage: false as const,
+    requiresReferences: false as const,
+    genjutsu: 'motion-transfer' as const,
+    options: {
+      duration: {
+        label: 'Duration',
+        type: 'range' as const,
+        min: 4,
+        max: 15,
+        step: 1,
+        default: 4,
+        suffix: 's',
+      },
+      resolution: {
+        label: 'Quality',
+        type: 'pill-group' as const,
+        choices: ['480p', '720p', '1080p'] as const,
+        default: '720p',
+      },
+      quantity: {
+        label: 'Videos',
+        type: 'range' as const,
+        min: 1,
+        max: 1,
+        step: 1,
+        default: 1,
+        suffix: '',
+      },
+    },
+  },
+  'genjutsu-light-object-swap': {
+    label: 'Object swap Light',
+    provider: 'higgsfield' as const,
+    modelId: 'higgsfield/genjutsu-light/object-swap/v1.0',
+    description: 'Genjutsu Light — swap an object in a clip of up to 15 seconds using pictures you upload',
+    maxPromptChars: 10000,
+    maxNegativePromptChars: 500,
+    requiresImage: false as const,
+    requiresReferences: false as const,
+    genjutsu: 'object-swap' as const,
+    options: {
+      duration: {
+        label: 'Duration',
+        type: 'range' as const,
+        min: 4,
+        max: 15,
+        step: 1,
+        default: 4,
+        suffix: 's',
+      },
+      resolution: {
+        label: 'Quality',
+        type: 'pill-group' as const,
+        choices: ['480p', '720p', '1080p'] as const,
+        default: '720p',
+      },
+      quantity: {
+        label: 'Videos',
+        type: 'range' as const,
+        min: 1,
+        max: 1,
+        step: 1,
+        default: 1,
+        suffix: '',
+      },
+    },
+  },
 } as const
 
 export type ModelId = keyof typeof AI_VIDEO_MODELS
@@ -1290,6 +1364,8 @@ export const VIDEO_MODEL_PRESENTATION: Record<ModelId, VideoModelPresentation> =
   'genjutsu-motion-transfer': { family: 'genjutsu', familyLabel: 'Genjutsu', version: '1.0', mode: 'motion', modeLabel: 'Motion transfer' },
   'genjutsu-object-swap': { family: 'genjutsu', familyLabel: 'Genjutsu', version: '1.0', mode: 'motion', modeLabel: 'Object swap' },
   'genjutsu-restyle': { family: 'genjutsu', familyLabel: 'Genjutsu', version: '1.0', mode: 'motion', modeLabel: 'Restyle' },
+  'genjutsu-light-motion-transfer': { family: 'genjutsu', familyLabel: 'Genjutsu', version: 'Light', mode: 'motion', modeLabel: 'Motion transfer' },
+  'genjutsu-light-object-swap': { family: 'genjutsu', familyLabel: 'Genjutsu', version: 'Light', mode: 'motion', modeLabel: 'Object swap' },
 }
 
 export interface VideoModelGroup {
@@ -1600,6 +1676,8 @@ export const MODEL_LABELS: Record<string, string> = {
   'wan-2-6-t2v': 'Wan 2.6',
   // ENG-1250 — an upscaled copy (Topaz Proteus). Not a generation model; never offered in the picker.
   'topaz-proteus': 'Topaz upscale',
+  // ENG-1495 — a transparent cut-out (fal BiRefNet). Not a generation model; never offered in the picker.
+  'birefnet-v2-video': 'Background removed',
 }
 
 export type VideoModelDisplay =

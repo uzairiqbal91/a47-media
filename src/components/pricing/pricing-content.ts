@@ -6,24 +6,29 @@
 export const META = {
   title: 'A47 Media Pricing | AI Studio Plans and Content Team',
   description:
-    "A47 Studio is free to start, with plans from $19 a month. Mission Control, A47 Media's done-for-you content team, is priced for your volume.",
+    "A47 Creator Suite is free to start, with plans from $19 a month. Mission Control, A47 Media's done-for-you content team, is priced for your volume.",
 }
 
 export const H1 = 'A47 Media Pricing'
 export const SUBLINE =
-  "There are two ways to get your content made: A47 Media's content team can do it for you, or you can make it yourself in A47 Studio."
+  "There are two ways to get your content made: A47 Media's content team can do it for you, or you can make it yourself in A47 Creator Suite."
 
-// Fish (16 Oct, canvas edit): the two jump links became a switch, Creator Suite first.
+// Fish (16 Oct, canvas edit): the two jump links became a switch. Fish, 19 Oct: Individual Plan / Business Plan.
 export const SIDES = [
-  { key: 'studio', label: 'Creator Suite', target: 'studio' },
-  { key: 'mc', label: 'Business', target: 'mission-control' },
+  { key: 'studio', label: 'Individual Plan', target: 'studio' },
+  { key: 'mc', label: 'Business Plan', target: 'mission-control' },
 ] as const
 export type Side = (typeof SIDES)[number]['key']
 
 export const MISSION_CONTROL = {
-  h2: 'Mission Control: your content team, done for you',
+  // Fish, 19 Oct: the section title, centred at h3 size.
+  h2: "Get content that's done for you",
+  // Fish, 19 Oct (sketch): the band reads MISSION CONTROL in big capitals, centred.
+  kick: 'Business Plan',
+  title: 'Mission Control',
   who: 'B2B companies whose marketing team is one person.',
-  priceLine: 'Pricing depends on how much content you need. Talk to us for a quote.',
+  // Fish, 19 Oct: replaces the brief's "Pricing depends on how much content you need. Talk to us for a quote."
+  priceLine: 'Pricing varies according to your project needs. Schedule a free consultation today to see how it works for you.',
   get: [
     'Daily LinkedIn posts and Instagram carousels, made for you (video reels coming soon)',
     "Stories picked every morning from your industry's news",
@@ -32,20 +37,26 @@ export const MISSION_CONTROL = {
     'Your feedback turned into house rules that every new post follows',
     'An A47 editor looking after your account',
   ],
+  // Fish, 19 Oct: steps 1 and 2 in Fish's words; step 4 rewritten to read like a conversation. The
+  // heading follows Fish's sketch.
+  startHeading: 'How it works',
   start: [
-    'Tell A47 Media about your company and the channels you post on.',
-    'In one onboarding interview, your editor learns your voice, audience and off-limits topics, then sets up your accounts.',
+    'Help us understand your company and the social channels you post on.',
+    'Conduct an in-depth one-on-one interview where we learn your voice, audience and off-limits topics to set up your accounts.',
     'Your first week of posts is free.',
-    'Billing starts after that week: a 3-month pilot, then month to month.',
+    // \u2011 is a non-breaking hyphen, so a phone never splits "3-month".
+    "After your free week, we start a 3\u2011month pilot together. After that, it's simply month to month.",
   ],
-  cta: { label: 'Get your first week, done for you', href: '/contact' },
+  // Fish, 19 Oct: "Start your free week" with "View demo" beside it.
+  cta: { label: 'Start your free week', href: '/contact' },
+  demo: { label: 'View demo', href: '/mission-control/demo' },
 }
 
+// Fish, 19 Oct: just a title (centred, h3 size); the intro line and the video footnote are gone from the page.
+// `intro` stays for the JSON-LD description only.
 export const STUDIO = {
-  h2: 'A47 Studio: make it yourself',
+  h2: 'Get creative with our creator suite',
   intro: 'Every plan includes every model and feature, and higher plans include more usage each week.',
-  footnote:
-    'Short video = an 8-second MiniMax clip. Premium video = a 5-second Seedance 2.5 clip at 720p. Examples are either/or; mix them however you like.',
 }
 
 export type Weekly = { images: number; short: number; premium: number }
@@ -54,46 +65,27 @@ export type Plan = { name: string; price: number; bestFor: string; weekly: Weekl
 // Weekly examples divide each plan's weekly limit by Andre's per-piece prices (12 Oct): about $0.27
 // an image, $0.90 a short video, $2.86 a premium video. If those change, update these numbers.
 export const PLANS: Plan[] = [
-  { name: 'Free', price: 0, bestFor: 'Trying A47 Studio', weekly: null },
+  { name: 'Free', price: 0, bestFor: 'Trying A47 Creator Suite', weekly: null },
   { name: 'Creator', price: 19, bestFor: 'Solo creators', weekly: { images: 13, short: 4, premium: 1 } },
   { name: 'Editor', price: 49, bestFor: 'Weekly content for a brand', weekly: { images: 37, short: 11, premium: 3 } },
   { name: 'Producer', price: 99, bestFor: 'Daily content or small teams', weekly: { images: 79, short: 23, premium: 7 }, highlight: 'Best for daily content' },
   { name: 'Publisher', price: 300, bestFor: 'Agencies and high volume', weekly: { images: 255, short: 76, premium: 24 } },
 ]
-export const FREE_LINE = 'Try every model and feature for free'
-// The Free plan needs a confirmed email address (Andre's decisions table, 12 Oct).
-export const FREE_NOTE = 'Needs a confirmed email address.'
-export const PICKED_BY_DEFAULT = 3 // Producer
+// Fish, 19 Oct: every card opens its list with "All models", like Pika and OpenArt. It replaces the
+// "Every plan includes" block (model logos + voice / sound / camera chips).
+export const ALL_MODELS = 'All models'
+// The Free plan's weekly amount (Fish, 19 Oct): about $1 a week at Andre's per-piece prices, the same
+// "free usage every week" onboarding shows. The confirmed-email note is gone from the card (Fish).
+export const FREE_WEEKLY = { images: 4, short: 1 }
 
 export function planButton(plan: Plan) {
-  return { label: plan.price === 0 ? 'Start free' : `Choose ${plan.name}`, href: '/auth/sign-up' }
+  // Fish, 19 Oct: "Get Started" on every paid plan, "Start For Free" on Free.
+  return { label: plan.price === 0 ? 'Start For Free' : 'Get Started', href: '/auth/sign-up' }
 }
 export function priceLabel(plan: Plan) {
   return `$${plan.price}`
 }
 
-// "Every plan includes", split into the two model groups with the makers' official logos (Fish,
-// 16 Oct: logos from the official sites, ~/A47/05_Brand/model-logos/README.md has every source).
-export type Model = { name: string; logo: string; maker: string; shape?: 'wide' | 'square' | 'tall' }
-export const MODEL_GROUPS: { label: string; models: Model[] }[] = [
-  {
-    label: 'AI video',
-    models: [
-      { name: 'Seedance', logo: '/pricing/logos/bytedance-seed.png', maker: 'ByteDance Seed' },
-      { name: 'Kling', logo: '/pricing/logos/kling.svg', maker: 'Kling' },
-      { name: 'MiniMax', logo: '/pricing/logos/minimax.png', maker: 'MiniMax', shape: 'tall' },
-    ],
-  },
-  {
-    label: 'AI images',
-    models: [
-      { name: 'Nano Banana Pro', logo: '/pricing/logos/nano-banana.svg', maker: 'Google DeepMind Nano Banana', shape: 'square' },
-      { name: 'Seedream 5.0 Pro', logo: '/pricing/logos/bytedance-seed.png', maker: 'ByteDance Seed' },
-      { name: 'GPT Image 2.5', logo: '/pricing/logos/openai.svg', maker: 'OpenAI' },
-    ],
-  },
-]
-export const ALSO_INCLUDED = ['Voiceovers in sixteen voices', 'Scene sound', 'Twelve camera moves']
 // The brief's sentence, kept for the JSON-LD and anyone reading the HTML without styles.
 export const EVERY_PLAN_INCLUDES =
   'AI video (Seedance, Kling, MiniMax), AI images (Nano Banana Pro, Seedream 5.0 Pro, GPT Image 2.5), voiceovers in sixteen voices, scene sound, and twelve camera moves.'
@@ -103,9 +95,10 @@ export const RUNS_ON = [
   { logo: '/pricing/logos/bytedance-seed.png', alt: 'ByteDance Seed', size: 'sd' },
   { logo: '/pricing/logos/kling.svg', alt: 'Kling', size: '' },
   { logo: '/pricing/logos/minimax.png', alt: 'MiniMax', size: 'mm' },
-  { logo: '/pricing/logos/nano-banana.svg', alt: 'Nano Banana by Google DeepMind', size: 'sq' },
+  // Fish, 19 Oct: Google's G (Fish's file) with "Nano Banana" set beside it, no version number.
+  { logo: '/pricing/logos/google-g.png', alt: 'Google', size: 'gg', label: 'Nano Banana' },
   { logo: '/pricing/logos/openai.svg', alt: 'OpenAI', size: 'oa' },
-] as const
+] as { logo: string; alt: string; size: string; label?: string }[]
 
 export const USAGE = [
   { title: 'Weekly refresh', body: 'Your usage resets every seven days, counted from the day your plan started. Unused usage does not carry over.' },
@@ -113,31 +106,29 @@ export const USAGE = [
   { title: 'Monthly billing', body: 'Plans are paid monthly in USD. If you cancel, you keep your plan until the end of the month you paid for.' },
 ]
 
-// The brief's six FAQs, word for word; the FAQPage schema uses the same answers.
+// Fish, 19 Oct: the FAQs speak to the reader ("you"). The page calls the self-serve product A47 Creator Suite
+// everywhere (Fish, 19 Oct), not A47 Studio.
+// "How much does A47 Media cost?" is removed. The FAQPage schema uses the same answers.
 export const FAQ = [
   {
-    q: 'How much does A47 Media cost?',
-    a: "A47 Studio is free to start, with paid plans at $19 (Creator), $49 (Editor), $99 (Producer) and $300 (Publisher) a month. Mission Control, A47 Media's done-for-you content team, is priced for each client's volume; companies contact A47 Media for a quote.",
+    q: 'Is there a free plan for A47 Creator Suite?',
+    a: "Yes. A47 Creator Suite's Free plan lets you try every model and feature, with a small weekly usage amount. Paid plans start at $19 a month if you run out of weekly usage.",
   },
   {
-    q: 'Is there a free plan?',
-    a: "Yes. A47 Studio's Free plan lets anyone try every model and feature, with a small weekly usage amount, and needs a confirmed email address. Paid plans start at $19 a month for more weekly usage.",
-  },
-  {
-    q: 'What is the difference between the A47 Studio plans?',
-    a: 'Only the amount of weekly usage. Every A47 Studio plan includes every model and feature; higher plans can make more each week, from about 13 images on Creator to about 255 on Publisher.',
+    q: 'What is the difference between the A47 Creator Suite plans?',
+    a: 'Only how much you can make each week. Every plan includes every model and feature; higher plans let you make more, from about 13 images a week on Creator to about 255 on Publisher.',
   },
   {
     q: 'What happens if I run out of usage?',
-    a: 'A47 Studio usage refreshes every seven days. If a user runs out before then, they can upgrade to a higher plan or wait for the weekly refresh.',
+    a: 'Your usage refreshes every seven days. If you run out before then, you can upgrade to a higher plan or wait for your weekly refresh.',
   },
   {
-    q: 'Can I cancel A47 Studio at any time?',
-    a: 'Yes. A47 Studio plans are billed monthly with no annual commitment. A user who cancels keeps the plan until the end of the month they paid for.',
+    q: 'Can I cancel A47 Creator Suite at any time?',
+    a: 'Yes. Plans are billed monthly with no annual commitment. If you cancel, you keep your plan until the end of the month you paid for.',
   },
   {
     q: 'How does Mission Control pricing work?',
-    a: "Mission Control starts with an onboarding interview, account setup and a free first week of posts. It then runs as a 3-month pilot, followed by month-to-month billing, at a price set for each company's volume.",
+    a: "We start with an onboarding interview, set up your accounts and make your first week of posts for free. Then you get a 3-month pilot, followed by month-to-month billing, at a price set for how much content you need.",
   },
 ]
 

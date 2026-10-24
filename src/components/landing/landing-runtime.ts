@@ -1294,15 +1294,6 @@ export function initLanding(host: HTMLElement, { navigate }: LandingOptions): ()
     const fq = target.closest('[data-faq-open]')
     if (fq) { const d = $<HTMLDetailsElement>(fq.getAttribute('href') ?? ''); if (d) d.open = true }
   })
-  // No newsletter service exists yet, so the form says so instead of pretending to save.
-  const news = $<HTMLFormElement>('#news'), newsEmail = $<HTMLInputElement>('#newsEmail')
-  if (news && newsEmail) {
-    on(news, 'submit', (e) => {
-      e.preventDefault()
-      if (!newsEmail.checkValidity()) { newsEmail.reportValidity(); return }
-      toast('Product updates by email are coming soon.')
-    })
-  }
 
   // ── Footer clip: no audio, loads only near the footer, never under reduced motion ──
   // It waits for the visitor's first gesture too (armed), like the studio clips and the showcase.

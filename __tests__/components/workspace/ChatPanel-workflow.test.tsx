@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
@@ -608,8 +608,10 @@ describe('ChatPanel durable workflow integration', () => {
     render(<ChatPanel />)
     await openExistingConversation()
 
-    expect(await screen.findByText('Researching the topic')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { expanded: false })).not.toBeInTheDocument()
+    const stepLabel = await screen.findByText('Researching the topic')
+    const stepRow = stepLabel.closest('li')
+    expect(stepRow).not.toBeNull()
+    expect(within(stepRow as HTMLElement).queryByRole('button', { expanded: false })).not.toBeInTheDocument()
   })
 
   it('collapses a multi-tool turn into one accordion that expands to its steps', async () => {
@@ -834,6 +836,28 @@ describe('ChatPanel durable workflow integration', () => {
       '/api/agent/workspace-1/tasks/task-1/input',
       expect.objectContaining({ method: 'POST' }),
     ))
+  })
+
+  it('does not flash Reply to continue while an ask_operator question card is still landing', async () => {
+    activeTaskPayload = {
+      task: {
+        id: 'task-1',
+        status: 'waiting',
+        waitReason: 'user_input',
+        currentStage: 'ask_operator',
+        waitSequence: 5,
+        inputWaitSequence: 5,
+        pendingApprovals: [],
+      },
+    }
+    render(<ChatPanel />)
+    await openExistingConversation()
+
+    expect(await screen.findByTestId('questions-ready-hold')).toHaveTextContent(
+      'Getting the questions ready…',
+    )
+    expect(screen.queryByPlaceholderText(/Reply to continue this task/)).toBeNull()
+    expect(screen.queryByText('Reply to continue')).toBeNull()
   })
 
   it('clears a task when Stop discovers that its workflow already failed', async () => {

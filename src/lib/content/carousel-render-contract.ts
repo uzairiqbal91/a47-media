@@ -1,8 +1,28 @@
 export const CAROUSEL_RENDER_WIDTH = 1080 as const
-export const CAROUSEL_RENDER_HEIGHT = 1350 as const
+/**
+ * ENG-1591 — carousels are 3:4 (1080x1440). ENG-1542 posted a 1080x1440 carousel through Post for Me
+ * and Instagram kept every slide whole. Flare, the main painter, paints 3:4, so nothing is trimmed.
+ */
+export const CAROUSEL_RENDER_HEIGHT = 1440 as const
+/** ENG-1591 — the shape the painters are asked for; matches the canvas above. */
+export const CAROUSEL_ASPECT_RATIO = '3:4' as const
+/**
+ * ENG-1591 — the 4:5 canvas every carousel had before the switch. Rows that saved no size are this
+ * one, and the 4:5 Graphic's type minimums are measured against it.
+ */
+export const LEGACY_CAROUSEL_RENDER_HEIGHT = 1350 as const
 
 export type CarouselSlideKind = 'cover' | 'news' | 'receipt' | 'decode' | 'close'
 export type CarouselAssetType = 'real_photo' | 'ai_fallback' | 'typographic_fallback'
+
+/** ENG-1358 — the photo-style story picture check's verdict (`asset.photoStyleCheck`). */
+export interface PhotoStylePictureCheck {
+  status: 'clear' | 'flagged' | 'unread'
+  /** What it showed that a photo-style picture may not: `people`, `signage`, `buildings`. */
+  flags?: string[]
+  /** Why it could not be read (no time, no answer, a reply that did not say). */
+  reason?: string
+}
 
 export interface CarouselSlideAssetDecision {
   assetType: CarouselAssetType
@@ -13,9 +33,11 @@ export interface CarouselSlideAssetDecision {
    * interchangeable: a synthetic photograph filling a gap in the evidence is the thing this ticket
    * exists to stop, while an illustration of the same subject is ordinary editorial practice.
    * Recorded so the difference is measurable rather than assumed, and so a reviewer can label the
-   * slide honestly.
+   * slide honestly. ENG-1358 (Andre, 20 Oct) — `photographic`: a photo-style AI picture of objects,
+   * materials or nature with no people, writing or real places; the caption then says some images are
+   * AI-generated (`photo-credits.ts`).
    */
-  imageRegister?: 'illustration'
+  imageRegister?: 'illustration' | 'photographic'
   /**
    * ENG-476 — how many researched photo candidates the matcher had when this slide fell back.
    * Distinguishes "pool empty" from "pool had N options and none fitted". Present on fallbacks;
@@ -69,6 +91,12 @@ export interface CarouselSlideAssetDecision {
    * let through, which is a fact for the record, not a pass.
    */
   figureCheck?: GeneratedFigureCheck
+  /**
+   * ENG-1358 — the check every photo-style story picture gets before it ships (the ENG-985 probe:
+   * people, signs or written text, buildings or places). `clear` shipped it; `flagged` or `unread`
+   * sent it back to be drawn as an illustration.
+   */
+  photoStyleCheck?: PhotoStylePictureCheck
   /**
    * ENG-723 — why this generated picture was held to the no-figure rule. `slide`: the slide itself
    * names a person. `piece`: the slide is generic ("the minister", "he") but the PIECE names a
@@ -181,6 +209,11 @@ export interface CarouselRenderSlide {
   styleArchetypeRole?: import('@/lib/content/carousel-style-profile').CarouselArchetypeRole
   styleArchetypeReason?: string
   /**
+   * ENG-1539 — a video page inside a carousel. The Instagram zone then keeps the bottom 120 px
+   * clear for the mute button and tag icons. Absent on an image slide.
+   */
+  videoSlide?: boolean
+  /**
    * ENG-995 — the deck's closing call to action (the brand end card, or the style's own CTA closer:
    * `isCarouselEndCardSlide` on the stored copy meaning), never a story slide on a closer's layout.
    */
@@ -192,7 +225,8 @@ export interface CarouselRenderInput {
   runId: string
   contentOutputId: string
   width: typeof CAROUSEL_RENDER_WIDTH
-  height: typeof CAROUSEL_RENDER_HEIGHT
+  /** CAROUSEL_RENDER_HEIGHT for a render; an export of a deck painted 4:5 describes its 1350 slides. */
+  height: number
   theme: CarouselRenderTheme
   styleProfile: CarouselStyleProfile
   /**

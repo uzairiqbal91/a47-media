@@ -475,6 +475,8 @@ export const HELD_REASONS = {
   paintedWordsCut: 'painted_words_cut',
   /** ENG-1346 — a slide repainted as an illustration shipped with its picture unchecked for a photo look. */
   paintedPictureUnchecked: 'painted_picture_unchecked',
+  /** ENG-1501 — two slides show the same picture, still so after the repeat repaint. */
+  paintedPictureRepeated: 'painted_picture_repeated',
   /**
    * ENG-893. The client's own copy (their storytelling / opinion draft) makes a claim no source
    * supports. It is kept, and flagged on the slide; the routine never approves or publishes it on its
@@ -553,6 +555,7 @@ export const PUBLISH_REVIEW_HOLDS = [
   HELD_REASONS.wordCheckUnavailable,
   HELD_REASONS.paintedWordsCut,
   HELD_REASONS.paintedPictureUnchecked,
+  HELD_REASONS.paintedPictureRepeated,
   HELD_REASONS.inventedNumbers,
   HELD_REASONS.lessonReview,
 ] as const
@@ -1158,7 +1161,8 @@ export const itemMaterialSchema = z
       .object({
         post_url: z.string().max(2000),
         account: z.string().max(200),
-        platform: z.enum(['instagram', 'tiktok', 'x']),
+        // ENG-1617 — YouTube too (the morning's first search tier).
+        platform: z.enum(['instagram', 'tiktok', 'x', 'youtube']),
         caption: z.string().max(2000),
         views: z.number().nullish(),
         likes: z.number().nullish(),
@@ -1488,6 +1492,18 @@ export const MAX_PIECES_PER_DAY = 10
 export const TREND_SCAN_CREDITS = TREND_SCAN_CENTS
 
 /**
+ * ENG-1369 (Andre, 20 Oct: no price change) — scanned in the morning only, inside the morning run's
+ * own price: a "Refresh today's card" (charged a scan per platform) still scans X and Reddit alone,
+ * and the setup screen's quote counts only the platforms a refresh charges.
+ */
+export const MORNING_ONLY_SCAN_PLATFORMS: readonly string[] = Object.freeze(['instagram', 'tiktok'])
+
+/** The scans a refresh runs, and charges: the routine's, less the morning-only ones. PURE. */
+export function chargedScanPlatforms(scanPlatforms: readonly string[]): string[] {
+  return scanPlatforms.filter((platform) => !MORNING_ONLY_SCAN_PLATFORMS.includes(platform))
+}
+
+/**
  * ENG-1007 — what the deadline does with picks nobody approved.
  *
  *   `publish` — silence approves the day (D5, the default and the only behaviour before ENG-1007)
@@ -1515,7 +1531,8 @@ export const ROUTINE_DEFAULTS = Object.freeze({
   weekend_max_pieces: 2,
   publish_enabled: true,
   platforms: Object.freeze(['instagram']) as readonly string[],
-  scan_platforms: Object.freeze(['x', 'reddit']) as readonly string[],
+  // ENG-1369 — Instagram and TikTok are searched too (every routine, `20261020_03_scan_instagram_tiktok.sql`).
+  scan_platforms: Object.freeze(['x', 'reddit', 'instagram', 'tiktok']) as readonly string[],
   format_preferences: Object.freeze({ prefer_clip_reel: true }) as FormatPreferences,
   // Built from OFF_LIMITS_KEYS, not retyped: a fifth topic class added to that list is off by
   // default here too, rather than silently arriving switched on.

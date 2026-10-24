@@ -1,13 +1,12 @@
 /**
- * Create's tools in the new-direction shell (Fish, 30 Sep): Video, Image, Audio and Power sit under
- * Create in the Sidebar (rows) and the Rail (icons), in that order, between Create and Library.
+ * The four studios in the new-direction shell (Fish, 23 Oct): Video, Image, Audio and Power are full nav rows
+ * right after Home, in that order, with no Create row above them (open and closed).
  * Power is the only desktop link to Power Studio, so it must stay in the gated-user allowlist
  * (docs/solutions/conventions/new-dashboard-section-must-touch-nav-and-gating-allowlist.md).
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, within } from '@testing-library/react'
 import { Sidebar } from '../sidebar'
-import { Rail } from '../rail'
 import { SHELL_TOOLS, isNavActive, isToolActive, shellNavItems } from '../shell-nav'
 import { ALLOWED_ROUTES_FOR_GATED_USERS } from '@/lib/constants/feature-gating'
 import { MISSION_CONTROL_DEMO_HREF, MISSION_CONTROL_HREF } from '@/lib/dashboard/nav-items'
@@ -44,7 +43,7 @@ describe('shellNavItems', () => {
   it('appends Mission Control after Library, live for staff and allowlisted, preview for everyone else', () => {
     expect(shellNavItems(false, true).map((item) => item.label)).toEqual([
       'Home',
-      'Create',
+      ...TOOL_LABELS,
       'Library',
       'Mission Control',
     ])
@@ -58,7 +57,7 @@ describe('shellNavItems', () => {
     })
     expect(shellNavItems().map((item) => item.label)).toEqual([
       'Home',
-      'Create',
+      ...TOOL_LABELS,
       'Library',
       'Mission Control',
     ])
@@ -66,10 +65,10 @@ describe('shellNavItems', () => {
     expect(shellNavItems(false, false).some((item) => item.href === MISSION_CONTROL_HREF)).toBe(false)
   })
 
-  it('keeps Explore between Create and Library, with Mission Control last for staff', () => {
+  it('keeps Explore between the studios and Library, with Mission Control last for staff', () => {
     expect(shellNavItems(true, true).map((item) => item.label)).toEqual([
       'Home',
-      'Create',
+      ...TOOL_LABELS,
       'Explore',
       'Library',
       'Mission Control',
@@ -79,7 +78,7 @@ describe('shellNavItems', () => {
   it('inserts Showcase after Library only for named reviewers', () => {
     expect(shellNavItems(false, true, true).map((item) => item.label)).toEqual([
       'Home',
-      'Create',
+      ...TOOL_LABELS,
       'Library',
       'Showcase',
       'Mission Control',
@@ -89,14 +88,14 @@ describe('shellNavItems', () => {
     })
     expect(shellNavItems(false, false, true).map((item) => item.label)).toEqual([
       'Home',
-      'Create',
+      ...TOOL_LABELS,
       'Library',
       'Showcase',
       'Mission Control',
     ])
     expect(shellNavItems(true, true, true).map((item) => item.label)).toEqual([
       'Home',
-      'Create',
+      ...TOOL_LABELS,
       'Explore',
       'Library',
       'Showcase',
@@ -138,20 +137,25 @@ describe('SHELL_TOOLS', () => {
 })
 
 describe('Sidebar', () => {
-  it('nests the tools under Create, between Create and Library', () => {
+  it('has no Create row: the four studios are full rows between Home and Library', () => {
     render(<Sidebar usage={WEEK} />)
 
-    const tools = screen.getByRole('list', { name: 'Create tools' })
-    expect(within(tools).getAllByRole('link').map((link) => link.textContent)).toEqual(TOOL_LABELS)
-    expect(tools.closest('li')).toContainElement(screen.getByRole('link', { name: 'Create' }))
+    expect(screen.queryByRole('link', { name: 'Create' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('list', { name: 'Create tools' })).not.toBeInTheDocument()
+    for (const label of TOOL_LABELS) {
+      const link = screen.getByRole('link', { name: label })
+      expect(link).toHaveClass('shell-nav-row')
+      expect(link.querySelector('.shell-nav-tile')).not.toBeNull()
+      expect(link.querySelector('span.type-nav-md')).toHaveTextContent(label)
+    }
 
     const names = navLinkNames()
-    expect(names.slice(names.indexOf('Home'), names.indexOf('Library') + 1)).toEqual([
-      'Home',
-      'Create',
-      ...TOOL_LABELS,
-      'Library',
-    ])
+    expect(names.slice(names.indexOf('Home'), names.indexOf('Library') + 1)).toEqual(['Home', ...TOOL_LABELS, 'Library'])
+  })
+
+  it('links Library to the Library page', () => {
+    render(<Sidebar usage={WEEK} />)
+    expect(screen.getByRole('link', { name: 'Library' })).toHaveAttribute('href', '/dashboard/library')
   })
 
   it('no longer shows a separate Tools heading', () => {
@@ -159,20 +163,20 @@ describe('Sidebar', () => {
     expect(screen.queryByText('Tools')).not.toBeInTheDocument()
   })
 
-  it('marks Create and the current tool on a Power Studio project page', () => {
+  it('marks only the current studio on a Power Studio project page', () => {
     mockPathname = '/dashboard/power-studio/abc123'
     render(<Sidebar usage={WEEK} />)
 
-    expect(screen.getByRole('link', { name: 'Create' })).toHaveAttribute('aria-current', 'page')
     expect(screen.getByRole('link', { name: 'Power' })).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByRole('link', { name: 'Home' })).not.toHaveAttribute('aria-current')
     expect(screen.getByRole('link', { name: 'Video' })).not.toHaveAttribute('aria-current')
   })
 
   it('puts Explore after the tools when it is on', () => {
     render(<Sidebar usage={WEEK} explore />)
     const names = navLinkNames()
-    expect(names.slice(names.indexOf('Create'), names.indexOf('Library') + 1)).toEqual([
-      'Create',
+    expect(names.slice(names.indexOf('Home'), names.indexOf('Library') + 1)).toEqual([
+      'Home',
       ...TOOL_LABELS,
       'Explore',
       'Library',
@@ -225,73 +229,68 @@ describe('Sidebar', () => {
   })
 })
 
-describe('Rail', () => {
-  it('shows the tools as named icon links between Create and Library', () => {
-    render(<Rail usage={WEEK} />)
+describe('Sidebar, closed (the old Rail)', () => {
+  it('keeps the four studios as named tile links between Home and Library', () => {
+    render(<Sidebar open={false} usage={WEEK} />)
 
-    const tools = screen.getByRole('list', { name: 'Create tools' })
-    expect(within(tools).getAllByRole('link').map((link) => link.getAttribute('aria-label'))).toEqual(TOOL_LABELS)
+    for (const label of TOOL_LABELS) {
+      expect(screen.getByRole('link', { name: label })).toHaveAttribute('aria-label', label)
+    }
 
     const names = navLinkNames()
-    expect(names.slice(names.indexOf('Home'), names.indexOf('Library') + 1)).toEqual([
-      'Home',
-      'Create',
-      ...TOOL_LABELS,
-      'Library',
-    ])
+    expect(names.slice(names.indexOf('Home'), names.indexOf('Library') + 1)).toEqual(['Home', ...TOOL_LABELS, 'Library'])
   })
 
   it('marks the current tool', () => {
-    render(<Rail usage={WEEK} />)
+    render(<Sidebar open={false} usage={WEEK} />)
     expect(screen.getByRole('link', { name: 'Video' })).toHaveAttribute('aria-current', 'page')
     expect(screen.getByRole('link', { name: 'Image' })).not.toHaveAttribute('aria-current')
   })
 
   it('shows Showcase after Library only when showcase review is on', () => {
-    const { rerender } = render(<Rail usage={WEEK} showcaseReview />)
+    const { rerender } = render(<Sidebar open={false} usage={WEEK} showcaseReview />)
     expect(screen.getByRole('link', { name: 'Showcase' })).toHaveAttribute('href', '/dashboard/showcase-review')
     const names = navLinkNames()
     expect(names[names.indexOf('Library') + 1]).toBe('Showcase')
 
-    rerender(<Rail usage={WEEK} />)
+    rerender(<Sidebar open={false} usage={WEEK} />)
     expect(screen.queryByRole('link', { name: 'Showcase' })).not.toBeInTheDocument()
   })
 
   it('shows the live workbench for staff and allowlisted clients, and the preview for everyone else', () => {
-    const { rerender } = render(<Rail usage={WEEK} isStaff />)
+    const { rerender } = render(<Sidebar open={false} usage={WEEK} isStaff />)
     const link = screen.getByRole('link', { name: 'Mission Control' })
     expect(link).toHaveAttribute('href', MISSION_CONTROL_HREF)
     const names = navLinkNames()
     expect(names[names.indexOf('Library') + 1]).toBe('Mission Control')
 
-    rerender(<Rail usage={WEEK} isExternal />)
+    rerender(<Sidebar open={false} usage={WEEK} isExternal />)
     expect(screen.getByRole('link', { name: 'Mission Control' })).toHaveAttribute('href', MISSION_CONTROL_HREF)
 
-    rerender(<Rail usage={WEEK} />)
+    rerender(<Sidebar open={false} usage={WEEK} />)
     expect(screen.getByRole('link', { name: 'Mission Control' })).toHaveAttribute(
       'href',
       MISSION_CONTROL_DEMO_HREF,
     )
   })
 
-  it('wraps Mission Control inside the rail instead of one clipped line', () => {
-    render(<Rail usage={WEEK} isStaff />)
+  it('keeps every name while the labels are hidden: aria-label on the link, label span fades out', () => {
+    render(<Sidebar open={false} usage={WEEK} isStaff />)
 
     const link = screen.getByRole('link', { name: 'Mission Control' })
-    expect(link).toHaveClass('w-[4.5rem]', 'text-center')
-    const label = link.querySelector('span.type-label-sm')
-    expect(label).toHaveClass('text-balance', 'w-full', 'whitespace-normal')
-    expect(label).not.toHaveClass('whitespace-nowrap')
+    expect(link).toHaveAttribute('aria-label', 'Mission Control')
+    const label = link.querySelector('span.shell-nav-reveal')
     expect(label).toHaveTextContent('Mission Control')
+    expect(screen.getByRole('navigation', { name: 'Main navigation' })).toHaveAttribute('data-open', 'false')
   })
 
   it('highlights Mission Control on its own routes, not on /w', () => {
     mockPathname = '/mission-control'
-    const { rerender } = render(<Rail usage={WEEK} isStaff />)
+    const { rerender } = render(<Sidebar open={false} usage={WEEK} isStaff />)
     expect(screen.getByRole('link', { name: 'Mission Control' })).toHaveAttribute('aria-current', 'page')
 
     mockPathname = '/w/abc'
-    rerender(<Rail usage={WEEK} isStaff />)
+    rerender(<Sidebar open={false} usage={WEEK} isStaff />)
     expect(screen.getByRole('link', { name: 'Mission Control' })).not.toHaveAttribute('aria-current')
   })
 })
@@ -299,20 +298,21 @@ describe('Rail', () => {
 describe('ENG-1142 (b): the weekly usage bar in the shell', () => {
   it('Sidebar shows the share of the week used and when it resets, linking to billing', () => {
     render(<Sidebar usage={WEEK} />)
-    const usage = screen.getByTestId('usage-meter')
+    // Both meters are in the DOM (they cross-fade); the panel one is first.
+    const usage = screen.getAllByTestId('usage-meter')[0]
     expect(usage).toHaveTextContent('40% of this week used')
     expect(usage).toHaveTextContent('Resets in 3 days')
     expect(usage).toHaveAttribute('href', '/dashboard/settings?tab=billing')
   })
 
-  it('Rail shows the compact bar and the %', () => {
-    render(<Rail usage={WEEK} />)
-    expect(screen.getByTestId('usage-meter')).toHaveTextContent('40%')
-    expect(screen.getByRole('progressbar', { name: 'Weekly usage' })).toHaveAttribute('aria-valuenow', '40')
+  it('closed, the compact bar shows the %', () => {
+    render(<Sidebar open={false} usage={WEEK} />)
+    expect(screen.getAllByTestId('usage-meter')[1]).toHaveTextContent('40%')
+    expect(screen.getAllByRole('progressbar', { name: 'Weekly usage' })[1]).toHaveAttribute('aria-valuenow', '40')
   })
 
   it('staff read unlimited', () => {
     render(<Sidebar usage={{ ...WEEK, isStaff: true }} />)
-    expect(screen.getByTestId('usage-meter')).toHaveTextContent('Staff — unlimited')
+    expect(screen.getAllByTestId('usage-meter')[0]).toHaveTextContent('Staff — unlimited')
   })
 })

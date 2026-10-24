@@ -12,7 +12,14 @@ import {
   type SeedanceReferenceLimits,
 } from '@/lib/ai/ai-video-models'
 import { isGenjutsuRestyleStyleId } from '@/lib/ai/genjutsu-restyle-styles'
-import { genjutsuBillableSeconds, genjutsuImageBounds, genjutsuToolOf, isGenjutsuModel } from '@/lib/ai/genjutsu-rules'
+import {
+  genjutsuBillableSeconds,
+  genjutsuClipTooLong,
+  genjutsuClipTooLongMessage,
+  genjutsuImageBounds,
+  genjutsuToolOf,
+  isGenjutsuModel,
+} from '@/lib/ai/genjutsu-rules'
 import { applyCameraPhrase, cameraPhrase } from '@/lib/ai/seedance-prompt-kit'
 import { readsAsSeedanceEdit, SEEDANCE_EDIT_REFUSAL_MESSAGE, seedanceEditPrompt, seedanceExtendPrompt } from '@/lib/power-studio/video-extend'
 import { consistencyReferenceLine } from '@/lib/studio/scale-chart'
@@ -108,6 +115,7 @@ export type ResolveVideoRunError =
   | { code: 'no_camera_move' }
   | { code: 'missing_genjutsu_video' }
   | { code: 'genjutsu_clip_too_short' }
+  | { code: 'genjutsu_clip_too_long'; modelId: string }
   | { code: 'genjutsu_images' }
   | { code: 'missing_style' }
   | { code: 'missing_motion_video' }
@@ -150,6 +158,22 @@ export function canvasRatioLockedAdaptive(
   hasStartFrame: boolean,
 ): boolean {
   return modelId === 'seedance-2-5' && seedanceCanvasPorts(catalogId) === 'frames' && hasStartFrame
+}
+
+/** ENG-1607 — the shape on the block's summary line, matching what the Inspector shows. */
+export function canvasRatioChip(
+  data: { modelId: string | null; catalogId?: string | null; options: Record<string, unknown> },
+  { editing, hasStartFrame, hasFirstFrame }: { editing: boolean; hasStartFrame: boolean; hasFirstFrame: boolean },
+): string | null {
+  if (!data.modelId || !(data.modelId in AI_VIDEO_MODELS)) return null
+  const spec = (AI_VIDEO_MODELS[data.modelId as ModelId].options as { ratio?: { default: string; choices: readonly string[] } }).ratio
+  if (!spec) return null
+  if (editing) return 'clip shape'
+  const followsInput =
+    canvasRatioLockedAdaptive(data.modelId, data.catalogId, hasFirstFrame) ||
+    hideCanvasVideoSetting(data.modelId, 'ratio', spec, hasStartFrame)
+  const value = followsInput ? 'adaptive' : typeof data.options.ratio === 'string' ? data.options.ratio : spec.default
+  return value === 'adaptive' ? 'Smart' : value
 }
 
 export function canvasSettingChoiceLabel(key: string, choice: string): string | null {
@@ -625,7 +649,11 @@ export function resolveVideoRunRequest(
   const genjutsuTool = genjutsuToolOf(modelId)
   if (genjutsuTool) {
     if (videoSources.length === 0) return { ok: false, error: { code: 'missing_genjutsu_video' } }
-    const billed = genjutsuBillableSeconds(videoSources[0]?.durationSec ?? Number.NaN)
+    const sourceSeconds = videoSources[0]?.durationSec ?? Number.NaN
+    if (genjutsuClipTooLong(modelId, sourceSeconds)) {
+      return { ok: false, error: { code: 'genjutsu_clip_too_long', modelId } }
+    }
+    const billed = genjutsuBillableSeconds(modelId, sourceSeconds)
     if (billed == null) return { ok: false, error: { code: 'genjutsu_clip_too_short' } }
     const bounds = genjutsuImageBounds(genjutsuTool)
     if (imageUrls.length < bounds.min || imageUrls.length > bounds.max) {
@@ -913,14 +941,18 @@ export function videoRunErrorMessage(error: ResolveVideoRunError): string {
       return 'Wire a clip into the video port'
     case 'genjutsu_clip_too_short':
       return 'The clip must be at least 4 seconds, and the board needs its length'
+    case 'genjutsu_clip_too_long':
+      return genjutsuClipTooLongMessage(error.modelId)
     case 'genjutsu_images':
       return 'Motion transfer and object swap need 1 to 8 pictures. Restyle takes up to 5.'
     case 'missing_style':
       return 'Pick a restyle style'
     case 'missing_motion_video':
       return 'Wire the motion clip into Video.'
-    default:
-      return 'Cannot run video'
+    default: {
+      const unreachable: never = error
+      return unreachable
+    }
   }
 }
 

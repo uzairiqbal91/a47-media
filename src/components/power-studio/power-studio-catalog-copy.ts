@@ -57,6 +57,11 @@ export const CATALOG_CARD_COPY: Record<string, CatalogCardCopy> = {
       'A short casting clip of your character turning to the camera, made on Seedance 2.5. Wire in the character picture, check the clip, then wire it into your final video as a reference.',
     limits: 'Use it when the same person appears in more than one shot or video. Priced like any Seedance 2.5 clip.',
   },
+  'tool-remove-background': {
+    hint: 'Transparent PNG or WebM cut-out',
+    sentence: 'Wire in a photo or a video and get the product or person on a see-through background. It also lands in your library.',
+    limits: 'Photos up to 10 MB. Videos up to 30 seconds, 1080p and 30 fps. You see the price before it starts.',
+  },
   'tool-upscale': {
     hint: 'Upscale with Proteus, Starlight or Astra',
     sentence: 'Wire in a video and get a sharper 1080p or 4K copy from Topaz. Proteus sharpens, Starlight rebuilds detail, Astra adds new detail. It also lands in your library.',
@@ -182,6 +187,18 @@ export const CATALOG_CARD_COPY: Record<string, CatalogCardCopy> = {
     lengthFollowsClip: true,
     limits: 'The clip must be at least 4 s. Its first frame should be about 640×640 or bigger.',
   },
+  'video-genjutsu-light-motion-transfer': {
+    hint: 'Cheaper moves on your pictures',
+    sentence: 'Your clip’s moves, done by the people or things in 1–8 of your pictures. Cheaper, for clips up to 15 s.',
+    lengthFollowsClip: true,
+    limits: 'The clip must be 4 to 15 s. As long as the clip.',
+  },
+  'video-genjutsu-light-object-swap': {
+    hint: 'Cheaper swap in your clip',
+    sentence: 'Your clip, with one thing swapped for something from 1–8 of your pictures. Cheaper, for clips up to 15 s.',
+    lengthFollowsClip: true,
+    limits: 'The clip must be 4 to 15 s. Its first frame should be about 640×640 or bigger.',
+  },
   'video-genjutsu-restyle': {
     hint: 'Redraw your clip in a style',
     sentence: 'Your clip, redrawn in one of 20 styles such as anime, felt puppet or low-poly.',
@@ -204,5 +221,5 @@ export const CATALOG_FAMILIES: CatalogFamily[] = [
   { id: 'minimax', category: 'video', name: 'MiniMax H3', line: 'Clips with sound', members: ['video-minimax-h3-max', 'video-minimax-h3-max-reference'] },
   { id: 'dashscope', category: 'video', name: 'Wan and HappyHorse', line: 'Keep one character the same', members: ['video-wan3.0-t2v', 'video-happyhorse-1.1-t2v'] },
   { id: 'gemini', category: 'video', name: 'Gemini Omni Flash', line: 'Quick 10 s clip with sound', members: ['video-gemini-omni-flash'] },
-  { id: 'edit-clip', category: 'video', name: 'Edit your clip', line: 'Move, swap or restyle a clip', members: ['video-genjutsu-motion-transfer', 'video-genjutsu-object-swap', 'video-genjutsu-restyle'] },
+  { id: 'edit-clip', category: 'video', name: 'Edit your clip', line: 'Move, swap or restyle a clip', members: ['video-genjutsu-motion-transfer', 'video-genjutsu-object-swap', 'video-genjutsu-restyle', 'video-genjutsu-light-motion-transfer', 'video-genjutsu-light-object-swap'] },
 ]

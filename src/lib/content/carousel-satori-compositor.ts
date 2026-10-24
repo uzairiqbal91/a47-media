@@ -26,6 +26,7 @@ import {
   withStampedLogoRegion,
   type CarouselSafeAreaContract,
   type CarouselTextSlotName,
+  type InstagramCarouselSafeZone,
   type StampedLogoBox,
 } from '@/lib/content/carousel-safe-areas'
 import {
@@ -1074,6 +1075,7 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
         detectedBox: params.referenceLayout?.logoSlot?.box,
         endCard: params.slide.styleArchetypeRole === 'close_cta',
         avoid: [...placements.map((placement) => placement.box), ...(secondaryTextBox ? [secondaryTextBox] : [])],
+        instagram: params.safeArea?.instagram,
       })
     : null
   metrics.logo = stampedLogo
@@ -1109,6 +1111,8 @@ export async function brandLogoOverlay(params: {
   /** ENG-847 — text on the slide (normalized boxes) the logo must not cover. */
   avoid?: readonly CarouselNormalizedBox[]
   stamped?: StampedLogoBox | null
+  /** ENG-1539 — a generated set's Instagram zone; the logo is placed inside it. */
+  instagram?: InstagramCarouselSafeZone | null
   /**
    * ENG-979 follow-up — the slide the logo goes on (`width` x `height`). When given, a logo that
    * would not read against the pixels under it gets a soft backing plate (`logoBackingPlate`).
@@ -1123,6 +1127,7 @@ export async function brandLogoOverlay(params: {
     detectedBox: params.detectedBox,
     endCard: params.endCard,
     avoid: params.avoid,
+    instagram: params.instagram,
   })
   const slot = normalizedBoxPx(stamped.box, width, height)
   // The ONE fit (ENG-891 review, finding 13): the painted slide's masthead slot is asked for with the

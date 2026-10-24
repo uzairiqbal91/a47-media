@@ -4,7 +4,7 @@ import { FatalError, getWorkflowMetadata, getWritable, RetryableError, sleep } f
 import { start } from 'workflow/api'
 import { z } from 'zod'
 import { agentModelFor, executionPolicyFor, meterTagFor, previewStepBudget, assertWorkspaceExecutionTask, type AgentExecutionProfile } from '@/lib/agent/execution-profile'
-import { shouldReplaceConversationTitle, usableGeneratedTitle } from '@/lib/agent/conversation-title'
+import { isStandaloneGreeting, shouldReplaceConversationTitle, usableGeneratedTitle } from '@/lib/agent/conversation-title'
 
 import {
   AGENT_RUNTIME,
@@ -58,6 +58,7 @@ import {
 import type { CreateQuestionSetInput } from '@/lib/agent/durable/approval-store'
 import {
   assistantTextFromModelMessages,
+  finalAssistantReply,
   historyToModelMessages,
   workflowAssistantEventKey,
   workflowInterviewEventKey,
@@ -86,6 +87,11 @@ import {
   rememberDeskHabitHandledInMessages,
   shouldRunPassiveNap,
 } from '@/lib/chat-preferences/detect'
+import {
+  clearPassiveNapStamp,
+  passiveNapRanRecently,
+  stampPassiveNap,
+} from '@/lib/chat-preferences/dream-state'
 import { countConversationUserMessages } from '@/lib/chat-preferences/store'
 import type { PreferenceNapInput } from '@/lib/chat-preferences/types'
 import {
@@ -107,6 +113,7 @@ import { preferenceNapWorkflow } from './preference-nap'
 import {
   automationDraftSummary,
   automationNothingNewSummary,
+  automationStopReason,
   createAutomationFinishLine,
 } from '@/lib/agent/automation-finish-line'
 import {
@@ -209,6 +216,10 @@ export type LoadedAgentSystemPrompt = {
   enabledTools: AgentToolName[]
 }
 
+/** ENG-1260 — a hello skips House Lens and the tool list. Real briefs never use this. */
+export const GREETING_FAST_PATH_INSTRUCTION =
+  'Reply in one short friendly sentence. Do not call tools. Do not start work.'
+
 export type LoadedProductionAgentTurn = {
   task: ProductionTaskRow
   systemPrompt: string
@@ -216,6 +227,8 @@ export type LoadedProductionAgentTurn = {
   messages: ModelMessage[]
   inputMessageCount: number
   userInstruction: string
+  /** Set only when the message is nothing but a greeting or thanks. */
+  greetingFastPath?: boolean
 }
 
 export type WorkflowAgentStep = Pick<
@@ -268,6 +281,7 @@ export interface ProductionAgentRuntime {
   generateConversationTitle: (
     conversationId: string,
     userInstruction: string,
+    attribution?: { workspaceId: string; taskId: string; publisherId: string },
   ) => Promise<string | null>
   enqueuePreferenceNap: (input: PreferenceNapInput) => Promise<{ started: boolean }>
   upsertMessage: (input: UpsertTaskMessageInput) => Promise<unknown>
@@ -543,6 +557,7 @@ export const TOOLS_ALLOWED_BEFORE_THE_ASK: ReadonlySet<string> = new Set([
   'get_workspace_status',
   'reel_status',
   'get_writer_inputs',
+  'search_knowledge',
   'list_content_feed',
   'get_video_assembly',
   'get_carousel_layer_decompositions',
@@ -917,6 +932,7 @@ async function loadPriorAttachmentsFromDatabase(
 async function generateConversationTitleFromDatabase(
   conversationId: string,
   userInstruction: string,
+  attribution?: { workspaceId: string; taskId: string; publisherId: string },
 ): Promise<string | null> {
   'use step'
   const service = await createServiceClient()
@@ -931,7 +947,8 @@ async function generateConversationTitleFromDatabase(
   const result = await callOpenRouter(
     'You generate short conversation titles. Return ONLY the title, nothing else.',
     `Generate a 5-8 word title for this conversation:\n\n"${userInstruction.slice(0, 200)}"`,
-    { maxTokens: 30, temperature: 0.3 },
+    // ENG-1609 — this step runs outside the turn's cost scope, so it names its workspace and task.
+    { maxTokens: 30, temperature: 0.3, tag: 'chat.conversation-title', attribution },
   )
   const title = usableGeneratedTitle(result, userInstruction)
   if (!title) return null
@@ -957,6 +974,8 @@ async function enqueuePreferenceNapFromStep(
       const client = await createServiceClient()
       const count = await countConversationUserMessages(client, input.conversationId)
       if (!shouldRunPassiveNap(count)) return { started: false }
+      if (await passiveNapRanRecently(client, input.conversationId)) return { started: false }
+      await stampPassiveNap(client, input.workspaceId, input.conversationId)
       kind = 'passive'
     } catch {
       return { started: false }
@@ -966,6 +985,14 @@ async function enqueuePreferenceNapFromStep(
     await start(preferenceNapWorkflow, [{ ...input, kind }])
     return { started: true }
   } catch (error) {
+    if (kind === 'passive' && input.conversationId) {
+      try {
+        const client = await createServiceClient()
+        await clearPassiveNapStamp(client, input.conversationId)
+      } catch {
+        // Leave the stamp. The next passive slot waits out the interval instead of starting twice.
+      }
+    }
     throw new RetryableError(
       error instanceof Error ? error.message : 'preference nap start failed',
     )
@@ -1006,6 +1033,29 @@ async function runWorkflowAgentStream(
     : formatMissing
       ? { hold: FORMAT_MISSING_HOLD, completionHold: FORMAT_MISSING_COMPLETION_HOLD }
       : undefined
+  // ENG-1260 — a greeting does not build the tool adapters. Every other turn keeps this list,
+  // in this order, so the cached prefix on a real brief stays stable.
+  const tools = loaded.greetingFastPath
+    ? {}
+    : preview
+      ? createPreviewWorkflowToolAdapters(loaded.task)
+      : observeToolResults(guardRepeatedFailures(holdPieceToolsUntilAsked(observeSoleCompletions(carryOperatorAnswersIntoPipeline(createWorkflowToolAdapters({
+        task: {
+          id: loaded.task.id,
+          workspaceId: loaded.task.workspaceId,
+          actorUserId: loaded.task.actorUserId,
+          conversationId: loaded.task.conversationId,
+          executionProfile: loaded.task.executionProfile,
+        },
+        enabledTools: new Set(loaded.enabledTools),
+        forbiddenTools,
+        executeLocalTool: executeLocalWorkflowToolThenLearn,
+        sendEffectCommand: sendWorkflowEffectCommandFromStep,
+        prepareApproval: async (approval) => await prepareWorkflowApprovalFromStep(loaded, approval),
+        waitForSubmittedEffect: loaded.waitForSubmittedEffect,
+        requestApproval: loaded.requestApproval,
+        askOperator: loaded.askOperator,
+      })), soleCompletionCallIds), mustAskBeforeMaking, askHoldCopy), loaded.repeatedFailures), loaded.finishLine)
   const agent = new WorkflowAgent({
     id: 'a47-agent-turn',
     model: createOpenRouterWorkflowModel(turnModel.modelId, {
@@ -1020,23 +1070,7 @@ async function runWorkflowAgentStream(
       ...(turnModel.reasoning ? { reasoning: turnModel.reasoning } : {}),
     }),
     instructions: loaded.systemPrompt,
-    tools: (preview ? createPreviewWorkflowToolAdapters(loaded.task) : observeToolResults(guardRepeatedFailures(holdPieceToolsUntilAsked(observeSoleCompletions(carryOperatorAnswersIntoPipeline(createWorkflowToolAdapters({
-      task: {
-        id: loaded.task.id,
-        workspaceId: loaded.task.workspaceId,
-        actorUserId: loaded.task.actorUserId,
-        conversationId: loaded.task.conversationId,
-        executionProfile: loaded.task.executionProfile,
-      },
-      enabledTools: new Set(loaded.enabledTools),
-      forbiddenTools,
-      executeLocalTool: executeLocalWorkflowToolThenLearn,
-      sendEffectCommand: sendWorkflowEffectCommandFromStep,
-      prepareApproval: async (approval) => await prepareWorkflowApprovalFromStep(loaded, approval),
-      waitForSubmittedEffect: loaded.waitForSubmittedEffect,
-      requestApproval: loaded.requestApproval,
-      askOperator: loaded.askOperator,
-    })), soleCompletionCallIds), mustAskBeforeMaking, askHoldCopy), loaded.repeatedFailures), loaded.finishLine)) as any,
+    tools: tools as any,
     stopWhen: preview
       ? ({ steps }) => previewStepBudget(steps).stop
       : [
@@ -1830,8 +1864,8 @@ export function createProductionAgentRuntime(): ProductionAgentRuntime {
     loadHistory: (conversationId, limit) => loadHistoryFromDatabase(conversationId, limit),
     loadPriorAttachments: (conversationId, beforeTaskId) =>
       loadPriorAttachmentsFromDatabase(conversationId, beforeTaskId),
-    generateConversationTitle: (conversationId, userInstruction) =>
-      generateConversationTitleFromDatabase(conversationId, userInstruction),
+    generateConversationTitle: (conversationId, userInstruction, attribution) =>
+      generateConversationTitleFromDatabase(conversationId, userInstruction, attribution),
     enqueuePreferenceNap: (input) => enqueuePreferenceNapFromStep(input),
     upsertMessage: (input) => upsertTaskMessageFromStep(input),
     appendEvent: (input) => appendTaskEventFromStep(input),
@@ -1927,8 +1961,19 @@ async function loadProductionAgentTurn(
   })
   const modelInstruction = policy.allowAttachments ? attachmentManifestFor(instruction, attachments, carried) : instruction
 
+  // ENG-1260 — a chat message that is only a greeting or thanks. A brief ("hi, make a reel"),
+  // a confirmation ("ok"), a capability question, an attachment, or an unattended run stays on
+  // the full prompt and the current tool list.
+  const greetingFastPath = !preview
+    && task.triggerType === 'chat'
+    && ownAttachments.length === 0
+    && isStandaloneGreeting(persistedUserContent)
   const [promptBundle, historyRows] = await Promise.all([
-    preview ? Promise.resolve({ prompt: previewPrompt!, enabledTools: [] }) : runtime.buildSystemPrompt(task.workspaceId, task.actorUserId),
+    preview
+      ? Promise.resolve({ prompt: previewPrompt!, enabledTools: [] as AgentToolName[] })
+      : greetingFastPath
+        ? Promise.resolve({ prompt: GREETING_FAST_PATH_INSTRUCTION, enabledTools: [] as AgentToolName[] })
+        : runtime.buildSystemPrompt(task.workspaceId, task.actorUserId),
     preview ? runtime.loadHistory(task.conversationId, policy.historyLimit) : runtime.loadHistory(task.conversationId),
   ])
   const systemPrompt = promptBundle.prompt
@@ -1972,6 +2017,7 @@ async function loadProductionAgentTurn(
     messages,
     inputMessageCount: messages.length,
     userInstruction: persistedUserContent,
+    ...(greetingFastPath ? { greetingFastPath: true } : {}),
   }
 }
 
@@ -2471,6 +2517,13 @@ export async function runProductionAgent(input: {
       })
       persistedAssistantCount += 1
     }
+    // ENG-1580 — an unattended turn that made no draft and stopped on purpose: its own last words go on
+    // the task, so the routine's card says why instead of "the run finished without producing a piece".
+    // Only a closing reply counts: never one the step limit or the failure guard cut off (review).
+    const closingReply = finishLine && !finishedDraft && !nothingNew && !repeatedFailures.tripped()
+      ? finalAssistantReply(result.messages, result.inputMessageCount)
+      : null
+    const stopReason = closingReply ? automationStopReason([closingReply]) : null
     const shouldFallbackPersistMessages = persistedAssistantCount === 0
     for (let index = 0; shouldFallbackPersistMessages && index < assistantTexts.length; index += 1) {
       const content = assistantTexts[index]
@@ -2542,6 +2595,7 @@ export async function runProductionAgent(input: {
         runtime: AGENT_RUNTIME,
         assistantMessageCount: Math.max(persistedAssistantCount, assistantTexts.length),
         ...(nothingNew ? { nothingNew: true } : {}),
+        ...(stopReason ? { stopReason } : {}),
       },
     })
     if (computeSlotHeld) {
@@ -2552,6 +2606,7 @@ export async function runProductionAgent(input: {
       await runtime.generateConversationTitle(
         loaded.task.conversationId,
         loaded.userInstruction,
+        { workspaceId: loaded.task.workspaceId, taskId: loaded.task.id, publisherId: loaded.task.actorUserId },
       ).catch(() => null)
     }
     await recordToolInputRejections({

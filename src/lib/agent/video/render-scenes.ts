@@ -567,8 +567,10 @@ async function resolveNarrationVoice(
 ): Promise<VoiceConfig | null> {
   // ENG-481 PR 2 — one question, asked of the brand: what voice does this client speak in? It
   // answers a clone or a stock voice, and this path no longer cares which.
+  // ENG-1642 — an ILMU brand narrator is for audio pieces only (it is not asked for here, so it
+  // reads as null); a video narrates in the house voice.
   const brandVoice = await resolveWorkspaceBrandVoice(workspaceId, serviceClient)
-  if (brandVoice) return brandVoice
+  if (brandVoice && brandVoice.type !== 'ilmu') return brandVoice
 
   // No brand voice chosen: use the supported house voice. Returning null here would render a
   // paid scene silently after its generation has already been created.

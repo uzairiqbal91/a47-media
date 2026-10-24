@@ -169,6 +169,9 @@ describe('ENG-1025 the watch list leads', () => {
       { platform: 'instagram_watch', rank: 1, topic: 'UAE national football team beats Qatar in semifinal to reach Gulf Cup final in Kuwait', whyTrending: '', traction: '' },
     ]
     expect(alsoTrendingOn('UAE national football team beats Qatar semifinal, reaches Gulf Cup final in Kuwait', leads as never)).toEqual(['X'])
+    // ENG-1369 — the TikTok and Instagram trending scans count too; a watched account still never does.
+    const tiktok = { ...leads[0], platform: 'tiktok' }
+    expect(alsoTrendingOn('UAE national football team beats Qatar semifinal, reaches Gulf Cup final in Kuwait', [...leads, tiktok] as never)).toEqual(['X', 'TikTok'])
   })
 
   it('a story with two outlets becomes a watch_list candidate carrying both; one minor outlet alone stays on the watch list', async () => {

@@ -2,7 +2,13 @@
  * ENG-1039 — a person approves the FINISHED video (the only way it posts), takes it back, or asks
  * for a change. Run against the editorial fake database, so the assertions are about rows.
  */
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+// ENG-1625 — a reel's video style, resolved from its stamped preset.
+vi.mock('@/lib/clip-reel/video-kit-store', async () => {
+  const { videoPreset } = await import('@/lib/clip-reel/video-kit-presets')
+  return { resolveVideoKit: async (_s: unknown, _w: unknown, _f: unknown, ref: string) => ({ ref, kit: videoPreset(ref.slice('preset:'.length) as never), styleId: null, name: 'x' }) }
+})
 
 import { HELD_REASONS } from '../types'
 import { VideoReviewRefusedError, approveFinishedVideo, requestVideoChange, videoChangeProblem, withdrawVideoApproval } from '../video-review'
@@ -118,6 +124,17 @@ describe('requestVideoChange', () => {
     expect(db.row('content_outputs', 'out-1')).toMatchObject({ review_status: 'pending_review' })
   })
 
+  it('ENG-1625 — a line a video style plainly has no room for is refused before the approval is taken back', async () => {
+    seed({ item: { video_approved_at: NOW.toISOString(), video_approved_by: USER }, reel: { kit_ref: 'preset:evolving_reel', headline: 'Ben Affleck says AI will never write a good film, and explains why in a long talk' } })
+    await expect(requestVideoChange(fakeClient(db), { workspaceId: WS, itemId: 'item-1', actorUserId: USER, change: { kind: 'context', context: 'He spoke at a festival in Toronto.' }, now: NOW }))
+      .rejects.toMatchObject({ code: 'bad_change', message: expect.stringMatching(/no room under its headline/) })
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ video_approved_by: USER })
+    // Where the style has room, it is queued.
+    seed({ reel: { kit_ref: 'preset:a47_reel', headline: 'A rider stops to help a stranded driver' } })
+    await requestVideoChange(fakeClient(db), { workspaceId: WS, itemId: 'item-1', actorUserId: USER, change: { kind: 'context', context: 'He pushed the car for ten minutes.' }, now: NOW })
+    expect(db.row('editorial_reels', 'reel-1')).toMatchObject({ status: 'queued', edit: { kind: 'context', context: 'He pushed the car for ten minutes.' } })
+  })
+
   it('ENG-569 — a swap from an uploaded file keeps the path and the handle the person named', async () => {
     await requestVideoChange(fakeClient(db), { workspaceId: WS, itemId: 'item-1', actorUserId: USER, change: { kind: 'swap', url: 'https://www.instagram.com/reel/zzz/', storagePath: 'agent-chat-video/ws-1/abc.mp4', account: 'gulfnews' }, now: NOW })
     expect(db.row('editorial_reels', 'reel-1')!.edit).toMatchObject({ kind: 'swap', storage_path: 'agent-chat-video/ws-1/abc.mp4', account: '@gulfnews' })
@@ -167,6 +184,25 @@ describe('videoChangeProblem', () => {
   })
 })
 
+describe('ENG-1625 — the line under the headline', () => {
+  const reel = { source_seconds: 60, headline: 'Old.', window_start: 10, window_end: 34, context_line: 'Kept line.' }
+  it('a new line, or taking it off, is fine; too long, unchanged, nothing to take off, or no headline is refused', () => {
+    expect(videoChangeProblem({ kind: 'context', context: 'A new line.' }, reel)).toBeNull()
+    expect(videoChangeProblem({ kind: 'context', context: '  ' }, reel)).toBeNull()
+    expect(videoChangeProblem({ kind: 'context', context: 'x'.repeat(81) }, reel)).toMatch(/80 characters/)
+    expect(videoChangeProblem({ kind: 'context', context: ' Kept line. ' }, reel)).toMatch(/already has/)
+    expect(videoChangeProblem({ kind: 'context', context: '' }, { ...reel, context_line: null })).toMatch(/no line to take off/)
+    expect(videoChangeProblem({ kind: 'context', context: 'A line.' }, { ...reel, headline: null })).toMatch(/no headline on it/)
+    // Review: refused before the approval goes or a render is paid for.
+    expect(videoChangeProblem({ kind: 'context', context: 'A line.' }, { ...reel, headline_note: 'No headline: faces fill every spot.' })).toMatch(/no headline on it/)
+    // A video style takes a line where its headline space has room (checked when it is drawn).
+    expect(videoChangeProblem({ kind: 'context', context: 'A line.' }, { ...reel, kit_ref: 'preset:bold' })).toBeNull()
+    expect(videoChangeProblem({ kind: 'context', context: '🔥🔥' }, reel)).toMatch(/emoji/)
+    // Taking a line off is fine even where a new one could not go.
+    expect(videoChangeProblem({ kind: 'context', context: '' }, { ...reel, kit_ref: 'preset:bold' })).toBeNull()
+  })
+})
+
 describe('ENG-1175 — a style change', () => {
   const reel = { source_seconds: 40, headline: 'h', window_start: 0, window_end: 20, style_id: null, template: 'headline_top', source_video_url: 'https://cdn/src.mp4' }
   it('the style it already has is refused; another is fine; a reel with no kept clip cannot change', () => {
@@ -177,3 +213,57 @@ describe('ENG-1175 — a style change', () => {
   })
 })
 
+
+describe('ENG-1503 — the reviewer picks one of the clips the day\'s hunt watched', () => {
+  const candidate = (over: Record<string, unknown> = {}) => ({
+    id: 'cand-2', plan_id: 'plan-1', client_workspace_id: WS, status: 'not_chosen', platform: 'instagram',
+    post_url: 'https://www.instagram.com/p/DetZRFQEu67/', account: '@lovindubai', analysis: null, ...over,
+  })
+  const pick = (candidateId = 'cand-2') => requestVideoChange(fakeClient(db), { workspaceId: WS, itemId: 'item-1', actorUserId: USER, change: { kind: 'clip', candidateId }, now: NOW })
+  const withCandidates = (...rows: Array<Record<string, unknown>>) => {
+    seed({ reel: { candidate_id: 'cand-1' } })
+    db.tables.editorial_video_candidates = rows
+  }
+
+  it('queues a swap to the clip\'s own link and credit, naming the candidate', async () => {
+    withCandidates(candidate())
+    await pick()
+    expect(db.row('editorial_reels', 'reel-1')).toMatchObject({
+      status: 'queued',
+      edit: { kind: 'swap', url: 'https://www.instagram.com/p/DetZRFQEu67/', account: '@lovindubai', candidate_id: 'cand-2', requested_by: USER },
+    })
+  })
+
+  it('a clean copy is credited to its ORIGINAL creator (ENG-1173)', async () => {
+    withCandidates(candidate({ analysis: { credit: { post_url: 'https://www.tiktok.com/@maker/video/1', account: '@maker' } } }))
+    await pick()
+    expect(db.row('editorial_reels', 'reel-1')?.edit).toMatchObject({ url: 'https://www.tiktok.com/@maker/video/1', account: '@maker' })
+  })
+
+  it.each([
+    ['another day\'s clip', { plan_id: 'plan-9' }],
+    ['another newsroom\'s clip', { client_workspace_id: 'ws-other' }],
+    ['a clip still being watched', { status: 'watching' }],
+    ['an X post', { platform: 'x', post_url: 'https://x.com/a/status/1' }],
+  ])('refuses %s, and changes nothing', async (_why, over) => {
+    withCandidates(candidate(over))
+    await expect(pick()).rejects.toMatchObject({ code: 'bad_change' })
+    expect(db.row('editorial_reels', 'reel-1')).toMatchObject({ status: 'ready', edit: null })
+  })
+
+  it('a clip dropped for clutter is refused; one planned to be cropped needs its kept download', async () => {
+    withCandidates(candidate({ analysis: { clean_plan: { kind: 'drop', reason: 'logo' } } }))
+    await expect(pick()).rejects.toMatchObject({ code: 'bad_change' })
+    withCandidates(candidate({ analysis: { clean_plan: { kind: 'crop', top: 0.1, bottom: 0, note: 'n' } }, source_storage_path: null }))
+    await expect(pick()).rejects.toMatchObject({ code: 'bad_change', message: expect.stringContaining('Paste its link instead') })
+    withCandidates(candidate({ analysis: { clean_plan: { kind: 'crop', top: 0.1, bottom: 0, note: 'n' } }, source_storage_path: 'u/vet-src-2.mp4' }))
+    await pick()
+    expect(db.row('editorial_reels', 'reel-1')).toMatchObject({ status: 'queued', edit: { candidate_id: 'cand-2' } })
+  })
+
+  it('refuses a clip that does not exist, and the clip the video already uses', async () => {
+    withCandidates(candidate({ id: 'cand-1' }))
+    await expect(pick('cand-missing')).rejects.toMatchObject({ code: 'bad_change' })
+    await expect(pick('cand-1')).rejects.toMatchObject({ code: 'bad_change', message: 'The video already uses that clip.' })
+  })
+})

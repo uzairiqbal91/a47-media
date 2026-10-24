@@ -1,8 +1,17 @@
 import { z } from 'zod'
 
-import { finishPreferenceDream } from '@/lib/chat-preferences/dream-state'
+import {
+  finishPreferenceDream,
+  loadPreferenceDreamChatMemory,
+  preferenceWindowHash,
+  samePreferenceWindow,
+} from '@/lib/chat-preferences/dream-state'
 import { scanWorkspacePassiveNap } from '@/lib/chat-preferences/run-nap'
-import { DREAM_CONVERSATION_HARD_CAP, loadWorkspaceConversationsForNap } from '@/lib/chat-preferences/store'
+import {
+  DREAM_CONVERSATION_HARD_CAP,
+  loadRecentUserMessageWindow,
+  loadWorkspaceConversationsForNap,
+} from '@/lib/chat-preferences/store'
 import { createServiceClient } from '@/lib/supabase/service'
 
 const preferenceDreamInputSchema = z.strictObject({
@@ -25,6 +34,8 @@ export interface PreferenceDreamWorkflowResult {
   empty: number
   capped: boolean
   errors: number
+  /** Chats whose message window matched the last dream, so this run did not call the model. */
+  skippedUnchanged: number
 }
 
 async function listDreamConversationsFromStep(workspaceId: string): Promise<{
@@ -44,14 +55,33 @@ async function listDreamConversationsFromStep(workspaceId: string): Promise<{
   }
 }
 
+async function loadDreamChatMemoryFromStep(workspaceId: string): Promise<{
+  hashes: Record<string, string>
+  persist: boolean
+}> {
+  'use step'
+  const client = await createServiceClient()
+  return loadPreferenceDreamChatMemory(client, workspaceId)
+}
+
 async function dreamConversationFromStep(input: {
   workspaceId: string
   actorUserId: string
   conversation: { id: string; title: string | null }
-}): Promise<{ recorded: number; empty: number; error?: string }> {
+  storedHash: string | null
+}): Promise<{ recorded: number; empty: number; hash: string | null; skipped?: boolean; error?: string }> {
   'use step'
   const conversation = conversationSchema.parse(input.conversation)
+  const storedHash =
+    input.storedHash && /^[a-f0-9]{32}$/.test(input.storedHash) ? input.storedHash : null
   try {
+    const client = await createServiceClient()
+    const window = await loadRecentUserMessageWindow(client, conversation.id)
+    if (window.length === 0) return { recorded: 0, empty: 1, hash: null }
+    const hash = preferenceWindowHash(window.map((row) => row.id))
+    if (samePreferenceWindow(storedHash, hash)) {
+      return { recorded: 0, empty: 0, hash, skipped: true }
+    }
     const scan = await scanWorkspacePassiveNap({
       workspaceId: input.workspaceId,
       actorUserId: input.actorUserId,
@@ -59,14 +89,14 @@ async function dreamConversationFromStep(input: {
       conversations: [conversation],
       quality: 'dream',
     })
-    return { recorded: scan.keeps.length, empty: scan.empty }
+    return { recorded: scan.keeps.length, empty: scan.empty, hash }
   } catch (err) {
     const message = err instanceof Error ? err.message : 'dream failed'
     console.error(
       `[preference-dream] workspace ${input.workspaceId} conversation ${conversation.id}:`,
       message,
     )
-    return { recorded: 0, empty: 0, error: message }
+    return { recorded: 0, empty: 0, hash: null, error: message }
   }
 }
 
@@ -80,24 +110,33 @@ export async function preferenceDreamWorkflow(
 ): Promise<PreferenceDreamWorkflowResult> {
   'use workflow'
   const parsed = preferenceDreamInputSchema.parse(input)
-  const listed = await listDreamConversationsFromStep(parsed.workspaceId)
+  const [listed, memory] = await Promise.all([
+    listDreamConversationsFromStep(parsed.workspaceId),
+    loadDreamChatMemoryFromStep(parsed.workspaceId),
+  ])
+  const hashes = { ...memory.hashes }
   let recorded = 0
   let empty = 0
   let errors = 0
+  let skippedUnchanged = 0
   for (const conversation of listed.conversations) {
     const outcome = await dreamConversationFromStep({
       workspaceId: parsed.workspaceId,
       actorUserId: parsed.actorUserId,
       conversation,
+      storedHash: memory.hashes[conversation.id] ?? null,
     })
     recorded += outcome.recorded
     empty += outcome.empty
+    if (outcome.skipped) skippedUnchanged += 1
+    if (outcome.hash) hashes[conversation.id] = outcome.hash
     if (outcome.error) errors += 1
   }
   await recordPreferenceDreamFromStep({
     workspaceId: parsed.workspaceId,
     inputHash: parsed.inputHash,
     status: errors === 0 ? 'dreamed' : 'failed',
+    chatHashes: memory.persist ? hashes : null,
   })
   return {
     workspaceId: parsed.workspaceId,
@@ -106,6 +145,7 @@ export async function preferenceDreamWorkflow(
     empty,
     capped: listed.capped,
     errors,
+    skippedUnchanged,
   }
 }
 
@@ -113,6 +153,7 @@ async function recordPreferenceDreamFromStep(input: {
   workspaceId: string
   inputHash: string
   status: 'dreamed' | 'failed'
+  chatHashes: Record<string, string> | null
 }): Promise<void> {
   'use step'
   const client = await createServiceClient()

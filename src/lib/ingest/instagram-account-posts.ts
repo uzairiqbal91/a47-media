@@ -211,7 +211,11 @@ function num(row: Record<string, unknown>, key: string): number | null {
  * the post cannot disagree with the lead, and an unverifiable lead is the kind that quietly becomes
  * treated as a fact.
  */
-export function parseAccountPost(row: unknown, queriedAccount: string): AccountPost | null {
+export function parseAccountPost(
+  row: unknown,
+  queriedAccount: string,
+  captionChars: number = ACCOUNT_POST_CAPTION_CHARS,
+): AccountPost | null {
   if (!row || typeof row !== 'object') return null
   const r = row as Record<string, unknown>
 
@@ -232,7 +236,7 @@ export function parseAccountPost(row: unknown, queriedAccount: string): AccountP
     account: owner ? `@${owner.replace(/^@+/, '').toLowerCase()}` : queriedAccount,
     ownerConfirmed: owner !== undefined,
     foundThrough: queriedAccount.toLowerCase(),
-    caption: caption.slice(0, ACCOUNT_POST_CAPTION_CHARS),
+    caption: caption.slice(0, captionChars),
     postUrl,
     postedAt: str(r, 'timestamp') ?? str(r, 'takenAt') ?? null,
     postType: str(r, 'type') ?? str(r, 'productType') ?? null,
@@ -343,13 +347,24 @@ export async function readRecentPostsForAccount(
      */
     maxPosts?: number
     maxChargeUsd?: number
+    /**
+     * ENG-1524 — the knowledge shelf's pull reads the brand's OWN last posts to learn how it writes,
+     * so it lifts the window's 48-hour ceiling and the 400-character caption clip for its read only.
+     */
+    maxWindowHours?: number
+    captionChars?: number
+    /** ENG-1617 — the ledger operation the read is written under (a morning clean-copy trace's counts toward its cap). */
+    operation?: string
   },
   sink?: CostSink,
 ): Promise<AccountPostsOutcome> {
   const handle = bareHandle(input.handle)
   const requestedWindow = Math.max(
     1,
-    Math.min(Math.round(input.windowHours ?? ACCOUNT_POSTS_WINDOW_HOURS), ACCOUNT_POSTS_WINDOW_HOURS),
+    Math.min(
+      Math.round(input.windowHours ?? ACCOUNT_POSTS_WINDOW_HOURS),
+      input.maxWindowHours ?? ACCOUNT_POSTS_WINDOW_HOURS,
+    ),
   )
   if (!handle) return { status: 'no_handle', posts: [], windowHours: requestedWindow }
   if (!isApifyConfigured()) {
@@ -389,7 +404,7 @@ export async function readRecentPostsForAccount(
     )
 
     // Recorded BEFORE the rows are judged: a run that produced nothing usable still billed.
-    await recordApifyCost(sink, run, 'instagram_account_posts')
+    await recordApifyCost(sink, run, input.operation ?? 'instagram_account_posts')
 
     if (run.indeterminate === true) {
       // AGENTS.md: an unknown external effect is OBSERVED, never reported as a failure. This run
@@ -433,7 +448,7 @@ export async function readRecentPostsForAccount(
 
     const rows = await fetchDatasetItems(run.datasetId)
     const posts = rows
-      .map((row) => parseAccountPost(row, `@${handle}`))
+      .map((row) => parseAccountPost(row, `@${handle}`, input.captionChars))
       .filter((post): post is AccountPost => post !== null)
       .slice(0, limit)
     // A SUCCEEDED run with no rows is the one empty case we may attribute to the window rather than

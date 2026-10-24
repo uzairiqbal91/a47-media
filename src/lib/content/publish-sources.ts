@@ -44,7 +44,7 @@ import {
   type Source,
 } from './sources'
 import type { ContentClass } from './content-class'
-import { formatPhotoCreditBlock, webPhotoCreditLines } from './photo-credits'
+import { aiPictureCaptionLines, formatPhotoCreditBlock, webPhotoCreditLines } from './photo-credits'
 import { pastedVideoFlagLine, withPastedVideoFlag } from './pasted-video-source'
 import { postAccount } from './own-post-source'
 
@@ -230,6 +230,11 @@ export interface CaptionSourcesResult {
    * distinct outlet, as they appear at the end of `caption`. Absent when the piece used none.
    */
   photoCreditBlock?: string
+  /**
+   * ENG-1358 — "Some images are AI-generated.", as it appears at the end of `caption`, when a slide of
+   * the carousel that ships carries a photo-style AI picture. Absent when none does.
+   */
+  aiPictureLine?: string
   /** True when the piece must not ship as-is — the caller MUST refuse. */
   blocked: boolean
   reason?: string
@@ -254,6 +259,8 @@ export interface CaptionSourcesOptions {
 
 const PHOTO_CREDIT_NO_ROOM_REASON =
   'no room in the caption for the photo credit — shorten the caption and retry'
+const AI_PICTURE_NO_ROOM_REASON =
+  'no room in the caption for the line saying some images are AI-generated — shorten the caption and retry'
 
 /**
  * Compute the caption that ships, with research sources appended, and the gate decision.
@@ -263,6 +270,9 @@ const PHOTO_CREDIT_NO_ROOM_REASON =
  * distinct outlet at the very end, read from the server-owned render record (see
  * `photo-credits.ts`), whatever the piece's class and whether or not its sources are printed: the
  * credit is the photo's, not the story's. No web photo → the caption is exactly what it was.
+ *
+ * ENG-1358 — and, read from the same record, "Some images are AI-generated." once when a slide that
+ * ships carries a photo-style AI picture, after the photo lines, under every class as the credit is.
  */
 export function applyCaptionSources(
   output: SourcedOutput,
@@ -282,7 +292,7 @@ export function applyCaptionSources(
  * Fitted to the platform's caption limit exactly as the `Sources:` block is: when the credit is
  * what pushes the caption over, the piece is refused (shorten the caption and retry). A caption
  * that was already over the limit is not blamed on the credit — the caller's own length refusal
- * reports it, with the credit counted.
+ * reports it, with the credit counted. ENG-1358's AI-picture line goes after the photo lines, the same way.
  */
 function appendPhotoCredits(
   sourced: CaptionSourcesResult,
@@ -291,18 +301,31 @@ function appendPhotoCredits(
   platform: string | null | undefined,
 ): CaptionSourcesResult {
   const block = formatPhotoCreditBlock(webPhotoCreditLines(output.carousel_copy))
-  if (!block) return sourced
+  // ENG-1358 — never twice: a caption that already holds the line (a re-publish, an edited caption
+  // that kept it) gets no second one.
+  const [aiLine] = aiPictureCaptionLines(output.carousel_copy)
+  if (!block && !aiLine) return sourced
   const caption = sourced.caption
-  if (caption.includes(block)) return { ...sourced, photoCreditBlock: block }
+  const found = {
+    ...(block ? { photoCreditBlock: block } : {}),
+    ...(aiLine ? { aiPictureLine: aiLine } : {}),
+  }
+  const missing = [
+    ...(block && !caption.includes(block) ? [block] : []),
+    ...(aiLine && !caption.includes(aiLine) ? [aiLine] : []),
+  ]
+  if (missing.length === 0) return { ...sourced, ...found }
   const trimmed = caption.trimEnd()
   const lastParagraph = trimmed.split(/\n{2,}/).pop() ?? ''
-  const separator = !trimmed ? '' : /^\s*(?:---\s*\n)?sources?\s*:/i.test(lastParagraph) ? '\n' : '\n\n'
-  const next = `${trimmed}${separator}${block}`
+  // The AI line joins a trailing Sources / photo-credit paragraph, as the credit joins Sources.
+  const joinsTail = /^\s*(?:---\s*\n)?sources?\s*:/i.test(lastParagraph) || (block !== '' && lastParagraph.trim() === block)
+  const separator = !trimmed ? '' : joinsTail ? '\n' : '\n\n'
+  const next = `${trimmed}${separator}${missing.join('\n')}`
   const limit = platformCaptionLimit(platform)
   if (captionLength(caption, platform) <= limit && captionLength(next, platform) > limit) {
-    return { caption: baseCaption, blocked: true, reason: PHOTO_CREDIT_NO_ROOM_REASON }
+    return { caption: baseCaption, blocked: true, reason: missing.includes(block) ? PHOTO_CREDIT_NO_ROOM_REASON : AI_PICTURE_NO_ROOM_REASON }
   }
-  return { ...sourced, caption: next, photoCreditBlock: block }
+  return { ...sourced, caption: next, ...found }
 }
 
 /**

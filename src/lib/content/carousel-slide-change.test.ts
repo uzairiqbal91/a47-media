@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 
 import { isExactCopyDeck } from '@/lib/content/carousel-copy-meaning'
 import {
+  followingHighlight,
+  copyWithRewrittenSlide,
   addedPositions,
   addedSlideProblems,
   copyWithAddedSlides,
@@ -130,5 +132,57 @@ describe('ENG-976 — the copy checks an added slide passes before anything is p
       const exactHere = addedSlideProblems(copy, { insertAfter: 1, slides: [{ headline: 'x', body: '' }], operatorWords: '' }).length > 0
       expect(exactHere).toBe(isExactCopyDeck(copy))
     }
+  })
+})
+
+describe('ENG-1581 — a rewritten headline\'s phrase comes only from the new headline', () => {
+  const deck = (third: Record<string, unknown>, second: Record<string, unknown> = { headline: 'The selling price fell', highlight_phrase: 'fell' }) => ({
+    slides: [
+      { position: 1, content: { headline: 'Press Metal faces a squeeze' } },
+      { position: 2, content: second },
+      { position: 3, content: third, source_content: { ...third } },
+    ],
+  }) as never
+  const third = (copy: unknown) => (copy as { slides: Array<{ content: Record<string, unknown>; source_content: Record<string, unknown> }> }).slides[2]
+
+  it('no phrase stored, a deck that splits headlines: the new headline\'s last words, in both texts', () => {
+    const out = third(copyWithRewrittenSlide(deck({ headline: '', body: 'Aluminium hit CNY6,000 per tonne.' }), { position: 3, words: { headline: 'Test headline here' } }))
+    expect(out.content.highlight_phrase).toBe('here')
+    expect(out.source_content.highlight_phrase).toBe('here')
+    expect(out.content.body).toBe('Aluminium hit CNY6,000 per tonne.')
+  })
+  it('no phrase anywhere in the deck: written as empty, never left for the painter to fill', () => {
+    const out = third(copyWithRewrittenSlide(deck({ headline: 'Old' }, { headline: 'Two' }), { position: 3, words: { headline: 'Test headline here' } }))
+    expect(out.content).toHaveProperty('highlight_phrase', '')
+  })
+  it('review — only a story slide\'s phrase counts: a cover\'s or end card\'s adds no accent', () => {
+    const copy = {
+      copy_meaning: { endCard: true },
+      slides: [
+        { position: 1, content: { headline: 'Press Metal faces a squeeze', highlight_phrase: 'a squeeze' } },
+        { position: 2, content: { headline: 'The selling price fell' } },
+        { position: 3, content: { headline: 'Old' } },
+        { position: 4, content: { headline: 'Follow us', highlight_phrase: '@a47news' }, copy_policy: { archetype_role: 'close_cta' } },
+      ],
+    } as never
+    expect(third(copyWithRewrittenSlide(copy, { position: 3, words: { headline: 'Test headline here' } })).content).toHaveProperty('highlight_phrase', '')
+  })
+  it('an older slide\'s accent_text follows the new phrase', () => {
+    const out = third(copyWithRewrittenSlide(deck({ headline: 'Prices fell', accent_text: 'fell' }), { position: 3, words: { headline: 'Prices rose again' } }))
+    expect(out.content).toMatchObject({ highlight_phrase: 'again', accent_text: 'again' })
+  })
+})
+
+describe('ENG-1500 — followingHighlight', () => {
+  it('keeps the phrase when the new headline still has it', () => {
+    expect(followingHighlight('took control', 'Spurs took control')).toBe('took control')
+  })
+  it('moves to the new headline\'s last words, as many as the old phrase had', () => {
+    expect(followingHighlight('regained control', 'Spurs took control')).toBe('took control')
+    expect(followingHighlight('equalised', 'Coventry pulled level')).toBe('level')
+  })
+  it('never highlights the whole headline', () => {
+    expect(followingHighlight('a long highlighted phrase', 'Two words')).toBe('words')
+    expect(followingHighlight('anything', 'Goal')).toBe('')
   })
 })

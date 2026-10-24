@@ -41,7 +41,9 @@ function makeClient(
   b.is = () => b
   // ENG-892: the lessons read (`deliverWorkspaceLessons`) orders and limits; this workspace has none.
   b.order = () => b
-  b.limit = () => b
+  // ENG-1527 — the desk habits the writer now reads end on `.limit()`: this workspace has none (an
+  // unanswered read is recorded as "could not be read", which is not what these runs are about).
+  b.limit = () => (table === 'workspace_chat_preferences' ? Promise.resolve({ data: [], error: null }) : b)
   // ENG-892 — the lesson loader pages every active lesson; one page answers here.
   b.range = () => {
     if (table !== 'workspace_learning_rules' || opts.lessons === undefined) return Promise.resolve({ data: [], error: null })

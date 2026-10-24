@@ -100,7 +100,7 @@ async function playbackUrl(generationId: string): Promise<string | null> {
 const runButtonClass =
   'nodrag nopan flex w-full items-center justify-between gap-2 rounded-control bg-primary px-3 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-40'
 
-/** On the block: from → to sizes, then Get price → Upscale · $price. Settings live in the Inspector. */
+/** On the block: from → to sizes, then Upscale → Start · $price. Settings live in the Inspector. */
 export function UpscaleBlockControls({
   data,
   source,
@@ -173,9 +173,9 @@ export function UpscaleBlockControls({
         {upscaleTargetLabel(quote?.target ?? target)} · {findTopazModel(quote?.modelId)?.label ?? model.label}
       </p>
       {phase.kind === 'failed' || (data.status === 'error' && phase.kind === 'idle') ? (
-        <p className="text-xs text-destructive">The upscale failed. Your usage was returned.</p>
+        <p className="text-xs text-stage-destructive">The upscale failed. Your usage was returned.</p>
       ) : null}
-      {error ? <p className="text-xs text-destructive">{error}</p> : null}
+      {error ? <p className="text-xs text-stage-destructive">{error}</p> : null}
       {phase.kind === 'running' ? (
         <button type="button" disabled aria-label="Upscaling" className={runButtonClass}>
           <span className="inline-flex items-center gap-1.5">
@@ -192,7 +192,7 @@ export function UpscaleBlockControls({
       ) : quote ? (
         <button
           type="button"
-          aria-label={`Upscale · ${formatUsageDollars(quote.cents)}`}
+          aria-label={`Start · ${formatUsageDollars(quote.cents)}`}
           className={runButtonClass}
           disabled={phase.kind === 'starting'}
           onClick={event => {
@@ -200,7 +200,7 @@ export function UpscaleBlockControls({
             void confirm(quote)
           }}
         >
-          <span>{phase.kind === 'starting' ? 'Starting…' : 'Upscale'}</span>
+          <span>{phase.kind === 'starting' ? 'Starting…' : 'Start'}</span>
           <span className="opacity-90">{formatUsageDollars(quote.cents)}</span>
         </button>
       ) : (
@@ -215,15 +215,12 @@ export function UpscaleBlockControls({
         >
           <span className="inline-flex items-center gap-1.5">
             {phase.kind === 'quoting' ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : null}
-            {phase.kind === 'quoting' ? 'Getting price…' : data.status === 'done' ? 'Upscale again' : 'Get price'}
+            {phase.kind === 'quoting' ? 'Checking the clip…' : data.status === 'done' ? 'Upscale again' : 'Upscale'}
           </span>
         </button>
       )}
       {quote && phase.kind === 'quoted' ? (
-        <div className="flex items-center justify-between text-xs text-stage-muted">
-          <span>
-            {quote.usageLeftCents != null ? `${formatUsageDollars(quote.usageLeftCents)} left` : null}
-          </span>
+        <div className="flex items-center justify-end text-xs text-stage-muted">
           <button
             type="button"
             className="nodrag nopan hover:text-stage-foreground"

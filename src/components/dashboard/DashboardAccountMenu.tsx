@@ -76,7 +76,7 @@ export function DashboardAccountMenu({
         </Button>}
       </DropdownMenuTrigger>
       <DropdownMenuContent
-        className="w-48 rounded-xl p-1.5"
+        className="theme-creator w-48 rounded-lg p-1.5"
         side={side}
         sideOffset={side === 'bottom' ? 4 : 8}
         align="end"

@@ -27,6 +27,7 @@ import {
   type CarouselSourcePhotosWindow,
 } from '@/lib/content/carousel-reference-prewarm'
 import { FIGURE_CHECK_MIN_TIMEOUT_MS, checkGeneratedFigure, type GeneratedFigureCheck } from '@/lib/content/generated-figure-check'
+import { probeCarouselSlideMedia } from '@/lib/content/extract-carousel-media-layer'
 import { CAROUSEL_AI_MAX_CONCURRENCY, CAROUSEL_STORY_PICTURE_SETTINGS, carouselContentStagePlan, type CarouselAiReferenceMode, type CarouselContentStagePlan } from '@/lib/content/carousel-ai-models'
 import { FALLBACK_RUNG_RESERVE_MS } from '@/lib/ai/graphic-ladder-limits'
 import { isSeedreamConfigured } from '@/lib/ai/seedream'
@@ -97,7 +98,11 @@ import {
   NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE,
   NO_ILLUSTRATIONS_TEXT_CARD_CODE,
   NO_REAL_PHOTO_TEXT_ONLY_CODE,
+  ILLUSTRATIONS_BY_REQUEST_CODE,
+  PHOTO_STYLE_PICTURE_ILLUSTRATED_CODE,
+  noPhotoPictureRegister,
   type NoPhotoArtworkBy,
+  type NoPhotoPictureRegister,
   summarizeCarouselQa,
   type CarouselQaSnapshot,
   type CarouselQaSummary,
@@ -114,6 +119,7 @@ import {
   type CarouselImageMatchSlide,
 } from '@/lib/content/carousel-image-matcher'
 import {
+  CAROUSEL_ASPECT_RATIO,
   CAROUSEL_RENDER_HEIGHT,
   CAROUSEL_RENDER_WIDTH,
   type CarouselRenderInput,
@@ -121,6 +127,7 @@ import {
   type CarouselRenderSlide,
   type CarouselRenderTheme,
   type CarouselSlideKind,
+  type PhotoStylePictureCheck,
 } from '@/lib/content/carousel-render-contract'
 import { applyManualColorOverrides, resolveCarouselTheme } from '@/lib/content/carousel-theme'
 import {
@@ -173,6 +180,7 @@ import { fetchUsableSourcePhoto } from '@/lib/content/source-photo-validation'
 import { normalizeSources } from '@/lib/content/sources'
 import { coverScopeAfterRender } from '@/lib/content/cover-scope'
 import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
+import { addCostAttribution, withCostAttribution } from '@/lib/ai/cost-attribution-context'
 import { runCostAttribution } from '@/lib/costs/attribution'
 import type { CostAttribution } from '@/lib/ai/usage-meter'
 
@@ -776,11 +784,17 @@ export function buildAiImagePrompt(params: {
   styleReferenceCount?: number
   /** ENG-889 — the one retry after a refused figure: objects and setting only, no people at all. */
   objectsAndSettingOnly?: boolean
+  /**
+   * ENG-1358 — what the picture is made AS (`noPhotoPictureRegister`): `photographic`, a photo-style
+   * picture of a thing with no people, writing or places; absent or `illustration`, ENG-476's artwork.
+   */
+  register?: NoPhotoPictureRegister
 }): string {
   const names = (params.protectedPersonNames ?? []).filter(Boolean)
   const namedPersonSlide = params.namedPersonSlide ?? names.length > 0
   const redact = (value: string): string => redactProtectedPersonNames(value, names)
   const hasStyleReferences = (params.styleReferenceCount ?? 1) > 0
+  if (params.register === 'photographic') return buildPhotographicImagePrompt({ ...params, redact, namedPersonSlide, hasStyleReferences })
   // ENG-720 — on a named-person slide the ban is on FIGURES, not faces. "No discernible faces"
   // was satisfied, measured, by a faceless silhouette of a man in a suit at a podium, which on a
   // politics story beside the client's own pictures of politicians reads as the named person.
@@ -847,6 +861,46 @@ export function buildAiImagePrompt(params: {
           ? 'Leave useful negative space for a lower HTML/CSS text panel. Keep the main subject out of that lower text area.'
           : 'Leave useful negative space for a lower HTML/CSS text panel. Keep faces and the main subject out of that lower text area.',
     ...identityPolicy,
+    `Article: ${redact(params.articleTitle)}`,
+    `Slide headline: ${redact(params.headline)}`,
+    params.body ? `Slide meaning: ${redact(params.body)}` : '',
+    params.brandContext,
+  ].filter(Boolean).join('\n')
+}
+
+/**
+ * ENG-1358 (Andre, 20 Oct) — the story picture of a slide no real photo covered, in the PHOTOGRAPHIC
+ * register: a realistic photo look in the STYLE references' light and colour, never a news photo of
+ * anything real. It replaces ENG-476's honesty rule with a stricter subject rule rather than a medium
+ * rule: no people at all (so the text band never mentions faces), no writing, no places — objects,
+ * materials, nature details and close-ups only. The protected names are redacted as on artwork.
+ */
+function buildPhotographicImagePrompt(params: Parameters<typeof buildAiImagePrompt>[0] & {
+  redact: (value: string) => string
+  namedPersonSlide: boolean
+  hasStyleReferences: boolean
+}): string {
+  const { redact } = params
+  return [
+    `Create a text-free PHOTOGRAPHIC-STYLE image for slide ${params.position} of ${params.total} in a social carousel: an AI-made picture with a realistic photographic look, of an object, material, nature detail or close-up that stands for this slide.`,
+    'Compose it as a calm still life or close-up with depth, natural light and a gentle focus fall-off: not a news scene, and not a flat icon, pictogram, chart, diagram or infographic card.',
+    params.hasStyleReferences
+      ? 'Match the attached STYLE references\' light, colour, framing and mood, in a realistic photographic finish.'
+      : 'Use the brand palette below for its light and colour, in a realistic photographic finish.',
+    'NO PEOPLE AT ALL: no person, face, hand, body part, silhouette, figure, crowd or reflection of one, not even anonymous, at a distance or seen from behind.',
+    'NO WRITING: no words, letters, numbers, signs, labels, logos, trademarks, watermarks, captions, packaging text, UI, screens or screenshots.',
+    'NO PLACES: no building, street, skyline, landmark, shop front or any recognisable real place.',
+    params.objectsAndSettingOnly
+      ? 'RETRY — ONE OBJECT ONLY: the previous picture drew a person. Photograph one object or material close up, with no people at all.'
+      : '',
+    params.namedPersonSlide
+      ? 'This story concerns real, named individuals and no verified photograph of them is available. Do NOT depict, approximate, reconstruct, or imply the likeness of any real person.'
+      : '',
+    params.textBand === 'outside'
+      ? 'The slide\'s text sits outside this picture, so fill the whole frame edge to edge: no blank strip, border, frame or empty margin.'
+      : params.textBand
+        ? `The slide's text will be set over this picture from about ${params.textBand.top}% to ${params.textBand.bottom}% of its height, measured from the top. Keep that band calm and uncluttered, with the main subject out of it. Everywhere else, carry the picture right to its edges: no blank strip, border, frame or empty margin.`
+        : 'Leave useful negative space for a lower HTML/CSS text panel. Keep the main subject out of that lower text area.',
     `Article: ${redact(params.articleTitle)}`,
     `Slide headline: ${redact(params.headline)}`,
     params.body ? `Slide meaning: ${redact(params.body)}` : '',
@@ -922,7 +976,7 @@ export const WEB_PHOTO_PLACED = 'web_photo_placed'
  * ENG-761 — the operator asked for illustrations only, so this slide's picture was generated with no
  * photo tried. The reviewer sees WHY there is no photo; it replaces the "no photo matched" note.
  */
-export const ILLUSTRATIONS_BY_REQUEST = 'illustrations_by_request'
+export const ILLUSTRATIONS_BY_REQUEST = ILLUSTRATIONS_BY_REQUEST_CODE
 /**
  * ENG-856 — the mirror of {@link ILLUSTRATIONS_BY_REQUEST}: the operator said "no illustrations" and
  * no real photo passed the checks for this slide, so it is text-only by their rule — no picture of
@@ -1307,6 +1361,42 @@ const CONTENT_PICTURE_MIN_BUDGET_MS = FALLBACK_RUNG_RESERVE_MS
 /** ENG-825 — `ai_call_usage.tag` on every provider call a content (story) picture makes. */
 export const CONTENT_PICTURE_USAGE_TAG = 'carousel.content-picture'
 
+/**
+ * ENG-1358 (Andre, 20 Oct) — every photo-style story picture is read before it ships by the ENG-985
+ * probe the painted path uses (`probeCarouselSlideMedia`, `carousel.style-media-probe` on its usage
+ * row): people, signs or written text, buildings or places. One read, at most this long, never below
+ * its floor; the floor is reserved out of the picture's budget like the figure check's.
+ */
+const PHOTO_STYLE_CHECK_TIMEOUT_MS = 15_000
+const PHOTO_STYLE_CHECK_MIN_TIMEOUT_MS = 5_000
+/** ENG-1358 — the photo-style picture failed its check (or went unread) and was drawn as an illustration instead. */
+export const PHOTO_STYLE_PICTURE_ILLUSTRATED = PHOTO_STYLE_PICTURE_ILLUSTRATED_CODE
+/** ENG-1358 — it failed its check and no illustration could be drawn in its place: the slide has no picture. */
+export const PHOTO_STYLE_PICTURE_REFUSED = 'photo_style_picture_refused'
+
+/**
+ * ENG-1358 — the probe's verdict on one photo-style picture. Anything it did not answer (no time, an
+ * unreadable reply, a picture it did not say people, signs and buildings about) is `unread`: never shipped.
+ */
+async function checkPhotoStylePicture(png: Buffer, leftMs: number, attribution?: CostAttribution): Promise<PhotoStylePictureCheck> {
+  if (leftMs < PHOTO_STYLE_CHECK_MIN_TIMEOUT_MS) return { status: 'unread', reason: 'no time left in the picture\'s share' }
+  const probe = await probeCarouselSlideMedia(png, { timeoutMs: Math.min(PHOTO_STYLE_CHECK_TIMEOUT_MS, leftMs), ...(attribution ? { attribution } : {}) })
+  if (probe.status === 'unavailable') return { status: 'unread', reason: probe.reason }
+  // A whole generated picture the probe found no picture in was not read for people, signs or
+  // places either: unread (review, 20 Oct), never clear.
+  if (probe.status === 'none') return { status: 'unread', reason: 'the check found no picture to read' }
+  const flags = [
+    ...(probe.people ? ['people'] : []),
+    ...(probe.signage ? ['signage'] : []),
+    ...(probe.buildings ? ['buildings'] : []),
+  ]
+  if (flags.length) return { status: 'flagged', flags }
+  if (probe.people === undefined || probe.signage === undefined || probe.buildings === undefined) {
+    return { status: 'unread', reason: 'the check did not say whether it shows people, signs or buildings' }
+  }
+  return { status: 'clear' }
+}
+
 /** Exported for its tests (ENG-720); the pipeline reaches it through `loadHtmlCarouselContext`. */
 export async function resolveAiAsset(params: {
   position: number
@@ -1361,6 +1451,11 @@ export async function resolveAiAsset(params: {
   referencePrewarm?: ReferencePrewarm
   /** ENG-1141 — the run and workspace this picture's cost is charged to. */
   attribution?: CostAttribution
+  /**
+   * ENG-1358 — what the picture is made AS (`noPhotoPictureRegister`, decided by the loader for the
+   * deck). Absent: an illustration, as before.
+   */
+  pictureRegister?: NoPhotoPictureRegister
 }): Promise<Pick<CarouselRenderSlide, 'resolvedImageUrl' | 'asset'>> {
   // ENG-720 — the condition, decided once: the requirement kind says so, or a name was given.
   const names = (params.protectedPersonNames ?? []).filter(Boolean)
@@ -1384,12 +1479,16 @@ export async function resolveAiAsset(params: {
     contentReferenceUrls: params.contentReferenceUrls,
     brandReferenceUrls: params.referenceImageUrls,
   })
-  const promptFor = (objectsAndSettingOnly: boolean) => buildAiImagePrompt({
+  const register: NoPhotoPictureRegister = params.pictureRegister ?? 'illustration'
+  // The rationales' word for the picture: an illustration, or (ENG-1358) a photo-style picture.
+  const madePicture = register === 'photographic' ? 'photo-style picture' : 'illustration'
+  const promptFor = (objectsAndSettingOnly: boolean, pictureRegister: NoPhotoPictureRegister = register) => buildAiImagePrompt({
     ...params,
     protectedPersonNames: names,
     namedPersonSlide,
     styleReferenceCount: params.referenceImageUrls.filter(Boolean).length,
     objectsAndSettingOnly,
+    register: pictureRegister,
   })
   let prompt = promptFor(false)
   const startedAt = Date.now()
@@ -1407,7 +1506,9 @@ export async function resolveAiAsset(params: {
     // The check's floor is RESERVED out of the ladder's budget, not only counted in the threshold:
     // a generation handed the whole share can run to its end and leave the check less than it
     // needs, and the picture would ship unchecked for exactly the ten seconds the floor promised.
-    const figureCheckReserveMs = checkFigures ? FIGURE_CHECK_MIN_TIMEOUT_MS : 0
+    // ENG-1358 — and a photo-style picture's own check, so it is never shipped unread for want of time.
+    const figureCheckReserveMs = (checkFigures ? FIGURE_CHECK_MIN_TIMEOUT_MS : 0)
+      + (register === 'photographic' ? PHOTO_STYLE_CHECK_MIN_TIMEOUT_MS : 0)
     const minBudgetMs = CONTENT_PICTURE_MIN_BUDGET_MS + figureCheckReserveMs
     if (budgetMs < minBudgetMs) {
       const secondsLeft = Math.max(0, Math.floor(budgetMs / 1000))
@@ -1435,7 +1536,7 @@ export async function resolveAiAsset(params: {
     const draw = async (attemptPrompt: string, attemptBudgetMs: number) => {
       const generated = await generateGraphicImage({
         prompt: attemptPrompt,
-        aspectRatio: '4:5',
+        aspectRatio: CAROUSEL_ASPECT_RATIO,
         seedreamSize: '2K',
         referenceImageUrls: referenceImageUrls.length ? referenceImageUrls : undefined,
         referenceLabels: referenceImageUrls.length ? referenceLabels : undefined,
@@ -1483,7 +1584,8 @@ export async function resolveAiAsset(params: {
       let firstRefusal: string | undefined
       let redraw: { outcome: 'passed' | 'refused' | 'failed'; reason?: string } | undefined
       if (figureCheck?.status === 'figure') {
-        const leftMs = budgetMs - (Date.now() - startedAt)
+        // ENG-1358 — a photo-style redraw keeps its own check's floor in reserve too.
+        const leftMs = budgetMs - (Date.now() - startedAt) - (register === 'photographic' ? PHOTO_STYLE_CHECK_MIN_TIMEOUT_MS : 0)
         if (leftMs >= CONTENT_PICTURE_MIN_BUDGET_MS + FIGURE_CHECK_MIN_TIMEOUT_MS) {
           firstRefusal = figureCheck.what
           console.warn(`[html-carousel] figure refused on slide ${params.position}, redrawing as objects and setting: ${figureCheck.what}`)
@@ -1508,6 +1610,55 @@ export async function resolveAiAsset(params: {
           }
         }
       }
+      // ENG-1358 (Andre, 20 Oct) — a photo-style picture ships only when the probe READ it clean: no
+      // people, no signs or written text, no buildings or places. Flagged, or unread for any reason, it
+      // is drawn ONCE as an illustration (ENG-476's prompt) in its place, checked for a figure as any
+      // illustration is; with no time for that, the slide has no picture. Never shipped unread.
+      let photoStyleCheck: PhotoStylePictureCheck | undefined
+      let illustratedInstead = false
+      if (register === 'photographic' && figureCheck?.status !== 'figure') {
+        photoStyleCheck = await checkPhotoStylePicture(drawn.png, budgetMs - (Date.now() - startedAt), params.attribution)
+        if (photoStyleCheck.status !== 'clear') {
+          console.warn(`[html-carousel] photo-style picture ${photoStyleCheck.status} on slide ${params.position}, drawing an illustration: ${photoStyleCheck.flags?.join(', ') ?? photoStyleCheck.reason}`)
+          const leftMs = budgetMs - (Date.now() - startedAt)
+          const illustrationCheckMs = checkFigures ? FIGURE_CHECK_MIN_TIMEOUT_MS : 0
+          let failure = `no time left for an illustration (${Math.max(0, Math.floor(leftMs / 1000))} s)`
+          if (leftMs >= CONTENT_PICTURE_MIN_BUDGET_MS + illustrationCheckMs) {
+            const illustrationPrompt = promptFor(false, 'illustration')
+            try {
+              const illustration = await draw(illustrationPrompt, leftMs - illustrationCheckMs)
+              const illustrationFigure = checkFigures ? await checkFigure(illustration.png) : undefined
+              drawn = illustration
+              prompt = illustrationPrompt
+              figureCheck = illustrationFigure
+              redraw = undefined
+              firstRefusal = undefined
+              illustratedInstead = true
+            } catch (error) {
+              failure = `the illustration failed (${(error instanceof Error ? error.message : String(error)).slice(0, 200)})`
+            }
+          }
+          if (!illustratedInstead) {
+            const what = photoStyleCheck.status === 'flagged' ? `showed ${photoStyleCheck.flags!.join(', ')}` : `could not be checked (${photoStyleCheck.reason})`
+            return {
+              asset: {
+                assetType: 'typographic_fallback',
+                candidateCount: params.candidateCount,
+                reasonCode: params.fallbackReason,
+                reasonCodes: [PHOTO_STYLE_PICTURE_REFUSED],
+                rationale: `The generated photo-style picture ${what}, and ${failure}, so no picture is used on this slide.`,
+                photoStyleCheck,
+                ...(subjectKind ? { subjectKind } : {}),
+                ...figureBanField,
+                generationModel: drawn.generated.model,
+                generationPrompt: prompt,
+              },
+            }
+          }
+        }
+      }
+      const shippedRegister: NoPhotoPictureRegister = illustratedInstead ? 'illustration' : register
+      const madeShipped = shippedRegister === 'photographic' ? 'photo-style picture' : 'illustration'
       const { generated, png } = drawn
       // Sent a factual reference and the provider carried none of it: the generated image is not
       // grounded in the researched photo, and the audit record has to say so.
@@ -1531,6 +1682,8 @@ export async function resolveAiAsset(params: {
         ...(redraw?.outcome === 'passed' ? [GENERATED_FIGURE_REDRAWN] : []),
         ...(redraw?.outcome === 'failed' ? [GENERATED_FIGURE_REDRAW_FAILED] : []),
         ...(figureCheck?.status === 'clear' && figureCheck.incidentalFigure ? [GENERATED_INCIDENTAL_FIGURE_KEPT] : []),
+        // The illustration in its place refused for a figure too: the slide has no picture (review, 20 Oct).
+        ...(illustratedInstead ? [figureCheck?.status === 'figure' ? PHOTO_STYLE_PICTURE_REFUSED : PHOTO_STYLE_PICTURE_ILLUSTRATED] : []),
       ]
       if (figureCheck?.status === 'figure') {
         // The first prod run must be readable from the log line, not only from the row.
@@ -1543,11 +1696,12 @@ export async function resolveAiAsset(params: {
             reasonCode: params.fallbackReason,
             reasonCodes,
             rationale: redraw?.outcome === 'refused'
-              ? `The generated illustration showed a figure a reader could take for ${refusedWho} (${first}), and the redraw with objects and setting only did too (${redraw.reason}), so no picture is used on this slide.`
+              ? `The generated ${madeShipped} showed a figure a reader could take for ${refusedWho} (${first}), and the redraw with objects and setting only did too (${redraw.reason}), so no picture is used on this slide.`
               : redraw?.outcome === 'failed'
-                ? `The generated illustration showed a figure a reader could take for ${refusedWho} (${first}); the redraw with objects and setting only failed (${redraw.reason}), so no picture is used on this slide.`
-                : `The generated illustration showed a figure a reader could take for ${refusedWho} (${first}), so it is not used as the slide's picture.`,
+                ? `The generated ${madeShipped} showed a figure a reader could take for ${refusedWho} (${first}); the redraw with objects and setting only failed (${redraw.reason}), so no picture is used on this slide.`
+                : `The generated ${madeShipped} showed a figure a reader could take for ${refusedWho} (${first}), so it is not used as the slide's picture.`,
             figureCheck,
+            ...(photoStyleCheck ? { photoStyleCheck } : {}),
             ...(subjectKind ? { subjectKind } : {}),
             ...figureBanField,
             ...provenance,
@@ -1560,13 +1714,16 @@ export async function resolveAiAsset(params: {
           assetType: 'ai_fallback',
           // Every image this function produces is now a drawing, not a photograph. Recorded rather
           // than inferred, so "how often did we fill an evidence gap, and with what?" is answerable
-          // from the row instead of from reading the prompt.
-          imageRegister: 'illustration',
+          // from the row instead of from reading the prompt. ENG-1358 — or a photo-style picture of a
+          // thing, which the review card and the caption name as AI-generated.
+          imageRegister: shippedRegister,
           candidateCount: params.candidateCount,
           reasonCode: params.fallbackReason,
           ...(reasonCodes.length ? { reasonCodes } : {}),
-          ...(redraw?.outcome === 'passed' ? { rationale: `The first illustration showed a figure a reader could take for ${refusedWho} (${firstRefusal}); it was redrawn with objects and setting only.` } : {}),
+          ...(redraw?.outcome === 'passed' ? { rationale: `The first ${madePicture} showed a figure a reader could take for ${refusedWho} (${firstRefusal}); it was redrawn with objects and setting only.` } : {}),
+          ...(illustratedInstead && photoStyleCheck ? { rationale: `The photo-style picture ${photoStyleCheck.status === 'flagged' ? `showed ${photoStyleCheck.flags!.join(', ')}` : `could not be checked (${photoStyleCheck.reason})`}, so it was drawn as an illustration instead.` } : {}),
           ...(figureCheck ? { figureCheck } : {}),
+          ...(photoStyleCheck ? { photoStyleCheck } : {}),
           ...(subjectKind ? { subjectKind } : {}),
           ...figureBanField,
           ...provenance,
@@ -1666,16 +1823,18 @@ async function resolveOperatorAsset(
   } catch {
     return null
   }
+  // ENG-1500 — a kept web photo is still the web photo it was: its credit goes in the caption.
+  const kept = assignment.candidate.kept === true
   return {
     resolvedImageUrl: `data:image/png;base64,${png.toString('base64')}`,
     asset: {
       assetType: 'real_photo',
-      reasonCode: 'operator_upload_selected',
+      reasonCode: kept ? 'web_search_relevant_image' : 'operator_upload_selected',
       sourceUrl: assignment.candidate.sourceUrl,
       credit: assignment.candidate.sourceName,
       candidateId: assignment.candidate.id,
       matchScore: assignment.totalScore > 0 ? assignment.totalScore : undefined,
-      reasonCodes: assignment.reasonCodes,
+      reasonCodes: kept ? Array.from(new Set([...(assignment.reasonCodes ?? []), 'web_photo_placed', 'kept_for_new_words'])) : assignment.reasonCodes,
       rationale: assignment.rationale,
       matcherModel,
       ...(desk?.record ? { photoDesk: desk.record } : {}),
@@ -1721,6 +1880,11 @@ export async function loadHtmlCarouselContext(
      * silently falls back to pairing photos by array position.
      */
     semanticAssignmentSource?: unknown
+    /**
+     * ENG-1591 — the height of the finished slides this context describes, when they already exist (an
+     * export of a deck painted 4:5 before the 3:4 switch is 1350). Absent, the carousel canvas.
+     */
+    canvasHeight?: number
     /**
      * Explicit model for AI content-asset fallbacks. The ai_reference renderer passes
      * `CAROUSEL_STORY_PICTURE_SETTINGS.model` (ENG-848: GPT Image 2.5 Flare, was Seedream): these
@@ -1806,6 +1970,9 @@ export async function loadHtmlCarouselContext(
 
   const workspaceId = (run as { client_workspace_id?: string | null } | null)?.client_workspace_id ?? null
   if (expectedWorkspaceId != null && workspaceId !== expectedWorkspaceId) return null
+  // ENG-1609 — inside this piece's own render scope, its vendor calls now also name its workspace
+  // and agent task. Outside it (an export, a replay) this changes nothing.
+  addCostAttribution(runId, runCostAttribution(runId, run as { client_workspace_id?: string | null; metadata?: unknown } | null))
   // ENG-892 — the workspace's CURRENT lessons, read beside everything else below: a lesson learned by
   // rejecting this very piece reaches its re-render and regenerated slides. Read only by a caller that
   // picks new pictures (ENG-981: the photo-only lessons decide that) or paints with a prompt (the
@@ -1961,6 +2128,10 @@ export async function loadHtmlCarouselContext(
   const illustrationsOnly = photoPolicy === 'illustrations_only'
   const pinnedPhotoRows = workspaceId
     ? (await Promise.all([...photoRequests].map(async ([position, request]) => {
+        // ENG-1500 — the slide's own earlier photo, for its new words: placed again as it was.
+        if (request.kind === 'keep_photo') {
+          return [{ position, row: { imageUrl: request.imageUrl, sourceUrl: request.sourceUrl, sourceName: request.credit ?? 'Photo', kept: true as const } }]
+        }
         if (request.kind !== 'operator_photo') return []
         const [row] = await signOperatorPhotos(sanitizeAdHocReferencePaths([request.ref], workspaceId), serviceClient)
         return row ? [{ position, row }] : []
@@ -2352,7 +2523,8 @@ export async function loadHtmlCarouselContext(
         runId,
         contentOutputId: contentOutput.id,
         width: CAROUSEL_RENDER_WIDTH,
-        height: CAROUSEL_RENDER_HEIGHT,
+        // ENG-1591 — an export describes slides that exist: a deck painted 4:5 is 1350 tall.
+        height: options.canvasHeight ?? CAROUSEL_RENDER_HEIGHT,
         theme,
         styleProfile,
         referenceLed: adHocReferences.length > 0,
@@ -2897,6 +3069,9 @@ export async function loadHtmlCarouselContext(
       onReferencesMs: (ms) => { pictureReferencesMs[pictureIndex] = ms },
       ...(referencePrewarm ? { referencePrewarm } : {}),
       attribution: runCostAttribution(runId, run as { client_workspace_id?: string | null; metadata?: unknown } | null),
+      // ENG-1358 — photographic for every deck but "illustrations only" (after ENG-1162's later photo
+      // ask) and a "no illustrations" deck, whose allowed artwork (ENG-917) stays illustrated.
+      pictureRegister: noPhotoPictureRegister({ photoPolicy, noIllustrations }),
     }).finally(() => {
       pictureMs[pictureIndex] = Date.now() - pictureStartedAt
     })
@@ -3088,7 +3263,7 @@ export async function loadHtmlCarouselContext(
       runId,
       contentOutputId: contentOutput.id,
       width: CAROUSEL_RENDER_WIDTH,
-      height: CAROUSEL_RENDER_HEIGHT,
+      height: options.canvasHeight ?? CAROUSEL_RENDER_HEIGHT,
       theme,
       styleProfile: paintedStyleProfile,
       referenceLed: adHocReferences.length > 0,
@@ -3224,6 +3399,8 @@ async function saveSlideUrls(
       asset_type: slide.asset.assetType,
       // ENG-476 — structured medium + pool size must land on the durable row, not only in memory.
       image_register: slide.asset.imageRegister,
+      // ENG-1358 — the photo-style picture's check, on the durable row beside its register.
+      ...(slide.asset.photoStyleCheck ? { photo_style_check: slide.asset.photoStyleCheck } : {}),
       candidate_count: slide.asset.candidateCount,
       reason_code: slide.asset.reasonCode,
       source_url: slide.asset.sourceUrl,
@@ -3411,7 +3588,7 @@ export async function composeHtmlFallbackSlide(params: {
 export function textOnlyPageSlots(
   headline: CarouselTextSlotContract,
   body: CarouselTextSlotContract,
-  canvasHeight = 1350,
+  canvasHeight: number = CAROUSEL_RENDER_HEIGHT,
 ): { headline: CarouselTextSlotContract; body: CarouselTextSlotContract } {
   const HEADLINE_BOX = { x: 0.08, y: 0.16, width: 0.84, height: 0.3 }
   const BODY_BOX = { x: 0.08, y: 0.5, width: 0.84, height: 0.36 }
@@ -3479,7 +3656,13 @@ function fieldsOverflowingTheirBox(
 /** A render-time rewrite is not started with less than this left before the render's deadline. */
 const RENDER_REWRITE_MIN_REMAINING_MS = 45_000
 
-export async function renderHtmlCarouselForRun(
+// ENG-1609 — every vendor call rendering this carousel is recorded against its run (its workspace
+// and agent task are added once the row is read).
+export async function renderHtmlCarouselForRun(...args: Parameters<typeof renderHtmlCarouselForRunInScope>): ReturnType<typeof renderHtmlCarouselForRunInScope> {
+  return withCostAttribution({ runId: args[0], workspaceId: args[2] ?? null }, () => renderHtmlCarouselForRunInScope(...args))
+}
+
+async function renderHtmlCarouselForRunInScope(
   runId: string,
   serviceClient: SupabaseClient,
   expectedWorkspaceId?: string | null,

@@ -68,7 +68,8 @@ export interface VideoCandidateRow {
   plan_date: string
   tier: CandidateTier
   status: CandidateStatus
-  platform: 'instagram' | 'tiktok' | 'x'
+  /** ENG-1617 — YouTube too (the morning's first search tier). */
+  platform: 'instagram' | 'tiktok' | 'x' | 'youtube'
   post_url: string
   account: string
   caption: string | null
@@ -98,6 +99,8 @@ export interface VideoCandidateRow {
   source_width: number | null
   source_height: number | null
   source_caption: string | null
+  /** ENG-1503 — a still of the clip from its watch (ai_videos, signed when read); null if never watched. */
+  thumbnail_url: string | null
   cost_refs: Array<{ provider: string; external_id: string | null; cost_usd: number | null; recorded: boolean }>
   attempts: number
   claimed_at: string | null
@@ -111,7 +114,7 @@ export const CANDIDATE_COLUMNS = `
   views, likes, comments, followers, verified, duration_seconds, also_posted_by, headline, bucket, pick_reason,
   fit, reason, analysis, window_start, window_end, window_reason, trim_checked, trim_adjustments,
   source_storage_path, source_storage_provider, source_video_url, source_seconds, source_width, source_height,
-  source_caption, cost_refs, attempts, claimed_at, watched_at, created_at
+  source_caption, thumbnail_url, cost_refs, attempts, claimed_at, watched_at, created_at
 `
 
 export interface NewCandidate {
@@ -131,6 +134,24 @@ export interface NewCandidate {
   headline?: string | null
   bucket?: string | null
   pickReason?: string | null
+}
+
+/** ENG-1503 — the statuses of a clip the hunt finished watching (a queued or watching one is not yet a clip). */
+export const WATCHED_CLIP_STATUSES = ['fit', 'unfit', 'chosen', 'not_chosen'] as const
+
+/**
+ * ENG-1503 — why a watched clip cannot be swapped into the day's video, or null when it can. A clip the
+ * hunt dropped for clutter is never offered; one whose clutter it planned to crop, blur or trim off is
+ * offered only while its kept download is there (the reel reuses that file and plan, never a fresh
+ * download without them). PURE.
+ */
+export function clipPickProblem(row: { status: string; source_storage_path: string | null; clean_plan_kind: string | null }): string | null {
+  if (!(WATCHED_CLIP_STATUSES as readonly string[]).includes(row.status)) return 'That clip is still being watched. Try again in a minute.'
+  if (row.clean_plan_kind === 'drop') return 'That clip has another outlet’s logo or a watermark that cannot be removed, so it cannot be used.'
+  if (row.clean_plan_kind && row.clean_plan_kind !== 'clean' && !row.source_storage_path) {
+    return 'That clip needs its clutter removed, and its download is no longer kept. Paste its link instead.'
+  }
+  return null
 }
 
 export function candidateCostRows(refs: readonly ReelCostRef[]): VideoCandidateRow['cost_refs'] {

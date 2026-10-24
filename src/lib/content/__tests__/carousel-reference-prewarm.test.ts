@@ -30,6 +30,11 @@ const mocks = vi.hoisted(() => ({
 
 // The ladder's painting is faked; its reference warm-up (`createReferencePrewarm`) is REAL, so the
 // fetch, the face scan and the description below are the calls it actually makes.
+// ENG-1358 — the photo-style story picture's check reads every picture clean here: no model call.
+vi.mock('@/lib/content/extract-carousel-media-layer', async (original) => ({
+  ...(await original<typeof import('@/lib/content/extract-carousel-media-layer')>()),
+  probeCarouselSlideMedia: async () => ({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.9, photoreal: true, people: false, signage: false, buildings: false }),
+}))
 vi.mock('@/lib/ai/generate-graphic-image', async (original) => ({
   ...(await original<typeof import('@/lib/ai/generate-graphic-image')>()),
   generateGraphicImage: mocks.generateGraphicImage,
@@ -265,6 +270,13 @@ describe('loadHtmlCarouselContext — references are prepared while the photo se
     expect(context!.referencePrewarm).toBeUndefined()
     expect(mocks.safeFetch).not.toHaveBeenCalled()
   })
+
+  it('ENG-1591 — the export path describes the slides that exist: a deck painted 4:5 is 1350 tall, a new one 1440', async () => {
+    const old = await loadHtmlCarouselContext('run-1', fakeClient(), undefined, { assetResolution: 'stored_only', canvasHeight: 1350 })
+    expect(old!.input).toMatchObject({ width: 1080, height: 1350 })
+    const current = await loadHtmlCarouselContext('run-1', fakeClient(), undefined, { assetResolution: 'stored_only' })
+    expect(current!.input).toMatchObject({ width: 1080, height: 1440 })
+  })
 })
 
 describe('loadHtmlCarouselContext — the story-picture model reaches every picture (ENG-848)', () => {
@@ -334,7 +346,7 @@ describe('renderHtmlCarouselForRun — the "use real photos" path draws on the s
       expect(call[0]).toMatchObject({
         model: CAROUSEL_STORY_PICTURE_SETTINGS.model,
         resolution: CAROUSEL_STORY_PICTURE_SETTINGS.resolution,
-        aspectRatio: '4:5',
+        aspectRatio: '3:4',
         usageTag: 'carousel.content-picture',
       })
       // No Seedream (or any other model) behind it: one attempt, as on the painted path.
@@ -349,7 +361,7 @@ describe('renderHtmlCarouselForRun — the "use real photos" path draws on the s
 
 describe('painterStyleReferenceUrls — which painter references are warmed (ENG-808)', () => {
   const input = (count: number): CarouselRenderInput => ({
-    runId: 'run-1', contentOutputId: 'output-1', width: 1080, height: 1350,
+    runId: 'run-1', contentOutputId: 'output-1', width: 1080, height: 1440,
     theme: {} as CarouselRenderInput['theme'],
     styleProfile: DEFAULT_CAROUSEL_STYLE_PROFILE,
     referenceLed: false,

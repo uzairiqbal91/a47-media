@@ -39,8 +39,52 @@ const MIN_VIDEO_KBPS = 250
  * 285 s, 60 MB clip of ENG-1230: a 90 s cut took 3.5 s on a laptop; a server is allowed ~8× that.
  */
 export const SHRINK_MIN_MS = 20_000
-export function shrinkNeedsMs(plan: Pick<KeptCopyPlan, 'seconds'>): number {
+/**
+ * ENG-1463 — a server's pace for a full-HD copy, scaled by the frame's pixels when the caller knows
+ * them: staging, 20 Oct, an 85.7 s 1920×1080 copy was still running after 168 s (and 120 s) when its
+ * time ran out, so well over 2 s a second, not the laptop-based 0.3 s. A copy that cannot finish is
+ * not started (it took the render's time with it).
+ */
+const SHRINK_MS_PER_FULL_HD_SECOND = 2_500
+const FULL_HD_PIXELS = 1920 * 1080
+/**
+ * ENG-1600 — the longest estimate a copy is started with anywhere: what the 420 s long slot leaves
+ * after its download and watch, with room to run past the estimate. Over it, a copy is never started
+ * (an 85.7 s full-HD copy, ~214 s, is still refused at once); under it, one this slot cannot fit
+ * waits for a slot with the room.
+ */
+export const SHRINK_MAX_MS = 200_000
+/**
+ * ENG-1600 (prod, 24 Oct) — ffmpeg's limit for a copy: twice its estimate, never under ffmpeg's usual
+ * 2 minutes and never over the slot's room. The 85.7 s full-HD clip's 720p copy, estimated at 119 s,
+ * took 77 s on staging and was killed at 120 s on production. An estimate far off (no pixels known)
+ * still stops near 2 minutes, so one copy never holds the render slot for a whole long slot. PURE.
+ */
+export function shrinkLimitMs(needsMs: number, roomMs: number): number {
+  return Math.min(roomMs, Math.max(FFMPEG_TIMEOUT_MS, needsMs * 2))
+}
+export function shrinkNeedsMs(plan: Pick<KeptCopyPlan, 'seconds'>, pixels?: number | null): number {
+  if (pixels && pixels > 0) return Math.max(SHRINK_MIN_MS, Math.ceil((plan.seconds * SHRINK_MS_PER_FULL_HD_SECOND * pixels) / FULL_HD_PIXELS))
   return Math.max(SHRINK_MIN_MS, Math.ceil(plan.seconds * 300))
+}
+
+/** ENG-1468 — a smaller kept copy's shorter side, at most. */
+export const SMALLER_COPY_SHORT_SIDE = 720
+/**
+ * ENG-1468 / ENG-1600 — the frame of a smaller kept copy: its shorter side at most 720 px, costed at a
+ * quarter more than that frame (the frames are still decoded at full size). PURE.
+ */
+export function smallerCopyFrame(width: number, height: number): { pixels: number; shortSide?: number } {
+  const scale = Math.min(1, SMALLER_COPY_SHORT_SIDE / Math.min(width, height))
+  return { pixels: Math.round(width * scale * height * scale * 1.25), ...(scale < 1 ? { shortSide: SMALLER_COPY_SHORT_SIDE } : {}) }
+}
+
+/** ENG-1600 — the size ffmpeg gives that smaller copy (its longer side rounded to an even number). PURE. */
+export function smallerCopySize(width: number, height: number): { width: number; height: number } {
+  const short = Math.min(width, height)
+  if (short <= SMALLER_COPY_SHORT_SIDE) return { width, height }
+  const long = Math.round((Math.max(width, height) * SMALLER_COPY_SHORT_SIDE) / short / 2) * 2
+  return width >= height ? { width: long, height: SMALLER_COPY_SHORT_SIDE } : { width: SMALLER_COPY_SHORT_SIDE, height: long }
 }
 
 export interface KeptSource {
@@ -54,17 +98,23 @@ export interface KeptCut {
   fromSeconds: number
   seconds: number
   originalSeconds: number
+  /** ENG-1600 — the copy's frame, when read (a smaller copy is 720 px on its shorter side). */
+  width?: number
+  height?: number
 }
 
 export type KeepResult =
   /** `path` is the local file that was kept (the smaller copy when `cut` is set). */
   | { kept: KeptSource; cut: KeptCut | null; path: string }
-  | { kept: null; why: 'too_large' | 'failed' }
+  /** ENG-1600 — `noTime`: refused only for want of time in this slot (a slot with more could keep it). */
+  | { kept: null; why: 'too_large' | 'failed'; noTime?: true }
 
 export interface KeptCopyPlan {
   fromSeconds: number
   seconds: number
   videoKbps: number
+  /** ENG-1468 — the copy's shorter side, when it is scaled down (a cheaper copy kept after the reel is made). */
+  shortSide?: number
 }
 
 /**
@@ -99,11 +149,14 @@ export async function shrinkForKeeping(srcPath: string, destPath: string, plan: 
     '-ss', plan.fromSeconds.toFixed(3), '-t', plan.seconds.toFixed(3),
     '-i', srcPath,
     '-map', '0:v:0', '-map', '0:a:0?',
+    // ENG-1468 — scaled so its shorter side is `shortSide` (both sides even); its timeline is unchanged.
+    ...(plan.shortSide ? ['-vf', `scale='if(gt(iw,ih),-2,${plan.shortSide})':'if(gt(iw,ih),${plan.shortSide},-2)'`] : []),
     '-c:v', 'libx264', '-preset', 'veryfast',
     '-b:v', `${plan.videoKbps}k`, '-maxrate', `${plan.videoKbps}k`, '-bufsize', `${plan.videoKbps * 2}k`,
     '-c:a', 'aac', '-b:a', `${AUDIO_KBPS}k`,
     '-movflags', '+faststart', destPath,
-  ], { timeout: Math.min(FFMPEG_TIMEOUT_MS, timeoutMs), maxBuffer: 8 * 1024 * 1024 })
+    // ENG-1600 — killed outright at its limit: on SIGTERM ffmpeg would still finish the file first.
+  ], { timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: 8 * 1024 * 1024 })
 }
 
 /** The analysis's moments: null when the cut left them out. */

@@ -279,7 +279,7 @@ export async function executeContentFeedDryRun(
     success: true,
     published: 'internal',
     message:
-      'Marked published in the Workbench. Nothing was posted to a live social account (dry run).',
+      'Marked as posted elsewhere. Nothing was posted from the Workbench.',
   })
 }
 

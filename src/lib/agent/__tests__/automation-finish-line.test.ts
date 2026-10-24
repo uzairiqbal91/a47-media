@@ -169,3 +169,15 @@ describe('ENG-991 — an unattended turn whose strict window had nothing new', (
     expect(summary).toContain('in the last 24 hours')
   })
 })
+
+describe('ENG-1580 — automationStopReason', () => {
+  it('is the last reply as one plain line, clipped at a word; null with no words', async () => {
+    const { automationStopReason, AUTOMATION_STOP_REASON_MAX_CHARS } = await import('@/lib/agent/automation-finish-line')
+    expect(automationStopReason(['First try.', '  ', 'I stopped: see [the source](https://hmetro.com.my/x).\n\n**No piece** was made.'])).toBe('I stopped: see the source. No piece was made.')
+    expect(automationStopReason([])).toBeNull()
+    expect(automationStopReason(['   '])).toBeNull()
+    const long = automationStopReason([`${'word '.repeat(100)}end`])!
+    expect(long.length).toBeLessThanOrEqual(AUTOMATION_STOP_REASON_MAX_CHARS)
+    expect(long.endsWith('word…')).toBe(true)
+  })
+})

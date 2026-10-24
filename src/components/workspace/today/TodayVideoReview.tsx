@@ -9,32 +9,38 @@
  * filmstrip — Strava's crop screen on Mobbin — because a reviewer does this on a phone, and a
  * thumb-sized ‹ › lands where a drag handle does not.
  */
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Loader2 } from 'lucide-react'
 
 import {
+  REEL_CONTEXT_MAX_CHARS,
   REEL_HEADLINE_MAX_CHARS,
   REVIEW_TRIM_MAX_SECONDS,
   REVIEW_TRIM_MIN_SECONDS,
   handleFromPostUrl,
   isInstagramOrTikTokUrl,
 } from '@/lib/clip-reel/reel-limits'
-import type { TodayReel } from '@/lib/editorial/today-view'
+import type { TodayClip, TodayReel } from '@/lib/editorial/today-view'
 import { uploadChatVideo } from '@/lib/workspace/upload-chat-video'
+import { AskCreatorPermission } from '@/components/workspace/AskCreatorPermission'
 
 export type VideoReviewAction =
   | { action: 'approve' }
   | { action: 'withdraw' }
   | { action: 'headline'; headline: string }
+  /** ENG-1625 — the line of context under the headline; empty takes it off. */
+  | { action: 'context'; context: string }
   | { action: 'trim'; start: number; end: number }
   | { action: 'swap'; url: string; storagePath?: string; account?: string }
+  /** ENG-1503 — one of the clips today's hunt watched. */
+  | { action: 'use_clip'; candidateId: string }
   /** ENG-1175 — re-make the video in another of the brand's styles. */
   | { action: 'style'; ref: string }
 
 /** `1:02` from seconds. */
 
 function platformName(platform: string): string {
-  return platform === 'tiktok' ? 'TikTok' : platform === 'x' ? 'X' : 'Instagram'
+  return platform === 'tiktok' ? 'TikTok' : platform === 'x' ? 'X' : platform === 'youtube' ? 'YouTube' : 'Instagram'
 }
 export function clock(seconds: number | null | undefined): string {
   const s = Math.max(0, Math.round(seconds ?? 0))
@@ -43,6 +49,7 @@ export function clock(seconds: number | null | undefined): string {
 
 const CHANGE_LABEL: Record<NonNullable<TodayReel['changing']>, string> = {
   headline: 'Making the video with your new headline',
+  context: 'Making the video with your new line under the headline',
   trim: 'Making the video with your new trim',
   swap: 'Making a new video from the clip you chose',
   style: 'Making the video in the style you chose',
@@ -58,6 +65,7 @@ export function TodayVideoReview({
   approvedAt,
   slot,
   editable,
+  clips = [],
   onAction,
 }: {
   workspaceId: string
@@ -70,11 +78,13 @@ export function TodayVideoReview({
   slot: string | null
   /** False once the story is made, posted or stopped, or on a past day's card. */
   editable: boolean
+  /** ENG-1503 — the clips today's hunt watched, offered first under "Use a different video". */
+  clips?: TodayClip[]
   onAction: (body: VideoReviewAction) => Promise<{ ok: boolean; error?: string }>
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [editing, setEditing] = useState<'headline' | 'trim' | 'swap' | 'style' | null>(null)
+  const [editing, setEditing] = useState<'headline' | 'context' | 'trim' | 'swap' | 'style' | null>(null)
   // ENG-1175 — the brand's styles, loaded when "Change style" is opened.
   const [styles, setStyles] = useState<Array<{ ref: string; name: string }> | null>(null)
   const [styleRef, setStyleRef] = useState<string>('')
@@ -108,6 +118,7 @@ export function TodayVideoReview({
     }
   }
   const [headline, setHeadline] = useState(reel?.headline ?? '')
+  const [contextText, setContextText] = useState(reel?.contextLine ?? '')
   const [start, setStart] = useState(reel?.windowStart ?? 0)
   const [end, setEnd] = useState(reel?.windowEnd ?? 0)
   const [swapUrl, setSwapUrl] = useState('')
@@ -188,9 +199,89 @@ export function TodayVideoReview({
     resetSwap()
   }
 
-  /** The "use a different video" form: a link, an optional uploaded file, and whose video it is. */
+  /**
+   * ENG-1503 — the clips today's hunt already watched, as a grid of stills (YouTube's and Cosmos's media
+   * pickers on Mobbin: the length on the still, the suggestions before the link and upload). One tap on
+   * "Use this clip" makes the video from it. The clip the video already uses is marked, not offered.
+   */
+  // Each still's first signed link is kept (a poll every 15 s signs it again; a new `src` reloads it),
+  // as the video's is (ENG-691); a kept link that stops loading takes the newest one.
+  const stills = useRef(new Map<string, string>())
+  const stillOf = (clip: TodayClip) => {
+    if (!clip.thumbnailUrl) return null
+    const kept = stills.current.get(clip.candidateId)
+    if (kept) return kept
+    stills.current.set(clip.candidateId, clip.thumbnailUrl)
+    return clip.thumbnailUrl
+  }
+  const fitting = clips.filter((clip) => clip.fits)
+  const notFitting = clips.filter((clip) => !clip.fits)
+  const clipTile = (clip: TodayClip) => {
+    const inUse = clip.candidateId === reel?.candidateId
+    const still = stillOf(clip)
+    const handle = clip.account.startsWith('@') ? clip.account : `@${clip.account}`
+    return (
+      <li key={clip.candidateId} className="flex flex-col overflow-hidden rounded-md border border-black/10 bg-card" data-testid="today-clip">
+        <div className="relative aspect-[9/16] w-full bg-muted">
+          {still
+            // A signed storage link that expires within the hour: not for the image optimiser.
+            // eslint-disable-next-line @next/next/no-img-element
+            ? <img
+                src={still}
+                alt=""
+                loading="lazy"
+                className="h-full w-full object-cover"
+                onError={(event) => {
+                  if (clip.thumbnailUrl && event.currentTarget.src !== clip.thumbnailUrl) {
+                    stills.current.set(clip.candidateId, clip.thumbnailUrl)
+                    event.currentTarget.src = clip.thumbnailUrl
+                  }
+                }}
+              />
+            : <span className="absolute inset-0 flex items-center justify-center text-[11px] text-muted-foreground">No preview</span>}
+          {clip.seconds != null && (
+            <span className="absolute bottom-1 right-1 rounded bg-black/75 px-1 text-[10.5px] font-semibold text-white">{clock(clip.seconds)}</span>
+          )}
+        </div>
+        <div className="flex flex-1 flex-col gap-1 p-1.5">
+          <a href={clip.postUrl} target="_blank" rel="noreferrer" className="truncate text-[11.5px] font-semibold text-foreground underline-offset-2 hover:underline">
+            {handle} · {platformName(clip.platform)}
+          </a>
+          {clip.reason && <p className="line-clamp-3 text-[10.5px] leading-snug text-muted-foreground">{clip.reason}</p>}
+          {inUse
+            ? <p className="mt-auto text-[11px] font-semibold text-muted-foreground">In this video now</p>
+            : (
+              <button
+                type="button"
+                disabled={busy || uploading}
+                onClick={() => void run({ action: 'use_clip', candidateId: clip.candidateId })}
+                aria-label={`Use this clip from ${handle}`}
+                className="mt-auto min-h-[44px] rounded-md border border-black/15 bg-background px-2 text-[12px] font-semibold text-foreground disabled:opacity-50"
+              >
+                Use this clip
+              </button>
+            )}
+        </div>
+      </li>
+    )
+  }
+
+  /** The "use a different video" form: today's clips, then a link, an optional uploaded file, and whose video it is. */
   const swapForm = (reelId: string) => (
     <div className="space-y-1.5">
+      {clips.length > 0 && (
+        <section aria-label="Clips found today" className="space-y-1.5">
+          <p className="text-[11.5px] font-semibold text-foreground">Clips found today</p>
+          {fitting.length > 0 && <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3">{fitting.map(clipTile)}</ul>}
+          {notFitting.length > 0 && (
+            <details className="text-[11.5px]">
+              <summary className="cursor-pointer font-semibold text-muted-foreground">{notFitting.length} more that did not fit your brand</summary>
+              <ul className="mt-1.5 grid grid-cols-2 gap-2 sm:grid-cols-3">{notFitting.map(clipTile)}</ul>
+            </details>
+          )}
+          <p className="pt-1 text-[11.5px] font-semibold text-muted-foreground">Or use another video</p>
+        </section>
+      )}
       <label className="block text-[11.5px] font-semibold text-foreground" htmlFor={`swap-${reelId}`}>Link to a different Instagram or TikTok video</label>
       <input
         id={`swap-${reelId}`}
@@ -332,6 +423,11 @@ export function TodayVideoReview({
             {reel.headline ?? <span className="text-muted-foreground">none</span>}
           </p>
           {reel.headlineNote && <p className="text-muted-foreground">{reel.headlineNote}</p>}
+          {reel.contextLine && (
+            <p className="text-foreground" data-testid="video-context-line">
+              <span className="font-semibold">{reel.contextOnVideo ? 'Line under it:' : 'Line under it (not on the video):'}</span> {reel.contextLine}
+            </p>
+          )}
           {montage.length > 0 ? (
             <p className="text-muted-foreground" data-testid="video-montage">
               Cut from {montage.length + 1} clips of the same story ({Math.round((reel.windowEnd ?? 0) - (reel.windowStart ?? 0))} s).
@@ -343,19 +439,26 @@ export function TodayVideoReview({
           )}
           {reel.style && <p className="text-muted-foreground">Style: {reel.style.name}.</p>}
           {reel.coverNote && <p className="text-muted-foreground" data-testid="video-cover-note">Cover: {reel.coverNote}</p>}
+          {reel.sourceNote && <p className="text-muted-foreground" data-testid="video-source-note">{reel.sourceNote}</p>}
           <p className="text-muted-foreground">
             Credited in the caption to {handle} on {platformName(reel.platform)}.{' '}
             <a href={reel.sourcePostUrl} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-[44px] items-center font-semibold text-foreground underline underline-offset-2">
               See the original post
             </a>
           </p>
+          {/* ENG-1624 — the team asks the creator before the video posts (nothing is sent for them). */}
+          {editable && <AskCreatorPermission key={`${reel.account}|${reel.sourcePostUrl}`} handle={reel.account} platform={reel.platform} postUrl={reel.sourcePostUrl} />}
           {montage.map((clip, index) => (
-            <p key={`${index}-${clip.postUrl}`} className="text-muted-foreground">
-              Also credited: {clip.account.startsWith('@') ? clip.account : `@${clip.account}`} on {platformName(clip.platform)}.{' '}
-              <a href={clip.postUrl} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-[44px] items-center font-semibold text-foreground underline underline-offset-2">
-                See their post
-              </a>
-            </p>
+            <div key={`${index}-${clip.postUrl}`}>
+              <p className="text-muted-foreground">
+                Also credited: {clip.account.startsWith('@') ? clip.account : `@${clip.account}`} on {platformName(clip.platform)}.{' '}
+                <a href={clip.postUrl} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-[44px] items-center font-semibold text-foreground underline underline-offset-2">
+                  See their post
+                </a>
+              </p>
+              {/* A montage needs every creator's yes, not only the lead's (review). */}
+              {editable && <AskCreatorPermission key={`${clip.account}|${clip.postUrl}`} handle={clip.account} platform={clip.platform} postUrl={clip.postUrl} />}
+            </div>
           ))}
         </div>
       </div>
@@ -384,6 +487,22 @@ export function TodayVideoReview({
           />
           <p className="text-[11px] text-muted-foreground">{headline.length} of {REEL_HEADLINE_MAX_CHARS} characters. One sentence that says what the viewer is watching.</p>
           <EditButtons busy={busy} disabled={!headline.trim()} onSave={() => void run({ action: 'headline', headline })} onCancel={() => setEditing(null)} />
+        </div>
+      )}
+
+      {editing === 'context' && (
+        <div className="space-y-1.5">
+          <label className="block text-[11.5px] font-semibold text-foreground" htmlFor={`context-${reel.id}`}>Line under the headline</label>
+          <textarea
+            id={`context-${reel.id}`}
+            value={contextText}
+            maxLength={REEL_CONTEXT_MAX_CHARS}
+            onChange={(event) => setContextText(event.target.value)}
+            rows={2}
+            className="w-full rounded-md border border-black/15 bg-card p-2 text-[13px]"
+          />
+          <p className="text-[11px] text-muted-foreground">{contextText.length} of {REEL_CONTEXT_MAX_CHARS} characters. One fact the clip does not say. Leave it empty to take the line off.</p>
+          <EditButtons busy={busy} disabled={contextText.trim() === (reel.contextLine ?? '').trim()} onSave={() => void run({ action: 'context', context: contextText })} onCancel={() => setEditing(null)} />
         </div>
       )}
 
@@ -427,13 +546,14 @@ export function TodayVideoReview({
 
       {editable && !editing && (
         <div className="flex flex-wrap gap-1.5">
-          {(['headline', 'trim', 'swap'] as const).map((kind) => (
+          {(reel.headline && reel.headlineOnVideo ? ['headline', 'context', 'trim', 'swap'] as const : ['headline', 'trim', 'swap'] as const).map((kind) => (
             <button
               key={kind}
               type="button"
               disabled={!canChange}
               onClick={() => {
                 setHeadline(reel.headline ?? '')
+                setContextText(reel.contextLine ?? '')
                 setStart(reel.windowStart ?? 0)
                 setEnd(reel.windowEnd ?? 0)
                 resetSwap()
@@ -442,7 +562,7 @@ export function TodayVideoReview({
               }}
               className="min-h-[44px] rounded-md border border-black/15 bg-card px-3 text-[12px] font-semibold text-foreground disabled:opacity-50"
             >
-              {kind === 'headline' ? 'Edit headline' : kind === 'trim' ? 'Change trim' : 'Use a different video'}
+              {kind === 'headline' ? 'Edit headline' : kind === 'context' ? (reel.contextLine ? 'Edit line under headline' : 'Add line under headline') : kind === 'trim' ? 'Change trim' : 'Use a different video'}
             </button>
           ))}
           <button

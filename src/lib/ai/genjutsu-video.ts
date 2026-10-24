@@ -5,9 +5,9 @@ import { parseIsoMediaDuration } from '@/lib/ai/fal-kling-video-provider'
 import { higgsfieldCustomerCallbackUrl } from '@/lib/ai/higgsfield-seedance-video'
 import {
   genjutsuSubmitBody,
-  genjutsuToolOf,
+  isGenjutsuModel,
+  type GenjutsuModelId,
   type GenjutsuNormalizedInput,
-  type GenjutsuTool,
 } from '@/lib/ai/genjutsu-rules'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { markSubmitIndeterminate } from '@/lib/ai/submit-indeterminate'
@@ -22,13 +22,19 @@ import {
 
 export {
   GENJUTSU_BILLING_POLICY,
-  GENJUTSU_CLIP_TOO_LONG_MESSAGE,
   GENJUTSU_CREDITS_PER_SECOND,
+  GENJUTSU_LIGHT_BILLING_POLICY,
+  GENJUTSU_LIGHT_CREDITS_PER_SECOND,
+  GENJUTSU_LIGHT_MAX_SOURCE_SECONDS,
   GENJUTSU_MAX_SOURCE_SECONDS,
   GENJUTSU_MIN_SOURCE_SECONDS,
   genjutsuBillableSeconds,
+  genjutsuBillingPolicy,
   genjutsuClipTooLong,
+  genjutsuClipTooLongMessage,
   genjutsuCreditCost,
+  genjutsuMaxSourceSeconds,
+  isGenjutsuLightModel,
   genjutsuImageBounds,
   genjutsuSubmitBody,
   genjutsuToolOf,
@@ -39,10 +45,12 @@ export {
   type GenjutsuTool,
 } from '@/lib/ai/genjutsu-rules'
 
-const ENDPOINTS: Record<GenjutsuTool, string> = {
-  'motion-transfer': 'higgsfield/genjutsu/motion-transfer/v1.0',
-  'object-swap': 'higgsfield/genjutsu/object-swap/v1.0',
-  restyle: 'higgsfield/genjutsu/restyle/v1.0',
+const ENDPOINTS: Record<GenjutsuModelId, string> = {
+  'genjutsu-motion-transfer': 'higgsfield/genjutsu/motion-transfer/v1.0',
+  'genjutsu-object-swap': 'higgsfield/genjutsu/object-swap/v1.0',
+  'genjutsu-restyle': 'higgsfield/genjutsu/restyle/v1.0',
+  'genjutsu-light-motion-transfer': 'higgsfield/genjutsu-light/motion-transfer/v1.0',
+  'genjutsu-light-object-swap': 'higgsfield/genjutsu-light/object-swap/v1.0',
 }
 
 /** Read the clip length from the file. The price uses this, not a number the browser sent. */
@@ -84,8 +92,8 @@ export async function submitGenjutsuJobs(
     resolution: string
   },
 ): Promise<void> {
-  const tool = genjutsuToolOf(args.modelId)
-  if (!tool) return
+  if (!isGenjutsuModel(args.modelId)) return
+  const endpoint = ENDPOINTS[args.modelId]
   let videoUrl = args.input.videoUrl
   let imageUrls = args.input.imageUrls
   try {
@@ -110,7 +118,7 @@ export async function submitGenjutsuJobs(
       } catch {
         webhookUrl = undefined
       }
-      const submitted = await submitGeneration(ENDPOINTS[tool], body, webhookUrl, { allowMissingPrompt: true })
+      const submitted = await submitGeneration(endpoint, body, webhookUrl, { allowMissingPrompt: true })
       const { error } = await client
         .from('ai_video_generations')
         .update({

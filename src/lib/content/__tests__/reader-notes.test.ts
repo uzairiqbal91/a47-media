@@ -359,3 +359,40 @@ describe('readerNoteHold', () => {
     expect(readerNoteHold({ carousel_copy: { caption: heldRecord.remaining[0], reader_note_check: heldRecord } })).toEqual(heldRecord.remaining)
   })
 })
+
+describe('ENG-1528 — notes a writer leaves in a piece written from a client idea (staging 142034af)', () => {
+  it('on an idea piece, flags the aside to the reviewer and the talk about the client\'s material', () => {
+    expect(isReaderNote('That figure and date require human verification before publication.', [], true)).toBe(true)
+    expect(isReaderNote('The figure needs to be confirmed before publishing.', [], true)).toBe(true)
+    expect(isReaderNote('The client’s material states that Torchlight 10 reached its 1,000th school in 2025.', [], true)).toBe(true)
+    expect(isReaderNote('This comes from the knowledge shelf.', [], true)).toBe(true)
+  })
+
+  it('cuts the staging sentences from an idea script and keeps the rest', () => {
+    const text = 'First, the team listens to the head teacher. The client’s material states that we reached our 1,000th school in 2025. That figure and date require human verification before publication. Then it maps the nearest charging point.'
+    expect(findReaderNotes(text, { clientIdea: true }).stripped).toBe('First, the team listens to the head teacher. Then it maps the nearest charging point.')
+  })
+
+  it('the pipeline\'s entry points carry the flag: an idea script\'s body and caption are cut (review round 2)', async () => {
+    const body = 'First, the team listens to the head teacher. The client’s material states that we reached our 1,000th school in 2025. That figure and date require human verification before publication. Then it maps the nearest charging point.'
+    const text = await enforceReaderNotesOnText({ content: { body }, quality_checks: {} }, { clientIdea: true })
+    expect(text?.content.content.body).toBe('First, the team listens to the head teacher. Then it maps the nearest charging point.')
+    const caption = await enforceReaderNotesOnCaption({ caption: body, slides: [] }, { clientIdea: true })
+    expect(caption?.carouselCopy.caption).toBe('First, the team listens to the head teacher. Then it maps the nearest charging point.')
+    // Without the flag, the same body is left as written.
+    expect((await enforceReaderNotesOnText({ content: { body }, quality_checks: {} }, {}))?.content.content.body).toBe(body)
+  })
+
+  it('never reads those patterns on any other piece — the same words are news there (review of the first cut)', () => {
+    const news = 'Dubai tightened rules on Monday. Under the new rules, influencer adverts must be verified by the National Media Council before posting. Fines reach AED 1 million.'
+    expect(findReaderNotes(news).notes).toEqual([])
+    expect(isReaderNote('Scientists caution the findings need to be confirmed by other teams before publication.')).toBe(false)
+    expect(isReaderNote('Police seized the client\'s notes during the raid.')).toBe(false)
+    expect(isReaderNote('A World Bank knowledge brief published in June found that 70% of children cannot read.')).toBe(false)
+  })
+
+  it('leaves news wording alone even on an idea piece', () => {
+    expect(isReaderNote('The ministry needs to confirm the figures before publication of the budget.', [], true)).toBe(false)
+    expect(isReaderNote('A World Bank knowledge brief published in June found that 70% of children cannot read.', [], true)).toBe(false)
+  })
+})

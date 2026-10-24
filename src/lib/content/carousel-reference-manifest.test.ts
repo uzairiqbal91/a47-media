@@ -19,6 +19,7 @@ import {
   fitStyleMarksToLogo,
   sanitizeCarouselReferenceManifest,
   withOperatorLogoStamped,
+  withBrandLogoStamped,
   withStyleLogoPlacement,
 } from '@/lib/content/carousel-reference-manifest'
 
@@ -26,7 +27,7 @@ const input: CarouselRenderInput = {
   runId: 'run-1',
   contentOutputId: 'output-1',
   width: 1080,
-  height: 1350,
+  height: 1440,
   theme: {
     background: '#000000',
     surface: '#111111',
@@ -604,6 +605,38 @@ describe('the painted logo follows each slide\'s own STYLE reference', () => {
     const [, partly] = placed(deck([layout(masthead), undefined]), 2)
     expect(partly.logo).toBeUndefined()
     expect(partly.entries.map((entry) => entry.role)).toContain('logo')
+  })
+
+  describe('ENG-1501 — the brand kit\'s own logo is stamped where the style shows a logo, never painted', () => {
+    it('the masthead slide is stamped in the mark box and the painter never gets the file; a slide whose style shows none stays without one', () => {
+      const target = deck([layout(masthead), layout()])
+      const [cover, second] = withBrandLogoStamped(placed(target, 2), target.theme)
+      expect(cover).toMatchObject({ logoStamped: true, logo: { placement: 'style_mark', box: masthead.box } })
+      expect(cover.operatorLogo).toBeUndefined()
+      expect(cover.entries.map((entry) => entry.role)).toEqual(['style'])
+      expect(carouselBrandIsolationReasonCodes(cover)).toContain('workspace_logo_stamped')
+      expect(second.logoStamped).toBeUndefined()
+      expect(second.logo).toEqual({ placement: 'none' })
+    })
+
+    it('a set with no mark (and one never measured): every slide stamped in the corner', () => {
+      for (const target of [deck([layout(), layout()]), deck([undefined, undefined])]) {
+        for (const slide of withBrandLogoStamped(placed(target, 2), target.theme)) {
+          expect(slide).toMatchObject({ logoStamped: true, logo: { placement: 'corner', box: { x: 0.82, y: 0.04, width: 0.14, height: 0.12 } } })
+          expect(slide.entries.some((entry) => entry.role === 'logo')).toBe(false)
+        }
+      }
+    })
+
+    it('the brand\'s own placement is left as it is, a brand with no mark is untouched, and an attached logo still names itself', () => {
+      const byBrand = deck([layout(masthead), layout()], { brandMarkUrl: LOGO, logoPlacement: { position: 'top-left', size: 'small' } })
+      expect(withBrandLogoStamped(placed(byBrand, 2), byBrand.theme)).toEqual(placed(byBrand, 2))
+      const noMark = deck([layout(masthead), layout()], { brandMarkUrl: undefined })
+      expect(withBrandLogoStamped(placed(noMark, 2), noMark.theme)).toEqual(placed(noMark, 2))
+      const attached = deck([layout(masthead), layout()], { brandMarkUrl: LOGO, operatorLogo: true })
+      const [cover] = withOperatorLogoStamped(withBrandLogoStamped(placed(attached, 2), attached.theme), attached.theme)
+      expect(cover).toMatchObject({ logoStamped: true, operatorLogo: true, logo: { placement: 'style_mark' } })
+    })
   })
 
   describe('ENG-979 — a logo the operator attached is stamped where the style shows a logo, never painted', () => {

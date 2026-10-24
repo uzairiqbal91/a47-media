@@ -4,11 +4,37 @@ import type { ChatPreferenceRow, ChatPreferenceSource } from './types'
 const PROMPT_LIMIT = 8
 const PROMPT_MAX_CHARS = 1200
 
+const REMOVED_AT_MIGRATION =
+  'supabase/migrations/20261020_02_chat_preference_removed_at.sql'
+
+/** True when this database has not had `removed_at` added yet. */
+export function missingRemovedAtColumn(
+  error: { code?: string; message?: string } | null | undefined,
+): boolean {
+  return /removed_at/i.test(error?.message ?? '')
+}
+
+/**
+ * A removed habit may return only when a chat after `removed_at` states it again.
+ * The same older chats the dream already read must not put it back.
+ */
+export function habitMayRevive(
+  removedAt: string,
+  evidenceAt: string | null | undefined,
+): boolean {
+  if (!evidenceAt) return false
+  const removedMs = Date.parse(removedAt)
+  const evidenceMs = Date.parse(evidenceAt)
+  if (!Number.isFinite(removedMs) || !Number.isFinite(evidenceMs)) return false
+  return evidenceMs > removedMs
+}
+
 function parseSource(value: unknown): ChatPreferenceSource {
   switch (value) {
     case 'explicit':
     case 'dreamed':
     case 'elicited':
+    case 'passive':
       return value
     default:
       return 'explicit'
@@ -24,18 +50,75 @@ export function preferExplicitChatPreferences<T extends { source: ChatPreference
   return [...explicit, ...rest].slice(0, limit)
 }
 
+type PreferenceQueryError = { code?: string; message: string }
+
+/**
+ * Active rows for one workspace. `removed_at` is a filter, not a selected column:
+ * a missing column retries without the filter so the prompt does not go blank
+ * before the migration is applied. Any other error is returned to the caller.
+ */
+async function selectWorkspacePreferences(
+  client: SupabaseClient,
+  workspaceId: string,
+  columns: string,
+  limit: number,
+): Promise<{ data: Array<Record<string, unknown>> | null; error: PreferenceQueryError | null }> {
+  const run = async (hideRemoved: boolean) => {
+    let query = client
+      .from('workspace_chat_preferences')
+      .select(columns)
+      .eq('client_workspace_id', workspaceId)
+    if (hideRemoved) query = query.is('removed_at', null)
+    // This table is not in the generated Database type, so the client types the
+    // row as an error string. The columns are the ones this file has always read.
+    return await query.order('created_at', { ascending: false }).limit(limit) as {
+      data: Array<Record<string, unknown>> | null
+      error: PreferenceQueryError | null
+    }
+  }
+
+  const filtered = await run(true)
+  if (filtered.error && missingRemovedAtColumn(filtered.error)) {
+    return run(false)
+  }
+  return filtered
+}
+
+/**
+ * ENG-1527 — {@link loadChatPreferences} that says whether the read worked. The writer's record must
+ * tell "no desk habits" from "could not read them"; `loadChatPreferences` folds both into `[]`.
+ */
+export async function loadChatPreferencesWithStatus(
+  client: SupabaseClient,
+  workspaceId: string,
+): Promise<{ ok: boolean; preferences: Awaited<ReturnType<typeof loadChatPreferences>> }> {
+  const { data, error } = await selectWorkspacePreferences(client, workspaceId, 'id, rule_text, signature, source', Math.max(PROMPT_LIMIT * 4, 32))
+  if (error || !data) return { ok: false, preferences: [] }
+  return {
+    ok: true,
+    preferences: preferExplicitChatPreferences(
+      data.map((row) => ({ id: String(row.id), rule_text: String(row.rule_text), signature: String(row.signature), source: parseSource(row.source) })),
+      PROMPT_LIMIT,
+    ),
+  }
+}
+
 export async function loadChatPreferences(
   client: SupabaseClient,
   workspaceId: string,
   limit = PROMPT_LIMIT,
 ): Promise<Array<{ id: string; rule_text: string; signature: string; source: ChatPreferenceSource }>> {
   const queryLimit = limit <= PROMPT_LIMIT ? Math.max(limit * 4, 32) : limit
-  const { data, error } = await client
-    .from('workspace_chat_preferences')
-    .select('id, rule_text, signature, source')
-    .eq('client_workspace_id', workspaceId)
-    .order('created_at', { ascending: false })
-    .limit(queryLimit)
+  // Do not add columns to this select. Any error, including a missing column,
+  // returns [] and would drop every desk habit from the agent prompt.
+  // `removed_at` is filtered in selectWorkspacePreferences, with a retry when
+  // that column is not on the table yet.
+  const { data, error } = await selectWorkspacePreferences(
+    client,
+    workspaceId,
+    'id, rule_text, signature, source',
+    queryLimit,
+  )
 
   if (error || !data) return []
 
@@ -78,37 +161,42 @@ function sanitizeRuleText(raw: string): string {
     .slice(0, RULE_MAX_CHARS)
 }
 
-export function formatChatPreferencesForPrompt(
-  prefs: Array<{ rule_text: string; signature: string }>,
+export function selectPromptChatPreferences<T extends { rule_text: string }>(
+  prefs: T[],
   maxChars = PROMPT_MAX_CHARS,
-): string | null {
-  if (prefs.length === 0) return null
-
-  const lines: string[] = []
+): T[] {
+  const selected: T[] = []
   let used = 0
   for (const pref of prefs) {
     const safeText = sanitizeRuleText(pref.rule_text)
     if (!safeText) continue
     const line = `- ${safeText}`
     if (used + line.length + 1 > maxChars) break
-    lines.push(line)
+    selected.push(pref)
     used += line.length + 1
   }
-  return lines.length > 0 ? lines.join('\n') : null
+  return selected
+}
+
+export function formatChatPreferencesForPrompt(
+  prefs: Array<{ rule_text: string; signature: string }>,
+  maxChars = PROMPT_MAX_CHARS,
+): string | null {
+  const selected = selectPromptChatPreferences(prefs, maxChars)
+  if (selected.length === 0) return null
+  return selected.map((pref) => `- ${sanitizeRuleText(pref.rule_text)}`).join('\n')
 }
 
 export async function listChatPreferences(
   client: SupabaseClient,
   workspaceId: string,
 ): Promise<ChatPreferenceRow[]> {
-  const { data, error } = await client
-    .from('workspace_chat_preferences')
-    .select(
-      'id, client_workspace_id, conversation_id, rule_text, signature, source, created_by, created_at',
-    )
-    .eq('client_workspace_id', workspaceId)
-    .order('created_at', { ascending: false })
-    .limit(50)
+  const { data, error } = await selectWorkspacePreferences(
+    client,
+    workspaceId,
+    'id, client_workspace_id, conversation_id, rule_text, signature, source, created_by, created_at',
+    50,
+  )
 
   if (error) throw error
   return (data ?? []).map((row) => ({
@@ -123,6 +211,61 @@ export async function listChatPreferences(
   }))
 }
 
+export interface LearnedHabit extends ChatPreferenceRow {
+  /** True when this row is one of the lines `formatChatPreferencesForPrompt` would inject. */
+  in_prompt: boolean
+}
+
+/** Desk view. Same 8-line / 1,200-character cut the agent prompt uses. */
+export async function listLearnedHabits(
+  client: SupabaseClient,
+  workspaceId: string,
+): Promise<LearnedHabit[]> {
+  const [rows, promptRows] = await Promise.all([
+    listChatPreferences(client, workspaceId),
+    loadChatPreferences(client, workspaceId, PROMPT_LIMIT),
+  ])
+  const inPrompt = new Set(selectPromptChatPreferences(promptRows).map((row) => row.id))
+  return rows.map((row) => ({ ...row, in_prompt: inPrompt.has(row.id) }))
+}
+
+function passiveSourceRejected(error: { code?: string; message?: string }): boolean {
+  if (error.code === '23514') return true
+  const message = error.message ?? ''
+  return /source/i.test(message) && /check/i.test(message)
+}
+
+async function findPreferenceBySignature(
+  client: SupabaseClient,
+  workspaceId: string,
+  signature: string,
+): Promise<{ id: string; removedAt: string | null } | null> {
+  const lookup = await client
+    .from('workspace_chat_preferences')
+    .select('id, removed_at')
+    .eq('client_workspace_id', workspaceId)
+    .eq('signature', signature)
+    .maybeSingle()
+
+  if (lookup.error && missingRemovedAtColumn(lookup.error)) {
+    const legacy = await client
+      .from('workspace_chat_preferences')
+      .select('id')
+      .eq('client_workspace_id', workspaceId)
+      .eq('signature', signature)
+      .maybeSingle()
+    if (legacy.error) throw legacy.error
+    if (!legacy.data?.id) return null
+    return { id: String(legacy.data.id), removedAt: null }
+  }
+  if (lookup.error) throw lookup.error
+  if (!lookup.data?.id) return null
+  return {
+    id: String(lookup.data.id),
+    removedAt: lookup.data.removed_at ? String(lookup.data.removed_at) : null,
+  }
+}
+
 async function insertPreference(
   client: SupabaseClient,
   params: {
@@ -132,22 +275,58 @@ async function insertPreference(
     ruleText: string
     signature: string
     source: ChatPreferenceSource
+    /** When the chat that stated this habit was written. Omitted means "not new". */
+    evidenceAt?: string | null
   },
 ): Promise<'recorded' | 'duplicate'> {
-  const { error, data } = await client
-    .from('workspace_chat_preferences')
-    .upsert(
-      {
-        client_workspace_id: params.workspaceId,
-        conversation_id: params.conversationId,
-        rule_text: params.ruleText,
-        signature: params.signature,
-        source: params.source,
-        created_by: params.actorUserId,
-      },
-      { onConflict: 'client_workspace_id,signature', ignoreDuplicates: true },
-    )
-    .select('id')
+  const existing = await findPreferenceBySignature(client, params.workspaceId, params.signature)
+  if (existing?.removedAt) {
+    if (!habitMayRevive(existing.removedAt, params.evidenceAt)) return 'duplicate'
+    const revive = (source: ChatPreferenceSource) =>
+      client
+        .from('workspace_chat_preferences')
+        .update({
+          removed_at: null,
+          rule_text: params.ruleText,
+          source,
+          conversation_id: params.conversationId,
+          created_by: params.actorUserId,
+        })
+        .eq('id', existing.id)
+        .eq('client_workspace_id', params.workspaceId)
+    let { error } = await revive(params.source)
+    if (error && params.source === 'passive' && passiveSourceRejected(error)) {
+      const fallback = await revive('dreamed')
+      error = fallback.error
+    }
+    if (error) throw error
+    return 'recorded'
+  }
+  if (existing) return 'duplicate'
+
+  const write = (source: ChatPreferenceSource) =>
+    client
+      .from('workspace_chat_preferences')
+      .upsert(
+        {
+          client_workspace_id: params.workspaceId,
+          conversation_id: params.conversationId,
+          rule_text: params.ruleText,
+          signature: params.signature,
+          source,
+          created_by: params.actorUserId,
+        },
+        { onConflict: 'client_workspace_id,signature', ignoreDuplicates: true },
+      )
+      .select('id')
+
+  let { error, data } = await write(params.source)
+  // Migration 20261020_01 adds 'passive'. Until it is applied, store the nap as dreamed.
+  if (error && params.source === 'passive' && passiveSourceRejected(error)) {
+    const fallback = await write('dreamed')
+    error = fallback.error
+    data = fallback.data
+  }
 
   if (error) throw error
   return data?.[0]?.id ? 'recorded' : 'duplicate'
@@ -161,12 +340,21 @@ export async function upsertExplicitPreference(
     conversationId: string | null
     ruleText: string
     signature: string
+    /** Defaults to now: the operator just said it, which is after any earlier removal. */
+    evidenceAt?: string | null
   },
 ): Promise<'recorded' | 'duplicate'> {
-  return insertPreference(client, { ...params, source: 'explicit' })
+  return insertPreference(client, {
+    ...params,
+    source: 'explicit',
+    evidenceAt: params.evidenceAt ?? new Date().toISOString(),
+  })
 }
 
-/** Insert only. Never updates an existing row — explicit remember cannot be auto-replaced. */
+/**
+ * Insert a dreamed or passive habit. An active row with the same signature is left
+ * as it is. A removed row is restored only when `evidenceAt` is after `removed_at`.
+ */
 export async function insertDreamedPreference(
   client: SupabaseClient,
   params: {
@@ -175,9 +363,16 @@ export async function insertDreamedPreference(
     conversationId: string | null
     ruleText: string
     signature: string
+    source?: 'dreamed' | 'passive'
+    /** Newest user message in the window. Older than `removed_at` does not revive. */
+    evidenceAt?: string | null
   },
 ): Promise<'recorded' | 'duplicate'> {
-  return insertPreference(client, { ...params, source: 'dreamed' })
+  return insertPreference(client, {
+    ...params,
+    source: params.source ?? 'dreamed',
+    evidenceAt: params.evidenceAt ?? null,
+  })
 }
 
 export async function countConversationUserMessages(
@@ -198,25 +393,41 @@ export async function countConversationUserMessages(
 /** Last user texts the dream and the passive nap distill. Keep in step with the fingerprint SQL. */
 export const DREAM_MESSAGE_WINDOW = 4
 
+export async function loadRecentUserMessageWindow(
+  client: SupabaseClient,
+  conversationId: string,
+  limit = DREAM_MESSAGE_WINDOW,
+): Promise<Array<{ id: string; content: string; createdAt: string }>> {
+  const { data, error } = await client
+    .from('agent_messages')
+    .select('id, content, created_at')
+    .eq('conversation_id', conversationId)
+    .eq('role', 'user')
+    .eq('message_type', 'text')
+    .order('created_at', { ascending: false })
+    .limit(limit * 2)
+
+  if (error || !data) return []
+  const ascending = [...data].sort((a, b) => {
+    const time = String(a.created_at).localeCompare(String(b.created_at))
+    if (time !== 0) return time
+    return String(a.id).localeCompare(String(b.id))
+  })
+  const nonEmpty = ascending.flatMap((row) => {
+    const content = typeof row.content === 'string' ? row.content.trim() : ''
+    if (!content) return []
+    return [{ id: String(row.id), content, createdAt: String(row.created_at ?? '') }]
+  })
+  return nonEmpty.slice(-limit)
+}
+
 export async function loadRecentUserMessages(
   client: SupabaseClient,
   conversationId: string,
   limit = DREAM_MESSAGE_WINDOW,
 ): Promise<string[]> {
-  const { data, error } = await client
-    .from('agent_messages')
-    .select('content')
-    .eq('conversation_id', conversationId)
-    .eq('role', 'user')
-    .eq('message_type', 'text')
-    .order('created_at', { ascending: false })
-    .limit(limit)
-
-  if (error || !data) return []
-  return [...data]
-    .reverse()
-    .map((row) => (typeof row.content === 'string' ? row.content.trim() : ''))
-    .filter(Boolean)
+  const window = await loadRecentUserMessageWindow(client, conversationId, limit)
+  return window.map((row) => row.content)
 }
 
 /** Newest-created open threads. Caps Haiku calls on the Config scan. */
@@ -296,18 +507,49 @@ export async function conversationBelongsToWorkspace(
   return !error && Boolean(data?.id)
 }
 
-export async function deleteChatPreference(
+export async function removeChatPreference(
   client: SupabaseClient,
   params: { workspaceId: string; preferenceId: string },
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   const { data, error } = await client
     .from('workspace_chat_preferences')
-    .delete()
+    .update({ removed_at: new Date().toISOString() })
     .eq('id', params.preferenceId)
     .eq('client_workspace_id', params.workspaceId)
+    .is('removed_at', null)
     .select('id')
     .maybeSingle()
 
+  if (error && missingRemovedAtColumn(error)) {
+    return {
+      ok: false,
+      error: `Desk habit removal needs the removed_at column. Apply ${REMOVED_AT_MIGRATION}`,
+    }
+  }
+  if (error) return { ok: false, error: error.message }
+  if (!data) return { ok: false, error: 'Preference not found' }
+  return { ok: true }
+}
+
+export async function restoreChatPreference(
+  client: SupabaseClient,
+  params: { workspaceId: string; preferenceId: string },
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const { data, error } = await client
+    .from('workspace_chat_preferences')
+    .update({ removed_at: null })
+    .eq('id', params.preferenceId)
+    .eq('client_workspace_id', params.workspaceId)
+    .not('removed_at', 'is', null)
+    .select('id')
+    .maybeSingle()
+
+  if (error && missingRemovedAtColumn(error)) {
+    return {
+      ok: false,
+      error: `Desk habit removal needs the removed_at column. Apply ${REMOVED_AT_MIGRATION}`,
+    }
+  }
   if (error) return { ok: false, error: error.message }
   if (!data) return { ok: false, error: 'Preference not found' }
   return { ok: true }

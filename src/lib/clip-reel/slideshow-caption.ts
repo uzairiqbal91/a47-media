@@ -20,7 +20,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { SLIDESHOW_REEL_KIND } from '@/lib/content/agent-media-kinds'
-import { formatPhotoCreditBlock, webPhotoCreditLines } from '@/lib/content/photo-credits'
+import { AI_PICTURE_CAPTION_LINE, aiPictureCaptionLines, formatPhotoCreditBlock, webPhotoCreditLines } from '@/lib/content/photo-credits'
 
 export interface SlideshowCarouselRow {
   carousel_copy: unknown
@@ -48,11 +48,18 @@ export function carouselPhotoCredits(carousel: SlideshowCarouselRow): string {
 /**
  * The caption a slideshow of this carousel stores and posts with: the carousel's caption, then its
  * web photos' credits. The headline only when the carousel has no caption at all. PURE.
+ *
+ * ENG-1358 — then "Some images are AI-generated." once, when the carousel's slides carry a photo-style
+ * AI picture: a slideshow has no carousel copy for the publisher to read it from, as with the credits.
  */
 export function slideshowCaption(carousel: SlideshowCarouselRow, headline: string): string {
   const caption = carouselPostCaption(carousel) || headline
   const credits = carouselPhotoCredits(carousel)
-  return credits && !caption.includes(credits) ? `${caption.trimEnd()}\n\n${credits}` : caption
+  const withCredits = credits && !caption.includes(credits) ? `${caption.trimEnd()}\n\n${credits}` : caption
+  const aiMissing = aiPictureCaptionLines(carousel.carousel_copy).filter((line) => !withCredits.includes(line))
+  if (aiMissing.length === 0) return withCredits
+  const trimmed = withCredits.trimEnd()
+  return `${trimmed}${credits && trimmed.endsWith(credits) ? '\n' : '\n\n'}${aiMissing.join('\n')}`
 }
 
 type SlideshowContent = { kind?: unknown; slideshow_of?: unknown; text?: unknown; headline?: unknown }
@@ -73,8 +80,9 @@ export function hasHeadlineOnlySlideshowCaption(content: unknown): boolean {
   if (!text.startsWith(headline)) return false
   const rest = text.slice(headline.length)
   if (!/^\s*\n\s*\n/.test(rest)) return false
-  // What follows the headline is only credit lines ("Photo: …", "Illustration based on a photo …").
-  return rest.trim().split('\n').every((line) => /^(Photo:|Illustration based on a photo)/.test(line.trim()))
+  // What follows the headline is only credit lines ("Photo: …", "Illustration based on a photo …"),
+  // and ENG-1358's AI-picture line.
+  return rest.trim().split('\n').every((line) => /^(Photo:|Illustration based on a photo)/.test(line.trim()) || line.trim() === AI_PICTURE_CAPTION_LINE)
 }
 
 /**

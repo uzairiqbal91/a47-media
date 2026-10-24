@@ -5,7 +5,6 @@
 import { useState } from 'react'
 import { ArrowLeft, Sparkles } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { a47Button } from '@/components/creation/button-types'
 import { RecipeDialog } from '@/components/creation/recipe-dialog'
 import type { RecipeInput, RecipeSetting } from '@/components/creation/recipe-panel'
 import type { PowerNodeData } from '@/components/power-studio/power-studio-graph'
@@ -144,10 +143,10 @@ export function TemplateTitleBand({
           <p className="type-body-lg text-stage-muted">{line}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2 sm:justify-end">
-          <Button type="button" onClick={onStartBlank} disabled={busy} className={cn(a47Button({ type: 'outline' }), 'h-11 border-transparent')}>
+          <Button type="button" onClick={onStartBlank} disabled={busy} kind="outline" className={cn('h-11 border-transparent')}>
             Start blank
           </Button>
-          <Button type="button" onClick={onUse} disabled={busy} className={a47Button({ type: 'primary' })}>
+          <Button type="button" onClick={onUse} disabled={busy} kind="primary">
             Use this template
           </Button>
         </div>

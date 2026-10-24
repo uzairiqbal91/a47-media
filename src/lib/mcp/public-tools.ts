@@ -31,9 +31,17 @@ export const MCP_SOUND_PRICE_LINE = `Uses ${formatUsageDollars(MCP_SOUND_CENTS)}
 
 /** Shown in Settings and in the downloadable skill. The MCP route must register these names. */
 export const MCP_PUBLIC_TOOLS = [
-  { name: 'start_image', line: `Makes one image. ${MCP_IMAGE_PRICE_LINE}. Ask shape, model, quality, and how many first. Auto is a choice.` },
-  { name: 'start_video', line: `Starts a ${MCP_VIDEO.seconds}-second video. ${MCP_VIDEO_PRICE_LINE}.` },
+  { name: 'start_image', line: `Makes one image. A prompt alone uses the usual picture. ${MCP_IMAGE_PRICE_LINE}. Optional references are library image ids.` },
+  { name: 'list_video_models', line: 'Lists video models. Free. A plain video request does not need this list.' },
+  { name: 'estimate_video_cost', line: 'Quotes one video in one line and returns confirmedUsageCents. Free.' },
+  { name: 'start_video', line: `A prompt alone is Kling 3.0, ${MCP_VIDEO.seconds}s, 720p, 16:9, silent. ${MCP_VIDEO_PRICE_LINE}. Any other option needs confirmedUsageCents.` },
+  { name: 'save_chat_photo', line: 'Opens a card for the photo attached in this turn, including the first message of a new chat. The card continues. Do not ask for an id. Free until a generation starts.' },
+  { name: 'latest_chat_photo', line: 'The photo saved for one drop token. Never another library image. Do not show the token. Free.' },
+  { name: 'pick_reference', line: 'Opens a card of recent library pictures. They tap one or drop a new photo, then Generate. If the card is not visible, pass the number as referenceChoice. Do not show an id. Free until Generate.' },
+  { name: 'list_voices', line: 'Lists stock voices. Free. A plain reading uses Maia and does not need this list.' },
+  { name: 'start_speech', line: 'Reads text aloud. A plain request uses Maia. One yes: pass confirmedUsageCents. The same idempotencyKey on retry returns the same reading.' },
   { name: 'start_sound_scene', line: `Starts a ${MCP_SOUND_SECONDS}-second sound scene. ${MCP_SOUND_PRICE_LINE}.` },
+  { name: 'cancel_generation', line: 'Cancels the only unfinished job, or the job id you pass. If several are unfinished, it names them and cancels none. A job that never started returns the usage. A job that already started is left to finish. A job that has gone on too long can be stopped, and the usage stays.' },
   { name: 'list_library_links', line: 'Links to your newest images, videos and voice files. Free.' },
   { name: 'show_media_gallery', line: 'Shows your library in the chat when the app can draw it. Codex CLI and Claude Code read structuredContent for titles and ids, then call get_generation_link. Free.' },
   { name: 'get_generation_link', line: 'The link to one image, video or voice clip. Free.' },
@@ -49,74 +57,24 @@ const SKILL_PATH: Record<McpHarness, string> = {
   codex: '~/.codex/skills/a47-generate/SKILL.md',
 }
 
-const SHAPE_OPTIONS = 'Square (1:1) · Portrait (9:16) · Landscape (16:9) · Auto'
-const MODEL_OPTIONS = 'Auto · Seedream 5.0 · Seedream 5.0 Pro · GPT Image 2.5 Flare · GPT Image 2.5 Sunburst · Nano Banana Flash · Nano Banana Pro'
-const QUALITY_OPTIONS = 'Low · Medium · High · Auto'
-const COUNT_OPTIONS = '1 · 2 · 3 · 4 · Auto'
-
 function askCards(harness: McpHarness): string {
   switch (harness) {
     case 'cursor':
-      return `## Before you start an image
-
-Unless they already answered, or said to just make it, open Cursor's **AskQuestion** choice cards. Do not type a numbered list instead of the cards.
-
-Ask these four cards, one after another. Default each card to Auto when a default is allowed.
-
-1. Shape — options: ${SHAPE_OPTIONS}
-2. Model — options: ${MODEL_OPTIONS}
-3. Quality — options: ${QUALITY_OPTIONS}
-4. How many — options: ${COUNT_OPTIONS}
-
-If they have not said what the picture shows, ask that in one short line first, then open the cards.
-
-Pass the answers into \`start_image\` as \`shape\`, \`model\`, \`quality\`, and \`count\`.
-- Shape values: \`1:1\`, \`9:16\`, \`16:9\`, or \`auto\`
-- Model values: \`auto\`, \`seedream\`, \`seedream-pro\`, \`gpt-image-2.5-flare\`, \`gpt-image-2.5-sunburst\`, \`nano-banana-flash\`, \`nano-banana-pro\`
-- Quality values: \`low\`, \`medium\`, \`high\`, or \`auto\`
-- Count: a number 1–4, or \`auto\` mapped to count \`1\`
-
-A photo attached in chat is not a reference yet. Describe it in the prompt instead.`
     case 'claude':
-      return `## Before you start an image
-
-Unless they already answered, or said to just make it, open Claude's **AskUserQuestion** choice cards. Do not type a numbered list instead of the cards.
-
-Ask these four cards, one after another. Default each card to Auto when a default is allowed.
-
-1. Shape — options: ${SHAPE_OPTIONS}
-2. Model — options: ${MODEL_OPTIONS}
-3. Quality — options: ${QUALITY_OPTIONS}
-4. How many — options: ${COUNT_OPTIONS}
-
-If they have not said what the picture shows, ask that in one short line first, then open the cards.
-
-Pass the answers into \`start_image\` as \`shape\`, \`model\`, \`quality\`, and \`count\`.
-- Shape values: \`1:1\`, \`9:16\`, \`16:9\`, or \`auto\`
-- Model values: \`auto\`, \`seedream\`, \`seedream-pro\`, \`gpt-image-2.5-flare\`, \`gpt-image-2.5-sunburst\`, \`nano-banana-flash\`, \`nano-banana-pro\`
-- Quality values: \`low\`, \`medium\`, \`high\`, or \`auto\`
-- Count: a number 1–4, or \`auto\` mapped to count \`1\`
-
-A photo attached in chat is not a reference yet. Describe it in the prompt instead.`
     case 'codex':
-      return `## Before you start an image
-
-Codex has no choice card. Ask these questions as a short list. Auto is always a choice. If they pick Auto, or say you choose, pass \`auto\`.
-
-1. What should the picture show?
-2. Shape: ${SHAPE_OPTIONS}
-3. Model: ${MODEL_OPTIONS}
-4. Quality: ${QUALITY_OPTIONS}
-5. How many: ${COUNT_OPTIONS}
-
-Pass the answers into \`start_image\` as \`shape\`, \`model\`, \`quality\`, and \`count\` with the same values as Cursor (\`1:1\` / \`auto\` / model ids / \`low\` / count 1–4).
-
-A photo attached in chat is not a reference yet. Describe it in the prompt instead.`
+      break
     default: {
       const _exhaustive: never = harness
       return _exhaustive
     }
   }
+  return `## Pictures, video, and voice
+
+A plain request just starts. Pick the usual model or voice. Do not offer a menu.
+
+Offer 2 or 3 priced choices only when the request is genuinely ambiguous, or a named option costs notably more. One yes is enough. Pass \`confirmedUsageCents\` from the quote.
+
+To use a picture already in this library, call \`pick_reference\` on that turn. The card shows recent pictures, the price, and Generate. If the card is not visible, pass the number as \`referenceChoice\`. When the person attached a photo, including the first message of a new chat, ChatGPT passes \`photo\` on \`start_video\` or \`start_image\`. On any other host, call \`save_chat_photo\` on that same turn. The card continues. Do not ask for an id. Do not show an id.`
 }
 
 export function a47SkillFile(harness: McpHarness): { path: string; filename: 'SKILL.md'; body: string } {
@@ -128,8 +86,8 @@ export function a47SkillFile(harness: McpHarness): { path: string; filename: 'SK
 name: a47-generate
 description: >-
   Use the connected A47 MCP server to list this person's files and to start
-  an image, a video, or a sound scene. Use when the user types /a47-generate,
-  asks for their library, a file link, or to make an image, video, or sound scene.
+  an image, a video, a voice reading, or a sound scene. Use when the user types /a47-generate,
+  asks for their library, a file link, or to make an image, video, voice, or sound scene.
 ---
 
 # A47 Generate
@@ -169,9 +127,11 @@ ${askCards(harness)}
 
 ## After you start something
 
-- Image: after the cards (or answers), call \`start_image\`. The call waits. Leave any picture the tool returns visible, and still show the link and id. Do not stop before that link.
-- Video: show the Check link from the first reply. That opens the job in the app.
+- Image: call \`start_image\` with the prompt. To use a picture already in this library, call \`pick_reference\` with kind image on that turn. If the card is not visible, pass the number as \`referenceChoice\`. A photo from the chat is \`photo\` on ChatGPT. On any other host, call \`save_chat_photo\` with kind image on that same turn. The card continues. Do not show an id. The call waits. Leave any picture visible.
+- Video: a prompt alone starts Kling 3.0, 3 seconds, 720p, 16:9, silent. For any other option, call \`estimate_video_cost\`, then \`start_video\` with that \`confirmedUsageCents\`. To use a picture already in this library, call \`pick_reference\` with kind video. If the card is not visible, pass \`referenceChoice\`. A chat photo becomes the first frame: pass \`photo\` on ChatGPT, or call \`save_chat_photo\` with kind video. The card shows progress and then the video. Do not show an id. Do not say the file is missing. Pass the same \`idempotencyKey\` on retry.
+- Voice: call \`start_speech\` with the text. It uses Maia unless they named a voice. Pass \`confirmedUsageCents\` from the one-line quote. Pass the same \`idempotencyKey\` on retry. A long script returns an id. Poll \`get_generation_link\` with kind \`voice\`.
 - Sound scene: show the Check link from the first reply. That opens the job in the app.
+- Cancel: if they say cancel, call \`cancel_generation\`. Pass the job id when you have it. With no id, it cancels the only unfinished job. A job that never started returns the usage. A job that has gone on too long is stopped and the usage stays. Do not show an id.
 
 Publishing is out of scope.
 `,
