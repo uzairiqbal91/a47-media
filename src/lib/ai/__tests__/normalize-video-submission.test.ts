@@ -453,18 +453,18 @@ describe('normalizeVideoSubmission', () => {
         value: {
           provider: 'minimax',
           resolution: '768p',
-          perVideoCost: 68,
+          perVideoCost: 117,
           providerOptions: { duration: 6, resolution: '768p', ratio: '16:9', promptExpansionMode: 'disabled', references: [] },
           referencedUploads: [],
         },
       })
     })
 
-    it('prices every resolution at the fal list of $0.05 a second × 2.25, in cents', () => {
-      expect(calculateVideoCreditCost('minimax-h3-max', 5, '480p')).toBe(57)
-      expect(calculateVideoCreditCost('minimax-h3-max', 5, '768p')).toBe(57)
-      expect(calculateVideoCreditCost('minimax-h3-max', 5, '1080p')).toBe(57)
-      expect(calculateVideoCreditCost('minimax-h3-max-reference', 5, '1080P')).toBe(57)
+    it('prices each resolution at fal list × tax × 2.25, in cents (ENG-1390)', () => {
+      expect(calculateVideoCreditCost('minimax-h3-max', 5, '480p')).toBe(61)
+      expect(calculateVideoCreditCost('minimax-h3-max', 5, '768p')).toBe(98)
+      expect(calculateVideoCreditCost('minimax-h3-max', 5, '1080p')).toBe(195)
+      expect(calculateVideoCreditCost('minimax-h3-max-reference', 5, '1080P')).toBe(195)
     })
 
     it('carries first and last frames and reports them for the ownership check', () => {

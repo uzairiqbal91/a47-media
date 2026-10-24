@@ -49,14 +49,14 @@ describe('Character lock price (ENG-1190)', () => {
 })
 
 describe('estimateVideoRunCredits', () => {
-  it('prices MiniMax H3 at the fal list of $0.05 a second × 2.25', () => {
+  it('prices MiniMax H3 at fal list × tax × 2.25, by resolution (ENG-1390)', () => {
     const entry = findCatalogEntry('video-minimax-h3-max')!
     const data = createDataFromCatalogEntry(entry)
     data.options = { ...data.options, resolution: '768p', duration: 5 }
-    expect(estimateVideoRunCredits(data)?.credits).toBe(57)
-    expect(estimateVideoRunCredits(data)?.label).toBe('$0.57')
+    expect(estimateVideoRunCredits(data)?.credits).toBe(98)
+    expect(estimateVideoRunCredits(data)?.label).toBe('$0.98')
     data.options = { ...data.options, resolution: '1080p', duration: 5 }
-    expect(estimateVideoRunCredits(data)?.credits).toBe(57)
+    expect(estimateVideoRunCredits(data)?.credits).toBe(195)
   })
 
   it('prices a Kling node with or without sound from its own toggle (ENG-1142)', () => {

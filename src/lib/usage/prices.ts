@@ -172,16 +172,16 @@ export const VIDEO_COST_USD_PER_SECOND: Record<string, Record<string, number>> =
   'kling-sound': { '720p': 0.136, '1080p': 0.181, '4k': 0.454 },
   'kling-3-0-turbo': { '720p': 0.121, '1080p': 0.151 },
   'kling-3-0-motion': { '720p': 0.136, '1080p': 0.181 },
-  // MiniMax H3 Max on fal. LOCKED 8 Oct 2026 (ENG-1135, rule ENG-1139), moved to the
-  // account bill the same day: list_unit_price is $0.05 a second at 480p, 768p, and 1080p
-  // for text, image, and reference. That bill has no tax line. Charge is this × 2.25, rounded up.
-  // The 40% sale ($0.03 on text and image through 15 Oct 2026) is not in this rate.
-  // Reference-input tokens are not in this rate; that bill had no token line.
-  'minimax-h3': { '480p': 0.05, '768p': 0.05, '1080p': 0.05 },
+  // MiniMax H3 Max on fal (ENG-1390): fal's list × 1.08 tax. fal lists $0.05 / $0.08 / $0.16 a
+  // second at 480p / 768p / 1080p for text, image, and reference. The 8 Oct bill's $0.05 unit price
+  // is the 480p base, not every resolution. The 35% sale on text and image (through 31 Oct 2026)
+  // is not in this rate. Reference tokens over 4,096 ($0.02 per 1k) are not either: a quote
+  // cannot count them.
+  'minimax-h3': { '480p': 0.054, '768p': 0.0864, '1080p': 0.1728 },
 }
 
-/** Stamped on each H3 row. Bump this if the locked rate above changes. */
-export const MINIMAX_H3_BILLING_POLICY = 'minimax-h3-fal-v2'
+/** Stamped on each H3 row. Bump this if the rate above changes. */
+export const MINIMAX_H3_BILLING_POLICY = 'minimax-h3-fal-v3'
 
 /** Genjutsu (Higgsfield) per SOURCE second, tax included. */
 export const GENJUTSU_COST_USD_PER_SECOND: Record<'480p' | '720p' | '1080p', number> = {
@@ -211,11 +211,35 @@ export function genjutsuCents(model: string, resolution: string, billedSeconds: 
   return usageCents(Math.max(0, billedSeconds) * rate)
 }
 
-/** Seedance on Higgsfield / fal when our BytePlus face slots are full, per second, tax included. */
+/**
+ * Seedance on Higgsfield / fal when our BytePlus face slots are full, per second, tax included.
+ * 2.5 is the dearer of Higgsfield's 49.9¢ / $1.23 and fal's per-second estimate × 1.08
+ * ($0.473 / $1.164 → 51.1¢ / $1.258), since one quote covers both (ENG-1390).
+ */
 export const SEEDANCE_OVERFLOW_COST_USD_PER_SECOND: Record<'seedance-2-0' | 'seedance-2-5', Record<string, number>> = {
   'seedance-2-0': { '720p': 0.3266, '1080p': 0.3266 },
-  'seedance-2-5': { '720p': 0.499, '1080p': 1.23 },
+  'seedance-2-5': { '720p': 0.511, '1080p': 1.258 },
 }
+
+/**
+ * ENG-1390 — vendor list prices we have checked, USD per second BEFORE tax. The price-floor test
+ * fails if the matching rate above drops below list × tax, which would charge under 2.25× cost.
+ * Add a row whenever a rate is checked against a vendor's page or bill.
+ */
+export const CHECKED_VENDOR_LIST_PRICES: ReadonlyArray<{
+  table: 'video' | 'seedance-overflow'
+  key: string
+  resolution: string
+  listUsdPerSecond: number
+  tax: number
+  source: string
+}> = [
+  { table: 'video', key: 'minimax-h3', resolution: '480p', listUsdPerSecond: 0.05, tax: 1.08, source: 'fal.ai/models/minimax/h3-max, 19 Oct 2026' },
+  { table: 'video', key: 'minimax-h3', resolution: '768p', listUsdPerSecond: 0.08, tax: 1.08, source: 'fal.ai/models/minimax/h3-max, 19 Oct 2026' },
+  { table: 'video', key: 'minimax-h3', resolution: '1080p', listUsdPerSecond: 0.16, tax: 1.08, source: 'fal.ai/models/minimax/h3-max, 19 Oct 2026' },
+  { table: 'seedance-overflow', key: 'seedance-2-5', resolution: '720p', listUsdPerSecond: 0.473, tax: 1.08, source: 'fal.ai/models/bytedance/seedance-2.5 per-second estimate, 19 Oct 2026' },
+  { table: 'seedance-overflow', key: 'seedance-2-5', resolution: '1080p', listUsdPerSecond: 1.164, tax: 1.08, source: 'fal.ai/models/bytedance/seedance-2.5 per-second estimate, 19 Oct 2026' },
+]
 
 export function seedanceOverflowCents(model: string, durationSec: number, resolution: string): number {
   const table = SEEDANCE_OVERFLOW_COST_USD_PER_SECOND[model === 'seedance-2-5' ? 'seedance-2-5' : 'seedance-2-0']

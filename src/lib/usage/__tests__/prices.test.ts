@@ -3,10 +3,13 @@ import {
   backgroundRemovalCents,
   backgroundRemovalCostUsd,
   CENTS_PER_OLD_CREDIT,
+  CHECKED_VENDOR_LIST_PRICES,
   MUSIC_CENTS,
   PLAN_WEEKLY_LIMIT_CENTS,
+  SEEDANCE_OVERFLOW_COST_USD_PER_SECOND,
   SEEDREAM_EDIT_CENTS,
   SEEDREAM_LAYER_RESERVE_CENTS,
+  VIDEO_COST_USD_PER_SECOND,
   VOICE_CLONE_CENTS,
   formatUsageDollars,
   genjutsuCents,
@@ -128,12 +131,13 @@ describe('video — price list Oct 2026', () => {
     expect(videoUsageCents({ model: 'wan3.0-r2v', durationSec: 5, resolution: '720P', inputVideoSec: 15 })).toBe(486)
     expect(videoUsageCents({ model: 'happyhorse-1.1-t2v', durationSec: 5, resolution: '720P' })).toBe(170)
     expect(videoUsageCents({ model: 'kling-3-0-turbo', durationSec: 5, resolution: '1080p' })).toBe(170)
-    // MiniMax H3 Max: fal list $0.05/s (every resolution, no tax line) × 2.25. 5s → 57¢.
-    expect(videoUsageCents({ model: 'minimax-h3-max', durationSec: 5, resolution: '480p' })).toBe(57)
-    expect(videoUsageCents({ model: 'minimax-h3-max', durationSec: 5, resolution: '768p' })).toBe(57)
-    expect(videoUsageCents({ model: 'minimax-h3-max-reference', durationSec: 5, resolution: '1080p' })).toBe(57)
-    expect(videoUsageCents({ model: 'minimax-h3-max', durationSec: 6, resolution: '768p' })).toBe(68)
-    expect(MINIMAX_H3_BILLING_POLICY).toBe('minimax-h3-fal-v2')
+    // MiniMax H3 Max: fal list $0.05 / $0.08 / $0.16 a second × 1.08 tax × 2.25 (ENG-1390).
+    expect(videoUsageCents({ model: 'minimax-h3-max', durationSec: 8, resolution: '480p' })).toBe(98)
+    expect(videoUsageCents({ model: 'minimax-h3-max', durationSec: 8, resolution: '768p' })).toBe(156)
+    expect(videoUsageCents({ model: 'minimax-h3-max', durationSec: 8, resolution: '1080p' })).toBe(312)
+    expect(videoUsageCents({ model: 'minimax-h3-max-reference', durationSec: 5, resolution: '1080p' })).toBe(195)
+    expect(videoUsageCents({ model: 'minimax-h3-max', durationSec: 6, resolution: '768p' })).toBe(117)
+    expect(MINIMAX_H3_BILLING_POLICY).toBe('minimax-h3-fal-v3')
   })
 
   it('Genjutsu per source second and the face-slot overflow', () => {
@@ -143,7 +147,30 @@ describe('video — price list Oct 2026', () => {
     expect(genjutsuCents('genjutsu-light-motion-transfer', '720p', 10)).toBe(450)
     expect(videoUsageCents({ model: 'genjutsu-light-object-swap', durationSec: 15, resolution: '1080p' })).toBe(1350)
     expect(videoUsageCents({ model: 'genjutsu-light-object-swap', durationSec: 10, resolution: '480p' })).toBe(225)
-    expect(seedanceOverflowCents('seedance-2-5', 5, '720p')).toBe(562)
+    // ENG-1390: 5 s at the dearer Seedance 2.5 overflow rate ($0.511) is 575 cents.
+    expect(seedanceOverflowCents('seedance-2-5', 5, '720p')).toBe(575)
+  })
+})
+
+describe('price floor — no checked rate below vendor list × tax (ENG-1390)', () => {
+  const rateFor = (row: (typeof CHECKED_VENDOR_LIST_PRICES)[number]) =>
+    (row.table === 'video'
+      ? VIDEO_COST_USD_PER_SECOND[row.key]
+      : SEEDANCE_OVERFLOW_COST_USD_PER_SECOND[row.key as 'seedance-2-0' | 'seedance-2-5'])?.[row.resolution]
+
+  it.each(CHECKED_VENDOR_LIST_PRICES.map(row => [`${row.key} ${row.resolution}`, row] as const))(
+    '%s charges at least list × tax × 2.25',
+    (_label, row) => {
+      const rate = rateFor(row)
+      expect(rate, `no rate for ${row.key} ${row.resolution}`).toBeDefined()
+      expect(rate as number).toBeGreaterThanOrEqual(Number((row.listUsdPerSecond * row.tax).toFixed(6)))
+      expect(usageCents(rate as number)).toBeGreaterThanOrEqual(usageCents(row.listUsdPerSecond * row.tax))
+    },
+  )
+
+  it('covers every H3 resolution we sell', () => {
+    const checked = CHECKED_VENDOR_LIST_PRICES.filter(row => row.key === 'minimax-h3').map(row => row.resolution)
+    expect(checked.sort()).toEqual(Object.keys(VIDEO_COST_USD_PER_SECOND['minimax-h3']).sort())
   })
 })
 
