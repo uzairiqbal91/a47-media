@@ -3,6 +3,7 @@
 import * as React from "react"
 import * as SelectPrimitive from "@radix-ui/react-select"
 import { Check, ChevronDown, ChevronUp } from "lucide-react"
+import { cva, type VariantProps } from "class-variance-authority"
 
 import { cn } from "@/lib/utils"
 
@@ -12,16 +13,53 @@ const SelectGroup = SelectPrimitive.Group
 
 const SelectValue = SelectPrimitive.Value
 
+const selectTriggerBaseClass =
+  "flex h-9 w-full items-center justify-between whitespace-nowrap rounded-sm border border-input bg-transparent px-3 py-2 text-sm ring-offset-background data-[placeholder]:text-muted-foreground focus:outline-none focus:border-primary focus:ring-1 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-50 [&>span]:line-clamp-1"
+
+const stageFocus =
+  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stage-accent focus-visible:ring-offset-2 focus-visible:ring-offset-stage"
+
+/**
+ * The A47 select looks (design system Phase 3, DESIGN.md › Components). Figma: A47 New Direction,
+ * 01 · Components › Select 21:86, property "Surface".
+ *
+ *   <SelectTrigger kind="stage">   Surface=Stage: Newest / Oldest on the charcoal stage. Outline in
+ *                                  border/on-stage-control, 40 high, type/label-md, 18px chevron.
+ *   <SelectTrigger kind="field">   Surface=Field: aspect ratio in the create panel. surface/field
+ *                                  fill, no outline, same size. Drawn in Figma; no call site uses it
+ *                                  yet, so it is unverified on a screen (Build note).
+ *   <SelectTrigger>                the shadcn base, today's look. Retired surface by surface in Phase 6.
+ *
+ * The `stage` classes were `StageSortSelect`'s trigger string in `creation/stage-header.tsx` until
+ * Oct 2026. They moved here unchanged (`__tests__/select.test.ts` checks this).
+ */
+const selectTriggerKindVariants = cva("", {
+  variants: {
+    kind: {
+      stage: `a47-press type-label-md h-10 w-auto gap-2 rounded-control border-stage-input bg-transparent py-0 pl-4 pr-3 text-stage-foreground hover-fine:bg-stage-control focus:border-stage-input focus:ring-0 [&>svg]:size-[18px] [&>svg]:opacity-100 ${stageFocus}`,
+      field:
+        "a47-press type-label-md h-10 w-auto gap-2 rounded-control border-0 bg-muted py-0 pl-4 pr-3 text-foreground hover-fine:bg-muted focus:ring-0 [&>svg]:size-[18px] [&>svg]:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card",
+    },
+  },
+})
+
+export type SelectTriggerKind = NonNullable<VariantProps<typeof selectTriggerKindVariants>["kind"]>
+
+/** The class string a SelectTrigger renders. Exported for the class-equivalence test. */
+function selectTriggerClassName({ kind, className }: { kind?: SelectTriggerKind | null; className?: string }) {
+  return cn(selectTriggerBaseClass, kind ? selectTriggerKindVariants({ kind }) : undefined, className)
+}
+
 const SelectTrigger = React.forwardRef<
   React.ElementRef<typeof SelectPrimitive.Trigger>,
-  React.ComponentPropsWithoutRef<typeof SelectPrimitive.Trigger>
->(({ className, children, ...props }, ref) => (
+  React.ComponentPropsWithoutRef<typeof SelectPrimitive.Trigger> & {
+    /** The A47 look (Figma "Surface"). */
+    kind?: SelectTriggerKind
+  }
+>(({ className, kind, children, ...props }, ref) => (
   <SelectPrimitive.Trigger
     ref={ref}
-    className={cn(
-      "flex h-9 w-full items-center justify-between whitespace-nowrap rounded-sm border border-input bg-transparent px-3 py-2 text-sm ring-offset-background data-[placeholder]:text-muted-foreground focus:outline-none focus:border-primary focus:ring-1 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-50 [&>span]:line-clamp-1",
-      className
-    )}
+    className={selectTriggerClassName({ kind, className })}
     {...props}
   >
     {children}
@@ -146,6 +184,8 @@ const SelectSeparator = React.forwardRef<
 SelectSeparator.displayName = SelectPrimitive.Separator.displayName
 
 export {
+  selectTriggerClassName,
+  selectTriggerKindVariants,
   Select,
   SelectGroup,
   SelectValue,

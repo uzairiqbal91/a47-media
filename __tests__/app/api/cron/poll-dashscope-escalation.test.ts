@@ -80,6 +80,7 @@ function makeClient(activeRows: Row[]): SupabaseClient {
         return b
       }
       b.not = chain
+      b.is = chain
       b.or = chain
       b.order = chain
       b.update = chain

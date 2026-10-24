@@ -21,6 +21,7 @@ import {
   type RenderHtmlCarouselResult,
 } from '@/lib/content/render-html-carousel'
 import type { CarouselAiImageModel, CarouselAiReferenceMode } from '@/lib/content/carousel-ai-models'
+import { CAROUSEL_RENDER_HEIGHT, CAROUSEL_RENDER_WIDTH } from '@/lib/content/carousel-render-contract'
 import type { CarouselTypographyMode } from '@/lib/content/carousel-typography-mode'
 import { DEFAULT_CAROUSEL_RENDER_METHOD, GRAPHIC_SPEC_NAME } from '@/lib/content/format-intent'
 import { renderGraphicForRun } from '@/lib/content/render-graphic'
@@ -114,6 +115,9 @@ async function renderHtmlVariant(params: {
     renderMetadata: {
       renderer: 'html_css',
       version: 2,
+      // ENG-1591 — the canvas, so readers tell this 3:4 deck from an older 4:5 one (`readVariantCanvas`).
+      width: CAROUSEL_RENDER_WIDTH,
+      height: CAROUSEL_RENDER_HEIGHT,
       expected_count: result.total,
       decisions: result.decisions ?? [],
       // U4's export contract: without these on the VARIANT, 'Export for Canva' cannot find the

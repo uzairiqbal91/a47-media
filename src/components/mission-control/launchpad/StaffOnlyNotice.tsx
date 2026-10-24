@@ -4,7 +4,7 @@ import Link from 'next/link'
 export function McUnmappedExternalNotice() {
   return (
     <div className="rounded-lg border border-border bg-card p-8">
-      <h1 className="font-display text-lg font-semibold text-foreground">
+      <h1 className="type-title-lg text-foreground">
         Nothing here for your account yet
       </h1>
       <p className="mt-2 max-w-prose text-sm text-muted-foreground">

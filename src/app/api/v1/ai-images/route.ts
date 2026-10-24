@@ -45,6 +45,7 @@ import { callGeminiImageGen } from '@/lib/ai/gemini-image'
 import { uploadImageToStorage } from '@/lib/ai/image-storage'
 import { IMAGE_SIGNED_TTL_SECONDS, studioDurablePointer, studioSignedResponseUrl, studioUrlForVendorFetch, withStudioImagePlayback } from '@/lib/storage/studio-signed-playback'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
+import { refundImageCredits } from '@/lib/credits/refund-image-credits'
 import { mergeAiImageMetadata, type AiImageMetadataRow } from '@/lib/ai/ai-image-metadata'
 import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
 import {
@@ -60,6 +61,9 @@ import { previewVendorsMustMock } from '@/lib/ops/preview-vendor-safety'
 import { forbidIfLimited } from '@/lib/workspace/mc-capability-gates'
 import { formatUsageDollars, isExactCostImageModel } from '@/lib/usage/prices'
 import { measureAiCost } from '@/lib/usage/cost-scope'
+
+/** ENG-1609 — `ai_call_usage.tag` on a Dashboard image generation. */
+const AI_IMAGE_USAGE_TAG = 'dashboard.ai-image'
 import { settleExactCost } from '@/lib/usage/settle-exact-cost'
 
 const AutoImagePlanSchema = z.object({
@@ -477,14 +481,38 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
 
     // Fire all API calls in parallel
     let failedCount = 0
+    /**
+     * ENG-1644 — a picture someone cancelled. The cancel only STOPS a picture (it returns no usage),
+     * and the stranded-row sweep skips cancelled rows, so this request returns its usage, through the
+     * per-picture refund (`refund_image_credits` flips `credits_refunded` once; never twice).
+     */
+    const cancelledPicture = async (id: string) => {
+      // Only a row that READS cancelled: a write that matched no row may also be one that already
+      // landed as `completed` (its reply lost) — a delivered picture is never refunded.
+      const { data: current } = await serviceClient
+        .from('ai_image_generations')
+        .select('status')
+        .eq('id', id)
+        .maybeSingle()
+      if ((current as { status?: string } | null)?.status === 'cancelled') {
+        await refundImageCredits(serviceClient, id, publisherId, creditsPerImage, 'cancelled')
+      }
+      return { id, status: 'cancelled' as const }
+    }
     const results = await Promise.allSettled(
       insertedRows.map(async (row) => {
         try {
-          // Update to processing
-          await serviceClient
+          // Update to processing — ENG-1644: only a picture still pending. One cancelled before it
+          // started is never made (a paid call nobody gets), and is refunded.
+          const { data: started, error: startError } = await serviceClient
             .from('ai_image_generations')
             .update({ status: 'processing' })
             .eq('id', row.id)
+            .eq('status', 'pending')
+            .select('id')
+            .maybeSingle()
+          if (startError) throw new Error(`Could not start the picture: ${startError.message}`)
+          if (!started) return await cancelledPicture(row.id)
 
           let permanentUrl: string
           let storagePath: string
@@ -510,6 +538,7 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
                 gpt_size as GptImage2Size,
                 sharedRefBase64s,
                 { publisherId },
+                AI_IMAGE_USAGE_TAG,
               ))
               ;({ buffer, contentType } = generated.value)
               // No metered call at all means the cost is unknown, not zero: keep the hold.
@@ -542,16 +571,24 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
               negative_prompt?.trim(),
               refUrls.length > 0 ? refUrls : undefined,
               isPro ? SEEDREAM_PRO_MODEL : undefined,
-              { attribution: { publisherId } },
+              { tag: AI_IMAGE_USAGE_TAG, attribution: { publisherId } },
             )
             storagePath = `${publisherId}/${row.id}.png`
             permanentUrl = await downloadAndReupload(tempUrl, storagePath, serviceClient, STORAGE_BUCKET)
           }
 
-          await serviceClient
+          const { data: completedRow, error: completeError } = await serviceClient
             .from('ai_image_generations')
             .update({ status: 'completed', image_url: permanentUrl, storage_path: storagePath })
             .eq('id', row.id)
+            .in('status', ['pending', 'processing'])
+            .select('id')
+            .maybeSingle()
+          if (completeError) throw new Error(`Failed to save the picture: ${completeError.message}`)
+          if (!completedRow) {
+            // Cancelled while it was being made: not delivered, so its usage is returned.
+            return await cancelledPicture(row.id)
+          }
 
           // Never throws; a failed settle keeps the hold and raises a staff alert.
           if (settlesExactCost && measured) {
@@ -585,11 +622,30 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
           const errorMessage = err instanceof Error ? err.message : 'Unknown error'
           console.error(`[AI Images] Generation failed for ${row.id}:`, errorMessage)
 
-          await serviceClient
+          const { data: failedRow, error: failedError } = await serviceClient
             .from('ai_image_generations')
             .update({ status: 'failed', error_message: errorMessage })
             .eq('id', row.id)
-
+            .in('status', ['pending', 'processing'])
+            .select('id')
+            .maybeSingle()
+          if (failedError) {
+            console.error(`[AI Images] failed to mark ${row.id} failed:`, failedError.message)
+            // ENG-1644 — an errored write is not a cancel. Read the row back: a write that landed
+            // (only its reply was lost) is refunded with the batch below; a cancelled one through its
+            // own refund; one still in flight (or unreadable) is left to the stranded-row sweep,
+            // which refunds it once — counting it here as well would refund it twice.
+            const { data: current } = await serviceClient
+              .from('ai_image_generations')
+              .select('status')
+              .eq('id', row.id)
+              .maybeSingle()
+            const status = (current as { status?: string } | null)?.status
+            if (status === 'cancelled') return await cancelledPicture(row.id)
+            if (status !== 'failed') return { id: row.id, status: 'failed' as const, error_message: errorMessage }
+          } else if (!failedRow) {
+            return await cancelledPicture(row.id)
+          }
           failedCount++
           return { id: row.id, status: 'failed' as const, error_message: errorMessage }
         }

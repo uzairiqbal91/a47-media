@@ -136,6 +136,7 @@ export async function POST(request: NextRequest) {
                 maxTokens: Math.max(1024, 250 * refUrls.length),
                 timeout: 15_000,
                 model: GEMINI_FLASH_MODEL,
+                tag: 'utility.enhance-image-prompt-vision',
               }
             )
             return `The user attached ${refUrls.length} reference image${refUrls.length > 1 ? 's' : ''}. Here's what's in ${refUrls.length > 1 ? 'them' : 'it'}:\n${visionDescription.trim()}\nThe prompt should describe the desired output while drawing visual inspiration from ${refUrls.length > 1 ? 'these references' : 'this reference'} — don't just re-describe ${refUrls.length > 1 ? 'them' : 'it'}.`

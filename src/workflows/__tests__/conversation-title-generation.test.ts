@@ -63,9 +63,14 @@ describe('generateConversationTitleFromDatabase', () => {
       createProductionAgentRuntime().generateConversationTitle(
         conversationId,
         SUBSTANTIVE_INSTRUCTION,
+        { workspaceId: 'ws-1', taskId: 'task-1', publisherId: 'user-1' },
       ),
     ).resolves.toBe(GENERATED_TITLE)
-    expect(mocks.callOpenRouter).toHaveBeenCalled()
+    expect(mocks.callOpenRouter).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.any(String),
+      expect.objectContaining({ tag: 'chat.conversation-title', attribution: { workspaceId: 'ws-1', taskId: 'task-1', publisherId: 'user-1' } }),
+    )
     expect(db.updates).toEqual([{ title: GENERATED_TITLE }])
   })
 

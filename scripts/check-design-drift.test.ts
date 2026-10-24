@@ -71,4 +71,31 @@ describe('design drift counter', () => {
     expect(rises(higher, baseline)).toEqual([{ folder: 'components/a', metric: 'hex', baseline: 3, current: 4 }])
     expect(rises(fresh, baseline)).toEqual([{ folder: 'components/b', metric: 'textPx', baseline: 0, current: 1 }])
   })
+
+  it('counts Tailwind palette colours, but not tokens or look-alike words (ENG-1459)', () => {
+    const src = `<p className="bg-red-500 text-amber-600/80 hover:border-emerald-200 border-t-gray-100 text-destructive bg-stage-card text-red-tint" />`
+    expect(countSource(src, false).palette).toBe(4)
+  })
+
+  it('counts @radix-ui imports and raw <button> outside components/ui only', () => {
+    const src = `import * as DialogPrimitive from '@radix-ui/react-dialog'\nimport { Slot } from "@radix-ui/react-slot"\nconst a = <button type="button">x</button>; const b = <Button>y</Button>; const c = <button>z</button>`
+    const outside = countSource(src, false, 'components/studio/Panel.tsx')
+    expect(outside.radix).toBe(2)
+    expect(outside.rawButton).toBe(2)
+    const inside = countSource(src, false, 'components/ui/dialog.tsx')
+    expect(inside.radix).toBe(0)
+    expect(inside.rawButton).toBe(0)
+  })
+
+  it('does not fail a metric the baseline has not recorded yet', () => {
+    const baseline = { 'components/a': { ...emptyCounts() } }
+    const current = { 'components/a': { ...emptyCounts(), palette: 5, hex: 1 } }
+    expect(rises(current, baseline, ['hex', 'rgb', 'textPx', 'rounded', 'shadow', 'portals'])).toEqual([
+      { folder: 'components/a', metric: 'hex', baseline: 0, current: 1 },
+    ])
+  })
+
+  it('skips the generated token file', () => {
+    expect(isScanned('styles/tokens.css')).toBe(false)
+  })
 })

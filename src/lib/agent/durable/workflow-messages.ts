@@ -95,3 +95,17 @@ export function workflowInterviewEventKey(taskId: string, waitSequence: number):
   }
   return `${taskId}:interview:${waitSequence}`
 }
+
+/**
+ * ENG-1580 (review) — the model's closing reply: the LAST message of the run, when it is the assistant's
+ * and asks for no tool. A run cut off by the step limit or the failure guard ends on a tool call or its
+ * result, and its last words were narration ("Let me make the reel now"), not a reason. Null then.
+ */
+export function finalAssistantReply(messages: ModelMessage[], inputMessageCount: number): string | null {
+  const last = messages.slice(inputMessageCount).at(-1)
+  if (!last || last.role !== 'assistant') return null
+  if (typeof last.content === 'string') return last.content.trim() || null
+  if (last.content.some((part) => part.type === 'tool-call')) return null
+  const text = last.content.filter((part) => part.type === 'text').map((part) => part.text).join('').trim()
+  return text || null
+}

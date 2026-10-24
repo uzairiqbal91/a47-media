@@ -1,0 +1,187 @@
+/* GENERATED from tokens/a47.tokens.json by scripts/tokens/build-tokens.ts — every colour, radius, type style, shadow and motion value.
+   Do not edit: change the JSON and run `npm run tokens:build`. `npm run tokens:check` fails on a hand edit. */
+
+:root {
+  /* Base colours. Site stylesheets read these (`var(--color-rust)`, `rgb(var(--color-rust-rgb) / .08)`). */
+  --color-white: #FFFFFF;
+  --color-white-rgb: 255 255 255;
+  --color-paper: #F7F8F9;
+  --color-paper-rgb: 247 248 249;
+  --color-field: #EEF0F2;
+  --color-field-rgb: 238 240 242;
+  --color-rule: #E2E5E9;
+  --color-rule-rgb: 226 229 233;
+  --color-rule-strong: #CDD1D6;
+  --color-rule-strong-rgb: 205 209 214;
+  --color-control: #8C9198;
+  --color-control-rgb: 140 145 152;
+  --color-soft: #8A8F96;
+  --color-soft-rgb: 138 143 150;
+  --color-placeholder: #696D72;
+  --color-placeholder-rgb: 105 109 114;
+  --color-muted: #5F6368;
+  --color-muted-rgb: 95 99 104;
+  --color-charcoal: #242424;
+  --color-charcoal-rgb: 36 36 36;
+  --color-charcoal-deep: #1C1C1C;
+  --color-charcoal-deep-rgb: 28 28 28;
+  --color-charcoal-raised: #141414;
+  --color-charcoal-raised-rgb: 20 20 20;
+  --color-black: #000000;
+  --color-black-rgb: 0 0 0;
+  --color-rust: #973126;
+  --color-rust-rgb: 151 49 38;
+  --color-rust-light: #D9735F;
+  --color-rust-light-rgb: 217 115 95;
+  --color-rust-pale: #EFA996;
+  --color-rust-pale-rgb: 239 169 150;
+  --color-slate: #5C6670;
+  --color-slate-rgb: 92 102 112;
+  --color-sky: #A8C0CA;
+  --color-sky-rgb: 168 192 202;
+  --color-yellow: #FFE8A3;
+  --color-yellow-rgb: 255 232 163;
+  --color-error: #B42318;
+  --color-error-rgb: 180 35 24;
+  --color-error-light: #F97066;
+  --color-error-light-rgb: 249 112 102;
+  --color-success: #067647;
+  --color-success-rgb: 6 118 71;
+  --color-success-light: #47CD89;
+  --color-success-light-rgb: 71 205 137;
+  --color-warning: #B54708;
+  --color-warning-rgb: 181 71 8;
+  --color-warning-light: #FDB022;
+  --color-warning-light-rgb: 253 176 34;
+
+  /* Space (Figma A47 / Space). */
+  --space-4: 4px;
+  --space-8: 8px;
+  --space-12: 12px;
+  --space-16: 16px;
+  --space-24: 24px;
+  --space-32: 32px;
+  --space-48: 48px;
+  --space-64: 64px;
+
+  /* Shadow. */
+  --shadow-overlay: 0 24px 64px 0 rgb(0 0 0 / 0.45);
+
+  /* Motion (D8): fast = colour, fades and the reduced-motion cap; base = most UI; slow = layout moves.
+     Reduced motion: no transforms, fades at most --motion-fast. Tailwind: duration-fast/base/slow, ease-motion-out/in-out. */
+  --motion-fast: 120ms;
+  --motion-base: 200ms;
+  --motion-slow: 320ms;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+}
+
+/* One look (D1) on one base (D2). `.theme-creator` is an alias of `.theme-product` (both keep working until
+   Phase 7 removes the old names). `.theme-a47` on <html> no longer changes any value. */
+.theme-product,
+.theme-site,
+.theme-creator {
+  /* surface */
+  --background: 210 14.3% 97.3%;  /* #F7F8F9 · surface/background */
+  --card: 0 0% 100%;  /* #FFFFFF · surface/panel */
+  --popover: 0 0% 100%;  /* #FFFFFF */
+  --muted: 210 13.3% 94.1%;  /* #EEF0F2 · surface/field */
+  --input-background: 210 14.3% 97.3%;  /* #F7F8F9 */
+  --stage: 0 0% 14.1%;  /* #242424 · surface/stage */
+  --stage-deep: 0 0% 14.1%;  /* #242424 · surface/stage-deep */
+  --stage-mesh: 210 9.8% 40%;  /* #5C6670 · surface/stage-mesh */
+  --stage-card: 0 0% 7.8%;  /* #141414 · surface/stage-raised */
+  --stage-control: 210 14.3% 97.3%;  /* #F7F8F9 · surface/stage-control */
+  --stage-control-alpha: 0.14;
+  --overlay: 0 0% 0%;  /* #000000 · surface/overlay */
+  --overlay-alpha: 0.6;
+
+  /* text */
+  --foreground: 0 0% 14.1%;  /* #242424 · text/primary */
+  --card-foreground: 0 0% 14.1%;  /* #242424 */
+  --popover-foreground: 0 0% 14.1%;  /* #242424 */
+  --muted-foreground: 213.3 4.5% 39%;  /* #5F6368 · text/muted */
+  --placeholder: 213.3 4.1% 42.9%;  /* #696D72 · text/placeholder */
+  --stage-foreground: 210 14.3% 97.3%;  /* #F7F8F9 · text/on-stage */
+  --stage-muted: 210 14.3% 97.3%;  /* #F7F8F9 · text/on-stage-muted */
+  --stage-muted-alpha: 0.72;
+  --primary-foreground: 0 0% 100%;  /* #FFFFFF · text/on-action */
+  --secondary-foreground: 0 0% 100%;  /* #FFFFFF */
+  --accent-foreground: 5.8 59.8% 37.1%;  /* #973126 */
+  --destructive-foreground: 0 0% 100%;  /* #FFFFFF */
+
+  /* border */
+  --border: 214.3 13.7% 90%;  /* #E2E5E9 · border/default */
+  --input: 215 5.5% 57.3%;  /* #8C9198 · border/control */
+  --stage-border: 210 14.3% 97.3%;  /* #F7F8F9 · border/on-stage */
+  --stage-border-alpha: 0.08;
+  --stage-input: 210 14.3% 97.3%;  /* #F7F8F9 · border/on-stage-control */
+  --stage-input-alpha: 0.4;
+
+  /* action */
+  --primary-dark: 5.8 59.8% 37.1%;  /* #973126 · action/primary */
+  --secondary: 0 0% 14.1%;  /* #242424 · action/primary-hover */
+
+  /* accent */
+  --primary: 5.8 59.8% 37.1%;  /* #973126 · accent/brand */
+  --accent: 5.8 59.8% 37.1%;  /* #973126 · accent/wash */
+  --accent-alpha: 0.08;
+  --stage-accent: 9.8 61.6% 61.2%;  /* #D9735F · accent/on-stage */
+
+  /* focus */
+  --ring: 5.8 59.8% 37.1%;  /* #973126 · focus/ring */
+
+  /* status */
+  --destructive: 4.2 76.5% 40%;  /* #B42318 · status/destructive */
+  --stage-destructive: 4.1 92.5% 68.8%;  /* #F97066 · status/destructive-on-stage */
+  --success: 154.8 90.3% 24.3%;  /* #067647 · status/success */
+  --stage-success: 149.6 57.3% 54.1%;  /* #47CD89 · status/success-on-stage */
+  --warning: 21.8 91.5% 37.1%;  /* #B54708 · status/warning */
+  --stage-warning: 38.9 98.2% 56.3%;  /* #FDB022 · status/warning-on-stage */
+
+  /* port */
+  --port-text: 197.6 24.3% 72.5%;  /* #A8C0CA · port/text */
+  --port-image: 45 100% 82%;  /* #FFE8A3 · port/image */
+  --port-video: 9.8 61.6% 61.2%;  /* #D9735F · port/video */
+  --port-video-text: 12.8 73.6% 76.3%;  /* #EFA996 · port/video-text */
+
+  /* sidebar */
+  --sidebar-background: var(--card);  /* sidebar/background */
+  --sidebar-foreground: var(--muted-foreground);  /* sidebar/foreground */
+  --sidebar-primary: var(--primary);  /* sidebar/primary */
+  --sidebar-accent: var(--muted);  /* sidebar/accent */
+  --sidebar-border: var(--border);  /* sidebar/border */
+  --sidebar-ring: var(--ring);
+
+  /* opacity */
+  --node-border-alpha: 0.18;  /* opacity/node-border */
+
+  /* radius */
+  --radius: 0.5rem;  /* radius/card */
+  --radius-control: 0.5rem;  /* radius/control */
+  --radius-pill: 999px;  /* radius/pill */
+
+  /* font */
+  --font-heading: var(--font-fraunces), Georgia, "Times New Roman", serif;  /* font/heading */
+
+  /* font-features */
+  --font-heading-features: normal;
+}
+
+/* Text styles (D6). Usable anywhere; inside a theme the selector is 0,2,0 so it beats `.theme-creator h1…h6`. */
+.type-display-lg, :is(.theme-product, .theme-site, .theme-creator) .type-display-lg { font-family: var(--font-heading); font-feature-settings: var(--font-heading-features); font-weight: 400; font-size: 3.25rem; line-height: 3.625rem; letter-spacing: -0.015em; }
+.type-heading-lg, :is(.theme-product, .theme-site, .theme-creator) .type-heading-lg { font-family: var(--font-heading); font-feature-settings: var(--font-heading-features); font-weight: 400; font-size: 2.5rem; line-height: 2.875rem; letter-spacing: -0.01em; }
+.type-heading-md, :is(.theme-product, .theme-site, .theme-creator) .type-heading-md { font-family: var(--font-heading); font-feature-settings: var(--font-heading-features); font-weight: 400; font-size: 1.875rem; line-height: 2.25rem; letter-spacing: -0.01em; }
+.type-heading-sm, :is(.theme-product, .theme-site, .theme-creator) .type-heading-sm { font-family: var(--font-heading); font-feature-settings: var(--font-heading-features); font-weight: 400; font-size: 1.5rem; line-height: 1.875rem; letter-spacing: -0.005em; }
+.type-title-lg, :is(.theme-product, .theme-site, .theme-creator) .type-title-lg { font-family: var(--font-inter), system-ui, sans-serif; font-weight: 600; font-size: 1.125rem; line-height: 1.5rem; letter-spacing: -0.005em; }
+.type-title-md, :is(.theme-product, .theme-site, .theme-creator) .type-title-md { font-family: var(--font-inter), system-ui, sans-serif; font-weight: 600; font-size: 0.9375rem; line-height: 1.25rem; letter-spacing: -0.002em; }
+.type-body-lg, :is(.theme-product, .theme-site, .theme-creator) .type-body-lg { font-family: var(--font-inter), system-ui, sans-serif; font-weight: 400; font-size: 1.0625rem; line-height: 1.625rem; letter-spacing: 0; }
+.type-body-md, :is(.theme-product, .theme-site, .theme-creator) .type-body-md { font-family: var(--font-inter), system-ui, sans-serif; font-weight: 400; font-size: 0.9375rem; line-height: 1.375rem; letter-spacing: 0; }
+.type-body-sm, :is(.theme-product, .theme-site, .theme-creator) .type-body-sm { font-family: var(--font-inter), system-ui, sans-serif; font-weight: 400; font-size: 0.875rem; line-height: 1.25rem; letter-spacing: 0; }
+.type-label-md, :is(.theme-product, .theme-site, .theme-creator) .type-label-md { font-family: var(--font-inter), system-ui, sans-serif; font-weight: 500; font-size: 0.875rem; line-height: 1.25rem; letter-spacing: 0; }
+.type-label-sm, :is(.theme-product, .theme-site, .theme-creator) .type-label-sm { font-family: var(--font-inter), system-ui, sans-serif; font-weight: 500; font-size: 0.8125rem; line-height: 1rem; letter-spacing: 0; }
+.type-nav-md, :is(.theme-product, .theme-site, .theme-creator) .type-nav-md { font-family: var(--font-inter), system-ui, sans-serif; font-weight: 500; font-size: 1rem; line-height: 1.25rem; letter-spacing: -0.002em; }
+.type-caption, :is(.theme-product, .theme-site, .theme-creator) .type-caption { font-family: var(--font-inter), system-ui, sans-serif; font-weight: 400; font-size: 0.75rem; line-height: 1rem; letter-spacing: 0; }
+.type-micro, :is(.theme-product, .theme-site, .theme-creator) .type-micro { font-family: var(--font-inter), system-ui, sans-serif; font-weight: 500; font-size: 0.6875rem; line-height: 0.875rem; letter-spacing: 0; }
+.type-eyebrow, :is(.theme-product, .theme-site, .theme-creator) .type-eyebrow { font-family: var(--font-inter), system-ui, sans-serif; font-weight: 600; font-size: 0.8125rem; line-height: 1rem; letter-spacing: 0.08em; text-transform: uppercase; }
+.type-tab, :is(.theme-product, .theme-site, .theme-creator) .type-tab { font-family: var(--font-inter), system-ui, sans-serif; font-weight: 600; font-size: 0.8125rem; line-height: 1rem; letter-spacing: 0.06em; text-transform: uppercase; }

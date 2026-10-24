@@ -12,6 +12,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 
 import { dispatchStyledVideo } from '@/lib/clip-reel/reel-dispatch'
+import { pageReviewNotes } from '@/lib/clip-reel/reel-review-notes'
 import { editStyledPlan } from '@/lib/clip-reel/styled-plan-edit'
 import { editMadeVideo } from '@/lib/clip-reel/styled-video-remake'
 import { readStyledRequest, type StyledRequest } from '@/lib/clip-reel/styled-request'
@@ -127,6 +128,8 @@ export async function GET(_req: Request, { params }: RouteParams) {
       photo: p.photo ? { url: p.photo.url, shows: p.photo.shows, source: p.photo.sourceName || p.photo.sourceUrl, sourceUrl: p.photo.sourceUrl } : null,
       photoNote: p.photoNote ?? null,
       swapNote: p.swapNote ?? null,
+      // ENG-1601 — what the research could not confirm or tie to the clip: for the person approving only.
+      reviewNotes: pageReviewNotes(request, p),
       swapping: Boolean(p.swapTo),
       flags: { sensitive: p.flags.sensitive || Boolean(p.clip?.sensitive), fanUpload: p.flags.fanUpload || p.clip?.sourceKind === 'fan', promo: [p.clip, ...p.moreClips].some((c) => c?.promo), graphics: [p.clip, ...p.moreClips].some((c) => c?.graphics), offLimits: [p.clip, ...p.moreClips].find((c) => c?.offLimits)?.offLimits ?? null },
     })),

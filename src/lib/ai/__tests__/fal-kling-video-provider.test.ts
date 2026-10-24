@@ -9,8 +9,10 @@ import {
   parseIsoMediaDuration,
   parseFalWebhook,
   pollFalKlingJob,
+  readFalQueuePhase,
   resolveFalKlingEndpoint,
   submitFalKlingJob,
+  submitFalQueueInput,
   validateFalKlingImageAspectRatios,
 } from '@/lib/ai/fal-kling-video-provider'
 import sharp from 'sharp'
@@ -166,6 +168,15 @@ describe('FAL queue lifecycle', () => {
     expect(init.headers.Authorization).toBe('Key test-key')
   })
 
+  it('treats a missing FAL key as config and does not send a request', async () => {
+    delete process.env.FAL_KEY
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(submitFalQueueInput('fal-ai/birefnet/v2', { image_url: 'https://example.com/a.png' }))
+      .rejects.toMatchObject({ failureClass: 'config', message: expect.stringContaining('FAL_KEY') })
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
   it('marks a transport failure indeterminate so callers cannot blindly resubmit', async () => {
     process.env.FAL_KEY = 'test-key'
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('socket closed')))
@@ -218,6 +229,23 @@ describe('FAL queue lifecycle', () => {
     process.env.FAL_KEY = 'test-key'
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify(body), { status })))
     await expect(cancelFalKlingJob('request-1')).resolves.toBe('already-terminal')
+  })
+
+  it('reads the queue phase without downloading the video', async () => {
+    process.env.FAL_KEY = 'test-key'
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'IN_QUEUE' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'IN_PROGRESS' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'COMPLETED' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response('', { status: 404 }))
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(readFalQueuePhase('request-1')).resolves.toBe('queued')
+    await expect(readFalQueuePhase('request-1')).resolves.toBe('running')
+    await expect(readFalQueuePhase('request-1')).resolves.toBe('done')
+    await expect(readFalQueuePhase('request-1')).resolves.toBe('missing')
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+    expect(String(fetchMock.mock.calls[0][0])).toContain('/status')
+    expect(String(fetchMock.mock.calls[0][0])).not.toMatch(/\/requests\/request-1$/)
   })
 
   it('throws on an unexpected cancel 400 so DELETE can fail closed', async () => {

@@ -190,9 +190,24 @@ export const GENJUTSU_COST_USD_PER_SECOND: Record<'480p' | '720p' | '1080p', num
   '1080p': 1.63,
 }
 
-export function genjutsuCents(resolution: string, billedSeconds: number): number {
-  const key = resolution.toLowerCase() as keyof typeof GENJUTSU_COST_USD_PER_SECOND
-  const rate = GENJUTSU_COST_USD_PER_SECOND[key] ?? GENJUTSU_COST_USD_PER_SECOND['720p']
+/**
+ * Genjutsu Light (ENG-1532) per SOURCE second. Higgsfield lists $0.05 / $0.10 / $0.20 per
+ * billable second and bills output + input video seconds; the output is the source clip,
+ * so each source second is billed twice. Higgsfield adds no tax.
+ */
+export const GENJUTSU_LIGHT_COST_USD_PER_SECOND: Record<'480p' | '720p' | '1080p', number> = {
+  '480p': 0.10,
+  '720p': 0.20,
+  '1080p': 0.40,
+}
+
+export function genjutsuRateTable(model: string): Record<'480p' | '720p' | '1080p', number> {
+  return model.startsWith('genjutsu-light') ? GENJUTSU_LIGHT_COST_USD_PER_SECOND : GENJUTSU_COST_USD_PER_SECOND
+}
+
+export function genjutsuCents(model: string, resolution: string, billedSeconds: number): number {
+  const table = genjutsuRateTable(model)
+  const rate = table[resolution.toLowerCase() as keyof typeof table] ?? table['720p']
   return usageCents(Math.max(0, billedSeconds) * rate)
 }
 
@@ -251,7 +266,7 @@ export function videoUsageCents(input: VideoUsageInput): number {
     }
     return seedanceTokenCents(model, resolution, duration * tokensPerSecond, false) ?? 0
   }
-  if (model.startsWith('genjutsu')) return genjutsuCents(resolution, duration)
+  if (model.startsWith('genjutsu')) return genjutsuCents(model, resolution, duration)
 
   const key = videoRateKey(model, input.generateAudio)
   const table = key ? VIDEO_COST_USD_PER_SECOND[key] : undefined
@@ -303,6 +318,45 @@ export function lumaReframeCostUsd(resolution: '720p' | '1080p', seconds: number
 /** 720p: 10 s = $2.70. 1080p: 10 s = $8.10. */
 export function lumaReframeCents(resolution: '720p' | '1080p', seconds: number): number {
   return usageCents(lumaReframeCostUsd(resolution, seconds))
+}
+
+// ── Background removal (fal BiRefNet) ───────────────────────────────────────────────────
+
+/**
+ * ENG-1495 — fal bills BiRefNet per compute second (plus fal's 8% tax) and reports no
+ * per-request cost, so a run is priced from this rate table BEFORE it starts and never settled
+ * afterwards. Calibrated from fal's usage API on 21 Oct 2026 (staging runs):
+ *   photo 1024×1024, Standard: 0.75 compute s × $0.000575
+ *   video 8 s 1080p 24 fps (192 frames), Standard: 64 compute s × $0.00111111 (≈ 0.33 s a frame)
+ * High (2048) is not measured yet: ×4 the pixels, priced at ×3.5 the compute until it is.
+ */
+export const BIREFNET_PHOTO_USD_PER_COMPUTE_SECOND = 0.000575
+export const BIREFNET_VIDEO_USD_PER_COMPUTE_SECOND = 0.00111111
+export const BIREFNET_TAX_MULTIPLIER = 1.08
+
+export type BackgroundRemovalQuality = 'standard' | 'high'
+
+export const BIREFNET_PHOTO_COMPUTE_SECONDS: Record<BackgroundRemovalQuality, number> = { standard: 1, high: 3.5 }
+/** Video: compute seconds per frame, plus a small start-up and encode overhead per run. */
+export const BIREFNET_VIDEO_COMPUTE_SECONDS_PER_FRAME: Record<BackgroundRemovalQuality, number> = { standard: 0.34, high: 1.2 }
+export const BIREFNET_VIDEO_OVERHEAD_SECONDS = 2
+
+export type BackgroundRemovalPriceInput =
+  | { kind: 'image'; quality: BackgroundRemovalQuality }
+  | { kind: 'video'; quality: BackgroundRemovalQuality; durationSec: number; frameRate: number }
+
+/** Vendor cost (tax included) of one background removal run. */
+export function backgroundRemovalCostUsd(input: BackgroundRemovalPriceInput): number {
+  if (input.kind === 'image') {
+    return BIREFNET_PHOTO_COMPUTE_SECONDS[input.quality] * BIREFNET_PHOTO_USD_PER_COMPUTE_SECOND * BIREFNET_TAX_MULTIPLIER
+  }
+  const frames = Math.ceil(Math.max(0, input.durationSec) * Math.max(0, input.frameRate))
+  const computeSeconds = frames * BIREFNET_VIDEO_COMPUTE_SECONDS_PER_FRAME[input.quality] + BIREFNET_VIDEO_OVERHEAD_SECONDS
+  return computeSeconds * BIREFNET_VIDEO_USD_PER_COMPUTE_SECOND * BIREFNET_TAX_MULTIPLIER
+}
+
+export function backgroundRemovalCents(input: BackgroundRemovalPriceInput): number {
+  return Math.max(1, usageCents(backgroundRemovalCostUsd(input)))
 }
 
 // ── Images ──────────────────────────────────────────────────────────────────────────────
@@ -476,3 +530,43 @@ export const REEL_CENTS = usageCents(0.016)
 export const BRAND_RESEARCH_CENTS = usageCents(0.5)
 /** ENG-1144 — the most one piece can use: a 20-slide carousel (an audio piece tops out lower). The tool quote. */
 export const PIECE_MAX_QUOTE_CENTS = PIECE_CENTS.carousel + 20 * CAROUSEL_SLIDE_CENTS
+
+/**
+ * ENG-1541 — a Make-it-mine round of five style sets (Andre, 22 Oct 2026).
+ *
+ * Prototype vendor cost, about $1.15: planning 35¢, twenty Flare slides 67¢, checks 9¢, reading
+ * the reference 5¢. Those parts sum to $1.16. Usage is that cost × {@link USAGE_MARKUP}, rounded
+ * up, about $2.60. A redo of one set is about 20¢ of vendor cost, $0.45 of usage. The figures
+ * here are the hold. The charge settles to the exact cost × 2.25 afterwards.
+ */
+export const STYLE_SET_ROUND_SIZE = 5
+/** Rounds per brand per week. A redo of one set does not count. */
+export const STYLE_ROUNDS_PER_BRAND_PER_WEEK = 3
+export const STYLE_ROUND_COST_USD = {
+  planning: 0.35,
+  flareSlides: 0.67,
+  checks: 0.09,
+  referenceRead: 0.05,
+} as const
+export const STYLE_ROUND_COST_TOTAL_USD =
+  STYLE_ROUND_COST_USD.planning
+  + STYLE_ROUND_COST_USD.flareSlides
+  + STYLE_ROUND_COST_USD.checks
+  + STYLE_ROUND_COST_USD.referenceRead
+/** About $0.20 of vendor cost to paint one set again. */
+export const STYLE_REDO_COST_USD = 0.20
+
+/** Usage held for one set in a fresh round, before that set is painted. */
+export function styleSetHoldCents(): number {
+  return usageCents(STYLE_ROUND_COST_TOTAL_USD / STYLE_SET_ROUND_SIZE)
+}
+
+/** Usage held for a redo of one set. */
+export function styleRedoHoldCents(): number {
+  return usageCents(STYLE_REDO_COST_USD)
+}
+
+/** Five set-holds. A few cents above the round's own usageCents because each hold rounds up. */
+export function styleRoundHoldCents(): number {
+  return styleSetHoldCents() * STYLE_SET_ROUND_SIZE
+}

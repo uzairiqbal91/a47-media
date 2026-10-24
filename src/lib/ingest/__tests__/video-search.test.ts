@@ -91,6 +91,18 @@ describe('searchTopicVideos', () => {
     for (const key of Object.keys(datasets)) delete datasets[key]
   })
 
+  it('ENG-1617 — YouTube when asked for: its short recent clips as found videos (no follower count), under the caller\'s operation', async () => {
+    datasets.tt = [
+      { url: 'https://www.youtube.com/shorts/yD4hVSRanuY', channelUsername: 'MuseMeta', title: 'Muse', duration: '00:00:58', date: '2026-10-09T01:00:00.000Z', type: 'shorts', viewCount: 40_000 },
+      { url: 'https://www.youtube.com/watch?v=S6l3aRsecuE', channelUsername: 'DavidSenra', title: 'Podcast', duration: '01:12:17', date: '2026-10-09T01:00:00.000Z', type: 'video', viewCount: 9 },
+    ]
+    recorded.length = 0
+    const result = await searchTopicVideos({ topic: 'Dubai weather', platforms: ['youtube'], sinceHours: 24, operation: 'reel_search', sink: SINK, now: NOW, runActor: runActor as never, readDataset })
+    expect(result.videos).toEqual([expect.objectContaining({ platform: 'youtube', postUrl: 'https://www.youtube.com/shorts/yD4hVSRanuY', account: '@MuseMeta', views: 40_000, followers: null, durationSeconds: 58 })])
+    expect(result.searches).toEqual([expect.objectContaining({ platform: 'youtube', ok: true, found: 1 })])
+    expect(recorded.map((r) => r.operation)).toEqual(['reel_search'])
+  })
+
   it('searches X and TikTok at once, keeps only the last 24 h, and records every run under the caller\'s operation', async () => {
     datasets['x-Latest'] = [xRow('1'.repeat(19)), xRow('2'.repeat(19)), xRow('3'.repeat(19)), xRow('4'.repeat(19)), xRow('5'.repeat(19)), xRow('6'.repeat(19), 'Mon Oct 06 01:00:00 +0000 2026')]
     datasets.tt = [ttRow('7694249437643689237'), ttRow('7694249437643689238', { createTimeISO: '2026-10-01T00:00:00.000Z' })]

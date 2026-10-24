@@ -33,7 +33,6 @@ import { useId, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { ArrowRight, Image as ImageIcon, Music, SquarePlay, type LucideIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
-import { a47Button } from '@/components/creation/button-types'
 import { useRadioGroup } from '@/hooks/use-radio-group'
 import { cn } from '@/lib/utils'
 import { StageMesh } from '@/components/shell/stage-mesh'
@@ -160,7 +159,7 @@ export function HeroPrompt({
             disabled={!canCreate}
             onClick={create}
             aria-describedby={helperId}
-            className={cn(a47Button({ type: 'primaryPill' }), 'focus-visible:ring-offset-muted')}
+            kind="primary-pill" className={cn('focus-visible:ring-offset-muted')}
           >
             {busy ? 'Creating…' : 'Create'}
             {busy ? null : <ArrowRight strokeWidth={1.75} aria-hidden="true" />}

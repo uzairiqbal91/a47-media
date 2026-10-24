@@ -47,6 +47,27 @@ const OCR_RUNTIME_FILES = [
 const FFMPEG_BINARY = './node_modules/ffmpeg-static/ffmpeg'
 const SHOWCASE_FFMPEG_BINARY = './node_modules/showcase-ffmpeg/ffmpeg'
 
+/**
+ * Repo files the logo route's trace picks up but never reads (ENG-1520).
+ *
+ * Turbopack matches an exclude ANYWHERE in a traced path, not from the project root: `./src/**`
+ * also removed `node_modules/debug/src/**`, and with it `ms`, `supports-color` and `has-flag`.
+ * The storage client (`@volcengine/tos-sdk`) needs `debug`. After the route moved to
+ * maxDuration 600 it no longer shared a Vercel function with routes that carry `debug`, so it failed to load and answered every request with a 500. Each
+ * pattern below names the file types the repo folder holds, never `.js`/`.cjs`/`.mjs`/`.json`/
+ * `.node`/`.wasm`, so it cannot remove a package's runtime code. `__tests__/config/next-config.test.ts`
+ * checks the patterns; `npm run lint:server-traces` checks the built trace still has `debug`.
+ */
+const SHOWCASE_LOGO_REPO_EXCLUDES = [
+  './public/**/*.{webp,jpg,jpeg,png,gif,svg,ico,avif,mp4,webm,mov,m4v,mp3,wav,ogg,ttf,otf,woff,woff2,txt,zip,vtt,html,pdf}',
+  './docs/**/*.{md,mdx,html,png,jpg,jpeg,webp,svg}',
+  './src/**/*.{ts,tsx,css,md,png,ico,snap,sql}',
+  './scripts/**/*.{ts,sh,sql,py,md,html}',
+  './ui-redesign-mockups/**/*.{html,css,png,jpg,jpeg,webp,svg,md}',
+  './dev_resources/**/*.{png,jpg,jpeg,webp,gif,svg,mp4,html,md}',
+  './*.md',
+]
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: false, // Disabled to prevent double-calling effects during angle generation
@@ -156,15 +177,7 @@ const nextConfig = {
     // This route's trace also picks up the repo (public videos, docs, source). Those files are not
     // read at runtime. Drop them so the staged binary can fit under the 250MB function limit.
     // Do not exclude node_modules/showcase-ffmpeg — that is the binary this route burns with.
-    '/api/internal/showcase-logo': [
-      './public/**',
-      './docs/**',
-      './src/**',
-      './scripts/**',
-      './ui-redesign-mockups/**',
-      './dev_resources/**',
-      './*.md',
-    ],
+    '/api/internal/showcase-logo': SHOWCASE_LOGO_REPO_EXCLUDES,
     // The crop uses the staged binary. Its path/probe helpers otherwise trace the whole repo,
     // including marketing videos and a second FFmpeg copy, beyond the function size limit.
     '/api/ai-videos/*/social/crop': [

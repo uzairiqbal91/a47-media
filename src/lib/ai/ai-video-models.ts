@@ -1237,6 +1237,81 @@ export const AI_VIDEO_MODELS = {
       },
     },
   },
+  // Genjutsu Light (ENG-1532): cheaper, uses only the first 15 seconds, keeps the source audio.
+  'genjutsu-light-motion-transfer': {
+    label: 'Motion transfer Light',
+    provider: 'higgsfield' as const,
+    modelId: 'higgsfield/genjutsu-light/motion-transfer/v1.0',
+    description: 'Genjutsu Light — copy the motion from a clip of up to 15 seconds onto pictures you upload',
+    maxPromptChars: 10000,
+    maxNegativePromptChars: 500,
+    requiresImage: false as const,
+    requiresReferences: false as const,
+    genjutsu: 'motion-transfer' as const,
+    options: {
+      duration: {
+        label: 'Duration',
+        type: 'range' as const,
+        min: 4,
+        max: 15,
+        step: 1,
+        default: 4,
+        suffix: 's',
+      },
+      resolution: {
+        label: 'Quality',
+        type: 'pill-group' as const,
+        choices: ['480p', '720p', '1080p'] as const,
+        default: '720p',
+      },
+      quantity: {
+        label: 'Videos',
+        type: 'range' as const,
+        min: 1,
+        max: 1,
+        step: 1,
+        default: 1,
+        suffix: '',
+      },
+    },
+  },
+  'genjutsu-light-object-swap': {
+    label: 'Object swap Light',
+    provider: 'higgsfield' as const,
+    modelId: 'higgsfield/genjutsu-light/object-swap/v1.0',
+    description: 'Genjutsu Light — swap an object in a clip of up to 15 seconds using pictures you upload',
+    maxPromptChars: 10000,
+    maxNegativePromptChars: 500,
+    requiresImage: false as const,
+    requiresReferences: false as const,
+    genjutsu: 'object-swap' as const,
+    options: {
+      duration: {
+        label: 'Duration',
+        type: 'range' as const,
+        min: 4,
+        max: 15,
+        step: 1,
+        default: 4,
+        suffix: 's',
+      },
+      resolution: {
+        label: 'Quality',
+        type: 'pill-group' as const,
+        choices: ['480p', '720p', '1080p'] as const,
+        default: '720p',
+      },
+      quantity: {
+        label: 'Videos',
+        type: 'range' as const,
+        min: 1,
+        max: 1,
+        step: 1,
+        default: 1,
+        suffix: '',
+      },
+    },
+  },
 } as const
 
 export type ModelId = keyof typeof AI_VIDEO_MODELS
@@ -1289,6 +1364,8 @@ export const VIDEO_MODEL_PRESENTATION: Record<ModelId, VideoModelPresentation> =
   'genjutsu-motion-transfer': { family: 'genjutsu', familyLabel: 'Genjutsu', version: '1.0', mode: 'motion', modeLabel: 'Motion transfer' },
   'genjutsu-object-swap': { family: 'genjutsu', familyLabel: 'Genjutsu', version: '1.0', mode: 'motion', modeLabel: 'Object swap' },
   'genjutsu-restyle': { family: 'genjutsu', familyLabel: 'Genjutsu', version: '1.0', mode: 'motion', modeLabel: 'Restyle' },
+  'genjutsu-light-motion-transfer': { family: 'genjutsu', familyLabel: 'Genjutsu', version: 'Light', mode: 'motion', modeLabel: 'Motion transfer' },
+  'genjutsu-light-object-swap': { family: 'genjutsu', familyLabel: 'Genjutsu', version: 'Light', mode: 'motion', modeLabel: 'Object swap' },
 }
 
 export interface VideoModelGroup {
@@ -1599,6 +1676,8 @@ export const MODEL_LABELS: Record<string, string> = {
   'wan-2-6-t2v': 'Wan 2.6',
   // ENG-1250 — an upscaled copy (Topaz Proteus). Not a generation model; never offered in the picker.
   'topaz-proteus': 'Topaz upscale',
+  // ENG-1495 — a transparent cut-out (fal BiRefNet). Not a generation model; never offered in the picker.
+  'birefnet-v2-video': 'Background removed',
 }
 
 export type VideoModelDisplay =

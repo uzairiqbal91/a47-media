@@ -19,6 +19,7 @@ import {
   reelCopySystem,
   reelCopyUser,
   writeReelCopy,
+  usableContextLine,
   type ReelClipFacts,
 } from '../reel-copy'
 
@@ -361,5 +362,103 @@ describe('ENG-1504 review — only a clip\'s own TITLE drops the headline', () =
     const call = vi.fn(async () => reply({ headline: 'A delivery rider helps a stranded driver in Dubai.', summary: 'A rider pushes a broken-down car.' }))
     const out = await writeReelCopy({ service: {} as never, workspaceId: 'ws-1', actorUserId: null, brand: BRAND, facts: { ...FACTS, hasOwnHeadline: true }, callModel: call as never })
     expect(out.headline).toBe('A delivery rider helps a stranded driver in Dubai.')
+  })
+})
+
+describe('ENG-1625 — the line of context under the headline', () => {
+  const evidence = `${FACTS.postCaption} ${FACTS.spokenWords} ${FACTS.onScreenText} ${FACTS.account}`
+  const reply = (content: unknown) => ({ content: JSON.stringify(content), finishReason: 'stop', model: 'm', usage: null, costUsd: 0.002, requestId: 'gen-c' })
+  const params = (callModel: ReturnType<typeof vi.fn>, facts: ReelClipFacts = FACTS) => ({ service: {} as never, workspaceId: 'ws-1', actorUserId: null, brand: BRAND, facts, callModel: callModel as never })
+  const HEADLINE = 'A delivery rider stops to help a stranded driver in Dubai.'
+
+  it('keeps a short line drawn from the clip\'s own words', () => {
+    expect(usableContextLine('He pushed the car for ten minutes on Sheikh Zayed Road.', HEADLINE, evidence)).toBe('He pushed the car for ten minutes on Sheikh Zayed Road.')
+  })
+
+  it('drops a line that invents, repeats the headline, runs long, frames the video or tags someone', () => {
+    expect(usableContextLine('Talabat says the rider will get a bonus.', HEADLINE, evidence)).toBeNull()
+    expect(usableContextLine(HEADLINE.toUpperCase(), HEADLINE, evidence)).toBeNull()
+    expect(usableContextLine('He just pulled over and pushed the car for ten minutes while everyone else drove past him.', HEADLINE, evidence)).toBeNull()
+    expect(usableContextLine('Video shows the rider pushing the car.', HEADLINE, evidence)).toBeNull()
+    expect(usableContextLine('Filmed by @lovindubai.', HEADLINE, evidence)).toBeNull()
+    expect(usableContextLine('', HEADLINE, evidence)).toBeNull()
+    expect(usableContextLine(42, HEADLINE, evidence)).toBeNull()
+  })
+
+  it('the writer is asked for it, and returns it with the headline', async () => {
+    expect(reelCopySystem(BRAND)).toContain('CONTEXT')
+    expect(REEL_COPY_EXAMPLE).toHaveProperty('context')
+    const call = vi.fn(async () => reply({ headline: HEADLINE, context: 'He pushed the car for ten minutes.', summary: 'A rider pushes a broken-down car.' }))
+    const out = await writeReelCopy(params(call))
+    expect(out.headline).toBe(HEADLINE)
+    expect(out.context).toBe('He pushed the car for ten minutes.')
+    expect(call).toHaveBeenCalledTimes(1)
+  })
+
+  it('a faulty line is dropped without paying for another attempt; the headline stays', async () => {
+    const call = vi.fn(async () => reply({ headline: HEADLINE, context: 'Talabat will reward him.', summary: 'A rider pushes a broken-down car.' }))
+    const out = await writeReelCopy(params(call))
+    expect(out.headline).toBe(HEADLINE)
+    expect(out.context).toBeNull()
+    expect(call).toHaveBeenCalledTimes(1)
+  })
+
+  it('a cut-off answer keeps no line (a repaired half sentence)', async () => {
+    const call = vi.fn()
+      .mockResolvedValueOnce({ ...reply({ headline: HEADLINE, context: 'He tells them it is his', summary: 'A rider helps.' }), finishReason: 'length' })
+      .mockResolvedValueOnce(reply({ headline: HEADLINE, summary: 'A rider pushes a broken-down car.' }))
+    const out = await writeReelCopy(params(call))
+    expect(out.headline).toBe(HEADLINE)
+    expect(out.context).toBeNull()
+  })
+
+  it('no headline on the video, no line under it', async () => {
+    const call = vi.fn(async () => reply({ headline: HEADLINE, context: 'He pushed the car for ten minutes.', summary: 'A rider pushes a broken-down car.' }))
+    const out = await writeReelCopy(params(call, { ...FACTS, showsTitle: true }))
+    expect(out.headline).toBeNull()
+    expect(out.context).toBeNull()
+  })
+})
+
+describe('ENG-1628 — a clip with its own title: the writer leaves the headline empty, as told', () => {
+  const reply = (content: unknown) => ({ content: JSON.stringify(content), finishReason: 'stop', model: 'm', usage: null, costUsd: 0.002, requestId: 'gen-c' })
+  const params = (callModel: ReturnType<typeof vi.fn>, facts: ReelClipFacts) => ({ service: {} as never, workspaceId: 'ws-1', actorUserId: null, brand: BRAND, facts, callModel: callModel as never })
+
+  it('an empty headline keeps the summary as the caption, in one call (production: 9 of 10 fell back to the neutral line)', async () => {
+    const call = vi.fn(async () => reply({ headline: '', summary: 'A rider pushes a broken-down car on Sheikh Zayed Road.' }))
+    const out = await writeReelCopy(params(call, { ...FACTS, showsTitle: true }))
+    expect(out.headline).toBeNull()
+    expect(out.caption).toBe('A rider pushes a broken-down car on Sheikh Zayed Road.\n\n🎥 @lovindubai on Instagram')
+    expect(call).toHaveBeenCalledTimes(1)
+  })
+
+  it('a summary that invents is sent back once, and the rewrite is kept', async () => {
+    const call = vi.fn()
+      .mockResolvedValueOnce(reply({ headline: '', summary: 'Talabat rider Ahmed pushes a car.' }))
+      .mockResolvedValueOnce(reply({ headline: '', summary: 'A rider pushes a broken-down car.' }))
+    const out = await writeReelCopy(params(call, { ...FACTS, showsTitle: true }))
+    expect(call).toHaveBeenCalledTimes(2)
+    expect(String(call.mock.calls[1][1])).toMatch(/Talabat/)
+    expect(out.summary).toBe('A rider pushes a broken-down car.')
+    expect(out.error).toBe(REEL_HEADLINE_NOTES.ownHeadline)
+  })
+
+  it('an empty summary is still unusable', async () => {
+    const call = vi.fn(async () => reply({ headline: '', summary: '' }))
+    const out = await writeReelCopy(params(call, { ...FACTS, showsTitle: true }))
+    expect(out.summary).toBe('A video from our watch list.')
+  })
+
+  it('a clip WITHOUT its own title still needs a headline', async () => {
+    const call = vi.fn(async () => reply({ headline: '', summary: 'A rider pushes a broken-down car.' }))
+    const out = await writeReelCopy(params(call, FACTS))
+    expect(out.headline).toBeNull()
+    expect(out.error).toBe(REEL_HEADLINE_NOTES.unusable)
+  })
+
+  it('an audience word opening a sentence is not a name ("Guests can choose…", production 24 Oct)', () => {
+    const evidence = 'VOX MOONLIGHT has reopened for the winter season with bean bags, loungers and private cabanas. Where: Galleria Mall'
+    expect(checkReelCopy('VOX MOONLIGHT reopens at Galleria Mall. Guests can choose bean bags, loungers or private cabanas.', evidence).ok).toBe(true)
+    expect(checkReelCopy('VOX MOONLIGHT reopens at Galleria Mall. Emaar runs it.', evidence).unsupportedNames).toEqual(['Emaar'])
   })
 })

@@ -319,6 +319,27 @@ describe('ENG-712 — the verdict on the delivered slide', () => {
     expect(verdict.status).toBe('inside_safe_area')
   })
 
+  it('ENG-1539 — a generated set fails a word inside the Instagram zone; an existing set does not', () => {
+    const generated = paintedTextSafeArea(resolveCarouselSafeAreaContract({
+      profile: { ...DEFAULT_CAROUSEL_STYLE_PROFILE, safeZoneEnforcement: 'hard' },
+      slide: { position: 2, kind: 'body' },
+      canvas: TARGET,
+    }))
+    // 58 px from the left: past the 54 px floor, inside Instagram's 64 px side.
+    const between = word('TIGHT', { x0: 58, y0: 400, x1: 180, y1: 460 })
+    const advisory = auditPaintedText({ words: [between], canvas: TARGET, contract: contract() })
+    const hard = auditPaintedText({ words: [between], canvas: TARGET, contract: generated })
+    expect(advisory.status).toBe('inside_safe_area')
+    expect(hard.status).toBe('outside_safe_area')
+
+    // Inside the margin rectangle (below 80 px, left of the 64 px side) and inside the 160×90 counter.
+    const counter = word('1/5', { x0: 940, y0: 82, x1: 1000, y1: 88 })
+    const counterVerdict = auditPaintedText({ words: [counter], canvas: TARGET, contract: generated })
+    expect(counterVerdict.status).toBe('outside_safe_area')
+    expect(generated.margins.left).toBeCloseTo(64 / 1080, 5)
+    expect(generated.margins.top).toBeCloseTo(80 / 1350, 5)
+  })
+
   it('a slide with no usable words is "no text detected", not a pass', () => {
     const verdict = auditPaintedText({ words: [], canvas: TARGET, contract: contract() })
     expect(verdict).toEqual({ status: 'no_text_detected', wordCount: 0, brandWordCount: 0, gapsPx: null, offenders: [] })

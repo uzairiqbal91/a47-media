@@ -16,6 +16,8 @@ const NODE_SIZE: Record<ProjectPreviewNodeKind, { w: number; h: number }> = {
   videoGen: { w: 288, h: 228 },
   upscale: { w: 256, h: 228 },
   reframe: { w: 256, h: 228 },
+  removeBgImage: { w: 256, h: 228 },
+  removeBgVideo: { w: 256, h: 228 },
   unknown: { w: 256, h: 200 },
 }
 const PAD = 40

@@ -5,12 +5,13 @@ import { CATALOG_CARD_COPY, CATALOG_FAMILIES } from './power-studio-catalog-copy
 import { cardChipSets, catalogGroups } from './power-studio-catalog-card'
 
 describe('Power Studio catalog cards (ENG-1147)', () => {
-  // The catalog is built once, so switch on the flagged Upscale (ENG-1250) and Reframe (ENG-1249)
-  // blocks before the first read.
+  // The catalog is built once, so switch on the flagged Upscale (ENG-1250), Reframe (ENG-1249)
+  // and Remove background (ENG-1495) blocks before the first read.
   beforeAll(() => {
     vi.stubEnv('NEXT_PUBLIC_VIDEO_UPSCALE_ENABLED', 'true')
     vi.stubEnv('NEXT_PUBLIC_VIDEO_REFRAME_ENABLED', 'true')
     vi.stubEnv('NEXT_PUBLIC_VIDEO_SMART_CROP_ENABLED', 'true')
+    vi.stubEnv('NEXT_PUBLIC_BACKGROUND_REMOVAL_ENABLED', 'true')
   })
 
   it('lists Upscale under Tools when video upscale is switched on', () => {
@@ -30,6 +31,10 @@ describe('Power Studio catalog cards (ENG-1147)', () => {
     expect(createDataFromCatalogEntry(reframe).options.reframeMode).toBe('ai_fill')
     expect(crop.provider).toBeUndefined()
     expect(reframe.provider).toBe('Luma')
+  })
+
+  it('lists Remove background under Tools when it is switched on, starting as the photo kind', () => {
+    expect(catalogByCategory('tools').find(entry => entry.id === 'tool-remove-background')?.boxKind).toBe('removeBgImage')
   })
 
   // Ken's guard: no block ships without its card.

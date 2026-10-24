@@ -72,6 +72,15 @@ describe('normalizeVideoSubmission', () => {
     })
   })
 
+  it('refuses a fractional quantity instead of charging for a video nobody gets (ENG-1533)', () => {
+    const result = normalizeVideoSubmission({
+      prompt: 'A city at night',
+      model: 'wan3.0-t2v',
+      options: { duration: 30, resolution: '1080P', quantity: 1.5, ratio: '16:9' },
+    }, { pricingMode: 'manual' })
+    expect(result).toEqual({ ok: false, code: 'invalid_quantity', message: 'Quantity must be a whole number' })
+  })
+
   it('forces a Seedance 2.5 preview to 480p draft pricing but keeps requested quantity', () => {
     const result = normalizeVideoSubmission({
       prompt: 'A bottle on a bathroom shelf',

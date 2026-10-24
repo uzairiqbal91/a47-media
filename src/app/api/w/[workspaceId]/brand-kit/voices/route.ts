@@ -5,6 +5,7 @@ import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
+import { RESOLVABLE_VOICE_PROVIDERS } from '@/lib/brand/brand-identity'
 import { resolveVideoConfig } from '@/lib/brand/video-config'
 import { cloneOwner } from '@/lib/brand/clone-owner'
 import {
@@ -69,12 +70,13 @@ export async function GET(_request: Request, { params }: Params) {
 
   const [{ data: wsRow }, { data: stockRows }] = await Promise.all([
     service.from('client_workspaces').select('brand_kit_id').eq('id', workspaceId).maybeSingle(),
-    // The studio catalogue. It has no per-user rows, so every row is a system voice; the only
-    // exclusion is the provider the audio pipeline cannot render.
+    // The studio catalogue. It has no per-user rows, so every row is a system voice; only the
+    // providers a brand voice can be stored as are listed (ENG-1642: DashScope and ILMU — the
+    // same closed set the write gate admits).
     service
       .from('voice_samples')
       .select('slug, voice_label, description, gender, provider, public_url')
-      .eq('provider', 'dashscope')
+      .in('provider', [...RESOLVABLE_VOICE_PROVIDERS])
       .order('provider', { ascending: true })
       .order('voice_label', { ascending: true }),
   ])

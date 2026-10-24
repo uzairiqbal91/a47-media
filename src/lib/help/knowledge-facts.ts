@@ -17,6 +17,7 @@ import {
   EXTRA_USAGE_AMOUNTS_USD,
   EXTRA_USAGE_VALID_MONTHS,
   PAID_PLANS as BILLING_PLANS,
+  usageTimesFree,
 } from '@/lib/billing/plans'
 import { CONTENT_CREDIT_COSTS } from '@/lib/credits/content-costs'
 import {
@@ -25,12 +26,10 @@ import {
   formatUsageDollars,
   imageUsageCents,
   isExactCostImageModel,
-  PLAN_WEEKLY_LIMIT_CENTS,
   usageCents,
   VIDEO_ENHANCE_TYPICAL_CENTS,
   videoUsageCents,
   weeklyShare,
-  type UsagePlan,
 } from '@/lib/usage/prices'
 import {
   AI_VIDEO_MODELS,
@@ -171,7 +170,7 @@ function videoChoiceList(option: VideoOption | undefined): string | null {
 
 function videoDuration(model: (typeof AI_VIDEO_MODELS)[ModelId], options: Record<string, VideoOption>): string {
   if (model.provider === 'google') return 'Duration: approximately 10s, set by the model'
-  if ('genjutsu' in model) return 'Duration: follows the clip (4–30s; longer clips use the first 30s)'
+  if ('genjutsu' in model) return `Duration: follows the clip (4–${options.duration?.max ?? 30}s; longer clips are refused)`
   if ('motionControl' in model && model.motionControl === true) return 'Duration: follows the motion video'
   const option = options.duration
   if (!option || option.min === undefined || option.max === undefined) return ''
@@ -262,6 +261,7 @@ export function renderVideoCosts(): string {
     `  Kling 3.0 / Omni: about ${perSecond('kling-3-0', '720p', false)} a second at 720p without sound, ${perSecond('kling-3-0', '720p', true)} with sound; ${perSecond('kling-3-0', '1080p', false)} / ${perSecond('kling-3-0', '1080p', true)} at 1080p; ${perSecond('kling-3-0', '4k')} at 4K`,
     `  HappyHorse 1.1: about ${perSecond('happyhorse-1.1-t2v', '720p')} a second at 720p, ${perSecond('happyhorse-1.1-t2v', '1080p')} at 1080p; Wan 3.0: ${perSecond('wan3.0-t2v', '720p')} / ${perSecond('wan3.0-t2v', '1080p')}; Gemini Omni Flash: ${perSecond('gemini-omni-flash', '720p')} at 720p`,
     `  Genjutsu: about ${perSecond('genjutsu-motion-transfer', '480p')} per source second at 480p, ${perSecond('genjutsu-motion-transfer', '720p')} at 720p, ${perSecond('genjutsu-motion-transfer', '1080p')} at 1080p`,
+    `  Genjutsu Light: about ${perSecond('genjutsu-light-motion-transfer', '480p')} per source second at 480p, ${perSecond('genjutsu-light-motion-transfer', '720p')} at 720p, ${perSecond('genjutsu-light-motion-transfer', '1080p')} at 1080p (clips up to 15 seconds)`,
     `  (a 5-second 720p Seedance 2.0 clip uses ${usd(example)}, ${creatorShare(example)})`,
     `- Video prompt Enhance: the rewrite's exact cost, about ${usd(VIDEO_ENHANCE_TYPICAL_CENTS)} a click`,
   ].join('\n')
@@ -375,13 +375,17 @@ export function renderMusicCosts(): string {
 
 // ── Usage & pricing ─────────────────────────────────────────────────────────
 
-/** How usage works: dollars, a weekly limit per plan, extra usage on top, staff unlimited. */
+/**
+ * How usage works: a weekly limit per plan, shown as a % used, and extra usage on top. A plan's week
+ * is never given as a dollar amount (ENG-1637): "about 4× the usage of Free" instead.
+ */
 export function renderUsagePlans(): string {
-  const paid = BILLING_PLANS.map(({ plan, label }) => `${label} ${usdShort(PLAN_WEEKLY_LIMIT_CENTS[plan as UsagePlan])}`).join(', ')
+  const paid = BILLING_PLANS.map(({ plan, label }) => `${label} about ${usageTimesFree(plan)}×`).join(', ')
   return [
-    '- Usage is counted in dollars. Paid actions show their price before they run.',
-    `- Free: ${usdShort(PLAN_WEEKLY_LIMIT_CENTS.free)} of usage every week once your email is confirmed.`,
-    `- Weekly usage on paid plans: ${paid}.`,
+    '- Paid actions show their price before they run. The weekly usage bar shows how much of this week is used, as a percentage.',
+    '- Never state how many dollars of usage a plan or the Free plan gives per week; describe it as a share of the week, or compared with Free.',
+    '- Free: free usage every week once your email is confirmed.',
+    `- Weekly usage on paid plans, compared with Free: ${paid}.`,
     '- The week resets 7 days after it started; unused weekly usage does not roll over.',
     `- Extra usage is used only after the week runs out; bought extra usage lasts ${EXTRA_USAGE_VALID_MONTHS} months.`,
   ].join('\n')
@@ -401,7 +405,7 @@ export function renderContentCosts(): string {
 /** The plans and extra-usage amounts Settings → Billing sells (ENG-1143), from the same constants. */
 export function renderPlanPrices(): string {
   const plans = BILLING_PLANS.map((p) =>
-    `- ${p.label}: ${usdShort(p.monthlyCents)} a month for ${usdShort(p.weeklyLimitCents)} of usage a week`)
+    `- ${p.label}: ${usdShort(p.monthlyCents)} a month, about ${usageTimesFree(p.plan)}× the usage of Free`)
   const amounts = EXTRA_USAGE_AMOUNTS_USD.map((a) => `$${a}`).join(', ')
   return plans.concat(
     `- Extra usage (people on a plan): ${amounts}. $1 buys $1 of usage, valid ${EXTRA_USAGE_VALID_MONTHS} months.`,
@@ -410,7 +414,7 @@ export function renderPlanPrices(): string {
 }
 
 export function renderNewAccountBalance(): string {
-  return `New accounts start with ${usd(DEFAULT_CREDIT_BALANCE)} of extra usage and ${usdShort(PLAN_WEEKLY_LIMIT_CENTS.free)} of free usage every week once the email is confirmed.`
+  return `New accounts start with ${usd(DEFAULT_CREDIT_BALANCE)} of extra usage and free usage every week once the email is confirmed.`
 }
 
 // ── Navigation ──────────────────────────────────────────────────────────────

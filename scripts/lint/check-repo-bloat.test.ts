@@ -87,4 +87,16 @@ describe('production trace bloat guard', () => {
     const root = makeRoot()
     expect(auditServerTraces(root, []).join('\n')).toContain('production trace is missing')
   })
+  it('fails when the logo route lost a file its storage client loads (ENG-1520)', () => {
+    const root = makeRoot()
+    traces(root, [])
+    const logo = join(root, '.next/server/app/api/internal/showcase-logo/route.js.nft.json')
+    mkdirSync(dirname(logo), { recursive: true })
+    const write = (files: string[]) => writeFileSync(logo, JSON.stringify({ files: files.map(path => relative(dirname(logo), join(root, path))) }))
+    const loads = { 'api/internal/showcase-logo': ['node_modules/debug/src/index.js'] }
+    write(['node_modules/debug/package.json'])
+    expect(auditServerTraces(root, [], loads)).toEqual(['api/internal/showcase-logo: missing file it loads: node_modules/debug/src/index.js'])
+    write(['node_modules/debug/package.json', 'node_modules/debug/src/index.js'])
+    expect(auditServerTraces(root, [], loads)).toEqual([])
+  })
 })

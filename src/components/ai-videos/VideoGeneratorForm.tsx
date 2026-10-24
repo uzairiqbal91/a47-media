@@ -25,11 +25,13 @@ import { ImageDropZone } from './video-form/ImageDropZone'
 import { GenjutsuStyleGrid } from './GenjutsuStyleGrid'
 import { GENJUTSU_RESTYLE_STYLES } from '@/lib/ai/genjutsu-restyle-styles'
 import {
-  GENJUTSU_CLIP_TOO_LONG_MESSAGE,
   genjutsuBillableSeconds,
   genjutsuClipTooLong,
+  genjutsuClipTooLongMessage,
   genjutsuCreditCost,
   genjutsuImageBounds,
+  genjutsuMaxSourceSeconds,
+  genjutsuRateCopy,
   genjutsuToolOf,
 } from '@/lib/ai/genjutsu-rules'
 import { ToggleSwitch } from './video-form/ToggleSwitch'
@@ -52,14 +54,11 @@ import { WanI2vInputSection, type WanInputUploads } from './video-form/WanI2vInp
 import { WanR2vInputSection } from './video-form/WanR2vInputSection'
 import { getWanR2vDurationBounds, parseWan27Media, type WanI2vMedia, type WanR2vMedia } from '@/lib/ai/wan-video-inputs'
 import { calculateSeedance25ReservationCredits, seedance25BillableResolution } from '@/lib/ai/seedance-2-5-pricing'
-import { formatUsageDollars, GENJUTSU_COST_USD_PER_SECOND, usageCents, VIDEO_ENHANCE_HOLD_CENTS } from '@/lib/usage/prices'
+import { formatUsageDollars, VIDEO_ENHANCE_HOLD_CENTS } from '@/lib/usage/prices'
 import { classifySeedance25InputTier } from '@/lib/ai/ai-video-providers'
 
 /** ENG-1142: Enhance holds a ceiling and keeps only its exact cost. */
 const ENHANCE_COST_LABEL = `up to ${formatUsageDollars(VIDEO_ENHANCE_HOLD_CENTS)}`
-const GENJUTSU_RATE_COPY = (['480p', '720p', '1080p'] as const)
-  .map(res => formatUsageDollars(usageCents(GENJUTSU_COST_USD_PER_SECOND[res])))
-  .join(', ')
 
 interface VideoGeneratorFormProps {
   /**
@@ -901,8 +900,8 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
         toast.error('The clip must be at least 4 seconds.')
         return
       }
-      if (genjutsuClipTooLong(duration)) {
-        toast.error(GENJUTSU_CLIP_TOO_LONG_MESSAGE)
+      if (genjutsuClipTooLong(selectedModelId, duration)) {
+        toast.error(genjutsuClipTooLongMessage(selectedModelId))
         return
       }
       const url = await uploadVideoViaSignedUrl(file)
@@ -1106,9 +1105,13 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
     }
 
     if (isGenjutsu) {
-      const billed = genjutsuVideoDurationSec == null ? null : genjutsuBillableSeconds(genjutsuVideoDurationSec)
+      const billed = genjutsuVideoDurationSec == null ? null : genjutsuBillableSeconds(selectedModelId, genjutsuVideoDurationSec)
       if (!genjutsuVideoUrl || billed == null) {
         toast.error('Add a clip of at least 4 seconds.')
+        return
+      }
+      if (genjutsuClipTooLong(selectedModelId, genjutsuVideoDurationSec ?? Number.NaN)) {
+        toast.error(genjutsuClipTooLongMessage(selectedModelId))
         return
       }
       if (genjutsuImageUrls.length < genjutsuPictures.min || genjutsuImageUrls.length > genjutsuPictures.max) {
@@ -1329,10 +1332,10 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
     ? seedanceReferenceVideoHoldSeconds(selectedModelId)
     : 0
   const genjutsuBilled = isGenjutsu && genjutsuVideoDurationSec != null
-    ? genjutsuBillableSeconds(genjutsuVideoDurationSec)
+    ? genjutsuBillableSeconds(selectedModelId, genjutsuVideoDurationSec)
     : null
   const perVideoCost = isGenjutsu
-    ? (genjutsuBilled == null ? 0 : genjutsuCreditCost(resolution, genjutsuBilled))
+    ? (genjutsuBilled == null ? 0 : genjutsuCreditCost(selectedModelId, resolution, genjutsuBilled))
     : seedance25Tier
     ? calculateSeedance25ReservationCredits(
       estimateDurationSec,
@@ -1856,7 +1859,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
                   isUploadingGenjutsuVideo && 'opacity-60 pointer-events-none',
                 )}>
                   {isUploadingGenjutsuVideo ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
-                  {isUploadingGenjutsuVideo ? 'Uploading…' : 'Drop a clip (MP4/MOV, 4–30s, under 50 MB)'}
+                  {isUploadingGenjutsuVideo ? 'Uploading…' : `Drop a clip (MP4/MOV, 4–${genjutsuMaxSourceSeconds(selectedModelId)}s, under 50 MB)`}
                   <input
                     type="file" accept="video/mp4,video/quicktime" className="hidden"
                     onChange={e => { const f = e.target.files?.[0]; if (f) void handleGenjutsuVideoUpload(f); e.target.value = '' }}
@@ -1865,8 +1868,8 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
               )}
               <p className="mt-1.5 text-[10px] text-muted-foreground/60 leading-snug">
                 {genjutsuTool === 'object-swap'
-                  ? 'The first frame should be at least about 640×640. A smaller frame is refunded if it is rejected. Clips over 30 seconds use the first 30.'
-                  : `Usage follows the clip: ${GENJUTSU_RATE_COPY} a second at 480p, 720p, and 1080p. Clips over 30 seconds use the first 30.`}
+                  ? `The first frame should be at least about 640×640. A smaller frame is refunded if it is rejected. Clips can be up to ${genjutsuMaxSourceSeconds(selectedModelId)} seconds.`
+                  : `Usage follows the clip: ${genjutsuRateCopy(selectedModelId)} a second at 480p, 720p, and 1080p. Clips can be up to ${genjutsuMaxSourceSeconds(selectedModelId)} seconds.`}
               </p>
             </div>
             <div>

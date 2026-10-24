@@ -9,13 +9,16 @@
 type Row = Record<string, unknown>
 
 interface Filter {
-  kind: 'eq' | 'in' | 'like' | 'is'
+  kind: 'eq' | 'in' | 'like' | 'is' | 'gte' | 'lt'
   column: string
   value: unknown
 }
 
 function matches(row: Row, filter: Filter): boolean {
-  const value = row[filter.column]
+  // `charge->>attempt`: a JSON field read as text, as PostgREST filters it.
+  const [column, field] = filter.column.split('->>')
+  const raw = row[column]
+  const value = field === undefined ? raw : (raw && typeof raw === 'object' ? String((raw as Row)[field] ?? '') : undefined)
   switch (filter.kind) {
     case 'eq': return value === filter.value
     case 'in': return (filter.value as unknown[]).includes(value)
@@ -24,6 +27,8 @@ function matches(row: Row, filter: Filter): boolean {
       const pattern = String(filter.value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/%/g, '.*')
       return new RegExp(`^${pattern}$`).test(String(value ?? ''))
     }
+    case 'gte': return String(value ?? '') >= String(filter.value ?? '')
+    case 'lt': return String(value ?? '') < String(filter.value ?? '')
   }
 }
 
@@ -103,6 +108,9 @@ class Query implements PromiseLike<{ data: unknown; error: unknown; count?: numb
   in(column: string, value: unknown[]) { this.filters.push({ kind: 'in', column, value }); return this }
   like(column: string, value: string) { this.filters.push({ kind: 'like', column, value }); return this }
   is(column: string, value: unknown) { this.filters.push({ kind: 'is', column, value }); return this }
+  gte(column: string, value: unknown) { this.filters.push({ kind: 'gte', column, value }); return this }
+  lt(column: string, value: unknown) { this.filters.push({ kind: 'lt', column, value }); return this }
+  order() { return this }
   contains() { return this }
   limit() { return this }
   range(from: number, to: number) { this.from = from; this.to = to; return this }
@@ -139,6 +147,7 @@ class Query implements PromiseLike<{ data: unknown; error: unknown; count?: numb
     const matched = rows.filter((row) => this.filters.every((filter) => matches(row, filter)))
     if (this.op === 'update') {
       for (const row of matched) Object.assign(row, this.payload)
+      if (this.single) return { data: matched[0] ?? null, error: null }
       return { data: matched, error: null }
     }
     const page = matched.slice(this.from, this.to + 1)

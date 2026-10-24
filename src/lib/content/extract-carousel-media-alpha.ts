@@ -1,9 +1,8 @@
 import sharp from 'sharp'
 
+import { carouselSlideCanvas, type CarouselSlideCanvas } from '@/lib/content/carousel-slide-canvas'
 import type { CarouselCleanPlateBox } from './create-carousel-clean-plate'
 
-const CANVAS_WIDTH = 1080
-const CANVAS_HEIGHT = 1350
 const LOW_DIFFERENCE = 10
 const HIGH_DIFFERENCE = 48
 const ACTIVE_ALPHA = 32
@@ -45,7 +44,8 @@ interface RawCrop {
   channels: number
 }
 
-function cropBounds(box: CarouselCleanPlateBox) {
+function cropBounds(box: CarouselCleanPlateBox, canvas: CarouselSlideCanvas) {
+  const { width: CANVAS_WIDTH, height: CANVAS_HEIGHT } = canvas
   const left = Math.max(0, Math.floor(box.x * CANVAS_WIDTH))
   const top = Math.max(0, Math.floor(box.y * CANVAS_HEIGHT))
   return {
@@ -57,9 +57,10 @@ function cropBounds(box: CarouselCleanPlateBox) {
 }
 
 async function rawCrop(source: Buffer, box: CarouselCleanPlateBox): Promise<RawCrop> {
-  const bounds = cropBounds(box)
+  const canvas = await carouselSlideCanvas(source)
+  const bounds = cropBounds(box, canvas)
   const result = await sharp(source)
-    .resize(CANVAS_WIDTH, CANVAS_HEIGHT, { fit: 'fill' })
+    .resize(canvas.width, canvas.height, { fit: 'fill' })
     .extract(bounds)
     .removeAlpha()
     .raw()

@@ -1,5 +1,6 @@
 /**
- * ENG-1170 (A0) — one search for recent VIDEOS about a topic, with their reach, on X and TikTok.
+ * ENG-1170 (A0) — one search for recent VIDEOS about a topic, with their reach, on X and TikTok (and
+ * YouTube when asked for, ENG-1617).
  *
  * Until now the app could read named accounts and single links, never search for video by topic.
  * The morning top-up (ENG-1172), the cleanest-copy search (ENG-1173) and chat reels (ENG-1182) all
@@ -26,13 +27,16 @@ import { fetchDatasetItems, isApifyConfigured, runActorBounded, type BoundedRunR
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 
 import { canonicalXStatusUrl, isXStatusUrl, xIdTime, xStatusId } from './x-video'
+import { searchYouTubeClips, type YouTubeClip } from './youtube-clips'
 import { TIKTOK_ACTOR, TIKTOK_RUN_MAX_CHARGE_USD, isTikTokPostUrl } from './social-post-media'
 
 export const X_SEARCH_ACTOR = 'apidojo/tweet-scraper'
 /** `reel_search` counts toward the $2 morning video cap; chat reels are charged to the client instead. */
 export type VideoSearchOperation = 'reel_search' | 'chat_reel_search' | 'styled_video_search'
-export const SEARCH_PLATFORMS = ['x', 'tiktok'] as const
-export type SearchPlatform = (typeof SEARCH_PLATFORMS)[number]
+/** ENG-1617 — YouTube's recent short clips too (`searchYouTubeClips`), searched only when a caller names it. */
+export type SearchPlatform = 'x' | 'tiktok' | 'youtube'
+/** The platforms searched when a caller names none. */
+export const SEARCH_PLATFORMS: readonly SearchPlatform[] = ['x', 'tiktok']
 
 const X_MAX_ITEMS = 20
 const X_MAX_CHARGE_USD = 0.05
@@ -94,7 +98,7 @@ export async function searchTopicVideos(params: SearchTopicVideosParams): Promis
   const since = new Date(now.getTime() - params.sinceHours * 3_600_000)
   const searches = await Promise.all(platforms.map((platform) => (platform === 'x'
     ? searchX(topic, since, params)
-    : searchTikTok(topic, since, params))))
+    : platform === 'youtube' ? searchYouTube(topic, since, params) : searchTikTok(topic, since, params))))
   return { videos: searches.flatMap((s) => s.videos), searches: searches.map((s) => s.summary) }
 }
 
@@ -202,6 +206,35 @@ export function parseTikTokSearchItem(raw: unknown): FoundVideo | null {
     width: num(row.videoMeta?.width),
     height: num(row.videoMeta?.height),
   }
+}
+
+/* ───────────────────────────── YouTube ───────────────────────────── */
+
+/**
+ * ENG-1617 (Andre, 23 Oct: YouTube as a morning source) — recent Shorts and short videos, as found
+ * videos. Only one short enough to download whole (a long one's moment is cut for a styled video only).
+ * YouTube's search names no follower count, likes or frame: those are unknown.
+ */
+async function searchYouTube(topic: string, since: Date, params: SearchTopicVideosParams): Promise<{ videos: FoundVideo[]; summary: PlatformSearch }> {
+  const hours = ((params.now ?? new Date()).getTime() - since.getTime()) / 3_600_000
+  let clips: YouTubeClip[]
+  try {
+    clips = await searchYouTubeClips({ topic, sinceHours: hours, sink: params.sink, operation: params.operation, now: params.now, runActor: params.runActor, readDataset: params.readDataset })
+  } catch (error) {
+    return { videos: [], summary: { platform: 'youtube', ok: false, found: 0, costUsd: null, runIds: [], error: (error as Error).message.slice(0, 200) } }
+  }
+  const videos = clips
+    .filter((c) => !c.long)
+    .map((c): FoundVideo => ({
+      platform: 'youtube', postUrl: c.postUrl, account: c.account, caption: c.caption, postedAt: c.postedAt,
+      views: c.views, likes: null, comments: null, followers: null, verified: false,
+      durationSeconds: c.durationSeconds, width: null, height: null,
+    }))
+    // YouTube often gives only the day (midnight): read as that day's end, or yesterday evening's Short
+    // would read as too old (review).
+    .filter((v) => postedSince(v.postedAt && Date.parse(v.postedAt) % 86_400_000 === 0 ? { ...v, postedAt: new Date(Date.parse(v.postedAt) + 86_399_000).toISOString() } : v, since))
+  // Its run's cost is on the ledger (`searchYouTubeClips` writes it); the run itself is not handed back.
+  return { videos, summary: { platform: 'youtube', ok: true, found: videos.length, costUsd: null, runIds: [] } }
 }
 
 /* ───────────────────────────── shared ───────────────────────────── */

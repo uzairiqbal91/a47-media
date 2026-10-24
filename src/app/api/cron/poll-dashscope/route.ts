@@ -10,6 +10,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
+import type { SupabaseClient } from '@supabase/supabase-js'
 import { createServiceClient } from '@/lib/supabase/server'
 import { pollWanJob, getDashScopeUserMessage } from '@/lib/ai/dashscope-video-provider'
 import { handleVideoCompletion } from '@/lib/storage/handle-video-completion'
@@ -19,6 +20,7 @@ import { attemptModerationFallback } from '@/lib/ai/moderation-fallback'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
 import { reconcileWan3Completion } from '@/lib/ai/wan3-reconcile'
 import { hasProviderProcessingPolls, hasUsageSettlementWork } from '@/lib/ai/video-generation-idle'
+import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 
 // Hard moderation/copyright codes: Gemini Omni is a STRICTER moderator, so escalating these wastes a
 // ~$1 paid call and only delays an owed refund. Refund immediately instead (#398 / KTD3).
@@ -180,6 +182,10 @@ export async function GET(request: NextRequest) {
   // provider attempt was claimed), not created_at — a moderation-fallback row re-routed to DashScope
   // keeps its old created_at (it ran on Seedance first), so a created_at-based cutoff would kill a
   // fresh HappyHorse render. Fall back to created_at for legacy rows with no processing_started_at.
+  //
+  // Only rows DashScope never gave a task id are failed here. A row with a task id is settled by
+  // DashScope's answer in the poll above, never by this timer: a long render may still finish, and
+  // refunding it would give away a video we pay for (ENG-1533).
   const thirtyMinAgo = new Date(Date.now() - 30 * 60 * 1000).toISOString()
   const { data: staleRows } = hasProcessing
     ? await client
@@ -187,21 +193,30 @@ export async function GET(request: NextRequest) {
       .select('id, publisher_id, credit_cost')
       .eq('provider', 'dashscope')
       .eq('status', 'processing')
+      .is('external_task_id', null)
       .or(`processing_started_at.lt.${thirtyMinAgo},and(processing_started_at.is.null,created_at.lt.${thirtyMinAgo})`)
     : { data: [] }
 
   if (staleRows && staleRows.length > 0) {
     console.log(`[poll-dashscope] Cleaning up ${staleRows.length} stale jobs`)
     for (const stale of staleRows) {
-      await client
+      // The task id can land between the read above and this write. Fail and refund
+      // only when it is still missing, and only once this write wins.
+      const { data: timedOut } = await client
         .from('ai_video_generations')
         .update({ status: 'failed', error_message: 'Generation timed out' })
         .eq('id', stale.id)
         .eq('status', 'processing')
+        .is('external_task_id', null)
+        .select('id')
+        .maybeSingle()
+      if (!timedOut) continue
       await refundVideoCredits(client, stale.id, stale.publisher_id, stale.credit_cost, 'generation timed out')
       failed++
     }
   }
+
+  const overdueAlerted = hasProcessing ? await alertOverdueDashScopeTasks(client) : 0
 
   // A process can stop after media completion but before usage settlement. Completed WAN 3.0
   // reference-video rows remain recoverable by task id until they reach a terminal status.
@@ -252,5 +267,54 @@ export async function GET(request: NextRequest) {
     failed,
     stillRunning,
     reconciled,
+    overdueAlerted,
   })
+}
+
+/** DashScope keeps a task id for 24 hours; a task still unsettled by then needs a person. */
+const DASHSCOPE_TASK_OVERDUE_MS = 24 * 60 * 60 * 1000
+const OVERDUE_ALERTED_KEY = 'dashscopeOverdueAlertedAt'
+
+/**
+ * ENG-1533 — a DashScope task that has not reached SUCCEEDED / FAILED / CANCELED within a day is
+ * escalated once to ops and keeps its charge: nothing here fails or refunds it.
+ */
+async function alertOverdueDashScopeTasks(client: SupabaseClient): Promise<number> {
+  const cutoff = new Date(Date.now() - DASHSCOPE_TASK_OVERDUE_MS).toISOString()
+  const { data: overdueRows } = await client
+    .from('ai_video_generations')
+    .select('id, publisher_id, model, external_task_id, credit_cost, options, processing_started_at, created_at')
+    .eq('provider', 'dashscope')
+    .eq('status', 'processing')
+    .not('external_task_id', 'is', null)
+    .is(`options->>${OVERDUE_ALERTED_KEY}`, null)
+    .or(`processing_started_at.lt.${cutoff},and(processing_started_at.is.null,created_at.lt.${cutoff})`)
+    .limit(25)
+
+  let alerted = 0
+  for (const row of overdueRows ?? []) {
+    const result = await reportOpsAlert(client, {
+      kind: 'dashscope_task_overdue',
+      dedupeKey: row.id,
+      message: `DashScope video ${row.id} (${row.model}) has had no final answer for over 24 hours. It is still charged (${row.credit_cost}¢). Check task ${row.external_task_id} and settle it by hand.`,
+      context: {
+        generationId: row.id,
+        publisherId: row.publisher_id,
+        taskId: row.external_task_id,
+        creditCost: row.credit_cost,
+        attemptStartedAt: row.processing_started_at ?? row.created_at,
+      },
+    })
+    if (result.outcome === 'dropped') continue
+    const options = row.options && typeof row.options === 'object' && !Array.isArray(row.options)
+      ? row.options as Record<string, unknown>
+      : {}
+    await client
+      .from('ai_video_generations')
+      .update({ options: { ...options, [OVERDUE_ALERTED_KEY]: new Date().toISOString() } })
+      .eq('id', row.id)
+      .eq('status', 'processing')
+    alerted++
+  }
+  return alerted
 }

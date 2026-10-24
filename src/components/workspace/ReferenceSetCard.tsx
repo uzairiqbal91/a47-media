@@ -55,7 +55,8 @@ const ORIGIN_LABEL = {
   upload: 'uploaded set',
   instagram_post: 'Instagram post',
   instagram_carousel: 'Instagram carousel',
-} as const
+  generated: 'generated set',
+} as const satisfies Record<ReferenceSet['origin'], string>
 
 /** The roles nobody holds among the slides that count (switched on, picture usable). */
 export function missingSetRoles(set: ReferenceSet, tilesById: ReadonlyMap<string, ReferenceSetTile>): ReferenceSetItemRole[] {

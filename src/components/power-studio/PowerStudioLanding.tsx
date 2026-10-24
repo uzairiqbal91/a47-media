@@ -360,8 +360,8 @@ export function PowerStudioLanding({
             error={error}
           />
         ) : (
-          <div className="flex w-full max-w-6xl flex-col gap-12">
-            <div className="flex flex-col gap-8">
+          <div className="flex w-full max-w-6xl flex-col gap-7">
+            <div className="flex flex-col gap-7">
               <div>
                 <p className="type-eyebrow text-stage-accent">Power Studio</p>
                 <h1 className="type-heading-md mt-2 text-stage-foreground">
@@ -382,7 +382,7 @@ export function PowerStudioLanding({
                           className="absolute inset-0 h-full w-full object-cover"
                         />
                       </div>
-                      <div className="flex flex-1 flex-col gap-2 p-4">
+                      <div className="flex min-h-[164px] flex-1 flex-col gap-2 p-4">
                         <h2 className="type-title-lg text-stage-foreground">{template.title}</h2>
                         <p className="type-body-sm text-stage-muted">{template.line}</p>
                         <button
@@ -415,7 +415,7 @@ export function PowerStudioLanding({
                   </p>
                 </div>
               ) : error ? (
-                <p className="mt-3 text-sm text-destructive">{error}</p>
+                <p className="mt-3 text-sm text-stage-destructive">{error}</p>
               ) : null}
               {projects !== null && projectCount === 0 ? (
                 <p className="type-body-sm mt-3 text-stage-muted">Nothing started yet. Templates stay up above.</p>
@@ -429,7 +429,7 @@ export function PowerStudioLanding({
                   .
                 </p>
               ) : null}
-              <ul className="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
+              <ul className="mt-6 grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 lg:grid-cols-4">
                 <li>
                   <button
                     type="button"
