@@ -552,10 +552,17 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
             permanentUrl = await downloadAndReupload(tempUrl, storagePath, serviceClient, STORAGE_BUCKET)
           }
 
-          await serviceClient
+          const { data: completedRow, error: completeError } = await serviceClient
             .from('ai_image_generations')
             .update({ status: 'completed', image_url: permanentUrl, storage_path: storagePath })
             .eq('id', row.id)
+            .in('status', ['pending', 'processing'])
+            .select('id')
+            .maybeSingle()
+          if (completeError) throw new Error(`Failed to save the picture: ${completeError.message}`)
+          if (!completedRow) {
+            return { id: row.id, status: 'cancelled' as const }
+          }
 
           // Never throws; a failed settle keeps the hold and raises a staff alert.
           if (settlesExactCost && measured) {
@@ -589,10 +596,15 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
           const errorMessage = err instanceof Error ? err.message : 'Unknown error'
           console.error(`[AI Images] Generation failed for ${row.id}:`, errorMessage)
 
-          await serviceClient
+          const { data: failedRow, error: failedError } = await serviceClient
             .from('ai_image_generations')
             .update({ status: 'failed', error_message: errorMessage })
             .eq('id', row.id)
+            .in('status', ['pending', 'processing'])
+            .select('id')
+            .maybeSingle()
+          if (failedError) console.error(`[AI Images] failed to mark ${row.id} failed:`, failedError.message)
+          if (!failedRow) return { id: row.id, status: 'cancelled' as const }
 
           failedCount++
           return { id: row.id, status: 'failed' as const, error_message: errorMessage }

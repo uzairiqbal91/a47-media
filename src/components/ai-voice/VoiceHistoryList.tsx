@@ -110,6 +110,7 @@ export function VoiceHistoryList({ active = true, generations, voices, onDelete,
               </p>
             )}
             {g.status === 'failed' && <p className="mt-1 text-xs text-destructive">{g.error_message ?? 'Voice generation failed. Please try again.'}{refundLine ? ` ${refundLine}` : ''}</p>}
+            {g.status === 'cancelled' && <p className="mt-1 text-xs text-muted-foreground">Cancelled.{g.credits_refunded && g.credits_charged > 0 ? ` ${formatUsageDollars(g.credits_charged)} returned.` : ''}</p>}
             {isGenerating && (
               <div
                 className="mt-3 flex h-10 items-center gap-3 rounded-full bg-muted px-4"

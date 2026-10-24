@@ -18,7 +18,7 @@ import { SupabaseClient } from '@supabase/supabase-js'
 import { seedance2OptionsFromStored, submitSeedanceJob, submitSeedance2Job, submitSeedance25DraftFinal, withSeedanceRuntimeOptions, type Seedance2Reference, type SeedanceOptions } from '@/lib/ai/ai-video-providers'
 import { withConstraintTail } from '@/lib/ai/seedance-prompt-kit'
 import { contentBlockedMessage, isModelReadyForSubmission, isSeedance2, isValidModelId, AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
-import { submitWanJob, buildWanInput, buildWanOptions } from '@/lib/ai/dashscope-video-provider'
+import { submitWanJob, storeWanTaskUnlessCancelled, buildWanInput, buildWanOptions } from '@/lib/ai/dashscope-video-provider'
 import type { WanModel } from '@/lib/ai/dashscope-video-provider'
 import { submitKlingJob, classifyKlingFailure, klingSubmitOptionsFromStored, type KlingModelId } from '@/lib/ai/kling-video-provider'
 import { FalKlingApiError, falKlingEndpointFromStored, getKlingTransport, submitFalKlingJob, type FalKlingEndpointId } from '@/lib/ai/fal-kling-video-provider'
@@ -612,10 +612,11 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
         const wanInput = buildWanInput(wanModel, row.prompt, negPrompt, opts)
 
         const taskId = await submitWanJob(wanModel, wanInput, wanOpts)
-        await client
-          .from('ai_video_generations')
-          .update({ external_task_id: taskId })
-          .eq('id', row.id)
+        const stored = await storeWanTaskUnlessCancelled(client, row.id, taskId, 'processing')
+        if (stored === 'missed') {
+          result.skipped++
+          continue
+        }
 
         remaining.set('dashscope', (remaining.get('dashscope') ?? 1) - 1)
         dashscopeSubmitted++
@@ -626,11 +627,13 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
         const is429 = message.includes('429') || message.includes('Throttling')
 
         if (is429) {
-          // Rate limited — reset to pending for next drain cycle
+          // Rate limited. Reset only the row this drain claimed, never a cancel.
           await client
             .from('ai_video_generations')
-            .update({ status: 'pending' })
+            .update({ status: 'pending', processing_started_at: null })
             .eq('id', row.id)
+            .eq('status', 'processing')
+            .is('external_task_id', null)
           result.skipped++
           console.warn(`[drain] DashScope 429 for job ${row.id}, deferring to next cycle`)
           continue
@@ -645,12 +648,20 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
           continue
         }
 
-        await client
+        const { data: failed } = await client
           .from('ai_video_generations')
           .update({ status: 'failed', error_message: `Queue submission failed: ${message.slice(0, 200)}` })
           .eq('id', row.id)
-        await refundVideoCredits(client, row.id, row.publisher_id, row.credit_cost, 'queue submission failed')
-        result.failed++
+          .eq('status', 'processing')
+          .is('external_task_id', null)
+          .select('id')
+          .maybeSingle()
+        if (failed) {
+          await refundVideoCredits(client, row.id, row.publisher_id, row.credit_cost, 'queue submission failed')
+          result.failed++
+        } else {
+          result.skipped++
+        }
         console.error(`[drain] Failed DashScope job ${row.id}:`, message)
       }
     } else if (rowProvider === 'higgsfield' && isSeedance2(row.model)) {
