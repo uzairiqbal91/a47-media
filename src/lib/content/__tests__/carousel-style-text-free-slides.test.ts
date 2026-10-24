@@ -158,29 +158,29 @@ describe('textFreeReferenceSlidePositions', () => {
 describe('textFreeSlidesNote', () => {
   it('says exactly what the ticket asked for, for one slide', () => {
     expect(textFreeSlidesNote([{ position: 2 }])).toBe(
-      'Slide 2 of this style carries no text — the matching output slide will be picture-only.',
+      'Slide 2 of this style carries no text, so the matching output slide will be picture-only.',
     )
     expect(textFreeSlidesNote([{ position: 2, tile: 2 }])).toBe(
-      'Slide 2 of this style carries no text — the matching output slide will be picture-only.',
+      'Slide 2 of this style carries no text, so the matching output slide will be picture-only.',
     )
   })
 
   it('reads naturally for several, and says nothing for none', () => {
     expect(textFreeSlidesNote([{ position: 2 }, { position: 4 }])).toBe(
-      'Slides 2 and 4 of this style carry no text — the matching output slides will be picture-only.',
+      'Slides 2 and 4 of this style carry no text, so the matching output slides will be picture-only.',
     )
     expect(textFreeSlidesNote([{ position: 2 }, { position: 3 }, { position: 4 }])).toBe(
-      'Slides 2, 3 and 4 of this style carry no text — the matching output slides will be picture-only.',
+      'Slides 2, 3 and 4 of this style carry no text, so the matching output slides will be picture-only.',
     )
     expect(textFreeSlidesNote([])).toBeNull()
   })
 
   it('names BOTH the picture the operator sees and the output slide it costs when a switched-off picture shifts the numbering', () => {
     expect(textFreeSlidesNote([{ position: 2, tile: 3 }])).toBe(
-      'Picture 3 of this style carries no text — output slide 2 will be picture-only.',
+      'Picture 3 of this style carries no text, so output slide 2 will be picture-only.',
     )
     expect(textFreeSlidesNote([{ position: 2, tile: 3 }, { position: 4, tile: 5 }])).toBe(
-      'Pictures 3 and 5 of this style carry no text — output slides 2 and 4 will be picture-only.',
+      'Pictures 3 and 5 of this style carry no text, so output slides 2 and 4 will be picture-only.',
     )
   })
 })

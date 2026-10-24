@@ -87,16 +87,16 @@ export function textFreeSlidesNote(slides: readonly TextFreeSlideRef[]): string 
   if (!shifted) {
     const numbers = slides.map((slide) => slide.position)
     if (numbers.length === 1) {
-      return `Slide ${numbers[0]} of this style carries no text — the matching output slide will be picture-only.`
+      return `Slide ${numbers[0]} of this style carries no text, so the matching output slide will be picture-only.`
     }
-    return `Slides ${joinNumbers(numbers)} of this style carry no text — the matching output slides will be picture-only.`
+    return `Slides ${joinNumbers(numbers)} of this style carry no text, so the matching output slides will be picture-only.`
   }
   const pictures = slides.map((slide) => slide.tile ?? slide.position)
   const outputs = slides.map((slide) => slide.position)
   if (slides.length === 1) {
-    return `Picture ${pictures[0]} of this style carries no text — output slide ${outputs[0]} will be picture-only.`
+    return `Picture ${pictures[0]} of this style carries no text, so output slide ${outputs[0]} will be picture-only.`
   }
-  return `Pictures ${joinNumbers(pictures)} of this style carry no text — output slides ${joinNumbers(outputs)} will be picture-only.`
+  return `Pictures ${joinNumbers(pictures)} of this style carry no text, so output slides ${joinNumbers(outputs)} will be picture-only.`
 }
 
 function joinNumbers(numbers: readonly number[]): string {

@@ -6,8 +6,8 @@ import { WriterConstraintsCard } from '@/components/clients/WriterConstraintsCar
 import { RulesReviewNotice } from '@/components/clients/RulesReviewNotice'
 import { WorkspaceBrandGuideline } from '@/components/workspace/WorkspaceBrandGuideline'
 import { BrandSources } from '@/components/workspace/BrandSources'
-import { VideoStylesSection } from './VideoStylesSection'
 import type { StyleSetGeneratorAccess } from './style-sets/GeneratorTiles'
+import { StylesBoard } from './style-sets/StylesBoard'
 import { WatermarkSection } from '@/components/workspace/brand/WatermarkSection'
 import { BrandVoiceSection } from '@/components/workspace/brand/BrandVoiceSection'
 import { BrandClaimsSection } from '@/components/workspace/brand/BrandClaimsSection'
@@ -81,12 +81,8 @@ export function BrandScreen({ screen, data, canEdit, currentUserDisplayName, rev
               Brand Setup
             </Link>
           </Button>
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-            <h1 className="font-display text-3xl font-semibold text-foreground">{meta.title}</h1>
-            <div className="ml-auto">
-              <UsedByChips section={screen} />
-            </div>
-          </div>
+          {/* ENG-1544 round 3 (Fish, 24 Oct): no "Used by" chips here; the in-use cards say it. */}
+          <h1 className="font-display text-3xl font-semibold text-foreground">{meta.title}</h1>
         </div>
       ) : (
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -280,14 +276,7 @@ function IdentityScreen({ data, canEdit }: { data: BrandBookData; canEdit: boole
  * still the fallback when a video style cannot be drawn.
  */
 function StylesScreen({ data, canEdit, generator }: { data: BrandBookData; canEdit: boolean; generator: StyleSetGeneratorAccess | null }) {
-  // ENG-1544 round 2 (Fish's pick C, 23 Oct): Carousels left, Video right, equal columns, the same
-  // tile height in both so the rows line up.
-  return (
-    <div className="grid w-full max-w-[1064px] gap-6 lg:grid-cols-2" data-testid="styles-columns">
-      {/* The carousel styles gallery; the sources and pictures they are learned from open from it. */}
-      <BrandSources workspaceId={data.workspaceId} canEdit={canEdit} view="styles" generator={generator} layout="column" />
-      {/* ENG-1273 — the looks of every new video: morning and chat reels, video carousels, slideshows. */}
-      <VideoStylesSection workspaceId={data.workspaceId} canEdit={canEdit} layout="column" />
-    </div>
-  )
+  // ENG-1544 round 3 (Fish's pick B, 24 Oct): "In use now" on top, the library below with a
+  // Carousels | Video switch.
+  return <StylesBoard workspaceId={data.workspaceId} canEdit={canEdit} generator={generator} />
 }

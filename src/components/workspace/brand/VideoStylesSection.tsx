@@ -13,7 +13,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Film, Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
+import { createPortal } from 'react-dom'
 import { BrandTile, TileAction } from './BrandTile'
+import { InUseCard, type StylesBoardHooks } from './style-sets/InUseCard'
 
 type Format = 'carousel' | 'reel'
 interface PresetCard { id: string; name: string; format: Format; styleId: string | null; isDefault: boolean; subtitles: boolean; preview: string | null }
@@ -35,11 +37,13 @@ const PRESET_LINES: Record<string, string> = {
   a47_reel: 'The story photo on top, the clip below, a serif headline between.',
 }
 
-export function VideoStylesSection({ workspaceId, canEdit, layout = 'tile' }: {
+export function VideoStylesSection({ workspaceId, canEdit, layout = 'tile', board }: {
   workspaceId: string
   canEdit: boolean
-  /** ENG-1544 round 2 — `column`: the Video column of the two-column Styles screen (Fish's pick C). */
-  layout?: 'tile' | 'column'
+  /** ENG-1544 round 3 — `board`: the Video half of the Styles board (Fish's pick B, 24 Oct). */
+  layout?: 'tile' | 'board'
+  /** With `layout="board"`: where the two in-use cards, the header action and the count go. */
+  board?: StylesBoardHooks
 }) {
   const [styles, setStyles] = useState<Styles | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -51,6 +55,15 @@ export function VideoStylesSection({ workspaceId, canEdit, layout = 'tile' }: {
   const [learnOpen, setLearnOpen] = useState(false)
   const [linkFormat, setLinkFormat] = useState<Format>('carousel')
   const [linksText, setLinksText] = useState('')
+  // ENG-1544 round 3 — on the Styles board the learn panel opens beside the section that asked:
+  // Reels (Video tab) or Video carousels (Carousels tab).
+  const [learnTarget, setLearnTarget] = useState<Format>('reel')
+  function toggleLearn(target: Format) {
+    if (learnOpen && learnTarget === target) { setLearnOpen(false); return }
+    setLearnTarget(target)
+    setLinkFormat(target)
+    setLearnOpen(true)
+  }
   // ENG-1544 — the style set generator's Reel choice lands here with `#learn-reels` until the reel
   // generator exists (Phase 3): open Learn a look on example reels straight away.
   useEffect(() => {
@@ -143,7 +156,7 @@ export function VideoStylesSection({ workspaceId, canEdit, layout = 'tile' }: {
     }
   }
 
-  // ENG-1544 round 2 — the look each kind of video uses now, as one tile per kind.
+  // ENG-1544 — the look each kind of video uses now.
   const inUse = (format: Format) => {
     if (!styles) return null
     const current = styles.defaults[format]
@@ -152,63 +165,102 @@ export function VideoStylesSection({ workspaceId, canEdit, layout = 'tile' }: {
       ?? null
   }
 
+  // ENG-1544 round 3 — the counts for the tab labels and section heads: the looks this person sees.
+  const lookCount = (format: Format) => styles
+    ? styles.presets.filter((p) => p.format === format && (canEdit || p.isDefault || (styles.defaults[format].house && styles.defaults[format].name === p.name))).length + styles.saved.filter((s) => s.format === format && (canEdit || s.isDefault)).length
+    : null
+  const reelCount = lookCount('reel')
+  const videoCarouselCount = lookCount('carousel')
+  const onBoardCount = board?.onCount
+  useEffect(() => {
+    if (layout !== 'board' || reelCount === null || videoCarouselCount === null) return
+    onBoardCount?.('reels', reelCount)
+    onBoardCount?.('videoCarousels', videoCarouselCount)
+  }, [layout, reelCount, videoCarouselCount, onBoardCount])
+
+  function videoInUseCard(format: Format) {
+    if (!styles) return null
+    const card = inUse(format)
+    const current = styles.defaults[format]
+    const subtitles = card ? (card.subtitles ? ' · subtitles on' : ' · subtitles off') : ''
+    return (
+      <InUseCard
+        kind={format === 'reel' ? 'Reels' : 'Video carousels'}
+        name={current.name}
+        meta={`${current.house ? 'House look' : 'Your look'}${subtitles}`}
+        image={card?.preview ?? null}
+        imageAlt={`${current.name}, drawn in your brand`}
+        shape={format === 'reel' ? 'reel' : 'carousel'}
+        onChange={canEdit && board ? () => board.onChange(format === 'reel' ? 'video' : 'carousels') : undefined}
+        testId={format === 'reel' ? 'in-use-reel-card' : 'in-use-video-carousel-card'}
+      />
+    )
+  }
+
   return (
-    <BrandTile
-      title={layout === 'column' ? 'Video' : 'Video styles'}
-      icon={layout === 'column' ? <Film className="h-[18px] w-[18px]" /> : undefined}
-      testId="video-styles-tile"
-      note={layout === 'column'
-        ? 'Reels, and carousels that carry clips, made in the look marked In use.'
-        : <>Every new video is made in the style marked In use: morning and chat reels, video carousels and photo slideshows. Asking for another look in chat (&ldquo;in my Evolving style&rdquo;) uses it once.</>}
-      action={canEdit && (layout !== 'column' || learnOpen) ? <TileAction onClick={() => setLearnOpen((v) => !v)}>{learnOpen ? 'Close' : 'Learn a look'}</TileAction> : undefined}
-    >
-      {layout === 'column' && styles && (
-        <div className="flex flex-wrap gap-3" data-testid="video-in-use">
-          {(['reel', 'carousel'] as const).map((format) => {
-            const card = inUse(format)
-            const current = styles.defaults[format]
-            const reel = format === 'reel'
-            return (
-              <div key={format} className={`flex flex-col gap-2 ${reel ? 'w-[111px]' : 'w-[148px]'}`}>
-                <span className={`relative block h-[197px] ${reel ? 'w-[111px]' : 'w-[148px]'} overflow-hidden rounded-md border-2 border-primary bg-muted`}>
-                  {card?.preview ? (
-                    // eslint-disable-next-line @next/next/no-img-element -- a data URL drawn by the server
-                    <img src={card.preview} alt={`${current.name}, drawn in your brand`} className="h-full w-full object-cover" />
-                  ) : (
-                    <span className="flex h-full w-full items-end justify-center bg-foreground/90 p-2 text-center font-sans text-xs text-background/80" aria-hidden="true">{current.name}</span>
-                  )}
-                  <span className="absolute left-2 top-2 rounded-full bg-primary px-2 py-0.5 font-sans text-xs font-semibold text-primary-foreground">In use</span>
-                </span>
-                <span className="font-sans text-sm font-semibold text-foreground">{current.name}</span>
-                <span className="font-sans text-xs text-muted-foreground">{FORMAT_COPY[format].title} · {current.house ? 'house look' : 'your look'}</span>
-              </div>
-            )
-          })}
+    <>
+    {layout === 'board' && board && styles && board.slots.reel && createPortal(videoInUseCard('reel'), board.slots.reel)}
+    {layout === 'board' && board && styles && board.slots.videoCarousel && createPortal(videoInUseCard('carousel'), board.slots.videoCarousel)}
+    {layout === 'board' && board?.active && canEdit && board.slots.actions && createPortal(
+      <button
+        type="button"
+        onClick={() => toggleLearn('reel')}
+        aria-expanded={learnOpen && learnTarget === 'reel'}
+        className="inline-flex h-10 items-center gap-1.5 rounded-md bg-primary px-4 font-sans text-sm font-semibold text-primary-foreground hover:bg-primary/90"
+        data-testid="video-learn-action"
+      >
+        {learnOpen && learnTarget === 'reel' ? 'Close' : '+ Learn a look'}
+      </button>,
+      board.slots.actions,
+    )}
+    {layout === 'board' && board && styles && board.slots.videoCarouselLibrary && createPortal(
+      <section className="flex flex-col gap-3 border-t border-border pt-6" aria-labelledby="styles-video-carousels" data-testid="video-carousel-library">
+        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+          <h3 id="styles-video-carousels" className="font-sans text-base font-semibold text-foreground">
+            Video carousels {videoCarouselCount !== null && <span className="font-medium text-muted-foreground">{videoCarouselCount}</span>}
+          </h3>
+          <span className="font-sans text-sm text-muted-foreground">{FORMAT_COPY.carousel.line}</span>
+          <span className="flex-1" />
           {canEdit && (
-            <button
-              type="button"
-              onClick={() => setLearnOpen(true)}
-              className="flex h-[197px] w-[148px] flex-col items-center justify-center gap-1.5 rounded-md border border-dashed border-border p-3 text-center font-sans text-foreground hover:border-foreground/40"
-              data-testid="video-learn-tile"
-            >
-              <span className="text-2xl leading-none text-primary" aria-hidden="true">+</span>
-              <span className="text-sm font-semibold">Learn a look</span>
-              <span className="text-xs text-muted-foreground">From 2 to 6 reels you like</span>
-            </button>
+            <TileAction onClick={() => toggleLearn('carousel')} aria-expanded={learnOpen && learnTarget === 'carousel'} data-testid="video-carousel-learn-action">
+              {learnOpen && learnTarget === 'carousel' ? 'Close' : '+ Learn a look'}
+            </TileAction>
           )}
         </div>
+        {canEdit && learnOpen && learnTarget === 'carousel' && learnPanel()}
+        {formatRows(['carousel'], false)}
+      </section>,
+      board.slots.videoCarouselLibrary,
+    )}
+    <BrandTile
+      title="Video styles"
+      bare={layout === 'board'}
+      testId="video-styles-tile"
+      note={<>Every new video is made in the style marked In use: morning and chat reels, video carousels and photo slideshows. Asking for another look in chat (&ldquo;in my Evolving style&rdquo;) uses it once.</>}
+      action={canEdit ? <TileAction onClick={() => setLearnOpen((v) => !v)}>{learnOpen ? 'Close' : 'Learn a look'}</TileAction> : undefined}
+    >
+      {canEdit && learnOpen && (layout !== 'board' || learnTarget === 'reel') && learnPanel()}
+      {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+      {!styles && !error && (
+        <p className="flex items-center gap-2 text-sm text-muted-foreground">
+          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Drawing your video styles…
+        </p>
       )}
-      {canEdit && learnOpen && (
+      {/* On the board the Video tab is reels only; video carousels live in the Carousels tab. */}
+      {styles && (layout === 'board' ? formatRows(['reel'], false) : formatRows())}
+    </BrandTile>
+    </>
+  )
+
+  function learnPanel() {
+    return (
       <div className="space-y-3 rounded-md border border-dashed border-border p-3" data-testid="learn-a-look">
-      {canEdit && (
         <label className="flex w-fit cursor-pointer items-center gap-2 rounded border border-dashed border-foreground/30 px-3 py-2 text-sm hover:border-foreground">
           {learning === 'picture' ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Film className="h-4 w-4 text-muted-foreground" aria-hidden="true" />}
           <span>{learning === 'picture' ? 'Reading your picture…' : learning === 'links' ? 'Reading your example links…' : 'Learn a look from a picture (4:5 page or 9:16 reel)'}</span>
           <input type="file" accept="image/png,image/jpeg,image/webp" className="sr-only" disabled={learning !== null}
             onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void learnFromPicture(f) }} />
         </label>
-      )}
-      {canEdit && (
         <div className="space-y-2">
           <button type="button" className="text-sm underline underline-offset-2" onClick={() => setLinksOpen((v) => !v)}>
             {linksOpen ? 'Close' : 'Or learn a look from example posts (2 to 6 links)'}
@@ -230,33 +282,13 @@ export function VideoStylesSection({ workspaceId, canEdit, layout = 'tile' }: {
             </div>
           )}
         </div>
-      )}
       </div>
-      )}
-      {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
-      {!styles && !error && (
-        <p className="flex items-center gap-2 text-sm text-muted-foreground">
-          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Drawing your video styles…
-        </p>
-      )}
-      {styles && layout === 'column' && (
-        <details className="group border-t border-border pt-3" data-testid="video-all-looks">
-          <summary className="cursor-pointer list-none font-sans text-sm font-semibold text-foreground">
-            <span className="group-open:hidden">All video looks ›</span>
-            <span className="hidden group-open:inline">All video looks ˅</span>
-          </summary>
-          <div className="mt-3 space-y-3">
-            {formatRows()}
-          </div>
-        </details>
-      )}
-      {styles && layout !== 'column' && formatRows()}
-    </BrandTile>
-  )
+    )
+  }
 
-  function formatRows() {
+  function formatRows(formats: readonly Format[] = ['reel', 'carousel'], showTitle = true) {
     if (!styles) return null
-    return (['reel', 'carousel'] as const).map((format) => {
+    return formats.map((format) => {
         const current = styles.defaults[format]
         // ENG-1332 — a client sees the look in use for each kind, not every option.
         const presets = styles.presets.filter((p) => p.format === format && (canEdit || p.isDefault || (current.house && current.name === p.name)))
@@ -264,7 +296,7 @@ export function VideoStylesSection({ workspaceId, canEdit, layout = 'tile' }: {
         return (
           <div key={format} className="space-y-2 border-t border-border pt-3 first:border-t-0 first:pt-0">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <p className="text-sm font-semibold text-foreground">{FORMAT_COPY[format].title} <span className="font-normal text-muted-foreground">· {FORMAT_COPY[format].line}</span></p>
+              {showTitle && <p className="text-sm font-semibold text-foreground">{FORMAT_COPY[format].title} <span className="font-normal text-muted-foreground">· {FORMAT_COPY[format].line}</span></p>}
               <p className="text-xs text-muted-foreground">
                 New {format === 'reel' ? 'reels' : 'carousels'} use <span className="font-semibold text-foreground">{current.name}</span>
                 {current.house ? ' (the house look, until you pick one)' : ''}
@@ -276,7 +308,9 @@ export function VideoStylesSection({ workspaceId, canEdit, layout = 'tile' }: {
                 )}
               </p>
             </div>
-            <div className={`grid grid-cols-2 gap-3 ${format === 'reel' ? 'sm:grid-cols-4' : 'sm:grid-cols-3'}`}>
+            <div className={layout === 'board'
+              ? `grid gap-3 ${format === 'reel' ? 'grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 xl:grid-cols-8' : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6'}`
+              : `grid grid-cols-2 gap-3 ${format === 'reel' ? 'sm:grid-cols-4' : 'sm:grid-cols-3'}`}>
               {presets.map((p) => (
                 <StyleCard
                   key={p.id}

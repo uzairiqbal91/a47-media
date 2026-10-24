@@ -11,11 +11,11 @@ export function BrandTile({
   className,
   children,
   testId,
-  icon,
+  bare = false,
 }: {
   title: string
-  /** ENG-1544 — a 40 px ink square with a glyph before the title: the Styles columns use it. */
-  icon?: React.ReactNode
+  /** ENG-1544 round 3 — no card and no title row: the Styles board draws the frame and the header. */
+  bare?: boolean
   /** One short line under the title: where this came from, or what reads it. */
   note?: React.ReactNode
   /** One control on the right of the title row, usually a text button. */
@@ -24,15 +24,19 @@ export function BrandTile({
   children: React.ReactNode
   testId?: string
 }) {
+  if (bare) {
+    return (
+      <div className={cn('flex min-w-0 flex-col gap-4', className)} data-testid={testId} aria-label={title}>
+        {children}
+      </div>
+    )
+  }
   return (
     <section className={cn('flex min-w-0 flex-col gap-3 rounded-lg border border-border bg-card p-4 lg:p-5', className)} data-testid={testId} aria-label={title}>
       <div className="flex items-start justify-between gap-3">
-        <div className={cn('min-w-0', icon ? 'flex items-center gap-3' : 'space-y-0.5')}>
-          {icon && <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-foreground text-background" aria-hidden="true">{icon}</span>}
-          <div className="min-w-0 space-y-0.5">
-            <h2 className="font-display text-lg font-semibold text-foreground">{title}</h2>
-            {note && <p className={cn('font-sans text-muted-foreground', icon ? 'text-sm' : 'text-xs')}>{note}</p>}
-          </div>
+        <div className="min-w-0 space-y-0.5">
+          <h2 className="font-display text-lg font-semibold text-foreground">{title}</h2>
+          {note && <p className="font-sans text-xs text-muted-foreground">{note}</p>}
         </div>
         {action && <div className="shrink-0">{action}</div>}
       </div>

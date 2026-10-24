@@ -18,8 +18,13 @@ import {
 } from '@/lib/content/carousel-style-text-free-slides'
 import { BrandFonts } from './BrandFonts'
 import { BrandTile, TileAction } from './brand/BrandTile'
+import { createPortal } from 'react-dom'
+import Link from 'next/link'
 import { NewStyleSetTile, RunningRoundTile, type StyleSetGeneratorAccess } from './brand/style-sets/GeneratorTiles'
+import { InUseCard, type StylesBoardHooks } from './brand/style-sets/InUseCard'
+import { styleSetGeneratorHref } from '@/lib/brand/style-set-generator'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import type { BrandColorOverrides } from '@/lib/brand/brand-color-overrides'
 
 /**
@@ -141,7 +146,7 @@ interface VisualIdentity {
 const SOURCES = [
   { id: 'instagram' as const, label: 'Instagram', Icon: Instagram, placeholder: '@handle or instagram.com/handle' },
   // ENG-787 — one post (a photo or a carousel) becomes a set and the chosen style at once.
-  { id: 'instagram_post' as const, label: 'Post link', Icon: Link2, placeholder: 'instagram.com/p/… — one photo or carousel post' },
+  { id: 'instagram_post' as const, label: 'Post link', Icon: Link2, placeholder: 'instagram.com/p/…, one photo or carousel post' },
 ]
 
 const STALE_RUN_AFTER_MS = 6 * 60 * 1000
@@ -168,14 +173,14 @@ function runLabel(r: IngestRun, now = Date.now()): { text: string; tone: 'busy' 
       {
         if (r.source_type === 'instagram_post') {
           const saved = (r.image_mirrored_count ?? 0) + (r.image_reused_count ?? 0)
-          return { text: `instagram post ${r.source_ref} — ${saved} slide${saved === 1 ? '' : 's'} saved`, tone: 'ok' }
+          return { text: `instagram post ${r.source_ref}: ${saved} slide${saved === 1 ? '' : 's'} saved`, tone: 'ok' }
         }
         if (r.source_type === 'website') {
           const count = r.item_count ?? 0
           return {
             text: count > 0
-              ? `website "${r.source_ref}" — ${count} colour${count === 1 ? '' : 's'} found`
-              : `website "${r.source_ref}" — no static colour signal found`,
+              ? `website "${r.source_ref}": ${count} colour${count === 1 ? '' : 's'} found`
+              : `website "${r.source_ref}": no static colour signal found`,
             tone: count > 0 ? 'ok' : 'bad',
           }
         }
@@ -183,22 +188,22 @@ function runLabel(r: IngestRun, now = Date.now()): { text: string; tone: 'busy' 
         return {
           text:
             savedImages > 0
-              ? `${r.source_type} "${r.source_ref}" — ${savedImages} image${savedImages === 1 ? '' : 's'} saved`
-              : `${r.source_type} "${r.source_ref}" — ${r.item_count ?? 0} result${r.item_count === 1 ? '' : 's'}`,
+              ? `${r.source_type} "${r.source_ref}": ${savedImages} image${savedImages === 1 ? '' : 's'} saved`
+              : `${r.source_type} "${r.source_ref}": ${r.item_count ?? 0} result${r.item_count === 1 ? '' : 's'}`,
           tone: 'ok',
         }
       }
     case 'partial':
       return {
         text:
-          `${r.source_type} "${r.source_ref}" — saved available images` +
+          `${r.source_type} "${r.source_ref}": saved available images` +
           `${r.image_skipped_count ? `, ${r.image_skipped_count} failed` : ''}` +
           `${r.image_truncated_count ? `, ${r.image_truncated_count} older slides omitted` : ''}`,
         tone: 'bad',
       }
     case 'failed':
       return {
-        text: `${r.source_type === 'instagram_post' ? 'instagram post' : r.source_type} "${r.source_ref}" — ${
+        text: `${r.source_type === 'instagram_post' ? 'instagram post' : r.source_type} "${r.source_ref}": ${
           r.source_type === 'website'
             ? 'could not read its public HTML and stylesheets'
             : r.failure_reason === 'not_a_photo_post'
@@ -207,14 +212,14 @@ function runLabel(r: IngestRun, now = Date.now()): { text: string; tone: 'busy' 
             ? r.source_type === 'youtube'
               // A /channel/UC… URL frequently returns nothing from the scraper even for a public
               // channel; the youtube.com/@handle form is reliable (verified). Guide them there.
-              ? 'nothing readable — try the youtube.com/@handle URL instead of /channel/UC…'
+              ? 'nothing readable. Try the youtube.com/@handle URL instead of /channel/UC…'
               : 'that account is private or unreadable'
             : 'could not read that source'
         }`,
         tone: 'bad',
       }
     default:
-      return { text: `${r.source_type} "${r.source_ref}" — ${r.status}`, tone: 'busy' }
+      return { text: `${r.source_type} "${r.source_ref}": ${r.status}`, tone: 'busy' }
   }
 }
 
@@ -260,14 +265,17 @@ export function BrandSources({
   stylesHref,
   generator = null,
   layout = 'tile',
+  board,
 }: {
   workspaceId: string
   canEdit?: boolean
   view?: BrandSourcesView
   /** ENG-1544 — the style set generator's tiles on the Styles gallery (staff, flag on). */
   generator?: StyleSetGeneratorAccess | null
-  /** ENG-1544 round 2 — `column`: the Carousels column of the two-column Styles screen (Fish's pick C). */
-  layout?: 'tile' | 'column'
+  /** ENG-1544 round 3 — `board`: the Carousels half of the Styles board (Fish's pick B, 24 Oct). */
+  layout?: 'tile' | 'board'
+  /** With `layout="board"`: where the in-use card, the header actions and the count go. */
+  board?: StylesBoardHooks
   /** Colours set by hand before ENG-1332. They still apply; the Colours tile says so. */
   colorOverrides?: BrandColorOverrides | null
   /** Where sources are managed, for the Identity view's link. */
@@ -300,7 +308,7 @@ export function BrandSources({
   // ENG-1332 — the reference library panel, and the carousel style opened from the gallery.
   const [libraryOpen, setLibraryOpen] = useState(false)
   const [openSetId, setOpenSetId] = useState<string | null>(null)
-  // A link ending in #sources (Identity's "Sources ›") opens the library straight away.
+  // A link ending in #sources (Identity's "References ›") opens the library straight away.
   useEffect(() => {
     if (view === 'styles' && canEdit && typeof window !== 'undefined' && window.location.hash === '#sources') setLibraryOpen(true)
   }, [view, canEdit])
@@ -317,6 +325,8 @@ export function BrandSources({
     status: 'analysing' | 'ready' | 'failed'
     message: string
   } | null>(null)
+  // The set the style reading above belongs to, so an open set shows only its own reading.
+  const [analysedSetId, setAnalysedSetId] = useState<string | null>(null)
   // U6: per-tile management. `confirmingDeleteId` arms the inline delete confirm (auto-disarmed
   // after a few seconds); `busyIds` holds tiles with an in-flight toggle/delete.
   const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(null)
@@ -445,13 +455,14 @@ export function BrandSources({
           const missing = Array.isArray(data.missingRoles) ? (data.missingRoles as string[]) : []
           toast.success(
             data.reused
-              ? `That post is already the set "${set.name}" — selected as your style again, nothing new was pulled`
+              ? `That post is already the set "${set.name}". It is your style again and nothing new was pulled.`
               : `${slides} slide${slides === 1 ? '' : 's'} saved${fromVideo > 0 ? `, ${fromVideo} from ${fromVideo === 1 ? 'a video cover' : 'video covers'}` : ''}. Selected as your style.`
-                + (missing.length > 0 ? ` No ${missing.map((role) => (role === 'cover' ? 'Cover' : 'Ending')).join(' or ')} yet — pick one on the set card.` : ''),
+                + (missing.length > 0 ? ` No ${missing.map((role) => (role === 'cover' ? 'Cover' : 'Ending')).join(' or ')} yet. Pick one on the set card.` : ''),
           )
         }
         setSourceRef('')
         await refresh()
+        setAnalysedSetId(null)
         setStyleAnalysisState({ status: 'analysing', message: 'Analysing words, layout, fonts, and image positions…' })
         try {
           const analysisRes = await fetch(`/api/w/${workspaceId}/brand-kit/style-analysis`, { method: 'POST' })
@@ -460,7 +471,7 @@ export function BrandSources({
             setStyleAnalysisState({ status: 'ready', message: 'Style ready for AI generation. Editable layout analysis failed; raw generation is unaffected.' })
           } else {
             setIdentity((current) => ({ ...(current ?? {}), carousel_style_profile: analysisData.profile }))
-            setStyleAnalysisState({ status: 'ready', message: 'Style ready — layout analysed.' })
+            setStyleAnalysisState({ status: 'ready', message: 'Style ready. Layout analysed.' })
           }
         } catch {
           setStyleAnalysisState({ status: 'ready', message: 'Style ready for AI generation. Editable layout analysis could not start.' })
@@ -468,9 +479,9 @@ export function BrandSources({
         return
       }
       if (data.alreadyRunning) {
-        toast('A scrape is already running for this client — give it a minute.')
+        toast('A scrape is already running for this client. Give it a minute.')
       } else {
-        toast.success('Scrape started — pulling in their imagery. This can take a minute or two.')
+        toast.success('Scrape started. Pulling in their imagery. This can take a minute or two.')
       }
       setSourceRef('')
       // Show the run immediately even if the first assets refresh races a replica, then explicitly
@@ -556,7 +567,7 @@ export function BrandSources({
       for (const file of files) {
         try {
           if (await isHeicFile(file)) {
-            toast.error(`${file.name}: HEIC isn't supported — export it as JPEG or PNG first.`)
+            toast.error(`${file.name}: HEIC isn't supported. Export it as JPEG or PNG first.`)
             continue
           }
           const blob = await compressToJpeg(file, { cropAspect: null, maxEdge: 1536 })
@@ -577,7 +588,7 @@ export function BrandSources({
       if (ok > 0) {
         toast.success(
           setId
-            ? `Uploaded ${ok} slide${ok === 1 ? '' : 's'} into the set "${setName}" — rename it, drag to reorder, and pick a Cover and Ending`
+            ? `Uploaded ${ok} slide${ok === 1 ? '' : 's'} into the set "${setName}". Rename it, drag to reorder, and pick a Cover and Ending`
             : `Uploaded ${ok} reference${ok === 1 ? '' : 's'}`,
         )
         refresh()
@@ -644,7 +655,7 @@ export function BrandSources({
         return
       }
       setReferenceSets((prev) => prev.filter((candidate) => candidate.id !== set.id))
-      toast.success(`Deleted the set "${set.name}" — its pictures stay`)
+      toast.success(`Deleted the set "${set.name}". Its pictures stay.`)
       await refresh()
     } catch {
       toast.error('Could not delete the set')
@@ -671,7 +682,7 @@ export function BrandSources({
       replaceSet(data.set)
       const restored = data.restored_asset_ids?.length ?? 0
       toast.success(
-        `"${data.set.name}" is now a set — rename it, drag to reorder, pick a Cover and Ending`
+        `"${data.set.name}" is now a set. Rename it, drag to reorder, pick a Cover and Ending`
           + (restored > 0 ? `. ${restored} slide${restored === 1 ? '' : 's'} the grader had switched off ${restored === 1 ? 'is' : 'are'} back on` : ''),
       )
       await refresh()
@@ -703,7 +714,7 @@ export function BrandSources({
       const restored = data.set.items.filter((item) => item.restoredFromGrader).length
       toast.success(
         `Made the set "${data.set.name}" from ${ids.length} picture${ids.length === 1 ? '' : 's'}`
-          + (restored > 0 ? ` — ${restored} the grader had switched off ${restored === 1 ? 'is' : 'are'} back on` : ''),
+          + (restored > 0 ? `. ${restored} the grader had switched off ${restored === 1 ? 'is' : 'are'} back on` : ''),
       )
       await refresh()
     } catch {
@@ -727,7 +738,7 @@ export function BrandSources({
     setUploadingLogo(true)
     try {
       if (await isHeicFile(file)) {
-        toast.error("HEIC isn't supported — use a transparent PNG, WebP, or a JPEG.")
+        toast.error("HEIC isn't supported. Use a transparent PNG, WebP, or a JPEG.")
         return
       }
       const form = new FormData()
@@ -817,10 +828,10 @@ export function BrandSources({
         next
           ? 'Reference enabled for future AI image generation'
           : droppedRoles.length > 0
-            ? `Reference off — its ${droppedRoles.map((role) => role.label).join(' and ')} style role was removed`
+            ? `Reference off. Its ${droppedRoles.map((role) => role.label).join(' and ')} style role was removed`
             : leftSelection
-              ? 'Reference off — it was part of your selected style, which is now partial'
-              : 'Reference off — future generations will skip it',
+              ? 'Reference off. It was part of your selected style, which is now partial'
+              : 'Reference off. Future generations will skip it',
       )
     } catch {
       setAssets((prev) => prev.map((a) => (a.id === asset.id ? { ...a, usable: !next } : a)))
@@ -861,6 +872,7 @@ export function BrandSources({
       return
     }
     setSelectingStyleKey(key)
+    setAnalysedSetId(setId ?? null)
     setStyleAnalysisState({ status: 'analysing', message: 'Analysing words, layout, fonts, and image positions…' })
     try {
       const res = await fetch(`/api/w/${workspaceId}/brand-kit/assets`, {
@@ -925,14 +937,14 @@ export function BrandSources({
         ) ?? 0
         setStyleAnalysisState({
           status: 'ready',
-          message: `Style ready — ${componentCount} visual component${componentCount === 1 ? '' : 's'} detected.`,
+          message: `Style ready: ${componentCount} visual component${componentCount === 1 ? '' : 's'} detected.`,
         })
         // A picture the background scorer switched off between the check and the save was left out
         // by the server (ENG-705); the selection stored is shorter than the one asked for.
         const leftOut = Array.isArray(data.switched_off_asset_ids) ? (data.switched_off_asset_ids as string[]).length : 0
         toast.success(
           successMessage(data.style_reference_slide_count, data.style_reference_complete, data)
-            + (leftOut > 0 ? ` — ${leftOut} picture${leftOut === 1 ? ' was' : 's were'} just switched off for AI and left out` : ''),
+            + (leftOut > 0 ? `. ${leftOut} picture${leftOut === 1 ? ' was' : 's were'} just switched off for AI and left out` : ''),
         )
       } catch {
         setStyleAnalysisState({
@@ -965,8 +977,8 @@ export function BrandSources({
         const middle = roles.filter((role) => role.slide_class === 'content').length
         const parts = [cover ? 'a Cover' : null, `${middle} middle slide${middle === 1 ? '' : 's'}`, ending ? 'an Ending' : null].filter(Boolean)
         const missing = [!cover ? 'Cover' : null, !ending ? 'Ending' : null].filter(Boolean)
-        return `Style selected — "${set.name}", ${storedSlideCount} slide${storedSlideCount === 1 ? '' : 's'}: ${parts.join(', ')}`
-          + (missing.length > 0 ? `. No ${missing.join(' or ')} — a brand-safe fallback will be used` : '')
+        return `Style selected: "${set.name}", ${storedSlideCount} slide${storedSlideCount === 1 ? '' : 's'} (${parts.join(', ')})`
+          + (missing.length > 0 ? `. No ${missing.join(' or ')}, so a brand-safe fallback is used` : '')
       },
     })
   }
@@ -997,7 +1009,7 @@ export function BrandSources({
           }))
           .filter((group) => group.slides.length > 0),
       )
-      toast.success('Reference deleted — past posts are unaffected')
+      toast.success('Reference deleted. Past posts are unaffected.')
     } catch {
       toast.error('Could not delete the reference')
     } finally {
@@ -1213,7 +1225,7 @@ export function BrandSources({
         {canEdit && confirmingDeleteId === asset.id && (
           <div className="absolute inset-0 bg-black/80 flex flex-col items-center justify-center gap-1.5 p-2 text-center">
             <p className="text-[10px] text-white leading-tight">
-              Delete? Can&apos;t be undone — past posts keep their images.
+              Delete? Can&apos;t be undone. Past posts keep their images.
             </p>
             <div className="flex gap-1.5">
               <button
@@ -1336,9 +1348,9 @@ export function BrandSources({
             <p className="font-sans text-xs text-foreground">
               {nothing
                 ? 'Nothing to clear: every picture here is in a set, is the logo, or came from an Instagram account.'
-                : `Delete ${confirmCounts?.removed ?? 0} old loose picture${confirmCounts?.removed === 1 ? '' : 's'}? Your sets, logo and Instagram accounts stay. This cannot be undone — past posts keep their images.`}
+                : `Delete ${confirmCounts?.removed ?? 0} old loose picture${confirmCounts?.removed === 1 ? '' : 's'}? Your sets, logo and Instagram accounts stay. This cannot be undone. Past posts keep their images.`}
               {!nothing && confirmCounts?.inStyle
-                ? ` ${confirmCounts.inStyle} of them ${confirmCounts.inStyle === 1 ? 'is' : 'are'} in your chosen style, so the chosen style will be cleared — pick a set as the style afterwards.`
+                ? ` ${confirmCounts.inStyle} of them ${confirmCounts.inStyle === 1 ? 'is' : 'are'} in your chosen style, so the chosen style will be cleared. Pick a set as the style afterwards.`
                 : ''}
             </p>
             <div className="flex gap-2">
@@ -1447,7 +1459,7 @@ export function BrandSources({
               {group.kind === 'uploads'
                 ? `${confirmCounts?.removed ?? 0} uploaded reference${confirmCounts?.removed === 1 ? '' : 's'}`
                 : `${group.label} and the ${confirmCounts?.removed ?? 0} image${confirmCounts?.removed === 1 ? '' : 's'} it brought in`}
-              ? This cannot be undone — past posts keep their images.
+              ? This cannot be undone. Past posts keep their images.
               {confirmCounts?.kept
                 ? ` ${confirmCounts.kept} image${confirmCounts.kept === 1 ? '' : 's'} shared with another source will stay.`
                 : ''}
@@ -1548,6 +1560,14 @@ export function BrandSources({
 
   const active = SOURCES.find((s) => s.id === sourceType) ?? SOURCES[0]
 
+  // ENG-1544 round 3 — the tab label's count: the styles this person sees in the gallery.
+  const boardCount = referenceSets.filter((set) => canEdit || isSelectedSet(set)).length
+    + (identity?.style_reference_kind !== 'reference_set' && (identity?.style_reference_asset_ids?.length ?? 0) > 0 ? 1 : 0)
+  const onBoardCount = board?.onCount
+  useEffect(() => {
+    if (layout === 'board' && loaded) onBoardCount?.('imageCarousels', boardCount)
+  }, [layout, loaded, boardCount, onBoardCount])
+
   if (view === 'identity' && !loaded) {
     return (
       <div className="flex items-center gap-2 rounded-lg border border-border bg-card p-4 font-sans text-sm text-muted-foreground" role="status">
@@ -1629,7 +1649,7 @@ export function BrandSources({
           className="lg:col-span-2"
           testId="look-words-tile"
           note="Read from their sources. The chat assistant and article pictures follow it."
-          action={stylesHref ? <a href={stylesHref} className="font-sans text-[13px] font-semibold text-primary hover:underline">Sources ›</a> : undefined}
+          action={stylesHref ? <a href={stylesHref} className="font-sans text-[13px] font-semibold text-primary hover:underline">References ›</a> : undefined}
         >
           {words.length > 0 ? (
             <dl className="grid gap-x-6 gap-y-2 sm:grid-cols-2">
@@ -1641,7 +1661,7 @@ export function BrandSources({
               ))}
             </dl>
           ) : (
-            <p className="font-sans text-sm text-muted-foreground">Nothing read yet. Add their Instagram or website in Styles, under Sources.</p>
+            <p className="font-sans text-sm text-muted-foreground">Nothing read yet. Add their Instagram or website in Styles, under References.</p>
           )}
         </BrandTile>
       </div>
@@ -1660,20 +1680,45 @@ export function BrandSources({
     return first ? setTilesById.get(first.assetId)?.url ?? null : null
   }
 
+  // ENG-1544 round 3 — the "In use now" card for carousels: the set in use, the picked pictures,
+  // or the house layout when nothing is picked.
+  function carouselInUseCard() {
+    const selected = referenceSets.find((set) => isSelectedSet(set)) ?? null
+    const change = canEdit && board ? () => board.onChange('carousels') : undefined
+    if (selected) {
+      const slides = selected.items.filter((item) => item.enabled).length
+      return <InUseCard kind="Image carousels" name={selected.name} meta={`${slides} slide${slides === 1 ? '' : 's'}`} image={setThumb(selected)} imageAlt={`${selected.name}, cover`} shape="carousel" onChange={change} testId="in-use-carousel-card" />
+    }
+    if (looseStyleIds.length > 0) {
+      return <InUseCard kind="Image carousels" name="Picked pictures" meta={`${looseStyleIds.length} slide${looseStyleIds.length === 1 ? '' : 's'}`} image={setTilesById.get(looseStyleIds[0])?.url ?? null} shape="carousel" onChange={change} testId="in-use-carousel-card" />
+    }
+    return <InUseCard kind="Image carousels" name="House layout" meta="No style picked: carousels use the house layout in the brand's colours." image={null} shape="carousel" onChange={change} changeLabel="Pick one" testId="in-use-carousel-card" />
+  }
+
   return (
     <>
+      {layout === 'board' && board && loaded && board.slots.carousel && createPortal(carouselInUseCard(), board.slots.carousel)}
+      {layout === 'board' && board?.active && canEdit && board.slots.actions && createPortal(
+        <>
+          <TileAction onClick={() => setLibraryOpen(true)}>References</TileAction>
+          {generator && (
+            <Link href={styleSetGeneratorHref(workspaceId)} className="inline-flex h-10 items-center gap-1.5 rounded-md bg-primary px-4 font-sans text-sm font-semibold text-primary-foreground no-underline hover:bg-primary/90" data-testid="style-set-new">
+              + New style set
+            </Link>
+          )}
+        </>,
+        board.slots.actions,
+      )}
       <BrandTile
-        title={layout === 'column' ? 'Carousels' : 'Carousel styles'}
-        icon={layout === 'column' ? <LayoutGrid className="h-[18px] w-[18px]" /> : undefined}
+        title="Carousel styles"
+        bare={layout === 'board'}
         testId="carousel-styles-tile"
         note={!loaded
           ? 'Loading the styles…'
-          : layout === 'column'
-          ? 'Slides for Instagram carousels and graphics, made in the style marked In use.'
           : looseStyleIds.length > 0 || referenceSets.some((set) => isSelectedSet(set)) || (canEdit && referenceSets.length > 0)
           ? 'New carousels and graphics are made in the style marked In use.'
           : 'No styles yet: carousels use the house layout in the brand\'s colours.'}
-        action={canEdit ? <TileAction onClick={() => setLibraryOpen(true)}>Sources &amp; pictures</TileAction> : undefined}
+        action={canEdit ? <TileAction onClick={() => setLibraryOpen(true)}>References</TileAction> : undefined}
       >
         {styleAnalysisState && (
           <div
@@ -1691,12 +1736,12 @@ export function BrandSources({
             <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Loading the styles…
           </p>
         ) : (
-        <div className={layout === 'column' ? 'grid grid-cols-3 gap-3' : 'grid grid-cols-2 gap-3 sm:grid-cols-4'} data-testid="carousel-styles-gallery">
+        <div className={layout === 'board' ? 'grid grid-cols-2 gap-x-3 gap-y-5 sm:grid-cols-4 lg:grid-cols-6 xl:grid-cols-7' : 'grid grid-cols-2 gap-3 sm:grid-cols-4'} data-testid="carousel-styles-gallery">
           {/* ENG-1544 — a round in progress sits first, so leaving the wizard page is safe. */}
           {canEdit && generator && <RunningRoundTile workspaceId={workspaceId} access={generator} />}
           {looseStyleIds.length > 0 && (
             <div className="flex min-w-0 flex-col gap-1.5" data-testid="style-thumb-loose">
-              <div className={`relative ${layout === 'column' ? 'aspect-[3/4] border-2 border-primary' : 'aspect-[4/5] border border-border outline outline-2 outline-offset-1 outline-primary'} overflow-hidden rounded-md bg-muted`}>
+              <div className={`relative ${layout === 'board' ? 'aspect-[3/4] border-2 border-primary' : 'aspect-[4/5] border border-border outline outline-2 outline-offset-1 outline-primary'} overflow-hidden rounded-md bg-muted`}>
                 {setTilesById.get(looseStyleIds[0])?.url && (
                   // eslint-disable-next-line @next/next/no-img-element
                   <img src={setTilesById.get(looseStyleIds[0])!.url} alt="" className="h-full w-full object-cover" />
@@ -1731,7 +1776,7 @@ export function BrandSources({
                 data-testid={`style-thumb-${set.id}`}
                 className="flex min-w-0 flex-col gap-1.5 text-left"
               >
-                <span className={`relative block w-full overflow-hidden rounded-md bg-muted ${layout === 'column' ? `aspect-[3/4] ${inUse ? 'border-2 border-primary' : 'border border-border'}` : `aspect-[4/5] border border-border ${inUse ? 'outline outline-2 outline-offset-1 outline-primary' : ''}`} ${open ? 'ring-2 ring-foreground/40' : ''}`}>
+                <span className={`relative block w-full overflow-hidden rounded-md bg-muted ${layout === 'board' ? `aspect-[3/4] ${inUse ? 'border-2 border-primary' : 'border border-border'}` : `aspect-[4/5] border border-border ${inUse ? 'outline outline-2 outline-offset-1 outline-primary' : ''}`} ${open ? 'ring-2 ring-foreground/40' : ''}`}>
                   {thumb && (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img src={thumb} alt="" loading="lazy" className="h-full w-full object-cover" />
@@ -1739,54 +1784,85 @@ export function BrandSources({
                   {inUse && <span className="absolute left-1.5 top-1.5 rounded-full bg-primary px-2 py-0.5 font-sans text-[10px] font-semibold text-primary-foreground">In use</span>}
                 </span>
                 <span className="truncate font-sans text-[13px] font-medium text-foreground">{set.name}</span>
-                <span className="font-sans text-[11px] text-muted-foreground">{set.items.filter((item) => item.enabled).length} slides</span>
+                <span className="font-sans text-[11px] text-muted-foreground">{set.items.filter((item) => item.enabled).length} slide{set.items.filter((item) => item.enabled).length === 1 ? '' : 's'}</span>
               </button>
             )
           })}
-          {canEdit && generator && <NewStyleSetTile workspaceId={workspaceId} />}
-          {/* With the generator on, a set from loose pictures is made inside Sources & pictures ("Select pictures to make a set"). */}
+          {/* On the board the "+ New style set" button sits in the library header instead. */}
+          {canEdit && generator && layout !== 'board' && <NewStyleSetTile workspaceId={workspaceId} />}
+          {/* With the generator on, a set from loose pictures is made inside References ("Select pictures to make a set"). */}
           {canEdit && !generator && (
             <button
               type="button"
               onClick={() => { setLibraryOpen(true); setSelectMode(true); setSelectedIds(new Set()) }}
-              className={`flex ${layout === 'column' ? 'aspect-[3/4]' : 'aspect-[4/5]'} items-center justify-center rounded-md border border-dashed border-border p-3 text-center font-sans text-xs text-muted-foreground hover:border-foreground/40 hover:text-foreground`}
+              className={`flex ${layout === 'board' ? 'aspect-[3/4]' : 'aspect-[4/5]'} items-center justify-center rounded-md border border-dashed border-border p-3 text-center font-sans text-xs text-muted-foreground hover:border-foreground/40 hover:text-foreground`}
             >
               + New style from pictures
             </button>
           )}
         </div>
         )}
-        {openSet && (
-          <div className="space-y-2 border-t border-border pt-3" data-testid="open-style">
-            <div className="flex items-center justify-between">
-              <p className="font-sans text-xs text-muted-foreground">Order is the slide order. Pick a Cover and an Ending, switch slides off, or use it.</p>
-              <TileAction onClick={() => setOpenSetId(null)}>Close</TileAction>
-            </div>
-            <ReferenceSetCard
-              key={openSet.id}
-              set={openSet}
-              tilesById={setTilesById}
-              otherSets={referenceSets.filter((other) => other.id !== openSet.id).map((other) => ({ id: other.id, name: other.name }))}
-              selected={isSelectedSet(openSet)}
-              selecting={selectingStyleKey !== null}
-              selectingThis={selectingStyleKey === `set:${openSet.id}`}
-              busy={busySetIds.has(openSet.id)}
-              note={isSelectedSet(openSet) ? textFreeNote : null}
-              onUseStyle={() => void selectSetStyle(openSet)}
-              onRename={(name) => void editSet(openSet.id, { action: 'rename', name }, () => toast.success(`Renamed to "${name}"`))}
-              onReorder={(assetIds) => void editSet(openSet.id, { action: 'reorder', asset_ids: assetIds })}
-              onSetRole={(assetId, role: ReferenceSetItemRole | null) => void editSet(openSet.id, { action: 'set_role', asset_id: assetId, role })}
-              onSetEnabled={(assetId, enabled) => void editSet(openSet.id, { action: 'set_enabled', asset_id: assetId, enabled }, (data) => {
-                const dropped = data.dropped_role as string | null | undefined
-                if (!enabled) toast.success(dropped ? `Slide off — its ${dropped === 'cover' ? 'Cover' : 'Ending'} role was removed` : 'Slide off — it is left out of the style')
-              })}
-              onRemoveItem={(assetId) => void editSet(openSet.id, { action: 'remove_item', asset_id: assetId }, () => toast.success('Slide taken out of the set — the picture stays'))}
-              onMoveItem={(assetId, toSetId) => void editSet(openSet.id, { action: 'move_item', asset_id: assetId, to_set_id: toSetId })}
-              onDelete={() => { setOpenSetId(null); void deleteSet(openSet) }}
-              canEdit={canEdit}
-            />
-          </div>
-        )}
+        {/* ENG-1544 round 3 (Fish, 24 Oct): a set opens in a modal straight away, laid out like
+            Save style set. Below the gallery it opened rows down, out of sight on a brand with 21
+            sets, so a click seemed to do nothing; a side panel read as oddly placed. */}
+        <Dialog open={openSet !== null} onOpenChange={(open) => { if (!open) setOpenSetId(null) }}>
+          <DialogContent
+            className="theme-creator theme-a47 max-h-[90vh] overflow-y-auto sm:max-w-[760px]"
+            data-testid="open-style"
+            // Escape in the rename box cancels the rename, not the whole set.
+            onEscapeKeyDown={(event) => { if (event.target instanceof HTMLInputElement) event.preventDefault() }}
+          >
+            {openSet && (
+              <ReferenceSetCard
+                key={openSet.id}
+                set={openSet}
+                tilesById={setTilesById}
+                otherSets={referenceSets.filter((other) => other.id !== openSet.id).map((other) => ({ id: other.id, name: other.name }))}
+                selected={isSelectedSet(openSet)}
+                selecting={selectingStyleKey !== null}
+                selectingThis={selectingStyleKey === `set:${openSet.id}`}
+                busy={busySetIds.has(openSet.id)}
+                note={isSelectedSet(openSet) ? textFreeNote : null}
+                onUseStyle={() => void selectSetStyle(openSet)}
+                onRename={(name) => void editSet(openSet.id, { action: 'rename', name }, () => toast.success(`Renamed to "${name}"`))}
+                onReorder={(assetIds) => void editSet(openSet.id, { action: 'reorder', asset_ids: assetIds })}
+                onSetRole={(assetId, role: ReferenceSetItemRole | null) => void editSet(openSet.id, { action: 'set_role', asset_id: assetId, role })}
+                onSetEnabled={(assetId, enabled) => void editSet(openSet.id, { action: 'set_enabled', asset_id: assetId, enabled }, (data) => {
+                  const dropped = data.dropped_role as string | null | undefined
+                  if (!enabled) toast.success(dropped ? `Slide off. Its ${dropped === 'cover' ? 'Cover' : 'Ending'} role was removed` : 'Slide off. It is left out of the style.')
+                })}
+                onRemoveItem={(assetId) => void editSet(openSet.id, { action: 'remove_item', asset_id: assetId }, () => toast.success('Slide taken out of the set. The picture stays.'))}
+                onMoveItem={(assetId, toSetId) => void editSet(openSet.id, { action: 'move_item', asset_id: assetId, to_set_id: toSetId })}
+                onDelete={() => { setOpenSetId(null); void deleteSet(openSet) }}
+                canEdit={canEdit}
+                layout="dialog"
+                renderTitle={(name) => <DialogTitle className="min-w-0 leading-tight">{name}</DialogTitle>}
+                status={(
+                  <>
+                    <DialogDescription className="font-sans text-sm text-foreground">
+                      {isSelectedSet(openSet)
+                        ? 'In use: new carousels and graphics are made in this style.'
+                        : 'Use this style to make new carousels and graphics in it.'}
+                    </DialogDescription>
+                    {/* After "Use this style" the reading of the style shows here, where the click was. */}
+                    {styleAnalysisState && analysedSetId === openSet.id && (
+                      <div
+                        role="status"
+                        className={`flex items-center gap-2 rounded-md border px-3 py-2 font-sans text-xs ${
+                          styleAnalysisState.status === 'failed' ? 'border-destructive/30 text-destructive' : 'border-border text-muted-foreground'
+                        }`}
+                      >
+                        {styleAnalysisState.status === 'analysing' && <Loader2 className="h-3 w-3 animate-spin" />}
+                        {styleAnalysisState.message}
+                      </div>
+                    )}
+                  </>
+                )}
+                onClose={() => setOpenSetId(null)}
+              />
+            )}
+          </DialogContent>
+        </Dialog>
         {/* The chosen style's note stays in view while another style is open. */}
         {(!openSet || !isSelectedSet(openSet)) && textFreeNote && (
           <p role="note" className="rounded-md border border-amber-500/40 bg-amber-500/5 px-3 py-2 font-sans text-xs text-foreground">
@@ -1799,7 +1875,7 @@ export function BrandSources({
       <Sheet open={libraryOpen} onOpenChange={(open) => { setLibraryOpen(open); if (!open) { setSelectMode(false); setSelectedIds(new Set()) } }}>
         <SheetContent side="right" className="w-full overflow-y-auto sm:max-w-3xl">
           <SheetHeader>
-            <SheetTitle>Sources &amp; pictures</SheetTitle>
+            <SheetTitle>References</SheetTitle>
             <SheetDescription>
               The pictures styles are learned from. Adding a source also updates the brand&apos;s colours and look.
             </SheetDescription>
