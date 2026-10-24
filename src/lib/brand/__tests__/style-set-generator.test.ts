@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { failedSetLine, isChargeUnderReview, isRoundWorking, isStyleSetGeneratorEnabled, styleRoundEtaLabel, styleRoundUsageLabel, styleRoundsLeftLabel, styleSetGeneratorHref, styleSetProviderKind } from '../style-set-generator'
+import { failedSetLine, isChargeUnderReview, isRoundWorking, isStyleSetGeneratorEnabled, slideWordWarning, styleRoundEtaLabel, styleRoundUsageLabel, styleRoundsLeftLabel, styleSetGeneratorHref, styleSetProviderKind } from '../style-set-generator'
 
 describe('style set generator flag and copy', () => {
   it('is on in development and off elsewhere unless set', () => {
@@ -47,5 +47,12 @@ describe('round and set states the screens read', () => {
     // A hold not yet settled is refused by the engine's retry too.
     expect(isChargeUnderReview({ chargeStatus: 'held' })).toBe(true)
     expect(isChargeUnderReview({ chargeStatus: 'refunded' })).toBe(false)
+  })
+
+  it('warns under a slide whose words failed the check: the extra words, or the spelling', () => {
+    expect(slideWordWarning({ checks: { words: 'pass', unplanned: [] } })).toBeNull()
+    expect(slideWordWarning({ checks: null })).toBeNull()
+    expect(slideWordWarning({ checks: { words: 'flagged', unplanned: ['rest of world'] } })).toBe('Words we didn’t plan: rest of world')
+    expect(slideWordWarning({ checks: { words: 'flagged', unplanned: [] } })).toMatch(/spelling/)
   })
 })

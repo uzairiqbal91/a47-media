@@ -60,9 +60,14 @@ export interface StyleRoundSlide {
   checks?: { words: 'pass' | 'flagged' | 'unread'; unplanned: string[] } | null
 }
 
-/** The words a slide carries that were not planned, for a warning under it. */
-export function unplannedWords(slide: Pick<StyleRoundSlide, 'checks'>): string[] {
-  return slide.checks?.words === 'flagged' ? slide.checks.unplanned.filter((word) => word.trim()) : []
+/**
+ * The warning under a slide whose word check failed: the extra words when the check found some,
+ * else a misspelt or missing planned word (staging round 2 painted "TYPIGALLY" with no extra word).
+ */
+export function slideWordWarning(slide: Pick<StyleRoundSlide, 'checks'>): string | null {
+  if (slide.checks?.words !== 'flagged') return null
+  const extra = slide.checks.unplanned.filter((word) => word.trim())
+  return extra.length > 0 ? `Words we didn’t plan: ${extra.join(', ')}` : 'The words don’t match the plan. Check the spelling.'
 }
 
 export interface StyleRoundVariation {
