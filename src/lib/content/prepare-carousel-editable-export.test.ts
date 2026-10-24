@@ -17,6 +17,12 @@ const mocks = vi.hoisted(() => ({
   matchCarouselFont: vi.fn(),
   extractCarouselStylizedTextLayer: vi.fn(),
   evaluateCarouselTextReconstruction: vi.fn(),
+  storageDownload: vi.fn(),
+  storageFrom: vi.fn(),
+}))
+
+vi.mock('@/lib/supabase/service', () => ({
+  createServiceClient: async () => ({ storage: { from: mocks.storageFrom } }),
 }))
 
 vi.mock('@/lib/net/safe-fetch', () => ({ downloadImageAsBase64: mocks.downloadImageAsBase64 }))
@@ -403,5 +409,30 @@ describe('prepareCarouselEditableExport media recovery integration', () => {
     expect(mocks.compilePostRenderEditableManifest).toHaveBeenCalledWith(expect.objectContaining({ fontMatches: {} }))
     const finalPatch = mocks.patchCarouselRenderVariantMetadata.mock.calls.at(-1)?.[0].patch
     expect(finalPatch.editable_reconstruction.slides[0].reasonCodes).toContain('headline_font_match_failed')
+  })
+
+  it('ENG-588 — reads a generated slide stored in A47 with the service client, not by its public link', async () => {
+    const supabase = 'https://proj.supabase.co'
+    const prior = process.env.NEXT_PUBLIC_SUPABASE_URL
+    process.env.NEXT_PUBLIC_SUPABASE_URL = supabase
+    try {
+      mocks.variant = { ...mocks.variant, imageUrls: [`${supabase}/storage/v1/object/public/A47/CarouselVariants/run-1/variant-1/slide-1.png`] }
+      mocks.storageFrom.mockImplementation(() => ({ download: mocks.storageDownload }))
+      mocks.storageDownload.mockResolvedValue({ data: new Blob([Buffer.from('source')], { type: 'image/png' }), error: null })
+      mocks.recoverPrimaryCarouselMediaLayer.mockResolvedValue({ status: 'fallback', reasonCodes: ['media_not_detected'] })
+
+      const result = await prepareCarouselEditableExport({
+        client: client().value as unknown as SupabaseClient,
+        variantId: 'variant-1', workflowRunId: 'workflow-1', requestToken: 'request-1',
+      })
+
+      expect(result.status).toBe('ready')
+      expect(mocks.storageFrom).toHaveBeenCalledWith('A47')
+      expect(mocks.storageDownload).toHaveBeenCalledWith('CarouselVariants/run-1/variant-1/slide-1.png', undefined, { signal: expect.any(AbortSignal) })
+      expect(mocks.downloadImageAsBase64).not.toHaveBeenCalled()
+    } finally {
+      if (prior === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL
+      else process.env.NEXT_PUBLIC_SUPABASE_URL = prior
+    }
   })
 })

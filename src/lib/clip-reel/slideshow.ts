@@ -33,6 +33,7 @@ import { storeClipReel } from './store-reel'
 import { withRenderSlot } from './render-gate'
 import { slideshowCaption } from './slideshow-caption'
 import { safeFetch } from '@/lib/net/safe-fetch'
+import { fetchStoredPicture } from '@/lib/storage/stored-picture-fetch'
 import { recordComposeCost } from './prepare-reel'
 
 const execFileAsync = promisify(execFile)
@@ -173,7 +174,9 @@ export async function renderSlideshow(params: {
 async function fetchPhoto(url: string, dest: string, timeoutMs: number): Promise<string | null> {
   try {
     // Photo addresses come partly from the web (image search): fetched SSRF-checked, every hop.
-    const res = await safeFetch(url, { signal: AbortSignal.timeout(Math.max(1_000, timeoutMs)) })
+    // ENG-588 — the rest are our own stored pictures (a clean background, a kept photo in `A47`),
+    // read with the service client.
+    const res = await fetchStoredPicture(url, { signal: AbortSignal.timeout(Math.max(1_000, timeoutMs)) }, safeFetch)
     if (!res.ok) return null
     const declared = Number(res.headers.get('content-length') ?? '0')
     if (declared > PHOTO_MAX_BYTES) return null

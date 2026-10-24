@@ -318,6 +318,56 @@ describe('exportEditableCarouselPptx', () => {
     )).rejects.toThrow('private asset is not available')
     expect(from).toHaveBeenCalledTimes(1)
   })
+
+  describe('ENG-588 — pictures stored in A47 / hero-images', () => {
+    const png = Buffer.from(image.split(',')[1], 'base64')
+    const SLIDE_BG = 'https://project.supabase.co/storage/v1/object/public/A47/CarouselVariants/run-1/v-1/editable-v1/slide-1/clean-background.png'
+    const HERO = 'https://project.supabase.co/storage/v1/object/public/hero-images/run-1/hero.png'
+    const resolverWith = (download: ReturnType<typeof vi.fn>) => {
+      const from = vi.fn(() => ({ download }))
+      return {
+        from,
+        resolveAsset: createWorkspaceCarouselAssetResolver({
+          serviceClient: { storage: { from } } as never,
+          workspaceId: 'workspace-1',
+          supabaseUrl: 'https://project.supabase.co',
+        }),
+      }
+    }
+
+    it('are read with the service client, never fetched by their public link', async () => {
+      vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://project.supabase.co')
+      const fetchSpy = vi.fn()
+      vi.stubGlobal('fetch', fetchSpy)
+      try {
+        const download = vi.fn(async () => ({ data: new Blob([png], { type: 'image/png' }), error: null }))
+        const { from, resolveAsset } = resolverWith(download)
+        await expect(resolveAsset(SLIDE_BG)).resolves.toMatch(/^data:image\/png;base64,/)
+        await expect(resolveAsset(HERO)).resolves.toMatch(/^data:image\/png;base64,/)
+        expect(from).toHaveBeenNthCalledWith(1, 'A47')
+        expect(from).toHaveBeenNthCalledWith(2, 'hero-images')
+        expect(download).toHaveBeenCalledWith('CarouselVariants/run-1/v-1/editable-v1/slide-1/clean-background.png', undefined, { signal: expect.any(AbortSignal) })
+        expect(fetchSpy).not.toHaveBeenCalled()
+      } finally {
+        vi.unstubAllEnvs()
+        vi.unstubAllGlobals()
+      }
+    })
+
+    it('a picture that cannot be read fails the asset as retryable, without trying the public link', async () => {
+      vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://project.supabase.co')
+      const fetchSpy = vi.fn()
+      vi.stubGlobal('fetch', fetchSpy)
+      try {
+        const { resolveAsset } = resolverWith(vi.fn(async () => ({ data: null, error: { message: 'Object not found' } })))
+        await expect(resolveAsset(SLIDE_BG)).rejects.toMatchObject({ code: 'private_asset_download_failed', retryable: true })
+        expect(fetchSpy).not.toHaveBeenCalled()
+      } finally {
+        vi.unstubAllEnvs()
+        vi.unstubAllGlobals()
+      }
+    })
+  })
 })
 
 describe('exportEditableCarouselPptx — Seedream layer size (ENG-698)', () => {

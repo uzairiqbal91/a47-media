@@ -9,12 +9,21 @@ import { priceSeedreamLayerBundle } from './seedream-layer-pricing'
 import { recordVendorCost } from '@/lib/costs/record-vendor-cost'
 import { priceSeedreamLayers } from '@/lib/costs/vendor-rates'
 import type { SeedreamLayerOriginEnv } from './seedream-layer-runtime'
-import { studioUrlForVendorFetch } from '@/lib/storage/studio-signed-playback'
+import { studioUrlForVendorFetch, VendorLinkSigningError } from '@/lib/storage/studio-signed-playback'
 
 const BUCKET = 'image-layer-assets'
 const MAX_ASSET_BYTES = 30 * 1024 * 1024
 const MAX_BUNDLE_BYTES = 200 * 1024 * 1024
 const MAX_ASSETS_PER_INVOCATION = 4
+/**
+ * ENG-588 — a picture whose link will not sign is retried (a storage hiccup passes), but not for
+ * ever: a job still unsigned this long after it was queued, whose PREVIOUS attempt also failed to
+ * sign, is released, so its reservation comes back and its slide stops "layering". Nothing was sent,
+ * so nothing was charged. A job that waited this long for provider capacity always gets a retry.
+ */
+export const LAYER_SIGNING_RETRY_WINDOW_MS = 30 * 60_000
+/** Starts the `error_message` of a job requeued because its link would not sign: the next attempt reads it. */
+export const LAYER_SIGNING_FAILED_MARK = '[link not signed] '
 
 type ClaimedJob = {
   id: string
@@ -24,6 +33,8 @@ type ClaimedJob = {
   size: 'auto' | '1K' | '1.5K' | '2K'
   claim_token: string
   provider_response: unknown
+  created_at?: string | null
+  error_message?: string | null
 }
 
 type LayerClaim = {
@@ -133,7 +144,7 @@ async function processClaimedSeedreamLayerJob(
   claim: LayerClaim,
 ): Promise<SeedreamLayerProcessingResult> {
   const { data, error } = await client.from('image_layer_decompositions')
-    .select('id,publisher_id,source_image_url,prompt,size,claim_token,provider_response')
+    .select('id,publisher_id,source_image_url,prompt,size,claim_token,provider_response,created_at,error_message')
     .eq('id', claim.decomposition_id)
     .eq('claim_token', claim.claim_token)
     .single()
@@ -141,13 +152,20 @@ async function processClaimedSeedreamLayerJob(
   const job = data as ClaimedJob
   let providerCheckpointed = Boolean(job.provider_response)
   let providerAttempted = false
+  let signingFailure: unknown = null
 
   try {
     let providerResponse = job.provider_response
     if (!claim.resume_persistence) {
       // AI images live in a private bucket: Seedream needs a signed link. Signed before the
       // submit mark, so a signing failure is never mistaken for a sent request.
-      const sourceImageUrl = await studioUrlForVendorFetch(job.source_image_url)
+      let sourceImageUrl: string
+      try {
+        sourceImageUrl = await studioUrlForVendorFetch(job.source_image_url)
+      } catch (error) {
+        signingFailure = error
+        throw error
+      }
       const { data: submitted, error: submittedError } = await client.from('image_layer_decompositions').update({
         provider_submitted_at: new Date().toISOString(), updated_at: new Date().toISOString(),
       }).eq('id', job.id).eq('claim_token', job.claim_token).eq('status', 'processing')
@@ -221,9 +239,28 @@ async function processClaimedSeedreamLayerJob(
       }
       return { claimed: true, id: job.id, status: 'persistence_incomplete', error: message }
     } else if (!providerAttempted && !claim.resume_persistence) {
+      // ENG-588 — the picture's link could not be signed, so nothing was sent. A picture storage says
+      // is gone never signs, and a retry window that has run out means none will: release the
+      // reservation (the job fails, usage comes back) instead of queueing it again for ever.
+      const missing = signingFailure instanceof VendorLinkSigningError && signingFailure.missing
+      const createdAtMs = job.created_at ? Date.parse(job.created_at) : NaN
+      const failedToSignBefore = typeof job.error_message === 'string' && job.error_message.startsWith(LAYER_SIGNING_FAILED_MARK)
+      const windowSpent = signingFailure !== null && failedToSignBefore && Number.isFinite(createdAtMs)
+        && Date.now() - createdAtMs > LAYER_SIGNING_RETRY_WINDOW_MS
+      if (missing || windowSpent) {
+        const reason = missing
+          ? 'The picture to split is no longer in storage, so nothing was sent to Seedream.'
+          : `The picture's link could not be prepared for ${Math.round(LAYER_SIGNING_RETRY_WINDOW_MS / 60_000)} minutes, so nothing was sent to Seedream: ${message}`
+        const { error: releaseError } = await client.rpc('release_image_layer_reservation', {
+          p_decomposition_id: job.id, p_claim_token: job.claim_token, p_reason: reason,
+        })
+        if (releaseError) throw new Error(`${message}; pre-submission release failed: ${releaseError.message}`)
+        return { claimed: true, id: job.id, status: 'failed', error: reason }
+      }
       const { error: requeueError } = await client.from('image_layer_decompositions').update({
         status: 'queued', claim_token: null, claimed_at: null,
-        error_message: message.slice(0, 2000), updated_at: new Date().toISOString(),
+        error_message: `${signingFailure !== null ? LAYER_SIGNING_FAILED_MARK : ''}${message}`.slice(0, 2000),
+        updated_at: new Date().toISOString(),
       }).eq('id', job.id).eq('claim_token', job.claim_token).eq('status', 'processing')
       if (requeueError) throw new Error(`${message}; pre-submission requeue failed: ${requeueError.message}`)
       return { claimed: true, id: job.id, status: 'queued', error: message }

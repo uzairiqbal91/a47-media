@@ -1,7 +1,10 @@
 import sharp from 'sharp'
 import { describe, expect, it, vi } from 'vitest'
 
-const { downloads } = vi.hoisted(() => ({ downloads: vi.fn() }))
+const { downloads, storage } = vi.hoisted(() => ({ downloads: vi.fn(), storage: { download: vi.fn(), from: vi.fn() } }))
+vi.mock('@/lib/supabase/service', () => ({
+  createServiceClient: async () => ({ storage: { from: storage.from } }),
+}))
 vi.mock('@/lib/net/safe-fetch', async (original) => ({
   ...(await original<typeof import('@/lib/net/safe-fetch')>()),
   downloadImageAsBase64: (...args: unknown[]) => downloads(...args),
@@ -706,6 +709,27 @@ describe('staging 29 Sep — the photo spots read off the routed references\' pi
     const unread = await readRoutedPhotoSpots({ input: input(profile, [photoSlide(1)]), styleUrls: ['https://set/1.png'] })
     expect(unread.record).toMatchObject({ read: [], unread: [1] })
     expect(referencePhotoSpots(unread.profile, 1)).toEqual([cut])
+  })
+
+  it('ENG-588 — a reference stored in A47 is read with the service client, never by its public link', async () => {
+    const supabase = 'https://proj.supabase.co'
+    const anchorUrl = `${supabase}/storage/v1/object/public/A47/CarouselVariants/run-1/v-1/references/deck-anchor.png`
+    const prior = process.env.NEXT_PUBLIC_SUPABASE_URL
+    process.env.NEXT_PUBLIC_SUPABASE_URL = supabase
+    try {
+      const profile = profileWith({ spot: cut, body: { x: 0.05, y: 0.709, width: 0.9, height: 0.22 } })
+      const png = await sharp(design3().data, { raw: { width: W, height: H, channels: 3 } }).png().toBuffer()
+      downloads.mockReset()
+      storage.from.mockImplementation(() => ({ download: storage.download }))
+      storage.download.mockResolvedValue({ data: new Blob([new Uint8Array(png)], { type: 'image/png' }), error: null })
+      const read = await readRoutedPhotoSpots({ input: input(profile, [photoSlide(1)]), styleUrls: [anchorUrl] })
+      expect(storage.from).toHaveBeenCalledWith('A47')
+      expect(downloads).not.toHaveBeenCalled()
+      expect(read.record).toMatchObject({ read: [1], unread: [] })
+    } finally {
+      if (prior === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL
+      else process.env.NEXT_PUBLIC_SUPABASE_URL = prior
+    }
   })
 
   it('the set\'s treatment is measured on the analysed spot, not the pixel-lengthened one', async () => {

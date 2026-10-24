@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   AI_VIDEO_BUCKET,
   imageObjectPathForSign,
@@ -9,6 +9,7 @@ import {
   studioSignedResponseUrl,
   studioUrlForVendorFetch,
   signStudioObjectUrls,
+  VendorLinkSigningError,
   videoObjectPathForSign,
   withStudioVideoPlayback,
   withStudioImagePlayback,
@@ -249,6 +250,77 @@ describe('studioUrlForVendorFetch', () => {
       'https://proj.supabase.co/storage/v1/object/sign/ai_videos/user-1/a.png?token=old',
     )).resolves.toBe('https://proj.supabase.co/storage/v1/object/public/ai_videos/user-1/a.png')
     expect(createServiceClient).not.toHaveBeenCalled()
+  })
+
+  describe('ENG-588: Mission Control pictures (A47, hero-images)', () => {
+    const SLIDE = 'https://proj.supabase.co/storage/v1/object/public/A47/CarouselVariants/run-1/v-1/slide-1.png'
+    const HERO = 'https://proj.supabase.co/storage/v1/object/public/hero-images/run-1/hero.png'
+    const signer = (result: { data: unknown; error: unknown }) => {
+      const createSignedUrls = vi.fn(async () => result)
+      const from = vi.fn(() => ({ createSignedUrls }))
+      vi.mocked(createServiceClient).mockResolvedValue({ storage: { from } } as never)
+      return { from, createSignedUrls }
+    }
+
+    beforeEach(() => {
+      vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://proj.supabase.co')
+    })
+
+    afterEach(() => {
+      vi.unstubAllEnvs()
+    })
+
+    it('signs an A47 slide and a hero picture for one hour, in their own bucket', async () => {
+      const { from, createSignedUrls } = signer({
+        data: [{ path: 'CarouselVariants/run-1/v-1/slide-1.png', signedUrl: 'https://signed/slide', error: null }],
+        error: null,
+      })
+      await expect(studioUrlForVendorFetch(SLIDE)).resolves.toBe('https://signed/slide')
+      expect(from).toHaveBeenCalledWith('A47')
+      expect(createSignedUrls).toHaveBeenCalledWith(['CarouselVariants/run-1/v-1/slide-1.png'], 3600)
+
+      signer({ data: [{ path: 'run-1/hero.png', signedUrl: 'https://signed/hero', error: null }], error: null })
+      await expect(studioUrlForVendorFetch(HERO)).resolves.toBe('https://signed/hero')
+    })
+
+    it('re-signs a signed link a response handed out (the old token is never forwarded)', async () => {
+      signer({ data: [{ path: 'run-1/hero.png', signedUrl: 'https://signed/new', error: null }], error: null })
+      await expect(studioUrlForVendorFetch(
+        'https://proj.supabase.co/storage/v1/object/sign/hero-images/run-1/hero.png?token=a.b.c',
+      )).resolves.toBe('https://signed/new')
+    })
+
+    it('fails closed when signing fails: the vendor never gets the public link; a storage outage may pass on a retry', async () => {
+      signer({ data: null, error: { message: 'storage down' } })
+      await expect(studioUrlForVendorFetch(SLIDE)).rejects.toMatchObject({ name: 'VendorLinkSigningError', missing: false })
+      vi.mocked(createServiceClient).mockRejectedValue(new Error('socket hang up'))
+      await expect(studioUrlForVendorFetch(SLIDE)).rejects.toMatchObject({ name: 'VendorLinkSigningError', missing: false })
+    })
+
+    it('an object storage says is not there is a MISSING failure (no retry fixes it)', async () => {
+      signer({ data: [{ path: 'CarouselVariants/run-1/v-1/slide-1.png', signedUrl: '', error: 'Either the object does not exist or you do not have access to it' }], error: null })
+      const failure = await studioUrlForVendorFetch(SLIDE).catch((error: unknown) => error)
+      expect(failure).toBeInstanceOf(VendorLinkSigningError)
+      expect(failure).toMatchObject({ missing: true })
+      signer({ data: [{ path: 'CarouselVariants/run-1/v-1/slide-1.png', signedUrl: '', error: 'Object not found' }], error: null })
+      await expect(studioUrlForVendorFetch(SLIDE)).rejects.toMatchObject({ missing: true })
+    })
+
+    it('leaves other hosts, other buckets and legacy paths exactly as before', async () => {
+      const other = 'https://other.supabase.co/storage/v1/object/public/A47/CarouselVariants/run-1/v-1/slide-1.png'
+      const otherBucket = 'https://proj.supabase.co/storage/v1/object/public/brand-assets/ws-1/logo.png'
+      const legacy = 'https://proj.supabase.co/storage/v1/object/public/A47/old%20upload.png'
+      await expect(studioUrlForVendorFetch(other)).resolves.toBe(other)
+      await expect(studioUrlForVendorFetch(otherBucket)).resolves.toBe(otherBucket)
+      await expect(studioUrlForVendorFetch(legacy)).resolves.toBe(legacy)
+      expect(createServiceClient).not.toHaveBeenCalled()
+    })
+
+    it('MC_IMAGE_SIGNED_LINKS=0 hands back the stored link, as before', async () => {
+      vi.stubEnv('MC_IMAGE_SIGNED_LINKS', '0')
+      await expect(studioUrlForVendorFetch(SLIDE)).resolves.toBe(SLIDE)
+      expect(createServiceClient).not.toHaveBeenCalled()
+    })
   })
 })
 

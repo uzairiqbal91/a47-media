@@ -1,14 +1,22 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   decomposeSeedreamImage: vi.fn(),
   parseSeedreamLayerResponse: vi.fn(),
-  studioUrlForVendorFetch: vi.fn(async (url: string) => url),
+  studioUrlForVendorFetch: vi.fn(),
+  createSignedUrls: vi.fn(),
 }))
 
-vi.mock('@/lib/storage/studio-signed-playback', () => ({
-  studioUrlForVendorFetch: mocks.studioUrlForVendorFetch,
+// The REAL vendor helper unless a test replaces it: ENG-588's tests sign through it, against a
+// mocked storage client, so what they prove is what production does.
+vi.mock('@/lib/storage/studio-signed-playback', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/storage/studio-signed-playback')>()
+  mocks.studioUrlForVendorFetch.mockImplementation((url: string) => actual.studioUrlForVendorFetch(url))
+  return { ...actual, studioUrlForVendorFetch: mocks.studioUrlForVendorFetch }
+})
+vi.mock('@/lib/supabase/service', () => ({
+  createServiceClient: async () => ({ storage: { from: () => ({ createSignedUrls: mocks.createSignedUrls }) } }),
 }))
 
 vi.mock('./seedream-layer-decomposition', () => ({
@@ -21,7 +29,7 @@ vi.mock('./seedream-layer-decomposition', () => ({
   },
 }))
 
-import { processSeedreamLayerJob } from './seedream-layer-queue'
+import { LAYER_SIGNING_FAILED_MARK, LAYER_SIGNING_RETRY_WINDOW_MS, processSeedreamLayerJob } from './seedream-layer-queue'
 
 function thenable(result: unknown) {
   const builder: Record<string, unknown> = {}
@@ -32,7 +40,7 @@ function thenable(result: unknown) {
   return builder
 }
 
-function jobBuilder(sourceImageUrl = 'https://example.com/source.png') {
+function jobBuilder(sourceImageUrl = 'https://example.com/source.png', createdAt: string | null = null, errorMessage: string | null = null) {
   const builder = {
     select: vi.fn(),
     eq: vi.fn(),
@@ -45,6 +53,8 @@ function jobBuilder(sourceImageUrl = 'https://example.com/source.png') {
         size: 'auto',
         claim_token: 'claim-1',
         provider_response: null,
+        created_at: createdAt,
+        error_message: errorMessage,
       },
       error: null,
     }),
@@ -90,6 +100,110 @@ describe('Seedream layer paid-provider claim safety', () => {
 
     expect(mocks.studioUrlForVendorFetch).toHaveBeenCalledWith(stored)
     expect(mocks.decomposeSeedreamImage).toHaveBeenCalledWith(expect.objectContaining({ imageUrls: [fresh] }))
+  })
+
+  describe('ENG-588 — a carousel slide stored in A47, signed through the real helper', () => {
+    const SUPABASE = 'https://project.supabase.co'
+    const SLIDE_PATH = 'CarouselVariants/run-1/v-1/slide-3.png'
+    const stored = `${SUPABASE}/storage/v1/object/public/A47/${SLIDE_PATH}`
+    const claimed = () => vi.fn(async (name: string) => (name.startsWith('claim')
+      ? { data: [{ decomposition_id: 'job-1', claim_token: 'claim-1', resume_persistence: false }], error: null }
+      : { data: [{ outcome: 'released' }], error: null }))
+
+    beforeEach(() => {
+      vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', SUPABASE)
+    })
+
+    afterEach(() => {
+      vi.unstubAllEnvs()
+    })
+
+    it('sends Seedream a 1-hour signed link, never the stored public one', async () => {
+      const fresh = `${SUPABASE}/storage/v1/object/sign/A47/${SLIDE_PATH}?token=fresh`
+      mocks.createSignedUrls.mockResolvedValue({ data: [{ path: SLIDE_PATH, signedUrl: fresh, error: null }], error: null })
+      const rpc = vi.fn().mockResolvedValueOnce({
+        data: [{ decomposition_id: 'job-1', claim_token: 'claim-1', resume_persistence: false }],
+        error: null,
+      })
+      const from = vi.fn()
+        .mockReturnValueOnce(jobBuilder(stored))
+        .mockReturnValueOnce(updateBuilder({ id: 'job-1' }))
+        .mockReturnValue(thenable({ data: null, error: null }))
+      mocks.decomposeSeedreamImage.mockRejectedValueOnce(new Error('stop after the request'))
+
+      await processSeedreamLayerJob({ rpc, from } as unknown as SupabaseClient, input).catch(() => undefined)
+
+      expect(mocks.createSignedUrls).toHaveBeenCalledWith([SLIDE_PATH], 3600)
+      expect(mocks.decomposeSeedreamImage).toHaveBeenCalledWith(expect.objectContaining({ imageUrls: [fresh] }))
+    })
+
+    it('a slide storage says is gone: the reservation is released and the job fails, never queued again', async () => {
+      mocks.createSignedUrls.mockResolvedValue({
+        data: [{ path: SLIDE_PATH, signedUrl: '', error: 'Either the object does not exist or you do not have access to it' }],
+        error: null,
+      })
+      const rpc = claimed()
+      // Signing comes first, so the next table call would be the "sent" mark, or the requeue.
+      const submitMark = updateBuilder({ id: 'job-1' })
+      const from = vi.fn()
+        .mockReturnValueOnce(jobBuilder(stored, new Date().toISOString()))
+        .mockReturnValue(submitMark)
+
+      const result = await processSeedreamLayerJob({ rpc, from } as unknown as SupabaseClient, input)
+
+      expect(mocks.decomposeSeedreamImage).not.toHaveBeenCalled()
+      expect(submitMark.maybeSingle).not.toHaveBeenCalled()
+      expect(rpc).toHaveBeenCalledWith('release_image_layer_reservation', expect.objectContaining({
+        p_decomposition_id: 'job-1', p_claim_token: 'claim-1', p_reason: expect.stringContaining('no longer in storage'),
+      }))
+      expect(submitMark.update).not.toHaveBeenCalled()
+      expect(result).toMatchObject({ claimed: true, status: 'failed' })
+    })
+
+    it('a storage outage is queued again while young, and released once the retry window has passed', async () => {
+      mocks.createSignedUrls.mockResolvedValue({ data: null, error: { message: 'storage down' } })
+      const young = claimed()
+      const requeue = thenable({ data: null, error: null })
+      const youngFrom = vi.fn()
+        .mockReturnValueOnce(jobBuilder(stored, new Date().toISOString()))
+        .mockReturnValue(requeue)
+      const first = await processSeedreamLayerJob({ rpc: young, from: youngFrom } as unknown as SupabaseClient, input)
+      expect(first).toMatchObject({ status: 'queued' })
+      expect(requeue.update).toHaveBeenCalledWith(expect.objectContaining({
+        status: 'queued', claim_token: null, error_message: expect.stringMatching(new RegExp(`^\\${LAYER_SIGNING_FAILED_MARK.trim()}`)),
+      }))
+      expect(young).not.toHaveBeenCalledWith('release_image_layer_reservation', expect.anything())
+      expect(mocks.decomposeSeedreamImage).not.toHaveBeenCalled()
+    })
+
+    it('a job that waited past the window for capacity gets one retry: its FIRST signing failure is requeued, the second released', async () => {
+      mocks.createSignedUrls.mockResolvedValue({ data: null, error: { message: 'storage down' } })
+      const createdAt = new Date(Date.now() - LAYER_SIGNING_RETRY_WINDOW_MS - 60_000).toISOString()
+
+      // First claim, after a long wait for provider capacity: no earlier signing failure on the row.
+      const firstRpc = claimed()
+      const firstRequeue = thenable({ data: null, error: null })
+      const firstFrom = vi.fn()
+        .mockReturnValueOnce(jobBuilder(stored, createdAt, 'Provider capacity is full'))
+        .mockReturnValue(firstRequeue)
+      const first = await processSeedreamLayerJob({ rpc: firstRpc, from: firstFrom } as unknown as SupabaseClient, input)
+      expect(first).toMatchObject({ status: 'queued' })
+      expect(firstRpc).not.toHaveBeenCalledWith('release_image_layer_reservation', expect.anything())
+      const written = (firstRequeue.update as ReturnType<typeof vi.fn>).mock.calls[0][0] as { error_message: string }
+      expect(written.error_message.startsWith(LAYER_SIGNING_FAILED_MARK)).toBe(true)
+
+      // Second claim: the row now says the previous attempt failed to sign too.
+      const secondRpc = claimed()
+      const secondRequeue = thenable({ data: null, error: null })
+      const secondFrom = vi.fn()
+        .mockReturnValueOnce(jobBuilder(stored, createdAt, written.error_message))
+        .mockReturnValue(secondRequeue)
+      const second = await processSeedreamLayerJob({ rpc: secondRpc, from: secondFrom } as unknown as SupabaseClient, input)
+      expect(second).toMatchObject({ status: 'failed' })
+      expect(secondRpc).toHaveBeenCalledWith('release_image_layer_reservation', expect.objectContaining({ p_reason: expect.stringContaining('30 minutes') }))
+      expect(secondRequeue.update).not.toHaveBeenCalled()
+      expect(mocks.decomposeSeedreamImage).not.toHaveBeenCalled()
+    })
   })
 
   it('never marks the job sent, or calls Seedream, when the link cannot be signed (ENG-1305)', async () => {

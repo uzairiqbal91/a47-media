@@ -21,7 +21,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { CLIP_REEL_KIND, VIDEO_CAROUSEL_KIND, isMadeVideoKind } from '@/lib/content/agent-media-kinds'
 import { CAROUSEL_RENDER_HEIGHT, CAROUSEL_RENDER_WIDTH, LEGACY_CAROUSEL_RENDER_HEIGHT } from '@/lib/content/carousel-render-contract'
-import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
+import { downloadStoredImageAsBase64 } from '@/lib/storage/stored-picture-fetch'
 import { readVariantCanvas } from '@/lib/content/variant-canvas'
 import { aiPictureCaptionLines, formatPhotoCreditBlock, webPhotoCreditLines } from '@/lib/content/photo-credits'
 import type { Source } from '@/lib/content/sources'
@@ -98,7 +98,8 @@ export function feedCropArgs(inPath: string, outPath: string, carouselHeight: nu
  * deck painted before the 3:4 switch, or with no size saved).
  */
 async function carouselSlideHeight(service: SupabaseClient, carouselId: string, firstSlideUrl: string | undefined): Promise<number> {
-  const slide = firstSlideUrl ? await downloadImageAsBase64(firstSlideUrl) : null
+  // ENG-588 — the carousel's own `A47` slide, read with the service client.
+  const slide = firstSlideUrl ? await downloadStoredImageAsBase64(firstSlideUrl) : null
   if (slide) {
     const meta = await sharp(Buffer.from(slide.base64, 'base64')).metadata().catch(() => null)
     if (meta?.width && meta.height) return snapToCarouselHeight((CAROUSEL_RENDER_WIDTH * meta.height) / meta.width)

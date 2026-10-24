@@ -2,7 +2,7 @@ import { createServiceClient } from '@/lib/supabase/service'
 import { buildSeedreamCarouselEditPrompt, seedreamEditSelectionSchema, seedreamBoundingBoxSelectionSchema } from '@/lib/content/carousel-seedream-edit'
 import { persistSeedreamCarouselEditResult } from '@/lib/content/edit-seedream-carousel-variant'
 import { persistSeedreamAiImageEditResult } from './persist-seedream-ai-image-edit'
-import { submitSeedreamTargetedEdit, SeedreamTargetedEditError } from './seedream-targeted-edit'
+import { seedreamEditSourceForVendor, submitSeedreamTargetedEdit, SeedreamTargetedEditError } from './seedream-targeted-edit'
 import { assertSeedreamLayerRuntimeSafe, seedreamLayerProviderConcurrency } from './seedream-layer-runtime'
 import { recordVendorCost } from '@/lib/costs/record-vendor-cost'
 import { priceImages } from '@/lib/costs/vendor-rates'
@@ -29,6 +29,9 @@ export async function processSeedreamImageEditStep(input: { editId: string; work
     // rpc-trycatch-ok: checked settlement errors use the shared recovery path below.
     let providerResponse = job.provider_response as { url?: string } | null
     if (!claim.resume_persistence) {
+      // Signed BEFORE the "sent" mark (as the layer queue does): a picture that cannot be signed is
+      // a refused edit with nothing sent, and the row never claims a request went out.
+      const vendorSourceUrl = await seedreamEditSourceForVendor(job.source_image_url)
       const { data: submitted, error: submittedError } = await client.from('seedream_image_edits').update({
         provider_submitted_at: new Date().toISOString(), updated_at: new Date().toISOString(),
       }).eq('id', job.id).eq('claim_token', job.claim_token).eq('status', 'processing').select('id').maybeSingle()
@@ -37,7 +40,7 @@ export async function processSeedreamImageEditStep(input: { editId: string; work
       const protectedAreas = Array.isArray(job.protected_areas)
         ? job.protected_areas.map((area: unknown) => seedreamBoundingBoxSelectionSchema.parse(area)) : []
       const result = await submitSeedreamTargetedEdit({
-        sourceUrl: job.source_image_url,
+        vendorSourceUrl,
         prompt: buildSeedreamCarouselEditPrompt({ selection, instruction: job.instruction, protectedAreas }),
         size: job.size,
       })

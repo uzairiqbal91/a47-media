@@ -128,6 +128,7 @@ import { carouselCopyFingerprint } from '@/lib/content/carousel-no-photo-slides'
 import { pictureFailureRecord } from '@/lib/ai/image-failure-class'
 import { brandLogoOverlay, type LogoBackingPlate } from '@/lib/content/carousel-satori-compositor'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
+import { downloadStoredImageAsBase64 } from '@/lib/storage/stored-picture-fetch'
 import { serializeCarouselSemanticAssignments } from '@/lib/content/carousel-semantic-assignment'
 import {
   NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE,
@@ -1756,8 +1757,9 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       && (params.deckAnchor ?? CAROUSEL_DECK_ANCHOR_ENABLED)
       ? params.serviceClient.storage.from('A47').getPublicUrl(`CarouselVariants/${params.runId}/${repaintSource.anchorVariantId}/references/deck-anchor.png`).data.publicUrl
       : undefined
-    // Review round 2 — only an anchor file that is actually there is an anchor.
-    const keptAnchor = keptCoverUrl ? await downloadImageAsBase64(keptCoverUrl) : null
+    // Review round 2 — only an anchor file that is actually there is an anchor. ENG-588 — read from
+    // `A47` with the service client: its public link dies when the bucket goes private.
+    const keptAnchor = keptCoverUrl ? await downloadStoredImageAsBase64(keptCoverUrl) : null
     if (keptCoverUrl && keptAnchor) {
       anchorUrl = keptCoverUrl
       context.referencePrewarm?.warm([keptCoverUrl], 'style', { describeStyle: true })

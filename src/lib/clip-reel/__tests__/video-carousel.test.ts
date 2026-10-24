@@ -35,6 +35,8 @@ const billing = vi.hoisted(() => ({ gate: vi.fn(async (..._a: unknown[]): Promis
 /** ENG-1591 — the carousel's first slide, as downloaded (null: could not be read, the render record decides). */
 const slide = vi.hoisted(() => ({ download: vi.fn(async (_url: string): Promise<{ base64: string; mime: string } | null> => null) }))
 vi.mock('@/lib/net/safe-fetch', async (orig) => ({ ...(await orig<typeof import('@/lib/net/safe-fetch')>()), downloadImageAsBase64: slide.download }))
+const storage = vi.hoisted(() => ({ download: vi.fn(), from: vi.fn() }))
+vi.mock('@/lib/supabase/service', () => ({ createServiceClient: async () => ({ storage: { from: storage.from } }) }))
 vi.mock('@/lib/usage/workspace-billing', () => ({ backgroundWorkGate: billing.gate, chargeBackgroundWork: billing.charge }))
 
 import { feedCropArgs, makeVideoCarousel, makeVideoCarouselFromCandidate, reelCreditLines, videoCarouselCaption, videoCarouselRefusal } from '../video-carousel'
@@ -176,6 +178,26 @@ describe('makeVideoCarousel', () => {
     const run2 = vi.fn(async () => undefined)
     expect(await makeVideoCarousel(service(), params, { run: run2 })).toEqual({ ok: true, contentOutputId: 'vc-1' })
     expect(((run2.mock.calls[0] as unknown[])[0] as string[]).join(' ')).toContain('crop=1080:1440:0:240')
+  })
+
+  it('ENG-588 — a first slide stored in A47 is measured from the service client, never fetched by its public link', async () => {
+    const sharp = (await import('sharp')).default
+    const supabase = 'https://proj.supabase.co'
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', supabase)
+    try {
+      const png = await sharp({ create: { width: 1080, height: 1350, channels: 3, background: '#000' } }).png().toBuffer()
+      storage.from.mockImplementation(() => ({ download: storage.download }))
+      storage.download.mockResolvedValue({ data: new Blob([new Uint8Array(png)], { type: 'image/png' }), error: null })
+      m.rows['car-1'] = { ...CAROUSEL, generated_image_urls: [`${supabase}/storage/v1/object/public/A47/CarouselVariants/run-1/v-1/slide-1.png`] }
+      m.probe.mockResolvedValueOnce({ durationSeconds: 20, width: 1080, height: 1350, hasAudio: true })
+      const run = vi.fn(async () => undefined)
+      expect(await makeVideoCarousel(service(), params, { run })).toEqual({ ok: true, contentOutputId: 'vc-1' })
+      expect(storage.from).toHaveBeenCalledWith('A47')
+      expect(slide.download).not.toHaveBeenCalled()
+      expect(((run.mock.calls[0] as unknown[])[0] as string[]).join(' ')).toContain('crop=1080:1350:0:285')
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 
   it('ENG-1591 — a carousel painted 4:5 before the switch (or with no size saved) gets the 4:5 cut, so its slides are not trimmed', async () => {

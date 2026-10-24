@@ -14,6 +14,11 @@ const mocks = vi.hoisted(() => ({
   queueLayerJob: vi.fn(),
   queueEdit: vi.fn(),
   copyrightCheck: vi.fn(),
+  storageDownload: vi.fn(),
+  storageFrom: vi.fn(),
+}))
+vi.mock('@/lib/supabase/service', () => ({
+  createServiceClient: async () => ({ storage: { from: mocks.storageFrom } }),
 }))
 vi.mock('@/lib/ai/seedream-layer-jobs', () => ({ queueSeedreamLayerJob: mocks.queueLayerJob }))
 vi.mock('@/lib/ai/seedream-image-edit-jobs', () => ({ queueCarouselSeedreamImageEdit: mocks.queueEdit }))
@@ -36,6 +41,7 @@ vi.mock('./carousel-render-variants', () => ({
 }))
 
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import {
   buildCopyrightFixEdit,
   buildLayerFriendlyRegeneratePrompt,
@@ -164,6 +170,25 @@ describe('startSeedreamCanvaSlide / continueSeedreamCanvaSlide', () => {
     await expect(startSeedreamCanvaSlide({ ...params, action: 'prepare' })).resolves.toBe(true)
     expect(mocks.queueLayerJob).not.toHaveBeenCalled()
     expect(stored()).toMatchObject({ decompositionId: LAYER_JOB_ID })
+  })
+
+  it('ENG-588 — reads a slide stored in A47 with the service client for the copyright check', async () => {
+    const supabase = 'https://proj.supabase.co'
+    const slideUrl = `${supabase}/storage/v1/object/public/A47/CarouselVariants/run-id/v-1/slide-1.png`
+    const prior = process.env.NEXT_PUBLIC_SUPABASE_URL
+    process.env.NEXT_PUBLIC_SUPABASE_URL = supabase
+    try {
+      mocks.storageFrom.mockImplementation(() => ({ download: mocks.storageDownload }))
+      mocks.storageDownload.mockResolvedValue({ data: new Blob([Buffer.from('slide png')], { type: 'image/png' }), error: null })
+      const { params } = setup({ status: 'checking', sourceImageUrl: slideUrl })
+      await startSeedreamCanvaSlide({ ...params, action: 'prepare' })
+      expect(mocks.storageFrom).toHaveBeenCalledWith('A47')
+      expect(mocks.copyrightCheck).toHaveBeenCalledWith(expect.objectContaining({ image: Buffer.from('slide png') }))
+      expect(downloadImageAsBase64).not.toHaveBeenCalled()
+    } finally {
+      if (prior === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL
+      else process.env.NEXT_PUBLIC_SUPABASE_URL = prior
+    }
   })
 
   it('stops at the copyright choice without paying for layers', async () => {

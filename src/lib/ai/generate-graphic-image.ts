@@ -35,6 +35,7 @@
 
 import sharp from 'sharp'
 import { safeFetch } from '@/lib/net/safe-fetch'
+import { fetchStoredPicture } from '@/lib/storage/stored-picture-fetch'
 import {
   callOpenRouterImageGen,
   GPT_IMAGE_25_FLARE_OPENROUTER_MODEL,
@@ -312,7 +313,9 @@ async function prepareReference(
   styleSummary?: string
 }> {
   try {
-    const res = await safeFetch(url, { signal: AbortSignal.timeout(REFERENCE_FETCH_TIMEOUT_MS) })
+    // ENG-588 — a reference that is one of our own `A47` / `hero-images` pictures (a deck anchor, a
+    // slide being cleaned, a story's hero) is read with the service client; anything else as before.
+    const res = await fetchStoredPicture(url, { signal: AbortSignal.timeout(REFERENCE_FETCH_TIMEOUT_MS) }, safeFetch)
     if (!res.ok) {
       console.warn('[generate-graphic-image] reference fetch refused', { host, label, status: res.status })
       return { trace: { index, label, host, status: 'dropped', reason: 'fetch_failed' } }

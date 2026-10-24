@@ -5,6 +5,12 @@ const mocks = vi.hoisted(() => ({
   vision: vi.fn(),
   download: vi.fn(),
   loadWorkspaceLessons: vi.fn(),
+  storageDownload: vi.fn(),
+  storageFrom: vi.fn(),
+}))
+
+vi.mock('@/lib/supabase/service', () => ({
+  createServiceClient: async () => ({ storage: { from: mocks.storageFrom } }),
 }))
 
 vi.mock('@/lib/ai/openrouter', () => ({
@@ -319,6 +325,26 @@ describe('checkVisualLessons', () => {
     judgeReplies([{ id: 'R1', verdict: 'holds' }])
     await checkVisualLessons({ deck: DXB_DECK, lessons: [NO_CHARTS], previous: { record: { ...prior, uncheckedLessonIds: ['l-charts'], failureReason: 'visual_check_failed' }, violations: [] }, now: NOW })
     expect(mocks.vision).toHaveBeenCalledTimes(3)
+  })
+
+  it('ENG-588: slides stored in A47 are read with the service client, never by their public link', async () => {
+    const supabase = 'https://proj.supabase.co'
+    const prior = process.env.NEXT_PUBLIC_SUPABASE_URL
+    process.env.NEXT_PUBLIC_SUPABASE_URL = supabase
+    try {
+      mocks.storageFrom.mockImplementation(() => ({ download: mocks.storageDownload }))
+      mocks.storageDownload.mockResolvedValue({ data: new Blob([Buffer.from(slidePng, 'base64')], { type: 'image/png' }), error: null })
+      judgeReplies([{ id: 'R1', verdict: 'kept' }])
+      const deck = { ...DXB_DECK, imageUrls: [1, 2, 3, 4, 5].map((n) => `${supabase}/storage/v1/object/public/A47/CarouselVariants/run-1/v-1/slide-${n}.png`) }
+      await checkVisualLessons({ deck, lessons: [NO_CHARTS], previous: none, now: NOW })
+      expect(mocks.storageFrom).toHaveBeenCalledWith('A47')
+      expect(mocks.storageDownload).toHaveBeenCalledTimes(5)
+      expect(mocks.download).not.toHaveBeenCalled()
+      expect(mocks.vision.mock.calls[0][1]).toHaveLength(5)
+    } finally {
+      if (prior === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL
+      else process.env.NEXT_PUBLIC_SUPABASE_URL = prior
+    }
   })
 })
 

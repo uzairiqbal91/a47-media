@@ -27,7 +27,7 @@ import { createHash } from 'node:crypto'
 import sharp from 'sharp'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { callOpenRouterVisionWithFinishReason, GEMINI_FLASH_LATEST_MODEL, parseAIResponse } from '@/lib/ai/openrouter'
-import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
+import { downloadStoredImageAsBase64 } from '@/lib/storage/stored-picture-fetch'
 import {
   NO_ILLUSTRATIONS_TEXT_CARD_CODE,
   NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE,
@@ -284,8 +284,9 @@ type JudgeOutcome =
   | { ok: true; verdicts: Map<string, JudgeVerdict> }
   | { ok: false; reason: string; noTime?: true }
 
+/** A slide of our own stored deck (ENG-588: an `A47` slide is read with the service client). */
 async function slideImage(url: string): Promise<string | null> {
-  const downloaded = url ? await downloadImageAsBase64(url) : null
+  const downloaded = url ? await downloadStoredImageAsBase64(url) : null
   if (!downloaded) return null
   const jpeg = await sharp(Buffer.from(downloaded.base64, 'base64'))
     .resize({ width: 768, height: 960, fit: 'inside', withoutEnlargement: true })
