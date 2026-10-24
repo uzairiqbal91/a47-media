@@ -16,6 +16,7 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { ledgerLinkColumns } from '@/lib/costs/record-vendor-cost'
 import sharp from 'sharp'
 
 import { GEMINI_FLASH_MODEL, callOpenRouterWithFinishReason, parseAIResponse } from '@/lib/ai/openrouter'
@@ -665,7 +666,7 @@ async function recordSubtitleCost(service: SupabaseClient, params: TranscribePar
     operation: 'reel_subtitles',
     cost_usd: costUsd,
     external_id: params.externalId,
-    plan_item_id: params.planItemId,
+    ...ledgerLinkColumns(params),
     units: { audio_seconds: Number(params.durationSeconds.toFixed(2)) },
     basis,
   })

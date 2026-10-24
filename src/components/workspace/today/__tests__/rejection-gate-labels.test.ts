@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { MORNING_SYSTEM_PROMPT, morningRejectionSchema } from '@/lib/editorial/morning-prompt'
 import { REJECTION_GATE_LABELS, rejectionGateLabel } from '../today-copy'
 import { UNCHOSEN_WATCH_GATE } from '@/lib/editorial/morning-validate'
+import { HEADLINE_SOURCE_GATE } from '@/lib/editorial/headline-source-check'
 
 /**
  * The chip on the card must name the gate the RUN applied.
@@ -67,7 +68,7 @@ const LABEL_MUST_MENTION: Record<keyof typeof GATE_DEFINITIONS, RegExp> = {
  * validator writes `UNCHOSEN_WATCH_GATE` for a watch-list story the model never mentioned. `'score'`
  * is NOT here — it is inside `morningRejectionSchema`'s enum, so the derivation below demands it.
  */
-const NON_GATE_KEYS = ['unknown', UNCHOSEN_WATCH_GATE] as const
+const NON_GATE_KEYS = ['unknown', UNCHOSEN_WATCH_GATE, HEADLINE_SOURCE_GATE] as const
 
 describe('every code the run can write has a sentence', () => {
   it('labels exactly the values the schema admits, plus the non-gate keys we write ourselves', () => {

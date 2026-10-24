@@ -40,6 +40,7 @@ import {
   resolveMcpImageReferences,
 } from '@/lib/mcp/image-references'
 import { PHOTO_BOTH_FRAMES, PHOTO_BOTH_SOURCES, chatPhotoForRequest, saveChatPhotoFromHost } from '@/lib/mcp/chat-photo'
+import { REFERENCE_ONE_PICTURE, referenceImageAt } from '@/lib/mcp/reference-images'
 import type { McpOpenAiFile } from '@/lib/mcp/chat-photo-file'
 import { resolveMcpVideoReferences } from '@/lib/mcp/video-references'
 import { estimateQuoteText, freshQuoteText, prepareMcpVideoQuote } from '@/lib/mcp/video-quote'
@@ -96,6 +97,7 @@ export type ImageStart = {
   references?: { id: string }[]
   photo?: McpOpenAiFile
   photoToken?: string
+  referenceChoice?: number
 }
 
 const CHAT_PHOTO_PLAN_ID = '00000000-0000-4000-8000-000000000000'
@@ -289,6 +291,27 @@ function startText(text: string, error = false): MediaLinkResult {
   return error ? { text, error: true } : { text }
 }
 
+async function withReferenceChoice(
+  publisherId: string,
+  input: McpVideoStartInput,
+): Promise<{ ok: true; input: McpVideoStartInput } | { ok: false; message: string }> {
+  if (input.referenceChoice == null) return { ok: true, input }
+  if (input.photo || input.photoToken || (input.references?.length ?? 0) > 0) {
+    return { ok: false, message: REFERENCE_ONE_PICTURE }
+  }
+  const picked = await referenceImageAt(publisherId, input.referenceChoice)
+  if (!picked.ok) return picked
+  const { referenceChoice: _choice, ...rest } = input
+  return {
+    ok: true,
+    input: {
+      ...rest,
+      references: [{ id: picked.id, role: 'first_frame' }],
+      idempotencyKey: input.idempotencyKey ?? picked.id,
+    },
+  }
+}
+
 async function withChatPhotoToken(
   publisherId: string,
   input: McpVideoStartInput,
@@ -393,7 +416,9 @@ export async function estimateVideoCost(
   publisherId: string,
   input: McpVideoStartInput,
 ): Promise<MediaLinkResult> {
-  const quote = await quotedVideo(publisherId, input)
+  const chosen = await withReferenceChoice(publisherId, input)
+  if (!chosen.ok) return startText(chosen.message, true)
+  const quote = await quotedVideo(publisherId, chosen.input)
   if (!quote.ok) return startText(quote.message, true)
   return { text: estimateQuoteText(quote) }
 }
@@ -402,8 +427,18 @@ export async function startImage(
   publisherId: string,
   promptOrInput: string | ImageStart,
 ): Promise<MediaLinkResult> {
-  const raw: ImageStart = typeof promptOrInput === 'string' ? { prompt: promptOrInput } : promptOrInput
+  let raw: ImageStart = typeof promptOrInput === 'string' ? { prompt: promptOrInput } : { ...promptOrInput }
   if (raw.photo && raw.photoToken) return startText(PHOTO_BOTH_SOURCES, true)
+  const hideChoiceId = raw.referenceChoice != null
+  if (raw.referenceChoice != null) {
+    if (raw.photo || raw.photoToken || (raw.references?.length ?? 0) > 0) {
+      return startText(REFERENCE_ONE_PICTURE, true)
+    }
+    const picked = await referenceImageAt(publisherId, raw.referenceChoice)
+    if (!picked.ok) return startText(picked.message, true)
+    raw = { ...raw, references: [...(raw.references ?? []), { id: picked.id }] }
+    delete raw.referenceChoice
+  }
   const parsedReferences = parseMcpImageReferences(raw.references)
   if ('error' in parsedReferences) return startText(parsedReferences.error, true)
   if (raw.photoToken) {
@@ -449,27 +484,31 @@ export async function startImage(
     status: typeof imageStatus === 'string' ? imageStatus : 'processing',
     title: input.prompt,
   })
+  const visible = (text: string) => (hideChoiceId ? text.replace(/\n?id:\s*\S+/g, '').trim() : text)
   if (imageStatus === 'failed') {
-    return { text: `The image failed.\n${LINK_NOT_READY}\nid: ${id}`, item }
+    return { text: visible(`The image failed.\n${LINK_NOT_READY}\nid: ${id}`), item }
   }
   if (imageStatus === 'completed') {
     const link = await getGenerationLink(publisherId, { kind: 'image', id })
     const preview: MediaLinkResult = {
-      text: `Started. This used ${spent}.\n${link.text}`,
+      text: visible(`Started. This used ${spent}.\n${link.text}`),
       item: link.item ?? item,
     }
     if (link.image) preview.image = link.image
     if (link.audio) preview.audio = link.audio
     return preview
   }
-  return { text: `Image started. This used ${spent}.\n${LINK_NOT_READY}\nid: ${id}`, item }
+  return { text: visible(`Image started. This used ${spent}.\n${LINK_NOT_READY}\nid: ${id}`), item }
 }
 
 export async function startVideo(
   publisherId: string,
   promptOrInput: string | McpVideoStartInput,
 ): Promise<MediaLinkResult> {
-  const raw: McpVideoStartInput = typeof promptOrInput === 'string' ? { prompt: promptOrInput } : promptOrInput
+  let raw: McpVideoStartInput = typeof promptOrInput === 'string' ? { prompt: promptOrInput } : promptOrInput
+  const chosen = await withReferenceChoice(publisherId, raw)
+  if (!chosen.ok) return startText(chosen.message, true)
+  raw = chosen.input
   if (raw.photo) {
     const preview = await quotedVideo(publisherId, raw)
     if (!preview.ok) return startText(preview.message, true)

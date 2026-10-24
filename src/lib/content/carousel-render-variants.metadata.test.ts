@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { postgrestErrorText } from '@/lib/supabase/pg-errors'
 import { updateCarouselRenderVariantMetadataIf } from './carousel-render-variants'
 
 function row() {
@@ -65,5 +66,33 @@ describe('carousel variant metadata patches', () => {
     expect(service.current.render_metadata).toMatchObject({
       model_route: 'gpt-image-2', editable_reconstruction: { status: 'analysing' },
     })
+  })
+
+  // ENG-1598 — production logged "render variant metadata load failed: undefined".
+  it('a load error with no message says so, with the HTTP status, instead of "undefined"', async () => {
+    const failing = {
+      from() {
+        const builder = {
+          select() { return builder },
+          eq() { return builder },
+          async maybeSingle() { return { data: null, error: {}, status: 502 } },
+        }
+        return builder
+      },
+    }
+    await expect(updateCarouselRenderVariantMetadataIf({
+      client: failing as never,
+      variantId: 'variant-1',
+      buildPatch: () => ({ x: 1 }),
+    })).rejects.toThrow('render variant metadata load failed: no error message; HTTP 502')
+  })
+})
+
+describe('postgrestErrorText', () => {
+  it('keeps a real message, and names what is left when there is none', () => {
+    expect(postgrestErrorText({ message: 'permission denied', code: '42501' })).toBe('permission denied; code 42501')
+    expect(postgrestErrorText({ error: 'upstream timeout' }, 504)).toBe('no error message; HTTP 504; body {"error":"upstream timeout"}')
+    expect(postgrestErrorText(504)).toBe('no error message; body 504')
+    expect(postgrestErrorText(null)).toBe('no error message')
   })
 })

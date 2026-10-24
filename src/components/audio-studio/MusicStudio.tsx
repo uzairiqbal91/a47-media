@@ -222,7 +222,6 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
     // List view hides failed tracks; preview arrows follow that same set. Grid keeps them.
     const previewItems = mediaItems.filter(item => resultView === 'grid' || item.status !== 'failed' || item.id === openMusicId)
     const creditsLabel = formatUsageDollars(cost)
-    const fieldClass = 'type-body-md rounded-control border-0 bg-muted placeholder:text-placeholder'
     const panel = <>
       <AudioModeSegmented mode={mode} onChange={onModeChange} availableModes={availableModes} />
       <div className="flex flex-col gap-2">
@@ -237,7 +236,7 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
       </div>
       <label className="flex flex-col gap-2">
         <span className="type-label-md text-foreground">Describe your music</span>
-        <Textarea ref={briefRef} value={brief} onChange={event => setBrief(event.target.value)} maxLength={2000} rows={5} placeholder="Mood, genre, instruments, and musical direction" className={fieldClass} />
+        <Textarea ref={briefRef} value={brief} onChange={event => setBrief(event.target.value)} maxLength={2000} rows={5} placeholder="Mood, genre, instruments, and musical direction" kind="filled" />
         <span className="type-caption flex justify-between gap-3 text-muted-foreground">
           <a href="https://ai.google.dev/gemini-api/docs/lyria-prompt-guide" target="_blank" rel="noopener noreferrer" className="text-primary underline underline-offset-2">Google’s Lyria prompt guide ↗</a>
           <span>{brief.length.toLocaleString()} / 2,000 characters</span>
@@ -248,7 +247,7 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
         <Segmented label="Lyrics" options={[{ value: 'generated', label: 'Lyria writes them' }, { value: 'provided', label: 'I’ll provide them' }] as const} value={lyricMode} onChange={setLyricMode} />
         {lyricMode === 'provided' && <label className="flex flex-col gap-2">
           <span className="sr-only">Lyrics</span>
-          <Textarea value={providedLyrics} onChange={event => setProvidedLyrics(event.target.value)} maxLength={5000} rows={5} className={fieldClass} />
+          <Textarea value={providedLyrics} onChange={event => setProvidedLyrics(event.target.value)} maxLength={5000} rows={5} kind="filled" />
           <span className="type-caption text-muted-foreground">A 30-second clip may not fit every line.</span>
         </label>}
       </div>}
@@ -256,7 +255,7 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
       <div className="flex flex-col gap-2">
         <GenerateButton state={submitting ? 'loading' : canGenerate ? 'default' : 'disabled'} credits={creditsLabel} label="Generate music" onClick={() => void generate()} />
         <UsageCostHint cents={cost} className="type-caption" />
-        {balance !== null && balance < cost && <p className="type-body-sm text-muted-foreground">This needs {formatUsageDollars(cost)} of usage. You have {formatUsageDollars(balance)} left.</p>}
+        {balance !== null && balance < cost && <p className="type-body-sm text-muted-foreground">This needs {formatUsageDollars(cost)} of usage, and you don&apos;t have enough left.</p>}
         {balance === null && <p className="type-body-sm text-muted-foreground">Checking your usage…</p>}
       </div>
     </>
@@ -353,7 +352,7 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
           Generate music · {formatUsageDollars(cost)}
         </Button>
         <UsageCostHint cents={cost} className="mt-2" />
-        {balance !== null && balance < cost && <p className="mt-3 text-sm text-muted-foreground">This needs {formatUsageDollars(cost)} of usage. You have {formatUsageDollars(balance)} left.</p>}
+        {balance !== null && balance < cost && <p className="mt-3 text-sm text-muted-foreground">This needs {formatUsageDollars(cost)} of usage, and you don&apos;t have enough left.</p>}
         {balance === null && <p className="mt-3 text-sm text-muted-foreground">Checking your usage…</p>}
         {error && <p role="alert" className="mt-3 text-sm text-destructive">{error}</p>}
       </div>

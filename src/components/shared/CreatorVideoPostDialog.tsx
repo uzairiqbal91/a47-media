@@ -6,8 +6,7 @@ import { AlertCircle, Check, Copy, Download, ExternalLink, Loader2, Send, Smartp
 import { toast } from 'sonner'
 import { RecipeDialogFrame, type RecipeDialogFrameProps } from '@/components/creation/recipe-dialog'
 import { RecipeSectionLabel, RECIPE_STAGE_SECONDARY } from '@/components/creation/recipe-panel'
-import { a47Button } from '@/components/creation/button-types'
-import { Button } from '@/components/ui/button'
+import { Button, buttonKindVariants } from '@/components/ui/button'
 import { DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { Textarea } from '@/components/ui/textarea'
 import { Input } from '@/components/ui/input'
@@ -24,7 +23,7 @@ const CHANNELS: { id: CreatorSocialPlatform; label: string }[] = [
   { id: 'instagram', label: 'Instagram Reels' }, { id: 'tiktok', label: 'TikTok' }, { id: 'youtube', label: 'YouTube Shorts' },
 ]
 const FIELD = 'border-transparent bg-stage-foreground/[0.06] text-stage-foreground placeholder:text-stage-muted focus-visible:ring-stage-accent'
-const SECONDARY = cn(a47Button({ type: 'outline' }), RECIPE_STAGE_SECONDARY)
+const SECONDARY = cn(buttonKindVariants({ kind: 'outline' }), RECIPE_STAGE_SECONDARY)
 
 function initialDraft(item: VideoPreviewItem): DraftInput {
   return defaultCreatorVideoSocialDraft(item.title.slice(0, 100))
@@ -249,7 +248,7 @@ export function CreatorVideoPostDialog({ open, item, onOpenChange, onCloseAutoFo
         </div>
         <footer className="relative shrink-0 space-y-3 bg-stage-card px-6 pb-[max(24px,env(safe-area-inset-bottom))] pt-4">
           {busy && <p role="status" className="type-body-sm flex items-center gap-2 text-stage-muted"><Loader2 className="size-4 animate-spin" />{busy === 'crop' ? 'Preparing your vertical video…' : busy === 'connect' ? 'Saving your draft and opening account connection…' : busy === 'cover' ? 'Uploading cover…' : busy === 'post' ? 'Sending your video…' : busy === 'share' ? 'Preparing device sharing…' : 'Saving…'}</p>}
-          {active || allCompleted ? <Button className={cn(a47Button({ type: 'primary' }), 'w-full whitespace-normal')} onClick={goLibrary}>{active ? 'Back to library' : 'See in library'}</Button> : <><p className="type-caption text-stage-muted">{vertical ? '9:16 video' : 'Vertical copy needed'} · {draft.platforms.length ? `${draft.platforms.length} selected channel${draft.platforms.length > 1 ? 's' : ''}` : 'Select a channel'}</p><div className="grid grid-cols-2 gap-2"><Button className={cn(SECONDARY, 'w-full min-w-0 whitespace-normal px-3')} disabled={!hydrated || loading || Boolean(busy)} onClick={() => void run('save', async () => { await save(); toast.success('Draft saved'); goLibrary() })}>Save to drafts</Button><Button className={cn(a47Button({ type: 'primary' }), 'w-full min-w-0 whitespace-normal px-3')} disabled={!ready} onClick={() => void post(eligiblePlatforms)}><Send />{completed.length > 0 ? 'Post remaining' : 'Post now'}</Button></div></>}
+          {active || allCompleted ? <Button kind="primary" className={cn('w-full whitespace-normal')} onClick={goLibrary}>{active ? 'Back to library' : 'See in library'}</Button> : <><p className="type-caption text-stage-muted">{vertical ? '9:16 video' : 'Vertical copy needed'} · {draft.platforms.length ? `${draft.platforms.length} selected channel${draft.platforms.length > 1 ? 's' : ''}` : 'Select a channel'}</p><div className="grid grid-cols-2 gap-2"><Button className={cn(SECONDARY, 'w-full min-w-0 whitespace-normal px-3')} disabled={!hydrated || loading || Boolean(busy)} onClick={() => void run('save', async () => { await save(); toast.success('Draft saved'); goLibrary() })}>Save to drafts</Button><Button kind="primary" className={cn('w-full min-w-0 whitespace-normal px-3')} disabled={!ready} onClick={() => void post(eligiblePlatforms)}><Send />{completed.length > 0 ? 'Post remaining' : 'Post now'}</Button></div></>}
           <Button className={cn(SECONDARY, 'w-full whitespace-normal')} onClick={() => setPhoneOptions(current => !current)}><Smartphone />Share on phone</Button>
         </footer>
       </div>

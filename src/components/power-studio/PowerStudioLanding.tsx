@@ -54,7 +54,20 @@ const TEMPLATES = [
     poster: '/power-studio/showreel/extend-f1.jpg',
     video: true,
   },
+  {
+    id: 'reframe',
+    title: 'Reframe',
+    line: 'Change a clip’s shape: tall, square or wide. AI fill keeps the whole picture and adds new picture to fit.',
+    src: '/power-studio/showreel/reframe-tall.mp4',
+    poster: '/power-studio/showreel/reframe-tall.jpg',
+    video: true,
+  },
 ] as const
+
+/** ENG-1249 — the Reframe card shows only while its block is switched on. */
+const VISIBLE_TEMPLATES = TEMPLATES.filter(
+  template => template.id !== 'reframe' || process.env.NEXT_PUBLIC_VIDEO_REFRAME_ENABLED === 'true',
+)
 
 type TemplateId = (typeof TEMPLATES)[number]['id']
 
@@ -289,6 +302,7 @@ export function PowerStudioLanding({
     if (atProjectLimit) return
     if (id === 'ugc') void openSavedTemplate(UGC_AD_TEMPLATE_ID, 'UGC ad', 'Could not open the UGC canvas')
     else if (id === 'product') setHeroIntakeOpen(true)
+    else if (id === 'reframe') router.push('/dashboard/power-studio/reframe')
     else void openSavedTemplate(EXTEND_TEMPLATE_ID, EXTEND_TEMPLATE_NAME, 'Could not open Extend')
   }
 
@@ -328,7 +342,7 @@ export function PowerStudioLanding({
         <StageMesh />
         {/* The scroll lives inside the stage so the mesh layer stays put behind it. */}
         <div className="min-h-0 flex-1 overflow-y-auto px-6 py-8 lg:px-16 lg:py-12">
-        {selected && selected.id !== 'extend' ? (
+        {selected && selected.id !== 'extend' && selected.id !== 'reframe' ? (
           <TemplatePage
             templateId={selected.id}
             onBack={() => setPreview(null)}
@@ -346,8 +360,8 @@ export function PowerStudioLanding({
             error={error}
           />
         ) : (
-          <div className="flex w-full max-w-6xl flex-col gap-12">
-            <div className="flex flex-col gap-8">
+          <div className="flex w-full max-w-6xl flex-col gap-7">
+            <div className="flex flex-col gap-7">
               <div>
                 <p className="type-eyebrow text-stage-accent">Power Studio</p>
                 <h1 className="type-heading-md mt-2 text-stage-foreground">
@@ -355,8 +369,8 @@ export function PowerStudioLanding({
                 </h1>
               </div>
 
-              <ul role="list" aria-label="Power Studio templates" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                {TEMPLATES.map(template => (
+              <ul role="list" aria-label="Power Studio templates" className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+                {VISIBLE_TEMPLATES.map(template => (
                   <li key={template.id}>
                     <article className="flex h-full flex-col overflow-hidden rounded-card bg-stage-card">
                       <div className="relative aspect-[4/3]">
@@ -368,14 +382,14 @@ export function PowerStudioLanding({
                           className="absolute inset-0 h-full w-full object-cover"
                         />
                       </div>
-                      <div className="flex flex-1 flex-col gap-2 p-4">
+                      <div className="flex min-h-[164px] flex-1 flex-col gap-2 p-4">
                         <h2 className="type-title-lg text-stage-foreground">{template.title}</h2>
                         <p className="type-body-sm text-stage-muted">{template.line}</p>
                         <button
                           type="button"
                           aria-label={`Create this style: ${template.title}`}
                           className="type-label-md mt-auto w-fit pt-3 text-left text-stage-accent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stage-accent"
-                          onClick={() => setPreview(template.id)}
+                          onClick={() => (template.id === 'reframe' ? startTemplate('reframe') : setPreview(template.id))}
                         >
                           Create this style
                         </button>
@@ -401,7 +415,7 @@ export function PowerStudioLanding({
                   </p>
                 </div>
               ) : error ? (
-                <p className="mt-3 text-sm text-destructive">{error}</p>
+                <p className="mt-3 text-sm text-stage-destructive">{error}</p>
               ) : null}
               {projects !== null && projectCount === 0 ? (
                 <p className="type-body-sm mt-3 text-stage-muted">Nothing started yet. Templates stay up above.</p>
@@ -415,7 +429,7 @@ export function PowerStudioLanding({
                   .
                 </p>
               ) : null}
-              <ul className="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
+              <ul className="mt-6 grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 lg:grid-cols-4">
                 <li>
                   <button
                     type="button"

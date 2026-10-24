@@ -16,6 +16,8 @@ import { beatFromLensPayload } from './workspace-beat'
 import { NO_AI_VIDEO_GUIDANCE } from './no-ai-video'
 import { isToolOfferedToModel } from './tool-registry'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
+import { styleSetsPromptSection } from '@/lib/brand/style-set-gallery'
+import { listBrandStyleSets } from '@/lib/brand/style-generations'
 // ONE shared code→label map, shared with the onboarding picker so the prompt name and the picker
 // option can never drift (O7). An unmapped code falls back to the raw code (still a valid, if
 // terse, instruction).
@@ -328,7 +330,7 @@ ${beatDirective(workspaceBeat, canScanTrending)}
 - Check current and previous layer-split attempts for one carousel slide (get_carousel_layer_decompositions)
 - List content feed items with filters (status, format)
 ${reviewPublishCapabilities}
-${chatReelsEnabled() ? '- Make a REEL of real footage about a news story (make_reel): it searches X and TikTok (or takes a pasted Instagram/TikTok/X video link), watches the best clips for brand fit, and makes the reel in the brand\'s reel style with the creator credited; it appears in this chat as a piece that only a PERSON may approve (never approve it yourself); check progress with reel_status\n' : ''}- Check production status across the workspace
+${chatReelsEnabled() ? '- Make a REEL of real footage about a news story (make_reel): it searches X, YouTube and TikTok (or takes a pasted Instagram/TikTok/X video link), watches the best clips for brand fit, and makes the reel in the brand\'s reel style with the creator credited; it appears in this chat as a piece that only a PERSON may approve (never approve it yourself); check progress with reel_status\n' : ''}- Check production status across the workspace
 - Persist desk working habits the operator asks you to remember (remember_desk_habit)
 - Provide recommendations based on the client's brand voice
 ${complianceRules}
@@ -626,6 +628,25 @@ ${facts.block}`)
   // ENG-1528 — the shelf's ideas, with the ids `generate_full_pipeline` takes as `idea_id`.
   const ideas = await shelfIdeasBlock(client, workspaceId)
   if (ideas) sections.push(ideas)
+
+  // ENG-1547 — the sets and their tags, so a request like "use the Red Signal style" has a name to pass.
+  let styleBlock: string | null = null
+  try {
+    styleBlock = styleSetsPromptSection(await listBrandStyleSets(client, workspaceId))
+  } catch (error) {
+    console.warn('[workspace-context] style sets skipped:', error instanceof Error ? error.message : error)
+  }
+  if (styleBlock) {
+    inputs.record({
+      section: 'style_sets',
+      label: 'Style sets',
+      sourceTable: 'brand_style_sets',
+      contentHash: hashPromptBlock(styleBlock),
+    })
+    sections.push(styleBlock)
+  } else {
+    inputs.absent('style_sets', 'Style sets')
+  }
 
   const { data: recentContent } = await client
     .from('content_outputs')

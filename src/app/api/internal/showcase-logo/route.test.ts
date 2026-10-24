@@ -17,7 +17,7 @@ describe('showcase logo worker', () => {
     const response = await POST(new Request('http://localhost/api/internal/showcase-logo', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ op: 'publish-auto', id: 'row-1' }),
+      body: JSON.stringify({ op: 'publish-held', id: 'row-1', actorId: 'staff-1' }),
     }))
     expect(response.status).toBe(401)
   })
@@ -34,6 +34,12 @@ describe('showcase logo worker', () => {
     else expect(binary).toBeNull()
   })
 
+  it('holds a logo claim longer than the route may run (ENG-1520)', async () => {
+    const { maxDuration } = await import('./route')
+    const { SHOWCASE_LOGO_CLAIM_MS } = await import('@/lib/dashboard/showcase-logo-publish')
+    expect(SHOWCASE_LOGO_CLAIM_MS).toBeGreaterThan(maxDuration * 1000)
+  })
+
   it('rejects a job the worker does not understand', async () => {
     process.env.CRON_SECRET = 'cron-secret'
     const { POST } = await import('./route')
@@ -43,6 +49,81 @@ describe('showcase logo worker', () => {
       body: JSON.stringify({ op: 'nope' }),
     }))
     expect(response.status).toBe(400)
+  })
+
+  describe('scheduled run (ENG-1520)', () => {
+    const nextShowcaseLogoPost = vi.fn()
+    const publishStoredShowcaseLogo = vi.fn()
+    const service = { tag: 'service' }
+
+    async function scheduledWorker() {
+      process.env.CRON_SECRET = 'cron-secret'
+      const stagedFs = async (importOriginal: () => Promise<typeof import('node:fs')>) => {
+        const actual = await importOriginal()
+        const fs = { ...actual, existsSync: () => true, chmodSync: () => undefined }
+        return { ...fs, default: fs }
+      }
+      vi.doMock('node:fs', stagedFs)
+      vi.doMock('fs', stagedFs)
+      vi.doMock('@/lib/supabase/server', () => ({ createServiceClient: vi.fn(async () => service) }))
+      vi.doMock('@/lib/dashboard/showcase-logo-publish', async (importOriginal) => ({
+        ...(await importOriginal<typeof import('@/lib/dashboard/showcase-logo-publish')>()),
+        nextShowcaseLogoPost,
+        publishStoredShowcaseLogo,
+      }))
+      return import('./route')
+    }
+
+    function cronRequest(headers: Record<string, string> = { authorization: 'Bearer cron-secret' }) {
+      return new Request('http://localhost/api/internal/showcase-logo', { method: 'GET', headers })
+    }
+
+    afterEach(() => {
+      nextShowcaseLogoPost.mockReset()
+      publishStoredShowcaseLogo.mockReset()
+      vi.doUnmock('node:fs')
+      vi.doUnmock('fs')
+      vi.doUnmock('@/lib/supabase/server')
+      vi.doUnmock('@/lib/dashboard/showcase-logo-publish')
+    })
+
+    it('publishes the next held post that is ready for its logo', async () => {
+      const row = { id: 'row-1', final_video_url: 'https://v3b.fal.media/files/final.mp4', logo_corner: 'top-right' }
+      nextShowcaseLogoPost.mockResolvedValue(row)
+      publishStoredShowcaseLogo.mockResolvedValue('published')
+      const { GET } = await scheduledWorker()
+
+      const response = await GET(cronRequest())
+
+      expect(response.status).toBe(200)
+      expect(await response.json()).toEqual({ idle: false, id: 'row-1', outcome: 'published' })
+      expect(nextShowcaseLogoPost).toHaveBeenCalledWith(service)
+      expect(publishStoredShowcaseLogo).toHaveBeenCalledWith(service, row, join(process.cwd(), 'node_modules/showcase-ffmpeg/ffmpeg'))
+    })
+
+    it('returns idle when nothing is waiting', async () => {
+      nextShowcaseLogoPost.mockResolvedValue(null)
+      const { GET } = await scheduledWorker()
+
+      const response = await GET(cronRequest())
+
+      expect(response.status).toBe(200)
+      expect(await response.json()).toEqual({ idle: true })
+      expect(nextShowcaseLogoPost).toHaveBeenCalledTimes(1)
+      expect(publishStoredShowcaseLogo).not.toHaveBeenCalled()
+    })
+
+    it('refuses a scheduled call without the cron secret', async () => {
+      const { GET } = await scheduledWorker()
+
+      const missing = await GET(cronRequest({}))
+      const wrong = await GET(cronRequest({ authorization: 'Bearer nope' }))
+
+      expect(missing.status).toBe(401)
+      expect(wrong.status).toBe(401)
+      expect(nextShowcaseLogoPost).not.toHaveBeenCalled()
+      expect(publishStoredShowcaseLogo).not.toHaveBeenCalled()
+    })
   })
 
   describe('promote (ENG-1350)', () => {

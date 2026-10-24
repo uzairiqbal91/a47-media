@@ -1,10 +1,12 @@
 /**
- * ENG-1179 (A8) — a video carousel: slide 1 is a reel cut to 4:5 (1080×1350), slides 2+ are an
+ * ENG-1179 (A8) — a video carousel: slide 1 is a reel cut to the carousel's shape, slides 2+ are an
  * APPROVED carousel's images, posted to Instagram as one carousel (Post for Me takes mixed media;
- * Instagram crops every item to the first, so the video is 4:5 like the slides).
+ * Instagram crops every item to the first, so the video is the slides' shape). ENG-1591 — that shape
+ * is 3:4 (1080×1440); it was 4:5.
  *
- * The 4:5 cut is the reel's own branded video cropped to its feed-cover band, which the reel's
- * headline area already sits inside (`REEL_FEED_COVER_CROP`): no re-layout, no paid step. The piece
+ * The cut is the reel's own branded video cropped to a centred band, which holds the reel's 4:5
+ * feed-cover band (`REEL_FEED_COVER_CROP`) that its headline area already sits inside: no re-layout,
+ * no paid step. The piece
  * keeps the carousel's sources, class and caption, adds the reel's creator credits, and is a video
  * a person approves.
  */
@@ -14,9 +16,13 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
+import sharp from 'sharp'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { CLIP_REEL_KIND, VIDEO_CAROUSEL_KIND, isMadeVideoKind } from '@/lib/content/agent-media-kinds'
+import { CAROUSEL_RENDER_HEIGHT, CAROUSEL_RENDER_WIDTH, LEGACY_CAROUSEL_RENDER_HEIGHT } from '@/lib/content/carousel-render-contract'
+import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
+import { readVariantCanvas } from '@/lib/content/variant-canvas'
 import { aiPictureCaptionLines, formatPhotoCreditBlock, webPhotoCreditLines } from '@/lib/content/photo-credits'
 import type { Source } from '@/lib/content/sources'
 import { parseSupabaseVideoUrl } from '@/lib/storage/parseSupabaseVideoUrl'
@@ -34,7 +40,7 @@ import { plannerTemplateFor } from './reel-style-recipe'
 import { resolveReelStyle } from './reel-style-store'
 import { renderBrandReel } from './render-brand-reel'
 import { MORNING_VIDEO_CAROUSEL_OPERATION } from './video-budget'
-import { REEL_FEED_COVER_CROP } from './reel-safe-zone'
+import { REEL_FEED_COVER_CROP, type ReelBox } from './reel-safe-zone'
 import { withRenderSlot } from './render-gate'
 import { deleteStoredReel, storeClipReel } from './store-reel'
 import { backgroundWorkGate, chargeBackgroundWork, type WorkspaceBilling } from '@/lib/usage/workspace-billing'
@@ -64,16 +70,66 @@ const MAX_REEL_BYTES = 200 * 1024 * 1024
 /** Reels this old or newer are offered for a video carousel. */
 export const VIDEO_CAROUSEL_REEL_DAYS = 14
 
-/** The ffmpeg arguments that cut a 1080×1920 reel to its 4:5 feed band, sound kept. */
-export function feedCropArgs(inPath: string, outPath: string): string[] {
-  const { x, y, width, height } = REEL_FEED_COVER_CROP
-  return [
-    '-y', '-i', inPath,
-    '-vf', `scale=1080:1920,crop=${width}:${height}:${x}:${y},setsar=1`,
-    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p',
-    '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart',
-    outPath,
-  ]
+/**
+ * ENG-1591 — slide 1's band of a 1080×1920 reel: the carousel's 1080×1440, centred like the 4:5 feed
+ * band it holds (45 rows more above and below it).
+ */
+export const VIDEO_CAROUSEL_REEL_CROP: ReelBox = {
+  x: 0,
+  y: REEL_FEED_COVER_CROP.y - (CAROUSEL_RENDER_HEIGHT - REEL_FEED_COVER_CROP.height) / 2,
+  width: CAROUSEL_RENDER_WIDTH,
+  height: CAROUSEL_RENDER_HEIGHT,
+}
+
+const ENCODE_ARGS = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart']
+
+/**
+ * The ffmpeg arguments that cut a 1080×1920 reel to the carousel's band, sound kept. ENG-1591 — a
+ * carousel painted 4:5 before the switch keeps the 4:5 feed band, so its slides are not cut.
+ */
+export function feedCropArgs(inPath: string, outPath: string, carouselHeight: number = CAROUSEL_RENDER_HEIGHT): string[] {
+  const { x, y, width, height } = carouselHeight === CAROUSEL_RENDER_HEIGHT ? VIDEO_CAROUSEL_REEL_CROP : REEL_FEED_COVER_CROP
+  return ['-y', '-i', inPath, '-vf', `scale=1080:1920,crop=${width}:${height}:${x}:${y},setsar=1`, ...ENCODE_ARGS, outPath]
+}
+
+/**
+ * ENG-1591 — the height of the carousel's slides (at 1080 wide): read off its first slide, which is
+ * what Instagram will show; when that cannot be read, its selected render's saved size (1350 for a
+ * deck painted before the 3:4 switch, or with no size saved).
+ */
+async function carouselSlideHeight(service: SupabaseClient, carouselId: string, firstSlideUrl: string | undefined): Promise<number> {
+  const slide = firstSlideUrl ? await downloadImageAsBase64(firstSlideUrl) : null
+  if (slide) {
+    const meta = await sharp(Buffer.from(slide.base64, 'base64')).metadata().catch(() => null)
+    if (meta?.width && meta.height) return snapToCarouselHeight((CAROUSEL_RENDER_WIDTH * meta.height) / meta.width)
+  }
+  const { data } = await service.from('content_render_variants')
+    .select('render_metadata')
+    .eq('content_output_id', carouselId)
+    .eq('is_selected', true)
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle()
+  return snapToCarouselHeight(readVariantCanvas((data as { render_metadata?: Record<string, unknown> | null } | null)?.render_metadata).height)
+}
+
+/** The two carousel shapes there are: 3:4 (1440) or the 4:5 (1350) every deck before ENG-1591 was. */
+function snapToCarouselHeight(height: number): number {
+  return Math.abs(height - CAROUSEL_RENDER_HEIGHT) < Math.abs(height - LEGACY_CAROUSEL_RENDER_HEIGHT) ? CAROUSEL_RENDER_HEIGHT : LEGACY_CAROUSEL_RENDER_HEIGHT
+}
+
+/**
+ * ENG-1591 — a styled video page is drawn 4:5 (the brand's carousel video style; all-video carousels
+ * stay 4:5). Opening a 3:4 carousel it is made 1080×1440 with nothing cut or squashed: the page sits
+ * whole in the middle, and the 45 rows above and below show a blurred copy of the page behind it.
+ */
+export function styledPageToCarouselArgs(inPath: string, outPath: string): string[] {
+  const { width, height } = VIDEO_CANVAS.carousel
+  const top = (CAROUSEL_RENDER_HEIGHT - height) / 2
+  const filter = `scale=${width}:${height},setsar=1,split[page][back];`
+    + `[back]scale=${CAROUSEL_RENDER_WIDTH}:${CAROUSEL_RENDER_HEIGHT},boxblur=24:2[blur];`
+    + `[blur][page]overlay=0:${top},setsar=1`
+  return ['-y', '-i', inPath, '-filter_complex', filter, ...ENCODE_ARGS, outPath]
 }
 
 /**
@@ -193,7 +249,7 @@ async function alreadyHasVideoCarousel(service: SupabaseClient, workspaceId: str
 }
 
 /**
- * The shared second half: a branded 9:16 video on disk → its 4:5 feed cut → stored → the video
+ * The shared second half: a branded 9:16 video on disk → its 3:4 cut → stored → the video
  * carousel piece (the carousel's slides, copy, sources and class; the video's creators credited).
  */
 async function saveVideoCarousel(service: SupabaseClient, params: {
@@ -207,7 +263,7 @@ async function saveVideoCarousel(service: SupabaseClient, params: {
   headlineFallback: string
   credits: string[]
   footage: ReelFootageProvenance
-  platform?: 'instagram' | 'tiktok' | 'x'
+  platform?: 'instagram' | 'tiktok' | 'x' | 'youtube'
   reelPieceId: string | null
   planItemId: string | null
   operation: string
@@ -215,7 +271,7 @@ async function saveVideoCarousel(service: SupabaseClient, params: {
   run?: (args: string[], timeoutMs: number) => Promise<unknown>
   /** What is left of the slot (the cut, the store and the piece must fit). Unbounded when absent. */
   timeLeft?: () => number
-  /** ENG-1290 — the video is already a 4:5 page (drawn in the brand's carousel style): no feed cut. */
+  /** ENG-1290 — the video is already a 4:5 page (drawn in the brand's carousel style): no feed cut, made 3:4 whole. */
   feedReady?: boolean
 }): Promise<VideoCarouselOutcome> {
   const left = params.timeLeft ?? (() => Number.POSITIVE_INFINITY)
@@ -223,18 +279,21 @@ async function saveVideoCarousel(service: SupabaseClient, params: {
   if (!binary) return { ok: false, reason: 'The video tool is not available on this server.' }
   let stored: Awaited<ReturnType<typeof storeClipReel>> | null = null
   try {
-    const out = params.feedReady ? params.reelPath : join(params.workDir, 'feed.mp4')
+    const height = await carouselSlideHeight(service, params.carouselId, params.carousel.generated_image_urls?.[0])
+    const keepPage = params.feedReady && height !== CAROUSEL_RENDER_HEIGHT
+    const out = keepPage ? params.reelPath : join(params.workDir, 'feed.mp4')
+    const args = params.feedReady ? styledPageToCarouselArgs(params.reelPath, out) : feedCropArgs(params.reelPath, out, height)
     // The cut waits for a slot only while it still leaves itself and the store their time.
-    const cut = params.feedReady || await withRenderSlot(Math.max(0, Math.min(60_000, left() - CUT_AND_STORE_NEEDS_MS)), async () => {
+    const cut = keepPage || await withRenderSlot(Math.max(0, Math.min(60_000, left() - CUT_AND_STORE_NEEDS_MS)), async () => {
       const timeout = Math.min(CROP_TIMEOUT_MS, left() - STORE_NEEDS_MS)
       if (timeout < MIN_CUT_MS) return false
-      await (params.run ? params.run(feedCropArgs(params.reelPath, out), timeout) : execFileAsync(binary, feedCropArgs(params.reelPath, out), { timeout, maxBuffer: 8 * 1024 * 1024 }))
+      await (params.run ? params.run(args, timeout) : execFileAsync(binary, args, { timeout, maxBuffer: 8 * 1024 * 1024 }))
       return true
     })
     if (!cut) return { ok: false, reason: 'There was no time left to make the video carousel.' }
     const probed = await probeMedia(out)
-    if (probed.width !== REEL_FEED_COVER_CROP.width || probed.height !== REEL_FEED_COVER_CROP.height) {
-      return { ok: false, reason: 'The 4:5 video came out the wrong size.' }
+    if (probed.width !== CAROUSEL_RENDER_WIDTH || probed.height !== height) {
+      return { ok: false, reason: 'The video came out the wrong size for the carousel.' }
     }
     const cover = await pickCoverFrame(out, probed.durationSeconds ?? 0, params.workDir)
     stored = await storeClipReel({ serviceClient: service, ownerUserId: params.ownerUserId, reelId: randomUUID(), videoPath: out, stillBytes: cover?.png ?? null })
@@ -296,7 +355,7 @@ export async function makeVideoCarousel(service: SupabaseClient, params: {
   ])
   if (!carousel) return { ok: false, reason: 'That carousel could not be read.' }
   if (reelError || !reelRow) return { ok: false, reason: 'That reel could not be read.' }
-  const reel = reelRow as { review_status: string; video_url: string | null; video_status: string | null; content: { kind?: unknown; headline?: unknown; text?: unknown; footage?: ReelFootageProvenance & { platform?: 'instagram' | 'tiktok' | 'x' } } | null }
+  const reel = reelRow as { review_status: string; video_url: string | null; video_status: string | null; content: { kind?: unknown; headline?: unknown; text?: unknown; footage?: ReelFootageProvenance & { platform?: 'instagram' | 'tiktok' | 'x' | 'youtube' } } | null }
   const refusal = videoCarouselRefusal(carousel)
   if (refusal) return { ok: false, reason: refusal }
   if (reel.content?.kind !== CLIP_REEL_KIND || reel.video_status !== 'completed' || !reel.video_url || reel.review_status === 'rejected') {
@@ -337,7 +396,7 @@ export async function makeVideoCarousel(service: SupabaseClient, params: {
 /**
  * ENG-1198 — the morning's pair (Andre, 9 Oct: a same-story clip only ever opens its carousel): the
  * kept clip the hunt watched is made into a branded reel in the brand's default style, titled with
- * the carousel's cover headline, then cut to 4:5 as slide 1. Its compute counts toward the day's cap.
+ * the carousel's cover headline, then cut to 3:4 as slide 1. Its compute counts toward the day's cap.
  */
 export async function makeVideoCarouselFromCandidate(service: SupabaseClient, params: {
   workspaceId: string
@@ -365,7 +424,7 @@ export async function makeVideoCarouselFromCandidate(service: SupabaseClient, pa
   try {
     const kept = await fetchKeptSource(service, candidate as never, join(workDir, 'source.mp4'))
     if (!kept) return { ok: false, reason: 'The kept video could not be read back.' }
-    const analysis = (candidate.analysis ?? {}) as { keepClear?: KeepClearBand[]; ownLogoCorners?: OwnLogoCorner[]; clean_plan?: { kind?: string; top?: number; bottom?: number; patches?: ClutterPatch[] }; credit?: { account?: string; platform?: 'instagram' | 'tiktok' | 'x'; post_url?: string } }
+    const analysis = (candidate.analysis ?? {}) as { keepClear?: KeepClearBand[]; ownLogoCorners?: OwnLogoCorner[]; clean_plan?: { kind?: string; top?: number; bottom?: number; patches?: ClutterPatch[] }; credit?: { account?: string; platform?: 'instagram' | 'tiktok' | 'x' | 'youtube'; post_url?: string } }
     let clipPath = kept.path
     let start = Number(candidate.window_start)
     const end = Number(candidate.window_end)

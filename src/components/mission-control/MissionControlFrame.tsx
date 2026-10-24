@@ -31,6 +31,7 @@ export function MissionControlFrame({
   subtitle,
   banner,
   padding = 'none',
+  mobileNavClearance = true,
   children,
 }: {
   user: SupabaseUser
@@ -44,6 +45,8 @@ export function MissionControlFrame({
   /** Rows under the usage banner (the workspace layout's `ClientUsageBar`). */
   banner?: ReactNode
   padding?: 'default' | 'none'
+  /** See `AppShellProps.mobileNavClearance`: the workspace layout clears the tab bar itself. */
+  mobileNavClearance?: boolean
   children: ReactNode
 }) {
   const { usage } = useCreditBalance()
@@ -56,6 +59,7 @@ export function MissionControlFrame({
       isStaff={isStaff}
       isExternal={isExternal}
       padding={padding}
+      mobileNavClearance={mobileNavClearance}
       product="mission-control"
       productSubtitle={clients.length === 1 ? '1 client' : `${clients.length} clients`}
       banner={(

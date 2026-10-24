@@ -70,7 +70,8 @@ export function postMedia(
     return { images: fromVariant, aspectRatio: variantCanvasAspect(selected?.renderMetadata) }
   }
   const generated = usableUrls(detail.generatedImageUrls)
-  if (generated.length > 0) return { images: generated, aspectRatio: generated.length > 1 ? '4 / 5' : '1 / 1' }
+  // ENG-1591 — slides with no render record (a video carousel's copied slides) are 3:4 now.
+  if (generated.length > 0) return { images: generated, aspectRatio: generated.length > 1 ? '3 / 4' : '1 / 1' }
   const hero = detail.heroImage
   if (hero?.status === 'completed' && typeof hero.image_url === 'string' && hero.image_url) {
     return { images: [hero.image_url], aspectRatio: '1 / 1' }

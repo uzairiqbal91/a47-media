@@ -1,3 +1,5 @@
+import { styleTagsFromArticleTopics, suggestStyleSetTags } from '@/lib/brand/style-set-tags'
+
 import { callOpenRouter, parseAIResponse } from './openrouter'
 import { SMALL_JOB_MODEL } from './text-models'
 
@@ -59,4 +61,16 @@ export async function classifyArticleTopics(title: string, summary: string | nul
     console.error('[ArticleClassifier] Failed:', err instanceof Error ? err.message : 'Unknown error')
     return []
   }
+}
+
+/**
+ * ENG-1547 — a client's own copy or idea has no `topic_tags` yet. Classify it, then map the
+ * labels onto the style-set list. Keyword cues are the fallback when the model returns nothing
+ * that maps. Returns [] on a model failure (the caller then uses the brand's default set).
+ */
+export async function classifyStoryStyleTags(title: string, summary: string | null): Promise<string[]> {
+  const topics = await classifyArticleTopics(title, summary)
+  const mapped = styleTagsFromArticleTopics(topics)
+  if (mapped.length > 0) return mapped
+  return suggestStyleSetTags({ name: title, notes: [summary, ...topics].filter((part) => part && part.length > 0).join(' ') })
 }

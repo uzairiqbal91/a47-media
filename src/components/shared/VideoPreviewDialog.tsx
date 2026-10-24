@@ -970,6 +970,12 @@ export function VideoPreviewDialog({
                 <dd className="mt-1 font-medium text-foreground">{duration}</dd>
               </div>
             )}
+            {item.usageChargeLine && (
+              <div className="col-span-2">
+                <dt className="text-muted-foreground">Usage</dt>
+                <dd className="mt-1 font-medium text-foreground">{item.usageChargeLine}</dd>
+              </div>
+            )}
           </dl>
         )}
         </>
@@ -1012,6 +1018,7 @@ export function VideoPreviewDialog({
       ...(duration ? [{ label: "Duration", value: duration }] : []),
       ...(ratio ? [{ label: "Aspect ratio", value: ratio }] : []),
       ...(resolution ? [{ label: "Resolution", value: resolution }] : []),
+      ...(item.usageChargeLine ? [{ label: "Usage", value: item.usageChargeLine }] : []),
     ];
     const ndMedia =
       completed && item.mediaUrl ? (

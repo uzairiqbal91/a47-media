@@ -199,7 +199,8 @@ export default async function WorkspaceLayout({
     <div className={cn('theme-creator theme-a47 h-dvh w-full overflow-hidden bg-background text-foreground', fraunces.variable)}>
       {/* ENG-1486: the creator app shell with Mission Control's rows (`MissionControlFrame`). The
           header, the usage banner and the client usage bar sit in the shell's banner slot; the tabs
-          and the chat + page split keep their own scroll inside a full-height column (`padding="none"`). */}
+          and the chat + page split keep their own scroll inside a full-height column (`padding="none"`).
+          The inner `<main>` and the phone chat column clear the tab bar, so the shell does not. */}
       <CreditBalanceErrorBoundary>
         <CreditBalanceProvider userId={user.id} initialUsage={creditBalance}>
           <MissionControlFrame
@@ -211,6 +212,7 @@ export default async function WorkspaceLayout({
             title={workspace.name}
             subtitle="Client Workspace"
             banner={clientUsage ? <ClientUsageBar usage={clientUsage} /> : null}
+            mobileNavClearance={false}
           >
             <div className="flex h-full min-h-0 flex-col">
             <WorkspaceProvider

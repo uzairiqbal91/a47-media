@@ -238,6 +238,7 @@ export async function extractVisualIdentity(
         temperature: 0.2,
         maxTokens: 1200,
         timeout: 120_000,
+        tag: 'brand.visual-identity',
       },
     )
   } catch (e) {

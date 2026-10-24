@@ -493,7 +493,7 @@ export interface StockVoice {
   description: string
   gender: string
   public_url: string
-  provider: 'dashscope' | 'elevenlabs'
+  provider: 'dashscope' | 'elevenlabs' | 'ilmu'
   model: string
 }
 
@@ -506,7 +506,7 @@ export interface AudioFileMetadata {
   storage_path: string        // e.g. "user123/run456/v1/audio.wav"
   voice_id: string            // e.g. "Cherry" or ElevenLabs voice ID
   guest_voice_id?: string     // e.g. "Neil" — only for podcast (2-person) format
-  provider: 'dashscope' | 'elevenlabs'  // TTS provider used
+  provider: 'dashscope' | 'elevenlabs' | 'ilmu'  // TTS provider used (ENG-1642: ILMU audio pieces)
   model: string               // "qwen3-tts-instruct-flash" or "eleven_multilingual_v2"
   generated_at: string
   total_segments: number      // How many script segments were stitched
@@ -2252,7 +2252,7 @@ export type Database = {
           model: string
           provider_request_id: string
           workflow_run_id: string | null
-          status: 'queued' | 'generating' | 'completed' | 'failed' | 'indeterminate'
+          status: 'queued' | 'generating' | 'completed' | 'failed' | 'indeterminate' | 'cancelled'
           output_path: string | null
           output_mime_type: string | null
           output_byte_size: number | null
@@ -2285,7 +2285,7 @@ export type Database = {
           model: string
           provider_request_id: string
           workflow_run_id?: string | null
-          status?: 'queued' | 'generating' | 'completed' | 'failed' | 'indeterminate'
+          status?: 'queued' | 'generating' | 'completed' | 'failed' | 'indeterminate' | 'cancelled'
           output_path?: string | null
           output_mime_type?: string | null
           output_byte_size?: number | null
@@ -2318,7 +2318,7 @@ export type Database = {
           model?: string
           provider_request_id?: string
           workflow_run_id?: string | null
-          status?: 'queued' | 'generating' | 'completed' | 'failed' | 'indeterminate'
+          status?: 'queued' | 'generating' | 'completed' | 'failed' | 'indeterminate' | 'cancelled'
           output_path?: string | null
           output_mime_type?: string | null
           output_byte_size?: number | null

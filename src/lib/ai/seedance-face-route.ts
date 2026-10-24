@@ -36,18 +36,20 @@ export function overflowConfirmCopy(cents: number, vendor: 'higgsfield' | 'fal')
 /** fal list prices (before tax), for cost recording. The usage price is in `@/lib/usage/prices`. */
 export const FAL_SEEDANCE_20_USD_PER_SECOND = 0.3024
 export const FAL_SEEDANCE_25_USD_PER_1K_TOKENS = 0.0214
+/** fal bills 1080p Seedance 2.5 at a higher token rate than 480p / 720p (ENG-1390). */
+export const FAL_SEEDANCE_25_1080P_USD_PER_1K_TOKENS = 0.0234
 
 /** fal's list price for one overflow Seedance video, before tax (cost recording). */
 export function falSeedanceProviderUsd(model: string, duration: number, resolution: string): number {
   if (model === 'seedance-2-5') {
     const wide = resolution.toLowerCase() === '1080p'
     const tokens = (wide ? 1920 : 1280) * (wide ? 1080 : 720) * duration * 24 / 1024
-    return (tokens / 1000) * FAL_SEEDANCE_25_USD_PER_1K_TOKENS
+    return (tokens / 1000) * (wide ? FAL_SEEDANCE_25_1080P_USD_PER_1K_TOKENS : FAL_SEEDANCE_25_USD_PER_1K_TOKENS)
   }
   return duration * FAL_SEEDANCE_20_USD_PER_SECOND
 }
 
-/** ENG-1142: usage cents for a Higgsfield or fal overflow (price list: 2.5 at 49.9¢ / $1.23 a second). */
+/** ENG-1142: usage cents for a Higgsfield or fal overflow (price list: 2.5 at 51.1¢ / $1.258 a second). */
 export function falSeedanceOverflowCredits(model: string, duration: number, resolution: string): number {
   return seedanceOverflowCents(model, duration, resolution)
 }

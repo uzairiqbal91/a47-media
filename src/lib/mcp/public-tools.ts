@@ -37,9 +37,11 @@ export const MCP_PUBLIC_TOOLS = [
   { name: 'start_video', line: `A prompt alone is Kling 3.0, ${MCP_VIDEO.seconds}s, 720p, 16:9, silent. ${MCP_VIDEO_PRICE_LINE}. Any other option needs confirmedUsageCents.` },
   { name: 'save_chat_photo', line: 'Opens a card for the photo attached in this turn, including the first message of a new chat. The card continues. Do not ask for an id. Free until a generation starts.' },
   { name: 'latest_chat_photo', line: 'The photo saved for one drop token. Never another library image. Do not show the token. Free.' },
+  { name: 'pick_reference', line: 'Opens a card of recent library pictures. They tap one or drop a new photo, then Generate. If the card is not visible, pass the number as referenceChoice. Do not show an id. Free until Generate.' },
   { name: 'list_voices', line: 'Lists stock voices. Free. A plain reading uses Maia and does not need this list.' },
   { name: 'start_speech', line: 'Reads text aloud. A plain request uses Maia. One yes: pass confirmedUsageCents. The same idempotencyKey on retry returns the same reading.' },
   { name: 'start_sound_scene', line: `Starts a ${MCP_SOUND_SECONDS}-second sound scene. ${MCP_SOUND_PRICE_LINE}.` },
+  { name: 'cancel_generation', line: 'Cancels the only unfinished job, or the job id you pass. If several are unfinished, it names them and cancels none. A job that never started returns the usage. A job that already started is left to finish. A job that has gone on too long can be stopped, and the usage stays.' },
   { name: 'list_library_links', line: 'Links to your newest images, videos and voice files. Free.' },
   { name: 'show_media_gallery', line: 'Shows your library in the chat when the app can draw it. Codex CLI and Claude Code read structuredContent for titles and ids, then call get_generation_link. Free.' },
   { name: 'get_generation_link', line: 'The link to one image, video or voice clip. Free.' },
@@ -72,7 +74,7 @@ A plain request just starts. Pick the usual model or voice. Do not offer a menu.
 
 Offer 2 or 3 priced choices only when the request is genuinely ambiguous, or a named option costs notably more. One yes is enough. Pass \`confirmedUsageCents\` from the quote.
 
-To match a picture already in this library, pass \`references: [{ id }]\` to \`start_image\`. When the person attached a photo, including the first message of a new chat, ChatGPT passes \`photo\` on \`start_video\` or \`start_image\`. On any other host, call \`save_chat_photo\` on that same turn. The card continues. Do not ask for an id. Do not show an id.`
+To use a picture already in this library, call \`pick_reference\` on that turn. The card shows recent pictures, the price, and Generate. If the card is not visible, pass the number as \`referenceChoice\`. When the person attached a photo, including the first message of a new chat, ChatGPT passes \`photo\` on \`start_video\` or \`start_image\`. On any other host, call \`save_chat_photo\` on that same turn. The card continues. Do not ask for an id. Do not show an id.`
 }
 
 export function a47SkillFile(harness: McpHarness): { path: string; filename: 'SKILL.md'; body: string } {
@@ -125,10 +127,11 @@ ${askCards(harness)}
 
 ## After you start something
 
-- Image: call \`start_image\` with the prompt. Optional \`references\` are \`[{ id }]\` from this library, never a URL. A photo from the chat is \`photo\` on ChatGPT. On any other host, call \`save_chat_photo\` with kind image on that same turn. The card continues. Do not show an id. The call waits. Leave any picture visible.
-- Video: a prompt alone starts Kling 3.0, 3 seconds, 720p, 16:9, silent. For any other option, call \`estimate_video_cost\`, then \`start_video\` with that \`confirmedUsageCents\`. References are \`[{ id, role }]\`. A chat photo becomes the first frame: pass \`photo\` on ChatGPT, or call \`save_chat_photo\` with kind video. The card shows progress and then the video. Do not show an id. Do not say the file is missing. Pass the same \`idempotencyKey\` on retry.
+- Image: call \`start_image\` with the prompt. To use a picture already in this library, call \`pick_reference\` with kind image on that turn. If the card is not visible, pass the number as \`referenceChoice\`. A photo from the chat is \`photo\` on ChatGPT. On any other host, call \`save_chat_photo\` with kind image on that same turn. The card continues. Do not show an id. The call waits. Leave any picture visible.
+- Video: a prompt alone starts Kling 3.0, 3 seconds, 720p, 16:9, silent. For any other option, call \`estimate_video_cost\`, then \`start_video\` with that \`confirmedUsageCents\`. To use a picture already in this library, call \`pick_reference\` with kind video. If the card is not visible, pass \`referenceChoice\`. A chat photo becomes the first frame: pass \`photo\` on ChatGPT, or call \`save_chat_photo\` with kind video. The card shows progress and then the video. Do not show an id. Do not say the file is missing. Pass the same \`idempotencyKey\` on retry.
 - Voice: call \`start_speech\` with the text. It uses Maia unless they named a voice. Pass \`confirmedUsageCents\` from the one-line quote. Pass the same \`idempotencyKey\` on retry. A long script returns an id. Poll \`get_generation_link\` with kind \`voice\`.
 - Sound scene: show the Check link from the first reply. That opens the job in the app.
+- Cancel: if they say cancel, call \`cancel_generation\`. Pass the job id when you have it. With no id, it cancels the only unfinished job. A job that never started returns the usage. A job that has gone on too long is stopped and the usage stays. Do not show an id.
 
 Publishing is out of scope.
 `,

@@ -72,6 +72,15 @@ describe('normalizeVideoSubmission', () => {
     })
   })
 
+  it('refuses a fractional quantity instead of charging for a video nobody gets (ENG-1533)', () => {
+    const result = normalizeVideoSubmission({
+      prompt: 'A city at night',
+      model: 'wan3.0-t2v',
+      options: { duration: 30, resolution: '1080P', quantity: 1.5, ratio: '16:9' },
+    }, { pricingMode: 'manual' })
+    expect(result).toEqual({ ok: false, code: 'invalid_quantity', message: 'Quantity must be a whole number' })
+  })
+
   it('forces a Seedance 2.5 preview to 480p draft pricing but keeps requested quantity', () => {
     const result = normalizeVideoSubmission({
       prompt: 'A bottle on a bathroom shelf',
@@ -444,18 +453,18 @@ describe('normalizeVideoSubmission', () => {
         value: {
           provider: 'minimax',
           resolution: '768p',
-          perVideoCost: 68,
+          perVideoCost: 117,
           providerOptions: { duration: 6, resolution: '768p', ratio: '16:9', promptExpansionMode: 'disabled', references: [] },
           referencedUploads: [],
         },
       })
     })
 
-    it('prices every resolution at the fal list of $0.05 a second × 2.25, in cents', () => {
-      expect(calculateVideoCreditCost('minimax-h3-max', 5, '480p')).toBe(57)
-      expect(calculateVideoCreditCost('minimax-h3-max', 5, '768p')).toBe(57)
-      expect(calculateVideoCreditCost('minimax-h3-max', 5, '1080p')).toBe(57)
-      expect(calculateVideoCreditCost('minimax-h3-max-reference', 5, '1080P')).toBe(57)
+    it('prices each resolution at fal list × tax × 2.25, in cents (ENG-1390)', () => {
+      expect(calculateVideoCreditCost('minimax-h3-max', 5, '480p')).toBe(61)
+      expect(calculateVideoCreditCost('minimax-h3-max', 5, '768p')).toBe(98)
+      expect(calculateVideoCreditCost('minimax-h3-max', 5, '1080p')).toBe(195)
+      expect(calculateVideoCreditCost('minimax-h3-max-reference', 5, '1080P')).toBe(195)
     })
 
     it('carries first and last frames and reports them for the ownership check', () => {

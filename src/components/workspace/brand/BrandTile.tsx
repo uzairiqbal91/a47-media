@@ -11,8 +11,11 @@ export function BrandTile({
   className,
   children,
   testId,
+  bare = false,
 }: {
   title: string
+  /** ENG-1544 round 3 — no card and no title row: the Styles board draws the frame and the header. */
+  bare?: boolean
   /** One short line under the title: where this came from, or what reads it. */
   note?: React.ReactNode
   /** One control on the right of the title row, usually a text button. */
@@ -21,6 +24,13 @@ export function BrandTile({
   children: React.ReactNode
   testId?: string
 }) {
+  if (bare) {
+    return (
+      <div className={cn('flex min-w-0 flex-col gap-4', className)} data-testid={testId} aria-label={title}>
+        {children}
+      </div>
+    )
+  }
   return (
     <section className={cn('flex min-w-0 flex-col gap-3 rounded-lg border border-border bg-card p-4 lg:p-5', className)} data-testid={testId} aria-label={title}>
       <div className="flex items-start justify-between gap-3">

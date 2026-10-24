@@ -325,7 +325,7 @@ describe('POST workspace brand-kit', () => {
 
 describe('POST workspace brand-kit — the studio catalogue arm', () => {
   it('admits only the providers the resolver can serve', async () => {
-    // The code calls this closed set load-bearing: excluding just ILMU would admit any provider
+    // The code calls this closed set load-bearing: excluding just ElevenLabs would admit any provider
     // added later, which would store, show as in use, and resolve to nothing.
     admittedProviders.length = 0
     const captured: { update?: Record<string, unknown> } = {}
@@ -334,8 +334,8 @@ describe('POST workspace brand-kit — the studio catalogue arm', () => {
     const res = await POST(req({ narration_voice: { slug: 'cherry', source: 'voice_samples' } }), { params })
 
     expect(res.status).toBe(200)
-    expect(admittedProviders).toEqual(['dashscope'])
-    expect(admittedProviders).not.toContain('ilmu')
+    // ENG-1642 — ILMU is admitted (audio pieces narrate with it); ElevenLabs still is not.
+    expect(admittedProviders).toEqual(['dashscope', 'ilmu'])
     expect(admittedProviders).not.toContain('elevenlabs')
     expect(captured.update!.video_config).toMatchObject({ voiceSlug: 'cherry', voiceSource: 'voice_samples' })
   })

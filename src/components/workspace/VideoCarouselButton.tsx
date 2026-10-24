@@ -66,7 +66,7 @@ export function VideoCarouselButton({ contentId, reviewStatus }: { contentId: st
   return (
     <div className="rounded-xl border border-border p-3">
       <p className="text-xs text-muted-foreground">
-        Put a reel in front of these slides: the reel becomes slide 1 (cut to 4:5), then these slides. Posts to
+        Put a reel in front of these slides: the reel becomes slide 1 (cut to 3:4), then these slides. Posts to
         Instagram only, and you approve it before it can post.
       </p>
       {note && <p className="mt-2 text-xs text-foreground/80">{note}</p>}

@@ -1102,7 +1102,7 @@ describe('POST /api/mcp', () => {
     // #1903 removed MCP_REPLY_GUIDE on purpose from start_video, save_chat_photo and
     // latest_chat_photo. The new copy says "Do not show an id" (latest_chat_photo
     // says "Do not show the token or an id").
-    const replyGuideDropped = new Set(['start_video', 'save_chat_photo', 'latest_chat_photo'])
+    const replyGuideDropped = new Set(['start_video', 'save_chat_photo', 'latest_chat_photo', 'pick_reference'])
     for (const tool of modelTools) {
       if (replyGuideDropped.has(tool.name)) {
         expect(tool.description).toContain(

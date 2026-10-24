@@ -136,3 +136,27 @@ export function automationNothingNewSummary(finding: string): string {
     finding,
   ].join('\n\n')
 }
+
+/** ENG-1580 — how much of an unattended turn's stop reason the routine's card carries. */
+export const AUTOMATION_STOP_REASON_MAX_CHARS = 300
+
+/**
+ * ENG-1580 (berita ks, 19 Oct) — an unattended turn that made no piece and stopped on purpose ("the
+ * source is about a homestay cleaning bill, not a fine") said why only in the conversation, so the
+ * card read "the run finished without producing a piece". Its last reply, as one plain line (no
+ * Markdown), clipped at a word: the reason the task records. Null with no words. PURE.
+ */
+export function automationStopReason(assistantTexts: readonly string[]): string | null {
+  const last = [...assistantTexts].reverse().find((text) => text.trim().length > 0)
+  if (!last) return null
+  const line = last
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/[*_`#>]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!line) return null
+  if (line.length <= AUTOMATION_STOP_REASON_MAX_CHARS) return line
+  const cut = line.slice(0, AUTOMATION_STOP_REASON_MAX_CHARS - 1)
+  const atWord = cut.lastIndexOf(' ')
+  return `${(atWord > AUTOMATION_STOP_REASON_MAX_CHARS / 2 ? cut.slice(0, atWord) : cut).trimEnd()}…`
+}

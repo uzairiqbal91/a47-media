@@ -89,6 +89,7 @@ export async function routeAutoImagePlan(
         maxRetries: 1,
         reasoning: { effort: 'low', exclude: true },
         responseFormat: { type: 'json_object' },
+        tag: 'dashboard.image-auto-router',
       },
     )
     if (typeof completion.content !== 'string' || !completion.content.trim()) {

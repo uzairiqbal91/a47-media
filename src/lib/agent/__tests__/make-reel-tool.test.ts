@@ -21,7 +21,7 @@ vi.mock('@/lib/usage/workspace-billing', () => ({
   refundWorkspaceCharge: m.refund,
 }))
 
-import { chatReelStep, executeMakeReel, executeReelStatus } from '@/lib/agent/make-reel-tool'
+import { chatReelStep, cleanCopyNoteOf, executeMakeReel, executeReelStatus } from '@/lib/agent/make-reel-tool'
 
 function service() {
   return {
@@ -204,6 +204,11 @@ describe('reel_status', () => {
     const result = await executeReelStatus({ workspaceId: 'ws-1' }, service(), 'conv-1')
     expect(result).toMatchObject({ success: true, data: { reels: [], note: expect.stringMatching(/No reel/) } })
   })
+  it('ENG-1617 — where a clean copy came from, for the assistant to say in one line', () => {
+    expect(cleanCopyNoteOf({ clean_copy: { note: 'Using a clean copy from X (@creator).' } })).toBe('Using a clean copy from X (@creator).')
+    expect(cleanCopyNoteOf({ clean_plan: { kind: 'blur' } })).toBeNull()
+    expect(cleanCopyNoteOf(null)).toBeNull()
+  })
 })
 
 /**
@@ -374,6 +379,34 @@ describe('ENG-1236 — the note says what the reel is made from', () => {
     expect(sourceSentence('https://www.tiktok.com/@a/video/1', null)).toBe('Made from the video the operator pasted: https://www.tiktok.com/@a/video/1.')
     expect(sourceSentence(null, null)).toMatch(/SEARCH for the story: no video link was used/)
     expect(sourceSentence(null, ['a', 'b'])).toMatch(/search for each of the 2 stories/)
+  })
+})
+
+describe('ENG-1500 — a link the model passed and nobody pasted is said to be ignored', () => {
+  const conversation = (rows: Array<{ content: string }> | null, error: unknown = null) => ({
+    from: () => {
+      const chain = { select: () => chain, eq: () => chain, ilike: () => chain, limit: async () => ({ data: rows, error }) }
+      return chain
+    },
+  }) as never
+  const made = 'https://www.youtube.com/watch?v=abc123def45'
+
+  it('names a link nobody pasted and tells the agent not to warn the operator', async () => {
+    const { ignoredLinksSentence, madeUpLinks } = await import('@/lib/agent/make-reel-tool')
+    const found = await madeUpLinks(conversation([]), 'conv-1', [made], [null])
+    expect(found).toEqual([made])
+    expect(ignoredLinksSentence(found)).toMatch(/link you passed \(https:\/\/www\.youtube\.com\/watch\?v=abc123def45\) was not pasted by the operator, so it was ignored/)
+    expect(ignoredLinksSentence(found)).toMatch(/Do not mention it or warn the operator/)
+  })
+
+  it('review — never calls a link the operator DID paste (earlier or now) "not pasted", nor one it could not check, nor a used one or a non-link', async () => {
+    const { madeUpLinks } = await import('@/lib/agent/make-reel-tool')
+    expect(await madeUpLinks(conversation([{ content: `look at ${made}` }]), 'conv-1', [made], [])).toEqual([])
+    expect(await madeUpLinks(conversation(null, { message: 'down' }), 'conv-1', [made], [])).toEqual([])
+    expect(await madeUpLinks({ from: () => { throw new Error('boom') } } as never, 'conv-1', [made], [])).toEqual([])
+    expect(await madeUpLinks(conversation([]), null, [made], [])).toEqual([])
+    expect(await madeUpLinks(conversation([]), 'conv-1', ['https://x.com/a/status/1234567890'], ['https://x.com/a/status/1234567890/'])).toEqual([])
+    expect(await madeUpLinks(conversation([]), 'conv-1', ['A47 News style', null, ''], [])).toEqual([])
   })
 })
 

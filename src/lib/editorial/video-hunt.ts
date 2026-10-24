@@ -24,6 +24,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { z } from 'zod'
 
+import { addCostAttribution, withCostAttribution } from '@/lib/ai/cost-attribution-context'
 import { callOpenRouterWithFinishReason, parseAIResponse, type OpenRouterCompletion } from '@/lib/ai/openrouter'
 import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
 import { wrapUserContent } from '@/lib/ai/prompt-safety'
@@ -56,7 +57,7 @@ import { morningReelCents } from '@/lib/clip-reel/morning-kit'
 import type { MorningPack } from './morning-pack'
 import { morningRegionProfile } from './morning-region'
 import { VIDEO_DAILY_MAX, videoPlanDrafts, type VideoChoice } from './morning-videos'
-import { loadNeverRepostKeys, neverRepostKey } from './never-repost'
+import { isNeverRepost, loadNeverRepostKeys } from './never-repost'
 import { appendVideoItems } from './plan-store'
 import { notifyWhenVideosSettle } from './reel-card-notice'
 import { ITEM_BUCKETS, type ItemBucket } from './types'
@@ -121,7 +122,7 @@ export async function startVideoHunt(service: SupabaseClient, input: StartVideoH
   // keeps the watch list (each account's own "repost videos" switch still governs it).
   const neverRepost = await loadNeverRepostKeys(service, workspaceId).catch(() => new Set<string>())
   const contenders = input.contenders
-    .filter((c) => !neverRepost.has(neverRepostKey(c.video.platform, c.video.account)))
+    .filter((c) => !isNeverRepost(neverRepost, c.video.platform, c.video.account))
     .slice(0, Math.min(HUNT_CONTENDERS, affordable))
   if (contenders.length === 0 && topics.length === 0) return { started: false, reason: 'no_contenders' }
 
@@ -224,9 +225,16 @@ const SEARCH_SLOT_NEEDS_MS = 150_000
  * candidates is read AFTER the caller's own write, so the last watch to finish always sees zero, and
  * {@link claimChoice} lets exactly one caller choose.
  */
-export async function advanceVideoHunt(service: SupabaseClient, planId: string, now = new Date(), deps: AdvanceDeps = {}): Promise<AdvanceOutcome> {
+// ENG-1627 — the hunt's own AI calls (the search phrases, the final choice) are recorded against its
+// client and the morning run: each advance runs in a slot of its own, outside the morning's scope.
+export async function advanceVideoHunt(...args: Parameters<typeof advanceVideoHuntInScope>): ReturnType<typeof advanceVideoHuntInScope> {
+  return withCostAttribution(null, () => advanceVideoHuntInScope(...args), args[1])
+}
+
+async function advanceVideoHuntInScope(service: SupabaseClient, planId: string, now = new Date(), deps: AdvanceDeps = {}): Promise<AdvanceOutcome> {
   const hunt = await getHunt(service, planId)
   if (!hunt) return 'no_hunt'
+  addCostAttribution(planId, { workspaceId: hunt.client_workspace_id, runId: hunt.brief.runId ?? null, publisherId: hunt.brief.ownerUserId })
   if (hunt.stage === 'done') return 'done'
   const seen = await listCandidates(service, planId)
   const pastDeadline = now.getTime() >= new Date(hunt.deadline_at).getTime()
@@ -250,7 +258,7 @@ export async function advanceVideoHunt(service: SupabaseClient, planId: string, 
     if (topped.kind === 'not_ours') return hunt.stage === 'searching' ? 'waiting' : 'not_ours'
     if (topped.added > 0) return 'searching'
     // Nothing added: on to the next tier, or the choice — on the real clock.
-    return advanceVideoHunt(service, planId, new Date(), deps)
+    return advanceVideoHuntInScope(service, planId, new Date(), deps)
   }
 
   const claimed = await claimChoice(service, planId, now)
@@ -289,7 +297,7 @@ export async function advanceVideoHunt(service: SupabaseClient, planId: string, 
     blocked = null
   }
   for (const c of candidates) {
-    const off = blocked ? blocked.has(neverRepostKey(c.platform, c.account)) : c.tier !== 'watch_list'
+    const off = blocked ? isNeverRepost(blocked, c.platform, c.account) : c.tier !== 'watch_list'
     if (c.status === 'fit' && off) {
       c.status = 'not_chosen'
       c.reason = blocked ? 'This account is on your never-repost list.' : 'The never-repost list could not be checked, so only watch-list videos were used.'

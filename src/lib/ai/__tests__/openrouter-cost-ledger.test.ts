@@ -38,10 +38,10 @@ describe('recordOpenRouterCost — ENG-1041 the watch cost reaches the client le
       workspaceId: WS,
       operation: 'reel_pick',
       completion: { costUsd: 0.01, requestId: 'gen-run' },
-      runId: 'run-1',
-      planItemId: 'item-1',
+      runId: '33333333-3333-4333-8333-333333333333',
+      planItemId: '44444444-4444-4444-8444-444444444444',
     })
-    expect(insert).toHaveBeenCalledWith(expect.objectContaining({ run_id: 'run-1', plan_item_id: 'item-1', basis: 'reported' }))
+    expect(insert).toHaveBeenCalledWith(expect.objectContaining({ run_id: '33333333-3333-4333-8333-333333333333', plan_item_id: '44444444-4444-4444-8444-444444444444', basis: 'reported' }))
   })
 
   it('a call with no cost is reported as unrecorded — never written as $0', async () => {

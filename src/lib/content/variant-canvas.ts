@@ -5,7 +5,7 @@
  * and `graphic-canvas.ts` sits behind `carousel-safe-areas` → `text-metrics` → sharp, which the
  * browser bundle cannot place (the Turbopack "non-ecmascript placeable asset" build failure).
  */
-import { CAROUSEL_RENDER_HEIGHT, CAROUSEL_RENDER_WIDTH } from '@/lib/content/carousel-render-contract'
+import { CAROUSEL_RENDER_WIDTH, LEGACY_CAROUSEL_RENDER_HEIGHT } from '@/lib/content/carousel-render-contract'
 
 export interface VariantCanvas {
   width: number
@@ -14,7 +14,7 @@ export interface VariantCanvas {
 
 /**
  * `render_metadata.width/height` (written by every AI renderer since ENG-711). Rows without them —
- * legacy HTML variants, older rows — and every carousel are 1080x1350.
+ * legacy HTML variants, older rows — were all painted before ENG-1591's 3:4 switch, so they are 1080x1350.
  */
 export function readVariantCanvas(renderMetadata: Record<string, unknown> | null | undefined): VariantCanvas {
   const width = renderMetadata?.width
@@ -25,7 +25,7 @@ export function readVariantCanvas(renderMetadata: Record<string, unknown> | null
   ) {
     return { width, height }
   }
-  return { width: CAROUSEL_RENDER_WIDTH, height: CAROUSEL_RENDER_HEIGHT }
+  return { width: CAROUSEL_RENDER_WIDTH, height: LEGACY_CAROUSEL_RENDER_HEIGHT }
 }
 
 /** A CSS `aspect-ratio` value for a variant's canvas ("1080 / 1350"). */

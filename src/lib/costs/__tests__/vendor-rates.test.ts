@@ -87,11 +87,11 @@ describe('priceVideo', () => {
     expect(priced?.costUsd).toBeCloseTo(0.09288 * 10 * 1.079, 6)
   })
 
-  it('prices MiniMax H3 at the billed list of $0.05 a second, every resolution', () => {
-    expect(priceVideo({ provider: 'fal', model: 'minimax-h3-max', resolution: '480p', outputSeconds: 5 })?.costUsd).toBe(0.25)
-    expect(priceVideo({ provider: 'fal', model: 'minimax-h3-max', resolution: '768p', outputSeconds: 1 })?.costUsd).toBe(0.05)
-    expect(priceVideo({ provider: 'fal', model: 'minimax-h3-max', resolution: '1080p', outputSeconds: 5 })?.costUsd).toBe(0.25)
-    expect(priceVideo({ provider: 'fal', model: 'minimax-h3-max-reference', resolution: '768p', outputSeconds: 5 })?.costUsd).toBe(0.25)
+  it('prices MiniMax H3 at fal list $0.05 / $0.08 / $0.16 a second plus fal tax (ENG-1390)', () => {
+    expect(priceVideo({ provider: 'fal', model: 'minimax-h3-max', resolution: '480p', outputSeconds: 5 })?.costUsd).toBe(0.27)
+    expect(priceVideo({ provider: 'fal', model: 'minimax-h3-max', resolution: '768p', outputSeconds: 1 })?.costUsd).toBe(0.0864)
+    expect(priceVideo({ provider: 'fal', model: 'minimax-h3-max', resolution: '1080p', outputSeconds: 8 })?.costUsd).toBe(1.3824)
+    expect(priceVideo({ provider: 'fal', model: 'minimax-h3-max-reference', resolution: '768p', outputSeconds: 5 })?.costUsd).toBe(0.432)
   })
 
   it('prices Kling by sound and resolution', () => {
@@ -109,6 +109,9 @@ describe('priceVideo', () => {
     expect(priceVideo({ provider: 'fal', model: 'seedance-2-0', resolution: '720p', outputSeconds: 5 })?.costUsd)
       .toBeCloseTo(5 * 0.3024 * 1.08, 6)
     expect(falSeedanceProviderUsd('seedance-2-0', 5, '720p')).toBeCloseTo(1.512, 9)
+    // 2.5: (w × h × seconds × 24 / 1024) tokens; 1080p bills at fal's higher token rate.
+    expect(falSeedanceProviderUsd('seedance-2-5', 5, '720p')).toBeCloseTo(108_000 / 1000 * 0.0214, 9)
+    expect(falSeedanceProviderUsd('seedance-2-5', 5, '1080p')).toBeCloseTo(243_000 / 1000 * 0.0234, 9)
     // The usage price reads the same rate (cents = cost incl. tax × 225).
     expect(falSeedanceOverflowCredits('seedance-2-0', 5, '720p')).toBe(Math.ceil(1.512 * 1.08 * 225))
   })
@@ -120,6 +123,9 @@ describe('priceVideo', () => {
   it('prices Genjutsu on the source clip’s seconds', () => {
     expect(priceVideo({ provider: 'higgsfield', model: 'genjutsu-restyle', resolution: '720p', outputSeconds: 5, inputSeconds: 10 })?.costUsd)
       .toBeCloseTo(6.81, 6)
+    // Genjutsu Light bills output + input seconds at $0.10 a second at 720p (ENG-1532).
+    expect(priceVideo({ provider: 'higgsfield', model: 'genjutsu-light-motion-transfer', resolution: '720p', outputSeconds: 10, inputSeconds: 10 })?.costUsd)
+      .toBeCloseTo(2, 6)
   })
 
   it('records nothing for a model with no rate, rather than a guess', () => {

@@ -1,13 +1,26 @@
 import { describe, expect, it } from 'vitest'
 import {
+  backgroundRemovalCents,
+  backgroundRemovalCostUsd,
   CENTS_PER_OLD_CREDIT,
+  CHECKED_VENDOR_LIST_PRICES,
   MUSIC_CENTS,
   PLAN_WEEKLY_LIMIT_CENTS,
+  SEEDANCE_OVERFLOW_COST_USD_PER_SECOND,
   SEEDREAM_EDIT_CENTS,
   SEEDREAM_LAYER_RESERVE_CENTS,
+  VIDEO_COST_USD_PER_SECOND,
   VOICE_CLONE_CENTS,
   formatUsageDollars,
   genjutsuCents,
+  STYLE_REDO_COST_USD,
+  STYLE_ROUND_COST_TOTAL_USD,
+  STYLE_ROUND_COST_USD,
+  STYLE_ROUNDS_PER_BRAND_PER_WEEK,
+  STYLE_SET_ROUND_SIZE,
+  styleRedoHoldCents,
+  styleRoundHoldCents,
+  styleSetHoldCents,
   MINIMAX_H3_BILLING_POLICY,
   imageUsageCents,
   isExactCostImageModel,
@@ -118,18 +131,46 @@ describe('video — price list Oct 2026', () => {
     expect(videoUsageCents({ model: 'wan3.0-r2v', durationSec: 5, resolution: '720P', inputVideoSec: 15 })).toBe(486)
     expect(videoUsageCents({ model: 'happyhorse-1.1-t2v', durationSec: 5, resolution: '720P' })).toBe(170)
     expect(videoUsageCents({ model: 'kling-3-0-turbo', durationSec: 5, resolution: '1080p' })).toBe(170)
-    // MiniMax H3 Max: fal list $0.05/s (every resolution, no tax line) × 2.25. 5s → 57¢.
-    expect(videoUsageCents({ model: 'minimax-h3-max', durationSec: 5, resolution: '480p' })).toBe(57)
-    expect(videoUsageCents({ model: 'minimax-h3-max', durationSec: 5, resolution: '768p' })).toBe(57)
-    expect(videoUsageCents({ model: 'minimax-h3-max-reference', durationSec: 5, resolution: '1080p' })).toBe(57)
-    expect(videoUsageCents({ model: 'minimax-h3-max', durationSec: 6, resolution: '768p' })).toBe(68)
-    expect(MINIMAX_H3_BILLING_POLICY).toBe('minimax-h3-fal-v2')
+    // MiniMax H3 Max: fal list $0.05 / $0.08 / $0.16 a second × 1.08 tax × 2.25 (ENG-1390).
+    expect(videoUsageCents({ model: 'minimax-h3-max', durationSec: 8, resolution: '480p' })).toBe(98)
+    expect(videoUsageCents({ model: 'minimax-h3-max', durationSec: 8, resolution: '768p' })).toBe(156)
+    expect(videoUsageCents({ model: 'minimax-h3-max', durationSec: 8, resolution: '1080p' })).toBe(312)
+    expect(videoUsageCents({ model: 'minimax-h3-max-reference', durationSec: 5, resolution: '1080p' })).toBe(195)
+    expect(videoUsageCents({ model: 'minimax-h3-max', durationSec: 6, resolution: '768p' })).toBe(117)
+    expect(MINIMAX_H3_BILLING_POLICY).toBe('minimax-h3-fal-v3')
   })
 
   it('Genjutsu per source second and the face-slot overflow', () => {
-    expect(genjutsuCents('720p', 10)).toBe(1533)
-    expect(genjutsuCents('480p', 4)).toBe(usageCents(4 * 0.318))
-    expect(seedanceOverflowCents('seedance-2-5', 5, '720p')).toBe(562)
+    expect(genjutsuCents('genjutsu-restyle', '720p', 10)).toBe(1533)
+    expect(genjutsuCents('genjutsu-restyle', '480p', 4)).toBe(usageCents(4 * 0.318))
+    // Genjutsu Light (ENG-1532): $0.05 / $0.10 / $0.20 on output + input seconds × 2.25.
+    expect(genjutsuCents('genjutsu-light-motion-transfer', '720p', 10)).toBe(450)
+    expect(videoUsageCents({ model: 'genjutsu-light-object-swap', durationSec: 15, resolution: '1080p' })).toBe(1350)
+    expect(videoUsageCents({ model: 'genjutsu-light-object-swap', durationSec: 10, resolution: '480p' })).toBe(225)
+    // ENG-1390: 5 s at the dearer Seedance 2.5 overflow rate ($0.511) is 575 cents.
+    expect(seedanceOverflowCents('seedance-2-5', 5, '720p')).toBe(575)
+  })
+})
+
+describe('price floor — no checked rate below vendor list × tax (ENG-1390)', () => {
+  const rateFor = (row: (typeof CHECKED_VENDOR_LIST_PRICES)[number]) =>
+    (row.table === 'video'
+      ? VIDEO_COST_USD_PER_SECOND[row.key]
+      : SEEDANCE_OVERFLOW_COST_USD_PER_SECOND[row.key as 'seedance-2-0' | 'seedance-2-5'])?.[row.resolution]
+
+  it.each(CHECKED_VENDOR_LIST_PRICES.map(row => [`${row.key} ${row.resolution}`, row] as const))(
+    '%s charges at least list × tax × 2.25',
+    (_label, row) => {
+      const rate = rateFor(row)
+      expect(rate, `no rate for ${row.key} ${row.resolution}`).toBeDefined()
+      expect(rate as number).toBeGreaterThanOrEqual(Number((row.listUsdPerSecond * row.tax).toFixed(6)))
+      expect(usageCents(rate as number)).toBeGreaterThanOrEqual(usageCents(row.listUsdPerSecond * row.tax))
+    },
+  )
+
+  it('covers every H3 resolution we sell', () => {
+    const checked = CHECKED_VENDOR_LIST_PRICES.filter(row => row.key === 'minimax-h3').map(row => row.resolution)
+    expect(checked.sort()).toEqual(Object.keys(VIDEO_COST_USD_PER_SECOND['minimax-h3']).sort())
   })
 })
 
@@ -166,5 +207,40 @@ describe('Topaz upscale (ENG-1250) — credits × $0.10 × 1.08 tax × 2.25', ()
     expect(topazCostUsd(10)).toBeCloseTo(1.08)
     expect(topazCostUsd(0)).toBe(0)
     expect(topazUpscaleCents(0)).toBe(0)
+  })
+})
+
+describe('ENG-1541 — a style round and a redo', () => {
+  it('locks the prototype parts, the ×2.25 usage, and the redo', () => {
+    expect(STYLE_ROUND_COST_USD).toEqual({ planning: 0.35, flareSlides: 0.67, checks: 0.09, referenceRead: 0.05 })
+    expect(STYLE_ROUND_COST_TOTAL_USD).toBeCloseTo(1.16, 10)
+    expect(usageCents(STYLE_ROUND_COST_TOTAL_USD)).toBe(261)
+    expect(formatUsageDollars(usageCents(STYLE_ROUND_COST_TOTAL_USD))).toBe('$2.61')
+    expect(STYLE_SET_ROUND_SIZE).toBe(5)
+    expect(styleSetHoldCents()).toBe(53)
+    expect(styleRoundHoldCents()).toBe(265)
+    expect(STYLE_REDO_COST_USD).toBe(0.2)
+    expect(styleRedoHoldCents()).toBe(45)
+    expect(formatUsageDollars(styleRedoHoldCents())).toBe('$0.45')
+    expect(STYLE_ROUNDS_PER_BRAND_PER_WEEK).toBe(3)
+  })
+})
+
+describe('Background removal (ENG-1495) — fal BiRefNet compute seconds × fal rate × 1.08 tax × 2.25', () => {
+  it('prices a photo at the 1-cent floor', () => {
+    expect(backgroundRemovalCents({ kind: 'image', quality: 'standard' })).toBe(1)
+    expect(backgroundRemovalCents({ kind: 'image', quality: 'high' })).toBe(1)
+  })
+
+  it('prices a video by its frames, matching the measured 8 s staging run', () => {
+    // fal billed 64 compute s × $0.00111111 = $0.0711 for 8 s at 24 fps; × 1.08 × 2.25 = 18¢.
+    expect(backgroundRemovalCents({ kind: 'video', quality: 'standard', durationSec: 8, frameRate: 24 })).toBe(19)
+    expect(backgroundRemovalCents({ kind: 'video', quality: 'standard', durationSec: 30, frameRate: 30 })).toBe(84)
+    expect(backgroundRemovalCents({ kind: 'video', quality: 'high', durationSec: 30, frameRate: 30 })).toBe(293)
+  })
+
+  it('records the vendor cost with tax', () => {
+    expect(backgroundRemovalCostUsd({ kind: 'image', quality: 'standard' })).toBeCloseTo(0.000575 * 1.08)
+    expect(backgroundRemovalCostUsd({ kind: 'video', quality: 'standard', durationSec: 8, frameRate: 24 })).toBeGreaterThan(0.0711 * 1.08)
   })
 })

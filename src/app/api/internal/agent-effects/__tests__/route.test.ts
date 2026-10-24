@@ -14,6 +14,7 @@ import {
   type AgentEffectExecutorDependencies,
 } from '@/lib/agent/effects/executor'
 import { hashEffectArgs } from '@/lib/agent/durable/canonical-effect-args'
+import { currentCostAttribution } from '@/lib/ai/cost-attribution-context'
 import {
   EffectAlreadyClaimedError,
   type AgentEffectLedger,
@@ -488,6 +489,21 @@ describe('executeAgentEffectCommand', () => {
       privateArgAllowedFields: [],
       canonicalArgsHash: hashEffectArgs(researchCommand.args, 1),
     }))
+  })
+
+  it('ENG-1609 — runs the handler inside the task\'s cost attribution (workspace, task, user)', async () => {
+    const { dependencies, handler } = executorDeps()
+    let seen: unknown = 'not called'
+    const success = await handler.getMockImplementation()!()
+    handler.mockImplementation(async () => {
+      seen = currentCostAttribution()
+      return success
+    })
+
+    await expect(executeAgentEffectCommand(researchCommand, dependencies)).resolves.toMatchObject({ ok: true })
+    expect(seen).toEqual({ workspaceId: WORKSPACE_ID, taskId: TASK_ID, publisherId: ACTOR_ID })
+    // Nothing leaks past the handler.
+    expect(currentCostAttribution()).toBeNull()
   })
 
   // ENG-914 — the executor's reauthorization runs the REAL resolver here (no injected resolveActor).

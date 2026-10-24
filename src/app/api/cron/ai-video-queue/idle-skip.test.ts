@@ -144,6 +144,35 @@ describe('GET ai-video-queue idle skip (ENG-624)', () => {
     expect(drainPendingJobs).not.toHaveBeenCalled()
   })
 
+  it('still settles submits when the showcase step throws (ENG-1520)', async () => {
+    const client = {
+      from: () => {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const b: any = {}
+        let flaggedProbe = false
+        const chain = () => b
+        b.select = chain
+        b.eq = chain
+        b.in = chain
+        b.not = chain
+        b.is = chain
+        b.or = (filter: string) => { flaggedProbe = filter.includes('submitIndeterminate'); return b }
+        b.gte = chain
+        b.limit = () => Promise.resolve({ data: flaggedProbe ? [{ id: 'gen-1' }] : [], error: null })
+        return b
+      },
+    }
+    createServiceClient.mockResolvedValue(client)
+    hasShowcaseRecreationWork.mockResolvedValueOnce(true)
+    advanceShowcaseRecreations.mockRejectedValueOnce(new Error('Unable to read showcase recreation'))
+
+    const res = await GET(req())
+    expect(res.status).toBe(200)
+    await expect(res.json()).resolves.toMatchObject({ success: true, showcasePublished: 0, indeterminateAdopted: 1 })
+    expect(advanceShowcaseRecreations).toHaveBeenCalledTimes(1)
+    expect(settleIndeterminateSubmits).toHaveBeenCalledTimes(1)
+  })
+
   it('runs the drain when a pending row exists', async () => {
     const client = {
       from: () => {

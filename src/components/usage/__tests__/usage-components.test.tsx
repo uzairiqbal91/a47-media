@@ -49,7 +49,7 @@ describe('UsageMeter', () => {
 
   it('an unverified free user is asked to verify their email', () => {
     render(<UsageMeter usage={{ ...creator, plan: 'none', weeklyLimitCents: 0, usedCents: 0, extraCents: 0, emailVerified: false }} variant="panel" now={NOW} />)
-    expect(screen.getByText('Verify your email to get $1 of free usage a week')).toBeInTheDocument()
+    expect(screen.getByText('Verify your email to get free usage every week')).toBeInTheDocument()
     expect(screen.queryByRole('progressbar')).toBeNull()
   })
 
