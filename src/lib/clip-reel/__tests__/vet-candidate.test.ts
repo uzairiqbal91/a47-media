@@ -38,6 +38,7 @@ vi.mock('../clip-thumbnail', () => ({ storeClipThumbnail: m.thumb }))
 
 import { REPOST_SKIPPED_REASON } from '../clean-copy'
 import { NOT_JUDGED_REASON, vetCandidate } from '../vet-candidate'
+import { currentCostAttribution } from '@/lib/ai/cost-attribution-context'
 
 const CANDIDATE = { id: 'cand-1', plan_id: 'plan-1', client_workspace_id: 'ws-1', plan_date: '2026-10-09', platform: 'instagram', post_url: 'https://www.instagram.com/reel/x/', account: '@lovindubai', caption: 'c', status: 'watching' }
 const WATCH_OK = {
@@ -329,5 +330,19 @@ describe('vetCandidate', () => {
       expect(lastWrite()[2].analysis ?? {}).not.toHaveProperty('credit')
       expect(m.remove).toHaveBeenCalledWith('o/src.mp4', 'supabase', service)
     })
+  })
+})
+
+describe('ENG-1627 — the contender\'s AI calls carry its client and the morning run', () => {
+  it('the watch runs inside a scope naming the workspace, the morning run and the owner', async () => {
+    m.hunt = { ...m.hunt!, brief: { ownerUserId: 'owner-1', runId: 'routine-run-1', brandFit: { brandName: 'T10' } } }
+    let seen: ReturnType<typeof currentCostAttribution> = null
+    m.watch.mockImplementation(async () => {
+      seen = currentCostAttribution()
+      return { ...WATCH_OK, fit: { fits: false, score: 2, reason: 'A gym advert, not news.', hardRule: 'advert', viralScore: 6 } }
+    })
+    await vetCandidate(service, 'cand-1')
+    expect(seen).toMatchObject({ workspaceId: 'ws-1', runId: 'routine-run-1', publisherId: 'owner-1' })
+    expect(currentCostAttribution()).toBeNull()
   })
 })

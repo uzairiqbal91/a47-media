@@ -12,7 +12,9 @@
  *
  * Where scopes open: the effect executor around each handler and `executeAgentTool` (workspace, agent
  * task, user); each piece's entry (`…ForRun`: run, then its workspace and task once the row is read);
- * the morning (`planTheDay`: its routine run and the morning's own tally); a research search; a reel.
+ * the morning (`planTheDay`: its routine run and the morning's own tally); a research search; a reel;
+ * ENG-1627: a morning contender's watch (`vetCandidate`), the hunt's advance (`advanceVideoHunt`) and
+ * an article's picture steps, each in a slot or step of its own.
  *
  * ── Workflow DevKit ──
  * A scope does not cross a step boundary: a step runs in its own invocation. Open the scope INSIDE

@@ -19,6 +19,7 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
+import { addCostAttribution, withCostAttribution } from '@/lib/ai/cost-attribution-context'
 import { MAX_SOURCE_VIDEO_BYTES } from '@/lib/agent/watch-video'
 import { acquireSocialVideo, classifyReelSourceUrl } from '@/lib/ingest/social-post-media'
 import { isApifyQuotaError, reportApifyQuotaExhausted } from '@/lib/ops/apify-quota'
@@ -62,7 +63,16 @@ export type VetOutcome =
   | { status: Extract<CandidateStatus, 'fit' | 'unfit' | 'failed' | 'skipped'>; candidateId: string; planId: string; reason: string | null }
   | { status: 'not_claimed'; candidateId: string }
 
+// ENG-1627 — every AI call watching a morning contender (the watch, the overlay check, the clean-copy
+// compares) is recorded against its client and the morning run once the row is claimed: the slot runs
+// in its own invocation, outside the morning's own scope.
 export async function vetCandidate(
+  ...args: Parameters<typeof vetCandidateInScope>
+): ReturnType<typeof vetCandidateInScope> {
+  return withCostAttribution(null, () => vetCandidateInScope(...args), args[1])
+}
+
+async function vetCandidateInScope(
   service: SupabaseClient,
   candidateId: string,
   now = new Date(),
@@ -73,6 +83,7 @@ export async function vetCandidate(
   const timeLeft = () => deadline - Date.now()
   const candidate = await claimCandidate(service, candidateId, now)
   if (!candidate) return { status: 'not_claimed', candidateId }
+  addCostAttribution(candidateId, { workspaceId: candidate.client_workspace_id })
 
   const costRefs: ReelCostRef[] = []
   let kept: KeptSource | null = null
@@ -106,6 +117,7 @@ export async function vetCandidate(
   try {
     const hunt = await getHunt(service, candidate.plan_id)
     if (!hunt || hunt.stage !== 'watching') return await finish('skipped', 'Today\'s videos were already chosen.')
+    addCostAttribution(candidateId, { runId: hunt.brief.runId ?? null, publisherId: hunt.brief.ownerUserId })
     if (overVideoBudget(await videoSpendForDay(service, candidate.client_workspace_id, candidate.plan_date))) {
       return await finish('skipped', `Today's video budget ($${VIDEO_DAILY_CAP_USD.toFixed(2)}) for this client is used up.`)
     }
