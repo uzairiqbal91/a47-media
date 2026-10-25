@@ -207,6 +207,49 @@ describe('studioDurablePointer', () => {
       references: [{ url: 'https://cdn.example/keep.png', role: 'image' }],
     })
   })
+
+  describe('ENG-588 step 4: Mission Control pictures (A47, hero-images)', () => {
+    const TOKEN = 'eyJhbGciOiJIUzI1NiJ9.eyJ1cmwiOiJBNDcveCJ9.c2ln'
+
+    it('turns a signed A47 or hero-images link of this project back into its stored public pointer', () => {
+      process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://proj.supabase.co'
+      expect(studioDurablePointer(
+        `https://proj.supabase.co/storage/v1/object/sign/A47/CarouselVariants/run-1/v-1/slide-1.png?token=${TOKEN}`,
+      )).toBe('https://proj.supabase.co/storage/v1/object/public/A47/CarouselVariants/run-1/v-1/slide-1.png')
+      expect(studioDurablePointer(
+        `https://proj.supabase.co/storage/v1/object/sign/hero-images/run-1/hero.png?token=${TOKEN}&download=hero.png`,
+      )).toBe('https://proj.supabase.co/storage/v1/object/public/hero-images/run-1/hero.png')
+    })
+
+    it('leaves a stored public MC link, and a signed link of another project, unchanged', () => {
+      process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://proj.supabase.co'
+      const stored = 'https://proj.supabase.co/storage/v1/object/public/A47/Graphic/run-1/slide-1.png?v=2'
+      expect(studioDurablePointer(stored)).toBe(stored)
+      const foreign = `https://other.supabase.co/storage/v1/object/sign/A47/Graphic/run-1/slide-1.png?token=${TOKEN}`
+      expect(studioDurablePointer(foreign)).toBe(foreign)
+    })
+
+    it('unsigns MC links inside saved text (a prompt, a note) as well as whole values', () => {
+      process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://proj.supabase.co'
+      const signed = `https://proj.supabase.co/storage/v1/object/sign/hero-images/run-1/body-1.png?token=${TOKEN}`
+      expect(studioDurableValue({
+        previewUrl: signed,
+        prompt: `Match the look of ${signed} please`,
+      })).toEqual({
+        previewUrl: 'https://proj.supabase.co/storage/v1/object/public/hero-images/run-1/body-1.png',
+        prompt: 'Match the look of https://proj.supabase.co/storage/v1/object/public/hero-images/run-1/body-1.png please',
+      })
+    })
+
+    it('keeps a parsed `__proto__` key as plain data, so zod and JSON still see a plain object', () => {
+      process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://proj.supabase.co'
+      const out = studioDurableValue(JSON.parse('{"__proto__":{"isAdmin":true},"duration":5}') as Record<string, unknown>)
+      expect(Object.getPrototypeOf(out)).toBe(Object.prototype)
+      expect((out as { isAdmin?: unknown }).isAdmin).toBeUndefined()
+      expect(Object.keys(out)).toEqual(['__proto__', 'duration'])
+      expect(JSON.stringify(out)).toBe('{"__proto__":{"isAdmin":true},"duration":5}')
+    })
+  })
 })
 
 describe('studioUrlForVendorFetch', () => {

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 // Mock DNS so we control what each hostname resolves to (public vs private).
 // vi.hoisted defines lookupMock ABOVE the hoisted vi.mock factory so the factory can reference it.
@@ -189,5 +189,37 @@ describe('safeFetch (redirect re-validation)', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(fetchMock.mock.calls[0][0]).toBe('https://good.example/a.png')
     vi.unstubAllGlobals()
+  })
+})
+
+describe('safeFetch: ENG-588 public-link tripwire', () => {
+  const STORED = 'https://proj.supabase.co/storage/v1/object/public/A47/CarouselVariants/run-1/v-1/slide-1.png'
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://proj.supabase.co')
+    resolvesTo({ 'proj.supabase.co': PUBLIC_IP, 'good.example': PUBLIC_IP })
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('ok', { status: 200 })))
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
+    vi.restoreAllMocks()
+  })
+
+  it('warns (bucket only) when our own stored picture is fetched by its public link, and still fetches it', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const res = await safeFetch(STORED, {})
+    expect(res.status).toBe(200)
+    expect(warn).toHaveBeenCalledWith('[safe-fetch] Mission Control picture fetched by its public link (ENG-588)', { bucket: 'A47' })
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('slide-1.png')
+  })
+
+  it('stays silent for other links, and while MC_IMAGE_SIGNED_LINKS=0 sends every stored read to its public link', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    await safeFetch('https://good.example/a.png', {})
+    vi.stubEnv('MC_IMAGE_SIGNED_LINKS', '0')
+    await safeFetch(STORED, {})
+    expect(warn).not.toHaveBeenCalled()
   })
 })

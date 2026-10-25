@@ -193,4 +193,16 @@ describe('durableDisplayLinks — what a save path, a copy or an export carries'
     }
     expect(durableDisplayLinks(value)).toEqual({ urls: [pub('hero-images', 'r/hero-v1.png')], untouched: value.untouched })
   })
+
+  it('keeps a parsed `__proto__` key as plain data: the copy keeps a normal prototype', async () => {
+    const body = JSON.parse(`{"__proto__":{"polluted":"${sig('A47', slide1)}"},"note":"${sig('A47', slide1)}"}`) as Record<string, unknown>
+    const out = durableDisplayLinks(body)
+    expect(Object.getPrototypeOf(out)).toBe(Object.prototype)
+    expect((out as { polluted?: unknown }).polluted).toBeUndefined()
+    expect(Object.keys(out)).toEqual(['__proto__', 'note'])
+    expect(JSON.parse(JSON.stringify(out))).toEqual(JSON.parse(`{"__proto__":{"polluted":"${pub('A47', slide1)}"},"note":"${pub('A47', slide1)}"}`))
+    const signed = await signDisplayLinks(fake().client, JSON.parse(`{"__proto__":{"imageUrl":"${pub('A47', slide1)}"}}`), scope)
+    expect(Object.getPrototypeOf(signed)).toBe(Object.prototype)
+    expect(Object.keys(signed)).toEqual(['__proto__'])
+  })
 })

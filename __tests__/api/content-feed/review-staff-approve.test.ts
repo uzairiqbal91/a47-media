@@ -50,7 +50,7 @@ const PARAMS = { params: Promise.resolve({ id: CO }) }
 
 /** Service client: content_outputs select→single, compliance_workspace_config→maybeSingle (regulated
  *  or not), content_outputs update→single. Captures whether update ran. */
-function makeService(cfg: { regulated: boolean; onUpdate?: () => void; carouselCopy?: unknown; heroImage?: unknown }) {
+function makeService(cfg: { regulated: boolean; onUpdate?: (updates?: unknown) => void; carouselCopy?: unknown; heroImage?: unknown }) {
   let table = ''
   let op: 'select' | 'update' = 'select'
   const b: Record<string, unknown> = {}
@@ -62,9 +62,9 @@ function makeService(cfg: { regulated: boolean; onUpdate?: () => void; carouselC
   b.select = () => b
   b.eq = () => b
   b.is = () => b
-  b.update = () => {
+  b.update = (updates?: unknown) => {
     op = 'update'
-    cfg.onUpdate?.()
+    cfg.onUpdate?.(updates)
     return b
   }
   b.rpc = async (name: string) => {
@@ -193,6 +193,22 @@ describe('content-feed review route (U13)', () => {
         rejectionReason: 'off-brand tone',
       }),
     )
+  })
+
+  it('ENG-588: saves a rejection reason quoting a signed picture link with the stored pointer', async () => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://proj.supabase.co')
+    try {
+      const onUpdate = vi.fn()
+      vi.mocked(createServiceClient).mockResolvedValue(makeService({ regulated: false, onUpdate }) as never)
+      const signed = 'https://proj.supabase.co/storage/v1/object/sign/hero-images/run-1/hero.png?token=eyJh.eyJ1.c2ln'
+      const res = await POST(req({ action: 'reject', rejection_reason: `Wrong face in ${signed}` }), PARAMS)
+      expect(res.status).toBe(200)
+      expect(onUpdate).toHaveBeenCalledWith(expect.objectContaining({
+        rejection_reason: 'Wrong face in https://proj.supabase.co/storage/v1/object/public/hero-images/run-1/hero.png',
+      }))
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 
   it('refuses approval of a THIS-PIPELINE carousel until a QA snapshot exists', async () => {

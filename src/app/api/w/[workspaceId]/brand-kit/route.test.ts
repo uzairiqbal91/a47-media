@@ -492,3 +492,19 @@ describe('ENG-1036 — the reel style', () => {
     expect(lastUpdate).not.toHaveProperty('reel_template')
   })
 })
+
+describe('ENG-588 — never store a signed picture link', () => {
+  it('saves a signed Mission Control picture link (avatar, guideline text) as its stored pointer', async () => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://proj.supabase.co')
+    try {
+      const signed = 'https://proj.supabase.co/storage/v1/object/sign/A47/Graphic/run-1/slide-1.png?token=eyJh.eyJ1.c2ln'
+      const pointer = 'https://proj.supabase.co/storage/v1/object/public/A47/Graphic/run-1/slide-1.png'
+      const res = await POST({ json: async () => ({ avatar_url: signed, guidelines: `Look like ${signed}` }) } as never, context)
+      expect(res.status).toBe(200)
+      expect(lastUpdate).toMatchObject({ avatar_url: pointer, guidelines: `Look like ${pointer}` })
+      expect(JSON.stringify(lastUpdate)).not.toContain('token=')
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+})

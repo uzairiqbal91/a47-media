@@ -35,12 +35,20 @@ function signedLinkPattern(origin: string): RegExp {
   return new RegExp(`${escapeRegex(origin)}/storage/v1/object/sign/(${BUCKETS})/(${SAFE_PATH})${SIGNED_QUERY}`, 'g')
 }
 
+/**
+ * Sets `key` on a copy as an own, plain data property. A plain `out[key] =` with a parsed body's
+ * `__proto__` key would replace the copy's prototype instead (JSON.parse keeps it as an own key).
+ */
+export function setOwn(out: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(out, key, { value, enumerable: true, writable: true, configurable: true })
+}
+
 function mapStrings<T>(value: T, map: (text: string) => string): T {
   if (typeof value === 'string') return map(value) as T
   if (Array.isArray(value)) return value.map((item) => mapStrings(item, map)) as T
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {}
-    for (const [key, nested] of Object.entries(value as Record<string, unknown>)) out[key] = mapStrings(nested, map)
+    for (const [key, nested] of Object.entries(value as Record<string, unknown>)) setOwn(out, key, mapStrings(nested, map))
     return out as T
   }
   return value

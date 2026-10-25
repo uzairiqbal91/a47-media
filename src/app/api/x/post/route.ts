@@ -11,6 +11,7 @@ import { beginPublishing } from "@/lib/compliance/publish-state"
 import { applyCaptionSources } from "@/lib/content/publish-sources"
 import { recordPublishRefusal } from "@/lib/content/publish-refusals"
 import { isTweetThreadOutput, TweetThreadOutput } from "@/types/text-content"
+import { durableDisplayLinks } from "@/lib/storage/durable-display-links"
 import { NextRequest, NextResponse } from "next/server"
 import { after } from "next/server"
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
@@ -113,7 +114,8 @@ export async function POST(req: NextRequest) {
     const externalDenial = await forbidExternalUser(user.id)
     if (externalDenial) return externalDenial
 
-    const { content_output_id, tweet_text } = await req.json()
+    // ENG-588 — a signed picture link pasted into the tweet is neither posted nor saved.
+    const { content_output_id, tweet_text } = durableDisplayLinks(await req.json())
 
     if (!content_output_id) {
       return NextResponse.json({ error: "content_output_id is required" }, { status: 400 })

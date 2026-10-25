@@ -5,6 +5,7 @@ import {
   SAFE_PATH,
   escapeRegex,
   projectOrigin,
+  setOwn,
   validPath,
   type McImageBucket,
 } from '@/lib/storage/durable-display-links'
@@ -68,7 +69,7 @@ function walk<T>(value: T, visit: Visit, articleField: string | undefined, key: 
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {}
     for (const [childKey, nested] of Object.entries(value as Record<string, unknown>)) {
-      out[childKey] = walk(nested, visit, articleField, childKey, inArticle || (key === null && childKey === articleField))
+      setOwn(out, childKey, walk(nested, visit, articleField, childKey, inArticle || (key === null && childKey === articleField)))
     }
     return out as T
   }

@@ -3,6 +3,7 @@ import { parseSupabaseVideoUrl } from '@/lib/storage/parseSupabaseVideoUrl'
 import { STORAGE_BUCKET as AI_IMAGE_BUCKET } from '@/lib/ai/ai-image-models'
 import { imageThumbnailPath } from './image-thumbnail-path'
 import { mcImageLinksDisabled, mcImageObjectOf } from './mc-image-object'
+import { durableDisplayLinks, projectOrigin, setOwn } from './durable-display-links'
 
 export const AI_VIDEO_BUCKET = 'ai_videos'
 export const VIDEO_SIGNED_TTL_SECONDS = 3600
@@ -212,27 +213,42 @@ function isStudioBucket(bucket: string | null): bucket is typeof AI_VIDEO_BUCKET
   return bucket === AI_VIDEO_BUCKET || bucket === AI_IMAGE_BUCKET
 }
 
-/** Persist this — never a `token=`. CDN / public / non-Studio URLs are unchanged. */
-export function studioDurablePointer(url: string): string {
-  const { bucket, path } = parseSupabaseVideoUrl(url)
-  if (!isStudioBucket(bucket) || !path || path === url) return url
+function isSignedLink(url: string): boolean {
   try {
     const parsed = new URL(url)
-    const isSigned = parsed.pathname.includes('/object/sign/') || parsed.searchParams.has('token')
-    if (!isSigned) return url
+    return parsed.pathname.includes('/object/sign/') || parsed.searchParams.has('token')
   } catch {
-    return url
+    return false
   }
+}
+
+/**
+ * Persist this — never a `token=`. CDN / public / non-Studio URLs are unchanged.
+ *
+ * ENG-588 step 4 — a signed Mission Control picture (`A47`, `hero-images`) of this project goes back
+ * to its stored public pointer too, so no save path that already strips Studio links (Power Studio
+ * graph state, Studio options and references) can keep a short-lived MC signature.
+ */
+export function studioDurablePointer(url: string): string {
+  const mcObject = mcImageObjectOf(url)
+  if (mcObject) {
+    const origin = projectOrigin()
+    return origin && isSignedLink(url) ? `${origin}/storage/v1/object/public/${mcObject.bucket}/${mcObject.path}` : url
+  }
+  const { bucket, path } = parseSupabaseVideoUrl(url)
+  if (!isStudioBucket(bucket) || !path || path === url) return url
+  if (!isSignedLink(url)) return url
   return studioPublicObjectUrl(bucket, path)
 }
 
+/** Every string: a whole signed link becomes its pointer, and a signed MC link inside text is unsigned too. */
 export function studioDurableValue<T>(value: T): T {
-  if (typeof value === 'string') return studioDurablePointer(value) as T
+  if (typeof value === 'string') return durableDisplayLinks(studioDurablePointer(value)) as T
   if (Array.isArray(value)) return value.map((item) => studioDurableValue(item)) as T
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {}
     for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
-      out[key] = studioDurableValue(nested)
+      setOwn(out, key, studioDurableValue(nested))
     }
     return out as T
   }

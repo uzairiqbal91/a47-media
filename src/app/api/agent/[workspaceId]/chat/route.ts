@@ -17,6 +17,7 @@ import {
 import { createDurableUIStreamResponse } from '@/lib/agent/durable/ui-stream-response'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveChatAttachmentReference } from '@/lib/workspace/workspace-references'
+import { durableDisplayLinks } from '@/lib/storage/durable-display-links'
 import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
@@ -141,7 +142,8 @@ export async function POST(
 
   let parsed
   try {
-    parsed = parseWorkflowChatRequest(await request.json().catch(() => null))
+    // ENG-588 — a signed picture link pasted into chat is kept as its stored pointer, never a token.
+    parsed = parseWorkflowChatRequest(durableDisplayLinks(await request.json().catch(() => null)))
   } catch (error) {
     return Response.json({ error: safeErrorMessage(error) }, { status: 400 })
   }
