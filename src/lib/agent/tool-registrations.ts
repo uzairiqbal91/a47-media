@@ -988,6 +988,8 @@ export function createAgentToolRegistry(
         format: z.enum(['all', 'carousel', 'graphic', 'video', 'text', 'audio']).optional()
           .describe('Filter by content format. Default: all.'),
         limit: z.number().int().min(1).max(10).optional().describe('Max items to return (1-10). Default: 10.'),
+        this_chat_only: z.boolean().optional()
+          .describe('true lists only the pieces made in THIS conversation, newest first, however old. Use it to find a piece the operator names that was made earlier in this chat. Default: false (the whole workspace, newest first).'),
       }),
       executionClass: 'read', approval: 'never', availability: 'default',
       maxCredits: 0, timeoutMs: 30_000, retry: 'bounded_read', operationKeys: [],

@@ -379,6 +379,8 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
       ...pieceCaptionSourcesOutputFields,
     })),
     count: z.number().int().nonnegative(),
+    // ENG-1658 — how to reach this chat's own pieces when none of these rows is one. Both layers.
+    note: z.string().max(500).optional(),
   })),
   publish_content: outputSchema(z.object({
     contentOutputId: z.string(),
@@ -1144,6 +1146,7 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
   list_content_feed: safeOutputContract(safeObject({
     items: safeArray(safeFeedItem, 10),
     count: safeCount,
+    note: safeOptional(safeText),
   })),
   publish_content: safeOutputContract(safeObject({
     contentOutputId: safeId,
