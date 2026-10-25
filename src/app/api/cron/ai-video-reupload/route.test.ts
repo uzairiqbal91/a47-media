@@ -5,12 +5,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { pollWanJob, downloadAndUploadVideo, syncGenerationFeedRow, createServiceClient } = vi.hoisted(
+const { pollWanJob, downloadAndUploadVideo, syncGenerationFeedRow, createServiceClient, releaseVirtualPortraits, notePortraitReleaseTry } = vi.hoisted(
   () => ({
     pollWanJob: vi.fn(),
     downloadAndUploadVideo: vi.fn(),
     syncGenerationFeedRow: vi.fn(),
     createServiceClient: vi.fn(),
+    releaseVirtualPortraits: vi.fn(),
+    notePortraitReleaseTry: vi.fn(),
   }),
 )
 
@@ -24,6 +26,7 @@ vi.mock('@/lib/ai/ai-video-providers', () => ({
 }))
 vi.mock('@/lib/ai/dashscope-video-provider', () => ({ pollWanJob }))
 vi.mock('@/lib/agent/media-bridge', () => ({ syncGenerationFeedRow }))
+vi.mock('@/lib/ai/byteplus-library', () => ({ releaseVirtualPortraits, notePortraitReleaseTry, PORTRAIT_RELEASE_RETRY_MS: 30 * 60 * 1000 }))
 
 import { GET } from './route'
 
@@ -51,6 +54,8 @@ function makeClient(opts: {
   /** ENG-1497: the pending claim succeeds, and the adopt re-read sees this row. */
   claim?: boolean
   stored?: Record<string, unknown> | null
+  /** ENG-1688: failed or cancelled videos still holding virtual portraits. */
+  endedPortraits?: Array<{ id: string; publisher_id: string; options: unknown; account_index: number | null }>
 }) {
   const ops: Op[] = []
 
@@ -107,7 +112,14 @@ function makeClient(opts: {
         state.filters[`contains:${col}`] = val
         return b
       }
-      b.order = () => b
+      b.or = (filter: string) => {
+        state.filters.or = filter
+        return b
+      }
+      b.order = (col: string, options?: unknown) => {
+        state.filters.order = [col, options]
+        return b
+      }
       b.limit = (n: number) => {
         state.filters.limit = n
         // Terminal for SELECT chains that end at .limit()
@@ -139,6 +151,10 @@ function makeClient(opts: {
           }
           if (state.mode === 'select' && status === 'failed') {
             return { data: opts.failedDashscope ?? [], error: null }
+          }
+          const inRowStatus = state.filters['in:status'] as string[] | undefined
+          if (state.mode === 'select' && inRowStatus?.includes('failed') && state.filters['contains:options']) {
+            return { data: opts.endedPortraits ?? [], error: null }
           }
           return { data: [], error: null }
         })
@@ -181,6 +197,8 @@ beforeEach(() => {
   pollWanJob.mockResolvedValue({ status: 'failed' })
   downloadAndUploadVideo.mockResolvedValue({ ok: false, reason: 'unused' })
   syncGenerationFeedRow.mockResolvedValue(undefined)
+  releaseVirtualPortraits.mockResolvedValue(undefined)
+  notePortraitReleaseTry.mockResolvedValue(undefined)
 })
 
 afterEach(() => {
@@ -248,6 +266,76 @@ describe('GET ai-video-reupload (ENG-622)', () => {
         o.filters.id === 'failed-1',
     )
     expect(claims).toEqual([])
+  })
+
+  it('ENG-1688: releases the portraits of a failed or cancelled video on its own account', async () => {
+    const failedOptions = { virtualPortraitRelease: 'pending', references: [{ url: 'asset://Asset-1' }] }
+    const cancelledOptions = { virtualPortraitRelease: 'pending', references: [{ url: 'asset://Asset-2' }] }
+    const { client, ops } = makeClient({
+      pending: [
+        {
+          id: 'pending-1',
+          publisher_id: 'u1',
+          provider_video_url: 'https://cdn.example/v.mp4',
+          credit_cost: 1,
+          completed_at: new Date().toISOString(),
+          client_workspace_id: null,
+        },
+      ],
+      endedPortraits: [
+        { id: 'failed-1', publisher_id: 'u1', options: failedOptions, account_index: 1 },
+        { id: 'cancelled-1', publisher_id: 'u2', options: cancelledOptions, account_index: null },
+      ],
+    })
+    createServiceClient.mockResolvedValue(client)
+    downloadAndUploadVideo.mockResolvedValue({ ok: false, reason: 'cdn gone' })
+
+    const res = await GET(req(`Bearer ${SECRET}`))
+    expect(res.status).toBe(200)
+    expect(releaseVirtualPortraits).toHaveBeenCalledWith(client, 'u1', 'failed-1', failedOptions, 1)
+    expect(releaseVirtualPortraits).toHaveBeenCalledWith(client, 'u2', 'cancelled-1', cancelledOptions, 0)
+    const sweep = ops.find((o) => o.op === 'select' && Array.isArray(o.filters['in:status']))
+    expect(sweep?.filters).toMatchObject({
+      'in:status': ['failed', 'cancelled'],
+      'contains:options': { virtualPortraitRelease: 'pending' },
+      limit: 5,
+    })
+  })
+
+  it('ENG-1688: both release sweeps take the oldest attempt first, and a throw is recorded as an attempt', async () => {
+    const stuck = { virtualPortraitRelease: 'pending', references: [{ url: 'asset://Asset-9' }] }
+    const { client, ops } = makeClient({
+      pending: [
+        {
+          id: 'pending-1',
+          publisher_id: 'u1',
+          provider_video_url: 'https://cdn.example/v.mp4',
+          credit_cost: 1,
+          completed_at: new Date().toISOString(),
+          client_workspace_id: null,
+        },
+      ],
+      endedPortraits: [{ id: 'failed-9', publisher_id: 'u1', options: stuck, account_index: 0 }],
+    })
+    createServiceClient.mockResolvedValue(client)
+    downloadAndUploadVideo.mockResolvedValue({ ok: false, reason: 'cdn gone' })
+    releaseVirtualPortraits.mockRejectedValueOnce(new Error('database down'))
+
+    const res = await GET(req(`Bearer ${SECRET}`))
+    expect(res.status).toBe(200)
+    const sweeps = ops.filter((o) => o.op === 'select' && o.filters['contains:options'])
+    expect(sweeps).toHaveLength(2)
+    const before = Date.now()
+    for (const sweep of sweeps) {
+      expect(sweep.filters.order).toEqual(['options->>virtualPortraitReleaseTriedAt', { ascending: true, nullsFirst: true }])
+      // A release that could not finish waits 30 minutes before the sweep tries it again.
+      const match = /^options->>virtualPortraitReleaseTriedAt\.is\.null,options->>virtualPortraitReleaseTriedAt\.lt\.(.+)$/.exec(String(sweep.filters.or))
+      expect(match).not.toBeNull()
+      const cutoffAgo = before - Date.parse(match![1])
+      expect(cutoffAgo).toBeGreaterThanOrEqual(30 * 60 * 1000 - 60_000)
+      expect(cutoffAgo).toBeLessThanOrEqual(30 * 60 * 1000 + 60_000)
+    }
+    expect(notePortraitReleaseTry).toHaveBeenCalledExactlyOnceWith(client, 'u1', 'failed-9', stuck)
   })
 
   describe('ENG-1497: a clip another request already stored', () => {

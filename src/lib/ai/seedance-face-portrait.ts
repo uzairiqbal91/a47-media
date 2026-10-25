@@ -7,10 +7,12 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import ffmpeg from 'ffmpeg-static'
 import type { Seedance2Reference } from '@/lib/ai/ai-video-providers'
 import {
+  discardCreatedPortraits,
   isBytePlusAssetUri,
   prepareStaffSeedanceReferences,
   registerOwnedVirtualPortrait,
 } from '@/lib/ai/byteplus-library'
+import { arkAssetQuotaFull } from '@/lib/ai/byteplus-openapi'
 import { detectReferenceFaces } from '@/lib/ai/mask-reference-faces'
 import { ownAiVideoStoragePath } from '@/lib/ai/upload-url-guard'
 
@@ -135,6 +137,57 @@ export async function registerDetectedFacePortraits(
   return { rejected: null, scans }
 }
 
+/** A video waiting for BytePlus asset room is looked at again after this long (ENG-1688). */
+export const ASSET_POOL_RETRY_MS = 10 * 60 * 1000
+/** A video still waiting this long after it was made fails and its usage is returned. */
+export const ASSET_POOL_GIVE_UP_MS = 6 * 60 * 60 * 1000
+export const ASSET_POOL_GAVE_UP_MESSAGE = 'BytePlus had no room for the face picture for 6 hours. Your usage was returned.'
+
+/** Options for a video sent back to the queue to wait for asset room: the portrait check runs again later. */
+export function waitForAssetPool(options: Record<string, unknown>, now = Date.now()): Record<string, unknown> {
+  return {
+    ...options,
+    facePortraitChecked: false,
+    portraitPoolRetryAt: new Date(now + ASSET_POOL_RETRY_MS).toISOString(),
+  }
+}
+
+/** True once a video has waited long enough to stop. A missing or bad date never expires. */
+export function assetPoolWaitExpired(createdAt: unknown, now = Date.now()): boolean {
+  if (typeof createdAt !== 'string') return false
+  const created = new Date(createdAt).getTime()
+  return Number.isFinite(created) && now - created >= ASSET_POOL_GIVE_UP_MS
+}
+
+type CreatedPortrait = { id: string; assetId: string | null; updatedAt?: string }
+
+/**
+ * Register each file in order. When BytePlus has no asset room left (ENG-1688), the
+ * portraits this call already created are deleted again and `quotaFull` is returned, so the
+ * caller can offer the overflow vendor or wait without leaving an unused asset behind.
+ */
+async function registerAll(
+  client: SupabaseClient,
+  publisherId: string,
+  files: { url: string; assetType: 'image' | 'video' }[],
+  accountIndex: number,
+): Promise<{ rejected: boolean; quotaFull: boolean }> {
+  const created: CreatedPortrait[] = []
+  for (const file of files) {
+    let saved: Awaited<ReturnType<typeof registerOwnedVirtualPortrait>>
+    try {
+      saved = await registerOwnedVirtualPortrait(client, publisherId, file.url, file.assetType, accountIndex)
+    } catch (err) {
+      if (!arkAssetQuotaFull(err)) throw err
+      await discardCreatedPortraits(client, publisherId, created, accountIndex)
+      return { rejected: false, quotaFull: true }
+    }
+    if (saved.rejected) return { rejected: true, quotaFull: false }
+    if (!saved.reused) created.push({ id: saved.id, assetId: saved.assetId, updatedAt: saved.updatedAt })
+  }
+  return { rejected: false, quotaFull: false }
+}
+
 /** Upload portraits already marked by a scan. The video account is chosen before this runs. */
 export async function uploadScannedPortraits(
   client: SupabaseClient,
@@ -142,20 +195,20 @@ export async function uploadScannedPortraits(
   references: Seedance2Reference[],
   scans: ReferenceFaceScan[],
   accountIndex: number,
-): Promise<{ rejected: string | null }> {
+): Promise<{ rejected: string | null; quotaFull: boolean }> {
   const candidates = references.filter(reference =>
     seedanceReferenceCarriesLikeness(reference) && !isBytePlusAssetUri(reference.url))
-  for (const scan of scans) {
-    if (scan.verdict !== 'portrait') continue
+  const files = scans.flatMap(scan => {
+    if (scan.verdict !== 'portrait') return []
     const reference = candidates.find(entry => entry.url === scan.url)
-    if (!reference) continue
-    const assetType = reference.type === 'video' ? 'video' : 'image'
-    const saved = await registerOwnedVirtualPortrait(client, publisherId, reference.url, assetType, accountIndex)
-    if (saved.rejected) {
-      return { rejected: 'BytePlus did not accept that virtual portrait. Use a different image.' }
-    }
+    if (!reference) return []
+    return [{ url: reference.url, assetType: reference.type === 'video' ? 'video' as const : 'image' as const }]
+  })
+  const outcome = await registerAll(client, publisherId, files, accountIndex)
+  if (outcome.rejected) {
+    return { rejected: 'BytePlus did not accept that virtual portrait. Use a different image.', quotaFull: false }
   }
-  return { rejected: null }
+  return { rejected: null, quotaFull: outcome.quotaFull }
 }
 
 function storedReferences(options: Record<string, unknown>): Seedance2Reference[] {
@@ -179,7 +232,10 @@ export async function retrySeedanceReferencesAsPortraits(
   publisherId: string,
   options: Record<string, unknown>,
   accountIndex = 0,
-): Promise<{ ok: true; options: Record<string, unknown> } | { ok: false; giveUp: boolean }> {
+): Promise<
+  | { ok: true; options: Record<string, unknown> }
+  | { ok: false; giveUp: boolean; quotaFull?: true }
+> {
   if (options.portraitRetry === true) return { ok: false, giveUp: true }
 
   const references = storedReferences(options)
@@ -193,16 +249,15 @@ export async function retrySeedanceReferencesAsPortraits(
     && !cleared.has(reference.url))
   if (likeness.length === 0) return { ok: false, giveUp: cleared.size > 0 }
 
-  for (const reference of likeness) {
-    const saved = await registerOwnedVirtualPortrait(
-      client,
-      publisherId,
-      reference.url,
-      reference.type === 'video' ? 'video' : 'image',
-      accountIndex,
-    )
-    if (saved.rejected) return { ok: false, giveUp: true }
-  }
+  const registered = await registerAll(
+    client,
+    publisherId,
+    likeness.map(reference => ({ url: reference.url, assetType: reference.type === 'video' ? 'video' as const : 'image' as const })),
+    accountIndex,
+  )
+  // BytePlus is out of asset room: not this job's fault, so it waits instead of failing.
+  if (registered.quotaFull) return { ok: false, giveUp: false, quotaFull: true }
+  if (registered.rejected) return { ok: false, giveUp: true }
 
   const prepared = await prepareStaffSeedanceReferences(client, publisherId, references, accountIndex)
   if (prepared.rejected) return { ok: false, giveUp: true }

@@ -3,6 +3,9 @@ import type { Seedance2Reference } from '@/lib/ai/ai-video-providers'
 import {
   applyLibraryToReferences,
   byteplusAssetUri,
+  carriedPortraitRelease,
+  discardCreatedPortraits,
+  PORTRAIT_RELEASE_GIVE_UP_MS,
   isBytePlusAssetUri,
   prepareStaffSeedanceReferences,
   registerOwnedVirtualPortrait,
@@ -21,7 +24,7 @@ vi.mock('@/lib/ai/byteplus-openapi', () => ({
   arkAssetAlreadyGone: vi.fn(() => false),
 }))
 
-import { createAigcAssetGroup, createArkAsset, deleteArkAsset, getArkAssetStatus, listAigcAssetGroups } from '@/lib/ai/byteplus-openapi'
+import { arkAssetAlreadyGone, createAigcAssetGroup, createArkAsset, deleteArkAsset, getArkAssetStatus, listAigcAssetGroups } from '@/lib/ai/byteplus-openapi'
 
 const USER = 'user-1'
 const OWN = (name: string) =>
@@ -361,5 +364,359 @@ describe('releaseVirtualPortraits', () => {
     expect(deleteArkAsset).toHaveBeenCalledWith('Asset-1', pair)
     delete process.env.BYTEPLUS_ACCOUNT_AKS
     delete process.env.BYTEPLUS_ACCOUNT_SKS
+  })
+})
+
+describe('discardCreatedPortraits (ENG-1688)', () => {
+  const STAMP = '2026-10-25T10:00:00.000Z'
+
+  /** Library rows by id with their current stamp; a delete only matches the stamp it names. */
+  function discardClient(opts: { openJobs?: { id: string; options: unknown }[]; rows?: Record<string, string> } = {}) {
+    const rows = new Map(Object.entries(opts.rows ?? { 'row-1': STAMP, 'row-2': STAMP }))
+    const deletedRows: string[] = []
+    const reinserted: unknown[] = []
+    const client = {
+      from(table: string) {
+        if (table === 'byteplus_library_assets') {
+          const filters: Record<string, unknown> = {}
+          const chain: Record<string, unknown> = {}
+          chain.eq = (col: string, value: unknown) => { filters[col] = value; return chain }
+          chain.select = () => chain
+          chain.maybeSingle = async () => {
+            const id = filters.id as string
+            if (rows.get(id) !== filters.updated_at) return { data: null, error: null }
+            rows.delete(id)
+            deletedRows.push(id)
+            return { data: { id, updated_at: filters.updated_at }, error: null }
+          }
+          return {
+            delete: () => chain,
+            insert: async (row: unknown) => { reinserted.push(row); return { error: null } },
+          }
+        }
+        return {
+          select: () => ({
+            eq: () => ({
+              in: () => ({
+                limit: async () => ({ data: opts.openJobs ?? [], error: null }),
+              }),
+            }),
+          }),
+        }
+      },
+    }
+    return { client, deletedRows, reinserted }
+  }
+
+  afterEach(() => {
+    delete process.env.BYTEPLUS_ACCOUNT_AKS
+    delete process.env.BYTEPLUS_ACCOUNT_SKS
+  })
+
+  it('deletes an unused position 1 portrait with the second key pair and drops its row', async () => {
+    process.env.BYTEPLUS_ACCOUNT_AKS = 'ak-0,ak-1'
+    process.env.BYTEPLUS_ACCOUNT_SKS = 'sk-0,sk-1'
+    vi.mocked(deleteArkAsset).mockClear()
+    const { client, deletedRows } = discardClient()
+    await discardCreatedPortraits(client as never, USER, [{ id: 'row-1', assetId: 'Asset-1', updatedAt: STAMP }], 1)
+    expect(deleteArkAsset).toHaveBeenCalledWith('Asset-1', { accessKey: 'ak-1', secretKey: 'sk-1' })
+    expect(deletedRows).toEqual(['row-1'])
+  })
+
+  it('keeps a portrait a parallel request reused after this one made it', async () => {
+    vi.mocked(deleteArkAsset).mockClear()
+    // The reuse touched the row, so its stamp no longer matches the one this request wrote.
+    const { client, deletedRows } = discardClient({ rows: { 'row-1': '2026-10-25T10:00:01.000Z' } })
+    await discardCreatedPortraits(client as never, USER, [{ id: 'row-1', assetId: 'Asset-1', updatedAt: STAMP }], 0)
+    expect(deleteArkAsset).not.toHaveBeenCalled()
+    expect(deletedRows).toEqual([])
+  })
+
+  it('keeps a portrait another open video already uses', async () => {
+    vi.mocked(deleteArkAsset).mockClear()
+    const { client, deletedRows } = discardClient({
+      openJobs: [{ id: 'job-2', options: { references: [{ type: 'image', role: 'reference_image', url: 'asset://Asset-1' }] } }],
+    })
+    await discardCreatedPortraits(client as never, USER, [{ id: 'row-1', assetId: 'Asset-1', updatedAt: STAMP }], 0)
+    expect(deleteArkAsset).not.toHaveBeenCalled()
+    expect(deletedRows).toEqual([])
+  })
+
+  it('puts the row back when BytePlus will not delete, and is fine when the asset is already gone', async () => {
+    vi.mocked(deleteArkAsset).mockClear()
+    vi.mocked(deleteArkAsset).mockRejectedValueOnce(new Error('down')).mockRejectedValueOnce(new Error('NotFound'))
+    vi.mocked(arkAssetAlreadyGone).mockImplementation(err => err instanceof Error && err.message === 'NotFound')
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { client, deletedRows, reinserted } = discardClient()
+    await discardCreatedPortraits(client as never, USER, [
+      { id: 'row-1', assetId: 'Asset-1', updatedAt: STAMP },
+      { id: 'row-2', assetId: 'Asset-2', updatedAt: STAMP },
+    ], 0)
+    expect(deletedRows).toEqual(['row-1', 'row-2'])
+    expect(reinserted).toEqual([{ id: 'row-1', updated_at: STAMP }])
+    vi.mocked(arkAssetAlreadyGone).mockImplementation(() => false)
+    error.mockRestore()
+  })
+})
+
+describe('registerOwnedVirtualPortrait reuse and regroup (ENG-1688)', () => {
+  function queueClient(
+    queues: Record<string, Array<{ data?: unknown; error: unknown }>>,
+    writes: string[] = [],
+    payloads: Array<{ table: string; verb: string; payload: unknown; eqs: Record<string, unknown> }> = [],
+  ) {
+    return {
+      storage: {
+        from: (bucket: string) => ({
+          createSignedUrls: async (paths: string[]) => ({
+            data: paths.map(path => ({ path, signedUrl: `https://projectref.supabase.co/storage/v1/object/sign/${bucket}/${path}?token=fresh`, error: null })),
+            error: null,
+          }),
+        }),
+      },
+      from(table: string) {
+        const queue = queues[table] ?? []
+        const take = () => queue.shift() ?? { data: null, error: null }
+        const builder: Record<string, unknown> = {}
+        const passthrough = () => builder
+        let write: { table: string; verb: string; payload: unknown; eqs: Record<string, unknown> } | null = null
+        for (const name of ['select', 'in', 'delete', 'limit']) builder[name] = passthrough
+        builder.eq = (column: string, value: unknown) => {
+          if (write) write.eqs[column] = value
+          return builder
+        }
+        for (const name of ['insert', 'update']) {
+          builder[name] = (payload: unknown) => {
+            writes.push(`${table}.${name}`)
+            write = { table, verb: name, payload, eqs: {} }
+            payloads.push(write)
+            return builder
+          }
+        }
+        builder.maybeSingle = async () => take()
+        builder.single = async () => take()
+        builder.then = (onFulfilled: (value: unknown) => unknown, onRejected?: (reason: unknown) => unknown) =>
+          Promise.resolve(take()).then(onFulfilled, onRejected)
+        return builder
+      },
+    }
+  }
+
+  afterEach(() => {
+    delete process.env.BYTEPLUS_ACCOUNT_AKS
+    delete process.env.BYTEPLUS_ACCOUNT_SKS
+  })
+
+  it('touches a reused row so a discard in flight keeps it', async () => {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://projectref.supabase.co'
+    vi.mocked(createArkAsset).mockClear()
+    const writes: string[] = []
+    const client = queueClient({
+      byteplus_library_people: [{ data: { id: 'person-1', group_id: 'group-1' }, error: null }],
+      byteplus_library_assets: [
+        { data: { id: 'row-1', status: 'active', byteplus_asset_id: 'Asset-1', group_id: 'group-1' }, error: null },
+        { data: { id: 'row-1' }, error: null },
+      ],
+    }, writes)
+    const saved = await registerOwnedVirtualPortrait(client as never, USER, OWN('face.png'), 'image', 0)
+    expect(saved).toMatchObject({ id: 'row-1', reused: true, assetId: 'Asset-1' })
+    expect(writes).toEqual(['byteplus_library_assets.update'])
+    expect(createArkAsset).not.toHaveBeenCalled()
+  })
+
+  it('makes the portrait again when the reused row was discarded first', async () => {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://projectref.supabase.co'
+    vi.mocked(createArkAsset).mockClear()
+    const client = queueClient({
+      byteplus_library_people: [{ data: { id: 'person-1', group_id: 'group-1' }, error: null }],
+      byteplus_library_assets: [
+        { data: { id: 'row-1', status: 'active', byteplus_asset_id: 'Asset-1', group_id: 'group-1' }, error: null },
+        { data: null, error: null },
+        { data: { id: 'row-2' }, error: null },
+        { data: { id: 'row-2' }, error: null },
+      ],
+    })
+    const saved = await registerOwnedVirtualPortrait(client as never, USER, OWN('face.png'), 'image', 0)
+    expect(saved).toMatchObject({ id: 'row-2', reused: false, assetId: 'Asset-new' })
+    expect(typeof saved.updatedAt).toBe('string')
+    expect(createArkAsset).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the old asset an open video still uses, parking its row for that video\'s release', async () => {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://projectref.supabase.co'
+    process.env.BYTEPLUS_ACCOUNT_AKS = 'ak-0,ak-1'
+    process.env.BYTEPLUS_ACCOUNT_SKS = 'sk-0,sk-1'
+    vi.mocked(deleteArkAsset).mockClear()
+    vi.mocked(createArkAsset).mockClear()
+    const payloads: Array<{ table: string; verb: string; payload: unknown; eqs: Record<string, unknown> }> = []
+    const client = queueClient({
+      byteplus_library_people: [{ data: { id: 'person-0', group_id: 'group-0' }, error: null }],
+      byteplus_library_assets: [
+        { data: { id: 'row-1', status: 'active', byteplus_asset_id: 'Asset-old', group_id: 'group-1' }, error: null },
+        { error: null },
+        { data: { id: 'row-2' }, error: null },
+        { data: { id: 'row-2' }, error: null },
+      ],
+      // J1 is queued on account 1 with asset://Asset-old.
+      ai_video_generations: [{ data: [{ id: 'job-1', options: { references: [{ url: 'asset://Asset-old' }] } }], error: null }],
+    }, [], payloads)
+    const saved = await registerOwnedVirtualPortrait(client as never, USER, OWN('face.png'), 'image', 0)
+    expect(deleteArkAsset).not.toHaveBeenCalled()
+    const writes = payloads.filter(entry => entry.table === 'byteplus_library_assets')
+    expect(writes.map(entry => entry.verb)).toEqual(['update', 'insert', 'update'])
+    expect(writes[0]).toMatchObject({ payload: { source_path: `parked:Asset-old:${USER}/uploads/face.png` }, eqs: { id: 'row-1' } })
+    expect(writes[1].payload).toMatchObject({ source_path: `${USER}/uploads/face.png`, group_id: 'group-0' })
+    expect(saved).toMatchObject({ id: 'row-2', assetId: 'Asset-new' })
+  })
+
+  it('leaves no stamp of its own when another request reused the row while BytePlus was checking it', async () => {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://projectref.supabase.co'
+    vi.mocked(createArkAsset).mockClear()
+    const payloads: Array<{ table: string; verb: string; payload: unknown; eqs: Record<string, unknown> }> = []
+    const client = queueClient({
+      byteplus_library_people: [{ data: { id: 'person-1', group_id: 'group-1' }, error: null }],
+      byteplus_library_assets: [
+        { data: null, error: null },
+        { data: { id: 'row-1' }, error: null },
+        // The reuse changed updated_at, so the stamped write matches nothing.
+        { data: null, error: null },
+        { error: null },
+      ],
+    }, [], payloads)
+    const saved = await registerOwnedVirtualPortrait(client as never, USER, OWN('face.png'), 'image', 0)
+    const writes = payloads.filter(entry => entry.table === 'byteplus_library_assets')
+    const insertStamp = (writes[0].payload as { updated_at?: string }).updated_at
+    expect(typeof insertStamp).toBe('string')
+    expect(writes[1].eqs).toMatchObject({ id: 'row-1', updated_at: insertStamp })
+    // The asset is still saved on the row, without touching the reuser's stamp.
+    expect(writes[2].payload).toEqual({ byteplus_asset_id: 'Asset-new', status: 'active' })
+    expect(saved.updatedAt).toBeUndefined()
+    expect(saved).toMatchObject({ id: 'row-1', reused: false, assetId: 'Asset-new' })
+  })
+
+  it("deletes the old asset from another group with that group's own account", async () => {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://projectref.supabase.co'
+    process.env.BYTEPLUS_ACCOUNT_AKS = 'ak-0,ak-1'
+    process.env.BYTEPLUS_ACCOUNT_SKS = 'sk-0,sk-1'
+    vi.mocked(deleteArkAsset).mockClear()
+    vi.mocked(createArkAsset).mockClear()
+    const client = queueClient({
+      byteplus_library_people: [
+        // This upload's group is on position 0.
+        { data: { id: 'person-0', group_id: 'group-0' }, error: null },
+        // The old asset's group belongs to position 1.
+        { data: { byted_token: `virtual:${USER}:1` }, error: null },
+      ],
+      byteplus_library_assets: [
+        { data: { id: 'row-1', status: 'active', byteplus_asset_id: 'Asset-old', group_id: 'group-1' }, error: null },
+        { data: { id: 'row-1' }, error: null },
+        { error: null },
+      ],
+    })
+    await registerOwnedVirtualPortrait(client as never, USER, OWN('face.png'), 'image', 0)
+    expect(deleteArkAsset).toHaveBeenCalledWith('Asset-old', { accessKey: 'ak-1', secretKey: 'sk-1' })
+    expect(createArkAsset).toHaveBeenCalledWith('group-0', expect.any(String), 'Image', { accessKey: 'ak-0', secretKey: 'sk-0' })
+  })
+})
+
+describe('virtual portrait release bookkeeping (ENG-1688)', () => {
+  function releaseClient(opts: { busy?: boolean } = {}) {
+    const updates: unknown[] = []
+    const client = {
+      from(table: string) {
+        if (table === 'byteplus_library_people') {
+          return { select: () => ({ eq: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { group_id: 'group-1' }, error: null }) }) }) }) }
+        }
+        if (table === 'byteplus_library_assets') {
+          return {
+            select: () => ({ eq: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { id: 'row-1', group_id: 'group-1' }, error: null }) }) }) }),
+            delete: () => ({ eq: () => ({ eq: async () => ({ error: null }) }) }),
+          }
+        }
+        return {
+          select: () => ({
+            eq: () => ({
+              in: () => ({
+                neq: () => ({
+                  limit: async () => ({
+                    data: opts.busy ? [{ id: 'job-2', options: { references: [{ url: 'asset://Asset-1' }] } }] : [],
+                    error: null,
+                  }),
+                }),
+              }),
+            }),
+          }),
+          update: (payload: unknown) => ({ eq: () => ({ eq: async () => { updates.push(payload); return { error: null } } }) }),
+        }
+      },
+    }
+    return { client, updates }
+  }
+
+  afterEach(() => {
+    delete process.env.BYTEPLUS_ACCOUNT_AKS
+    delete process.env.BYTEPLUS_ACCOUNT_SKS
+  })
+
+  it('stamps a release that cannot finish so the sweep moves on', async () => {
+    const { client, updates } = releaseClient({ busy: true })
+    await releaseVirtualPortraits(client as never, USER, 'job-1', {
+      virtualPortraitRelease: 'pending',
+      references: [{ url: 'asset://Asset-1' }],
+    })
+    expect(updates).toHaveLength(1)
+    const options = (updates[0] as { options: Record<string, unknown> }).options
+    expect(options).toMatchObject({ virtualPortraitRelease: 'pending', virtualPortraitReleaseTries: 1 })
+    expect(typeof options.virtualPortraitReleaseTriedAt).toBe('string')
+  })
+
+  it('keeps trying through a short outage however many tries it took', async () => {
+    const { client, updates } = releaseClient({ busy: true })
+    const firstTry = new Date(Date.now() - 60 * 60 * 1000).toISOString()
+    await releaseVirtualPortraits(client as never, USER, 'job-1', {
+      virtualPortraitRelease: 'pending',
+      virtualPortraitReleaseTries: 200,
+      virtualPortraitReleaseFirstTriedAt: firstTry,
+      references: [{ url: 'asset://Asset-1' }],
+    })
+    expect((updates[0] as { options: Record<string, unknown> }).options).toMatchObject({
+      virtualPortraitRelease: 'pending',
+      virtualPortraitReleaseTries: 201,
+      virtualPortraitReleaseFirstTriedAt: firstTry,
+    })
+  })
+
+  it('gives the release up 48 hours after its first failed try', async () => {
+    const { client, updates } = releaseClient({ busy: true })
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    await releaseVirtualPortraits(client as never, USER, 'job-1', {
+      virtualPortraitRelease: 'pending',
+      virtualPortraitReleaseTries: 3,
+      virtualPortraitReleaseFirstTriedAt: new Date(Date.now() - PORTRAIT_RELEASE_GIVE_UP_MS - 1000).toISOString(),
+      references: [{ url: 'asset://Asset-1' }],
+    })
+    expect((updates[0] as { options: Record<string, unknown> }).options).toMatchObject({ virtualPortraitRelease: 'gave_up' })
+    error.mockRestore()
+  })
+
+  it('releases portraits a fallback job carried, on the account it carried', async () => {
+    process.env.BYTEPLUS_ACCOUNT_AKS = 'ak-0,ak-1'
+    process.env.BYTEPLUS_ACCOUNT_SKS = 'sk-0,sk-1'
+    vi.mocked(deleteArkAsset).mockClear()
+    const { client, updates } = releaseClient()
+    const carried = carriedPortraitRelease({
+      virtualPortraitRelease: 'pending',
+      references: [{ type: 'image', role: 'reference_image', url: 'asset://Asset-1' }],
+    }, 1)
+    expect(carried).toEqual({ virtualPortraitRelease: 'pending', virtualPortraitAssets: ['Asset-1'], virtualPortraitAccount: 1 })
+    // The fallback row's own options use `media`, and its account_index is null (read as 0).
+    await releaseVirtualPortraits(client as never, USER, 'job-1', { media: [], ...carried }, 0)
+    expect(deleteArkAsset).toHaveBeenCalledWith('Asset-1', { accessKey: 'ak-1', secretKey: 'sk-1' })
+    expect((updates[0] as { options: Record<string, unknown> }).options).toMatchObject({ virtualPortraitRelease: 'done' })
+  })
+
+  it('carries nothing when no release is waiting', () => {
+    expect(carriedPortraitRelease({ references: [{ url: 'asset://Asset-1' }] }, 1)).toEqual({})
+    expect(carriedPortraitRelease({ virtualPortraitRelease: 'done', references: [{ url: 'asset://Asset-1' }] }, 1)).toEqual({})
   })
 })

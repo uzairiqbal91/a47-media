@@ -17,6 +17,8 @@ export type LibraryAssetStatus = 'processing' | 'active' | 'failed'
 
 export const VIRTUAL_PORTRAIT_GROUP_NAME = 'a47-virtual-portraits'
 
+const OPEN_GENERATION = ['pending', 'processing', 'downloading']
+
 export function virtualPortraitToken(publisherId: string, accountIndex = 0): string {
   if (accountIndex <= 0) return `virtual:${publisherId}`
   return `virtual:${publisherId}:${accountIndex}`
@@ -182,6 +184,31 @@ async function pollCreatedAsset(assetId: string, credentials?: ArkCredentials): 
   return status
 }
 
+export interface RegisteredPortrait {
+  id: string
+  status: LibraryAssetStatus
+  reused: boolean
+  rejected: boolean
+  assetId: string | null
+  /** Set only when this call created the asset: the row's `updated_at` it wrote (ENG-1688). */
+  updatedAt?: string
+}
+
+/** BytePlus account of a person's group, read from its token. Unknown legacy groups are position 0. */
+async function accountForGroup(client: LibraryClient, publisherId: string, groupId: string): Promise<number> {
+  const { data, error } = await client
+    .from('byteplus_library_people' as never)
+    .select('byted_token')
+    .eq('publisher_id', publisherId)
+    .eq('group_id', groupId)
+    .limit(1)
+    .maybeSingle()
+  if (error) throw new Error(error.message)
+  const token = (data as { byted_token?: unknown } | null)?.byted_token
+  if (typeof token !== 'string') return 0
+  return accountIndexFromPortraitToken(token, publisherId) ?? 0
+}
+
 /**
  * Put one owned upload into this person's virtual-portrait group.
  * A file BytePlus already refused is not sent again.
@@ -192,7 +219,7 @@ export async function registerOwnedVirtualPortrait(
   url: string,
   assetType: 'image' | 'video' | 'audio',
   accountIndex = 0,
-): Promise<{ id: string; status: LibraryAssetStatus; reused: boolean; rejected: boolean }> {
+): Promise<RegisteredPortrait> {
   const sourcePath = ownAiVideoStoragePath(url, publisherId)
   if (!sourcePath) throw new Error('Upload the file through AI Videos first.')
   const credentials = credentialsFor(accountIndex)
@@ -204,12 +231,27 @@ export async function registerOwnedVirtualPortrait(
     .eq('source_path', sourcePath)
     .maybeSingle()
   if (existingError) throw new Error(existingError.message)
-  const existingRow = existing as { id: string; status: LibraryAssetStatus; byteplus_asset_id: string | null; group_id: string } | null
+  let existingRow = existing as { id: string; status: LibraryAssetStatus; byteplus_asset_id: string | null; group_id: string } | null
   const sameGroup = existingRow?.group_id === personRow.groupId
   const decision = sameGroup ? registrationDecision(existingRow?.status ?? null) : 'create'
-  if (decision === 'reject') return { id: existingRow?.id ?? '', status: 'failed', reused: false, rejected: true }
+  if (decision === 'reject') {
+    return { id: existingRow?.id ?? '', status: 'failed', reused: false, rejected: true, assetId: existingRow?.byteplus_asset_id ?? null }
+  }
   if (decision === 'reuse' && existingRow) {
-    return { id: existingRow.id, status: existingRow.status, reused: true, rejected: false }
+    // ENG-1688: touch the row so a request that made it and is now discarding it sees the reuse
+    // (its delete only matches the stamp it wrote). A row that is already gone is made again.
+    const { data: touched, error: touchError } = await client
+      .from('byteplus_library_assets' as never)
+      .update({ updated_at: new Date().toISOString() } as never)
+      .eq('id', existingRow.id)
+      .eq('publisher_id', publisherId)
+      .select('id')
+      .maybeSingle()
+    if (touchError) throw new Error(touchError.message)
+    if (touched) {
+      return { id: existingRow.id, status: existingRow.status, reused: true, rejected: false, assetId: existingRow.byteplus_asset_id }
+    }
+    existingRow = null
   }
 
   // The ai_videos bucket is private: BytePlus fetches the file itself, so it needs a signed link.
@@ -217,6 +259,25 @@ export async function registerOwnedVirtualPortrait(
   const fetchUrl = (await signStudioObjectUrls(client, AI_VIDEO_BUCKET, [sourcePath], VIDEO_SIGNED_TTL_SECONDS)).get(sourcePath)
   if (!fetchUrl) throw new Error('Could not prepare that file for BytePlus.')
 
+  // ENG-1688: an open video may still point at the old asset in another group. Then that asset
+  // is not deleted here: its library row is parked under a path no upload uses, so the video's
+  // own release still finds and frees it. Otherwise the row moves and the old asset goes now.
+  const oldAssetId = existingRow && !sameGroup ? existingRow.byteplus_asset_id : null
+  const parkOldRow = oldAssetId !== null && existingRow !== null
+    && await portraitHeldByOpenJob(client, publisherId, oldAssetId, null)
+  if (parkOldRow && existingRow && oldAssetId) {
+    const { error: parkError } = await client
+      .from('byteplus_library_assets' as never)
+      .update({ source_path: parkedPortraitPath(oldAssetId, sourcePath) } as never)
+      .eq('id', existingRow.id)
+      .eq('publisher_id', publisherId)
+    if (parkError) throw new Error(parkError.message)
+  }
+  const moveInPlace = existingRow !== null && !sameGroup && !parkOldRow
+
+  // ENG-1688: the stamp is written at insert. The final write below only keeps a new stamp while
+  // this one is still there; a request that reused the row meanwhile changed it.
+  const insertStamp = new Date().toISOString()
   const assetWrite = {
     publisher_id: publisherId,
     person_id: personRow.personId,
@@ -225,8 +286,9 @@ export async function registerOwnedVirtualPortrait(
     asset_type: assetType,
     status: 'processing' as const,
     byteplus_asset_id: null,
+    updated_at: insertStamp,
   }
-  const { data: inserted, error: insertError } = existingRow && !sameGroup
+  const { data: inserted, error: insertError } = moveInPlace && existingRow
     ? await client
       .from('byteplus_library_assets' as never)
       .update(assetWrite as never)
@@ -243,9 +305,12 @@ export async function registerOwnedVirtualPortrait(
   if (insertError?.code === '23505') throw new Error('That file is already being checked.')
   if (insertError || !insertedRow) throw new Error(insertError?.message || 'Could not save that file.')
 
-  if (existingRow && !sameGroup && existingRow.byteplus_asset_id) {
+  if (moveInPlace && existingRow && oldAssetId) {
     try {
-      await deleteArkAsset(existingRow.byteplus_asset_id, credentials)
+      // The old asset lives on the account of its own group, not the one this upload uses.
+      const oldCredentials = credentialsFor(await accountForGroup(client, publisherId, existingRow.group_id))
+      if (oldCredentials) await deleteArkAsset(oldAssetId, oldCredentials)
+      else await deleteArkAsset(oldAssetId)
     } catch (err) {
       if (!arkAssetAlreadyGone(err)) console.error('[byteplus-library] old asset release failed')
     }
@@ -259,13 +324,93 @@ export async function registerOwnedVirtualPortrait(
     throw err
   }
   const status = await pollCreatedAsset(assetId, credentials)
-  const { error: updateError } = await client
+  const updatedAt = new Date().toISOString()
+  const { data: stamped, error: updateError } = await client
     .from('byteplus_library_assets' as never)
-    .update({ byteplus_asset_id: assetId, status, updated_at: new Date().toISOString() } as never)
+    .update({ byteplus_asset_id: assetId, status, updated_at: updatedAt } as never)
     .eq('id', insertedRow.id)
     .eq('publisher_id', publisherId)
+    .eq('updated_at', insertStamp)
+    .select('id')
+    .maybeSingle()
   if (updateError) throw new Error(updateError.message)
-  return { id: insertedRow.id, status, reused: false, rejected: status === 'failed' }
+  if (!stamped) {
+    // Another request reused the row while BytePlus was checking the file. The asset is shared
+    // now: save it without a stamp of ours, so a later discard by this request leaves it alone.
+    const { error: sharedError } = await client
+      .from('byteplus_library_assets' as never)
+      .update({ byteplus_asset_id: assetId, status } as never)
+      .eq('id', insertedRow.id)
+      .eq('publisher_id', publisherId)
+    if (sharedError) throw new Error(sharedError.message)
+    return { id: insertedRow.id, status, reused: false, rejected: status === 'failed', assetId }
+  }
+  return { id: insertedRow.id, status, reused: false, rejected: status === 'failed', assetId, updatedAt }
+}
+
+/** Library path for an old asset kept for an open video. Never an upload path, so never reused. */
+function parkedPortraitPath(assetId: string, sourcePath: string): string {
+  return `parked:${assetId}:${sourcePath}`
+}
+
+/** A portrait some other open video already points at must stay. */
+async function portraitHeldByOpenJob(
+  client: LibraryClient,
+  publisherId: string,
+  assetId: string,
+  exceptGenerationId: string | null,
+): Promise<boolean> {
+  let query = client
+    .from('ai_video_generations')
+    .select('id, options')
+    .eq('publisher_id', publisherId)
+    .in('status', OPEN_GENERATION)
+  if (exceptGenerationId) query = query.neq('id', exceptGenerationId)
+  const { data, error } = await query.limit(30)
+  if (error) throw new Error(error.message)
+  return (data ?? []).some(row => portraitAssetIds(row.options).includes(assetId))
+}
+
+/**
+ * ENG-1688: a request that stops before any video exists (BytePlus ran out of asset room
+ * part way) deletes the portraits it created itself, so the failed attempt holds no asset.
+ * Reused portraits are not passed in. The library row is removed first, and only while it
+ * still carries the stamp this request wrote: a parallel request that reused it in the
+ * meantime touched the stamp, so the portrait stays. One an open video uses also stays.
+ * If BytePlus will not delete the asset, the row is put back so it stays known.
+ */
+export async function discardCreatedPortraits(
+  client: LibraryClient,
+  publisherId: string,
+  created: { id: string; assetId: string | null; updatedAt?: string }[],
+  accountIndex = 0,
+): Promise<void> {
+  const credentials = credentialsFor(accountIndex)
+  for (const portrait of created) {
+    if (!portrait.updatedAt) continue
+    try {
+      if (portrait.assetId && await portraitHeldByOpenJob(client, publisherId, portrait.assetId, null)) continue
+      const { data: removed, error } = await client
+        .from('byteplus_library_assets' as never)
+        .delete()
+        .eq('id', portrait.id)
+        .eq('publisher_id', publisherId)
+        .eq('updated_at', portrait.updatedAt)
+        .select('*')
+        .maybeSingle()
+      if (error || !removed || !portrait.assetId) continue
+      try {
+        if (credentials) await deleteArkAsset(portrait.assetId, credentials)
+        else await deleteArkAsset(portrait.assetId)
+      } catch (err) {
+        if (arkAssetAlreadyGone(err)) continue
+        console.error('[byteplus-library] unused portrait release failed; keeping its row')
+        await client.from('byteplus_library_assets' as never).insert(removed as never)
+      }
+    } catch (err) {
+      console.error('[byteplus-library] unused portrait release failed:', err instanceof Error ? err.message : err)
+    }
+  }
 }
 
 async function virtualPortraitGroupId(client: LibraryClient, publisherId: string, accountIndex = 0): Promise<string | null> {
@@ -450,8 +595,6 @@ export async function withPortraitReferencePreviews<T extends { publisher_id: st
   })
 }
 
-const OPEN_GENERATION = ['pending', 'processing', 'downloading']
-
 /**
  * Account that already holds a reusable portrait for one of these files.
  * That video stays on this position. Unknown legacy groups stay on position 0.
@@ -486,6 +629,77 @@ export async function existingPortraitAccount(
   return Math.min(...accounts)
 }
 
+/** A release that cannot finish waits this long before the sweep tries it again (ENG-1688). */
+export const PORTRAIT_RELEASE_RETRY_MS = 30 * 60 * 1000
+/** A release still unfinished this long after its first failed try is given up. */
+export const PORTRAIT_RELEASE_GIVE_UP_MS = 48 * 60 * 60 * 1000
+
+function carriedAccount(record: Record<string, unknown>, fallback: number): number {
+  const value = record.virtualPortraitAccount
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : fallback
+}
+
+/** asset:// references plus the ids a job carries after the moderation fallback rewrote its options. */
+function releasePortraitIds(record: Record<string, unknown>): string[] {
+  const carried = Array.isArray(record.virtualPortraitAssets)
+    ? record.virtualPortraitAssets.filter((id): id is string => typeof id === 'string' && id.length > 0)
+    : []
+  return [...new Set([...portraitAssetIds(record), ...carried])]
+}
+
+/**
+ * ENG-1688: the moderation fallback replaces a job's options and clears its account, which
+ * dropped the portraits it still held. These fields carry them over so the release sweep
+ * still finds them, on the account that holds them. Empty when nothing is waiting.
+ */
+export function carriedPortraitRelease(options: unknown, accountIndex: number | null | undefined): Record<string, unknown> {
+  if (!options || typeof options !== 'object') return {}
+  const record = options as Record<string, unknown>
+  if (record.virtualPortraitRelease !== 'pending') return {}
+  const ids = releasePortraitIds(record)
+  if (ids.length === 0) return {}
+  return {
+    virtualPortraitRelease: 'pending',
+    virtualPortraitAssets: ids,
+    virtualPortraitAccount: carriedAccount(record, accountIndex ?? 0),
+  }
+}
+
+/**
+ * Record a release attempt that did not finish, so the sweep (oldest attempt first, at most
+ * every 30 minutes) moves on to other videos. A release still failing 48 hours after its first
+ * failed try is given up; a short BytePlus outage never gets there.
+ */
+export async function notePortraitReleaseTry(
+  client: LibraryClient,
+  publisherId: string,
+  generationId: string,
+  options: unknown,
+): Promise<void> {
+  const record = options && typeof options === 'object' ? options as Record<string, unknown> : {}
+  const now = Date.now()
+  const previous = typeof record.virtualPortraitReleaseTries === 'number' ? record.virtualPortraitReleaseTries : 0
+  const firstTry = typeof record.virtualPortraitReleaseFirstTriedAt === 'string'
+    && Number.isFinite(Date.parse(record.virtualPortraitReleaseFirstTriedAt))
+    ? record.virtualPortraitReleaseFirstTriedAt
+    : new Date(now).toISOString()
+  const next: Record<string, unknown> = {
+    ...record,
+    virtualPortraitReleaseTries: previous + 1,
+    virtualPortraitReleaseFirstTriedAt: firstTry,
+    virtualPortraitReleaseTriedAt: new Date(now).toISOString(),
+  }
+  if (now - Date.parse(firstTry) >= PORTRAIT_RELEASE_GIVE_UP_MS) {
+    next.virtualPortraitRelease = 'gave_up'
+    console.error(`[byteplus-library] gave up releasing portraits for ${generationId} after ${previous + 1} tries`)
+  }
+  await client
+    .from('ai_video_generations')
+    .update({ options: next } as never)
+    .eq('id', generationId)
+    .eq('publisher_id', publisherId)
+}
+
 /** Delete virtual portraits for a finished video once no other open job still needs them. */
 export async function releaseVirtualPortraits(
   client: LibraryClient,
@@ -497,9 +711,10 @@ export async function releaseVirtualPortraits(
   if (!options || typeof options !== 'object') return
   const record = options as Record<string, unknown>
   if (record.virtualPortraitRelease !== 'pending') return
-  const credentials = credentialsFor(accountIndex)
-  const groupId = await virtualPortraitGroupId(client, publisherId, accountIndex)
-  const ids = portraitAssetIds(record)
+  const account = carriedAccount(record, accountIndex)
+  const credentials = credentialsFor(account)
+  const groupId = await virtualPortraitGroupId(client, publisherId, account)
+  const ids = releasePortraitIds(record)
   let held = false
   for (const assetId of ids) {
     const { data, error } = await client
@@ -511,16 +726,7 @@ export async function releaseVirtualPortraits(
     if (error) throw new Error(error.message)
     const asset = data as { id: string; group_id: string } | null
     if (!asset || asset.group_id !== groupId) continue
-    const { data: openRows, error: openError } = await client
-      .from('ai_video_generations')
-      .select('id, options')
-      .eq('publisher_id', publisherId)
-      .in('status', OPEN_GENERATION)
-      .neq('id', generationId)
-      .limit(30)
-    if (openError) throw new Error(openError.message)
-    const busy = (openRows ?? []).some(row => portraitAssetIds(row.options).includes(assetId))
-    if (busy) {
+    if (await portraitHeldByOpenJob(client, publisherId, assetId, generationId)) {
       held = true
       continue
     }
@@ -535,7 +741,10 @@ export async function releaseVirtualPortraits(
     }
     await client.from('byteplus_library_assets' as never).delete().eq('id', asset.id).eq('publisher_id', publisherId)
   }
-  if (held) return
+  if (held) {
+    await notePortraitReleaseTry(client, publisherId, generationId, record)
+    return
+  }
   await client
     .from('ai_video_generations')
     .update({ options: { ...record, virtualPortraitRelease: 'done' } })

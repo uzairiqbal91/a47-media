@@ -176,6 +176,23 @@ export function arkAssetAlreadyGone(err: unknown): boolean {
   return /not.?found|not.?exist|invalidparameter\.id|404/i.test(`${err.code} ${err.message}`)
 }
 
+/** Asset-room codes seen from BytePlus. Only `QuotaSharedPoolExceeded` is confirmed (production, ENG-1688). */
+const ASSET_QUOTA_FULL_CODES = new Set(['QuotaSharedPoolExceeded'])
+
+/**
+ * BytePlus has no room for another asset (ENG-1688). On production the shared pool for
+ * projects without their own allocation filled up and CreateAsset answered
+ * `QuotaSharedPoolExceeded`. Like a full video line, this is "BytePlus is full", not a
+ * broken request: the caller offers the overflow vendor or waits, and never fails the job.
+ * Another code that only mentions a quota is logged and stays an ordinary error.
+ */
+export function arkAssetQuotaFull(err: unknown): boolean {
+  if (!(err instanceof BytePlusArkError)) return false
+  if (ASSET_QUOTA_FULL_CODES.has(err.code)) return true
+  if (/quota/i.test(err.code)) console.warn(`[byteplus] unrecognised quota code ${err.code}; treated as an ordinary error`)
+  return false
+}
+
 export async function createArkAsset(
   groupId: string,
   url: string,

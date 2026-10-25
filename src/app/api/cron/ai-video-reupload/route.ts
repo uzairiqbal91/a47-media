@@ -13,7 +13,7 @@ import { isAllowedVideoUrl } from '@/lib/ai/ai-video-providers'
 import { pollWanJob } from '@/lib/ai/dashscope-video-provider'
 import { syncGenerationFeedRow } from '@/lib/agent/media-bridge'
 import { hasReuploadWork } from '@/lib/ai/video-generation-idle'
-import { releaseVirtualPortraits } from '@/lib/ai/byteplus-library'
+import { notePortraitReleaseTry, PORTRAIT_RELEASE_RETRY_MS, releaseVirtualPortraits } from '@/lib/ai/byteplus-library'
 import { uploadHeldClip } from '@/lib/storage/persist-provider-video'
 
 export const maxDuration = 120
@@ -342,16 +342,38 @@ export async function GET(request: NextRequest) {
     console.log(`[reupload] skipping retry recovery — main batch took ${elapsedMs}ms (budget: ${RETRY_TIME_BUDGET_MS}ms)`)
   }
 
+  // ENG-1688: oldest attempt first, and a release that could not finish waits 30 minutes before
+  // its next try. Stuck videos cannot hold the 5 places every run, and a short BytePlus outage
+  // is not given up after a few minutes.
+  const releaseRetryCutoff = new Date(Date.now() - PORTRAIT_RELEASE_RETRY_MS).toISOString()
+  const releaseDue = `options->>virtualPortraitReleaseTriedAt.is.null,options->>virtualPortraitReleaseTriedAt.lt.${releaseRetryCutoff}`
   const { data: heldPortraits } = await serviceClient
     .from('ai_video_generations')
     .select('id, publisher_id, options, account_index')
     .eq('status', 'completed')
     .eq('reupload_status', 'completed')
     .contains('options', { virtualPortraitRelease: 'pending' })
+    .or(releaseDue)
+    .order('options->>virtualPortraitReleaseTriedAt', { ascending: true, nullsFirst: true })
     .limit(5)
-  for (const held of heldPortraits ?? []) {
-    await releaseVirtualPortraits(serviceClient, held.publisher_id, held.id, held.options, held.account_index ?? 0)
-      .catch(err => console.error('[reupload] virtual portrait release failed:', held.id, err instanceof Error ? err.message : err))
+  // ENG-1688: a video that failed or was cancelled never reaches the stored-copy release, so
+  // its portraits used to stay on BytePlus for good and fill the asset room. Release them too.
+  const { data: endedPortraits } = await serviceClient
+    .from('ai_video_generations')
+    .select('id, publisher_id, options, account_index')
+    .in('status', ['failed', 'cancelled'])
+    .contains('options', { virtualPortraitRelease: 'pending' })
+    .or(releaseDue)
+    .order('options->>virtualPortraitReleaseTriedAt', { ascending: true, nullsFirst: true })
+    .limit(5)
+  for (const held of [...(heldPortraits ?? []), ...(endedPortraits ?? [])]) {
+    try {
+      await releaseVirtualPortraits(serviceClient, held.publisher_id, held.id, held.options, held.account_index ?? 0)
+    } catch (err) {
+      console.error('[reupload] virtual portrait release failed:', held.id, err instanceof Error ? err.message : err)
+      await notePortraitReleaseTry(serviceClient, held.publisher_id, held.id, held.options)
+        .catch(noteErr => console.error('[reupload] release attempt not recorded:', held.id, noteErr instanceof Error ? noteErr.message : noteErr))
+    }
   }
 
   console.log(`[reupload] batch: ${processed} processed, ${failed} failed, ${skipped} skipped, ${retryRecovered} recovered`)

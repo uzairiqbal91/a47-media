@@ -18,6 +18,7 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { routeShot, isFaceBlockError, type StoryRenderModel } from '@/lib/story-studio/model-routing'
+import { carriedPortraitRelease } from '@/lib/ai/byteplus-library'
 
 export interface FallbackRow {
   id: string
@@ -28,6 +29,8 @@ export interface FallbackRow {
   options: Record<string, unknown> | null
   credit_cost: number
   fallback_stage?: number | null
+  /** BytePlus account that holds the row's virtual portraits, if any. */
+  account_index?: number | null
 }
 
 /** The re-route chain by stage: 0 original → [1] HappyHorse → [2] Gemini Omni → exhausted. */
@@ -163,7 +166,8 @@ export async function attemptModerationFallback(
       processing_started_at: null,
       model: newModel,
       provider: newProvider,
-      options: newOptions,
+      // ENG-1688: keep the portraits this row still holds, so the release sweep frees them.
+      options: { ...newOptions, ...carriedPortraitRelease(row.options, row.account_index) },
       fallback_stage: next.nextStage,
       error_message: `moderation fallback → ${newModel} (stage ${next.nextStage})`,
     })

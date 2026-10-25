@@ -23,14 +23,19 @@ type Row = Record<string, unknown> & { id: string; reupload_status: string | nul
 
 function memoryClient(initial: Row) {
   let row: Row = { ...initial }
+  const selects: string[] = []
   const client = {
     row: () => row,
+    selects,
     from: () => {
       const filters: Record<string, unknown> = {}
       let payload: Record<string, unknown> | null = null
       const matches = () => Object.entries(filters).every(([key, value]) => row[key] === value)
       const b: Record<string, unknown> = {}
-      b.select = () => b
+      b.select = (columns?: string) => {
+        if (typeof columns === 'string') selects.push(columns)
+        return b
+      }
       b.update = (next: Record<string, unknown>) => {
         payload = next
         return b
@@ -123,6 +128,15 @@ describe('persistProviderVideo', () => {
     expect(client.row().video_url).toBe(stored.videoUrl)
     expect(client.row().storage_path).toBe(stored.storagePath)
     expect(downloadAndUploadVideo).toHaveBeenCalledOnce()
+  })
+
+  it('ENG-1688: releases the portraits on the BytePlus account that holds them', async () => {
+    const options = { virtualPortraitRelease: 'pending', references: [{ type: 'image', role: 'reference_image', url: 'asset://Asset-1' }] }
+    const client = memoryClient(pendingRow({ options, account_index: 1 }))
+    await persistProviderVideo(client as never, 'vid-1')
+
+    expect(client.selects.some(columns => columns.split(',').map(c => c.trim()).includes('account_index'))).toBe(true)
+    expect(releaseVirtualPortraits).toHaveBeenCalledWith(client, 'user-1', 'vid-1', options, 1)
   })
 
   it('leaves the clip pending when the provider link is already dead', async () => {
