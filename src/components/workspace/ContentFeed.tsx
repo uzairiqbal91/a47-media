@@ -123,6 +123,28 @@ export function preferReviewedLocally(fresh: FeedItem[], local: readonly FeedIte
   })
 }
 
+/** ENG-588 — where a card sits in the feed's order (`created_at` DESC, then `id` DESC — the route's keyset). */
+export interface FeedPosition { createdAt: string; id: string }
+
+/** A database timestamp in microseconds (Postgres drops trailing zeros, so the text does not sort). NaN when unreadable. */
+function timestampMicros(ts: string): number {
+  const m = /^(.*?T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}(?::?\d{2})?)?$/.exec(ts)
+  if (!m) return Number.NaN
+  return Date.parse(`${m[1]}${m[3] ?? 'Z'}`) * 1000 + Number((m[2] ?? '').padEnd(6, '0').slice(0, 6))
+}
+
+/** True when `card` sorts at or after `target` in the feed's order. PURE. An unreadable time is never "past". */
+export function atOrPastPosition(card: FeedPosition, target: FeedPosition): boolean {
+  const at = timestampMicros(card.createdAt)
+  const to = timestampMicros(target.createdAt)
+  if (!Number.isFinite(at) || !Number.isFinite(to)) return false
+  return at < to || (at === to && card.id <= target.id)
+}
+
+function positionOf(item: FeedItem | undefined): FeedPosition | null {
+  return item ? { createdAt: item.createdAt, id: item.id } : null
+}
+
 /** WordPress or any social with `connected: true`. Failed reads stay unknown (`null`). */
 export function resolveHasConnectedDestination(input: {
   wordpressOk: boolean
@@ -253,11 +275,16 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
   // it. Reset whenever the feed is re-anchored (mount / filter change).
   const paginatedRef = useRef(false)
   /**
-   * ENG-588 — how many feed pages the viewer has loaded: a link refresh fetches that many again. Never
-   * "until the last card comes back": a card that left the filter (approved on the "Pending review"
-   * list) never comes back, and that walk went to the end of the feed on every refresh.
+   * ENG-588 — where the last page the viewer loaded ended: a link refresh fetches down to that POSITION
+   * again. Not "until the last card comes back" (a card that left the filter never does, and the walk
+   * went to the end of the feed every time), nor a page count (new posts at the top push the oldest
+   * loaded cards past it).
    */
-  const pagesLoadedRef = useRef(1)
+  const tailPositionRef = useRef<FeedPosition | null>(null)
+  /** ENG-588 — bumped by every page appended, so a link refresh can tell the viewer paged on while it ran. */
+  const pagesAppendedRef = useRef(0)
+  /** ENG-588 — a link refresh was cut short (a newer fetch started): the next refetch walks instead. */
+  const linkWalkOwedRef = useRef(false)
   /**
    * ENG-588 — loaded cards the last link refresh did not return: they left the filter, or sit past
    * `MAX_LINK_REFRESH_PAGES`. A refresh cannot renew their links, so they do not set when the next one
@@ -341,22 +368,24 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
   }, [fetchFeed])
 
   /**
-   * ENG-588 — page 1, then (with `pageCount` over 1) the pages after it, up to `pageCount` pages or
-   * `MAX_LINK_REFRESH_PAGES`, so a link refresh renews every loaded page. `coversTail` says it fetched
-   * every loaded page or reached the end of the feed. Null when `stopped()` (a newer fetch, a filter
-   * or chat switch) between pages: the rest is never fetched.
+   * ENG-588 — page 1, then (with a `target`) the pages after it until the last card fetched sits at or
+   * past `target`, at most `MAX_LINK_REFRESH_PAGES` pages, so a link refresh renews every loaded page.
+   * `coversTail` says it reached `target` or the end of the feed; `tail` is where its last page ended.
+   * Null when `stopped()` (a newer fetch, a filter or chat switch) between pages: the rest is never fetched.
    */
-  const fetchFeedThrough = useCallback(async (pageCount: number | null, renewLinks: boolean, stopped: () => boolean) => {
+  const fetchFeedThrough = useCallback(async (target: FeedPosition | null, renewLinks: boolean, stopped: () => boolean) => {
     const first = await fetchFeedRef.current(undefined, renewLinks)
     const items = [...first.items]
     const seen = new Set(items.map((item) => item.id))
     let page = first
     let pages = 1
-    const target = Math.min(pageCount ?? 1, MAX_LINK_REFRESH_PAGES)
-    while (pages < target && page.hasMore && page.nextCursor) {
+    let tail = positionOf(first.items.at(-1))
+    const reached = () => target !== null && tail !== null && atOrPastPosition(tail, target)
+    while (target && !reached() && page.hasMore && page.nextCursor && pages < MAX_LINK_REFRESH_PAGES) {
       if (stopped()) return null
       page = await fetchFeedRef.current(page.nextCursor, renewLinks)
       pages += 1
+      tail = positionOf(page.items.at(-1)) ?? tail
       for (const item of page.items) {
         if (seen.has(item.id)) continue
         seen.add(item.id)
@@ -369,8 +398,8 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
       hasMore: page.hasMore,
       regulated: first.regulated,
       canRetract: first.canRetract,
-      pages,
-      coversTail: pageCount !== null && (pages >= pageCount || !page.hasMore),
+      tail,
+      coversTail: target !== null && (reached() || !page.hasMore),
     }
   }, [])
   const fetchFeedThroughRef = useRef(fetchFeedThrough)
@@ -380,7 +409,8 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
     let cancelled = false
     const gen = ++fetchGeneration.current
     paginatedRef.current = false
-    pagesLoadedRef.current = 1
+    tailPositionRef.current = null
+    linkWalkOwedRef.current = false
     setUnrenewableIds(NO_IDS)
     setLoading(true)
 
@@ -390,6 +420,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
         setItems(data.items)
         setNextCursor(data.nextCursor)
         setHasMore(data.hasMore)
+        tailPositionRef.current = positionOf(data.items.at(-1))
         setRegulated(data.regulated ?? false)
         setCanRetract(data.canRetract ?? false)
       })
@@ -416,33 +447,40 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
     if (feedRefreshKey === 0 && linkRefreshTick === 0) return
     let cancelled = false
     const gen = ++fetchGeneration.current
-    // ENG-588 — a link refresh after the viewer paged on fetches every page they loaded again, so pages
-    // 2+ get fresh links too, and takes every fresh link. A chat-turn bump fetches page 1 only.
-    const linksDue = linkRefreshTick !== lastLinkRefreshTick.current
+    // ENG-588 — a link refresh after the viewer paged on fetches every loaded page again (down to where
+    // the last loaded page ended), so pages 2+ get fresh links too, and takes every fresh link. A
+    // chat-turn bump fetches page 1 only, unless it cut a link refresh short.
+    const linksDue = linkRefreshTick !== lastLinkRefreshTick.current || linkWalkOwedRef.current
     lastLinkRefreshTick.current = linkRefreshTick
-    const pageCount = linksDue && paginatedRef.current ? pagesLoadedRef.current : null
+    if (linksDue) linkWalkOwedRef.current = true
+    const target = linksDue && paginatedRef.current ? tailPositionRef.current : null
+    // A page the viewer appends while this runs owns the cursor; only cards loaded now can be "not returned".
+    const appendsAtStart = pagesAppendedRef.current
+    const loadedAtStart = new Set(itemsRef.current.map((i) => i.id))
+    const notReturned = (returned: ReadonlySet<string>) =>
+      new Set(itemsRef.current.filter((i) => loadedAtStart.has(i.id) && !returned.has(i.id)).map((i) => i.id))
     // A card the viewer reviews while this is in flight keeps their copy (the fetch read it before).
     const epochsAtStart = new Map(reviewEpochRef.current)
     const reviewedSince = (id: string) => (reviewEpochRef.current.get(id) ?? 0) !== (epochsAtStart.get(id) ?? 0)
-    fetchFeedThroughRef.current(pageCount, linksDue, () => cancelled || gen !== fetchGeneration.current)
+    fetchFeedThroughRef.current(target, linksDue, () => cancelled || gen !== fetchGeneration.current)
       .then((data) => {
         if (!data || cancelled || gen !== fetchGeneration.current) return
+        if (linksDue) linkWalkOwedRef.current = false
         if (data.coversTail) {
           // Every loaded page came back: the fresh list replaces it, with the cursor after its end.
           // Cards that left the filter since stay below it, as the merge keeps them, but no longer set
           // when links are next refreshed (the server will not renew theirs).
           const freshIds = new Set(data.items.map((i) => i.id))
-          setUnrenewableIds(new Set(itemsRef.current.filter((i) => !freshIds.has(i.id)).map((i) => i.id)))
+          setUnrenewableIds(notReturned(freshIds))
           setItems((prev) => [...preferReviewedLocally(data.items, prev, reviewedSince), ...prev.filter((i) => !freshIds.has(i.id))])
-          setNextCursor(data.nextCursor)
-          setHasMore(data.hasMore)
-          pagesLoadedRef.current = data.pages
+          if (pagesAppendedRef.current === appendsAtStart) {
+            setNextCursor(data.nextCursor)
+            setHasMore(data.hasMore)
+            tailPositionRef.current = data.tail
+          }
         } else if (paginatedRef.current) {
           // A link refresh that stopped at MAX_LINK_REFRESH_PAGES: the cards past it keep their links.
-          if (pageCount !== null) {
-            const walkedIds = new Set(data.items.map((i) => i.id))
-            setUnrenewableIds(new Set(itemsRef.current.filter((i) => !walkedIds.has(i.id)).map((i) => i.id)))
-          }
+          if (target !== null) setUnrenewableIds(notReturned(new Set(data.items.map((i) => i.id))))
           // The viewer has loaded pages 2+ — merge instead of replace: refresh page 1 (review
           // statuses move) but keep the already-loaded tail and ITS cursor, or every colleague/
           // cron INSERT would collapse the viewer's scrollback to page 1. Page-1 versions win
@@ -458,6 +496,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
           setItems((prev) => preferReviewedLocally(data.items, prev, reviewedSince))
           setNextCursor(data.nextCursor)
           setHasMore(data.hasMore)
+          tailPositionRef.current = data.tail
         }
         setRegulated(data.regulated ?? false)
         setCanRetract(data.canRetract ?? false)
@@ -528,7 +567,8 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
       setNextCursor(data.nextCursor)
       setHasMore(data.hasMore)
       paginatedRef.current = true
-      pagesLoadedRef.current += 1
+      pagesAppendedRef.current += 1
+      tailPositionRef.current = positionOf(data.items.at(-1)) ?? tailPositionRef.current
     } catch {
       toast.error('Failed to load more items')
     } finally {

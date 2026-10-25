@@ -36,11 +36,17 @@ function signed(run: string, expSeconds: number, salt: string): string {
   return `${ORIGIN}/storage/v1/object/sign/A47/CarouselVariants/${run}/v-1/slide-1.png?token=eyJhbGciOiJIUzI1NiJ9.${payload}.${salt}`
 }
 
+/** The feed is newest first (`created_at` DESC): n (a new post) is newest, then a, b, c, d. */
+const AGE: Record<string, number> = { n: 0, a: 1, b: 2, c: 3, d: 4, e: 5, z: 6 }
+function createdAtOf(id: string): string {
+  return `2026-10-25T00:${String(59 - (AGE[id] ?? 30)).padStart(2, '0')}:00.5${AGE[id] ?? 0}+00:00`
+}
+
 function feedItem(id: string, thumbnailUrl: string) {
   return {
     id, runId: `run-${id}`, title: `Piece ${id}`, summary: '', imageUrl: null, thumbnailUrl,
     format: 'Carousel', formatName: 'Carousel', reviewStatus: 'pending_review', reviewedBy: null,
-    reviewedAt: null, rejectionReason: null, createdAt: '2026-10-25T00:00:00Z', hasCarousel: true,
+    reviewedAt: null, rejectionReason: null, createdAt: createdAtOf(id), hasCarousel: true,
     hasAudio: false, hasVideo: false, hasImages: true, heroImage: null, versionNumber: 1,
     creator: { id: 'staff-b', name: 'Bob B', avatarUrl: null },
   }
