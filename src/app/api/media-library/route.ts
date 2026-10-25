@@ -7,5 +7,6 @@ export async function GET(request: NextRequest) {
   return NextResponse.json({
     items: result.items,
     nextCursor: result.nextCursor,
+    ...(result.missing ? { missing: result.missing } : {}),
   }, { headers: { 'Cache-Control': 'private, no-store' } })
 }

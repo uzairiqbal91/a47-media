@@ -95,6 +95,17 @@ describe('BillingTab — no plan yet', () => {
     expect(await screen.findByText('Extra usage is for people on a plan. Choose a plan first.')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Buy $20' })).not.toBeInTheDocument()
   })
+
+  it('does not say "choose a plan" while the plan is still loading (ENG-1654)', async () => {
+    let finish: (value: Response) => void = () => {}
+    fetchMock.mockImplementation(() => new Promise<Response>((resolve) => { finish = resolve }))
+    render(<BillingTab />)
+    expect(screen.getByText('Loading your plan…')).toBeInTheDocument()
+    expect(screen.queryByText(/Choose a plan first/)).not.toBeInTheDocument()
+    finish(json(status({ subscribedPlan: 'creator', planState: 'active', canBuyExtraUsage: true })))
+    expect(await screen.findByRole('button', { name: 'Buy $20' })).toBeInTheDocument()
+    expect(screen.queryByText(/Choose a plan first/)).not.toBeInTheDocument()
+  })
 })
 
 describe('BillingTab — on a plan', () => {

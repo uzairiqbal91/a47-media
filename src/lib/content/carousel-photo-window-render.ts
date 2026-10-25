@@ -7,7 +7,7 @@ import {
 } from '@/lib/ai/generate-graphic-image'
 import { describeStyleReference } from '@/lib/ai/describe-style-reference'
 import { maskReferenceFaces } from '@/lib/ai/mask-reference-faces'
-import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
+import { downloadStoredImageAsBase64 } from '@/lib/storage/stored-picture-fetch'
 import {
   noContentPictureRule,
   type CarouselPhotoPromptRules,
@@ -342,7 +342,8 @@ export async function describePhotoSpotReferences(params: {
           return { url, image: prepared.image, ...(prepared.styleSummary ? { summary: prepared.styleSummary } : {}), ...parsed, facesMasked: prepared.trace.facesMasked, facesDetected: prepared.trace.facesDetected }
         }
       }
-      const downloaded = await withTimeout(downloadImageAsBase64(url), left())
+      // ENG-588 — a deck anchor or other `A47` picture is read with the service client.
+      const downloaded = await withTimeout(downloadStoredImageAsBase64(url), left())
       if (!downloaded) return { url, palette: [] }
       const bytes = Buffer.from(downloaded.base64, 'base64')
       const [described, masked] = await Promise.all([
@@ -604,7 +605,7 @@ export async function readRoutedPhotoSpots(params: {
     const warmed = params.prewarm?.take(url, 'style', true)
     const got = await withTimeout(firstBytes<{ base64: string; from: 'prewarm' | 'download' }>([
       ...(warmed ? [warmed.then((prepared) => (prepared?.image?.base64 ? { base64: prepared.image.base64, from: 'prewarm' as const } : null))] : []),
-      downloadImageAsBase64(url).then((downloaded) => (downloaded?.base64 ? { base64: downloaded.base64, from: 'download' as const } : null)),
+      downloadStoredImageAsBase64(url).then((downloaded) => (downloaded?.base64 ? { base64: downloaded.base64, from: 'download' as const } : null)),
     ]), params.timeoutMs ?? PHOTO_SPOT_READING_TIMEOUT_MS)
     const base64 = got?.base64
     if (got) sources.set(position, got.from)

@@ -2,6 +2,8 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { parseSupabaseVideoUrl } from '@/lib/storage/parseSupabaseVideoUrl'
 import { STORAGE_BUCKET as AI_IMAGE_BUCKET } from '@/lib/ai/ai-image-models'
 import { imageThumbnailPath } from './image-thumbnail-path'
+import { mcImageLinksDisabled, mcImageObjectOf } from './mc-image-object'
+import { durableDisplayLinks, projectOrigin, setOwn } from './durable-display-links'
 
 export const AI_VIDEO_BUCKET = 'ai_videos'
 export const VIDEO_SIGNED_TTL_SECONDS = 3600
@@ -211,27 +213,42 @@ function isStudioBucket(bucket: string | null): bucket is typeof AI_VIDEO_BUCKET
   return bucket === AI_VIDEO_BUCKET || bucket === AI_IMAGE_BUCKET
 }
 
-/** Persist this — never a `token=`. CDN / public / non-Studio URLs are unchanged. */
-export function studioDurablePointer(url: string): string {
-  const { bucket, path } = parseSupabaseVideoUrl(url)
-  if (!isStudioBucket(bucket) || !path || path === url) return url
+function isSignedLink(url: string): boolean {
   try {
     const parsed = new URL(url)
-    const isSigned = parsed.pathname.includes('/object/sign/') || parsed.searchParams.has('token')
-    if (!isSigned) return url
+    return parsed.pathname.includes('/object/sign/') || parsed.searchParams.has('token')
   } catch {
-    return url
+    return false
   }
+}
+
+/**
+ * Persist this — never a `token=`. CDN / public / non-Studio URLs are unchanged.
+ *
+ * ENG-588 step 4 — a signed Mission Control picture (`A47`, `hero-images`) of this project goes back
+ * to its stored public pointer too, so no save path that already strips Studio links (Power Studio
+ * graph state, Studio options and references) can keep a short-lived MC signature.
+ */
+export function studioDurablePointer(url: string): string {
+  const mcObject = mcImageObjectOf(url)
+  if (mcObject) {
+    const origin = projectOrigin()
+    return origin && isSignedLink(url) ? `${origin}/storage/v1/object/public/${mcObject.bucket}/${mcObject.path}` : url
+  }
+  const { bucket, path } = parseSupabaseVideoUrl(url)
+  if (!isStudioBucket(bucket) || !path || path === url) return url
+  if (!isSignedLink(url)) return url
   return studioPublicObjectUrl(bucket, path)
 }
 
+/** Every string: a whole signed link becomes its pointer, and a signed MC link inside text is unsigned too. */
 export function studioDurableValue<T>(value: T): T {
-  if (typeof value === 'string') return studioDurablePointer(value) as T
+  if (typeof value === 'string') return durableDisplayLinks(studioDurablePointer(value)) as T
   if (Array.isArray(value)) return value.map((item) => studioDurableValue(item)) as T
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {}
     for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
-      out[key] = studioDurableValue(nested)
+      setOwn(out, key, studioDurableValue(nested))
     }
     return out as T
   }
@@ -241,13 +258,59 @@ export function studioDurableValue<T>(value: T): T {
 /**
  * Mint a 1h signed URL for a Studio object at vendor submit. Pass through CDN / other buckets.
  * Fail closed if the object is in a Studio bucket and signing fails.
+ *
+ * ENG-588 step 1b — Mission Control's `A47` / `hero-images` objects on this project's own host are
+ * signed the same way (a signed link also opens while those buckets are still public), and fail
+ * closed the same way: a vendor never gets a stored public link that dies at the flip. Not run-scoped:
+ * each caller keeps its own ownership check on the link (or takes it from its own stored row).
+ * `MC_IMAGE_SIGNED_LINKS=0` hands those back unchanged, as before.
  */
 export async function studioUrlForVendorFetch(url: string): Promise<string> {
+  const mcObject = mcImageObjectOf(url)
+  if (mcObject) {
+    if (mcImageLinksDisabled()) return url
+    return mcImageUrlForVendorFetch(mcObject.bucket, mcObject.path)
+  }
   const { bucket, path } = parseSupabaseVideoUrl(url)
   if (!isStudioBucket(bucket) || !path || path === url) return url
   if (process.env.STUDIO_SIGNED_PLAYBACK === '0') return studioPublicObjectUrl(bucket, path)
   const { createServiceClient } = await import('@/lib/supabase/service')
   return studioSignedResponseUrl(await createServiceClient(), bucket, path, VIDEO_SIGNED_TTL_SECONDS)
+}
+
+/**
+ * ENG-588 — a Mission Control picture could not be signed for a vendor, so nothing was sent.
+ * `missing`: storage says the object is not there, which no retry fixes (a caller holding a
+ * reservation should release it). Otherwise the failure may pass on a retry.
+ */
+export class VendorLinkSigningError extends Error {
+  constructor(message: string, readonly missing: boolean) {
+    super(message)
+    this.name = 'VendorLinkSigningError'
+  }
+}
+
+/** Storage's per-object answer for a path that is not there ("Either the object does not exist…", "Object not found"). */
+const OBJECT_MISSING = /does not exist|not found/i
+
+async function mcImageUrlForVendorFetch(bucket: string, path: string): Promise<string> {
+  const failed = (missing: boolean) => new VendorLinkSigningError(`Failed to sign ${bucket} picture for the vendor${missing ? ': it is not in storage' : ''}`, missing)
+  let item: { error: string | null; path: string | null; signedUrl: string } | undefined
+  try {
+    const { createServiceClient } = await import('@/lib/supabase/service')
+    const service = await createServiceClient()
+    const { data, error } = await service.storage.from(bucket).createSignedUrls([path], VIDEO_SIGNED_TTL_SECONDS)
+    if (error) {
+      console.error('[studio-signed-playback] createSignedUrls failed', error.message)
+      throw failed(false)
+    }
+    item = data?.find((entry) => entry.path === path) ?? data?.[0]
+  } catch (error) {
+    if (error instanceof VendorLinkSigningError) throw error
+    throw failed(false)
+  }
+  if (item?.signedUrl && !item.error) return item.signedUrl
+  throw failed(typeof item?.error === 'string' && OBJECT_MISSING.test(item.error))
 }
 
 export async function studioUrlForVendorFetchOptional(url: string | undefined): Promise<string | undefined> {

@@ -117,6 +117,7 @@ export function UsageTab() {
   const [category, setCategory] = useState<UsageCategory | null>(null)
   const [items, setItems] = useState<UsageActivityItem[]>([])
   const [week, setWeek] = useState<UsageWeekBreakdown | null>(null)
+  const [hasAgent, setHasAgent] = useState(false)
   const [nextBefore, setNextBefore] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadingMore, setLoadingMore] = useState(false)
@@ -151,7 +152,10 @@ export function UsageTab() {
       if (request !== latestRequest.current) return
       setItems(data.items ?? [])
       setNextBefore(data.nextBefore ?? null)
-      if (!category) setWeek(data.week ?? null)
+      if (!category) {
+        setWeek(data.week ?? null)
+        setHasAgent(data.hasAgentActivity ?? false)
+      }
     } catch (err) {
       if (request !== latestRequest.current) return
       setError(err instanceof Error ? err.message : 'Usage activity could not be loaded.')
@@ -220,7 +224,7 @@ export function UsageTab() {
     void loadFirst()
   }, [loadFirst])
 
-  const filters = USAGE_CATEGORIES.filter((c) => c !== 'agent' || week?.rows.some((row) => row.category === 'agent') || category === 'agent')
+  const filters = USAGE_CATEGORIES.filter((c) => c !== 'agent' || hasAgent || week?.rows.some((row) => row.category === 'agent') || category === 'agent')
   const csvHref = `/api/usage/activity?format=csv${category ? `&type=${category}` : ''}`
 
   return (

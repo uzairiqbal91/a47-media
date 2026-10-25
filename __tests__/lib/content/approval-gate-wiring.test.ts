@@ -20,6 +20,11 @@ import * as path from 'node:path'
  */
 
 vi.mock('@/lib/supabase/server', () => ({ createClient: vi.fn(), createServiceClient: vi.fn() }))
+// ENG-1666 — no piece is booked on Today here; that gate has its own tests (scheduled-slot, publish-headless).
+vi.mock('@/lib/editorial/scheduled-slot', async (io) => ({
+  ...(await io<typeof import('@/lib/editorial/scheduled-slot')>()),
+  scheduledSlotFor: vi.fn(async () => null),
+}))
 
 // Partial mock — the approval gate itself stays REAL.
 vi.mock('@/lib/social/verify-ownership', async (importOriginal) => ({

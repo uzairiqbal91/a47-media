@@ -101,6 +101,8 @@ export function UnifiedPostModal({
   const [privacy, setPrivacy] = useState('public')
   const [modalState, setModalState] = useState<ModalState>('idle')
   const [errorMessage, setErrorMessage] = useState('')
+  // ENG-1666 — Today still has this piece booked for a later slot: asked before it posts by hand.
+  const [bookedOnToday, setBookedOnToday] = useState<{ canPostNow: boolean } | null>(null)
   const [postUrl, setPostUrl] = useState<string | null>(null)
   const initializedRef = useRef(false)
   const pollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
@@ -249,9 +251,10 @@ export function UnifiedPostModal({
     }, 5000)
   }
 
-  const handleSubmit = async () => {
+  const handleSubmit = async (postNow = false) => {
     setModalState('posting')
     setErrorMessage('')
+    setBookedOnToday(null)
 
     try {
       const payload: Record<string, unknown> = {}
@@ -275,11 +278,13 @@ export function UnifiedPostModal({
           payload,
           workspaceId,
           includeSources,
+          ...(postNow ? { postNow: true } : {}),
         }),
       })
 
       if (!res.ok) {
         const data = await res.json()
+        if (data?.code === 'scheduled_in_plan') setBookedOnToday({ canPostNow: data.canPostNow === true })
         throw new Error(data.error || `Failed to post to ${platformName}`)
       }
 
@@ -333,15 +338,21 @@ export function UnifiedPostModal({
         <DialogContent kind="form">
           <div className="flex flex-col items-center py-6 gap-4">
             <AlertCircle className="w-12 h-12 text-destructive" />
-            <h3 className="font-display text-lg font-bold">Post failed</h3>
+            <h3 className="font-display text-lg font-bold">{bookedOnToday ? 'Booked on Today' : 'Post failed'}</h3>
             <p className="text-sm text-muted-foreground text-center">{errorMessage}</p>
             <div className="flex gap-2">
               <Button variant="outline" onClick={() => onOpenChange(false)}>
                 Close
               </Button>
-              <Button onClick={() => setModalState('idle')}>
-                Try again
-              </Button>
+              {bookedOnToday?.canPostNow ? (
+                <Button onClick={() => void handleSubmit(true)}>
+                  Post now anyway
+                </Button>
+              ) : !bookedOnToday && (
+                <Button onClick={() => setModalState('idle')}>
+                  Try again
+                </Button>
+              )}
             </div>
           </div>
         </DialogContent>
@@ -544,7 +555,7 @@ export function UnifiedPostModal({
             Cancel
           </Button>
           <Button
-            onClick={handleSubmit}
+            onClick={() => void handleSubmit()}
             disabled={overBy > 0 || requiredSourcesDoNotFit}
             title={
               requiredSourcesDoNotFit

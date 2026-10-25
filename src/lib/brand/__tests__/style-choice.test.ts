@@ -30,6 +30,7 @@ const PIECE = '77777777-7777-4777-8777-777777777777'
 const RUN = '88888888-8888-4888-8888-888888888888'
 const ASSET = '44444444-4444-4444-8444-444444444444'
 const FOREIGN = '99999999-9999-4999-8999-999999999999'
+const OFF = '66666666-6666-4666-8666-666666666666'
 
 const sports: StyleSetForMatch = {
   id: SPORTS, name: 'Sports desk', medium: 'carousel', tags: ['Sports'], isDefault: false, createdAt: '2026-10-02', status: null,
@@ -53,7 +54,10 @@ function memory(seed: Record<string, Row[]>) {
       let op: 'select' | 'update' | 'insert' = 'select'
       let payload: Row = {}
       const filters: Array<[string, unknown]> = []
-      const matched = () => rows.filter((row) => filters.every(([column, value]) => row[column] === value))
+      const within: Array<[string, unknown[]]> = []
+      const matched = () => rows.filter((row) =>
+        filters.every(([column, value]) => row[column] === value)
+        && within.every(([column, values]) => values.includes(row[column])))
       const exec = () => {
         const hit = matched()
         if (op === 'update') for (const row of hit) Object.assign(row, payload)
@@ -64,6 +68,7 @@ function memory(seed: Record<string, Row[]>) {
         insert: (value: Row) => { op = 'insert'; payload = value; return builder },
         update: (value: Row) => { op = 'update'; payload = value; return builder },
         eq: (column: string, value: unknown) => { filters.push([column, value]); return builder },
+        in: (column: string, values: unknown[]) => { within.push([column, values]); return builder },
         order: () => builder,
         limit: () => builder,
         maybeSingle: async () => {
@@ -111,6 +116,11 @@ function pieceWorld() {
     ],
     brand_kit_reference_set_items: [
       { set_id: SPORTS, asset_id: ASSET, position: 0, role: 'cover', enabled: true, restored_from_grader: false },
+      { set_id: SPORTS, asset_id: OFF, position: 1, role: null, enabled: true, restored_from_grader: false },
+    ],
+    brand_kit_assets: [
+      { id: ASSET, client_workspace_id: WS, kind: 'image', is_usable: true },
+      { id: OFF, client_workspace_id: WS, kind: 'image', is_usable: false },
     ],
     content_outputs: [{ id: PIECE, run_id: RUN, client_workspace_id: WS }],
     runs: [{ id: RUN, client_workspace_id: WS, metadata: { style_choice: { setId: SERIOUS, name: 'Stolen', reason: 'Matched Serious news.', source: 'match', storyTags: ['Serious news'], matchedTags: ['Serious news'] } } }],
@@ -183,7 +193,10 @@ describe('ENG-1547 pick a style set', () => {
   })
 
   it('classifies own copy before matching, and does not classify a story that already has tags', async () => {
-    const { client } = memory({ brand_style_sets: [view(sports), view(serious)] })
+    const { client } = memory({
+      brand_style_sets: [view(sports), view(serious)],
+      brand_kits: [{ client_workspace_id: WS, visual_identity: { style_reference_set_id: SERIOUS } }],
+    })
     const classify = vi.fn(async () => ['sports'])
     const own = await resolveStyleChoiceForRun(client, {
       workspaceId: WS,
@@ -205,6 +218,47 @@ describe('ENG-1547 pick a style set', () => {
     expect(classify).toHaveBeenCalledOnce()
     expect(tagged?.setId).toBe(SERIOUS)
     expect(tagged?.reason).toMatch(/default/)
+  })
+
+  it('ENG-1653: with no match, the brand\'s chosen style is used, not an older set flagged default', async () => {
+    const { client } = memory({
+      // The backfill flagged the oldest set (Night Edition); the brand chose Sports desk.
+      brand_style_sets: [view(sports), view(serious)],
+      brand_kits: [{ client_workspace_id: WS, visual_identity: { style_reference_set_id: SPORTS } }],
+    })
+    const choice = await resolveStyleChoiceForRun(client, {
+      workspaceId: WS,
+      modality: 'carousel',
+      article: { title: 'Markets', summary: '', topicTags: ['business'], sourceType: 'editorial' },
+      breakTie: async () => null,
+    })
+    expect(choice).toMatchObject({ setId: SPORTS, source: 'default' })
+    expect(choice?.reason).toMatch(/default \(Sports desk\)/)
+  })
+
+  it('ENG-1653: a brand whose style is not a set keeps its own style when nothing matches', async () => {
+    const { client } = memory({
+      brand_style_sets: [view(sports), view(serious)],
+      brand_kits: [{ client_workspace_id: WS, visual_identity: { style_reference_kind: 'manual' } }],
+    })
+    const choice = await resolveStyleChoiceForRun(client, {
+      workspaceId: WS,
+      modality: 'carousel',
+      article: { title: 'Markets', summary: '', topicTags: ['business'], sourceType: 'editorial' },
+      breakTie: async () => null,
+    })
+    expect(choice).toBeNull()
+  })
+
+  it('ENG-1653: a morning reel with no tag match keeps the brand\'s reel kit default', async () => {
+    const { client } = memory({
+      brand_style_sets: [
+        view({ ...sports, medium: 'video', tags: ['Sports'], name: 'Match reel' }),
+        view({ ...serious, medium: 'video' }),
+      ],
+    })
+    // Tagged Business & markets: no set matches, so neither the oldest kit nor a flagged one wins.
+    await expect(morningStyleSetId(client, WS, 'Stock markets fall as the economy slows')).resolves.toBeNull()
   })
 
   it('stores the reason, and a client-sent choice is re-checked against this brand', () => {
@@ -234,6 +288,24 @@ describe('ENG-1547 pick a style set', () => {
     expect(applied.visualIdentity?.style_reference_set_name).toBe('Sports desk')
     expect(applied.visualIdentity?.style_reference_set_id).toBe(SPORTS)
     expect(applied).not.toBe(identity)
+    // ENG-1653: a picture switched off for AI stays out of the override.
+    expect(applied.visualIdentity?.style_reference_asset_ids).toEqual([ASSET])
+
+    // ENG-1653: the brand's own set is already on the kit; the kit's selection is kept as is.
+    const own = { visualIdentity: { ...identity.visualIdentity, style_reference_set_id: SPORTS, style_reference_asset_ids: [ASSET] } } as unknown as BrandIdentity
+    const ownChoice = { style_choice: { setId: SPORTS, name: 'Sports desk', reason: 'No style set is tagged for this story.', source: 'default' } }
+    await expect(identityForPieceStyle(client, WS, ownChoice, own)).resolves.toBe(own)
+  })
+
+  it('ENG-1653: Auto and the switch menu use the brand\'s chosen style as the default', async () => {
+    const { client } = pieceWorld()
+    const before = await loadStyleChoiceScreen(client, WS, PIECE)
+    expect(before.sets.filter((set) => 'isDefault' in set && set.isDefault)).toEqual([])
+
+    const chose = pieceWorld()
+    chose.tables.brand_kits = [{ client_workspace_id: WS, visual_identity: { style_reference_set_id: SPORTS } }]
+    const screen = await loadStyleChoiceScreen(chose.client, WS, PIECE)
+    expect(screen.sets.filter((set) => 'isDefault' in set && set.isDefault).map((set) => set.id)).toEqual([SPORTS])
   })
 
   it('switches to a new version and keeps the old one', async () => {

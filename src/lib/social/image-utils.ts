@@ -1,9 +1,12 @@
 import sharp from 'sharp'
 import { createServiceClient } from '@/lib/supabase/server'
 import { parseSupabaseVideoUrl } from '@/lib/storage/parseSupabaseVideoUrl'
+import { downloadMcImage, storedPictureObject } from '@/lib/storage/stored-picture-fetch'
 
 /** Maximum image download size (20 MB). */
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024
+/** Service read of a stored picture: hero pictures run 10–15 MB, so more than the 12 s default. */
+const STORED_PICTURE_READ_TIMEOUT_MS = 60_000
 
 /**
  * Hostnames allowed for server-side image downloads.
@@ -30,9 +33,23 @@ function isAllowedImageHost(url: string): boolean {
  * Download an image from a URL and return it as a Buffer.
  * Used by social posting routes that need raw binary data (e.g. LinkedIn).
  *
- * Only allows HTTPS URLs from trusted hosts (Supabase storage) to prevent SSRF.
+ * ENG-588 step 3 — callers pass a link from the piece's OWN row (`hero_image`,
+ * `generated_image_urls`), after their ownership and workspace checks. A Mission Control picture
+ * (`A47` / `hero-images` of this project) is read with the service client, never by its public link,
+ * which dies when those buckets go private. It throws when the object cannot be read: there is no
+ * fallback to the public link.
+ *
+ * Any other link: only HTTPS URLs from trusted hosts (Supabase storage), to prevent SSRF.
  */
 export async function downloadImageBuffer(imageUrl: string): Promise<Buffer> {
+  const stored = storedPictureObject(imageUrl)
+  if (stored) {
+    const downloaded = await downloadMcImage(stored, { timeoutMs: STORED_PICTURE_READ_TIMEOUT_MS })
+    if (!downloaded) throw new Error('Could not read the picture from storage')
+    if (downloaded.bytes.byteLength > MAX_IMAGE_BYTES) throw new Error('Image exceeds maximum allowed size')
+    return downloaded.bytes
+  }
+
   if (!isAllowedImageHost(imageUrl)) {
     throw new Error('Image URL is not from an allowed host')
   }

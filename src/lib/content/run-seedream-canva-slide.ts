@@ -3,7 +3,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { queueCarouselSeedreamImageEdit } from '@/lib/ai/seedream-image-edit-jobs'
 import { queueSeedreamLayerJob } from '@/lib/ai/seedream-layer-jobs'
-import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
+import { downloadStoredImageAsBase64 } from '@/lib/storage/stored-picture-fetch'
 import {
   mapCarouselRenderVariant,
   updateCarouselRenderVariantMetadataIf,
@@ -94,8 +94,9 @@ async function loadVariant(client: SupabaseClient, variantId: string): Promise<C
   return mapCarouselRenderVariant(data as Record<string, unknown>)
 }
 
+/** The slide's own stored picture (ENG-588: an `A47` slide is read with the service client). */
 async function download(url: string): Promise<Buffer> {
-  const downloaded = await downloadImageAsBase64(url)
+  const downloaded = await downloadStoredImageAsBase64(url)
   if (!downloaded) throw new Error('An image for this slide could not be downloaded')
   return Buffer.from(downloaded.base64, 'base64')
 }

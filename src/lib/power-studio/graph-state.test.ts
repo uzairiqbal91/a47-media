@@ -233,6 +233,35 @@ describe('power-studio graph_state helpers', () => {
     }
   })
 
+  it('ENG-588: saves a signed Mission Control picture (A47, hero-images) as its public pointer', () => {
+    const previousSupabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://proj.supabase.co'
+    try {
+      const signed = 'https://proj.supabase.co/storage/v1/object/sign/A47/CarouselVariants/run-1/v-1/slide-2.png?token=eyJh.eyJ1.c2ln'
+      const pointer = 'https://proj.supabase.co/storage/v1/object/public/A47/CarouselVariants/run-1/v-1/slide-2.png'
+      const { nodes, edges } = deserializeGraphState(DEFAULT_GRAPH_STATE)
+      const serialized = serializeGraphState(
+        nodes.map(node => node.id === 'imageGen-1' ? { ...node, data: { ...node.data, previewUrl: signed, status: 'done' as const } } : node),
+        edges,
+      )
+      expect(serialized.nodes.find(n => n.id === 'imageGen-1')?.data.previewUrl).toBe(pointer)
+      const saved = parseGraphStateInput({
+        ...DEFAULT_GRAPH_STATE,
+        nodes: DEFAULT_GRAPH_STATE.nodes.map(node =>
+          node.id === 'imageGen-1' ? { ...node, data: { ...node.data, previewUrl: signed, status: 'done' as const } } : node,
+        ),
+      })
+      expect(saved.ok).toBe(true)
+      if (saved.ok) {
+        expect(saved.state.nodes.find(node => node.id === 'imageGen-1')?.data.previewUrl).toBe(pointer)
+        expect(JSON.stringify(saved.state)).not.toContain('token=')
+      }
+    } finally {
+      if (previousSupabaseUrl === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL
+      else process.env.NEXT_PUBLIC_SUPABASE_URL = previousSupabaseUrl
+    }
+  })
+
   // ENG-1314 — a block saved by a newer build used to blank the whole project, and the
   // next autosave wiped it. Topaz `upscale` is a known kind on this branch, so the stand-in
   // is a kind this build does not know.

@@ -8,8 +8,12 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
  */
 
 const buildArticleDocx = vi.fn()
+const buildOptions: unknown[] = []
 vi.mock('@/lib/export/docx', () => ({
-  buildArticleDocx: (md: string, title?: string) => buildArticleDocx(md, title),
+  buildArticleDocx: (md: string, title?: string, options?: unknown) => {
+    buildOptions.push(options)
+    return buildArticleDocx(md, title)
+  },
   articleDocxFilename: (title?: string) => `${(title || 'article').toLowerCase()}.docx`,
   DOCX_MIME_TYPE: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
 }))
@@ -22,6 +26,7 @@ let revoked: string[]
 
 beforeEach(() => {
   vi.clearAllMocks()
+  buildOptions.length = 0
   clicks = 0
   created = []
   revoked = []
@@ -46,6 +51,18 @@ afterEach(() => {
 const MARKDOWN = '## Heading\n\nBody.'
 
 describe('DownloadDocxButton (U3)', () => {
+  it('ENG-588: builds from the stored picture links, not the screen\'s hour-long signed ones', async () => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://proj.supabase.co')
+    const stored = (path: string) => `https://proj.supabase.co/storage/v1/object/public/hero-images/${path}`
+    const signed = (path: string) => `https://proj.supabase.co/storage/v1/object/sign/hero-images/${path}?token=eyJ.abc.def`
+    render(<DownloadDocxButton markdown={`Body\n\n![](${signed('run-1/body-0.png')})`} title="My Article" heroImageUrl={signed('run-1/hero-v1.png')} />)
+    fireEvent.click(screen.getByRole('button', { name: /download \.docx/i }))
+
+    await waitFor(() => expect(buildArticleDocx).toHaveBeenCalledWith(`Body\n\n![](${stored('run-1/body-0.png')})`, 'My Article'))
+    expect(buildOptions[0]).toEqual({ heroImageUrl: stored('run-1/hero-v1.png') })
+    vi.unstubAllEnvs()
+  })
+
   it('builds the docx and triggers an anchor download, returning to idle', async () => {
     render(<DownloadDocxButton markdown={MARKDOWN} title="My Article" />)
     fireEvent.click(screen.getByRole('button', { name: /download \.docx/i }))

@@ -303,7 +303,7 @@ describe('selectReferenceSetAsStyle — the kit write (ENG-785)', () => {
         }
       },
     } as never
-    return { client, kitUpdates }
+    return { client, kitUpdates, writes: base.writes }
   }
 
   it('writes enabled + usable slides in position order, roles cover / content / closing, count, and the set keys; drops the stale profile', async () => {
@@ -327,6 +327,17 @@ describe('selectReferenceSetAsStyle — the kit write (ENG-785)', () => {
     expect('carousel_style_profile' in written).toBe(false)
     expect(result.selection.missingRoles).toEqual([])
     expect(result.switchedOffNow).toEqual([])
+  })
+
+  it('ENG-1653: the chosen set also becomes the brand\'s default style set', async () => {
+    const { client, writes } = kitAwareClient([{ id: A, is_usable: null }, { id: B, is_usable: true }, { id: C, is_usable: true }, { id: D, is_usable: null }])
+    await selectReferenceSetAsStyle(client, WS, SET)
+    expect(writes).toContainEqual({
+      table: 'brand_kit_reference_sets',
+      op: 'update',
+      payload: { is_style_default: true },
+      filters: [['id', SET], ['client_workspace_id', WS]],
+    })
   })
 
   it('a picture switched off for AI is left out even though its slide is on, and its role is then missing', async () => {

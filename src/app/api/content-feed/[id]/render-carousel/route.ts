@@ -17,6 +17,7 @@ import {
 } from '@/lib/content/carousel-typography-mode'
 import { DEFAULT_CAROUSEL_RENDER_METHOD, GRAPHIC_SPEC_NAME, readFormatIntent } from '@/lib/content/format-intent'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
+import { signDisplayLinks } from '@/lib/storage/sign-display-links'
 
 /**
  * ENG-690 stopgap, raised from 300 on 2026-09-16. The manual button does everything in one request
@@ -137,11 +138,12 @@ export async function POST(
     }
     if (!result.ok) {
       return NextResponse.json(
-        { ...result, error: result.error ?? 'Carousel render failed' },
+        await signDisplayLinks(service, { ...result, error: result.error ?? 'Carousel render failed' }, { runIds: [contentOutput.run_id as string] }),
         { status: 422 },
       )
     }
-    return NextResponse.json({ success: true, ...result })
+    // ENG-588 — the render's slides as 1-hour signed links (never stored).
+    return NextResponse.json(await signDisplayLinks(service, { success: true, ...result }, { runIds: [contentOutput.run_id as string] }))
   } catch (error) {
     console.error('[render-carousel] failed:', error)
     return NextResponse.json(

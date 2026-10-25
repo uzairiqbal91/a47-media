@@ -21,6 +21,22 @@ import { toast } from 'sonner'
 
 const initialFilters: LibraryFilters = { type: 'all', favorite: false, query: '', sort: 'newest' }
 const MAX_EMPTY_LIBRARY_PAGES = 8
+const LINKED_ITEM_MESSAGES = {
+  not_found: 'That item isn’t in your library. It may have been deleted, or it belongs to another account.',
+  not_ready: 'This is still being made. Check back in a minute.',
+  failed: 'This one didn’t finish, so there’s nothing to open.',
+} as const
+const LINKED_ITEM_FAILED = 'That item could not be opened. Try the link again.'
+type LinkedItemMissing = keyof typeof LINKED_ITEM_MESSAGES
+const linkedItemMissing = (value: unknown): LinkedItemMissing => value === 'not_ready' || value === 'failed' ? value : 'not_found'
+
+/** ENG-1639 — the `item` link has done its job once its item is open: polling must not reopen it. */
+function dropItemParam() {
+  const url = new URL(window.location.href)
+  if (!url.searchParams.has('item')) return
+  url.searchParams.delete('item')
+  window.history.replaceState(null, '', url.pathname + url.search + url.hash)
+}
 type LibraryResponse = { items: MediaLibraryItem[]; nextCursor: string | null }
 
 function requestUrl(filters: LibraryFilters, cursor?: string | null) {
@@ -108,13 +124,52 @@ export function MediaLibrary({
     void load(requestFilters)
     return () => controllerRef.current?.abort()
   }, [load, requestFilters])
+  const linkedItemTriedRef = useRef<string | null>(null)
+  const linkedItemControllerRef = useRef<AbortController | null>(null)
+  const linkedItemErrorRef = useRef<string | null>(null)
+  useEffect(() => () => { linkedItemControllerRef.current?.abort(); linkedItemTriedRef.current = null }, [])
+  // A read for a linked item stops when the view changes: the item may not belong in the new one.
+  useEffect(() => () => linkedItemControllerRef.current?.abort(), [requestFilters])
   useEffect(() => {
     if (state !== 'ready') return
     const params = new URLSearchParams(window.location.search)
-    const itemId = params.get('item') ?? (isCreatorSocialPostingEnabled() ? params.get('postVideo') : null)
+    const linkedId = params.get('item')?.toLowerCase() ?? null
+    const itemId = linkedId ?? (isCreatorSocialPostingEnabled() ? params.get('postVideo') : null)
     if (!itemId) return
-    const match = items.find((item) => item.id === itemId)
-    if (match) setOpenKey(match.key)
+    const match = items.find((item) => item.id.toLowerCase() === itemId.toLowerCase())
+    if (match) {
+      setOpenKey(match.key)
+      if (linkedId) {
+        dropItemParam()
+        // Opened from a later page after an earlier read failed: that message is out of date.
+        const stale = linkedItemErrorRef.current
+        if (stale) { linkedItemErrorRef.current = null; setError(current => current === stale ? null : current) }
+      }
+    }
+    else if (linkedId === itemId) {
+      // ENG-1639 — a link to an item past the first page (Settings → Usage "Open result", the A47
+      // connector's Check link) reads it by id, once, then opens it. When it can't be opened, the
+      // reason is said plainly: still being made, didn't finish, or not this person's / gone.
+      // Read once per link, and not cut short when the list changes meanwhile (live status, a page).
+      if (linkedItemTriedRef.current === itemId) return
+      linkedItemTriedRef.current = itemId
+      const controller = new AbortController(); linkedItemControllerRef.current = controller
+      const showProblem = (message: string) => { linkedItemErrorRef.current = message; setError(message) }
+      void fetch(`/api/media-library?item=${encodeURIComponent(itemId)}`, { signal: controller.signal })
+        .then(async response => {
+          const body = await response.json().catch(() => ({})) as { items?: MediaLibraryItem[]; missing?: unknown; error?: string }
+          if (controller.signal.aborted) return
+          if (response.status === 400) return showProblem(LINKED_ITEM_MESSAGES.not_found)
+          if (!response.ok || !Array.isArray(body.items)) return showProblem(LINKED_ITEM_FAILED)
+          const item = body.items.find(entry => entry.id.toLowerCase() === itemId)
+          if (!item) return showProblem(LINKED_ITEM_MESSAGES[linkedItemMissing(body.missing)])
+          setItems(current => current.some(entry => entry.key === item.key) ? current : [item, ...current])
+          setOpenKey(item.key)
+          dropItemParam()
+        })
+        .catch(() => { if (!controller.signal.aborted) showProblem(LINKED_ITEM_FAILED) })
+      return
+    }
     else if (isCreatorSocialPostingEnabled() && params.get('postVideo') === itemId) {
       const controller = new AbortController()
       void fetch(`/api/ai-videos/${encodeURIComponent(itemId)}`, { signal: controller.signal })
@@ -263,7 +318,7 @@ export function MediaLibrary({
     const url = new URL(window.location.href)
     url.searchParams.delete('item')
     url.searchParams.delete('postVideo')
-    window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash)
+    window.history.replaceState(null, '', url.pathname + url.search + url.hash)
   }
   const filtered = Boolean(requestFilters.query || requestFilters.favorite || requestFilters.type !== 'all' || (requestFilters.social && requestFilters.social !== 'all'))
 

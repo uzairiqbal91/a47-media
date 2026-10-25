@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import JSZip from 'jszip'
 
 import {
@@ -128,6 +128,25 @@ describe('loadArticleImages', () => {
       fetchImpl,
     )
     expect([...images.keys()]).toEqual(['https://cdn.example/ok.png'])
+  })
+
+  it('ENG-588 (2): fetches a stored A47 / hero-images picture through the checked server download', async () => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://proj.supabase.co')
+    try {
+      const hero = 'https://proj.supabase.co/storage/v1/object/public/hero-images/run-1/hero.png'
+      const web = 'https://cdn.example/ok.png'
+      const called: string[] = []
+      const fetchImpl = (async (url: string) => {
+        called.push(url)
+        return { ok: true, arrayBuffer: async () => PNG_1X1.buffer.slice(0) } as unknown as Response
+      }) as unknown as typeof fetch
+      const images = await loadArticleImages([hero, web], fetchImpl)
+      expect(called.sort()).toEqual([`/api/media/download?url=${encodeURIComponent(hero)}&filename=picture`, web].sort())
+      // Keyed by the link in the article, so the builder still finds each picture.
+      expect([...images.keys()].sort()).toEqual([hero, web].sort())
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 
   it('ignores non-http sources', async () => {

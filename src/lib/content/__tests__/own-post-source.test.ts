@@ -26,6 +26,10 @@ describe('companyPostSource — PURE', () => {
     expect(postAccount(x)).toBe('videoclaw')
     expect(postAccount('https://www.tiktok.com/@nasa/video/7412345678901234567')).toBe('nasa')
     expect(postAccount('https://www.instagram.com/reel/ABC/')).toBeNull()
+    // ENG-1667 — X's own `/i/status/` path (a canonical `/i/web/status/` link) names no account.
+    expect(postAccount('https://x.com/i/status/2113941743997510084')).toBeNull()
+    expect(postAccount('https://x.com/i/web/status/2113941743997510084')).toBeNull()
+    expect(postAccount('https://x.com/I/status/1')).toBeNull()
     expect(postKeyOf('https://twitter.com/VideoClaw/status/2100262282878202360?t=1')).toBe(postKeyOf(x))
   })
 })

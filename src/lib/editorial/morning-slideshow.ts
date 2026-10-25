@@ -302,7 +302,7 @@ export async function acceptVideoCarouselOffer(service: SupabaseClient, params: 
     if (typeof offer.slides !== 'number' || !offer.post_url) return { ok: false, status: 409, error: 'No video carousel is offered for this story today.' }
     return startReelVideoCarousel(service, {
       workspaceId: params.workspaceId,
-      item: { id: item.id, headline: item.headline ?? null, execution_status: item.execution_status ?? null, material: item.material ?? null },
+      item: { id: item.id, headline: item.headline ?? null, execution_status: item.execution_status ?? null, material: item.material ?? null, content_output_id: item.content_output_id },
       actorUserId: params.actorUserId,
       offer: { candidate_id: offer.candidate_id, post_url: offer.post_url, account: offer.account ?? '', slides: offer.slides },
     })

@@ -4,6 +4,8 @@ const MAX_CURSOR_BYTES = 4096
 const LIBRARY_TIMESTAMP = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?)(Z|[+-]\d{2}:\d{2})$/
 const LIBRARY_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
+export const isLibraryItemId = (value: string) => LIBRARY_UUID.test(value)
+
 export function canonicalizeLibraryTimestamp(value: string): string | null {
   const match = LIBRARY_TIMESTAMP.exec(value)
   if (!match) return null

@@ -27,6 +27,8 @@ import {
   weekLabel,
   type CalendarView,
 } from './calendar-grid'
+import { keepSignedLinks } from '@/lib/storage/keep-signed-links'
+import { useSignedLinkRefresh } from '@/hooks/use-signed-link-refresh'
 
 /**
  * ENG-1073 — the client's calendar: a week grid or a month grid on desktop, a day-grouped list on a
@@ -111,7 +113,7 @@ export function ClientCalendar() {
     })
       .then(async (res) => {
         if (!res.ok) throw new Error(`calendar ${res.status}`)
-        return (await res.json()) as ClientCalendarResponse
+        return keepSignedLinks(await res.json()) as ClientCalendarResponse
       })
       .then((data) => setLoad({ key: requestKey, status: 'ready', data }))
       .catch(() => {
@@ -121,6 +123,21 @@ export function ClientCalendar() {
   }, [requestKey, workspaceId, fromIso, toIso])
 
   const current = load && load.key === requestKey ? load : null
+  // ENG-588 — the thumbnails' links last an hour: read the same window again, quietly, before they
+  // die. The calendar on screen stays (no skeleton, scroll kept), and a failed read changes nothing.
+  const refreshLinks = useCallback(async () => {
+    if (!requestKey || !fromIso || !toIso) return
+    try {
+      const query = new URLSearchParams({ from: fromIso, to: toIso })
+      const res = await fetch(`/api/w/${encodeURIComponent(workspaceId)}/calendar?${query}`, { cache: 'no-store' })
+      if (!res.ok) return
+      const data = keepSignedLinks(await res.json()) as ClientCalendarResponse
+      setLoad((prev) => (prev && prev.key === requestKey ? { key: requestKey, status: 'ready', data } : prev))
+    } catch {
+      // The calendar on screen stays; the next visit loads it fresh.
+    }
+  }, [requestKey, workspaceId, fromIso, toIso])
+  useSignedLinkRefresh(current?.status === 'ready' ? current.data : null, refreshLinks)
 
   const navigate = useCallback(
     (next: { view?: CalendarView; date?: Date }) => {

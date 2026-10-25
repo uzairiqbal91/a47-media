@@ -24,6 +24,11 @@ import * as path from 'node:path'
 
 // ── Mocks. The gate itself (applyCaptionSources / sourcesGateReason) is intentionally REAL. ──
 vi.mock('@/lib/supabase/server', () => ({ createClient: vi.fn(), createServiceClient: vi.fn() }))
+// ENG-1666 — no piece is booked on Today here; that gate has its own tests (scheduled-slot, publish-headless).
+vi.mock('@/lib/editorial/scheduled-slot', async (io) => ({
+  ...(await io<typeof import('@/lib/editorial/scheduled-slot')>()),
+  scheduledSlotFor: vi.fn(async () => null),
+}))
 // `blockedByApprovalGate` is stubbed open here on purpose: these suites exercise the
 // SOURCE / compliance gates, and the editorial approval gate is a separate concern
 // with its own dedicated coverage in src/lib/social/__tests__/approval-gate.test.ts.

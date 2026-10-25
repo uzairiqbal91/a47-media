@@ -231,6 +231,12 @@ export interface OperatorReadFailure {
   declaredBytes?: number
   limitBytes?: number
   batchBytes?: number
+  /**
+   * ENG-1188 — set only when a backup reader was tried after the direct read failed: why the direct
+   * read failed (`timeout`, `empty_body`, or `fetch_failed` for a bot wall). Lets a caller say the
+   * backup was tried, and why, instead of "nothing else was tried".
+   */
+  directReason?: OperatorReadFailureReason
 }
 
 export type OperatorUrlRead = OperatorReadSuccess | OperatorReadFailure
@@ -302,8 +308,10 @@ export interface ReadOperatorUrlOptions {
   /**
    * ENG-1261 — the link is a shop's product page the person pasted (the UGC ad brief). Also spends
    * `blockedPageReader` when the page answered 200 with no text at all: a shop drawn by JavaScript
-   * (Shopee) sends a server an empty shell, and the residential reader gets the product. A followed
-   * destination (`noFollow`) never spends it.
+   * (Shopee) sends a server an empty shell, and the residential reader gets the product.
+   * ENG-1188 — and when the direct read TIMED OUT: Sports Direct never answers a server, so without
+   * this the link ended at "took too long" with no backup read. A followed destination (`noFollow`)
+   * never spends it.
    */
   productPage?: boolean
   /**
@@ -789,7 +797,7 @@ export async function readOperatorUrl(
     && fetched.rejected.httpStatus !== null
     && BOT_WALL_STATUSES.has(fetched.rejected.httpStatus)
   ) {
-    return readThroughSecondReader(url, fetched.rejected.finalUrl, fetched.rejected.httpStatus, opts.blockedPageReader, opts)
+    return readThroughSecondReader(url, fetched.rejected.finalUrl, fetched.rejected.httpStatus, opts.blockedPageReader, opts, 'fetch_failed')
   }
 
   // ENG-1357 — a pasted page that answered but held no article text (New Straits Times and Harian
@@ -806,14 +814,19 @@ export async function readOperatorUrl(
 
   // ENG-1261 — a shop product page the person pasted (UGC) spends the full backup reader, paid read
   // first. Search trust, and only when the caller opts in. A followed destination never spends it.
+  // ENG-1188 — a direct read that timed out too (Sports Direct). The address already passed the
+  // literal private-address check (safeFetch refuses that as `blocked` before any wait), and the
+  // backup reader's landing check is the same as for a bot wall. Without `productPage` a timeout
+  // still ends here, so research reads are unchanged.
   if (
     !fetched.ok
     && opts.productPage
     && !opts.noFollow
     && opts.blockedPageReader
-    && fetched.rejected.reason === 'empty_body'
+    && (fetched.rejected.reason === 'empty_body' || fetched.rejected.reason === 'timeout')
   ) {
-    return readThroughSecondReader(url, fetched.rejected.finalUrl, fetched.rejected.httpStatus ?? 200, opts.blockedPageReader, opts)
+    const status = fetched.rejected.reason === 'timeout' ? fetched.rejected.httpStatus : fetched.rejected.httpStatus ?? 200
+    return readThroughSecondReader(url, fetched.rejected.finalUrl, status, opts.blockedPageReader, opts, fetched.rejected.reason)
   }
 
   if (!fetched.ok) {
@@ -886,13 +899,15 @@ export async function readOperatorUrl(
 async function readThroughSecondReader(
   url: string,
   refusedAt: string,
-  httpStatus: number,
+  httpStatus: number | null,
   reader: OperatorBlockedPageReader,
   opts: ReadOperatorUrlOptions,
+  /** Why the direct read failed. Stamped on the failure as {@link OperatorReadFailure.directReason}. */
+  directReason: OperatorReadFailureReason,
 ): Promise<OperatorUrlRead> {
   const fail = (reason: OperatorReadFailureReason, finalUrl = refusedAt, status: number | null = httpStatus): OperatorReadFailure => {
-    console.warn('[read-operator-url] second reader did not read the page', { url, finalUrl, reason, httpStatus: status })
-    return { ok: false, url, finalUrl, reason, httpStatus: status }
+    console.warn('[read-operator-url] second reader did not read the page', { url, finalUrl, reason, httpStatus: status, directReason })
+    return { ok: false, url, finalUrl, reason, httpStatus: status, directReason }
   }
   if (unreadableArticlePublisher(url) || unreadableArticlePublisher(refusedAt)) return fail('blocked_both_readers')
 

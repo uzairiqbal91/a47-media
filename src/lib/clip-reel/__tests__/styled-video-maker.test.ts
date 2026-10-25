@@ -375,6 +375,78 @@ describe('ENG-1601 — what the research could not confirm is for the reviewer, 
   })
 })
 
+describe('ENG-1667 — a morning reel story\'s video carousel of its one clip takes the reel\'s class', () => {
+  // 25 Oct, A47 social posts: @eusimonahapciuc's clip, its only source her own post (social).
+  const CLIP = 'https://www.instagram.com/p/DezkCi_scAh/'
+  const post = { url: CLIP, title: '', source_name: '@eusimonahapciuc' }
+  const slides = Array.from({ length: 3 }, (_, i) => page({ role: i === 0 ? 'cover' : 'inside', headline: `S${i}`, clip: clip(1, { postUrl: CLIP, platform: 'instagram', account: '@eusimonahapciuc', window: { startSeconds: i * 7, endSeconds: i * 7 + 6 } }), sources: [post] }))
+  const momentsReq = () => request({ stories: [], pastedUrls: [CLIP], moments: { url: CLIP, slides: 3, subtitles: [] }, hold: { videoPages: 3, cents: 165 }, plan: { status: 'approved', pages: slides, dropped: [] } })
+  const made = async (_ctx: unknown, index: number) => ({ index, kind: 'video' as const, url: `https://s/p${index}`, storagePath: `o/p${index}`, storageProvider: 'supabase', seconds: 6, posterUrl: `https://s/p${index}-poster.jpg`, warnings: [] })
+  const tables = (over: { chatRequest?: Row | null; item?: Row | null; reelClass?: string } = {}) => ({
+    content_outputs: [
+      { id: 'piece-1', client_workspace_id: 'ws-1', content: { kind: 'styled_video' }, review_status: 'draft' },
+      { id: 'reel-piece', client_workspace_id: 'ws-1', content_class: over.reelClass ?? 'creative', review_status: 'approved' },
+    ],
+    editorial_reels: [{ id: 'reel-1', origin: 'chat', client_workspace_id: 'ws-1', requested_by: 'owner-1', status: 'queued', chat_stage: 'making', styled: momentsReq(), chat_charge: { status: 'ok', chargedTo: 'pub-1', usageRef: 'dd:1', cents: 165 }, cost_refs: [], content_output_id: null, chat_request: over.chatRequest === undefined ? { story: 'Getting lost in Dubai Mall', postUrl: CLIP, morningItemId: 'item-1' } : over.chatRequest }],
+    daily_plan_items: over.item === null ? [] : [{ id: 'item-1', client_workspace_id: 'ws-1', format: 'clip_reel', format_delivered: null, content_output_id: 'reel-piece', material: { video_carousel: { styled_reel_id: 'reel-1', started_at: '2026-10-25T04:42:04Z' } }, ...over.item }],
+  })
+  const classOf = (t: ReturnType<typeof tables>) => t.content_outputs.find((r) => r.id === 'piece-1')?.content_class
+
+  it('both ends name each other: the carousel is creative like its reel, so it can publish once approved', async () => {
+    const t = tables()
+    await makeStyledVideo(fakeService(t) as never, 'reel-1', { makePage: made as never })
+    expect(classOf(t)).toBe('creative')
+    // The same pages without the morning link stay as before (only a post as source: blocked).
+    expect(styledContentClass(momentsReq(), slides, [post])).toBe('factual_unverified')
+  })
+
+  it('a reel whose class is not creative lends nothing: the carousel\'s own rule applies', async () => {
+    const t = tables({ reelClass: 'factual' })
+    await makeStyledVideo(fakeService(t) as never, 'reel-1', { makePage: made as never })
+    expect(classOf(t)).toBe('factual_unverified')
+  })
+
+  it('research found an outside source: it stays factual and keeps its sources (review of #2042)', async () => {
+    const reuters = { url: 'https://www.reuters.com/dubai-mall-visitors', title: '', source_name: 'Reuters' }
+    const t = tables()
+    const req = t.editorial_reels[0].styled as StyledRequest
+    req.plan.pages = req.plan.pages.map((p, i) => (i === 1 ? { ...p, sources: [post, reuters] } : p))
+    await makeStyledVideo(fakeService(t) as never, 'reel-1', { makePage: made as never })
+    const piece = t.content_outputs.find((r) => r.id === 'piece-1') as Row
+    expect(piece.content_class).toBe('factual')
+    expect(piece.sources).toEqual([post, reuters])
+    expect(styledContentClass(req, req.plan.pages, [post, reuters], 'creative')).toBe('factual')
+  })
+
+  it('a read that fails leaves it blocked, with a warning', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const t = tables()
+    const service = fakeService(t) as never as { from: (table: string) => unknown }
+    const from = service.from
+    service.from = (table: string) => {
+      if (table !== 'daily_plan_items') return from(table)
+      const chain: Record<string, unknown> = { select: () => chain, eq: () => chain, maybeSingle: async () => ({ data: null, error: { message: 'down' } }) }
+      return chain
+    }
+    await makeStyledVideo(service as never, 'reel-1', { makePage: made as never })
+    expect(classOf(t)).toBe('factual_unverified')
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('ENG-1667'), expect.objectContaining({ reelId: 'reel-1', pieceId: 'piece-1' }))
+    warn.mockRestore()
+  })
+
+  it.each([
+    ['a chat-made carousel (no morning item)', { chatRequest: { story: 'x', postUrl: CLIP } }],
+    ['an item that names another request', { item: { material: { video_carousel: { styled_reel_id: 'reel-2' } } } }],
+    ['an item in another workspace', { item: { client_workspace_id: 'ws-2' } }],
+    ['an item that is not a reel story', { item: { format: 'carousel' } }],
+    ['an item that is gone', { item: null }],
+  ])('%s keeps the existing rule', async (_label, over) => {
+    const t = tables(over as never)
+    await makeStyledVideo(fakeService(t) as never, 'reel-1', { makePage: made as never })
+    expect(classOf(t)).toBe('factual_unverified')
+  })
+})
+
 describe('ENG-1383 — a highlight reel of the operator\'s own pasted video', () => {
   const X = 'https://x.com/cb_doge/status/2110915288296575280'
   const xSource = { url: X, title: 'Here’s the full Tesla Roadster unveiling event.', source_name: '@cb_doge' }

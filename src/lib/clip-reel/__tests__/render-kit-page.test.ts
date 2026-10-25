@@ -5,7 +5,7 @@ import path from 'node:path'
 import sharp from 'sharp'
 import { describe, expect, it } from 'vitest'
 
-import { boxClearOfRows, contextCanFitUnderHeadline, fitContextUnder, fitSlot, highlightWordIndices, kitHolesSvg, lineRuns, measuredFaceRatio, renderKitPage, slotWords, wrapWords, type KitPageText } from '../render-kit-page'
+import { boxClearOfRows, contextCanFitUnderHeadline, cutToFit, fitContextUnder, fitSlot, highlightWordIndices, keepsClaimWords, kitHolesSvg, kitSlotCapacity, lineRuns, measuredFaceRatio, renderKitPage, sentencesOf, slotWords, wrapWords, type KitPageText } from '../render-kit-page'
 import { kitFontFace, KIT_FACE } from '../video-kit-fonts'
 import { kitPageFor, type KitPageRole } from '../video-kit'
 import { VIDEO_PRESET_IDS, videoPreset } from '../video-kit-presets'
@@ -239,4 +239,92 @@ describe('ENG-1625 review — the line stays smaller, single and in its space', 
     expect(contextCanFitUnderHeadline(kitPageFor(videoPreset('a47_reel'), 'reel'), 'reel', 'A rider stops to help a stranded driver', LINE)).toBe(true)
     expect(contextCanFitUnderHeadline(kitPageFor(videoPreset('evolving_reel'), 'reel'), 'reel', 'Ben Affleck says AI will never write a good film, and explains why in a long talk', LINE)).toBe(false)
   })
+})
+
+describe('ENG-1664: words cut to their space', () => {
+  const upTo = (n: number) => (s: string) => s.length <= n
+
+  it('a headline is cut between words at a clause break, never inside a word', () => {
+    expect(cutToFit('She came for a ladies\' dinner — and now she can\'t get home', upTo(40))).toBe('She came for a ladies\' dinner')
+    const words = 'Passing the same Gucci store three times in circles'
+    const cut = cutToFit(words, upTo(30))
+    expect(cut.length).toBeLessThanOrEqual(30)
+    expect(cut.split(' ').every((w) => words.split(' ').includes(w))).toBe(true)
+  })
+
+  it('never ends on a joining word, a comma or a lone opening quote', () => {
+    expect(cutToFit('Last known location: "somewhere between Chanel and Narnia"', upTo(52))).toBe('Last known location: somewhere between Chanel')
+    expect(cutToFit('Finding your parked car takes a private investigator', upTo(31))).toBe('Finding your parked car takes')
+    expect(cutToFit('"I\'m not looking for the Holy Grail — I want a rescue team"', upTo(40))).toBe('I\'m not looking for the Holy Grail')
+  })
+
+  it('keeps words that fit as they are, and gives nothing when no word fits', () => {
+    expect(cutToFit('Pink dolphin', upTo(40))).toBe('Pink dolphin')
+    expect(cutToFit('Superintelligence arrives', upTo(5))).toBe('')
+  })
+
+  it('a body keeps whole sentences only (production 25 Oct: "…and turn right a")', () => {
+    const body = 'When she asks where the exit is, she is told it is very easy. Go straight, take the escalator and turn right at the waterfall.'
+    expect(cutToFit(body, upTo(80), { sentences: true })).toBe('When she asks where the exit is, she is told it is very easy.')
+    expect(cutToFit(body, upTo(20), { sentences: true })).toBe('')
+    expect(sentencesOf('She said "go." Then left! Why?')).toEqual(['She said "go."', 'Then left!', 'Why?'])
+  })
+
+  it('review: a decimal, an initialism or a title is never a sentence end, and the text comes back as written', () => {
+    const text = 'Inflation in the U.S. hit 3.5% in March, the highest in a year. Dr. Smith of the U.S. Federal Reserve expects more. Rates rose 0.25 points.'
+    expect(sentencesOf(text)).toEqual(['Inflation in the U.S. hit 3.5% in March, the highest in a year.', 'Dr. Smith of the U.S. Federal Reserve expects more.', 'Rates rose 0.25 points.'])
+    expect(sentencesOf(text).join(' ')).toBe(text)
+    expect(cutToFit(text, upTo(70), { sentences: true })).toBe('Inflation in the U.S. hit 3.5% in March, the highest in a year.')
+  })
+
+  it('review: a cut never drops a negation, a hedge or an attribution (then nothing is drawn)', () => {
+    expect(cutToFit('Ronaldo to join Al Nassr next season, reports say', upTo(40))).toBe('')
+    expect(cutToFit('Court finds the minister did not lie about the deal', upTo(30))).toBe('')
+    expect(cutToFit('Police say the driver was not hurt in the crash on the highway', upTo(45))).toBe('Police say the driver was not hurt')
+    // The month is not a hedge.
+    expect(cutToFit('Parliament will vote on the new budget law on 5 May', upTo(40))).toBe('Parliament will vote on the new budget')
+    expect(cutToFit('RONALDO TO JOIN AL NASSR NEXT SEASON BUT MAY STAY', upTo(30))).toBe('')
+  })
+
+  it('review: a shortening keeps every negation, hedge and attribution it had', () => {
+    expect(keepsClaimWords('Ronaldo to join Al Nassr', 'Ronaldo to join Al Nassr next season, reports say')).toBe(false)
+    expect(keepsClaimWords('Minister did not lie, court says', 'The minister did not lie about the deal, the court says')).toBe(true)
+    expect(keepsClaimWords('Minister lied', 'Minister didn\'t lie')).toBe(false)
+    expect(keepsClaimWords('Vote on 5 June', 'Vote moved from 5 May to 5 June')).toBe(true)
+  })
+
+  it('review: a "03." number prefix is never the whole cut', () => {
+    expect(cutToFit('03. Alpha beta', upTo(9))).toBe('03.')
+    expect(cutToFit('03. Alpha beta', upTo(9), { skip: 1 })).toBe('03. Alpha')
+    expect(cutToFit('03. Alphabetical', upTo(9), { skip: 1 })).toBe('')
+  })
+
+  it('the renderer cuts a headline that overflows at its smallest size instead of drawing it down over the video', async () => {
+    const kit = videoPreset('evolving_carousel')
+    const inside = kitPageFor(kit, 'inside')
+    // A headline space of two short lines (as the 25 Oct production style had).
+    const slot = { ...inside.texts.find((t) => t.content === 'headline')!, box: { x: 0.05, y: 0.05, width: 0.5, height: 0.12 }, maxLines: 3 }
+    const page = { ...inside, texts: [slot] }
+    const long ='She came for a ladies\' dinner and now she cannot get home because every exit of the mall leads to another emirate entirely, she says, and her car is somewhere in a car park the size of a small country'
+    const text = { headline: long, page: { index: 2, total: 8 } }
+    const ratio = await measuredFaceRatio(kitFontFace(slot), slot.weight >= 600 ? 700 : 400)
+    const box = { x: slot.box.x * 1080, y: slot.box.y * 1350, width: slot.box.width * 1080, height: slot.box.height * 1350 }
+    expect(fitSlot(slotWords(slot, text), slot, box, ratio).fitted).toBe(false)
+    const out = await renderKitPage({ page, format: kit.format, colours: T10, text, logo: null })
+    expect(out.warnings.find((w) => w.startsWith('The headline is longer than its space'))).toMatch(/it was cut to fit: "/)
+    expect(out.warnings.some((w) => w.includes('drawn whole'))).toBe(false)
+    // What was drawn fits the space: below it, the page is exactly the page with no words.
+    const band = { left: Math.round(box.x), top: Math.ceil(box.y + box.height) + 4, width: Math.round(box.width), height: 200 }
+    const bare = await renderKitPage({ page: { ...page, texts: [] }, format: kit.format, colours: T10, text: {}, logo: null })
+    const [drawnBand, bareBand] = await Promise.all([out.png, bare.png].map((png) => sharp(png).extract(band).ensureAlpha().raw().toBuffer()))
+    expect(drawnBand.equals(bareBand)).toBe(true)
+  }, 30_000)
+
+  it('says how many characters a style\'s headline holds; none for a slot the page lacks', async () => {
+    const kit = videoPreset('evolving_carousel')
+    const held = await kitSlotCapacity(kitPageFor(kit, 'inside'), kit.format, 'headline')
+    expect(held).toBeGreaterThan(10)
+    expect(held).toBeLessThan(400)
+    expect(await kitSlotCapacity({ ...kitPageFor(kit, 'inside'), texts: [] }, kit.format, 'headline')).toBeNull()
+  }, 30_000)
 })

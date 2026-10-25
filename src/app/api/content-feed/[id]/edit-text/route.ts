@@ -8,6 +8,7 @@ import { isMissingWritingRuleColumn } from '@/lib/content/writing-rule-flag'
 import { guidelineVerdictAfterBodyChange } from '@/lib/content/guideline-verdict'
 import { onContentEdited } from '@/lib/compliance/gate'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
+import { durableDisplayLinks } from '@/lib/storage/sign-display-links'
 
 export const maxDuration = 30
 
@@ -57,7 +58,10 @@ export async function POST(
   }
 
   const payload = await req.json().catch(() => ({}))
-  const newBody = payload?.body
+  // ENG-588 — the editor loaded the body with SIGNED picture links (detail route); both strings go
+  // back to the stored public pointers before any comparison or write, so no token is ever saved
+  // and an untouched picture never reads as a body change.
+  const newBody = typeof payload?.body === 'string' ? durableDisplayLinks(payload.body as string) : payload?.body
   if (typeof newBody !== 'string' || !newBody.trim()) {
     return NextResponse.json({ error: 'body must be a non-empty string' }, { status: 400 })
   }
@@ -66,7 +70,7 @@ export async function POST(
   }
   // Optional optimistic-concurrency token: the body the editor loaded. When present, the write is
   // rejected if the stored body has since changed (a concurrent save), before any mutation.
-  const baseBody = typeof payload?.baseBody === 'string' ? (payload.baseBody as string) : null
+  const baseBody = typeof payload?.baseBody === 'string' ? durableDisplayLinks(payload.baseBody as string) : null
 
   const service = await createServiceClient()
   const { data: co } = await service

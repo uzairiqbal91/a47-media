@@ -16,8 +16,26 @@ export function requireSeedreamTargetedEditApiKey(
   return apiKey
 }
 
+/**
+ * The edit's source picture as Seedream may fetch it (ENG-1305 / ENG-588): a slide in `A47` or a
+ * private Studio picture gets a 1-hour signed link. Call it BEFORE marking the edit sent: a link that
+ * cannot be signed means nothing was sent, so the edit is refused (its reservation released), never
+ * marked "outcome unknown" (which holds the charge).
+ */
+export async function seedreamEditSourceForVendor(sourceUrl: string): Promise<string> {
+  try {
+    return await studioUrlForVendorFetch(sourceUrl)
+  } catch (error) {
+    throw new SeedreamTargetedEditError(
+      `The picture could not be prepared for Seedream, so nothing was sent: ${error instanceof Error ? error.message : String(error)}`,
+      'rejected',
+    )
+  }
+}
+
+/** `vendorSourceUrl` is what {@link seedreamEditSourceForVendor} returned: it is sent as is. */
 export async function submitSeedreamTargetedEdit(input: {
-  sourceUrl: string
+  vendorSourceUrl: string
   prompt: string
   size: string
   timeoutMs?: number
@@ -32,7 +50,7 @@ export async function submitSeedreamTargetedEdit(input: {
       body: JSON.stringify({
         model: SEEDREAM_PRO_MODEL,
         prompt: input.prompt,
-        image: await studioUrlForVendorFetch(input.sourceUrl),
+        image: input.vendorSourceUrl,
         size: input.size,
         response_format: 'url',
         output_format: 'png',

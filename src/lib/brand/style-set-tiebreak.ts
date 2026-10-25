@@ -8,6 +8,7 @@ import { SMALL_JOB_MODEL } from '@/lib/ai/text-models'
 export async function breakStyleSetTie(
   story: { title: string; summary?: string | null },
   candidates: ReadonlyArray<{ id: string; name: string; tags: string[] }>,
+  workspaceId: string | null = null,
 ): Promise<string | null> {
   if (candidates.length === 0) return null
   if (candidates.length === 1) return candidates[0].id
@@ -27,6 +28,7 @@ export async function breakStyleSetTie(
         timeout: 10_000,
         maxRetries: 1,
         tag: 'style-set.tie-break',
+        workspaceId,
       },
     )
     const parsed = parseAIResponse(response) as { id?: unknown } | null

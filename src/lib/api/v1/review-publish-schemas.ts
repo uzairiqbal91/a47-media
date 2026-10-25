@@ -98,6 +98,8 @@ export const wordpressPublishResponseSchema = z.object({
   external_id: z.string().nullable(),
   url: z.string().nullable(),
   post_status: z.string().nullable(),
+  /** Set when the post went out without its featured picture (ENG-588). */
+  warning: z.string().optional(),
 })
 
 export const complianceApproveInputSchema = z.object({

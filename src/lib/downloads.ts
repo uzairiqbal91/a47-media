@@ -2,6 +2,7 @@
  * Centralized download utilities for all content formats.
  * Uses fetch+blob pattern to handle cross-origin URLs correctly.
  */
+import { storedPictureFetchUrl } from '@/lib/storage/mc-image-object'
 
 export async function downloadFile(url: string, filename: string) {
   if (url.startsWith('blob:') || url.startsWith('data:')) {
@@ -60,8 +61,12 @@ export async function downloadAsZip(urls: string[], filename: string) {
   const results: { index: number; blob: Blob }[] = []
   for (let i = 0; i < urls.length; i += CONCURRENCY) {
     const batch = urls.slice(i, i + CONCURRENCY).map(async (url, j) => {
-      const blob = await (await fetch(url)).blob()
-      return { index: i + j, blob }
+      // ENG-588 step 2 — a stored A47 / hero-images link goes through the server's access check,
+      // which redirects to a short-lived signed link (those buckets are going private); a failed
+      // read fails the ZIP, not a slide of error text.
+      const response = await fetch(storedPictureFetchUrl(url, `slide-${i + j + 1}.png`))
+      if (!response.ok) throw new Error(`Slide ${i + j + 1} could not be downloaded`)
+      return { index: i + j, blob: await response.blob() }
     })
     results.push(...await Promise.all(batch))
   }

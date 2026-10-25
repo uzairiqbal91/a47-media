@@ -22,6 +22,7 @@ import {
   type PlanWithItems,
 } from './plan-store'
 import { readThinReason } from './morning-pack'
+import { piecesOutOnInstagram } from './scheduled-slot'
 import { getRoutineForWorkspace } from './routine-store'
 import { resolveDeadlineSilenceAction, type DeadlineSilenceAction } from './types'
 import { isDismissedNow, listStoryDismissals, type StoryDismissal } from './watched-story-dismissals'
@@ -135,7 +136,7 @@ export async function loadTodayClips(client: SupabaseClient, planId: string): Pr
     .map(({ score: _score, ...clip }) => clip)
 }
 
-async function loadTodayVideoHunt(client: SupabaseClient, planId: string): Promise<TodayVideoHunt | undefined> {
+async function loadTodayVideoHunt(client: SupabaseClient, planId: string, items: ReadonlyArray<{ id: string; content_output_id: string | null }> = []): Promise<TodayVideoHunt | undefined> {
   const { data: hunt, error } = await client
     .from('editorial_video_hunts')
     .select('stage, outcome')
@@ -163,9 +164,26 @@ async function loadTodayVideoHunt(client: SupabaseClient, planId: string): Promi
     note: row.outcome?.note ?? null,
     passed: (row.outcome?.passed ?? []).map((p) => ({ account: p.account, postUrl: p.post_url, reason: p.reason })),
     slideshowOffers: (row.outcome?.slideshow_offers ?? []).map((offer) => offer.item_id),
-    videoCarouselOffers: (row.outcome?.video_carousel_offers ?? []).map((offer) => ({ itemId: offer.item_id, account: offer.account, postUrl: offer.post_url, ...(typeof offer.slides === 'number' ? { slides: offer.slides } : {}), ...(offer.candidate_id ? { candidateId: offer.candidate_id } : {}) })),
+    videoCarouselOffers: (await offersStillOpen(client, row.outcome?.video_carousel_offers ?? [], items)).map((offer) => ({ itemId: offer.item_id, account: offer.account, postUrl: offer.post_url, ...(typeof offer.slides === 'number' ? { slides: offer.slides } : {}), ...(offer.candidate_id ? { candidateId: offer.candidate_id } : {}) })),
     ...(row.stage === 'done' ? { clips: await loadTodayClips(client, planId) } : {}),
   }
+}
+
+/**
+ * ENG-1666 — a reel story's video carousel offer is left off once the story's own reel is out (or
+ * going out) on Instagram: it could never take the slot. A failed read leaves those offers off too.
+ * A carousel story's offer (no `slides`) is untouched.
+ */
+export async function offersStillOpen<T extends { item_id: string; slides?: number }>(client: SupabaseClient, offers: T[], items: ReadonlyArray<{ id: string; content_output_id: string | null }>): Promise<T[]> {
+  const reelPieceOf = new Map(items.map((item) => [item.id, item.content_output_id]))
+  const pieces = offers.flatMap((offer) => (typeof offer.slides === 'number' ? [reelPieceOf.get(offer.item_id)] : [])).filter((id): id is string => typeof id === 'string')
+  if (pieces.length === 0) return offers
+  const out = await piecesOutOnInstagram(client, pieces)
+  return offers.filter((offer) => {
+    if (typeof offer.slides !== 'number') return true
+    const piece = reelPieceOf.get(offer.item_id)
+    return !piece || (out !== null && !out.has(piece))
+  })
 }
 
 /** ENG-1039 — what the card shows and lets a person do with one morning video. */
@@ -500,7 +518,7 @@ export async function loadTodayView(
     loadHistory(client, routine.id),
     listStoryDismissals(client, workspaceId),
     planWithItems ? loadTodayReels(client, planWithItems.items) : Promise.resolve(undefined),
-    planWithItems ? loadTodayVideoHunt(client, planWithItems.plan.id) : Promise.resolve(undefined),
+    planWithItems ? loadTodayVideoHunt(client, planWithItems.plan.id, planWithItems.items) : Promise.resolve(undefined),
     planWithItems ? loadRejectedItemIds(client, planWithItems.items) : Promise.resolve(undefined),
   ])
 

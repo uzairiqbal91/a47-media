@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 import type { NewsletterOutput } from '@/types/text-content'
+import { durableDisplayLinks } from '@/lib/storage/durable-display-links'
 import { RichText } from './RichText'
 
 interface NewsletterDisplayProps {
@@ -34,7 +35,8 @@ export function NewsletterDisplay({ data }: NewsletterDisplayProps) {
       content.sign_off,
       content.sources_footer?.trim(),
     ]
-    await navigator.clipboard.writeText(parts.filter(Boolean).join('\n'))
+    // ENG-588 — a copy carries the stored picture links, never a signed one a page handed out.
+    await navigator.clipboard.writeText(durableDisplayLinks(parts.filter(Boolean).join('\n')))
     setCopied(true)
     setTimeout(() => setCopied(false), 2000)
   }

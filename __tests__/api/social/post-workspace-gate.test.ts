@@ -64,6 +64,11 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { NextRequest } from 'next/server'
 
 vi.mock('@/lib/supabase/server', () => ({ createClient: vi.fn(), createServiceClient: vi.fn() }))
+// ENG-1666 — no piece is booked on Today here; that gate has its own tests (scheduled-slot, publish-headless).
+vi.mock('@/lib/editorial/scheduled-slot', async (io) => ({
+  ...(await io<typeof import('@/lib/editorial/scheduled-slot')>()),
+  scheduledSlotFor: vi.fn(async () => null),
+}))
 // Whole-module factory: every export the route imports must be listed or it arrives undefined.
 // The approval gate is stubbed OPEN on purpose — it already keys on server state and has its own
 // coverage in src/lib/social/__tests__/approval-gate.test.ts. Stubbing it open also proves these

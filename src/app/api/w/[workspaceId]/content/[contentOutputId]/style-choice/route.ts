@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 
 import {
   loadStyleChoiceScreen,
+  STYLE_SWITCH_RENDERS,
   StyleChoiceError,
   switchPieceStyle,
 } from '@/lib/brand/style-choice'
@@ -22,7 +23,8 @@ import {
  *          Opens a new version and keeps the previous one. The reason is written here;
  *          a reason in the body is ignored. The set id is checked against this brand.
  *
- * Staff only, after workspace access. An external reviewer is refused. This does not paint.
+ * Staff only, after workspace access. An external reviewer is refused. This does not paint, so
+ * POST is refused while {@link STYLE_SWITCH_RENDERS} is false (ENG-1656).
  */
 export const dynamic = 'force-dynamic'
 
@@ -66,6 +68,15 @@ export async function POST(request: Request, { params }: Params) {
   const { workspaceId, contentOutputId } = await params
   const auth = await authorise(workspaceId)
   if (!auth.ok) return auth.response
+  // ENG-1656: nothing repaints a switched piece yet. The queued version was never rendered and the
+  // reaper failed it, while the piece already said "Using" the new set and a free switch was spent.
+  // Refused until a renderer picks the version up (ENG-1547).
+  if (!STYLE_SWITCH_RENDERS) {
+    return NextResponse.json(
+      { error: 'Switching the style set on a made piece is not ready yet: the new version would not be painted.' },
+      { status: 409 },
+    )
+  }
   const body = await request.json().catch(() => null) as { setId?: unknown; reason?: unknown } | null
   if (typeof body?.setId !== 'string') {
     return NextResponse.json({ error: 'setId must be "auto" or a style set id' }, { status: 400 })

@@ -9,6 +9,7 @@ import { rewriteCaptionToFit } from '@/lib/social/rewrite-caption'
 import { VALID_SOCIAL_PLATFORMS } from '@/lib/social/posting-registry'
 import { platformCaptionLimit } from '@/lib/social/fit-caption'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
+import { durableDisplayLinks } from '@/lib/storage/durable-display-links'
 
 export const maxDuration = 30
 
@@ -32,7 +33,8 @@ export async function POST(req: NextRequest) {
   }
 
   const body = (payload ?? {}) as Record<string, unknown>
-  const caption = typeof body.caption === 'string' ? body.caption : ''
+  // ENG-588 — no signed picture link (or its token) reaches the model: it goes as the stored pointer.
+  const caption = typeof body.caption === 'string' ? durableDisplayLinks(body.caption) : ''
   const platform = typeof body.platform === 'string' ? body.platform.toLowerCase() : ''
 
   if (caption.trim() === '') {
@@ -57,6 +59,7 @@ export async function POST(req: NextRequest) {
     ? body.preserveFragments
         .filter((entry): entry is string => typeof entry === 'string' && entry.trim() !== '')
         .slice(0, MAX_PRESERVE_FRAGMENTS)
+        .map((entry) => durableDisplayLinks(entry))
     : undefined
 
   const rateLimit = checkRateLimit(

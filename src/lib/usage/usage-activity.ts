@@ -26,9 +26,15 @@ export function isUsageCategory(value: unknown): value is UsageCategory {
   return typeof value === 'string' && (USAGE_CATEGORIES as readonly string[]).includes(value)
 }
 
+/**
+ * Mission Control work, by its ledger description. Plain alternation, so the server can run the same
+ * pattern in Postgres (`imatch`) to ask whether someone has any Mission Control rows at all.
+ */
+export const AGENT_DESCRIPTION_PATTERN = 'mission control|agent|scheduled|morning|make_reel|chat reel|research a topic|scan_trending'
+
 // Order matters: Mission Control work names reels and carousels, so it is matched before video.
 const CATEGORY_PATTERNS: ReadonlyArray<[UsageCategory, RegExp]> = [
-  ['agent', /mission control|agent|scheduled|morning|make_reel|chat reel|research a topic|scan_trending/i],
+  ['agent', new RegExp(AGENT_DESCRIPTION_PATTERN, 'i')],
   ['prompt', /enhance|prompt chat|improve prompt/i],
   ['voice', /\bvoice\b|tts/i],
   ['music', /music|sound scene/i],
@@ -110,6 +116,8 @@ export type UsageActivityPage = {
   /** Pass back as `before` for the next page; null when there is no more. */
   nextBefore: string | null
   week: UsageWeekBreakdown | null
+  /** First unfiltered page only: whether any row since the switch is Mission Control work (shows its filter). */
+  hasAgentActivity?: boolean
 }
 
 /**

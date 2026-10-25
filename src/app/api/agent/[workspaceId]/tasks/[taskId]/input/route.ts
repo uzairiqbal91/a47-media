@@ -7,6 +7,7 @@ import { resumeTaskAfterInput } from '@/lib/agent/durable/waits'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { assertCanGenerate } from '@/lib/workspace/mc-capability-gates'
+import { durableDisplayLinks } from '@/lib/storage/durable-display-links'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -37,7 +38,8 @@ export async function POST(
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return Response.json({ error: 'Unauthorized' }, { status: 401 })
 
-  const parsed = taskInputSchema.safeParse(await request.json().catch(() => null))
+  // ENG-588 — an answer quoting a signed picture link is saved with the stored pointer.
+  const parsed = taskInputSchema.safeParse(durableDisplayLinks(await request.json().catch(() => null)))
   if (!parsed.success) return Response.json({ error: 'Invalid task input' }, { status: 400 })
 
   const service = await createServiceClient()

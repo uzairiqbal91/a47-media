@@ -122,6 +122,35 @@ describe('processSeedreamImageEditStep', () => {
     expect(state.rpc).not.toHaveBeenCalledWith('mark_seedream_image_edit_unknown', expect.anything())
   })
 
+  it('ENG-588 — a slide whose link cannot be signed is signed BEFORE the "sent" mark: never marked sent, nothing submitted, reservation released', async () => {
+    const supabase = 'https://proj.supabase.co'
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', supabase)
+    try {
+      const state = clientFor({ ...job, source_image_url: `${supabase}/storage/v1/object/public/A47/CarouselVariants/run-1/v-1/slide-1.png` })
+      const createSignedUrls = vi.fn(async () => ({ data: null, error: { message: 'storage down' } }))
+      mocks.createServiceClient.mockResolvedValue({ ...state.client, storage: { from: () => ({ createSignedUrls }) } })
+
+      const result = await processSeedreamImageEditStep({ editId: job.id, workflowRunId: 'workflow-1' })
+
+      expect(createSignedUrls).toHaveBeenCalled()
+      expect(result).toEqual({ editId: job.id, status: 'failed' })
+      expect(state.updates.some((payload) => 'provider_submitted_at' in payload)).toBe(false)
+      expect(mocks.submitSeedreamTargetedEdit).not.toHaveBeenCalled()
+      expect(state.rpc).toHaveBeenCalledWith('release_seedream_image_edit', expect.objectContaining({ p_edit_id: job.id, p_claim_token: 'claim-1' }))
+      expect(state.rpc).not.toHaveBeenCalledWith('mark_seedream_image_edit_unknown', expect.anything())
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('sends the signed source it prepared, and marks the edit sent only after signing', async () => {
+    const state = clientFor()
+    mocks.createServiceClient.mockResolvedValue(state.client)
+    await processSeedreamImageEditStep({ editId: job.id, workflowRunId: 'workflow-1' })
+    expect(mocks.submitSeedreamTargetedEdit).toHaveBeenCalledWith(expect.objectContaining({ vendorSourceUrl: job.source_image_url }))
+    expect(state.updates.some((payload) => 'provider_submitted_at' in payload)).toBe(true)
+  })
+
   it('holds credits for reconciliation when the provider outcome is unknown', async () => {
     const state = clientFor()
     mocks.createServiceClient.mockResolvedValue(state.client)

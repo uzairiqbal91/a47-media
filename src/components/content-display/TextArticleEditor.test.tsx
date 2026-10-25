@@ -81,6 +81,24 @@ describe('TextArticleEditor (U5)', () => {
     expect(text).toContain('Sources:')
   })
 
+  it('ENG-588: the concurrency token is the body the editor opened with, even after a background re-read', async () => {
+    mockSaveResponse(() => Promise.resolve(new Response('{"success":true}', { status: 200 })))
+    const { getEditor, rerender } = setup()
+    const editor = await waitForEditor(getEditor)
+    // The panel re-read the piece (the hourly picture-link refresh) and a colleague had saved.
+    rerender(
+      <TextArticleEditor contentId="co-1" initialMarkdown={'## A colleague saved this'} onSaved={vi.fn()} onCancel={vi.fn()} />,
+    )
+    act(() => {
+      appendParagraph(editor, 'Extra sentence.')
+    })
+    fireEvent.click(screen.getByRole('button', { name: /save/i }))
+
+    await waitFor(() => expect(global.fetch).toHaveBeenCalledTimes(1))
+    const [, init] = (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0]
+    expect(JSON.parse(String(init?.body)).baseBody).toBe(INITIAL)
+  })
+
   it('saving POSTs the serialized markdown; the Save control is disabled while in flight', async () => {
     let release!: () => void
     mockSaveResponse(() => new Promise<Response>((res) => (release = () => res(new Response('{"success":true}', { status: 200 })))))

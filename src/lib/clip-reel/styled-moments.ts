@@ -24,7 +24,9 @@ import { isHdrVideo, prepareVideoForAnalysis } from '@/lib/agent/prepare-video'
 
 import { clipBreaks, cleanWindow, type ClipBreaks } from './clip-edges'
 import { fitHighlights, highlightBudgetSeconds, highlightMomentMaxSeconds, HIGHLIGHT_MOMENTS } from './highlight-reel'
+import { limitFor, type StyleSpace } from './kit-text-fit'
 import type { ReelCostRef } from './reel-watch'
+import { cutToFit, sentencesOf } from './render-kit-page'
 import { sceneCutsNear } from './scene-cuts'
 
 export const STORYBOARD_TAG = 'styled.storyboard'
@@ -99,7 +101,55 @@ const momentSchema = z.object({
 })
 const replySchema = z.object({ moments: z.array(z.unknown()).catch([]) })
 
-export function storyboardSystem(slides: number): string {
+/**
+ * ENG-1664 — the most a slide's headline and body may say: the writer's own limits, or the style's
+ * space when that is smaller (production, 25 Oct: 60-character headlines in a space for fewer ran
+ * down over every video). The cover has its own.
+ */
+export interface MomentWordLimits { cover: { headline: number; body: number }; slide: { headline: number; body: number } }
+
+export function momentWordLimits(space: StyleSpace = {}, highlight = false): MomentWordLimits {
+  const of = (role: { headline?: number; body?: number } | undefined) => ({ headline: limitFor(HEADLINE_MAX, role?.headline), body: limitFor(BODY_MAX, role?.body) })
+  // A highlight reel is one reel page; a carousel's cover and inside pages differ.
+  return highlight ? { cover: of(space.reel), slide: of(space.reel) } : { cover: of(space.cover), slide: of(space.inside) }
+}
+
+/**
+ * The longest a page's body may ever be: a plan edit refuses a page whose body is longer
+ * (`PLAN_BODY_MAX`, styled-plan-edit, which imports this module; a test keeps them equal).
+ */
+export const BODY_CEILING = 320
+/** The same for a headline (`PLAN_HEADLINE_MAX`). */
+export const HEADLINE_CEILING = 140
+
+/**
+ * Words cut to `max` characters at a boundary, never inside a word: a headline between words, a body
+ * by whole sentences. Words a clean cut cannot shorten (a long first sentence, or a cut that would drop
+ * a "not" or a "says") are kept whole up to the ceiling a plan edit allows: the page fits them to its
+ * style later, and says so. Only past that ceiling are they cut where they must be: a field a little
+ * too long is never the reason a page has no words (ENG-1333). PURE.
+ */
+export function clampWords(text: string, max: number, opts: { sentences?: boolean } = {}): string {
+  const s = text.replace(/\s+/g, ' ').trim()
+  if (s.length <= max) return s
+  const whole = (part: string) => part.length <= (opts.sentences ? BODY_CEILING : HEADLINE_CEILING)
+  const atSpace = s.lastIndexOf(' ', max)
+  const hard = () => (atSpace > 0 ? s.slice(0, atSpace) : s.slice(0, max)).trim()
+  const betweenWords = () => cutToFit(s, (candidate) => candidate.length <= max) || (whole(s) ? s : hard())
+  if (!opts.sentences) return betweenWords()
+  const sentences = sentencesOf(s)
+  let kept = ''
+  for (const sentence of sentences) {
+    const next = kept ? `${kept} ${sentence}` : sentence
+    if (next.length > max) break
+    kept = next
+  }
+  const first = sentences[0] ?? ''
+  return kept || (whole(first) ? first : betweenWords())
+}
+
+export function storyboardSystem(slides: number, limits: MomentWordLimits = momentWordLimits()): string {
+  const differs = limits.cover.headline !== limits.slide.headline
   return [
     'You are the editor of a news brand\'s Instagram video carousel. You are given ONE video.',
     `Cut it into exactly ${slides} slides that, read in order, tell the video's story: each slide is a DIFFERENT moment of this same video.`,
@@ -114,8 +164,8 @@ export function storyboardSystem(slides: number): string {
     '6. Every time is plain seconds from the start of the video, inside its real length (given with the video).',
     '',
     'For each slide write:',
-    `- headline: at most ${HEADLINE_MAX} characters, the story beat this moment carries (not a description of the camera);`,
-    `- body: at most ${BODY_MAX} characters, plain and factual, only what the video shows or says (or the post says). Never a number, name or claim that is not in them;`,
+    `- headline: at most ${limits.slide.headline} characters${differs ? ` (the cover's at most ${limits.cover.headline})` : ''}, the story beat this moment carries (not a description of the camera), only what the video shows or says (or the post says): never a number, name or claim that is not in them. The headline must fit its space on the slide: count the characters, a longer one is cut;`,
+    `- body: at most ${limits.slide.body} characters${limits.cover.body !== limits.slide.body ? ` (the cover's at most ${limits.cover.body})` : ''}, in complete sentences, plain and factual, only what the video shows or says (or the post says). Never a number, name or claim that is not in them;`,
     '- shows: one short line of what the moment shows.',
     'The headlines read in order must make sense as one story without the video.',
     '',
@@ -131,7 +181,7 @@ export function storyboardSystem(slides: number): string {
  * ENG-1317 — with the video's `breaks` (its sentences and scene changes), every edge lands on a clean
  * one: a sentence finishes, a shot is not cut to a sliver. Without them, the model's times. PURE.
  */
-export function readMoments(raw: unknown, slides: number, seconds: number, breaks?: ClipBreaks): StoryMoment[] {
+export function readMoments(raw: unknown, slides: number, seconds: number, breaks?: ClipBreaks, words: MomentWordLimits = momentWordLimits()): StoryMoment[] {
   const parsed = replySchema.safeParse(Array.isArray(raw) ? { moments: raw } : raw)
   if (!parsed.success) return []
   const items = parsed.data.moments.flatMap((item) => {
@@ -140,7 +190,7 @@ export function readMoments(raw: unknown, slides: number, seconds: number, break
   })
   const round = (t: number) => Math.round(t * 100) / 100
   // `floor`: the end of the slide before; a slide starting inside it starts after it.
-  const fit = (m: z.infer<typeof momentSchema>, limits: { min: number; max: number }, floor = 0): StoryMoment | null => {
+  const fit = (m: z.infer<typeof momentSchema>, limits: { min: number; max: number }, floor = 0, said = words.slide): StoryMoment | null => {
     const asked = { startSeconds: Math.max(0, m.start_seconds), endSeconds: Math.min(seconds, m.end_seconds) }
     if (Math.max(asked.startSeconds, floor) >= seconds) return null
     const window = breaks
@@ -148,19 +198,20 @@ export function readMoments(raw: unknown, slides: number, seconds: number, break
       : { startSeconds: Math.max(asked.startSeconds, floor), endSeconds: Math.min(asked.endSeconds, Math.max(asked.startSeconds, floor) + limits.max) }
     const { startSeconds: start, endSeconds: end } = window
     if (end - start < limits.min) return null
-    return { startSeconds: round(start), endSeconds: round(end), headline: m.headline.slice(0, HEADLINE_MAX), body: m.body.slice(0, BODY_MAX), shows: m.shows.slice(0, 200) }
+    // ENG-1664 — never cut inside a word ("…and turn right a", production 25 Oct): a body by whole sentences.
+    return { startSeconds: round(start), endSeconds: round(end), headline: clampWords(m.headline, said.headline), body: clampWords(m.body, said.body, { sentences: true }), shows: m.shows.slice(0, 200) }
   }
   // The cover is the model's first moment. One it placed outside the video (staging, 15 Oct: Argon named
   // 106.5 s in a 93 s video, twice) no longer sinks the storyboard: the earliest usable moment is the
   // cover instead, and the rest are the slides.
   let [first, ...rest] = items
-  let cover = first ? fit(first, MOMENT_COVER_SECONDS) : null
+  let cover = first ? fit(first, MOMENT_COVER_SECONDS, 0, words.cover) : null
   if (!cover && rest.length) {
     const ordered = [...rest].sort((a, b) => a.start_seconds - b.start_seconds)
-    const index = ordered.findIndex((m) => fit(m, MOMENT_COVER_SECONDS) !== null)
+    const index = ordered.findIndex((m) => fit(m, MOMENT_COVER_SECONDS, 0, words.cover) !== null)
     if (index >= 0) {
       first = ordered[index]
-      cover = fit(first, MOMENT_COVER_SECONDS)
+      cover = fit(first, MOMENT_COVER_SECONDS, 0, words.cover)
       rest = ordered.filter((_, i) => i !== index)
     }
   }
@@ -215,7 +266,7 @@ export function pastTheEnd(raw: unknown, seconds: number): string[] {
 const HIGHLIGHT_MOMENT_MIN_SECONDS = 2
 
 /** ENG-1341 (Andre, 16 Oct) — a highlight reel of one short video: its strongest moments, any topic, inside its limit. */
-export function highlightStoryboardSystem(limit: number): string {
+export function highlightStoryboardSystem(limit: number, limits: MomentWordLimits = momentWordLimits({}, true)): string {
   const budget = highlightBudgetSeconds(limit)
   return [
     'You are the editor of a news brand\'s Instagram highlight reel. You are given ONE video.',
@@ -228,8 +279,8 @@ export function highlightStoryboardSystem(limit: number): string {
     '4. Every time is plain seconds from the start of the video, inside its real length (given with the video).',
     '',
     'Write for the whole reel:',
-    `- headline: at most ${HEADLINE_MAX} characters, what the video is and its strongest point;`,
-    `- body: at most ${BODY_MAX} characters, plain and factual, only what the video shows or says (or the post says). Never a number, name or claim that is not in them.`,
+    `- headline: at most ${limits.cover.headline} characters, what the video is and its strongest point;`,
+    `- body: at most ${limits.cover.body} characters, in complete sentences, plain and factual, only what the video shows or says (or the post says). Never a number, name or claim that is not in them.`,
     'For each moment: "shows", one short line of what it shows.',
     '',
     'Reply with JSON only: {"headline": "...", "body": "...", "moments": [{"start_seconds": 6.5, "end_seconds": 11, "shows": "..."}]}',
@@ -243,7 +294,7 @@ const highlightMomentSchema = z.object({ start_seconds: num, end_seconds: num, s
  * given (as a carousel's slides are), at most a third of the budget long, the strongest that fit kept in
  * the order they happen; and the reel's words. PURE.
  */
-export function readHighlightMoments(raw: unknown, seconds: number, limit: number, breaks?: ClipBreaks): { moments: StoryMoment[]; words: { headline: string; body: string } } {
+export function readHighlightMoments(raw: unknown, seconds: number, limit: number, breaks?: ClipBreaks, said: MomentWordLimits = momentWordLimits({}, true)): { moments: StoryMoment[]; words: { headline: string; body: string } } {
   const reply = (raw ?? {}) as { headline?: unknown; body?: unknown; moments?: unknown }
   const items = replySchema.parse({ moments: Array.isArray(raw) ? raw : reply.moments }).moments.flatMap((item) => {
     const m = highlightMomentSchema.safeParse(item)
@@ -260,8 +311,8 @@ export function readHighlightMoments(raw: unknown, seconds: number, limit: numbe
     if (window.endSeconds - window.startSeconds < limits.min) return []
     return [{ startSeconds: round(window.startSeconds), endSeconds: round(window.endSeconds), headline: '', body: '', shows: m.shows.slice(0, 200) }]
   })
-  const text = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '')
-  return { moments: fitHighlights(ranked, limit), words: { headline: text(reply.headline, HEADLINE_MAX), body: text(reply.body, BODY_MAX) } }
+  const text = (v: unknown, max: number, sentences = false) => (typeof v === 'string' ? clampWords(v, max, { sentences }) : '')
+  return { moments: fitHighlights(ranked, limit), words: { headline: text(reply.headline, said.cover.headline), body: text(reply.body, said.cover.body, true) } }
 }
 
 /** How many moments a storyboard must give to be used: all asked, or one short when 6+ were asked. PURE. */
@@ -283,6 +334,8 @@ export async function pickStoryMoments(params: {
   spoken?: ReadonlyArray<{ text: string; start: number; end: number }>
   /** ENG-1341 — a highlight reel of this many seconds at most: 3–5 moments in video order, not `slides` slides. */
   highlight?: { maxSeconds: number }
+  /** ENG-1664 — the space the style gives each page's words (none read: the writer's own limits). */
+  space?: StyleSpace
   costRefs: ReelCostRef[]
   timeLeft: () => number
   call?: typeof callOpenRouterVideoDetailed
@@ -300,10 +353,11 @@ export async function pickStoryMoments(params: {
   }
   const length = params.seconds.toFixed(1)
   const highlight = params.highlight
+  const said = momentWordLimits(params.space, Boolean(highlight))
   // A highlight reel keeps 3–5 moments in video order (no cover); a carousel `slides` slides.
   const read = (reply: unknown, breaks?: ClipBreaks): StoryMoment[] => (highlight
-    ? readHighlightMoments(reply, params.seconds, highlight.maxSeconds, breaks).moments
-    : readMoments(reply, params.slides, params.seconds, breaks))
+    ? readHighlightMoments(reply, params.seconds, highlight.maxSeconds, breaks, said).moments
+    : readMoments(reply, params.slides, params.seconds, breaks, said))
   const wanted = highlight ? HIGHLIGHT_MOMENTS.min : params.slides
   const enough = highlight ? HIGHLIGHT_MOMENTS.min : enoughMoments(params.slides)
   const userText = [
@@ -337,7 +391,7 @@ export async function pickStoryMoments(params: {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     if (attempt > 0 && params.timeLeft() < 70_000) break
     try {
-      const completion = await call(highlight ? highlightStoryboardSystem(highlight.maxSeconds) : storyboardSystem(params.slides), { base64: video.toString('base64'), mimeType: 'video/mp4' }, correction ? `${userText}\n${correction}` : userText, {
+      const completion = await call(highlight ? highlightStoryboardSystem(highlight.maxSeconds, said) : storyboardSystem(params.slides, said), { base64: video.toString('base64'), mimeType: 'video/mp4' }, correction ? `${userText}\n${correction}` : userText, {
         model: GEMINI_VIDEO_MODEL,
         provider: { only: [OPENROUTER_PROVIDER_GOOGLE_VERTEX], allow_fallbacks: false },
         maxTokens: 6_000,
@@ -369,7 +423,7 @@ export async function pickStoryMoments(params: {
       const moments = cleaned.length >= asked.length ? cleaned : asked
       if (moments.length > best.length) {
         best = moments
-        if (highlight) bestWords = readHighlightMoments(reply, params.seconds, highlight.maxSeconds).words
+        if (highlight) bestWords = readHighlightMoments(reply, params.seconds, highlight.maxSeconds, undefined, said).words
       }
       // The full count first; one short is accepted only once the re-ask is used (staging, 14 Oct: 6 of 7, never asked again).
       if (best.length >= wanted || (attempt > 0 && best.length >= enough)) return { moments: best, ...(bestWords ? { words: bestWords } : {}) }

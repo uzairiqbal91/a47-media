@@ -8,7 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { FakeSupabase, fakeClient } from './fake-supabase'
-import { REEL_CAROUSEL_MIN_SECONDS, reelCarouselOffers, reelCarouselRequestId, reelCarouselSlides, releaseReelSlotForVideoCarousel, startReelVideoCarousel } from '../morning-reel-carousel'
+import { REEL_CAROUSEL_MIN_SECONDS, reelCarouselOffers, reelCarouselRequestId, reelCarouselSource, reelCarouselSlides, releaseReelSlotForVideoCarousel, startReelVideoCarousel } from '../morning-reel-carousel'
 import { HELD_REASONS } from '../types'
 import { reelCarouselStage } from '../today-view'
 import { reelCarouselLine } from '@/components/workspace/today/today-copy'
@@ -55,6 +55,62 @@ describe('the offer (pure)', () => {
   })
 })
 
+describe('the clip the carousel is cut from (ENG-1665, pure)', () => {
+  const CLEAN = { post_url: 'https://www.instagram.com/p/DezkCi_scAh/', account: '@eusimonahapciuc', platform: 'instagram' }
+  const CREDIT = { post_url: 'https://www.instagram.com/p/DezkCi_scAh/', account: '@eusimonahapciuc', platform: 'instagram' }
+
+  it('the clean copy the morning found, credited to the original creator (as the reel is)', () => {
+    expect(reelCarouselSource(OFFER, { clean_copy: CLEAN, credit: CREDIT })).toEqual({
+      url: CLEAN.post_url,
+      account: '@eusimonahapciuc',
+      credit: { postUrl: CREDIT.post_url, account: '@eusimonahapciuc', platform: 'instagram' },
+    })
+  })
+
+  it('a clean copy whose original creator posted elsewhere credits that creator', () => {
+    const credit = { post_url: 'https://www.tiktok.com/@maker/video/1', account: '@maker', platform: 'tiktok' }
+    const clean = { post_url: 'https://x.com/someone/status/2113941743997510084', account: '@someone', platform: 'x' }
+    expect(reelCarouselSource(OFFER, { clean_copy: clean, credit })).toEqual({ url: clean.post_url, account: '@someone', credit: { postUrl: credit.post_url, account: '@maker', platform: 'tiktok' } })
+  })
+
+  it('no clean copy: the offer\'s own clip, as before', () => {
+    const own = { url: OFFER.post_url, account: OFFER.account, credit: null }
+    expect(reelCarouselSource(OFFER, null)).toEqual(own)
+    expect(reelCarouselSource(OFFER, { credit: CREDIT })).toEqual(own)
+    expect(reelCarouselSource(OFFER, { clean_copy: { ...CLEAN, post_url: '' } })).toEqual(own)
+  })
+
+  it('review of #2035: a clean copy on YouTube is cut from as its Short link (fetched whole), never swapped for the repost', () => {
+    expect(reelCarouselSource(OFFER, { clean_copy: { post_url: 'https://www.youtube.com/watch?v=abcdefghijk', account: '@yt', platform: 'youtube' } }))
+      .toEqual({ url: 'https://www.youtube.com/shorts/abcdefghijk', account: '@yt', credit: null })
+    expect(reelCarouselSource(OFFER, { clean_copy: { post_url: 'https://youtu.be/abcdefghijk', account: '@yt', platform: 'youtube' } }))
+      .toMatchObject({ url: 'https://www.youtube.com/shorts/abcdefghijk' })
+    expect(reelCarouselSource(OFFER, { clean_copy: { post_url: 'https://www.youtube.com/shorts/abcdefghijk', account: '@yt', platform: 'youtube' } })).toMatchObject({ url: 'https://www.youtube.com/shorts/abcdefghijk', account: '@yt' })
+  })
+
+  it('review of #2035: the platform is the one the link names, not the stored field (prod 17b1ef1b stored none)', () => {
+    expect(reelCarouselSource(OFFER, { clean_copy: { post_url: 'https://x.com/someone/status/2113941743997510084', account: '@someone' } })).toMatchObject({ url: 'https://x.com/someone/status/2113941743997510084', account: '@someone' })
+    expect(reelCarouselSource(OFFER, { clean_copy: { post_url: 'https://x.com/someone/status/2113941743997510084', account: '@someone', platform: 'youtube' } })).toMatchObject({ url: 'https://x.com/someone/status/2113941743997510084' })
+  })
+
+  it('review of #2035: a clean copy the maker cannot cut from is null, never the repost', () => {
+    expect(reelCarouselSource(OFFER, { clean_copy: { post_url: 'https://www.facebook.com/watch/?v=123', account: '@fb', platform: 'facebook' } })).toBeNull()
+    expect(reelCarouselSource(OFFER, { clean_copy: { post_url: 'not a link', account: '@a', platform: 'instagram' } })).toBeNull()
+    // A YouTube copy with no account: the maker could not credit a rewritten link.
+    expect(reelCarouselSource(OFFER, { clean_copy: { post_url: 'https://www.youtube.com/watch?v=abcdefghijk', platform: 'youtube' } })).toBeNull()
+  })
+
+  it('review of #2035: no offer for a reel whose clean copy cannot be cut from', () => {
+    const chosen = [
+      { id: 'a', account: '@a', post_url: 'https://www.instagram.com/reel/a/', platform: 'instagram', source_seconds: 50, analysis: { clean_copy: { post_url: 'https://www.facebook.com/watch/?v=1', account: '@fb' } } },
+      { id: 'b', account: '@b', post_url: 'https://www.instagram.com/reel/b/', platform: 'instagram', source_seconds: 50, analysis: { clean_copy: { post_url: 'https://www.youtube.com/watch?v=abcdefghijk', account: '@yt' } } },
+      { id: 'c', account: '@c', post_url: 'https://www.instagram.com/reel/c/', platform: 'instagram', source_seconds: 50, analysis: null },
+    ]
+    const items = new Map([['a', 'item-a'], ['b', 'item-b'], ['c', 'item-c']])
+    expect(reelCarouselOffers(chosen, items, true).map((o) => o.item_id)).toEqual(['item-b', 'item-c'])
+  })
+})
+
 describe('accepting the offer', () => {
   let db: FakeSupabase
   const charge = vi.fn()
@@ -92,6 +148,39 @@ describe('accepting the offer', () => {
     // The story's own facts are kept.
     expect(material().video).toEqual({ candidate_id: 'cand-1' })
     expect(dispatch).toHaveBeenCalledWith(requestId, 'plan')
+  })
+
+  it('ENG-1665: cut from the clean copy the morning found, credited to its original creator, never the cluttered repost', async () => {
+    const clean = { post_url: 'https://www.instagram.com/p/DezkCi_scAh/', account: '@eusimonahapciuc', platform: 'instagram' }
+    db.rows('editorial_video_candidates').push({ id: 'cand-1', client_workspace_id: WS, analysis: { clean_copy: clean, credit: clean } })
+    expect(await accept()).toMatchObject({ ok: true, started: true })
+    const [reel] = db.rows('editorial_reels')
+    expect(reel.source_post_url).toBe(clean.post_url)
+    expect(reel.chat_request).toMatchObject({ postUrl: clean.post_url, morningItemId: ITEM })
+    expect(reel.styled).toMatchObject({
+      pastedUrls: [clean.post_url],
+      moments: { url: clean.post_url, account: '@eusimonahapciuc', credit: { postUrl: clean.post_url, account: '@eusimonahapciuc', platform: 'instagram' }, slides: 6 },
+    })
+  })
+
+  it('review of #2035: a clean copy the maker cannot cut from is refused before the claim and the charge', async () => {
+    db.rows('editorial_video_candidates').push({ id: 'cand-1', client_workspace_id: WS, analysis: { clean_copy: { post_url: 'https://www.facebook.com/watch/?v=123', account: '@fb' } } })
+    expect(await accept()).toMatchObject({ ok: false, status: 409 })
+    expect(charge).not.toHaveBeenCalled()
+    expect(db.rows('editorial_reels')).toHaveLength(0)
+    expect(material().video_carousel).toBeUndefined()
+  })
+
+  it('review of #2035: a YouTube clean copy is cut from as its Short link', async () => {
+    db.rows('editorial_video_candidates').push({ id: 'cand-1', client_workspace_id: WS, analysis: { clean_copy: { post_url: 'https://www.youtube.com/watch?v=abcdefghijk', account: '@maker' } } })
+    expect(await accept()).toMatchObject({ ok: true, started: true })
+    expect(db.rows('editorial_reels')[0].styled).toMatchObject({ moments: { url: 'https://www.youtube.com/shorts/abcdefghijk', account: '@maker' } })
+  })
+
+  it('ENG-1665: another workspace\'s candidate is never read', async () => {
+    db.rows('editorial_video_candidates').push({ id: 'cand-1', client_workspace_id: 'ws-other', analysis: { clean_copy: { post_url: 'https://www.instagram.com/p/other/', account: '@other', platform: 'instagram' } } })
+    expect(await accept()).toMatchObject({ ok: true, started: true })
+    expect(db.rows('editorial_reels')[0].styled).toMatchObject({ moments: { url: OFFER.post_url } })
   })
 
   it('a second tap (or a second tab) charges nothing more and makes no second request', async () => {
@@ -139,6 +228,35 @@ describe('accepting the offer', () => {
     expect(await run()).toMatchObject({ ok: false, status: 409 })
     expect(rpc).toHaveBeenCalledTimes(1)
     expect(dispatch).not.toHaveBeenCalled()
+  })
+
+  it('ENG-1666: the reel already out (or going out) on Instagram, by hand or otherwise: refused 409 before any claim or charge', async () => {
+    for (const status of ['completed', 'uploading']) {
+      db.rows('content_output_posts').splice(0)
+      db.rows('content_output_posts').push({ id: `post-${status}`, content_output_id: 'reel-piece', platform: 'instagram', status })
+      const outcome = await startReelVideoCarousel(fakeClient(db), { workspaceId: WS, item: { id: ITEM, execution_status: 'made', material: db.rows('daily_plan_items')[0].material, content_output_id: 'reel-piece' }, actorUserId: 'p', offer: OFFER }, { charge: charge as never, dispatch: dispatch as never })
+      expect(outcome).toMatchObject({ ok: false, status: 409, error: expect.stringContaining('already posted on Instagram') })
+    }
+    expect(charge).not.toHaveBeenCalled()
+    expect(db.rows('editorial_reels')).toHaveLength(0)
+    expect(material().video_carousel).toBeUndefined()
+  })
+
+  it('ENG-1666: a failed or other-platform post does not count; a failed read refuses', async () => {
+    db.rows('content_output_posts').push(
+      { id: 'post-failed', content_output_id: 'reel-piece', platform: 'instagram', status: 'failed' },
+      { id: 'post-x', content_output_id: 'reel-piece', platform: 'x', status: 'completed' },
+    )
+    const item = { id: ITEM, execution_status: 'made', material: db.rows('daily_plan_items')[0].material, content_output_id: 'reel-piece' }
+    const unread = {
+      rpc: vi.fn(),
+      from: (table: string) => table === 'content_output_posts'
+        ? { select: () => ({ in: () => ({ eq: () => ({ in: async () => ({ data: null, error: { message: 'connection reset' } }) }) }) }) }
+        : (db as unknown as { from: (t: string) => unknown }).from(table),
+    } as never
+    expect(await startReelVideoCarousel(unread, { workspaceId: WS, item, actorUserId: 'p', offer: OFFER }, { charge: charge as never, dispatch: dispatch as never })).toMatchObject({ ok: false, status: 503 })
+    expect(charge).not.toHaveBeenCalled()
+    expect(await startReelVideoCarousel(fakeClient(db), { workspaceId: WS, item, actorUserId: 'p', offer: OFFER }, { charge: charge as never, dispatch: dispatch as never })).toMatchObject({ ok: true, started: true })
   })
 
   it('a story already posted or stopped, or the maker switched off: refused before any charge', async () => {

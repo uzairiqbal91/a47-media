@@ -216,6 +216,23 @@ describe('production agent chat route', () => {
     expect(mocks.getRun).toHaveBeenCalledWith('vendor-run-1')
   })
 
+  it('ENG-588: saves a pasted signed Mission Control picture link as its stored pointer, never the token', async () => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://proj.supabase.co')
+    try {
+      const signed = 'https://proj.supabase.co/storage/v1/object/sign/A47/CarouselVariants/run-1/v-1/slide-1.png?token=eyJh.eyJ1.c2ln'
+      const response = await POST(
+        new Request('http://localhost/api', { method: 'POST', body: JSON.stringify(body(`Use ${signed} as the cover`)) }),
+        { params: Promise.resolve({ workspaceId }) },
+      )
+      expect(response.status).toBe(200)
+      expect(mocks.createAgentTurn).toHaveBeenCalledWith(expect.objectContaining({
+        instruction: 'Use https://proj.supabase.co/storage/v1/object/public/A47/CarouselVariants/run-1/v-1/slide-1.png as the cover',
+      }))
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('rejects messages over the 10K production limit before committing a turn', async () => {
     const response = await POST(
       new Request('http://localhost/api', {

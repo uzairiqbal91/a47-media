@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { signAiVideoUrls, signedOr } from '@/lib/storage/sign-ai-video-urls'
+import { signDisplayLinks } from '@/lib/storage/sign-display-links'
 import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
@@ -23,6 +24,7 @@ import {
 } from '@/lib/content/article-requirements-flag'
 import { guidelineCheckNeverRan } from '@/lib/content/guideline-verdict'
 import { resolveFeedThumbnailUrl } from '@/lib/content/feed-image-status'
+import { videoCarouselOf, videoCarouselSourceRunIds } from '@/lib/clip-reel/video-carousel-source'
 import { loadContentLogsById, withFeedVersionPictures } from '@/lib/content/content-log'
 import {
   applyCreatedAtIdKeysetDesc,
@@ -621,6 +623,22 @@ export async function GET(req: NextRequest) {
   // thumbnails in one call (after the workspace check above) so the cards are not broken images.
   const signedThumbs = await signAiVideoUrls(actor.client, formatted.map((item) => item.thumbnailUrl))
   for (const item of formatted) item.thumbnailUrl = signedOr(signedThumbs, item.thumbnailUrl)
+
+  // ENG-588 — the picture fields only (never feedback or rejection text), and only objects in this
+  // page's own runs (and its video carousels' carousel runs, where their slides live), as 1-hour
+  // signed links (`A47` / `hero-images`).
+  const sourceRuns = await videoCarouselSourceRunIds(actor.client, workspaceId, feedItems.map((item) => videoCarouselOf(item.content)))
+  const pictures = await signDisplayLinks(actor.client, formatted.map((item) => ({
+    thumbnailUrl: item.thumbnailUrl,
+    heroImage: item.heroImage,
+    versions: item.contentLog?.map((entry) => ({ imageUrls: entry.imageUrls })),
+  })), { runIds: [...feedItems.map((item) => item.run_id), ...sourceRuns] })
+  formatted.forEach((item, index) => {
+    const signed = pictures[index]
+    item.thumbnailUrl = signed.thumbnailUrl
+    item.heroImage = signed.heroImage
+    item.contentLog = item.contentLog?.map((entry, version) => ({ ...entry, imageUrls: signed.versions?.[version]?.imageUrls ?? entry.imageUrls }))
+  })
 
   return NextResponse.json({
     items: formatted,

@@ -67,9 +67,29 @@ const READ_FAILURES: Record<string, string> = {
   barrier_page: 'That page showed a sign-in or robot check instead of the product.',
 }
 
-export function ugcReadFailureMessage(reason: string): string {
-  const lead = READ_FAILURES[reason] ?? 'That page could not be read.'
-  return `${lead} Nothing else was searched, and nothing was charged.`
+/** Reasons that only exist once the backup reader has been tried. */
+const BACKUP_READER_REASONS = new Set(['blocked_both_readers', 'backup_read_unfinished'])
+
+/** ENG-1188 — the same two outcomes when the direct read timed out rather than being walled off. */
+const AFTER_TIMEOUT: Record<string, string> = {
+  blocked_both_readers: 'That page took too long to open, and the backup reader could not open it either. Upload a product photo instead.',
+  backup_read_unfinished: 'That page took too long to open, and the backup read did not finish in time. Upload a product photo instead.',
+}
+
+/**
+ * The sentence for a product link that could not be read. `directReason` is the reader's
+ * `OperatorReadFailure.directReason`: present only when the backup reader was tried after the
+ * direct read failed. ENG-1188 — then the sentence must not claim nothing else was tried.
+ */
+export function ugcReadFailureMessage(reason: string, directReason?: string): string {
+  const lead = (directReason === 'timeout' ? AFTER_TIMEOUT[reason] : undefined)
+    ?? READ_FAILURES[reason]
+    ?? 'That page could not be read.'
+  if (directReason === undefined && !BACKUP_READER_REASONS.has(reason)) {
+    return `${lead} Nothing else was searched, and nothing was charged.`
+  }
+  const tried = BACKUP_READER_REASONS.has(reason) ? '' : ' Our backup reader was tried too.'
+  return `${lead}${tried} Nothing was charged.`
 }
 
 export function spokenWordBudget(durationSec: number): number {

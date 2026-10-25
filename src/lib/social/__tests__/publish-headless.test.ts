@@ -49,6 +49,11 @@ vi.mock('@/lib/social/prepare-media', () => ({
   prepareMediaForPostForMe: vi.fn(async (url: string) => `${url}?signed=1`),
 }))
 vi.mock('@/lib/content/publish-refusals', () => ({ recordPublishRefusal: vi.fn(async () => undefined) }))
+// ENG-1666 — nothing is booked on Today unless a test says so; its own lookups are covered in scheduled-slot.test.
+vi.mock('@/lib/editorial/scheduled-slot', async (io) => ({
+  ...(await io<typeof import('@/lib/editorial/scheduled-slot')>()),
+  scheduledSlotFor: vi.fn(async () => null),
+}))
 // ENG-989 — the workspace's CURRENTLY active lessons; each test sets them.
 vi.mock('@/lib/learning/lessons', async (io) => ({
   ...(await io<typeof import('@/lib/learning/lessons')>()),
@@ -62,6 +67,7 @@ import { createPost } from '@/lib/social/postforme-client'
 import { prepareMediaForPostForMe } from '@/lib/social/prepare-media'
 import { recordPublishRefusal } from '@/lib/content/publish-refusals'
 import { loadActiveLessonIds } from '@/lib/learning/lessons'
+import { scheduledSlotFor } from '@/lib/editorial/scheduled-slot'
 import {
   preparePublish,
   publishContentOutputHeadless,
@@ -1155,5 +1161,80 @@ describe('ENG-1383 — a highlight reel of the operator\'s own pasted video', ()
     if (result.ok) return
     expect(result.refusal.code).toBe('sources_required')
     expect(createPost).not.toHaveBeenCalled()
+  })
+})
+
+// ─── ENG-1666 — a piece Today still has booked posts at its slot, not by hand ───────────────────
+
+describe('a piece booked on Today', () => {
+  const LATER = { itemId: 'item-1', slotAt: '2026-10-25T05:45:00.000Z', timezone: 'Asia/Kuala_Lumpur', passed: false, alternative: false }
+
+  it('asks before a hand post: refused with the slot time and nothing claimed (the 25 Oct reel)', async () => {
+    vi.mocked(scheduledSlotFor).mockResolvedValueOnce(LATER)
+    const { client, rpcCalls } = makeClient({ connection: { postforme_account_id: 'acct-1' } })
+
+    const result = await preparePublish(client as never, input({ reason: { kind: 'operator' } }))
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.refusal.code).toBe('scheduled_in_plan')
+    expect(result.refusal.reason).toMatch(/1:45 pm/)
+    expect(result.http).toMatchObject({ status: 409, body: { code: 'scheduled_in_plan', canPostNow: true } })
+    expect(rpcCalls).toHaveLength(0)
+    expect(vi.mocked(scheduledSlotFor).mock.calls[0][1]).toBe(WORKSPACE)
+  })
+
+  it('posts when the operator pressed "Post now anyway"', async () => {
+    vi.mocked(scheduledSlotFor).mockResolvedValueOnce(LATER)
+    const { client, rpcCalls } = makeClient({ connection: { postforme_account_id: 'acct-1' } })
+
+    const result = await preparePublish(client as never, input({ reason: { kind: 'operator' }, postNow: true }))
+
+    expect(result.ok).toBe(true)
+    expect(rpcCalls).toHaveLength(1)
+  })
+
+  it('never posts by hand when the story has a video carousel chosen, even with "post now"', async () => {
+    vi.mocked(scheduledSlotFor).mockResolvedValueOnce({ ...LATER, alternative: true })
+    const { client, rpcCalls } = makeClient({ connection: { postforme_account_id: 'acct-1' } })
+
+    const result = await preparePublish(client as never, input({ reason: { kind: 'operator' }, postNow: true }))
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.refusal.code).toBe('scheduled_in_plan')
+    expect(result.http?.body).toMatchObject({ canPostNow: false })
+    expect(result.refusal.reason).toContain('never both')
+    expect(rpcCalls).toHaveLength(0)
+  })
+
+  it('refuses the agent too: it has no "post now"', async () => {
+    vi.mocked(scheduledSlotFor).mockResolvedValueOnce(LATER)
+    const { client, rpcCalls } = makeClient({ connection: { postforme_account_id: 'acct-1' } })
+
+    const result = await preparePublish(client as never, input({ reason: { kind: 'agent_tool', taskId: 't-1' } }))
+
+    expect(result.ok).toBe(false)
+    expect(rpcCalls).toHaveLength(0)
+  })
+
+  it('only gates Instagram, the one platform the slot posts to', async () => {
+    vi.mocked(scheduledSlotFor).mockResolvedValue(LATER)
+    const { client } = makeClient({ connection: { postforme_account_id: 'acct-1' } })
+
+    const result = await preparePublish(client as never, input({ reason: { kind: 'operator' }, platform: 'linkedin' }))
+
+    expect(scheduledSlotFor).not.toHaveBeenCalled()
+    expect(result.ok ? null : result.refusal.code).not.toBe('scheduled_in_plan')
+    vi.mocked(scheduledSlotFor).mockResolvedValue(null)
+  })
+
+  it('is never asked for the routine itself: its publish IS the slot', async () => {
+    const { client } = makeClient({ connection: { postforme_account_id: 'acct-1' } })
+
+    const result = await preparePublish(client as never, input())
+
+    expect(result.ok).toBe(true)
+    expect(scheduledSlotFor).not.toHaveBeenCalled()
   })
 })

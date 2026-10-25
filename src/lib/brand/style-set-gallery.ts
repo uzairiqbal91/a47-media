@@ -66,6 +66,18 @@ export function galleryItemFromSet(set: BrandStyleSetSummary): StyleSetGalleryIt
   }
 }
 
+/**
+ * ENG-1653 / ENG-1656 — a carousel set is the default when it is the style the brand chose (Use
+ * this style, `visual_identity.style_reference_set_id`), not when `is_style_default` says so: a
+ * backfill set that flag to each brand's oldest set. Video kits keep their flag.
+ */
+export function withChosenCarouselDefault<T extends { id: string; medium: 'carousel' | 'video'; isDefault: boolean }>(
+  sets: readonly T[],
+  chosenSetId: string | null | undefined,
+): T[] {
+  return sets.map((set) => (set.medium === 'carousel' ? { ...set, isDefault: set.id === chosenSetId } : set))
+}
+
 /** What the chat agent reads so it can honour "use the Red Signal style". */
 export function styleSetsPromptSection(sets: readonly BrandStyleSetSummary[]): string | null {
   if (sets.length === 0) return null
@@ -169,16 +181,20 @@ export async function setStyleSetDefault(
     .eq('client_workspace_id', workspaceId)
   if (error) throw new Error(`style sets: could not set the default: ${error.message}`)
   const clear = { is_style_default: false, updated_at: now }
+  // ENG-1656: only rows still flagged. A wider clear could wipe a default another click set in
+  // between, and it re-stamped `updated_at` on every set.
   const clearedCarousel = await client
     .from('brand_kit_reference_sets')
     .update(clear)
     .eq('client_workspace_id', workspaceId)
+    .eq('is_style_default', true)
     .neq('id', setId)
   if (clearedCarousel.error) throw new Error(`style sets: could not clear the previous default: ${clearedCarousel.error.message}`)
   const clearedVideo = await client
     .from('brand_reel_styles')
     .update(clear)
     .eq('client_workspace_id', workspaceId)
+    .eq('is_style_default', true)
     .neq('id', setId)
   if (clearedVideo.error) throw new Error(`style sets: could not clear the previous default: ${clearedVideo.error.message}`)
   return { id: setId, isDefault: true }

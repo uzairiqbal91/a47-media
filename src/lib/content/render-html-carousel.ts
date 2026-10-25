@@ -6,6 +6,7 @@ import {
   type ComposeSatoriSlideParams,
 } from '@/lib/content/carousel-satori-compositor'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
+import { downloadStoredImageAsBase64 } from '@/lib/storage/stored-picture-fetch'
 import { applyPhotoTreatment, measurePhotoTreatment, takesReferenceTint, type CarouselPhotoTreatment } from '@/lib/content/carousel-photo-treatment'
 import { loadWorkspaceLessons, realPhotosOnlyLessons, visualLessonsFor, type LessonsLoad } from '@/lib/learning/lessons'
 import { carouselPhotoAsk, photoPolicyAfterLatestAsk, photoPolicyPlacesPhotos, readFormatIntent, type CarouselPhotoPolicy } from '@/lib/content/format-intent'
@@ -3524,7 +3525,8 @@ export async function composeHtmlFallbackSlide(params: {
     if (bgUrl.startsWith('data:')) {
       background = Buffer.from(bgUrl.slice(bgUrl.indexOf(',') + 1), 'base64')
     } else {
-      const downloaded = await downloadImageAsBase64(bgUrl).catch(() => null)
+      // ENG-588 — a kept or replayed picture can be one of our own `A47` / `hero-images` objects.
+      const downloaded = await downloadStoredImageAsBase64(bgUrl).catch(() => null)
       if (downloaded) background = Buffer.from(downloaded.base64, 'base64')
     }
   }
@@ -3729,7 +3731,7 @@ async function renderHtmlCarouselForRunInScope(
       const url = candidate.resolvedImageUrl
       if (!url) return undefined
       if (url.startsWith('data:')) return Buffer.from(url.slice(url.indexOf(',') + 1), 'base64')
-      const downloaded = await downloadImageAsBase64(url).catch(() => null)
+      const downloaded = await downloadStoredImageAsBase64(url).catch(() => null)
       return downloaded ? Buffer.from(downloaded.base64, 'base64') : undefined
     }
 

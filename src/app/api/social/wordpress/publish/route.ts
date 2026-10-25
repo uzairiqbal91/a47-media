@@ -3,7 +3,8 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { getWordPressCredentials } from '@/lib/social/wordpress/wordpress-connection-store'
-import { publishToWordPress, type WordPressFeaturedImage } from '@/lib/social/wordpress/wordpress-client'
+import { publishToWordPress } from '@/lib/social/wordpress/wordpress-client'
+import { fetchFeaturedImage } from '@/lib/social/wordpress/featured-image'
 import { extractWordPressContent, extractWordPressImageUrl } from '@/lib/social/wordpress/wordpress-content'
 import { sourcesGateReason } from '@/lib/content/publish-sources'
 import { recordPublishRefusal } from '@/lib/content/publish-refusals'
@@ -16,8 +17,6 @@ import { loadBrandClaimsForOutput } from '@/lib/content/brand-claim-gate'
 import { checkClaims } from '@/lib/content/claim-check'
 import { claimCheckBodyHash, resolveClaimCheckOverride } from '@/lib/content/claim-check-override'
 import { formatSourceFootnote, normalizeSources } from '@/lib/content/sources'
-import { safeFetch } from '@/lib/net/safe-fetch'
-import sharp from 'sharp'
 import type { ContentOutputDetails } from '@/types/content-output'
 import { isInstagramOnlyVideoContent } from '@/lib/content/agent-media-kinds'
 
@@ -25,61 +24,6 @@ import { isInstagramOnlyVideoContent } from '@/lib/content/agent-media-kinds'
 // term lookups) so a slow WordPress host can't get the function killed mid-publish
 // (which would strand an 'uploading' row). 300s is the repo-wide ceiling.
 export const maxDuration = 300
-
-// Hero images are full-resolution PNGs and routinely run 10–15 MB — well over the
-// 5 MB generic download cap. Use a generous ceiling so they aren't silently dropped
-// before we downscale them.
-const MAX_WP_IMAGE_SIZE = 30 * 1024 * 1024
-// Featured images are downscaled to a web-appropriate size before upload so they
-// publish reliably even over XML-RPC (base64) on hosts with a small post_max_size.
-const WP_IMAGE_MAX_WIDTH = 1600
-const WP_IMAGE_JPEG_QUALITY = 82
-
-/**
- * Download a story's hero image so it can be uploaded to the WordPress media
- * library. SSRF-guarded (our images are Supabase-hosted, but the URL is treated
- * as untrusted). Non-fatal: returns null on any failure so the post still
- * publishes without a featured image.
- */
-async function fetchFeaturedImage(imageUrl: string, title: string): Promise<WordPressFeaturedImage | null> {
-  try {
-    const res = await safeFetch(imageUrl, { signal: AbortSignal.timeout(30_000) })
-    if (!res.ok) return null
-    const contentType = (res.headers.get('content-type') || 'image/jpeg').split(';')[0].trim()
-    if (!contentType.startsWith('image/')) return null
-    const original = Buffer.from(await res.arrayBuffer())
-    if (original.length === 0 || original.length > MAX_WP_IMAGE_SIZE) return null
-
-    const base = (title || 'story').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'story'
-
-    // Downscale + compress to a web-appropriate JPEG. Keeps the upload small enough
-    // for XML-RPC/base64 on hosts with a tight post_max_size. Falls back to the
-    // original bytes if sharp can't process it (e.g. an unusual format).
-    try {
-      const jpeg = await sharp(original)
-        .rotate()
-        .resize({ width: WP_IMAGE_MAX_WIDTH, withoutEnlargement: true })
-        .jpeg({ quality: WP_IMAGE_JPEG_QUALITY, mozjpeg: true })
-        .toBuffer()
-      return {
-        bytes: new Uint8Array(jpeg),
-        filename: `${base}.jpg`,
-        contentType: 'image/jpeg',
-        altText: title || undefined,
-      }
-    } catch {
-      const ext = contentType.split('/')[1]?.replace('jpeg', 'jpg') || 'jpg'
-      return {
-        bytes: new Uint8Array(original),
-        filename: `${base}.${ext}`,
-        contentType,
-        altText: title || undefined,
-      }
-    }
-  } catch {
-    return null
-  }
-}
 
 /**
  * POST /api/social/wordpress/publish
@@ -371,9 +315,14 @@ export async function executeWordPressPublish(
     }
 
     // Fetch the hero/featured image so it can be uploaded and set as the post
-    // thumbnail. Non-fatal — a missing or failed image still publishes the text.
+    // thumbnail. Non-fatal — a missing or failed image still publishes the text, and the operator
+    // is told (`warning` in the response, `featuredImageError` on the post row).
     const imageUrl = extractWordPressImageUrl(details)
-    const featuredImage = imageUrl ? await fetchFeaturedImage(imageUrl, wpContent.title) : null
+    const featured = imageUrl ? await fetchFeaturedImage(imageUrl, wpContent.title) : null
+    const featuredImage = featured?.image ?? null
+    if (featured?.error) {
+      console.warn('[wordpress publish] featured image unavailable; publishing without it.', { contentOutputId, error: featured.error })
+    }
 
     try {
       const result = await publishToWordPress({
@@ -408,17 +357,20 @@ export async function executeWordPressPublish(
             postStatus: result.status,
             featuredMediaId: result.featuredMediaId ?? null,
             ...(result.mediaUploadError ? { mediaUploadError: result.mediaUploadError } : {}),
+            ...(featured?.error ? { featuredImageError: featured.error } : {}),
           },
         })
         .eq('content_output_id', contentOutputId)
         .eq('platform', 'wordpress')
 
+      const featuredProblem = featured?.error ?? (result.mediaUploadError ? 'the upload to WordPress failed' : null)
       return NextResponse.json({
         success: true,
         postId: result.wordpressPostId,
         url: result.wordpressLink,
         status: result.status,
         mode: result.mode,
+        ...(featuredProblem ? { warning: `Posted without its featured picture: ${featuredProblem}.` } : {}),
       })
     } catch (publishError) {
       const message = publishError instanceof Error ? publishError.message : 'WordPress publish failed'

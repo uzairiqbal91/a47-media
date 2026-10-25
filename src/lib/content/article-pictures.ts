@@ -35,6 +35,7 @@ import { buildVisualBrief } from '@/lib/brand/brand-brief'
 import { DEFAULT_WATERMARK, watermarkConfigFor } from '@/lib/brand/watermark-defaults'
 import { loadWatermarkOverrides } from '@/lib/brand/watermark-settings'
 import { generateBodyImages } from '@/lib/content/body-images'
+import { compactPng } from '@/lib/storage/compact-picture'
 import {
   applyHeroWatermark,
   renderHeroImageBytes,
@@ -261,6 +262,8 @@ export async function paintArticleCover(
       imageBytes = await applyHeroWatermark(imageBytes, watermarkConfigFor(brand.name, overrides))
     }
 
+    // ENG-1660 — the same PNG, losslessly smaller (7–12 MB covers were past every 5 MB reader).
+    imageBytes = await compactPng(imageBytes)
     const storagePath = `${row.run_id}/hero-v1.png`
     const { error: uploadError } = await client.storage
       .from('hero-images')

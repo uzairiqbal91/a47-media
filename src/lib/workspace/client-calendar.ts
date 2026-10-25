@@ -2,9 +2,12 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import type { ClientPostStatus } from '@/components/workspace/client-view/client-status'
 import { carouselCoverHeadline } from '@/lib/content/article-title'
+import { videoCarouselSourceRunIds } from '@/lib/clip-reel/video-carousel-source'
 import { resolveFeedThumbnailUrl } from '@/lib/content/feed-image-status'
 import { effectivePicksFromItems } from '@/lib/editorial/plan-store'
 import { resolveRoutineTimezone } from '@/lib/editorial/time'
+import { signAiVideoUrls, signedOr } from '@/lib/storage/sign-ai-video-urls'
+import { signDisplayLinks } from '@/lib/storage/sign-display-links'
 import type { DailyPlanItemRow } from '@/types/database'
 
 /**
@@ -102,6 +105,10 @@ export interface CalendarOutputRow {
   carousel_copy: unknown
   content_kind?: string | null
   content_thumbnail_url?: string | null
+  /** ENG-588 — only pictures in these pieces' own runs are signed. */
+  run_id?: string | null
+  /** ENG-588 — a video carousel's carousel, whose run holds its slides. */
+  video_carousel_of?: string | null
 }
 
 const PLAN_ITEM_COLUMNS =
@@ -109,7 +116,7 @@ const PLAN_ITEM_COLUMNS =
 const POST_COLUMNS = 'id, content_output_id, platform, status, url, updated_at, content_outputs!inner(client_workspace_id)'
 // `content->>…` reads the two keys a clip reel's poster needs without pulling the whole `content` body.
 const OUTPUT_COLUMNS =
-  'id, review_status, generated_image_urls, hero_image, carousel_copy, content_kind:content->>kind, content_thumbnail_url:content->>thumbnail_url'
+  'id, run_id, review_status, generated_image_urls, hero_image, carousel_copy, content_kind:content->>kind, content_thumbnail_url:content->>thumbnail_url, video_carousel_of:content->>video_carousel_of'
 
 // ─── Status mapping ──────────────────────────────────────────────────────────────────────────────
 
@@ -360,10 +367,22 @@ export async function loadClientCalendar(
   const routine = routineRead.error ? null : (routineRead.data as RoutineProjection | null)
   const defaultPlatform = Array.isArray(routine?.platforms) ? routine.platforms[0] ?? null : null
 
+  // ENG-588 — thumbnails go out signed for an hour (`A47` / `hero-images`, and ENG-1149's `ai_videos`
+  // poster of a clip reel), after the route's workspace check. Nothing signed is stored.
+  const entries = buildCalendarEntries({ items, posts, outputs, plannedElsewhere, defaultPlatform })
+  const signedPosters = await signAiVideoUrls(client, entries.map((entry) => entry.thumbnailUrl))
+  for (const entry of entries) entry.thumbnailUrl = signedOr(signedPosters, entry.thumbnailUrl)
+
   return {
     range: { from: fromIso, to: toIso },
     postingTimes: postingTimesFrom(routine),
-    entries: buildCalendarEntries({ items, posts, outputs, plannedElsewhere, defaultPlatform }),
+    entries: await signDisplayLinks(client, entries, {
+      runIds: [
+        ...[...outputs.values()].map((output) => output.run_id),
+        // A video carousel's slides sit in its carousel's run.
+        ...await videoCarouselSourceRunIds(client, workspaceId, [...outputs.values()].map((output) => output.video_carousel_of)),
+      ],
+    }),
     truncated: rawItems.length >= CLIENT_CALENDAR_ROW_LIMIT || posts.length >= CLIENT_CALENDAR_ROW_LIMIT,
   }
 }

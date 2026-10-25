@@ -128,6 +128,8 @@ import { carouselCopyFingerprint } from '@/lib/content/carousel-no-photo-slides'
 import { pictureFailureRecord } from '@/lib/ai/image-failure-class'
 import { brandLogoOverlay, type LogoBackingPlate } from '@/lib/content/carousel-satori-compositor'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
+import { storableContentReference } from '@/lib/storage/compact-picture'
+import { downloadStoredImageAsBase64 } from '@/lib/storage/stored-picture-fetch'
 import { serializeCarouselSemanticAssignments } from '@/lib/content/carousel-semantic-assignment'
 import {
   NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE,
@@ -999,10 +1001,12 @@ export async function materializeResolvedContentReferences(params: {
     try {
       const payload = dataImagePayload(resolved)
       if (!payload) return undefined
-      const png = await sharp(Buffer.from(payload, 'base64')).png().toBuffer()
-      const path = `CarouselVariants/${params.runId}/${params.variantId}/references/slide-${index + 1}-content.png`
-      const { error } = await params.client.storage.from('A47').upload(path, png, {
-        contentType: 'image/png',
+      // ENG-1660 — the photo at its camera size re-saved as a PNG was up to 59 MB (5712×4284), past
+      // every 5 MB reader. It is stored at most 2880 on its long side, a JPEG when it is opaque.
+      const stored = await storableContentReference(Buffer.from(payload, 'base64'))
+      const path = `CarouselVariants/${params.runId}/${params.variantId}/references/slide-${index + 1}-content.${stored.extension}`
+      const { error } = await params.client.storage.from('A47').upload(path, stored.bytes, {
+        contentType: stored.mime,
         upsert: true,
       })
       if (error) throw new Error(error.message)
@@ -1756,8 +1760,9 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       && (params.deckAnchor ?? CAROUSEL_DECK_ANCHOR_ENABLED)
       ? params.serviceClient.storage.from('A47').getPublicUrl(`CarouselVariants/${params.runId}/${repaintSource.anchorVariantId}/references/deck-anchor.png`).data.publicUrl
       : undefined
-    // Review round 2 — only an anchor file that is actually there is an anchor.
-    const keptAnchor = keptCoverUrl ? await downloadImageAsBase64(keptCoverUrl) : null
+    // Review round 2 — only an anchor file that is actually there is an anchor. ENG-588 — read from
+    // `A47` with the service client: its public link dies when the bucket goes private.
+    const keptAnchor = keptCoverUrl ? await downloadStoredImageAsBase64(keptCoverUrl) : null
     if (keptCoverUrl && keptAnchor) {
       anchorUrl = keptCoverUrl
       context.referencePrewarm?.warm([keptCoverUrl], 'style', { describeStyle: true })

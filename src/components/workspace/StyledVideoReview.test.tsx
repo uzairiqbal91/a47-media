@@ -159,3 +159,14 @@ describe('ENG-1624 — asking the clip creator from the plan', () => {
     expect(screen.queryByRole('button', { name: /for permission/ })).toBeNull()
   })
 })
+
+describe('ENG-1665 — what a clip is called', () => {
+  it('"News outlet" only for a news handle; a chosen private creator\'s clip gets no kind label', async () => {
+    const { sourceKindLabel } = await import('./StyledVideoReview')
+    expect(sourceKindLabel({ account: '@eusimonahapciuc', sourceKind: 'news' })).toBeNull()
+    expect(sourceKindLabel({ account: '@khaleejtimes', sourceKind: 'news' })).toBe('News outlet')
+    expect(sourceKindLabel({ account: '@BBCNews', sourceKind: 'news' })).toBe('News outlet')
+    expect(sourceKindLabel({ account: '@someone', sourceKind: 'fan' })).toBe('Fan upload')
+    expect(sourceKindLabel({ account: '@videoclaw', sourceKind: 'official' })).toBe('Official account')
+  })
+})

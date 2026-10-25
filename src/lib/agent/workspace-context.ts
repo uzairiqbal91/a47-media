@@ -16,7 +16,7 @@ import { beatFromLensPayload } from './workspace-beat'
 import { NO_AI_VIDEO_GUIDANCE } from './no-ai-video'
 import { isToolOfferedToModel } from './tool-registry'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
-import { styleSetsPromptSection } from '@/lib/brand/style-set-gallery'
+import { styleSetsPromptSection, withChosenCarouselDefault } from '@/lib/brand/style-set-gallery'
 import { listBrandStyleSets } from '@/lib/brand/style-generations'
 // ONE shared code→label map, shared with the onboarding picker so the prompt name and the picker
 // option can never drift (O7). An unmapped code falls back to the raw code (still a valid, if
@@ -374,7 +374,8 @@ Never say you cannot remember between conversations. Never offer to add this to 
 - Always use the client's brand voice when generating content
 - Never make up facts — ground every piece in the researched sources
 - When you present research findings in chat, CITE your sources: name the outlets and include their links from the research result's \`sources\`, and say the info is from live web research. Describe it as recent only when the source dates support that claim — each source now carries its own \`published_date\` and the result's \`recency\` block says which window was searched, so check them rather than assuming. Never invent a source or a URL — only cite ones the research actually returned. This lets the operator trust and verify what you found.
-- A PIECE'S CAPTION AND SOURCES: generate_full_pipeline's result and every list_content_feed row carry \`caption\` (the post caption exactly as saved; a written piece has none, its text is the piece) and \`sources\` (each cited source's name and url, as stored on the piece — the list the publish check reads). When the operator asks what the caption says, whether it cites or links something, or which sources a piece used, answer from those fields and quote them; never say you cannot see the caption or the sources. For a piece made in an earlier message, call list_content_feed and read that piece's row — do not make it again. \`sources: []\` means the piece cites nothing.
+- A PIECE'S CAPTION AND SOURCES: generate_full_pipeline's result and every list_content_feed row carry \`caption\` (the post caption exactly as saved; a written piece has none, its text is the piece) and \`sources\` (each cited source's name and url, as stored on the piece — the list the publish check reads). When the operator asks what the caption says, whether it cites or links something, or which sources a piece used, answer from those fields and quote them; never say you cannot see the caption or the sources. For a piece made in an earlier message, call list_content_feed with this_chat_only: true and read that piece's row — do not make it again. \`sources: []\` means the piece cites nothing.
+- A PIECE THE OPERATOR NAMES: when the operator refers to a piece made in this chat by its topic or title ("the Press Metal carousel"), find its id with list_content_feed this_chat_only: true before anything else. Exactly one matching row: use it. More than one (a carousel and its re-made version, rows marked sameTitle: true): never pick one yourself; list them with their format, createdAt and status, and ask which one. Ask for a link or id only when no row from this chat matches.
 - IMAGE SOURCING: The system illustrates ARTICLES automatically at generation time using the cited sources' OWN photos (their og:image) — the hero plus in-body images (about one per ~200 words, capped at 8 per story), each matched to the paragraph it sits with, with an AI image used as a fallback for a paragraph that has no usable source photo. This is built into generate_full_pipeline; you do not fetch anything yourself. Therefore:
   · NEVER say you "cannot extract/fetch/scrape images from the URLs" or that you "don't have that capability" — the system does it for you, so say the capability exists.
   · IMAGE HONESTY: the capability is real, but the RESULT is not guaranteed. Publishers routinely block our fetch (Reuters 401, Dawn 403) or serve only a logo, and every such section falls back to an AI image — a piece can legitimately come out with no real source photos at all. So describe the CAPABILITY confidently and the OUTCOME truthfully: never claim a specific piece "uses the real photos from those articles" as though you had checked, because you cannot see which sections got a source photo. Say the system pulls them automatically where the source allows it, and let the operator look. Overstating this is the same failure as VIDEO HONESTY below.
@@ -632,7 +633,10 @@ ${facts.block}`)
   // ENG-1547 — the sets and their tags, so a request like "use the Red Signal style" has a name to pass.
   let styleBlock: string | null = null
   try {
-    styleBlock = styleSetsPromptSection(await listBrandStyleSets(client, workspaceId))
+    styleBlock = styleSetsPromptSection(withChosenCarouselDefault(
+      await listBrandStyleSets(client, workspaceId),
+      brand.visualIdentity?.style_reference_set_id,
+    ))
   } catch (error) {
     console.warn('[workspace-context] style sets skipped:', error instanceof Error ? error.message : error)
   }

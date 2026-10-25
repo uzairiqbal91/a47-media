@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 import type { LinkedInPostOutput } from '@/types/text-content'
+import { durableDisplayLinks } from '@/lib/storage/durable-display-links'
 
 interface LinkedInPostDisplayProps {
   data: LinkedInPostOutput
@@ -15,7 +16,8 @@ export function LinkedInPostDisplay({ data }: LinkedInPostDisplayProps) {
   const fullText = data.content.full_text
 
   const handleCopy = async () => {
-    await navigator.clipboard.writeText(fullText)
+    // ENG-588 — a copy carries the stored picture links, never a signed one a page handed out.
+    await navigator.clipboard.writeText(durableDisplayLinks(fullText))
     setCopied(true)
     setTimeout(() => setCopied(false), 2000)
   }

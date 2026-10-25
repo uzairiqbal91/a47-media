@@ -6,6 +6,8 @@ import { isStructuredTextContent } from '@/types/text-content'
 import { isAudioScriptOutput, isPodcastScriptOutput } from '@/types/audio-content'
 import type { AudioFileMetadata, HeroImageMetadata } from '@/types/database'
 import { downloadFile } from '@/components/ai-videos/utils'
+import { storedPictureFetchUrl } from '@/lib/storage/mc-image-object'
+import { toast } from 'sonner'
 
 interface FinalContentDisplayProps {
   contentData: any
@@ -86,7 +88,10 @@ export function FinalContentDisplay({
       const zip = new JSZip()
 
       for (let i = 0; i < validImageUrls.length; i++) {
-        const response = await fetch(validImageUrls[i])
+        // ENG-588 step 2 — the page hands signed links (fetched directly); a stored A47 / hero-images
+        // link goes through the server's checked download, since those buckets are going private.
+        const response = await fetch(storedPictureFetchUrl(validImageUrls[i], `slide-${i + 1}.png`))
+        if (!response.ok) throw new Error(`Slide ${i + 1} could not be downloaded`)
         const blob = await response.blob()
         const ext = blob.type === 'image/jpeg' ? 'jpg' : 'png'
         zip.file(`slide-${i + 1}.${ext}`, blob)
@@ -101,6 +106,7 @@ export function FinalContentDisplay({
       URL.revokeObjectURL(url)
     } catch (error) {
       console.error('Error creating ZIP:', error)
+      toast.error('Download failed')
     } finally {
       setIsDownloadingZip(false)
     }

@@ -267,6 +267,18 @@ export async function selectReferenceSetAsStyle(
     .select('visual_identity')
   if (updateError) throw new Error(`reference sets: could not save the style: ${updateError.message}`)
   const stored = ((storedRows ?? []) as Array<{ visual_identity?: Record<string, unknown> | null }>)[0]?.visual_identity ?? {}
+  // ENG-1653: the chosen style is also the brand's default style set. The trigger from migration
+  // 20261024_01 clears every other default. The label only; the style is already saved above.
+  try {
+    const { error: defaultError } = await client
+      .from('brand_kit_reference_sets')
+      .update({ is_style_default: true })
+      .eq('id', set.id)
+      .eq('client_workspace_id', workspaceId)
+    if (defaultError) throw new Error(defaultError.message)
+  } catch (error) {
+    console.warn('[reference-sets] could not mark the chosen style as the default:', error instanceof Error ? error.message : error)
+  }
   const storedIds = Array.isArray(stored.style_reference_asset_ids) ? (stored.style_reference_asset_ids as string[]) : []
   return { stored, selection, set, switchedOffNow: selection.assetIds.filter((id) => !storedIds.includes(id)) }
 }

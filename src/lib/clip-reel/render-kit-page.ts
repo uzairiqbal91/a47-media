@@ -11,8 +11,9 @@
  * Fitting is measured in the face that draws it: the only width tables in the repo are Montserrat's,
  * so each face (bundled or a brand's upload) is calibrated once per process by drawing a sample and
  * measuring its ink, and every width is scaled by that ratio. Text is wrapped at word boundaries and
- * shrunk until it fits; a word is NEVER cut — a slot that still overflows at its smallest size is
- * drawn whole and named in `warnings`.
+ * shrunk until it fits; a word is NEVER cut. ENG-1664 — words a page writes that still overflow at
+ * their smallest size are cut between words (a body by whole sentences) to what fits, never drawn
+ * down over the footage, and named in `warnings`.
  */
 import sharp from 'sharp'
 
@@ -245,6 +246,10 @@ export async function measuredFaceRatio(face: string | undefined, weight: 400 | 
   const key = `${face ?? ''}|${weight}`
   const known = faceRatio.get(key)
   if (known) return known
+  // ENG-1664 review — the faces are registered before any is measured: a face measured in the fallback
+  // would keep its wrong width for the whole process (every caller, not only the renderer).
+  ensureCarouselDisplayFonts()
+  ensureVideoKitFonts()
   let ratio = 1
   try {
     const estimate = measureLineWidth(CALIBRATION_TEXT, CALIBRATION_PX, weight)
@@ -357,6 +362,167 @@ export function contextCanFitUnderHeadline(page: KitPage, format: VideoFormat, h
   return fit.fitted && fitContextUnder(line, { size: fit.size, blockHeight: fit.lines.length * fit.size * slot.lineHeight }, box, 1, slot.letterSpacingEm) !== null
 }
 
+// ── ENG-1664: words cut to their space ──────────────────────────────────────────────────────────
+
+/** Slots whose words the page writes (a static line, a page number or the brand's name is the style's own). */
+const WRITTEN_SLOTS: ReadonlySet<KitTextContent> = new Set(['headline', 'body', 'dek', 'kicker', 'stat', 'cta_title', 'cta_body'])
+/** Slots of running sentences: cut by whole sentences, never inside one. */
+const SENTENCE_SLOTS: ReadonlySet<KitTextContent> = new Set(['body', 'dek', 'cta_body'])
+/** Words a cut line never ends on ("…somewhere between Chanel and"). */
+const DANGLING_WORDS = new Set(['a', 'an', 'the', 'and', 'or', 'but', 'nor', 'so', 'of', 'to', 'in', 'on', 'at', 'for', 'with', 'by', 'from', 'as', 'into', 'than', 'that', 'which', 'who', 'is', 'are', 'was', 'were', 'be', 'her', 'his', 'its', 'their', 'your', 'my', 'our', 'this', 'these', 'those', 'after', 'before', 'while', 'when', 'if'])
+
+/**
+ * Words that flip, soften or attribute a claim (as `onlyCutWords` keeps, reel-copy): a cut that drops
+ * one changes what the words assert ("…next season, reports say" → "…next season").
+ */
+const CLAIM_WORDS = new Set([
+  'not', 'no', 'never', 'without', 'nor', 'cannot', 'appears', 'appear', 'apparently', 'allegedly', 'alleged', 'reportedly',
+  'may', 'might', 'could', 'seems', 'claims', 'claimed', 'unconfirmed', 'unverified', 'says', 'say', 'said', 'according',
+  'reports', 'reported', 'suspected', 'accused', 'denies', 'denied',
+])
+/** The ones that colour a whole headline, wherever they stand ("…, reports say"; "…, allegedly"). */
+const ATTRIBUTION_WORDS = new Set([
+  'says', 'say', 'said', 'according', 'reports', 'reported', 'reportedly', 'allegedly', 'alleged', 'claims', 'claimed',
+  'appears', 'apparently', 'unconfirmed', 'unverified', 'suspected', 'accused',
+])
+const bareWord = (w: string) => w.toLowerCase().replace(/’/g, "'").replace(/[^\p{L}\p{N}']/gu, '')
+/** A claim word as written ("May" past the first word is the month, never a hedge). */
+const claimKey = (w: string, i: number): string | null => {
+  const bare = bareWord(w)
+  // Exactly "May": an upper-case style's "MAY" stays a hedge.
+  if (bare === 'may' && i > 0 && /^\W*May\W*$/.test(w)) return null
+  return CLAIM_WORDS.has(bare) || bare.endsWith("n't") ? bare : null
+}
+/** `words` sit at `from` in the text: only the month test needs where. */
+const carriesClaim = (words: readonly string[], from = 1) => words.some((w, i) => claimKey(w, from + i) !== null)
+const attributes = (words: readonly string[]) => words.some((w) => ATTRIBUTION_WORDS.has(bareWord(w)))
+
+/**
+ * ENG-1664 review — `short` keeps every word of `long` that negates, hedges or attributes its claim, as
+ * often as `long` has it ("…, reports say" → "…" is refused; `onlyCutWords` does not count "says"). PURE.
+ */
+export function keepsClaimWords(short: string, long: string): boolean {
+  const count = (text: string) => {
+    const seen = new Map<string, number>()
+    text.split(/\s+/).filter(Boolean).forEach((w, i) => { const key = claimKey(w, i); if (key) seen.set(key, (seen.get(key) ?? 0) + 1) })
+    return seen
+  }
+  const kept = count(short)
+  return [...count(long)].every(([word, n]) => (kept.get(word) ?? 0) >= n)
+}
+/** A full stop that ends a short form, not a sentence ("Dr. Smith", "the U.S. Senate"). */
+const ABBREVIATIONS = new Set(['mr', 'mrs', 'ms', 'dr', 'prof', 'st', 'no', 'vs', 'etc', 'jr', 'sr', 'inc', 'ltd', 'co', 'gen', 'gov', 'sen', 'rep', 'mt', 'fig', 'approx'])
+
+/**
+ * The text's sentences, each with its closing punctuation (and any closing quote), as slices of the
+ * text: a sentence ends at . ! or ? followed by a space and a capital, a digit or an opening quote, so
+ * "3.5%" and "the U.S. hit" are never split. Joined with single spaces they give the text back. PURE.
+ */
+export function sentencesOf(text: string): string[] {
+  const s = text.replace(/\s+/g, ' ').trim()
+  const out: string[] = []
+  let start = 0
+  for (const m of s.matchAll(/[.!?]+["”’)]*(?= ["“‘(]?[\p{Lu}\p{N}])/gu)) {
+    const before = s.slice(start, m.index).split(' ').pop() ?? ''
+    if (m[0] === '.' && (/^(\p{L}\.)*\p{L}$/u.test(before) || ABBREVIATIONS.has(before.toLowerCase()))) continue
+    const end = m.index + m[0].length
+    out.push(s.slice(start, end).trim())
+    start = end
+  }
+  if (start < s.length) out.push(s.slice(start).trim())
+  return out.filter(Boolean)
+}
+
+/** An opening quote with no closing one is taken off (a cut quote is never left hanging open). PURE. */
+function balanceQuotes(text: string): string {
+  let out = text
+  if ((out.match(/"/g) ?? []).length % 2 === 1) {
+    const at = out.lastIndexOf('"')
+    out = `${out.slice(0, at)}${out.slice(at + 1)}`
+  }
+  if ((out.match(/“/g) ?? []).length > (out.match(/”/g) ?? []).length) {
+    const at = out.lastIndexOf('“')
+    out = `${out.slice(0, at)}${out.slice(at + 1)}`
+  }
+  return out.replace(/\s+/g, ' ').trim()
+}
+
+/** A cut line's loose end tidied: no trailing comma or dash, no joining word, no lone opening quote. PURE. */
+function tidyCut(words: readonly string[]): string {
+  const kept = [...words]
+  while (kept.length > 1 && (/^[—–\-·|/]+$/.test(kept[kept.length - 1]) || DANGLING_WORDS.has(bareWord(kept[kept.length - 1])))) kept.pop()
+  if (kept.length) kept[kept.length - 1] = kept[kept.length - 1].replace(/[,;:—–\-·|/]+$/, '')
+  return balanceQuotes(kept.join(' '))
+}
+
+/**
+ * ENG-1664 — the longest start of `words` that `fits`, so nothing is drawn past its space:
+ *  - sentences (a body): whole sentences only, never one cut inside; '' when not even the first fits;
+ *  - otherwise (a headline): cut between words, never inside one, at a clause break (a comma, a dash,
+ *    a full stop) when that keeps at least half, with no dangling joining word, and never dropping a
+ *    word that negates, hedges or attributes the claim (then ''); '' when no word fits.
+ * `skip`: leading words that are not the text's own (a "03." number prefix), never a clause break.
+ * PURE.
+ */
+export function cutToFit(words: string, fits: (candidate: string) => boolean, opts: { sentences?: boolean; skip?: number } = {}): string {
+  const text = words.replace(/\s+/g, ' ').trim()
+  if (!text || fits(text)) return text
+  if (opts.sentences) {
+    const sentences = sentencesOf(text)
+    for (let n = sentences.length - 1; n >= 1; n--) {
+      const candidate = sentences.slice(0, n).join(' ')
+      if (fits(candidate)) return candidate
+    }
+    return ''
+  }
+  const all = text.split(' ')
+  const skip = opts.skip ?? 0
+  let count = 0
+  for (let n = all.length - 1; n > skip; n--) {
+    const candidate = tidyCut(all.slice(0, n))
+    if (candidate && fits(candidate)) { count = n; break }
+  }
+  if (!count) return ''
+  const kept = all.slice(0, count)
+  // A clause break inside what fits: end there when it keeps at least half. Whole clauses may go (a
+  // "not" in a later clause does not flip this one), but never an attribution that colours them all.
+  for (let i = kept.length - 1; i >= Math.max(skip, Math.ceil(count / 2) - 1); i--) {
+    const breaks = /^[—–]$/.test(all[i + 1] ?? '') || /[,;:.!?]["”’)]*$/.test(kept[i])
+    const at = breaks && !attributes(all.slice(i + 1)) ? tidyCut(kept.slice(0, i + 1)) : ''
+    if (at && fits(at)) return at
+  }
+  // Cut inside a clause: never one dropping a negation, hedge or attribution ("did not lie" → "did").
+  return carriesClaim(all.slice(count), count) ? '' : tidyCut(kept)
+}
+
+/** Ordinary words, to measure how many characters a slot holds. */
+const CAPACITY_SAMPLE = 'She came for a dinner with friends and now she cannot find the way out of the mall again, so she asks every person who walks past her for help getting home tonight before the doors close'
+
+/**
+ * ENG-1664 — about how many characters of ordinary words the page's first slot of this kind holds at
+ * its smallest size, in the face that draws it (what a writer is told to stay under); null when the
+ * page has no such slot.
+ */
+export async function kitSlotCapacity(page: KitPage, format: VideoFormat, content: KitTextContent, brandHeadingFont?: string): Promise<number | null> {
+  const slot = page.texts.find((s) => s.content === content)
+  if (!slot) return null
+  ensureCarouselDisplayFonts()
+  ensureVideoKitFonts()
+  const { width: W, height: H } = VIDEO_CANVAS[format]
+  const box = pixelBox(slot.box, W, H)
+  const ratio = await measuredFaceRatio(kitFontFace(slot, brandHeadingFont), slot.weight >= 600 ? 700 : 400)
+  const cased = (s: string) => (slot.case === 'upper' ? s.toUpperCase() : slot.case === 'lower' ? s.toLowerCase() : s)
+  const sample = `${CAPACITY_SAMPLE} ${CAPACITY_SAMPLE}`.split(' ')
+  let held = 0
+  for (let n = 1; n <= sample.length; n++) {
+    const words = cased(sample.slice(0, n).join(' '))
+    if (!fitSlot(words, slot, box, ratio).fitted) break
+    held = words.length
+  }
+  // A little under what the sample held: real words run longer than these.
+  return Math.floor(held * 0.9)
+}
+
 /** The largest size, from the kit's size down to {@link FIT_FLOOR} of it (inclusive), at which every word fits the box. PURE. */
 export function fitSlot(words: string, slot: KitTextSlot, box: PixelBox, ratio = 1): FittedSlot {
   const weight = slot.weight >= 600 ? 700 : 400
@@ -455,7 +621,18 @@ export async function renderKitPage(params: RenderKitPageParams): Promise<Render
     const tried = order.map((b) => ({ box: b, fit: fitSlot(words, slot, b, ratio) }))
     const placed = moved ? tried.find((p) => p.fit.fitted) : tried[0]
     if (!placed) { warnings.push(`The ${label} is not drawn: the clip shows its own words where it would go.`); continue }
-    const { box, fit } = placed
+    const { box } = placed
+    let fit = placed.fit
+    // ENG-1664 — words that still overflow at the smallest size are cut to their space, never drawn
+    // down over the footage (a body by whole sentences). The warning keeps its "longer than its space" start.
+    if (!fit.fitted && WRITTEN_SLOTS.has(slot.content)) {
+      // A "03." or "–" the style puts before the headline is never cut to, nor taken for a clause break.
+      const prefixed = slot.content === 'headline' && text.headline && words !== slotWords({ ...slot, prefix: 'none' }, text) ? 1 : 0
+      const cut = cutToFit(words, (candidate) => fitSlot(candidate, slot, box, ratio).fitted, { sentences: SENTENCE_SLOTS.has(slot.content), skip: prefixed })
+      if (!cut) { warnings.push(`The ${label} is longer than its space even at ${fit.size}px; it is not drawn.`); continue }
+      warnings.push(`The ${label} is longer than its space even at ${fit.size}px; it was cut to fit: "${cut}".`)
+      fit = fitSlot(cut, slot, box, ratio)
+    }
     if (slot.italic || slot.skewDeg !== 0) warnings.push(`The ${label}'s ${slot.italic ? 'italic' : 'slant'} is not drawn yet.`)
     textBoxes.push(box)
     if (!fit.fitted) warnings.push(`The ${label} is longer than its space even at ${fit.size}px; it is drawn whole.`)

@@ -12,7 +12,7 @@
  *     attached references for GPT Image 2.5 Flare only, so a fallback to Nano Banana Pro produced an
  *     unconditioned image that looked like a perfectly successful render.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import sharp from 'sharp'
 
 const imageGenMock = vi.fn()
@@ -50,6 +50,11 @@ vi.mock('@/lib/net/safe-fetch', async (orig) => {
   const actual = await orig<typeof import('@/lib/net/safe-fetch')>()
   return { ...actual, safeFetch: (...a: unknown[]) => safeFetchMock(...a) }
 })
+
+const storageMock = vi.hoisted(() => ({ download: vi.fn(), from: vi.fn() }))
+vi.mock('@/lib/supabase/service', () => ({
+  createServiceClient: async () => ({ storage: { from: storageMock.from } }),
+}))
 
 import {
   createReferencePrewarm,
@@ -1407,5 +1412,43 @@ describe('ENG-863 — a story picture is handed to the model at the caller’s s
     expect(sent(0).bytes.equals(junk)).toBe(true)
     expect(result.referenceTrace[0]).toMatchObject({ status: 'loaded' })
     expect(result.referenceTrace[0].contentFit).toBeUndefined()
+  })
+})
+
+describe('ENG-588: a reference stored in A47 / hero-images is read with the service client', () => {
+  const ANCHOR = 'https://proj.supabase.co/storage/v1/object/public/A47/CarouselVariants/run-1/v-1/references/deck-anchor.png'
+
+  beforeEach(() => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://proj.supabase.co')
+    storageMock.from.mockImplementation(() => ({ download: storageMock.download }))
+    storageMock.download.mockResolvedValue({ data: new Blob([Buffer.from(PNG_B64, 'base64')], { type: 'image/png' }), error: null })
+  })
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
+  it('the deck anchor reaches the painter without its public link ever being fetched', async () => {
+    await generateGraphicImage({ prompt: 'a doodle', referenceImageUrls: [ANCHOR], referenceLabels: ['style'] })
+    expect(storageMock.from).toHaveBeenCalledWith('A47')
+    expect(storageMock.download).toHaveBeenCalledWith('CarouselVariants/run-1/v-1/references/deck-anchor.png', undefined, { signal: expect.any(AbortSignal) })
+    expect(safeFetchMock).not.toHaveBeenCalled()
+    const opts = imageGenMock.mock.calls[0][1] as { referenceImageBase64s?: unknown[] }
+    expect(opts.referenceImageBase64s).toHaveLength(1)
+  })
+
+  it('an anchor that cannot be read is dropped like any unreachable reference, never fetched by link', async () => {
+    storageMock.download.mockResolvedValue({ data: null, error: { message: 'Object not found' } })
+    const result = await generateGraphicImage({ prompt: 'a doodle', referenceImageUrls: [ANCHOR], referenceLabels: ['style'] })
+    expect(result.model).toBe('gpt-image-2.5-flare')
+    expect(safeFetchMock).not.toHaveBeenCalled()
+    const opts = imageGenMock.mock.calls[0][1] as { referenceImageBase64s?: unknown[] }
+    expect(opts.referenceImageBase64s).toBeUndefined()
+  })
+
+  it('a web reference is fetched through safeFetch as before', async () => {
+    await generateGraphicImage({ prompt: 'a doodle', referenceImageUrls: ['https://refs.example/web.png'] })
+    expect(safeFetchMock).toHaveBeenCalledWith('https://refs.example/web.png', expect.anything())
+    expect(storageMock.download).not.toHaveBeenCalled()
   })
 })

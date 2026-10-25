@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { forbidIfLimited } from '@/lib/workspace/mc-capability-gates'
+import { durableDisplayLinks } from '@/lib/storage/durable-display-links'
 import { resolvePersonalBrandKit, getOrCreatePersonalBrandKitId } from '@/lib/brand/personal-brand-kit'
 import type { BrandKitUpdateRequest, BrandColors } from '@/types/brand-kit'
 import { DEFAULT_BRAND_COLORS, MAX_TEMPLATES, MAX_GUIDELINES_LENGTH } from '@/types/brand-kit'
@@ -53,7 +54,8 @@ export async function POST(request: NextRequest) {
       if (capabilityDenial) return capabilityDenial
     }
 
-    const body: BrandKitUpdateRequest = await request.json()
+    // ENG-588 — a signed picture link (avatar, template, guideline text) is saved as its stored pointer.
+    const body: BrandKitUpdateRequest = durableDisplayLinks(await request.json())
 
     if (body.colors) {
       const hexRegex = /^#[0-9A-Fa-f]{6}$/

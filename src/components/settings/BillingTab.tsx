@@ -267,9 +267,9 @@ export function BillingTab({ appearance = 'live' }: { appearance?: Appearance } 
               )
             })}
           </ul>
-        ) : (
+        ) : billing ? (
           <p className="text-sm text-muted-foreground">Extra usage is for people on a plan. Choose a plan first.</p>
-        )}
+        ) : null}
         {billing?.canBuyExtraUsage && (
           <p className="text-sm text-muted-foreground">{PROMO_CODE_HINT}</p>
         )}

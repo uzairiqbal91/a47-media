@@ -13,6 +13,8 @@ import { useClientView } from './ClientViewProvider'
 import { StatusChip } from './StatusChip'
 import { CLIENT_STATUS, statusFromReview, type ClientPostStatus } from './client-status'
 import { fetchCalendarEntries, formatDay, formatSlot, slotFor, type CalendarEntryLite } from './post-slot'
+import { keepSignedLinks } from '@/lib/storage/keep-signed-links'
+import { useSignedLinkRefresh } from '@/hooks/use-signed-link-refresh'
 
 export type { ApprovalsTab }
 
@@ -82,7 +84,7 @@ async function fetchPage(workspaceId: string, reviewStatus: string): Promise<Fee
     `/api/content-feed?workspace_id=${encodeURIComponent(workspaceId)}&status=${reviewStatus}&limit=${PAGE_LIMIT}`,
   )
   if (!res.ok) throw new Error(`content-feed ${res.status}`)
-  const body = (await res.json()) as Partial<FeedPage>
+  const body = keepSignedLinks(await res.json()) as Partial<FeedPage>
   return { items: body.items ?? [], hasMore: !!body.hasMore, regulated: !!body.regulated }
 }
 
@@ -111,6 +113,17 @@ export function ClientApprovals() {
   useEffect(() => {
     void load()
   }, [load])
+
+  // ENG-588 — the cards' picture links last an hour: fetch the pages again, quietly, before they die.
+  const refreshLinks = useCallback(async () => {
+    try {
+      const [waiting, changes, approved] = await Promise.all(TABS.map((t) => fetchPage(workspaceId, t.reviewStatus)))
+      setState({ status: 'ready', pages: { waiting, changes, approved } })
+    } catch {
+      // The cards on screen stay; the next visit loads them fresh.
+    }
+  }, [workspaceId])
+  useSignedLinkRefresh(state.status === 'ready' ? state.pages : null, refreshLinks)
 
   useEffect(() => {
     document.title = approvalsDocumentTitle(tab)

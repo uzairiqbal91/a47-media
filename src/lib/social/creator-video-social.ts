@@ -181,12 +181,21 @@ export async function creatorVideoMediaUrls(
   return urls
 }
 
+// ENG-1657: the client sends this draft back unchanged, so it carries only the fields the strict draft parse accepts.
+export function creatorVideoSocialDraftInput(row: CreatorVideoSocialDraft): CreatorVideoSocialDraftInput {
+  const { caption, platforms, cover_seconds, cover_path, vertical_path, settings } = row
+  return { caption, platforms, cover_seconds: Number(cover_seconds), cover_path, vertical_path, settings }
+}
+
 export async function getCreatorVideoSocialState(service: SupabaseClient, source: CreatorVideoSource): Promise<CreatorVideoSocialResponse> {
   const draft = await loadDraft(service, source)
   const { data, error } = await service.from('creator_video_social_posts').select(POST_COLUMNS)
     .eq('generation_id', source.id).eq('publisher_id', source.publisher_id)
   if (error) throw new CreatorSocialError('Could not check post status. Please try again.', 503)
-  return { draft, posts: (data ?? []) as CreatorVideoSocialPost[], ...await creatorVideoMediaUrls(service, source, draft) }
+  return {
+    draft: draft && creatorVideoSocialDraftInput(draft), posts: (data ?? []) as CreatorVideoSocialPost[],
+    ...await creatorVideoMediaUrls(service, source, draft),
+  }
 }
 
 export function creatorVideoPlatformConfiguration(platform: CreatorSocialPlatform, draft: CreatorVideoSocialDraftInput): PlatformConfigurations {

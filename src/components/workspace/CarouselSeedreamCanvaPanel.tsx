@@ -6,6 +6,8 @@ import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { downloadFile } from '@/components/ai-videos/utils'
+import { useSignedLinkRefresh } from '@/hooks/use-signed-link-refresh'
+import { keepSignedLinks } from '@/lib/storage/keep-signed-links'
 import { cn } from '@/lib/utils'
 import { SEEDREAM_EDIT_CENTS, SEEDREAM_LAYER_CENTS_PER_LAYER, SEEDREAM_LAYER_RESERVE_CENTS, formatUsageDollars } from '@/lib/usage/prices'
 import { UsageCostHint, useCostPreview } from '@/components/usage/UsageCostHint'
@@ -130,13 +132,17 @@ export function CarouselSeedreamCanvaPanel({
     const response = await fetch(endpoint)
     const data = await response.json().catch(() => ({}))
     if (!response.ok) throw new Error(data.error || 'Canva preparation status could not be loaded')
-    setSlides(Array.isArray(data.slides) ? data.slides : [])
+    // ENG-588 — the fix pictures come signed for an hour: keep one link per picture across polls.
+    setSlides(Array.isArray(data.slides) ? keepSignedLinks(data.slides) : [])
     setLoaded(true)
   }, [endpoint])
 
   useEffect(() => {
     refresh().catch(() => setLoaded(true))
   }, [refresh])
+
+  // ENG-588 — and read again before those links die, when the panel is left open.
+  useSignedLinkRefresh(slides, () => refresh().catch(() => undefined))
 
   const anyActive = slides.some((slide) => ACTIVE.includes(slide.status))
   useEffect(() => {
@@ -155,7 +161,7 @@ export function CarouselSeedreamCanvaPanel({
         body: JSON.stringify({ action, ...(positions ? { positions } : {}) }),
       })
       const data = await response.json().catch(() => ({}))
-      if (Array.isArray(data.slides)) setSlides(data.slides)
+      if (Array.isArray(data.slides)) setSlides(keepSignedLinks(data.slides))
       if (response.status === 409) toast.info('That slide is already busy or has moved on. Status refreshed.')
       else if (!response.ok) throw new Error(data.error || 'Could not start that step')
     } catch (error) {

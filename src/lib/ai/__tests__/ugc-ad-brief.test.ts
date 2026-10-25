@@ -88,6 +88,25 @@ describe('ugc ad brief', () => {
   it('says an unreadable page was not searched', () => {
     expect(ugcReadFailureMessage('fetch_failed')).toMatch(/could not be opened/)
     expect(ugcReadFailureMessage('fetch_failed')).toMatch(/Nothing else was searched/)
+    expect(ugcReadFailureMessage('timeout')).toBe('That page took too long to open. Nothing else was searched, and nothing was charged.')
+  })
+
+  it('never says nothing else was tried once the backup reader ran (ENG-1188)', () => {
+    expect(ugcReadFailureMessage('blocked_both_readers', 'timeout')).toBe(
+      'That page took too long to open, and the backup reader could not open it either. Upload a product photo instead. Nothing was charged.',
+    )
+    expect(ugcReadFailureMessage('backup_read_unfinished', 'timeout')).toBe(
+      'That page took too long to open, and the backup read did not finish in time. Upload a product photo instead. Nothing was charged.',
+    )
+    expect(ugcReadFailureMessage('blocked_both_readers', 'fetch_failed')).toBe(
+      'That shop blocks our reader, and the backup reader could not open it either. Upload a product photo instead. Nothing was charged.',
+    )
+    expect(ugcReadFailureMessage('fetch_failed', 'timeout')).toBe(
+      'That page could not be opened. Our backup reader was tried too. Nothing was charged.',
+    )
+    for (const [reason, direct] of [['blocked_both_readers', undefined], ['empty_body', 'timeout'], ['barrier_page', 'empty_body']] as const) {
+      expect(ugcReadFailureMessage(reason, direct)).not.toMatch(/Nothing else was searched/)
+    }
   })
 
   it('asks the planner to follow the Seedance 2.5 guide and return JSON', () => {

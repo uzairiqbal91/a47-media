@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 import type { BlogPostOutput } from '@/types/text-content'
+import { durableDisplayLinks } from '@/lib/storage/durable-display-links'
 
 interface BlogPostDisplayProps {
   data: BlogPostOutput
@@ -27,7 +28,8 @@ export function BlogPostDisplay({ data }: BlogPostDisplayProps) {
       ]),
       content.conclusion,
     ]
-    await navigator.clipboard.writeText(parts.join('\n'))
+    // ENG-588 — a copy carries the stored picture links, never a signed one a page handed out.
+    await navigator.clipboard.writeText(durableDisplayLinks(parts.join('\n')))
     setCopied(true)
     setTimeout(() => setCopied(false), 2000)
   }

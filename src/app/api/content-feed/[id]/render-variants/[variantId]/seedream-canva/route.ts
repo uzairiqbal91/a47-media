@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { start } from 'workflow/api'
 import { z } from 'zod'
+import type { SupabaseClient } from '@supabase/supabase-js'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { signDisplayLinks } from '@/lib/storage/sign-display-links'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { assertCanGenerate } from '@/lib/workspace/mc-capability-gates'
 import {
@@ -84,11 +86,17 @@ async function loadRequestContext(params: Promise<{ id: string; variantId: strin
   return { service, variant, userId: user.id }
 }
 
-function responseFor(variant: CarouselRenderVariant, status = 200) {
+/**
+ * ENG-588 — the slide pictures (source, the pending and approved fix) go out as 1-hour signed links, after
+ * the access check, for objects in this carousel's own run (a fix is saved there too). The stored
+ * metadata keeps the stored links.
+ */
+async function responseFor(service: SupabaseClient, variant: CarouselRenderVariant, status = 200) {
   const now = Date.now()
+  const slides = readSeedreamCanvaState(variant.renderMetadata).slides.map((slide) => publicSeedreamCanvaSlide(slide, now))
   return NextResponse.json({
     slideCount: variant.imageUrls.length,
-    slides: readSeedreamCanvaState(variant.renderMetadata).slides.map((slide) => publicSeedreamCanvaSlide(slide, now)),
+    slides: await signDisplayLinks(service, slides, { runIds: [variant.runId] }),
   }, { status })
 }
 
@@ -194,7 +202,7 @@ export async function GET(
 ) {
   const loaded = await loadRequestContext(params)
   if (loaded.response) return loaded.response
-  return responseFor(loaded.variant)
+  return responseFor(loaded.service, loaded.variant)
 }
 
 export async function POST(
@@ -241,7 +249,7 @@ export async function POST(
       return changed ? { [SEEDREAM_CANVA_METADATA_KEY]: state } : null
     },
   })
-  if (!claim.applied) return responseFor(claim.variant, 409)
+  if (!claim.applied) return responseFor(loaded.service, claim.variant, 409)
 
   const failures: Array<{ position: number; runToken: string; message: string }> = []
   for (const job of jobs) {
@@ -281,7 +289,7 @@ export async function POST(
       .eq('id', loaded.variant.id)
       .single()
     const latest = row ? mapCarouselRenderVariant(row as Record<string, unknown>) : claim.variant
-    return responseFor(latest, jobs.length > 0 ? 202 : 200)
+    return responseFor(loaded.service, latest, jobs.length > 0 ? 202 : 200)
   }
 
   const failed = await updateCarouselRenderVariantMetadataIf({
@@ -305,5 +313,5 @@ export async function POST(
       return { [SEEDREAM_CANVA_METADATA_KEY]: state }
     },
   })
-  return responseFor(failed.variant, 500)
+  return responseFor(loaded.service, failed.variant, 500)
 }

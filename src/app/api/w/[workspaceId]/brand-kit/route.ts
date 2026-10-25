@@ -3,6 +3,7 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { isStaffActor, resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { isReelTemplateId } from '@/lib/clip-reel/brand-reel-layout'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
+import { durableDisplayLinks } from '@/lib/storage/durable-display-links'
 import type { BrandKitUpdateRequest, BrandColors } from '@/types/brand-kit'
 import { DEFAULT_BRAND_COLORS, MAX_TEMPLATES, MAX_GUIDELINES_LENGTH } from '@/types/brand-kit'
 import {
@@ -97,7 +98,8 @@ export async function POST(
       if (capabilityDenial) return capabilityDenial
     }
     const { client } = actor
-    const body: BrandKitUpdateRequest = await request.json()
+    // ENG-588 — a signed picture link (avatar, template, guideline text) is saved as its stored pointer.
+    const body: BrandKitUpdateRequest = durableDisplayLinks(await request.json())
 
     // The kit this workspace actually writes to, resolved ONCE and reused. The voice logic below
     // has to READ the stored kit, and reading it by a different key than the UPDATE uses (which is

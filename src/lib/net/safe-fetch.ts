@@ -1,5 +1,6 @@
 import { promises as dns, lookup as dnsLookupCb, type LookupAddress, type LookupOptions } from 'node:dns'
 import { Agent } from 'undici'
+import { mcImageLinksDisabled, mcImageObjectOf } from '@/lib/storage/mc-image-object'
 
 /**
  * SSRF defence: never fetch a URL that resolves somewhere private.
@@ -236,6 +237,7 @@ export async function safeFetch(
   // `dispatcher` is an undici-only field absent from the DOM RequestInit type; attach it through a
   // Record cast so it passes through at runtime without widening the public signature.
   const dispatcher = options?.connectTimeIpCheck ? getConnectCheckDispatcher() : undefined
+  warnIfStoredPictureByPublicLink(url)
 
   const hopLimit = Math.min(options?.maxRedirects ?? MAX_SAFE_REDIRECTS, MAX_SAFE_REDIRECTS)
   let current = url
@@ -273,6 +275,19 @@ export async function safeFetch(
     return res
   }
   throw new Error(hopLimit === 0 ? 'Redirect refused (this fetch follows none)' : 'Too many redirects')
+}
+
+/**
+ * ENG-588 step 4 — a tripwire, not a block: our own `A47` / `hero-images` picture fetched over its
+ * stored `/object/public/` link stops working when those buckets go private (step 5). Server reads of
+ * our own pictures go through `stored-picture-fetch.ts`, so this should only fire for a link a user
+ * pasted. Grep the logs for it before the flip. Bucket only: never the path or the link.
+ * Silent while `MC_IMAGE_SIGNED_LINKS=0`: then every stored read uses its public link on purpose.
+ */
+function warnIfStoredPictureByPublicLink(url: string): void {
+  if (mcImageLinksDisabled()) return
+  const object = url.includes('/object/public/') ? mcImageObjectOf(url) : null
+  if (object) console.warn('[safe-fetch] Mission Control picture fetched by its public link (ENG-588)', { bucket: object.bucket })
 }
 
 /**

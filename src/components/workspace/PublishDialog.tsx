@@ -22,6 +22,8 @@ import {
   type ClaimCheckRefusal,
 } from '@/components/workspace/ClaimCheckOverrideDialog'
 import type { PostType, SocialPlatform } from '@/lib/social/posting-registry'
+import { keepSignedLinks } from '@/lib/storage/keep-signed-links'
+import { useSignedLinkRefresh } from '@/hooks/use-signed-link-refresh'
 
 /** The two-part acknowledgement the server requires (ENG-171 KTD7). */
 type ClaimCheckAcknowledgement = { acknowledged: true; output_id: string; body_hash: string }
@@ -106,7 +108,7 @@ export function PublishDialog({
     if (!background) setLoading(true)
     try {
       const res = await fetch(`/api/content-feed/${contentOutputId}/detail`)
-      const data = await res.json().catch(() => ({}))
+      const data = keepSignedLinks(await res.json().catch(() => ({})))
       if (!res.ok) throw new Error(data.error || 'Could not load publishing options')
       setDetail(data as PublishDetail)
     } catch (error) {
@@ -122,6 +124,9 @@ export function PublishDialog({
     if (open) void loadDetail()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, contentOutputId])
+
+  // ENG-588 — the preview's picture links last an hour: read the piece again before they die.
+  useSignedLinkRefresh(open ? detail : null, () => loadDetail(true))
 
   const connections = useMemo(
     () => new Set((detail?.socialConnections ?? []).filter((c) => c.connected).map((c) => c.platform)),
@@ -192,6 +197,7 @@ export function PublishDialog({
       setClaimRefusal(null)
       setWpResult({ url: data.url ?? null, status: data.status ?? 'draft' })
       toast.success(data.status === 'publish' ? 'Published to WordPress' : 'Saved as WordPress draft')
+      if (typeof data.warning === 'string') toast.warning(data.warning)
       void loadDetail(true)
     } catch {
       toast.error('Could not publish to WordPress')

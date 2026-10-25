@@ -20,6 +20,8 @@ import { RetractDialog } from './RetractDialog'
 import { PublishDialog } from './PublishDialog'
 import { Loader2 } from 'lucide-react'
 import { IN_FLIGHT_RUN_STATUSES, RUN_STATUSES_WITHOUT_A_ROW_YET } from '@/lib/content/graphics-queue-status'
+import { RENEW_ALL_WITHIN_MS, currentSignedLinks, keepSignedLinks } from '@/lib/storage/keep-signed-links'
+import { useSignedLinkRefresh } from '@/hooks/use-signed-link-refresh'
 
 interface ContentFeedProps {
   statusFilter: string
@@ -103,6 +105,65 @@ const UNKNOWN_RENDER_MAX_POLLS = (10 * 60 * 1000) / ACTIVE_RUN_POLL_MS
  * imported by both sides (review round 3, finding 3).
  */
 const AWAITING_IMAGE_MAX_WATCHED = IMAGE_STATUS_MAX_IDS
+/** ENG-588 — a link refresh fetches at most this many pages (the pages the viewer loaded). */
+const MAX_LINK_REFRESH_PAGES = 20
+/** ENG-1658 — the open chat's own pieces are fetched in one request of this many (the feed route's page cap). */
+export const PINNED_CHAT_LIMIT = 50
+const NO_IDS: ReadonlySet<string> = new Set()
+
+/**
+ * ENG-1658 — the list with the open chat's own pieces merged in: a piece already loaded takes the
+ * pinned copy in place, a piece no loaded page reached goes on the end (it shows under "From this
+ * chat", never among the other chats' pieces). PURE.
+ */
+export function withPinnedPieces(list: readonly FeedItem[], pinned: readonly FeedItem[]): FeedItem[] {
+  if (pinned.length === 0) return [...list]
+  const byId = new Map(pinned.map((item) => [item.id, item]))
+  const merged = list.map((item) => byId.get(item.id) ?? item)
+  const present = new Set(list.map((item) => item.id))
+  for (const item of pinned) {
+    if (present.has(item.id)) continue
+    present.add(item.id)
+    merged.push(item)
+  }
+  return merged
+}
+
+/**
+ * ENG-588 — a fetched copy of the list, with any card the viewer reviewed WHILE it was in flight
+ * kept as the viewer's own copy (its picture links swapped for the freshest kept ones): the fetch
+ * read the row before the review and would otherwise put the old status back. PURE but for the kept
+ * links it reads.
+ */
+export function preferReviewedLocally(fresh: FeedItem[], local: readonly FeedItem[], reviewedSince: (id: string) => boolean): FeedItem[] {
+  const byId = new Map(local.map((item) => [item.id, item]))
+  return fresh.map((item) => {
+    const mine = reviewedSince(item.id) ? byId.get(item.id) : undefined
+    return mine ? currentSignedLinks(mine) : item
+  })
+}
+
+/** ENG-588 — where a card sits in the feed's order (`created_at` DESC, then `id` DESC — the route's keyset). */
+export interface FeedPosition { createdAt: string; id: string }
+
+/** A database timestamp in microseconds (Postgres drops trailing zeros, so the text does not sort). NaN when unreadable. */
+function timestampMicros(ts: string): number {
+  const m = /^(.*?T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}(?::?\d{2})?)?$/.exec(ts)
+  if (!m) return Number.NaN
+  return Date.parse(`${m[1]}${m[3] ?? 'Z'}`) * 1000 + Number((m[2] ?? '').padEnd(6, '0').slice(0, 6))
+}
+
+/** True when `card` sorts at or after `target` in the feed's order. PURE. An unreadable time is never "past". */
+export function atOrPastPosition(card: FeedPosition, target: FeedPosition): boolean {
+  const at = timestampMicros(card.createdAt)
+  const to = timestampMicros(target.createdAt)
+  if (!Number.isFinite(at) || !Number.isFinite(to)) return false
+  return at < to || (at === to && card.id <= target.id)
+}
+
+function positionOf(item: FeedItem | undefined): FeedPosition | null {
+  return item ? { createdAt: item.createdAt, id: item.id } : null
+}
 
 /** WordPress or any social with `connected: true`. Failed reads stay unknown (`null`). */
 export function resolveHasConnectedDestination(input: {
@@ -137,6 +198,9 @@ function partitionPinnedFeedItems(
       rest.push(item)
     }
   }
+  // ENG-1658 — newest first: the chat's pieces come from loaded pages AND its own fetch, so list
+  // order alone no longer says which is newer.
+  mine.sort((a, b) => (timestampMicros(b.createdAt) || 0) - (timestampMicros(a.createdAt) || 0))
   return { mine, rest, grouped: true }
 }
 
@@ -233,6 +297,39 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
   // page 1 into the loaded list (keeping the tail and its cursor), never wholesale-replace
   // it. Reset whenever the feed is re-anchored (mount / filter change).
   const paginatedRef = useRef(false)
+  /**
+   * ENG-588 — where the last page the viewer loaded ended: a link refresh fetches down to that POSITION
+   * again. Not "until the last card comes back" (a card that left the filter never does, and the walk
+   * went to the end of the feed every time), nor a page count (new posts at the top push the oldest
+   * loaded cards past it).
+   */
+  const tailPositionRef = useRef<FeedPosition | null>(null)
+  /** ENG-588 — bumped by every page appended, so a link refresh can tell the viewer paged on while it ran. */
+  const pagesAppendedRef = useRef(0)
+  /** ENG-588 — a link refresh was cut short (a newer fetch started): the next refetch walks instead. */
+  const linkWalkOwedRef = useRef(false)
+  /**
+   * ENG-588 — loaded cards the last link refresh did not return: they left the filter, or sit past
+   * `MAX_LINK_REFRESH_PAGES`. A refresh cannot renew their links, so they do not set when the next one
+   * runs (or every refresh would be followed by another, for nothing).
+   */
+  const [unrenewableIds, setUnrenewableIds] = useState<ReadonlySet<string>>(NO_IDS)
+
+  /**
+   * Bumped by every LOCAL review decision, so an in-flight image poll can tell whether its snapshot
+   * of the review fields is still current — review round 4, finding 1.
+   *
+   * The race: the poll GETs the row (`review_status: 'draft'`), the operator confirms Reject,
+   * `applyReviewResult` paints `rejected` with their reason, and the older response lands and
+   * resets the card to `draft` with `rejectionReason: null`. The card would then contradict the
+   * database until a reload, and the reason they had just typed would vanish.
+   *
+   * A status check is NOT enough here: the same poll legitimately CLEARS a stale rejection when the
+   * server itself reset the row (round 3, finding 2), and that reset also leaves it at `draft`. The
+   * two cases are distinguishable only by which happened later, which is what this counts — the
+   * same shape as the sibling active-run poll's `latest` guard.
+   */
+  const reviewEpochRef = useRef<Map<string, number>>(new Map())
 
   /**
    * How far this browser's clock runs ahead of the SERVER's, in ms — taken from the feed response's
@@ -251,11 +348,18 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
    * admit.
    */
   const clockSkewMsRef = useRef(0)
+  /** ENG-588 — bumped when the loaded cards' signed picture links near expiry (see the refetch below). */
+  const [linkRefreshTick, setLinkRefreshTick] = useState(0)
+  const lastLinkRefreshTick = useRef(0)
+  const itemsRef = useRef<FeedItem[]>([])
+  useEffect(() => {
+    itemsRef.current = items
+  }, [items])
   /** Server-corrected now. Use this, never `Date.now()`, against anything the database stamped. */
   const serverNow = useCallback(() => Date.now() - clockSkewMsRef.current, [])
 
   const fetchFeed = useCallback(
-    async (cursor?: string) => {
+    async (cursor?: string, renewLinks = false) => {
       // Chat-scoped feed with no conversation started yet → nothing to show.
       if (scoped && !conversationId) {
         return { items: [] as FeedItem[], nextCursor: null, hasMore: false, regulated: false, canRetract: false }
@@ -273,7 +377,9 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
       }
       const serverDate = Date.parse(res.headers.get('date') ?? '')
       if (Number.isFinite(serverDate)) clockSkewMsRef.current = Date.now() - serverDate
-      return res.json() as Promise<{ items: FeedItem[]; nextCursor: string | null; hasMore: boolean; regulated?: boolean; canRetract?: boolean }>
+      // ENG-588 — one signed link per picture across refreshes, so cards do not re-download. A link
+      // refresh takes every fresh link, so all loaded pages then share one expiry.
+      return keepSignedLinks(await res.json(), Date.now() - clockSkewMsRef.current, renewLinks ? RENEW_ALL_WITHIN_MS : undefined) as { items: FeedItem[]; nextCursor: string | null; hasMore: boolean; regulated?: boolean; canRetract?: boolean }
     },
     [workspace.id, statusFilter, formatFilter, sourceFilter, scoped, conversationId]
   )
@@ -284,19 +390,103 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
     fetchFeedRef.current = fetchFeed
   }, [fetchFeed])
 
+  /**
+   * ENG-1658 — the open chat's own pieces, however old, in one request (the route's
+   * `conversation_id` filter, with the feed's own filters). Grouping only the loaded pages left an
+   * older chat's pieces out of "From this chat" until the viewer scrolled down to them.
+   */
+  const pinId = !scoped && pinConversationId ? pinConversationId : null
+  const fetchPinned = useCallback(
+    async (renewLinks = false): Promise<FeedItem[]> => {
+      if (!pinId) return []
+      const params = new URLSearchParams({ workspace_id: workspace.id, conversation_id: pinId, limit: String(PINNED_CHAT_LIMIT) })
+      if (statusFilter && statusFilter !== 'all') params.set('status', statusFilter)
+      if (formatFilter && formatFilter !== 'all') params.set('format', formatFilter)
+      if (sourceFilter && sourceFilter !== 'all') params.set('source', sourceFilter)
+      const res = await fetch(`/api/content-feed?${params}`)
+      if (!res.ok) throw new Error('Failed to fetch this chat’s pieces')
+      const data = keepSignedLinks(await res.json(), Date.now() - clockSkewMsRef.current, renewLinks ? RENEW_ALL_WITHIN_MS : undefined) as { items?: FeedItem[] }
+      return (data.items ?? []).filter((item) => item.conversationId === pinId)
+    },
+    [workspace.id, statusFilter, formatFilter, sourceFilter, pinId],
+  )
+  const fetchPinnedRef = useRef(fetchPinned)
+  useEffect(() => {
+    fetchPinnedRef.current = fetchPinned
+  }, [fetchPinned])
+  /** ENG-1658 — loaded pieces that only the chat's own fetch brought in (no loaded page returned them). */
+  const pinnedOnlyRef = useRef<Set<string>>(new Set())
+  /** The list with the chat's own pieces merged in; the ones it adds are recorded as pinned-only. */
+  const mergePinned = useCallback((base: FeedItem[], pinned: readonly FeedItem[]): FeedItem[] => {
+    const present = new Set(base.map((item) => item.id))
+    pinnedOnlyRef.current = new Set([
+      ...[...pinnedOnlyRef.current].filter((id) => present.has(id)),
+      ...pinned.filter((item) => !present.has(item.id)).map((item) => item.id),
+    ])
+    return withPinnedPieces(base, pinned)
+  }, [])
+  /** ENG-1658 — the last answer of the chat's own fetch, and which fetch (chat + filters) gave it. */
+  const pinnedRef = useRef<{ source: typeof fetchPinned | null; items: FeedItem[] }>({ source: null, items: [] })
+
+  /**
+   * ENG-588 — page 1, then (with a `target`) the pages after it until the last card fetched sits at or
+   * past `target`, at most `MAX_LINK_REFRESH_PAGES` pages, so a link refresh renews every loaded page.
+   * `coversTail` says it reached `target` or the end of the feed; `tail` is where its last page ended.
+   * Null when `stopped()` (a newer fetch, a filter or chat switch) between pages: the rest is never fetched.
+   */
+  const fetchFeedThrough = useCallback(async (target: FeedPosition | null, renewLinks: boolean, stopped: () => boolean) => {
+    const first = await fetchFeedRef.current(undefined, renewLinks)
+    const items = [...first.items]
+    const seen = new Set(items.map((item) => item.id))
+    let page = first
+    let pages = 1
+    let tail = positionOf(first.items.at(-1))
+    const reached = () => target !== null && tail !== null && atOrPastPosition(tail, target)
+    while (target && !reached() && page.hasMore && page.nextCursor && pages < MAX_LINK_REFRESH_PAGES) {
+      if (stopped()) return null
+      page = await fetchFeedRef.current(page.nextCursor, renewLinks)
+      pages += 1
+      tail = positionOf(page.items.at(-1)) ?? tail
+      for (const item of page.items) {
+        if (seen.has(item.id)) continue
+        seen.add(item.id)
+        items.push(item)
+      }
+    }
+    return {
+      items,
+      nextCursor: page.nextCursor,
+      hasMore: page.hasMore,
+      regulated: first.regulated,
+      canRetract: first.canRetract,
+      tail,
+      coversTail: target !== null && (reached() || !page.hasMore),
+    }
+  }, [])
+  const fetchFeedThroughRef = useRef(fetchFeedThrough)
+
   // Initial load + reload on filter change
   useEffect(() => {
     let cancelled = false
     const gen = ++fetchGeneration.current
     paginatedRef.current = false
+    tailPositionRef.current = null
+    linkWalkOwedRef.current = false
+    setUnrenewableIds(NO_IDS)
     setLoading(true)
 
     fetchFeed()
       .then((data) => {
         if (cancelled || gen !== fetchGeneration.current) return
-        setItems(data.items)
+        // ENG-1658 — the chat's own pieces, when their fetch (for these filters) landed first.
+        // The page's copy is the fresher one, so only the pieces no page returned are added.
+        const pinned = pinnedRef.current.source === fetchPinnedRef.current ? pinnedRef.current.items : []
+        const pageIds = new Set(data.items.map((item) => item.id))
+        pinnedOnlyRef.current = new Set()
+        setItems(mergePinned(data.items, pinned.filter((item) => !pageIds.has(item.id))))
         setNextCursor(data.nextCursor)
         setHasMore(data.hasMore)
+        tailPositionRef.current = positionOf(data.items.at(-1))
         setRegulated(data.regulated ?? false)
         setCanRetract(data.canRetract ?? false)
       })
@@ -312,20 +502,100 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
     }
   }, [fetchFeed])
 
+  // ENG-1658 — the open chat's own pieces, fetched when the chat (or a filter) changes. A chat switch
+  // first drops the last chat's pieces that only its own fetch brought in: they belong to no loaded
+  // page, so they would otherwise sit among the other chats' pieces out of date order.
+  useEffect(() => {
+    let cancelled = false
+    const source = fetchPinned
+    pinnedRef.current = { source, items: [] }
+    const leaving = pinnedOnlyRef.current
+    pinnedOnlyRef.current = new Set()
+    if (leaving.size) setItems((prev) => prev.filter((item) => !leaving.has(item.id)))
+    if (!pinId) return
+    const epochsAtStart = new Map(reviewEpochRef.current)
+    const reviewedSince = (id: string) => (reviewEpochRef.current.get(id) ?? 0) !== (epochsAtStart.get(id) ?? 0)
+    source()
+      .then((pinned) => {
+        if (cancelled) return
+        pinnedRef.current = { source, items: pinned }
+        setItems((prev) => mergePinned(prev, preferReviewedLocally(pinned, prev, reviewedSince)))
+      })
+      // The chat's pieces on the loaded pages still show under "From this chat".
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [fetchPinned, pinId, mergePinned])
+
   // Refetch from the top when the chat signals it finished a turn (feedRefreshKey bump), so
   // agent-generated content appears without a manual page refresh. Skips the initial 0.
-  // Deps are [feedRefreshKey] ONLY — a filter change is served by the initial-load effect
+  // ENG-588: the same refetch runs when the loaded cards' picture links near expiry (linkRefreshTick).
+  // Deps are [feedRefreshKey, linkRefreshTick] ONLY — a filter change is served by the initial-load effect
   // above; depending on fetchFeed would double-fetch every filter change and let this effect
   // claim the newer generation over the filter's own fetch. The latest fetchFeed is read
   // from the ref instead.
   useEffect(() => {
-    if (feedRefreshKey === 0) return
+    if (feedRefreshKey === 0 && linkRefreshTick === 0) return
     let cancelled = false
     const gen = ++fetchGeneration.current
-    fetchFeedRef.current()
+    // ENG-588 — a link refresh after the viewer paged on fetches every loaded page again (down to where
+    // the last loaded page ended), so pages 2+ get fresh links too, and takes every fresh link. A
+    // chat-turn bump fetches page 1 only, unless it cut a link refresh short.
+    const linksDue = linkRefreshTick !== lastLinkRefreshTick.current || linkWalkOwedRef.current
+    lastLinkRefreshTick.current = linkRefreshTick
+    if (linksDue) linkWalkOwedRef.current = true
+    const target = linksDue && paginatedRef.current ? tailPositionRef.current : null
+    // A page the viewer appends while this runs owns the cursor; only cards loaded now can be "not returned".
+    const appendsAtStart = pagesAppendedRef.current
+    const loadedAtStart = new Set(itemsRef.current.map((i) => i.id))
+    // ENG-1658 — the pieces only the chat's own fetch brought in; that fetch, run alongside, renews them.
+    const pinnedOnlyAtStart = new Set(pinnedOnlyRef.current)
+    const notReturned = (returned: ReadonlySet<string>) =>
+      new Set(itemsRef.current.filter((i) => loadedAtStart.has(i.id) && !returned.has(i.id)).map((i) => i.id))
+    // A card the viewer reviews while this is in flight keeps their copy (the fetch read it before).
+    const epochsAtStart = new Map(reviewEpochRef.current)
+    const reviewedSince = (id: string) => (reviewEpochRef.current.get(id) ?? 0) !== (epochsAtStart.get(id) ?? 0)
+    // ENG-1658 — the chat's own pieces are fetched alongside but merged on their own when they land:
+    // the end-of-turn piece on page 1 never waits for them. When that fetch answers, the pieces only
+    // it brought in are what it returned (a piece that left the chat or the filter goes).
+    const pinnedSource = fetchPinnedRef.current
+    pinnedSource(linksDue)
+      .then((pinned) => {
+        if (cancelled || gen !== fetchGeneration.current || pinnedSource !== fetchPinnedRef.current) return
+        pinnedRef.current = { source: pinnedSource, items: pinned }
+        const answered = new Set(pinned.map((i) => i.id))
+        const gone = new Set([...pinnedOnlyRef.current].filter((id) => !answered.has(id)))
+        setItems((prev) => mergePinned(
+          gone.size ? prev.filter((i) => !gone.has(i.id)) : prev,
+          preferReviewedLocally(pinned, prev, reviewedSince),
+        ))
+      })
+      // A failed read leaves the chat's pieces as they are; their links set the next refresh.
+      .catch(() => {})
+    fetchFeedThroughRef.current(target, linksDue, () => cancelled || gen !== fetchGeneration.current)
       .then((data) => {
-        if (cancelled || gen !== fetchGeneration.current) return
-        if (paginatedRef.current) {
+        if (!data || cancelled || gen !== fetchGeneration.current) return
+        if (linksDue) linkWalkOwedRef.current = false
+        // A piece a page returned is no longer pinned-only.
+        for (const item of data.items) pinnedOnlyRef.current.delete(item.id)
+        // The pieces only the chat's own fetch brought in are renewed by that fetch, not these pages.
+        const returnedWith = (freshIds: ReadonlySet<string>) => new Set([...freshIds, ...pinnedOnlyAtStart])
+        if (data.coversTail) {
+          // Every loaded page came back: the fresh list replaces it, with the cursor after its end.
+          // Cards that left the filter since stay below it, as the merge keeps them, but no longer set
+          // when links are next refreshed (the server will not renew theirs).
+          const freshIds = new Set(data.items.map((i) => i.id))
+          setUnrenewableIds(notReturned(returnedWith(freshIds)))
+          setItems((prev) => [...preferReviewedLocally(data.items, prev, reviewedSince), ...prev.filter((i) => !freshIds.has(i.id))])
+          if (pagesAppendedRef.current === appendsAtStart) {
+            setNextCursor(data.nextCursor)
+            setHasMore(data.hasMore)
+            tailPositionRef.current = data.tail
+          }
+        } else if (paginatedRef.current) {
+          // A link refresh that stopped at MAX_LINK_REFRESH_PAGES: the cards past it keep their links.
+          if (target !== null) setUnrenewableIds(notReturned(returnedWith(new Set(data.items.map((i) => i.id)))))
           // The viewer has loaded pages 2+ — merge instead of replace: refresh page 1 (review
           // statuses move) but keep the already-loaded tail and ITS cursor, or every colleague/
           // cron INSERT would collapse the viewer's scrollback to page 1. Page-1 versions win
@@ -336,11 +606,18 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
           // status until the next filter change/remount, and acting on it just errors
           // server-side. Accepted: bounding refetches is the point of the merge.
           const pageOneIds = new Set(data.items.map((i) => i.id))
-          setItems((prev) => [...data.items, ...prev.filter((i) => !pageOneIds.has(i.id))])
+          setItems((prev) => [...preferReviewedLocally(data.items, prev, reviewedSince), ...prev.filter((i) => !pageOneIds.has(i.id))])
         } else {
-          setItems(data.items)
+          // Page 1 replaces page 1; the chat's own pieces that no page returned stay with it (read
+          // now, not at the start: a chat switch meanwhile has already dropped the last chat's).
+          const pageOneIds = new Set(data.items.map((i) => i.id))
+          setItems((prev) => [
+            ...preferReviewedLocally(data.items, prev, reviewedSince),
+            ...prev.filter((i) => pinnedOnlyRef.current.has(i.id) && !pageOneIds.has(i.id)),
+          ])
           setNextCursor(data.nextCursor)
           setHasMore(data.hasMore)
+          tailPositionRef.current = data.tail
         }
         setRegulated(data.regulated ?? false)
         setCanRetract(data.canRetract ?? false)
@@ -354,7 +631,11 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
     return () => {
       cancelled = true
     }
-  }, [feedRefreshKey])
+  }, [feedRefreshKey, linkRefreshTick])
+
+  // ENG-588 — the loaded cards' picture links last an hour: fetch them again (above) before they die.
+  const renewableItems = useMemo(() => (unrenewableIds.size ? items.filter((item) => !unrenewableIds.has(item.id)) : items), [items, unrenewableIds])
+  useSignedLinkRefresh(renewableItems, () => setLinkRefreshTick((tick) => tick + 1), () => clockSkewMsRef.current)
 
   // ENG-121 — close the opened piece whenever the chat this feed is attached to changes.
   // `openId` short-circuits the whole render below, so without this a New Chat or a history
@@ -393,20 +674,29 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
       // A reset (filter change / refresh bump) started while this append was in flight —
       // its fresh page 1 owns the list now; appending our stale page would duplicate items.
       if (gen !== fetchGeneration.current) return
+      // ENG-1658 — a piece the chat's own fetch already brought in moves to its place in this page,
+      // keeping its loaded copy (a review made meanwhile stays).
+      const pinnedOnly = new Set(pinnedOnlyRef.current)
+      const pageIds = new Set(data.items.map((item) => item.id))
+      for (const id of pageIds) pinnedOnlyRef.current.delete(id)
       setItems((prev) => {
-        const seen = new Set(prev.map((item) => item.id))
+        const moving = new Map(prev.filter((item) => pinnedOnly.has(item.id) && pageIds.has(item.id)).map((item) => [item.id, item]))
+        const base = moving.size ? prev.filter((item) => !moving.has(item.id)) : prev
+        const seen = new Set(base.map((item) => item.id))
         return [
-          ...prev,
-          ...data.items.filter((item) => {
-            if (seen.has(item.id)) return false
+          ...base,
+          ...data.items.flatMap((item) => {
+            if (seen.has(item.id)) return []
             seen.add(item.id)
-            return true
+            return [moving.get(item.id) ?? item]
           }),
         ]
       })
       setNextCursor(data.nextCursor)
       setHasMore(data.hasMore)
       paginatedRef.current = true
+      pagesAppendedRef.current += 1
+      tailPositionRef.current = positionOf(data.items.at(-1)) ?? tailPositionRef.current
     } catch {
       toast.error('Failed to load more items')
     } finally {
@@ -420,9 +710,8 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
    * heading and leaves everything else visible under a second heading. Content Library passes no
    * pin, so `grouped` is false and the list stays a flat date order.
    *
-   * A stable partition of the loaded page is enough: the feed is newest-first and refetches page 1
-   * whenever a turn ends. An old chat whose pieces sit on a later page joins the "this chat" group
-   * when that page loads, not before.
+   * ENG-1658 — the open chat's pieces are fetched on their own as well (`fetchPinned`), so an old
+   * chat's pieces are in the group however many newer pieces sit above them.
    */
   const { mine, rest, grouped } = useMemo(
     () => partitionPinnedFeedItems(items, pinConversationId),
@@ -455,22 +744,6 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
    * updater is how the panel's approve and the card's approve start disagreeing about the same
    * piece.
    */
-  /**
-   * Bumped by every LOCAL review decision, so an in-flight image poll can tell whether its snapshot
-   * of the review fields is still current — review round 4, finding 1.
-   *
-   * The race: the poll GETs the row (`review_status: 'draft'`), the operator confirms Reject,
-   * `applyReviewResult` paints `rejected` with their reason, and the older response lands and
-   * resets the card to `draft` with `rejectionReason: null`. The card would then contradict the
-   * database until a reload, and the reason they had just typed would vanish.
-   *
-   * A status check is NOT enough here: the same poll legitimately CLEARS a stale rejection when the
-   * server itself reset the row (round 3, finding 2), and that reset also leaves it at `draft`. The
-   * two cases are distinguishable only by which happened later, which is what this counts — the
-   * same shape as the sibling active-run poll's `latest` guard.
-   */
-  const reviewEpochRef = useRef<Map<string, number>>(new Map())
-
   /**
    * `stampsReviewedAt` mirrors what the SERVER actually wrote. Approve and reject both set
    * `reviewed_at`; publish (`content-feed/[id]/publish/route.ts`) updates `review_status` alone. So
@@ -1024,7 +1297,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
 
         if (!res.ok) reportFailure(`HTTP ${res.status}`, res.status < 500)
         if (res.ok) {
-          const { ready, render } = (await res.json()) as {
+          const { ready, render } = keepSignedLinks(await res.json(), serverNow()) as {
             ready?: Record<string, FeedImageStatus | null>
             render?: Record<string, FeedRenderStatus>
           }

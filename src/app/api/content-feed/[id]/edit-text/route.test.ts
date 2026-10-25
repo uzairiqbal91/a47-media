@@ -3,7 +3,7 @@
  * guard before any write (R9/R10), approval void via onContentEdited (R11), workspace actor
  * authz exactly like regenerate-slide.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { formatSourceFootnote } from '@/lib/content/sources'
 
 let currentUser: { id: string } | null = { id: 'user-1' }
@@ -275,5 +275,34 @@ describe('POST content-feed/[id]/edit-text (U4)', () => {
       expect(updates).toHaveLength(0)
       expect(editedCalls).toHaveLength(0)
     }
+  })
+})
+
+describe('ENG-588 (1a) — a body loaded with signed picture links saves the stored pointer', () => {
+  const ORIGIN = 'https://proj.supabase.co'
+  const stored = `${ORIGIN}/storage/v1/object/public/hero-images/run-1/hero-v1.png`
+  const signed = `${ORIGIN}/storage/v1/object/sign/hero-images/run-1/hero-v1.png?token=eyJ.abc.def`
+  const storedBody = `${PROSE}\n\n![](${stored})`
+
+  beforeEach(() => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', ORIGIN)
+    contentRow = rowWith({ content: { title: 'T', body: storedBody } })
+  })
+  afterEach(() => vi.unstubAllEnvs())
+
+  it('writes the public pointer, never a token, and the signed baseBody still matches', async () => {
+    const edited = storedBody.replace('First paragraph.', 'First paragraph, corrected.')
+    const res = await POST(req({ body: edited.replace(stored, signed), baseBody: storedBody.replace(stored, signed) }), ctx)
+    expect(res.status).toBe(200)
+    const written = (updates[0].vals.content as { content: { body: string } }).content.body
+    expect(written).toBe(edited)
+    expect(written).not.toContain('token=')
+  })
+
+  it('reads an untouched signed body as no change (no flag clearing, no verdict change)', async () => {
+    const res = await POST(req({ body: storedBody.replace(stored, signed), baseBody: storedBody.replace(stored, signed) }), ctx)
+    expect(res.status).toBe(200)
+    expect((updates[0].vals.content as { content: { body: string } }).content.body).toBe(storedBody)
+    expect(updates[0].vals).not.toHaveProperty('article_requirements_status')
   })
 })

@@ -10,7 +10,7 @@
  *    branch lost the `created_at` it fails CLOSED without;
  *  * a §15 violation arriving reworded rather than verbatim.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { CONTENT_CLASS_MIGRATION_TS } from '@/lib/content/publish-sources'
 
 const BEFORE_MIGRATION = new Date(Date.parse(CONTENT_CLASS_MIGRATION_TS) - 86_400_000).toISOString()
@@ -24,6 +24,8 @@ let row: Record<string, unknown>
 let absentColumns: string[] = []
 /** Every select string the route asked of `content_outputs`, in order. */
 let selects: string[] = []
+/** ENG-588 — what a `content_outputs` maybeSingle answers (a video carousel's source), when set. */
+let sourceCarousel: Record<string, unknown> | null = null
 
 function baseRow(over: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -77,7 +79,7 @@ function table(name = 'content_outputs') {
         ? { data: null, error: { code: '42703', message: `column content_outputs.${missing} does not exist` } }
         : { data: row, error: null }
     },
-    maybeSingle: async () => ({ data: row, error: null }),
+    maybeSingle: async () => ({ data: name === 'content_outputs' && sourceCarousel ? sourceCarousel : row, error: null }),
     then: (onOk: (v: unknown) => unknown) => Promise.resolve(onOk({ data: [], error: null })),
   })
   return builder
@@ -86,6 +88,8 @@ function table(name = 'content_outputs') {
 /** The service client's RPC — the route calls none (no staff lookup for lesson text). */
 const serviceRpc = vi.hoisted(() => vi.fn())
 const actorMock = vi.hoisted(() => vi.fn())
+/** Buckets the route signed in, one entry per storage call. */
+const signedBuckets = vi.hoisted(() => [] as string[])
 
 vi.mock('@/lib/supabase/server', () => ({
   createClient: async () => ({ auth: { getUser: async () => ({ data: { user: { id: 'u1' } } }) } }),
@@ -93,13 +97,19 @@ vi.mock('@/lib/supabase/server', () => ({
     rpc: serviceRpc,
     from: (name: string) => table(name),
     storage: {
-      from: () => ({
+      from: (bucket: string) => ({
         createSignedUrl: async () => ({ data: null }),
         // ENG-691: `ai_videos` objects come back signed; a path named `missing` cannot be signed.
-        createSignedUrls: async (paths: string[]) => ({
-          data: paths.map((path) => (path.includes('missing') ? { path, signedUrl: null, error: 'not found' } : { path, signedUrl: `https://signed/${path}?token=t`, error: null })),
-          error: null,
-        }),
+        // ENG-588: `A47` / `hero-images` come back as real-shaped `/object/sign/` links.
+        createSignedUrls: async (paths: string[]) => {
+          signedBuckets.push(bucket)
+          return {
+            data: paths.map((path) => (path.includes('missing')
+              ? { path, signedUrl: null, error: 'not found' }
+              : { path, signedUrl: bucket === 'ai_videos' ? `https://signed/${path}?token=t` : `https://proj.supabase.co/storage/v1/object/sign/${bucket}/${path}?token=t`, error: null })),
+            error: null,
+          }
+        },
       }),
     },
   }),
@@ -128,6 +138,7 @@ async function payload(): Promise<Record<string, never>> {
 
 beforeEach(() => {
   row = baseRow()
+  sourceCarousel = null
   absentColumns = []
   selects = []
   vi.restoreAllMocks()
@@ -446,5 +457,76 @@ describe('ENG-1214 — the publish composer opens with the caption a video carou
   it('an ordinary carousel still opens with its own caption', async () => {
     row = baseRow({ content: 'CAROUSEL_FORMAT', carousel_copy: { caption: 'Gold is up.', slides: [{ content: { headline: 'Gold' } }] } })
     expect((await payload()).defaultText).toBe('Gold is up.')
+  })
+})
+
+describe('ENG-588 (1a) — Mission Control pictures go out as signed links', () => {
+  const OBJ = 'https://proj.supabase.co/storage/v1/object'
+  const slide = `${OBJ}/public/A47/CarouselVariants/run-1/v-1/slide-1.png`
+  const hero = `${OBJ}/public/hero-images/run-1/hero-v1.png`
+  const signedSlide = `${OBJ}/sign/A47/CarouselVariants/run-1/v-1/slide-1.png?token=t`
+  const signedHero = `${OBJ}/sign/hero-images/run-1/hero-v1.png?token=t`
+
+  beforeEach(() => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://proj.supabase.co')
+    signedBuckets.length = 0
+  })
+  afterEach(() => vi.unstubAllEnvs())
+
+  it('signs slides, the render variant, carousel copy, the hero and body images; no public A47 / hero link is left', async () => {
+    const storedBody = `Lead.\n\n![](${hero})\n\nMore.`
+    row = baseRow({
+      generated_image_urls: [slide],
+      hero_image: { status: 'completed', image_url: hero, storage_path: 'run-1/hero-v1.png' },
+      carousel_copy: { caption: 'Gold is up.', slides: [{ content: { headline: 'Gold' }, image_urls: [slide] }] },
+      content: { content: { title: 'T', body: storedBody } },
+    })
+    const body = await payload()
+    expect(JSON.stringify(body)).not.toMatch(/\/object\/public\/(A47|hero-images)\//)
+    expect(body.generatedImageUrls).toEqual([signedSlide])
+    expect((body.renderVariants as Array<{ imageUrls: string[] }>)[0].imageUrls).toEqual([signedSlide])
+    expect((body.carouselCopy as { slides: Array<{ image_urls: string[] }> }).slides[0].image_urls).toEqual([signedSlide])
+    expect((body.heroImage as { image_url: string }).image_url).toBe(signedHero)
+    expect((body.content as { content: { body: string } }).content.body).toBe(`Lead.\n\n![](${signedHero})\n\nMore.`)
+    // One call per bucket for the whole response; the stored row is untouched.
+    expect([...signedBuckets].sort()).toEqual(['A47', 'hero-images'])
+    expect(row.generated_image_urls).toEqual([slide])
+    expect((row.content as { content: { body: string } }).content.body).toBe(storedBody)
+  })
+
+  it("never signs free text or another run's picture (no signing oracle once the buckets are private)", async () => {
+    const foreign = `${OBJ}/public/A47/CarouselVariants/run-9/v-1/slide-1.png`
+    const foreignHero = `${OBJ}/public/hero-images/run-9/hero-v1.png`
+    row = baseRow({
+      rejection_reason: `Use ${slide} instead`,
+      generated_image_urls: [foreign],
+      content: { content: { title: 'T', body: `![](${foreignHero})\n\n![](${hero})` } },
+      carousel_copy: { caption: `Gold ${slide}`, slides: [{ content: { headline: 'Gold' } }] },
+    })
+    const body = await payload()
+    expect(body.rejectionReason).toBe(`Use ${slide} instead`)
+    expect(body.generatedImageUrls).toEqual([foreign])
+    expect((body.content as { content: { body: string } }).content.body).toBe(`![](${foreignHero})\n\n![](${signedHero})`)
+    expect((body.carouselCopy as { caption: string }).caption).toBe(`Gold ${slide}`)
+    expect(body.defaultText).not.toContain('token=')
+  })
+
+  it("signs a video carousel's slides from its source carousel's run", async () => {
+    const sourceSlide = `${OBJ}/public/A47/CarouselVariants/run-1/v-1/slide-2.png`
+    sourceCarousel = { id: 'car-1', run_id: 'run-1' }
+    row = baseRow({
+      run_id: 'run-vc',
+      content: { kind: 'video_carousel', modality: 'video', video_carousel_of: 'car-1' },
+      generated_image_urls: [sourceSlide],
+      runs: { publisher_id: 'u1', format_specs: { spec_name: 'Video', format: 'video' }, news: { title: 'N', summary: '' } },
+    })
+    expect((await payload()).generatedImageUrls).toEqual([`${OBJ}/sign/A47/CarouselVariants/run-1/v-1/slide-2.png?token=t`])
+  })
+
+  it('keeps the stored link when a picture cannot be signed (fail-open while the buckets are public)', async () => {
+    const missing = `${OBJ}/public/A47/CarouselVariants/run-1/v-1/missing.png`
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    row = baseRow({ generated_image_urls: [missing] })
+    expect((await payload()).generatedImageUrls).toEqual([missing])
   })
 })

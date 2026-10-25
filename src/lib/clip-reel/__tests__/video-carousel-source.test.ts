@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest'
 
-import { staleVideoCarouselReason, videoCarouselSourceWaiting } from '../video-carousel-source'
+import { staleVideoCarouselReason, videoCarouselOf, videoCarouselSourceRunIds, videoCarouselSourceWaiting } from '../video-carousel-source'
 
 function service(row: Record<string, unknown> | null, error: { message: string } | null = null) {
   const chain: Record<string, unknown> = {}
@@ -49,5 +49,43 @@ describe('ENG-1215 — before its approval, a carousel still waiting for review 
     expect(await videoCarouselSourceWaiting(service({ review_status: 'pending_review' }), piece)).toBe(true)
     expect(await videoCarouselSourceWaiting(service({ review_status: 'approved' }), piece)).toBe(false)
     expect(await videoCarouselSourceWaiting(service(null), { content: {} })).toBe(false)
+  })
+})
+
+describe('ENG-588 — videoCarouselSourceRunIds', () => {
+  const CAR = '33333333-3333-3333-3333-333333333333'
+  function recording(rows: Array<{ run_id: unknown }> | null, error: { message: string } | null = null) {
+    const calls: Array<[string, ...unknown[]]> = []
+    const chain: Record<string, unknown> = {}
+    chain.select = (...a: unknown[]) => { calls.push(['select', ...a]); return chain }
+    chain.in = (...a: unknown[]) => { calls.push(['in', ...a]); return chain }
+    chain.eq = (...a: unknown[]) => { calls.push(['eq', ...a]); return Promise.resolve({ data: rows, error }) }
+    return { client: { from: (table: string) => { calls.push(['from', table]); return chain } } as never, calls }
+  }
+
+  it('reads the carousels behind the pieces, in this workspace only', async () => {
+    const { client, calls } = recording([{ run_id: 'run-src' }])
+    expect(await videoCarouselSourceRunIds(client, 'ws-1', [CAR, CAR, null, 'not-a-uuid'])).toEqual(['run-src'])
+    expect(calls).toContainEqual(['from', 'content_outputs'])
+    expect(calls).toContainEqual(['in', 'id', [CAR]])
+    expect(calls).toContainEqual(['eq', 'client_workspace_id', 'ws-1'])
+  })
+
+  it('no video carousels: no read', async () => {
+    const { client, calls } = recording([])
+    expect(await videoCarouselSourceRunIds(client, 'ws-1', [null, undefined])).toEqual([])
+    expect(calls).toHaveLength(0)
+  })
+
+  it('a failed read gives none', async () => {
+    expect(await videoCarouselSourceRunIds(recording(null, { message: 'boom' }).client, 'ws-1', [CAR])).toEqual([])
+    const throwing = { from: () => { throw new Error('down') } } as never
+    expect(await videoCarouselSourceRunIds(throwing, 'ws-1', [CAR])).toEqual([])
+  })
+
+  it('videoCarouselOf reads only a uuid', () => {
+    expect(videoCarouselOf({ video_carousel_of: CAR })).toBe(CAR)
+    expect(videoCarouselOf({ video_carousel_of: 'car-1' })).toBeNull()
+    expect(videoCarouselOf(null)).toBeNull()
   })
 })

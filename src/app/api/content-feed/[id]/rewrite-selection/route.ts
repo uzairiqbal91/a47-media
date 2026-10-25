@@ -4,6 +4,7 @@ import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/worksp
 import { callOpenRouter } from '@/lib/ai'
 import { factDiff } from '@/lib/content/fact-diff'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
+import { durableDisplayLinks } from '@/lib/storage/sign-display-links'
 
 export const maxDuration = 60
 
@@ -98,7 +99,9 @@ export async function POST(
   }
 
   const payload = await req.json().catch(() => ({}))
-  const selectionText = payload?.selectionText
+  // ENG-588 — a selected picture's signed link goes back to its stored public pointer, so no token
+  // reaches the model or the figure check (a token's digits would read as invented numbers).
+  const selectionText = typeof payload?.selectionText === 'string' ? durableDisplayLinks(payload.selectionText as string) : payload?.selectionText
   const instruction = payload?.instruction
   if (typeof selectionText !== 'string' || !selectionText.trim()) {
     return NextResponse.json({ error: 'selectionText must be a non-empty string' }, { status: 400 })

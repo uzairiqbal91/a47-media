@@ -13,6 +13,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { CarouselRenderInput, CarouselRenderSlide } from '@/lib/content/carousel-render-contract'
 
+const serviceStorage = vi.hoisted(() => ({ download: vi.fn(), from: vi.fn() }))
+vi.mock('@/lib/supabase/service', () => ({ createServiceClient: async () => ({ storage: { from: serviceStorage.from } }) }))
+
 const mocks = vi.hoisted(() => ({
   repeats: vi.fn(async (..._args: unknown[]): Promise<{ status: 'checked'; repeats: Array<{ positions: number[]; subject?: string }>; unrelated: Array<{ position: number; picture?: string }>; pictures: Array<{ position: number; shows: string }> } | { status: 'unavailable'; reason: string }> => ({ status: 'checked', repeats: [], unrelated: [], pictures: [] })),
   describe: vi.fn(async (..._args: unknown[]) => ({ summary: '', palette: [] as string[], typography: '', composition: '', treatment: '', excludedSubjects: [] as string[] })),
@@ -2091,6 +2094,31 @@ describe('ENG-917 — "no illustrations" slides with no photo: unattended artwor
     expect(completed.renderMetadata.deck_anchor).toMatchObject({ enabled: true, used: true, anchored_slides: 1, kept_cover: { variant_id: SOURCE_VARIANT } })
     expect(completed.qaSnapshot.safeSummary).toContain('No real photo passed for slide 2; painted as artwork in the set\'s style, as the operator chose.')
     expect(completed.qaSnapshot.safeSummary).not.toContain('text-only')
+  })
+
+  it('ENG-588 — the source deck\'s stored anchor in A47 is read with the service client, never by its public link', async () => {
+    const supabase = 'https://proj.supabase.co'
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', supabase)
+    try {
+      setup({ second: 'artwork', secondCodes: ['no_real_photo_artwork_chosen'] })
+      const storage = repaintClient({ id: SOURCE_VARIANT, image_urls: SOURCE_URLS, render_metadata: { width: 1080, height: 1440, slides: sourceRecords, deck_anchor: { enabled: true, used: true } } })
+      storage.storageApi.getPublicUrl.mockImplementation((path: string) => ({ data: { publicUrl: `${supabase}/storage/v1/object/public/A47/${path}` } }))
+      serviceStorage.from.mockImplementation(() => ({ download: serviceStorage.download }))
+      serviceStorage.download.mockResolvedValue({ data: new Blob([new Uint8Array(PHOTO)], { type: 'image/png' }), error: null })
+      mocks.download.mockClear()
+      await renderAiReferenceCarouselForRun({
+        runId: 'run-w', serviceClient: storage.client, expectedWorkspaceId: 'workspace-w', referenceMode: 'raw', deckAnchor: true,
+        repaint: { sourceVariantId: SOURCE_VARIANT, positions: [2], artwork: true },
+      })
+      const anchorPath = `CarouselVariants/run-w/${SOURCE_VARIANT}/references/deck-anchor.png`
+      expect(serviceStorage.from).toHaveBeenCalledWith('A47')
+      expect(serviceStorage.download).toHaveBeenCalledWith(anchorPath, undefined, { signal: expect.any(AbortSignal) })
+      expect(mocks.download.mock.calls.some(([url]) => String(url).endsWith('/references/deck-anchor.png'))).toBe(false)
+      // The anchor was there, so it anchors the repainted slide (its stored pointer, never a signed link).
+      for (const call of mocks.generate.mock.calls) expect(optionsOf(call).referenceImageUrls).toContain(`${supabase}/storage/v1/object/public/A47/${anchorPath}`)
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 
   it('ENG-976 — slides ADDED: the deck with them in is rendered from the given copy; kept slides keep their images at their new places, only the new one is painted', async () => {

@@ -39,12 +39,16 @@ vi.mock('@/lib/content/carousel-render-variants', () => ({
   updateCarouselRenderVariantMetadataIf: mocks.updateMetadataIf,
 }))
 vi.mock('@/workflows/seedream-canva-slide', () => ({ seedreamCanvaSlideWorkflow: vi.fn() }))
+vi.mock('@/lib/storage/sign-display-links', () => ({
+  signDisplayLinks: vi.fn(async (_client: unknown, value: unknown) => value),
+}))
 vi.mock('@/lib/content/run-seedream-canva-slide', () => ({
   startSeedreamCanvaSlide: vi.fn(async () => true),
   continueSeedreamCanvaSlide: vi.fn(async () => true),
 }))
 
 import { continueSeedreamCanvaSlide, startSeedreamCanvaSlide } from '@/lib/content/run-seedream-canva-slide'
+import { signDisplayLinks } from '@/lib/storage/sign-display-links'
 import { GET, POST } from './route'
 
 const params = Promise.resolve({ id: 'output-1', variantId: '11111111-1111-4111-8111-111111111111' })
@@ -71,6 +75,21 @@ describe('Seedream Canva slide route', () => {
       mocks.variant = { ...mocks.variant, renderMetadata: { ...(mocks.variant.renderMetadata as object), ...patch } }
       return { applied: true, variant: mocks.variant }
     })
+  })
+
+  it('ENG-588: serves the slide pictures signed for this carousel\'s run, and stores the stored links', async () => {
+    mocks.variant.renderMetadata = { seedream_canva: { version: 1, slides: [slide({ status: 'fix_review', copyrightFlags: [flag], pendingFix: fix })] } }
+    vi.mocked(signDisplayLinks).mockImplementationOnce(async (_client, value) =>
+      JSON.parse(JSON.stringify(value).replaceAll('https://assets.example/', 'https://signed.example/')))
+    const response = await GET(new NextRequest('http://localhost/api/seedream-canva'), { params })
+    const [served] = (await response.json()).slides
+    expect(served).toMatchObject({ sourceImageUrl: 'https://signed.example/slide-1.png', pendingFix: { imageUrl: 'https://signed.example/fixed.png' } })
+    expect(signDisplayLinks).toHaveBeenCalledWith(expect.anything(), expect.any(Array), { runIds: ['run-1'] })
+
+    // An action stores the stored links, never the signed ones it just served.
+    await post({ action: 'approve_fix', positions: [1] })
+    const stored = (mocks.variant.renderMetadata as { seedream_canva: { slides: Array<Record<string, unknown>> } }).seedream_canva.slides[0]
+    expect(JSON.stringify(stored)).not.toContain('signed.example')
   })
 
   it('lists no slides before anything was prepared', async () => {

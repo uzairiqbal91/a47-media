@@ -28,11 +28,14 @@ import { insertChatReel } from '@/lib/clip-reel/chat-reel-store'
 import { dispatchStyledVideo } from '@/lib/clip-reel/reel-dispatch'
 import { STYLED_MOMENT_SLIDES, heldVideoPages, type StyledRequest } from '@/lib/clip-reel/styled-request'
 import { isStyledVideoContent } from '@/lib/content/agent-media-kinds'
+import { classifyReelSourceUrl } from '@/lib/ingest/social-post-media'
+import { isYouTubeShortUrl, youtubeVideoId } from '@/lib/ingest/youtube-clips'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { styledVideoCents } from '@/lib/usage/prices'
 import { chargeAgentTool, refundWorkspaceCharge } from '@/lib/usage/workspace-billing'
 
 import { readAcceptedVideoCarousel, type AcceptedVideoCarousel } from './morning-slideshow-state'
+import { ownPieceAlreadyOut } from './scheduled-slot'
 import { REOPENABLE_TODAY, isAnswerable } from './outlet-trust'
 import { recordEvent, transitionItemExecution } from './plan-store'
 import { HELD_REASONS } from './types'
@@ -66,9 +69,49 @@ export function reelCarouselRequestId(itemId: string): string {
   return dedupeUuidFromIdempotencyKey(`morning-reel-carousel:${itemId}`)
 }
 
+/** Whom a reel carousel's slides credit, when it is not whoever posted the clip they are cut from. */
+export interface ReelCarouselSource {
+  url: string
+  account: string
+  credit: { postUrl: string; account: string; platform: string } | null
+}
+
+/**
+ * ENG-1665 — the post a reel story's video carousel is cut from. The morning hunt may have found a
+ * CLEAN copy of the chosen clip (ENG-1617: no other outlet's logo, memes or burned-in captions) and the
+ * reel uses it, credited to the original creator (prod, 25 Oct: the reel used @eusimonahapciuc's clean
+ * Instagram copy; the video carousel was cut from @lovindubai's repost). The carousel does the same.
+ * A clean copy on YouTube is passed as its Short link, which the maker fetches whole (the downloader
+ * reads only the video id); a clean copy the maker cannot cut from at all is null: the repost is
+ * never used in its place, so no carousel is offered or made. PURE.
+ */
+export function reelCarouselSource(offer: { post_url: string; account?: string | null }, analysis: unknown): ReelCarouselSource | null {
+  const a = (analysis && typeof analysis === 'object' ? analysis : {}) as { clean_copy?: unknown; credit?: unknown }
+  const clean = (a.clean_copy && typeof a.clean_copy === 'object' ? a.clean_copy : {}) as { post_url?: unknown; account?: unknown }
+  const credit = (a.credit && typeof a.credit === 'object' ? a.credit : {}) as { post_url?: unknown; account?: unknown; platform?: unknown }
+  if (typeof clean.post_url !== 'string' || !clean.post_url) return { url: offer.post_url, account: offer.account ?? '', credit: null }
+  const account = typeof clean.account === 'string' ? clean.account : ''
+  // The platform the LINK names (a stored copy may carry none: prod candidate 17b1ef1b, 23 Oct).
+  const target = classifyReelSourceUrl(clean.post_url)
+  if (!target.ok) return null
+  let url = target.url
+  if (target.platform === 'youtube') {
+    const id = youtubeVideoId(target.url)
+    // The maker names a Short's channel itself only from its link; a rewritten one keeps the copy's account.
+    if (!id || !account) return null
+    url = isYouTubeShortUrl(target.url) ? target.url : `https://www.youtube.com/shorts/${id}`
+  } else if (!REEL_CAROUSEL_PLATFORMS.has(target.platform)) {
+    return null
+  }
+  const credited = typeof credit.post_url === 'string' && credit.post_url && typeof credit.account === 'string' && credit.account && typeof credit.platform === 'string'
+    ? { postUrl: credit.post_url, account: credit.account, platform: credit.platform }
+    : null
+  return { url, account, credit: credited }
+}
+
 /** The offers for the hunt's chosen reels: one per reel whose clip is long enough, on a platform the maker cuts. PURE. */
 export function reelCarouselOffers(
-  chosen: ReadonlyArray<{ id: string; account: string; post_url: string; platform: string; source_seconds?: number | null; duration_seconds?: number | null }>,
+  chosen: ReadonlyArray<{ id: string; account: string; post_url: string; platform: string; source_seconds?: number | null; duration_seconds?: number | null; analysis?: unknown }>,
   itemByCandidate: ReadonlyMap<string, string>,
   enabled: boolean = styledVideoEnabled(),
 ): ReelCarouselOffer[] {
@@ -76,7 +119,8 @@ export function reelCarouselOffers(
   return chosen.flatMap((c) => {
     const itemId = itemByCandidate.get(c.id)
     const slides = reelCarouselSlides(c.source_seconds ?? c.duration_seconds)
-    return itemId && slides && REEL_CAROUSEL_PLATFORMS.has(c.platform)
+    // ENG-1665 — a clean copy the maker cannot cut from: no offer (the repost is never used in its place).
+    return itemId && slides && REEL_CAROUSEL_PLATFORMS.has(c.platform) && reelCarouselSource(c, c.analysis)
       ? [{ item_id: itemId, candidate_id: c.id, account: c.account, post_url: c.post_url, slides }]
       : []
   })
@@ -118,7 +162,7 @@ export async function startReelVideoCarousel(
   service: SupabaseClient,
   input: {
     workspaceId: string
-    item: { id: string; headline?: string | null; execution_status?: string | null; material: unknown }
+    item: { id: string; headline?: string | null; execution_status?: string | null; material: unknown; content_output_id?: string | null }
     actorUserId: string
     offer: Pick<ReelCarouselOffer, 'candidate_id' | 'post_url' | 'account' | 'slides'>
   },
@@ -131,6 +175,26 @@ export async function startReelVideoCarousel(
   }
   const already = readAcceptedVideoCarousel(item.material)
   if (already?.started_at) return { ok: true, started: false, note: 'Already chosen. Its plan is in your library.' }
+
+  // ENG-1666 — the story's own reel is already out (or going out) on Instagram, by hand or otherwise:
+  // its video carousel could never take the slot, so it is refused before any claim or charge. A
+  // read that fails refuses too.
+  if (item.content_output_id) {
+    const out = await ownPieceAlreadyOut(service, item.content_output_id)
+    if (out === null) return { ok: false, status: 503, error: 'Could not check whether this reel has already posted. Try again.' }
+    if (out) return { ok: false, status: 409, error: 'This reel has already posted on Instagram (or is posting now), so it can no longer become a video carousel.' }
+  }
+
+  // ENG-1665 — the clean copy the morning found, read from the candidate the hunt offered (this workspace's).
+  const { data: candidateRow, error: candidateError } = await service
+    .from('editorial_video_candidates')
+    .select('analysis')
+    .eq('id', offer.candidate_id)
+    .eq('client_workspace_id', workspaceId)
+    .maybeSingle()
+  if (candidateError) return { ok: false, status: 503, error: 'The clip could not be read. Try again.' }
+  const source = reelCarouselSource(offer, (candidateRow as { analysis?: unknown } | null)?.analysis)
+  if (!source) return { ok: false, status: 409, error: 'The clean copy of this clip cannot be cut into a video carousel, so this story stays a reel.' }
 
   const reelId = reelCarouselRequestId(item.id)
   const slides = Math.max(STYLED_MOMENT_SLIDES.min, Math.min(STYLED_MOMENT_SLIDES.max, Math.floor(offer.slides)))
@@ -174,8 +238,8 @@ export async function startReelVideoCarousel(
       version: 1,
       format: 'carousel',
       stories: [],
-      pastedUrls: [offer.post_url],
-      moments: { url: offer.post_url, slides, subtitles: [] },
+      pastedUrls: [source.url],
+      moments: { url: source.url, slides, subtitles: [], ...(source.account ? { account: source.account } : {}), ...(source.credit ? { credit: source.credit } : {}) },
       subtitles: true,
       styleName: null,
       hold: { videoPages, cents },
@@ -188,11 +252,11 @@ export async function startReelVideoCarousel(
         workspaceId,
         requestedBy: actorUserId,
         conversationId: null,
-        sourcePostUrl: offer.post_url,
+        sourcePostUrl: source.url,
         platform: 'x',
         account: '',
         // `morningItemId` is how the finished video finds the slot it takes (server-written, here only).
-        chatRequest: { story: item.headline ?? null, postUrl: offer.post_url, style: null, morningItemId: item.id },
+        chatRequest: { story: item.headline ?? null, postUrl: source.url, style: null, morningItemId: item.id },
         chatCharge: metered.charge,
         chatStage: 'planning',
         styled: request as unknown as Record<string, unknown>,

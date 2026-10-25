@@ -1,5 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
+import { downloadStoredImageAsBase64 } from '@/lib/storage/stored-picture-fetch'
 import { readVariantCanvas } from '@/lib/content/variant-canvas'
 import { loadHtmlCarouselContext } from './render-html-carousel'
 import {
@@ -99,6 +99,8 @@ async function uploadDerivedImage(params: {
     upsert: true,
   })
   if (error) throw new Error(`editable asset upload failed: ${error.message}`)
+  // ENG-588 — the durable pointer the reconstruction stores (never a signed link). No screen shows
+  // it; its one reader, the PPTX/Canva export, reads the object with the service client.
   return params.client.storage.from('A47').getPublicUrl(path).data.publicUrl
 }
 
@@ -132,7 +134,8 @@ export async function reconstructEditableCarouselSlide(params: {
   const { variant, context, slide } = params
 const sourceImageUrl = params.sourceImageUrl ?? variant.imageUrls[slide.position - 1]
 try {
-  const downloaded = await downloadImageAsBase64(sourceImageUrl)
+  // ENG-588 — the generated slide (`A47`) is read with the service client, not its public link.
+  const downloaded = await downloadStoredImageAsBase64(sourceImageUrl)
   if (!downloaded) throw new Error('Generated slide could not be downloaded')
   const source = Buffer.from(downloaded.base64, 'base64')
   const analysis = await analyseReferenceSlide({

@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import { AlertCircle, FileDown, Loader2 } from 'lucide-react'
 import { articleDocxFilename, buildArticleDocx, DOCX_MIME_TYPE } from '@/lib/export/docx'
+import { durableDisplayLinks } from '@/lib/storage/durable-display-links'
 
 /**
  * Per-article "Download as .docx" (ENG-31, R5/R6). Builds the Word document client-side (the
@@ -38,7 +39,13 @@ export function DownloadDocxButton({
     if (state === 'working' || waitingReason) return
     setState('working')
     try {
-      const blob = await buildArticleDocx(markdown, title, { heroImageUrl })
+      // ENG-588 — pictures are fetched from their stored links, not the screen's hour-long signed
+      // ones (a panel left open past the hour would otherwise export without them). The builder
+      // fetches each stored link through `/api/media/download`, which redirects to a short-lived
+      // signed link after its access check, so this keeps working when the buckets go private (step 2).
+      const blob = await buildArticleDocx(durableDisplayLinks(markdown), title, {
+        heroImageUrl: heroImageUrl ? durableDisplayLinks(heroImageUrl) : heroImageUrl,
+      })
       const file = new Blob([blob], { type: DOCX_MIME_TYPE })
       const url = URL.createObjectURL(file)
       const link = document.createElement('a')

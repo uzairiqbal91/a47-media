@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import { Check, Copy, AlertCircle } from 'lucide-react'
 import { marked } from 'marked'
+import { durableDisplayLinks } from '@/lib/storage/durable-display-links'
 
 /**
  * Per-article Copy (ENG-31, R4/R6): places the article on the clipboard as formatted rich text
@@ -17,18 +18,21 @@ export function CopyArticleButton({ markdown, className = '' }: { markdown: stri
   const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle')
 
   async function handleCopy() {
+    // ENG-588 — the screen shows hour-long signed picture links; a paste (a CMS, a doc) gets the
+    // stored ones, which do not expire with the session.
+    const text = durableDisplayLinks(markdown)
     try {
       if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
         // Synchronous generation inside the click handler (marked is sync), and Promise-valued
         // flavors — both preserve the user-activation the async clipboard write needs.
-        const html = marked.parse(markdown, { async: false, gfm: true })
+        const html = marked.parse(text, { async: false, gfm: true })
         const item = new ClipboardItem({
           'text/html': Promise.resolve(new Blob([html], { type: 'text/html' })),
-          'text/plain': Promise.resolve(new Blob([markdown], { type: 'text/plain' })),
+          'text/plain': Promise.resolve(new Blob([text], { type: 'text/plain' })),
         })
         await navigator.clipboard.write([item])
       } else {
-        await navigator.clipboard.writeText(markdown)
+        await navigator.clipboard.writeText(text)
       }
       setState('copied')
       setTimeout(() => setState('idle'), 2000)

@@ -205,6 +205,8 @@ export const styledMadePageSchema = z.object({
   warnings: z.array(z.string()).default([]),
   /** ENG-1625 — the line of context went on this page (under the headline, where the style had room). */
   contextShown: z.boolean().optional(),
+  /** ENG-1664 — words shortened to fit the style's space: the page shows (and the piece says) these. */
+  words: z.object({ headline: z.string().optional(), body: z.string().optional() }).optional(),
 })
 export type StyledMadePage = z.infer<typeof styledMadePageSchema>
 
@@ -259,6 +261,13 @@ export const styledRequestSchema = z.object({
   moments: z.object({
     url: z.string(),
     slides: z.number().int().min(STYLED_MOMENT_SLIDES.min).max(STYLED_MOMENT_SLIDES.max),
+    /** ENG-1665 — who posted `url`, when the link does not name them (an Instagram `/p/` post). */
+    account: z.string().optional(),
+    /**
+     * ENG-1665 — the creator the slides credit when it is not whoever posted `url`: a morning clip's
+     * clean copy credits its ORIGINAL creator, as the morning reel does (ENG-1617).
+     */
+    credit: z.object({ postUrl: z.string(), account: z.string(), platform: z.string() }).optional(),
     /** The post's own words, when it could be read (X, Threads): context for the storyboard. */
     postText: z.string().optional(),
     /** The whole video, watched and kept: every slide's clip is this file with its own window. */

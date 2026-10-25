@@ -46,6 +46,25 @@ afterEach(() => {
 })
 
 describe('CopyArticleButton (U2)', () => {
+  it('ENG-588: puts the stored picture links on the clipboard, never an hour-long signed one', async () => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://proj.supabase.co')
+    vi.stubGlobal('ClipboardItem', MockClipboardItem)
+    const { write, written } = stubClipboard()
+    const stored = 'https://proj.supabase.co/storage/v1/object/public/hero-images/run-1/body-0.png'
+    const signed = 'https://proj.supabase.co/storage/v1/object/sign/hero-images/run-1/body-0.png?token=eyJ.abc.def'
+
+    render(<CopyArticleButton markdown={`## Heading\n\n![](${signed})`} />)
+    fireEvent.click(screen.getByRole('button', { name: /copy/i }))
+
+    await waitFor(() => expect(write).toHaveBeenCalledTimes(1))
+    const item = written[0]![0] as MockClipboardItem
+    expect(await blobText(item.data['text/plain'])).toBe(`## Heading\n\n![](${stored})`)
+    const html = await blobText(item.data['text/html'])
+    expect(html).toContain(stored)
+    expect(html).not.toContain('token=')
+    vi.unstubAllEnvs()
+  })
+
   it('writes a ClipboardItem carrying text/html and text/plain; plain equals the source markdown', async () => {
     vi.stubGlobal('ClipboardItem', MockClipboardItem)
     const { write, writeText, written } = stubClipboard()

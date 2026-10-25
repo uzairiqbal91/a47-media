@@ -15,6 +15,7 @@ import { startAcceptedSlideshowAfterResponse } from '@/lib/editorial/morning-sli
 import { approveCarouselWithVideo, carouselApprovedWithVideo, type CarouselWithVideo } from '@/lib/clip-reel/video-carousel-approval'
 import { startClientFeedbackTurn } from '@/lib/content/client-feedback'
 import { cleanApprovalNote } from '@/lib/learning/approval-notes'
+import { durableDisplayLinks } from '@/lib/storage/durable-display-links'
 import { recordVersionRejection } from '@/lib/content/content-log'
 
 type RouteParams = { params: Promise<{ id: string }> }
@@ -36,7 +37,8 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
   } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
-  const body = await req.json()
+  // ENG-588 — the panel shows signed picture links; a note quoting one is saved with the stored pointer.
+  const body = durableDisplayLinks(await req.json())
   const { action, rejection_reason } = body
   // ENG-1504 — an optional "what worked" note on an approval; ignored on a rejection.
   const approvalNote = action === 'approve' ? cleanApprovalNote(body.approval_note) : null

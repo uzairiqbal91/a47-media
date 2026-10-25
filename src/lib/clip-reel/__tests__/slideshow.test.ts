@@ -22,6 +22,8 @@ vi.mock('../prepare-reel', () => ({ recordComposeCost: m.cost }))
 const kitDraw = vi.hoisted(() => ({ page: vi.fn(async (..._a: unknown[]) => ({ png: Buffer.from('page'), mediaBox: { x: 0, y: 600, width: 1080, height: 700 }, stillBox: null, textBoxes: [], warnings: [] })), still: vi.fn(async (..._a: unknown[]) => Buffer.from('jpeg')) }))
 vi.mock('../render-kit-page', () => ({ renderKitPage: kitDraw.page }))
 vi.mock('../compose-kit-page', async (orig) => ({ ...(await orig<typeof import('../compose-kit-page')>()), composeKitStill: kitDraw.still }))
+const storage = vi.hoisted(() => ({ download: vi.fn(), from: vi.fn() }))
+vi.mock('@/lib/supabase/service', () => ({ createServiceClient: async () => ({ storage: { from: storage.from } }) }))
 // The SSRF check resolves the host; these photos come from the stubbed fetch.
 vi.mock('@/lib/net/safe-fetch', () => ({ safeFetch: (url: string, init: RequestInit) => fetch(url, init) }))
 
@@ -167,6 +169,31 @@ describe('makeSlideshowFromCarousel', () => {
     expect(m.render).not.toHaveBeenCalled()
     await makeSlideshowFromCarousel(service(), { workspaceId: 'ws-1', carouselId: 'car-1', ownerUserId: 'owner-1' }, { render: m.render as never })
     expect(m.render).toHaveBeenCalledTimes(1)
+  })
+
+  it('ENG-588 — photos stored in A47 / hero-images are read with the service client, never fetched by their public link', async () => {
+    const supabase = 'https://proj.supabase.co'
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', supabase)
+    try {
+      const photo = await sharp({ create: { width: 64, height: 64, channels: 3, background: '#808080' } }).composite([{ input: await sharp({ create: { width: 32, height: 32, channels: 3, background: '#000' } }).png().toBuffer(), left: 0, top: 0 }]).jpeg().toBuffer()
+      storage.from.mockImplementation(() => ({ download: storage.download }))
+      storage.download.mockResolvedValue({ data: new Blob([new Uint8Array(photo)], { type: 'image/jpeg' }), error: null })
+      const fetchSpy = vi.fn(async () => new Response(new Uint8Array(photo)))
+      vi.stubGlobal('fetch', fetchSpy)
+      m.row = { ...m.row!, carousel_copy: { slides: [1, 2, 3].map((position) => ({
+        position,
+        content: { headline: `Slide ${position}` },
+        kept_photo_url: position === 3
+          ? `${supabase}/storage/v1/object/public/hero-images/run-1/hero.jpg`
+          : `${supabase}/storage/v1/object/public/A47/CarouselVariants/run-1/v-1/kept-${position}.jpg`,
+      })) } }
+      const out = await makeSlideshowFromCarousel(service(), { workspaceId: 'ws-1', carouselId: 'car-1', ownerUserId: 'owner-1' }, { render: m.render as never })
+      expect(out.ok).toBe(true)
+      expect(storage.from.mock.calls.map((call) => call[0]).sort()).toEqual(['A47', 'A47', 'hero-images'])
+      expect(fetchSpy).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 
   it('only an approved (or posted) carousel', async () => {

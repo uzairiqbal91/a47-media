@@ -56,6 +56,7 @@ import {
   type FormatIntent,
 } from '@/lib/content/format-intent'
 import { isArticleLength } from '@/lib/content/article-length'
+import { isUuid } from '@/lib/content/feed-image-status'
 import { queueCarouselSeedreamImageEdit } from '@/lib/ai/seedream-image-edit-jobs'
 import {
   describeSeedreamLayerJobStatus,
@@ -2978,6 +2979,13 @@ async function executeListContentFeed(
   const statusFilter = String(args.status || 'all')
   const formatFilter = String(args.format || 'all')
   const limit = Math.min(Math.max(Number(args.limit) || 10, 1), 10)
+  const hasConversation = typeof conversationId === 'string' && isUuid(conversationId)
+  // ENG-1658 — this chat's own pieces, however old: the newest ten of the workspace left an older
+  // chat's pieces out, and the agent asked the operator for an id it could have found by name.
+  const thisChatOnly = args.this_chat_only === true
+  if (thisChatOnly && !hasConversation) {
+    return { success: true, data: { items: [], count: 0, note: 'This turn has no conversation, so there are no pieces from this chat to list.' } }
+  }
 
   let query = scoped.client
     .from('content_outputs')
@@ -2985,10 +2993,14 @@ async function executeListContentFeed(
     // every slide, and ten of those would be read for one string each.
     // ENG-1223 — and a made video's caption fields out of `content`, so the caption shown is the one
     // the Post dialog opens with (a video carousel's carries its "🎥 @creator" credit).
-    .select('id, review_status, created_at, sources, caption:carousel_copy->>caption, content_kind:content->>kind, content_text:content->>text, content_headline:content->>headline, slideshow_of:content->>slideshow_of, runs(publisher_id, conversation_id, format_specs(spec_name), news(title, summary))')
+    .select(`id, review_status, created_at, sources, caption:carousel_copy->>caption, content_kind:content->>kind, content_text:content->>text, content_headline:content->>headline, slideshow_of:content->>slideshow_of, ${thisChatOnly ? 'runs!inner' : 'runs'}(publisher_id, conversation_id, format_specs(spec_name), news(title, summary))`)
     .eq('client_workspace_id', scoped.workspaceId)
     .eq('is_current', true)
     .order('created_at', { ascending: false })
+
+  if (thisChatOnly) {
+    query = query.eq('runs.conversation_id', conversationId as string)
+  }
 
   if (statusFilter && statusFilter !== 'all') {
     query = query.eq('review_status', statusFilter)
@@ -3018,7 +3030,7 @@ async function executeListContentFeed(
 
     return {
       id: item.id,
-      title: newsObj?.title ?? 'Untitled',
+      title: newsObj?.title ?? (typeof item.content_headline === 'string' && item.content_headline.trim() ? item.content_headline : 'Untitled'),
       summary: ((newsObj?.summary as string) ?? '').slice(0, 100),
       format: specName ?? 'unknown',
       status: item.review_status,
@@ -3038,9 +3050,28 @@ async function executeListContentFeed(
     }
   }).filter(Boolean)
 
+  // ENG-1658 — rows sharing a title (a carousel and its re-made version) are marked, so the agent asks
+  // which one the operator means instead of picking one.
+  const titleCounts = new Map<string, number>()
+  for (const row of formatted) {
+    const key = String((row as { title?: unknown }).title ?? '').trim().toLowerCase()
+    if (key && key !== 'untitled') titleCounts.set(key, (titleCounts.get(key) ?? 0) + 1)
+  }
+  const rows = formatted.map((row) => {
+    const key = String((row as { title?: unknown }).title ?? '').trim().toLowerCase()
+    return (titleCounts.get(key) ?? 0) > 1 ? { ...(row as object), sameTitle: true as const } : row
+  })
+
+  // ENG-1658 — the workspace's newest rows can all be other chats': say how to reach this chat's own.
+  const noneFromThisChat = !thisChatOnly && hasConversation
+    && !formatted.some((row) => (row as { fromThisConversation?: boolean } | null)?.fromThisConversation)
   return {
     success: true,
-    data: { items: formatted, count: formatted.length },
+    data: {
+      items: rows,
+      count: rows.length,
+      ...(noneFromThisChat ? { note: 'None of these rows was made in this chat. To find a piece made earlier in this chat, call list_content_feed again with this_chat_only: true.' } : {}),
+    },
   }
 }
 
@@ -4310,6 +4341,8 @@ export async function executeReadImageUrl(
   let rehosted: Awaited<ReturnType<typeof rehostExternalImage>>
   try {
     rehosted = await rehostExternalImage(serviceClient, fetchUrl, scoped.workspaceId, {
+      // ENG-588 — a pasted Mission Control picture is read privately, for this person only.
+      actorUserId: scoped.actorUserId,
       ...(resolvedFrom && isFacebookHost(url) ? { referer: url } : {}),
     })
   } catch (e) {
@@ -4349,6 +4382,9 @@ export async function executeReadImageUrl(
           break
         case 'store_failed':
           message = 'Fetched the image but could not save it — try again.'
+          break
+        case 'not_allowed':
+          message = 'That picture belongs to a Mission Control piece you cannot open, so it was not read.'
           break
         case 'fetch_failed':
         default:
