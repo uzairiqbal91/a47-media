@@ -2,6 +2,7 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { redirect, notFound } from 'next/navigation'
 import Link from 'next/link'
 import { FinalContentVersionedDisplay } from '@/components/history/FinalContentVersionedDisplay'
+import { signDisplayLinks } from '@/lib/storage/sign-display-links'
 
 interface PageProps {
   params: Promise<{ id: string }>
@@ -109,7 +110,7 @@ export default async function HistoryDetailPage({ params }: PageProps) {
     const name = cloneNameByCoordinate.get(coordinate)
     return name ? `Cloned (${name})` : 'Cloned voice'
   }
-  const contentVersions = signedContentVersions.map((version) => version.audio_file
+  const labelledVersions = signedContentVersions.map((version) => version.audio_file
     ? {
         ...version,
         audio_file: {
@@ -119,6 +120,14 @@ export default async function HistoryDetailPage({ params }: PageProps) {
         },
       }
     : version)
+  // ENG-588 step 2 — the slides, hero and article-body pictures go to the browser as 1-hour signed
+  // links, minted after the owner check above and only for objects in this run's own folders (the
+  // `A47` and `hero-images` buckets are going private). Nothing signed is stored; the screen fetches
+  // again before they expire.
+  const contentVersions = await signDisplayLinks(serviceClient, labelledVersions, {
+    runIds: [run.id as string],
+    articleField: 'content',
+  })
 
   const anglesArtifact = artifacts?.find(a => a.artifact_type === 'angles')
   const stylesArtifact = artifacts?.find(a => a.artifact_type === 'styles')

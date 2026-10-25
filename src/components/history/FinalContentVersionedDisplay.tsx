@@ -9,6 +9,9 @@ import { createClient } from '@/lib/supabase/client'
 import type { ContentOutput } from '@/types/database'
 import { Send } from 'lucide-react'
 import { downloadFile } from '@/components/ai-videos/utils'
+import { useSignedLinkRefresh } from '@/hooks/use-signed-link-refresh'
+import { keepSignedLinks } from '@/lib/storage/keep-signed-links'
+import { durableDisplayLinks } from '@/lib/storage/durable-display-links'
 
 interface FinalContentVersionedDisplayProps {
   versions: ContentOutput[]
@@ -65,14 +68,18 @@ export function FinalContentVersionedDisplay({
   clonedVoiceNameMap = {},
 }: FinalContentVersionedDisplayProps) {
   const router = useRouter()
-  const [allVersions, setAllVersions] = useState<ContentOutput[]>(versions)
+  // ENG-588 step 2 — the page hands over 1-hour signed picture links. Keep the first link seen for
+  // each picture (no flicker on a refresh), and fetch the page again before they expire.
+  const keptVersions = useMemo(() => keepSignedLinks(versions), [versions])
+  useSignedLinkRefresh(keptVersions, () => router.refresh())
+  const [allVersions, setAllVersions] = useState<ContentOutput[]>(keptVersions)
   const [isUpdatingCurrent, setIsUpdatingCurrent] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const [publishOpen, setPublishOpen] = useState(false)
 
   useEffect(() => {
-    setAllVersions(versions)
-  }, [versions])
+    setAllVersions(keptVersions)
+  }, [keptVersions])
   const sortedVersions = useMemo(
     () => [...allVersions].sort((a, b) => b.version_number - a.version_number),
     [allVersions]
@@ -201,7 +208,8 @@ export function FinalContentVersionedDisplay({
                 {isUpdatingCurrent ? 'Updating...' : 'Make Current'}
               </button>
             )}
-            <CopyButton text={getContentText(selectedVersion)} />
+            {/* ENG-588 — a copy carries the stored picture links, never a signed one. */}
+            <CopyButton text={durableDisplayLinks(getContentText(selectedVersion))} />
           </div>
         </div>
         {actionError && (

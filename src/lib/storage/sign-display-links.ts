@@ -8,6 +8,7 @@ import {
   validPath,
   type McImageBucket,
 } from '@/lib/storage/durable-display-links'
+import { mcImageRunOf } from '@/lib/storage/mc-image-object'
 import { VIDEO_SIGNED_TTL_SECONDS, signStudioObjectUrls } from '@/lib/storage/studio-signed-playback'
 
 export { durableDisplayLinks } from '@/lib/storage/durable-display-links'
@@ -50,13 +51,6 @@ export interface DisplayLinkScope {
    * feedback, rejection reasons, the composer text) is ever read.
    */
   articleField?: string
-}
-
-/** `CarouselVariants/{run}/…` and `Graphic/{run}/…` in `A47`; `{run}/…` in `hero-images`. */
-function runOf(bucket: McImageBucket, path: string): string | null {
-  const segments = path.split('/')
-  if (bucket === 'hero-images') return segments.length >= 2 ? segments[0] : null
-  return (segments[0] === 'CarouselVariants' || segments[0] === 'Graphic') && segments.length >= 3 ? segments[1] : null
 }
 
 type Visit = (text: string, mode: 'link' | 'text') => string
@@ -115,7 +109,7 @@ export async function signDisplayLinks<T>(client: SupabaseClient, value: T, scop
   const prefix = `${escapeRegex(origin)}/storage/v1/object/public/(${MC_IMAGE_BUCKETS.map(escapeRegex).join('|')})/(${SAFE_PATH})`
   const inText = new RegExp(`${prefix}(?![A-Za-z0-9._~/%?#-])`, 'g')
   const whole = new RegExp(`^${prefix}$`)
-  const allowed = (bucket: string, path: string) => validPath(path) && runs.has(runOf(bucket as McImageBucket, path) ?? '')
+  const allowed = (bucket: string, path: string) => validPath(path) && runs.has(mcImageRunOf(bucket as McImageBucket, path) ?? '')
 
   const paths = new Map<McImageBucket, Set<string>>()
   const want = (bucket: string, path: string) => {

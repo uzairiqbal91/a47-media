@@ -1,5 +1,7 @@
 import { marked } from 'marked'
 
+import { storedPictureFetchUrl } from '@/lib/storage/mc-image-object'
+
 /**
  * Client-side article → .docx export (ENG-31, R5/R6, KTD2).
  *
@@ -152,7 +154,10 @@ export async function loadArticleImages(
   const results = await Promise.all(
     unique.map(async (url) => {
       try {
-        const res = await fetchImpl(url)
+        // ENG-588 step 2 — a stored A47 / hero-images picture goes through the server, which checks
+        // the viewer may see its piece and redirects to a short-lived signed link (those buckets are
+        // going private; `fetch` follows the redirect).
+        const res = await fetchImpl(storedPictureFetchUrl(url))
         if (!res.ok) return null
         const buffer = await res.arrayBuffer()
         const type = sniffImageType(new Uint8Array(buffer.slice(0, 8)))

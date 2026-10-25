@@ -40,8 +40,9 @@ export function DownloadDocxButton({
     setState('working')
     try {
       // ENG-588 — pictures are fetched from their stored links, not the screen's hour-long signed
-      // ones (a panel left open past the hour would otherwise export without them). That works
-      // while the buckets are public; step 2 moves this build to the server.
+      // ones (a panel left open past the hour would otherwise export without them). The builder
+      // fetches each stored link through `/api/media/download`, which redirects to a short-lived
+      // signed link after its access check, so this keeps working when the buckets go private (step 2).
       const blob = await buildArticleDocx(durableDisplayLinks(markdown), title, {
         heroImageUrl: heroImageUrl ? durableDisplayLinks(heroImageUrl) : heroImageUrl,
       })
