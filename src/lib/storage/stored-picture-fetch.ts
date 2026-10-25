@@ -71,7 +71,7 @@ export async function downloadMcImage(
 }
 
 /** The stored Mission Control object behind `url`, unless ENG-588 is switched off. */
-function storedObject(url: string): McImageObject | null {
+export function storedPictureObject(url: string): McImageObject | null {
   return mcImageLinksDisabled() ? null : mcImageObjectOf(url)
 }
 
@@ -81,7 +81,7 @@ function storedObject(url: string): McImageObject | null {
  * download as before. Never falls back to the public link of a stored object.
  */
 export async function downloadStoredImageAsBase64(url: string): Promise<{ base64: string; mime: string } | null> {
-  const object = storedObject(url)
+  const object = storedPictureObject(url)
   if (!object) return downloadImageAsBase64(url)
   const downloaded = await downloadMcImage(object, { maxBytes: STORED_PICTURE_MAX_BYTES })
   return downloaded ? { base64: downloaded.bytes.toString('base64'), mime: downloaded.mime } : null
@@ -97,7 +97,7 @@ export async function fetchStoredPicture(
   init: RequestInit,
   fetcher: (url: string, init: RequestInit) => Promise<Response>,
 ): Promise<Response> {
-  const object = storedObject(url)
+  const object = storedPictureObject(url)
   if (!object) return fetcher(url, init)
   const downloaded = await downloadMcImage(object, { signal: init.signal })
   if (!downloaded) return new Response(null, { status: 502, statusText: 'Stored picture could not be read' })

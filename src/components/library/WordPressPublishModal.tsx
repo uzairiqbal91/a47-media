@@ -75,6 +75,7 @@ export function WordPressPublishModal({
       setClaimRefusal(null)
       setResult({ url: data.url ?? null, status: data.status ?? postStatus })
       toast.success(data.status === 'publish' ? 'Published to WordPress' : 'Saved as WordPress draft')
+      if (typeof data.warning === 'string') toast.warning(data.warning)
       onPosted?.()
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'WordPress publish failed')

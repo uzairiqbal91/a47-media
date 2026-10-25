@@ -1,0 +1,160 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { NextRequest } from 'next/server'
+
+// ENG-588 step 3 — the WordPress route uploads the piece's own hero picture from a service read of
+// storage, and tells the operator when the post goes out without it (it used to be dropped silently).
+
+const mocks = vi.hoisted(() => ({
+  download: vi.fn(),
+  safeFetch: vi.fn(),
+  storageClient: vi.fn(),
+  publishToWordPress: vi.fn(),
+}))
+
+vi.mock('@/lib/supabase/server', () => ({ createClient: vi.fn(), createServiceClient: vi.fn() }))
+vi.mock('@/lib/supabase/service', () => ({ createServiceClient: mocks.storageClient }))
+vi.mock('@/lib/net/safe-fetch', async (io) => ({
+  ...(await io<typeof import('@/lib/net/safe-fetch')>()),
+  safeFetch: mocks.safeFetch,
+}))
+vi.mock('@/lib/workspace/resolve-workspace-actor', async (io) => ({
+  ...(await io<typeof import('@/lib/workspace/resolve-workspace-actor')>()),
+  resolveWorkspaceActor: vi.fn(async () => ({ ok: true, workspaceId: 'ws', workspace: { onboarding_status: 'onboarded' } })),
+}))
+vi.mock('@/lib/workspace/mc-capability-gates', () => ({ forbidIfExternal: vi.fn(async () => null) }))
+vi.mock('@/lib/social/wordpress/wordpress-connection-store', () => ({
+  getWordPressCredentials: vi.fn(async () => ({ siteId: 's', username: 'u', appPassword: 'p', config: { postStatus: 'draft' } })),
+}))
+vi.mock('@/lib/social/wordpress/wordpress-client', () => ({ publishToWordPress: mocks.publishToWordPress }))
+vi.mock('@/lib/social/verify-ownership', () => ({
+  blockedByApprovalGate: vi.fn(async () => ({ blocked: null, exemptedAsRegulated: false })),
+  APPROVAL_REQUIRED_MESSAGE: 'approve first',
+}))
+vi.mock('@/lib/editorial/sweep/approve-from-plan', () => ({ blockedByCancelledPlanItem: vi.fn(async () => null) }))
+vi.mock('@/lib/compliance/publish-guard', async (io) => ({
+  ...(await io<typeof import('@/lib/compliance/publish-guard')>()),
+  assertPublishAllowed: vi.fn(async () => ({ regulated: false })),
+}))
+vi.mock('@/lib/compliance/publish-state', () => ({ beginPublishing: vi.fn() }))
+vi.mock('@/lib/compliance/regulated', () => ({ isRegulatedWorkspace: vi.fn(async () => false) }))
+vi.mock('@/lib/content/claim-check', () => ({ checkClaims: vi.fn(async () => ({ ok: true })) }))
+vi.mock('@/lib/content/brand-claim-gate', () => ({ loadBrandClaimsForOutput: vi.fn(async () => []) }))
+
+import sharp from 'sharp'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { POST } from './route'
+
+const SUPABASE = 'https://proj.supabase.co'
+const HERO = `${SUPABASE}/storage/v1/object/public/hero-images/run-1/hero.png`
+
+/** The route's service client: the content_outputs row, the claim RPC, and the post-row update. */
+function routeService(output: Record<string, unknown>) {
+  const updates: Record<string, unknown>[] = []
+  const from = (table: string) => {
+    const b: Record<string, unknown> = {}
+    b.select = () => b
+    b.eq = () => b
+    b.single = async () => (table === 'content_outputs' ? { data: output, error: null } : { data: null, error: null })
+    b.maybeSingle = async () => ({ data: null, error: null })
+    b.update = (row: Record<string, unknown>) => {
+      updates.push(row)
+      return b
+    }
+    b.then = (resolve: (v: { data: unknown; error: null }) => void) => resolve({ data: null, error: null })
+    return b
+  }
+  return { client: { from, rpc: vi.fn(async () => ({ data: true, error: null })) }, updates }
+}
+
+const OUTPUT = {
+  id: 'co',
+  client_workspace_id: 'ws',
+  content_class: 'creative',
+  research_derived: false,
+  sources: [],
+  content: { text: 'Article body.' },
+  hero_image: { image_url: HERO, status: 'completed' },
+}
+
+function request() {
+  return new NextRequest('http://localhost/api/social/wordpress/publish', {
+    method: 'POST',
+    body: JSON.stringify({ contentOutputId: 'co' }),
+  })
+}
+
+let png: Buffer
+
+beforeEach(async () => {
+  vi.clearAllMocks()
+  vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', SUPABASE)
+  vi.stubEnv('MC_IMAGE_SIGNED_LINKS', '')
+  png ??= await sharp({ create: { width: 40, height: 30, channels: 3, background: { r: 1, g: 2, b: 3 } } }).png().toBuffer()
+  vi.mocked(createClient).mockResolvedValue({ auth: { getUser: async () => ({ data: { user: { id: 'u1' } } }) } } as never)
+  mocks.storageClient.mockResolvedValue({ storage: { from: () => ({ download: mocks.download }) } })
+  mocks.download.mockResolvedValue({ data: new Blob([new Uint8Array(png)], { type: 'image/png' }), error: null })
+  mocks.publishToWordPress.mockResolvedValue({ mode: 'wordpress_rest', status: 'draft', wordpressPostId: 5, wordpressLink: 'https://site/p', featuredMediaId: 7 })
+})
+
+afterEach(() => {
+  vi.unstubAllEnvs()
+})
+
+describe('POST /api/social/wordpress/publish — featured picture', () => {
+  it('uploads the hero picture from a service read of storage, never fetching its link', async () => {
+    const { client } = routeService(OUTPUT)
+    vi.mocked(createServiceClient).mockResolvedValue(client as never)
+
+    const res = await POST(request())
+
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.warning).toBeUndefined()
+    expect(mocks.download).toHaveBeenCalledWith('run-1/hero.png', undefined, expect.anything())
+    expect(mocks.safeFetch).not.toHaveBeenCalled()
+    const arg = mocks.publishToWordPress.mock.calls[0][0] as { featuredImage: { bytes: Uint8Array; contentType: string } | null }
+    expect(arg.featuredImage?.contentType).toBe('image/jpeg')
+    expect(arg.featuredImage?.bytes.byteLength).toBeGreaterThan(0)
+  })
+
+  it('publishes without it but says so, in the response and on the post row, when the picture cannot be read', async () => {
+    mocks.download.mockResolvedValue({ data: null, error: { message: 'Object not found' } })
+    const { client, updates } = routeService(OUTPUT)
+    vi.mocked(createServiceClient).mockResolvedValue(client as never)
+
+    const res = await POST(request())
+
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.warning).toBe('Posted without its featured picture: the featured picture could not be read from storage.')
+    expect((mocks.publishToWordPress.mock.calls[0][0] as { featuredImage: unknown }).featuredImage).toBeNull()
+    expect(mocks.safeFetch).not.toHaveBeenCalled()
+    const completed = updates.find((u) => u.status === 'completed') as { payload: Record<string, unknown> }
+    expect(completed.payload.featuredImageError).toBe('the featured picture could not be read from storage')
+  })
+
+  it('also warns when WordPress refused the featured upload', async () => {
+    mocks.publishToWordPress.mockResolvedValue({
+      mode: 'wordpress_rest', status: 'draft', wordpressPostId: 5, wordpressLink: 'https://site/p', featuredMediaId: null,
+      mediaUploadError: 'Sorry, you are not allowed to upload files.',
+    })
+    const { client } = routeService(OUTPUT)
+    vi.mocked(createServiceClient).mockResolvedValue(client as never)
+
+    const body = await (await POST(request())).json()
+
+    expect(body.warning).toBe('Posted without its featured picture: the upload to WordPress failed.')
+  })
+
+  it('fails the publish with the reason when an in-body picture could not be copied', async () => {
+    mocks.publishToWordPress.mockRejectedValue(new Error('WordPress post not created: article picture 1 of 1 could not be read from our storage. Try again.'))
+    const { client, updates } = routeService(OUTPUT)
+    vi.mocked(createServiceClient).mockResolvedValue(client as never)
+
+    const res = await POST(request())
+
+    expect(res.status).toBe(502)
+    await expect(res.json()).resolves.toEqual({ error: 'WordPress post not created: article picture 1 of 1 could not be read from our storage. Try again.' })
+    expect(updates.some((u) => u.status === 'failed')).toBe(true)
+  })
+})

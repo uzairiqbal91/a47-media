@@ -197,6 +197,7 @@ export function PublishDialog({
       setClaimRefusal(null)
       setWpResult({ url: data.url ?? null, status: data.status ?? 'draft' })
       toast.success(data.status === 'publish' ? 'Published to WordPress' : 'Saved as WordPress draft')
+      if (typeof data.warning === 'string') toast.warning(data.warning)
       void loadDetail(true)
     } catch {
       toast.error('Could not publish to WordPress')

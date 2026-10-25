@@ -61,6 +61,7 @@ export async function handleV1WordPressPublish(
       external_id: typeof rec.postId === 'string' || typeof rec.postId === 'number' ? String(rec.postId) : null,
       url: typeof rec.url === 'string' ? rec.url : null,
       post_status: typeof rec.status === 'string' ? rec.status : null,
+      ...(typeof rec.warning === 'string' ? { warning: rec.warning } : {}),
     })
   } catch (err) {
     console.error('[api/v1] wordpress publish failed', err)
