@@ -208,6 +208,24 @@ describe('downloadMcImage', () => {
     const t = streamingClient([new Uint8Array([1, 2, 3])])
     await expect(downloadMcImage({ bucket: 'A47', path: 'run/x.webp' }, { client: t.client as never, maxBytes: 100 }))
       .resolves.toMatchObject({ mime: 'image/webp' })
+    const svg = streamingClient([new Uint8Array(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>'))])
+    await expect(downloadMcImage({ bucket: 'A47', path: 'run/mark.svg' }, { client: svg.client as never, maxBytes: 100 }))
+      .resolves.toMatchObject({ mime: 'image/svg+xml' })
+  })
+
+  it('#2048 review: a streamed object that is not a picture we can name is never called a JPEG', async () => {
+    const s = streamingClient([new Uint8Array(Buffer.from('%PDF-1.7 not a picture'))])
+    await expect(downloadMcImage({ bucket: 'A47', path: 'run/file.bin' }, { client: s.client as never, maxBytes: 100 }))
+      .resolves.toMatchObject({ mime: 'application/octet-stream' })
+  })
+
+  it('#2048 review: an object over the read cap is logged with its bucket and cap, never its path', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const s = streamingClient([new Uint8Array(64), new Uint8Array(64)])
+    await expect(downloadMcImage({ bucket: 'hero-images', path: 'secret-run/hero-v1.png' }, { client: s.client as never, maxBytes: 100 })).resolves.toBeNull()
+    expect(warn).toHaveBeenCalledWith('[stored-picture-fetch] stored picture is over the read cap', { bucket: 'hero-images', maxBytes: 100 })
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('secret-run')
+    warn.mockRestore()
   })
 })
 

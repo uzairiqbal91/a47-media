@@ -95,6 +95,25 @@ describe('fitPictureUnder', () => {
     }
   })
 
+  it('#2048 review: a 12 MP photo over the cap is fitted at the same size, quickly (the fast encoder)', async () => {
+    const png = await photoLikePng(4000, 3000)
+    expect(png.byteLength).toBeGreaterThan(5 * 1024 * 1024)
+    const started = Date.now()
+    const fitted = await fitPictureUnder(png, 'image/png', 5 * 1024 * 1024)
+    const elapsed = Date.now() - started
+    expect(fitted?.mime).toBe('image/jpeg')
+    expect(fitted!.bytes.byteLength).toBeLessThanOrEqual(5 * 1024 * 1024)
+    const meta = await sharp(fitted!.bytes).metadata()
+    expect([meta.width, meta.height]).toEqual([4000, 3000])
+    // mozjpeg took about 7x longer; libjpeg-turbo does this in about a second (generous bound for CI).
+    expect(elapsed).toBeLessThan(6_000)
+  }, 20_000)
+
+  it('#2048 review: a fit that runs past its time is null, never a hang', async () => {
+    const png = await photoLikePng(2000, 1500)
+    await expect(fitPictureUnder(png, 'image/png', 1_000, { timeoutMs: 1 })).resolves.toBeNull()
+  })
+
   it('null for bytes that are not a picture, or that cannot be made small enough', async () => {
     await expect(fitPictureUnder(Buffer.alloc(100, 1), 'image/png', 10)).resolves.toBeNull()
     await expect(fitPictureUnder(await noisyPng(200, 200), 'image/png', 10)).resolves.toBeNull()

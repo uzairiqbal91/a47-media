@@ -68,33 +68,61 @@ export async function storableContentReference(bytes: Buffer | Uint8Array): Prom
   return { bytes: await image.png({ adaptiveFiltering: true }).toBuffer(), mime: 'image/png', extension: 'png' }
 }
 
+/** How long a reader waits for a stored picture to be fitted before it gives up on it (null). */
+export const FIT_PICTURE_TIMEOUT_MS = 8_000
+/** At most this many encodes: the same size, then two smaller tries aimed at the cap. */
+const FIT_ATTEMPTS = 3
+
 /**
  * A stored picture under `maxBytes` for a reader that cannot take more, or null. Within the cap it is
  * returned as it is. Over it, the same pixels are re-encoded first (a JPEG when opaque, a PNG when it
  * has see-through parts), so whatever the reader measures off the picture (its shape, a photo spot,
  * a crop) is unchanged; only when that is still too large is it scaled down, keeping its shape.
+ *
+ * This runs while a reader waits, so it is the fast encoder (libjpeg-turbo, not mozjpeg: 0.67 s
+ * against 5.1 s on a 24 MP picture, #2048 review), a streamed decode, each smaller try sized from how
+ * far the last one missed, and a bounded wait (`timeoutMs`): past it the reader gets null, as before.
  */
 export async function fitPictureUnder(
   bytes: Buffer,
   mime: string,
   maxBytes: number,
+  options: { timeoutMs?: number } = {},
 ): Promise<{ bytes: Buffer; mime: string } | null> {
   if (bytes.byteLength <= maxBytes) return { bytes, mime }
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timedOut = new Promise<null>((resolve) => {
+    timer = setTimeout(() => {
+      console.warn('[compact-picture] stored picture fit ran out of time', { bytes: bytes.byteLength })
+      resolve(null)
+    }, options.timeoutMs ?? FIT_PICTURE_TIMEOUT_MS)
+  })
+  try {
+    return await Promise.race([fitWithin(bytes, maxBytes), timedOut])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function fitWithin(bytes: Buffer, maxBytes: number): Promise<{ bytes: Buffer; mime: string } | null> {
   try {
     const meta = await input(bytes).metadata()
     if (!meta.width || !meta.height) return null
     const isOpaque = await opaque(bytes)
-    const encode = (scale: number) => {
-      let image = input(bytes)
-      if (scale < 1) image = image.resize({ width: Math.max(1, Math.round(meta.width! * scale)) })
+    const encode = (width: number) => {
+      let image = sharp(bytes, { limitInputPixels: PICTURE_INPUT_PIXEL_LIMIT, sequentialRead: true })
+      if (width < meta.width!) image = image.resize({ width })
       return isOpaque
-        ? image.removeAlpha().jpeg({ quality: JPEG_QUALITY, mozjpeg: true }).toBuffer()
-        : image.png({ adaptiveFiltering: true }).toBuffer()
+        ? image.removeAlpha().jpeg({ quality: JPEG_QUALITY, mozjpeg: false }).toBuffer()
+        : image.png({ compressionLevel: 6 }).toBuffer()
     }
     const outMime = isOpaque ? 'image/jpeg' : 'image/png'
-    for (const scale of [1, 0.75, 0.5, 0.35, 0.25]) {
-      const out = await encode(scale)
+    let width = meta.width
+    for (let attempt = 0; attempt < FIT_ATTEMPTS && width >= 1; attempt++) {
+      const out = await encode(width)
       if (out.byteLength <= maxBytes) return { bytes: out, mime: outMime }
+      // Encoded size grows with the pixel count (width²): aim a little under the cap.
+      width = Math.floor(width * Math.sqrt(maxBytes / out.byteLength) * 0.9)
     }
     return null
   } catch (error) {

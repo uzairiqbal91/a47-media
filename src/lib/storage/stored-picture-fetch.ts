@@ -36,13 +36,24 @@ const EXTENSION_MIME: Record<string, string> = {
   jpeg: 'image/jpeg',
   webp: 'image/webp',
   gif: 'image/gif',
+  svg: 'image/svg+xml',
+  avif: 'image/avif',
+  heic: 'image/heic',
+}
+
+/** The type its extension names, or null for one we do not know. */
+function extensionMime(object: McImageObject): string | null {
+  return EXTENSION_MIME[object.path.split('.').pop()?.toLowerCase() ?? ''] ?? null
 }
 
 function mimeOf(object: McImageObject, declared: string | undefined): string {
   const type = declared?.split(';')[0]?.trim()
   if (type && type !== 'application/octet-stream') return type
-  return EXTENSION_MIME[object.path.split('.').pop()?.toLowerCase() ?? ''] ?? 'image/jpeg'
+  return extensionMime(object) ?? 'image/jpeg'
 }
+
+/** A streamed object's type has no storage header: what it is when neither its bytes nor its extension say. */
+const UNKNOWN_MIME = 'application/octet-stream'
 
 /** The picture type its first bytes say it is, or null. PURE. */
 function sniffedMime(head: Uint8Array): string | null {
@@ -98,8 +109,14 @@ export async function downloadMcImage(
         return null
       }
       const bytes = await readCapped(data, options.maxBytes)
-      if (!bytes || bytes.byteLength === 0) return null
-      return { bytes, mime: sniffedMime(bytes.subarray(0, 12)) ?? mimeOf(object, undefined) }
+      if (!bytes) {
+        // Bucket and cap only: never the path or a link.
+        console.warn('[stored-picture-fetch] stored picture is over the read cap', { bucket: object.bucket, maxBytes: options.maxBytes })
+        return null
+      }
+      if (bytes.byteLength === 0) return null
+      // Not a picture we can name: the callers' "is it a picture" checks (WordPress) refuse it.
+      return { bytes, mime: sniffedMime(bytes.subarray(0, 12)) ?? extensionMime(object) ?? UNKNOWN_MIME }
     }
     const { data, error } = await download
     if (error || !data) {
