@@ -109,6 +109,21 @@ describe('ENG-1658 — list_content_feed and this chat’s own pieces', () => {
     expect(calls).toHaveLength(0)
   })
 
+  it('marks rows that share a title, so the agent asks which one instead of picking', async () => {
+    const { client } = makeScoped([
+      row('co-v2', CHAT, 'Press Metal Faces Margin Pressure'),
+      row('co-v1', CHAT, 'press metal faces margin pressure '),
+      row('co-x', CHAT, 'Another story'),
+    ])
+
+    const res = await executeAgentTool('list_content_feed', { this_chat_only: true }, WS, 'user-1', client, CHAT)
+
+    const items = (res.data as { items: Array<{ id: string; sameTitle?: boolean }> }).items
+    expect(items.find((i) => i.id === 'co-v2')?.sameTitle).toBe(true)
+    expect(items.find((i) => i.id === 'co-v1')?.sameTitle).toBe(true)
+    expect(items.find((i) => i.id === 'co-x')?.sameTitle).toBeUndefined()
+  })
+
   it('a piece with no story title is named by its own headline', async () => {
     const { client } = makeScoped([row('co-v', CHAT, null, 'Dubai Mall Is Not a Mall')])
 

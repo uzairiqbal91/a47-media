@@ -49,17 +49,27 @@ const OLD_CAROUSEL = feedItem('pm', OLD_CHAT, '2026-10-22T05:00:00Z', 'Press Met
 const PAGE_2 = [feedItem('o1', 'conv-other', '2026-10-23T00:00:00Z', 'Older other piece'), OLD_CAROUSEL]
 
 let fetchMock: ReturnType<typeof vi.fn>
+/** What the old chat's own fetch answers, and (when set) what it waits on first. */
+let pinnedAnswer: unknown[]
+let pinnedGate: Promise<void> | null
+let page1: unknown[]
 const feedUrls = () => fetchMock.mock.calls.map(([u]) => new URL(String(u), 'http://x')).filter((u) => u.pathname === '/api/content-feed')
 
 beforeEach(() => {
+  pinnedAnswer = [OLD_CAROUSEL]
+  pinnedGate = null
+  page1 = PAGE_1
   fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input), 'http://x')
     if (url.pathname === '/api/content-feed') {
       const chat = url.searchParams.get('conversation_id')
-      if (chat === OLD_CHAT) return Response.json({ items: [OLD_CAROUSEL], nextCursor: null, hasMore: false })
+      if (chat === OLD_CHAT) {
+        if (pinnedGate) await pinnedGate
+        return Response.json({ items: pinnedAnswer, nextCursor: null, hasMore: false })
+      }
       if (chat) return Response.json({ items: [], nextCursor: null, hasMore: false })
       if (url.searchParams.get('cursor') === 'cursor-2') return Response.json({ items: PAGE_2, nextCursor: null, hasMore: false })
-      return Response.json({ items: PAGE_1, nextCursor: 'cursor-2', hasMore: true })
+      return Response.json({ items: page1, nextCursor: 'cursor-2', hasMore: true })
     }
     if (url.pathname.includes('/active-runs')) return Response.json({ runs: [] })
     return Response.json({})
@@ -154,6 +164,36 @@ describe('ENG-1658 — From this chat, for an older chat', () => {
     render(feed(null))
     await waitFor(() => expect(screen.getByText('Newer piece 1')).toBeInTheDocument())
     expect(feedUrls().some((u) => u.searchParams.has('conversation_id'))).toBe(false)
+  })
+})
+
+describe('ENG-1658 (review) — the chat fetch on a chat turn', () => {
+  it('drops a pinned card the chat fetch no longer returns', async () => {
+    render(feed(OLD_CHAT))
+    await waitFor(() => expect(screen.getByText('Press Metal carousel')).toBeInTheDocument())
+
+    // The carousel left the chat's answer (deleted, or no longer matches the filter).
+    pinnedAnswer = []
+    fireEvent.click(screen.getByText('turn ended'))
+
+    await waitFor(() => expect(screen.queryByText('Press Metal carousel')).not.toBeInTheDocument())
+    expect(screen.getByText('Newer piece 1')).toBeInTheDocument()
+  })
+
+  it('shows the turn’s new piece without waiting for the chat fetch', async () => {
+    render(feed(OLD_CHAT))
+    await waitFor(() => expect(screen.getByText('Press Metal carousel')).toBeInTheDocument())
+
+    let release!: () => void
+    pinnedGate = new Promise<void>((r) => { release = r })
+    page1 = [feedItem('new', OLD_CHAT, '2026-10-25T10:00:00Z', 'Brand new piece'), ...PAGE_1]
+    fireEvent.click(screen.getByText('turn ended'))
+
+    await waitFor(() => expect(screen.getByText('Brand new piece')).toBeInTheDocument())
+    // The old carousel stays while the chat fetch is still out.
+    expect(screen.getByText('Press Metal carousel')).toBeInTheDocument()
+    release()
+    await waitFor(() => expect(within(thisChatSection()!).getByText('Press Metal carousel')).toBeInTheDocument())
   })
 })
 

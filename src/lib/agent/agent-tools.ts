@@ -3050,14 +3050,26 @@ async function executeListContentFeed(
     }
   }).filter(Boolean)
 
+  // ENG-1658 — rows sharing a title (a carousel and its re-made version) are marked, so the agent asks
+  // which one the operator means instead of picking one.
+  const titleCounts = new Map<string, number>()
+  for (const row of formatted) {
+    const key = String((row as { title?: unknown }).title ?? '').trim().toLowerCase()
+    if (key && key !== 'untitled') titleCounts.set(key, (titleCounts.get(key) ?? 0) + 1)
+  }
+  const rows = formatted.map((row) => {
+    const key = String((row as { title?: unknown }).title ?? '').trim().toLowerCase()
+    return (titleCounts.get(key) ?? 0) > 1 ? { ...(row as object), sameTitle: true as const } : row
+  })
+
   // ENG-1658 — the workspace's newest rows can all be other chats': say how to reach this chat's own.
   const noneFromThisChat = !thisChatOnly && hasConversation
     && !formatted.some((row) => (row as { fromThisConversation?: boolean } | null)?.fromThisConversation)
   return {
     success: true,
     data: {
-      items: formatted,
-      count: formatted.length,
+      items: rows,
+      count: rows.length,
       ...(noneFromThisChat ? { note: 'None of these rows was made in this chat. To find a piece made earlier in this chat, call list_content_feed again with this_chat_only: true.' } : {}),
     },
   }

@@ -556,33 +556,38 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
     // A card the viewer reviews while this is in flight keeps their copy (the fetch read it before).
     const epochsAtStart = new Map(reviewEpochRef.current)
     const reviewedSince = (id: string) => (reviewEpochRef.current.get(id) ?? 0) !== (epochsAtStart.get(id) ?? 0)
+    // ENG-1658 — the chat's own pieces are fetched alongside but merged on their own when they land:
+    // the end-of-turn piece on page 1 never waits for them. When that fetch answers, the pieces only
+    // it brought in are what it returned (a piece that left the chat or the filter goes).
     const pinnedSource = fetchPinnedRef.current
-    const pinnedFetch = pinnedSource(linksDue).then(
-      (items) => ({ ok: true as const, items }),
-      () => ({ ok: false as const, items: [] as FeedItem[] }),
-    )
-    Promise.all([fetchFeedThroughRef.current(target, linksDue, () => cancelled || gen !== fetchGeneration.current), pinnedFetch])
-      .then(([data, pinnedReply]) => {
+    pinnedSource(linksDue)
+      .then((pinned) => {
+        if (cancelled || gen !== fetchGeneration.current || pinnedSource !== fetchPinnedRef.current) return
+        pinnedRef.current = { source: pinnedSource, items: pinned }
+        const answered = new Set(pinned.map((i) => i.id))
+        const gone = new Set([...pinnedOnlyRef.current].filter((id) => !answered.has(id)))
+        setItems((prev) => mergePinned(
+          gone.size ? prev.filter((i) => !gone.has(i.id)) : prev,
+          preferReviewedLocally(pinned, prev, reviewedSince),
+        ))
+      })
+      // A failed read leaves the chat's pieces as they are; their links set the next refresh.
+      .catch(() => {})
+    fetchFeedThroughRef.current(target, linksDue, () => cancelled || gen !== fetchGeneration.current)
+      .then((data) => {
         if (!data || cancelled || gen !== fetchGeneration.current) return
-        // A chat switch while this ran: that answer is the last chat's, so it is not merged.
-        const pinnedAnswer = pinnedSource === fetchPinnedRef.current ? pinnedReply : { ok: false as const, items: [] as FeedItem[] }
         if (linksDue) linkWalkOwedRef.current = false
         // A piece a page returned is no longer pinned-only.
         for (const item of data.items) pinnedOnlyRef.current.delete(item.id)
-        if (pinnedAnswer.ok) pinnedRef.current = { source: pinnedSource, items: pinnedAnswer.items }
-        // Returned by this refresh: the pages, and the chat's own pieces (when that fetch failed, the
-        // ones only it brought in keep their place, and are not counted as left behind).
-        const returnedWith = (freshIds: ReadonlySet<string>) =>
-          new Set([...freshIds, ...(pinnedAnswer.ok ? pinnedAnswer.items.map((i) => i.id) : pinnedOnlyAtStart)])
-        const withPinned = (list: FeedItem[], prev: FeedItem[]) =>
-          mergePinned(list, preferReviewedLocally(pinnedAnswer.items, prev, reviewedSince))
+        // The pieces only the chat's own fetch brought in are renewed by that fetch, not these pages.
+        const returnedWith = (freshIds: ReadonlySet<string>) => new Set([...freshIds, ...pinnedOnlyAtStart])
         if (data.coversTail) {
           // Every loaded page came back: the fresh list replaces it, with the cursor after its end.
           // Cards that left the filter since stay below it, as the merge keeps them, but no longer set
           // when links are next refreshed (the server will not renew theirs).
           const freshIds = new Set(data.items.map((i) => i.id))
           setUnrenewableIds(notReturned(returnedWith(freshIds)))
-          setItems((prev) => withPinned([...preferReviewedLocally(data.items, prev, reviewedSince), ...prev.filter((i) => !freshIds.has(i.id))], prev))
+          setItems((prev) => [...preferReviewedLocally(data.items, prev, reviewedSince), ...prev.filter((i) => !freshIds.has(i.id))])
           if (pagesAppendedRef.current === appendsAtStart) {
             setNextCursor(data.nextCursor)
             setHasMore(data.hasMore)
@@ -601,15 +606,15 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
           // status until the next filter change/remount, and acting on it just errors
           // server-side. Accepted: bounding refetches is the point of the merge.
           const pageOneIds = new Set(data.items.map((i) => i.id))
-          setItems((prev) => withPinned([...preferReviewedLocally(data.items, prev, reviewedSince), ...prev.filter((i) => !pageOneIds.has(i.id))], prev))
+          setItems((prev) => [...preferReviewedLocally(data.items, prev, reviewedSince), ...prev.filter((i) => !pageOneIds.has(i.id))])
         } else {
           // Page 1 replaces page 1; the chat's own pieces that no page returned stay with it (read
           // now, not at the start: a chat switch meanwhile has already dropped the last chat's).
           const pageOneIds = new Set(data.items.map((i) => i.id))
-          setItems((prev) => withPinned([
+          setItems((prev) => [
             ...preferReviewedLocally(data.items, prev, reviewedSince),
             ...prev.filter((i) => pinnedOnlyRef.current.has(i.id) && !pageOneIds.has(i.id)),
-          ], prev))
+          ])
           setNextCursor(data.nextCursor)
           setHasMore(data.hasMore)
           tailPositionRef.current = data.tail
