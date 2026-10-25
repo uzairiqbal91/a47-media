@@ -77,15 +77,15 @@ describe('signedLinksRefreshAtMs', () => {
   it('is five seconds after the soonest link enters its last five minutes, else null', () => {
     const soon = signed('v-1/slide-1.png', NOW / 1000 + 600, 'a')
     const later = signed('v-1/slide-2.png', NOW / 1000 + 3600, 'b')
-    expect(signedLinksRefreshAtMs({ items: [{ thumbnailUrl: later }], body: `![](${soon}) text` })).toBe(NOW + 600_000 - 300_000 + 5_000)
-    expect(signedLinksRefreshAtMs({ thumbnailUrl: 'https://cdn.example/a.png', n: 1 })).toBeNull()
+    expect(signedLinksRefreshAtMs({ items: [{ thumbnailUrl: later }], body: `![](${soon}) text` }, NOW)).toBe(NOW + 600_000 - 300_000 + 5_000)
+    expect(signedLinksRefreshAtMs({ thumbnailUrl: 'https://cdn.example/a.png', n: 1 }, NOW)).toBeNull()
   })
 
   it('is late enough that the kept link is then replaced, so a refetch always renews it', () => {
     const first = signed('v-1/slide-1.png', NOW / 1000 + 3600, 'a')
     const fresh = signed('v-1/slide-1.png', NOW / 1000 + 7200, 'b')
     keepSignedLink(first, NOW)
-    const at = signedLinksRefreshAtMs(first)!
+    const at = signedLinksRefreshAtMs(first, NOW)!
     expect(keepSignedLink(fresh, at)).toBe(fresh)
   })
 })
