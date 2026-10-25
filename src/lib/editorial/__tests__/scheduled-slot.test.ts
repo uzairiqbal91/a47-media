@@ -5,11 +5,12 @@
  */
 import { describe, expect, it } from 'vitest'
 
-import { scheduledSlotFor, scheduledSlotMessage, slotClock } from '../scheduled-slot'
+import { isBooked, scheduledSlotFor, scheduledSlotMessage, slotClock } from '../scheduled-slot'
 
 const WS = 'ws-1'
 const NOW = new Date('2026-10-25T04:43:00.000Z')
 const SLOT = '2026-10-25T05:45:00.000Z'
+const PASSED = '2026-10-25T03:00:00.000Z'
 
 type Row = Record<string, unknown>
 
@@ -34,7 +35,11 @@ function makeClient(tables: Record<string, Row[]>, options: { failTable?: string
       builder.eq = (column: string, value: unknown) => { tests.push((row) => pathValue(row, column) === value); return builder }
       builder.neq = (column: string, value: unknown) => { tests.push((row) => pathValue(row, column) !== value); return builder }
       builder.in = (column: string, values: unknown[]) => { tests.push((row) => values.includes(pathValue(row, column))); return builder }
-      builder.gt = (column: string, value: string) => { tests.push((row) => String(pathValue(row, column)) > value); return builder }
+      builder.not = (column: string, op: string, value: unknown) => {
+        if (op !== 'is' || value !== null) throw new Error('unexpected filter')
+        tests.push((row) => pathValue(row, column) != null)
+        return builder
+      }
       builder.limit = () => builder
       builder.maybeSingle = async () => {
         const { data, error } = result()
@@ -53,45 +58,50 @@ const reelItem = (material: Row = {}, overrides: Row = {}): Row => ({
   execution_status: 'made',
   slot_at: SLOT,
   material,
-  daily_plans: { timezone: 'Asia/Kuala_Lumpur' },
+  daily_plans: { timezone: 'Asia/Kuala_Lumpur', status: 'executing' },
   ...overrides,
 })
 
-const chosenCarousel = { video_carousel: { accepted_by: 'u', accepted_at: NOW.toISOString(), candidate_id: 'c', started_at: NOW.toISOString(), styled_reel_id: 'req-1', slides: 8 } }
+const chosen = (extra: Row = {}) => ({ video_carousel: { accepted_by: 'u', accepted_at: NOW.toISOString(), candidate_id: 'c', started_at: NOW.toISOString(), styled_reel_id: 'req-1', slides: 8, ...extra } })
+const reelPiece = { id: 'reel-piece', content: { kind: 'clip_reel' } }
 
 describe('scheduledSlotFor', () => {
   it('finds a booked reel with no alternative: a hand post may go ahead once confirmed', async () => {
     const client = makeClient({ daily_plan_items: [reelItem()] })
 
-    const slot = await scheduledSlotFor(client as never, WS, { id: 'reel-piece', content: { kind: 'clip_reel' } }, NOW)
+    const slot = await scheduledSlotFor(client as never, WS, reelPiece, NOW)
 
-    expect(slot).toEqual({ itemId: 'item-reel', slotAt: SLOT, timezone: 'Asia/Kuala_Lumpur', alternative: false })
+    expect(slot).toEqual({ itemId: 'item-reel', slotAt: SLOT, timezone: 'Asia/Kuala_Lumpur', passed: false, alternative: false })
   })
 
   it('marks the 25 Oct reel as having an alternative: its video carousel was chosen and is being made', async () => {
     const client = makeClient({
-      daily_plan_items: [reelItem(chosenCarousel)],
+      daily_plan_items: [reelItem(chosen())],
       editorial_reels: [{ id: 'req-1', client_workspace_id: WS, status: 'queued' }],
     })
 
-    const slot = await scheduledSlotFor(client as never, WS, { id: 'reel-piece', content: { kind: 'clip_reel' } }, NOW)
-
-    expect(slot?.alternative).toBe(true)
+    expect((await scheduledSlotFor(client as never, WS, reelPiece, NOW))?.alternative).toBe(true)
   })
 
-  it('a video carousel that failed is no longer an alternative', async () => {
-    const client = makeClient({
-      daily_plan_items: [reelItem(chosenCarousel)],
+  it('a video carousel that failed, or a claim whose charge was given back, is no longer an alternative', async () => {
+    const failed = makeClient({
+      daily_plan_items: [reelItem(chosen())],
       editorial_reels: [{ id: 'req-1', client_workspace_id: WS, status: 'failed' }],
     })
+    const refunded = makeClient({ daily_plan_items: [reelItem(chosen({ started_at: null, charge_refunded: true }))] })
 
-    const slot = await scheduledSlotFor(client as never, WS, { id: 'reel-piece', content: { kind: 'clip_reel' } }, NOW)
+    expect((await scheduledSlotFor(failed as never, WS, reelPiece, NOW))?.alternative).toBe(false)
+    expect((await scheduledSlotFor(refunded as never, WS, reelPiece, NOW))?.alternative).toBe(false)
+  })
 
-    expect(slot?.alternative).toBe(false)
+  it('a claim not started yet, with no request row, still counts (it may start)', async () => {
+    const client = makeClient({ daily_plan_items: [reelItem(chosen({ started_at: null }))] })
+
+    expect((await scheduledSlotFor(client as never, WS, reelPiece, NOW))?.alternative).toBe(true)
   })
 
   it('finds the video carousel piece itself through its request, and it is always an alternative', async () => {
-    const client = makeClient({ daily_plan_items: [reelItem(chosenCarousel)] })
+    const client = makeClient({ daily_plan_items: [reelItem(chosen())] })
 
     const slot = await scheduledSlotFor(client as never, WS, { id: 'carousel-piece', content: { kind: 'styled_video', styled_reel_id: 'req-1' } }, NOW)
 
@@ -109,34 +119,66 @@ describe('scheduledSlotFor', () => {
     expect((await scheduledSlotFor(client as never, WS, { id: 'vc-piece', content: { kind: 'video_carousel', video_carousel_of: 'car-piece' } }, NOW))?.alternative).toBe(true)
   })
 
-  it('nothing is booked once the slot has passed, once it posted, or in another workspace', async () => {
+  it('an approved slideshow is NOT an alternative: it has its own item, found by its own piece, and both post', async () => {
+    const carousel = reelItem({ slideshow: { accepted_by: 'u', accepted_at: NOW.toISOString(), started_at: NOW.toISOString() } }, { id: 'item-car', content_output_id: 'car-piece' })
+    const slideshow = reelItem({ slideshow_piece: { content_output_id: 'show-piece', carousel_item_id: 'item-car' } }, { id: 'item-show', content_output_id: 'show-piece' })
+    const client = makeClient({ daily_plan_items: [carousel, slideshow] })
+
+    expect(await scheduledSlotFor(client as never, WS, { id: 'car-piece', content: {} }, NOW)).toMatchObject({ itemId: 'item-car', alternative: false })
+    expect(await scheduledSlotFor(client as never, WS, { id: 'show-piece', content: {} }, NOW)).toMatchObject({ itemId: 'item-show', alternative: false })
+  })
+
+  it('a story held (or made) past its slot is still booked: it posts once it is made', async () => {
+    const client = makeClient({ daily_plan_items: [reelItem(chosen(), { execution_status: 'held', slot_at: PASSED })], editorial_reels: [{ id: 'req-1', client_workspace_id: WS, status: 'ready' }] })
+
+    expect(await scheduledSlotFor(client as never, WS, reelPiece, NOW)).toMatchObject({ itemId: 'item-reel', passed: true, alternative: true })
+  })
+
+  it('nothing is booked once it posted, on a cancelled plan, with no slot, a pending pick past its slot, or in another workspace', async () => {
     const client = makeClient({
       daily_plan_items: [
-        reelItem({}, { slot_at: '2026-10-25T04:00:00.000Z' }),
-        reelItem({}, { id: 'item-2', execution_status: 'published' }),
-        reelItem({}, { id: 'item-3', client_workspace_id: 'ws-other' }),
+        reelItem({}, { id: 'item-1', execution_status: 'published' }),
+        reelItem({}, { id: 'item-2', daily_plans: { timezone: null, status: 'cancelled' } }),
+        reelItem({}, { id: 'item-3', slot_at: null }),
+        reelItem({}, { id: 'item-4', execution_status: 'pending', slot_at: PASSED }),
+        reelItem({}, { id: 'item-5', client_workspace_id: 'ws-other' }),
       ],
     })
 
-    expect(await scheduledSlotFor(client as never, WS, { id: 'reel-piece', content: {} }, NOW)).toBeNull()
+    expect(await scheduledSlotFor(client as never, WS, reelPiece, NOW)).toBeNull()
   })
 
   it('a failed read refuses rather than risk a second post', async () => {
     const client = makeClient({ daily_plan_items: [] }, { failTable: 'daily_plan_items' })
 
-    const slot = await scheduledSlotFor(client as never, WS, { id: 'reel-piece', content: {} }, NOW)
+    expect((await scheduledSlotFor(client as never, WS, reelPiece, NOW))?.alternative).toBe(true)
+  })
+})
 
-    expect(slot?.alternative).toBe(true)
+describe('isBooked', () => {
+  const plan = { status: 'executing' }
+  it('made, held, queued and making are booked whatever the slot says; pending and scheduled only ahead', () => {
+    for (const status of ['made', 'held', 'queued', 'making']) expect(isBooked({ execution_status: status, slot_at: PASSED }, plan, NOW)).toBe(true)
+    for (const status of ['pending', 'scheduled']) {
+      expect(isBooked({ execution_status: status, slot_at: PASSED }, plan, NOW)).toBe(false)
+      expect(isBooked({ execution_status: status, slot_at: SLOT }, plan, NOW)).toBe(true)
+    }
   })
 })
 
 describe('what the person is told', () => {
-  it('names the slot in the plan\'s own time zone', () => {
-    expect(slotClock(SLOT, 'Asia/Kuala_Lumpur')).toBe('1:45 pm')
+  const slot = { itemId: 'i', slotAt: SLOT, timezone: 'Asia/Kuala_Lumpur', passed: false, alternative: false }
+
+  it('names the slot in the plan\'s own time zone, with the date when it is another day there', () => {
+    expect(slotClock(SLOT, 'Asia/Kuala_Lumpur', NOW)).toBe('1:45 pm')
+    expect(slotClock('2026-10-26T05:45:00.000Z', 'Asia/Kuala_Lumpur', NOW)).toBe('Mon 26 Oct, 1:45 pm')
   })
 
-  it('offers "post now" only without an alternative', () => {
-    expect(scheduledSlotMessage({ itemId: 'i', slotAt: SLOT, timezone: 'Asia/Kuala_Lumpur', alternative: false })).toContain('Post it now instead?')
-    expect(scheduledSlotMessage({ itemId: 'i', slotAt: SLOT, timezone: 'Asia/Kuala_Lumpur', alternative: true })).toContain('never both')
+  it('offers "post now" only without an alternative, and says "booked on Today" once the slot has passed', () => {
+    expect(scheduledSlotMessage(slot, NOW)).toBe('This is booked to post from Today at 1:45 pm. Post it now instead? Today will then not post it again.')
+    expect(scheduledSlotMessage({ ...slot, passed: true }, NOW)).toContain('booked on Today')
+    expect(scheduledSlotMessage({ ...slot, alternative: true }, NOW)).toContain('never both')
+    expect(scheduledSlotMessage({ ...slot, alternative: true }, NOW)).toContain('at 1:45 pm')
+    expect(scheduledSlotMessage({ ...slot, alternative: true, passed: true }, NOW)).toContain('This story is booked on Today,')
   })
 })

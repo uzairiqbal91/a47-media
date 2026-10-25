@@ -13,6 +13,7 @@ import {
   type PublishRefusalCode,
 } from '@/lib/social/publish-headless'
 
+import { ROUTINE_PLATFORM } from '@/lib/editorial/scheduled-slot'
 import { approvedVideoCarouselFor, fallsBackToCarousel, isCarouselStory, reelCarouselAtSlot, writePostedPiece } from '@/lib/editorial/video-carousel-swap'
 import { approverFor, checksHoldAtSlot } from './approve-from-plan'
 import {
@@ -76,7 +77,7 @@ export interface PublishDispatchSummary {
 const EMPTY: PublishDispatchSummary = { due: 0, dispatched: 0, held: 0, failed: 0, observing: 0, dropped: 0 }
 
 /** The one platform this routine publishes to. D1: Instagram only. */
-const PLATFORM = 'instagram'
+const PLATFORM = ROUTINE_PLATFORM
 
 type RefusalAction =
   | { kind: 'held'; reason: HeldReason }
@@ -241,9 +242,15 @@ async function dispatchOne(
       reason: 'the video carousel chosen for this slot is not approved, and the reel was not approved either',
     })
   }
-  const replacement = isCarouselStory(item)
+  const chosen = isCarouselStory(item)
     ? await videoCarouselFor(ctx.service, plan.client_workspace_id, item.content_output_id)
     : reelSlot?.replacement ?? null
+  // ENG-1666 — the story's own piece already went out by hand ("Post now anyway"): its alternative
+  // never posts as well. The own piece's claim below then finds it in flight and the settlement
+  // records it. A read that fails decides nothing: the next tick asks again.
+  const ownOut = chosen ? await ownPieceAlreadyOut(ctx.service, item.content_output_id) : false
+  if (ownOut === null) return 'lost_claim'
+  const replacement = ownOut ? null : chosen
   // A video carousel is a carousel wherever it posts; only the item's own reel goes to reels.
   const placementOf = (contentOutputId: string): 'reels' | 'timeline' =>
     contentOutputId === item.content_output_id && item.format_delivered === 'clip_reel' ? 'reels' : 'timeline'
@@ -376,6 +383,19 @@ async function dispatchOne(
   }
 
   return failItem(ctx, entry, action.code, result.refusal.reason, ['publishing'])
+}
+
+/** ENG-1666 — whether this piece already has a post going out or out on the routine's platform; null when unread. */
+async function ownPieceAlreadyOut(service: SweepContext['service'], contentOutputId: string): Promise<boolean | null> {
+  const { data, error } = await service
+    .from('content_output_posts')
+    .select('id')
+    .eq('content_output_id', contentOutputId)
+    .eq('platform', PLATFORM)
+    .in('status', ['uploading', 'completed'])
+    .limit(1)
+  if (error) return null
+  return Array.isArray(data) && data.length > 0
 }
 
 /**

@@ -1167,7 +1167,7 @@ describe('ENG-1383 — a highlight reel of the operator\'s own pasted video', ()
 // ─── ENG-1666 — a piece Today still has booked posts at its slot, not by hand ───────────────────
 
 describe('a piece booked on Today', () => {
-  const LATER = { itemId: 'item-1', slotAt: '2026-10-25T05:45:00.000Z', timezone: 'Asia/Kuala_Lumpur', alternative: false }
+  const LATER = { itemId: 'item-1', slotAt: '2026-10-25T05:45:00.000Z', timezone: 'Asia/Kuala_Lumpur', passed: false, alternative: false }
 
   it('asks before a hand post: refused with the slot time and nothing claimed (the 25 Oct reel)', async () => {
     vi.mocked(scheduledSlotFor).mockResolvedValueOnce(LATER)
@@ -1178,7 +1178,7 @@ describe('a piece booked on Today', () => {
     expect(result.ok).toBe(false)
     if (result.ok) return
     expect(result.refusal.code).toBe('scheduled_in_plan')
-    expect(result.refusal.reason).toContain('1:45 pm')
+    expect(result.refusal.reason).toMatch(/1:45 pm/)
     expect(result.http).toMatchObject({ status: 409, body: { code: 'scheduled_in_plan', canPostNow: true } })
     expect(rpcCalls).toHaveLength(0)
     expect(vi.mocked(scheduledSlotFor).mock.calls[0][1]).toBe(WORKSPACE)
@@ -1216,6 +1216,17 @@ describe('a piece booked on Today', () => {
 
     expect(result.ok).toBe(false)
     expect(rpcCalls).toHaveLength(0)
+  })
+
+  it('only gates Instagram, the one platform the slot posts to', async () => {
+    vi.mocked(scheduledSlotFor).mockResolvedValue(LATER)
+    const { client } = makeClient({ connection: { postforme_account_id: 'acct-1' } })
+
+    const result = await preparePublish(client as never, input({ reason: { kind: 'operator' }, platform: 'linkedin' }))
+
+    expect(scheduledSlotFor).not.toHaveBeenCalled()
+    expect(result.ok ? null : result.refusal.code).not.toBe('scheduled_in_plan')
+    vi.mocked(scheduledSlotFor).mockResolvedValue(null)
   })
 
   it('is never asked for the routine itself: its publish IS the slot', async () => {

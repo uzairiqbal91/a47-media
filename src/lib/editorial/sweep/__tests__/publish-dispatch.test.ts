@@ -442,6 +442,35 @@ describe('ENG-1373 — the approved video carousel of a reel\'s clip replaces th
   })
 })
 
+describe('ENG-1666 — the story\'s own piece already posted by hand ("Post now anyway")', () => {
+  const reelStory = (overrides: Record<string, unknown> = {}) => made({ format: 'clip_reel', format_delivered: 'clip_reel', ...overrides })
+  const handPost = (status: string) => ({ id: 'post-hand', content_output_id: 'out-1', platform: 'instagram', status, publisher_id: OWNER })
+
+  it('a reel posted by hand: its approved video carousel is NOT posted as well', async () => {
+    const db = buildDb({ plans: [confirmed()], items: [reelStory()], posts: [handPost('completed')] })
+    const publish = vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) => refusal('already_in_flight', 'A post is already in progress for this platform'))
+    await runPublishDispatch(await buildContext(db), { publish, reelCarouselFor: vi.fn(async () => ({ replacement: 'vc-r', ownApproved: true })) })
+    expect(publish).toHaveBeenCalledTimes(1)
+    expect(publish.mock.calls[0][1]).toMatchObject({ contentOutputId: 'out-1', placement: 'reels' })
+    expect((db.row('daily_plan_items', 'item-1')?.material as Record<string, unknown> | null)?.posted_piece).toBeUndefined()
+  })
+
+  it('a carousel still going out by hand: its video carousel is not posted as well', async () => {
+    const db = buildDb({ plans: [confirmed()], items: [made()], posts: [handPost('uploading')] })
+    const publish = vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) => refusal('already_in_flight', 'A post is already in progress for this platform'))
+    await runPublishDispatch(await buildContext(db), { publish, videoCarouselFor: vi.fn(async () => 'vc-1') })
+    expect(publish).toHaveBeenCalledTimes(1)
+    expect(publish.mock.calls[0][1]).toMatchObject({ contentOutputId: 'out-1' })
+  })
+
+  it('an earlier hand post that FAILED does not count: the video carousel still takes the slot', async () => {
+    const db = buildDb({ plans: [confirmed()], items: [reelStory()], posts: [handPost('failed')] })
+    const publish = vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) => ok)
+    await runPublishDispatch(await buildContext(db), { publish, reelCarouselFor: vi.fn(async () => ({ replacement: 'vc-r', ownApproved: true })) })
+    expect(publish.mock.calls[0][1]).toMatchObject({ contentOutputId: 'vc-r' })
+  })
+})
+
 describe('ENG-1356 — a piece a person rejected leaves the schedule at its slot', () => {
   it('sends nothing, drops the item quietly and says it was rejected', async () => {
     const db = buildDb({

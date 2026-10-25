@@ -4,44 +4,65 @@
  * 25 Oct, A47 social posts: a morning reel was approved at 12:42 pm and posted to Instagram by hand
  * at 12:43 pm, an hour before its 1:45 pm slot. The video carousel chosen for the same story was then
  * approved, but the slot could no longer post it: the reel was already out. A hand post skips the
- * slot's rules — the video carousel or the reel, never both — so it is checked here first.
+ * slot's rule — the video carousel or the reel, never both — so it is checked here first.
  *
  * Every link is a server-written record: the item's own piece (`content_output_id`), a one-clip video
- * carousel's request (`content.styled_reel_id` ↔ `material.video_carousel.styled_reel_id`), a
- * carousel's video carousel (`content.video_carousel_of`) and a morning slideshow
- * (`material.slideshow_piece`).
+ * carousel's request (`content.styled_reel_id` ↔ `material.video_carousel.styled_reel_id`) and a
+ * carousel's video carousel (`content.video_carousel_of`). An approved morning slideshow is NOT an
+ * alternative: it gets its own later item and both post (ENG-1224), so it is found by its own piece.
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 
+import { formatDateInTimezone } from '@/lib/ai/recency-window'
 import { STYLED_VIDEO_KIND, VIDEO_CAROUSEL_KIND } from '@/lib/content/agent-media-kinds'
 
-import { readAcceptedSlideshow, readAcceptedVideoCarousel } from './morning-slideshow-state'
+import { readAcceptedVideoCarousel } from './morning-slideshow-state'
 
-/** A story in these states still posts at its slot. */
-const BOOKED_STATUSES = ['pending', 'held', 'queued', 'making', 'made', 'scheduled']
-const ITEM_SELECT = 'id, content_output_id, slot_at, material, daily_plans!inner (timezone)'
+/** The one platform a Today slot posts to (D1: Instagram only). The publish sweep posts with this. */
+export const ROUTINE_PLATFORM = 'instagram'
+
+/**
+ * Still on their way to the slot whatever `slot_at` says: the sweep posts any `made` item whose slot
+ * has come, so one held (or released) past its slot still posts once it is made.
+ */
+const ON_THEIR_WAY = new Set(['held', 'queued', 'making', 'made'])
+/** Not yet on their way: booked only while their slot is ahead. */
+const AHEAD_ONLY = new Set(['pending', 'scheduled'])
+const BOOKED_STATUSES = [...ON_THEIR_WAY, ...AHEAD_ONLY]
+const ITEM_SELECT = 'id, content_output_id, execution_status, slot_at, material, daily_plans!inner (timezone, status)'
 
 export interface ScheduledSlot {
   itemId: string
   slotAt: string
   timezone: string | null
+  /** The slot has already come (the story was held, or is still being made): it posts as soon as it can. */
+  passed: boolean
   /**
-   * The story has an alternative chosen (a video carousel or a slideshow), or this piece IS that
-   * alternative: the slot posts one or the other, so posting either by hand could post both.
+   * The story has a video carousel chosen, or this piece IS that video carousel: the slot posts one
+   * or the other, so posting either by hand could post both.
    */
   alternative: boolean
 }
 
-type ItemRow = { id: string; content_output_id: string | null; slot_at: string | null; material: unknown; daily_plans: { timezone: string | null } | Array<{ timezone: string | null }> }
+type PlanJoin = { timezone: string | null; status: string | null }
+type ItemRow = { id: string; content_output_id: string | null; execution_status: string; slot_at: string | null; material: unknown; daily_plans: PlanJoin | PlanJoin[] }
+
+/** Whether this item still posts at (or after) its slot. PURE. */
+export function isBooked(item: { execution_status: string; slot_at: string | null }, plan: Pick<PlanJoin, 'status'> | null, now: Date): boolean {
+  if (!item.slot_at || !plan || plan.status === 'cancelled') return false
+  if (ON_THEIR_WAY.has(item.execution_status)) return true
+  return AHEAD_ONLY.has(item.execution_status) && Date.parse(item.slot_at) > now.getTime()
+}
 
 /**
- * Whether this story has an alternative a person chose that may still take its slot: a slideshow, or
- * a video carousel whose request has not failed or been skipped. A failed read counts as chosen.
+ * Whether this story has a video carousel a person chose that may still take its slot: not one whose
+ * request failed or was skipped, nor a claim whose charge was given back before it started. A failed
+ * read counts as chosen.
  */
 export async function hasLiveAlternative(service: SupabaseClient, workspaceId: string, material: unknown): Promise<boolean> {
-  if (readAcceptedSlideshow(material) !== null) return true
   const chosen = readAcceptedVideoCarousel(material)
   if (!chosen) return false
+  if (!chosen.started_at && (chosen as { charge_refunded?: unknown }).charge_refunded === true) return false
   if (!chosen.styled_reel_id) return true
   const { data, error } = await service
     .from('editorial_reels')
@@ -55,9 +76,9 @@ export async function hasLiveAlternative(service: SupabaseClient, workspaceId: s
 }
 
 /**
- * The Today slot this piece is still booked to post at, after `now`, or null. Read in the piece's own
- * workspace only. A failed read is not a "no": it returns a slot marked as an alternative, so the
- * caller refuses rather than risk a second post.
+ * The Today slot this piece is still booked to post at, or null. Read in the piece's own workspace
+ * only. A failed read is not a "no": it returns a slot marked as an alternative, so the caller
+ * refuses rather than risk a second post.
  */
 export async function scheduledSlotFor(
   service: SupabaseClient,
@@ -71,12 +92,11 @@ export async function scheduledSlotFor(
     .select(ITEM_SELECT)
     .eq('client_workspace_id', workspaceId)
     .in('execution_status', BOOKED_STATUSES)
-    .gt('slot_at', now.toISOString())
-    .limit(1)
+    .not('slot_at', 'is', null)
+    .limit(10)
 
   const lookups: Array<{ alternative: boolean; run: () => PromiseLike<{ data: unknown; error: unknown }> }> = [
     { alternative: false, run: () => booked().eq('content_output_id', piece.id) },
-    { alternative: true, run: () => booked().eq('material->slideshow_piece->>content_output_id', piece.id) },
   ]
   if (content.kind === STYLED_VIDEO_KIND && typeof content.styled_reel_id === 'string' && content.styled_reel_id) {
     const requestId = content.styled_reel_id
@@ -89,14 +109,15 @@ export async function scheduledSlotFor(
 
   for (const lookup of lookups) {
     const { data, error } = await lookup.run()
-    if (error) return { itemId: '', slotAt: now.toISOString(), timezone: null, alternative: true }
-    const row = (Array.isArray(data) ? data[0] : null) as ItemRow | null | undefined
+    if (error) return { itemId: '', slotAt: now.toISOString(), timezone: null, passed: false, alternative: true }
+    const rows = (Array.isArray(data) ? data : []) as ItemRow[]
+    const planOf = (row: ItemRow) => (Array.isArray(row.daily_plans) ? row.daily_plans[0] : row.daily_plans) ?? null
+    const row = rows.find((candidate) => isBooked(candidate, planOf(candidate), now))
     if (!row?.slot_at) continue
-    const plan = Array.isArray(row.daily_plans) ? row.daily_plans[0] : row.daily_plans
     const alternative = lookup.alternative
       || await hasLiveAlternative(service, workspaceId, row.material)
       || (row.content_output_id !== null && await hasVideoCarouselOf(service, workspaceId, row.content_output_id))
-    return { itemId: row.id, slotAt: row.slot_at, timezone: plan?.timezone ?? null, alternative }
+    return { itemId: row.id, slotAt: row.slot_at, timezone: planOf(row)?.timezone ?? null, passed: Date.parse(row.slot_at) <= now.getTime(), alternative }
   }
   return null
 }
@@ -115,21 +136,33 @@ async function hasVideoCarouselOf(service: SupabaseClient, workspaceId: string, 
   return Array.isArray(data) && data.length > 0
 }
 
-/** "1:45 pm" in the plan's own time zone (the zone Today shows), or the ISO time when it has none. PURE. */
-export function slotClock(slotAt: string, timezone: string | null): string {
+/**
+ * "1:45 pm" in the plan's own time zone (the zone Today shows), with the date ("Sun 26 Oct, 1:45 pm")
+ * when the slot is on another day there, or the ISO time when it cannot be read. PURE.
+ */
+export function slotClock(slotAt: string, timezone: string | null, now?: Date): string {
   const at = new Date(slotAt)
   if (Number.isNaN(at.getTime())) return slotAt
+  const zone = timezone ?? 'UTC'
   try {
-    return new Intl.DateTimeFormat('en-GB', { timeZone: timezone ?? 'UTC', hour: 'numeric', minute: '2-digit', hour12: true }).format(at)
+    const clock = new Intl.DateTimeFormat('en-GB', { timeZone: zone, hour: 'numeric', minute: '2-digit', hour12: true }).format(at)
+    if (!now || formatDateInTimezone(at, zone) === formatDateInTimezone(now, zone)) return clock
+    const day = new Intl.DateTimeFormat('en-GB', { timeZone: zone, weekday: 'short', day: 'numeric', month: 'short' }).format(at)
+    return `${day}, ${clock}`
   } catch {
     return at.toISOString()
   }
 }
 
 /** What a person is told when they post a piece Today still has booked. PURE. */
-export function scheduledSlotMessage(slot: ScheduledSlot): string {
-  const when = slot.itemId ? `at ${slotClock(slot.slotAt, slot.timezone)}` : 'later today'
-  return slot.alternative
-    ? `This story is booked to post from Today ${when}, and a video carousel or slideshow was chosen for it. The slot posts one or the other, never both, so it can't be posted by hand now. Wait for the slot, or take the story off Today first.`
-    : `This is booked to post from Today ${when}. Post it now instead? The slot will then not post it again.`
+export function scheduledSlotMessage(slot: ScheduledSlot, now?: Date): string {
+  if (slot.alternative) {
+    const booked = !slot.itemId || slot.passed
+      ? 'This story is booked on Today'
+      : `This story is booked to post from Today at ${slotClock(slot.slotAt, slot.timezone, now)}`
+    return `${booked}, and a video carousel was chosen for it. Today posts one or the other, never both, so it can't be posted by hand. Wait for its slot, or take the story off Today first.`
+  }
+  return slot.passed
+    ? 'This is booked on Today and posts there as soon as it is ready. Post it now instead? Today will then not post it again.'
+    : `This is booked to post from Today at ${slotClock(slot.slotAt, slot.timezone, now)}. Post it now instead? Today will then not post it again.`
 }
