@@ -114,6 +114,9 @@ export function actionForRefusal(code: PublishRefusalCode, submitted?: 'unknown'
       return { kind: 'held', reason: HELD_REASONS.picturesPending }
     case 'already_in_flight':
       return { kind: 'observe' }
+    case 'scheduled_in_plan':
+      // ENG-1666 — a hand post's refusal; the routine's own publish IS the slot and never meets it.
+      return { kind: 'failed', code: FAILURE_REASONS.publishRefused }
     case 'provider_error':
       return submitted === 'unknown' ? { kind: 'observe' } : { kind: 'failed', code: FAILURE_REASONS.publishFailed }
     case 'media_error':

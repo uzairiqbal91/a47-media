@@ -53,13 +53,15 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json()
-    const { contentOutputId, platform, postType, payload, workspaceId, includeSources } = body as {
+    const { contentOutputId, platform, postType, payload, workspaceId, includeSources, postNow } = body as {
       contentOutputId: string
       platform: SocialPlatform
       postType?: string
       payload?: Record<string, unknown>
       workspaceId?: string
       includeSources?: boolean
+      /** ENG-1666 — the operator confirmed posting a piece Today still has booked for later. */
+      postNow?: boolean
     }
 
     if (!contentOutputId || !platform || !VALID_PLATFORMS.has(platform)) {
@@ -83,6 +85,7 @@ export async function POST(req: NextRequest) {
       // ENG-588 — a signed picture link copied into the composer is posted as its stored pointer.
       payload: payload ? durableDisplayLinks(payload) : null,
       includeSources,
+      postNow: postNow === true,
       reason: { kind: 'operator' },
     })
 

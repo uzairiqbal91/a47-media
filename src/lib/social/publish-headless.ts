@@ -100,6 +100,7 @@ import { applyCaptionSources } from '@/lib/content/publish-sources'
 import { withSlideshowCarouselCaption } from '@/lib/clip-reel/slideshow-caption'
 import { captionLength, platformCaptionLimit } from '@/lib/social/fit-caption'
 import { recordPublishRefusal, type PublishRefusalSurface } from '@/lib/content/publish-refusals'
+import { scheduledSlotFor, scheduledSlotMessage } from '@/lib/editorial/scheduled-slot'
 import { beginPublishing } from '@/lib/compliance/publish-state'
 import {
   resolveWorkspaceActor,
@@ -182,6 +183,11 @@ export type PublishRefusalCode =
   | 'connection_ambiguous'
   | 'compliance_blocked'
   | 'already_in_flight'
+  /**
+   * ENG-1666 — a hand post (operator, agent, v1) of a piece Today still has booked for a later slot.
+   * The routine never meets it: its own publish IS the slot.
+   */
+  | 'scheduled_in_plan'
   | 'provider_error'
   | 'media_error'
 
@@ -199,6 +205,7 @@ export type PublishRefusalGateName =
   | 'connection'
   | 'compliance'
   | 'concurrency'
+  | 'schedule'
   | 'provider'
 
 export interface PublishRefusalDetail {
@@ -273,6 +280,11 @@ export interface PublishHeadlessInput {
   includeSources?: boolean
   /** Publish exactly this caption, before the source block is appended. */
   captionOverride?: string
+  /**
+   * ENG-1666 — the operator was told this piece is booked on Today and pressed "Post now anyway".
+   * Never honoured when the story has a video carousel or slideshow chosen (never both).
+   */
+  postNow?: boolean
   reason: PublishReason
 }
 
@@ -461,6 +473,21 @@ export async function preparePublish(
         undefined,
         { actorFailure: actor },
       )
+    }
+  }
+
+  // ─── ENG-1666 — a piece Today still has booked posts at its slot, not by hand ───
+  // The slot decides between a reel and its video carousel (or a carousel and its slideshow); a hand
+  // post before it skips that and can put both on the account. Asked first, and refused outright when
+  // the story has an alternative chosen. The routine's own publish IS the slot, so it never meets this.
+  if (input.reason.kind !== 'daily_routine' && gatedWorkspaceId) {
+    const slot = await scheduledSlotFor(service, gatedWorkspaceId, { id: contentOutputId, content: output.content }, new Date())
+    if (slot && (slot.alternative || !input.postNow)) {
+      const message = scheduledSlotMessage(slot)
+      return refuse('scheduled_in_plan', 'schedule', message, {
+        status: 409,
+        body: { error: message, code: 'scheduled_in_plan', slotAt: slot.slotAt, canPostNow: !slot.alternative },
+      })
     }
   }
 
