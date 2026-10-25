@@ -23,6 +23,28 @@ import { isAnswerable } from './outlet-trust'
 export const ROUTINE_PLATFORM = 'instagram'
 
 /**
+ * The pieces among these that already have an Instagram post going out or out (by hand or by the
+ * slot), or null when the read failed (a caller then refuses: a second post is the worse mistake).
+ */
+export async function piecesOutOnInstagram(service: SupabaseClient, contentOutputIds: readonly string[]): Promise<Set<string> | null> {
+  if (contentOutputIds.length === 0) return new Set()
+  const { data, error } = await service
+    .from('content_output_posts')
+    .select('content_output_id')
+    .in('content_output_id', [...new Set(contentOutputIds)])
+    .eq('platform', ROUTINE_PLATFORM)
+    .in('status', ['uploading', 'completed'])
+  if (error) return null
+  return new Set(((data ?? []) as Array<{ content_output_id: string }>).map((row) => row.content_output_id))
+}
+
+/** Whether this one piece is already out (or going out) on Instagram; null when unread. */
+export async function ownPieceAlreadyOut(service: SupabaseClient, contentOutputId: string): Promise<boolean | null> {
+  const out = await piecesOutOnInstagram(service, [contentOutputId])
+  return out === null ? null : out.has(contentOutputId)
+}
+
+/**
  * Still on their way to the slot whatever `slot_at` says: the sweep posts any `made` item whose slot
  * has come. A HELD one does so only once a person releases it, which only today's card allows
  * (`isAnswerable`), so a story held on last week's card is not booked.

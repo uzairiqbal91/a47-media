@@ -230,6 +230,35 @@ describe('accepting the offer', () => {
     expect(dispatch).not.toHaveBeenCalled()
   })
 
+  it('ENG-1666: the reel already out (or going out) on Instagram, by hand or otherwise: refused 409 before any claim or charge', async () => {
+    for (const status of ['completed', 'uploading']) {
+      db.rows('content_output_posts').splice(0)
+      db.rows('content_output_posts').push({ id: `post-${status}`, content_output_id: 'reel-piece', platform: 'instagram', status })
+      const outcome = await startReelVideoCarousel(fakeClient(db), { workspaceId: WS, item: { id: ITEM, execution_status: 'made', material: db.rows('daily_plan_items')[0].material, content_output_id: 'reel-piece' }, actorUserId: 'p', offer: OFFER }, { charge: charge as never, dispatch: dispatch as never })
+      expect(outcome).toMatchObject({ ok: false, status: 409, error: expect.stringContaining('already posted on Instagram') })
+    }
+    expect(charge).not.toHaveBeenCalled()
+    expect(db.rows('editorial_reels')).toHaveLength(0)
+    expect(material().video_carousel).toBeUndefined()
+  })
+
+  it('ENG-1666: a failed or other-platform post does not count; a failed read refuses', async () => {
+    db.rows('content_output_posts').push(
+      { id: 'post-failed', content_output_id: 'reel-piece', platform: 'instagram', status: 'failed' },
+      { id: 'post-x', content_output_id: 'reel-piece', platform: 'x', status: 'completed' },
+    )
+    const item = { id: ITEM, execution_status: 'made', material: db.rows('daily_plan_items')[0].material, content_output_id: 'reel-piece' }
+    const unread = {
+      rpc: vi.fn(),
+      from: (table: string) => table === 'content_output_posts'
+        ? { select: () => ({ in: () => ({ eq: () => ({ in: async () => ({ data: null, error: { message: 'connection reset' } }) }) }) }) }
+        : (db as unknown as { from: (t: string) => unknown }).from(table),
+    } as never
+    expect(await startReelVideoCarousel(unread, { workspaceId: WS, item, actorUserId: 'p', offer: OFFER }, { charge: charge as never, dispatch: dispatch as never })).toMatchObject({ ok: false, status: 503 })
+    expect(charge).not.toHaveBeenCalled()
+    expect(await startReelVideoCarousel(fakeClient(db), { workspaceId: WS, item, actorUserId: 'p', offer: OFFER }, { charge: charge as never, dispatch: dispatch as never })).toMatchObject({ ok: true, started: true })
+  })
+
   it('a story already posted or stopped, or the maker switched off: refused before any charge', async () => {
     const posted = await startReelVideoCarousel(fakeClient(db), { workspaceId: WS, item: { id: ITEM, execution_status: 'published', material: {} }, actorUserId: 'p', offer: OFFER }, { charge: charge as never, dispatch: dispatch as never })
     expect(posted).toMatchObject({ ok: false, status: 409 })

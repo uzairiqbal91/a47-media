@@ -35,6 +35,7 @@ import { styledVideoCents } from '@/lib/usage/prices'
 import { chargeAgentTool, refundWorkspaceCharge } from '@/lib/usage/workspace-billing'
 
 import { readAcceptedVideoCarousel, type AcceptedVideoCarousel } from './morning-slideshow-state'
+import { ownPieceAlreadyOut } from './scheduled-slot'
 import { REOPENABLE_TODAY, isAnswerable } from './outlet-trust'
 import { recordEvent, transitionItemExecution } from './plan-store'
 import { HELD_REASONS } from './types'
@@ -161,7 +162,7 @@ export async function startReelVideoCarousel(
   service: SupabaseClient,
   input: {
     workspaceId: string
-    item: { id: string; headline?: string | null; execution_status?: string | null; material: unknown }
+    item: { id: string; headline?: string | null; execution_status?: string | null; material: unknown; content_output_id?: string | null }
     actorUserId: string
     offer: Pick<ReelCarouselOffer, 'candidate_id' | 'post_url' | 'account' | 'slides'>
   },
@@ -174,6 +175,15 @@ export async function startReelVideoCarousel(
   }
   const already = readAcceptedVideoCarousel(item.material)
   if (already?.started_at) return { ok: true, started: false, note: 'Already chosen. Its plan is in your library.' }
+
+  // ENG-1666 — the story's own reel is already out (or going out) on Instagram, by hand or otherwise:
+  // its video carousel could never take the slot, so it is refused before any claim or charge. A
+  // read that fails refuses too.
+  if (item.content_output_id) {
+    const out = await ownPieceAlreadyOut(service, item.content_output_id)
+    if (out === null) return { ok: false, status: 503, error: 'Could not check whether this reel has already posted. Try again.' }
+    if (out) return { ok: false, status: 409, error: 'This reel has already posted on Instagram (or is posting now), so it can no longer become a video carousel.' }
+  }
 
   // ENG-1665 — the clean copy the morning found, read from the candidate the hunt offered (this workspace's).
   const { data: candidateRow, error: candidateError } = await service

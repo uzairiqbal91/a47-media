@@ -13,7 +13,7 @@ import {
   type PublishRefusalCode,
 } from '@/lib/social/publish-headless'
 
-import { ROUTINE_PLATFORM } from '@/lib/editorial/scheduled-slot'
+import { ROUTINE_PLATFORM, ownPieceAlreadyOut } from '@/lib/editorial/scheduled-slot'
 import { approvedVideoCarouselFor, fallsBackToCarousel, isCarouselStory, reelCarouselAtSlot, writePostedPiece } from '@/lib/editorial/video-carousel-swap'
 import { approverFor, checksHoldAtSlot } from './approve-from-plan'
 import {
@@ -383,19 +383,6 @@ async function dispatchOne(
   }
 
   return failItem(ctx, entry, action.code, result.refusal.reason, ['publishing'])
-}
-
-/** ENG-1666 — whether this piece already has a post going out or out on the routine's platform; null when unread. */
-async function ownPieceAlreadyOut(service: SweepContext['service'], contentOutputId: string): Promise<boolean | null> {
-  const { data, error } = await service
-    .from('content_output_posts')
-    .select('id')
-    .eq('content_output_id', contentOutputId)
-    .eq('platform', PLATFORM)
-    .in('status', ['uploading', 'completed'])
-    .limit(1)
-  if (error) return null
-  return Array.isArray(data) && data.length > 0
 }
 
 /**
