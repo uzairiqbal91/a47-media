@@ -5,6 +5,7 @@ import { SEEDREAM_MODEL } from '@/lib/ai/ai-image-models'
 import { renderAbsoluteTextLayer, type AbsoluteTextItem } from '@/lib/content/overlay-text-layer'
 import { fetchUsableSourcePhoto } from '@/lib/content/source-photo-validation'
 import type { WatermarkConfig } from '@/lib/brand/watermark-defaults'
+import { compactPng } from '@/lib/storage/compact-picture'
 
 /** Hero images are 4:3 landscape (matches the prior Gemini output shape). */
 const HERO_WIDTH = 2880
@@ -198,7 +199,9 @@ export async function generateHeroImageBackground(
   versionNumber: number
 ): Promise<void> {
   try {
-    const { bytes: imageBytes, mimeType, model: imageModel } = await renderHeroImageBytes(prompt)
+    const { bytes: rendered, mimeType, model: imageModel } = await renderHeroImageBytes(prompt)
+    // ENG-1660 — the same PNG, losslessly smaller (7–12 MB covers were past every 5 MB reader).
+    const imageBytes = await compactPng(rendered)
 
     const storagePath = `${runId}/hero-v${versionNumber}.png`
 

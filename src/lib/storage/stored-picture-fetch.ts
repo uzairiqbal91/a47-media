@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import { createServiceClient } from '@/lib/supabase/service'
+import { fitPictureUnder } from '@/lib/storage/compact-picture'
 import { mcImageLinksDisabled, mcImageObjectOf, type McImageObject } from '@/lib/storage/mc-image-object'
 
 /**
@@ -23,6 +24,11 @@ import { mcImageLinksDisabled, mcImageObjectOf, type McImageObject } from '@/lib
 /** As `downloadImageAsBase64`, whose 12 s budget and 5 MB cap (`MAX_IMAGE_SIZE`) it keeps. */
 export const STORED_PICTURE_TIMEOUT_MS = 12_000
 export const STORED_PICTURE_MAX_BYTES = 5 * 1024 * 1024
+/**
+ * ENG-1660 — how much of one of our own stored pictures is read before it is made to fit a reader's
+ * cap. The largest stored picture on production (25 Oct) was a 59 MB content reference.
+ */
+export const STORED_PICTURE_READ_MAX_BYTES = 64 * 1024 * 1024
 
 const EXTENSION_MIME: Record<string, string> = {
   png: 'image/png',
@@ -38,14 +44,42 @@ function mimeOf(object: McImageObject, declared: string | undefined): string {
   return EXTENSION_MIME[object.path.split('.').pop()?.toLowerCase() ?? ''] ?? 'image/jpeg'
 }
 
+/** The picture type its first bytes say it is, or null. PURE. */
+function sniffedMime(head: Uint8Array): string | null {
+  const ascii = (from: number, to: number) => String.fromCharCode(...head.subarray(from, to))
+  if (head.length >= 8 && head[0] === 0x89 && ascii(1, 4) === 'PNG') return 'image/png'
+  if (head.length >= 3 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) return 'image/jpeg'
+  if (head.length >= 12 && ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') return 'image/webp'
+  if (head.length >= 4 && ascii(0, 4) === 'GIF8') return 'image/gif'
+  return null
+}
+
+/** The stream read to its end, or null as soon as it passes `maxBytes` (reading stops there). */
+async function readCapped(stream: ReadableStream<Uint8Array>, maxBytes: number): Promise<Buffer | null> {
+  const reader = stream.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    total += value.byteLength
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => {})
+      return null
+    }
+    chunks.push(value)
+  }
+  return Buffer.concat(chunks)
+}
+
+type StreamedDownload = PromiseLike<{ data: ReadableStream<Uint8Array> | null; error: { message?: string } | null }>
+
 /**
  * The object's bytes through the service client, or null (missing, too large, an error or the timeout). Never throws.
  *
- * `maxBytes` is checked after the download: unlike the link download, which stopped reading at 5 MB,
- * an over-cap object is read whole and then dropped (bounded by the timeout). Carousel slides are
- * ~2.5 MB; stored content references (`references/slide-N-content.png`) and hero pictures are often
- * over 5 MB and are dropped here, as before — see ENG-1660. Streaming with a byte cap
- * (`download().asStream()`) would stop reading them early.
+ * With `maxBytes`, the object is streamed and reading stops as soon as it passes the cap (ENG-1660);
+ * its type is then read off its first bytes, else its extension. A storage client without streamed
+ * downloads is read whole and checked afterwards, as before.
  */
 export async function downloadMcImage(
   object: McImageObject,
@@ -55,7 +89,19 @@ export async function downloadMcImage(
     const client = options.client ?? await createServiceClient()
     // The caller's own signal is its budget; without one, the downloader's 12 s.
     const signal = options.signal ?? AbortSignal.timeout(options.timeoutMs ?? STORED_PICTURE_TIMEOUT_MS)
-    const { data, error } = await client.storage.from(object.bucket).download(object.path, undefined, { signal })
+    const download = client.storage.from(object.bucket).download(object.path, undefined, { signal })
+    const asStream = (download as { asStream?: () => StreamedDownload }).asStream
+    if (options.maxBytes !== undefined && typeof asStream === 'function') {
+      const { data, error } = await asStream.call(download)
+      if (error || !data) {
+        console.warn('[stored-picture-fetch] service download failed', { bucket: object.bucket, error: error?.message ?? 'no data' })
+        return null
+      }
+      const bytes = await readCapped(data, options.maxBytes)
+      if (!bytes || bytes.byteLength === 0) return null
+      return { bytes, mime: sniffedMime(bytes.subarray(0, 12)) ?? mimeOf(object, undefined) }
+    }
+    const { data, error } = await download
     if (error || !data) {
       // Bucket and status only: never the path or a link.
       console.warn('[stored-picture-fetch] service download failed', { bucket: object.bucket, error: error?.message ?? 'no data' })
@@ -71,6 +117,27 @@ export async function downloadMcImage(
   }
 }
 
+/**
+ * ENG-1660 — one of our own stored pictures for a reader that takes at most `maxBytes` (5 MB by
+ * default): streamed up to {@link STORED_PICTURE_READ_MAX_BYTES}, then, when it is over the reader's
+ * cap, re-encoded at the same size (scaled down only if that is not enough; `fitPictureUnder`).
+ * Before this, a stored cover or content reference over 5 MB came back null, with no error shown, to
+ * every reader with the cap. Null when it cannot be read or made to fit.
+ */
+export async function downloadMcImageWithin(
+  object: McImageObject,
+  options: { client?: SupabaseClient; timeoutMs?: number; maxBytes?: number; signal?: AbortSignal | null } = {},
+): Promise<{ bytes: Buffer; mime: string } | null> {
+  const maxBytes = options.maxBytes ?? STORED_PICTURE_MAX_BYTES
+  const downloaded = await downloadMcImage(object, { ...options, maxBytes: Math.max(maxBytes, STORED_PICTURE_READ_MAX_BYTES) })
+  if (!downloaded) return null
+  if (downloaded.bytes.byteLength <= maxBytes) return downloaded
+  const fitted = await fitPictureUnder(downloaded.bytes, downloaded.mime, maxBytes)
+  // Bucket and size only: never the path or a link.
+  if (!fitted) console.warn('[stored-picture-fetch] stored picture could not be made to fit', { bucket: object.bucket, bytes: downloaded.bytes.byteLength })
+  return fitted
+}
+
 /** The stored Mission Control object behind `url`, unless ENG-588 is switched off. */
 export function storedPictureObject(url: string): McImageObject | null {
   return mcImageLinksDisabled() ? null : mcImageObjectOf(url)
@@ -78,13 +145,14 @@ export function storedPictureObject(url: string): McImageObject | null {
 
 /**
  * {@link downloadImageAsBase64} for a link from our own stored rows: an `A47` / `hero-images` object
- * is read with the service client (same 5 MB cap, same null on failure); anything else is the SSRF-safe
- * download as before. Never falls back to the public link of a stored object.
+ * is read with the service client and comes back within the same 5 MB (a larger one re-encoded to
+ * fit, ENG-1660; null only when it cannot be read or fitted); anything else is the SSRF-safe download
+ * as before. Never falls back to the public link of a stored object.
  */
 export async function downloadStoredImageAsBase64(url: string): Promise<{ base64: string; mime: string } | null> {
   const object = storedPictureObject(url)
   if (!object) return downloadImageAsBase64(url)
-  const downloaded = await downloadMcImage(object, { maxBytes: STORED_PICTURE_MAX_BYTES })
+  const downloaded = await downloadMcImageWithin(object, { maxBytes: STORED_PICTURE_MAX_BYTES })
   return downloaded ? { base64: downloaded.bytes.toString('base64'), mime: downloaded.mime } : null
 }
 

@@ -27,6 +27,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { generateEmbeddings } from '@/lib/ai/embeddings'
 import { buildHeroImagePrompt } from '@/lib/ai/hero-image-prompts'
+import { compactPng } from '@/lib/storage/compact-picture'
 import {
   applyHeroWatermark,
   cropSourceBufferToHero,
@@ -383,7 +384,8 @@ export async function generateBodyImages(
             // when work STARTS; the generator otherwise applies its own 150s default, so a render
             // begun just under the deadline could run far past it and outlive the invocation.
             : (await renderHeroImageBytes(plan.prompt, remainingMs)).bytes
-        const watermarked = await applyHeroWatermark(bytes, watermark)
+        // ENG-1660 — the same PNG, losslessly smaller (7–12 MB pictures were past every 5 MB reader).
+        const watermarked = await compactPng(await applyHeroWatermark(bytes, watermark))
         const storagePath = `${runId}/body-${bodyChunkIdx[k]}.png`
         const { error } = await client.storage
           .from('hero-images')

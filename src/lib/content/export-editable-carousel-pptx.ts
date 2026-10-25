@@ -8,7 +8,7 @@ import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
 import { TRANSIENT_ATTACHMENT_BUCKET } from '@/lib/workspace/storage-buckets'
 import { mcImageLinksDisabled, mcImageObjectOf } from '@/lib/storage/mc-image-object'
-import { STORED_PICTURE_MAX_BYTES, downloadMcImage } from '@/lib/storage/stored-picture-fetch'
+import { STORED_PICTURE_MAX_BYTES, downloadMcImageWithin } from '@/lib/storage/stored-picture-fetch'
 import {
   fitLayerToBox,
   parseSeedreamLayerAssetSrc,
@@ -262,12 +262,13 @@ export function createWorkspaceCarouselAssetResolver(options: {
     resolvePrivateAsset: async (src) => {
       if (src.startsWith(SEEDREAM_LAYER_ASSET_SCHEME)) return await layerAsset(src)
       // ENG-588 — the slide pictures, clean backgrounds, editable layers and story photos stored in
-      // `A47` / `hero-images` are read with the service client (same 5 MB cap the link download had),
-      // never by their public link, which dies when the buckets go private. Not run-scoped: every
+      // `A47` / `hero-images` are read with the service client (within the 5 MB the link download had;
+      // ENG-1660: a larger one is re-encoded to fit, not dropped), never by their public link, which
+      // dies when the buckets go private. Not run-scoped: every
       // `src` here comes from the document the route builds from this workspace's own stored render.
       const mcObject = mcImageLinksDisabled() ? null : mcImageObjectOf(src)
       if (mcObject) {
-        const downloaded = await downloadMcImage(mcObject, { client: options.serviceClient, maxBytes: STORED_PICTURE_MAX_BYTES })
+        const downloaded = await downloadMcImageWithin(mcObject, { client: options.serviceClient, maxBytes: STORED_PICTURE_MAX_BYTES })
         if (!downloaded) {
           throw new CarouselAssetResolutionError(
             'private_asset_download_failed',

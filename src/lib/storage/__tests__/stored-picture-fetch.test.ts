@@ -14,10 +14,14 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/lib/net/safe-fetch', () => ({ downloadImageAsBase64: mocks.downloadImageAsBase64 }))
 vi.mock('@/lib/supabase/service', () => ({ createServiceClient: mocks.createServiceClient }))
 
+import { randomBytes } from 'node:crypto'
+import sharp from 'sharp'
 import { mcImageObjectOf } from '@/lib/storage/mc-image-object'
 import {
   STORED_PICTURE_MAX_BYTES,
+  STORED_PICTURE_READ_MAX_BYTES,
   downloadMcImage,
+  downloadMcImageWithin,
   downloadStoredImageAsBase64,
   fetchStoredPicture,
 } from '@/lib/storage/stored-picture-fetch'
@@ -91,9 +95,26 @@ describe('downloadStoredImageAsBase64', () => {
     expect(mocks.downloadImageAsBase64).not.toHaveBeenCalled()
   })
 
-  it('keeps the 5 MB cap the link download had', async () => {
+  it('keeps the 5 MB cap the link download had: over it, bytes that are not a picture are null', async () => {
     mocks.download.mockResolvedValue({ data: new Blob([new Uint8Array(STORED_PICTURE_MAX_BYTES + 1)]), error: null })
     await expect(downloadStoredImageAsBase64(SLIDE)).resolves.toBeNull()
+  })
+
+  it('ENG-1660: a stored picture over 5 MB comes back re-encoded to fit, at the same size, not null', async () => {
+    // Softened noise at 2880×2160 is a PNG well over 5 MB and a small JPEG, as a stored cover is.
+    const width = 2880
+    const height = 2160
+    const big = await sharp(randomBytes(width * height * 3), { raw: { width, height, channels: 3 } }).blur(1.5).png().toBuffer()
+    expect(big.byteLength).toBeGreaterThan(STORED_PICTURE_MAX_BYTES)
+    mocks.download.mockResolvedValue({ data: new Blob([new Uint8Array(big)], { type: 'image/png' }), error: null })
+
+    const got = await downloadStoredImageAsBase64(HERO)
+    expect(got?.mime).toBe('image/jpeg')
+    const bytes = Buffer.from(got!.base64, 'base64')
+    expect(bytes.byteLength).toBeLessThanOrEqual(STORED_PICTURE_MAX_BYTES)
+    const meta = await sharp(bytes).metadata()
+    expect([meta.width, meta.height]).toEqual([width, height])
+    expect(mocks.downloadImageAsBase64).not.toHaveBeenCalled()
   })
 
   it('anything else goes through the SSRF-safe link download as before', async () => {
@@ -149,5 +170,59 @@ describe('downloadMcImage', () => {
     await expect(downloadMcImage({ bucket: 'A47', path: 'Graphic/run-1/g.png' }, { client: client as never })).resolves.toMatchObject({ mime: 'image/png' })
     expect(client.storage.from).toHaveBeenCalledWith('A47')
     expect(mocks.createServiceClient).not.toHaveBeenCalled()
+  })
+
+  /** A storage client whose download streams `chunks`, as supabase-js's `download().asStream()` does. */
+  function streamingClient(chunks: Uint8Array[]) {
+    const pulled: number[] = []
+    let cancelled = false
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        const next = chunks[pulled.length]
+        if (!next) return controller.close()
+        pulled.push(next.byteLength)
+        controller.enqueue(next)
+      },
+      cancel() { cancelled = true },
+    })
+    const asStream = vi.fn(async () => ({ data: stream, error: null }))
+    const download = vi.fn(() => ({ asStream, then: () => { throw new Error('the whole-blob download must not run') } }))
+    return { client: { storage: { from: vi.fn(() => ({ download })) } }, asStream, pulled, wasCancelled: () => cancelled }
+  }
+
+  it('ENG-1660: with a cap, streams and stops reading as soon as the object passes it', async () => {
+    const chunk = new Uint8Array(1024)
+    const s = streamingClient([chunk, chunk, chunk, chunk, chunk])
+    await expect(downloadMcImage({ bucket: 'A47', path: 'a/b.png' }, { client: s.client as never, maxBytes: 2048 })).resolves.toBeNull()
+    expect(s.asStream).toHaveBeenCalledOnce()
+    // Past the cap at the third chunk; the stream may have queued one more, never all five.
+    expect(s.pulled.length).toBeLessThan(5)
+    expect(s.wasCancelled()).toBe(true)
+  })
+
+  it('ENG-1660: a streamed object names its type from its own first bytes, else its extension', async () => {
+    const jpegHead = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0])
+    const s = streamingClient([jpegHead])
+    await expect(downloadMcImage({ bucket: 'hero-images', path: 'run/hero-v1.png' }, { client: s.client as never, maxBytes: 100 }))
+      .resolves.toMatchObject({ mime: 'image/jpeg' })
+    const t = streamingClient([new Uint8Array([1, 2, 3])])
+    await expect(downloadMcImage({ bucket: 'A47', path: 'run/x.webp' }, { client: t.client as never, maxBytes: 100 }))
+      .resolves.toMatchObject({ mime: 'image/webp' })
+  })
+})
+
+describe('downloadMcImageWithin', () => {
+  it('reads up to the large cap, and returns a picture within the reader cap unchanged', async () => {
+    const download = vi.fn(async () => ({ data: blob('small slide'), error: null }))
+    const client = { storage: { from: vi.fn(() => ({ download })) } }
+    const got = await downloadMcImageWithin({ bucket: 'A47', path: 'a/slide-1.png' }, { client: client as never })
+    expect(got?.bytes.toString()).toBe('small slide')
+    expect(STORED_PICTURE_READ_MAX_BYTES).toBeGreaterThanOrEqual(59 * 1024 * 1024)
+  })
+
+  it('a stored object past even the large cap is null', async () => {
+    const download = vi.fn(async () => ({ data: new Blob([new Uint8Array(STORED_PICTURE_READ_MAX_BYTES + 1)]), error: null }))
+    const client = { storage: { from: vi.fn(() => ({ download })) } }
+    await expect(downloadMcImageWithin({ bucket: 'A47', path: 'a/huge.png' }, { client: client as never })).resolves.toBeNull()
   })
 })

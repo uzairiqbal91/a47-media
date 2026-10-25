@@ -102,17 +102,48 @@ describe('AI carousel content reference materialization', () => {
       client,
     })
 
+    // ENG-1660 — an opaque picture is stored as a JPEG.
     expect(upload).toHaveBeenCalledWith(
-      'CarouselVariants/run-1/variant-1/references/slide-1-content.png',
+      'CarouselVariants/run-1/variant-1/references/slide-1-content.jpg',
       expect.any(Buffer),
-      { contentType: 'image/png', upsert: true },
+      { contentType: 'image/jpeg', upsert: true },
     )
     expect(createSignedUrl).toHaveBeenCalledWith(
-      'CarouselVariants/run-1/variant-1/references/slide-1-content.png',
+      'CarouselVariants/run-1/variant-1/references/slide-1-content.jpg',
       3_600,
     )
     expect(getPublicUrl).not.toHaveBeenCalled()
     expect(urls).toEqual(['https://storage.example/signed-content.png?token=provider'])
+  })
+
+  it('ENG-1660: a camera-size photo is stored at most 2880 on its long side; a cutout stays a PNG', async () => {
+    const upload = vi.fn().mockResolvedValue({ error: null })
+    const createSignedUrl = vi.fn().mockResolvedValue({ data: { signedUrl: 'https://storage.example/s' }, error: null })
+    const client = { storage: { from: () => ({ upload, createSignedUrl }) } } as unknown as SupabaseClient
+    const photo = await sharp({ create: { width: 4000, height: 3000, channels: 3, background: '#336699' } }).png().toBuffer()
+    const cutout = await sharp({ create: { width: 40, height: 30, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0.5 } } }).png().toBuffer()
+
+    await materializeResolvedContentReferences({
+      runId: 'run-2',
+      variantId: 'variant-2',
+      slides: [
+        { resolvedImageUrl: `data:image/png;base64,${photo.toString('base64')}` } as CarouselRenderSlide,
+        { resolvedImageUrl: `data:image/png;base64,${cutout.toString('base64')}` } as CarouselRenderSlide,
+      ],
+      client,
+    })
+
+    // The two upload at once, in either order.
+    const callFor = (path: string) => upload.mock.calls.find(([p]) => p === path)
+    const [, photoBytes, photoOptions] = callFor('CarouselVariants/run-2/variant-2/references/slide-1-content.jpg') ?? []
+    expect(photoOptions).toEqual({ contentType: 'image/jpeg', upsert: true })
+    const photoMeta = await sharp(photoBytes as Buffer).metadata()
+    expect([photoMeta.format, photoMeta.width, photoMeta.height]).toEqual(['jpeg', 2880, 2160])
+
+    const [, cutoutBytes, cutoutOptions] = callFor('CarouselVariants/run-2/variant-2/references/slide-2-content.png') ?? []
+    expect(cutoutOptions).toEqual({ contentType: 'image/png', upsert: true })
+    const cutoutMeta = await sharp(cutoutBytes as Buffer).metadata()
+    expect([cutoutMeta.format, cutoutMeta.width, cutoutMeta.hasAlpha]).toEqual(['png', 40, true])
   })
 
   it('parses large wrapped base64 payloads without a greedy-regexp failure', async () => {
