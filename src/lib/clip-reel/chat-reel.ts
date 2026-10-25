@@ -163,6 +163,8 @@ export interface ChatCandidate {
   caption: string
   /** ENG-1282 — a long YouTube video: only the moment that tells the story is downloaded. */
   long?: boolean
+  /** ENG-1665 — whom the clip credits when it is not this post's account (a clean copy's original creator). */
+  credit?: { postUrl: string; account: string; platform: ClipPlatform }
 }
 
 /** What watching a candidate needs from its job: the row, the costs and reasons it adds to, and its clock. */
@@ -321,7 +323,7 @@ async function watchClip(ctx: WatchContext, candidate: ChatCandidate, story: str
   // and clean-up), credited to the ORIGINAL creator; none found: the clean-up below, as before.
   const file = { path: acquired.path, bytes: acquired.bytes, caption: acquired.caption ?? candidate.caption, seconds: probed.durationSeconds, width: probed.width, height: probed.height }
   const breaks = watched.analysis.breaks ?? null
-  const credit: ClipState['credit'] = { postUrl: candidate.postUrl, account, platform: candidate.platform }
+  const credit: ClipState['credit'] = candidate.credit ?? { postUrl: candidate.postUrl, account, platform: candidate.platform }
   let adopted: ClipState | null = null
   let adoptedPostUrl = ''
   let huntReport: CopyHuntReport | null = null

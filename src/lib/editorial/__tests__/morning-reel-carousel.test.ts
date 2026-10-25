@@ -8,7 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { FakeSupabase, fakeClient } from './fake-supabase'
-import { REEL_CAROUSEL_MIN_SECONDS, reelCarouselOffers, reelCarouselRequestId, reelCarouselSlides, releaseReelSlotForVideoCarousel, startReelVideoCarousel } from '../morning-reel-carousel'
+import { REEL_CAROUSEL_MIN_SECONDS, reelCarouselOffers, reelCarouselRequestId, reelCarouselSource, reelCarouselSlides, releaseReelSlotForVideoCarousel, startReelVideoCarousel } from '../morning-reel-carousel'
 import { HELD_REASONS } from '../types'
 import { reelCarouselStage } from '../today-view'
 import { reelCarouselLine } from '@/components/workspace/today/today-copy'
@@ -55,6 +55,34 @@ describe('the offer (pure)', () => {
   })
 })
 
+describe('the clip the carousel is cut from (ENG-1665, pure)', () => {
+  const CLEAN = { post_url: 'https://www.instagram.com/p/DezkCi_scAh/', account: '@eusimonahapciuc', platform: 'instagram' }
+  const CREDIT = { post_url: 'https://www.instagram.com/p/DezkCi_scAh/', account: '@eusimonahapciuc', platform: 'instagram' }
+
+  it('the clean copy the morning found, credited to the original creator (as the reel is)', () => {
+    expect(reelCarouselSource(OFFER, { clean_copy: CLEAN, credit: CREDIT })).toEqual({
+      url: CLEAN.post_url,
+      account: '@eusimonahapciuc',
+      credit: { postUrl: CREDIT.post_url, account: '@eusimonahapciuc', platform: 'instagram' },
+    })
+  })
+
+  it('a clean copy whose original creator posted elsewhere credits that creator', () => {
+    const credit = { post_url: 'https://www.tiktok.com/@maker/video/1', account: '@maker', platform: 'tiktok' }
+    const clean = { post_url: 'https://x.com/someone/status/2', account: '@someone', platform: 'x' }
+    expect(reelCarouselSource(OFFER, { clean_copy: clean, credit })).toEqual({ url: clean.post_url, account: '@someone', credit: { postUrl: credit.post_url, account: '@maker', platform: 'tiktok' } })
+  })
+
+  it('no clean copy, or one the maker cannot keep whole: the offer\'s own clip, as before', () => {
+    const own = { url: OFFER.post_url, account: OFFER.account, credit: null }
+    expect(reelCarouselSource(OFFER, null)).toEqual(own)
+    expect(reelCarouselSource(OFFER, { credit: CREDIT })).toEqual(own)
+    expect(reelCarouselSource(OFFER, { clean_copy: { ...CLEAN, post_url: '' } })).toEqual(own)
+    expect(reelCarouselSource(OFFER, { clean_copy: { post_url: 'https://www.youtube.com/watch?v=abcdefghijk', account: '@yt', platform: 'youtube' } })).toEqual(own)
+    expect(reelCarouselSource(OFFER, { clean_copy: { post_url: 'https://www.youtube.com/shorts/abcdefghijk', account: '@yt', platform: 'youtube' } })).toMatchObject({ url: 'https://www.youtube.com/shorts/abcdefghijk', account: '@yt' })
+  })
+})
+
 describe('accepting the offer', () => {
   let db: FakeSupabase
   const charge = vi.fn()
@@ -92,6 +120,25 @@ describe('accepting the offer', () => {
     // The story's own facts are kept.
     expect(material().video).toEqual({ candidate_id: 'cand-1' })
     expect(dispatch).toHaveBeenCalledWith(requestId, 'plan')
+  })
+
+  it('ENG-1665: cut from the clean copy the morning found, credited to its original creator, never the cluttered repost', async () => {
+    const clean = { post_url: 'https://www.instagram.com/p/DezkCi_scAh/', account: '@eusimonahapciuc', platform: 'instagram' }
+    db.rows('editorial_video_candidates').push({ id: 'cand-1', client_workspace_id: WS, analysis: { clean_copy: clean, credit: clean } })
+    expect(await accept()).toMatchObject({ ok: true, started: true })
+    const [reel] = db.rows('editorial_reels')
+    expect(reel.source_post_url).toBe(clean.post_url)
+    expect(reel.chat_request).toMatchObject({ postUrl: clean.post_url, morningItemId: ITEM })
+    expect(reel.styled).toMatchObject({
+      pastedUrls: [clean.post_url],
+      moments: { url: clean.post_url, account: '@eusimonahapciuc', credit: { postUrl: clean.post_url, account: '@eusimonahapciuc', platform: 'instagram' }, slides: 6 },
+    })
+  })
+
+  it('ENG-1665: another workspace\'s candidate is never read', async () => {
+    db.rows('editorial_video_candidates').push({ id: 'cand-1', client_workspace_id: 'ws-other', analysis: { clean_copy: { post_url: 'https://www.instagram.com/p/other/', account: '@other', platform: 'instagram' } } })
+    expect(await accept()).toMatchObject({ ok: true, started: true })
+    expect(db.rows('editorial_reels')[0].styled).toMatchObject({ moments: { url: OFFER.post_url } })
   })
 
   it('a second tap (or a second tab) charges nothing more and makes no second request', async () => {

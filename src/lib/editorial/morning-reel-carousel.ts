@@ -29,6 +29,7 @@ import { dispatchStyledVideo } from '@/lib/clip-reel/reel-dispatch'
 import { STYLED_MOMENT_SLIDES, heldVideoPages, type StyledRequest } from '@/lib/clip-reel/styled-request'
 import { isStyledVideoContent } from '@/lib/content/agent-media-kinds'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
+import { isYouTubeShortUrl } from '@/lib/ingest/youtube-clips'
 import { styledVideoCents } from '@/lib/usage/prices'
 import { chargeAgentTool, refundWorkspaceCharge } from '@/lib/usage/workspace-billing'
 
@@ -64,6 +65,35 @@ export function reelCarouselSlides(seconds: number | null | undefined): number |
 /** The request id of a reel story's video carousel: one per plan item, so a retry or a second tab finds the same one. PURE. */
 export function reelCarouselRequestId(itemId: string): string {
   return dedupeUuidFromIdempotencyKey(`morning-reel-carousel:${itemId}`)
+}
+
+/** Whom a reel carousel's slides credit, when it is not whoever posted the clip they are cut from. */
+export interface ReelCarouselSource {
+  url: string
+  account: string
+  credit: { postUrl: string; account: string; platform: string } | null
+}
+
+/**
+ * ENG-1665 — the post a reel story's video carousel is cut from. The morning hunt may have found a
+ * CLEAN copy of the chosen clip (ENG-1617: no other outlet's logo, memes or burned-in captions) and the
+ * reel uses it, credited to the original creator (prod, 25 Oct: the reel used @eusimonahapciuc's clean
+ * Instagram copy; the video carousel was cut from @lovindubai's repost). The carousel does the same.
+ * A clean copy the one-video maker cannot keep whole (a YouTube video that is not a Short) is not
+ * used: the offer's own clip, as before. PURE.
+ */
+export function reelCarouselSource(offer: { post_url: string; account?: string | null }, analysis: unknown): ReelCarouselSource {
+  const a = (analysis && typeof analysis === 'object' ? analysis : {}) as { clean_copy?: unknown; credit?: unknown }
+  const clean = (a.clean_copy && typeof a.clean_copy === 'object' ? a.clean_copy : {}) as { post_url?: unknown; account?: unknown; platform?: unknown }
+  const credit = (a.credit && typeof a.credit === 'object' ? a.credit : {}) as { post_url?: unknown; account?: unknown; platform?: unknown }
+  const own: ReelCarouselSource = { url: offer.post_url, account: offer.account ?? '', credit: null }
+  if (typeof clean.post_url !== 'string' || !clean.post_url) return own
+  const platform = typeof clean.platform === 'string' ? clean.platform : ''
+  if (!(REEL_CAROUSEL_PLATFORMS.has(platform) || (platform === 'youtube' && isYouTubeShortUrl(clean.post_url)))) return own
+  const credited = typeof credit.post_url === 'string' && credit.post_url && typeof credit.account === 'string' && credit.account && typeof credit.platform === 'string'
+    ? { postUrl: credit.post_url, account: credit.account, platform: credit.platform }
+    : null
+  return { url: clean.post_url, account: typeof clean.account === 'string' ? clean.account : '', credit: credited }
 }
 
 /** The offers for the hunt's chosen reels: one per reel whose clip is long enough, on a platform the maker cuts. PURE. */
@@ -132,6 +162,16 @@ export async function startReelVideoCarousel(
   const already = readAcceptedVideoCarousel(item.material)
   if (already?.started_at) return { ok: true, started: false, note: 'Already chosen. Its plan is in your library.' }
 
+  // ENG-1665 — the clean copy the morning found, read from the candidate the hunt offered (this workspace's).
+  const { data: candidateRow, error: candidateError } = await service
+    .from('editorial_video_candidates')
+    .select('analysis')
+    .eq('id', offer.candidate_id)
+    .eq('client_workspace_id', workspaceId)
+    .maybeSingle()
+  if (candidateError) return { ok: false, status: 503, error: 'The clip could not be read. Try again.' }
+  const source = reelCarouselSource(offer, (candidateRow as { analysis?: unknown } | null)?.analysis)
+
   const reelId = reelCarouselRequestId(item.id)
   const slides = Math.max(STYLED_MOMENT_SLIDES.min, Math.min(STYLED_MOMENT_SLIDES.max, Math.floor(offer.slides)))
   const videoPages = heldVideoPages('carousel', 1, slides)
@@ -174,8 +214,8 @@ export async function startReelVideoCarousel(
       version: 1,
       format: 'carousel',
       stories: [],
-      pastedUrls: [offer.post_url],
-      moments: { url: offer.post_url, slides, subtitles: [] },
+      pastedUrls: [source.url],
+      moments: { url: source.url, slides, subtitles: [], ...(source.account ? { account: source.account } : {}), ...(source.credit ? { credit: source.credit } : {}) },
       subtitles: true,
       styleName: null,
       hold: { videoPages, cents },
@@ -188,11 +228,11 @@ export async function startReelVideoCarousel(
         workspaceId,
         requestedBy: actorUserId,
         conversationId: null,
-        sourcePostUrl: offer.post_url,
+        sourcePostUrl: source.url,
         platform: 'x',
         account: '',
         // `morningItemId` is how the finished video finds the slot it takes (server-written, here only).
-        chatRequest: { story: item.headline ?? null, postUrl: offer.post_url, style: null, morningItemId: item.id },
+        chatRequest: { story: item.headline ?? null, postUrl: source.url, style: null, morningItemId: item.id },
         chatCharge: metered.charge,
         chatStage: 'planning',
         styled: request as unknown as Record<string, unknown>,

@@ -499,7 +499,8 @@ async function planStyledVideoInScope(service: SupabaseClient, reelId: string, d
       const postText = youtubeVideoId(m.url)
         ? youtube?.title || null
         : await (deps.readPost ?? readPostText)(m.url, { service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by }).catch(() => null)
-      const handle = handleFromPostUrl(m.url) ?? ''
+      // ENG-1665 — a morning clip's clean copy names its poster (an Instagram `/p/` link names no one).
+      const handle = m.account || handleFromPostUrl(m.url) || ''
       // The slides' words come from the video, but a piece whose only source is one social post can never
       // publish as fact (staging, 14 Oct: the 7-slide Videoclaw carousel was refused at posting, "researched
       // but no source could be verified"). The post is researched as the "video about this <link>" flow
@@ -1321,6 +1322,14 @@ async function longPastedX(url: string, deps: Deps): Promise<boolean> {
   return seconds != null && seconds > REEL_MAX_SOURCE_SECONDS
 }
 
+/** ENG-1665 — whom a one-video carousel credits when it is not the post's own account, or null. PURE. */
+export function momentsCredit(m: Pick<NonNullable<StyledRequest['moments']>, 'credit'>): ChatCandidate['credit'] | null {
+  const credit = m.credit
+  if (!credit?.postUrl || !credit.account) return null
+  if (!['instagram', 'tiktok', 'x', 'youtube'].includes(credit.platform)) return null
+  return { postUrl: credit.postUrl, account: credit.account, platform: credit.platform as NonNullable<ChatCandidate['credit']>['platform'] }
+}
+
 /** ENG-1326 — a one-video carousel from a YouTube video that is not a Short: cut from its transcript's moments. PURE. */
 export function isTalkCarousel(request: Pick<StyledRequest, 'moments'>): boolean {
   const url = request.moments?.url
@@ -1381,9 +1390,10 @@ async function huntMoments(p: {
     if (!target.ok || (target.platform === 'youtube' && !short) || (!short && !isReelPlatform(target.platform))) {
       return failStyled(service, row, 'That link is not a video post the slides can be cut from (an Instagram, TikTok or X post, or a YouTube video).', costRefs, request)
     }
-    const account = short ? (await (deps.youtubeInfo ?? youtubeOEmbed)(m.url).catch(() => null))?.handle ?? '' : handleFromPostUrl(m.url) ?? ''
+    const account = m.account || (short ? (await (deps.youtubeInfo ?? youtubeOEmbed)(m.url).catch(() => null))?.handle ?? '' : handleFromPostUrl(m.url) ?? '')
     if (short && !account) return failStyled(service, row, 'The YouTube video\'s channel could not be named, so it cannot be credited.', costRefs, request)
-    const watched = await p.watch({ ...ctx, keepWhole: true }, { postUrl: m.url, account, platform: target.platform as ChatCandidate['platform'], caption: '' }, null, true).catch(() => null)
+    const credit = momentsCredit(m)
+    const watched = await p.watch({ ...ctx, keepWhole: true }, { postUrl: m.url, account, platform: target.platform as ChatCandidate['platform'], caption: '', ...(credit ? { credit } : {}) }, null, true).catch(() => null)
     if (!watched) return failStyled(service, row, `The video could not be used: ${ctx.reasons.slice(0, 2).join(' ') || 'it could not be watched.'}`, costRefs, request)
     const seconds = watched.probed.durationSeconds
     const workDir = await mkdtemp(join(tmpdir(), `styled-moments-${row.id.slice(0, 8)}-`))
