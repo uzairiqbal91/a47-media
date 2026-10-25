@@ -99,7 +99,7 @@ describe('ENG-588 — a link refresh renews pages 2+ too', () => {
     pages = [
       { items: [feedItem('a', oneOld)], nextCursor: 'cursor-2', hasMore: true },
       { items: [feedItem('b', twoOld)], nextCursor: 'cursor-3', hasMore: true },
-      // The refresh: page 1, then page 2 from page 1's cursor, until card b comes back.
+      // The refresh: page 1, then page 2 from page 1's cursor (the two pages the viewer loaded).
       { items: [feedItem('a', oneNew)], nextCursor: 'cursor-2', hasMore: true },
       { items: [feedItem('b', twoNew)], nextCursor: 'cursor-3', hasMore: true },
       { items: [feedItem('c', signed('c', now + 3600, 'x'))], nextCursor: null, hasMore: false },
@@ -120,10 +120,11 @@ describe('ENG-588 — a link refresh renews pages 2+ too', () => {
     await waitFor(() => expect(feedCalls()).toHaveLength(4))
     expect(feedCalls()[2]).not.toContain('cursor=')
     expect(feedCalls()[3]).toContain('cursor=cursor-2')
-    // Card b's link still had most of its hour: the kept link stays; card a takes the renewed one.
+    // A link refresh takes every fresh link, card b's too, so both pages now share one expiry.
     await waitFor(() => expect(thumbs()).toContain(oneNew))
     expect(thumbs()).not.toContain(oneOld)
-    expect(thumbs()).toContain(twoOld)
+    expect(thumbs()).toContain(twoNew)
+    expect(thumbs()).not.toContain(twoOld)
 
     // Paging carries on after the walk.
     await waitFor(() => intersect())

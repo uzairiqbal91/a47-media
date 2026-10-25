@@ -13,6 +13,12 @@ import { projectOrigin } from '@/lib/storage/durable-display-links'
 const PICTURE_BUCKETS: ReadonlySet<string> = new Set(['A47', 'hero-images', 'ai_videos'])
 
 export const REFRESH_MARGIN_MS = 5 * 60_000
+/**
+ * A screen's own link-refresh fetch takes the fresh link for every picture whose kept link has less
+ * than this left (all of them, as a link lasts an hour), so pages loaded at different times end up
+ * sharing one expiry and the next refresh is an hour away, not a few minutes.
+ */
+export const RENEW_ALL_WITHIN_MS = 60 * 60_000
 const FALLBACK_LIFETIME_MS = 50 * 60_000
 const MAX_KEPT = 5_000
 /** Exactly what Supabase signs: path, `?token=<JWT, three parts>`, optionally `&download=`. Nothing after it. */
@@ -46,26 +52,30 @@ function tokenExpiryMs(url: string): number | null {
   }
 }
 
-/** The kept link for this object while it has more than five minutes left, else `url` (now kept). */
-export function keepSignedLink(url: string, nowMs: number = Date.now()): string {
+/**
+ * The kept link for this object while it has more than `renewWithinMs` (five minutes) left, else
+ * `url` (now kept). A renewal never swaps in a link that expires sooner than the kept one.
+ */
+export function keepSignedLink(url: string, nowMs: number = Date.now(), renewWithinMs: number = REFRESH_MARGIN_MS): string {
   const key = objectKey(url)
   if (!key) return url
   const prior = kept.get(key)
-  if (prior && (prior.url === url || prior.expiresAtMs - nowMs > REFRESH_MARGIN_MS)) return prior.url
+  const expiresAtMs = tokenExpiryMs(url) ?? nowMs + FALLBACK_LIFETIME_MS
+  if (prior && (prior.url === url || prior.expiresAtMs - nowMs > renewWithinMs || expiresAtMs <= prior.expiresAtMs)) return prior.url
   if (kept.size >= MAX_KEPT) kept.clear()
-  kept.set(key, { url, expiresAtMs: tokenExpiryMs(url) ?? nowMs + FALLBACK_LIFETIME_MS })
+  kept.set(key, { url, expiresAtMs })
   return url
 }
 
 /** {@link keepSignedLink} over a whole response payload, including links inside text (an article body). */
-export function keepSignedLinks<T>(value: T, nowMs: number = Date.now()): T {
+export function keepSignedLinks<T>(value: T, nowMs: number = Date.now(), renewWithinMs: number = REFRESH_MARGIN_MS): T {
   if (typeof value === 'string') {
-    return (value.includes(SIGN_PREFIX) ? value.replace(SIGNED_LINK, (link) => keepSignedLink(link, nowMs)) : value) as T
+    return (value.includes(SIGN_PREFIX) ? value.replace(SIGNED_LINK, (link) => keepSignedLink(link, nowMs, renewWithinMs)) : value) as T
   }
-  if (Array.isArray(value)) return value.map((item) => keepSignedLinks(item, nowMs)) as T
+  if (Array.isArray(value)) return value.map((item) => keepSignedLinks(item, nowMs, renewWithinMs)) as T
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {}
-    for (const [key, nested] of Object.entries(value as Record<string, unknown>)) out[key] = keepSignedLinks(nested, nowMs)
+    for (const [key, nested] of Object.entries(value as Record<string, unknown>)) out[key] = keepSignedLinks(nested, nowMs, renewWithinMs)
     return out as T
   }
   return value

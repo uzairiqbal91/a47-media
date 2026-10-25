@@ -20,7 +20,7 @@ import { RetractDialog } from './RetractDialog'
 import { PublishDialog } from './PublishDialog'
 import { Loader2 } from 'lucide-react'
 import { IN_FLIGHT_RUN_STATUSES, RUN_STATUSES_WITHOUT_A_ROW_YET } from '@/lib/content/graphics-queue-status'
-import { keepSignedLinks } from '@/lib/storage/keep-signed-links'
+import { RENEW_ALL_WITHIN_MS, currentSignedLinks, keepSignedLinks } from '@/lib/storage/keep-signed-links'
 import { useSignedLinkRefresh } from '@/hooks/use-signed-link-refresh'
 
 interface ContentFeedProps {
@@ -105,8 +105,23 @@ const UNKNOWN_RENDER_MAX_POLLS = (10 * 60 * 1000) / ACTIVE_RUN_POLL_MS
  * imported by both sides (review round 3, finding 3).
  */
 const AWAITING_IMAGE_MAX_WATCHED = IMAGE_STATUS_MAX_IDS
-/** ENG-588 — a link refresh fetches at most this many pages to reach the last loaded card. */
+/** ENG-588 — a link refresh fetches at most this many pages (the pages the viewer loaded). */
 const MAX_LINK_REFRESH_PAGES = 20
+const NO_IDS: ReadonlySet<string> = new Set()
+
+/**
+ * ENG-588 — a fetched copy of the list, with any card the viewer reviewed WHILE it was in flight
+ * kept as the viewer's own copy (its picture links swapped for the freshest kept ones): the fetch
+ * read the row before the review and would otherwise put the old status back. PURE but for the kept
+ * links it reads.
+ */
+export function preferReviewedLocally(fresh: FeedItem[], local: readonly FeedItem[], reviewedSince: (id: string) => boolean): FeedItem[] {
+  const byId = new Map(local.map((item) => [item.id, item]))
+  return fresh.map((item) => {
+    const mine = reviewedSince(item.id) ? byId.get(item.id) : undefined
+    return mine ? currentSignedLinks(mine) : item
+  })
+}
 
 /** WordPress or any social with `connected: true`. Failed reads stay unknown (`null`). */
 export function resolveHasConnectedDestination(input: {
@@ -237,6 +252,34 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
   // page 1 into the loaded list (keeping the tail and its cursor), never wholesale-replace
   // it. Reset whenever the feed is re-anchored (mount / filter change).
   const paginatedRef = useRef(false)
+  /**
+   * ENG-588 — how many feed pages the viewer has loaded: a link refresh fetches that many again. Never
+   * "until the last card comes back": a card that left the filter (approved on the "Pending review"
+   * list) never comes back, and that walk went to the end of the feed on every refresh.
+   */
+  const pagesLoadedRef = useRef(1)
+  /**
+   * ENG-588 — loaded cards the last link refresh did not return: they left the filter, or sit past
+   * `MAX_LINK_REFRESH_PAGES`. A refresh cannot renew their links, so they do not set when the next one
+   * runs (or every refresh would be followed by another, for nothing).
+   */
+  const [unrenewableIds, setUnrenewableIds] = useState<ReadonlySet<string>>(NO_IDS)
+
+  /**
+   * Bumped by every LOCAL review decision, so an in-flight image poll can tell whether its snapshot
+   * of the review fields is still current — review round 4, finding 1.
+   *
+   * The race: the poll GETs the row (`review_status: 'draft'`), the operator confirms Reject,
+   * `applyReviewResult` paints `rejected` with their reason, and the older response lands and
+   * resets the card to `draft` with `rejectionReason: null`. The card would then contradict the
+   * database until a reload, and the reason they had just typed would vanish.
+   *
+   * A status check is NOT enough here: the same poll legitimately CLEARS a stale rejection when the
+   * server itself reset the row (round 3, finding 2), and that reset also leaves it at `draft`. The
+   * two cases are distinguishable only by which happened later, which is what this counts — the
+   * same shape as the sibling active-run poll's `latest` guard.
+   */
+  const reviewEpochRef = useRef<Map<string, number>>(new Map())
 
   /**
    * How far this browser's clock runs ahead of the SERVER's, in ms — taken from the feed response's
@@ -266,7 +309,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
   const serverNow = useCallback(() => Date.now() - clockSkewMsRef.current, [])
 
   const fetchFeed = useCallback(
-    async (cursor?: string) => {
+    async (cursor?: string, renewLinks = false) => {
       // Chat-scoped feed with no conversation started yet → nothing to show.
       if (scoped && !conversationId) {
         return { items: [] as FeedItem[], nextCursor: null, hasMore: false, regulated: false, canRetract: false }
@@ -284,8 +327,9 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
       }
       const serverDate = Date.parse(res.headers.get('date') ?? '')
       if (Number.isFinite(serverDate)) clockSkewMsRef.current = Date.now() - serverDate
-      // ENG-588 — one signed link per picture across refreshes, so cards do not re-download.
-      return keepSignedLinks(await res.json(), Date.now() - clockSkewMsRef.current) as { items: FeedItem[]; nextCursor: string | null; hasMore: boolean; regulated?: boolean; canRetract?: boolean }
+      // ENG-588 — one signed link per picture across refreshes, so cards do not re-download. A link
+      // refresh takes every fresh link, so all loaded pages then share one expiry.
+      return keepSignedLinks(await res.json(), Date.now() - clockSkewMsRef.current, renewLinks ? RENEW_ALL_WITHIN_MS : undefined) as { items: FeedItem[]; nextCursor: string | null; hasMore: boolean; regulated?: boolean; canRetract?: boolean }
     },
     [workspace.id, statusFilter, formatFilter, sourceFilter, scoped, conversationId]
   )
@@ -297,26 +341,27 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
   }, [fetchFeed])
 
   /**
-   * ENG-588 — page 1, then (with `tailId`) the pages after it until the card `tailId` comes back, so
-   * a link refresh renews every loaded page. `coversTail` says the walk reached that card or the end
-   * of the feed; it stops after `MAX_LINK_REFRESH_PAGES` pages without it.
+   * ENG-588 — page 1, then (with `pageCount` over 1) the pages after it, up to `pageCount` pages or
+   * `MAX_LINK_REFRESH_PAGES`, so a link refresh renews every loaded page. `coversTail` says it fetched
+   * every loaded page or reached the end of the feed. Null when `stopped()` (a newer fetch, a filter
+   * or chat switch) between pages: the rest is never fetched.
    */
-  const fetchFeedThrough = useCallback(async (tailId: string | null) => {
-    const first = await fetchFeedRef.current()
+  const fetchFeedThrough = useCallback(async (pageCount: number | null, renewLinks: boolean, stopped: () => boolean) => {
+    const first = await fetchFeedRef.current(undefined, renewLinks)
     const items = [...first.items]
     const seen = new Set(items.map((item) => item.id))
     let page = first
     let pages = 1
-    let reached = tailId === null || seen.has(tailId)
-    while (tailId && !reached && page.hasMore && page.nextCursor && pages < MAX_LINK_REFRESH_PAGES) {
-      page = await fetchFeedRef.current(page.nextCursor)
+    const target = Math.min(pageCount ?? 1, MAX_LINK_REFRESH_PAGES)
+    while (pages < target && page.hasMore && page.nextCursor) {
+      if (stopped()) return null
+      page = await fetchFeedRef.current(page.nextCursor, renewLinks)
       pages += 1
       for (const item of page.items) {
         if (seen.has(item.id)) continue
         seen.add(item.id)
         items.push(item)
       }
-      reached = seen.has(tailId)
     }
     return {
       items,
@@ -324,7 +369,8 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
       hasMore: page.hasMore,
       regulated: first.regulated,
       canRetract: first.canRetract,
-      coversTail: tailId !== null && (reached || !page.hasMore),
+      pages,
+      coversTail: pageCount !== null && (pages >= pageCount || !page.hasMore),
     }
   }, [])
   const fetchFeedThroughRef = useRef(fetchFeedThrough)
@@ -334,6 +380,8 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
     let cancelled = false
     const gen = ++fetchGeneration.current
     paginatedRef.current = false
+    pagesLoadedRef.current = 1
+    setUnrenewableIds(NO_IDS)
     setLoading(true)
 
     fetchFeed()
@@ -368,22 +416,33 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
     if (feedRefreshKey === 0 && linkRefreshTick === 0) return
     let cancelled = false
     const gen = ++fetchGeneration.current
-    // ENG-588 — a link refresh after the viewer paged on fetches every loaded page again, down to the
-    // last loaded card, so pages 2+ get fresh links too. A chat-turn bump fetches page 1 only.
+    // ENG-588 — a link refresh after the viewer paged on fetches every page they loaded again, so pages
+    // 2+ get fresh links too, and takes every fresh link. A chat-turn bump fetches page 1 only.
     const linksDue = linkRefreshTick !== lastLinkRefreshTick.current
     lastLinkRefreshTick.current = linkRefreshTick
-    const tailId = linksDue && paginatedRef.current ? itemsRef.current.at(-1)?.id ?? null : null
-    fetchFeedThroughRef.current(tailId)
+    const pageCount = linksDue && paginatedRef.current ? pagesLoadedRef.current : null
+    // A card the viewer reviews while this is in flight keeps their copy (the fetch read it before).
+    const epochsAtStart = new Map(reviewEpochRef.current)
+    const reviewedSince = (id: string) => (reviewEpochRef.current.get(id) ?? 0) !== (epochsAtStart.get(id) ?? 0)
+    fetchFeedThroughRef.current(pageCount, linksDue, () => cancelled || gen !== fetchGeneration.current)
       .then((data) => {
-        if (cancelled || gen !== fetchGeneration.current) return
+        if (!data || cancelled || gen !== fetchGeneration.current) return
         if (data.coversTail) {
           // Every loaded page came back: the fresh list replaces it, with the cursor after its end.
-          // Cards that left the filter since stay below it, as the merge keeps them.
+          // Cards that left the filter since stay below it, as the merge keeps them, but no longer set
+          // when links are next refreshed (the server will not renew theirs).
           const freshIds = new Set(data.items.map((i) => i.id))
-          setItems((prev) => [...data.items, ...prev.filter((i) => !freshIds.has(i.id))])
+          setUnrenewableIds(new Set(itemsRef.current.filter((i) => !freshIds.has(i.id)).map((i) => i.id)))
+          setItems((prev) => [...preferReviewedLocally(data.items, prev, reviewedSince), ...prev.filter((i) => !freshIds.has(i.id))])
           setNextCursor(data.nextCursor)
           setHasMore(data.hasMore)
+          pagesLoadedRef.current = data.pages
         } else if (paginatedRef.current) {
+          // A link refresh that stopped at MAX_LINK_REFRESH_PAGES: the cards past it keep their links.
+          if (pageCount !== null) {
+            const walkedIds = new Set(data.items.map((i) => i.id))
+            setUnrenewableIds(new Set(itemsRef.current.filter((i) => !walkedIds.has(i.id)).map((i) => i.id)))
+          }
           // The viewer has loaded pages 2+ — merge instead of replace: refresh page 1 (review
           // statuses move) but keep the already-loaded tail and ITS cursor, or every colleague/
           // cron INSERT would collapse the viewer's scrollback to page 1. Page-1 versions win
@@ -394,9 +453,9 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
           // status until the next filter change/remount, and acting on it just errors
           // server-side. Accepted: bounding refetches is the point of the merge.
           const pageOneIds = new Set(data.items.map((i) => i.id))
-          setItems((prev) => [...data.items, ...prev.filter((i) => !pageOneIds.has(i.id))])
+          setItems((prev) => [...preferReviewedLocally(data.items, prev, reviewedSince), ...prev.filter((i) => !pageOneIds.has(i.id))])
         } else {
-          setItems(data.items)
+          setItems((prev) => preferReviewedLocally(data.items, prev, reviewedSince))
           setNextCursor(data.nextCursor)
           setHasMore(data.hasMore)
         }
@@ -415,7 +474,8 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
   }, [feedRefreshKey, linkRefreshTick])
 
   // ENG-588 — the loaded cards' picture links last an hour: fetch them again (above) before they die.
-  useSignedLinkRefresh(items, () => setLinkRefreshTick((tick) => tick + 1), () => clockSkewMsRef.current)
+  const renewableItems = useMemo(() => (unrenewableIds.size ? items.filter((item) => !unrenewableIds.has(item.id)) : items), [items, unrenewableIds])
+  useSignedLinkRefresh(renewableItems, () => setLinkRefreshTick((tick) => tick + 1), () => clockSkewMsRef.current)
 
   // ENG-121 — close the opened piece whenever the chat this feed is attached to changes.
   // `openId` short-circuits the whole render below, so without this a New Chat or a history
@@ -468,6 +528,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
       setNextCursor(data.nextCursor)
       setHasMore(data.hasMore)
       paginatedRef.current = true
+      pagesLoadedRef.current += 1
     } catch {
       toast.error('Failed to load more items')
     } finally {
@@ -516,22 +577,6 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
    * updater is how the panel's approve and the card's approve start disagreeing about the same
    * piece.
    */
-  /**
-   * Bumped by every LOCAL review decision, so an in-flight image poll can tell whether its snapshot
-   * of the review fields is still current — review round 4, finding 1.
-   *
-   * The race: the poll GETs the row (`review_status: 'draft'`), the operator confirms Reject,
-   * `applyReviewResult` paints `rejected` with their reason, and the older response lands and
-   * resets the card to `draft` with `rejectionReason: null`. The card would then contradict the
-   * database until a reload, and the reason they had just typed would vanish.
-   *
-   * A status check is NOT enough here: the same poll legitimately CLEARS a stale rejection when the
-   * server itself reset the row (round 3, finding 2), and that reset also leaves it at `draft`. The
-   * two cases are distinguishable only by which happened later, which is what this counts — the
-   * same shape as the sibling active-run poll's `latest` guard.
-   */
-  const reviewEpochRef = useRef<Map<string, number>>(new Map())
-
   /**
    * `stampsReviewedAt` mirrors what the SERVER actually wrote. Approve and reject both set
    * `reviewed_at`; publish (`content-feed/[id]/publish/route.ts`) updates `review_status` alone. So
