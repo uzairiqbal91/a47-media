@@ -58,7 +58,7 @@ const reelItem = (material: Row = {}, overrides: Row = {}): Row => ({
   execution_status: 'made',
   slot_at: SLOT,
   material,
-  daily_plans: { timezone: 'Asia/Kuala_Lumpur', status: 'executing' },
+  daily_plans: { timezone: 'Asia/Kuala_Lumpur', status: 'executing', plan_date: '2026-10-25' },
   ...overrides,
 })
 
@@ -128,10 +128,22 @@ describe('scheduledSlotFor', () => {
     expect(await scheduledSlotFor(client as never, WS, { id: 'show-piece', content: {} }, NOW)).toMatchObject({ itemId: 'item-show', alternative: false })
   })
 
-  it('a story held (or made) past its slot is still booked: it posts once it is made', async () => {
+  it('a story held past its slot on today\'s card is still booked: a person can release it, and it posts once made (25 Oct)', async () => {
     const client = makeClient({ daily_plan_items: [reelItem(chosen(), { execution_status: 'held', slot_at: PASSED })], editorial_reels: [{ id: 'req-1', client_workspace_id: WS, status: 'ready' }] })
 
     expect(await scheduledSlotFor(client as never, WS, reelPiece, NOW)).toMatchObject({ itemId: 'item-reel', passed: true, alternative: true })
+  })
+
+  it('a made item past its slot is booked even on an old card: the sweep posts it', async () => {
+    const client = makeClient({ daily_plan_items: [reelItem({}, { slot_at: PASSED, daily_plans: { timezone: 'Asia/Kuala_Lumpur', status: 'completed', plan_date: '2026-10-11' } })] })
+
+    expect(await scheduledSlotFor(client as never, WS, reelPiece, NOW)).toMatchObject({ passed: true })
+  })
+
+  it('a story held on last week\'s card is not booked: nothing can release it any more', async () => {
+    const client = makeClient({ daily_plan_items: [reelItem({}, { execution_status: 'held', slot_at: '2026-10-11T20:45:00.000Z', daily_plans: { timezone: 'America/Los_Angeles', status: 'completed', plan_date: '2026-10-11' } })] })
+
+    expect(await scheduledSlotFor(client as never, WS, reelPiece, NOW)).toBeNull()
   })
 
   it('nothing is booked once it posted, on a cancelled plan, with no slot, a pending pick past its slot, or in another workspace', async () => {
@@ -156,9 +168,10 @@ describe('scheduledSlotFor', () => {
 })
 
 describe('isBooked', () => {
-  const plan = { status: 'executing' }
-  it('made, held, queued and making are booked whatever the slot says; pending and scheduled only ahead', () => {
+  const plan = { status: 'executing', timezone: 'Asia/Kuala_Lumpur', plan_date: '2026-10-25' }
+  it('made, queued and making are booked whatever the slot says; held on today\'s card too; pending and scheduled only ahead', () => {
     for (const status of ['made', 'held', 'queued', 'making']) expect(isBooked({ execution_status: status, slot_at: PASSED }, plan, NOW)).toBe(true)
+    expect(isBooked({ execution_status: 'held', slot_at: PASSED }, { ...plan, status: 'completed', plan_date: '2026-10-18' }, NOW)).toBe(false)
     for (const status of ['pending', 'scheduled']) {
       expect(isBooked({ execution_status: status, slot_at: PASSED }, plan, NOW)).toBe(false)
       expect(isBooked({ execution_status: status, slot_at: SLOT }, plan, NOW)).toBe(true)
