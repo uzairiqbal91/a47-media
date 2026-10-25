@@ -205,6 +205,8 @@ export const styledMadePageSchema = z.object({
   warnings: z.array(z.string()).default([]),
   /** ENG-1625 — the line of context went on this page (under the headline, where the style had room). */
   contextShown: z.boolean().optional(),
+  /** ENG-1664 — words shortened to fit the style's space: the page shows (and the piece says) these. */
+  words: z.object({ headline: z.string().optional(), body: z.string().optional() }).optional(),
 })
 export type StyledMadePage = z.infer<typeof styledMadePageSchema>
 

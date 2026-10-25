@@ -43,6 +43,7 @@ import { costRefRows, reelLedgerLink } from './reel-store'
 import { addCostAttribution, withCostAttribution } from '@/lib/ai/cost-attribution-context'
 import { transcribeReelWindow, type SpokenWord } from './reel-subtitles'
 import type { ReelCostRef } from './reel-watch'
+import { fitPageWords } from './kit-text-fit'
 import { renderKitPage, type KitPageText } from './render-kit-page'
 import { pageReviewNotes, splitEvidenceHedges } from './reel-review-notes'
 import { readStyledRequest, videoPagesOf, type StyledClip, type StyledMadePage, type StyledPage, type StyledRequest } from './styled-request'
@@ -248,6 +249,17 @@ export function pageText(page: StyledPage, index: number, total: number, brandNa
   // highlight reel: its words say only what the video shows (review: a description of the picture).
   const context = page.role === 'reel' && !opts.highlightReel ? reelContextLine(page.body) : null
   return { ...base, headline: page.headline, body: page.body, dek: page.dek, stat: page.stat, ...(context ? { context } : {}) }
+}
+
+/**
+ * ENG-1664 — the plan's pages with each made page's headline as drawn (shortened to fit its style).
+ * A shortened body stays the plan's in full: the caption tells the whole of it. PURE.
+ */
+export function withDrawnWords(pages: readonly StyledPage[], made: readonly Pick<StyledMadePage, 'index' | 'words'>[]): StyledPage[] {
+  return pages.map((page, i) => {
+    const headline = made.find((m) => m.index === i)?.words?.headline
+    return headline !== undefined ? { ...page, headline } : page
+  })
 }
 
 /** "Sources: a.com, CNN." from the stories' own sources, by name, once each. PURE. */
@@ -520,7 +532,13 @@ export async function makePage(ctx: MakeContext, index: number): Promise<StyledM
   const kitPage = kitPageOf(kit, page, Boolean(photo))
   // The A47 News reel's top picture is the story's photo (fetched only where the page has a box for it).
   const still = page.kind === 'video' && kitPage.still ? await photoOf() : null
-  const text = pageText(page, index, pages.length, ctx.brandName, { highlightReel: Boolean(request.moments?.highlight) })
+  // ENG-1664 — the words are fitted to this style's spaces before drawing: never drawn over the video.
+  const { text, changed, notes } = await fitPageWords({
+    service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by, page: kitPage, format: request.format,
+    text: pageText(page, index, pages.length, ctx.brandName, { highlightReel: Boolean(request.moments?.highlight) }),
+    brandHeadingFont: ctx.branding.fontFamily, costRefs: ctx.costRefs, timeLeft: ctx.timeLeft,
+  })
+  const words = Object.keys(changed).length ? { words: changed } : {}
   // V7 — a change makes its pages under new names: the video on screen stays whole until it finishes.
   const name = `${row.id}-p${index + 1}${request.remakeRev ? `-r${request.remakeRev}` : ''}`
 
@@ -529,7 +547,7 @@ export async function makePage(ctx: MakeContext, index: number): Promise<StyledM
     const jpeg = await composeKitStill({ canvas, pagePng: drawn.png, mediaBox: drawn.mediaBox, photo: photo ? { image: photo } : null })
     const storagePath = `${row.requested_by}/${name}.jpg`
     const url = await uploadStill(service, storagePath, jpeg)
-    return { index, kind: photo ? 'photo' : 'text', url, storagePath, storageProvider: 'supabase', warnings: drawn.warnings }
+    return { index, kind: photo ? 'photo' : 'text', url, storagePath, storageProvider: 'supabase', warnings: [...notes, ...drawn.warnings], ...words }
   }
 
   const windows = clipWindows(clipsOfPage(pages, index), page.role, kit, Boolean(page.useClipOfPage), request.moments?.highlight?.maxSeconds)
@@ -603,7 +621,7 @@ export async function makePage(ctx: MakeContext, index: number): Promise<StyledM
   const uploaded = await uploadVideoToStorage(await readFile(outPath), row.requested_by, name, service, true)
   const poster = await posterFrame(outPath, ctx.workDir).catch(() => null)
   const posterUrl = poster ? await uploadStill(service, `${row.requested_by}/${name}-poster.jpg`, poster).catch(() => undefined) : undefined
-  return { index, kind: 'video', url: uploaded.videoUrl, storagePath: uploaded.storagePath, storageProvider: uploaded.storageProvider, seconds, ...(posterUrl ? { posterUrl } : {}), warnings, ...(text.context ? { contextShown: drawn?.contextDrawn === true } : {}) }
+  return { index, kind: 'video', url: uploaded.videoUrl, storagePath: uploaded.storagePath, storageProvider: uploaded.storageProvider, seconds, ...(posterUrl ? { posterUrl } : {}), warnings: [...notes, ...warnings], ...(text.context ? { contextShown: drawn?.contextDrawn === true } : {}), ...words }
 }
 
 async function downloadPhoto(url: string): Promise<Buffer | null> {
@@ -659,8 +677,9 @@ async function carouselStory(ctx: MakeContext, pages: readonly StyledPage[]): Pr
 async function finishMake(ctx: MakeContext, request: StyledRequest): Promise<void> {
   const { service, row } = ctx
   const pieceId = request.draftPieceId!
-  const pages = request.plan.pages
   const made = [...request.made].sort((a, b) => a.index - b.index)
+  // ENG-1664 — a page's headline as drawn (shortened to fit its style) is the one the piece shows.
+  const pages = withDrawnWords(request.plan.pages, made)
   const sources = uniqueSources(pages)
   // ENG-1303 — a carousel's caption tells its whole story (written once, from the pages as made).
   // Only with time for it: a slot cut off mid-write loses every page made (review of #1696).

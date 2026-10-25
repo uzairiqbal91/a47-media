@@ -292,7 +292,10 @@ describe('ENG-1330 — a YouTube video that cannot be cut into parts', () => {
 describe('ENG-1333 — a writer field a little too long is cut, never the reason a reel fails', () => {
   it('trims over-long words; a page with no headline is still unusable', () => {
     const reply = readWriterReply({ pages: [{ headline: 'H'.repeat(150), body: 'B'.repeat(400), stat: '22 SEP · OPUS 5.5 · LOWER PRICES · FABLE-LEVEL', clip_moment: 'Opus 5.5 demo' }] })
-    expect(reply?.pages[0]).toMatchObject({ headline: 'H'.repeat(140), body: 'B'.repeat(320), stat: '22 SEP · OPUS 5.5 · LOWER PRICES · FABLE-'.slice(0, 40) })
+    // ENG-1664 — cut between words (the stat's separator dropped); only an unbroken run is cut where it
+    // stands, and a body never past the 320 a plan edit allows.
+    expect(reply?.pages[0]).toMatchObject({ headline: 'H'.repeat(140), body: 'B'.repeat(320), stat: '22 SEP · OPUS 5.5 · LOWER PRICES' })
+    expect(readWriterReply({ pages: [{ headline: 'h', body: `${'Long words here. '.repeat(30)}` }] })?.pages[0].body.length).toBeLessThanOrEqual(320)
     expect(readWriterReply({ pages: [{ headline: '', body: 'x' }] })).toBeNull()
   })
 })

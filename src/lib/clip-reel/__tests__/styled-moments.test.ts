@@ -3,7 +3,8 @@
 import { clipBreaks } from '../clip-edges'
 import { describe, expect, it, vi } from 'vitest'
 
-import { MOMENT_OVERLAP_MAX_SECONDS, enoughMoments, pastTheEnd, pickStoryMoments, readMoments, sharedSeconds, storyboardSystem, timedLines, unusedStretches } from '../styled-moments'
+import { PLAN_BODY_MAX, PLAN_HEADLINE_MAX } from '../styled-plan-edit'
+import { BODY_CEILING, HEADLINE_CEILING, MOMENT_OVERLAP_MAX_SECONDS, clampWords, enoughMoments, momentWordLimits, pastTheEnd, pickStoryMoments, readMoments, sharedSeconds, storyboardSystem, timedLines, unusedStretches } from '../styled-moments'
 
 const m = (start: number, end: number, headline = `beat ${start}`) => ({ start_seconds: start, end_seconds: end, headline, body: 'b', shows: 's' })
 
@@ -38,9 +39,52 @@ describe('readMoments — PURE', () => {
   })
 
   it('at most the slides asked; the words are cut to the style\'s boxes', () => {
-    const many = readMoments({ moments: [m(0, 5), ...Array.from({ length: 9 }, (_, i) => m(10 + i * 8, 16 + i * 8, 'x'.repeat(90)))] }, 6, 93)
+    const long = 'She came for a ladies dinner and now she cannot get home from the mall because every exit leads elsewhere'
+    const many = readMoments({ moments: [m(0, 5), ...Array.from({ length: 9 }, (_, i) => m(10 + i * 8, 16 + i * 8, long))] }, 6, 93)
     expect(many).toHaveLength(6)
-    expect(many[1].headline).toHaveLength(60)
+    expect(many[1].headline.length).toBeLessThanOrEqual(60)
+    expect(long.startsWith(many[1].headline)).toBe(true)
+    expect(long[many[1].headline.length]).toBe(' ')
+  })
+
+  it('ENG-1664: words never cut inside a word or a sentence, and held to the style\'s space (the cover its own)', () => {
+    const body = 'When she asks where the exit is, she is told it is very easy, madam. She is told to go straight, take the escalator, turn left, pass the aquarium, go down two floors and turn right at the waterfall by the fountain.'
+    expect(body.length).toBeGreaterThan(200)
+    const words =momentWordLimits({ cover: { headline: 30 }, inside: { headline: 40, body: 120 } })
+    expect(words).toEqual({ cover: { headline: 30, body: 200 }, slide: { headline: 40, body: 120 } })
+    const got = readMoments({ moments: [
+      { ...m(0, 5), headline: '"Who designed Dubai Mall? Because it\'s not a mall anymore"' },
+      { ...m(10, 20), headline: 'Asking for the exit gets a five-step route past a waterfall', body },
+    ] }, 2, 93, undefined, words)
+    expect(got[0].headline.length).toBeLessThanOrEqual(30)
+    expect(got[0].headline).not.toMatch(/^"/)
+    expect(got[1].headline.length).toBeLessThanOrEqual(40)
+    expect(got[1].body).toBe('When she asks where the exit is, she is told it is very easy, madam.')
+    // Production, 25 Oct: the 200-character slice ended "…and turn right a".
+    expect(readMoments({ moments: [m(0, 5), { ...m(10, 20), body }] }, 2, 93)[1].body).toBe('When she asks where the exit is, she is told it is very easy, madam.')
+  })
+
+  it('ENG-1664: the storyboard prompt names the style\'s space, the cover\'s when it differs', () => {
+    const text = storyboardSystem(6, momentWordLimits({ cover: { headline: 28 }, inside: { headline: 36, body: 90 } }))
+    expect(text).toContain('headline: at most 36 characters (the cover\'s at most 28)')
+    expect(text).toContain('body: at most 90 characters')
+    expect(storyboardSystem(6)).toContain('headline: at most 60 characters,')
+    // A tiny measured space never asks for less than a few words.
+    expect(momentWordLimits({ inside: { headline: 4 } }).slide.headline).toBe(16)
+  })
+
+  it('ENG-1664: clampWords keeps text that fits, a body\'s first sentence whole when even it is long', () => {
+    expect(clampWords('Pink dolphin', 60)).toBe('Pink dolphin')
+    expect(clampWords('One very long sentence that goes on and on past the limit.', 20, { sentences: true })).toBe('One very long sentence that goes on and on past the limit.')
+    // Review: words no clean cut can shorten stay whole up to what a plan edit allows (the page fits them later).
+    expect(clampWords('"Who designed Dubai Mall? Because it\'s not a mall anymore"', 30)).toBe('Who designed Dubai Mall?')
+    expect(clampWords('The court found the minister did not lie', 20)).toBe('The court found the minister did not lie')
+    expect(clampWords('Ronaldo to join Al Nassr next season after long talks, reports say', 20)).toBe('Ronaldo to join Al Nassr next season after long talks, reports say')
+    expect(BODY_CEILING).toBe(PLAN_BODY_MAX)
+    expect(HEADLINE_CEILING).toBe(PLAN_HEADLINE_MAX)
+    // Only past the ceiling: between words, or one unbroken run where it stands (never no words at all).
+    expect(clampWords(`${'word '.repeat(70).trim()}.`, 200, { sentences: true }).length).toBeLessThanOrEqual(200)
+    expect(clampWords('H'.repeat(150), 20)).toBe('H'.repeat(20))
   })
 
   it('one short is enough for 6+ slides; fewer must all come', () => {
