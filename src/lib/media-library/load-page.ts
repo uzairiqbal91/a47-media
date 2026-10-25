@@ -6,7 +6,7 @@ import { AUDIO_SCENE_BUCKET } from '@/lib/ai/audio-scene-references'
 import { getAudioSceneFeature } from '@/lib/ai/audio-scene-feature'
 import { withPortraitReferencePreviews } from '@/lib/ai/byteplus-library'
 import { withStudioImagePlayback, withStudioVideoPlayback } from '@/lib/storage/studio-signed-playback'
-import { canonicalizeLibraryTimestamp, decodeCursor, encodeCursor, hasLibraryContinuation, parseMediaLibraryFilters } from '@/lib/media-library/query'
+import { canonicalizeLibraryTimestamp, decodeCursor, encodeCursor, hasLibraryContinuation, isLibraryItemId, parseMediaLibraryFilters } from '@/lib/media-library/query'
 import type { MediaLibraryItem, MediaMetadata, MediaType } from '@/lib/media-library/types'
 
 type SourceKind = 'image' | 'video' | 'avatar' | 'voice' | 'sound-scene' | 'music' | 'story-voice' | 'reel-voice'
@@ -18,9 +18,37 @@ function missingSocialRelation(error: { code?: string; message?: string } | null
     || /creator_video_social/i.test(error.message ?? '')
 }
 
+/** ENG-1639 — why an `?item=` read found nothing: still being made, didn't finish, or not this person's / gone. */
+export type LibraryItemMissing = 'not_ready' | 'failed' | 'not_found'
+
 export type MediaLibraryPageResult =
-  | { ok: true; items: MediaLibraryItem[]; nextCursor: string | null }
+  | { ok: true; items: MediaLibraryItem[]; nextCursor: string | null; missing?: LibraryItemMissing }
   | { ok: false; status: 400 | 401 | 500; error: string }
+
+const ENDED_STATUSES = new Set(['failed', 'cancelled', 'canceled', 'error', 'expired', 'indeterminate'])
+
+/**
+ * ENG-1639 — the person's own row with this id that the Library leaves out, and why. Owner-scoped
+ * like the page, so another person's item reads as `not_found`. A failed read is `not_found` too.
+ */
+async function libraryItemMissing(supabase: any, service: any, userId: string, itemId: string): Promise<LibraryItemMissing> {
+  const own = (client: any, name: string, columns: string) => client.from(name).select(columns).eq('id', itemId).eq('publisher_id', userId).limit(1)
+  const reads = await Promise.all([
+    own(supabase, 'ai_image_generations', 'id,status,deleted_at'),
+    own(supabase, 'ai_video_generations', 'id,status,credits_refunded'),
+    own(supabase, 'ai_avatar_generations', 'id,status,credits_refunded'),
+    own(supabase, 'ai_voice_generations', 'id,status,credits_refunded'),
+    own(service, 'music_generations', 'id,status,credits_refunded'),
+    own(service, 'audio_scene_generations', 'id,status,credits_refunded'),
+  ])
+  const row = reads.flatMap((read: { data?: unknown[] | null; error?: unknown }) => read.error ? [] : read.data ?? [])[0] as
+    | { status?: string | null; deleted_at?: string | null; credits_refunded?: boolean | null } | undefined
+  if (!row || row.deleted_at) return 'not_found'
+  const status = (row.status ?? '').toLowerCase()
+  if (ENDED_STATUSES.has(status) || row.credits_refunded === true) return 'failed'
+  // A finished row the Library still leaves out (a switched-off source): nothing to open here.
+  return status === 'completed' ? 'not_found' : 'not_ready'
+}
 
 function withCursor(query: any, type: MediaType, position: { createdAt: string; id: string } | undefined, newest: boolean, limit: number) {
   let paged = query
@@ -38,9 +66,15 @@ function cursorPosition(createdAt: string, id: string) {
 }
 
 export async function loadMediaLibraryPage(searchParams: URLSearchParams): Promise<MediaLibraryPageResult> {
-  const filters = parseMediaLibraryFilters(searchParams)
-  const cursor = decodeCursor(searchParams.get('cursor'), filters.fingerprint)
+  // ENG-1639 — `?item=<id>` reads that one creation of the signed-in person, whatever its type and
+  // however old, through the same owner-scoped queries and signing as a page. Filters and the
+  // cursor are ignored: a `/dashboard/library?item=` link must open the item it names.
+  const itemId = searchParams.get('item')?.toLowerCase() ?? null
+  if (itemId !== null && !isLibraryItemId(itemId)) return { ok: false, status: 400, error: 'Invalid item' }
+  const filters = itemId ? parseMediaLibraryFilters(new URLSearchParams()) : parseMediaLibraryFilters(searchParams)
+  const cursor = itemId ? { v: 1 as const, positions: {}, fingerprint: filters.fingerprint } : decodeCursor(searchParams.get('cursor'), filters.fingerprint)
   if (!cursor) return { ok: false, status: 400, error: 'Invalid cursor' }
+  const scoped = (query: any) => itemId ? query.eq('id', itemId) : query
 
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
@@ -54,7 +88,7 @@ export async function loadMediaLibraryPage(searchParams: URLSearchParams): Promi
     sources.push({
       type,
       kind,
-      query: withCursor(query, type, cursor.positions[type], filters.sort === 'newest', filters.limit),
+      query: withCursor(scoped(query), type, cursor.positions[type], filters.sort === 'newest', filters.limit),
     })
   }
 
@@ -79,7 +113,7 @@ export async function loadMediaLibraryPage(searchParams: URLSearchParams): Promi
     if (includeSocial && (socialFilter === 'posted' || socialFilter === 'not-posted')) videoQuery = videoQuery.eq('social_match.status', 'completed')
     if (includeSocial && socialFilter === 'not-posted') videoQuery = videoQuery.is('social_match', null)
     if (includeSocial && socialFilter === 'drafts') videoQuery = videoQuery.not('creator_video_social_drafts', 'is', null)
-    return videoQuery
+    return scoped(videoQuery)
   }
   if (active.includes('video')) {
     sources.push({
@@ -252,6 +286,12 @@ export async function loadMediaLibraryPage(searchParams: URLSearchParams): Promi
       const lastScanned = scannedForType[filters.limit - 1]
       positions[type] = cursorPosition(lastScanned.createdAt, lastScanned.id)
     }
+  }
+
+  if (itemId) {
+    const found = items.filter((item) => item.id === itemId)
+    if (found.length > 0) return { ok: true, items: found, nextCursor: null }
+    return { ok: true, items: [], nextCursor: null, missing: await libraryItemMissing(supabase, service, user.id, itemId) }
   }
 
   const sourceHasMore = results.some(({ result }) => (result.data ?? []).length > filters.limit)

@@ -110,18 +110,20 @@ async function ledgerForRefs(service: SupabaseClient, publisherId: string, refs:
 }
 
 /** Media kinds and the library item each media request made (the first image or video). */
-async function mediaForRequests(service: SupabaseClient, publisherId: string, mediaIds: readonly string[]) {
+export async function mediaForRequests(service: SupabaseClient, publisherId: string, mediaIds: readonly string[]) {
   const kinds = new Map<string, string>()
   const results = new Map<string, string>()
   for (const ids of chunks(mediaIds)) {
     const [requests, images, videos] = await Promise.all([
       service.from('media_generation_requests').select('id, kind').eq('publisher_id', publisherId).in('id', ids),
-      service.from('ai_image_generations').select('id, media_request_id, created_at').eq('publisher_id', publisherId).in('media_request_id', ids).order('created_at', { ascending: true }),
-      service.from('ai_video_generations').select('id, media_request_id, created_at').eq('publisher_id', publisherId).in('media_request_id', ids).order('created_at', { ascending: true }),
+      service.from('ai_image_generations').select('id, media_request_id, created_at, status').eq('publisher_id', publisherId).in('media_request_id', ids).order('created_at', { ascending: true }),
+      service.from('ai_video_generations').select('id, media_request_id, created_at, status').eq('publisher_id', publisherId).in('media_request_id', ids).order('created_at', { ascending: true }),
     ])
     for (const result of [requests, images, videos]) if (result.error) throw result.error
     for (const row of (requests.data ?? []) as Array<{ id: string; kind: string }>) kinds.set(row.id, row.kind)
-    for (const row of [...(images.data ?? []), ...(videos.data ?? [])] as Array<{ id: string; media_request_id: string }>) {
+    for (const row of [...(images.data ?? []), ...(videos.data ?? [])] as Array<{ id: string; media_request_id: string; status?: string | null }>) {
+      // ENG-1639 — a job that didn't finish has nothing in the Library to open.
+      if (row.status === 'failed' || row.status === 'cancelled') continue
       if (!results.has(row.media_request_id)) results.set(row.media_request_id, row.id)
     }
   }
