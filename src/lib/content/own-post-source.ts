@@ -21,9 +21,10 @@ export function postKeyOf(url: string): string {
 
 /** The account a post link names: an X, Instagram or TikTok handle; null when the link names none. PURE. */
 export function postAccount(url: string): string | null {
-  return url.match(/(?:x|twitter)\.com\/([A-Za-z0-9_]+)\/status\//i)?.[1]
-    ?? url.match(/(?:instagram\.com|tiktok\.com)\/@?([A-Za-z0-9._]+)\/(?:reel|p|video)\//i)?.[1]
-    ?? null
+  const x = url.match(/(?:x|twitter)\.com\/([A-Za-z0-9_]+)\/status\//i)?.[1]
+  // `x.com/i/status/<id>` (and `/i/web/status/`) names no account: `i` is X's own path, not a handle.
+  if (x) return x.toLowerCase() === 'i' ? null : x
+  return url.match(/(?:instagram\.com|tiktok\.com)\/@?([A-Za-z0-9._]+)\/(?:reel|p|video)\//i)?.[1] ?? null
 }
 
 /**

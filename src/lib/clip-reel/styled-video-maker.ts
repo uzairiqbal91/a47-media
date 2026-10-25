@@ -38,6 +38,7 @@ import { ffmpegBinaryPath } from './compose-seventy-thirty'
 import { renderKitVideoPage, type KitVideoClip } from './kit-video-page'
 import { reelContextLine } from './reel-limits'
 import { fetchKeptSource } from './prepare-reel'
+import { morningReelCarouselClass } from './morning-reel-carousel-class'
 import { loadReelBranding } from './reel-brand'
 import { costRefRows, reelLedgerLink } from './reel-store'
 import { addCostAttribution, withCostAttribution } from '@/lib/ai/cost-attribution-context'
@@ -687,7 +688,9 @@ async function finishMake(ctx: MakeContext, request: StyledRequest): Promise<voi
   // ENG-1601 — the caption writer's own hedge about the research is never posted: the reviewer reads it.
   const storyHedges = written ? splitEvidenceHedges(written) : null
   const story = storyHedges ? storyHedges.text.trim() || null : null
-  const contentClass = styledContentClass(request, pages, sources)
+  // ENG-1667 — a morning reel story's video carousel of its one clip takes the reel's class.
+  const reelClass = request.moments && request.format === 'carousel' ? await morningReelCarouselClass(service, row) : null
+  const contentClass = styledContentClass(request, pages, sources, reelClass)
   // ENG-1383 — a highlight reel of the operator's own pasted video says so in its caption (the publish
   // gate puts the line back on any caption that ships without it).
   const flag = contentClass === 'pasted_video' ? pastedVideoFlagLine(sources) : null
@@ -779,7 +782,9 @@ async function finishMake(ctx: MakeContext, request: StyledRequest): Promise<voi
  *    an outside source is cited as before (the reel then cites more than the video, so this is not it).
  *  - Every other piece is classed as before: a post or a searched clip alone stays unverified.
  */
-export function styledContentClass(request: StyledRequest, pages: readonly StyledPage[], sources: StyledPage['sources']): ContentClass {
+export function styledContentClass(request: StyledRequest, pages: readonly StyledPage[], sources: StyledPage['sources'], morningReelClass: ContentClass | null = null): ContentClass {
+  // ENG-1667 — the morning reel's own class (`morningReelCarouselClass`, read from server records).
+  if (morningReelClass) return morningReelClass
   if (request.ownPostSource) return 'factual'
   if (pastedVideoIsTheSource(request, pages)) return 'pasted_video'
   return derivePipelineContentClass(null, sources.length > 0, hasNonSocialSource(sources))

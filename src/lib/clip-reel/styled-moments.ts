@@ -164,7 +164,7 @@ export function storyboardSystem(slides: number, limits: MomentWordLimits = mome
     '6. Every time is plain seconds from the start of the video, inside its real length (given with the video).',
     '',
     'For each slide write:',
-    `- headline: at most ${limits.slide.headline} characters${differs ? ` (the cover's at most ${limits.cover.headline})` : ''}, the story beat this moment carries (not a description of the camera). The headline must fit its space on the slide: count the characters, a longer one is cut;`,
+    `- headline: at most ${limits.slide.headline} characters${differs ? ` (the cover's at most ${limits.cover.headline})` : ''}, the story beat this moment carries (not a description of the camera), only what the video shows or says (or the post says): never a number, name or claim that is not in them. The headline must fit its space on the slide: count the characters, a longer one is cut;`,
     `- body: at most ${limits.slide.body} characters${limits.cover.body !== limits.slide.body ? ` (the cover's at most ${limits.cover.body})` : ''}, in complete sentences, plain and factual, only what the video shows or says (or the post says). Never a number, name or claim that is not in them;`,
     '- shows: one short line of what the moment shows.',
     'The headlines read in order must make sense as one story without the video.',
