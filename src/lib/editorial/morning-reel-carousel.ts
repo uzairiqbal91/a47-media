@@ -28,8 +28,9 @@ import { insertChatReel } from '@/lib/clip-reel/chat-reel-store'
 import { dispatchStyledVideo } from '@/lib/clip-reel/reel-dispatch'
 import { STYLED_MOMENT_SLIDES, heldVideoPages, type StyledRequest } from '@/lib/clip-reel/styled-request'
 import { isStyledVideoContent } from '@/lib/content/agent-media-kinds'
+import { classifyReelSourceUrl } from '@/lib/ingest/social-post-media'
+import { isYouTubeShortUrl, youtubeVideoId } from '@/lib/ingest/youtube-clips'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
-import { isYouTubeShortUrl } from '@/lib/ingest/youtube-clips'
 import { styledVideoCents } from '@/lib/usage/prices'
 import { chargeAgentTool, refundWorkspaceCharge } from '@/lib/usage/workspace-billing'
 
@@ -79,26 +80,37 @@ export interface ReelCarouselSource {
  * CLEAN copy of the chosen clip (ENG-1617: no other outlet's logo, memes or burned-in captions) and the
  * reel uses it, credited to the original creator (prod, 25 Oct: the reel used @eusimonahapciuc's clean
  * Instagram copy; the video carousel was cut from @lovindubai's repost). The carousel does the same.
- * A clean copy the one-video maker cannot keep whole (a YouTube video that is not a Short) is not
- * used: the offer's own clip, as before. PURE.
+ * A clean copy on YouTube is passed as its Short link, which the maker fetches whole (the downloader
+ * reads only the video id); a clean copy the maker cannot cut from at all is null: the repost is
+ * never used in its place, so no carousel is offered or made. PURE.
  */
-export function reelCarouselSource(offer: { post_url: string; account?: string | null }, analysis: unknown): ReelCarouselSource {
+export function reelCarouselSource(offer: { post_url: string; account?: string | null }, analysis: unknown): ReelCarouselSource | null {
   const a = (analysis && typeof analysis === 'object' ? analysis : {}) as { clean_copy?: unknown; credit?: unknown }
-  const clean = (a.clean_copy && typeof a.clean_copy === 'object' ? a.clean_copy : {}) as { post_url?: unknown; account?: unknown; platform?: unknown }
+  const clean = (a.clean_copy && typeof a.clean_copy === 'object' ? a.clean_copy : {}) as { post_url?: unknown; account?: unknown }
   const credit = (a.credit && typeof a.credit === 'object' ? a.credit : {}) as { post_url?: unknown; account?: unknown; platform?: unknown }
-  const own: ReelCarouselSource = { url: offer.post_url, account: offer.account ?? '', credit: null }
-  if (typeof clean.post_url !== 'string' || !clean.post_url) return own
-  const platform = typeof clean.platform === 'string' ? clean.platform : ''
-  if (!(REEL_CAROUSEL_PLATFORMS.has(platform) || (platform === 'youtube' && isYouTubeShortUrl(clean.post_url)))) return own
+  if (typeof clean.post_url !== 'string' || !clean.post_url) return { url: offer.post_url, account: offer.account ?? '', credit: null }
+  const account = typeof clean.account === 'string' ? clean.account : ''
+  // The platform the LINK names (a stored copy may carry none: prod candidate 17b1ef1b, 23 Oct).
+  const target = classifyReelSourceUrl(clean.post_url)
+  if (!target.ok) return null
+  let url = target.url
+  if (target.platform === 'youtube') {
+    const id = youtubeVideoId(target.url)
+    // The maker names a Short's channel itself only from its link; a rewritten one keeps the copy's account.
+    if (!id || !account) return null
+    url = isYouTubeShortUrl(target.url) ? target.url : `https://www.youtube.com/shorts/${id}`
+  } else if (!REEL_CAROUSEL_PLATFORMS.has(target.platform)) {
+    return null
+  }
   const credited = typeof credit.post_url === 'string' && credit.post_url && typeof credit.account === 'string' && credit.account && typeof credit.platform === 'string'
     ? { postUrl: credit.post_url, account: credit.account, platform: credit.platform }
     : null
-  return { url: clean.post_url, account: typeof clean.account === 'string' ? clean.account : '', credit: credited }
+  return { url, account, credit: credited }
 }
 
 /** The offers for the hunt's chosen reels: one per reel whose clip is long enough, on a platform the maker cuts. PURE. */
 export function reelCarouselOffers(
-  chosen: ReadonlyArray<{ id: string; account: string; post_url: string; platform: string; source_seconds?: number | null; duration_seconds?: number | null }>,
+  chosen: ReadonlyArray<{ id: string; account: string; post_url: string; platform: string; source_seconds?: number | null; duration_seconds?: number | null; analysis?: unknown }>,
   itemByCandidate: ReadonlyMap<string, string>,
   enabled: boolean = styledVideoEnabled(),
 ): ReelCarouselOffer[] {
@@ -106,7 +118,8 @@ export function reelCarouselOffers(
   return chosen.flatMap((c) => {
     const itemId = itemByCandidate.get(c.id)
     const slides = reelCarouselSlides(c.source_seconds ?? c.duration_seconds)
-    return itemId && slides && REEL_CAROUSEL_PLATFORMS.has(c.platform)
+    // ENG-1665 — a clean copy the maker cannot cut from: no offer (the repost is never used in its place).
+    return itemId && slides && REEL_CAROUSEL_PLATFORMS.has(c.platform) && reelCarouselSource(c, c.analysis)
       ? [{ item_id: itemId, candidate_id: c.id, account: c.account, post_url: c.post_url, slides }]
       : []
   })
@@ -171,6 +184,7 @@ export async function startReelVideoCarousel(
     .maybeSingle()
   if (candidateError) return { ok: false, status: 503, error: 'The clip could not be read. Try again.' }
   const source = reelCarouselSource(offer, (candidateRow as { analysis?: unknown } | null)?.analysis)
+  if (!source) return { ok: false, status: 409, error: 'The clean copy of this clip cannot be cut into a video carousel, so this story stays a reel.' }
 
   const reelId = reelCarouselRequestId(item.id)
   const slides = Math.max(STYLED_MOMENT_SLIDES.min, Math.min(STYLED_MOMENT_SLIDES.max, Math.floor(offer.slides)))

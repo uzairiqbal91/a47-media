@@ -1508,6 +1508,7 @@ export function companyPostOnly(request: Pick<StyledRequest, 'storyLink' | 'mome
   // The post's account: in an X link; else the account its clip was credited to (an Instagram reel's
   // link names no account; review of #1696). handleFromPostUrl reads Instagram and TikTok links only.
   const handle = postAccount(pasted)
+    ?? request.moments?.account
     ?? request.moments?.base?.account
     ?? pages.find((p) => p.clip && [p.clip.postUrl, p.clip.picked?.postUrl].some((url) => url && postKeyOf(url) === postKeyOf(pasted)))?.clip?.account
     ?? ''

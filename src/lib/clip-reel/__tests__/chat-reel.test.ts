@@ -34,7 +34,7 @@ vi.mock('@/lib/brand/brand-identity', () => ({ loadBrandIdentity: async () => ({
 vi.mock('@/lib/storage/upload-video', () => ({ deleteVideoFromStorage: vi.fn(async () => undefined) }))
 
 import type { FoundVideo } from '@/lib/ingest/video-search'
-import { chatShortlist, cleanestSourcesFirst, findChatReelClip, usableYouTube } from '../chat-reel'
+import { chatShortlist, cleanestSourcesFirst, findChatReelClip, usableYouTube, watchCandidate } from '../chat-reel'
 import { currentCostAttribution } from '@/lib/ai/cost-attribution-context'
 
 function service() {
@@ -110,6 +110,32 @@ describe('ENG-1617 — X and YouTube first (Andre, 23 Oct)', () => {
     expect(m.acquire).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ allowYouTube: true }))
     const ytCall = (m.acquire.mock.calls as unknown as Array<[{ url: string }, { youtubeWaitMs?: number }]>).find(([, o]) => o.youtubeWaitMs != null)
     expect(ytCall?.[1].youtubeWaitMs).toBeGreaterThan(200_000)
+  })
+})
+
+describe('review of #2035 — a clip credited to someone else knows the post it was watched as', () => {
+  const ctx = () => ({
+    service: service(), reelId: 'reel-1', workspaceId: 'ws-1', requestedBy: 'user-1',
+    sink: { service: service(), workspaceId: 'ws-1', actorUserId: 'user-1' },
+    blocked: new Set<string>(), brief: {} as never, costRefs: [], reasons: [] as string[], brandRejected: new Set<string>(), tooLarge: new Set<string>(),
+    workDirs: [] as string[], timeLeft: () => 400_000, keepWhole: true,
+  })
+  const poster = { postUrl: 'https://www.instagram.com/p/DezkCi_scAh/', account: '@poster', platform: 'instagram' as const, caption: '' }
+
+  it('credited to the original creator; `picked` is the poster\'s post that was watched', async () => {
+    m.acquire.mockResolvedValue({ ok: true, platform: 'instagram', path: '/tmp/x.mp4', bytes: 1000, caption: 'cap', authorHandle: '@poster' })
+    m.watch.mockResolvedValue(fitWatch(8))
+    const credit = { postUrl: 'https://www.tiktok.com/@maker/video/1', account: '@maker', platform: 'tiktok' as const }
+    const watched = await watchCandidate(ctx(), { ...poster, credit }, null, true)
+    expect(watched?.video).toMatchObject({ postUrl: credit.postUrl, account: '@maker', platform: 'tiktok' })
+    expect(watched?.picked).toEqual({ postUrl: poster.postUrl, account: '@poster', platform: 'instagram' })
+  })
+
+  it('no credit, or one naming the same post: no `picked`', async () => {
+    m.acquire.mockResolvedValue({ ok: true, platform: 'instagram', path: '/tmp/x.mp4', bytes: 1000, caption: 'cap', authorHandle: '@poster' })
+    m.watch.mockResolvedValue(fitWatch(8))
+    expect((await watchCandidate(ctx(), poster, null, true))?.picked).toBeUndefined()
+    expect((await watchCandidate(ctx(), { ...poster, credit: { postUrl: poster.postUrl, account: '@poster', platform: 'instagram' } }, null, true))?.picked).toBeUndefined()
   })
 })
 

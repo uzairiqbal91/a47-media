@@ -12,6 +12,12 @@ const NEWS_HANDLE = /news|times|journal|tribune|herald|reuters|bloomberg|cnn|bbc
 /** Outlets with short names are matched whole ("@ft", "@foxnews"), never inside a fan's handle ("@swiftie"). */
 const SHORT_NEWS_HANDLE = /^(ft|dw|abc|fox|cbs|nbc|afp|cbc|wsj|ap|bbc|cnn)(news|tv|world|live|business|sports)?\d*$/
 
+/** Whether a handle names a news outlet ("@KhaleejTimes", "@bbcnews"), from the handle alone. PURE. */
+export function isNewsHandle(account: string): boolean {
+  const handle = account.replace(/^@+/, '').toLowerCase().replace(/[^a-z0-9]/g, '')
+  return Boolean(handle) && (NEWS_HANDLE.test(handle) || SHORT_NEWS_HANDLE.test(handle))
+}
+
 /**
  * Who made a clip: official when the account IS the story's subject ("@F1", "@openai" for "Open AI"),
  * news when it is a news outlet, else fan (a person checks it before approving). PURE.
@@ -23,6 +29,6 @@ export function sourceKindOf(account: string, story: string | undefined): 'offic
   const names = [...words, ...words.slice(1).map((w, i) => `${words[i]}${w}`)]
   if (names.some((name) => OFFICIAL_SUFFIXES.some((suffix) => handle === `${name}${suffix}` && (suffix === '' || name.length >= 3)))) return 'official'
   if (names.some((name) => name.length >= 4 && OFFICIAL_PREFIXES.some((prefix) => handle === `${prefix}${name}`))) return 'official'
-  return NEWS_HANDLE.test(handle) || SHORT_NEWS_HANDLE.test(handle) ? 'news' : 'fan'
+  return isNewsHandle(handle) ? 'news' : 'fan'
 }
 

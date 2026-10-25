@@ -458,7 +458,8 @@ async function watchClip(ctx: WatchContext, candidate: ChatCandidate, story: str
       ...(watched.fit!.promo ? { promo: true } : {}),
       ...(kept ? { graphicsKept: true } : {}),
       ...(operatorChose && watched.fit!.offLimits ? { offLimits: watched.fit!.offLimits } : {}),
-      ...(st === adopted ? { picked: { postUrl: candidate.postUrl, account, platform: candidate.platform } } : {}),
+      // ENG-1665 (review) — also a clip credited to someone else: `picked` is the post actually watched.
+      ...(st === adopted || (candidate.credit && candidate.credit.postUrl !== candidate.postUrl) ? { picked: { postUrl: candidate.postUrl, account, platform: candidate.platform } } : {}),
     }
   }
 }

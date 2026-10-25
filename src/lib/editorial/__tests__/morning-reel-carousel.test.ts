@@ -69,17 +69,45 @@ describe('the clip the carousel is cut from (ENG-1665, pure)', () => {
 
   it('a clean copy whose original creator posted elsewhere credits that creator', () => {
     const credit = { post_url: 'https://www.tiktok.com/@maker/video/1', account: '@maker', platform: 'tiktok' }
-    const clean = { post_url: 'https://x.com/someone/status/2', account: '@someone', platform: 'x' }
+    const clean = { post_url: 'https://x.com/someone/status/2113941743997510084', account: '@someone', platform: 'x' }
     expect(reelCarouselSource(OFFER, { clean_copy: clean, credit })).toEqual({ url: clean.post_url, account: '@someone', credit: { postUrl: credit.post_url, account: '@maker', platform: 'tiktok' } })
   })
 
-  it('no clean copy, or one the maker cannot keep whole: the offer\'s own clip, as before', () => {
+  it('no clean copy: the offer\'s own clip, as before', () => {
     const own = { url: OFFER.post_url, account: OFFER.account, credit: null }
     expect(reelCarouselSource(OFFER, null)).toEqual(own)
     expect(reelCarouselSource(OFFER, { credit: CREDIT })).toEqual(own)
     expect(reelCarouselSource(OFFER, { clean_copy: { ...CLEAN, post_url: '' } })).toEqual(own)
-    expect(reelCarouselSource(OFFER, { clean_copy: { post_url: 'https://www.youtube.com/watch?v=abcdefghijk', account: '@yt', platform: 'youtube' } })).toEqual(own)
+  })
+
+  it('review of #2035: a clean copy on YouTube is cut from as its Short link (fetched whole), never swapped for the repost', () => {
+    expect(reelCarouselSource(OFFER, { clean_copy: { post_url: 'https://www.youtube.com/watch?v=abcdefghijk', account: '@yt', platform: 'youtube' } }))
+      .toEqual({ url: 'https://www.youtube.com/shorts/abcdefghijk', account: '@yt', credit: null })
+    expect(reelCarouselSource(OFFER, { clean_copy: { post_url: 'https://youtu.be/abcdefghijk', account: '@yt', platform: 'youtube' } }))
+      .toMatchObject({ url: 'https://www.youtube.com/shorts/abcdefghijk' })
     expect(reelCarouselSource(OFFER, { clean_copy: { post_url: 'https://www.youtube.com/shorts/abcdefghijk', account: '@yt', platform: 'youtube' } })).toMatchObject({ url: 'https://www.youtube.com/shorts/abcdefghijk', account: '@yt' })
+  })
+
+  it('review of #2035: the platform is the one the link names, not the stored field (prod 17b1ef1b stored none)', () => {
+    expect(reelCarouselSource(OFFER, { clean_copy: { post_url: 'https://x.com/someone/status/2113941743997510084', account: '@someone' } })).toMatchObject({ url: 'https://x.com/someone/status/2113941743997510084', account: '@someone' })
+    expect(reelCarouselSource(OFFER, { clean_copy: { post_url: 'https://x.com/someone/status/2113941743997510084', account: '@someone', platform: 'youtube' } })).toMatchObject({ url: 'https://x.com/someone/status/2113941743997510084' })
+  })
+
+  it('review of #2035: a clean copy the maker cannot cut from is null, never the repost', () => {
+    expect(reelCarouselSource(OFFER, { clean_copy: { post_url: 'https://www.facebook.com/watch/?v=123', account: '@fb', platform: 'facebook' } })).toBeNull()
+    expect(reelCarouselSource(OFFER, { clean_copy: { post_url: 'not a link', account: '@a', platform: 'instagram' } })).toBeNull()
+    // A YouTube copy with no account: the maker could not credit a rewritten link.
+    expect(reelCarouselSource(OFFER, { clean_copy: { post_url: 'https://www.youtube.com/watch?v=abcdefghijk', platform: 'youtube' } })).toBeNull()
+  })
+
+  it('review of #2035: no offer for a reel whose clean copy cannot be cut from', () => {
+    const chosen = [
+      { id: 'a', account: '@a', post_url: 'https://www.instagram.com/reel/a/', platform: 'instagram', source_seconds: 50, analysis: { clean_copy: { post_url: 'https://www.facebook.com/watch/?v=1', account: '@fb' } } },
+      { id: 'b', account: '@b', post_url: 'https://www.instagram.com/reel/b/', platform: 'instagram', source_seconds: 50, analysis: { clean_copy: { post_url: 'https://www.youtube.com/watch?v=abcdefghijk', account: '@yt' } } },
+      { id: 'c', account: '@c', post_url: 'https://www.instagram.com/reel/c/', platform: 'instagram', source_seconds: 50, analysis: null },
+    ]
+    const items = new Map([['a', 'item-a'], ['b', 'item-b'], ['c', 'item-c']])
+    expect(reelCarouselOffers(chosen, items, true).map((o) => o.item_id)).toEqual(['item-b', 'item-c'])
   })
 })
 
@@ -133,6 +161,20 @@ describe('accepting the offer', () => {
       pastedUrls: [clean.post_url],
       moments: { url: clean.post_url, account: '@eusimonahapciuc', credit: { postUrl: clean.post_url, account: '@eusimonahapciuc', platform: 'instagram' }, slides: 6 },
     })
+  })
+
+  it('review of #2035: a clean copy the maker cannot cut from is refused before the claim and the charge', async () => {
+    db.rows('editorial_video_candidates').push({ id: 'cand-1', client_workspace_id: WS, analysis: { clean_copy: { post_url: 'https://www.facebook.com/watch/?v=123', account: '@fb' } } })
+    expect(await accept()).toMatchObject({ ok: false, status: 409 })
+    expect(charge).not.toHaveBeenCalled()
+    expect(db.rows('editorial_reels')).toHaveLength(0)
+    expect(material().video_carousel).toBeUndefined()
+  })
+
+  it('review of #2035: a YouTube clean copy is cut from as its Short link', async () => {
+    db.rows('editorial_video_candidates').push({ id: 'cand-1', client_workspace_id: WS, analysis: { clean_copy: { post_url: 'https://www.youtube.com/watch?v=abcdefghijk', account: '@maker' } } })
+    expect(await accept()).toMatchObject({ ok: true, started: true })
+    expect(db.rows('editorial_reels')[0].styled).toMatchObject({ moments: { url: 'https://www.youtube.com/shorts/abcdefghijk', account: '@maker' } })
   })
 
   it('ENG-1665: another workspace\'s candidate is never read', async () => {

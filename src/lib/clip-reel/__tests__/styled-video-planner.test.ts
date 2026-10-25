@@ -235,6 +235,16 @@ describe('ENG-1303 — a pasted company\'s own post as the only source', () => {
     const reel = 'https://www.instagram.com/reel/ABC123/'
     expect(companyPostOnly({ storyLink: reel }, [{ ...page([reel]), clip: { postUrl: reel, account: '@videoclaw' } as never }])).toBe(true)
   })
+
+  it('review of #2035: a clean copy\'s POSTER is the post\'s account, not the creator it credits', async () => {
+    const { companyPostOnly } = await import('../styled-video-planner')
+    const post = 'https://www.instagram.com/p/ABC123/'
+    const base = { account: '@videoclaw' } as never
+    // Posted by a fan, credited to the company: not the company's own post.
+    expect(companyPostOnly({ moments: { url: post, slides: 6, subtitles: [], account: '@somefan', base } }, [page([post])])).toBe(false)
+    // Posted by the company itself: still allowed.
+    expect(companyPostOnly({ moments: { url: post, slides: 6, subtitles: [], account: '@videoclaw', base } }, [page([post])])).toBe(true)
+  })
 })
 
 describe('ENG-1326 — a carousel from a long YouTube video', () => {

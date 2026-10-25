@@ -25,7 +25,9 @@ vi.mock('../video-kit-store', async (importOriginal) => ({
   resolveVideoKit: vi.fn(async () => null),
 }))
 
-import { huntStyledClips, momentsCredit } from '../styled-video-planner'
+import { classifyReelSourceUrl } from '@/lib/ingest/social-post-media'
+import { downloadYouTubeClip, youtubeVideoId } from '@/lib/ingest/youtube-clips'
+import { huntStyledClips, isTalkCarousel, momentsCredit } from '../styled-video-planner'
 
 const CLEAN = 'https://www.instagram.com/p/DezkCi_scAh/'
 const REEL = '7b1f0c2e-1665-4d1e-9c55-0d9a8c1e2f30'
@@ -69,6 +71,25 @@ describe('ENG-1665 — a one-video carousel of a clean copy', () => {
     const url = 'https://www.tiktok.com/@lovindubai/video/7700232060278983943'
     await huntStyledClips(db({ url }), REEL, { watch: watch as never })
     expect((watch.mock.calls[0] as unknown[])[1]).toEqual({ postUrl: url, account: '@lovindubai', platform: 'tiktok', caption: '' })
+  })
+})
+
+describe('review of #2035 — a YouTube clean copy passed as its Short link', () => {
+  const SHORT = 'https://www.youtube.com/shorts/abcdefghijk'
+
+  it('is cut from whole as a Short (not the long-video transcript path), named for its poster', async () => {
+    expect(isTalkCarousel({ moments: { url: SHORT, slides: 6, subtitles: [] } })).toBe(false)
+    const watch = vi.fn(async () => null)
+    await huntStyledClips(db({ url: SHORT, account: '@maker' }), REEL, { watch: watch as never })
+    expect((watch.mock.calls[0] as unknown[])[1]).toMatchObject({ postUrl: SHORT, account: '@maker', platform: 'youtube' })
+  })
+
+  it('the downloader reads only the video id: a Short link fetches the same video', async () => {
+    expect(classifyReelSourceUrl(SHORT)).toMatchObject({ ok: true, platform: 'youtube' })
+    expect(youtubeVideoId(SHORT)).toBe(youtubeVideoId('https://www.youtube.com/watch?v=abcdefghijk'))
+    const runActor = vi.fn(async () => ({ status: 'FAILED', datasetId: null, runId: 'r', costUsd: 0 }))
+    await downloadYouTubeClip(SHORT, { destPath: '/tmp/x.mp4', maxBytes: 1e8, runActor: runActor as never })
+    expect((runActor.mock.calls[0] as unknown[])[1]).toMatchObject({ startUrls: ['https://www.youtube.com/watch?v=abcdefghijk'] })
   })
 })
 

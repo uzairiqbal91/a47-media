@@ -18,6 +18,7 @@ import { cn } from '@/lib/utils'
 import { ShowcaseStableVideo } from '@/components/dashboard/ShowcaseStableVideo'
 import { AskCreatorPermission } from './AskCreatorPermission'
 import { reelContextLine } from '@/lib/clip-reel/reel-limits'
+import { isNewsHandle } from '@/lib/content/official-account'
 
 interface PlanClip { account: string; platform: string; postUrl: string; shows: string; sourceKind: 'official' | 'news' | 'fan'; startSeconds: number; endSeconds: number; previewUrl: string | null }
 interface PlanAlternate { postUrl: string; account: string; platform: string; caption: string }
@@ -65,6 +66,14 @@ const OWN_POST_NOTE = 'Only source: the company\'s own post — check before pos
 
 const PLATFORM: Record<string, string> = { x: 'X', instagram: 'Instagram', tiktok: 'TikTok', youtube: 'YouTube' }
 const SOURCE_KIND: Record<PlanClip['sourceKind'], string> = { official: 'Official account', news: 'News outlet', fan: 'Fan upload' }
+/**
+ * ENG-1665 — a clip a person chose (pasted, or the morning's own pick) is classed "news" so it carries
+ * no fan flag; it is only CALLED a news outlet when its handle is one (a private creator was labelled
+ * "News outlet", staging 25 Oct). PURE.
+ */
+export function sourceKindLabel(clip: Pick<PlanClip, 'account' | 'sourceKind'>): string | null {
+  return clip.sourceKind === 'news' && !isNewsHandle(clip.account) ? null : SOURCE_KIND[clip.sourceKind]
+}
 
 function roleLabel(page: { role: PlanPage['role'] }, n: number): string {
   if (page.role === 'cover') return 'Cover'
@@ -320,7 +329,7 @@ function PlanRow({ page, pages, editable, ownPostSource, storyCount, send }: {
         {page.clip && (
           <p className="text-[11px]">
             Video: <a href={page.clip.postUrl} target="_blank" rel="noreferrer" className="font-medium underline underline-offset-2">{page.clip.account}</a> on {PLATFORM[page.clip.platform] ?? page.clip.platform}
-            <span className="text-muted-foreground"> · {SOURCE_KIND[page.clip.sourceKind]}{page.moreClips > 0 ? ` · +${page.moreClips} more clip${page.moreClips === 1 ? '' : 's'}` : ''}</span>
+            <span className="text-muted-foreground">{[sourceKindLabel(page.clip), page.moreClips > 0 ? `+${page.moreClips} more clip${page.moreClips === 1 ? '' : 's'}` : null].filter(Boolean).map((part) => ` · ${part}`).join('')}</span>
             {page.clip.shows && <span className="block text-muted-foreground">Shows: {page.clip.shows}</span>}
           </p>
         )}
