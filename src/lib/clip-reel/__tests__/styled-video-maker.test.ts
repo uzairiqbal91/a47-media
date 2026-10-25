@@ -400,10 +400,38 @@ describe('ENG-1667 — a morning reel story\'s video carousel of its one clip ta
     expect(styledContentClass(momentsReq(), slides, [post])).toBe('factual_unverified')
   })
 
-  it('the reel\'s own class is what the carousel follows', async () => {
+  it('a reel whose class is not creative lends nothing: the carousel\'s own rule applies', async () => {
     const t = tables({ reelClass: 'factual' })
     await makeStyledVideo(fakeService(t) as never, 'reel-1', { makePage: made as never })
-    expect(classOf(t)).toBe('factual')
+    expect(classOf(t)).toBe('factual_unverified')
+  })
+
+  it('research found an outside source: it stays factual and keeps its sources (review of #2042)', async () => {
+    const reuters = { url: 'https://www.reuters.com/dubai-mall-visitors', title: '', source_name: 'Reuters' }
+    const t = tables()
+    const req = t.editorial_reels[0].styled as StyledRequest
+    req.plan.pages = req.plan.pages.map((p, i) => (i === 1 ? { ...p, sources: [post, reuters] } : p))
+    await makeStyledVideo(fakeService(t) as never, 'reel-1', { makePage: made as never })
+    const piece = t.content_outputs.find((r) => r.id === 'piece-1') as Row
+    expect(piece.content_class).toBe('factual')
+    expect(piece.sources).toEqual([post, reuters])
+    expect(styledContentClass(req, req.plan.pages, [post, reuters], 'creative')).toBe('factual')
+  })
+
+  it('a read that fails leaves it blocked, with a warning', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const t = tables()
+    const service = fakeService(t) as never as { from: (table: string) => unknown }
+    const from = service.from
+    service.from = (table: string) => {
+      if (table !== 'daily_plan_items') return from(table)
+      const chain: Record<string, unknown> = { select: () => chain, eq: () => chain, maybeSingle: async () => ({ data: null, error: { message: 'down' } }) }
+      return chain
+    }
+    await makeStyledVideo(service as never, 'reel-1', { makePage: made as never })
+    expect(classOf(t)).toBe('factual_unverified')
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('ENG-1667'), expect.objectContaining({ reelId: 'reel-1', pieceId: 'piece-1' }))
+    warn.mockRestore()
   })
 
   it.each([

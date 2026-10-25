@@ -45,28 +45,36 @@ const item = { id: 'item-1', client_workspace_id: 'ws-1', format: 'clip_reel', f
 const reelPiece = { id: 'reel-piece', client_workspace_id: 'ws-1', content_class: 'creative', review_status: 'approved' }
 
 describe('morningReelCarouselClass', () => {
-  it('reads the reel\'s own class when both ends name each other', async () => {
-    expect(await morningReelCarouselClass(fakeService({ daily_plan_items: [item], content_outputs: [reelPiece] }), row)).toBe('creative')
+  it('creative when both ends name each other and the reel is creative', async () => {
+    expect(await morningReelCarouselClass(fakeService({ daily_plan_items: [item], content_outputs: [reelPiece] }), row)).toEqual({ klass: 'creative', readFailed: false })
   })
 
-  it('a reel story whose reel piece is not made yet: the reel\'s class (creative)', async () => {
-    expect(await morningReelCarouselClass(fakeService({ daily_plan_items: [{ ...item, content_output_id: null }], content_outputs: [] }), row)).toBe('creative')
+  it('a reel piece not made yet, or one with no class recorded: creative', async () => {
+    expect(await morningReelCarouselClass(fakeService({ daily_plan_items: [{ ...item, content_output_id: null }], content_outputs: [] }), row)).toEqual({ klass: 'creative', readFailed: false })
+    expect(await morningReelCarouselClass(fakeService({ daily_plan_items: [item], content_outputs: [{ ...reelPiece, content_class: null }] }), row)).toEqual({ klass: 'creative', readFailed: false })
+  })
+
+  it('a reel of any other class lends nothing (review of #2042)', async () => {
+    for (const content_class of ['factual', 'factual_unverified', 'pasted_video']) {
+      expect(await morningReelCarouselClass(fakeService({ daily_plan_items: [item], content_outputs: [{ ...reelPiece, content_class }] }), row)).toEqual({ klass: null, readFailed: false })
+    }
   })
 
   it('never from the request alone, and null on any read failure', async () => {
     const tables = { daily_plan_items: [item], content_outputs: [reelPiece] }
-    expect(await morningReelCarouselClass(fakeService(tables), { ...row, chat_request: null })).toBeNull()
-    expect(await morningReelCarouselClass(fakeService(tables), { ...row, chat_request: { morningItemId: 42 } })).toBeNull()
-    expect(await morningReelCarouselClass(fakeService(tables), { ...row, id: 'reel-other' })).toBeNull()
-    expect(await morningReelCarouselClass(fakeService(tables), { ...row, client_workspace_id: 'ws-2' })).toBeNull()
-    expect(await morningReelCarouselClass(fakeService(tables, new Set(['daily_plan_items'])), row)).toBeNull()
-    expect(await morningReelCarouselClass(fakeService(tables, new Set(['content_outputs'])), row)).toBeNull()
+    const none = { klass: null, readFailed: false }
+    expect(await morningReelCarouselClass(fakeService(tables), { ...row, chat_request: null })).toEqual(none)
+    expect(await morningReelCarouselClass(fakeService(tables), { ...row, chat_request: { morningItemId: 42 } })).toEqual(none)
+    expect(await morningReelCarouselClass(fakeService(tables), { ...row, id: 'reel-other' })).toEqual(none)
+    expect(await morningReelCarouselClass(fakeService(tables), { ...row, client_workspace_id: 'ws-2' })).toEqual(none)
+    expect(await morningReelCarouselClass(fakeService(tables, new Set(['daily_plan_items'])), row)).toEqual({ klass: null, readFailed: true })
+    expect(await morningReelCarouselClass(fakeService(tables, new Set(['content_outputs'])), row)).toEqual({ klass: null, readFailed: true })
   })
 })
 
 describe('the 25 Oct sequence: approved carousel → may publish → the slot posts it instead of the reel', () => {
   it('as creative it passes the sources gate with only the creator\'s post; as factual_unverified it never did', async () => {
-    const klass = await morningReelCarouselClass(fakeService({ daily_plan_items: [item], content_outputs: [reelPiece] }), row)
+    const { klass } = await morningReelCarouselClass(fakeService({ daily_plan_items: [item], content_outputs: [reelPiece] }), row)
     expect(sourcesGateReason({ content_class: klass, sources: [POST] } as never)).toBeNull()
     expect(sourcesGateReason({ content_class: 'factual_unverified', sources: [POST] } as never)).toBeTruthy()
   })

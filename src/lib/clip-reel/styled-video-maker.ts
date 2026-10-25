@@ -688,9 +688,13 @@ async function finishMake(ctx: MakeContext, request: StyledRequest): Promise<voi
   // ENG-1601 — the caption writer's own hedge about the research is never posted: the reviewer reads it.
   const storyHedges = written ? splitEvidenceHedges(written) : null
   const story = storyHedges ? storyHedges.text.trim() || null : null
-  // ENG-1667 — a morning reel story's video carousel of its one clip takes the reel's class.
-  const reelClass = request.moments && request.format === 'carousel' ? await morningReelCarouselClass(service, row) : null
-  const contentClass = styledContentClass(request, pages, sources, reelClass)
+  // ENG-1667 — a morning reel story's video carousel of its one clip takes the reel's class when it
+  // has no outside source.
+  const reel = request.moments && request.format === 'carousel' ? await morningReelCarouselClass(service, row) : null
+  const contentClass = styledContentClass(request, pages, sources, reel?.klass ?? null)
+  if (reel?.readFailed && contentClass === 'factual_unverified') {
+    console.warn('[styled-video-maker] the morning reel\'s class could not be read; the video carousel is saved factual_unverified (ENG-1667)', { reelId: row.id, pieceId })
+  }
   // ENG-1383 — a highlight reel of the operator's own pasted video says so in its caption (the publish
   // gate puts the line back on any caption that ships without it).
   const flag = contentClass === 'pasted_video' ? pastedVideoFlagLine(sources) : null
@@ -783,8 +787,13 @@ async function finishMake(ctx: MakeContext, request: StyledRequest): Promise<voi
  *  - Every other piece is classed as before: a post or a searched clip alone stays unverified.
  */
 export function styledContentClass(request: StyledRequest, pages: readonly StyledPage[], sources: StyledPage['sources'], morningReelClass: ContentClass | null = null): ContentClass {
-  // ENG-1667 — the morning reel's own class (`morningReelCarouselClass`, read from server records).
-  if (morningReelClass) return morningReelClass
+  const derived = ownStyledContentClass(request, pages, sources)
+  // ENG-1667 — the morning reel's class (`morningReelCarouselClass`, read from server records) only
+  // in place of a block: a carousel whose research found an outside source stays factual, sources kept.
+  return morningReelClass && derived === 'factual_unverified' ? morningReelClass : derived
+}
+
+function ownStyledContentClass(request: StyledRequest, pages: readonly StyledPage[], sources: StyledPage['sources']): ContentClass {
   if (request.ownPostSource) return 'factual'
   if (pastedVideoIsTheSource(request, pages)) return 'pasted_video'
   return derivePipelineContentClass(null, sources.length > 0, hasNonSocialSource(sources))
