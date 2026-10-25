@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import type { ClientPostStatus } from '@/components/workspace/client-view/client-status'
 import { carouselCoverHeadline } from '@/lib/content/article-title'
+import { videoCarouselSourceRunIds } from '@/lib/clip-reel/video-carousel-source'
 import { resolveFeedThumbnailUrl } from '@/lib/content/feed-image-status'
 import { effectivePicksFromItems } from '@/lib/editorial/plan-store'
 import { resolveRoutineTimezone } from '@/lib/editorial/time'
@@ -106,6 +107,8 @@ export interface CalendarOutputRow {
   content_thumbnail_url?: string | null
   /** ENG-588 — only pictures in these pieces' own runs are signed. */
   run_id?: string | null
+  /** ENG-588 — a video carousel's carousel, whose run holds its slides. */
+  video_carousel_of?: string | null
 }
 
 const PLAN_ITEM_COLUMNS =
@@ -113,7 +116,7 @@ const PLAN_ITEM_COLUMNS =
 const POST_COLUMNS = 'id, content_output_id, platform, status, url, updated_at, content_outputs!inner(client_workspace_id)'
 // `content->>…` reads the two keys a clip reel's poster needs without pulling the whole `content` body.
 const OUTPUT_COLUMNS =
-  'id, run_id, review_status, generated_image_urls, hero_image, carousel_copy, content_kind:content->>kind, content_thumbnail_url:content->>thumbnail_url'
+  'id, run_id, review_status, generated_image_urls, hero_image, carousel_copy, content_kind:content->>kind, content_thumbnail_url:content->>thumbnail_url, video_carousel_of:content->>video_carousel_of'
 
 // ─── Status mapping ──────────────────────────────────────────────────────────────────────────────
 
@@ -373,7 +376,13 @@ export async function loadClientCalendar(
   return {
     range: { from: fromIso, to: toIso },
     postingTimes: postingTimesFrom(routine),
-    entries: await signDisplayLinks(client, entries, { runIds: [...outputs.values()].map((output) => output.run_id) }),
+    entries: await signDisplayLinks(client, entries, {
+      runIds: [
+        ...[...outputs.values()].map((output) => output.run_id),
+        // A video carousel's slides sit in its carousel's run.
+        ...await videoCarouselSourceRunIds(client, workspaceId, [...outputs.values()].map((output) => output.video_carousel_of)),
+      ],
+    }),
     truncated: rawItems.length >= CLIENT_CALENDAR_ROW_LIMIT || posts.length >= CLIENT_CALENDAR_ROW_LIMIT,
   }
 }

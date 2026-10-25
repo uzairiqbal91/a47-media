@@ -105,6 +105,8 @@ const UNKNOWN_RENDER_MAX_POLLS = (10 * 60 * 1000) / ACTIVE_RUN_POLL_MS
  * imported by both sides (review round 3, finding 3).
  */
 const AWAITING_IMAGE_MAX_WATCHED = IMAGE_STATUS_MAX_IDS
+/** ENG-588 — a link refresh fetches at most this many pages to reach the last loaded card. */
+const MAX_LINK_REFRESH_PAGES = 20
 
 /** WordPress or any social with `connected: true`. Failed reads stay unknown (`null`). */
 export function resolveHasConnectedDestination(input: {
@@ -253,9 +255,13 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
    * admit.
    */
   const clockSkewMsRef = useRef(0)
-  /** ENG-588 — the latest page 1, whose signed picture links decide when to fetch it again. */
-  const [linkPayload, setLinkPayload] = useState<unknown>(null)
+  /** ENG-588 — bumped when the loaded cards' signed picture links near expiry (see the refetch below). */
   const [linkRefreshTick, setLinkRefreshTick] = useState(0)
+  const lastLinkRefreshTick = useRef(0)
+  const itemsRef = useRef<FeedItem[]>([])
+  useEffect(() => {
+    itemsRef.current = items
+  }, [items])
   /** Server-corrected now. Use this, never `Date.now()`, against anything the database stamped. */
   const serverNow = useCallback(() => Date.now() - clockSkewMsRef.current, [])
 
@@ -290,6 +296,39 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
     fetchFeedRef.current = fetchFeed
   }, [fetchFeed])
 
+  /**
+   * ENG-588 — page 1, then (with `tailId`) the pages after it until the card `tailId` comes back, so
+   * a link refresh renews every loaded page. `coversTail` says the walk reached that card or the end
+   * of the feed; it stops after `MAX_LINK_REFRESH_PAGES` pages without it.
+   */
+  const fetchFeedThrough = useCallback(async (tailId: string | null) => {
+    const first = await fetchFeedRef.current()
+    const items = [...first.items]
+    const seen = new Set(items.map((item) => item.id))
+    let page = first
+    let pages = 1
+    let reached = tailId === null || seen.has(tailId)
+    while (tailId && !reached && page.hasMore && page.nextCursor && pages < MAX_LINK_REFRESH_PAGES) {
+      page = await fetchFeedRef.current(page.nextCursor)
+      pages += 1
+      for (const item of page.items) {
+        if (seen.has(item.id)) continue
+        seen.add(item.id)
+        items.push(item)
+      }
+      reached = seen.has(tailId)
+    }
+    return {
+      items,
+      nextCursor: page.nextCursor,
+      hasMore: page.hasMore,
+      regulated: first.regulated,
+      canRetract: first.canRetract,
+      coversTail: tailId !== null && (reached || !page.hasMore),
+    }
+  }, [])
+  const fetchFeedThroughRef = useRef(fetchFeedThrough)
+
   // Initial load + reload on filter change
   useEffect(() => {
     let cancelled = false
@@ -301,7 +340,6 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
       .then((data) => {
         if (cancelled || gen !== fetchGeneration.current) return
         setItems(data.items)
-        setLinkPayload(data.items)
         setNextCursor(data.nextCursor)
         setHasMore(data.hasMore)
         setRegulated(data.regulated ?? false)
@@ -321,7 +359,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
 
   // Refetch from the top when the chat signals it finished a turn (feedRefreshKey bump), so
   // agent-generated content appears without a manual page refresh. Skips the initial 0.
-  // ENG-588: the same refetch runs when page 1's picture links near expiry (linkRefreshTick).
+  // ENG-588: the same refetch runs when the loaded cards' picture links near expiry (linkRefreshTick).
   // Deps are [feedRefreshKey, linkRefreshTick] ONLY — a filter change is served by the initial-load effect
   // above; depending on fetchFeed would double-fetch every filter change and let this effect
   // claim the newer generation over the filter's own fetch. The latest fetchFeed is read
@@ -330,11 +368,22 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
     if (feedRefreshKey === 0 && linkRefreshTick === 0) return
     let cancelled = false
     const gen = ++fetchGeneration.current
-    fetchFeedRef.current()
+    // ENG-588 — a link refresh after the viewer paged on fetches every loaded page again, down to the
+    // last loaded card, so pages 2+ get fresh links too. A chat-turn bump fetches page 1 only.
+    const linksDue = linkRefreshTick !== lastLinkRefreshTick.current
+    lastLinkRefreshTick.current = linkRefreshTick
+    const tailId = linksDue && paginatedRef.current ? itemsRef.current.at(-1)?.id ?? null : null
+    fetchFeedThroughRef.current(tailId)
       .then((data) => {
         if (cancelled || gen !== fetchGeneration.current) return
-        setLinkPayload(data.items)
-        if (paginatedRef.current) {
+        if (data.coversTail) {
+          // Every loaded page came back: the fresh list replaces it, with the cursor after its end.
+          // Cards that left the filter since stay below it, as the merge keeps them.
+          const freshIds = new Set(data.items.map((i) => i.id))
+          setItems((prev) => [...data.items, ...prev.filter((i) => !freshIds.has(i.id))])
+          setNextCursor(data.nextCursor)
+          setHasMore(data.hasMore)
+        } else if (paginatedRef.current) {
           // The viewer has loaded pages 2+ — merge instead of replace: refresh page 1 (review
           // statuses move) but keep the already-loaded tail and ITS cursor, or every colleague/
           // cron INSERT would collapse the viewer's scrollback to page 1. Page-1 versions win
@@ -365,9 +414,8 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
     }
   }, [feedRefreshKey, linkRefreshTick])
 
-  // ENG-588 — page 1's picture links last an hour: fetch it again (the merge above) before they die.
-  // Pages 2+ keep theirs until the next filter change or reload.
-  useSignedLinkRefresh(linkPayload, () => setLinkRefreshTick((tick) => tick + 1), () => clockSkewMsRef.current)
+  // ENG-588 — the loaded cards' picture links last an hour: fetch them again (above) before they die.
+  useSignedLinkRefresh(items, () => setLinkRefreshTick((tick) => tick + 1), () => clockSkewMsRef.current)
 
   // ENG-121 — close the opened piece whenever the chat this feed is attached to changes.
   // `openId` short-circuits the whole render below, so without this a New Chat or a history

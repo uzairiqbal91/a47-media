@@ -410,5 +410,37 @@ describe('loadClientCalendar', () => {
       expect(JSON.stringify(result)).not.toMatch(/\/object\/public\//)
       expect(calls.sort()).toEqual(['A47', 'ai_videos', 'hero-images'])
     })
+
+    it("signs a video carousel's slide from its carousel's run, read in this workspace only", async () => {
+      const CAROUSEL = '44444444-4444-4444-4444-444444444444'
+      const { client, queries } = fakeClient((query) => {
+        if (query.table === 'daily_plan_items' && arg(query, 'select') !== 'content_output_id') {
+          return { data: [item({ id: 'a', content_output_id: 'out-1' })], error: null }
+        }
+        if (query.table === 'content_outputs' && arg(query, 'select') === 'run_id') {
+          return { data: [{ run_id: 'src' }], error: null }
+        }
+        if (query.table === 'content_outputs') {
+          return {
+            data: [output({ id: 'out-1', run_id: 'vc', video_carousel_of: CAROUSEL, generated_image_urls: [pub('A47', 'CarouselVariants/src/v/slide-2.png')] })],
+            error: null,
+          }
+        }
+        return { data: [], error: null }
+      })
+      Object.assign(client, {
+        storage: {
+          from: (bucket: string) => ({
+            createSignedUrls: async (paths: string[]) => ({ data: paths.map((path) => ({ path, signedUrl: sig(bucket, path), error: null })), error: null }),
+          }),
+        },
+      })
+
+      const result = await loadClientCalendar(client, WS, FROM, TO)
+      expect(result.entries[0].thumbnailUrl).toBe(sig('A47', 'CarouselVariants/src/v/slide-2.png'))
+      const sourceRead = queries.find((q) => q.table === 'content_outputs' && arg(q, 'select') === 'run_id')
+      expect(arg(sourceRead!, 'in', 'id')).toEqual([CAROUSEL])
+      expect(arg(sourceRead!, 'eq', 'client_workspace_id')).toBe(WS)
+    })
   })
 })

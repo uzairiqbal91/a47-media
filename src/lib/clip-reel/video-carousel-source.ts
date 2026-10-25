@@ -11,6 +11,42 @@ import type { SupabaseClient } from '@supabase/supabase-js'
  */
 export const CAN_TAKE_VIDEO: readonly string[] = ['approved', 'published', 'pending_review', 'draft']
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/** The carousel a video carousel was made from (`content.video_carousel_of`), else null. PURE. */
+export function videoCarouselOf(content: unknown): string | null {
+  const carouselId = (content as { video_carousel_of?: unknown } | null)?.video_carousel_of
+  return typeof carouselId === 'string' && UUID.test(carouselId) ? carouselId : null
+}
+
+/**
+ * ENG-588 — a video carousel's slides are its carousel's pictures, stored in THAT carousel's run
+ * folder. The runs of the carousels `carouselIds` (from the pieces' own `video_carousel_of`, never a
+ * request) in `workspaceId` only, so a response may sign their pictures. A failed read gives none:
+ * those links then stay as stored.
+ */
+export async function videoCarouselSourceRunIds(
+  service: SupabaseClient,
+  workspaceId: string,
+  carouselIds: Iterable<string | null | undefined>,
+): Promise<string[]> {
+  const ids = [...new Set([...carouselIds].filter((id): id is string => typeof id === 'string' && UUID.test(id)))]
+  if (ids.length === 0) return []
+  try {
+    const { data, error } = await service
+      .from('content_outputs')
+      .select('run_id')
+      .in('id', ids)
+      .eq('client_workspace_id', workspaceId)
+    if (error) return []
+    return ((data ?? []) as Array<{ run_id?: unknown }>)
+      .map((row) => row.run_id)
+      .filter((runId): runId is string => typeof runId === 'string')
+  } catch {
+    return []
+  }
+}
+
 /** ENG-1215 — true when this video carousel's carousel is still waiting for review: approving it approves both. */
 export async function videoCarouselSourceWaiting(service: SupabaseClient, output: { content?: unknown }): Promise<boolean> {
   const carouselId = (output.content as { video_carousel_of?: unknown } | null)?.video_carousel_of

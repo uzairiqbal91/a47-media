@@ -12,8 +12,9 @@ import { mcImageLinksDisabled, mcImageObjectOf, type McImageObject } from '@/lib
  * Use these ONLY for links our pipeline wrote to our own rows (a slide, a deck anchor, a clean
  * background, a hero picture). They are not run-scoped (ENG-588 step 1a scopes what a RESPONSE may
  * sign): the path was written by our own render, so reading it on the server's behalf is what the
- * server already did over the public link. A link a user pasted or a web page served goes through
- * the plain SSRF-safe fetch, which is all it gets today, and dies at the flip like any copied link.
+ * server already did over the public link. A link a web page served goes through the plain SSRF-safe
+ * fetch and dies at the flip like any copied link. A link pasted into chat (`read_image_url`) is read
+ * with `downloadMcImage` only after `viewerMayReadMcImage` says that person may see it.
  *
  * Any other link (another host, another bucket, a legacy path) is fetched exactly as before.
  * `MC_IMAGE_SIGNED_LINKS=0` turns the service read off.

@@ -4310,6 +4310,8 @@ export async function executeReadImageUrl(
   let rehosted: Awaited<ReturnType<typeof rehostExternalImage>>
   try {
     rehosted = await rehostExternalImage(serviceClient, fetchUrl, scoped.workspaceId, {
+      // ENG-588 — a pasted Mission Control picture is read privately, for this person only.
+      actorUserId: scoped.actorUserId,
       ...(resolvedFrom && isFacebookHost(url) ? { referer: url } : {}),
     })
   } catch (e) {
@@ -4349,6 +4351,9 @@ export async function executeReadImageUrl(
           break
         case 'store_failed':
           message = 'Fetched the image but could not save it — try again.'
+          break
+        case 'not_allowed':
+          message = 'That picture belongs to a Mission Control piece you cannot open, so it was not read.'
           break
         case 'fetch_failed':
         default:

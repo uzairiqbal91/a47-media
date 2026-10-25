@@ -23,6 +23,9 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { isFacebookCdnHost } from '@/lib/net/social-hosts'
 import { safeFetch } from '@/lib/net/safe-fetch'
+import { viewerMayReadMcImage } from '@/lib/storage/authorize-mc-image'
+import type { McImageObject } from '@/lib/storage/mc-image-object'
+import { downloadMcImage, storedPictureObject } from '@/lib/storage/stored-picture-fetch'
 import { MAX_CHAT_ATTACHMENT_BYTES, sniffRasterImage } from './chat-attachments'
 import {
   TRANSIENT_ATTACHMENT_BUCKET,
@@ -44,6 +47,7 @@ export type RehostErrorCode =
   | 'not_an_image' // fetched, but not a raster we accept (HTML error page, SVG, …)
   | 'too_large'
   | 'store_failed'
+  | 'not_allowed' // a Mission Control picture the acting person may not see
 
 export class RehostError extends Error {
   constructor(
@@ -168,17 +172,49 @@ export async function fetchExternalImageBytes(
 }
 
 /**
+ * ENG-588 — a Mission Control picture (`A47`, `hero-images`) of our own project, pasted into chat.
+ * Its stored `/object/public/` link dies when the buckets go private, so it is read with the service
+ * client instead, and only for a person who may see the picture's run (the same rule as the piece
+ * detail and `/api/media/download`). The bytes still pass the raster check and the size cap.
+ */
+async function readStoredMcImage(
+  client: SupabaseClient,
+  object: McImageObject,
+  actorUserId: string,
+): Promise<{ buffer: Buffer; mime: string; ext: string }> {
+  if (!(await viewerMayReadMcImage(client, actorUserId, object))) {
+    throw new RehostError('not_allowed', 'That picture belongs to a piece you cannot open')
+  }
+  const downloaded = await downloadMcImage(object, { client, timeoutMs: 15_000 })
+  if (!downloaded) throw new RehostError('fetch_failed', 'The stored picture could not be read')
+  if (downloaded.bytes.byteLength > MAX_CHAT_ATTACHMENT_BYTES) {
+    throw new RehostError('too_large', 'That image is over 10MB')
+  }
+  const sniffed = sniffRasterImage(downloaded.bytes)
+  if (!sniffed) {
+    throw new RehostError('not_an_image', 'That URL did not return a supported image (PNG, JPEG, WebP, or GIF)')
+  }
+  return { buffer: downloaded.bytes, mime: sniffed.mime, ext: sniffed.ext }
+}
+
+/**
  * Fetch an external image (defeating hotlink 403s) and store it workspace-scoped in the
  * transient bucket. Throws {@link RehostError} with a typed code — the tool maps those to
  * operator-readable refusals (a `blocked` URL is a refusal, never a crash).
+ *
+ * With `actorUserId`, a link to one of our own Mission Control pictures is read privately for that
+ * person instead of being fetched by its public link (ENG-588).
  */
 export async function rehostExternalImage(
   client: SupabaseClient,
   url: string,
   workspaceId: string,
-  opts: { referer?: string } = {},
+  opts: { referer?: string; actorUserId?: string } = {},
 ): Promise<RehostedImage> {
-  const { buffer, mime, ext } = await fetchExternalImageBytes(url, opts)
+  const stored = opts.actorUserId ? storedPictureObject(url) : null
+  const { buffer, mime, ext } = stored && opts.actorUserId
+    ? await readStoredMcImage(client, stored, opts.actorUserId)
+    : await fetchExternalImageBytes(url, { referer: opts.referer })
   const objectPath = transientAttachmentPath(workspaceId, ext)
   const { error: uploadError } = await client.storage
     .from(TRANSIENT_ATTACHMENT_BUCKET)

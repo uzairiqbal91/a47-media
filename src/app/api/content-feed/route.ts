@@ -24,6 +24,7 @@ import {
 } from '@/lib/content/article-requirements-flag'
 import { guidelineCheckNeverRan } from '@/lib/content/guideline-verdict'
 import { resolveFeedThumbnailUrl } from '@/lib/content/feed-image-status'
+import { videoCarouselOf, videoCarouselSourceRunIds } from '@/lib/clip-reel/video-carousel-source'
 import { loadContentLogsById, withFeedVersionPictures } from '@/lib/content/content-log'
 import {
   applyCreatedAtIdKeysetDesc,
@@ -624,12 +625,14 @@ export async function GET(req: NextRequest) {
   for (const item of formatted) item.thumbnailUrl = signedOr(signedThumbs, item.thumbnailUrl)
 
   // ENG-588 — the picture fields only (never feedback or rejection text), and only objects in this
-  // page's own runs, as 1-hour signed links (`A47` / `hero-images`).
+  // page's own runs (and its video carousels' carousel runs, where their slides live), as 1-hour
+  // signed links (`A47` / `hero-images`).
+  const sourceRuns = await videoCarouselSourceRunIds(actor.client, workspaceId, feedItems.map((item) => videoCarouselOf(item.content)))
   const pictures = await signDisplayLinks(actor.client, formatted.map((item) => ({
     thumbnailUrl: item.thumbnailUrl,
     heroImage: item.heroImage,
     versions: item.contentLog?.map((entry) => ({ imageUrls: entry.imageUrls })),
-  })), { runIds: feedItems.map((item) => item.run_id) })
+  })), { runIds: [...feedItems.map((item) => item.run_id), ...sourceRuns] })
   formatted.forEach((item, index) => {
     const signed = pictures[index]
     item.thumbnailUrl = signed.thumbnailUrl

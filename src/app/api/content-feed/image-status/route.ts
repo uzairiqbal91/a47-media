@@ -8,6 +8,7 @@ import {
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
 import { IN_FLIGHT_RUN_STATUSES } from '@/lib/content/graphics-queue-status'
+import { videoCarouselOf, videoCarouselSourceRunIds } from '@/lib/clip-reel/video-carousel-source'
 import {
   deriveFeedRenderState,
   IMAGE_STATUS_MAX_IDS,
@@ -328,10 +329,12 @@ export async function GET(req: NextRequest) {
   const entries = Object.values(ready).filter((entry): entry is NonNullable<typeof entry> => Boolean(entry))
   const signedThumbs = await signAiVideoUrls(actor.client, entries.map((entry) => entry.thumbnailUrl))
   for (const entry of entries) entry.thumbnailUrl = signedOr(signedThumbs, entry.thumbnailUrl)
-  // ENG-588 — and a slide or hero thumbnail of these rows' runs; the browser keeps one link per
-  // picture (keepSignedLinks), so the poll does not re-download it.
+  // ENG-588 — and a slide or hero thumbnail of these rows' runs (a video carousel's slides sit in its
+  // carousel's run); the browser keeps one link per picture (keepSignedLinks), so the poll does not
+  // re-download it.
+  const sourceRuns = await videoCarouselSourceRunIds(actor.client, workspaceId, visibleRows.map((row) => videoCarouselOf(row.content)))
   const thumbs = await signDisplayLinks(actor.client, entries.map((entry) => ({ thumbnailUrl: entry.thumbnailUrl })), {
-    runIds: visibleRows.map((row) => (typeof row.run_id === 'string' ? row.run_id : null)),
+    runIds: [...visibleRows.map((row) => (typeof row.run_id === 'string' ? row.run_id : null)), ...sourceRuns],
   })
   entries.forEach((entry, index) => { entry.thumbnailUrl = thumbs[index].thumbnailUrl })
   return NextResponse.json({ ready, render })

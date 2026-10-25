@@ -995,4 +995,34 @@ describe('ENG-588 (1a) — slide, hero and version pictures go out signed', () =
     expect(item.thumbnailUrl).toBe(foreign)
     expect(calls).toEqual([])
   })
+
+  it("signs a video carousel's slides from its carousel's run, read in this workspace only", async () => {
+    const CAROUSEL = '44444444-4444-4444-4444-444444444444'
+    const slide = pub('A47', 'CarouselVariants/run-src/v-1/slide-2.png')
+    const { client } = makeActorClient({
+      contentOutputs: [coItem({ content: { title: 'Video carousel', kind: 'video_carousel', video_carousel_of: CAROUSEL }, generated_image_urls: [slide] })],
+    })
+    const base = client as unknown as { from: (t: string) => Record<string, unknown> }
+    const sourceRead = { table: 'content_outputs', eq: [], in: [], lt: [], limit: [], or: [], order: [], range: [], awaited: false, select: null } as RecordedQuery
+    const actorClient = {
+      from: (table: string) => {
+        const q = base.from(table)
+        if (table !== 'content_outputs') return q
+        const select = q.select as (columns?: string) => unknown
+        q.select = (columns?: string) => (columns === 'run_id' ? (makeQuery([{ run_id: 'run-src' }], sourceRead).select as (c?: string) => unknown)(columns) : select(columns))
+        return q
+      },
+      storage: {
+        from: (bucket: string) => ({
+          createSignedUrls: async (paths: string[]) => ({ data: paths.map((path) => ({ path, signedUrl: sig(bucket, path), error: null })), error: null }),
+        }),
+      },
+    }
+    authorize(actorClient as never)
+
+    const item = (await (await GET(req())).json()).items[0]
+    expect(item.thumbnailUrl).toBe(sig('A47', 'CarouselVariants/run-src/v-1/slide-2.png'))
+    expect(sourceRead.in).toEqual([['id', [CAROUSEL]]])
+    expect(sourceRead.eq).toContainEqual(['client_workspace_id', WS])
+  })
 })

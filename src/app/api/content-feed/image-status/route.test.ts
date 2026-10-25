@@ -271,4 +271,41 @@ describe('ENG-588 (1a) — the poll hands out a signed thumbnail', () => {
     expect(JSON.stringify(body)).not.toContain('/object/public/A47/')
     expect(createSignedUrls).toHaveBeenCalledTimes(1)
   })
+
+  it("signs a video carousel's slide from its carousel's run, read in this workspace only", async () => {
+    const CAROUSEL = '44444444-4444-4444-8444-444444444444'
+    const sourceSlide = `${ORIGIN}/storage/v1/object/public/A47/CarouselVariants/run-src/v-1/slide-2.png`
+    const createSignedUrls = vi.fn(async (paths: string[]) => ({
+      data: paths.map((path) => ({ path, signedUrl: `${ORIGIN}/storage/v1/object/sign/A47/${path}?token=t`, error: null })),
+      error: null,
+    }))
+    const sourceFilters: Array<[string, unknown]> = []
+    const base = fakeClient()
+    const client = {
+      from: (table: string) => {
+        const q = base.from() as Record<string, unknown>
+        if (table !== 'content_outputs') return q
+        return {
+          ...q,
+          select: (columns: string) => {
+            if (columns !== 'run_id') return q
+            const source: Record<string, unknown> = {}
+            source.in = (column: string, value: unknown) => { sourceFilters.push([column, value]); return source }
+            source.eq = (column: string, value: unknown) => { sourceFilters.push([column, value]); return source }
+            source.then = (resolve: (v: unknown) => unknown) => Promise.resolve({ data: [{ run_id: 'run-src' }], error: null }).then(resolve)
+            return source
+          },
+        }
+      },
+      storage: { from: () => ({ createSignedUrls }) },
+    }
+    resolveWorkspaceActor.mockResolvedValue({ ok: true, client, workspaceId: WS })
+    queryResult = {
+      data: [{ id: ID_A, run_id: 'run-vc', content: { kind: 'video_carousel', video_carousel_of: CAROUSEL }, generated_image_urls: [sourceSlide], hero_image: null, review_status: 'draft', rejection_reason: null, reviewed_at: null, reviewed_by: null }],
+      error: null,
+    }
+    const body = await (await GET(req(`workspace_id=${WS}&ids=${ID_A}`))).json()
+    expect(body.ready[ID_A].thumbnailUrl).toBe(`${ORIGIN}/storage/v1/object/sign/A47/CarouselVariants/run-src/v-1/slide-2.png?token=t`)
+    expect(sourceFilters).toEqual([['id', [CAROUSEL]], ['client_workspace_id', WS]])
+  })
 })

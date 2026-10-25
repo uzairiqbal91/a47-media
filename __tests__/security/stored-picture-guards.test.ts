@@ -71,6 +71,7 @@ const SERVER_FETCH_INVENTORY: Record<string, string> = {
   'src/lib/content/export-editable-carousel-pptx.ts': 'slides and layers through fetchStoredPicture',
   'src/lib/content/render-ai-reference-carousel.ts': 'deck anchor and references through stored-picture-fetch; vendors get signed links',
   'src/lib/content/render-html-carousel.ts': 'stored backgrounds through stored-picture-fetch; candidate photos are web links',
+  'src/lib/agent/read-image-url.ts': 'a pasted MC picture through downloadMcImage after viewerMayReadMcImage; safeFetch only for web images',
   'src/lib/social/image-utils.ts': 'downloadImageBuffer reads our objects with the service client first',
   'src/lib/social/wordpress/featured-image.ts': 'featured picture through downloadMcImage; safeFetch only for other hosts',
   'src/lib/social/wordpress/wordpress-client.ts': 'in-body pictures through downloadMcImage before WordPress is contacted',
@@ -102,7 +103,15 @@ const SIGNING_SURFACES = [
   'src/app/api/content-feed/[id]/detail/route.ts',
   'src/app/api/content-feed/[id]/regenerate-slide/route.ts',
   'src/app/api/content-feed/[id]/render-carousel/route.ts',
+  'src/app/api/content-feed/[id]/render-variants/[variantId]/seedream-canva/route.ts',
   'src/app/dashboard/history/[id]/page.tsx',
+  'src/lib/workspace/client-calendar.ts',
+]
+
+/** Lists that can show a video carousel, whose slides sit in its carousel's run: they sign that run too. */
+const VIDEO_CAROUSEL_LISTS = [
+  'src/app/api/content-feed/route.ts',
+  'src/app/api/content-feed/image-status/route.ts',
   'src/lib/workspace/client-calendar.ts',
 ]
 
@@ -164,10 +173,24 @@ describe('ENG-588 guard: server fetches of stored pictures', () => {
   })
 })
 
+describe('ENG-588 guard: a picture link pasted into chat', () => {
+  it('read_image_url reads a Mission Control picture privately, for a person who may see it', () => {
+    const reader = read('src/lib/agent/read-image-url.ts')
+    expect(reader).toMatch(/viewerMayReadMcImage\(/)
+    expect(reader).toMatch(/downloadMcImage\(/)
+    expect(read('src/lib/agent/agent-tools.ts')).toMatch(/rehostExternalImage\(serviceClient, fetchUrl, scoped\.workspaceId, \{[^}]*actorUserId: scoped\.actorUserId/)
+  })
+})
+
 describe('ENG-588 guard: responses carry signed links, never stored public ones', () => {
   it('the known signing surfaces still sign', () => {
     const unsigned = SIGNING_SURFACES.filter((file) => !/\bsignDisplayLinks\(/.test(read(file)))
     expect(unsigned).toEqual([])
+  })
+
+  it("lists that can show a video carousel also sign its carousel's run", () => {
+    const missing = VIDEO_CAROUSEL_LISTS.filter((file) => !/\bvideoCarouselSourceRunIds\(/.test(read(file)))
+    expect(missing).toEqual([])
   })
 
   it('the download route redirects to a signed link and never to the stored public one', () => {
