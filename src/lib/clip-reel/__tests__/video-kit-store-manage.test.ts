@@ -63,8 +63,11 @@ describe('managing video styles (ENG-1273)', () => {
     const svc = fake(rows) as never
     await setVideoKitDefault(svc, WS, { presetId: 'cream_editorial' })
     expect(rows.filter((r) => r.is_kit_default).map((r) => r.description)).toEqual(['preset:cream_editorial'])
+    // ENG-1708 — the Styles screen's default for this format moves with the kit default.
+    expect(rows.filter((r) => r.is_style_default).map((r) => r.description)).toEqual(['preset:cream_editorial'])
     await clearVideoKitDefault(svc, WS, 'carousel')
     expect(rows.some((r) => r.is_kit_default)).toBe(false)
+    expect(rows.some((r) => r.is_style_default)).toBe(false)
     expect((await resolveVideoKit(svc, WS, 'carousel')).ref).toBe('preset:cream_editorial')
   })
 

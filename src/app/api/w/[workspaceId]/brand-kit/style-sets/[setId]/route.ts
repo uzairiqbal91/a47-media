@@ -19,7 +19,10 @@ import {
  *
  *   PATCH { tags: string[] }           → the accepted tags. This is the only write of `topic_tags`.
  *   POST  { action: 'suggest', notes? } → { suggestedTags }. Does not save them.
- *   POST  { action: 'default' }        → this set becomes the brand's only default.
+ *   POST  { action: 'default' }        → this set becomes the default of its kind (image carousel,
+ *                                        video carousel or reel); the other kinds keep theirs.
+ *                                        A carousel set also becomes the chosen style and answers
+ *                                        `analyseStyle: true`: run style analysis next.
  *
  * Staff only, after workspace access (`created_by` or staff). An external reviewer is refused.
  */

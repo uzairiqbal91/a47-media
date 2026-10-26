@@ -198,13 +198,13 @@ function view(set: StyleSetForMatch): Row {
     client_workspace_id: WS,
     brand_kit_id: null,
     medium: set.medium,
-    kind: 'image_carousel',
+    kind: set.kind ?? (set.medium === 'video' ? 'reel' : 'image_carousel'),
     name: set.name,
     origin: 'generated',
     topic_tags: set.tags,
     generated_variation_id: null,
     style_profile: null,
-    format: null,
+    format: set.medium === 'video' ? (set.format ?? (set.kind === 'video_carousel' ? 'carousel' : 'reel')) : null,
     status: set.status,
     is_style_default: set.isDefault,
     cover_path: null,
@@ -619,15 +619,29 @@ describe('ENG-1547 pick a style set', () => {
     await expect(morningStyleSetId(client, WS, 'A football match report')).resolves.toBe(SPORTS)
   })
 
-  it('tells the agent the set names and tags', () => {
+  it('ENG-1708: a morning reel never takes a video carousel look, even one tagged for the story', async () => {
+    const { client } = memory({
+      brand_style_sets: [
+        view({ ...sports, medium: 'video', kind: 'video_carousel', tags: ['Sports'], name: 'Match carousel' }),
+        view({ ...serious, medium: 'video' }),
+      ],
+    })
+    await expect(morningStyleSetId(client, WS, 'A football match report')).resolves.toBeNull()
+  })
+
+  it('tells the agent the set names and tags, and the default of each kind', () => {
     const block = styleSetsPromptSection([
       { ...summary(red), isDefault: false },
       { ...summary(serious), isDefault: true },
+      { ...summary(sports), medium: 'video', kind: 'reel', name: 'Match reel', isDefault: true },
+      { ...summary(sports), medium: 'video', kind: 'video_carousel', name: 'Cream editorial', isDefault: true },
     ])
     expect(block).toContain('use the Red Signal style')
     expect(block).toContain('Red Signal')
     expect(block).toContain('Sports, Breaking')
-    expect(block).toContain('Night Edition (default)')
+    expect(block).toContain('Night Edition (default for image carousels)')
+    expect(block).toContain('Match reel (default for reels)')
+    expect(block).toContain('Cream editorial (default for video carousels)')
   })
 })
 

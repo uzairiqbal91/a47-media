@@ -192,18 +192,24 @@ export async function setVideoKitDefault(service: SupabaseClient, workspaceId: s
   const s = style as { id: string; format: VideoFormat; status: string } | null
   if (!s) return { ok: false, status: 404, error: 'That style is not in this brand.' }
   if (s.status !== 'confirmed') return { ok: false, status: 409, error: 'Only a confirmed style can be the default.' }
-  // One default per format (a unique index): the old one is cleared first.
-  const cleared = await service.from('brand_reel_styles').update({ is_kit_default: false, updated_at: new Date().toISOString() }).eq('client_workspace_id', workspaceId).eq('format', s.format).eq('is_kit_default', true).neq('id', styleId)
+  // One default per format (a unique index): the old one is cleared first. ENG-1708 — the style-set
+  // default of this format (`is_style_default`, what the Styles screen and the matcher read) moves
+  // with it; the database trigger keeps that one per workspace and format.
+  const cleared = await service.from('brand_reel_styles').update({ is_kit_default: false, is_style_default: false, updated_at: new Date().toISOString() }).eq('client_workspace_id', workspaceId).eq('format', s.format).eq('is_kit_default', true).neq('id', styleId)
   if (cleared.error) return { ok: false, status: 503, error: 'The default could not be changed. Try again.' }
-  const { error } = await service.from('brand_reel_styles').update({ is_kit_default: true, updated_at: new Date().toISOString() }).eq('client_workspace_id', workspaceId).eq('id', styleId)
+  const { error } = await service.from('brand_reel_styles').update({ is_kit_default: true, is_style_default: true, updated_at: new Date().toISOString() }).eq('client_workspace_id', workspaceId).eq('id', styleId)
   if (error) return { ok: false, status: 409, error: 'The default could not be changed. Try again.' }
   return { ok: true, styleId }
 }
 
 /** No saved default for a format: the house default is used again. */
 export async function clearVideoKitDefault(service: SupabaseClient, workspaceId: string, format: VideoFormat): Promise<KitChange> {
-  const { error } = await service.from('brand_reel_styles').update({ is_kit_default: false, updated_at: new Date().toISOString() }).eq('client_workspace_id', workspaceId).eq('format', format).eq('is_kit_default', true)
-  return error ? { ok: false, status: 503, error: 'The default could not be changed. Try again.' } : { ok: true }
+  const clear = { is_kit_default: false, is_style_default: false, updated_at: new Date().toISOString() }
+  for (const flag of ['is_kit_default', 'is_style_default'] as const) {
+    const { error } = await service.from('brand_reel_styles').update(clear).eq('client_workspace_id', workspaceId).eq('format', format).eq(flag, true)
+    if (error) return { ok: false, status: 503, error: 'The default could not be changed. Try again.' }
+  }
+  return { ok: true }
 }
 
 export async function renameVideoKit(service: SupabaseClient, workspaceId: string, styleId: string, name: string): Promise<KitChange> {

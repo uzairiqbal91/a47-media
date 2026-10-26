@@ -27,7 +27,7 @@ export const STYLE_SET_TAG_MAX = 8
 export const STYLE_SET_CUSTOM_TAG_MAX = 40
 
 export class StyleSetTagError extends Error {
-  constructor(message: string, readonly status: 400 | 404 = 400) {
+  constructor(message: string, readonly status: 400 | 404 | 409 | 503 = 400) {
     super(message)
     this.name = 'StyleSetTagError'
   }

@@ -14,7 +14,7 @@ import { classifyStoryStyleTags } from '@/lib/ai/article-classifier'
 import { applyPieceStyleOverride, type BrandIdentity } from '@/lib/brand/brand-identity'
 import { deriveReferenceSetSelection, isUuid, loadReferenceSet, loadUsableByAssetId } from '@/lib/brand/reference-sets'
 import { listBrandStyleSets, type BrandStyleSetSummary } from '@/lib/brand/style-generations'
-import { withChosenCarouselDefault } from '@/lib/brand/style-set-gallery'
+import { brandChosenSetId, withChosenCarouselDefault } from '@/lib/brand/style-set-gallery'
 import { styleTagsFromArticleTopics, suggestStyleSetTags } from '@/lib/brand/style-set-tags'
 import { breakStyleSetTie } from '@/lib/brand/style-set-tiebreak'
 import { isMadeVideoKind } from '@/lib/content/agent-media-kinds'
@@ -51,6 +51,10 @@ export interface StyleSetForMatch {
   id: string
   name: string
   medium: 'carousel' | 'video'
+  /** ENG-1708 — `image_carousel`, `video_carousel` or `reel`: each kind keeps its own default. */
+  kind?: string
+  /** A video look's format (`reel` / `carousel`), what the renderer picks a look by. */
+  format?: string | null
   tags: string[]
   isDefault: boolean
   createdAt: string
@@ -234,6 +238,8 @@ export function setsForMatch(sets: readonly BrandStyleSetSummary[]): StyleSetFor
     id: set.id,
     name: set.name,
     medium: set.medium,
+    kind: set.kind,
+    format: set.format,
     tags: set.topicTags,
     isDefault: set.isDefault,
     createdAt: set.createdAt,
@@ -253,22 +259,6 @@ async function loadSets(client: SupabaseClient, workspaceId: string): Promise<St
   }
 }
 
-async function brandChosenSetId(client: SupabaseClient, workspaceId: string): Promise<string | null> {
-  if (!isUuid(workspaceId)) return null
-  try {
-    const { data, error } = await client
-      .from('brand_kits')
-      .select('visual_identity')
-      .eq('client_workspace_id', workspaceId)
-      .maybeSingle()
-    if (error) throw new Error(error.message)
-    const id = (data as { visual_identity?: { style_reference_set_id?: unknown } | null } | null)?.visual_identity?.style_reference_set_id
-    return typeof id === 'string' ? id : null
-  } catch (error) {
-    console.warn('[style-choice] could not read the brand\'s chosen style:', error instanceof Error ? error.message : error)
-    return null
-  }
-}
 
 function wantsStyle(modality: string | null | undefined): boolean {
   return modality == null || modality === 'carousel' || modality === 'image'
@@ -645,7 +635,8 @@ export async function morningStyleSetId(
   const storyTags = suggestStyleSetTags({ notes: storyText })
   if (!storyText.trim() || storyTags.length === 0) return null
   try {
-    const video = (await loadSets(client, workspaceId)).filter((set) => set.medium === 'video')
+    // ENG-1708 — a reel is matched among reel looks only; a video carousel look never makes a reel.
+    const video = (await loadSets(client, workspaceId)).filter((set) => set.medium === 'video' && set.format === 'reel')
     if (video.length === 0) return null
     const choice = await chooseStyleSetForStory({ sets: video, storyTags }, undefined, { title: storyText.slice(0, 200) }, workspaceId)
     // ENG-1653: only a tag match moves a reel. With no match the brand's own reel kit default stays.
