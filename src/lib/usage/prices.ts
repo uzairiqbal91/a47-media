@@ -55,13 +55,6 @@ export const CENTS_PER_OLD_CREDIT = 15
 /** `usage_conversions.id` of the ×15 conversion. Its presence means the database counts in cents. */
 export const USAGE_CONVERSION_ID = 'eng-1142-credits-x15'
 
-/** Share of a plan's week an amount uses, in percent (one decimal). */
-export function weeklyShare(cents: number, plan: UsagePlan = 'creator'): number {
-  const limit = PLAN_WEEKLY_LIMIT_CENTS[plan]
-  if (!limit) return 0
-  return Math.round((cents / limit) * 1000) / 10
-}
-
 // ── Vendor tax ──────────────────────────────────────────────────────────────────────────
 
 /** BytePlus adds ~7.9% tax on top of its token price (Jul–Sep 2026 invoices). */
@@ -472,9 +465,6 @@ export function soundSceneCents(seconds: number): number {
 /** Video prompt Enhance (Opus, up to 2,000 tokens out + web context): ceiling held, exact cost settled. */
 export const VIDEO_ENHANCE_HOLD_COST_USD = 0.12
 export const VIDEO_ENHANCE_HOLD_CENTS = usageCents(VIDEO_ENHANCE_HOLD_COST_USD)
-/** Typical Enhance usage (~4.5¢ cost), for copy. */
-export const VIDEO_ENHANCE_TYPICAL_CENTS = usageCents(0.045)
-
 /**
  * Power Studio prompt chat: ceiling held per message, exact cost settled. Sized for the worst
  * message the route allows — up to 4,096 output tokens plus an 800-token clip watch on a long

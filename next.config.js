@@ -205,6 +205,8 @@ const nextConfig = {
     // Marketing site IA migration (May 2026). All old URLs 301 to their new
     // equivalents per the deployed security-header contract
     return [
+      // Public help must resolve before dashboard authentication and feature gates.
+      { source: '/dashboard/help', destination: 'https://docs.a47media.com/', permanent: true },
       // About us lives at /about-us (Fish, 9 Oct). Both older URLs go straight there.
       { source: '/about', destination: '/about-us', permanent: true },
       { source: '/company', destination: '/about-us', permanent: true },

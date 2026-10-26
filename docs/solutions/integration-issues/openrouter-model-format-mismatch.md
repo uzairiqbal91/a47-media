@@ -28,7 +28,7 @@ files_changed:
 > ⚠ **The incident is historical; the rule below is not.** The FAQ chatbot this bug hit has been
 > retired — `src/app/api/help/chat/route.ts`, `src/lib/ai/help-prompts.ts` and `FAQChatWidget.tsx`
 > are all gone, and their absence is asserted by
-> `src/lib/help/__tests__/help-assistant-retirement.test.ts`. `CHATBOT_MODEL` has no readers left in
+> `__tests__/config/help-assistant-retirement.test.ts`. `CHATBOT_MODEL` has no readers left in
 > `src/`. This doc is kept for the **Key Rule** and the format table, which six other solutions docs
 > and `src/lib/ai/text-models.ts` still depend on.
 

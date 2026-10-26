@@ -69,9 +69,6 @@ export function navItemsForRole(isStaff: boolean, isExternal: boolean = false): 
   return [...navItems, missionControl]
 }
 
-/** Staff-only contextual navigation retained for help content. */
-export const staffOnlyNavItems: readonly NavItem[] = [staffMissionControlNavItem]
-
 /** The direct destinations pinned ahead of the fourth, More tab on mobile. */
 export const PINNED_NAV_HREFS: readonly string[] = [
   '/dashboard',

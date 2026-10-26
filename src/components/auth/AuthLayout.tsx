@@ -42,7 +42,7 @@ export function AuthLayout({
         <footer className="px-5 pb-6 text-center text-xs text-muted-foreground sm:px-8 lg:px-16">
           {tagline && <p className="mb-3">{tagline}</p>}
           Need help?{' '}
-          <a href="mailto:shiwei@a47.ae" className="font-semibold text-foreground underline underline-offset-4 hover:text-primary">
+          <a href="https://docs.a47media.com/" className="font-semibold text-foreground underline underline-offset-4 hover:text-primary">
             Help Center
           </a>
         </footer>

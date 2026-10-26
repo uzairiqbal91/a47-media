@@ -8,6 +8,15 @@ const require = createRequire(import.meta.url)
 const buildConfig = require('../../next.config.js') as (phase: string, context: { defaultConfig: Record<string, unknown> }) => Promise<NextConfig>
 
 describe('Next.js server package configuration', () => {
+  it('redirects the legacy Help Center to public docs before protected routes render', async () => {
+    const config = await buildConfig('phase-production-server', { defaultConfig: {} })
+    expect(await config.redirects!()).toContainEqual({
+      source: '/dashboard/help',
+      destination: 'https://docs.a47media.com/',
+      permanent: true,
+    })
+  })
+
   it('keeps the Vercel OIDC runtime out of the Webpack server bundle', async () => {
     const config = await buildConfig('phase-production-server', {
       defaultConfig: {},
