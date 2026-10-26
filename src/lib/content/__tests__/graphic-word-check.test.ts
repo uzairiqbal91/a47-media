@@ -90,6 +90,7 @@ describe('checkGraphicWords', () => {
     const system = (call as unknown as { mock: { calls: unknown[][] } }).mock.calls[0][0] as string
     expect(system).toContain('"repeated"')
     expect(system).toContain('appears exactly once')
+    expect(system).toContain('copied fragment')
   })
 
   it('ENG-733: a line cut at the edge rides beside the verdict and never turns a match into a mismatch', async () => {

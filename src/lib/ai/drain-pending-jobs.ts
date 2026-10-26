@@ -29,7 +29,7 @@ import { reportBrokenVideoAccount } from '@/lib/ops/report-provider-quota'
 import { attemptModerationFallback, type FallbackRow } from '@/lib/ai/moderation-fallback'
 import { accountForSeedanceJob, getAccountCount, getAccountCounts, getKeyForAccount, pickFillFirstAccount, portraitAccountCandidates } from '@/lib/ai/byteplus-accounts'
 import { existingPortraitAccount, portraitAssetIds, prepareStaffSeedanceReferences, settlePendingLibraryOptions } from '@/lib/ai/byteplus-library'
-import { registerDetectedFacePortraits, retrySeedanceReferencesAsPortraits, uploadScannedPortraits } from '@/lib/ai/seedance-face-portrait'
+import { ASSET_POOL_GAVE_UP_MESSAGE, assetPoolWaitExpired, registerDetectedFacePortraits, retrySeedanceReferencesAsPortraits, uploadScannedPortraits, waitForAssetPool } from '@/lib/ai/seedance-face-portrait'
 import { isFaceBlockError } from '@/lib/story-studio/model-routing'
 import { countActiveByProvider, countActiveFalLanes, falAdmissionLane, getFalH3MaxConcurrent, getFalKlingMaxConcurrent, getProviderConcurrencyCap } from '@/lib/ai/provider-concurrency'
 import { countByteplusSeedanceSlots, countHiggsfieldActive, HIGGSFIELD_SHARED_SLOTS, overflowCreditReturn, seedanceFaceVendor, staffFaceJobsFirst, storedByteplusCreditCost } from '@/lib/ai/seedance-face-route'
@@ -165,12 +165,15 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
   // 3. Oldest pending rows that have not been submitted. A long BytePlus line must not hide
   // a Higgsfield or fal video behind the 50-row window, so those two are fetched again
   // for the slots they still have.
-  const pendingColumns = 'id, publisher_id, media_request_id, prompt, negative_prompt, model, provider, options, credit_cost, fallback_stage, seedance_draft_role, seedance_draft_task_id, account_index'
+  const pendingColumns = 'id, publisher_id, media_request_id, prompt, negative_prompt, model, provider, options, credit_cost, fallback_stage, seedance_draft_role, seedance_draft_task_id, account_index, created_at'
+  // ENG-1688: a face video waiting for BytePlus asset room stays out of the window until its
+  // retry time, so a full pool cannot hold the front of the line.
   const { data: oldestPending, error } = await client
     .from('ai_video_generations')
     .select(pendingColumns)
     .eq('status', 'pending')
     .is('external_task_id', null)
+    .or(`options->>portraitPoolRetryAt.is.null,options->>portraitPoolRetryAt.lt.${new Date().toISOString()}`)
     .order('created_at', { ascending: true })
     .limit(Math.min(totalSlots, 50))
 
@@ -324,7 +327,37 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
           portraitAccount = chosen
           const registered = hasFace
             ? await uploadScannedPortraits(client, row.publisher_id, references, scanned.scans, chosen)
-            : { rejected: null as string | null }
+            : { rejected: null as string | null, quotaFull: false }
+          if (registered.quotaFull) {
+            // ENG-1688: BytePlus has no asset room for the portrait. Like a full line, the row
+            // waits with its charge held and is looked at again in 10 minutes. Never sent, so
+            // after 6 hours its outcome is known: it fails and the usage goes back.
+            if (assetPoolWaitExpired(row.created_at)) {
+              const { data: failed } = await client
+                .from('ai_video_generations')
+                .update({ status: 'failed', error_message: ASSET_POOL_GAVE_UP_MESSAGE })
+                .eq('id', row.id)
+                .eq('status', 'pending')
+                .is('external_task_id', null)
+                .select('id')
+                .maybeSingle()
+              if (failed) {
+                await refundVideoCredits(client, row.id, row.publisher_id, row.credit_cost, 'BytePlus asset room stayed full')
+                result.failed++
+              } else {
+                result.skipped++
+              }
+              continue
+            }
+            await client
+              .from('ai_video_generations')
+              .update({ options: waitForAssetPool(storedOptions) as typeof row.options })
+              .eq('id', row.id)
+              .eq('status', 'pending')
+            console.log(`[drain] BytePlus asset room full, ${row.id} waits for its portrait`)
+            result.skipped++
+            continue
+          }
           const prepared = registered.rejected
             ? null
             : await prepareStaffSeedanceReferences(client, row.publisher_id, references, hasFace ? chosen : 0)
@@ -356,6 +389,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
               ...(holdsPortrait ? { virtualPortraitRelease: 'pending' } : {}),
             }
             if (!prepared.pending) delete next.byteplusLibraryPending
+            delete storedOptions.portraitPoolRetryAt
             Object.assign(storedOptions, next)
             row.options = storedOptions as typeof row.options
             await client
@@ -551,6 +585,42 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
               console.log(`[drain] real-person block on ${row.id}; queued the virtual portrait retry`)
               continue
             }
+            if (recovered.quotaFull) {
+              // ENG-1688: BytePlus has no asset room. Back to the queue with the charge held; the
+              // portrait check runs again in 10 minutes, never a fallback model. BytePlus refused
+              // the job, so after 6 hours it fails and the usage goes back.
+              if (assetPoolWaitExpired(row.created_at)) {
+                const { data: failed } = await client
+                  .from('ai_video_generations')
+                  .update({ status: 'failed', error_message: ASSET_POOL_GAVE_UP_MESSAGE })
+                  .eq('id', row.id)
+                  .eq('status', 'processing')
+                  .is('external_task_id', null)
+                  .select('id')
+                  .maybeSingle()
+                if (failed) {
+                  await refundVideoCredits(client, row.id, row.publisher_id, row.credit_cost, 'BytePlus asset room stayed full')
+                  result.failed++
+                } else {
+                  result.skipped++
+                }
+                continue
+              }
+              await client
+                .from('ai_video_generations')
+                .update({
+                  status: 'pending',
+                  account_index: accountIndex,
+                  processing_started_at: null,
+                  error_message: null,
+                  options: waitForAssetPool((row.options ?? {}) as Record<string, unknown>),
+                })
+                .eq('id', row.id)
+                .eq('status', 'processing')
+              result.skipped++
+              console.log(`[drain] real-person block on ${row.id}; BytePlus asset room full, waiting`)
+              continue
+            }
             portraitGiveUp = recovered.giveUp
           } catch (recoverErr) {
             console.error(`[drain] virtual portrait retry failed for ${row.id}:`, recoverErr)
@@ -560,7 +630,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
           !portraitGiveUp
           && draftRole !== 'preview'
           && draftRole !== 'final'
-          && await attemptModerationFallback(client, row as unknown as FallbackRow, message)
+          && await attemptModerationFallback(client, { ...row, account_index: accountIndex } as unknown as FallbackRow, message)
         ) {
           // HappyHorse is only the backup after a virtual-portrait retry cannot run.
           // Charge stays. The next drain cycle resubmits. Do not fail or refund here.
@@ -670,7 +740,10 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
       const hasFace = scans.some(scan => scan?.verdict === 'portrait')
       const cheap = storedByteplusCreditCost(opts)
       const premium = overflowCreditReturn(row.credit_cost, cheap)
-      const byteplusFree = hasFace && premium != null && faceSlots != null && seedanceFaceVendor({
+      // ENG-1688: sent here because BytePlus had no room for the portrait. A free video slot does
+      // not make asset room, so this row runs where the person confirmed it.
+      const assetPoolFull = opts.overflowReason === 'asset_pool_full'
+      const byteplusFree = hasFace && !assetPoolFull && premium != null && faceSlots != null && seedanceFaceVendor({
         hasFace: true,
         isStaff: staffPublishers.has(row.publisher_id),
         activeSeedanceJobs: faceSlots.activeSeedanceJobs,

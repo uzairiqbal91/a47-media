@@ -181,6 +181,40 @@ describe('attemptModerationFallback', () => {
     expect(u).not.toHaveProperty('credit_cost')
   })
 
+  // ENG-1688: the re-route replaces options and clears the account. Portraits the row still held
+  // used to be dropped and never released, filling the BytePlus asset pool.
+  it('carries the virtual portraits the row still holds, with their account, for the release sweep', async () => {
+    const { client, updates } = mockClient()
+    const withPortrait = {
+      ...seedanceOptions,
+      references: [
+        { url: KEYFRAME, role: 'first_frame', type: 'image' },
+        { url: 'asset://Asset-1', role: 'reference_image', type: 'image' },
+      ],
+      virtualPortraitRelease: 'pending',
+    }
+    expect(await attemptModerationFallback(client, row({ options: withPortrait, account_index: 1 }), FACE_BLOCK)).toBe(true)
+    expect(updates[0]).toMatchObject({
+      provider: 'dashscope',
+      account_index: null,
+      options: { virtualPortraitRelease: 'pending', virtualPortraitAssets: ['Asset-1'], virtualPortraitAccount: 1 },
+    })
+
+    const { client: next, updates: nextUpdates } = mockClient()
+    const stageOne = { ...(updates[0].options as Record<string, unknown>) }
+    expect(await attemptModerationFallback(next, row({ model: 'happyhorse-1.1-r2v', provider: 'dashscope', fallback_stage: 1, options: stageOne, account_index: null }), OTHER_ERR)).toBe(true)
+    expect(nextUpdates[0]).toMatchObject({
+      provider: 'google',
+      options: { virtualPortraitRelease: 'pending', virtualPortraitAssets: ['Asset-1'], virtualPortraitAccount: 1 },
+    })
+  })
+
+  it('adds nothing when the row holds no portraits', async () => {
+    const { client, updates } = mockClient()
+    expect(await attemptModerationFallback(client, row(), FACE_BLOCK)).toBe(true)
+    expect(updates[0].options).not.toHaveProperty('virtualPortraitRelease')
+  })
+
   it('escalates an in-progress fallback (stage 1) to Omni on ANY failure', async () => {
     const { client, updates } = mockClient()
     expect(await attemptModerationFallback(client, row({ model: 'happyhorse-1.1-r2v', provider: 'dashscope', fallback_stage: 1 }), OTHER_ERR)).toBe(true)

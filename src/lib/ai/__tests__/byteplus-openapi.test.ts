@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { decideScanSave, parseVisualValidateCallback, signArkRequest } from '@/lib/ai/byteplus-openapi'
+import { describe, expect, it, vi } from 'vitest'
+import { arkAssetAlreadyGone, arkAssetQuotaFull, BytePlusArkError, decideScanSave, parseVisualValidateCallback, signArkRequest } from '@/lib/ai/byteplus-openapi'
 
 const NOW = new Date('2026-09-22T04:10:34.000Z')
 
@@ -44,5 +44,28 @@ describe('parseVisualValidateCallback', () => {
     expect(ok).toEqual({ ok: true, resultCode: '10000', bytedToken: 'tok' })
     expect(parseVisualValidateCallback(new URLSearchParams('resultCode=10000')).ok).toBe(false)
     expect(parseVisualValidateCallback(new URLSearchParams('resultCode=10001&bytedToken=tok')).ok).toBe(false)
+  })
+})
+
+describe('arkAssetQuotaFull (ENG-1688)', () => {
+  it('reads the production shared-pool refusal as BytePlus being full', () => {
+    const err = new BytePlusArkError(
+      'QuotaSharedPoolExceeded',
+      'Asset quota exceeded: the shared pool for projects without explicit allocation is full',
+    )
+    expect(arkAssetQuotaFull(err)).toBe(true)
+    expect(arkAssetAlreadyGone(err)).toBe(false)
+  })
+
+  it('logs an unknown quota code and treats it as an ordinary error', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    expect(arkAssetQuotaFull(new BytePlusArkError('AssetQuotaExceeded', 'too many assets'))).toBe(false)
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('AssetQuotaExceeded'))
+    warn.mockRestore()
+  })
+
+  it('leaves other BytePlus errors and plain errors alone', () => {
+    expect(arkAssetQuotaFull(new BytePlusArkError('InvalidParameter', 'bad url'))).toBe(false)
+    expect(arkAssetQuotaFull(new Error('QuotaSharedPoolExceeded'))).toBe(false)
   })
 })

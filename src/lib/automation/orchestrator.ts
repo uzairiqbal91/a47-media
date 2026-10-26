@@ -14,7 +14,7 @@ import { NO_LENS_SENTINEL, type ResearchPosture } from '@/lib/lens/writer-constr
 import { resolveWriterConstraints } from '@/lib/clients/lens-writer-constraints'
 import { resolveApprovedLensVersion } from '@/lib/lens/approved-lens'
 import { loadApprovedEditorialGuideline } from '@/lib/brand/brand-identity'
-import { resolveStyleChoiceForRun } from '@/lib/brand/style-choice'
+import { missedRequestedStyleSet, resolveStyleChoiceForRun } from '@/lib/brand/style-choice'
 import { selectArticle } from './article-selector'
 import {
   generateAnglesForRun,
@@ -191,6 +191,8 @@ export interface PrepareRunResult {
   lensMarkdown: string
   brandContext: string | null
   skipped?: false
+  /** ENG-1547 — the operator named a set that is not on this brand. Tell them; do not stay silent. */
+  styleSetNotice?: string
 }
 
 export interface PrepareRunSkipped {
@@ -833,6 +835,7 @@ export async function prepareRun(
   }
   // ENG-1547 — which style set this piece uses, and why. Written here, then re-checked wherever
   // it is read: `runs.metadata` is not a source of truth a request may set.
+  let styleSetNotice: string | undefined
   if (clientWorkspaceId) {
     const articleRow = article as { topic_tags?: string[] | null; source_type?: string | null }
     try {
@@ -848,6 +851,7 @@ export async function prepareRun(
         requestedName: input.requestedStyleSet ?? null,
       })
       if (styleChoice) metadata.style_choice = styleChoice
+      styleSetNotice = missedRequestedStyleSet(input.requestedStyleSet, styleChoice, formatIntent?.modality ?? null) ?? undefined
     } catch (error) {
       console.warn('[prepareRun] style set choice skipped:', error instanceof Error ? error.message : error)
     }
@@ -876,6 +880,7 @@ export async function prepareRun(
     lensMarkdown,
     brandContext,
     skipped: false,
+    ...(styleSetNotice ? { styleSetNotice } : {}),
   }
 }
 

@@ -225,6 +225,8 @@ interface StyleOption {
   charge: StoredStyleCharge | null
   letter: string
   version: number
+  /** When the round started. A reading left overnight can finish after the weekly reset. */
+  createdAt: string | null
 }
 
 /**
@@ -237,7 +239,7 @@ async function readStyleOption(
 ): Promise<StyleOption | null> {
   const { data: round, error: roundError } = await service
     .from('brand_style_generations')
-    .select('id')
+    .select('id, created_at')
     .eq('id', input.generationId)
     .eq('client_workspace_id', input.workspaceId)
     .maybeSingle()
@@ -252,7 +254,8 @@ async function readStyleOption(
   if (error) throw new Error(`style sets: could not read the option's charge: ${error.message}`)
   if (!data) return null
   const row = data as { letter: string; version: number; charge_status?: StyleChargeStatus | null; charge?: StoredStyleCharge | null }
-  return { status: row.charge_status ?? null, charge: row.charge ?? null, letter: row.letter, version: row.version }
+  const createdAt = typeof (round as { created_at?: unknown }).created_at === 'string' ? (round as { created_at: string }).created_at : null
+  return { status: row.charge_status ?? null, charge: row.charge ?? null, letter: row.letter, version: row.version, createdAt }
 }
 
 /**
@@ -430,8 +433,13 @@ export async function beginStyleSetCharge(
       const message = error instanceof Error ? error.message : String(error)
       return { ok: false, outcome: 'error', message }
     }
-    const cap = styleRoundCap({ roundsThisWeek: ahead, resetsAt: window.resetsAt, redo: false })
-    if (!cap.ok) return { ok: false, outcome: 'cap', message: cap.message, resetsAt: cap.resetsAt }
+    // A round that started last week and is approved after the reset is finishing, not a new slot.
+    const started = option.createdAt
+    const inThisWeek = started != null && started >= window.windowStart && started < window.resetsAt
+    if (inThisWeek) {
+      const cap = styleRoundCap({ roundsThisWeek: ahead, resetsAt: window.resetsAt, redo: false })
+      if (!cap.ok) return { ok: false, outcome: 'cap', message: cap.message, resetsAt: cap.resetsAt }
+    }
   }
 
   const holdCents = redo ? styleRedoHoldCents() : styleSetHoldCents()

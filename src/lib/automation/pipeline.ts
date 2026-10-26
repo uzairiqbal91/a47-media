@@ -152,7 +152,7 @@ import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
 import { ilmuGuestFor } from '@/lib/ai/ai-voice-models'
 import { voiceCloneConfigFromStoredRow, type VoiceConfig } from '@/lib/ai/tts-provider'
 import { loadBrandIdentity, resolveWorkspaceBrandVoice } from '@/lib/brand/brand-identity'
-import { identityForPieceStyle } from '@/lib/brand/style-choice'
+import { identityForPieceStyle, mergeRunMetadata } from '@/lib/brand/style-choice'
 import { findPersonalWorkspaceId } from '@/lib/workspace/provision-personal-workspace'
 import {
   isAudioScriptOutput,
@@ -253,6 +253,15 @@ const GENERATE_NATIVE_CAROUSEL_SYSTEM = `You write Instagram carousels for a pub
 export function specNameStatesLength(specName: unknown): boolean {
   if (typeof specName !== 'string') return false
   return /\d/.test(specName) || /\b(long|short)\b/i.test(specName)
+}
+
+/** ENG-1547 — never write style_choice from a stale snapshot; jsonb_set leaves that key alone. */
+function metadataPatchWithoutStyleChoice(value: unknown): Record<string, unknown> {
+  const record = value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {}
+  const { style_choice: _ignored, ...rest } = record
+  return rest
 }
 
 function protectedTopicContext(
@@ -1282,10 +1291,11 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
   // The error is checked (warn, never throw) for the same reason the content-path funnel does: a
   // marker that silently fails to persist is indistinguishable from a seam that is quietly clean.
   if (storyboardSlopMetadata) {
-    const { error: metadataError } = await client
-      .from('runs')
-      .update({ metadata: storyboardSlopMetadata })
-      .eq('id', runId)
+    const { error: metadataError } = await mergeRunMetadata(client, {
+      runId,
+      workspaceId: run.client_workspace_id ?? null,
+      patch: metadataPatchWithoutStyleChoice(storyboardSlopMetadata),
+    })
     if (metadataError) {
       console.warn(`[generateStoryboardForRun] slop filter record not persisted: ${metadataError.message}`)
     }
@@ -1667,17 +1677,16 @@ async function generateContentForRunInScope(
   const verifiedSet = buildVerifiedSet(provenanceSources as Source[], MAX_MULTI_SOURCE_BODY_LENGTH)
 
   const persistWriterDiagnostics = async (writerDiagnostics: Record<string, unknown>) => {
-    // Read `slopFilterMetadata` at CALL time. The anti-slop seam runs BEFORE the gates that call
-    // this, so merging onto the pristine `rawMetadata` would erase an ENG-269 decline record on the
-    // refusal path — the one path where that record is the only surviving evidence of the decline.
-    const base = slopFilterMetadata !== undefined ? slopFilterMetadata : rawMetadata
-    const baseRecord = base && typeof base === 'object' && !Array.isArray(base)
-      ? base as Record<string, unknown>
-      : {}
-    const { error: diagnosticsError } = await client
-      .from('runs')
-      .update({ metadata: { ...baseRecord, writer_diagnostics: writerDiagnostics } })
-      .eq('id', runId)
+    // jsonb_set the diagnostics (and any slop keys already in memory). A full metadata replace
+    // here used to wipe a style switch made while the writer was still running (ENG-1547).
+    const patch: Record<string, unknown> = slopFilterMetadata !== undefined
+      ? { ...metadataPatchWithoutStyleChoice(slopFilterMetadata), writer_diagnostics: writerDiagnostics }
+      : { writer_diagnostics: writerDiagnostics }
+    const { error: diagnosticsError } = await mergeRunMetadata(client, {
+      runId,
+      workspaceId: run.client_workspace_id ?? null,
+      patch,
+    })
     if (diagnosticsError) {
       console.warn(`[generateContentForRun] writer diagnostics not persisted: ${diagnosticsError.message}`)
     }
@@ -4476,11 +4485,15 @@ Transform this storyboard into publish-ready content that matches the creator's 
   const metadataToPersist = diagnosticsWithReadingLevel
     ? { ...metadataRecord, writer_diagnostics: diagnosticsWithReadingLevel }
     : slopFilterMetadata
-  if (metadataToPersist !== undefined) {
-    const { error: metadataError } = await client
-      .from('runs')
-      .update({ metadata: metadataToPersist as Record<string, unknown> })
-      .eq('id', runId)
+  const metadataPatch = metadataToPersist === undefined
+    ? null
+    : metadataPatchWithoutStyleChoice(metadataToPersist)
+  if (metadataPatch && Object.keys(metadataPatch).length > 0) {
+    const { error: metadataError } = await mergeRunMetadata(client, {
+      runId,
+      workspaceId: run.client_workspace_id ?? null,
+      patch: metadataPatch,
+    })
     if (metadataError) {
       console.warn(`[generateContentForRun] run metadata not persisted: ${metadataError.message}`)
     }

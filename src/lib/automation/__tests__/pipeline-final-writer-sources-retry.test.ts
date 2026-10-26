@@ -148,7 +148,14 @@ function fakeClient(run: ReturnType<typeof fakeRun>) {
     })
     return query
   }
-  return { client: { from } as never, inserts, updates }
+  const rpc = async (name: string, args: { p_patch?: Record<string, unknown> }) => {
+    if (name === 'merge_run_metadata') {
+      updates.push({ table: 'runs', row: { metadata: args.p_patch ?? {} } })
+      return { error: null }
+    }
+    return { error: { message: `unexpected rpc ${name}` } }
+  }
+  return { client: { from, rpc } as never, inserts, updates }
 }
 
 function completion(content: unknown) {

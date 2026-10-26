@@ -53,6 +53,7 @@ import { UNKNOWN_CALL_ESTIMATE_USD, VIDEO_DAILY_CAP_USD, videoSpendForDay } from
 import type { StorageProvider } from '@/lib/storage/upload-video'
 import { backgroundWorkGate } from '@/lib/usage/workspace-billing'
 import { morningReelCents } from '@/lib/clip-reel/morning-kit'
+import { VIDEO_CAROUSEL_MAX_SLIDES } from '@/lib/clip-reel/video-carousel-source'
 
 import type { MorningPack } from './morning-pack'
 import { morningRegionProfile } from './morning-region'
@@ -410,6 +411,12 @@ async function advanceVideoHuntInScope(service: SupabaseClient, planId: string, 
     ...(made ? reelCarouselOffers(chosen, made.itemByCandidate) : []),
   ]
   if (videoCarouselOffers.length > 0) outcome.video_carousel_offers = videoCarouselOffers
+  // ENG-1699 — a paired carousel not yet made is made with room for its clip, so the offer can be taken.
+  for (const p of paired) {
+    await leaveRoomForClip(service, p.itemId).catch((error: unknown) => {
+      console.error('[video-hunt] could not keep room for the clip; the offer may not fit', { planId, itemId: p.itemId, error: (error as Error).message })
+    })
+  }
   await updateHunt(service, planId, { stage: 'done', outcome, claimed_at: null })
 
   if (reelIds && reelIds.length > 0) {
@@ -423,6 +430,43 @@ async function advanceVideoHuntInScope(service: SupabaseClient, planId: string, 
     })
   }
   return 'done'
+}
+
+/** A carousel whose making has not started: its slide count can still change. */
+const NOT_STARTED_STATUSES = ['pending', 'held', 'queued']
+
+/**
+ * ENG-1699 — Instagram takes 10 items, so a carousel a same-story clip is kept to open may have at
+ * most {@link VIDEO_CAROUSEL_MAX_SLIDES} slides. Only while it is not yet being made: the plan's
+ * count comes down to that (the card says so) and `material.max_slides` caps what the maker builds
+ * (`carouselSizingRule`), since it sizes by the article, not by the plan's count. Compare-and-swap on
+ * `updated_at`, as the morning's other `material` writes are.
+ */
+export async function leaveRoomForClip(service: SupabaseClient, itemId: string): Promise<boolean> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const { data, error } = await service
+      .from('daily_plan_items')
+      .select('slide_count, material, content_output_id, execution_status, updated_at')
+      .eq('id', itemId)
+      .maybeSingle()
+    if (error) throw new Error(`daily_plan_items read failed: ${error.message}`)
+    const row = data as { slide_count: number | null; material: Record<string, unknown> | null; content_output_id: string | null; execution_status: string; updated_at: string } | null
+    if (!row || row.content_output_id || !NOT_STARTED_STATUSES.includes(row.execution_status)) return false
+    const slideCount = row.slide_count != null && row.slide_count > VIDEO_CAROUSEL_MAX_SLIDES ? VIDEO_CAROUSEL_MAX_SLIDES : row.slide_count
+    if (row.material?.max_slides === VIDEO_CAROUSEL_MAX_SLIDES && slideCount === row.slide_count) return true
+    const { data: written, error: writeError } = await service
+      .from('daily_plan_items')
+      .update({ slide_count: slideCount, material: { ...(row.material ?? {}), max_slides: VIDEO_CAROUSEL_MAX_SLIDES } })
+      .eq('id', itemId)
+      .eq('updated_at', row.updated_at)
+      .is('content_output_id', null)
+      .in('execution_status', NOT_STARTED_STATUSES)
+      .select('id')
+      .maybeSingle()
+    if (writeError) throw new Error(`daily_plan_items write failed: ${writeError.message}`)
+    if (written) return true
+  }
+  return false
 }
 
 /** ENG-1503 — how many fitting spares keep their downloads for the day's clip picker. */

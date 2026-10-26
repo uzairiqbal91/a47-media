@@ -90,6 +90,7 @@ import {
 import { agentVideoApprovalRefusal } from '@/lib/agent/video-approval'
 import type { OperatorBriefLoaded } from '@/lib/content/operator-brief'
 import { brandClaimResultFields, ownCopyResultFields } from '@/lib/content/own-copy'
+import { styleSetNoticeFields } from '@/lib/brand/style-choice'
 import { ARTICLE_ID_RESCUE_REASONS } from '@/lib/agent/durable/message-store'
 import {
   contentOutputIdFromValue,
@@ -1870,7 +1871,7 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         // hand-applied one, so it cannot trip the missing-column trap described above.
         // ENG-893 — `content_class` is long-standing (July), so it rides the main select too.
         // ENG-1003 — so is `sources` (July, ENG provenance): the stored list the claim check reads.
-        .select('content, carousel_copy, review_status, hero_image, content_class, sources, runs(status, news(title), format_specs(spec_name))')
+        .select('content, carousel_copy, review_status, hero_image, content_class, sources, runs(status, metadata, news(title), format_specs(spec_name))')
         .eq('id', input.contentOutputId)
         .eq('is_current', true)
         .single()
@@ -2019,6 +2020,9 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
             ...brandClaimResultFields(carouselCopy),
             // ENG-1003 — the saved caption and the stored sources; the SECOND producer is the inline executor.
             ...pieceCaptionSourcesFields({ carouselCopy, sources: outputRecord?.sources }),
+            // ENG-1547 — a named set this brand does not have; the SECOND producer is the inline executor.
+            // Unit-test stubs omit the command; a real finalize always has it.
+            ...styleSetNoticeFields(stringArg(input.context.command?.args ?? {}, 'style_set'), runRecord.metadata, hasCarousel),
           },
         },
       }

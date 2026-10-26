@@ -17,17 +17,20 @@ import { listBrandStyleSets, type BrandStyleSetSummary } from '@/lib/brand/style
 import { withChosenCarouselDefault } from '@/lib/brand/style-set-gallery'
 import { styleTagsFromArticleTopics, suggestStyleSetTags } from '@/lib/brand/style-set-tags'
 import { breakStyleSetTie } from '@/lib/brand/style-set-tiebreak'
-import { createCarouselRenderVariant, type CarouselRenderMethod } from '@/lib/content/carousel-render-variants'
+import { isMadeVideoKind } from '@/lib/content/agent-media-kinds'
+import { type CarouselRenderMethod } from '@/lib/content/carousel-render-variants'
 import { OPERATOR_COPY_SOURCE_TYPE } from '@/lib/content/content-class'
+import { GRAPHIC_SPEC_NAME } from '@/lib/content/format-intent'
 
-/** How many style-switch re-renders one piece gets before the next one is refused. */
+/** How many style-switch re-renders one piece gets before the next one is refused. A failed one is not counted. */
 export const STYLE_SWITCH_FREE_CAP = 3
 
 /**
- * ENG-1656 — false until a renderer paints the queued version a switch opens. Until then the
- * switch route refuses, so a piece never says "Using" a set its pictures are not in.
+ * True once a queued switch is painted from its own stored choice and selected when every slide
+ * lands (`renderQueuedStyleSwitch`). False used to 409 POST so a piece never said "Using" a set
+ * its pictures were not in (ENG-1656).
  */
-export const STYLE_SWITCH_RENDERS = false
+export const STYLE_SWITCH_RENDERS = true
 
 export const STYLE_CHOICE_SOURCES = ['match', 'tie', 'default', 'named', 'switch', 'auto'] as const
 export type StyleChoiceSource = (typeof STYLE_CHOICE_SOURCES)[number]
@@ -68,6 +71,44 @@ export function styleSetNameKey(value: string): string {
     .replace(/\s+/g, ' ')
     .trim()
 }
+
+/**
+ * The operator named a set that is not on this brand. The piece still uses the default; this
+ * sentence is what the agent (and the chip reason) must say so the miss is not silent.
+ */
+export function missedRequestedStyleSet(
+  requestedName: string | null | undefined,
+  choice: Pick<StyleChoice, 'name' | 'reason'> | null,
+  modality?: string | null,
+): string | null {
+  const requested = requestedName?.replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, 120)
+  if (!requested || !wantsStyle(modality)) return null
+  // No set at all (the brand has none, or no default to fall back on): still not silent.
+  if (!choice) return `No style set called "${requested}" on this brand, so the piece used the brand's usual look.`
+  if (styleSetNameKey(requested) === styleSetNameKey(choice.name)) return null
+  return choice.reason
+}
+
+/**
+ * The agent's result field for a named set that is not on this brand, read back from the stored
+ * choice. The durable finalize has only the run, not `prepareRun`'s return.
+ */
+export function styleSetNoticeFields(
+  requestedName: string | null | undefined,
+  runMetadata: unknown,
+  /** The piece is a carousel: only then was a set looked for. */
+  styled: boolean,
+): { styleSetNotice?: string } {
+  if (!styled) return {}
+  const raw = readRawStyleChoice(runMetadata) as { name?: unknown; reason?: unknown } | null
+  const stored = raw && typeof raw.name === 'string' && typeof raw.reason === 'string'
+    ? { name: raw.name, reason: raw.reason.replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, 300) }
+    : null
+  const notice = missedRequestedStyleSet(requestedName, stored, 'carousel')
+  return notice ? { styleSetNotice: notice } : {}
+}
+
+export { mergeRunMetadata } from '@/lib/content/run-metadata-merge'
 
 function usable(set: StyleSetForMatch): boolean {
   if (set.medium === 'carousel') return true
@@ -324,11 +365,14 @@ function metadataRecord(value: unknown): Record<string, unknown> {
 async function switchCount(client: SupabaseClient, workspaceId: string, contentOutputId: string): Promise<number> {
   const { data, error } = await client
     .from('content_render_variants')
-    .select('render_metadata')
+    .select('render_metadata, status')
     .eq('content_output_id', contentOutputId)
     .eq('client_workspace_id', workspaceId)
   if (error) throw new Error(`style choice: could not count switches: ${error.message}`)
-  return ((data ?? []) as Array<{ render_metadata?: unknown }>).filter((row) => metadataRecord(row.render_metadata).styleSwitch === true).length
+  // Same count as `insert_style_switch_variant`: a failed switch got no pictures and is not spent.
+  return ((data ?? []) as Array<{ render_metadata?: unknown; status?: unknown }>).filter((row) =>
+    metadataRecord(row.render_metadata).styleSwitch === true && row.status !== 'failed',
+  ).length
 }
 
 export async function loadStyleChoiceScreen(
@@ -367,25 +411,33 @@ async function loadPiece(
   client: SupabaseClient,
   workspaceId: string,
   contentOutputId: string,
-): Promise<{ runId: string; metadata: unknown }> {
+): Promise<{ runId: string; metadata: unknown; imageCarousel: boolean }> {
   const { data, error } = await client
     .from('content_outputs')
-    .select('id, run_id')
+    .select('id, run_id, carousel_copy, content')
     .eq('id', contentOutputId)
     .eq('client_workspace_id', workspaceId)
     .maybeSingle()
   if (error) throw new Error(`style choice: could not read the piece: ${error.message}`)
-  const piece = data as { run_id?: string } | null
+  const piece = data as { run_id?: string; carousel_copy?: unknown; content?: unknown } | null
   if (!piece?.run_id || !isUuid(piece.run_id)) throw new StyleChoiceError('Piece not found', 404)
   const run = await client
     .from('runs')
-    .select('id, metadata')
+    .select('id, metadata, format_specs!runs_format_spec_id_fkey ( spec_name )')
     .eq('id', piece.run_id)
     .eq('client_workspace_id', workspaceId)
     .maybeSingle()
   if (run.error) throw new Error(`style choice: could not read the run: ${run.error.message}`)
   if (!run.data) throw new StyleChoiceError('Piece not found', 404)
-  return { runId: piece.run_id, metadata: (run.data as { metadata?: unknown }).metadata }
+  const spec = (run.data as { format_specs?: unknown }).format_specs
+  const specName = ((Array.isArray(spec) ? spec[0] : spec) as { spec_name?: unknown } | null)?.spec_name
+  const kind = (piece.content as { kind?: unknown } | null)?.kind
+  return {
+    runId: piece.run_id,
+    metadata: (run.data as { metadata?: unknown }).metadata,
+    // A reel, a video carousel, a Graphic or a text piece is not repainted as a deck of slides.
+    imageCarousel: piece.carousel_copy != null && specName !== GRAPHIC_SPEC_NAME && !isMadeVideoKind(kind),
+  }
 }
 
 export interface StyleSwitchResult {
@@ -396,9 +448,11 @@ export interface StyleSwitchResult {
 }
 
 /**
- * Switch the piece onto another of this brand's sets, or back to auto. Opens a new queued render
- * version and leaves the previous version in the table. Does not paint: a live image round is a
- * later step. Refuses once the free switches are used up.
+ * Switch an image carousel onto another of this brand's sets, or back to auto. Opens a new queued
+ * render version carrying the choice and leaves the previous version in the table. Does not paint
+ * and does not touch `runs.metadata`: `renderQueuedStyleSwitch` paints the version from its own
+ * choice and stores the choice on the run once that version is on screen. Refuses while another
+ * switch is painting and once the free switches are used up (both in the insert RPC).
  */
 export async function switchPieceStyle(
   client: SupabaseClient,
@@ -413,20 +467,18 @@ export async function switchPieceStyle(
   if (!isUuid(input.workspaceId) || !isUuid(input.contentOutputId)) throw new StyleChoiceError('Piece not found', 404)
   const sets = await loadSets(client, input.workspaceId)
   const piece = await loadPiece(client, input.workspaceId, input.contentOutputId)
+  if (!piece.imageCarousel) throw new StyleChoiceError('Only an image carousel can switch style set.', 400)
   const previous = recheckStyleChoice(readRawStyleChoice(piece.metadata), sets)
-  const used = await switchCount(client, input.workspaceId, input.contentOutputId)
-  if (used >= STYLE_SWITCH_FREE_CAP) {
-    throw new StyleChoiceError(`This piece has already switched style ${STYLE_SWITCH_FREE_CAP} times. Another switch would be another free re-render, so it was not started.`, 409)
-  }
 
   const decks = carouselSets(sets)
   let next: StyleChoice | null
   if (input.setId === 'auto') {
     const storyTags = previous?.storyTags ?? []
+    const story = await storyForRun(client, piece.runId, input.workspaceId)
     const chosen = await chooseStyleSetForStory(
       { sets: decks, storyTags },
       input.breakTie ?? breakStyleSetTie,
-      { title: '' },
+      story,
       input.workspaceId,
     )
     next = chosen
@@ -443,6 +495,15 @@ export async function switchPieceStyle(
     next = asChoice(set, 'switch', `Switched${from} to ${set.name}.`, matchedTags(set, previous?.storyTags ?? []), previous?.storyTags ?? [])
   }
   if (!next) throw new StyleChoiceError('This brand has no style set to switch to', 404)
+  // The paint fails on a set it cannot apply (strict `identityForPieceStyle`); refuse it here instead
+  // of queueing a switch that can only fail. The brand's own set is painted from the kit as is.
+  if (next.setId !== await brandChosenSetId(client, input.workspaceId)) {
+    const set = await loadReferenceSet(client, input.workspaceId, next.setId)
+    const usable = set ? await loadUsableByAssetId(client, input.workspaceId, set.items.map((item) => item.assetId)) : null
+    if (!set || !usable || deriveReferenceSetSelection(set, usable).assetIds.length === 0) {
+      throw new StyleChoiceError(`${next.name} has no pictures that can be used, so the piece cannot be painted in it.`, 400)
+    }
+  }
 
   const { data: variants, error: variantError } = await client
     .from('content_render_variants')
@@ -452,54 +513,79 @@ export async function switchPieceStyle(
   if (variantError) throw new Error(`style choice: could not read the versions: ${variantError.message}`)
   const rows = (variants ?? []) as Array<{ id: string; method?: string; is_selected?: boolean }>
   const previousVariant = rows.find((row) => row.is_selected) ?? rows[0] ?? null
-  const method: CarouselRenderMethod = previousVariant?.method === 'html_css' ? 'html_css' : 'ai_reference'
-  // A queued version has no pictures. select_content_render_variant refuses that status and
-  // would also replace the piece's images, so the finished version stays the one on screen.
-  const created = await createCarouselRenderVariant({
-    client,
-    contentOutputId: input.contentOutputId,
-    runId: piece.runId,
-    clientWorkspaceId: input.workspaceId,
-    method,
-    status: 'queued',
+  // The layered (photo layout) renderer does not paint from style sets, and it writes the piece's
+  // pictures directly, so a failed switch would replace the deck on screen.
+  if (previousVariant?.method === 'html_css') {
+    throw new StyleChoiceError('This deck uses the photo layout, which does not follow a style set. Only a painted carousel can switch style set.', 400)
+  }
+  const method: CarouselRenderMethod = 'ai_reference'
+
+  const { data, error } = await client.rpc('insert_style_switch_variant', {
+    p_content_output_id: input.contentOutputId,
+    p_run_id: piece.runId,
+    p_workspace_id: input.workspaceId,
+    p_method: method,
+    p_style_choice: next,
+    p_previous_variant_id: previousVariant?.id ?? null,
+    p_cap: STYLE_SWITCH_FREE_CAP,
   })
+  if (error) throw styleSwitchRpcError(error.message)
+  const inserted = styleSwitchInsertRow(data)
+  if (!inserted) throw new Error('style choice: the new version was not opened')
+  if (!inserted.previous_still_there) throw new Error('style choice: the previous version was removed')
 
-  const fresh = await client
-    .from('runs')
-    .select('metadata')
-    .eq('id', piece.runId)
-    .eq('client_workspace_id', input.workspaceId)
-    .maybeSingle()
-  if (fresh.error) throw new Error(`style choice: could not read the run: ${fresh.error.message}`)
-  const metadata = { ...metadataRecord((fresh.data as { metadata?: unknown } | null)?.metadata ?? piece.metadata), style_choice: next }
-  const { error: runError } = await client
-    .from('runs')
-    .update({ metadata })
-    .eq('id', piece.runId)
-    .eq('client_workspace_id', input.workspaceId)
-  if (runError) throw new Error(`style choice: could not store the choice: ${runError.message}`)
-
-  const { error: metaError } = await client
-    .from('content_render_variants')
-    .update({
-      render_metadata: {
-        styleSwitch: true,
-        styleChoice: next,
-        previousVariantId: previousVariant?.id ?? null,
-      },
-    })
-    .eq('id', created.id)
-    .eq('client_workspace_id', input.workspaceId)
-  if (metaError) throw new Error(`style choice: could not record the new version: ${metaError.message}`)
-
-  const stillThere = !previousVariant || rows.some((row) => row.id === previousVariant.id)
-  if (!stillThere) throw new Error('style choice: the previous version was removed')
   return {
     choice: next,
     previousVariantId: previousVariant?.id ?? null,
-    variantId: created.id,
+    variantId: inserted.variant_id,
     keptPrevious: true,
   }
+}
+
+async function storyForRun(
+  client: SupabaseClient,
+  runId: string,
+  workspaceId: string,
+): Promise<{ title: string; summary?: string | null }> {
+  const run = await client
+    .from('runs')
+    .select('news_id')
+    .eq('id', runId)
+    .eq('client_workspace_id', workspaceId)
+    .maybeSingle()
+  const newsId = (run.data as { news_id?: unknown } | null)?.news_id
+  if (typeof newsId !== 'string' || !newsId) return { title: '' }
+  const news = await client
+    .from('news')
+    .select('title, summary')
+    .eq('news_id', newsId)
+    .maybeSingle()
+  if (news.error || !news.data) return { title: '' }
+  const row = news.data as { title?: unknown; summary?: unknown }
+  return {
+    title: typeof row.title === 'string' ? row.title : '',
+    summary: typeof row.summary === 'string' ? row.summary : null,
+  }
+}
+
+function styleSwitchInsertRow(data: unknown): { variant_id: string; previous_still_there: boolean } | null {
+  const row = Array.isArray(data) ? data[0] : data
+  if (!row || typeof row !== 'object') return null
+  const record = row as { variant_id?: unknown; previous_still_there?: unknown }
+  if (typeof record.variant_id !== 'string') return null
+  return { variant_id: record.variant_id, previous_still_there: record.previous_still_there === true }
+}
+
+function styleSwitchRpcError(message: string): Error {
+  if (/style switch cap reached/i.test(message)) {
+    return new StyleChoiceError(`This piece has already switched style ${STYLE_SWITCH_FREE_CAP} times. Another switch would be another free re-render, so it was not started.`, 409)
+  }
+  if (/style switch in progress/i.test(message)) {
+    return new StyleChoiceError('A style switch on this piece is still being painted. Try again once it finishes.', 409)
+  }
+  if (/piece not found/i.test(message)) return new StyleChoiceError('Piece not found', 404)
+  if (/the previous version was removed/i.test(message)) return new Error('style choice: the previous version was removed')
+  return new Error(`style choice: could not open the new version: ${message}`)
 }
 
 /**
@@ -535,19 +621,28 @@ export async function identityForPieceStyle(
   workspaceId: string | null | undefined,
   metadata: unknown,
   identity: BrandIdentity,
+  /**
+   * A style switch is being painted: a set that cannot be applied throws, so the switch fails
+   * instead of painting the kit's own look under the new set's name.
+   */
+  options: { strict?: boolean } = {},
 ): Promise<BrandIdentity> {
   if (!workspaceId || !readRawStyleChoice(metadata)) return identity
+  const fallBack = (why: string): BrandIdentity => {
+    if (options.strict) throw new Error(`style switch: ${why}`)
+    return identity
+  }
   try {
     const sets = await loadSets(client, workspaceId)
     const checked = recheckStyleChoice(readRawStyleChoice(metadata), sets)
-    if (!checked || checked.medium !== 'carousel') return identity
+    if (!checked || checked.medium !== 'carousel') return fallBack('the chosen set is not one of this brand\'s carousel sets')
     // ENG-1653: the brand's own set is already on the kit, with switched-off pictures left out.
     if (checked.setId === identity.visualIdentity?.style_reference_set_id) return identity
     const set = await loadReferenceSet(client, workspaceId, checked.setId)
-    if (!set) return identity
+    if (!set) return fallBack('the chosen set could not be read')
     const usableAssets = await loadUsableByAssetId(client, workspaceId, set.items.map((item) => item.assetId))
     const selection = deriveReferenceSetSelection(set, usableAssets)
-    if (selection.assetIds.length === 0) return identity
+    if (selection.assetIds.length === 0) return fallBack('the chosen set has no usable pictures')
     return applyPieceStyleOverride(identity, {
       setId: set.id,
       setName: set.name,
@@ -556,6 +651,7 @@ export async function identityForPieceStyle(
       slideCount: selection.slideCount,
     })
   } catch (error) {
+    if (options.strict) throw error
     console.warn('[style-choice] piece style override skipped:', error instanceof Error ? error.message : error)
     return identity
   }

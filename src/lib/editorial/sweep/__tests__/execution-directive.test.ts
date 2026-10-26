@@ -22,6 +22,7 @@ import {
   directiveSourceUrls,
   executionClientRequestId,
   formatSentence,
+  maxSlidesFor,
   slideCountFor,
 } from '../execution-directive'
 import { itemRow } from './world'
@@ -78,6 +79,18 @@ describe('the execution directive (ENG-534)', () => {
     expect(carouselSizingRule()).toContain('A list longer than 8 items shows 8, numbered, and the cover says so ("8 of the 10 tips")')
     const single = buildExecutionInstruction({ item: item({ format: 'single_card' }), format: 'single_card' })
     expect(single).not.toContain('Size it by the article')
+  })
+
+  it('ENG-1699 — a carousel kept for a same-story clip is sized to at most 9 slides; anything else keeps 10', () => {
+    const capped = buildExecutionInstruction({ item: item({ slide_count: 9, material: { max_slides: 9 } } as never), format: 'carousel' })
+    expect(capped).toContain(carouselSizingRule(9))
+    expect(capped).toMatch(/never fewer than 5 or more than 9\. This one has at most 9: a video of the same story opens it/)
+    expect(capped).toContain('A list longer than 7 items shows 7')
+    expect(maxSlidesFor({ material: { max_slides: 9 } } as never)).toBe(9)
+    for (const material of [{}, null, { max_slides: 3 }, { max_slides: 12 }, { max_slides: '9' }]) {
+      expect(maxSlidesFor({ material } as never)).toBe(10)
+    }
+    expect(buildExecutionInstruction({ item: item(), format: 'carousel' })).toContain(carouselSizingRule())
   })
 
   it('wraps every client-influenced string in a REGISTERED tag', () => {

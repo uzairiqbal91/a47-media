@@ -475,6 +475,40 @@ describe('every gate refuses with its own code', () => {
     expect(rpcCalls).toHaveLength(0)
   })
 
+  it('ENG-1712 — a carousel a PERSON approved (they looked at the slides) is not held for the slide check again', async () => {
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
+      ...CAROUSEL_OUTPUT,
+      carousel_copy: {
+        slides: [{ headline: 'a' }, { headline: 'b' }],
+        render_metadata: {
+          renderer: 'ai_reference',
+          qa_snapshot: {
+            status: 'needs_review',
+            renderedCount: 2,
+            expectedCount: 2,
+            reasonCodes: ['ai_generated_whole_slide', 'painted_text_mismatch'],
+            safeSummary: 'a painted slide needs a look',
+          },
+        },
+      },
+    } as never)
+    const person = await publishContentOutputHeadless(makeClient({
+      specName: 'Carousel 5',
+      connection: { postforme_account_id: 'acct-1' },
+      contentOutput: { review_status: 'approved', reviewed_by: 'user-reviewer' },
+    }).client as never, input())
+    if (!person.ok) expect(person.refusal.code).not.toBe('painted_words_mismatch')
+
+    // The plan's own stamp (no person) is still held.
+    const stamp = await publishContentOutputHeadless(makeClient({
+      specName: 'Carousel 5',
+      connection: { postforme_account_id: 'acct-1' },
+      contentOutput: { review_status: 'approved', reviewed_by: null },
+    }).client as never, input())
+    expect(stamp.ok).toBe(false)
+    if (!stamp.ok) expect(stamp.refusal.code).toBe('painted_words_mismatch')
+  })
+
   it('ENG-1005 — two slide problems: the template slide is named first, never the shared stand-in for the other', async () => {
     vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
       ...CAROUSEL_OUTPUT,

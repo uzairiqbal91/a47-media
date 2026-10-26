@@ -617,11 +617,12 @@ describe("the carousel honours the operator's attachment (the wiring, not the he
 
   it('passes ad-hoc references into loadBrandIdentity', () => {
     const call = source.slice(
-      source.indexOf('const brand = await loadBrandIdentity('),
+      source.indexOf('const identity = await loadBrandIdentity('),
       source.indexOf('const baseTheme = resolveCarouselTheme(brand)'),
     )
     expect(call).toContain('withImageBranding: true')
     expect(call).toContain('adHocReferences')
+    expect(call).toContain('identityForPieceStyle')
   })
 
   it('selects runs.metadata, without which the references can never be read', () => {

@@ -62,7 +62,7 @@ function fakeClient(seen: Array<{ table: string; attribution: CostAttribution | 
     })
     return query
   }
-  return { from } as never
+  return { from, rpc: async () => ({ error: null }) } as never
 }
 
 let events: AiUsageEvent[]

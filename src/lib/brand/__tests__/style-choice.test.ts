@@ -8,11 +8,15 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { BrandIdentity } from '@/lib/brand/brand-identity'
 import {
   STYLE_SWITCH_FREE_CAP,
+  STYLE_SWITCH_RENDERS,
   chooseStyleSet,
   chooseStyleSetForStory,
   identityForPieceStyle,
   loadStyleChoiceScreen,
+  mergeRunMetadata,
+  missedRequestedStyleSet,
   morningStyleSetId,
+  styleSetNoticeFields,
   recheckStyleChoice,
   resolveStyleChoiceForRun,
   styleSetNameKey,
@@ -28,6 +32,7 @@ const SERIOUS = '22222222-2222-4222-8222-222222222222'
 const RED = '33333333-3333-4333-8333-333333333333'
 const PIECE = '77777777-7777-4777-8777-777777777777'
 const RUN = '88888888-8888-4888-8888-888888888888'
+const NEWS = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const ASSET = '44444444-4444-4444-8444-444444444444'
 const FOREIGN = '99999999-9999-4999-8999-999999999999'
 const OFF = '66666666-6666-4666-8666-666666666666'
@@ -94,11 +99,57 @@ function memory(seed: Record<string, Row[]>) {
       }
       return builder
     },
-    async rpc(name: string, args: { p_variant_id?: string }) {
+    async rpc(name: string, args: Record<string, unknown>) {
       if (name === 'select_content_render_variant') {
         for (const row of tables.content_render_variants ?? []) row.is_selected = row.id === args.p_variant_id
+        return { error: null }
       }
-      return { error: null }
+      if (name === 'merge_run_metadata') {
+        const run = (tables.runs ?? []).find((row) => row.id === args.p_run_id)
+        if (!run) return { error: { message: 'run not found' } }
+        const patch = args.p_patch && typeof args.p_patch === 'object' && !Array.isArray(args.p_patch)
+          ? args.p_patch as Record<string, unknown>
+          : {}
+        run.metadata = { ...((run.metadata as Record<string, unknown> | undefined) ?? {}), ...patch }
+        return { data: null, error: null }
+      }
+      if (name === 'insert_style_switch_variant') {
+        const rows = tables.content_render_variants ?? []
+        tables.content_render_variants = rows
+        const switches = rows.filter((row) => {
+          const meta = row.render_metadata && typeof row.render_metadata === 'object' && !Array.isArray(row.render_metadata)
+            ? row.render_metadata as Record<string, unknown>
+            : {}
+          return meta.styleSwitch === true
+        })
+        const previousId = args.p_previous_variant_id
+        const stillThere = previousId == null || rows.some((row) => row.id === previousId)
+        if (!stillThere) return { error: { message: 'the previous version was removed' } }
+        if (switches.some((row) => row.status === 'queued' || row.status === 'rendering')) {
+          return { error: { message: 'style switch in progress' } }
+        }
+        const used = switches.filter((row) => row.status !== 'failed').length
+        if (used >= Number(args.p_cap)) return { error: { message: 'style switch cap reached' } }
+        const created = {
+          id: `variant-${rows.length + 1}`,
+          content_output_id: args.p_content_output_id,
+          run_id: args.p_run_id,
+          client_workspace_id: args.p_workspace_id,
+          method: args.p_method,
+          status: 'queued',
+          attempt_number: rows.length + 1,
+          is_selected: false,
+          render_metadata: {
+            styleSwitch: true,
+            styleChoice: args.p_style_choice,
+            previousVariantId: previousId ?? null,
+            previousStyleChoice: ((tables.runs ?? []).find((row) => row.id === args.p_run_id)?.metadata as { style_choice?: unknown } | undefined)?.style_choice ?? null,
+          },
+        }
+        rows.push(created)
+        return { data: [{ variant_id: created.id, previous_still_there: true }], error: null }
+      }
+      return { error: { message: `unexpected rpc ${name}` } }
     },
   }
   return { client: client as unknown as SupabaseClient, tables }
@@ -113,17 +164,20 @@ function pieceWorld() {
     ],
     brand_kit_reference_sets: [
       { id: SPORTS, client_workspace_id: WS, name: 'Sports desk', origin: 'generated', source_post_url: null, ingest_run_id: null, created_at: '2026-10-02', updated_at: '2026-10-02' },
+      { id: RED, client_workspace_id: WS, name: 'Red Signal', origin: 'generated', source_post_url: null, ingest_run_id: null, created_at: '2026-10-03', updated_at: '2026-10-03' },
     ],
     brand_kit_reference_set_items: [
       { set_id: SPORTS, asset_id: ASSET, position: 0, role: 'cover', enabled: true, restored_from_grader: false },
       { set_id: SPORTS, asset_id: OFF, position: 1, role: null, enabled: true, restored_from_grader: false },
+      { set_id: RED, asset_id: ASSET, position: 0, role: 'cover', enabled: true, restored_from_grader: false },
     ],
     brand_kit_assets: [
       { id: ASSET, client_workspace_id: WS, kind: 'image', is_usable: true },
       { id: OFF, client_workspace_id: WS, kind: 'image', is_usable: false },
     ],
-    content_outputs: [{ id: PIECE, run_id: RUN, client_workspace_id: WS }],
-    runs: [{ id: RUN, client_workspace_id: WS, metadata: { style_choice: { setId: SERIOUS, name: 'Stolen', reason: 'Matched Serious news.', source: 'match', storyTags: ['Serious news'], matchedTags: ['Serious news'] } } }],
+    content_outputs: [{ id: PIECE, run_id: RUN, client_workspace_id: WS, carousel_copy: { slides: [] }, content: {} }],
+    runs: [{ id: RUN, client_workspace_id: WS, news_id: NEWS, metadata: { style_choice: { setId: SERIOUS, name: 'Stolen', reason: 'Matched Serious news.', source: 'match', storyTags: ['Serious news'], matchedTags: ['Serious news'] } } }],
+    news: [{ news_id: NEWS, title: 'Late winner', summary: 'A football match' }],
     content_render_variants: [{
       id: 'variant-original',
       content_output_id: PIECE,
@@ -190,6 +244,18 @@ describe('ENG-1547 pick a style set', () => {
     expect(styleSetNameKey('use the Red Signal style')).toBe('red signal')
     const named = chooseStyleSet({ sets, storyTags: ['Lifestyle'], requestedName: 'use the Red Signal style' })
     expect(named.choice).toMatchObject({ setId: RED, source: 'named', reason: 'The operator asked for Red Signal.' })
+  })
+
+  it('a misspelt style_set falls back to the default and the notice names the miss', () => {
+    const missed = chooseStyleSet({ sets, storyTags: ['Lifestyle'], requestedName: 'Nite Edition' })
+    expect(missed.choice).toMatchObject({ setId: SERIOUS, source: 'default' })
+    expect(missed.choice?.reason).toMatch(/No style set named "Nite Edition"/)
+    expect(missedRequestedStyleSet('Nite Edition', missed.choice)).toBe(missed.choice?.reason)
+    expect(missedRequestedStyleSet('Night Edition', missed.choice)).toBeNull()
+  })
+
+  it('the switch renderer flag is on once a queued version can be painted', () => {
+    expect(STYLE_SWITCH_RENDERS).toBe(true)
   })
 
   it('classifies own copy before matching, and does not classify a story that already has tags', async () => {
@@ -325,17 +391,178 @@ describe('ENG-1547 pick a style set', () => {
     expect(tables.content_render_variants.find((row) => row.id === 'variant-original')?.is_selected).toBe(true)
     expect(tables.content_render_variants.find((row) => row.id === switched.variantId)?.is_selected).toBe(false)
     expect(tables.content_render_variants.find((row) => row.id === switched.variantId)?.status).toBe('queued')
-    expect((tables.runs[0].metadata as { style_choice: { reason: string } }).style_choice.reason).toBe(switched.choice.reason)
+    expect(tables.content_render_variants.find((row) => row.id === switched.variantId)?.render_metadata).toMatchObject({
+      styleSwitch: true,
+      previousVariantId: 'variant-original',
+    })
+    expect(tables.content_render_variants.find((row) => row.id === switched.variantId)?.render_metadata).toMatchObject({
+      styleChoice: { setId: SPORTS, reason: switched.choice.reason },
+    })
+    // ENG-1656 — nothing is painted yet, so the piece still names the set it is in.
+    expect((tables.runs[0].metadata as { style_choice: { setId: string } }).style_choice.setId).toBe(SERIOUS)
+  })
+
+  it('refuses a second switch while the first is still being painted', async () => {
+    const { client, tables } = pieceWorld()
+    await switchPieceStyle(client, { workspaceId: WS, contentOutputId: PIECE, setId: SPORTS })
+    const before = tables.content_render_variants.length
+    await expect(switchPieceStyle(client, { workspaceId: WS, contentOutputId: PIECE, setId: RED }))
+      .rejects.toMatchObject({ status: 409, message: expect.stringMatching(/still being painted/) })
+    expect(tables.content_render_variants).toHaveLength(before)
+  })
+
+  it('a failed switch does not spend a free switch', async () => {
+    const { client, tables } = pieceWorld()
+    for (let n = 0; n < STYLE_SWITCH_FREE_CAP; n += 1) {
+      const switched = await switchPieceStyle(client, { workspaceId: WS, contentOutputId: PIECE, setId: SPORTS })
+      const row = tables.content_render_variants.find((item) => item.id === switched.variantId)!
+      row.status = 'failed'
+    }
+    await expect(switchPieceStyle(client, { workspaceId: WS, contentOutputId: PIECE, setId: RED })).resolves.toBeTruthy()
+    // Only the switch now painting counts; the three failed ones do not.
+    await expect(loadStyleChoiceScreen(client, WS, PIECE)).resolves.toMatchObject({ switchesUsed: 1 })
+  })
+
+  it('only an image carousel on the painted path can switch', async () => {
+    const reel = pieceWorld()
+    reel.tables.content_outputs[0].content = { kind: 'clip_reel' }
+    await expect(switchPieceStyle(reel.client, { workspaceId: WS, contentOutputId: PIECE, setId: SPORTS }))
+      .rejects.toMatchObject({ status: 400 })
+
+    const text = pieceWorld()
+    text.tables.content_outputs[0].carousel_copy = null
+    await expect(switchPieceStyle(text.client, { workspaceId: WS, contentOutputId: PIECE, setId: SPORTS }))
+      .rejects.toMatchObject({ status: 400 })
+
+    const graphic = pieceWorld()
+    graphic.tables.runs[0].format_specs = { spec_name: 'Graphic' }
+    await expect(switchPieceStyle(graphic.client, { workspaceId: WS, contentOutputId: PIECE, setId: SPORTS }))
+      .rejects.toMatchObject({ status: 400 })
+
+    const layered = pieceWorld()
+    layered.tables.content_render_variants[0].method = 'html_css'
+    await expect(switchPieceStyle(layered.client, { workspaceId: WS, contentOutputId: PIECE, setId: SPORTS }))
+      .rejects.toMatchObject({ status: 400, message: expect.stringMatching(/photo layout/) })
+    expect(layered.tables.content_render_variants).toHaveLength(1)
   })
 
   it('stops free style switches at the cap and does not open another version', async () => {
     const { client, tables } = pieceWorld()
     for (let n = 0; n < STYLE_SWITCH_FREE_CAP; n += 1) {
-      await switchPieceStyle(client, { workspaceId: WS, contentOutputId: PIECE, setId: n % 2 === 0 ? SPORTS : RED })
+      const switched = await switchPieceStyle(client, { workspaceId: WS, contentOutputId: PIECE, setId: n % 2 === 0 ? SPORTS : RED })
+      // Painted, so the next switch is not refused as "still being painted".
+      tables.content_render_variants.find((row) => row.id === switched.variantId)!.status = 'pass'
     }
     const before = tables.content_render_variants.length
     await expect(switchPieceStyle(client, { workspaceId: WS, contentOutputId: PIECE, setId: SPORTS })).rejects.toThrow(/switched style/)
     expect(tables.content_render_variants).toHaveLength(before)
+    expect(tables.content_render_variants.filter((row) => {
+      const meta = row.render_metadata as { styleSwitch?: boolean } | undefined
+      return meta?.styleSwitch === true
+    })).toHaveLength(STYLE_SWITCH_FREE_CAP)
+  })
+
+  it('Auto\'s tie-break is given the story title, not an empty one', async () => {
+    const { client, tables } = pieceWorld()
+    tables.runs[0].metadata = {
+      style_choice: {
+        setId: SERIOUS,
+        name: 'Night Edition',
+        reason: 'Matched Sports.',
+        source: 'match',
+        storyTags: ['Sports'],
+        matchedTags: ['Sports'],
+      },
+    }
+    const breakTie = vi.fn(async () => RED)
+    await switchPieceStyle(client, { workspaceId: WS, contentOutputId: PIECE, setId: 'auto', breakTie })
+    expect(breakTie).toHaveBeenCalledWith(
+      { title: 'Late winner', summary: 'A football match' },
+      expect.any(Array),
+      WS,
+    )
+  })
+
+  it('stillThere fails when the previous version is gone, not from the pre-insert snapshot', async () => {
+    const { client, tables } = pieceWorld()
+    tables.content_render_variants = []
+    await expect(switchPieceStyle(client, { workspaceId: WS, contentOutputId: PIECE, setId: SPORTS })).resolves.toMatchObject({
+      previousVariantId: null,
+      keptPrevious: true,
+    })
+
+    const gone = pieceWorld()
+    gone.tables.content_render_variants[0].id = 'variant-original'
+    const originalRpc = gone.client.rpc.bind(gone.client)
+    gone.client.rpc = (async (name: string, args: Record<string, unknown>) => {
+      if (name === 'insert_style_switch_variant') {
+        return { data: null, error: { message: 'the previous version was removed' } }
+      }
+      return originalRpc(name, args)
+    }) as unknown as typeof gone.client.rpc
+    await expect(switchPieceStyle(gone.client, { workspaceId: WS, contentOutputId: PIECE, setId: SPORTS })).rejects.toThrow(/previous version was removed/)
+  })
+
+  it('a metadata merge keeps style_choice when something else is written', async () => {
+    const { client, tables } = pieceWorld()
+    await mergeRunMetadata(client, {
+      runId: RUN,
+      workspaceId: WS,
+      patch: { writer_diagnostics: { finish: 'stop' } },
+    })
+    expect(tables.runs[0].metadata).toMatchObject({
+      style_choice: { setId: SERIOUS },
+      writer_diagnostics: { finish: 'stop' },
+    })
+  })
+
+  it('before 20261025_02 reaches a database, a merge falls back to the old whole-object write', async () => {
+    const { client, tables } = pieceWorld()
+    const missing = Object.assign(Object.create(Object.getPrototypeOf(client)), client) as SupabaseClient
+    missing.rpc = (async () => ({ data: null, error: { code: 'PGRST202', message: 'Could not find the function public.merge_run_metadata' } })) as unknown as typeof client.rpc
+    await expect(mergeRunMetadata(missing, { runId: RUN, workspaceId: WS, patch: { writer_diagnostics: { finish: 'stop' } } }))
+      .resolves.toEqual({ error: null })
+    expect(tables.runs[0].metadata).toMatchObject({ style_choice: { setId: SERIOUS }, writer_diagnostics: { finish: 'stop' } })
+
+    const broken = Object.assign(Object.create(Object.getPrototypeOf(client)), client) as SupabaseClient
+    broken.rpc = (async () => ({ data: null, error: { code: '42501', message: 'permission denied' } })) as unknown as typeof client.rpc
+    await expect(mergeRunMetadata(broken, { runId: RUN, workspaceId: WS, patch: { x: 1 } }))
+      .resolves.toEqual({ error: { message: 'permission denied' } })
+  })
+
+  it('tells the agent, from the stored choice, that a named set was not found', () => {
+    const metadata = { style_choice: { setId: SERIOUS, name: 'Night Edition', reason: 'No set called "Blue Wave"; used the default, Night Edition.', source: 'default' } }
+    expect(styleSetNoticeFields('Blue Wave', metadata, true)).toEqual({
+      styleSetNotice: 'No set called "Blue Wave"; used the default, Night Edition.',
+    })
+    expect(styleSetNoticeFields('night edition', metadata, true)).toEqual({})
+    expect(styleSetNoticeFields(undefined, metadata, true)).toEqual({})
+    // Not a carousel: no set was looked for, so nothing was missed.
+    expect(styleSetNoticeFields('Blue Wave', metadata, false)).toEqual({})
+  })
+
+  it('is not silent when the brand has no set to fall back on', () => {
+    expect(styleSetNoticeFields('Blue Wave', {}, true)).toEqual({
+      styleSetNotice: 'No style set called "Blue Wave" on this brand, so the piece used the brand\'s usual look.',
+    })
+    expect(missedRequestedStyleSet('Blue Wave', null, 'carousel')).toMatch(/No style set called "Blue Wave"/)
+    expect(missedRequestedStyleSet('Blue Wave', null, 'text')).toBeNull()
+  })
+
+  it('refuses to queue a switch to a set with no usable pictures (it could only fail)', async () => {
+    const { client, tables } = pieceWorld()
+    await expect(switchPieceStyle(client, { workspaceId: WS, contentOutputId: PIECE, setId: SERIOUS }))
+      .rejects.toMatchObject({ status: 400, message: expect.stringMatching(/no pictures that can be used/) })
+    expect(tables.content_render_variants).toHaveLength(1)
+  })
+
+  it('a switch whose set cannot be applied fails instead of painting the kit under its name', async () => {
+    const { client } = pieceWorld()
+    const identity = { visualIdentity: {} } as unknown as BrandIdentity
+    // Night Edition is on the brand but has no reference set rows, so nothing can be applied.
+    const choice = { style_choice: { setId: SERIOUS, name: 'Night Edition', source: 'switch', reason: 'Switched.' } }
+    await expect(identityForPieceStyle(client, WS, choice, identity)).resolves.toBe(identity)
+    await expect(identityForPieceStyle(client, WS, choice, identity, { strict: true })).rejects.toThrow(/style switch/)
   })
 
   it('picks a carousel set for a carousel, and leaves a video set for the reel', async () => {

@@ -32,4 +32,14 @@ describe('the Today card\'s video carousel offers (ENG-1666)', () => {
     const unread = { from: () => ({ select: () => ({ in: () => ({ eq: () => ({ in: async () => ({ data: null, error: { message: 'connection reset' } }) }) }) }) }) } as never
     expect(await offersStillOpen(unread, [reelOffer, carouselOffer], items)).toEqual([carouselOffer])
   })
+
+  it('ENG-1699: a carousel story\'s offer leaves once its carousel was made with more than 9 slides; the reel\'s offer is unchanged', async () => {
+    const slides = (n: number) => Array.from({ length: n }, (_, i) => `https://cdn/s${i + 1}.png`)
+    const full = new FakeSupabase({ content_outputs: [{ id: 'car-piece', generated_image_urls: slides(10) }] })
+    expect(await offersStillOpen(fakeClient(full), [reelOffer, carouselOffer], items)).toEqual([reelOffer])
+    const fits = new FakeSupabase({ content_outputs: [{ id: 'car-piece', generated_image_urls: slides(9) }] })
+    expect(await offersStillOpen(fakeClient(fits), [reelOffer, carouselOffer], items)).toEqual([reelOffer, carouselOffer])
+    // Not made yet: nothing to count, the offer stays.
+    expect(await offersStillOpen(fakeClient(full), [carouselOffer], [{ id: 'item-car', content_output_id: null }])).toEqual([carouselOffer])
+  })
 })

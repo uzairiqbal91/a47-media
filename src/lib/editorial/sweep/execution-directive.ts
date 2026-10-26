@@ -183,12 +183,22 @@ export const SINGLE_CARD_RECIPE =
  * and 89% of 145 carousels (6–12 Oct) were 5 or 6 slides. A numbered list counts one slide per item,
  * up to the eight a ten-slide deck holds, and the cover says how many it shows.
  */
-export function carouselSizingRule(): string {
+export function carouselSizingRule(max: number = MAX_SLIDES): string {
   return 'Size it by the article: the cover, one slide per separate fact the sources state, then the closer. '
     + 'Once research_topic returns, count those facts — a list of tips, steps or places counts one per item — and pass '
-    + `target_slides = the article's separate facts + 2, never fewer than ${MIN_SLIDES} or more than ${MAX_SLIDES}. `
-    + `A list longer than ${MAX_SLIDES - 2} items shows ${MAX_SLIDES - 2}, numbered, and the cover says so ("${MAX_SLIDES - 2} of the 10 tips"). `
+    + `target_slides = the article's separate facts + 2, never fewer than ${MIN_SLIDES} or more than ${max}. `
+    + (max < MAX_SLIDES ? `This one has at most ${max}: a video of the same story opens it, and Instagram takes 10 items. ` : '')
+    + `A list longer than ${max - 2} items shows ${max - 2}, numbered, and the cover says so ("${max - 2} of the 10 tips"). `
     + 'Never pad: no slide repeats another or says anything the sources do not.'
+}
+
+/**
+ * ENG-1699 — the most slides this carousel may have. The morning hunt lowers it (`material.max_slides`)
+ * for a carousel a same-story clip is kept to open; anything else, or a value out of range, is the usual most.
+ */
+export function maxSlidesFor(item: Partial<Pick<DailyPlanItemRow, 'material'>>): number {
+  const cap = (item.material as { max_slides?: unknown } | null | undefined)?.max_slides
+  return typeof cap === 'number' && Number.isInteger(cap) && cap >= MIN_SLIDES && cap < MAX_SLIDES ? cap : MAX_SLIDES
 }
 
 /**
@@ -221,7 +231,7 @@ export interface ExecutionInstructionInput {
   item: Pick<
     DailyPlanItemRow,
     'headline' | 'angle' | 'bucket' | 'slide_count' | 'sources' | 'format'
-  >
+  > & Partial<Pick<DailyPlanItemRow, 'material'>>
   format: ExecutableFormat
   /** The plain-language note the card will show when this is a recorded fallback, if it is one. */
   fallbackNote?: string | null
@@ -266,7 +276,7 @@ export function buildExecutionInstruction(input: ExecutionInstructionInput): str
     `Format: ${formatSentence(format)}`,
   ]
   if (format === 'single_card') lines.push(SINGLE_CARD_RECIPE)
-  else lines.push(carouselSizingRule())
+  else lines.push(carouselSizingRule(maxSlidesFor(item)))
 
   // `bucket` is a CHECK-constrained enum, so it is ours and needs no wrap. It is included because
   // the four buckets are the playbook's own vocabulary and the brand voice differs across them.

@@ -63,7 +63,8 @@ vi.mock('@/lib/ai/fal-minimax-h3-video', async (importOriginal) => {
 })
 vi.mock('@/lib/credits/refund-video-credits', () => ({ refundVideoCredits }))
 vi.mock('@/lib/ai/moderation-fallback', () => ({ attemptModerationFallback }))
-vi.mock('@/lib/ai/byteplus-library', () => ({
+vi.mock('@/lib/ai/byteplus-library', async () => ({
+  carriedPortraitRelease: (await vi.importActual<typeof import('@/lib/ai/byteplus-library')>('@/lib/ai/byteplus-library')).carriedPortraitRelease,
   settlePendingLibraryOptions,
   existingPortraitAccount: vi.fn(async () => null),
   isBytePlusAssetUri: (url: string) => typeof url === 'string' && url.startsWith('asset://'),
@@ -83,6 +84,16 @@ vi.mock('@/lib/ai/byteplus-library', () => ({
     })
   },
 }))
+// The real portrait helpers run; a test can override one answer (ENG-1688).
+vi.mock('@/lib/ai/seedance-face-portrait', async (importOriginal) => {
+  const real = await importOriginal<typeof import('@/lib/ai/seedance-face-portrait')>()
+  return {
+    ...real,
+    registerDetectedFacePortraits: vi.fn(real.registerDetectedFacePortraits),
+    uploadScannedPortraits: vi.fn(real.uploadScannedPortraits),
+    retrySeedanceReferencesAsPortraits: vi.fn(real.retrySeedanceReferencesAsPortraits),
+  }
+})
 vi.mock('@/lib/ai/byteplus-accounts', () => ({
   getAccountCounts: vi.fn(async () => new Map([[0, 0]])),
   getAccountCount: vi.fn(() => 1),
@@ -98,6 +109,7 @@ import { getKeyForAccount, pickFillFirstAccount } from '@/lib/ai/byteplus-accoun
 import { KlingApiError, KLING_OVER_LIMIT_MESSAGE } from '@/lib/ai/kling-video-provider'
 import { HiggsfieldError } from '@/lib/studio/higgsfield-client'
 import { SubmitOutcomeUnknownError } from '@/lib/ai/submit-indeterminate'
+import { registerDetectedFacePortraits, retrySeedanceReferencesAsPortraits, uploadScannedPortraits } from '@/lib/ai/seedance-face-portrait'
 
 interface Scenario {
   /** Rows returned for the active-by-provider count (one entry per active row). */
@@ -121,6 +133,7 @@ interface Scenario {
 function makeClient(scenario: Scenario) {
   const updates: Array<{ payload: Record<string, unknown>; eqs: Record<string, unknown> }> = []
   const rpcs: Array<{ fn: string; args: Record<string, unknown> }> = []
+  const ors: string[] = []
 
   function builder(table: string) {
     const state = {
@@ -130,6 +143,8 @@ function makeClient(scenario: Scenario) {
       eqs: {} as Record<string, unknown>,
       ins: {} as Record<string, unknown>,
       limitN: null as number | null,
+      /** ENG-1688: the window's `portraitPoolRetryAt` cutoff, when one was asked for. */
+      retryCutoff: null as string | null,
     }
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const b: any = {}
@@ -153,6 +168,13 @@ function makeClient(scenario: Scenario) {
           let rows = scenario.pending ?? []
           if (typeof state.eqs.provider === 'string') {
             rows = rows.filter(row => row.provider === state.eqs.provider)
+          }
+          if (state.retryCutoff) {
+            const cutoff = state.retryCutoff
+            rows = rows.filter(row => {
+              const retryAt = (row.options as { portraitPoolRetryAt?: unknown } | null)?.portraitPoolRetryAt
+              return typeof retryAt !== 'string' || retryAt < cutoff
+            })
           }
           if (state.limitN != null) rows = rows.slice(0, state.limitN)
           const columns = state.selectArg.split(',').map(column => column.trim())
@@ -179,6 +201,12 @@ function makeClient(scenario: Scenario) {
     b.is = (c: string, v: unknown) => { state.eqs[c] = v; return b }
     b.in = (c: string, v: unknown) => { state.ins[c] = v; return b }
     b.not = () => b
+    b.or = (filter: string) => {
+      ors.push(filter)
+      const match = /portraitPoolRetryAt\.lt\.([^,)]+)/.exec(filter)
+      if (match) state.retryCutoff = match[1]
+      return b
+    }
     b.like = () => b
     b.order = () => b
     b.limit = (n?: number) => { if (typeof n === 'number') state.limitN = n; return b }
@@ -203,7 +231,7 @@ function makeClient(scenario: Scenario) {
       }),
     },
   } as unknown as SupabaseClient
-  return { client, updates, rpcs }
+  return { client, updates, rpcs, ors }
 }
 
 const klingRow = (id: string, over: Record<string, unknown> = {}) => ({
@@ -607,6 +635,128 @@ describe('drainPendingJobs — Kling failure handling', () => {
     expect(submitKlingJob).not.toHaveBeenCalled()
   })
 
+  describe('BytePlus asset room full (ENG-1688)', () => {
+    const faceUrl = 'https://projectref.supabase.co/storage/v1/object/public/ai_videos/123e4567-e89b-12d3-a456-426614174000/uploads/face.png'
+
+    it('keeps a queued face video waiting with its charge when the portrait cannot be made', async () => {
+      vi.mocked(registerDetectedFacePortraits).mockResolvedValueOnce({
+        rejected: null,
+        scans: [{ url: faceUrl, verdict: 'portrait' }],
+      })
+      vi.mocked(uploadScannedPortraits).mockResolvedValueOnce({ rejected: null, quotaFull: true })
+      const row = {
+        ...seedanceRow('s-quota'),
+        options: { duration: 5, references: [{ type: 'image', role: 'reference_image', url: faceUrl }] },
+      }
+      const { client, updates } = makeClient({ pending: [row] })
+
+      const before = Date.now()
+      const result = await drainPendingJobs(client)
+
+      expect(result).toEqual({ submitted: 0, failed: 0, skipped: 1 })
+      expect(submitSeedance2Job).not.toHaveBeenCalled()
+      expect(refundVideoCredits).not.toHaveBeenCalled()
+      // Only a retry time is written; the row stays pending and keeps its charge.
+      expect(updates).toHaveLength(1)
+      expect(updates[0].payload).not.toHaveProperty('status')
+      expect(updates[0].eqs).toMatchObject({ id: 's-quota', status: 'pending' })
+      const retryAt = Date.parse(String((updates[0].payload.options as Record<string, unknown>).portraitPoolRetryAt))
+      expect(retryAt - before).toBeGreaterThanOrEqual(10 * 60 * 1000 - 1000)
+      expect(retryAt - before).toBeLessThanOrEqual(10 * 60 * 1000 + 5000)
+    })
+
+    it('leaves a waiting video out of the window until its retry time, so the next one runs', async () => {
+      submitSeedance2Job.mockResolvedValue('seedance-task-2')
+      const waiting = {
+        ...seedanceRow('s-waiting'),
+        options: { duration: 5, portraitPoolRetryAt: new Date(Date.now() + 5 * 60 * 1000).toISOString() },
+      }
+      const next = seedanceRow('s-next')
+      const { client, updates, ors } = makeClient({ pending: [waiting, next] })
+
+      const before = Date.now()
+      const result = await drainPendingJobs(client)
+
+      // The exact PostgREST filter the window sends: no retry time, or one already passed.
+      expect(ors).toHaveLength(1)
+      const match = /^options->>portraitPoolRetryAt\.is\.null,options->>portraitPoolRetryAt\.lt\.(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)$/.exec(ors[0])
+      expect(match).not.toBeNull()
+      expect(Math.abs(Date.parse(match![1]) - before)).toBeLessThan(5000)
+
+      expect(result).toEqual({ submitted: 1, failed: 0, skipped: 0 })
+      expect(updates.some(update => update.eqs.id === 's-waiting')).toBe(false)
+      expect(updates.some(update => update.eqs.id === 's-next' && update.payload.status === 'processing')).toBe(true)
+    })
+
+    it('fails and refunds a queued face video that waited 6 hours for asset room', async () => {
+      vi.mocked(registerDetectedFacePortraits).mockResolvedValueOnce({
+        rejected: null,
+        scans: [{ url: faceUrl, verdict: 'portrait' }],
+      })
+      vi.mocked(uploadScannedPortraits).mockResolvedValueOnce({ rejected: null, quotaFull: true })
+      const row = {
+        ...seedanceRow('s-old'),
+        created_at: new Date(Date.now() - 7 * 60 * 60 * 1000).toISOString(),
+        options: { duration: 5, references: [{ type: 'image', role: 'reference_image', url: faceUrl }] },
+      }
+      const { client, updates } = makeClient({ pending: [row] })
+
+      const result = await drainPendingJobs(client)
+
+      expect(result).toEqual({ submitted: 0, failed: 1, skipped: 0 })
+      expect(updates[0].payload).toMatchObject({ status: 'failed' })
+      expect(updates[0].eqs).toMatchObject({ id: 's-old', status: 'pending', external_task_id: null })
+      expect(refundVideoCredits).toHaveBeenCalledExactlyOnceWith(client, 's-old', row.publisher_id, 5, 'BytePlus asset room stayed full')
+      expect(submitSeedance2Job).not.toHaveBeenCalled()
+    })
+
+    it('fails and refunds a face-blocked video whose retry still finds no room after 6 hours', async () => {
+      submitSeedance2Job.mockRejectedValueOnce(new Error('InputImageSensitiveContentDetected.PrivacyInformation'))
+      vi.mocked(retrySeedanceReferencesAsPortraits).mockResolvedValueOnce({ ok: false, giveUp: false, quotaFull: true })
+      const row = {
+        ...seedanceRow('s-old-retry'),
+        created_at: new Date(Date.now() - 7 * 60 * 60 * 1000).toISOString(),
+        options: { duration: 5, facePortraitChecked: true, references: [{ type: 'image', role: 'reference_image', url: faceUrl }] },
+      }
+      const { client, updates } = makeClient({ pending: [row] })
+
+      const result = await drainPendingJobs(client)
+
+      expect(result).toEqual({ submitted: 0, failed: 1, skipped: 0 })
+      expect(updates.map(update => update.payload.status).filter(status => status !== undefined)).toEqual(['processing', 'failed'])
+      expect(refundVideoCredits).toHaveBeenCalledExactlyOnceWith(client, 's-old-retry', row.publisher_id, 5, 'BytePlus asset room stayed full')
+      expect(attemptModerationFallback).not.toHaveBeenCalled()
+    })
+
+    it('puts a face-blocked video back in the queue instead of failing it when the retry finds BytePlus full', async () => {
+      vi.stubEnv('BYTEPLUS_WEBHOOK_SECRET', 'shared-secret')
+      vi.stubEnv('NEXT_PUBLIC_SITE_URL', 'https://app.test')
+      submitSeedance2Job.mockRejectedValueOnce(new Error('InputImageSensitiveContentDetected.PrivacyInformation'))
+      vi.mocked(retrySeedanceReferencesAsPortraits).mockResolvedValueOnce({ ok: false, giveUp: false, quotaFull: true })
+      const row = {
+        ...seedanceRow('s-retry-quota'),
+        options: { duration: 5, facePortraitChecked: true, references: [{ type: 'image', role: 'reference_image', url: faceUrl }] },
+      }
+      const { client, updates } = makeClient({ pending: [row] })
+
+      const result = await drainPendingJobs(client)
+
+      expect(result).toEqual({ submitted: 0, failed: 0, skipped: 1 })
+      expect(updates.map(update => update.payload.status).filter(status => status !== undefined)).toEqual(['processing', 'pending'])
+      const requeue = updates.find(update => update.payload.status === 'pending')
+      expect(requeue?.payload).toMatchObject({
+        account_index: 0,
+        processing_started_at: null,
+        options: { facePortraitChecked: false },
+      })
+      expect(requeue?.eqs).toMatchObject({ id: 's-retry-quota', status: 'processing' })
+      // The webhook secret is added for the submit only and never written back.
+      expect(requeue?.payload.options).not.toHaveProperty('callbackUrl')
+      expect(attemptModerationFallback).not.toHaveBeenCalled()
+      expect(refundVideoCredits).not.toHaveBeenCalled()
+    })
+  })
+
   it('holds a staff video while the face library is still checking', async () => {
     settlePendingLibraryOptions.mockResolvedValueOnce({ state: 'wait' })
     submitSeedance2Job.mockResolvedValue('seedance-task-1')
@@ -736,6 +886,21 @@ describe('drainPendingJobs — Kling failure handling', () => {
       args: { p_video_gen_id: 'hf-back', p_amount: 8 },
     })
     expect(rpcs.some(call => call.fn === 'adjust_ai_video_credits')).toBe(false)
+  })
+
+  it('keeps a video sent to Higgsfield because the asset pool was full on Higgsfield, even with a free slot (ENG-1688)', async () => {
+    const row = {
+      ...seedanceRow('hf-pool'),
+      provider: 'higgsfield',
+      credit_cost: 13,
+      options: { ...faceOptions, overflowReason: 'asset_pool_full' },
+    }
+    const { client, rpcs, updates } = makeClient({ pending: [row], runningSeedance: [] })
+    const result = await drainPendingJobs(client)
+    expect(rpcs.map(call => call.fn)).not.toContain('return_seedance_overflow_to_byteplus')
+    expect(updates.some(update => update.payload.provider === 'byteplus')).toBe(false)
+    expect(submitHiggsfieldSeedanceFace).toHaveBeenCalledOnce()
+    expect(result.submitted).toBe(1)
   })
 
   it('does not refund when the row is no longer a pending Higgsfield job', async () => {

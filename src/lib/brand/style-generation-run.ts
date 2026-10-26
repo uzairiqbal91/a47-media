@@ -12,7 +12,14 @@ import { isAllowedImageHost } from '@/lib/ai/ai-image-models'
 import { callOpenRouter, GEMINI_FLASH_LATEST_MODEL } from '@/lib/ai/openrouter'
 import type { CostAttribution } from '@/lib/ai/usage-meter'
 import { staffStillAuthorised } from '@/lib/brand/style-generation-access'
-import { runChargedPaint } from '@/lib/brand/style-generation-charge'
+import {
+  classifyStylePaintFailure,
+  createStylePaintCostTally,
+  rungsMayHavePainted,
+  runChargedPaint,
+  StylePaintNeedsAnotherAttempt,
+  type StylePaintCostTally,
+} from '@/lib/brand/style-generation-charge'
 import {
   isStyleLetter,
   styleGenerationActive,
@@ -25,7 +32,7 @@ import {
   type StylePaintState,
   type StyleSlideCheck,
 } from '@/lib/brand/style-generation-contract'
-import { blankExamplePng, fitPaintedToCarousel, greyReferencePng, layLogoOnPaintedSlide, measureExamplePage } from '@/lib/brand/style-generation-logo'
+import { blankExamplePng, checkLogoArea, fitPaintedToCarousel, greyReferencePng, layLogoOnPaintedSlide, measureExamplePage } from '@/lib/brand/style-generation-logo'
 import {
   approvedPreviewFromPiece,
   buildVariationPlan,
@@ -37,9 +44,14 @@ import {
   readingFromReference,
   seedreamStylePaintSize,
   setSettleCostUsd,
+  preferWordCheck,
+  slideAlreadyPainted,
   slidePaintPrompt,
   styleAxis,
+  wordCheckNeedsRepaint,
+  wordCheckRepaintHint,
   type ReadingSlide,
+  type StyleWordCheckResult,
 } from '@/lib/brand/style-generation-plan'
 import {
   findRunningStyleGeneration,
@@ -515,31 +527,112 @@ async function storePaintedPng(
   return (existing.data as { id: string }).id
 }
 
-async function wordCheck(png: Buffer, line: string, allowed: string[], attribution: CostAttribution): Promise<Pick<StyleSlideCheck, 'words' | 'unplanned'>> {
+async function wordCheck(png: Buffer, line: string, allowed: string[], tally: StylePaintCostTally): Promise<StyleWordCheckResult> {
+  const empty: StyleWordCheckResult = { words: 'unread', unplanned: [], misspelled: [], missing: [], repeated: [] }
+  const call = tally.side()
   try {
-    const verdict = await checkGraphicWords(png, { expected: [line], allowed, wordless: false, attribution })
-    if (verdict.status === 'unavailable') return { words: 'unread', unplanned: [] }
-    if (verdict.status === 'match') return { words: 'pass', unplanned: [] }
-    return { words: 'flagged', unplanned: verdict.unexpectedText }
+    const verdict = await checkGraphicWords(png, { expected: [line], allowed, wordless: false, attribution: call.attribution })
+    if (verdict.status === 'unavailable') return empty
+    call.require()
+    if (verdict.status === 'match') return { words: 'pass', unplanned: [], misspelled: [], missing: [], repeated: [] }
+    // A planned line painted twice is a fault, but its words are planned: it is not "Words we didn't plan".
+    return {
+      words: 'flagged',
+      unplanned: verdict.unexpectedText,
+      misspelled: verdict.misspelled,
+      missing: verdict.missing,
+      repeated: verdict.repeated ?? [],
+    }
   } catch {
-    return { words: 'unread', unplanned: [] }
+    return empty
   }
 }
 
-export async function paintOneVariation(service: SupabaseClient, job: StyleGenerationJob, letter: StyleLetter): Promise<void> {
-  const round = await loadRound(service, job)
-  if (!(await authorised(service, round, job))) {
-    await failRound(service, round, 'The person who started this round is no longer on the A47 team, so it was stopped.')
+/** A pixel check that cannot read the slide gives no warning; it never decides the set. */
+async function logoAreaOrNothing(png: Buffer, box: Parameters<typeof checkLogoArea>[1]): Promise<StyleSlideCheck['logoArea']> {
+  try {
+    return await checkLogoArea(png, box)
+  } catch (error) {
+    console.error('[style-generation] logo area check failed', { error: error instanceof Error ? error.message : String(error) })
+    return undefined
+  }
+}
+
+/**
+ * Step routes run for 800 s (`maxDuration: 'max'`). A paint is only started with its full window
+ * left plus room to check and store it; otherwise the step throws and its next attempt carries on
+ * from the stored slides. The one repaint is skipped once the step is past REPAINT_UNTIL_MS.
+ */
+const STEP_BUDGET_MS = 740_000
+const PAINT_BUDGET_MS = GRAPHIC_MODEL_SELECTED_CEILING_MS[DEFAULT_GPT_IMAGE_MODEL] + FALLBACK_RUNG_RESERVE_MS
+const AFTER_PAINT_MS = 45_000
+const REPAINT_UNTIL_MS = 450_000
+
+/**
+ * A set that stops before (or between) paints. When its hold is already placed, an earlier attempt
+ * may have painted: the charge finishes as unknown (kept, ops told), never as "nothing was charged".
+ */
+async function stopSetBeforePaint(
+  service: SupabaseClient,
+  round: StyleGenerationRow,
+  variation: Awaited<ReturnType<typeof listStyleVariations>>[number],
+  letter: StyleLetter,
+  paint: StylePaintState,
+  why: { uncharged: string; held: string },
+): Promise<void> {
+  const held = variation.charge?.result
+  if (variation.charge_status === 'held') {
+    if (held?.status === 'ok') {
+      await finishStyleSetCharge(service, {
+        charge: held as Extract<WorkspaceChargeResult, { status: 'ok' }>,
+        variationId: variation.id,
+        letter,
+        version: variation.version,
+        result: 'unknown',
+      }).catch(() => undefined)
+    } else {
+      // Held with no recorded result: nothing to finish here, so a person has to look.
+      await reportOpsAlert(service, {
+        kind: STYLE_SET_CHARGE_INDETERMINATE_KIND,
+        dedupeKey: styleSetDedupeKey(variation.id),
+        message: `Style set ${letter} version ${variation.version} stopped while its hold was placed. Check the client's usage.`,
+        context: { variationId: variation.id, generationId: round.id, chargeStatus: 'held' },
+      }).catch(() => undefined)
+    }
+    await savePaintState(service, round.workspaceId, variation.id, { ...paint, status: 'failed', error: why.held })
     return
   }
+  await savePaintState(service, round.workspaceId, variation.id, { ...paint, status: 'failed', error: why.uncharged })
+}
+
+export async function paintOneVariation(service: SupabaseClient, job: StyleGenerationJob, letter: StyleLetter): Promise<void> {
+  const startedAt = Date.now()
+  const roomFor = (ms: number) => Date.now() - startedAt + ms <= STEP_BUDGET_MS
+  const round = await loadRound(service, job)
   const rows = await listStyleVariations(service, round.id)
   const variation = latestVariation(rows, letter)
-  if (!variation) return
-  const parsed = stylePaintStateSchema.safeParse(variation.paint_state)
-  if (!parsed.success) return
-  if (parsed.data.status === 'ready' || parsed.data.status === 'failed') return
+  const parsed = variation ? stylePaintStateSchema.safeParse(variation.paint_state) : null
+  const open = variation && parsed?.success && parsed.data.status !== 'ready' && parsed.data.status !== 'failed'
+    ? { variation, paint: parsed.data }
+    : null
+  if (!(await authorised(service, round, job))) {
+    await failRound(service, round, 'The person who started this round is no longer on the A47 team, so it was stopped.')
+    // A re-run (the step retries) can land here with the hold placed and slides painted.
+    if (open?.variation.charge_status === 'held') {
+      await stopSetBeforePaint(service, round, open.variation, letter, open.paint, {
+        uncharged: 'The round was stopped. Nothing was charged.',
+        held: 'The person who started this round is no longer on the A47 team, so this set stopped midway. The hold was kept because the paint could not be confirmed.',
+      })
+    }
+    return
+  }
+  if (!variation || !open) return
+  const paintState = open.paint
   if (round.status !== 'running') {
-    await savePaintState(service, round.workspaceId, variation.id, { ...parsed.data, status: 'failed', error: 'The round was closed before this set painted. Nothing was charged.' })
+    await stopSetBeforePaint(service, round, variation, letter, paintState, {
+      uncharged: 'The round was closed before this set painted. Nothing was charged.',
+      held: 'The round was closed while this set was painting. The hold was kept because the paint could not be confirmed.',
+    })
     return
   }
   const actor = round.createdBy ?? job.actorUserId
@@ -547,7 +640,10 @@ export async function paintOneVariation(service: SupabaseClient, job: StyleGener
   const brand = round.inputs.brand
   const story = round.inputs.story
   if (!spec || !brand || !story) {
-    await savePaintState(service, round.workspaceId, variation.id, { ...parsed.data, status: 'failed', error: NO_COPY })
+    await stopSetBeforePaint(service, round, variation, letter, paintState, {
+      uncharged: NO_COPY,
+      held: 'This set stopped midway because its story could not be read. The hold was kept because the paint could not be confirmed.',
+    })
     return
   }
   const plan = buildVariationPlan({
@@ -557,8 +653,11 @@ export async function paintOneVariation(service: SupabaseClient, job: StyleGener
     brand,
     layout: round.inputs.layout ?? [],
   })
-  const costs: number[] = []
-  const attribution: CostAttribution = { workspaceId: round.workspaceId, onCost: (usd) => { costs.push(usd) } }
+  // A slide left pending by an earlier attempt was paid for and never stored: its cost is unknown.
+  const lostSpend = paintState.pendingSlide != null
+  // An earlier attempt spent with the vendor (a stored slide, or a paint it was killed in): this set
+  // is never refunded automatically, whatever the next error looks like.
+  const priorSpend = lostSpend || paintState.slides.some(slideAlreadyPainted)
   // Read after the charge is finished; a closure write that TypeScript cannot see through.
   const painted: { outcome: 'painted' | 'failed' | 'unknown' } = { outcome: 'failed' }
   const finished = await runChargedPaint(service, {
@@ -571,6 +670,7 @@ export async function paintOneVariation(service: SupabaseClient, job: StyleGener
     runOnA47: round.inputs.runOnA47 === true,
   }, async () => {
     let sawBytes = false
+    let sentVendor = priorSpend
     try {
       const logoBytes = brand.logoPath ? await downloadBytes(service, brand.logoPath) : null
       const { data: workspace } = await service.from('client_workspaces').select('name').eq('id', round.workspaceId).maybeSingle()
@@ -587,8 +687,20 @@ export async function paintOneVariation(service: SupabaseClient, job: StyleGener
       }
       const photo = story.photos[0] ? await signPath(service, story.photos[0]) : null
       let coverUrl: string | null = null
-      const slides = parsed.data.slides.map((slide) => ({ ...slide }))
+      const slides = paintState.slides.map((slide) => ({ ...slide }))
+      const state = (pendingSlide: number | null) => ({
+        ...paintState,
+        status: 'painting' as const,
+        done: slides.filter((item) => item.ready).length,
+        slides,
+        pendingSlide,
+      })
       for (const [index, slide] of slides.entries()) {
+        if (slideAlreadyPainted(slide)) {
+          if (index === 0) coverUrl = coverUrl ?? await signPath(service, slide.path)
+          continue
+        }
+        if (!roomFor(PAINT_BUDGET_MS + AFTER_PAINT_MS)) throw new StylePaintNeedsAnotherAttempt()
         const line = plan.lines[index] ?? plan.lines[0]!
         const refs = index === 0
           ? [...referenceUrls, ...(photo ? [photo] : [])].slice(0, 4)
@@ -596,36 +708,63 @@ export async function paintOneVariation(service: SupabaseClient, job: StyleGener
         const labels = index === 0
           ? refs.map((_, refIndex) => (photo && refIndex === refs.length - 1 ? 'content' : 'layout'))
           : refs.map((_, refIndex) => (refIndex === 0 && coverUrl ? 'same series' : 'layout'))
-        const image = await generateGraphicImage({
-          model: DEFAULT_GPT_IMAGE_MODEL,
-          fallbackModels: ['seedream-pro'],
-          aspectRatio: carouselPaintSize().aspectRatio,
-          seedreamSize: seedreamStylePaintSize().seedreamSize,
-          prompt: slidePaintPrompt({
-            letter,
-            plannedLine: line,
-            layoutNotes: plan.lines.length ? (round.inputs.reading?.keep.filter((item) => item.checked).map((item) => item.text) ?? []) : [],
-            referenceMood: round.inputs.exampleLook ?? 'the example\'s arrangement',
-            brandLook: brand.lookInWords,
-            palette: brand.palette,
-            colours: paintColours({ letter, role: slide.role, exampleBackgrounds: round.inputs.exampleBackgrounds ?? [], brand }),
-            fonts: { heading: brand.headingFont, body: brand.bodyFont },
-            logoBox: plan.logoBox,
-            sameSeries: index > 0,
-            greyReference: grey,
-          }),
-          referenceImageUrls: refs,
-          referenceLabels: labels,
-          quality: 'medium',
-          usageTag: `style-set.${round.id}.${letter}.${index}`,
-          attribution,
-          budgetMs: GRAPHIC_MODEL_SELECTED_CEILING_MS[DEFAULT_GPT_IMAGE_MODEL] + FALLBACK_RUNG_RESERVE_MS,
+        const prompt = slidePaintPrompt({
+          letter,
+          plannedLine: line,
+          layoutNotes: plan.lines.length ? (round.inputs.reading?.keep.filter((item) => item.checked).map((item) => item.text) ?? []) : [],
+          referenceMood: round.inputs.exampleLook ?? 'the example\'s arrangement',
+          brandLook: brand.lookInWords,
+          palette: brand.palette,
+          colours: paintColours({ letter, role: slide.role, exampleBackgrounds: round.inputs.exampleBackgrounds ?? [], brand }),
+          fonts: { heading: brand.headingFont, body: brand.bodyFont },
+          logoBox: plan.logoBox,
+          sameSeries: index > 0,
+          greyReference: grey,
         })
-        sawBytes = true
-        let png = await fitPaintedToCarousel(image.bytes)
+        // This slide's own calls. Its figure is stored with it so a re-run that skips it still counts it.
+        const tally = createStylePaintCostTally(round.workspaceId)
+        const paintOnce = async (extra: string) => {
+          sentVendor = true
+          const call = tally.paint()
+          const image = await generateGraphicImage({
+            model: DEFAULT_GPT_IMAGE_MODEL,
+            fallbackModels: ['seedream-pro'],
+            aspectRatio: carouselPaintSize().aspectRatio,
+            seedreamSize: seedreamStylePaintSize().seedreamSize,
+            prompt: extra ? `${prompt}\n${extra}` : prompt,
+            referenceImageUrls: refs,
+            referenceLabels: labels,
+            quality: 'medium',
+            usageTag: `style-set.${round.id}.${letter}.${index}`,
+            attribution: call.attribution,
+            // Face scans report here: they must not stand in for a paint that reported nothing.
+            referenceAttribution: tally.side().attribution,
+            budgetMs: PAINT_BUDGET_MS,
+          })
+          sawBytes = true
+          // A rung that timed out before this one answered may have been billed and reported nothing.
+          if (rungsMayHavePainted(image.fellBackFrom ?? [])) call.unaccounted()
+          return fitPaintedToCarousel(image.bytes)
+        }
+        await savePaintState(service, round.workspaceId, variation.id, state(index))
+        let png = await paintOnce('')
         // Read the words before the logo goes on: the check judges what the painter drew, and a
         // lettered logo file (ENG-1648, "ATP") is ours, not a stray word.
-        const words = await wordCheck(png, line, allowed, attribution)
+        let words = await wordCheck(png, line, allowed, tally)
+        // One repaint, early in the step only: late in the step a flagged slide keeps its warning.
+        if (wordCheckNeedsRepaint(words) && Date.now() - startedAt < REPAINT_UNTIL_MS && roomFor(PAINT_BUDGET_MS + AFTER_PAINT_MS)) {
+          try {
+            const retry = await paintOnce(wordCheckRepaintHint(words))
+            const retryWords = await wordCheck(retry, line, allowed, tally)
+            if (preferWordCheck(retryWords, words)) {
+              png = retry
+              words = retryWords
+            }
+          } catch (error) {
+            console.error('[style-generation] word-check redraw failed', { letter, index, error: error instanceof Error ? error.message : String(error) })
+          }
+        }
+        const logoArea = await logoAreaOrNothing(png, plan.logoBox)
         let logo: StyleSlideCheck['logo'] = 'missing'
         if (logoBytes) {
           const laid = await layLogoOnPaintedSlide({ painted: png, logo: logoBytes, placement: brand.logoPlacement })
@@ -635,30 +774,36 @@ export async function paintOneVariation(service: SupabaseClient, job: StyleGener
         const zones = spec.roles[index]?.zones.map((zone) => zone.box) ?? []
         const layout = checkPlannedBoxes(zones, plan.logoBox)
         const assetId = await storePaintedPng(service, round, slide.path, png)
-        slides[index] = { ...slide, ready: true, assetId, checks: { ...words, ...layout, logo } }
-        await savePaintState(service, round.workspaceId, variation.id, {
-          ...parsed.data,
-          status: 'painting',
-          done: slides.filter((item) => item.ready).length,
-          slides,
-        })
+        slides[index] = {
+          ...slide,
+          ready: true,
+          assetId,
+          checks: { words: words.words, unplanned: words.unplanned, ...layout, logo, ...(logoArea ? { logoArea } : {}) },
+          costUsd: tally.totalUsd(),
+          // The slide a killed attempt was painting: that paint's cost is lost for good.
+          costComplete: index !== paintState.pendingSlide && tally.painted() && tally.complete(),
+        }
+        await savePaintState(service, round.workspaceId, variation.id, state(null))
         coverUrl = coverUrl ?? await signPath(service, slide.path)
       }
       const shared = (round.inputs.readingCostUsd ?? 0) + (round.inputs.planningCostUsd ?? 0)
+      const ownUsd = slides.reduce((sum, slide) => sum + (slide.costUsd ?? 0), 0)
       painted.outcome = 'painted'
       return {
         outcome: 'painted' as const,
-        costUsd: setSettleCostUsd({ sharedUsd: shared, setCount: STYLE_LETTERS.length, ownUsd: costs.reduce((sum, cost) => sum + cost, 0) }),
-        costComplete: costs.length > 0,
+        costUsd: setSettleCostUsd({ sharedUsd: shared, setCount: STYLE_LETTERS.length, ownUsd }),
+        // A slide stored before costs were kept, or a paint lost to a killed attempt, keeps the hold.
+        costComplete: !lostSpend && slides.length > 0 && slides.every((slide) => slide.costComplete === true),
       }
     } catch (error) {
-      console.error('[style-generation] paint failed', { letter, sawBytes, error: error instanceof Error ? error.message : String(error) })
-      painted.outcome = sawBytes ? 'unknown' : 'failed'
+      if (error instanceof StylePaintNeedsAnotherAttempt) throw error
+      console.error('[style-generation] paint failed', { letter, sawBytes, sentVendor, error: error instanceof Error ? error.message : String(error) })
+      painted.outcome = priorSpend ? 'unknown' : classifyStylePaintFailure(error, { sawBytes, sentVendor })
       return { outcome: painted.outcome }
     }
   })
   const after = (await listStyleVariations(service, round.id)).find((row) => row.id === variation.id)
-  const state = stylePaintStateSchema.parse(after?.paint_state ?? parsed.data)
+  const state = stylePaintStateSchema.parse(after?.paint_state ?? paintState)
   if ('ok' in finished && !finished.ok) {
     // The hold errored but the set is still `held`: the deduct may have gone through (or did, and
     // only the record failed). Nothing paints, nothing is refunded, and ops are told, as for any
@@ -876,7 +1021,7 @@ export async function openRetry(
     if (round.status !== 'running') await reopenRound(service, round)
     let requeued: boolean
     try {
-      requeued = await requeueUnchargedVariation(service, variation.id, { ...paint.data, status: 'queued', done: 0, error: null })
+      requeued = await requeueUnchargedVariation(service, variation.id, { ...paint.data, status: 'queued', done: 0, pendingSlide: null, error: null })
     } catch (error) {
       if (round.status !== 'running') await finishStyleRound(service, job).catch(() => undefined)
       throw error
@@ -892,7 +1037,7 @@ export async function openRetry(
     assetId: null,
     checks: null,
   }))
-  const next: StylePaintState = { ...paint.data, status: 'queued', done: 0, slides, error: null }
+  const next: StylePaintState = { ...paint.data, status: 'queued', done: 0, slides, pendingSlide: null, error: null }
   const spec = variation.spec
   // The round reopens first: if another round took the brand meanwhile, no orphan version is left.
   if (round.status !== 'running') await reopenRound(service, round)

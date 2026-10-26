@@ -361,7 +361,10 @@ export function TodayVideoReview({
     return (
       <div className="mt-2.5 space-y-1.5" data-testid="video-not-made">
         <p className="rounded-md border border-border bg-muted/40 p-2 text-[11.5px] leading-relaxed text-foreground">
-          This video could not be made: {reel.error ?? 'no reason was recorded.'} It will not post.
+          {/* ENG-1698 — the generic reason only repeated the sentence ("could not be made: The video could not be made."). */}
+          {reel.error && /^the video could not be made\.?$/i.test(reel.error.trim())
+            ? 'This video could not be made.'
+            : `This video could not be made: ${reel.error ?? 'no reason was recorded.'}`} It will not post.
         </p>
         {error && <p role="alert" className="rounded-md border border-red-500/30 bg-red-500/5 p-2 text-[11.5px] text-destructive">{error}</p>}
         {rescuable && (editing === 'swap' ? swapForm(reel.id) : (

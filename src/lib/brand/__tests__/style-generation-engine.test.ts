@@ -8,12 +8,12 @@ import sharp from 'sharp'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { brandStyleSpecSchema } from '@/lib/brand/style-generations'
-import { runChargedPaint } from '@/lib/brand/style-generation-charge'
+import { classifyStylePaintFailure, createStylePaintCostTally, runChargedPaint } from '@/lib/brand/style-generation-charge'
 import { STYLE_LETTERS, styleGenerationView, type StyleGenerationInputs } from '@/lib/brand/style-generation-contract'
 import { carouselBoxesOverlap, resolveInstagramCarouselSafeZone } from '@/lib/content/carousel-safe-areas'
 import { styleSetHoldCents, styleRoundHoldCents, usageCents, USAGE_MARKUP } from '@/lib/usage/prices'
 import { STYLE_ROUND_MINUTES } from '@/lib/usage/style-set-billing'
-import { fitPaintedToCarousel, greyReferencePng, layLogoOnPaintedSlide } from '@/lib/brand/style-generation-logo'
+import { checkLogoArea, fitPaintedToCarousel, greyReferencePng, layLogoOnPaintedSlide } from '@/lib/brand/style-generation-logo'
 import {
   approvedPreviewFromPiece,
   assignPreviewCopy,
@@ -25,11 +25,15 @@ import {
   logoBoxFor,
   plannedCopyIsApproved,
   readingFromReference,
+  preferWordCheck,
   seedreamStylePaintSize,
   setSettleCostUsd,
+  slideAlreadyPainted,
   slidePaintPrompt,
   styleAxis,
   unplannedWords,
+  wordCheckNeedsRepaint,
+  wordCheckRepaintHint,
   SEEDREAM_PRO_MAX_PIXELS,
 } from '@/lib/brand/style-generation-plan'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
@@ -218,6 +222,8 @@ describe('previews do not write news', () => {
     expect(prompt).not.toContain('Download the A47 app now')
     expect(prompt).toContain('1080')
     expect(prompt).toContain('1440')
+    expect(prompt).toContain('Never blur a photo')
+    expect(prompt).toContain('no box, no frame')
     const grey = slidePaintPrompt({ ...{
       letter: 'C' as const,
       plannedLine: APPROVED[0],
@@ -231,6 +237,8 @@ describe('previews do not write news', () => {
     } })
     expect(grey.toLowerCase()).toContain('greyscale')
     expect(grey.toLowerCase()).toContain('same series')
+    expect(grey).not.toContain('Never blur a photo')
+    expect(grey).toContain('never copy a blur')
   })
 
   it('reads layout to keep and leaves the example\'s words, logo, and off-brand colour', () => {
@@ -396,6 +404,15 @@ describe('hold, settle, and refund through the existing billing helpers', () => 
     expect(thrown).toMatchObject({ outcome: 'refunded' })
     expect(failed.rows('brand_style_variations').find((row) => row.id === VARIATION)?.charge_status).toBe('refunded')
 
+    const timed = dbWith(0)
+    const timeout = Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' })
+    const afterTimeout = await runChargedPaint(timed as never, charge(timed, VARIATION, 1), async () => {
+      throw timeout
+    })
+    expect(afterTimeout).toMatchObject({ outcome: 'indeterminate' })
+    expect(timed.refunds).toEqual([])
+    expect(timed.rows('brand_style_variations').find((row) => row.id === VARIATION)?.charge_status).toBe('indeterminate')
+
     const unknown = dbWith(0)
     const kept = await runChargedPaint(unknown as never, charge(unknown, VARIATION, 1), async () => 'unknown')
     expect(kept).toMatchObject({ outcome: 'indeterminate' })
@@ -471,5 +488,134 @@ describe('the screen contract', () => {
     expect(view.variations[0]?.slides[0]?.url).toBe('https://signed.example/set/cover.png')
     expect(view.variations[0]?.slides[1]?.url).toBeNull()
     expect(view.quote).toEqual({ usageCents: 265, minutes: 3, roundsLeftThisWeek: 2 })
+  })
+})
+
+describe('ENG-1638 painter follow-ups', () => {
+  const logoBox = { x: 0.1, y: 0.1, width: 0.2, height: 0.15 }
+
+  it('skips a stored slide, repaints a flagged one, and keeps the hold when a cost is missing', () => {
+    expect(slideAlreadyPainted({ ready: true, assetId: 'asset-1' })).toBe(true)
+    expect(slideAlreadyPainted({ ready: true, assetId: null })).toBe(false)
+    expect(slideAlreadyPainted({ ready: false, assetId: 'asset-1' })).toBe(false)
+    const flagged = { words: 'flagged' as const, unplanned: ['TYPIGALLY'], misspelled: ['TYPIGALLY'], missing: [], repeated: [] }
+    const passed = { words: 'pass' as const, unplanned: [], misspelled: [], missing: [], repeated: [] }
+    expect(wordCheckNeedsRepaint(flagged)).toBe(true)
+    expect(wordCheckNeedsRepaint(passed)).toBe(false)
+    expect(preferWordCheck(passed, flagged)).toBe(true)
+    expect(preferWordCheck(flagged, passed)).toBe(false)
+    // An unread redraw has unknown faults: the flagged original and its warning stay.
+    expect(preferWordCheck({ ...passed, words: 'unread' }, flagged)).toBe(false)
+  })
+
+  it('names the kind of word fault in the repaint note, never the words', () => {
+    const hint = wordCheckRepaintHint({ unplanned: ['DOWNLOAD NOW'], misspelled: ['TYPIGALLY'], missing: [], repeated: ['Kenya sells a stake'] })
+    expect(hint).toContain('misspelled a word')
+    expect(hint).toContain('added words')
+    expect(hint).toContain('painted the line twice')
+    expect(hint).not.toContain('TYPIGALLY')
+    expect(hint).not.toContain('DOWNLOAD NOW')
+    expect(hint).not.toContain('Kenya')
+  })
+
+  it('needs a figure from every paint; a face scan cannot stand in for one', () => {
+    const tally = createStylePaintCostTally('ws')
+    const paint = tally.paint()
+    const scan = tally.side()
+    scan.attribution.onCost?.(0.002)
+    expect(tally.painted()).toBe(true)
+    expect(tally.complete()).toBe(false)
+    paint.attribution.onCost?.(0.09)
+    expect(tally.complete()).toBe(true)
+    expect(tally.totalUsd()).toBeCloseTo(0.092)
+
+    // A word check that answered must report; one that could not answer is not a gap.
+    const check = tally.side()
+    check.require()
+    expect(tally.complete()).toBe(false)
+    check.attribution.onCost?.(0.001)
+    expect(tally.complete()).toBe(true)
+    tally.side()
+    expect(tally.complete()).toBe(true)
+
+    expect(createStylePaintCostTally('ws').painted()).toBe(false)
+
+    // A rung that timed out before the one that answered: its cost is unknown, so not complete.
+    const fellBack = createStylePaintCostTally('ws')
+    const answered = fellBack.paint()
+    answered.attribution.onCost?.(0.08)
+    answered.unaccounted()
+    expect(fellBack.complete()).toBe(false)
+  })
+
+  it('the paint step asks for retries, not a window Workflow DevKit ignores', () => {
+    const steps = readFileSync(join(process.cwd(), 'src/lib/brand/style-generation-steps.ts'), 'utf8')
+    expect(steps).not.toMatch(/paintSetStep\.maxDuration/)
+    expect(steps).toContain('paintSetStep.maxRetries = 2')
+  })
+
+  it('treats a slide-0 timeout after the request as unknown, and a store error after slide 0 as failed', () => {
+    const timeout = Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' })
+    expect(classifyStylePaintFailure(timeout, { sawBytes: false, sentVendor: true })).toBe('unknown')
+    expect(classifyStylePaintFailure(timeout, { sawBytes: false, sentVendor: false })).toBe('failed')
+    expect(classifyStylePaintFailure(new Error('style generations: could not store a slide'), { sawBytes: true, sentVendor: true })).toBe('failed')
+    expect(classifyStylePaintFailure(new Error('the painter refused'), { sawBytes: false, sentVendor: true })).toBe('failed')
+  })
+
+  it('keeps the hold when any rung that ran may have painted, even if the last one refused fast', () => {
+    const ladder = (rungs: Array<{ model: string; error: string }>, cause?: unknown) => Object.assign(
+      new Error(`Image generation failed on every configured provider: ${rungs.map((r) => `${r.model} (${r.error})`).join('; ')}`, cause ? { cause } : undefined),
+      { name: 'GraphicLadderExhaustedError', fellBackFrom: rungs },
+    )
+    const sent = { sawBytes: false, sentVendor: true }
+    const fast400 = new Error('Seedream API error 400: bad request')
+    expect(classifyStylePaintFailure(ladder([
+      { model: 'gpt-image-2.5-flare', error: 'The operation was aborted due to timeout' },
+      { model: 'seedream-pro', error: 'Seedream API error 400: bad request' },
+    ], fast400), sent)).toBe('unknown')
+    expect(classifyStylePaintFailure(ladder([
+      { model: 'gpt-image-2.5-flare', error: 'OpenRouter Image API error: 502 bad gateway' },
+      { model: 'seedream-pro', error: 'skipped: out of time budget' },
+    ]), sent)).toBe('unknown')
+    // Every rung that ran answered with a definite 4xx: nothing was painted.
+    expect(classifyStylePaintFailure(ladder([
+      { model: 'gpt-image-2.5-flare', error: 'OpenRouter Image API error: 400 invalid' },
+      { model: 'seedream-pro', error: 'Seedream API error 400: bad request' },
+    ], fast400), sent)).toBe('failed')
+    // A provider's "not found" is not one of our local sentences.
+    expect(classifyStylePaintFailure(ladder([
+      { model: 'gpt-image-2.5-flare', error: 'fetch failed' },
+      { model: 'seedream-pro', error: 'model not found' },
+    ]), sent)).toBe('unknown')
+    expect(classifyStylePaintFailure(new Error('The option was not found'), sent)).toBe('failed')
+  })
+
+  it('flags a drawn frame or a letter in the logo rectangle, and passes a calm field', async () => {
+    const { width, height } = carouselPaintSize()
+    const left = Math.floor(logoBox.x * width)
+    const top = Math.floor(logoBox.y * height)
+    const w = Math.ceil(logoBox.width * width)
+    const h = Math.ceil(logoBox.height * height)
+    const calm = await sharp({ create: { width, height, channels: 3, background: '#f4f4f4' } }).png().toBuffer()
+    expect(await checkLogoArea(calm, logoBox)).toBe('pass')
+
+    const frameSvg = Buffer.from(
+      `<svg width="${width}" height="${height}"><rect x="${left}" y="${top}" width="${w}" height="${h}" fill="none" stroke="#111111" stroke-width="4"/></svg>`,
+    )
+    const framed = await sharp({ create: { width, height, channels: 3, background: '#f4f4f4' } })
+      .composite([{ input: await sharp(frameSvg).png().toBuffer() }])
+      .png()
+      .toBuffer()
+    expect(await checkLogoArea(framed, logoBox)).toBe('flagged')
+
+    const letter = await sharp({ create: { width, height, channels: 3, background: '#f4f4f4' } })
+      .composite([{
+        input: await sharp({ create: { width: 28, height: 40, channels: 3, background: '#111111' } }).png().toBuffer(),
+        left: left + Math.round(w / 3),
+        top: top + Math.round(h / 3),
+      }])
+      .png()
+      .toBuffer()
+    expect(await checkLogoArea(letter, logoBox)).toBe('flagged')
   })
 })

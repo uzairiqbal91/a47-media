@@ -76,7 +76,7 @@ const SYSTEM_PROMPT = `You proofread the text painted on one finished social gra
 Read every piece of text visible in the picture. Then answer:
 - "misspelled": expected lines that appear but with any wrong, garbled, doubled, missing or extra character (compare character by character; case and line breaks do not matter; a number must match exactly).
 - "missing": expected lines that do not appear at all.
-- "unexpected_text": readable text in the picture that is not on the expected list and is not the allowed brand mark — invented labels, stray letters, gibberish, watermarks.
+- "unexpected_text": readable text in the picture that is not on the expected list and is not the allowed brand mark — invented labels, stray letters, gibberish, watermarks, or a copied fragment of two or more words (a leftover caption), even if it is not a full sentence.
 - "repeated": expected lines that appear MORE THAN ONCE in the picture as a whole line — the same headline or sentence set twice, in two places or two styles. A single word reused inside other text is not repeated.
 - "cut_at_edge": any line of text (expected or not) that touches an edge of the picture or is partly cut off by it — the top of the letters missing, a word running off the right edge, a line clipped at the bottom. Text that sits well inside the picture is not listed.
 The verdict is "match" only when every expected line appears exactly once, spelled exactly, and there is no unexpected text; a cut-off line does not change the verdict, it is reported in "cut_at_edge".

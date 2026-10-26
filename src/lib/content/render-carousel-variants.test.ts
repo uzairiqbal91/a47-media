@@ -165,6 +165,38 @@ describe('carousel render variants', () => {
     expect(selectVariantMock).toHaveBeenCalledWith(expect.objectContaining({ variantId: 'ai-1' }))
   })
 
+  it('paints a queued style-switch version into that same row', async () => {
+    renderAiMock.mockResolvedValue({
+      ok: true,
+      rendered: 1,
+      total: 1,
+      imageUrls: aiVariant.imageUrls,
+      variant: { ...aiVariant, id: 'switch-1' },
+    })
+    await renderCarouselVariantsForRun({
+      runId: 'run-1',
+      client: serviceClient(),
+      method: 'ai_reference',
+      expectedWorkspaceId: 'workspace-1',
+      styleSwitch: { variantId: 'switch-1', styleChoice: { setId: 'set-1' } },
+    })
+    expect(renderAiMock).toHaveBeenCalledWith(expect.objectContaining({
+      styleSwitch: { variantId: 'switch-1', styleChoice: { setId: 'set-1' } },
+    }))
+    expect(selectVariantMock).toHaveBeenCalledWith(expect.objectContaining({ variantId: 'switch-1' }))
+  })
+
+  it('refuses to paint a style switch on the layered path, which writes the piece pictures directly', async () => {
+    await expect(renderCarouselVariantsForRun({
+      runId: 'run-1',
+      client: serviceClient(),
+      method: 'html_css',
+      expectedWorkspaceId: 'workspace-1',
+      styleSwitch: { variantId: 'switch-1', styleChoice: { setId: 'set-1' } },
+    })).rejects.toThrow(/ai_reference carousel only/)
+    expect(renderHtmlMock).not.toHaveBeenCalled()
+  })
+
   it('ENG-981 — the html variant records the photo-only lessons its render followed, for its exports', async () => {
     renderHtmlMock.mockResolvedValue({ ok: true, rendered: 1, total: 1, imageUrls: htmlVariant.imageUrls, decisions: [], layoutMetrics: [], noIllustrationsLessonIds: ['l-photo'] })
     await renderCarouselVariantsForRun({ runId: 'run-1', client: serviceClient(), method: 'html_css', expectedWorkspaceId: 'workspace-1' })

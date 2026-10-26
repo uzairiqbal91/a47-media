@@ -178,6 +178,11 @@ export interface GenerateGraphicImageOptions {
   usageTag?: string
   /** ENG-1141 — the run / workspace / user this picture is for, on every rung's cost row. */
   attribution?: CostAttribution
+  /**
+   * ENG-1638 — where the reference work (face scan, style description) reports its cost. Defaults
+   * to `attribution`. A caller that needs one figure per paint keeps the two apart.
+   */
+  referenceAttribution?: CostAttribution
   /** GPT Image 2 quality knob. Defaults to 'medium' — see {@link DEFAULT_QUALITY}. */
   quality?: 'low' | 'medium' | 'high'
   /** GPT Image 2 resolution tier. Defaults to 2K; latency-sensitive callers may request 1K. */
@@ -665,7 +670,7 @@ export async function generateGraphicImage(
         inlining = (async () => {
           const referencesStartedAt = Date.now()
           const result = refUrls.length
-            ? await inlineReferences(refUrls, referenceLabels, opts.describeStyleReferences === true, opts.referencePrewarm, opts.contentReferenceMaxEdgePx, opts.attribution)
+            ? await inlineReferences(refUrls, referenceLabels, opts.describeStyleReferences === true, opts.referencePrewarm, opts.contentReferenceMaxEdgePx, opts.referenceAttribution ?? opts.attribution)
             : { images: [], trace: [], styleDescriptions: [] }
           inlined = result.images
           referenceTrace = result.trace

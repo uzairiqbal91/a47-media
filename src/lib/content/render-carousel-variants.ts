@@ -204,6 +204,12 @@ export async function renderCarouselVariantsForRun(params: {
    * it, since nobody can be asked. Absent (chat, the Render button): text-only, and the chat asks.
    */
   unattended?: boolean
+  /**
+   * ENG-1547 — a style switch: paint this queued row (never open another version) with the switch's
+   * own stored choice, not the run's `style_choice`, which still names the set on screen. Painted
+   * decks only: the layered renderer writes the piece's pictures directly, and a Graphic has no deck.
+   */
+  styleSwitch?: { variantId: string; styleChoice: unknown }
 }): Promise<RenderCarouselVariantsResult> {
   const output = await loadOutput(params.client, params.runId)
   if (params.expectedWorkspaceId != null && output.workspaceId !== params.expectedWorkspaceId) {
@@ -214,6 +220,9 @@ export async function renderCarouselVariantsForRun(params: {
   // honoured into a shape the format cannot take. Dispatched on the SPEC, not on a field sniff.
   const isGraphic = output.specName === GRAPHIC_SPEC_NAME
   const method = isGraphic ? 'ai_reference' : params.method ?? DEFAULT_CAROUSEL_RENDER_METHOD
+  if (params.styleSwitch && (isGraphic || method !== 'ai_reference')) {
+    throw new Error('A style switch paints an ai_reference carousel only')
+  }
 
   let html: Awaited<ReturnType<typeof renderHtmlVariant>> | null = null
   let ai: Awaited<ReturnType<typeof renderAiReferenceCarouselForRun>> | null = null
@@ -281,6 +290,7 @@ export async function renderCarouselVariantsForRun(params: {
           referenceMode: params.referenceMode,
           deadlineAt: params.deadlineAt,
           ...(params.unattended ? { unattended: true } : {}),
+          ...(params.styleSwitch ? { styleSwitch: params.styleSwitch } : {}),
         })
     if (ai.variant) await autoSelect(ai.variant.id, ai)
   }

@@ -2524,6 +2524,9 @@ async function executeGenerateFullPipeline(
         variantId: typeof selectedRender?.id === 'string' ? selectedRender.id : undefined,
         renderMetadata: selectedRender?.render_metadata,
       }),
+      // ENG-1547 — the operator named a set this brand does not have; the piece used another. The
+      // SECOND producer is the durable finalize (`styleSetNoticeFields`).
+      ...(prepResult.styleSetNotice ? { styleSetNotice: prepResult.styleSetNotice } : {}),
     },
   }
 }

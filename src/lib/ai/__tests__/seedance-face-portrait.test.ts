@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Seedance2Reference } from '@/lib/ai/ai-video-providers'
-import { seedanceReferenceCarriesLikeness, referenceHasRealFace, registerDetectedFacePortraits, retrySeedanceReferencesAsPortraits } from '@/lib/ai/seedance-face-portrait'
+import { seedanceReferenceCarriesLikeness, referenceHasRealFace, registerDetectedFacePortraits, retrySeedanceReferencesAsPortraits, uploadScannedPortraits } from '@/lib/ai/seedance-face-portrait'
+import { BytePlusArkError } from '@/lib/ai/byteplus-openapi'
 import { detectReferenceFaces } from '@/lib/ai/mask-reference-faces'
 
 vi.mock('@/lib/ai/mask-reference-faces', () => ({
@@ -15,8 +16,9 @@ vi.mock('@/lib/ai/byteplus-library', async () => {
     ...actual,
     registerOwnedVirtualPortrait: vi.fn(async (_client: unknown, _publisherId: string, url: string) => {
       registeredUrls.add(url)
-      return { id: 'row-1', status: 'processing', reused: false, rejected: false }
+      return { id: 'row-1', status: 'processing', reused: false, rejected: false, assetId: 'Asset-1' }
     }),
+    discardCreatedPortraits: vi.fn(async () => undefined),
     prepareStaffSeedanceReferences: vi.fn(async (_client: unknown, _publisherId: string, references: { url: string }[]) => ({
       references: references.map(reference => registeredUrls.has(reference.url)
         ? { ...reference, url: 'asset://Asset-1' }
@@ -27,7 +29,7 @@ vi.mock('@/lib/ai/byteplus-library', async () => {
   }
 })
 
-import { prepareStaffSeedanceReferences, registerOwnedVirtualPortrait } from '@/lib/ai/byteplus-library'
+import { discardCreatedPortraits, prepareStaffSeedanceReferences, registerOwnedVirtualPortrait } from '@/lib/ai/byteplus-library'
 
 const USER = 'user-1'
 const OWN = (name: string) =>
@@ -93,6 +95,7 @@ describe('registerDetectedFacePortraits', () => {
       status: 'failed',
       reused: false,
       rejected: true,
+      assetId: null,
     })
     const result = await registerDetectedFacePortraits(
       staffClient() as never,
@@ -274,5 +277,69 @@ describe('retrySeedanceReferencesAsPortraits', () => {
     })
     expect(result.ok).toBe(false)
     expect(registerOwnedVirtualPortrait).not.toHaveBeenCalled()
+  })
+})
+
+describe('BytePlus asset room full (ENG-1688)', () => {
+  const quotaFull = () => new BytePlusArkError(
+    'QuotaSharedPoolExceeded',
+    'Asset quota exceeded: the shared pool for projects without explicit allocation is full',
+  )
+
+  it('says full and deletes the portrait this upload already made', async () => {
+    vi.mocked(discardCreatedPortraits).mockClear()
+    vi.mocked(registerOwnedVirtualPortrait)
+      .mockResolvedValueOnce({ id: 'row-1', status: 'active', reused: false, rejected: false, assetId: 'Asset-1', updatedAt: '2026-10-25T10:00:00.000Z' })
+      .mockRejectedValueOnce(quotaFull())
+    const references = [ref('reference_image', 'image', 'a.png'), ref('reference_image', 'image', 'b.png')]
+    const result = await uploadScannedPortraits(
+      staffClient() as never,
+      USER,
+      references,
+      references.map(reference => ({ url: reference.url, verdict: 'portrait' as const })),
+      1,
+    )
+    expect(result).toEqual({ rejected: null, quotaFull: true })
+    // The stamp this call wrote goes with it, so a parallel reuse keeps the portrait (ENG-1688).
+    expect(discardCreatedPortraits).toHaveBeenCalledWith(expect.anything(), USER, [
+      { id: 'row-1', assetId: 'Asset-1', updatedAt: '2026-10-25T10:00:00.000Z' },
+    ], 1)
+  })
+
+  it('keeps a reused portrait when the next upload finds BytePlus full', async () => {
+    vi.mocked(discardCreatedPortraits).mockClear()
+    vi.mocked(registerOwnedVirtualPortrait)
+      .mockResolvedValueOnce({ id: 'row-old', status: 'active', reused: true, rejected: false, assetId: 'Asset-old' })
+      .mockRejectedValueOnce(quotaFull())
+    const references = [ref('reference_image', 'image', 'a.png'), ref('reference_image', 'image', 'b.png')]
+    const result = await uploadScannedPortraits(
+      staffClient() as never,
+      USER,
+      references,
+      references.map(reference => ({ url: reference.url, verdict: 'portrait' as const })),
+      0,
+    )
+    expect(result.quotaFull).toBe(true)
+    expect(discardCreatedPortraits).toHaveBeenCalledWith(expect.anything(), USER, [], 0)
+  })
+
+  it('still throws any other BytePlus error', async () => {
+    vi.mocked(registerOwnedVirtualPortrait).mockRejectedValueOnce(new BytePlusArkError('InternalError', 'down'))
+    const references = [ref('reference_image', 'image', 'a.png')]
+    await expect(uploadScannedPortraits(
+      staffClient() as never,
+      USER,
+      references,
+      [{ url: references[0].url, verdict: 'portrait' }],
+      0,
+    )).rejects.toThrow('down')
+  })
+
+  it('makes the privacy retry wait instead of giving up', async () => {
+    vi.mocked(registerOwnedVirtualPortrait).mockRejectedValueOnce(quotaFull())
+    const result = await retrySeedanceReferencesAsPortraits(staffClient() as never, USER, {
+      references: [ref('reference_image', 'image', 'face.png')],
+    }, 0)
+    expect(result).toEqual({ ok: false, giveUp: false, quotaFull: true })
   })
 })

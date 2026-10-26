@@ -57,7 +57,7 @@ export interface StyleRoundSlide {
   /** Null until that slide is painted, so a column fills in slide by slide. */
   url: string | null
   /** The engine's checks; `unplanned` lists words on the slide that nobody planned. */
-  checks?: { words: 'pass' | 'flagged' | 'unread'; unplanned: string[] } | null
+  checks?: { words: 'pass' | 'flagged' | 'unread'; unplanned: string[]; logoArea?: 'pass' | 'flagged' } | null
 }
 
 /**
@@ -68,6 +68,11 @@ export function slideWordWarning(slide: Pick<StyleRoundSlide, 'checks'>): string
   if (slide.checks?.words !== 'flagged') return null
   const extra = slide.checks.unplanned.filter((word) => word.trim())
   return extra.length > 0 ? `Words we didn’t plan: ${extra.join(', ')}` : 'The words don’t match the plan. Check the spelling.'
+}
+
+/** The painter left a frame or a letter in the rectangle the logo file occupies. */
+export function slideLogoWarning(slide: Pick<StyleRoundSlide, 'checks'>): string | null {
+  return slide.checks?.logoArea === 'flagged' ? 'The logo box had extra marks. Check the logo sits cleanly.' : null
 }
 
 export interface StyleRoundVariation {

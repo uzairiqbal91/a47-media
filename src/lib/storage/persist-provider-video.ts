@@ -33,6 +33,8 @@ type PersistRow = {
   updated_at: string | null
   client_workspace_id: string | null
   options: unknown
+  /** BytePlus account that holds the job's portraits. Null for other vendors (position 0). */
+  account_index: number | null
 }
 
 export type PersistProviderVideoResult =
@@ -122,7 +124,7 @@ async function finishSave(serviceClient: SupabaseClient, row: PersistRow): Promi
       console.warn('[persist-video] feed sync miss', row.id, error instanceof Error ? error.message : error)
     })
   }
-  await releaseVirtualPortraits(serviceClient, row.publisher_id, row.id, row.options)
+  await releaseVirtualPortraits(serviceClient, row.publisher_id, row.id, row.options, row.account_index ?? 0)
     .catch((error) => {
       console.error('[persist-video] virtual portrait release failed', row.id, error instanceof Error ? error.message : error)
     })
@@ -131,7 +133,7 @@ async function finishSave(serviceClient: SupabaseClient, row: PersistRow): Promi
 async function loadRow(serviceClient: SupabaseClient, rowId: string): Promise<PersistRow | null> {
   const { data, error } = await serviceClient
     .from('ai_video_generations')
-    .select('id, publisher_id, provider_video_url, video_url, reupload_status, storage_path, storage_provider, completed_at, updated_at, client_workspace_id, options')
+    .select('id, publisher_id, provider_video_url, video_url, reupload_status, storage_path, storage_provider, completed_at, updated_at, client_workspace_id, options, account_index')
     .eq('id', rowId)
     .maybeSingle()
   if (error || !data) return null

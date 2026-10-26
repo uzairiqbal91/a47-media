@@ -863,6 +863,17 @@ export function TodayCard({
                     if (!result.ok) setRefusal(result.error ?? null)
                   })
                 }
+                onReleaseHeld={view.historical ? undefined : () => {
+                  setBusyItemId(item.id)
+                  setRefusal(null)
+                  setNotice(null)
+                  void post(`/api/w/${workspaceId}/today/items/${item.id}/release`)
+                    .then((result) => {
+                      if (!result.ok) setRefusal(result.error ?? null)
+                      else setNotice(result.data?.postsNow ? 'Approved. It posts in the next few minutes.' : 'Approved. It posts at its time.')
+                    })
+                    .finally(() => setBusyItemId(null))
+                }}
                 onTrustOutlet={(host, trusted) => {
                   // Busy while the answer saves, so a second click cannot race the first (review, 6 Oct).
                   setBusyItemId(item.id)

@@ -41,8 +41,8 @@ import { previewMp4Buffer } from '@/lib/ops/preview-media-fixtures'
 import { previewVendorsMustMock } from '@/lib/ops/preview-vendor-safety'
 import { uploadVideoToStorage } from '@/lib/storage/upload-video'
 import { existingPortraitAccount, prepareStaffSeedanceReferences } from '@/lib/ai/byteplus-library'
-import { registerDetectedFacePortraits, retrySeedanceReferencesAsPortraits, uploadScannedPortraits } from '@/lib/ai/seedance-face-portrait'
-import { claimSeedanceFaceSlot, falSeedanceOverflowCredits, releaseSeedanceFaceClaim } from '@/lib/ai/seedance-face-route'
+import { registerDetectedFacePortraits, retrySeedanceReferencesAsPortraits, uploadScannedPortraits, waitForAssetPool } from '@/lib/ai/seedance-face-portrait'
+import { claimSeedanceFaceSlot, falSeedanceOverflowCredits, overflowVendorWhenByteplusFull, releaseSeedanceFaceClaim } from '@/lib/ai/seedance-face-route'
 import {
   higgsfieldSubmissionFromPublisherOptions,
   powerStudioUsesHiggsfieldSeedance,
@@ -876,10 +876,12 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   if (!useHiggsfield && provider === 'byteplus' && isSeedance2Model && Array.isArray(submission.providerOptions.references)) {
     const references = submission.providerOptions.references as Seedance2Reference[]
     if (references.length > 0) {
-      let prepared: Awaited<ReturnType<typeof prepareStaffSeedanceReferences>>
+      // Overflow and a waiting upload both keep the references as they are.
+      let prepared: Awaited<ReturnType<typeof prepareStaffSeedanceReferences>> = { references, pending: false, rejected: null }
       let registered: Awaited<ReturnType<typeof registerDetectedFacePortraits>> = { rejected: null, scans: [] }
       try {
         const scanned = await registerDetectedFacePortraits(serviceClient, publisherId, references, undefined, false)
+        registered = scanned
         const hasFace = scanned.scans.some(scan => scan.verdict === 'portrait')
         const claimed = hasFace ? await claimSeedanceFaceSlot(serviceClient, publisherId, quantity) : null
         if (hasFace && !claimed) {
@@ -889,35 +891,11 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
           const claimId = claimed.claimId
           releaseFaceClaim = () => releaseSeedanceFaceClaim(serviceClient, claimId)
         }
-        const faceVendor = claimed?.vendor ?? 'byteplus'
-        if (faceVendor === 'higgsfield' || faceVendor === 'fal') {
-          // ENG-1334: the overflow floor stays on the cap hold; only BytePlus bills the measured clip.
-          const byteplusCreditCost = submission.seedance25CapPerVideoCost ?? perVideoCost
-          // ENG-1140: the overflow quote is flat per second, so at 1080p it can sit below the
-          // BytePlus hold. Never quote the overflow cheaper than the line the user was moved off.
-          const quoted = Math.max(falSeedanceOverflowCredits(model, duration, resolution), byteplusCreditCost)
-          if (raw.confirmOverflowCredits !== quoted) {
-            return NextResponse.json({
-              error: 'BytePlus is full. Confirm the higher price to continue.',
-              needsOverflowConfirm: true,
-              credits: quoted,
-              vendor: faceVendor,
-            }, { status: 409 })
-          }
-          executionProvider = faceVendor
-          perVideoCost = quoted
-          totalCost = perVideoCost * quantity
-          submission.providerOptions = {
-            ...submission.providerOptions,
-            references,
-            facePortraitChecked: true,
-            referenceFaceScans: scanned.scans,
-            seedanceFaceVendor: faceVendor,
-            byteplusCreditCost,
-          }
-          prepared = { references, pending: false, rejected: null }
-          registered = scanned
-        } else if (hasFace) {
+        let overflowVendor: 'higgsfield' | 'fal' | null = claimed?.vendor === 'higgsfield' || claimed?.vendor === 'fal'
+          ? claimed.vendor
+          : null
+        let assetPoolFull = false
+        if (!overflowVendor && hasFace) {
           const existingAccount = await existingPortraitAccount(serviceClient, publisherId, references)
           const portraitCounts = await getAccountCounts(serviceClient)
           const accountIndex = accountForSeedanceJob({
@@ -928,20 +906,57 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
           })
           if (accountIndex === null) {
             deferPortraitUpload = true
-            prepared = { references, pending: false, rejected: null }
-            registered = scanned
           } else {
-            pinnedPortraitAccount = accountIndex
             const uploaded = await uploadScannedPortraits(serviceClient, publisherId, references, scanned.scans, accountIndex)
             if (uploaded.rejected) {
               return NextResponse.json({ error: uploaded.rejected }, { status: 400 })
             }
-            registered = { rejected: null, scans: scanned.scans }
-            prepared = await prepareStaffSeedanceReferences(serviceClient, publisherId, references, accountIndex)
+            if (uploaded.quotaFull) {
+              // ENG-1688: BytePlus has no asset room for the portrait. That is "BytePlus is full"
+              // too, so it takes the same overflow offer; the confirmed press lands here again.
+              assetPoolFull = true
+              overflowVendor = await overflowVendorWhenByteplusFull(serviceClient)
+              if (!overflowVendor) {
+                return NextResponse.json({ error: 'Could not check the video line. Try again.' }, { status: 503 })
+              }
+              const release = releaseFaceClaim
+              releaseFaceClaim = null
+              if (release) await release()
+            } else {
+              pinnedPortraitAccount = accountIndex
+              prepared = await prepareStaffSeedanceReferences(serviceClient, publisherId, references, accountIndex)
+            }
           }
-        } else {
-          registered = scanned
+        } else if (!hasFace) {
           prepared = await prepareStaffSeedanceReferences(serviceClient, publisherId, references)
+        }
+        if (overflowVendor) {
+          // ENG-1334: the overflow floor stays on the cap hold; only BytePlus bills the measured clip.
+          const byteplusCreditCost = submission.seedance25CapPerVideoCost ?? perVideoCost
+          // ENG-1140: the overflow quote is flat per second, so at 1080p it can sit below the
+          // BytePlus hold. Never quote the overflow cheaper than the line the user was moved off.
+          const quoted = Math.max(falSeedanceOverflowCredits(model, duration, resolution), byteplusCreditCost)
+          if (raw.confirmOverflowCredits !== quoted) {
+            return NextResponse.json({
+              error: 'BytePlus is full. Confirm the higher price to continue.',
+              needsOverflowConfirm: true,
+              credits: quoted,
+              vendor: overflowVendor,
+            }, { status: 409 })
+          }
+          executionProvider = overflowVendor
+          perVideoCost = quoted
+          totalCost = perVideoCost * quantity
+          submission.providerOptions = {
+            ...submission.providerOptions,
+            references,
+            facePortraitChecked: true,
+            referenceFaceScans: scanned.scans,
+            seedanceFaceVendor: overflowVendor,
+            byteplusCreditCost,
+            // The queue never sends this row back to BytePlus: a free slot does not make asset room.
+            ...(assetPoolFull ? { overflowReason: 'asset_pool_full' } : {}),
+          }
         }
       } catch (err) {
         console.error('[ai-videos] face library lookup failed:', err)
@@ -1431,6 +1446,22 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
                   .update({ status: 'pending', account_index: accountIndex, error_message: null, options: recovered.options })
                   .eq('id', rowId)
                 console.log(`[ai-videos] real-person block on ${rowId}; queued the virtual portrait retry`)
+                return
+              }
+              if (recovered.quotaFull) {
+                // ENG-1688: BytePlus has no asset room. The row waits for the queue, which makes the
+                // portrait again once there is room; the charge stays held, nothing is refunded.
+                await serviceClient
+                  .from('ai_video_generations')
+                  .update({
+                    status: 'pending',
+                    account_index: accountIndex,
+                    error_message: null,
+                    options: waitForAssetPool(providerOpts),
+                  })
+                  .eq('id', rowId)
+                  .eq('status', 'pending')
+                console.log(`[ai-videos] real-person block on ${rowId}; BytePlus asset room full, queued`)
                 return
               }
             } catch (recoverErr) {

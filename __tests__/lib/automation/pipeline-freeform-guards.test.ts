@@ -285,6 +285,14 @@ function makeTruncatedCarouselClient() {
       }
       throw new Error(`unexpected table ${table}`)
     },
+    // ENG-1547 — runs.metadata writes merge through this RPC (jsonb_set), not a whole-object update.
+    rpc: async (name: string, args: { p_patch?: Record<string, unknown> }) => {
+      if (name === 'merge_run_metadata') {
+        runUpdates.push({ metadata: args.p_patch ?? {} })
+        return { error: null }
+      }
+      return { error: { message: `unexpected rpc ${name}` } }
+    },
   }
   return { client, runUpdates, contentInserts }
 }
@@ -399,6 +407,14 @@ function makeEvergreenArticleClient(options: {
         }
       }
       throw new Error(`unexpected table ${table}`)
+    },
+    // ENG-1547 — runs.metadata writes merge through this RPC (jsonb_set), not a whole-object update.
+    rpc: async (name: string, args: { p_patch?: Record<string, unknown> }) => {
+      if (name === 'merge_run_metadata') {
+        runUpdates.push({ metadata: args.p_patch ?? {} })
+        return { error: null }
+      }
+      return { error: { message: `unexpected rpc ${name}` } }
     },
   }
   return { client, runUpdates, contentInserts }

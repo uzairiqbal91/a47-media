@@ -77,7 +77,10 @@ vi.mock('@/lib/brand/style-generation-store', async (orig) => {
     savePaintState,
   }
 })
-vi.mock('@/lib/brand/style-generation-charge', () => ({ runChargedPaint }))
+vi.mock('@/lib/brand/style-generation-charge', async (orig) => {
+  const actual = await orig<typeof import('@/lib/brand/style-generation-charge')>()
+  return { ...actual, runChargedPaint }
+})
 vi.mock('@/lib/ops/report-ops-alert', () => ({ reportOpsAlert }))
 
 vi.mock('@/lib/usage/style-set-billing', async (orig) => {

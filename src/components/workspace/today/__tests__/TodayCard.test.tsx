@@ -781,7 +781,7 @@ describe('after the deadline, each story says how it was approved', () => {
       preview: null,
       confirmedByName: 'Asad',
     })
-    serve(heldForReview)
+    const writes = serve(heldForReview)
     await renderCard(heldForReview)
 
     // Approved, THEN held at its slot by a slide check — both facts, in that order.
@@ -792,6 +792,25 @@ describe('after the deadline, each story says how it was approved', () => {
       `/w/${WORKSPACE_ID}/library?piece=e700c5cf-8206-41d2-a9d9-0115250eb581`,
     )
     expect(screen.queryByRole('link', { name: 'See the piece' })).toBeNull()
+
+    // ENG-1712 — and the person's yes, right here: the piece page has no Approve for it.
+    fireEvent.click(screen.getByRole('button', { name: 'Looks right — post it' }))
+    await waitFor(() => expect(writes.map((write) => write.url)).toEqual([`/api/w/${WORKSPACE_ID}/today/items/pick-1/release`]))
+  })
+
+  it('ENG-1712 — no "post it" on a story held for anything but a look (no Instagram connected)', async () => {
+    const noConnection = view({
+      today: {
+        plan: plan({ status: 'executing', confirmation_kind: 'human', confirmed_at: '2026-09-05T05:12:00.000Z' }),
+        items: [item({ id: 'pick-1', decision: 'keep', execution_status: 'held', held_reason: 'no_connection', content_output_id: 'e700c5cf-8206-41d2-a9d9-0115250eb581' })],
+        events: [],
+      },
+      preview: null,
+    })
+    serve(noConnection)
+    await renderCard(noConnection)
+    expect(await screen.findByRole('link', { name: 'Open the piece' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Looks right — post it' })).toBeNull()
   })
 })
 

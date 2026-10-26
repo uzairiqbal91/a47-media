@@ -1,4 +1,4 @@
-import { NextResponse } from 'next/server'
+import { NextResponse, after } from 'next/server'
 
 import {
   loadStyleChoiceScreen,
@@ -6,7 +6,9 @@ import {
   StyleChoiceError,
   switchPieceStyle,
 } from '@/lib/brand/style-choice'
+import { renderQueuedStyleSwitch } from '@/lib/content/render-style-switch'
 import { createClient } from '@/lib/supabase/server'
+import { createServiceClient } from '@/lib/supabase/service'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import {
   isStaffActor,
@@ -22,11 +24,18 @@ import {
  *   POST { setId: "auto" | "<style set id>" }
  *          Opens a new version and keeps the previous one. The reason is written here;
  *          a reason in the body is ignored. The set id is checked against this brand.
+ *          Painting runs after the response (`renderQueuedStyleSwitch`). Painted image
+ *          carousels only; one switch at a time per piece.
  *
- * Staff only, after workspace access. An external reviewer is refused. This does not paint, so
- * POST is refused while {@link STYLE_SWITCH_RENDERS} is false (ENG-1656).
+ * Staff only, after workspace access. An external reviewer is refused.
  */
 export const dynamic = 'force-dynamic'
+
+/**
+ * The switch is painted in `after()`, inside this function's lifetime. A 6–7 slide painted deck
+ * takes about 290 s, so the 300 s default killed it mid-paint (as on the Render route, ENG-711).
+ */
+export const maxDuration = 600
 
 type Params = { params: Promise<{ workspaceId: string; contentOutputId: string }> }
 
@@ -44,7 +53,7 @@ async function authorise(workspaceId: string) {
       response: NextResponse.json({ error: 'Only A47 staff can change the style set on a piece' }, { status: 403 }),
     }
   }
-  return { ok: true as const, client: actor.client, workspaceId }
+  return { ok: true as const, client: actor.client, workspaceId, userId: user.id }
 }
 
 function failure(error: unknown): Response {
@@ -65,12 +74,11 @@ export async function GET(_request: Request, { params }: Params) {
 }
 
 export async function POST(request: Request, { params }: Params) {
+  // The paint is told when this function ends, so its slide plan is sized on what is left.
+  const deadlineAt = Date.now() + maxDuration * 1_000
   const { workspaceId, contentOutputId } = await params
   const auth = await authorise(workspaceId)
   if (!auth.ok) return auth.response
-  // ENG-1656: nothing repaints a switched piece yet. The queued version was never rendered and the
-  // reaper failed it, while the piece already said "Using" the new set and a free switch was spent.
-  // Refused until a renderer picks the version up (ENG-1547).
   if (!STYLE_SWITCH_RENDERS) {
     return NextResponse.json(
       { error: 'Switching the style set on a made piece is not ready yet: the new version would not be painted.' },
@@ -82,11 +90,24 @@ export async function POST(request: Request, { params }: Params) {
     return NextResponse.json({ error: 'setId must be "auto" or a style set id' }, { status: 400 })
   }
   try {
-    const result = await switchPieceStyle(auth.client, {
+    const service = await createServiceClient()
+    const result = await switchPieceStyle(service, {
       workspaceId: auth.workspaceId,
       contentOutputId,
       setId: body.setId,
     })
+    after(() =>
+      renderQueuedStyleSwitch({
+        client: service,
+        workspaceId: auth.workspaceId,
+        contentOutputId,
+        variantId: result.variantId,
+        actorUserId: auth.userId,
+        deadlineAt,
+      }).catch((error) => {
+        console.error('[style-choice] switch render failed:', error)
+      }),
+    )
     return NextResponse.json(result)
   } catch (error) {
     return failure(error)

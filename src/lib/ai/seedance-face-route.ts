@@ -152,3 +152,14 @@ export async function countHiggsfieldActive(client: SupabaseClient): Promise<num
   if (videos.error || studio.error) return null
   return (videos.count ?? 0) + (studio.count ?? 0)
 }
+
+/**
+ * ENG-1688: BytePlus has no room for a new portrait asset, so a face video cannot run there
+ * even when its video line has slots. Same order as a full line: Higgsfield while it has
+ * room, then fal. Null when the Higgsfield count cannot be read (do not charge).
+ */
+export async function overflowVendorWhenByteplusFull(client: SupabaseClient): Promise<'higgsfield' | 'fal' | null> {
+  const active = await countHiggsfieldActive(client)
+  if (active === null) return null
+  return active < HIGGSFIELD_SHARED_SLOTS ? 'higgsfield' : 'fal'
+}
