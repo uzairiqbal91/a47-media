@@ -687,7 +687,8 @@ export async function preparePublish(
       const review = ROUTINE_SLIDE_REVIEW_HOLDS.find(
         (hold) => (!hold.carouselOnly || !isGraphic) && qa.reasonCodes.includes(hold.qaCode),
       )
-      if (review) {
+      // ENG-1712 — a person who looked at the slides and approved the piece has done the review.
+      if (review && !(await approvedByPerson(service, contentOutputId))) {
         return refuse(review.hold, 'carousel_qa', review.message, {
           status: 409,
           body: { error: review.message, code: review.hold, reasons: qa.reasonCodes },

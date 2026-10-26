@@ -395,6 +395,8 @@ export const PLAN_EVENT_TYPES = [
   'refreshed',
   /** ENG-1131 — a pick failed on an unreadable source and a backup now waits for Approve in its place. */
   'replacement_proposed',
+  /** ENG-1712 — a person looked at a piece held at its slot for a check and said it can post. */
+  'hold_released',
 ] as const
 export type KnownPlanEventType = (typeof PLAN_EVENT_TYPES)[number]
 export type PlanEventType = KnownPlanEventType | (string & {})
@@ -563,6 +565,18 @@ export type PublishReviewHold = (typeof PUBLISH_REVIEW_HOLDS)[number]
 
 export function isPublishReviewHold(code: string): code is PublishReviewHold {
   return (PUBLISH_REVIEW_HOLDS as readonly string[]).includes(code)
+}
+
+/**
+ * ENG-1712 — a held story a person can release from Today with "Looks right — post it": one the
+ * publish gate held for a person to look at, whose card sentence names what to look at. Not a video
+ * (its own Approve video does that), and not the plan's withheld checks, whose card names nothing.
+ */
+export function isReleasableHold(item: { execution_status: string; held_reason: string | null; content_output_id: string | null; format?: string | null }): boolean {
+  return item.execution_status === 'held'
+    && isPublishReviewHold(item.held_reason ?? '')
+    && Boolean(item.content_output_id)
+    && item.format !== 'clip_reel'
 }
 
 /**

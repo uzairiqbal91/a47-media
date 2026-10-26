@@ -8,6 +8,7 @@ import type { DailyPlanItemRow } from '@/types/database'
 import { workspaceLibraryPieceHref } from '@/components/workspace/open-piece-param'
 import {
   itemFootageSchema,
+  isReleasableHold,
   itemMaterialSchema,
   TERMINAL_EXECUTION_STATUSES,
 } from '@/lib/editorial/types'
@@ -157,6 +158,7 @@ export function TodayPickCard({
   onOpenSwap,
   onSupplyFootage,
   onDropAfterConfirm,
+  onReleaseHeld,
   onTrustOutlet,
   approvalLine = null,
   pieceRejected = false,
@@ -202,6 +204,8 @@ export function TodayPickCard({
   }) => Promise<{ ok: boolean; error?: string }>
   /** Post-confirmation Drop. Absent while the plan is still answerable. */
   onDropAfterConfirm?: () => void
+  /** ENG-1712 — "Looks right — post it" on a story held for a person to look at. */
+  onReleaseHeld?: () => void
   /** ENG-1070 — the owner's one-click answer to "can this website be trusted?". */
   onTrustOutlet?: (host: string, trusted: boolean) => void
   /** ENG-1006 — "Approved automatically at 11:00" once the day is locked; `pickApprovalLine`. */
@@ -695,6 +699,17 @@ export function TodayPickCard({
               >
                 {item.execution_status === 'held' ? 'Open the piece' : 'See the piece'}
               </a>
+            )}
+            {/* ENG-1712 — the piece is made and only waits for a person to look; this is their yes. */}
+            {onReleaseHeld && isReleasableHold(item) && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={onReleaseHeld}
+                className="flex min-h-[44px] w-full items-center justify-center rounded-lg bg-primary px-4 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50 sm:inline-flex sm:w-auto"
+              >
+                Looks right — post it
+              </button>
             )}
             {item.published_url && (
               <a

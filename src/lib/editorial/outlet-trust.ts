@@ -69,7 +69,7 @@ interface PlanRow {
 }
 
 /** Today's date where the plan was made (YYYY-MM-DD). */
-function localToday(timezone: string | null, now: Date): string {
+export function localToday(timezone: string | null, now: Date): string {
   try {
     return new Intl.DateTimeFormat('en-CA', { timeZone: timezone || 'UTC' }).format(now)
   } catch {

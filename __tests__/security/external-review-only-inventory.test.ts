@@ -31,6 +31,7 @@ const REVIEW: Record<string, string> = {
   'api/v1/compliance/[pieceId]/approve/route.ts': 'Bearer twin of compliance approve',
   'api/v1/compliance/[pieceId]/reject/route.ts': 'Bearer twin of compliance reject',
   'api/v1/content/[id]/review/route.ts': 'Bearer twin of content-feed review',
+  'api/w/[workspaceId]/today/items/[itemId]/release/route.ts': 'ENG-1712 — approve a piece its slot held for a look (assertCanReview); the same approval as content-feed review',
 }
 
 /** ENG-1017 — allowlist users may connect / disconnect on their own Mission Control client. Staff keep the same flow. */
