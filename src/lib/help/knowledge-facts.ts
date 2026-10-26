@@ -62,6 +62,11 @@ import {
 } from '@/lib/ai/audio-scene-model'
 import { accountMenuItems, navItems, staffOnlyNavItems } from '@/lib/dashboard/nav-items'
 import { DEFAULT_DASHBOARD_ROUTE } from '@/lib/dashboard/routes'
+import { MCP_PUBLIC_TOOLS } from '@/lib/mcp/public-tools'
+
+export function renderMcpTools(): string {
+  return MCP_PUBLIC_TOOLS.map((tool) => `- ${tool.name}: ${tool.line}`).join('\n')
+}
 
 /** Audience tier. Derived server-side from `publishers.is_staff` — never client-asserted. */
 export type HelpTier = 'self-serve' | 'staff'

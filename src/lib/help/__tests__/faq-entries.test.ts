@@ -35,10 +35,16 @@ function escapeForRegExp(literal: string): string {
 import { PAID_PLANS, EXTRA_USAGE_AMOUNTS_USD, usageTimesFree } from '@/lib/billing/plans'
 import { AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
 import { AI_IMAGE_MODELS } from '@/lib/ai/ai-image-models'
+import { MCP_PUBLIC_TOOLS } from '@/lib/mcp/public-tools'
 
 const allText = FAQ_ENTRIES.map(faqEntryText).join('\n')
 
 describe('FAQ entries — sourced from the constants, not hand-copied', () => {
+  it('keeps the MCP tool reference and prices aligned with Settings and the downloadable skill', () => {
+    const entry = FAQ_ENTRIES.find((item) => item.id === 'mcp-tools')
+    expect(entry?.bullets).toEqual(MCP_PUBLIC_TOOLS.map((tool) => `${tool.name}: ${tool.line}`))
+  })
+
   it('cover every plan (price and usage compared with Free) and every extra-usage amount (ENG-1143)', () => {
     for (const plan of PAID_PLANS) {
       expect(allText).toContain(plan.label)

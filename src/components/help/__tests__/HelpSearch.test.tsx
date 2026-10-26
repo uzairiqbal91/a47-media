@@ -5,6 +5,30 @@ import { HelpSearch } from '../HelpSearch'
 import { FAQ_ENTRIES } from '@/lib/help/faq-entries'
 
 describe('HelpSearch', () => {
+  it.each(['live', 'new-direction'] as const)('opens Power Studio and MCP guides in the %s layout', async (appearance) => {
+    const user = userEvent.setup()
+    render(<HelpSearch appearance={appearance} />)
+
+    await user.click(screen.getByRole('button', { name: 'Power Studio' }))
+    await user.click(screen.getByRole('button', { name: /How do I get started in Power Studio/i }))
+    expect(screen.getByRole('link', { name: 'Open Power Studio' })).toHaveAttribute('href', '/dashboard/power-studio')
+
+    await user.click(screen.getByRole('button', { name: 'All topics' }))
+    await user.click(screen.getByRole('button', { name: 'MCP & integrations' }))
+    await user.click(screen.getByRole('button', { name: /How do I connect an AI tool to A47/i }))
+    expect(screen.getByRole('link', { name: 'Set up MCP' })).toHaveAttribute('href', '/dashboard/settings?tab=api')
+  })
+
+  it('finds the shared MCP tool reference by tool name', async () => {
+    const user = userEvent.setup()
+    render(<HelpSearch />)
+
+    await user.type(screen.getByRole('searchbox'), 'estimate_video_cost')
+    const question = screen.getByRole('button', { name: /Which tools does A47 MCP provide/i })
+    await user.click(question)
+    expect(within(question.closest('article')!).getByText(/estimate_video_cost:/)).toBeVisible()
+  })
+
   it('finds an entry when its answer or renderer-provided bullet matches', async () => {
     const user = userEvent.setup()
     render(<HelpSearch entries={FAQ_ENTRIES} />)

@@ -1,8 +1,8 @@
 # A47 Media Workbench
 
-*Last Updated: August 20, 2026*
+*Last Updated: October 26, 2026*
 
-The **agentic newsroom for digital publishers**. A47 runs a publisher's content operation on a team of AI agents — source to verified, on-brand, multi-format story (video, audio, text, graphic) in the masthead's voice via the "House Lens" brand-voice system, with no editors in the loop. The supported self-serve generation tools are **AI Videos, AI Images, and Audio Studio**.
+The **agentic newsroom for digital publishers**. A47 runs a publisher's content operation on a team of AI agents — source to verified, on-brand, multi-format story (video, audio, text, graphic) in the masthead's voice via the "House Lens" brand-voice system, with no editors in the loop. The supported self-serve generation tools are **AI Videos, AI Images, Audio Studio, and Power Studio**. Personal media tools are also available through MCP.
 
 > **Product retirement — August 20, 2026:** Story Studio, Reels (including Paper Explainer), and AI Avatars are retired and unsupported. Their dashboard routes redirect to `/dashboard`, and their product components and dedicated APIs have been removed. Historical media/data contracts and shared helpers used by active agent video remain. Do not onboard users, route new product work to them, fix or extend them as features, or describe them as part of the current product. Only incident containment, data preservation, security work, and removal work are in scope.
 
@@ -40,7 +40,11 @@ A47 is **two products sharing one editorial design language**:
   | AI Videos (multi-provider T2V/I2V/R2V) | `/dashboard/ai-videos` |
   | AI Images (multi-model T2I) | `/dashboard/ai-images` |
   | Audio Studio (Voiceover; Sound Scene and Music for enabled users) | `/dashboard/ai-audio` |
+  | Power Studio (desktop canvas, templates, connected image/video blocks) | `/dashboard/power-studio` |
+  | API keys and MCP connection instructions | `/dashboard/settings?tab=api` |
   | Settings, Help, Notifications | `/dashboard/settings`, `/dashboard/help`, `/dashboard/notifications` |
+
+  The in-app Help Center at `/dashboard/help` includes Power Studio and MCP guides. Its searchable answers live in `src/lib/help/faq-entries.ts`; model capabilities, prices, and the MCP tool reference are derived through `src/lib/help/knowledge-facts.ts` from the same constants used by the app. Update workflow instructions alongside feature changes. Power Studio finishing tools appear only when enabled; MCP client configurations and the downloadable A47 Generate skill are maintained in Settings → API & MCP.
 
   **Staff tier (`is_staff = true`, adds)** — the agentic newsroom:
   | Surface | Route | What it is |
