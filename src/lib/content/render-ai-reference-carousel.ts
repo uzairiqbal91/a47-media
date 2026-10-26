@@ -1220,6 +1220,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
      */
     artworkPositions?: readonly number[]
   }
+  /** ENG-1547 — paint this queued style-switch row, in the switch's own choice (see `renderCarouselVariantsForRun`). */
+  styleSwitch?: { variantId: string; styleChoice: unknown }
 }): Promise<RenderAiReferenceCarouselResult> {
   const contextStartedAt = Date.now()
   const referenceMode = params.referenceMode ?? DEFAULT_CAROUSEL_AI_REFERENCE_MODE
@@ -1271,6 +1273,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       // chosen by the desk: every picture slide of a photo ask, and any slide whose reference shows one.
       photoDesk: referenceMode === 'raw',
       ...(noPhotoArtwork ? { noPhotoArtwork } : {}),
+      ...(params.styleSwitch ? { styleChoice: params.styleSwitch.styleChoice } : {}),
       // ENG-917 (review round 1) — a repaint searches and pictures only the slides it paints.
       ...(params.repaint ? { repaintOnly: params.repaint.positions } : {}),
       // ENG-983 — and never places (or repaints) a photo one of the kept slides already shows.
@@ -1311,6 +1314,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
   }
   const variant = await createCarouselRenderVariant({
     client: params.serviceClient,
+    ...(params.styleSwitch ? { id: params.styleSwitch.variantId } : {}),
     contentOutputId: context.input.contentOutputId,
     runId: params.runId,
     clientWorkspaceId: workspaceId,
@@ -3873,6 +3877,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       renderer: 'ai_reference',
       version: 1,
       prompt_version: promptVersion,
+      // ENG-1547 — the style choice this version was painted in (null: the kit's look).
+      paintedStyleChoice: context.paintedStyleChoice ?? null,
       generation_strategy: referenceMode === 'raw' ? 'raw_reference_first' : 'structured_reference',
       guidance_mode: referenceMode,
       ...(referenceMode === 'structured' ? { typography_mode: typographyMode } : {}),

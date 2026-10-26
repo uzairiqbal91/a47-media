@@ -5,6 +5,7 @@ import {
   isCarouselRenderMethod,
   type CarouselRenderMethod,
 } from '@/lib/content/format-intent'
+import { syncStyleChoiceWithSelection } from '@/lib/content/run-metadata-merge'
 import { postgrestErrorText } from '@/lib/supabase/pg-errors'
 
 export { isCarouselRenderMethod }
@@ -104,6 +105,17 @@ export async function createCarouselRenderVariant(params: {
   status?: CarouselRenderVariantStatus
   promptVersion?: string
 }): Promise<CarouselRenderVariant> {
+  if (params.id) {
+    const { data: existing, error: existingError } = await params.client
+      .from('content_render_variants')
+      .select('*')
+      .eq('id', params.id)
+      .eq('content_output_id', params.contentOutputId)
+      .eq('client_workspace_id', params.clientWorkspaceId)
+      .maybeSingle()
+    if (existingError) throw new Error(`render variant resume failed: ${existingError.message}`)
+    if (existing) return mapCarouselRenderVariant(existing as Record<string, unknown>)
+  }
   for (let retry = 0; retry < 3; retry++) {
     const attemptNumber = await nextCarouselRenderAttempt(params.client, params.contentOutputId, params.method)
     const { data, error } = await params.client
@@ -269,6 +281,13 @@ export async function selectCarouselRenderVariant(params: {
     : null
   const { error } = await params.client.rpc('select_content_render_variant', { p_variant_id: params.variantId })
   if (error) throw new Error(`render variant selection failed: ${error.message}`)
+  // ENG-1547 — the piece's stored style choice follows the version now on screen (a switch, or the
+  // version a switch replaced), whether the render selected it or a person did.
+  try {
+    await syncStyleChoiceWithSelection(params.client, params.variantId)
+  } catch (syncError) {
+    console.warn('[style-choice] selected version, but the stored choice was not updated:', syncError instanceof Error ? syncError.message : syncError)
+  }
   try {
     await onContentEdited(params.client, params.contentOutputId, params.actorUserId)
   } catch (editError) {

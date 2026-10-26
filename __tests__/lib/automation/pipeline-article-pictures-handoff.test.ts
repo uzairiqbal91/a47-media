@@ -131,6 +131,8 @@ function makeClient(textKind: 'article' | 'non_article', extras?: { skipPictures
       }
       throw new Error(`unexpected table ${table}`)
     },
+    // ENG-1547 — runs.metadata writes merge through this RPC (jsonb_set), not a whole-object update.
+    rpc: async (name: string) => ({ error: name === 'merge_run_metadata' ? null : { message: `unexpected rpc ${name}` } }),
   }
   mockStart.mockImplementation(async () => {
     events.push('pictures-handed-off')

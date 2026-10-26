@@ -34,6 +34,7 @@ import { FALLBACK_RUNG_RESERVE_MS } from '@/lib/ai/graphic-ladder-limits'
 import { isSeedreamConfigured } from '@/lib/ai/seedream'
 import { describeGraphicFailure, pictureFailureReasonCode, pictureFailureRecord } from '@/lib/ai/image-failure-class'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
+import { identityForPieceStyle, readRawStyleChoice } from '@/lib/brand/style-choice'
 import type { BrandIdentity } from '@/lib/brand/brand-identity'
 import {
   loadSelectedStyleReferenceUrls,
@@ -271,6 +272,12 @@ export interface HtmlCarouselContext {
   imageMatch: CarouselImageMatchResult
   visualSearch: PerplexityVisualSearchResult
   styleReferenceAssetIds: string[]
+  /**
+   * ENG-1547 — the raw style choice this context was built in (the switch's own, or the run's
+   * `style_choice`; null for the kit's look). Stamped on the version it paints, so selecting that
+   * version later puts the same choice back on the run (`syncStyleChoiceWithSelection`).
+   */
+  paintedStyleChoice?: unknown
   /** Signed URLs of chat attachments. Non-empty means they REPLACE the configured style refs. */
   adHocStyleReferenceUrls: string[]
   /** Per-slide subject/event contract (ENG-409), available to search, matching, render and audit. */
@@ -1906,6 +1913,11 @@ export async function loadHtmlCarouselContext(
      */
     deadlineAt?: number
     /**
+     * ENG-1547 — paint in this style choice instead of the run's stored `style_choice`: a style
+     * switch is painted before it is on screen, and the run keeps naming the set that is.
+     */
+    styleChoice?: unknown
+    /**
      * ENG-808 — the whole-slide painter follows this context: warm ITS style references too (in
      * its reference mode, which decides whether they are described), and hand back the signed URLs
      * the manifests must use. The template renderer omits it; its story pictures warm regardless.
@@ -2023,10 +2035,22 @@ export async function loadHtmlCarouselContext(
         workspaceId,
       )
     : []
-  const brand = await loadBrandIdentity(workspaceId, serviceClient, {
+  const identity = await loadBrandIdentity(workspaceId, serviceClient, {
     withImageBranding: true,
     ...(adHocReferences.length > 0 ? { adHocReferences } : {}),
   })
+  const styleMetadata = options.styleChoice !== undefined
+    ? { style_choice: options.styleChoice }
+    : (run as { metadata?: unknown } | null)?.metadata
+  const paintedStyleChoice = readRawStyleChoice(styleMetadata)
+  const brand = await identityForPieceStyle(
+    serviceClient,
+    workspaceId,
+    styleMetadata,
+    identity,
+    // A switch that cannot be painted in its set fails rather than shipping the kit's look.
+    { strict: options.styleChoice !== undefined },
+  )
   const styleReferenceAssetIds: string[] = Array.isArray(brand.visualIdentity?.style_reference_asset_ids)
     ? brand.visualIdentity.style_reference_asset_ids.filter((id): id is string => typeof id === 'string')
     : []
@@ -3203,6 +3227,7 @@ export async function loadHtmlCarouselContext(
     visualSearch,
     adHocStyleReferenceUrls: adHocStyleReferenceUrls(brand),
     styleReferenceAssetIds,
+    paintedStyleChoice,
     subjectRequirements,
     subjectEntityClassification,
     ...(photoPolicy ? { photoPolicy } : {}),

@@ -155,7 +155,7 @@ function fakeClient(run: ReturnType<typeof ownCopyRun>) {
     })
     return query
   }
-  return { from } as never
+  return { from, rpc: async () => ({ error: null }) } as never
 }
 
 const SLIDES = [

@@ -190,7 +190,7 @@ function fakeClient(run: ReturnType<typeof fakeRun>) {
     })
     return query
   }
-  return { from } as never
+  return { from, rpc: async () => ({ error: null }) } as never
 }
 
 function reply(content: string) {

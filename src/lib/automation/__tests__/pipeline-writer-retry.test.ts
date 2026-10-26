@@ -80,7 +80,7 @@ function fakeClient() {
     })
     return query
   }
-  return { client: { from } as never, inserts, updates }
+  return { client: { from, rpc: async () => ({ error: null }) } as never, inserts, updates }
 }
 
 const CLEAN_STORYBOARD = JSON.stringify({ narrative_framework: 'Hook, then the hold, then why.' })

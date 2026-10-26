@@ -257,6 +257,8 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
       checked: z.array(z.object({ text: z.string().max(200), why: z.string().max(80) })).max(8),
       note: z.string().max(2_000),
     }).optional(),
+    // ENG-1547 — the operator named a style set this brand does not have. Declared in BOTH layers.
+    styleSetNotice: z.string().max(300).optional(),
     // ENG-1003 — the saved caption and the stored sources. Declared in BOTH layers, like every field
     // here; either layer alone deletes it before the model reads it.
     ...pieceCaptionSourcesOutputFields,
@@ -1017,6 +1019,8 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
       checked: safeArray(safeObject({ text: safeString(200), why: safeString(80) }), 8),
       note: safeString(2_000),
     })),
+    // ENG-1547 — declared HERE as well as in TOOL_OUTPUT_SCHEMAS; one layer alone deletes it.
+    styleSetNotice: safeOptional(safeString(300)),
     // ENG-1003 — declared HERE as well as in TOOL_OUTPUT_SCHEMAS; one layer alone deletes it.
     ...safePieceCaptionSourcesFields,
   })),

@@ -367,7 +367,9 @@ describe('U9 — every marker write happens AFTER the artifact it certifies', ()
   // existed AND wrote its marker BEFORE the artifacts insert, permanently exempting a re-drive.
   it('has exactly the three known runs.metadata writers — a fourth cannot appear unnoticed', () => {
     // Storyboard filter, rejected final-writer diagnostics, and the post-content metadata funnel.
-    expect(indexOfAll('.update({ metadata')).toHaveLength(3)
+    // ENG-1547 — those three now jsonb_set through mergeRunMetadata so a mid-run style switch stays.
+    expect(indexOfAll('mergeRunMetadata(')).toHaveLength(3)
+    expect(indexOfAll('.update({ metadata')).toHaveLength(0)
     expect(indexOfAll('writer diagnostics not persisted')).toHaveLength(1)
     expect(indexOfAll('run metadata not persisted')).toHaveLength(1)
     expect(indexOfAll('slop filter record not persisted')).toHaveLength(1)
