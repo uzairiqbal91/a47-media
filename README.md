@@ -25,6 +25,16 @@ npm run build    # next build
 
 Node 24.x. Deployed on Vercel (team `a47-media`, project `a47-newsroom-platform-andre`); push to `main` auto-deploys.
 
+### Public documentation
+
+Customer documentation is owned by [A47-AI/a47media-docs-public](https://github.com/A47-AI/a47media-docs-public), with its own [Vercel project](https://vercel.com/a47-media/a47media-docs-public) targeting **https://docs.a47media.com**. This site is independent of the platform deployment. Build settings are configured; GitHub connection, domain attachment, and first deployment remain pending. See that repo's README for build commands, deployment setup, and current rollout status.
+
+The typical local layout is sibling checkouts (`a47-newsroom-platform-andre/` or this `sw-worktree/`, beside `a47media-docs-public/`). This is a working convenience: builds must work independently, without sibling imports, symlinks, or shared environment files. Internal `docs/engineering/`, `docs/solutions/`, and the private team guide in `docs/onboarding/` remain here.
+
+The first public articles are seeded from `src/lib/help/faq-entries.ts` with facts rendered by `knowledge-facts.ts`. These runtime modules stay here to preserve `/dashboard/help`; the exported public articles are a dated snapshot, not a live sync. Product code, schemas, and tests remain authoritative for capabilities, prices, and limits.
+
+For every user-facing change, update affected in-app help in the platform PR and public articles in a linked docs PR, or explain why each needs no update. Link both PRs to the same Linear issue, verify the instructions and affected screenshots, and publish docs after the matching product behavior is released. Docs-only corrections can ship independently. Do not overwrite edited public articles with an unreviewed re-export.
+
 ---
 
 ## 🧭 Product Shape
