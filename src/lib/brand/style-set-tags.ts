@@ -73,11 +73,11 @@ export function normalizeStyleSetTags(input: unknown): string[] {
 
 const SUGGESTION_CUES: ReadonlyArray<{ tag: StyleSetTopicTag; words: readonly string[] }> = [
   { tag: 'Breaking', words: ['breaking', 'just in', 'developing'] },
-  { tag: 'Serious news', words: ['politics', 'election', 'serious', 'climate', 'health', 'science', 'conflict'] },
+  { tag: 'Serious news', words: ['politics', 'election', 'serious', 'climate', 'health', 'healthcare', 'science', 'conflict'] },
   { tag: 'Uplifting', words: ['uplifting', 'heartwarming', 'good news', 'hopeful'] },
   { tag: 'Sports', words: ['sport', 'sports', 'football', 'cricket', 'match', 'league', 'goal'] },
-  { tag: 'Business & markets', words: ['business', 'market', 'markets', 'stock', 'finance', 'economy', 'crypto'] },
-  { tag: 'Tech', words: ['tech', 'technology', 'software', 'startup', 'artificial intelligence'] },
+  { tag: 'Business & markets', words: ['business', 'market', 'markets', 'marketing', 'stock', 'finance', 'economy', 'crypto'] },
+  { tag: 'Tech', words: ['tech', 'technology', 'software', 'startup', 'artificial intelligence', 'ai', 'fintech'] },
   { tag: 'Explainer', words: ['explainer', 'how it', 'guide', 'education'] },
   { tag: 'Opinion', words: ['opinion', 'commentary', 'column', 'editorial'] },
   { tag: 'Lifestyle', words: ['lifestyle', 'food', 'travel', 'fashion', 'wellness'] },
@@ -85,6 +85,15 @@ const SUGGESTION_CUES: ReadonlyArray<{ tag: StyleSetTopicTag; words: readonly st
   { tag: 'Data & numbers', words: ['data', 'numbers', 'chart', 'statistic'] },
   { tag: 'Promo', words: ['promo', 'promotion', 'launch', 'campaign', 'offer'] },
 ]
+
+// ENG-1718 — a cue is a whole word (or its plural), not a piece of one: "Roads and Transport
+// Authority" held "sport" and a traffic story was made in the Sports set; "update" holds "data".
+const CUE_PATTERNS: ReadonlyMap<string, RegExp> = new Map(
+  SUGGESTION_CUES.flatMap((cue) => cue.words).map((word) => [
+    word,
+    new RegExp(`(?<![a-z0-9])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:s|es)?(?![a-z0-9])`),
+  ]),
+)
 
 /**
  * Tags the generator offers for a set. Pure: nothing is stored. The person accepts a list
@@ -99,7 +108,7 @@ export function suggestStyleSetTags(input: {
   if (!haystack) return []
   const tags: string[] = []
   for (const cue of SUGGESTION_CUES) {
-    if (cue.words.some((word) => haystack.includes(word))) tags.push(cue.tag)
+    if (cue.words.some((word) => CUE_PATTERNS.get(word)!.test(haystack))) tags.push(cue.tag)
   }
   return tags.slice(0, STYLE_SET_TAG_MAX)
 }

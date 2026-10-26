@@ -110,6 +110,18 @@ describe('ENG-1546 style set tags', () => {
     setVideoKitDefault.mockReset().mockResolvedValue({ ok: true, styleId: PROMO })
   })
 
+  it('ENG-1718: a cue is a whole word, so a traffic story is not tagged Sports', () => {
+    expect(suggestStyleSetTags({
+      name: 'Al Satwa Roundabout Conversion Cuts Reported Journey Times by 50%',
+      notes: 'Dubai’s Roads and Transport Authority (RTA) has replaced Al Satwa Roundabout with a traffic-signal-controlled intersection.',
+    })).toEqual([])
+    expect(suggestStyleSetTags({ notes: 'An update on the passport rules' })).toEqual([])
+    // Plurals and the real words still count.
+    expect(suggestStyleSetTags({ notes: 'Two football matches and the league table' })).toEqual(['Sports'])
+    expect(suggestStyleSetTags({ notes: 'Stocks fall as markets wobble' })).toEqual(['Business & markets'])
+    expect(suggestStyleSetTags({ notes: 'Sports: the Dubai fitness challenge returns' })).toEqual(['Sports'])
+  })
+
   it('suggests from the fixed list and does not treat that as a saved tag', () => {
     expect(suggestStyleSetTags({ name: 'Sports desk', mood: 'match day' })).toEqual(['Sports'])
     expect(STYLE_SET_TOPIC_TAGS).toContain('Business & markets')
