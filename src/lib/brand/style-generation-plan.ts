@@ -550,6 +550,11 @@ export function wordCheckRepaintHint(check: Pick<StyleWordCheckResult, 'unplanne
   return `The last paint ${what}. Paint the planned line exactly once, spelled exactly. Invent no words.`
 }
 
+/** ENG-1545 — the one repaint of an edited slide whose words still reach into the logo rectangle. */
+export function logoAreaRepaintHint(logoBox: CarouselNormalizedBox): string {
+  return `The last paint put words inside ${boxPixels(logoBox)}, where the logo goes. Move every word fully out of that rectangle, with a clear gap, and keep it empty. Change nothing else.`
+}
+
 /** Keep the redraw when it is a pass, or when it was read and names fewer faults. */
 export function preferWordCheck(next: StyleWordCheckResult, previous: StyleWordCheckResult): boolean {
   // An unread redraw has no known faults, not zero faults: keep the flagged original and its warning.

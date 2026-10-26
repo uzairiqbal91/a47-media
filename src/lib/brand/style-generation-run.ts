@@ -43,6 +43,7 @@ import {
   checkPlannedBoxes,
   describeExample,
   describeLook,
+  logoAreaRepaintHint,
   paintColours,
   parseRefinePlan,
   readingFromReference,
@@ -808,7 +809,25 @@ async function paintRefinedSlides(ctx: {
         console.error('[style-generation] refine word-check redraw failed', { letter, index, error: error instanceof Error ? error.message : String(error) })
       }
     }
-    const logoArea = await logoAreaOrNothing(png, plan.logoBox)
+    let logoArea = await logoAreaOrNothing(png, plan.logoBox)
+    // ENG-1545 — words still in the logo rectangle (staging, 27 Oct: "move the headline clear of the
+    // logo" moved it only partway): one repaint naming the rectangle. Kept only when the rectangle is
+    // clear and its words were read and are no worse.
+    if (logoArea === 'flagged' && Date.now() - ctx.startedAt < REPAINT_UNTIL_MS && roomFor(PAINT_BUDGET_MS + AFTER_PAINT_MS)) {
+      try {
+        const retry = await paintOnce(logoAreaRepaintHint(plan.logoBox))
+        if (await logoAreaOrNothing(retry, plan.logoBox) === 'pass') {
+          const retryWords = await wordCheck(retry, line, ctx.allowed, tally)
+          if (retryWords.words !== 'unread' && !preferWordCheck(words, retryWords)) {
+            png = retry
+            words = retryWords
+            logoArea = 'pass'
+          }
+        }
+      } catch (error) {
+        console.error('[style-generation] refine logo-area redraw failed', { letter, index, error: error instanceof Error ? error.message : String(error) })
+      }
+    }
     let logo: StyleSlideCheck['logo'] = 'missing'
     if (ctx.logoBytes) {
       const laid = await layLogoOnPaintedSlide({ painted: png, logo: ctx.logoBytes, placement: ctx.round.inputs.brand?.logoPlacement })

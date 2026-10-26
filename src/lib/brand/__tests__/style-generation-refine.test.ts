@@ -278,6 +278,31 @@ describe('paintOneVariation on a version from notes (ENG-1545)', () => {
     expect(lastSave()).toMatchObject({ status: 'ready', restoredAt: expect.any(String) })
   })
 
+  it('repaints an edited slide once when its words still reach the logo, and keeps the clear one', async () => {
+    listStyleVariations.mockResolvedValue([row(1, painted(1)), refineRow()])
+    plannerSays({ slides: [{ slide: 1, change: null }, { slide: 2, change: 'Move the headline clear of the logo' }], whatChanged: 'Moved the headline.' })
+    checkLogoArea.mockResolvedValueOnce('flagged').mockResolvedValueOnce('pass')
+    const result = chargeRunsThePaint()
+    await paintOneVariation(service() as never, job, 'A')
+    expect(generateGraphicImage).toHaveBeenCalledTimes(2)
+    expect((generateGraphicImage.mock.calls[1]![0] as { prompt: string }).prompt).toMatch(/put words inside .* where the logo goes/)
+    const saved = savePaintState.mock.calls.map((call) => call[3]).filter((state) => state.status === 'painting').at(-1)
+    expect(saved.slides[1].checks).toMatchObject({ logoArea: 'pass', words: 'pass' })
+    // Both paints are counted.
+    expect(result.value?.costUsd).toBeGreaterThan(0.08)
+  })
+
+  it('keeps the first paint and its warning when the logo repaint is no clearer', async () => {
+    listStyleVariations.mockResolvedValue([row(1, painted(1)), refineRow()])
+    plannerSays({ slides: [{ slide: 1, change: null }, { slide: 2, change: 'Move the headline clear of the logo' }], whatChanged: 'Moved the headline.' })
+    checkLogoArea.mockResolvedValue('flagged')
+    chargeRunsThePaint()
+    await paintOneVariation(service() as never, job, 'A')
+    expect(generateGraphicImage).toHaveBeenCalledTimes(2)
+    const saved = savePaintState.mock.calls.map((call) => call[3]).filter((state) => state.status === 'painting').at(-1)
+    expect(saved.slides[1].checks).toMatchObject({ logoArea: 'flagged' })
+  })
+
   it('a re-run paints to the plan it kept and does not ask the planner again', async () => {
     const planned = { instructions: [null, 'Swap the skyline'], whatChanged: 'Swapped the skyline.', costUsd: 0.004, costComplete: true }
     listStyleVariations.mockResolvedValue([row(1, painted(1)), refineRow({ refine: planned })])
