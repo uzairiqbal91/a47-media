@@ -22,6 +22,9 @@ import { createPortal } from 'react-dom'
 import Link from 'next/link'
 import { NewStyleSetTile, RunningRoundTile, type StyleSetGeneratorAccess } from './brand/style-sets/GeneratorTiles'
 import { InUseCard, type StylesBoardHooks } from './brand/style-sets/InUseCard'
+import { useStyleSetTags } from './brand/style-sets/style-set-tags-context'
+import { TagChipRow, TagPicker } from './brand/style-sets/TagPicker'
+import { STYLE_SET_TOPIC_TAGS } from '@/lib/brand/style-set-tags'
 import { styleSetGeneratorHref } from '@/lib/brand/style-set-generator'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
@@ -308,6 +311,8 @@ export function BrandSources({
   // ENG-1332 — the reference library panel, and the carousel style opened from the gallery.
   const [libraryOpen, setLibraryOpen] = useState(false)
   const [openSetId, setOpenSetId] = useState<string | null>(null)
+  // ENG-1560 — the tags of each set, shared by the Styles board (null outside it).
+  const boardTags = useStyleSetTags()
   // A link ending in #sources (Identity's "References ›") opens the library straight away.
   useEffect(() => {
     if (view === 'styles' && canEdit && typeof window !== 'undefined' && window.location.hash === '#sources') setLibraryOpen(true)
@@ -1680,6 +1685,52 @@ export function BrandSources({
     return first ? setTilesById.get(first.assetId)?.url ?? null : null
   }
 
+  // ENG-1560 — tags on the board only: chips under each set, a filter over the gallery, "Best for"
+  // in the open set. The set in use is the image carousel default (ENG-1653), so its badge says so.
+  const tags = layout === 'board' && canEdit ? boardTags : null
+  const tagsOf = (set: ReferenceSet) => tags?.tagsFor(set.id)?.tags ?? []
+  const staffSets = referenceSets.filter((set) => canEdit || isSelectedSet(set))
+  const pickedFilter = tags?.status === 'ready' ? tags.filter : null
+  const tagFilters = (() => {
+    if (!tags || tags.status !== 'ready' || staffSets.length === 0) return []
+    // Counted without case, like the filter itself: "weather" and "Weather" are one chip.
+    const counts = new Map<string, { tag: string; count: number }>()
+    for (const set of staffSets) {
+      for (const tag of tagsOf(set)) {
+        const seen = counts.get(tag.toLowerCase())
+        counts.set(tag.toLowerCase(), { tag: seen?.tag ?? tag, count: (seen?.count ?? 0) + 1 })
+      }
+    }
+    const fixedOrder = (tag: string) => {
+      const i = STYLE_SET_TOPIC_TAGS.findIndex((fixed) => fixed.toLowerCase() === tag.toLowerCase())
+      return i === -1 ? STYLE_SET_TOPIC_TAGS.length : i
+    }
+    const list = [...counts.values()].map(({ tag, count }) => [tag, count] as const)
+      .sort((a, b) => fixedOrder(a[0]) - fixedOrder(b[0]) || a[0].localeCompare(b[0]))
+    const untagged = staffSets.filter((set) => tagsOf(set).length === 0).length
+    return [
+      { key: null as string | null, label: 'All', count: staffSets.length },
+      ...list.map(([tag, count]) => ({ key: tag as string | null, label: tag, count })),
+      ...(untagged > 0 && list.length > 0 ? [{ key: '' as string | null, label: 'No tags', count: untagged }] : []),
+    ]
+  })()
+  // A filter whose last set lost the tag would hide the gallery behind a row that is no longer
+  // drawn, so a filter that is not among the chips reads as All.
+  const filterTag = pickedFilter !== null && tagFilters.some((f) => f.key !== null && f.key.toLowerCase() === pickedFilter.toLowerCase())
+    ? pickedFilter
+    : null
+  // …and is cleared, so it does not quietly apply again when the tag comes back on a set.
+  const clearFilter = tags?.setFilter
+  useEffect(() => {
+    if (pickedFilter !== null && filterTag === null) clearFilter?.(null)
+  }, [pickedFilter, filterTag, clearFilter])
+  const shownSets = filterTag === null
+    ? staffSets
+    : filterTag === ''
+      ? staffSets.filter((set) => tagsOf(set).length === 0)
+      : staffSets.filter((set) => tagsOf(set).some((tag) => tag.toLowerCase() === filterTag.toLowerCase()))
+  const defaultSetName = referenceSets.find((set) => isSelectedSet(set))?.name ?? null
+
   // ENG-1544 round 3 — the "In use now" card for carousels: the set in use, the picked pictures,
   // or the house layout when nothing is picked.
   function carouselInUseCard() {
@@ -1687,7 +1738,7 @@ export function BrandSources({
     const change = canEdit && board ? () => board.onChange('carousels') : undefined
     if (selected) {
       const slides = selected.items.filter((item) => item.enabled).length
-      return <InUseCard kind="Image carousels" name={selected.name} meta={`${slides} slide${slides === 1 ? '' : 's'}`} image={setThumb(selected)} imageAlt={`${selected.name}, cover`} shape="carousel" onChange={change} testId="in-use-carousel-card" />
+      return <InUseCard kind="Image carousels" name={selected.name} meta={`${slides} slide${slides === 1 ? '' : 's'}`} image={setThumb(selected)} imageAlt={`${selected.name}, cover`} shape="carousel" onChange={change} tags={tags?.tagsFor(selected.id)?.tags ?? []} testId="in-use-carousel-card" />
     }
     if (looseStyleIds.length > 0) {
       return <InUseCard kind="Image carousels" name="Picked pictures" meta={`${looseStyleIds.length} slide${looseStyleIds.length === 1 ? '' : 's'}`} image={setTilesById.get(looseStyleIds[0])?.url ?? null} shape="carousel" onChange={change} testId="in-use-carousel-card" />
@@ -1731,6 +1782,50 @@ export function BrandSources({
             {styleAnalysisState.message}
           </div>
         )}
+        {loaded && tagFilters.length > 1 && (
+          <div role="group" aria-label="Filter by tag" className="flex flex-wrap gap-2" data-testid="style-tag-filters">
+            {tagFilters.map((f) => {
+              const on = filterTag === null ? f.key === null : f.key !== null && f.key.toLowerCase() === filterTag.toLowerCase()
+              // Keyed by kind, so an own tag called "All" or "No tags" can't collide with the built-ins.
+              const id = f.key === null ? '#all' : f.key === '' ? '#untagged' : f.label
+              return (
+                <Button
+                  key={id}
+                  type="button"
+                  variant="ghost"
+                  aria-pressed={on}
+                  onClick={() => tags?.setFilter(f.key)}
+                  className={`h-8 gap-1.5 rounded-full border px-3 py-0 type-label-sm ${on ? 'border-foreground bg-foreground text-background hover:bg-foreground hover:text-background' : 'border-input bg-card text-foreground hover:border-foreground/60 hover:bg-card hover:text-foreground'}`}
+                  data-testid={`style-tag-filter-${id}`}
+                >
+                  {f.label}<span className="opacity-70">{f.count}</span>
+                </Button>
+              )
+            })}
+          </div>
+        )}
+        {loaded && layout === 'board' && filterTag !== null && shownSets.length === 0 && (
+          <div className="flex flex-col gap-1.5 rounded-md bg-muted/60 p-4" data-testid="style-tag-no-match">
+            <span className="type-title-md text-foreground">{filterTag === '' ? 'Every set has tags' : `No set is tagged ${filterTag}`}</span>
+            {filterTag !== '' && (
+              <span className="font-sans text-sm text-muted-foreground">
+                {defaultSetName
+                  ? `These stories use the image carousel default, ${defaultSetName}. Tag a set ${filterTag} to give them their own look.`
+                  : looseStyleIds.length > 0
+                    ? `These stories use your picked pictures. Tag a set ${filterTag} to give them their own look.`
+                    : `These stories use the house layout. Tag a set ${filterTag} to give them their own look.`}
+              </span>
+            )}
+          </div>
+        )}
+        {loaded && layout === 'board' && canEdit && staffSets.length === 0 && looseStyleIds.length === 0 && (
+          <div className="flex flex-col items-center gap-2.5 rounded-md border border-dashed border-border px-5 py-9 text-center" data-testid="style-sets-empty">
+            <span className="font-sans text-base font-semibold text-foreground">No style sets yet</span>
+            <span className="max-w-sm font-sans text-sm leading-normal text-muted-foreground">
+              {generator ? 'Make five from a carousel you like. ' : 'Make one from pictures in References. '}Until then, carousels use the house layout in the brand&apos;s colours.
+            </span>
+          </div>
+        )}
         {!loaded ? (
           <p className="flex items-center gap-2 font-sans text-sm text-muted-foreground" role="status">
             <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Loading the styles…
@@ -1746,7 +1841,7 @@ export function BrandSources({
                   // eslint-disable-next-line @next/next/no-img-element
                   <img src={setTilesById.get(looseStyleIds[0])!.url} alt="" className="h-full w-full object-cover" />
                 )}
-                <span className="absolute left-1.5 top-1.5 rounded-full bg-primary px-2 py-0.5 font-sans text-[10px] font-semibold text-primary-foreground">In use</span>
+                <span className="absolute left-1.5 top-1.5 rounded-full bg-primary px-2 py-0.5 font-sans text-[10px] font-semibold text-primary-foreground">{layout === 'board' ? 'Default' : 'In use'}</span>
               </div>
               <span className="truncate font-sans text-[13px] font-medium text-foreground">Picked pictures</span>
               <span className="font-sans text-[11px] text-muted-foreground">
@@ -1763,8 +1858,9 @@ export function BrandSources({
             </div>
           )}
           {/* ENG-1332 — a client sees the style in use, not every saved one or the raw pictures. */}
-          {referenceSets.filter((set) => canEdit || isSelectedSet(set)).map((set) => {
+          {shownSets.map((set) => {
             const thumb = setThumb(set)
+            const setTags = tagsOf(set)
             const inUse = isSelectedSet(set)
             const open = openSetId === set.id
             return (
@@ -1781,10 +1877,13 @@ export function BrandSources({
                     // eslint-disable-next-line @next/next/no-img-element
                     <img src={thumb} alt="" loading="lazy" className="h-full w-full object-cover" />
                   )}
-                  {inUse && <span className="absolute left-1.5 top-1.5 rounded-full bg-primary px-2 py-0.5 font-sans text-[10px] font-semibold text-primary-foreground">In use</span>}
+                  {inUse && <span className="absolute left-1.5 top-1.5 rounded-full bg-primary px-2 py-0.5 font-sans text-[10px] font-semibold text-primary-foreground">{layout === 'board' ? 'Default' : 'In use'}</span>}
                 </span>
                 <span className="truncate font-sans text-[13px] font-medium text-foreground">{set.name}</span>
                 <span className="font-sans text-[11px] text-muted-foreground">{set.items.filter((item) => item.enabled).length} slide{set.items.filter((item) => item.enabled).length === 1 ? '' : 's'}</span>
+                {tags?.status === 'ready' && (setTags.length > 0
+                  ? <TagChipRow tags={setTags} />
+                  : <span className="self-start rounded-full border border-dashed border-muted-foreground/60 px-2 type-micro leading-4 text-muted-foreground" data-testid={`style-add-tags-${set.id}`}>+ Add tags</span>)}
               </button>
             )
           })}
@@ -1835,14 +1934,31 @@ export function BrandSources({
                 onMoveItem={(assetId, toSetId) => void editSet(openSet.id, { action: 'move_item', asset_id: assetId, to_set_id: toSetId })}
                 onDelete={() => { setOpenSetId(null); void deleteSet(openSet) }}
                 canEdit={canEdit}
+                defaultWording={layout === 'board'}
+                tagsSlot={tags && tags.status !== 'off' ? (
+                  <TagPicker
+                    tags={tagsOf(openSet)}
+                    suggestions={tags.tagsFor(openSet.id)?.suggestedTags ?? []}
+                    fixedTags={tags.fixedTags}
+                    loading={tags.status === 'loading'}
+                    disabled={tags.status !== 'ready'}
+                    error={tags.errorFor(openSet.id)}
+                    onChange={(next) => void tags.save(openSet.id, next)}
+                    testId="open-style-tags"
+                  />
+                ) : undefined}
                 layout="dialog"
                 renderTitle={(name) => <DialogTitle className="min-w-0 leading-tight">{name}</DialogTitle>}
                 status={(
                   <>
                     <DialogDescription className="font-sans text-sm text-foreground">
-                      {isSelectedSet(openSet)
-                        ? 'In use: new carousels and graphics are made in this style.'
-                        : 'Use this style to make new carousels and graphics in it.'}
+                      {layout === 'board'
+                        ? isSelectedSet(openSet)
+                          ? 'Default for image carousels. Used when no tag matches a story.'
+                          : 'Tag it so matching stories get it, or use it as the default for image carousels.'
+                        : isSelectedSet(openSet)
+                          ? 'In use: new carousels and graphics are made in this style.'
+                          : 'Use this style to make new carousels and graphics in it.'}
                     </DialogDescription>
                     {/* After "Use this style" the reading of the style shows here, where the click was. */}
                     {styleAnalysisState && analysedSetId === openSet.id && (

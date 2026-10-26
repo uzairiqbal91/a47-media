@@ -293,12 +293,12 @@ describe('set cards', () => {
     expect(within(other).queryByRole('button', { name: 'Selected style' })).toBeNull()
   })
 
-  it('deleting a set needs the inline confirm and says the pictures stay', async () => {
+  it('deleting a set needs the inline confirm', async () => {
     const calls = mockFetch()
     render(<BrandSources workspaceId={WS} />)
     await openStyle(SET)
     fireEvent.click(within(setCard()).getByText('Delete set'))
-    expect(within(setCard()).getByText('Delete the set? Its pictures stay.')).toBeInTheDocument()
+    expect(within(setCard()).getByText('Delete the set?')).toBeInTheDocument()
     fireEvent.click(within(setCard()).getByRole('button', { name: 'Delete' }))
     await waitFor(() => expect(calls.find((c) => c.method === 'DELETE' && c.url.endsWith('/reference-sets'))?.body).toEqual({ set_id: SET }))
     await waitFor(() => expect(screen.queryByTestId(`reference-set-${SET}`)).toBeNull())

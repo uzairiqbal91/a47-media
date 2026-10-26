@@ -134,12 +134,13 @@ export function StyleSetWizard({
     }
   }
 
-  async function save(input: { name: string; useNow: boolean }) {
+  async function save(input: { name: string; useNow: boolean; tags: string[] }) {
     if (!roundId || !picked) return
     setBusy(true)
     try {
-      await provider.adoptVariation(roundId, picked.letter, input)
-      toast.success(input.useNow ? `${input.name} saved. New carousels use it.` : `${input.name} saved. Pick it on Styles when you want it.`)
+      const saved = await provider.adoptVariation(roundId, picked.letter, input)
+      toast.success(input.useNow ? `${input.name} saved as the image carousel default.` : `${input.name} saved. Pick it on Styles when you want it.`)
+      if (saved.tagsSaved === false) toast.warning(`The tags didn't save. Add them when you open ${input.name} on Styles.`)
       setPicked(null)
       router.push(stylesHref)
     } catch (error) {

@@ -1,6 +1,7 @@
 'use client'
 
 import { cn } from '@/lib/utils'
+import { TagChipRow } from './TagPicker'
 
 /**
  * ENG-1544 round 3 (Fish's pick B, 24 Oct) — the Styles screen opens on "In use now": one card per
@@ -39,7 +40,8 @@ export function InUseCard({
   imageAlt,
   shape,
   onChange,
-  changeLabel = 'Change',
+  changeLabel = 'Change default',
+  tags = [],
   testId,
 }: {
   kind: string
@@ -52,6 +54,8 @@ export function InUseCard({
   shape: 'carousel' | 'reel'
   onChange?: () => void
   changeLabel?: string
+  /** ENG-1560 — the default's topic tags, when it has any. */
+  tags?: readonly string[]
   testId?: string
 }) {
   return (
@@ -73,6 +77,7 @@ export function InUseCard({
         <span className="font-sans text-xs font-semibold text-muted-foreground">{kind}</span>
         <span className="font-sans text-base font-semibold leading-snug text-foreground">{name}</span>
         <span className="font-sans text-sm text-muted-foreground">{meta}</span>
+        <TagChipRow tags={tags} max={3} />
         <span className="flex-1" />
         {onChange && (
           <button type="button" onClick={onChange} className="self-start font-sans text-sm font-semibold text-primary hover:underline">
