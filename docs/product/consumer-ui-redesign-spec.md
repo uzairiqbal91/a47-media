@@ -29,7 +29,7 @@ Where the two conflict:
 | Mockup | Screen/state | Required behavior |
 |---|---|---|
 | `exec-499e871e-a208-43b6-9b9b-3d2b98a1dc02.png` | Sign in | Image mosaic brand panel, Google and email sign-in, password reveal, password recovery, help link. |
-| `exec-e2971b33-b020-46fa-b60b-86a29bed3b05.png` | Create account | Matching mosaic, 30-credit promise derived from `DEFAULT_CREDIT_BALANCE`, Google and email sign-up, terms/privacy links. |
+| `exec-e2971b33-b020-46fa-b60b-86a29bed3b05.png` | Create account | Matching mosaic, historical 30-credit promise (retired), Google and email sign-up, terms/privacy links. |
 | `exec-8fa3a3ac-eb43-4dc1-aaad-159f9dcd889d.png` | Onboarding 1 of 2 | Choose Image, Video, or Voice; show the canonical new-account credit allocation; allow skip; continue to the selected studio. |
 | `exec-5534cfb4-cd32-4d23-ab7d-50e9c5dde1f4.png` | Onboarding 2 of 2 | For Image, capture prompt and prompt suggestions; persist completion before entering the studio. Reference media is collected only through the existing studio upload flow, not onboarding. Video and Voice use equivalent mode-specific fields rather than an image-only form. |
 | `exec-5b3c5b88-7f3d-4cb6-8840-8e79ec4343d8.png` | Home | Searchable inspiration masonry, For you/Trending/New tabs, media-type quick composer, hero idea action. |
@@ -163,7 +163,7 @@ export interface MediaLibraryItem {
 | Library | `MediaLibrary`, `ImageCard`, `VideoCard`, `VoiceHistoryList`, type-specific delete endpoints. |
 | Detail | `ImageLightbox`, `VideoLightbox`, existing download/refine/retry helpers. |
 | Activity infrastructure | Existing Notifications GET/read APIs remain intact but have no creator-shell entry point. |
-| Help | `FAQ_ENTRIES`, `knowledge-facts`, `HelpSearch`. |
+| Help | `/dashboard/help` compatibility redirect to `https://docs.a47media.com/`; public articles live in `a47media-docs-public`. |
 | Profile | `ProfileTab`, avatar API, publisher fields, password modal. |
 
 ## Non-goals

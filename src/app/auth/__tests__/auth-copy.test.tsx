@@ -20,7 +20,7 @@ describe('authentication presentation', () => {
     expect(screen.getByRole('button', { name: 'Continue with Google' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Help Center' })).toHaveAttribute(
       'href',
-      'mailto:shiwei@a47.ae'
+      'https://docs.a47media.com/'
     )
   })
 

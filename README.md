@@ -31,7 +31,7 @@ Customer documentation is owned by [A47-AI/a47media-docs-public](https://github.
 
 The typical local layout is sibling checkouts (`a47-newsroom-platform-andre/` or this `sw-worktree/`, beside `a47media-docs-public/`). This is a working convenience: builds must work independently, without sibling imports, symlinks, or shared environment files. Internal `docs/engineering/`, `docs/solutions/`, and the private team guide in `docs/onboarding/` remain here.
 
-The first public articles are seeded from `src/lib/help/faq-entries.ts` with facts rendered by `knowledge-facts.ts`. These runtime modules stay here to preserve `/dashboard/help`; the exported public articles are a dated snapshot, not a live sync. Product code, schemas, and tests remain authoritative for capabilities, prices, and limits.
+The first public articles were seeded from the former in-app FAQs; the docs repo preserves that initial snapshot’s provenance. The unused FAQ, search UI, and help-only fact renderers have been removed from this app. Public articles are maintained independently, with no live sync. Product code, schemas, and tests remain authoritative for capabilities, prices, and limits.
 
 For every user-facing change, update affected in-app help in the platform PR and public articles in a linked docs PR, or explain why each needs no update. Link both PRs to the same Linear issue, verify the instructions and affected screenshots, and publish docs after the matching product behavior is released. Docs-only corrections can ship independently. Do not overwrite edited public articles with an unreviewed re-export.
 
@@ -54,7 +54,7 @@ A47 is **two products sharing one editorial design language**:
   | API keys and MCP connection instructions | `/dashboard/settings?tab=api` |
   | Settings, Help, Notifications | `/dashboard/settings`, `/dashboard/help`, `/dashboard/notifications` |
 
-  The in-app Help Center at `/dashboard/help` includes Power Studio and MCP guides. Its searchable answers live in `src/lib/help/faq-entries.ts`; model capabilities, prices, and the MCP tool reference are derived through `src/lib/help/knowledge-facts.ts` from the same constants used by the app. Update workflow instructions alongside feature changes. Power Studio finishing tools appear only when enabled; MCP client configurations and the downloadable A47 Generate skill are maintained in Settings → API & MCP.
+  Help Center links at `/dashboard/help` permanently redirect to `https://docs.a47media.com/` before dashboard authentication. The login screen links directly to the public docs. The former Help Center page also redirects for client navigation. Public help answers are maintained in the docs repository; this app retains only the compatibility redirect. Verify model capabilities, prices, and MCP tools against their product registries when updating public articles. Update workflow instructions alongside feature changes. Power Studio finishing tools appear only when enabled; MCP client configurations and the downloadable A47 Generate skill are maintained in Settings → API & MCP.
 
   **Staff tier (`is_staff = true`, adds)** — the agentic newsroom:
   | Surface | Route | What it is |

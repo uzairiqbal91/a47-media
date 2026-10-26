@@ -35,7 +35,6 @@ import {
   usageCents,
   videoUsageCents,
   voiceoverCents,
-  weeklyShare,
 } from '@/lib/usage/prices'
 
 describe('usageCents — cost incl. tax × 2.25, rounded up', () => {
@@ -62,12 +61,6 @@ describe('plans', () => {
     expect(PLAN_WEEKLY_LIMIT_CENTS).toEqual({
       none: 0, free: 100, creator: 375, editor: 1025, producer: 2150, publisher: 6900,
     })
-  })
-
-  it('reports the share of a week', () => {
-    expect(weeklyShare(375, 'creator')).toBe(100)
-    expect(weeklyShare(26, 'creator')).toBe(6.9)
-    expect(weeklyShare(10, 'none')).toBe(0)
   })
 
   it('converts old credits at 15 cents', () => {
