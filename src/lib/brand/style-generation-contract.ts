@@ -43,6 +43,35 @@ export const approveStyleReadingBodySchema = z.object({
   leaveOut: z.array(z.string().trim().min(1).max(80)).max(120),
 })
 
+/** ENG-1545 — where on a slide a pinned note points. */
+export const STYLE_NOTE_ZONES = ['logo', 'headline', 'body', 'photo', 'background', 'other'] as const
+export type StyleNoteZone = (typeof STYLE_NOTE_ZONES)[number]
+
+/** Most new versions one set can have from notes (V2–V4). Andre, 27 Oct. */
+export const STYLE_REFINES_PER_SET = 3
+
+export const styleRefineNoteSchema = z.object({
+  /** 1-based, a slide of the version the notes are on. */
+  slide: z.number().int().min(1).max(12),
+  zone: z.enum(STYLE_NOTE_ZONES),
+  /** Where the pin was dropped, 0–1 of the slide's width and height, so it can be drawn again. */
+  point: z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1) }).optional(),
+  text: z.string().trim().min(1).max(300),
+})
+export type StyleRefineNote = z.infer<typeof styleRefineNoteSchema>
+
+export const refineStyleVariationBodySchema = z.object({
+  fromVersion: z.number().int().min(1),
+  notes: z.array(styleRefineNoteSchema).min(1).max(10),
+  /** Staff only, when the client's usage is used up. As on a new round. */
+  runOnA47: z.boolean().optional(),
+})
+export type RefineStyleVariationBody = z.infer<typeof refineStyleVariationBodySchema>
+
+export const restoreStyleVariationBodySchema = z.object({
+  version: z.number().int().min(1),
+})
+
 export const adoptStyleVariationBodySchema = z.object({
   name: z.string().trim().min(1).max(120),
   useNow: z.boolean().optional(),
@@ -136,6 +165,8 @@ export const styleSlideCheckSchema = z.object({
   logo: z.enum(['laid', 'missing']),
   /** The logo rectangle on the painted slide, before the file is laid. */
   logoArea: z.enum(['pass', 'flagged']).optional(),
+  /** ENG-1545 — on a refined slide: changes no note asked for. Null when the check could not run. */
+  unasked: z.array(z.string()).nullable().optional(),
 })
 export type StyleSlideCheck = z.infer<typeof styleSlideCheckSchema>
 
@@ -156,7 +187,21 @@ export const stylePaintStateSchema = z.object({
     costUsd: z.number().min(0).optional(),
     /** Every paint for this slide reported a figure. */
     costComplete: z.boolean().optional(),
+    /** ENG-1545 — a refined version kept this slide from the version it started from (not repainted). */
+    reused: z.boolean().optional(),
   })),
+  /**
+   * ENG-1545 — a version made from notes: what each slide is told to change (null keeps the slide),
+   * planned once and kept so a step re-run paints to the same plan, and the planner's own cost.
+   */
+  refine: z.object({
+    instructions: z.array(z.string().nullable()),
+    whatChanged: z.string(),
+    costUsd: z.number().min(0),
+    costComplete: z.boolean(),
+  }).optional(),
+  /** ENG-1545 — set when this version was restored; the newest of these (or of creation) is current. */
+  restoredAt: z.string().optional(),
   /** A slide whose paint started and is not stored yet. Left set by a killed attempt. */
   pendingSlide: z.number().int().min(0).nullable().optional(),
   error: z.string().nullable().optional(),
@@ -190,6 +235,26 @@ export interface StyleGenerationVariationView {
   adoptedReferenceSetId: string | null
   /** Why the set did not paint, when it did not. */
   error: string | null
+  /** ENG-1545 — the version shown and saved. `version` above equals it unless another is opened. */
+  currentVersion: number
+  /** ENG-1545 — the hold for one more version from notes (settles at its real cost). */
+  refineQuote: { usageCents: number }
+  versions: StyleGenerationVersionView[]
+}
+
+export interface StyleGenerationVersionView {
+  version: number
+  status: StyleSetStatus
+  isLatest: boolean
+  isCurrent: boolean
+  /** The notes this version was made from. Empty for version 1 and for a plain retry. */
+  notes: StyleRefineNote[]
+  /** The AI's one line on what this version changed. Null until it has painted, and for plain versions. */
+  whatChanged: string | null
+  /** Changes no note asked for, from the after-paint check. */
+  unaskedChanges: string[]
+  error: string | null
+  createdAt: string | null
 }
 
 export interface StyleGenerationView {
@@ -238,11 +303,12 @@ export interface VariationRowForView {
   id: string
   letter: string
   version: number
-  spec: { palette?: { background?: string; foreground?: string; accent?: string } } | null
+  spec: { palette?: { background?: string; foreground?: string; accent?: string }; refine?: { fromVersion?: number; notes?: StyleRefineNote[]; runOnA47?: boolean } } | null
   preview_paths: Array<{ path?: string; label?: string }> | null
   paint_state: unknown
   charge_status: StyleGenerationVariationView['chargeStatus']
   adopted_reference_set_id: string | null
+  created_at?: string
   /** The hold, when the row was selected with it. The screen does not read this. */
   charge?: { result?: { status: 'ok'; cents: number; chargedTo: string | null; usageRef: string | null; paidBy: 'client' | 'a47'; a47Reason: string | null; alreadyCharged: boolean } } | null
 }
@@ -255,14 +321,44 @@ export function styleGenerationEta(stage: StyleStage, variations: Array<{ status
   return unfinished ? { secondsLeft: 90 } : { secondsLeft: 15 }
 }
 
-function latestByLetter(rows: VariationRowForView[]): Map<StyleLetter, VariationRowForView> {
-  const latest = new Map<StyleLetter, VariationRowForView>()
-  for (const row of rows) {
-    if (!isStyleLetter(row.letter)) continue
-    const current = latest.get(row.letter)
-    if (!current || row.version > current.version) latest.set(row.letter, row)
+function paintOf(row: VariationRowForView | null | undefined): StylePaintState | null {
+  const parsed = stylePaintStateSchema.safeParse(row?.paint_state)
+  return parsed.success ? parsed.data : null
+}
+
+/**
+ * ENG-1545 — the version of a letter that is shown and saved. Among its painted versions, the one
+ * restored last, else the one made last. With nothing painted yet, the newest row (so a set that is
+ * painting or failed still shows). A version from notes that is still painting, or failed, never
+ * replaces a painted one.
+ */
+export function currentVariation(rows: readonly VariationRowForView[], letter: StyleLetter): VariationRowForView | null {
+  const own = rows.filter((row) => row.letter === letter)
+  if (own.length === 0) return null
+  const stamp = (row: VariationRowForView) => {
+    const restored = paintOf(row)?.restoredAt
+    return Date.parse(restored ?? row.created_at ?? '') || row.version
   }
-  return latest
+  const ready = own.filter((row) => paintOf(row)?.status === 'ready')
+  if (ready.length > 0) {
+    return ready.reduce((best, row) => (stamp(row) > stamp(best) || (stamp(row) === stamp(best) && row.version > best.version) ? row : best))
+  }
+  return own.reduce((best, row) => (row.version > best.version ? row : best))
+}
+
+function versionView(row: VariationRowForView, latest: number, current: number): StyleGenerationVersionView {
+  const state = paintOf(row)
+  return {
+    version: row.version,
+    status: state?.status ?? 'queued',
+    isLatest: row.version === latest,
+    isCurrent: row.version === current,
+    notes: row.spec?.refine?.notes ?? [],
+    whatChanged: state?.status === 'ready' ? (state.refine?.whatChanged ?? null) : null,
+    unaskedChanges: (state?.slides ?? []).flatMap((slide) => slide.checks?.unasked ?? []),
+    error: state?.status === 'failed' ? (state.error ?? null) : null,
+    createdAt: row.created_at ?? null,
+  }
 }
 
 /**
@@ -275,12 +371,19 @@ export function styleGenerationView(input: {
   inputs: StyleGenerationInputs
   variations: VariationRowForView[]
   sign: (path: string) => string | null
+  /** ENG-1545 — the hold for one more version from notes. */
+  refineHoldCents?: number
+  /** ENG-1545 — show this version's slides for this letter instead of the current one. */
+  show?: { letter: StyleLetter; version: number } | null
 }): StyleGenerationView {
   const { inputs } = input
-  const latest = latestByLetter(input.variations)
   const variations = STYLE_LETTERS.flatMap((letter) => {
-    const row = latest.get(letter)
-    if (!row) return []
+    const own = input.variations.filter((item) => item.letter === letter)
+    const current = currentVariation(input.variations, letter)
+    if (!current) return []
+    const latestVersion = Math.max(...own.map((item) => item.version))
+    const shown = input.show?.letter === letter ? own.find((item) => item.version === input.show!.version) : undefined
+    const row = shown ?? current
     const paint = stylePaintStateSchema.safeParse(row.paint_state)
     const state = paint.success ? paint.data : null
     const palette = row.spec?.palette
@@ -310,8 +413,16 @@ export function styleGenerationView(input: {
       chargeStatus: row.charge_status,
       adoptedReferenceSetId: row.adopted_reference_set_id,
       error: state?.status === 'failed' ? (state.error ?? null) : null,
+      currentVersion: current.version,
+      refineQuote: { usageCents: input.refineHoldCents ?? 0 },
+      versions: [...own].sort((a, b) => a.version - b.version).map((item) => versionView(item, latestVersion, current.version)),
     }
     return [view]
+  })
+  // A version from notes paints behind the current one: the screen keeps polling while it does.
+  const painting = STYLE_LETTERS.map((letter) => {
+    const newest = input.variations.filter((item) => item.letter === letter).sort((a, b) => b.version - a.version)[0]
+    return { status: paintOf(newest)?.status ?? ('ready' as StyleSetStatus) }
   })
   return {
     id: input.id,
@@ -341,7 +452,7 @@ export function styleGenerationView(input: {
     story: inputs.story ? { title: inputs.story.title, contentOutputId: inputs.story.contentOutputId } : null,
     reading: inputs.reading,
     quote: inputs.quote,
-    eta: styleGenerationEta(inputs.stage, variations),
+    eta: styleGenerationEta(inputs.stage, [...variations, ...painting]),
     variations,
   }
 }

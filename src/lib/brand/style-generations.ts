@@ -15,6 +15,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { z } from 'zod'
 
 import { isUuid } from '@/lib/brand/reference-sets'
+import { styleRefineNoteSchema } from '@/lib/brand/style-generation-contract'
 import { carouselNormalizedBoxSchema } from '@/lib/content/carousel-normalized-box'
 import { INSTAGRAM_CAROUSEL_SAFE_ZONE_VERSION } from '@/lib/content/carousel-safe-areas'
 
@@ -68,6 +69,15 @@ export const brandStyleSpecSchema = z.object({
     bodyCatalogId: z.string().uuid(),
   }),
   mood: z.string().trim().min(1).max(80),
+  /**
+   * ENG-1545 — a version made from pinned notes: the version it starts from and the notes. Frozen
+   * with the rest of the plan, so a retry of this version paints the same notes.
+   */
+  refine: z.object({
+    fromVersion: z.number().int().min(1),
+    notes: z.array(styleRefineNoteSchema).min(1).max(10),
+    runOnA47: z.boolean().optional(),
+  }).optional(),
 }).superRefine((spec, ctx) => {
   const covers = spec.roles.filter((role) => role.role === 'cover')
   const ends = spec.roles.filter((role) => role.role === 'end')
@@ -291,7 +301,8 @@ export async function insertStyleVariation(
     .insert({ generation_id: generationId, ...columns })
     .select('id')
     .single()
-  if (error || !data) throw new Error(`style variations: could not store the option: ${error?.message ?? 'no row'}`)
+  // The code travels with it: a 23505 is a second click on the same version, not a failure.
+  if (error || !data) throw Object.assign(new Error(`style variations: could not store the option: ${error?.message ?? 'no row'}`), { code: error?.code })
   return data as { id: string }
 }
 
