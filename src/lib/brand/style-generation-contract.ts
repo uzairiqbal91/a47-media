@@ -87,6 +87,8 @@ export const restoreStyleVariationBodySchema = z.object({
 export const adoptStyleVariationBodySchema = z.object({
   name: z.string().trim().min(1).max(120),
   useNow: z.boolean().optional(),
+  /** ENG-1549 — its carousels open with a matching video cover. */
+  videoCover: z.boolean().optional(),
 })
 
 const boxSchema = z.object({

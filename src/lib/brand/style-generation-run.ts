@@ -1340,6 +1340,7 @@ export async function adoptVariation(
   letter: StyleLetter,
   name: string,
   useNow: boolean,
+  videoCover = false,
 ): Promise<{ referenceSetId: string }> {
   const round = await loadRound(service, job)
   if (!(await authorised(service, round, job))) throw new StyleRoundRefusal('Only the A47 team can generate style sets.', 403)
@@ -1363,7 +1364,7 @@ export async function adoptVariation(
   })
   const { error } = await service
     .from('brand_kit_reference_sets')
-    .update({ generated_variation_id: variation.id })
+    .update({ generated_variation_id: variation.id, ...(videoCover ? { video_cover: true } : {}) })
     .eq('id', set.id)
     .eq('client_workspace_id', round.workspaceId)
   if (error) throw new Error(`style generations: could not link the saved set: ${error.message}`)

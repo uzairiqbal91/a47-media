@@ -39,6 +39,11 @@ export interface StyleSetGalleryItem {
   suggestedTags: string[]
   origin: string
   status: string | null
+  /**
+   * ENG-1549 — carousels painted in this set open with a matching video cover. Null when the set
+   * cannot have one (a video look, or a set the generator did not make).
+   */
+  videoCover: boolean | null
 }
 
 export interface StyleSetGallery {
@@ -64,6 +69,7 @@ export function galleryItemFromSet(set: BrandStyleSetSummary): StyleSetGalleryIt
     suggestedTags: suggestStyleSetTags({ name: set.name, mood: moodOf(set.styleProfile) }),
     origin: set.origin,
     status: set.status,
+    videoCover: null,
   }
 }
 
@@ -121,15 +127,60 @@ export async function listStyleSetGallery(
   client: SupabaseClient,
   workspaceId: string,
 ): Promise<StyleSetGallery> {
-  const [sets, chosenId] = await Promise.all([
+  const [sets, chosenId, covers] = await Promise.all([
     listBrandStyleSets(client, workspaceId),
     brandChosenSetId(client, workspaceId),
+    videoCoverSwitches(client, workspaceId),
   ])
   return {
     // One default per kind: the chosen style for image carousels, each format's look for video.
-    sets: withChosenCarouselDefault(sets, chosenId).map(galleryItemFromSet),
+    sets: withChosenCarouselDefault(sets, chosenId).map((set) => ({
+      ...galleryItemFromSet(set),
+      videoCover: set.medium === 'carousel' ? (covers.get(set.id) ?? null) : null,
+    })),
     fixedTags: STYLE_SET_TOPIC_TAGS,
   }
+}
+
+/** ENG-1549 — each generated carousel set's video-cover switch. A failed read shows no switches. */
+async function videoCoverSwitches(client: SupabaseClient, workspaceId: string): Promise<Map<string, boolean>> {
+  if (!isUuid(workspaceId)) return new Map()
+  try {
+    const { data, error } = await client
+      .from('brand_kit_reference_sets')
+      .select('id, video_cover, generated_variation_id')
+      .eq('client_workspace_id', workspaceId)
+      .not('generated_variation_id', 'is', null)
+    if (error) throw new Error(error.message)
+    return new Map(((data ?? []) as Array<{ id: string; video_cover?: boolean }>).map((row) => [row.id, row.video_cover === true]))
+  } catch (error) {
+    // The gallery still loads: the switches simply do not show.
+    console.warn('[style-sets] could not read the video-cover switches:', error instanceof Error ? error.message : error)
+    return new Map()
+  }
+}
+
+/** ENG-1549 — turn a generated carousel set's matching video cover on or off. */
+export async function setStyleSetVideoCover(
+  client: SupabaseClient,
+  workspaceId: string,
+  setId: string,
+  on: boolean,
+): Promise<{ id: string; videoCover: boolean }> {
+  const set = await locateSet(client, workspaceId, setId)
+  if (!set) throw new StyleSetTagError('Style set not found', 404)
+  if (set.medium !== 'carousel') throw new StyleSetTagError('A video cover is for a carousel set.', 400)
+  const { data, error } = await client
+    .from('brand_kit_reference_sets')
+    .update({ video_cover: on, updated_at: new Date().toISOString() })
+    .eq('id', setId)
+    .eq('client_workspace_id', workspaceId)
+    .not('generated_variation_id', 'is', null)
+    .select('id')
+    .maybeSingle()
+  if (error) throw new Error(`style sets: could not save the video cover: ${error.message}`)
+  if (!data) throw new StyleSetTagError('Only a set the generator made can have a matching video cover.', 409)
+  return { id: setId, videoCover: on }
 }
 
 async function locateSet(
