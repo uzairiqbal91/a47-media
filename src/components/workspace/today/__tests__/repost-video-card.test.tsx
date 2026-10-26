@@ -131,6 +131,16 @@ describe('the finished video on the card (ENG-1039)', () => {
     expect(screen.queryByRole('button', { name: 'Use a different video' })).toBeNull()
   })
 
+  it('ENG-1698 — the generic reason is not repeated ("could not be made: The video could not be made.")', async () => {
+    serveWith({ ...READY_REEL, status: 'failed', videoUrl: null, error: 'The video could not be made.' })
+    const first = render(<TodayCard workspaceId={WORKSPACE_ID} date={null} />)
+    expect((await screen.findByTestId('video-not-made')).textContent).toMatch(/^This video could not be made\. It will not post\./)
+    first.unmount()
+    serveWith({ ...READY_REEL, status: 'failed', videoUrl: null, error: 'The video timed out after 133 s and was stopped.' })
+    render(<TodayCard workspaceId={WORKSPACE_ID} date={null} />)
+    expect((await screen.findByTestId('video-not-made')).textContent).toMatch(/could not be made: The video timed out after 133 s and was stopped\. It will not post\./)
+  })
+
   it('ENG-1148 — a FAILED video offers "Use a different video", with the upload, and sends a swap', async () => {
     const writes: { url: string; body: unknown }[] = []
     serveWith({ ...READY_REEL, status: 'failed', videoUrl: null, error: 'The video could not be downloaded because our Instagram reader has used up its monthly budget.' }, {}, writes)

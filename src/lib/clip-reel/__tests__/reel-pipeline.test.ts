@@ -1299,20 +1299,22 @@ describe('prepareReel', () => {
     expect(composes.map((row) => row.external_id)).toEqual([expect.stringMatching(/:reel-compose:\d+:\d+$/), expect.stringMatching(/:reel-compose:\d+:\d+:retry$/)])
   })
 
-  it('a long reel gets 4 s of render a second (a 60 s chat reel timed out at 120 s, 10 Oct; ENG-1463: full HD at ~3 s), never past the slot', () => {
+  it('a long reel gets 6 s of render a second (a 60 s chat reel timed out at 120 s, 10 Oct; ENG-1698: wide full HD at ~4.6 s on production), never past the slot', () => {
     expect(renderLimitMs(20, 270_000)).toBe(120_000)
-    // ENG-1463 — 4 s a second (a full-HD clip renders at ~3 s): 240 s for a 60 s reel, inside the slot.
-    expect(renderLimitMs(60, 420_000)).toBe(240_000)
+    // ENG-1698 — 360 s for a 60 s reel in a slot of its own, inside the slot.
+    expect(renderLimitMs(60, 420_000)).toBe(360_000)
     expect(renderLimitMs(60, 270_000)).toBe(230_000)
     expect(renderLimitMs(60, 150_000)).toBe(110_000)
+    // ENG-1698 — production, 26 Oct: a 33.25 s reel from a 1920×1080 clip was given 133 s and timed out twice.
+    expect(renderLimitMs(33.25, 420_000)).toBe(199_500)
   })
 
-  it('ENG-1154 — each render gets an ffmpeg limit that fits the slot, never more than 120 s', async () => {
+  it('ENG-1154 — each render gets an ffmpeg limit that fits the slot, never more than its reel is given (ENG-1698: 144 s for 24 s)', async () => {
     mocks.acquire.mockResolvedValue(okAcquire)
     await prepareReel(service().svc, 'reel-1')
     const limit = (mocks.render.mock.calls[0] as unknown as [{ timeoutMs: number }])[0].timeoutMs
     expect(limit).toBeGreaterThan(30_000)
-    expect(limit).toBeLessThanOrEqual(120_000)
+    expect(limit).toBeLessThanOrEqual(144_000)
   })
 
   it('ENG-1154 — a render that fails still records the compute it used, and is not retried unless it timed out', async () => {
@@ -1351,7 +1353,8 @@ describe('prepareReel', () => {
 
   it('ENG-1460 — a morning reel whose render the slot cut short is queued again in a slot of its own: charge given back, costs kept, the clip it kept deleted (prod, 20 Oct: A47 News lost its reel to a 63 s render)', async () => {
     const out = await prepareReel(service().svc, 'reel-1', new Date(), squeezed())
-    expect(out).toEqual({ status: 'requeued', reelId: 'reel-1', reason: 'The video could not be made.' })
+    // ENG-1698 — the render's own reason, not "could not be made".
+    expect(out).toEqual({ status: 'requeued', reelId: 'reel-1', reason: 'The video timed out after 63 s and was stopped.' })
     expect(chatMocks.refund).toHaveBeenCalledWith(expect.anything(), { id: 'reel-1', chat_charge: expect.objectContaining({ usageRef: 'dd:x' }) }, 'requeued', 'Morning video reel')
     // The download it kept itself (o/src.mp4) is no one's: the next attempt keeps its own.
     expect(mocks.del).toHaveBeenCalledWith('o/src.mp4', 'supabase', expect.anything())
@@ -1410,7 +1413,7 @@ describe('prepareReel', () => {
     const firstCosts = [{ provider: 'openrouter', external_id: 'gen-first', cost_usd: 0.006, recorded: true }]
     mocks.claim.mockResolvedValueOnce({ ...REEL, attempts: 2, cost_refs: firstCosts })
     const out = await prepareReel(service().svc, 'reel-1', new Date(), squeezed())
-    expect(out).toMatchObject({ status: 'failed', reason: 'The video could not be made.' })
+    expect(out).toMatchObject({ status: 'failed', reason: 'The video timed out after 63 s and was stopped.' })
     expect(usage.charge).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ dedupeKey: 'reel:reel-1:2' }))
     const last = (mocks.update.mock.calls.at(-1) as unknown[])[2] as { status: string; cost_refs: Array<{ external_id: string | null }> }
     expect(last.status).toBe('failed')
@@ -1434,12 +1437,17 @@ describe('prepareReel', () => {
     expect(renderNeedsMs(60)).toBe(220_000)
     expect(renderNeedsMs(10)).toBe(75_000)
     expect(renderSqueezed(60, 214_000)).toBe(true)
-    expect(renderSqueezed(60, 280_000)).toBe(false)
+    // ENG-1698 — a 60 s reel is given 360 s; a 280 s slot leaves it 240 s, so it is squeezed (made again in a slot of its own).
+    expect(renderSqueezed(60, 280_000)).toBe(true)
+    expect(renderSqueezed(60, 420_000)).toBe(false)
+    // ENG-1698 review — in a slot of its own after a ~100 s watch (280 s left for the render), a 60 s reel is not
+    // squeezed: a fresh slot could give it no more, so a timeout there fails instead of spending a second slot.
+    expect(renderSqueezed(60, 320_000)).toBe(false)
     expect(renderSqueezed(24, 280_000)).toBe(false)
     expect(renderSqueezed(24, 103_000)).toBe(true)
   })
 
-  it('ENG-1463 — a reel in a slot of its own gets 420 s: after a 100 s download and watch, a 60 s reel from a full-HD clip still gets its whole 240 s render (staging, 20 Oct: 50.8 s took ~150 s; a 280 s slot did not fit)', async () => {
+  it('ENG-1463 — a reel in a slot of its own gets 420 s: after a 100 s download and watch, a 60 s reel from a full-HD clip still gets the rest of the slot, ~280 s (ENG-1698: wide full HD at ~4.6 s a second needs ~276 s)', async () => {
     const realNow = Date.now.bind(Date)
     let spent = 0
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + spent)
@@ -1453,7 +1461,9 @@ describe('prepareReel', () => {
         return { ...okWatch, window: { startSeconds: 0, endSeconds: 60, reason: 'r', trimChecked: true, adjustments: [] } }
       })
       expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
-      expect((mocks.render.mock.calls[0] as unknown as [{ timeoutMs: number }])[0].timeoutMs).toBe(240_000)
+      const limit = (mocks.render.mock.calls[0] as unknown as [{ timeoutMs: number }])[0].timeoutMs
+      expect(limit).toBeGreaterThan(276_000)
+      expect(limit).toBeLessThanOrEqual(280_000)
     } finally {
       clock.mockRestore()
     }

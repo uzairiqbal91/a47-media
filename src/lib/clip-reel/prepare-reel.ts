@@ -129,14 +129,23 @@ const RENDER_NEEDS_MS = 35_000 + AFTER_RENDER_MS
  * A render's ffmpeg limit grows with the reel, still inside the slot: a 60 s chat reel timed out at
  * 120 s (10 Oct). ENG-1463 — a full-HD clip renders at ~3 s per second of reel (staging, 20 Oct: 50.8 s
  * in ~150 s, and 161 s timed out once), so a long reel gets 4 s a second.
+ * ENG-1698 — production renders slower: a wide full-HD clip took 118 s for a 25.8 s reel (22 Oct,
+ * ~4.6 s a second), and a 33 s reel from one ran out of its 133 s twice (26 Oct). 6 s a second.
  */
-const RENDER_MS_PER_REEL_SECOND = 4_000
+const RENDER_MS_PER_REEL_SECOND = 6_000
 export function renderLimitMs(reelSeconds: number, timeLeftMs: number): number {
   return Math.min(Math.max(FFMPEG_TIMEOUT_MS, Math.ceil(reelSeconds * RENDER_MS_PER_REEL_SECOND)), timeLeftMs - AFTER_RENDER_MS)
 }
-/** ENG-1460 — the slot, not the reel, set this render's limit: it was cut below what the reel is given. PURE. */
+/**
+ * ENG-1698 review — the most a slot of its own can give a render: its budget less a download and
+ * watch (~100 s, 10 s spare) and the cover and store. A long reel's full limit (360 s for 60 s) is
+ * more than that, so being made again in a fresh slot would only cut it short the same way.
+ */
+const OWN_SLOT_RENDER_MS = OWN_SLOT_BUDGET_MS - 110_000 - AFTER_RENDER_MS
+/** ENG-1460 — the slot, not the reel, set this render's limit: it was cut below what the reel is given, and a slot of its own would give it more. PURE. */
 export function renderSqueezed(reelSeconds: number, timeLeftMs: number): boolean {
-  return renderLimitMs(reelSeconds, timeLeftMs) < Math.max(FFMPEG_TIMEOUT_MS, Math.ceil(reelSeconds * RENDER_MS_PER_REEL_SECOND))
+  const full = Math.max(FFMPEG_TIMEOUT_MS, Math.ceil(reelSeconds * RENDER_MS_PER_REEL_SECOND))
+  return renderLimitMs(reelSeconds, timeLeftMs) < Math.min(full, OWN_SLOT_RENDER_MS)
 }
 /** ENG-1460 / ENG-1463 — the pace a full-HD clip renders at (~3 s a second of reel); `RENDER_MS_PER_REEL_SECOND` is the limit's. */
 const RENDER_PACE_MS_PER_REEL_SECOND = 3_000
@@ -1483,8 +1492,10 @@ async function prepareReelInScope(
     console.error('[prepare-reel] failed', { reelId: reel.id, owner: ownerUserId, error: error instanceof Error ? error.message : String(error) })
     // ENG-1460 — a render stopped by its limit when the slot had cut that limit short is out of time,
     // not broken. One that timed out with all the time a reel is given would only fail again.
-    if (!edit && renderWasSqueezed && isRenderTimeout(error)) return outOfTime('The video could not be made.')
-    return finish('failed', edit ? 'The change could not be made. The previous video is kept.' : 'The video could not be made.')
+    // ENG-1698 — a timed-out render says so ("timed out after 133 s"), not just "could not be made".
+    const why = isRenderTimeout(error) ? (error as Error).message : 'The video could not be made.'
+    if (!edit && renderWasSqueezed && isRenderTimeout(error)) return outOfTime(why)
+    return finish('failed', edit ? 'The change could not be made. The previous video is kept.' : why)
   } finally {
     if (workDir) await rm(workDir, { recursive: true, force: true }).catch(() => undefined)
   }
