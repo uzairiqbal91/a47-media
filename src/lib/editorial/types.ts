@@ -1173,6 +1173,11 @@ export const itemMaterialSchema = z
         candidate_id: z.string().max(100).optional(),
       })
       .optional(),
+    /**
+     * ENG-1699 — the most slides this carousel may be made with: set by the morning hunt when a
+     * same-story clip is kept to open it (Instagram takes 10 items, so the video and 9 slides).
+     */
+    max_slides: z.number().int().min(1).max(10).optional(),
   })
   .loose()
 export type ItemMaterial = z.infer<typeof itemMaterialSchema>

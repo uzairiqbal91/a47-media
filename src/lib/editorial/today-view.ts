@@ -6,6 +6,7 @@ import { BUILT_IN_NAMES } from '@/lib/clip-reel/reel-style-store'
 import { VIDEO_PRESET_NAMES, presetIdOf } from '@/lib/clip-reel/video-kit-presets'
 import { signAiVideoUrls, signedOr } from '@/lib/storage/sign-ai-video-urls'
 import { WATCHED_CLIP_STATUSES, clipPickProblem } from '@/lib/clip-reel/candidate-store'
+import { VIDEO_CAROUSEL_MAX_SLIDES } from '@/lib/clip-reel/video-carousel-source'
 import type {
   DailyPlanEventRow,
   DailyPlanItemRow,
@@ -172,18 +173,36 @@ async function loadTodayVideoHunt(client: SupabaseClient, planId: string, items:
 /**
  * ENG-1666 — a reel story's video carousel offer is left off once the story's own reel is out (or
  * going out) on Instagram: it could never take the slot. A failed read leaves those offers off too.
- * A carousel story's offer (no `slides`) is untouched.
+ * ENG-1699 — a carousel story's offer (no `slides`) is left off once its carousel was made with more
+ * slides than a video carousel can hold: it could never be taken. A failed read keeps it (accepting
+ * checks again).
  */
 export async function offersStillOpen<T extends { item_id: string; slides?: number }>(client: SupabaseClient, offers: T[], items: ReadonlyArray<{ id: string; content_output_id: string | null }>): Promise<T[]> {
-  const reelPieceOf = new Map(items.map((item) => [item.id, item.content_output_id]))
-  const pieces = offers.flatMap((offer) => (typeof offer.slides === 'number' ? [reelPieceOf.get(offer.item_id)] : [])).filter((id): id is string => typeof id === 'string')
-  if (pieces.length === 0) return offers
-  const out = await piecesOutOnInstagram(client, pieces)
+  const pieceOf = new Map(items.map((item) => [item.id, item.content_output_id]))
+  const piecesOf = (reel: boolean) => offers
+    .flatMap((offer) => ((typeof offer.slides === 'number') === reel ? [pieceOf.get(offer.item_id)] : []))
+    .filter((id): id is string => typeof id === 'string')
+  const reelPieces = piecesOf(true)
+  const carouselPieces = piecesOf(false)
+  if (reelPieces.length === 0 && carouselPieces.length === 0) return offers
+  const [out, full] = await Promise.all([
+    reelPieces.length > 0 ? piecesOutOnInstagram(client, reelPieces) : Promise.resolve(new Set<string>()),
+    carouselPieces.length > 0 ? carouselsTooFullForVideo(client, carouselPieces) : Promise.resolve(new Set<string>()),
+  ])
   return offers.filter((offer) => {
-    if (typeof offer.slides !== 'number') return true
-    const piece = reelPieceOf.get(offer.item_id)
+    const piece = pieceOf.get(offer.item_id)
+    if (typeof offer.slides !== 'number') return !piece || !full.has(piece)
     return !piece || (out !== null && !out.has(piece))
   })
+}
+
+/** ENG-1699 — the made carousels with more slides than a video carousel can hold. A failed read: none. */
+async function carouselsTooFullForVideo(client: SupabaseClient, pieceIds: string[]): Promise<Set<string>> {
+  const { data, error } = await client.from('content_outputs').select('id, generated_image_urls').in('id', pieceIds)
+  if (error || !Array.isArray(data)) return new Set()
+  return new Set((data as Array<{ id: string; generated_image_urls: unknown }>)
+    .filter((row) => Array.isArray(row.generated_image_urls) && row.generated_image_urls.length > VIDEO_CAROUSEL_MAX_SLIDES)
+    .map((row) => row.id))
 }
 
 /** ENG-1039 — what the card shows and lets a person do with one morning video. */

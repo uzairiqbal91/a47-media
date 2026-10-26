@@ -11,6 +11,12 @@ import type { SupabaseClient } from '@supabase/supabase-js'
  */
 export const CAN_TAKE_VIDEO: readonly string[] = ['approved', 'published', 'pending_review', 'draft']
 
+/**
+ * Instagram takes at most 10 items: the video and up to 9 slides. Here, not in the maker, so the
+ * morning hunt and the Today card can read it without loading the renderer (ENG-1699).
+ */
+export const VIDEO_CAROUSEL_MAX_SLIDES = 9
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /** The carousel a video carousel was made from (`content.video_carousel_of`), else null. PURE. */

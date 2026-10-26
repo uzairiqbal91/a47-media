@@ -34,7 +34,7 @@ import { pickCoverFrame } from './reel-cover'
 import type { KeepClearBand, OwnLogoCorner } from './brand-reel-layout'
 import { getCandidate } from './candidate-store'
 import { cropClip, planPatches, shiftBands, withoutPatched, type ClutterPatch } from './clean-copy'
-import { CAN_TAKE_VIDEO } from './video-carousel-source'
+import { CAN_TAKE_VIDEO, VIDEO_CAROUSEL_MAX_SLIDES } from './video-carousel-source'
 import { loadReelBranding } from './reel-brand'
 import { plannerTemplateFor } from './reel-style-recipe'
 import { resolveReelStyle } from './reel-style-store'
@@ -54,8 +54,6 @@ import { resolveVideoKit } from './video-kit-store'
 
 const execFileAsync = promisify(execFile)
 
-/** Instagram takes at most 10 items: the video and up to 9 slides. */
-export const VIDEO_CAROUSEL_MAX_SLIDES = 9
 /** Instagram's limit for one video slide of a carousel. */
 const CAROUSEL_SLIDE_MAX_SECONDS = 60
 const CROP_TIMEOUT_MS = 120_000

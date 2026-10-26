@@ -504,3 +504,40 @@ describe('ENG-1627 — the hunt\'s own AI calls carry its client and the morning
     expect(seen).toMatchObject({ workspaceId: (m.hunt as { client_workspace_id: string }).client_workspace_id, runId: 'routine-run-1', publisherId: 'owner-1' })
   })
 })
+
+describe('ENG-1699 — a carousel kept for a same-story clip leaves room for it', () => {
+  const carItem = (extra: Record<string, unknown> = {}) => ({
+    id: 'car-item', plan_id: 'plan-1', kind: 'pick', headline: 'Carousel story', format: 'carousel', execution_status: 'pending',
+    slide_count: 10, material: { footage: { status: 'none' } }, content_output_id: null, updated_at: '2026-10-09T04:00:00.000Z', ...extra,
+  })
+
+  it('the hunt lowers a planned 10-slide carousel to 9 and caps what the maker builds, keeping its other material', async () => {
+    const { FakeSupabase, fakeClient } = await import('./fake-supabase')
+    const db = new FakeSupabase({ daily_plan_items: [carItem()] })
+    m.candidates = [candidate('a', 'fit'), candidate('b', 'fit')]
+    const callModel = answer(JSON.stringify({ picks: [{ id: 'c2', headline: 'Rain', bucket: 'daily_brief', reason: 'r' }], pairs: [{ id: 'c1', piece: 'p1' }], passed: [] }))
+    expect(await advanceVideoHunt(fakeClient(db), 'plan-1', NOW, { callModel: callModel as never })).toBe('done')
+    const outcome = (m.updateHunt.mock.calls.at(-1) as unknown[])[2] as { outcome: { video_carousel_offers?: Array<{ item_id: string }> } }
+    expect(outcome.outcome.video_carousel_offers?.map((o) => o.item_id)).toEqual(['car-item'])
+    expect(db.row('daily_plan_items', 'car-item')).toMatchObject({ slide_count: 9, material: { footage: { status: 'none' }, max_slides: 9 } })
+  })
+
+  it('a carousel planned at 9 or fewer keeps its count and still gets the cap', async () => {
+    const { FakeSupabase, fakeClient } = await import('./fake-supabase')
+    const { leaveRoomForClip } = await import('../video-hunt')
+    const db = new FakeSupabase({ daily_plan_items: [carItem({ slide_count: 6 })] })
+    expect(await leaveRoomForClip(fakeClient(db), 'car-item')).toBe(true)
+    expect(db.row('daily_plan_items', 'car-item')).toMatchObject({ slide_count: 6, material: { max_slides: 9 } })
+  })
+
+  it('a carousel already made, or being made, is left as it is', async () => {
+    const { FakeSupabase, fakeClient } = await import('./fake-supabase')
+    const { leaveRoomForClip } = await import('../video-hunt')
+    for (const extra of [{ content_output_id: 'made-piece', execution_status: 'made' }, { execution_status: 'making' }]) {
+      const db = new FakeSupabase({ daily_plan_items: [carItem(extra)] })
+      expect(await leaveRoomForClip(fakeClient(db), 'car-item')).toBe(false)
+      expect(db.row('daily_plan_items', 'car-item')).toMatchObject({ slide_count: 10, material: { footage: { status: 'none' } } })
+      expect((db.row('daily_plan_items', 'car-item')?.material as Record<string, unknown>).max_slides).toBeUndefined()
+    }
+  })
+})
