@@ -127,8 +127,8 @@ describe('rateBuckets', () => {
 describe('canOpenAbuseWatch', () => {
   const confirmed = '2026-01-01T00:00:00Z'
 
-  it('admits only the six named, confirmed accounts', () => {
-    for (const email of ['ken@a47.ae', 'haris@a47.ae', 'andre@a47.ae', 'andreteow01@gmail.com', 'shiwei@a47.ae', 'uzair@a47.ae']) {
+  it('admits only the five named, confirmed accounts', () => {
+    for (const email of ['ken@a47.ae', 'haris@a47.ae', 'andre@a47.ae', 'andreteow01@gmail.com', 'uzair@a47.ae']) {
       expect(canOpenAbuseWatch({ email, email_confirmed_at: confirmed })).toBe(true)
     }
     expect(canOpenAbuseWatch({ email: ' Ken@A47.ae ', email_confirmed_at: confirmed })).toBe(true)

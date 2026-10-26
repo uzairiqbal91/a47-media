@@ -7,7 +7,6 @@ export const ABUSE_WATCH_REVIEWER_EMAILS = [
   'haris@a47.ae',
   'andre@a47.ae',
   'andreteow01@gmail.com',
-  'shiwei@a47.ae',
   'uzair@a47.ae',
 ] as const
 
