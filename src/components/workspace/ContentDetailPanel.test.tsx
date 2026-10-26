@@ -1571,8 +1571,12 @@ describe('ContentDetailPanel style switch (ENG-1561)', () => {
     render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
     await vi.waitFor(() => expect(screen.getAllByText('Caption').length).toBeGreaterThan(0))
     expect(detailReads).toBe(1)
+    const shown = (needle: string) => Array.from(document.querySelectorAll('img')).some((img) => img.src.includes(needle))
+    expect(shown('new-1.png')).toBe(false)
     await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
     expect(detailReads).toBe(2)
+    // The painted version was selected: its slides replace the ones the piece opened with.
+    expect(shown('new-1.png')).toBe(true)
     await act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
     expect(detailReads).toBe(2)
   })

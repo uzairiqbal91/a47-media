@@ -68,7 +68,9 @@ interface StyleChoiceScreen {
 }
 
 const AUTO_SOURCES = new Set(['match', 'tie', 'default', 'auto'])
-const CHIP = 'h-8 gap-1.5 rounded-full border px-3 py-0 type-label-sm [&_svg]:size-3.5'
+// A set name can be long ("COPY of A47 social posts · Design 2 …"): the chip stays inside the block
+// and the name is cut with an ellipsis; the full name is its title.
+const CHIP = 'h-8 min-w-0 max-w-full gap-1.5 rounded-full border px-3 py-0 type-label-sm [&_svg]:size-3.5 [&_svg]:shrink-0'
 
 export function PieceStyleBlock({
   workspaceId,
@@ -200,19 +202,19 @@ export function PieceStyleBlock({
 
   const chipLabel = (
     <>
-      <span className="text-muted-foreground">{painting ? 'Repainting in' : 'Using'}</span>
-      <span className="font-semibold">{painting ? paintingName : choice.name}</span>
+      <span className="shrink-0 text-muted-foreground">{painting ? 'Repainting in' : 'Using'}</span>
+      <span className="min-w-0 truncate font-semibold">{painting ? paintingName : choice.name}</span>
     </>
   )
 
   return (
     <div className="flex flex-col gap-2 rounded-lg border border-border bg-muted/40 px-4 py-3.5" data-testid="piece-style">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
         <span className="type-label-sm text-muted-foreground">Style</span>
         {canSwitch && !painting ? (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button type="button" variant="ghost" className={cn(CHIP, 'border-foreground bg-card text-foreground hover:bg-card hover:text-foreground')} data-testid="piece-style-trigger">
+              <Button type="button" variant="ghost" className={cn(CHIP, 'border-foreground bg-card text-foreground hover:bg-card hover:text-foreground')} data-testid="piece-style-trigger" title={choice.name}>
                 {chipLabel}
                 <ChevronDown aria-hidden="true" />
               </Button>
@@ -273,7 +275,7 @@ export function PieceStyleBlock({
             </DropdownMenuContent>
           </DropdownMenu>
         ) : (
-          <span className={cn('inline-flex items-center', CHIP, 'border-border bg-card text-foreground')} data-testid="piece-style-chip">
+          <span className={cn('inline-flex items-center', CHIP, 'border-border bg-card text-foreground')} data-testid="piece-style-chip" title={painting ? paintingName : choice.name}>
             {painting && <Loader2 className="animate-spin" aria-hidden="true" />}
             {chipLabel}
           </span>

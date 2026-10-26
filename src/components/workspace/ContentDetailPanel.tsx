@@ -1674,14 +1674,18 @@ function CarouselDetail({
   }
   const [selectingVariant, setSelectingVariant] = useState<string | null>(null)
 
+  // ENG-1561 — a refetched piece whose selected version changed (a style switch painted and was
+  // selected, read by the panel's poll) shows that version, not the slides it opened with.
+  const selectedVariantId = renderVariants.find((variant) => variant.isSelected)?.id ?? null
   useEffect(() => {
     setItems(initial)
     setQa(qaSnapshot)
     setVariants(renderVariants)
     // `contentId` resets after a different piece opens. `previewVariantId` resets when
-    // "Open this version" switches the saved render. `initial` is derived each render.
+    // "Open this version" switches the saved render, `selectedVariantId` when the server selected
+    // another one. `initial` is derived each render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [contentId, previewVariantId])
+  }, [contentId, previewVariantId, selectedVariantId])
 
   // ENG-588 — a refetched piece (the hourly link refresh) re-signs the same pictures: the local
   // copies above take the renewed link for each picture, or the slides, lightbox and versions on
