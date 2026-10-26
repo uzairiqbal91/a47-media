@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { failedSetLine, isChargeUnderReview, isRoundWorking, isStyleSetGeneratorEnabled, slideWordWarning, styleRoundEtaLabel, styleRoundUsageLabel, styleRoundsLeftLabel, styleSetGeneratorHref, styleSetProviderKind } from '../style-set-generator'
+import { failedSetLine, isChargeUnderReview, isRoundWorking, isStyleSetGeneratorEnabled, slideLogoWarning, slideWordWarning, styleRoundEtaLabel, styleRoundUsageLabel, styleRoundsLeftLabel, styleSetGeneratorHref, styleSetProviderKind } from '../style-set-generator'
 
 describe('style set generator flag and copy', () => {
   it('is on in development and off elsewhere unless set', () => {
@@ -54,5 +54,7 @@ describe('round and set states the screens read', () => {
     expect(slideWordWarning({ checks: null })).toBeNull()
     expect(slideWordWarning({ checks: { words: 'flagged', unplanned: ['rest of world'] } })).toBe('Words we didn’t plan: rest of world')
     expect(slideWordWarning({ checks: { words: 'flagged', unplanned: [] } })).toMatch(/spelling/)
+    expect(slideLogoWarning({ checks: { words: 'pass', unplanned: [], logoArea: 'flagged' } })).toMatch(/logo box/)
+    expect(slideLogoWarning({ checks: { words: 'pass', unplanned: [], logoArea: 'pass' } })).toBeNull()
   })
 })

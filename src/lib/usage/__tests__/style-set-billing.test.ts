@@ -149,6 +149,15 @@ describe('ENG-1541 cap', () => {
     await expect(begin(db, { generationId: 'second-click', variationId: 'second-A' })).resolves.toMatchObject({ ok: false, outcome: 'cap' })
   })
 
+  it('lets a round started last week finish after the reset, even when this week is full', async () => {
+    const db = ready(3)
+    const lastWeek = new Date(Date.parse(styleRoundWindow(PERIOD, NOW).windowStart) - 60_000).toISOString()
+    const row = db.rows('brand_style_generations').find((round) => round.id === ROUND)
+    expect(row).toBeTruthy()
+    row!.created_at = lastWeek
+    await expect(begin(db)).resolves.toMatchObject({ ok: true })
+  })
+
   it('stops with an error when the usage week cannot be read, instead of guessing a week', async () => {
     const db = ready(0)
     startRound(db)

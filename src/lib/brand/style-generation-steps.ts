@@ -36,7 +36,14 @@ export async function paintSetStep(job: StyleGenerationJob & { letter: StyleLett
   'use step'
   await paintOneVariation(await createServiceClient(), job, job.letter)
 }
-paintSetStep.maxRetries = 0
+/**
+ * Step routes run for 800 s; Workflow DevKit copies only `maxRetries` from a step, so a longer
+ * window cannot be asked for here. `paintOneVariation` starts a paint only when its full window
+ * is left and otherwise throws, and a re-run skips the slides already stored and keeps their cost.
+ * Even when every paint takes its whole window an attempt stores two slides, so three attempts
+ * cover a four-slide set; only slow repaints on most slides can still run out (the set is then unknown).
+ */
+paintSetStep.maxRetries = 2
 
 export async function finishRoundStep(job: StyleGenerationJob) {
   'use step'

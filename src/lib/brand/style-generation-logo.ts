@@ -125,3 +125,82 @@ export async function layLogoOnPaintedSlide(params: {
   const png = await sharp(canvas).composite([{ input: layer.input, left: layer.left, top: layer.top }]).png().toBuffer()
   return { png, box: layer.stamped.box }
 }
+
+function channelDist(a: readonly [number, number, number], b: readonly [number, number, number]): number {
+  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
+}
+
+/**
+ * The logo file is stamped after painting. A drawn frame or a headline letter in that rectangle
+ * sits under or beside the real mark. Flag those marks so Customise can warn.
+ */
+export async function checkLogoArea(png: Buffer, box: CarouselNormalizedBox): Promise<'pass' | 'flagged'> {
+  const { width, height } = carouselPaintSize()
+  const left = Math.max(0, Math.floor(box.x * width))
+  const top = Math.max(0, Math.floor(box.y * height))
+  const w = Math.min(width - left, Math.max(0, Math.ceil(box.width * width)))
+  const h = Math.min(height - top, Math.max(0, Math.ceil(box.height * height)))
+  if (w < 8 || h < 8) return 'pass'
+  const { data, info } = await sharp(png)
+    .extract({ left, top, width: w, height: h })
+    .removeAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true })
+  const channels = info.channels
+  const at = (x: number, y: number): [number, number, number] => {
+    const i = (y * w + x) * channels
+    return [data[i]!, data[i + 1]!, data[i + 2]!]
+  }
+  const inset = 2
+  let interiorSum: [number, number, number] = [0, 0, 0]
+  let interiorN = 0
+  for (let y = inset; y < h - inset; y += 1) {
+    for (let x = inset; x < w - inset; x += 1) {
+      const pixel = at(x, y)
+      interiorSum[0] += pixel[0]
+      interiorSum[1] += pixel[1]
+      interiorSum[2] += pixel[2]
+      interiorN += 1
+    }
+  }
+  if (interiorN === 0) return 'pass'
+  const mean: [number, number, number] = [interiorSum[0] / interiorN, interiorSum[1] / interiorN, interiorSum[2] / interiorN]
+  let edgeDiff = 0
+  let edgeN = 0
+  let interiorDiff = 0
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      const onEdge = x < inset || y < inset || x >= w - inset || y >= h - inset
+      const diff = channelDist(at(x, y), mean)
+      if (onEdge) {
+        edgeDiff += diff
+        edgeN += 1
+      } else {
+        interiorDiff += diff
+      }
+    }
+  }
+  const edgeSpread = edgeN > 0 ? edgeDiff / edgeN : 0
+  const interiorSpread = interiorDiff / interiorN
+  // A thin frame: the ring is a different colour from a calm interior.
+  if (edgeSpread > 36 && edgeSpread > interiorSpread * 1.8) return 'flagged'
+  // A letter or mark: a small patch whose colour is not the field, even if most of the box is calm.
+  const tile = 12
+  for (let y = inset; y + tile <= h - inset; y += tile) {
+    for (let x = inset; x + tile <= w - inset; x += tile) {
+      let sum: [number, number, number] = [0, 0, 0]
+      let n = 0
+      for (let ty = 0; ty < tile; ty += 1) {
+        for (let tx = 0; tx < tile; tx += 1) {
+          const pixel = at(x + tx, y + ty)
+          sum[0] += pixel[0]
+          sum[1] += pixel[1]
+          sum[2] += pixel[2]
+          n += 1
+        }
+      }
+      if (n > 0 && channelDist([sum[0] / n, sum[1] / n, sum[2] / n], mean) > 48) return 'flagged'
+    }
+  }
+  return 'pass'
+}

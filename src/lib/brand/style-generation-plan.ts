@@ -450,13 +450,57 @@ export function slidePaintPrompt(input: {
     input.fonts?.heading ? `Type: headlines in the style of ${input.fonts.heading}${input.fonts.body ? `, other words in the style of ${input.fonts.body}` : ''}.` : '',
     input.greyReference
       ? 'The reference image is greyscale. Its words are replaced by plain bars that show where text sits. Use it for layout only, not for its colours or content. Do not draw bars: put the slide\'s own words where the bars are.'
-      : "In the reference, plain bars show where its words sit and its pictures are blurred. Use it for layout and proportions only. Do not copy its colours, and do not draw bars: put the slide's own words where the bars are.",
-    input.sameSeries ? 'Match the cover you are shown. This slide is the same series: same type, same margins, same colour blocks.' : 'This is the cover.',
+      : "In the reference, plain bars show where its words sit and its pictures are blurred. Use it for layout and proportions only. Do not copy its colours, and do not draw bars: put the slide's own words where the bars are. Where its pictures are blurred, place the story's photo there, sharp and in focus. Never blur a photo.",
+    input.sameSeries
+      ? "Match the cover you are shown. This slide is the same series: same type, same margins, same colour blocks. Keep the story's photo sharp — never copy a blur."
+      : 'This is the cover.',
     notes ? `Layout to keep: ${notes}` : '',
     `The only words on the slide are: "${input.plannedLine}". Paint those words exactly. Paint no other words, labels, captions, or calls to action.`,
     formatInstagramSafeZonePrompt(zone),
-    `The brand logo is added AFTER you paint, inside ${boxPixels(input.logoBox)} of your ${size.width} x ${size.height} canvas. Leave that rectangle empty of text.`,
+    `The brand logo is added AFTER you paint, inside ${boxPixels(input.logoBox)} of your ${size.width} x ${size.height} canvas. Leave that rectangle empty: no text, no box, no frame, no outline, no placeholder, no badge. Do not draw any border there. Keep the background there calm so the logo will read.`,
   ].filter(Boolean).join('\n')
+}
+
+/** A slide already stored from an earlier attempt: skip it so a re-run does not pay the vendor twice. */
+export function slideAlreadyPainted(slide: { ready: boolean; assetId?: string | null }): boolean {
+  return slide.ready === true && Boolean(slide.assetId)
+}
+
+export interface StyleWordCheckResult {
+  words: StyleSlideCheck['words']
+  unplanned: string[]
+  misspelled: string[]
+  missing: string[]
+  repeated: string[]
+}
+
+export function wordCheckNeedsRepaint(check: Pick<StyleWordCheckResult, 'words'>): boolean {
+  return check.words === 'flagged'
+}
+
+/**
+ * The note for the one repaint. It names the kind of fault, never the words: a word written into an
+ * image prompt is a word the painter may paint. The planned line is already in the prompt.
+ */
+export function wordCheckRepaintHint(check: Pick<StyleWordCheckResult, 'unplanned' | 'misspelled' | 'missing' | 'repeated'>): string {
+  const faults = [
+    check.misspelled.length > 0 ? 'misspelled a word' : '',
+    check.missing.length > 0 ? 'left out part of the line' : '',
+    check.unplanned.length > 0 ? 'added words that are not in the line' : '',
+    check.repeated.length > 0 ? 'painted the line twice' : '',
+  ].filter(Boolean)
+  const what = faults.length > 0 ? faults.join(', ') : 'got the words wrong'
+  return `The last paint ${what}. Paint the planned line exactly once, spelled exactly. Invent no words.`
+}
+
+/** Keep the redraw when it is a pass, or when it was read and names fewer faults. */
+export function preferWordCheck(next: StyleWordCheckResult, previous: StyleWordCheckResult): boolean {
+  // An unread redraw has no known faults, not zero faults: keep the flagged original and its warning.
+  if (next.words === 'unread') return false
+  if (next.words === 'pass' && previous.words !== 'pass') return true
+  if (next.words !== 'pass' && previous.words === 'pass') return false
+  const faults = (check: StyleWordCheckResult) => check.missing.length + check.misspelled.length + check.unplanned.length + check.repeated.length
+  return faults(next) < faults(previous)
 }
 
 export function checkPlannedBoxes(boxes: CarouselNormalizedBox[], logo: CarouselNormalizedBox): Pick<StyleSlideCheck, 'safeZone' | 'overlaps'> {

@@ -134,6 +134,8 @@ export const styleSlideCheckSchema = z.object({
   safeZone: z.enum(['pass', 'flagged']),
   overlaps: z.enum(['pass', 'flagged']),
   logo: z.enum(['laid', 'missing']),
+  /** The logo rectangle on the painted slide, before the file is laid. */
+  logoArea: z.enum(['pass', 'flagged']).optional(),
 })
 export type StyleSlideCheck = z.infer<typeof styleSlideCheckSchema>
 
@@ -150,7 +152,13 @@ export const stylePaintStateSchema = z.object({
     ready: z.boolean(),
     assetId: z.string().nullable().optional(),
     checks: styleSlideCheckSchema.nullable().optional(),
+    /** What this slide's own calls cost, kept so a re-run that skips it still settles at cost. */
+    costUsd: z.number().min(0).optional(),
+    /** Every paint for this slide reported a figure. */
+    costComplete: z.boolean().optional(),
   })),
+  /** A slide whose paint started and is not stored yet. Left set by a killed attempt. */
+  pendingSlide: z.number().int().min(0).nullable().optional(),
   error: z.string().nullable().optional(),
 })
 export type StylePaintState = z.infer<typeof stylePaintStateSchema>

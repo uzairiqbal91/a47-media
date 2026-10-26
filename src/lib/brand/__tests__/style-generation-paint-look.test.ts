@@ -63,6 +63,8 @@ describe('the example\'s colours, worn by the brand', () => {
     expect(prompt).toContain('background #2f6bff, text #ffffff')
     expect(prompt).toContain('Bebas Neue')
     expect(prompt).toContain('plain bars')
+    expect(prompt).toContain('Never blur a photo')
+    expect(prompt).toContain('no box, no frame')
   })
 })
 
