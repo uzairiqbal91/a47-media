@@ -29,13 +29,25 @@ export const styleGenerationSourceSchema = z.object({
   { message: 'Choose an example first.' },
 )
 
-export const startStyleGenerationBodySchema = z.object({
+export const startFromExampleBodySchema = z.object({
   kind: z.literal('image_carousel'),
   mode: z.enum(['make_it_mine', 'use_as_is']),
   source: styleGenerationSourceSchema,
   /** Staff only, and only when the client's usage is used up. Passed through to the existing hold. */
   runOnA47: z.boolean().optional(),
 })
+export type StartFromExampleBody = z.infer<typeof startFromExampleBodySchema>
+
+/** ENG-1550 — a round from the trend library: up to five formats, the rest suggested. */
+export const startFromTrendsBodySchema = z.object({
+  kind: z.literal('image_carousel'),
+  mode: z.literal('trends'),
+  source: z.object({ trendFormatIds: z.array(z.string().trim().min(1).max(40)).max(5).optional() }).default({}),
+  runOnA47: z.boolean().optional(),
+})
+export type StartFromTrendsBody = z.infer<typeof startFromTrendsBodySchema>
+
+export const startStyleGenerationBodySchema = z.union([startFromTrendsBodySchema, startFromExampleBodySchema])
 export type StartStyleGenerationBody = z.infer<typeof startStyleGenerationBodySchema>
 
 export const approveStyleReadingBodySchema = z.object({
@@ -96,7 +108,16 @@ export const styleLeaveOutItemSchema = styleReadingItemSchema.extend({
 
 export const styleGenerationInputsSchema = z.object({
   version: z.literal(1),
-  mode: z.literal('make_it_mine'),
+  /** ENG-1550 — `trends`: each set paints a trend-library format in the brand's look; no reading step. */
+  mode: z.enum(['make_it_mine', 'trends']),
+  trends: z.object({
+    /** One format per letter, A–E. */
+    formatIds: z.array(z.string()).length(5),
+    /** The ids the server added (suggested) to make five, for tracking what people pick. */
+    filled: z.array(z.string()),
+    /** Letter → stored wireframe paths (cover, middle, end), drawn when the round starts. */
+    wireframes: z.record(z.string(), z.array(z.string())).optional(),
+  }).optional(),
   kind: z.literal('image_carousel'),
   stage: z.enum(STYLE_STAGES),
   /** Set when the person approves the reading. The painter starts only after this. */
@@ -235,6 +256,10 @@ export interface StyleGenerationVariationView {
   adoptedReferenceSetId: string | null
   /** Why the set did not paint, when it did not. */
   error: string | null
+  /** ENG-1550 — the trend-library format this set paints, on a trends round. */
+  trendFormatId: string | null
+  /** ENG-1550 — the format's topic tags, to pre-fill the Save modal's "Best for". Empty otherwise. */
+  suggestedTags: string[]
   /** ENG-1545 — the version shown and saved. `version` above equals it unless another is opened. */
   currentVersion: number
   /** ENG-1545 — the hold for one more version from notes (settles at its real cost). */
@@ -262,6 +287,8 @@ export interface StyleGenerationView {
   status: 'running' | 'ready' | 'failed'
   stage: StyleStage
   kind: 'image_carousel'
+  /** ENG-1550 — `trends` has no reading step to show. */
+  mode: StyleGenerationInputs['mode']
   /** True once the reading is approved, while the job may still be waking. */
   approved: boolean
   error: string | null
@@ -375,6 +402,8 @@ export function styleGenerationView(input: {
   refineHoldCents?: number
   /** ENG-1545 — show this version's slides for this letter instead of the current one. */
   show?: { letter: StyleLetter; version: number } | null
+  /** ENG-1550 — a trend format's topic tags (the library lives outside this pure module). */
+  trendTags?: (formatId: string) => string[]
 }): StyleGenerationView {
   const { inputs } = input
   const variations = STYLE_LETTERS.flatMap((letter) => {
@@ -413,6 +442,8 @@ export function styleGenerationView(input: {
       chargeStatus: row.charge_status,
       adoptedReferenceSetId: row.adopted_reference_set_id,
       error: state?.status === 'failed' ? (state.error ?? null) : null,
+      trendFormatId: inputs.trends?.formatIds[STYLE_LETTERS.indexOf(letter)] ?? null,
+      suggestedTags: inputs.trends ? (input.trendTags?.(inputs.trends.formatIds[STYLE_LETTERS.indexOf(letter)] ?? '') ?? []) : [],
       currentVersion: current.version,
       refineQuote: { usageCents: input.refineHoldCents ?? 0 },
       versions: [...own].sort((a, b) => a.version - b.version).map((item) => versionView(item, latestVersion, current.version)),
@@ -429,6 +460,7 @@ export function styleGenerationView(input: {
     status: input.status,
     stage: inputs.stage,
     kind: 'image_carousel',
+    mode: inputs.mode,
     approved: inputs.approved === true,
     error: inputs.error ?? null,
     reference: inputs.reference

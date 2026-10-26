@@ -29,17 +29,20 @@ export async function styleGenerationWorkflow(input: StyleGenerationWorkflowInpu
   try {
     const read = await readRoundStep(input)
     if (!read.continue) return { generationId: input.generationId, status: 'failed' as const }
-    const hook = createHook<ReadingWake>({ token: styleReadingHookToken(input.generationId) })
-    const conflict = await hook.getConflict()
-    if (conflict) return { generationId: input.generationId, status: 'duplicate' as const }
-    await markAwaitingStep(input)
-    const decision = await Promise.race([
-      hook,
-      sleep('24h').then(() => ({ outcome: 'expired' as const })),
-    ])
-    if (decision.outcome !== 'approved') {
-      await expireReadingStep(input)
-      return { generationId: input.generationId, status: 'expired' as const }
+    // ENG-1550 — a trends round has nothing to approve: it goes straight to painting.
+    if (!read.skipReading) {
+      const hook = createHook<ReadingWake>({ token: styleReadingHookToken(input.generationId) })
+      const conflict = await hook.getConflict()
+      if (conflict) return { generationId: input.generationId, status: 'duplicate' as const }
+      await markAwaitingStep(input)
+      const decision = await Promise.race([
+        hook,
+        sleep('24h').then(() => ({ outcome: 'expired' as const })),
+      ])
+      if (decision.outcome !== 'approved') {
+        await expireReadingStep(input)
+        return { generationId: input.generationId, status: 'expired' as const }
+      }
     }
     const prepared = await prepareSetsStep(input)
     if (!prepared.ok) return { generationId: input.generationId, status: 'failed' as const }

@@ -87,6 +87,13 @@ import type { VariationRowForView } from '@/lib/brand/style-generation-contract'
 import { STYLE_SET_CHARGE_INDETERMINATE_KIND, finishStyleSetCharge, styleSetDedupeKey } from '@/lib/usage/style-set-billing'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { styleRedoHoldCents } from '@/lib/usage/prices'
+import {
+  trendFormatById,
+  trendFormatForLetter,
+  trendReadingLayout,
+  trendWireframeIndex,
+  trendWireframeSvg,
+} from '@/lib/brand/style-trend-library'
 import type { WorkspaceChargeResult } from '@/lib/usage/workspace-billing'
 import { analyseReferenceSlide, type ReferenceSlideAnalysis } from '@/lib/content/eval/carousel-reference-analysis'
 import { checkGraphicWords } from '@/lib/content/graphic-word-check'
@@ -301,12 +308,60 @@ function slideClassOf(analysis: ReferenceSlideAnalysis, index: number, count: nu
   return 'content'
 }
 
-export async function readReferenceRound(service: SupabaseClient, job: StyleGenerationJob): Promise<{ continue: boolean }> {
+/**
+ * ENG-1550 — a trends round has no example to read: each letter's format is drawn as a grey
+ * wireframe and stored, and the round is approved straight away (there is nothing to keep or leave out).
+ */
+async function readTrendRound(service: SupabaseClient, round: StyleGenerationRow): Promise<{ continue: boolean; skipReading?: boolean }> {
+  try {
+    const [brand, story] = await Promise.all([loadBrand(service, round), loadStory(service, round.workspaceId)])
+    if (!story) throw new StyleRoundRefusal(NO_COPY, 400)
+    const formatIds = round.inputs.trends?.formatIds ?? []
+    if (formatIds.length !== STYLE_LETTERS.length) throw new StyleRoundRefusal('A trends round paints five formats.', 400)
+    const size = carouselPaintSize()
+    const wireframes: Record<string, string[]> = {}
+    for (const [index, letter] of STYLE_LETTERS.entries()) {
+      const format = trendFormatById(formatIds[index] ?? '')
+      if (!format || format.kind !== 'image_carousel') throw new StyleRoundRefusal('A trend format is not in the library.', 400)
+      const paths: string[] = []
+      for (const [slideIndex, slide] of format.slides.entries()) {
+        const png = await sharp(Buffer.from(trendWireframeSvg(slide, size))).png().toBuffer()
+        const path = `${round.workspaceId}/${round.brandKitId}/style-sets/${round.id}/trend/${letter}/${slideIndex}.png`
+        const { error } = await service.storage.from(BRAND_KIT_BUCKET).upload(path, png, { contentType: 'image/png', upsert: true })
+        if (error) throw new Error(`style generations: could not store a wireframe: ${error.message}`)
+        paths.push(path)
+      }
+      wireframes[letter] = paths
+    }
+    await writeRound(service, round, {
+      ...round.inputs,
+      // Straight to painting: there is no reading to show (an empty form with a Paint button would 409).
+      stage: 'painting',
+      approved: true,
+      reference: null,
+      brand,
+      story,
+      layout: [],
+      reading: { keep: [], leaveOut: [] },
+      readingCostUsd: 0,
+      trends: { ...round.inputs.trends!, wireframes },
+      error: null,
+    })
+    return { continue: true, skipReading: true }
+  } catch (error) {
+    const known = refusal(error)
+    await failRound(service, round, known?.message ?? 'The formats could not be prepared.')
+    return { continue: false }
+  }
+}
+
+export async function readReferenceRound(service: SupabaseClient, job: StyleGenerationJob): Promise<{ continue: boolean; skipReading?: boolean }> {
   const round = await loadRound(service, job)
   if (!(await authorised(service, round, job))) {
     await failRound(service, round, 'The person who started this round is no longer on the A47 team, so it was stopped.')
     return { continue: false }
   }
+  if (round.inputs.mode === 'trends') return readTrendRound(service, round)
   let readingCost = 0
   try {
     const [reference, brand, story] = await Promise.all([
@@ -438,7 +493,19 @@ export async function prepareVariationPlans(service: SupabaseClient, job: StyleG
   }
   const exampleLook = describeExample({ backgrounds: exampleBackgrounds, solid: exampleSolid })
   const referenceMood = exampleBackgrounds.length > 0 ? exampleLook : painting.layout?.[0] ? 'the example\'s arrangement' : 'the example'
-  const plans = await Promise.all(STYLE_LETTERS.map(async (letter) => {
+  const plans = painting.mode === 'trends' ? STYLE_LETTERS.map((letter) => {
+    // ENG-1550 — the format is the plan: its layout, its name, the brand's whole look.
+    const format = trendFormatForLetter(painting.trends?.formatIds, letter)
+    if (!format) throw new StyleRoundRefusal('A trend format is not in the library.', 400)
+    return buildVariationPlan({
+      letter,
+      approvedLines: painting.story!.lines,
+      referenceMood: format.description,
+      brand: painting.brand!,
+      layout: trendReadingLayout(format),
+      trend: { name: format.name, description: format.description },
+    })
+  }) : await Promise.all(STYLE_LETTERS.map(async (letter) => {
     let reply: { mood?: string; name?: string; description?: string } = {}
     try {
       const raw = await callOpenRouter(PLAN_SYSTEM, [
@@ -950,9 +1017,25 @@ export async function paintOneVariation(service: SupabaseClient, job: StyleGener
         return refined
       }
       const layoutRefs = round.inputs.reference?.slides.slice(0, 2) ?? []
-      const grey = styleAxis(letter).greyReference
+      // ENG-1550 — a trends set is shown its format's wireframe and wears the brand's whole look.
+      const trend = round.inputs.mode === 'trends' ? trendFormatForLetter(round.inputs.trends?.formatIds, letter) : null
+      const lookLetter: StyleLetter = trend ? 'E' : letter
+      const grey = styleAxis(lookLetter).greyReference
+      const wireframeUrls: string[] = []
+      for (const path of trend ? (round.inputs.trends?.wireframes?.[letter] ?? []) : []) {
+        const url = await signPath(service, path)
+        if (url) wireframeUrls.push(url)
+      }
+      // Before any paint, so nothing reached the vendor and the hold is returned.
+      if (trend && wireframeUrls.length < trend.slides.length) throw new Error('style generations: a format wireframe could not be read')
+      // ENG-1550 — a format with several photo boxes is given the story's photos, never asked to invent one.
+      const trendPhotos: string[] = []
+      for (const path of trend ? (story.photos ?? []).slice(0, 3) : []) {
+        const url = await signPath(service, path)
+        if (url) trendPhotos.push(url)
+      }
       const referenceUrls: string[] = []
-      for (const slide of layoutRefs) {
+      for (const slide of trend ? [] : layoutRefs) {
         // The blanked copy when there is one; rounds prepared before ENG-1569 only have the raw example.
         const path = grey ? round.inputs.greyByPath?.[slide.path] : (round.inputs.maskedByPath?.[slide.path] ?? slide.path)
         if (!path) continue
@@ -976,20 +1059,41 @@ export async function paintOneVariation(service: SupabaseClient, job: StyleGener
         }
         if (!roomFor(PAINT_BUDGET_MS + AFTER_PAINT_MS)) throw new StylePaintNeedsAnotherAttempt()
         const line = plan.lines[index] ?? plan.lines[0]!
-        const refs = index === 0
-          ? [...referenceUrls, ...(photo ? [photo] : [])].slice(0, 4)
-          : [...(coverUrl ? [coverUrl] : []), ...referenceUrls.slice(0, 1), ...(photo ? [photo] : [])].slice(0, 4)
-        const labels = index === 0
-          ? refs.map((_, refIndex) => (photo && refIndex === refs.length - 1 ? 'content' : 'layout'))
-          : refs.map((_, refIndex) => (refIndex === 0 && coverUrl ? 'same series' : 'layout'))
+        let refs: string[]
+        let labels: string[]
+        if (trend) {
+          const frameIndex = trendWireframeIndex(trend, index, slides.length)
+          const frame = wireframeUrls[frameIndex]!
+          const photoBoxes = trend.slides[frameIndex]?.parts.filter((part) => part.role === 'photo' || part.role === 'video').length ?? 0
+          const sources = [
+            ...(index > 0 && coverUrl ? [{ url: coverUrl, label: 'same series' }] : []),
+            { url: frame, label: 'layout' },
+            ...trendPhotos.slice(0, Math.min(photoBoxes, 2)).map((url) => ({ url, label: 'content' })),
+          ]
+          refs = sources.map((source) => source.url)
+          labels = sources.map((source) => source.label)
+        } else {
+          refs = index === 0
+            ? [...referenceUrls, ...(photo ? [photo] : [])].slice(0, 4)
+            : [...(coverUrl ? [coverUrl] : []), ...referenceUrls.slice(0, 1), ...(photo ? [photo] : [])].slice(0, 4)
+          labels = index === 0
+            ? refs.map((_, refIndex) => (photo && refIndex === refs.length - 1 ? 'content' : 'layout'))
+            : refs.map((_, refIndex) => (refIndex === 0 && coverUrl ? 'same series' : 'layout'))
+        }
         const prompt = slidePaintPrompt({
-          letter,
+          letter: lookLetter,
           plannedLine: line,
-          layoutNotes: plan.lines.length ? (round.inputs.reading?.keep.filter((item) => item.checked).map((item) => item.text) ?? []) : [],
-          referenceMood: round.inputs.exampleLook ?? 'the example\'s arrangement',
+          layoutNotes: trend
+            ? [
+                trend.paintNote,
+                'In the wireframe, grey boxes with a cross mark where the story\'s photos go: put the photos you are given there, sharp. Never paint the cross, the grey, or the bars.',
+                'Use only the photos you are given. When there are more photo boxes than photos, fill the others with a different crop of a given photo or a solid brand colour. Never invent a news photo.',
+              ]
+            : plan.lines.length ? (round.inputs.reading?.keep.filter((item) => item.checked).map((item) => item.text) ?? []) : [],
+          referenceMood: trend ? 'a plain grey wireframe' : round.inputs.exampleLook ?? 'the example\'s arrangement',
           brandLook: brand.lookInWords,
           palette: brand.palette,
-          colours: paintColours({ letter, role: slide.role, exampleBackgrounds: round.inputs.exampleBackgrounds ?? [], brand }),
+          colours: paintColours({ letter: lookLetter, role: slide.role, exampleBackgrounds: round.inputs.exampleBackgrounds ?? [], brand }),
           fonts: { heading: brand.headingFont, body: brand.bodyFont },
           logoBox: plan.logoBox,
           sameSeries: index > 0,
@@ -1209,6 +1313,7 @@ export async function presentSignedStyleGeneration(
     sign: (path) => signed.get(path) ?? null,
     refineHoldCents: styleRedoHoldCents(),
     show: show ?? null,
+    trendTags: (id) => trendFormatById(id)?.suggestedTags ?? [],
   })
 }
 

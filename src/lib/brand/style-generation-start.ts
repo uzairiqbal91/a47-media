@@ -5,7 +5,9 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { normaliseSetName, createReferenceSet, loadReferenceSet, type ReferenceSet } from '@/lib/brand/reference-sets'
-import type { StartStyleGenerationBody, StyleGenerationInputs } from '@/lib/brand/style-generation-contract'
+import type { StartFromExampleBody, StartStyleGenerationBody, StyleGenerationInputs } from '@/lib/brand/style-generation-contract'
+import { roundTrendFormats } from '@/lib/brand/style-trend-library'
+import { suggestTrendFormatsForBrand } from '@/lib/brand/style-trend-suggest'
 import { ALREADY_RUNNING, StyleRoundRefusal, alreadyRunning, releaseStaleRound } from '@/lib/brand/style-generation-run'
 import { findRunningStyleGeneration, insertStyleGeneration } from '@/lib/brand/style-generation-store'
 import { quoteStyleRound } from '@/lib/usage/style-set-billing'
@@ -58,7 +60,7 @@ async function brandKitId(service: SupabaseClient, workspaceId: string): Promise
 export async function saveExampleAsIs(
   service: SupabaseClient,
   workspaceId: string,
-  source: StartStyleGenerationBody['source'],
+  source: StartFromExampleBody['source'],
 ): Promise<{ referenceSetId: string; created: boolean }> {
   const kit = await brandKitId(service, workspaceId)
   if (source.referenceSetId) {
@@ -92,9 +94,15 @@ export async function openStyleRound(
 ): Promise<{ id: string; quote: StyleGenerationInputs['quote'] }> {
   const running = await findRunningStyleGeneration(service, input.workspaceId)
   if (running && !(await releaseStaleRound(service, running, input.now ?? Date.now()))) throw alreadyRunning(running.id)
+  const body = input.body
+  // ENG-1550 — a trends round: the formats picked, then suggestions until there are five.
+  const trends = body.mode === 'trends'
+    ? roundTrendFormats(body.source.trendFormatIds ?? [], (await suggestTrendFormatsForBrand(service, input.workspaceId)).formatIds)
+    : null
+  const source = body.mode === 'trends' ? null : body.source
   // A link is checked here, before the round exists: an unsaved post must not cost a wait.
-  const linkedSet = !input.body.source.referenceSetId && !input.body.source.assetIds?.length && input.body.source.instagramPostUrl
-    ? await setForInstagramLink(service, input.workspaceId, input.body.source.instagramPostUrl)
+  const linkedSet = source && !source.referenceSetId && !source.assetIds?.length && source.instagramPostUrl
+    ? await setForInstagramLink(service, input.workspaceId, source.instagramPostUrl)
     : null
   const quote = await quoteStyleRound(service, {
     workspaceId: input.workspaceId,
@@ -105,14 +113,15 @@ export async function openStyleRound(
   const kit = await brandKitId(service, input.workspaceId)
   const inputs: StyleGenerationInputs = {
     version: 1,
-    mode: 'make_it_mine',
+    mode: trends ? 'trends' : 'make_it_mine',
+    ...(trends ? { trends: { formatIds: trends.formatIds, filled: trends.filled } } : {}),
     kind: 'image_carousel',
     stage: 'reading',
     approved: false,
     source: {
-      referenceSetId: input.body.source.referenceSetId ?? linkedSet?.id ?? null,
-      assetIds: input.body.source.assetIds,
-      instagramPostUrl: input.body.source.instagramPostUrl ?? null,
+      referenceSetId: source?.referenceSetId ?? linkedSet?.id ?? null,
+      assetIds: source?.assetIds,
+      instagramPostUrl: source?.instagramPostUrl ?? null,
     },
     reference: null,
     brand: null,
@@ -124,7 +133,7 @@ export async function openStyleRound(
       minutes: quote.minutes,
       roundsLeftThisWeek: Math.max(0, quote.roundsLeftThisWeek - 1),
     },
-    runOnA47: input.body.runOnA47 === true,
+    runOnA47: body.runOnA47 === true,
     error: null,
   }
   const round = await insertStyleGeneration(service, {

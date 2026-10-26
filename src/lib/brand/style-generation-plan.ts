@@ -292,14 +292,19 @@ export function buildVariationPlan(input: {
   brand: NonNullable<StyleGenerationInputs['brand']>
   layout: ReadingSlide[]
   modelReply?: { mood?: string; name?: string; description?: string }
+  /** ENG-1550 — a trend-library format: its name, and the brand's whole look on its layout. */
+  trend?: { name: string; description: string }
 }): PlannedVariation {
-  const axis = styleAxis(input.letter)
+  const lookLetter: StyleLetter = input.trend ? 'E' : input.letter
+  const axis = styleAxis(lookLetter)
   const lines = guardPreviewCopy(assignPreviewCopy(input.approvedLines, STYLE_PREVIEW_SLIDES), input.approvedLines)
   const mood = acceptLookText(input.modelReply?.mood, input.approvedLines, 80)
-    ?? describeLook(input.letter, input.referenceMood, input.brand.lookInWords).slice(0, 80)
-  const name = acceptLookText(input.modelReply?.name, input.approvedLines, 40) ?? axis.name
-  const description = acceptLookText(input.modelReply?.description, input.approvedLines, 180)
-    ?? describeLook(input.letter, input.referenceMood, input.brand.lookInWords)
+    ?? describeLook(lookLetter, input.referenceMood, input.brand.lookInWords).slice(0, 80)
+  const name = input.trend?.name ?? acceptLookText(input.modelReply?.name, input.approvedLines, 40) ?? axis.name
+  const description = input.trend
+    ? `${input.trend.description} In the brand's own look.`.slice(0, 180)
+    : acceptLookText(input.modelReply?.description, input.approvedLines, 180)
+      ?? describeLook(input.letter, input.referenceMood, input.brand.lookInWords)
   const spec = brandStyleSpecSchema.parse({
     version: 1,
     safeZoneVersion: 1,
