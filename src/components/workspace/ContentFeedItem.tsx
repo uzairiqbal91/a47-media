@@ -2,7 +2,7 @@
 
 import React from 'react'
 import Link from 'next/link'
-import { FileText } from 'lucide-react'
+import { FileText, Palette } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { initials } from '@/lib/format/initials'
@@ -73,6 +73,8 @@ export interface FeedItem {
   thumbnailUrl: string | null
   format: string
   formatName: string
+  /** ENG-1561 — the style set the piece was made in (staff only; null otherwise). A quiet label. */
+  styleSetName?: string | null
   reviewStatus: string
   /**
    * ENG-552 item 3 — LIVE on a social account, which `reviewStatus` does not say.
@@ -421,6 +423,15 @@ function ItemFooterMeta({ item, className }: { item: FeedItem; className?: strin
         <>
           <span aria-hidden>·</span>
           <CreatorLabel creator={item.creator} />
+        </>
+      )}
+      {item.styleSetName && (
+        <>
+          <span aria-hidden>·</span>
+          <span className="inline-flex items-center gap-1" title="Style set" data-testid="feed-style-set">
+            <Palette className="h-3 w-3" aria-hidden="true" />
+            {item.styleSetName}
+          </span>
         </>
       )}
     </div>

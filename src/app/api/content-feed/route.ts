@@ -4,10 +4,12 @@ import { createClient } from '@/lib/supabase/server'
 import { signAiVideoUrls, signedOr } from '@/lib/storage/sign-ai-video-urls'
 import { signDisplayLinks } from '@/lib/storage/sign-display-links'
 import {
+  isStaffActor,
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
+import { styleSetNameFromRunMetadata } from '@/lib/brand/style-choice'
 import { actorCanRetract } from '@/lib/compliance/actor-can-retract'
 import {
   generatedContentTitle,
@@ -158,6 +160,9 @@ export async function GET(req: NextRequest) {
   // codebase has shipped before.
   const actor = await resolveWorkspaceActor(workspaceId, user.id)
   if (!actor.ok) return workspaceActorErrorResponse(actor)
+  // ENG-1561 — the style set name on a card is for A47 staff, like the style choice it comes from.
+  // It is only a label: a failed staff lookup hides it and never breaks the feed.
+  const staffViewer = await isStaffActor(actor.client, user.id).catch(() => false)
 
   // #399: a regulated workspace decides content through the compliance gate, so the review route
   // 403s Approve/Reject here. Surface that ONCE for the whole (workspace-scoped) feed so the UI can
@@ -563,6 +568,7 @@ export async function GET(req: NextRequest) {
       thumbnailUrl,
       format: formatSpec?.spec_name ?? 'unknown',
       formatName: formatSpec?.spec_name ?? 'Unknown Format',
+      styleSetName: staffViewer ? styleSetNameFromRunMetadata(run?.metadata) : null,
       reviewStatus: item.review_status ?? 'draft',
       // ENG-552 item 3 — whether this piece is LIVE on a social account, which `review_status`
       // does not say and was never going to. Only resolved when the Published filter is on, so the

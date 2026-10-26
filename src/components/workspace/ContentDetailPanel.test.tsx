@@ -433,8 +433,11 @@ describe('ContentDetailPanel carousel review', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Retry slide' }))
 
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
-    expect(fetchMock).toHaveBeenLastCalledWith('/api/content-feed/co-1/regenerate-slide', expect.objectContaining({
+    // ENG-1561 — the Style block reads the piece's style choice on its own; leave that call out.
+    const panelCalls = () => fetchMock.mock.calls.filter(([url]) => !String(url).includes('/style-choice'))
+    await waitFor(() => expect(panelCalls()).toHaveLength(2))
+    expect(panelCalls().at(-1)).toEqual(['/api/content-feed/co-1/regenerate-slide', expect.objectContaining({ method: 'POST', body: JSON.stringify({ slideIndex: 1 }) })])
+    expect(fetchMock).toHaveBeenCalledWith('/api/content-feed/co-1/regenerate-slide', expect.objectContaining({
       method: 'POST',
       body: JSON.stringify({ slideIndex: 1 }),
     }))
@@ -1531,5 +1534,46 @@ describe('ContentDetailPanel version log links', () => {
 
     const link = await screen.findByRole('link', { name: 'Open this version' })
     expect(link).toHaveAttribute('href', '/w/ws-1?piece=abc&variant=variant-selected')
+  })
+})
+
+describe('ContentDetailPanel style switch (ENG-1561)', () => {
+  it('reads the piece again while a style switch paints, and stops once it has painted', async () => {
+    vi.useFakeTimers()
+    const selected: CarouselRenderVariant = {
+      id: 'variant-old', contentOutputId: 'co-1', runId: 'run-1', clientWorkspaceId: 'ws-1',
+      method: 'ai_reference', status: 'needs_review', attemptNumber: 1, isSelected: true,
+      imageUrls: ['https://example.com/slide-1.png', 'https://example.com/slide-2.png'], qaSnapshot: null, renderMetadata: {},
+      model: 'gpt-image-2.5-flare', promptVersion: 'v1',
+      createdAt: '2026-10-26T00:00:00Z', updatedAt: new Date().toISOString(),
+    }
+    const switching = (status: CarouselRenderVariant['status']): CarouselRenderVariant => ({
+      ...selected,
+      id: 'variant-new',
+      attemptNumber: 2,
+      status,
+      isSelected: status !== 'rendering',
+      imageUrls: status === 'rendering' ? [] : ['https://example.com/new-1.png'],
+      renderMetadata: { styleSwitch: true, styleChoice: { setId: 'set-red', name: 'Red Disc Night' } },
+    })
+    let detailReads = 0
+    global.fetch = vi.fn(async (url: RequestInfo | URL) => {
+      if (String(url).includes('/style-choice')) return new Response('{}', { status: 403 })
+      if (!String(url).endsWith('/co-1/detail')) return new Response('{}', { status: 200 })
+      detailReads += 1
+      // The old version keeps its pictures (so the render state stays "ready") while the new one paints.
+      const variants = detailReads === 1
+        ? [{ ...selected }, switching('rendering')]
+        : [{ ...selected, isSelected: false }, switching('needs_review')]
+      return new Response(JSON.stringify({ ...carouselDetailResponse(), renderVariants: variants }), { status: 200 })
+    }) as unknown as typeof fetch
+
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
+    await vi.waitFor(() => expect(screen.getAllByText('Caption').length).toBeGreaterThan(0))
+    expect(detailReads).toBe(1)
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
+    expect(detailReads).toBe(2)
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
+    expect(detailReads).toBe(2)
   })
 })

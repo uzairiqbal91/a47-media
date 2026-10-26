@@ -92,6 +92,8 @@ import {
 } from '@/components/image-edit/SeedreamTargetedEditDialog'
 import { currentSignedLinks, keepSignedLinks } from '@/lib/storage/keep-signed-links'
 import { useSignedLinkRefresh } from '@/hooks/use-signed-link-refresh'
+import { PieceStyleBlock, styleSwitchVersions } from './PieceStyleBlock'
+import { renderInFlight } from '@/lib/content/render-in-flight'
 
 // The Tiptap/ProseMirror editor stack (~167KB gzip) is only reachable behind the Edit toggle, so
 // code-split it out of the workspace bundle — it loads on first edit, not on every panel open.
@@ -237,6 +239,19 @@ function readDetailRenderState(detail: ContentDetail): FeedRenderStatus {
     detail.renderRun ?? null,
     detail.generatedImageUrls?.length ?? 0,
   )
+}
+
+/**
+ * ENG-1561 — offer the switch menu only where ENG-1547 will repaint: a painted image carousel (not a
+ * Graphic, a video carousel or a photo-layout deck), with no render in flight. A switch queued during
+ * the first paint would take the half-painted version as its "previous" one and race it.
+ */
+function canSwitchStyle(detail: ContentDetail): boolean {
+  if (detail.formatName === 'Graphic') return false
+  if (isMadeVideoKind((detail.content as { kind?: unknown } | null)?.kind)) return false
+  const variants = detail.renderVariants ?? []
+  if (variants.find((variant) => variant.isSelected)?.method === 'html_css') return false
+  return !variants.some((variant) => renderInFlight(variant.status, variant.updatedAt))
 }
 
 interface DetailSlide {
@@ -570,7 +585,12 @@ export function ContentDetailPanel({
   // ENG-859 — an article's cover and in-body pictures land after it is shown. Same poll, same bound:
   // it runs only while the row says they are coming, and the cron sweep guarantees that ends.
   const detailPicturesPending = detail ? articlePicturesPending(detail.heroImage) : false
-  const detailIsLive = detailIsRendering || detailPicturesPending
+  // ENG-1561 — a style switch paints a new version beside the selected one, which keeps its pictures,
+  // so the render state stays `ready` throughout. Poll while that version paints, or the new slides
+  // (and the end of "Repainting") only show once the piece is opened again.
+  const detailSwitchPainting = styleSwitchVersions(detail?.renderVariants)
+    .some((version) => renderInFlight(version.status, version.updatedAt))
+  const detailIsLive = detailIsRendering || detailPicturesPending || detailSwitchPainting
   useEffect(() => {
     if (!detailIsLive) return
     let cancelled = false
@@ -798,6 +818,17 @@ function DetailBody({
         // Canva/PPTX export would OCR words that are not carousel copy. The server refuses too.
         exportEnabled={detail.formatName !== 'Graphic'}
         readOnly={viewOnly}
+        style={viewOnly ? undefined : (
+          <PieceStyleBlock
+            // Its own key: it sits beside PieceDecisionRow, which is keyed by the piece id.
+            key={`style-${detail.id}`}
+            workspaceId={workspaceId}
+            pieceId={detail.id}
+            canSwitch={canSwitchStyle(detail)}
+            switches={styleSwitchVersions(detail.renderVariants)}
+            onSwitched={onRefresh}
+          />
+        )}
         decision={
           canReview ? (
             <PieceDecisionRow
@@ -817,10 +848,18 @@ function DetailBody({
 
   if (detail.videoUrl) {
     return (
-      <VideoDetail
-        detail={detail}
-        onApproveBlockedReasonChange={onApproveBlockedReasonChange}
-      />
+      <>
+        {/* ENG-1561 — a reel shows the look it was made in and why; reels don't switch yet. */}
+        {!viewOnly && (
+          <div className="mb-4">
+            <PieceStyleBlock key={`style-${detail.id}`} workspaceId={workspaceId} pieceId={detail.id} canSwitch={false} switches={[]} />
+          </div>
+        )}
+        <VideoDetail
+          detail={detail}
+          onApproveBlockedReasonChange={onApproveBlockedReasonChange}
+        />
+      </>
     )
   }
 
@@ -1367,6 +1406,7 @@ function CarouselDetail({
   renderRun,
   exportEnabled = true,
   decision,
+  style,
   readOnly = false,
 }: {
   contentId: string
@@ -1397,6 +1437,8 @@ function CarouselDetail({
   exportEnabled?: boolean
   /** ENG-1009 — the desktop Approve/Reject, shown beside the slides and caption. */
   decision?: ReactNode
+  /** ENG-1561 — the "Style" block (set in use, why, switch), above the decision. */
+  style?: ReactNode
   /** ENG-930 — hide render, edit, and export for an external viewer. */
   readOnly?: boolean
 }) {
@@ -1855,6 +1897,7 @@ function CarouselDetail({
           />
         </div>
         <div className="space-y-4">
+          {style}
           {decision}
           {(caption || photoCredits.length > 0) && (
             <div className="space-y-1.5">

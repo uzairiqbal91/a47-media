@@ -7,7 +7,7 @@
  * this component only lays them out. Type-only import: that module reads the database.
  */
 import Link from 'next/link'
-import { FileText } from 'lucide-react'
+import { FileText, Palette } from 'lucide-react'
 
 import { useIsPhoneViewport } from '@/hooks/useIsPhoneViewport'
 import type { ChatPieceLink } from '@/lib/agent/chat-piece-links'
@@ -71,6 +71,12 @@ export function ChatPieceLinks({
         >
           <FileText aria-hidden className="h-3 w-3 text-muted-foreground" />
           {labels[index]}
+          {/* ENG-1561 — the set it was made in: a quiet label, nothing to click. */}
+          {link.styleSetName && (
+            <span className="inline-flex items-center gap-1 text-muted-foreground" data-testid="chat-piece-style">
+              <span aria-hidden>·</span><Palette aria-hidden className="h-3 w-3" />{link.styleSetName}
+            </span>
+          )}
         </Link>
       ))}
     </div>

@@ -18,6 +18,7 @@ import { withChosenCarouselDefault } from '@/lib/brand/style-set-gallery'
 import { styleTagsFromArticleTopics, suggestStyleSetTags } from '@/lib/brand/style-set-tags'
 import { breakStyleSetTie } from '@/lib/brand/style-set-tiebreak'
 import { isMadeVideoKind } from '@/lib/content/agent-media-kinds'
+import { renderInFlight } from '@/lib/content/render-in-flight'
 import { type CarouselRenderMethod } from '@/lib/content/carousel-render-variants'
 import { OPERATOR_COPY_SOURCE_TYPE } from '@/lib/content/content-class'
 import { GRAPHIC_SPEC_NAME } from '@/lib/content/format-intent'
@@ -31,6 +32,7 @@ export const STYLE_SWITCH_FREE_CAP = 3
  * its pictures were not in (ENG-1656).
  */
 export const STYLE_SWITCH_RENDERS = true
+
 
 export const STYLE_CHOICE_SOURCES = ['match', 'tie', 'default', 'named', 'switch', 'auto'] as const
 export type StyleChoiceSource = (typeof STYLE_CHOICE_SOURCES)[number]
@@ -314,6 +316,19 @@ export function readRawStyleChoice(metadata: unknown): unknown {
   return raw ?? null
 }
 
+/**
+ * ENG-1561 — the set name a feed or chat card shows (a quiet label, staff only). Display only: the
+ * open piece re-checks the choice against the brand's sets (`loadStyleChoiceScreen`) before it
+ * offers anything, so this is just the stored name, cleaned and capped.
+ */
+export function styleSetNameFromRunMetadata(metadata: unknown): string | null {
+  const raw = readRawStyleChoice(metadata)
+  const name = raw && typeof raw === 'object' ? (raw as { name?: unknown }).name : null
+  if (typeof name !== 'string') return null
+  const clean = name.replace(/[\x00-\x1f\x7f]/g, ' ').replace(/\s+/g, ' ').trim()
+  return clean ? clean.slice(0, 80) : null
+}
+
 function stringList(value: unknown): string[] {
   if (!Array.isArray(value)) return []
   return value.filter((item): item is string => typeof item === 'string').slice(0, 12)
@@ -495,6 +510,15 @@ export async function switchPieceStyle(
     next = asChoice(set, 'switch', `Switched${from} to ${set.name}.`, matchedTags(set, previous?.storyTags ?? []), previous?.storyTags ?? [])
   }
   if (!next) throw new StyleChoiceError('This brand has no style set to switch to', 404)
+  // A repaint in the set already on screen spends a free switch on the same look.
+  if (previous && next.setId === previous.setId) {
+    throw new StyleChoiceError(
+      input.setId === 'auto'
+        ? `Auto picks ${next.name}, which this piece already uses.`
+        : `This piece already uses ${next.name}.`,
+      400,
+    )
+  }
   // The paint fails on a set it cannot apply (strict `identityForPieceStyle`); refuse it here instead
   // of queueing a switch that can only fail. The brand's own set is painted from the kit as is.
   if (next.setId !== await brandChosenSetId(client, input.workspaceId)) {
@@ -507,11 +531,32 @@ export async function switchPieceStyle(
 
   const { data: variants, error: variantError } = await client
     .from('content_render_variants')
-    .select('id, method, is_selected')
+    .select('id, method, is_selected, status, updated_at, render_metadata')
     .eq('content_output_id', input.contentOutputId)
     .eq('client_workspace_id', input.workspaceId)
   if (variantError) throw new Error(`style choice: could not read the versions: ${variantError.message}`)
-  const rows = (variants ?? []) as Array<{ id: string; method?: string; is_selected?: boolean }>
+  const rows = (variants ?? []) as Array<{ id: string; method?: string; is_selected?: boolean; status?: string; updated_at?: string; render_metadata?: unknown }>
+  // A switch whose function was killed never settled its row, and the RPC refuses every switch while
+  // one is queued or rendering. Fail the dead ones first; a switch is free, so nothing is refunded.
+  const deadSwitches = rows.filter((row) =>
+    metadataRecord(row.render_metadata).styleSwitch === true
+    && (row.status === 'queued' || row.status === 'rendering')
+    && !renderInFlight(row.status, row.updated_at),
+  )
+  if (deadSwitches.length > 0) {
+    const { error: settleError } = await client
+      .from('content_render_variants')
+      .update({ status: 'failed' })
+      .in('id', deadSwitches.map((row) => row.id))
+      .in('status', ['queued', 'rendering'])
+    if (settleError) throw new Error(`style choice: could not settle a dead switch: ${settleError.message}`)
+  }
+  // The RPC refuses while a SWITCH paints; this covers the first paint (or a re-render), which a
+  // switch would otherwise take as its previous version and race. Unlocked: a render that starts
+  // between this read and the insert is the same race as before, and rare.
+  if (rows.some((row) => renderInFlight(row.status, row.updated_at))) {
+    throw new StyleChoiceError('This piece is still being painted. Switch once it has finished.', 409)
+  }
   const previousVariant = rows.find((row) => row.is_selected) ?? rows[0] ?? null
   // The layered (photo layout) renderer does not paint from style sets, and it writes the piece's
   // pictures directly, so a failed switch would replace the deck on screen.

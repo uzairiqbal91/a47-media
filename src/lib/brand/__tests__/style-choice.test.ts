@@ -411,6 +411,31 @@ describe('ENG-1547 pick a style set', () => {
     expect(tables.content_render_variants).toHaveLength(before)
   })
 
+  it('ENG-1561: refuses a switch to the set already on screen, picked by name or by Auto', async () => {
+    const { client, tables } = pieceWorld()
+    await expect(switchPieceStyle(client, { workspaceId: WS, contentOutputId: PIECE, setId: SERIOUS }))
+      .rejects.toMatchObject({ status: 400, message: expect.stringMatching(/already uses Night Edition/) })
+    expect(tables.content_render_variants).toHaveLength(1)
+  })
+
+  it('ENG-1561: refuses a switch while the first paint is still running', async () => {
+    const { client, tables } = pieceWorld()
+    tables.content_render_variants[0].status = 'rendering'
+    await expect(switchPieceStyle(client, { workspaceId: WS, contentOutputId: PIECE, setId: SPORTS }))
+      .rejects.toMatchObject({ status: 409, message: expect.stringMatching(/still being painted/) })
+    expect(tables.content_render_variants).toHaveLength(1)
+  })
+
+  it('ENG-1561: a switch whose paint died (no write for 15 minutes) is failed and blocks nothing', async () => {
+    const { client, tables } = pieceWorld()
+    const first = await switchPieceStyle(client, { workspaceId: WS, contentOutputId: PIECE, setId: SPORTS })
+    const dead = tables.content_render_variants.find((row) => row.id === first.variantId)!
+    dead.status = 'rendering'
+    dead.updated_at = new Date(Date.now() - 16 * 60_000).toISOString()
+    await expect(switchPieceStyle(client, { workspaceId: WS, contentOutputId: PIECE, setId: RED })).resolves.toBeTruthy()
+    expect(dead.status).toBe('failed')
+  })
+
   it('a failed switch does not spend a free switch', async () => {
     const { client, tables } = pieceWorld()
     for (let n = 0; n < STYLE_SWITCH_FREE_CAP; n += 1) {
@@ -551,6 +576,8 @@ describe('ENG-1547 pick a style set', () => {
 
   it('refuses to queue a switch to a set with no usable pictures (it could only fail)', async () => {
     const { client, tables } = pieceWorld()
+    // Away from Night Edition first: switching to the set already on screen is refused on its own.
+    ;(tables.runs[0].metadata as { style_choice: { setId: string } }).style_choice.setId = SPORTS
     await expect(switchPieceStyle(client, { workspaceId: WS, contentOutputId: PIECE, setId: SERIOUS }))
       .rejects.toMatchObject({ status: 400, message: expect.stringMatching(/no pictures that can be used/) })
     expect(tables.content_render_variants).toHaveLength(1)

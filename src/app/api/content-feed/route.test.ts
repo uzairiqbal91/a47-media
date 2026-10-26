@@ -336,6 +336,19 @@ describe('GET /api/content-feed — cross-staff visibility (U1)', () => {
     expect(body.items[0].title).toBe('E311 drops to 100km/h—101 gets you fined')
   })
 
+  it('ENG-1561: a staff viewer gets the style set name from the run, anyone else does not', async () => {
+    const item = coItem({ runs: { ...coItem().runs, metadata: { style_choice: { setId: 's1', name: 'Clean Arc', reason: 'Matched Serious news.', source: 'match' } } } })
+    const staff = makeActorClient({ contentOutputs: [item] })
+    authorize(Object.assign(staff.client as object, { rpc: vi.fn(async () => ({ data: true, error: null })) }) as never)
+    let body = await (await GET(req())).json()
+    expect(body.items[0].styleSetName).toBe('Clean Arc')
+
+    const other = makeActorClient({ contentOutputs: [item] })
+    authorize(Object.assign(other.client as object, { rpc: vi.fn(async () => ({ data: false, error: null })) }) as never)
+    body = await (await GET(req())).json()
+    expect(body.items[0].styleSetName).toBeNull()
+  })
+
   it("R1: a staff co-viewer sees content whose run a colleague triggered", async () => {
     const { client } = makeActorClient({ contentOutputs: [coItem()] })
     authorize(client)
