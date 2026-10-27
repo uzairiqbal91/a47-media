@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   remove: vi.fn(),
   restore: vi.fn(),
   forbid: vi.fn(),
+  lastRun: vi.fn(),
 }))
 
 vi.mock('@/lib/chat-preferences/actor', () => ({
@@ -20,6 +21,9 @@ vi.mock('@/lib/chat-preferences/store', () => ({
   listLearnedHabits: mocks.list,
   removeChatPreference: mocks.remove,
   restoreChatPreference: mocks.restore,
+}))
+vi.mock('@/lib/chat-preferences/consolidate', () => ({
+  loadLatestPreferenceLearningRun: mocks.lastRun,
 }))
 vi.mock('@/lib/workspace/mc-capability-gates', () => ({
   forbidIfExternal: mocks.forbid,
@@ -48,6 +52,7 @@ describe('chat preference routes', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.list.mockResolvedValue([])
+    mocks.lastRun.mockResolvedValue(null)
     mocks.remove.mockResolvedValue({ ok: true })
     mocks.restore.mockResolvedValue({ ok: true })
     allowed()

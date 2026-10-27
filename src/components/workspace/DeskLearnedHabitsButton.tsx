@@ -13,10 +13,59 @@ interface PanelAnchor {
   right: number
 }
 
+interface LastRunSummary {
+  kind: string
+  added: number
+  merged: number
+  dropped: number
+}
+
+function countOf(value: unknown): number {
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  return Array.isArray(value) ? value.length : 0
+}
+
+function readLastRun(data: unknown): LastRunSummary | null {
+  if (!data || typeof data !== 'object') return null
+  const run = (data as { last_run?: unknown }).last_run
+  if (!run || typeof run !== 'object') return null
+  const record = run as { kind?: unknown; added?: unknown; merged?: unknown; dropped?: unknown }
+  switch (record.kind) {
+    case 'explicit':
+    case 'passive':
+    case 'dream':
+    case 'scan':
+      return {
+        kind: record.kind,
+        added: countOf(record.added),
+        merged: countOf(record.merged),
+        dropped: countOf(record.dropped),
+      }
+    default:
+      return null
+  }
+}
+
+function lastRunLabel(kind: string): string {
+  switch (kind) {
+    case 'explicit':
+      return 'Last time you told it'
+    case 'passive':
+      return 'Last time it learned in chat'
+    case 'dream':
+      return 'Last overnight run'
+    case 'scan':
+      return 'Last check of all chats'
+    default:
+      return 'Last learning run'
+  }
+}
+
 export function DeskLearnedHabitsButton() {
   const { workspace, isExternalUser, requestChatOpen } = useWorkspace()
   const [open, setOpen] = useState(false)
   const [habits, setHabits] = useState<LearnedHabitRow[] | null>(null)
+  const [lastRun, setLastRun] = useState<LastRunSummary | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [anchor, setAnchor] = useState<PanelAnchor | null>(null)
@@ -35,12 +84,15 @@ export function DeskLearnedHabitsButton() {
       const data = await res.json().catch(() => ({}))
       if (!res.ok) {
         setHabits([])
+        setLastRun(null)
         setError(typeof data.error === 'string' ? data.error : 'Could not load habits')
         return
       }
       setHabits(Array.isArray(data.preferences) ? data.preferences : [])
+      setLastRun(readLastRun(data))
     } catch {
       setHabits([])
+      setLastRun(null)
       setError('Could not load habits')
     } finally {
       setLoading(false)
@@ -128,6 +180,11 @@ export function DeskLearnedHabitsButton() {
                 <p className="mt-1 font-sans text-xs text-muted-foreground">
                   Lines in the prompt are the ones the agent sees next (up to 8, you told it first, 1,200 characters).
                 </p>
+                {lastRun ? (
+                  <p className="mt-2 font-sans text-xs text-muted-foreground">
+                    {lastRunLabel(lastRun.kind)}: {lastRun.added} added, {lastRun.merged} merged, {lastRun.dropped} dropped.
+                  </p>
+                ) : null}
               </div>
               <LearnedHabitList
                 workspaceId={workspace.id}

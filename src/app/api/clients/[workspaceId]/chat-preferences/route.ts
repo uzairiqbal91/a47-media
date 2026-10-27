@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { resolveChatPreferenceActor } from '@/lib/chat-preferences/actor'
+import { loadLatestPreferenceLearningRun } from '@/lib/chat-preferences/consolidate'
 import { listLearnedHabits } from '@/lib/chat-preferences/store'
 
 type Params = { params: Promise<{ workspaceId: string }> }
@@ -19,7 +20,32 @@ export async function GET(_req: NextRequest, { params }: Params) {
 
   try {
     const preferences = await listLearnedHabits(actor.session.client, actor.session.workspaceId)
-    return NextResponse.json({ preferences })
+    let last_run: {
+      kind: string
+      created_at: string
+      added: number
+      merged: number
+      dropped: number
+    } | null = null
+    try {
+      const latest = await loadLatestPreferenceLearningRun(
+        actor.session.client,
+        actor.session.workspaceId,
+      )
+      if (latest) {
+        last_run = {
+          kind: latest.kind,
+          created_at: latest.created_at,
+          added: latest.added_count,
+          merged: latest.merged_count,
+          dropped: latest.dropped_count,
+        }
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to load the last learning run'
+      console.error('[chat-preferences] last run error:', message)
+    }
+    return NextResponse.json({ preferences, last_run })
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Failed to load preferences'
     const missingTable = /workspace_chat_preferences/i.test(message) || /42P01/.test(message)

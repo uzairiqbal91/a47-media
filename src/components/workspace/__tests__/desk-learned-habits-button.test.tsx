@@ -53,6 +53,16 @@ describe('DeskLearnedHabitsButton', () => {
     vi.useRealTimers()
   })
 
+  it('shows what the last learning run added, merged, and dropped', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      preferences: [HABIT],
+      last_run: { kind: 'dream', created_at: '2026-10-26T05:00:00.000Z', added: 1, merged: 2, dropped: 4 },
+    }), { status: 200 })))
+    render(<DeskLearnedHabitsButton />)
+    fireEvent.click(await screen.findByRole('button', { name: 'What this desk has learned' }))
+    expect(await screen.findByText('Last overnight run: 1 added, 2 merged, 4 dropped.')).toBeInTheDocument()
+  })
+
   it('shows a learned count to a non-staff desk user', async () => {
     render(<DeskLearnedHabitsButton />)
     const opener = await screen.findByRole('button', { name: 'What this desk has learned' })

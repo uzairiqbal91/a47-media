@@ -1,7 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { ChatPreferenceRow, ChatPreferenceSource } from './types'
 
-const PROMPT_LIMIT = 8
+export const PROMPT_LIMIT = 8
 const PROMPT_MAX_CHARS = 1200
 
 const REMOVED_AT_MIGRATION =
@@ -12,6 +12,23 @@ export function missingRemovedAtColumn(
   error: { code?: string; message?: string } | null | undefined,
 ): boolean {
   return /removed_at/i.test(error?.message ?? '')
+}
+
+/** True when a query failed because `hint` is not on this database yet. */
+export function preferenceSchemaGap(
+  error: { code?: string; message?: string } | null | undefined,
+  hint: string,
+): boolean {
+  const message = error?.message ?? ''
+  if (!message.toLowerCase().includes(hint.toLowerCase())) return false
+  const code = error?.code ?? ''
+  return (
+    code === '42P01' ||
+    code === '42703' ||
+    code === 'PGRST204' ||
+    code === 'PGRST205' ||
+    /schema cache|does not exist/i.test(message)
+  )
 }
 
 /**
@@ -266,6 +283,49 @@ async function findPreferenceBySignature(
   }
 }
 
+/**
+ * Same signature seen again. The counter is how consolidation tells a repeated
+ * habit from a one-off. Missing column: leave the row alone.
+ */
+async function notePreferenceReinforced(
+  client: SupabaseClient,
+  workspaceId: string,
+  preferenceId: string,
+): Promise<void> {
+  try {
+    const read = await client
+      .from('workspace_chat_preferences')
+      .select('reinforced_count')
+      .eq('id', preferenceId)
+      .eq('client_workspace_id', workspaceId)
+      .maybeSingle()
+    if (read.error) {
+      if (!preferenceSchemaGap(read.error, 'reinforced_count')) {
+        console.error('[chat-preferences] reinforce read:', read.error.message)
+      }
+      return
+    }
+    const current =
+      typeof read.data?.reinforced_count === 'number' ? read.data.reinforced_count : 1
+    const write = await client
+      .from('workspace_chat_preferences')
+      .update({
+        reinforced_count: current + 1,
+        last_reinforced_at: new Date().toISOString(),
+      })
+      .eq('id', preferenceId)
+      .eq('client_workspace_id', workspaceId)
+    if (write.error && !preferenceSchemaGap(write.error, 'reinforced_count')) {
+      console.error('[chat-preferences] reinforce write:', write.error.message)
+    }
+  } catch (err) {
+    console.error(
+      '[chat-preferences] reinforce failed:',
+      err instanceof Error ? err.message : err,
+    )
+  }
+}
+
 async function insertPreference(
   client: SupabaseClient,
   params: {
@@ -300,9 +360,13 @@ async function insertPreference(
       error = fallback.error
     }
     if (error) throw error
+    await notePreferenceReinforced(client, params.workspaceId, existing.id)
     return 'recorded'
   }
-  if (existing) return 'duplicate'
+  if (existing) {
+    await notePreferenceReinforced(client, params.workspaceId, existing.id)
+    return 'duplicate'
+  }
 
   const write = (source: ChatPreferenceSource) =>
     client

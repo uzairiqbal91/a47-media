@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
+import { consolidateAfterLearning } from './consolidate'
 import { looksLikeExplicitRemember } from './detect'
 import {
   distillDreamPreference,
@@ -61,6 +62,13 @@ export async function recordExplicitPreference(input: {
     ruleText: distilled.rule_text,
     signature: distilled.signature,
   })
+  if (outcome === 'recorded') {
+    await consolidateAfterLearning(input.client, {
+      workspaceId: input.workspaceId,
+      kind: 'explicit',
+      added: [{ rule_text: distilled.rule_text, signature: distilled.signature }],
+    })
+  }
   return {
     status: outcome,
     rule_text: distilled.rule_text,
@@ -112,6 +120,13 @@ async function runPassiveNap(input: PreferenceNapInput): Promise<PreferenceNapRe
     source: 'passive',
     evidenceAt: messageWindow[messageWindow.length - 1]?.createdAt ?? null,
   })
+  if (outcome === 'recorded') {
+    await consolidateAfterLearning(client, {
+      workspaceId: input.workspaceId,
+      kind: 'passive',
+      added: [{ rule_text: distilled.rule_text, signature: distilled.signature }],
+    })
+  }
   return {
     status: outcome,
     rule_text: distilled.rule_text,
@@ -133,6 +148,11 @@ export async function scanWorkspacePassiveNap(input: {
   conversationLimit?: number
   /** Dream cron uses the stricter A47-work quality bar. */
   quality?: 'passive' | 'dream'
+  /**
+   * The overnight dream consolidates once for the whole desk.
+   * A per-chat scan must not tidy on its own.
+   */
+  consolidate?: boolean
 }): Promise<WorkspacePassiveScanResult> {
   const client = await createServiceClient()
   const limit = input.conversationLimit ?? WORKSPACE_PASSIVE_SCAN_CAP
@@ -156,6 +176,7 @@ export async function scanWorkspacePassiveNap(input: {
   )
   const signatures = existing.map((pref) => pref.signature)
   const keeps: WorkspacePassiveScanKeep[] = []
+  const recorded: WorkspacePassiveScanKeep[] = []
   const threads: WorkspacePassiveScanThread[] = []
   let empty = 0
 
@@ -198,7 +219,7 @@ export async function scanWorkspacePassiveNap(input: {
     })
     if (input.dryRun) continue
 
-    await insertDreamedPreference(client, {
+    const outcome = await insertDreamedPreference(client, {
       workspaceId: input.workspaceId,
       actorUserId: input.actorUserId,
       conversationId: conversation.id,
@@ -206,6 +227,22 @@ export async function scanWorkspacePassiveNap(input: {
       signature: distilled.signature,
       source: input.quality === 'dream' ? 'dreamed' : 'passive',
       evidenceAt: messageWindow[messageWindow.length - 1]?.createdAt ?? null,
+    })
+    if (outcome === 'recorded') {
+      recorded.push({
+        conversationId: conversation.id,
+        title: conversation.title,
+        rule_text: distilled.rule_text,
+        signature: distilled.signature,
+      })
+    }
+  }
+
+  if (!input.dryRun && input.consolidate !== false && recorded.length > 0) {
+    await consolidateAfterLearning(client, {
+      workspaceId: input.workspaceId,
+      kind: input.quality === 'dream' ? 'dream' : 'scan',
+      added: recorded.map((row) => ({ rule_text: row.rule_text, signature: row.signature })),
     })
   }
 
@@ -215,6 +252,7 @@ export async function scanWorkspacePassiveNap(input: {
     empty,
     capped,
     keeps,
+    recorded,
     threads,
   }
 }
