@@ -24,6 +24,19 @@ export interface UsageSnapshot {
    * means "verify your email" only when this is false; otherwise the plan is paused or ended.
    */
   emailVerified?: boolean
+  /**
+   * ENG-1417: why an account on plan 'none' gets no free usage (usage_summary's `free_usage_block`).
+   * Absent when there is no such reason: free usage, a paid plan, only the email still to confirm,
+   * or a paid plan that was paused or ended.
+   */
+  freeUsageBlock?: FreeUsageBlock
+}
+
+/** 'email_domain': not Google and the domain is not trusted. 'inbox_taken': an earlier account uses the inbox. */
+export type FreeUsageBlock = 'email_domain' | 'inbox_taken'
+
+function freeUsageBlock(value: unknown): { freeUsageBlock: FreeUsageBlock } | Record<string, never> {
+  return value === 'email_domain' || value === 'inbox_taken' ? { freeUsageBlock: value } : {}
 }
 
 /**
@@ -81,6 +94,7 @@ export function usageSnapshotFromSummaryRow(row: unknown): UsageSnapshot | null 
     resetsAt: typeof r.resets_at === 'string' ? r.resets_at : null,
     extraCents: cents(r.extra_cents),
     isStaff: r.is_staff === true,
+    ...freeUsageBlock(r.free_usage_block),
   }
 }
 
@@ -97,5 +111,6 @@ export function usageSnapshotFromResponse(body: unknown): UsageSnapshot | null {
     extraCents: cents(b.extraCents),
     isStaff: b.isStaff === true,
     ...(typeof b.emailVerified === 'boolean' ? { emailVerified: b.emailVerified } : {}),
+    ...freeUsageBlock(b.freeUsageBlock),
   }
 }

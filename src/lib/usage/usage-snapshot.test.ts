@@ -54,6 +54,17 @@ describe('usage snapshot', () => {
     expect(usageSnapshotFromSummaryRow(null)).toBeNull()
     expect(usageSnapshotFromSummaryRow({ plan: 'gold', weekly_limit_cents: -5 })).toMatchObject({ plan: 'none', weeklyLimitCents: 0 })
   })
+
+  it('ENG-1417: carries the free-plan gate reason from usage_summary and /api/credits, and drops anything else', () => {
+    const none = { plan: 'none', weekly_limit_cents: 0, used_cents: 0, resets_at: null, extra_cents: 0, is_staff: false }
+    expect(usageSnapshotFromSummaryRow({ ...none, free_usage_block: 'email_domain' })).toMatchObject({ freeUsageBlock: 'email_domain' })
+    expect(usageSnapshotFromSummaryRow({ ...none, free_usage_block: 'inbox_taken' })).toMatchObject({ freeUsageBlock: 'inbox_taken' })
+    expect(usageSnapshotFromSummaryRow({ ...none, free_usage_block: null })).not.toHaveProperty('freeUsageBlock')
+    expect(usageSnapshotFromSummaryRow({ ...none, free_usage_block: 'banned' })).not.toHaveProperty('freeUsageBlock')
+    const body = { ...free, plan: 'none', weeklyLimitCents: 0, freeUsageBlock: 'inbox_taken' }
+    expect(usageSnapshotFromResponse(body)).toMatchObject({ freeUsageBlock: 'inbox_taken' })
+    expect(usageSnapshotFromResponse({ ...body, freeUsageBlock: null })).not.toHaveProperty('freeUsageBlock')
+  })
 })
 
 describe('packUsageCents', () => {

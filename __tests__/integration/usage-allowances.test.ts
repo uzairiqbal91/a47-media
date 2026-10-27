@@ -625,6 +625,60 @@ describe('free plan needs a trusted identity (ENG-1362, 20261016_01/_02, 2026102
     expect(await state(banned)).toMatchObject({ plan: 'none', weekly_limit_cents: 0 })
   })
 
+  const block = (id: string) => call<string | null>('SELECT free_usage_block FROM usage_summary($1)', [id])
+
+  it('ENG-1417: usage_summary says why the gate gives nothing (scenarios 3, 4 and 5)', async () => {
+    expect(await block(await seedSignup(`agency${run}@smallagency.my`))).toBe('email_domain')
+    expect(await block(await seedSignup(`pending${run}@smallagency.my`, { confirmed: false }))).toBe('email_domain')
+    await seedSignup(`inbox${run}@gmail.com`)
+    expect(await block(await seedSignup(`in.box${run}@gmail.com`, { legacyAlias: true }))).toBe('inbox_taken')
+  })
+
+  it('ENG-1417: no reason for free usage, an unverified trusted email, staff or a grandfathered account (1, 2, 7, 8)', async () => {
+    expect(await block(await seedSignup(`ok${run}@gmail.com`))).toBeNull()
+    expect(await block(await seedSignup(`later${run}@gmail.com`, { confirmed: false }))).toBeNull()
+    expect(await block(await seedSignup(`old${run}@smallagency.my`, { createdAt: '2026-03-28T10:00:00Z' }))).toBeNull()
+    const unlimited = await seedSignup(`boss${run}@smallagency.my`)
+    await asAdmin((db) => db.query('UPDATE publishers SET unlimited_usage = true WHERE id = $1', [unlimited]))
+    expect(await block(unlimited)).toBeNull()
+  })
+
+  it('ENG-1417: a paused or ended paid plan keeps "no active plan", whatever the domain (scenario 6)', async () => {
+    for (const planState of ['paused', 'ended'] as const) {
+      const id = await seedSignup(`${planState}${run}@smallagency.my`)
+      await asAdmin((db) => db.query(
+        `INSERT INTO billing_subscriptions (publisher_id, plan, plan_state) VALUES ($1, 'creator', $2)`,
+        [id, planState],
+      ))
+      expect(await block(id), planState).toBeNull()
+    }
+    // A checkout that never paid ('none') is not a paused plan: the gate's reason still shows.
+    const unpaid = await seedSignup(`unpaid${run}@smallagency.my`)
+    await asAdmin((db) => db.query(`INSERT INTO billing_subscriptions (publisher_id, plan_state) VALUES ($1, 'none')`, [unpaid]))
+    expect(await block(unpaid)).toBe('email_domain')
+  })
+
+  it('ENG-1417: is_free_plan_eligible and the reason never disagree', async () => {
+    const ids = await Promise.all([
+      seedSignup(`agree${run}@gmail.com`),
+      seedSignup(`agree${run}@smallagency.my`),
+      seedSignup(`agree-g${run}@smallagency.my`, { provider: 'google' }),
+      seedSignup(`agree-u${run}@gmail.com`, { confirmed: false }),
+      seedSignup(`agree-old${run}@smallagency.my`, { createdAt: '2026-03-28T10:00:00Z' }),
+    ])
+    for (const id of ids) {
+      const { eligible, confirmed, reason } = await asAdmin(async (db) => (await db.query<{
+        eligible: boolean; confirmed: boolean; reason: string | null
+      }>(
+        `SELECT is_free_plan_eligible(u.id) AS eligible, u.email_confirmed_at IS NOT NULL AS confirmed,
+                free_plan_block_reason(u.id) AS reason
+           FROM auth.users AS u WHERE u.id = $1`,
+        [id],
+      )).rows[0])
+      expect(eligible).toBe(confirmed && reason === null)
+    }
+  })
+
   it('keeps the eligibility check and the allowlist out of reach of browsers and users', async () => {
     const id = await seedSignup(`curious${run}@gmail.com`)
     for (const role of ['anon', 'authenticated'] as const) {
@@ -632,6 +686,10 @@ describe('free plan needs a trusted identity (ENG-1362, 20261016_01/_02, 2026102
         db.query('SELECT is_free_plan_eligible($1)', [id]).then(() => null, (e: Error) => e),
       )
       expect(fn?.message, role).toMatch(/permission denied/)
+      const reason = await asRole(role, id, (db) =>
+        db.query('SELECT free_plan_block_reason($1)', [id]).then(() => null, (e: Error) => e),
+      )
+      expect(reason?.message, role).toMatch(/permission denied/)
       const list = await asRole(role, id, (db) =>
         db.query('SELECT domain FROM email_domain_allowlist').then((r) => r.rows, (e: Error) => e),
       )
