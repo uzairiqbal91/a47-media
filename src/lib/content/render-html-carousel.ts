@@ -3492,6 +3492,18 @@ export interface HtmlFallbackSlideResult {
   /** The clean, text-free background alone — persisted so the Canva export layers editable text on
    *  THIS instead of OCR-reconstructing one from the composite. */
   background: Buffer
+  /**
+   * ENG-1731 — the slot(s) the no-model copy-fit fitted, and how, when the slide's words did not fit
+   * the template's box as written. Absent when they fit.
+   */
+  copyFitFallback?: CarouselCopyFitFallbackResult['fallback']
+  /** ENG-1731 — the words actually drawn, when `copyFitFallback` changed them. */
+  drawnCopy?: CarouselFallbackCopy
+  /**
+   * ENG-1731 review — `operator_words_kept_over_box` when the operator's own words did not fit even at
+   * the readable minimum: drawn at it, never cut by a fallback, and the slide goes to a reviewer.
+   */
+  copyShortening?: CarouselCopyShortening[]
 }
 
 /**
@@ -3508,7 +3520,9 @@ export interface HtmlFallbackSlideResult {
  * `renderHtmlCarouselForRun`'s per-slide loop runs up to two `rewriteCarouselCopyToFit` LLM passes
  * to fit copy. This does not: the slide's per-image-model budget is already spent by the refusal,
  * and two more model calls per rescued slide would blow the 300s render ceiling. It lays out once
- * and composes. A refused slide observed overflowing is a follow-up, not this rescue path.
+ * and composes. ENG-1731 — when the words overflow the template's box, the loop's no-model ENG-866
+ * fallback (`fitCarouselCopyWithFallback`: smaller type, then the slide's own words cut at a word
+ * boundary) fits them first, so the compositor never cuts them with "…".
  *
  * ── Touches no rows, mutates no shared state ──
  * The AI renderer runs `CAROUSEL_AI_PAINT_CONCURRENCY` workers over ONE shared
@@ -3520,6 +3534,11 @@ export async function composeHtmlFallbackSlide(params: {
   context: HtmlCarouselContext
   slide: CarouselRenderSlide
   logo?: Buffer
+  /**
+   * ENG-1731 review — the render's deadline (epoch ms), when the caller knows it: the copy-fit's
+   * layout passes stop at it and the slide is composed as it stands.
+   */
+  deadlineAt?: number
 }): Promise<HtmlFallbackSlideResult> {
   const { context, logo } = params
   // Clone: normalizeCarouselCopyForSlots mutates, and this slide is shared across concurrent workers.
@@ -3565,9 +3584,10 @@ export async function composeHtmlFallbackSlide(params: {
   // layout, so the room for a picture is the slide's archetype's (`mediaMode`); keying on the
   // reference alone drew the archetype's small boxes at the foot of an empty page. The same rule the
   // photo pool uses to decide which slides take a picture.
+  let composeParams: ComposeSatoriSlideParams
   if (!background && referenceSlideHasPictureBox(context.input.styleProfile, slide)) {
     const page = textOnlyPageSlots(copySlots.headline, copySlots.body, context.input.height)
-    return composeSatoriCarouselSlide({
+    composeParams = {
       // No eyebrow: with no eyebrow slot the compositor sets it a fixed step above the headline BOX,
       // which a bottom-aligned headline does not fill — it would float far above its headline
       // (review of PR 1489). The eyebrow is a section label; the headline and body carry the story.
@@ -3585,26 +3605,151 @@ export async function composeHtmlFallbackSlide(params: {
       ...(referenceLayout
         ? { referenceLayout: { ...referenceLayout, mediaBox: undefined, backgroundTreatment: undefined, overlayTreatments: [] } }
         : {}),
-    })
+    }
+  } else {
+    composeParams = {
+      slide: {
+        headline: slide.headline,
+        body: slide.body,
+        highlightPhrase: slide.highlightPhrase,
+        eyebrow: slide.eyebrow,
+      },
+      archetype: copySlots.archetype,
+      headlineSlot: copySlots.headline,
+      bodySlot: copySlots.body,
+      theme: slideTheme,
+      width: context.input.width,
+      height: context.input.height,
+      background,
+      logo,
+      referenceLayout,
+      safeArea: copySlots.safeArea,
+    }
   }
-  return composeSatoriCarouselSlide({
-    slide: {
-      headline: slide.headline,
-      body: slide.body,
-      highlightPhrase: slide.highlightPhrase,
-      eyebrow: slide.eyebrow,
+
+  // ENG-1731 (27 Oct, Torchlight 10, Dubai Fitness Challenge) — a cover whose photo window failed was
+  // drawn here, and its headline, fitted against the painter's roomier allowance, was cut mid-word with
+  // "…" by the compositor's last-resort clamp ("…begins its 10th edition on Satu…"). A cover never ends
+  // mid-word (Andre): the words are fitted first by the loop's ENG-866 fallback, no model call: the
+  // same words set smaller (never below the slot's readable minimum), then the writer's own copy, then
+  // the slide's own words cut at a word boundary (the operator's own words are only set smaller).
+  // Nothing fits → today's compose, as the loop does.
+  const storedSlide = context.carouselCopy?.slides?.[slide.position - 1]
+  const fit = await fitFallbackSlideCopy({
+    params: composeParams,
+    // The loop's rule: an exact-copy deck's every field is the operator's, else the fields the deck
+    // pass marked as theirs.
+    operatorFields: meaning?.exactCopy
+      ? OPERATOR_WORDS_FIELDS
+      : meaning?.operatorCopy
+        ? readOperatorWordFields(storedSlide?.copy_policy?.operator_fields)
+        : [],
+    // The boxes drawn (the page's, on a slide with no picture), with the slot's word caps kept.
+    slots: {
+      ...copySlots,
+      headline: { ...copySlots.headline, ...composeParams.headlineSlot },
+      body: { ...copySlots.body, ...composeParams.bodySlot },
     },
-    archetype: copySlots.archetype,
-    headlineSlot: copySlots.headline,
-    bodySlot: copySlots.body,
-    theme: slideTheme,
-    width: context.input.width,
-    height: context.input.height,
-    background,
-    logo,
-    referenceLayout,
-    safeArea: copySlots.safeArea,
+    planned: writerCopy(storedSlide?.source_content),
+    deadlineAt: params.deadlineAt,
   })
+  if (!fit) return composeSatoriCarouselSlide(composeParams)
+  const composed = await composeSatoriCarouselSlide({
+    ...composeParams,
+    slide: { ...composeParams.slide, ...fit.copy },
+    fitFloorPx: fit.fitFloorPx,
+  })
+  return {
+    ...composed,
+    ...(Object.keys(fit.fallback).length > 0 ? { copyFitFallback: fit.fallback, drawnCopy: fit.copy } : {}),
+    ...(fit.operatorKeptOverBox ? { copyShortening: ['operator_words_kept_over_box' as const] } : {}),
+  }
+}
+
+/**
+ * ENG-1731 — the rescue compose's copy-fit: null when the slide's words already fit their boxes (or
+ * the layout pass itself fails, or the render's deadline is reached, which leaves today's compose to
+ * answer), else the copy and floors to draw. Never a model call: the rescue's time is already spent.
+ *
+ * The writer's words: smaller type, then the planned copy, then a cut at a word boundary. Never a lone
+ * highlight phrase (review): with no rewrite before it, "October 31, 2026" would become the cover.
+ * The operator's own words (the loop's rule, review round 3, finding 1) are only ever set smaller;
+ * when even the readable minimum cannot hold them they are drawn at it and flagged
+ * `operator_words_kept_over_box`, as the loop does.
+ */
+async function fitFallbackSlideCopy(input: {
+  params: ComposeSatoriSlideParams
+  slots: Pick<CarouselResolvedCopySlots, 'archetype' | 'headline' | 'body' | 'safeArea'>
+  planned: CarouselFallbackCopy[]
+  operatorFields: readonly OperatorWordsField[]
+  deadlineAt?: number
+}): Promise<(CarouselCopyFitFallbackResult & { operatorKeptOverBox: boolean }) | null> {
+  const { params } = input
+  const layout = async (copy: CarouselFallbackCopy, fitFloorPx: { headline?: number; body?: number }) => {
+    // Each pass is a real layout (background included); none starts once the render is out of time.
+    if (input.deadlineAt !== undefined && Date.now() >= input.deadlineAt) throw new Error('render deadline reached')
+    return (await layoutSatoriSlideText({ ...params, slide: { ...params.slide, ...copy }, fitFloorPx })).metrics
+  }
+  const current: CarouselFallbackCopy = {
+    headline: params.slide.headline,
+    body: params.slide.body ?? '',
+    highlightPhrase: params.slide.highlightPhrase,
+  }
+  try {
+    const metrics = await layout(current, {})
+    const overflow = { headline: Boolean(metrics.headline?.truncated), body: Boolean(metrics.body?.truncated) }
+    if (!overflow.headline && !overflow.body) return null
+    const own = (field: OperatorWordsField) => input.operatorFields.includes(field)
+    let copy = current
+    const fitFloorPx: CarouselCopyFitFallbackResult['fitFloorPx'] = {}
+    const fallback: CarouselCopyFitFallbackResult['fallback'] = {}
+    let operatorKeptOverBox = false
+
+    const writerOverflow = { headline: overflow.headline && !own('headline'), body: overflow.body && !own('body') }
+    if (writerOverflow.headline || writerOverflow.body) {
+      const step = await fitCarouselCopyWithFallback({
+        current: copy,
+        planned: input.planned,
+        slots: input.slots,
+        overflow: writerOverflow,
+        layout: (trial, floor) => layout(trial, { ...fitFloorPx, ...floor }),
+        excludeFallbacks: ['highlight_phrase'],
+      })
+      if (step) {
+        copy = step.copy
+        Object.assign(fitFloorPx, step.fitFloorPx)
+        Object.assign(fallback, step.fallback)
+      } else {
+        console.warn('[html-carousel] fallback slide: no copy fits its box even at the smallest readable size')
+      }
+    }
+
+    const operatorOverflow = (['headline', 'body'] as const).filter((field) => overflow[field] && own(field))
+    if (operatorOverflow.length > 0) {
+      const step = await fitCarouselCopyWithFallback({
+        current: copy,
+        planned: [],
+        slots: input.slots,
+        overflow: { headline: operatorOverflow.includes('headline'), body: operatorOverflow.includes('body') },
+        layout: (trial, floor) => layout(trial, { ...fitFloorPx, ...floor }),
+        onlySmallerType: true,
+      })
+      if (step) {
+        Object.assign(fitFloorPx, step.fitFloorPx)
+        Object.assign(fallback, step.fallback)
+      } else {
+        // Over the slot's caps (no smaller-type candidate), or too long even at the readable minimum.
+        for (const field of operatorOverflow) fitFloorPx[field] = input.slots.safeArea.slots[field].budget.minFontSizePx
+        operatorKeptOverBox = true
+        console.warn('[html-carousel] fallback slide: operator words do not fit even at the smallest readable size — kept whole, flagged for review')
+      }
+    }
+    if (Object.keys(fallback).length === 0 && !operatorKeptOverBox) return null
+    return { copy, fitFloorPx, fallback, operatorKeptOverBox }
+  } catch (error) {
+    console.warn('[html-carousel] fallback slide copy-fit skipped:', error instanceof Error ? error.message : error)
+    return null
+  }
 }
 
 /**
