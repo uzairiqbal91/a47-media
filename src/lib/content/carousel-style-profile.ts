@@ -7,6 +7,7 @@ import {
   parseAIResponse,
 } from '@/lib/ai/openrouter'
 import type { BrandIdentity } from '@/lib/brand/brand-identity'
+import { saveReferenceSetStyleProfile } from '@/lib/brand/reference-sets'
 import { detectedBrandColorRoles } from '@/lib/brand/brand-color-overrides'
 import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
@@ -1734,7 +1735,34 @@ function sanitizeVisionTextSlot(
     ...slot,
     verticalAlign: slot.verticalAlign === 'middle' ? 'center' : slot.verticalAlign,
     box: sanitizeNormalizedBox(slot.box),
+    ...sanitizeSlotCounts(slot),
   }
+}
+
+/**
+ * ENG-1727 — a slot's line and word counts inside the schema's bounds (lines 0–12, words 0–80 /
+ * 0–120 / 0–160), whole, and in order: one count past a bound (staging, 27 Oct: a body slot's
+ * `maxLines` above 12) rejected the whole analysis, so every style-set deck was painted from the
+ * deterministic fallback. Counts the model left out stay out; the schema decides those.
+ */
+function sanitizeSlotCounts(slot: Record<string, unknown>): Record<string, unknown> {
+  const whole = (value: unknown, min: number, max: number) =>
+    typeof value === 'number' && Number.isFinite(value) ? Math.round(Number(clamp(value, min, max))) : value
+  const counts: Record<string, unknown> = {}
+  for (const key of ['targetLines', 'minLines', 'maxLines'] as const) if (key in slot) counts[key] = whole(slot[key], 0, 12)
+  if (typeof counts.minLines === 'number' && typeof counts.maxLines === 'number') {
+    const [low, high] = [Math.min(counts.minLines, counts.maxLines), Math.max(counts.minLines, counts.maxLines)]
+    counts.minLines = low
+    counts.maxLines = high
+    if (typeof counts.targetLines === 'number') counts.targetLines = Math.max(low, Math.min(high, counts.targetLines))
+  }
+  if ('minWords' in slot) counts.minWords = whole(slot.minWords, 0, 80)
+  if ('maxWords' in slot) counts.maxWords = whole(slot.maxWords, 0, 120)
+  if ('observedWords' in slot) counts.observedWords = whole(slot.observedWords, 0, 160)
+  if (typeof counts.minWords === 'number' && typeof counts.maxWords === 'number' && counts.minWords > counts.maxWords) {
+    counts.minWords = counts.maxWords
+  }
+  return counts
 }
 
 /** Keep model measurements inside the renderer's already-declared safe numeric contract. */
@@ -2267,54 +2295,9 @@ export async function resolveCarouselStyleProfile(
     selectedIds,
     referenceAssignments,
   )
-  let cacheApplied = false
-  if (ready) {
-    try {
-      // Re-read after the long model call. A newer click must win instead of being overwritten by
-      // an older scan that happened to finish later.
-      const { data: latestKit } = await serviceClient
-        .from('brand_kits')
-        .select('visual_identity')
-        .eq('client_workspace_id', identity.workspaceId)
-        .maybeSingle()
-      const latestVisual = (latestKit as { visual_identity?: Record<string, unknown> } | null)
-        ?.visual_identity ?? {}
-      const latestIds = Array.isArray(latestVisual.style_reference_asset_ids)
-        ? latestVisual.style_reference_asset_ids
-        : []
-      const selectionIsCurrent = latestIds.length === selectedIds.length
-        && latestIds.every((id, index) => id === selectedIds[index])
-        && latestVisual.style_reference_kind === referenceKind
-      const latestAssignments = resolveStyleReferenceAssignments(latestVisual, latestIds)
-      const assignmentsAreCurrent = latestAssignments.length === referenceAssignments.length
-        && latestAssignments.every((assignment, index) =>
-          assignment.assetId === referenceAssignments[index]?.assetId
-          && assignment.slideClass === referenceAssignments[index]?.slideClass
-        )
-      if (selectionIsCurrent && assignmentsAreCurrent) {
-        const profileForCache = withWebsitePaletteEvidence(profile, latestVisual)
-        // The database strips a switched-off picture from whatever is written here (ENG-705,
-        // migration 20260917_03) and drops the profile with it; the row that comes back says
-        // whether the cache landed.
-        const { data: cachedRows, error: cacheError } = await serviceClient
-          .from('brand_kits')
-          .update({
-            visual_identity: {
-              ...latestVisual,
-              carousel_style_profile: profileForCache,
-            },
-            updated_at: new Date().toISOString(),
-          })
-          .eq('client_workspace_id', identity.workspaceId)
-          .select('visual_identity')
-        if (cacheError) throw cacheError
-        const cachedIdentity = ((cachedRows ?? []) as Array<{ visual_identity?: Record<string, unknown> | null }>)[0]?.visual_identity
-        cacheApplied = Boolean(cachedIdentity?.carousel_style_profile)
-      }
-    } catch (error) {
-      console.warn('[carousel-style] profile cache failed:', error)
-    }
-  }
+  const cacheApplied = ready
+    ? await keepAnalysedStyleProfile(serviceClient, identity.workspaceId, visual, profile, { selectedIds, referenceKind, referenceAssignments })
+    : false
   if (options.requireValidAnalysis && (!ready || !cacheApplied)) {
     throw new Error(
       ready
@@ -2323,6 +2306,79 @@ export async function resolveCarouselStyleProfile(
     )
   }
   return withWebsitePaletteEvidence(profile, visual)
+}
+
+/**
+ * Keeps a ready analysis: on the brand kit while it is still the kit's current selection (a newer
+ * click wins), and — ENG-1727 — on the reference set it describes. True when the kit's copy landed.
+ */
+export async function keepAnalysedStyleProfile(
+  serviceClient: SupabaseClient,
+  workspaceId: string,
+  visual: Record<string, unknown> | null,
+  profile: CarouselStyleProfile,
+  selection: {
+    selectedIds: unknown[]
+    referenceKind: CarouselStyleProfile['referenceKind']
+    referenceAssignments: ReturnType<typeof resolveStyleReferenceAssignments>
+  },
+): Promise<boolean> {
+  const { selectedIds, referenceKind, referenceAssignments } = selection
+  let cacheApplied = false
+  try {
+    // Re-read after the long model call. A newer click must win instead of being overwritten by
+    // an older scan that happened to finish later.
+    const { data: latestKit } = await serviceClient
+      .from('brand_kits')
+      .select('visual_identity')
+      .eq('client_workspace_id', workspaceId)
+      .maybeSingle()
+    const latestVisual = (latestKit as { visual_identity?: Record<string, unknown> } | null)
+      ?.visual_identity ?? {}
+    const latestIds = Array.isArray(latestVisual.style_reference_asset_ids)
+      ? latestVisual.style_reference_asset_ids
+      : []
+    const selectionIsCurrent = latestIds.length === selectedIds.length
+      && latestIds.every((id, index) => id === selectedIds[index])
+      && latestVisual.style_reference_kind === referenceKind
+    const latestAssignments = resolveStyleReferenceAssignments(latestVisual, latestIds)
+    const assignmentsAreCurrent = latestAssignments.length === referenceAssignments.length
+      && latestAssignments.every((assignment, index) =>
+        assignment.assetId === referenceAssignments[index]?.assetId
+        && assignment.slideClass === referenceAssignments[index]?.slideClass
+      )
+    if (selectionIsCurrent && assignmentsAreCurrent) {
+      const profileForCache = withWebsitePaletteEvidence(profile, latestVisual)
+      // The database strips a switched-off picture from whatever is written here (ENG-705,
+      // migration 20260917_03) and drops the profile with it; the row that comes back says
+      // whether the cache landed.
+      const { data: cachedRows, error: cacheError } = await serviceClient
+        .from('brand_kits')
+        .update({
+          visual_identity: {
+            ...latestVisual,
+            carousel_style_profile: profileForCache,
+          },
+          updated_at: new Date().toISOString(),
+        })
+        .eq('client_workspace_id', workspaceId)
+        .select('visual_identity')
+      if (cacheError) throw cacheError
+      const cachedIdentity = ((cachedRows ?? []) as Array<{ visual_identity?: Record<string, unknown> | null }>)[0]?.visual_identity
+      cacheApplied = Boolean(cachedIdentity?.carousel_style_profile)
+    }
+  } catch (error) {
+    console.warn('[carousel-style] profile cache failed:', error)
+  }
+  // ENG-1727 — a set's own analysis is kept on the set, so a piece painted in it (a style switch,
+  // the morning's pick) reads it next time instead of re-analysing (vision, measurement and OCR,
+  // ~60 s). The kit's own set keeps it there too, ready for when it is chosen again.
+  const setId = typeof visual?.style_reference_set_id === 'string' ? visual.style_reference_set_id : null
+  if (setId && visual?.style_reference_kind === 'reference_set') {
+    await saveReferenceSetStyleProfile(serviceClient, workspaceId, setId, withWebsitePaletteEvidence(profile, visual))
+      .catch((error: unknown) => console.warn('[carousel-style] set profile cache failed:', error instanceof Error ? error.message : error))
+  }
+  return cacheApplied
 }
 
 export type MeasuredCarouselCover = {
