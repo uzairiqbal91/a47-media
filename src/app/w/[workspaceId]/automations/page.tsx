@@ -5,6 +5,7 @@ import { DesktopHandoffScreen } from '@/components/dashboard/DesktopHandoffScree
 
 import { useState, useEffect, useCallback } from 'react'
 import { Button } from '@/components/ui/button'
+import { PlainButton } from '@/components/ui/plain-button'
 import {
   Dialog,
   DialogContent,
@@ -221,9 +222,9 @@ export default function WorkspaceAutomationsPage() {
           <div className="flex items-start gap-3">
             <CheckCircle className="w-5 h-5 flex-shrink-0 mt-0.5" />
             <p className="text-sm font-medium">{successMessage}</p>
-            <button onClick={() => setSuccessMessage(null)} className="ml-auto hover:opacity-70">
+            <PlainButton onClick={() => setSuccessMessage(null)} aria-label="Dismiss" className="ml-auto hover:opacity-70">
               <X className="w-4 h-4" />
-            </button>
+            </PlainButton>
           </div>
         </div>
       )}
@@ -233,9 +234,9 @@ export default function WorkspaceAutomationsPage() {
           <div className="flex items-start gap-3">
             <AlertCircle className="w-5 h-5 flex-shrink-0 mt-0.5" />
             <p className="text-sm font-medium">{error}</p>
-            <button onClick={() => setError(null)} className="ml-auto hover:opacity-70">
+            <PlainButton onClick={() => setError(null)} aria-label="Dismiss" className="ml-auto hover:opacity-70">
               <X className="w-4 h-4" />
-            </button>
+            </PlainButton>
           </div>
         </div>
       )}

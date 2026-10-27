@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { List, LayoutGrid } from 'lucide-react'
 import { ContentFeed } from '@/components/workspace/ContentFeed'
 import { ContentFeedFilters } from '@/components/workspace/ContentFeedFilters'
+import { PlainButton } from '@/components/ui/plain-button'
 import { cn } from '@/lib/utils'
 
 export default function WorkspaceLibraryPage() {
@@ -38,8 +39,7 @@ export default function WorkspaceLibraryPage() {
             column — so the toggle changes nothing there and only costs header room. It stays for
             the 640-1024px tablet band, where two columns genuinely render. */}
         <div className="hidden sm:flex items-center rounded-md border border-border p-0.5 flex-shrink-0" role="group" aria-label="View mode">
-          <button
-            type="button"
+          <PlainButton
             onClick={() => setViewMode('list')}
             aria-pressed={viewMode === 'list'}
             aria-label="List view"
@@ -49,9 +49,8 @@ export default function WorkspaceLibraryPage() {
             )}
           >
             <List className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
+          </PlainButton>
+          <PlainButton
             onClick={() => setViewMode('grid')}
             aria-pressed={viewMode === 'grid'}
             aria-label="Grid view"
@@ -61,7 +60,7 @@ export default function WorkspaceLibraryPage() {
             )}
           >
             <LayoutGrid className="h-4 w-4" />
-          </button>
+          </PlainButton>
         </div>
       </div>
 
