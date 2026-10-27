@@ -1,7 +1,6 @@
 'use client'
 
 import * as React from 'react'
-import { cn } from '@/lib/utils'
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet'
 
 interface BottomSheetProps {
@@ -54,31 +53,12 @@ export function BottomSheet({
         onOpenAutoFocus={onOpenAutoFocus}
         onCloseAutoFocus={onCloseAutoFocus}
         side="bottom"
-        className={cn(
-          // `mobile-sheet-cap` (globals.css) supplies the real dvh-aware cap below
-          // `lg`; the vh cap is the desktop fallback for anything that opens there.
-          'theme-creator flex max-h-[85vh] flex-col gap-0 rounded-t-3xl border-t-0 bg-card p-0 shadow-[0_-12px_40px_rgba(20,20,20,0.12)] mobile-sheet-cap [&>button]:right-4 [&>button]:top-4 [&>button]:rounded-xl [&>button]:bg-muted [&>button]:opacity-100',
-          // WIDTH is capped here for the same reason HEIGHT is: `sheetVariants`' `bottom`
-          // side is `inset-x-0` and nothing else, so a sheet that opens on a desktop
-          // viewport spans the whole window — a 1568px slab with a 1500px-wide submit
-          // button. The `left`/`right` sides already carry `sm:max-w-sm`; `bottom` was
-          // simply never given the equivalent.
-          //
-          // Most callers never hit this: ChatPanel and RejectDialog are `isPhone`-guarded
-          // and have their own desktop shapes, CreationSheet is `lg:hidden`, and the
-          // WorkspaceTabs / MobileTabBar triggers live inside `lg:hidden` bars. The Today
-          // card is the exception — its pause and swap sheets have no desktop variant and
-          // the card itself is reachable on a full-size screen, which is where this was
-          // seen. The cap belongs in the primitive rather than on those two callers so the
-          // next sheet that reaches desktop is not the next bug.
-          //
-          // `mx-auto` centres it: the element is `fixed` with `left: 0; right: 0`, so once
-          // `max-width` clamps the used width the auto margins split the remainder evenly.
-          // It stays bottom-anchored, which is what `rounded-t-3xl` and the upward shadow
-          // are drawn for.
-          'sm:mx-auto sm:max-w-md',
-          className
-        )}
+        // The string lives in `ui/sheet` › kind="bottom" (design system Phase 3). The height cap
+        // (`mobile-sheet-cap` below `lg`, 85vh on desktop) and the `sm:max-w-md` width cap are part of it:
+        // `sheetVariants`' `bottom` side supplies position and nothing else, and without both caps a
+        // tall form overflows off the TOP of the viewport (KTD2) and a desktop sheet spans the window.
+        kind="bottom"
+        className={className}
       >
         <div className="flex-shrink-0 px-6 pb-3 pt-7 pr-16">
           <SheetTitle className="font-sans text-xl font-semibold tracking-[-0.02em]">{title}</SheetTitle>

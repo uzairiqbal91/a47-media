@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { FastForward } from "lucide-react";
-import { PreviewActionButton } from "@/components/shared/PreviewDialogShell";
+import { PreviewActionButton } from "@/components/shared/PreviewControls";
 import { UsageCostHint } from "@/components/usage/UsageCostHint";
 import { overflowConfirmCopy } from "@/lib/ai/seedance-face-route";
 import { EXTEND_LENGTHS, type ExtendLength } from "@/lib/power-studio/extend-graph";

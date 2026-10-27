@@ -171,12 +171,12 @@ describe('AiImageStudio desktop generation', () => {
     await user.click(screen.getByRole('button', { name: `Open image: ${first.prompt}` }))
 
     const dialog = await screen.findByRole('dialog', { name: first.prompt })
-    expect(within(dialog).queryByRole('button', { name: 'Previous creation' })).not.toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Previous creation' })).toBeDisabled()
     expect(within(dialog).getByRole('button', { name: 'Next creation' })).toBeInTheDocument()
 
     await user.click(within(dialog).getByRole('button', { name: 'Next creation' }))
     expect(within(dialog).getByRole('button', { name: 'Previous creation' })).toBeInTheDocument()
-    expect(within(dialog).queryByRole('button', { name: 'Next creation' })).not.toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Next creation' })).toBeDisabled()
   })
 
   it('reports a failed delete and allows a safe retry', async () => {

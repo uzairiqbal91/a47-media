@@ -44,14 +44,19 @@ function renderDialog(
 }
 
 describe("ImagePreviewDialog", () => {
-  it("uses the shared soft layout and hides unavailable navigation", () => {
+  it("renders on the one preview frame with a light panel and hides unavailable navigation", () => {
     renderDialog({
       image: { ...image, references: ["https://media.example/reference.png"] },
     });
 
     expect(screen.getByRole("dialog", { name: image.title })).toHaveClass(
-      "lg:rounded-[28px]",
+      "theme-creator",
+      "theme-a47",
     );
+    expect(screen.getByRole("group", { name: "Image viewer" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("complementary", { name: "Image details" }),
+    ).toHaveClass("bg-card", "text-foreground");
     expect(screen.getByTestId("image-preview-media")).toHaveClass(
       "rounded-[20px]",
     );
@@ -62,23 +67,16 @@ describe("ImagePreviewDialog", () => {
       "rounded-[14px]",
     );
     expect(
-      screen.queryByRole("button", { name: "Previous creation" }),
-    ).not.toBeInTheDocument();
+      screen.getByRole("button", { name: "Previous creation" })).toBeDisabled();
     expect(
       screen.getByRole("button", { name: "Next creation" }),
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "More actions" })).toHaveClass(
       "rounded-full",
     );
-    expect(screen.getByTestId("preview-dialog-mobile-header")).toHaveClass(
-      "lg:hidden",
-    );
-    expect(
-      screen.getByRole("button", { name: "Close image viewer" }),
-    ).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "Close image preview" }),
-    ).toBeInTheDocument();
+    ).toHaveAttribute("data-recipe-close");
     expect(screen.queryByText("1 / 2")).not.toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Prompt" })).toHaveClass(
       "!font-sans",

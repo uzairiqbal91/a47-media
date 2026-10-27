@@ -6,12 +6,12 @@
     "hex": 358,
     "rgb": 118,
     "textPx": 996,
-    "rounded": 92,
-    "shadow": 37,
-    "portals": 40,
+    "rounded": 86,
+    "shadow": 36,
+    "portals": 41,
     "palette": 789,
-    "radix": 8,
-    "rawButton": 645
+    "radix": 7,
+    "rawButton": 643
   },
   "folders": {
     "app": {
@@ -250,7 +250,7 @@
       "rgb": 0,
       "textPx": 23,
       "rounded": 5,
-      "shadow": 4,
+      "shadow": 3,
       "portals": 2,
       "palette": 5,
       "radix": 0,
@@ -458,12 +458,12 @@
       "hex": 7,
       "rgb": 0,
       "textPx": 4,
-      "rounded": 22,
-      "shadow": 1,
+      "rounded": 16,
+      "shadow": 0,
       "portals": 0,
       "palette": 0,
-      "radix": 3,
-      "rawButton": 13
+      "radix": 2,
+      "rawButton": 11
     },
     "components/shell": {
       "hex": 0,
@@ -503,8 +503,8 @@
       "rgb": 2,
       "textPx": 1,
       "rounded": 2,
-      "shadow": 0,
-      "portals": 5,
+      "shadow": 1,
+      "portals": 6,
       "palette": 0,
       "radix": 0,
       "rawButton": 0
