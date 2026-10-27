@@ -1,3 +1,4 @@
+import { createHmac, timingSafeEqual } from 'crypto'
 import type { NextRequest, NextResponse } from 'next/server'
 
 export const PFM_WORKSPACE_COOKIE = 'pfm_workspace_connect'
@@ -34,6 +35,11 @@ export interface WorkspaceConnectContext {
   /** Same-origin path to send the operator back to after OAuth, or `null`. */
   returnTo: string | null
   createdAt: number
+  /**
+   * Postiz channel ids that already existed when Connect was clicked.
+   * Absent on a Post for Me cookie. An empty array means the org had none.
+   */
+  seenIntegrationIds?: string[]
 }
 
 /**
@@ -52,15 +58,63 @@ export function safeReturnTo(value: unknown): string | null {
   return value
 }
 
+function cookieSecret(): string {
+  return process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ?? ''
+}
+
+function canonicalConnectCookie(body: {
+  workspaceId: string | null
+  platform: string
+  returnTo: string | null
+  createdAt: number
+  seenIntegrationIds: string[]
+}): string {
+  return JSON.stringify({
+    workspaceId: body.workspaceId,
+    platform: body.platform,
+    returnTo: body.returnTo,
+    createdAt: body.createdAt,
+    seenIntegrationIds: body.seenIntegrationIds,
+  })
+}
+
+function signConnectCookie(body: Parameters<typeof canonicalConnectCookie>[0]): string {
+  const secret = cookieSecret()
+  if (!secret) throw new Error('Cannot sign a Postiz connect cookie without SUPABASE_SERVICE_ROLE_KEY')
+  return createHmac('sha256', secret).update(canonicalConnectCookie(body)).digest('hex')
+}
+
+function signatureMatches(body: Parameters<typeof canonicalConnectCookie>[0], sig: string): boolean {
+  if (!/^[a-f0-9]{64}$/.test(sig) || !cookieSecret()) return false
+  const expected = signConnectCookie(body)
+  return timingSafeEqual(Buffer.from(expected), Buffer.from(sig))
+}
+
 export function setWorkspaceConnectContext(
   response: NextResponse,
   context: Omit<WorkspaceConnectContext, 'createdAt'>,
 ): void {
+  const createdAt = Date.now()
+  const payload: Record<string, unknown> = {
+    workspaceId: context.workspaceId,
+    platform: context.platform,
+    returnTo: context.returnTo,
+    createdAt,
+  }
+  if (context.seenIntegrationIds !== undefined) {
+    const signed = {
+      workspaceId: context.workspaceId,
+      platform: context.platform,
+      returnTo: context.returnTo,
+      createdAt,
+      seenIntegrationIds: context.seenIntegrationIds,
+    }
+    payload.seenIntegrationIds = context.seenIntegrationIds
+    payload.sig = signConnectCookie(signed)
+  }
   response.cookies.set(
     PFM_WORKSPACE_COOKIE,
-    Buffer.from(
-      JSON.stringify({ ...context, createdAt: Date.now() }),
-    ).toString('base64url'),
+    Buffer.from(JSON.stringify(payload)).toString('base64url'),
     {
       httpOnly: true,
       sameSite: 'lax',
@@ -69,6 +123,14 @@ export function setWorkspaceConnectContext(
       path: '/',
     },
   )
+}
+
+/** Keep only short string ids. A missing key stays missing so an old cookie cannot bind every channel. */
+function readSeenIntegrationIds(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  return value
+    .filter((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 200)
+    .slice(0, 40)
 }
 
 export function readWorkspaceConnectContext(
@@ -87,6 +149,27 @@ export function readWorkspaceConnectContext(
     ) {
       return null
     }
+    const sig = typeof (parsed as { sig?: unknown }).sig === 'string'
+      ? (parsed as { sig: string }).sig
+      : ''
+    // Channel ids are trusted only when the signature matches. An edited cookie
+    // must not be able to clear the snapshot and bind someone else's channel.
+    let seenIntegrationIds: string[] | undefined
+    if (sig) {
+      const signed = {
+        workspaceId: typeof parsed.workspaceId === 'string' && parsed.workspaceId
+          ? parsed.workspaceId
+          : null,
+        platform: parsed.platform,
+        returnTo: safeReturnTo(parsed.returnTo),
+        createdAt: parsed.createdAt as number,
+        seenIntegrationIds: readSeenIntegrationIds(
+          (parsed as { seenIntegrationIds?: unknown }).seenIntegrationIds,
+        ) ?? [],
+      }
+      if (!signatureMatches(signed, sig)) return null
+      seenIntegrationIds = signed.seenIntegrationIds
+    }
     return {
       // A personal connect stores no workspace. Anything falsy means personal —
       // never guess a workspace id, that is the tenancy boundary.
@@ -96,6 +179,7 @@ export function readWorkspaceConnectContext(
       platform: parsed.platform,
       returnTo: safeReturnTo(parsed.returnTo),
       createdAt: parsed.createdAt as number,
+      ...(seenIntegrationIds !== undefined ? { seenIntegrationIds } : {}),
     }
   } catch {
     return null

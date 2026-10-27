@@ -72,7 +72,8 @@ export function RetractDialog({ open, onOpenChange, onConfirm }: RetractDialogPr
       <p className="text-[13px] leading-relaxed text-muted-foreground">
         This records a compelled takedown. Posts published directly to LinkedIn or X can be
         deleted automatically. Instagram, TikTok, YouTube, Facebook, and anything posted through
-        PostForMe stay live until you remove them by hand.
+        Post for Me or Postiz stay live until you remove them by hand. A Postiz delete only
+        removes the calendar entry.
       </p>
       <div className="space-y-1.5">
         <Label htmlFor="retract-reason" className="text-[13px] font-medium">

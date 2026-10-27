@@ -65,11 +65,13 @@ export function SocialConnectModal({
 }: SocialConnectModalProps) {
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [postizWaiting, setPostizWaiting] = useState(false)
 
   useEffect(() => {
     if (open) {
       setError(null)
       setIsLoading(false)
+      setPostizWaiting(false)
     }
   }, [open, platformId])
 
@@ -95,7 +97,40 @@ export function SocialConnectModal({
       if (!res.ok || !data.auth_url) {
         throw new Error(data.error || `Failed to start ${platform} connection`)
       }
+      if (data.vendor === 'postiz') {
+        window.open(data.auth_url, '_blank', 'noopener,noreferrer')
+        setPostizWaiting(true)
+        setIsLoading(false)
+        return
+      }
       window.location.href = data.auth_url
+    } catch (err) {
+      setError((err as Error).message)
+      setIsLoading(false)
+    }
+  }
+
+  const finishPostiz = async () => {
+    setIsLoading(true)
+    setError(null)
+    try {
+      const res = await fetch('/api/social/postiz/complete', { method: 'POST' })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        throw new Error(
+          data.error === 'no_account_found'
+            ? 'No new channel showed up yet. Finish authorizing, then try again.'
+            : data.error === 'stale_connect'
+              ? 'Start the connection again, then finish it from this page.'
+              : data.error === 'choose_one'
+                ? 'More than one new channel matched. Connect one account at a time.'
+                : data.error === 'already_bound_elsewhere'
+                  ? 'That channel is already connected to another client.'
+                  : data.error || 'Failed to finish the connection',
+        )
+      }
+      onOpenChange(false)
+      window.location.reload()
     } catch (err) {
       setError((err as Error).message)
       setIsLoading(false)
@@ -170,9 +205,9 @@ export function SocialConnectModal({
               </p>
               <p className="text-xs text-blue-700 dark:text-blue-300 font-sans mt-1 leading-relaxed">
                 You&apos;ll be redirected to authorize via our trusted integration
-                partner, <strong>Post for Me</strong>. Their name will appear on the
-                authorization screen &mdash; this is expected. A47 Media never sees or
-                stores your social media password.
+                partner. Their name will appear on the authorization screen &mdash;
+                this is expected. A47 Media never sees or stores your social media
+                password.
               </p>
             </div>
           </div>
@@ -181,6 +216,11 @@ export function SocialConnectModal({
               {error}
             </div>
           )}
+          {postizWaiting ? (
+            <p className="text-xs text-muted-foreground font-sans">
+              Authorize in the other tab, then finish here.
+            </p>
+          ) : null}
         </div>
 
         <div className="flex justify-end gap-3">
@@ -188,13 +228,15 @@ export function SocialConnectModal({
             Cancel
           </Button>
           <Button
-            onClick={handleConnect}
+            onClick={postizWaiting ? finishPostiz : handleConnect}
             disabled={isLoading}
             className="text-white font-sans font-semibold"
             style={{ backgroundColor: color }}
           >
             {isLoading ? (
               <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Connecting...</>
+            ) : postizWaiting ? (
+              `Finish ${platform} connection`
             ) : (
               `Connect ${platform}`
             )}

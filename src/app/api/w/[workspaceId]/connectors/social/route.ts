@@ -4,7 +4,7 @@ import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
-import { disconnectAccount } from '@/lib/social/postforme-client'
+import { disconnectProviderAccount } from '@/lib/social/disconnect-provider-account'
 import { VALID_SOCIAL_PLATFORMS } from '@/lib/social/posting-registry'
 
 async function getActor(workspaceId: string) {
@@ -69,7 +69,7 @@ export async function DELETE(
 
     if (connection?.postforme_account_id) {
       try {
-        await disconnectAccount(connection.postforme_account_id)
+        await disconnectProviderAccount(connection.postforme_account_id)
       } catch (error) {
         // Log but don't fail — still mark as disconnected locally, matching
         // /api/social/disconnect. A provider outage must not leave the client

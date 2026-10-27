@@ -1,15 +1,19 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { getAuthUrl } from '@/lib/social/postforme-client'
-import {
-  resolveWorkspaceActor,
-  workspaceActorErrorResponse,
-} from '@/lib/workspace/resolve-workspace-actor'
+import type { SocialPlatform } from '@/lib/social/post-helpers'
+import { getConnectUrl } from '@/lib/social/postiz-client'
+import { POSTIZ_SEEN_INTEGRATION_CAP, seenPostizIntegrationIds } from '@/lib/social/postiz-connect'
+import { VALID_SOCIAL_PLATFORMS } from '@/lib/social/posting-registry'
+import { activeSocialVendor } from '@/lib/social/social-vendor'
 import {
   safeReturnTo,
   setWorkspaceConnectContext,
 } from '@/lib/social/workspace-connect-context'
-import { VALID_SOCIAL_PLATFORMS } from '@/lib/social/posting-registry'
+import {
+  resolveWorkspaceActor,
+  workspaceActorErrorResponse,
+} from '@/lib/workspace/resolve-workspace-actor'
 
 /**
  * Mission Control's workspace-only Post for Me connection entry point.
@@ -42,29 +46,31 @@ export async function POST(
       return NextResponse.json({ error: 'A valid platform is required' }, { status: 400 })
     }
 
-    const authParams: Parameters<typeof getAuthUrl>[0] = {
-      platform,
-      external_id: `workspace:${workspaceId}`,
+    const vendor = activeSocialVendor()
+    const seenIntegrationIds = vendor === 'postiz'
+      ? await seenPostizIntegrationIds(platform)
+      : undefined
+    if (seenIntegrationIds && seenIntegrationIds.length > POSTIZ_SEEN_INTEGRATION_CAP) {
+      return NextResponse.json(
+        { error: 'Too many channels on this platform to connect safely' },
+        { status: 409 },
+      )
     }
-    if (platform === 'instagram') {
-      authParams.platform_data = {
-        instagram: { connection_type: 'instagram' },
-      }
-    } else if (platform === 'linkedin') {
-      authParams.platform_data = {
-        linkedin: { connection_type: 'organization' },
-      }
-    }
-
-    const result = await getAuthUrl(authParams)
+    const connected = vendor === 'postiz'
+      ? await getConnectUrl(platform as SocialPlatform)
+      : await getAuthUrl(pfmWorkspaceAuthParams(platform, workspaceId))
+    const authUrl = connected.url
+    const responsePlatform = 'platform' in connected ? connected.platform : platform
     const response = NextResponse.json({
-      auth_url: result.url,
-      platform: result.platform,
+      auth_url: authUrl,
+      platform: responsePlatform,
+      vendor,
     })
     setWorkspaceConnectContext(response, {
       workspaceId,
       platform,
       returnTo: safeReturnTo(body.returnTo),
+      ...(seenIntegrationIds !== undefined ? { seenIntegrationIds } : {}),
     })
     return response
   } catch (error) {
@@ -74,4 +80,17 @@ export async function POST(
       { status: 500 },
     )
   }
+}
+
+function pfmWorkspaceAuthParams(platform: string, workspaceId: string): Parameters<typeof getAuthUrl>[0] {
+  const authParams: Parameters<typeof getAuthUrl>[0] = {
+    platform,
+    external_id: `workspace:${workspaceId}`,
+  }
+  if (platform === 'instagram') {
+    authParams.platform_data = { instagram: { connection_type: 'instagram' } }
+  } else if (platform === 'linkedin') {
+    authParams.platform_data = { linkedin: { connection_type: 'organization' } }
+  }
+  return authParams
 }

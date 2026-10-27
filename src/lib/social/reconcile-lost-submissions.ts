@@ -40,6 +40,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { findPostsByExternalId } from '@/lib/social/postforme-client'
+import { isPostizPostPayload } from '@/lib/social/social-post-payload'
 import {
   markPostFailed,
   notifyPublisher,
@@ -101,6 +102,7 @@ interface LostRow {
   publisher_id: string
   platform: string
   updated_at: string
+  payload?: Record<string, unknown> | null
 }
 
 /**
@@ -119,7 +121,7 @@ export async function reconcileLostSubmissions(
 
   const { data, error } = await serviceClient
     .from('content_output_posts')
-    .select('content_output_id, publisher_id, platform, updated_at')
+    .select('content_output_id, publisher_id, platform, updated_at, payload')
     .eq('status', 'uploading')
     .in('platform', platforms as string[])
     .is('external_id', null)
@@ -137,6 +139,7 @@ export async function reconcileLostSubmissions(
   const summary: LostSubmissionSummary = { ...EMPTY, scanned: rows.length }
 
   for (const row of rows) {
+    if (isPostizPostPayload(row.payload)) continue
     const platform = row.platform as SocialPlatform
     const platformName = PLATFORM_NAMES[platform] ?? platform
     const ageMs = now - Date.parse(row.updated_at)

@@ -93,6 +93,10 @@ import {
   extractPfmError,
   type PlatformConfigurations,
 } from '@/lib/social/postforme-client'
+import { extractPostizError, isPostizTokenError } from '@/lib/social/postiz-client'
+import { createPost as createPostizPost } from '@/lib/social/postiz-client'
+import { preparePostizSubmission } from '@/lib/social/postiz-publish'
+import { isPostizConfigured } from '@/lib/social/social-vendor'
 import { prepareMediaForPostForMe } from '@/lib/social/prepare-media'
 import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/publish-guard'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
@@ -985,24 +989,65 @@ export async function submitPublish(prepared: PreparedPublish): Promise<PublishH
 
   try {
     const mediaItems = await resolveMedia(output, postType)
-    const platformConfigs = buildPlatformConfigs(platform, postType, input)
+    const usePostiz = isPostizConfigured()
+
+    const postizReady = usePostiz
+      ? await preparePostizSubmission({
+          integrationId: prepared.pfmAccountId,
+          platform,
+          postType,
+          caption: prepared.caption,
+          input,
+          media: mediaItems,
+        })
+      : null
+
+    if (usePostiz) {
+      // Stamp vendor before create so a lost response is still recognisable as Postiz.
+      // Postiz has no external_id we can look up later. Upload already finished above.
+      // If the stamp does not land, do not create: a lost response would look like a
+      // Post for Me attempt and the lost-submission observer could mark it failed.
+      const { data: stamped, error: stampError } = await service
+        .from('content_output_posts')
+        .update({ payload: { ...(input.payload ?? {}), provider: 'postiz' } })
+        .eq('content_output_id', contentOutputId)
+        .eq('platform', platform)
+        .eq('status', 'uploading')
+        .select('content_output_id')
+      if (stampError || !stamped?.length) {
+        throw new Error(stampError?.message ?? 'Could not record the Postiz attempt before submitting')
+      }
+    }
 
     // Past this line the effect is OUTWARD. `scheduled_at` is deliberately never sent: the routine
     // sweeps its own slot times, which is what keeps "pausing the routine stops publishing" true.
     submissionStarted = true
-    const post = await createPost({
-      caption: prepared.caption,
-      social_accounts: [prepared.pfmAccountId],
-      media: mediaItems.length > 0 ? mediaItems : null,
-      platform_configurations: platformConfigs,
-      external_id: contentOutputId,
-    })
+    const post = postizReady
+      ? await createPostizPost({
+          integrationId: postizReady.integrationId,
+          providerType: postizReady.providerType,
+          content: prepared.caption,
+          images: postizReady.images,
+          settings: postizReady.settings,
+        })
+      : await createPost({
+          caption: prepared.caption,
+          social_accounts: [prepared.pfmAccountId],
+          media: mediaItems.length > 0 ? mediaItems : null,
+          platform_configurations: buildPlatformConfigs(platform, postType, input),
+          external_id: contentOutputId,
+        })
 
-    // Store the provider post id for webhook correlation. From here settlement is driven by
-    // /api/social/webhook, with /api/cron/poll-postforme-posts as the safety net.
+    const providerPostId = 'postId' in post ? post.postId : post.id
+    const payload = usePostiz
+      ? { provider: 'postiz', postiz_post_id: providerPostId }
+      : { postforme_post_id: providerPostId }
+
+    // Store the provider post id for settlement. Postiz is poll-first (`GET /posts`);
+    // Post for Me stays webhook-primary with the poll cron as the safety net.
     await service
       .from('content_output_posts')
-      .update({ external_id: post.id, payload: { postforme_post_id: post.id } })
+      .update({ external_id: providerPostId, payload })
       .eq('content_output_id', contentOutputId)
       .eq('platform', platform)
 
@@ -1010,19 +1055,19 @@ export async function submitPublish(prepared: PreparedPublish): Promise<PublishH
       ok: true,
       status: 'uploading',
       postRowId: prepared.postRowId,
-      externalId: post.id,
+      externalId: providerPostId,
       sourcesOmitted: prepared.sourcesOmitted,
     }
   } catch (error) {
     const pfmError = extractPfmError(error)
+    const postizError = extractPostizError(error)
+    const providerError = pfmError ?? postizError
 
-    if (submissionStarted && pfmError === null) {
-      // INDETERMINATE. The request went out and no HTTP status came back, so Post for Me may well
-      // have accepted it. Marking this failed would invite a second `createPost` for a post that
-      // exists; refunding or retrying here is the double-publish. Leave the row `uploading` with no
-      // `external_id`, and let `reconcileLostSubmissions` — which runs every minute from
-      // `/api/cron/poll-postforme-posts` — ASK the provider by `external_id` and decide. A late
-      // webhook still settles it by `postforme_post_id` in the meantime.
+    if (submissionStarted && providerError === null) {
+      // INDETERMINATE. The request went out and no HTTP status came back, so the provider may well
+      // have accepted it. Marking this failed would invite a second create for a post that exists.
+      // Leave the row `uploading`. Post for Me can be asked by OUR `external_id`; Postiz cannot —
+      // those rows escalate and stay uploading.
       console.error('[publish-headless] createPost response lost — leaving the row uploading', {
         contentOutputId,
         platform,
@@ -1052,7 +1097,8 @@ export async function submitPublish(prepared: PreparedPublish): Promise<PublishH
     // `extractPfmError(error) !== null` so a media-prep failure cannot disconnect anything.
     const isAuthFailure =
       isTokenExpiredError(error) ||
-      (pfmError !== null && matchesAuthPattern(platform, getErrorMessage(error)))
+      isPostizTokenError(error) ||
+      (providerError !== null && matchesAuthPattern(platform, getErrorMessage(error)))
     if (isAuthFailure) {
       // INVARIANT: stays keyed on the same value the connection SELECT used. Splitting the two would
       // disconnect a row we did not post through.

@@ -280,7 +280,7 @@ export function WorkspaceConnectors() {
         Social
       </h2>
       <p className="font-sans text-xs text-muted-foreground mb-3">
-        Connected separately for {workspace.name} through Post for Me.
+        Connected separately for {workspace.name} through our posting partner.
       </p>
       <div className="grid sm:grid-cols-2 gap-4">
         {SOCIAL_PLATFORMS.map((platform) => {

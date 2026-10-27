@@ -46,6 +46,47 @@ describe('workspace Post for Me connection context', () => {
     })
   })
 
+  it('round-trips the Postiz channel snapshot, including an empty one', () => {
+    vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'test-service-role')
+    vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000)
+    const { request } = roundTrip({
+      workspaceId: 'workspace-1',
+      platform: 'instagram',
+      returnTo: '/w/workspace-1/channels',
+      seenIntegrationIds: [],
+    })
+    expect(readWorkspaceConnectContext(request)?.seenIntegrationIds).toEqual([])
+
+    const withIds = roundTrip({
+      workspaceId: null,
+      platform: 'instagram',
+      returnTo: null,
+      seenIntegrationIds: ['int-old'],
+    })
+    expect(readWorkspaceConnectContext(withIds.request)?.seenIntegrationIds).toEqual(['int-old'])
+    vi.unstubAllEnvs()
+  })
+
+  it('ignores a channel snapshot whose signature was edited', () => {
+    vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'test-service-role')
+    vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000)
+    const { setCookie } = roundTrip({
+      workspaceId: 'workspace-1',
+      platform: 'instagram',
+      returnTo: null,
+      seenIntegrationIds: ['int-old'],
+    })
+    const raw = decodeURIComponent(setCookie?.split(';')[0]?.split('=').slice(1).join('=') ?? '')
+    const body = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')) as { seenIntegrationIds: string[] }
+    body.seenIntegrationIds = []
+    const forged = Buffer.from(JSON.stringify(body)).toString('base64url')
+    const request = new NextRequest('http://localhost:3000/api/social/callback', {
+      headers: { cookie: `${PFM_WORKSPACE_COOKIE}=${forged}` },
+    })
+    expect(readWorkspaceConnectContext(request)).toBeNull()
+    vi.unstubAllEnvs()
+  })
+
   it('round-trips a personal connect, which carries a return path but no workspace', () => {
     vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000)
     const { request } = roundTrip({

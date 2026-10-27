@@ -94,4 +94,22 @@ describe('compliance takedown routes by post provenance, not token presence', ()
     expect(outcome.deleted).toBe(false)
     expect(outcome.error).toMatch(/manual takedown required/)
   })
+
+  it('calendar-deletes a Postiz post and still reports the live post as up', async () => {
+    vi.stubEnv('POSTIZ_BASE_URL', 'https://postiz.example.com/api/public/v1')
+    vi.stubEnv('POSTIZ_API_KEY', 'key')
+    const fetchSpy = vi.fn(async (url: unknown) => new Response(JSON.stringify({ id: 'pz-1' }), { status: 200, headers: { 'x-url': String(url) } }))
+    vi.stubGlobal('fetch', fetchSpy)
+
+    const outcome = await deletePlatformPost(client, 'instagram', 'owner-1', 'pz-1', {
+      provider: 'postiz',
+      postiz_post_id: 'pz-1',
+    })
+
+    expect(outcome.deleted).toBe(false)
+    expect(outcome.error).toMatch(/Postiz does not remove the live post/)
+    expect(fetchSpy).toHaveBeenCalled()
+    expect(String(fetchSpy.mock.calls[0][0])).toContain('/posts/pz-1')
+    vi.unstubAllEnvs()
+  })
 })

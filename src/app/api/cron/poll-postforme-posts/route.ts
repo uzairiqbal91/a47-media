@@ -35,6 +35,9 @@ import {
 import { reconcileLostSubmissions } from '@/lib/social/reconcile-lost-submissions'
 import { hasPostformePollWork } from '@/lib/social/postforme-poll-idle'
 import { reconcileCreatorVideoSocialPosts } from '@/lib/social/creator-video-social-settlement'
+import { escalateLostPostizSubmissions, settlePostizPosts } from '@/lib/social/postiz-settle'
+import { isPostformeConfigured, isPostizConfigured } from '@/lib/social/social-vendor'
+import { isPostizPostPayload } from '@/lib/social/social-post-payload'
 
 export const maxDuration = 60
 
@@ -94,8 +97,10 @@ export async function GET(request: NextRequest) {
   }
 
   const pfmApiKey = process.env.POSTFORME_API_KEY?.trim()
-  if (!pfmApiKey) {
-    return NextResponse.json({ error: 'POSTFORME_API_KEY is not configured' }, { status: 503 })
+  const postizOn = isPostizConfigured()
+  const pfmOn = isPostformeConfigured()
+  if (!postizOn && !pfmOn) {
+    return NextResponse.json({ error: 'No social publisher is configured' }, { status: 503 })
   }
 
   const serviceClient = await createServiceClient()
@@ -135,7 +140,15 @@ export async function GET(request: NextRequest) {
   // These rows are invisible to the scan below by construction: it filters
   // `.not('external_id','is',null)`, and a lost response is precisely the case where no provider id
   // was ever written. Nothing else on the server looks at them.
-  const lostSubmissions = await reconcileLostSubmissions(serviceClient, PFM_PLATFORMS)
+  const lostSubmissions = pfmOn
+    ? await reconcileLostSubmissions(serviceClient, PFM_PLATFORMS)
+    : { scanned: 0, adopted: 0, confirmedAbsent: 0, stillUnknown: 0, lookupErrors: 0, escalated: 0 }
+  const postizLost = postizOn
+    ? await escalateLostPostizSubmissions(serviceClient, PFM_PLATFORMS)
+    : { scanned: 0, escalated: 0 }
+  const postizSettled = postizOn
+    ? await settlePostizPosts(serviceClient, PFM_PLATFORMS)
+    : { scanned: 0, completed: 0, failed: 0, stillWaiting: 0, errors: 0 }
 
   // Find rows stuck at `uploading` with a Post for Me post id to query.
   // Skip rows not touched in 24h — Post for Me's retention may not cover those, so a verdict past
@@ -165,7 +178,7 @@ export async function GET(request: NextRequest) {
   }
 
   if (!rows || rows.length === 0) {
-    return NextResponse.json({ success: true, polled: 0, lostSubmissions })
+    return NextResponse.json({ success: true, polled: 0, lostSubmissions, postizLost, postizSettled })
   }
 
   let completed = 0
@@ -178,6 +191,13 @@ export async function GET(request: NextRequest) {
     const platform = row.platform as SocialPlatform
     const postId = row.external_id as string | null
     if (!postId) {
+      stillWaiting++
+      continue
+    }
+    if (isPostizPostPayload(row.payload as Record<string, unknown> | null)) {
+      continue
+    }
+    if (!pfmOn || !pfmApiKey) {
       stillWaiting++
       continue
     }
@@ -280,6 +300,8 @@ export async function GET(request: NextRequest) {
     stillWaiting,
     errors,
     lostSubmissions,
+    postizLost,
+    postizSettled,
     elapsedMs,
   })
 
@@ -291,6 +313,8 @@ export async function GET(request: NextRequest) {
     stillWaiting,
     errors,
     lostSubmissions,
+    postizLost,
+    postizSettled,
     elapsedMs,
   })
 }
