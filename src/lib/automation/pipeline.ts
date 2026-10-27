@@ -54,9 +54,10 @@ import { wrapDocumentContent, wrapUserContent } from '@/lib/ai/prompt-safety'
 import {
   isFixedBlogPostFormat,
   isArticleTextRequest,
+  isReadAloudTextRequest,
   isScalarArticleTextRequest,
 } from '@/lib/automation/article-text-format'
-import { resolveArticleBody, replaceArticleBody, stripInlineImagePlaceholders } from '@/lib/content/article-body'
+import { resolveArticleBody, replaceArticleBody, stripHeadingLines, stripInlineImagePlaceholders } from '@/lib/content/article-body'
 import {
   buildArticleRequirementsCheck,
   readerFacingProseIsPreserved,
@@ -1561,6 +1562,8 @@ async function generateContentForRunInScope(
     writerConstraints.articleLength,
   )
   const isScalarArticleTextFormat = isTextFormat && isScalarArticleTextRequest(articleRequestContext)
+  // ENG-1651 — words read aloud ("a short read-aloud script"): the finished body keeps no heading line.
+  const isReadAloudText = isTextFormat && isReadAloudTextRequest(articleRequestContext)
 
   let contentData: any
   let insertPayload: Record<string, any>
@@ -3032,6 +3035,18 @@ Transform this storyboard into publish-ready content that matches the creator's 
             const cleaned = stripInlineImagePlaceholders(resolvedBody.body)
             if (cleaned !== resolvedBody.body) {
               candidate = replaceArticleBody(candidate, resolvedBody, cleaned) as typeof candidate
+            }
+          }
+        }
+        // ENG-1651 — a script read aloud has no headings: the writer labelled a saved idea's structure
+        // "**The Spot**", "**The Explain**" despite the prompt (prod 25 Oct, e992a91d). Taken out here,
+        // before the claim check and every later pass read the body, so none of them sees a label.
+        if (isReadAloudText) {
+          const resolvedBody = resolveArticleBody(candidate)
+          if (resolvedBody) {
+            const spoken = stripHeadingLines(resolvedBody.body)
+            if (spoken !== resolvedBody.body) {
+              candidate = replaceArticleBody(candidate, resolvedBody, spoken) as typeof candidate
             }
           }
         }

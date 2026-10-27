@@ -1,11 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { getAuthUrl } from '@/lib/social/postforme-client'
+import type { SocialPlatform } from '@/lib/social/post-helpers'
+import { getConnectUrl } from '@/lib/social/postiz-client'
+import { POSTIZ_SEEN_INTEGRATION_CAP, seenPostizIntegrationIds } from '@/lib/social/postiz-connect'
+import { VALID_SOCIAL_PLATFORMS } from '@/lib/social/posting-registry'
+import { activeSocialVendor } from '@/lib/social/social-vendor'
 import {
   safeReturnTo,
   setWorkspaceConnectContext,
 } from '@/lib/social/workspace-connect-context'
-import { VALID_SOCIAL_PLATFORMS } from '@/lib/social/posting-registry'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 
 /**
@@ -47,26 +51,27 @@ export async function POST(req: NextRequest) {
       )
     }
 
-    // Build auth URL params for Post for Me
-    const params: Parameters<typeof getAuthUrl>[0] = {
-      platform,
-      // Pass user ID as external_id so the callback can map the connection
-      external_id: user.id,
+    const vendor = activeSocialVendor()
+    const seenIntegrationIds = vendor === 'postiz'
+      ? await seenPostizIntegrationIds(platform)
+      : undefined
+    if (seenIntegrationIds && seenIntegrationIds.length > POSTIZ_SEEN_INTEGRATION_CAP) {
+      return NextResponse.json(
+        { error: 'Too many channels on this platform to connect safely' },
+        { status: 409 },
+      )
     }
+    const connected = vendor === 'postiz'
+      ? await getConnectUrl(platform as SocialPlatform)
+      : await getAuthUrl(pfmConnectParams(platform, user.id))
+    const authUrl = connected.url
+    const responsePlatform = 'platform' in connected ? connected.platform : platform
 
-    // Instagram requires connection_type inside platform_data
-    if (platform === 'instagram') {
-      params.platform_data = { instagram: { connection_type: 'instagram' } }
-    }
-    // Quickstart projects require the organization connection type even when
-    // the selected destination is a personal LinkedIn profile.
-    if (platform === 'linkedin') {
-      params.platform_data = { linkedin: { connection_type: 'organization' } }
-    }
-
-    const result = await getAuthUrl(params)
-
-    const response = NextResponse.json({ auth_url: result.url, platform: result.platform })
+    const response = NextResponse.json({
+      auth_url: authUrl,
+      platform: responsePlatform,
+      vendor,
+    })
     // Write a PERSONAL context (`workspaceId: null`). This both records where to
     // send the operator back to and overwrites any workspace-connect cookie left
     // behind by an abandoned per-client attempt — without that overwrite, starting
@@ -76,6 +81,7 @@ export async function POST(req: NextRequest) {
       workspaceId: null,
       platform,
       returnTo: safeReturnTo(returnTo),
+      ...(seenIntegrationIds !== undefined ? { seenIntegrationIds } : {}),
     })
     return response
   } catch (error) {
@@ -85,4 +91,18 @@ export async function POST(req: NextRequest) {
       { status: 500 }
     )
   }
+}
+
+function pfmConnectParams(platform: string, externalId: string): Parameters<typeof getAuthUrl>[0] {
+  const params: Parameters<typeof getAuthUrl>[0] = {
+    platform,
+    external_id: externalId,
+  }
+  if (platform === 'instagram') {
+    params.platform_data = { instagram: { connection_type: 'instagram' } }
+  }
+  if (platform === 'linkedin') {
+    params.platform_data = { linkedin: { connection_type: 'organization' } }
+  }
+  return params
 }

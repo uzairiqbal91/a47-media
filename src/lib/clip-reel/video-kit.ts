@@ -145,13 +145,18 @@ export const kitSubtitlesSchema = z.object({
 export const videoKitSchema = z.object({
   version: z.literal(VIDEO_KIT_VERSION),
   format: z.enum(VIDEO_FORMATS),
-  /** carousel: cover + inside (+ photo, end); reel: reel. */
+  /** carousel: cover + inside (+ photo, end); reel: reel (+ reel_wide). */
   pages: z.object({
     cover: kitPageSchema.optional(),
     inside: kitPageSchema.optional(),
     photo: kitPageSchema.optional(),
     end: kitPageSchema.optional(),
     reel: kitPageSchema.optional(),
+    /**
+     * ENG-1548 — the reel page for wide footage (16:9 news clips): a framed or 70/30 layout, so a
+     * full-screen style does not crop the clip's own titles away. Absent: the reel page for every clip.
+     */
+    reel_wide: kitPageSchema.optional(),
   }),
   subtitles: kitSubtitlesSchema.default(kitSubtitlesSchema.parse({})),
   pacing: z.object({
@@ -163,11 +168,26 @@ export const videoKitSchema = z.object({
   if (kit.format === 'carousel' && !kit.pages.inside) ctx.addIssue({ code: 'custom', message: 'a carousel kit needs an inside page' })
   if (kit.format === 'reel' && !kit.pages.reel) ctx.addIssue({ code: 'custom', message: 'a reel kit needs a reel page' })
   // A page measured on the other format's canvas would be drawn squashed.
-  if (kit.format === 'carousel' && kit.pages.reel) ctx.addIssue({ code: 'custom', message: 'a carousel kit has no reel page' })
-  if (kit.format === 'reel' && (kit.pages.cover || kit.pages.inside || kit.pages.photo || kit.pages.end)) ctx.addIssue({ code: 'custom', message: 'a reel kit has only a reel page' })
+  if (kit.format === 'carousel' && (kit.pages.reel || kit.pages.reel_wide)) ctx.addIssue({ code: 'custom', message: 'a carousel kit has no reel page' })
+  if (kit.format === 'reel' && (kit.pages.cover || kit.pages.inside || kit.pages.photo || kit.pages.end)) ctx.addIssue({ code: 'custom', message: 'a reel kit has only reel pages' })
   if (kit.pacing.minSeconds > kit.pacing.maxSeconds) ctx.addIssue({ code: 'custom', message: 'minSeconds must not exceed maxSeconds' })
 })
 export type VideoKit = z.infer<typeof videoKitSchema>
+
+/** ENG-1548 — footage at least this much wider than tall is drawn on a style's wide reel page. */
+export const WIDE_CLIP_MIN_ASPECT = 1.2
+
+/** The reel page for this clip: the wide page for wide footage when the style has one. PURE. */
+export function reelPageForClip(kit: VideoKit, clip: { width: number; height: number } | null | undefined): KitPage {
+  const wide = clip && clip.height > 0 && clip.width / clip.height >= WIDE_CLIP_MIN_ASPECT
+  return wide && kit.format === 'reel' && kit.pages.reel_wide ? kit.pages.reel_wide : kitPageFor(kit, 'reel')
+}
+
+/** Every page a reel style draws with: the reel page, then its wide page when it has one. PURE. */
+export function reelPages(kit: VideoKit): KitPage[] {
+  if (kit.format !== 'reel') return []
+  return [kitPageFor(kit, 'reel'), ...(kit.pages.reel_wide ? [kit.pages.reel_wide] : [])]
+}
 
 /** The page a carousel page of this kind is drawn with: photo and end fall back to inside, cover to inside. PURE. */
 export function kitPageFor(kit: VideoKit, role: KitPageRole): KitPage {

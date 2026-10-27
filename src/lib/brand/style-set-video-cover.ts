@@ -29,6 +29,23 @@ const MIN_CLIP_HEIGHT = 0.36
 
 const round = (value: number) => Math.round(value * 10000) / 10000
 
+/** The smallest headline band a cover can carry two or three lines in (some plans mark a hairline box). */
+const MIN_HEADLINE = { width: 0.6, height: 0.14 }
+const EDGE = 0.04
+
+/**
+ * The plan's headline zone, grown to a readable band where the plan drew it too thin or narrow:
+ * a top band grows down, a lower band grows up, and both stay on the page.
+ */
+export function readableHeadline(box: Box): Box {
+  const width = Math.min(Math.max(box.width, MIN_HEADLINE.width), 1 - 2 * EDGE)
+  const height = Math.max(box.height, MIN_HEADLINE.height)
+  const x = Math.max(EDGE, Math.min(box.x, 1 - EDGE - width))
+  const lower = box.y + box.height / 2 >= 0.5
+  const y = lower ? Math.min(box.y + box.height - height, 1 - EDGE - height) : Math.max(0, Math.min(box.y, 1 - EDGE - height))
+  return { x: round(x), y: round(Math.max(0, y)), width: round(width), height: round(height) }
+}
+
 /** A tall narrow face (Bebas Neue, Oswald, Anton…): the kit's condensed caps, as the painted slides show. */
 export function isCondensedFace(name: string | null | undefined): boolean {
   return /bebas|condensed|oswald|anton|league gothic|compressed|narrow|teko|barlow condensed/i.test(name ?? '')
@@ -66,7 +83,7 @@ export function videoCoverPage(input: {
   logo: Box
   condensed?: boolean
 }): KitPage {
-  const headline = input.headline ?? { x: 0.08, y: 0.62, width: 0.84, height: 0.22 }
+  const headline = readableHeadline(input.headline ?? { x: 0.08, y: 0.62, width: 0.84, height: 0.22 })
   const lower = headline.y + headline.height / 2 >= 0.5
   const clip: Box = lower
     ? { x: 0, y: 0, width: 1, height: round(Math.max(0, headline.y - GAP)) }

@@ -2515,8 +2515,44 @@ function PortAddMenu({
 /** How far a paste starts from the copied blocks before it looks for open space. */
 const PASTE_NUDGE = 40
 
-/** Blocks snap to this invisible grid when dragged, so they line up without guides. */
+/** Blocks snap to this grid when dragged, so they line up without guides. */
 const SNAP_GRID: [number, number] = [GRID_STEP, GRID_STEP]
+
+/** Barely-there dots on the snap points, so the grid blocks line up to is visible without competing with them. */
+const STAGE_GRID_DOT_COLOR = 'hsl(var(--stage-foreground) / 0.08)'
+
+function mod(value: number, step: number) {
+  return ((value % step) + step) % step
+}
+
+/**
+ * Faint dots on the 20px snap grid, drawn in screen space so they pan and zoom with the canvas.
+ * React Flow's dot background puts a 1px circle on the pattern tile edge and clips it, so an
+ * 8% dot vanishes at normal zoom. This circle sits inside the tile, centered on the snap point.
+ */
+function StageDotGrid() {
+  const { x, y, zoom } = useViewport()
+  const patternId = `stage-dots-${useId().replace(/:/g, '')}`
+  const radius = zoom
+  const gap = GRID_STEP * zoom || 1
+  const originX = mod(x - radius, gap)
+  const originY = mod(y - radius, gap)
+  return (
+    <svg className="pointer-events-none absolute inset-0 z-0" aria-hidden width="100%" height="100%">
+      <pattern
+        id={patternId}
+        x={originX}
+        y={originY}
+        width={gap}
+        height={gap}
+        patternUnits="userSpaceOnUse"
+      >
+        <circle cx={radius} cy={radius} r={radius} fill={STAGE_GRID_DOT_COLOR} />
+      </pattern>
+      <rect width="100%" height="100%" fill={`url(#${patternId})`} />
+    </svg>
+  )
+}
 
 /** React Flow paints its zoom buttons from these variables, so set them to the stage tokens. */
 const STAGE_CONTROLS_STYLE = {
@@ -3947,6 +3983,7 @@ export function PowerStudioCanvas({
                     reconnectRadius={WIRE_GRAB_RADIUS}
                     className="[&_.react-flow\_\_node:hover]:!z-[1000] [&_.react-flow\_\_node.selected]:!z-[999] [&_.react-flow\_\_edgeupdater-target]:[transform:translateX(17px)]"
                   >
+                    <StageDotGrid />
                     <Controls
                       showInteractive={false}
                       className="!m-4 overflow-hidden rounded-control border border-stage-border"

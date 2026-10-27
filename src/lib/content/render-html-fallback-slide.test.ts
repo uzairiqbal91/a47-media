@@ -9,7 +9,14 @@ vi.mock('@/lib/content/carousel-satori-compositor', async (importActual) => {
   return { ...actual, composeSatoriCarouselSlide: (...args: unknown[]) => composeMock(...args) }
 })
 
-import { composeHtmlFallbackSlide } from '@/lib/content/render-html-carousel'
+// ENG-1733 — the rescue's one headline rewrite; every other copy-fit helper stays real.
+const rewriteMock = vi.fn()
+vi.mock('@/lib/content/carousel-copy-fit', async (importActual) => {
+  const actual = await importActual<typeof import('@/lib/content/carousel-copy-fit')>()
+  return { ...actual, rewriteCarouselCopyRemembering: (...args: unknown[]) => rewriteMock(...args) }
+})
+
+import { composeHtmlFallbackSlide, coverHeadlineInEmptyPanel } from '@/lib/content/render-html-carousel'
 import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
 
 function context(): { input: CarouselRenderInput } {
@@ -148,5 +155,249 @@ describe('composeHtmlFallbackSlide — a slide with no picture takes the page (E
     const call = composeMock.mock.calls[0][0]
     expect(call.headlineSlot.box).toMatchObject({ y: 0.72 })
     expect(call.background).toBeDefined()
+  })
+})
+
+/**
+ * ENG-1731 (27 Oct, staging, Torchlight 10, content_output eefc0f85, variants 85e2c125 / 417865fd) — a
+ * cover whose photo window failed is drawn by this template rescue, which laid out once: the headline,
+ * fitted against the painter's roomier allowance, overflowed the template's box and the compositor's
+ * last-resort clamp cut it mid-word ("Dubai Fitness Challenge begins its 10th edition on Satu…"). A
+ * cover never ends mid-word (Andre): it is set smaller or cut at a word, never with "…".
+ */
+describe('composeHtmlFallbackSlide — a cover headline is never cut with "…" (ENG-1731)', () => {
+  const HEADLINE = 'Dubai Fitness Challenge begins its 10th edition on Saturday, October 31, 2026'
+  const coverSet = (headlineSlot: Record<string, unknown>) => ({
+    ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+    referenceKind: 'multi_seed_set',
+    referenceCount: 1,
+    referenceSequence: [{
+      position: 1,
+      slideClass: 'cover',
+      archetypeId: 'cover',
+      layout: {
+        source: 'reconciled_component_analysis',
+        confidence: 0.95,
+        mediaBox: { x: 0, y: 0, width: 1, height: 0.74 },
+        logoSlot: { box: { x: 0.81, y: 0.06, width: 0.12, height: 0.08 }, confidence: 0.95 },
+        headlineSlot,
+        bodySlot: { box: { x: 0, y: 0, width: 0.02, height: 0.02 }, align: 'center', maxLines: 0, maxWords: 0, minLines: 0, minWords: 0, overflow: 'hide_optional', presence: 'forbidden', targetLines: 0, verticalAlign: 'bottom' },
+        warnings: [],
+        overlayTreatments: [],
+      },
+    }],
+  })
+  const tightHeadline = { box: { x: 0.1, y: 0.8, width: 0.8, height: 0.12 }, align: 'center', maxLines: 2, maxWords: 22, minLines: 1, minWords: 8, overflow: 'fit', presence: 'required', targetLines: 2, verticalAlign: 'bottom' }
+  const roomyHeadline = { box: { x: 0.05, y: 0.62, width: 0.9, height: 0.3 }, align: 'center', maxLines: 6, maxWords: 22, minLines: 1, minWords: 8, overflow: 'fit', presence: 'required', targetLines: 3, verticalAlign: 'bottom' }
+
+  async function photoCover(): Promise<CarouselRenderSlide> {
+    const sharp = (await import('sharp')).default
+    const photo = await sharp({ create: { width: 1080, height: 1350, channels: 3, background: '#2b4a6f' } }).png().toBuffer()
+    return {
+      position: 1, kind: 'cover', headline: HEADLINE, body: '', highlightPhrase: 'October 31, 2026',
+      resolvedImageUrl: `data:image/png;base64,${photo.toString('base64')}`,
+      asset: { assetType: 'real_photo', reasonCode: 'web_search_relevant_image' },
+    } as unknown as CarouselRenderSlide
+  }
+  const ctx = (headlineSlot: Record<string, unknown>) => {
+    const base = context()
+    return { input: { ...base.input, styleProfile: coverSet(headlineSlot) } } as never
+  }
+  /** What the slide actually draws: the real layout of exactly what was handed to the compose. */
+  async function drawnHeadline() {
+    const { layoutSatoriSlideText } = await import('@/lib/content/carousel-satori-compositor')
+    const laidOut = await layoutSatoriSlideText(composeMock.mock.calls[0][0])
+    const placement = laidOut.metrics.headline
+    const lines = laidOut.items.map((item) => item.text)
+    return { truncated: placement?.truncated, fitScale: placement?.fitScale, lines }
+  }
+  const exactCopyCtx = (headlineSlot: Record<string, unknown>) => {
+    const base = ctx(headlineSlot) as unknown as { input: CarouselRenderInput }
+    return { ...base, copyMeaning: { version: 1, language: 'en', exactCopy: true, operatorCopy: true, totalSlides: 1 } } as never
+  }
+
+  it('sets an overflowing cover headline to fit its box: no line ends in "…", nothing cut mid-word', async () => {
+    composeMock.mockReset()
+    composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+    const result = await composeHtmlFallbackSlide({ context: ctx(tightHeadline), slide: await photoCover() })
+
+    const drawn = await drawnHeadline()
+    expect(drawn.truncated).toBe(false)
+    expect(drawn.lines.length).toBeGreaterThan(0)
+    for (const line of drawn.lines) expect(line).not.toMatch(/…$/u)
+    // Every drawn word is a whole word of the headline, in order: set smaller or cut at a word only.
+    const drawnWords = drawn.lines.join(' ').split(/\s+/).filter(Boolean)
+    const sourceWords = HEADLINE.toUpperCase().split(/\s+/)
+    expect(drawnWords).toEqual(sourceWords.slice(0, drawnWords.length))
+    expect(result.copyFitFallback?.headline).toBeDefined()
+  })
+
+  it('never cuts the operator\'s own words: an exact-copy cover is only ever set smaller', async () => {
+    composeMock.mockReset()
+    composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+    await composeHtmlFallbackSlide({ context: exactCopyCtx(tightHeadline), slide: await photoCover() })
+    expect(composeMock.mock.calls[0][0].slide.headline).toBe(HEADLINE)
+    // Drawn whole: set smaller than the slot's own size, and not clamped with "…".
+    const drawn = await drawnHeadline()
+    expect(drawn.truncated).toBe(false)
+    expect(drawn.fitScale).toBeLessThan(1)
+    for (const line of drawn.lines) expect(line).not.toMatch(/…$/u)
+  })
+
+  it('draws the operator\'s words whole at the readable minimum when they are over the slot\'s word cap, and flags it', async () => {
+    composeMock.mockReset()
+    composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+    // 13 words against an 8-word cap: no "set smaller" candidate exists, yet the box holds them small.
+    const overCap = { ...tightHeadline, box: { x: 0.06, y: 0.8, width: 0.88, height: 0.12 }, maxWords: 8, minWords: 1 }
+    const result = await composeHtmlFallbackSlide({ context: exactCopyCtx(overCap), slide: await photoCover() })
+
+    const call = composeMock.mock.calls[0][0]
+    expect(call.slide.headline).toBe(HEADLINE)
+    expect(call.fitFloorPx?.headline).toBeGreaterThan(0)
+    expect(result.copyShortening).toEqual(['operator_words_kept_over_box'])
+    const drawn = await drawnHeadline()
+    expect(drawn.truncated).toBe(false)
+    expect(drawn.lines.join(' ').split(/\s+/)).toEqual(HEADLINE.toUpperCase().split(/\s+/))
+  })
+
+  it('never stands the lone highlight phrase in for the cover: the rescue has no rewrite before it', async () => {
+    composeMock.mockReset()
+    composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+    // No meaning floor, so the 3-word highlight would otherwise be tried before any cut.
+    const result = await composeHtmlFallbackSlide({ context: ctx({ ...tightHeadline, minWords: 1 }), slide: await photoCover() })
+
+    expect(result.copyFitFallback?.headline).not.toBe('highlight_phrase')
+    const drawn = await drawnHeadline()
+    expect(drawn.truncated).toBe(false)
+    const drawnWords = drawn.lines.join(' ').split(/\s+/).filter(Boolean)
+    expect(drawnWords).toEqual(HEADLINE.toUpperCase().split(/\s+/).slice(0, drawnWords.length))
+  })
+
+  it('runs no layout pass once the render\'s deadline has passed: the slide is composed as it stands', async () => {
+    composeMock.mockReset()
+    composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+    const result = await composeHtmlFallbackSlide({ context: ctx(tightHeadline), slide: await photoCover(), deadlineAt: Date.now() - 1 })
+    expect(composeMock.mock.calls[0][0].fitFloorPx).toBeUndefined()
+    expect(result.copyFitFallback).toBeUndefined()
+  })
+
+  it('leaves a headline that already fits exactly as written, with no fallback recorded', async () => {
+    composeMock.mockReset()
+    composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+    const result = await composeHtmlFallbackSlide({ context: ctx(roomyHeadline), slide: await photoCover() })
+
+    const call = composeMock.mock.calls[0][0]
+    expect(call.slide.headline).toBe(HEADLINE)
+    expect(call.fitFloorPx).toBeUndefined()
+    expect(result.copyFitFallback).toBeUndefined()
+    expect((await drawnHeadline()).truncated).toBe(false)
+  })
+})
+
+describe('composeHtmlFallbackSlide — the template cover fills its panel and is rewritten, not cut (ENG-1733)', () => {
+  const HEADLINE = 'Late-October UAE forecasts paired morning fog risk with gradual cooling'
+  // "Design 6 Visual Feature" (staging, 27 Oct): picture on top, solid blue panel below, the headline
+  // on the picture's lower edge, the standfirst in the panel.
+  const PANEL = { x: 0, y: 0.536, width: 1, height: 0.464 }
+  const headlineOnPhoto = { box: { x: 0.058, y: 0.366, width: 0.74, height: 0.196 }, align: 'left', maxLines: 3, maxWords: 8, minLines: 1, minWords: 3, overflow: 'fit', presence: 'required', targetLines: 2, verticalAlign: 'bottom' }
+  const panelSet = (headlineSlot: Record<string, unknown>, panel: Record<string, unknown> | null = { type: 'solid_panel', box: PANEL, color: '#2669cd', opacity: 1, source: 'pixel_measurement', confidence: 0.83 }) => ({
+    ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+    referenceKind: 'multi_seed_set',
+    referenceCount: 1,
+    referenceSequence: [{
+      position: 1,
+      slideClass: 'cover',
+      archetypeId: 'cover',
+      layout: {
+        source: 'reconciled_component_analysis',
+        confidence: 0.95,
+        mediaBox: { x: 0, y: 0, width: 1, height: 0.536 },
+        logoSlot: { box: { x: 0.05, y: 0.05, width: 0.12, height: 0.08 }, confidence: 0.95 },
+        headlineSlot,
+        bodySlot: { box: { x: 0.058, y: 0.586, width: 0.575, height: 0.264 }, align: 'left', maxLines: 4, maxWords: 24, minLines: 0, minWords: 0, overflow: 'hide_optional', presence: 'optional', targetLines: 3, verticalAlign: 'top' },
+        ...(panel ? { backgroundTreatment: panel } : {}),
+        warnings: [],
+        overlayTreatments: [],
+      },
+    }],
+  })
+  async function photoCover(body = ''): Promise<CarouselRenderSlide> {
+    const sharp = (await import('sharp')).default
+    const photo = await sharp({ create: { width: 1080, height: 1350, channels: 3, background: '#2b4a6f' } }).png().toBuffer()
+    return {
+      position: 1, kind: 'cover', headline: HEADLINE, body, highlightPhrase: 'morning fog risk',
+      resolvedImageUrl: `data:image/png;base64,${photo.toString('base64')}`,
+      asset: { assetType: 'real_photo', reasonCode: 'web_search_relevant_image' },
+    } as unknown as CarouselRenderSlide
+  }
+  const ctx = (profile: unknown) => {
+    const base = context()
+    const siblings = [{ position: 1, kind: 'cover', headline: HEADLINE, body: '' }, { position: 2, kind: 'content', headline: 'Fog lifts by mid-morning', body: '' }]
+    return { input: { ...base.input, styleProfile: profile, slides: siblings }, articleTitle: 'UAE weather', articleSummary: 'Fog and cooling.', brandVoiceBrief: null } as never
+  }
+  async function drawn() {
+    const { layoutSatoriSlideText } = await import('@/lib/content/carousel-satori-compositor')
+    const call = composeMock.mock.calls[0][0]
+    const laidOut = await layoutSatoriSlideText(call)
+    return { call, truncated: laidOut.metrics.headline?.truncated, text: laidOut.items.map((item) => item.text).join(' ') }
+  }
+
+  it('moves a cover headline with no standfirst into the style\'s empty panel; the profile itself is untouched', () => {
+    const profile = panelSet(headlineOnPhoto) as never
+    const moved = coverHeadlineInEmptyPanel(profile, { position: 1, kind: 'cover', body: '' })
+    const slot = moved?.referenceSequence[0].layout?.headlineSlot
+    expect(slot?.box.y).toBeGreaterThanOrEqual(PANEL.y)
+    expect((slot?.box.y ?? 0) + (slot?.box.height ?? 0)).toBeLessThanOrEqual(PANEL.y + PANEL.height)
+    expect(slot?.maxWords).toBeGreaterThanOrEqual(16)
+    expect((profile as { referenceSequence: Array<{ layout: { headlineSlot: { box: { y: number } } } }> }).referenceSequence[0].layout.headlineSlot.box.y).toBe(0.366)
+    // A standfirst fills the panel, as the style draws it: the headline stays on the picture.
+    expect(coverHeadlineInEmptyPanel(profile, { position: 1, kind: 'cover', body: 'Fog is likely on several mornings.' })).toBeNull()
+    // No panel, or a headline already inside it: nothing to move.
+    expect(coverHeadlineInEmptyPanel(panelSet(headlineOnPhoto, null) as never, { position: 1, kind: 'cover', body: '' })).toBeNull()
+    expect(coverHeadlineInEmptyPanel(panelSet({ ...headlineOnPhoto, box: { ...headlineOnPhoto.box, y: 0.6 } }) as never, { position: 1, kind: 'cover', body: '' })).toBeNull()
+  })
+
+  it('draws the whole headline in the panel, with no cut and no rewrite', async () => {
+    composeMock.mockReset()
+    rewriteMock.mockReset()
+    composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+    const result = await composeHtmlFallbackSlide({ context: ctx(panelSet(headlineOnPhoto)), slide: await photoCover(), deadlineAt: Date.now() + 120_000 })
+    const { call, truncated, text } = await drawn()
+    expect(call.headlineSlot.box.y).toBeGreaterThanOrEqual(PANEL.y)
+    expect(truncated).toBe(false)
+    expect(text.split(/\s+/)).toEqual(HEADLINE.toUpperCase().split(/\s+/))
+    expect(result.copyFitFallback).toBeUndefined()
+    expect(rewriteMock).not.toHaveBeenCalled()
+  })
+
+  it('rewrites a headline that does not fit, before any cut, when the render has time', async () => {
+    composeMock.mockReset()
+    rewriteMock.mockReset()
+    composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+    rewriteMock.mockResolvedValue({ headline: 'Morning fog returns as UAE cools', body: '', highlightPhrase: 'Morning fog' })
+    // A standfirst keeps the headline on the picture, in its small box.
+    const result = await composeHtmlFallbackSlide({ context: ctx(panelSet(headlineOnPhoto)), slide: await photoCover('Fog is likely on several mornings.'), deadlineAt: Date.now() + 120_000 })
+    expect(rewriteMock).toHaveBeenCalledTimes(1)
+    // Review — measured against the OTHER slides only: a trim of its own headline overlaps itself.
+    const siblings = (rewriteMock.mock.calls[0][1] as { siblingSlides: Array<{ position: number }> }).siblingSlides
+    expect(siblings.map((other) => other.position)).not.toContain(1)
+    expect(result.copyFitFallback?.headline).toBe('rewritten')
+    const { truncated, text } = await drawn()
+    expect(truncated).toBe(false)
+    expect(text).toContain('MORNING FOG RETURNS AS UAE COOLS')
+  })
+
+  it('cuts at a word, as before, when the rewrite is refused or the render is short of time', async () => {
+    for (const deadlineAt of [Date.now() + 120_000, Date.now() + 10_000]) {
+      composeMock.mockReset()
+      rewriteMock.mockReset()
+      composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+      rewriteMock.mockResolvedValue(null)
+      const result = await composeHtmlFallbackSlide({ context: ctx(panelSet(headlineOnPhoto)), slide: await photoCover('Fog is likely on several mornings.'), deadlineAt })
+      expect(rewriteMock).toHaveBeenCalledTimes(deadlineAt - Date.now() > 60_000 ? 1 : 0)
+      expect(result.copyFitFallback?.headline).toBe('shortened')
+      const { truncated } = await drawn()
+      expect(truncated).toBe(false)
+    }
   })
 })

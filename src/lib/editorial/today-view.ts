@@ -148,7 +148,7 @@ async function loadTodayVideoHunt(client: SupabaseClient, planId: string, items:
     return undefined
   }
   if (!hunt) return undefined
-  const row = hunt as { stage: string; outcome: { chosen?: number; note?: string | null; passed?: Array<{ account: string; post_url: string; reason: string }>; slideshow_offers?: Array<{ item_id: string }>; video_carousel_offers?: Array<{ item_id: string; account: string; post_url: string; slides?: number; candidate_id?: string }> } | null }
+  const row = hunt as { stage: string; outcome: { chosen?: number; note?: string | null; passed?: Array<{ account: string; post_url: string; reason: string }>; slideshow_offers?: Array<{ item_id: string }>; video_carousel_offers?: Array<{ item_id: string; account: string; post_url: string; slides?: number; candidate_id?: string; credit_account?: string; credit_url?: string }> } | null }
   let watching = 0
   if (row.stage !== 'done') {
     const { count } = await client
@@ -165,7 +165,7 @@ async function loadTodayVideoHunt(client: SupabaseClient, planId: string, items:
     note: row.outcome?.note ?? null,
     passed: (row.outcome?.passed ?? []).map((p) => ({ account: p.account, postUrl: p.post_url, reason: p.reason })),
     slideshowOffers: (row.outcome?.slideshow_offers ?? []).map((offer) => offer.item_id),
-    videoCarouselOffers: (await offersStillOpen(client, row.outcome?.video_carousel_offers ?? [], items)).map((offer) => ({ itemId: offer.item_id, account: offer.account, postUrl: offer.post_url, ...(typeof offer.slides === 'number' ? { slides: offer.slides } : {}), ...(offer.candidate_id ? { candidateId: offer.candidate_id } : {}) })),
+    videoCarouselOffers: (await offersStillOpen(client, row.outcome?.video_carousel_offers ?? [], items)).map(todayVideoCarouselOffer),
     ...(row.stage === 'done' ? { clips: await loadTodayClips(client, planId) } : {}),
   }
 }
@@ -177,6 +177,20 @@ async function loadTodayVideoHunt(client: SupabaseClient, planId: string, items:
  * slides than a video carousel can hold: it could never be taken. A failed read keeps it (accepting
  * checks again).
  */
+/**
+ * A stored video carousel offer as the Today card shows it. ENG-1726 — named for the creator the
+ * carousel credits (a clean copy's original one) when the hunt recorded one, not the repost. PURE.
+ */
+export function todayVideoCarouselOffer(offer: { item_id: string; account: string; post_url: string; slides?: number; candidate_id?: string; credit_account?: string; credit_url?: string }): NonNullable<TodayVideoHunt['videoCarouselOffers']>[number] {
+  return {
+    itemId: offer.item_id,
+    account: offer.credit_account || offer.account,
+    postUrl: offer.credit_url || offer.post_url,
+    ...(typeof offer.slides === 'number' ? { slides: offer.slides } : {}),
+    ...(offer.candidate_id ? { candidateId: offer.candidate_id } : {}),
+  }
+}
+
 export async function offersStillOpen<T extends { item_id: string; slides?: number }>(client: SupabaseClient, offers: T[], items: ReadonlyArray<{ id: string; content_output_id: string | null }>): Promise<T[]> {
   const pieceOf = new Map(items.map((item) => [item.id, item.content_output_id]))
   const piecesOf = (reel: boolean) => offers

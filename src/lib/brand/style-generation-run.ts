@@ -45,6 +45,7 @@ import {
   describeLook,
   logoAreaRepaintHint,
   paintColours,
+  readableRepaintHint,
   parseRefinePlan,
   readingFromReference,
   REFINE_PLAN_SYSTEM,
@@ -692,13 +693,36 @@ const UNASKED_SYSTEM = [
   'Reply as JSON: {"unasked":["…"]}, at most 5 items of at most 80 characters, and an empty list when nothing else changed.',
 ].join('\n')
 
-/** Changes the edit made that no note asked for. Null when the look could not be taken: it never fails the set. */
-async function unaskedChanges(before: Buffer, after: Buffer, change: string, tally: StylePaintCostTally): Promise<string[] | null> {
+/** ENG-1732 — room left for the after-paint "can every word still be read" look at one slide. */
+const READABLE_CHECK_MS = 30_000
+
+/**
+ * ENG-1732 — measured 27 Oct on the production navy-page refine, a synthetic low-contrast page and
+ * two staging refines, logo rectangle blurred as it is here: Gemini Flash listed the unreadable
+ * lines 12/12 and one line on 1 of 12 readable slides; Sonnet 4.5 listed readable headlines 6/6.
+ * At 400 tokens the replies came back cut short (`[""]`), so this look gets more room.
+ */
+const READABLE_SYSTEM = [
+  'You check whether the words on an edited Instagram carousel slide can still be read.',
+  'You see two versions of one slide: Before and After. The editor asked for one change.',
+  'List the words in After that a reader would struggle to read on a phone because their colour is too close to the colour behind them.',
+  'Only list words that are harder to read in After than in Before. Ignore words that read clearly, even when their colour changed.',
+  'Reply as JSON: {"hardToRead":["…"]}, each item the words as they appear on the slide, at most 5 items, and an empty list when every word reads clearly.',
+].join('\n')
+
+/** One look at Before and After for the list under `key`. Null when it could not be taken: it never fails the set. */
+async function lookAtEdit(
+  look: { system: string; key: 'unasked' | 'hardToRead'; tag: string; maxTokens: number },
+  before: Buffer,
+  after: Buffer,
+  change: string,
+  tally: StylePaintCostTally,
+): Promise<string[] | null> {
   const call = tally.side()
   try {
     const jpeg = async (bytes: Buffer) => (await sharp(bytes).resize(768, 768, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 80 }).toBuffer()).toString('base64')
     const completion = await callOpenRouterVisionWithFinishReason(
-      UNASKED_SYSTEM,
+      look.system,
       [
         { base64: await jpeg(before), mimeType: 'image/jpeg', label: 'Before' },
         { base64: await jpeg(after), mimeType: 'image/jpeg', label: 'After' },
@@ -707,25 +731,36 @@ async function unaskedChanges(before: Buffer, after: Buffer, change: string, tal
       {
         model: GEMINI_FLASH_MODEL,
         temperature: 0,
-        maxTokens: 400,
+        maxTokens: look.maxTokens,
         timeout: 25_000,
         responseFormat: { type: 'json_object' },
-        tag: 'style-set.refine-check',
+        tag: look.tag,
         attribution: call.attribution,
       },
     )
     call.require()
-    const reply = parseAIResponse<{ unasked?: unknown }>(completion.content)
-    if (!Array.isArray(reply?.unasked)) return null
-    return reply.unasked
+    const reply = parseAIResponse<Record<string, unknown>>(completion.content)
+    const items = reply?.[look.key]
+    if (!Array.isArray(items)) return null
+    return items
       .filter((item): item is string => typeof item === 'string')
       .map((item) => item.replace(/\s+/g, ' ').trim().slice(0, 80))
       .filter(Boolean)
       .slice(0, 5)
   } catch (error) {
-    console.error('[style-generation] refine check failed', { error: error instanceof Error ? error.message : String(error) })
+    console.error('[style-generation] refine check failed', { tag: look.tag, error: error instanceof Error ? error.message : String(error) })
     return null
   }
+}
+
+/** Changes the edit made that no note asked for. */
+function unaskedChanges(before: Buffer, after: Buffer, change: string, tally: StylePaintCostTally): Promise<string[] | null> {
+  return lookAtEdit({ system: UNASKED_SYSTEM, key: 'unasked', tag: 'style-set.refine-check', maxTokens: 400 }, before, after, change, tally)
+}
+
+/** ENG-1732 — words the edit left hard to read on their ground. Both pictures without the logo file. */
+function wordsHardToRead(before: Buffer, after: Buffer, change: string, tally: StylePaintCostTally): Promise<string[] | null> {
+  return lookAtEdit({ system: READABLE_SYSTEM, key: 'hardToRead', tag: 'style-set.refine-readable', maxTokens: 1500 }, before, after, change, tally)
 }
 
 /**
@@ -895,6 +930,34 @@ async function paintRefinedSlides(ctx: {
         console.error('[style-generation] refine logo-area redraw failed', { letter, index, error: error instanceof Error ? error.message : String(error) })
       }
     }
+    // ENG-1732 — a new ground can swallow words the note never mentioned (production, 27 Oct: a navy
+    // page left a navy accent line, and every check passed). One repaint, kept only when fewer lines
+    // are hard to read and its words and logo rectangle are no worse. A page-colour note edits every
+    // slide, so while another edited slide waits the repaint must leave this attempt room to paint it:
+    // the step's retries count on an attempt storing two slides.
+    let hardToRead = roomFor(READABLE_CHECK_MS) ? await wordsHardToRead(blanked, png, change, tally) : null
+    const editWaits = slides.some((other, later) => later > index && !slideAlreadyPainted(other) && Boolean(refined.instructions[later]))
+    const repaintRoom = PAINT_BUDGET_MS + AFTER_PAINT_MS + READABLE_CHECK_MS + (editWaits ? PAINT_BUDGET_MS + AFTER_PAINT_MS : 0)
+    if (hardToRead && hardToRead.length > 0 && Date.now() - ctx.startedAt < REPAINT_UNTIL_MS && roomFor(repaintRoom)) {
+      try {
+        const retry = await paintOnce(readableRepaintHint(hardToRead, line))
+        const retryHard = await wordsHardToRead(blanked, retry, change, tally)
+        if (retryHard && retryHard.length < hardToRead.length) {
+          const retryArea = await logoAreaOrNothing(retry, plan.logoBox)
+          const retryWords = await wordCheck(retry, line, ctx.allowed, tally)
+          // A look that could not run is no verdict: it never replaces a pass.
+          const areaNoWorse = retryArea === 'pass' || retryArea === logoArea
+          if (retryWords.words !== 'unread' && !preferWordCheck(words, retryWords) && areaNoWorse) {
+            png = retry
+            words = retryWords
+            logoArea = retryArea
+            hardToRead = retryHard
+          }
+        }
+      } catch (error) {
+        console.error('[style-generation] refine readability redraw failed', { letter, index, error: error instanceof Error ? error.message : String(error) })
+      }
+    }
     let logo: StyleSlideCheck['logo'] = 'missing'
     if (ctx.logoBytes) {
       const laid = await layLogoOnPaintedSlide({ painted: png, logo: ctx.logoBytes, placement: ctx.round.inputs.brand?.logoPlacement })
@@ -909,7 +972,7 @@ async function paintRefinedSlides(ctx: {
       ...slide,
       ready: true,
       assetId,
-      checks: { words: words.words, unplanned: words.unplanned, ...layout, logo, ...(logoArea ? { logoArea } : {}), unasked },
+      checks: { words: words.words, unplanned: words.unplanned, ...layout, logo, ...(logoArea ? { logoArea } : {}), unasked, hardToRead },
       costUsd: tally.totalUsd(),
       costComplete: index !== paintState.pendingSlide && tally.painted() && tally.complete(),
       reused: false,

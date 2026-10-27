@@ -404,6 +404,11 @@ Formatting:
   (headings, bold, lists) where it suits the format; it will render as rich
   text. For a poem/sonnet/script, use plain lines and stanza breaks, not
   markdown headings.
+- A piece read aloud (a read-aloud script, a voiceover, a spoken script) has NO
+  headings or section labels at all: no markdown headings and no bold label
+  lines such as "**The Spot**" or "**Takeaway:**". When the request names a
+  structure (e.g. Spot, Explain, Joke, Takeaway), follow its order in what is
+  said; never write the section names.
 - "title" is a short label for the piece (not printed inside the body).
 
 Return ONLY this JSON:

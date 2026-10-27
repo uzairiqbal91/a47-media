@@ -1,6 +1,7 @@
 /**
  * ENG-1543 — read and write one style round. Every query is scoped to the workspace.
  * A row in another workspace is not found. Charge columns are not written here.
+ * ENG-1548 — picture rounds only: a reel round (kind `reel`) is read by `reel-style-round.ts`.
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 
@@ -53,6 +54,7 @@ function rowFrom(db: GenerationDb): StyleGenerationRow {
 }
 
 const GENERATION_COLUMNS = 'id, client_workspace_id, brand_kit_id, status, created_by, workflow_run_id, updated_at, inputs'
+const PICTURE_KIND = 'image_carousel'
 
 export async function readStyleGeneration(
   client: SupabaseClient,
@@ -65,6 +67,7 @@ export async function readStyleGeneration(
     .select(GENERATION_COLUMNS)
     .eq('id', generationId)
     .eq('client_workspace_id', workspaceId)
+    .eq('kind', PICTURE_KIND)
     .maybeSingle()
   if (error) throw new Error(`style generations: could not read the round: ${error.message}`)
   if (!data) return null
@@ -80,6 +83,7 @@ export async function findRunningStyleGeneration(
     .from('brand_style_generations')
     .select(GENERATION_COLUMNS)
     .eq('client_workspace_id', workspaceId)
+    .eq('kind', PICTURE_KIND)
     .eq('status', 'running')
     .order('created_at', { ascending: false })
     .limit(1)
@@ -100,6 +104,7 @@ export async function findUnsavedReadyStyleGeneration(
     .from('brand_style_generations')
     .select(GENERATION_COLUMNS)
     .eq('client_workspace_id', workspaceId)
+    .eq('kind', PICTURE_KIND)
     .eq('status', 'ready')
     .gte('created_at', new Date(sinceMs).toISOString())
     .order('created_at', { ascending: false })
@@ -135,7 +140,7 @@ export async function insertStyleGeneration(
     .insert({
       client_workspace_id: input.workspaceId,
       brand_kit_id: input.brandKitId,
-      kind: 'image_carousel',
+      kind: PICTURE_KIND,
       inputs: input.inputs,
       status: 'running',
       paid_by: input.paidBy,

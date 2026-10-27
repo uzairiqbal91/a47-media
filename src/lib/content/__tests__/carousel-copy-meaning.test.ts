@@ -286,6 +286,24 @@ describe('operatorClaimsUnsupported (finding 12; round 2, finding 6) — read fr
     expect(operatorClaimsUnsupported('So ask yourself, "Should I pay the fee?" and then, "Did it pay off?"', 'Card fees vary.')).toEqual([])
     expect(operatorClaimsUnsupported('Their pitch was simple, “Maybank pays for the lounge.”', 'Banks pay for lounges.')).toEqual(['Maybank'])
   })
+
+  it('ENG-1651 — an interjection opening a quote is no name; a name later in the quote, or outside it, still counts', () => {
+    // Prod 25 Oct (e992a91d): "Okay" was listed as a name to check.
+    expect(operatorClaimsUnsupported('You sit down and immediately think, “Okay, maybe this annual fee is doing something.”', 'Lounges come with cards.')).toEqual([])
+    expect(operatorClaimsUnsupported('She laughed and said "Honestly, who pays for this?" before boarding.', 'Lounges come with cards.')).toEqual([])
+    expect(operatorClaimsUnsupported('He said, ‘Maybe the fee pays off.’', 'Card fees vary.')).toEqual([])
+    // A quote opener, then a real name inside the same quote: the name is still caught.
+    expect(operatorClaimsUnsupported('She thought, “Okay, Maybank pays for the lounge.”', 'Banks pay for lounges.')).toEqual(['Maybank'])
+    expect(operatorClaimsUnsupported('Their pitch was simple, “Pay with Maybank and relax.”', 'Banks pay for lounges.')).toEqual(['Maybank'])
+    expect(operatorClaimsUnsupported('They called it “the lounge” at Maybank.', 'Banks pay for lounges.')).toEqual(['Maybank'])
+    // Figures and dates in a quote are claims wherever they sit.
+    expect(operatorClaimsUnsupported('He said, “300 lounges opened in May.”', 'Lounges opened.')).toEqual(['300', 'May'])
+  })
+
+  it('ENG-1651 — an everyday capitalised term ("Wi-Fi") is no name; a real name beside it still is', () => {
+    expect(operatorClaimsUnsupported('Then there is the lounge: quieter chairs, food, Wi-Fi, and a TV in the corner.', 'Lounges have chairs.')).toEqual([])
+    expect(operatorClaimsUnsupported('The lounge has free Wi-Fi from Maxis.', 'Lounges have chairs.')).toEqual(['Maxis'])
+  })
 })
 
 describe('floors', () => {

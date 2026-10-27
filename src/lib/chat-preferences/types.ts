@@ -49,6 +49,8 @@ export interface WorkspacePassiveScanResult {
   empty: number
   capped: boolean
   keeps: WorkspacePassiveScanKeep[]
+  /** Rows actually inserted on this scan. Empty on a dry run. */
+  recorded: WorkspacePassiveScanKeep[]
   threads: WorkspacePassiveScanThread[]
 }
 

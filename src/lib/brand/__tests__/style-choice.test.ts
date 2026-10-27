@@ -363,6 +363,23 @@ describe('ENG-1547 pick a style set', () => {
     await expect(identityForPieceStyle(client, WS, ownChoice, own)).resolves.toBe(own)
   })
 
+  it('ENG-1727 — a chosen set brings its own analysed profile, never the kit\'s', async () => {
+    const { client, tables } = pieceWorld()
+    const kitProfile = { referenceAssetIds: ['kit-asset'], mood: 'kit' }
+    const identity = { visualIdentity: { palette: [], typography: '', composition: '', mood: '', subjects: [], photography_style: '', carousel_style_profile: kitProfile } } as unknown as BrandIdentity
+    const choice = { style_choice: { setId: SPORTS, name: 'Sports desk', reason: 'Matched Sports.', source: 'match' } }
+
+    // Not analysed yet: no profile at all, so the reader analyses the set (and keeps it on the set).
+    const fresh = await identityForPieceStyle(client, WS, choice, identity)
+    expect((fresh.visualIdentity as Record<string, unknown>).carousel_style_profile).toBeUndefined()
+
+    const setProfile = { referenceAssetIds: [ASSET], mood: 'sports' }
+    tables.brand_kit_reference_sets.find((row) => row.id === SPORTS)!.style_profile = setProfile
+    const kept = await identityForPieceStyle(client, WS, choice, identity)
+    expect((kept.visualIdentity as Record<string, unknown>).carousel_style_profile).toEqual(setProfile)
+    expect(identity.visualIdentity).toMatchObject({ carousel_style_profile: kitProfile })
+  })
+
   it('ENG-1653: Auto and the switch menu use the brand\'s chosen style as the default', async () => {
     const { client } = pieceWorld()
     const before = await loadStyleChoiceScreen(client, WS, PIECE)

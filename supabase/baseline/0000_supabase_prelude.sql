@@ -107,6 +107,9 @@ CREATE TABLE IF NOT EXISTS auth.users (
   -- GoTrue stores the password hash here. The harness only needs the column
   -- so `current_user_has_password` can compile; it never returns the hash.
   encrypted_password text,
+  -- ENG-1584: `ops_alert_recipient_ids` skips soft-deleted accounts. The harness
+  -- only needs the column so that function can compile.
+  deleted_at         timestamptz,
   -- ENG-1412: `abuse_watch_accounts` shows whether an account is banned (GoTrue column).
   banned_until       timestamptz
 );

@@ -240,10 +240,12 @@ function ConnectChannelDialog({
 }) {
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [postizWaiting, setPostizWaiting] = useState(false)
 
   useEffect(() => {
     setStarting(false)
     setError(null)
+    setPostizWaiting(false)
   }, [platform])
 
   const start = async () => {
@@ -256,11 +258,51 @@ function ConnectChannelDialog({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ platform: platform.id, returnTo: `/w/${workspaceId}/channels` }),
       })
-      const data = (await res.json().catch(() => ({}))) as { auth_url?: string }
+      const data = (await res.json().catch(() => ({}))) as { auth_url?: string; vendor?: string }
       if (!res.ok || !data.auth_url) throw new Error('connect failed')
+      if (data.vendor === 'postiz') {
+        window.open(data.auth_url, '_blank', 'noopener,noreferrer')
+        setPostizWaiting(true)
+        setStarting(false)
+        return
+      }
       window.location.assign(data.auth_url)
     } catch {
       setError(`We couldn’t open the ${platform.name} sign-in. Try again in a moment.`)
+      setStarting(false)
+    }
+  }
+
+  const finishPostiz = async () => {
+    if (!platform) return
+    setStarting(true)
+    setError(null)
+    try {
+      const res = await fetch('/api/social/postiz/complete', { method: 'POST' })
+      const data = (await res.json().catch(() => ({}))) as { error?: string }
+      if (!res.ok) {
+        const code = data.error
+        throw new Error(
+          code === 'no_account_found'
+            ? 'No new channel showed up yet. Finish authorizing, then try again.'
+            : code === 'stale_connect'
+              ? 'Start the connection again, then finish it from this page.'
+              : code === 'choose_one'
+                ? 'More than one new channel matched. Connect one account at a time.'
+                : code === 'already_bound_elsewhere'
+                  ? 'That channel is already connected to another client.'
+                  : 'complete failed',
+        )
+      }
+      onOpenChange(false)
+      window.location.reload()
+    } catch (err) {
+      const message = err instanceof Error ? err.message : ''
+      setError(
+        message && message !== 'complete failed'
+          ? message
+          : `We couldn’t finish the ${platform.name} connection. Authorize in the other tab, then try again.`,
+      )
       setStarting(false)
     }
   }
@@ -278,8 +320,9 @@ function ConnectChannelDialog({
                 Connect {platform.name}
               </DialogTitle>
               <DialogDescription className="pt-2 text-[0.9375rem] leading-relaxed text-muted-foreground">
-                You&apos;ll sign in to {platform.name} on the next screen. It opens through Post for Me, the partner
-                A47 posts with, so you may see their name there. A47 never sees your password.
+                You&apos;ll sign in to {platform.name} on the next screen. It opens through our posting
+                partner, so you may see their name there. A47 never sees your password.
+                {postizWaiting ? ' After you authorize, come back here and finish the connection.' : ''}
               </DialogDescription>
             </DialogHeader>
             {note ? (
@@ -303,9 +346,13 @@ function ConnectChannelDialog({
               >
                 Cancel
               </Button>
-              <Button onClick={() => void start()} disabled={starting} className="h-11 rounded-control text-[0.9375rem]">
+              <Button
+                onClick={() => void (postizWaiting ? finishPostiz() : start())}
+                disabled={starting}
+                className="h-11 rounded-control text-[0.9375rem]"
+              >
                 {starting ? <Loader2 className="animate-spin" aria-hidden /> : null}
-                Continue to {platform.name}
+                {postizWaiting ? `Finish ${platform.name}` : `Continue to ${platform.name}`}
               </Button>
             </DialogFooter>
           </>

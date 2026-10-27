@@ -198,16 +198,28 @@ describe('ChatPanel — a send the server refused', () => {
   /**
    * The tab that STARTED the running turn, now holding a follow-up of its own — one operator typing
    * a second instruction before the first has finished. The question that follows is theirs.
-   *
-   * Enter rather than the Send button: with a task on screen the panel offers Stop in its place.
    */
   async function ownThenPark(): Promise<HTMLTextAreaElement> {
-    mocks.sendMessages.mockRejectedValue(refusedSend())
     const input = await mountChat()
     vi.useFakeTimers()
     await attachConversation()
-    // What the transport does when the server accepts a send: this tab now owns `task-other`.
-    await act(async () => { transportOptions().onTaskId('task-other') })
+    // ENG-1719 — Enter during a turn the panel can SEE is now kept in the box, not sent. So this
+    // tab's own turn is accepted (it owns `task-other`) and its stream finishes, while the server is
+    // still wrapping it up and refuses the follow-up — the window a held send of one's own comes from.
+    mocks.sendMessages.mockImplementationOnce(async () => {
+      transportOptions().onTaskId('task-other')
+      return new ReadableStream({
+        start(controller) {
+          controller.enqueue({ type: 'start' })
+          controller.enqueue({ type: 'finish', finishReason: 'stop' })
+          controller.close()
+        },
+      })
+    })
+    mocks.sendMessages.mockRejectedValue(refusedSend())
+    fireEvent.change(input, { target: { value: 'Make a carousel' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
     fireEvent.change(input, { target: { value: TYPED } })
     fireEvent.keyDown(input, { key: 'Enter' })
     await act(async () => { await vi.advanceTimersByTimeAsync(0) })

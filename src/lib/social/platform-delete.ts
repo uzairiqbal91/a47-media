@@ -5,13 +5,17 @@
  * OWNING publisher's stored OAuth token (the retract actor is staff/approver, not the token owner).
  *   - LinkedIn: DELETE /rest/posts/{urn} with the owner's token (valid ~60d).
  *   - X:        DELETE /2/tweets/{id} with the owner's token, refreshed first (X tokens expire ~2h).
- *   - PostForMe platforms (youtube/tiktok/facebook/instagram): PostForMe exposes no per-post delete,
- *     so these are recorded as unsupported → surfaced for manual takedown.
+ *   - PostForMe / Postiz platforms (youtube/tiktok/facebook/instagram, and linkedin/x via those
+ *     vendors): neither vendor removes the live network post. Postiz DELETE is calendar-only.
+ *     Recorded as unsupported → surfaced for manual takedown.
  * A 404 (already gone) counts as deleted (idempotent retract). Never throws — returns an outcome.
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { OAUTH_TOKENS_BUCKET, downloadTokenData } from './oauth-tokens-storage';
+import { deletePost as deletePostizPost } from '@/lib/social/postiz-client';
+import { isPostizConfigured } from '@/lib/social/social-vendor';
+import { isPostformePostPayload, isPostizPostPayload } from '@/lib/social/social-post-payload';
 
 type DbClient = SupabaseClient<any, any, any>;
 
@@ -53,8 +57,14 @@ function manualTakedown(platform: string): DeleteOutcome {
  * the `sp_` prefix is the belt-and-braces check for rows that predate it.
  */
 function isPostForMePost(externalId: string, payload?: Record<string, unknown> | null): boolean {
-  if (payload && typeof payload.postforme_post_id === 'string' && payload.postforme_post_id) return true;
-  return externalId.startsWith('sp_');
+  return isPostformePostPayload(externalId, payload);
+}
+
+function manualVendorTakedown(platform: string, vendor: 'Post for Me' | 'Postiz'): DeleteOutcome {
+  return {
+    deleted: false,
+    error: `automated delete unsupported for ${platform} (${vendor} does not remove the live post) — manual takedown required`,
+  };
 }
 
 export async function deletePlatformPost(
@@ -69,6 +79,20 @@ export async function deletePlatformPost(
     // Provenance first: a Post for Me-published linkedin/x post can never be
     // deleted through the direct APIs below, and attempting it reports a FALSE
     // takedown (404 reads as "already gone"). See isPostForMePost.
+    if (isPostizPostPayload(payload)) {
+      const postizId = typeof payload?.postiz_post_id === 'string' && payload.postiz_post_id
+        ? payload.postiz_post_id
+        : externalId
+      if (isPostizConfigured() && postizId) {
+        try {
+          await deletePostizPost(postizId)
+        } catch (e) {
+          // Calendar delete is best-effort. The live post is still up either way.
+          console.error('[platform-delete] Postiz calendar delete failed:', (e as Error).message)
+        }
+      }
+      return manualVendorTakedown(platform, 'Postiz')
+    }
     if ((platform === 'linkedin' || platform === 'x') && isPostForMePost(externalId, payload)) {
       return manualTakedown(platform);
     }

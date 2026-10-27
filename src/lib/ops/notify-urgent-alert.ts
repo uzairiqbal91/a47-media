@@ -66,27 +66,75 @@ export function buildUrgentAlertEmail(alert: Pick<AlertForNotice, 'kind' | 'mess
   }
 }
 
+const LIST_USERS_PAGE_SIZE = 200
+const LIST_USERS_MAX_PAGES = 25
+
+/**
+ * ENG-1584 — the recipients' auth ids, looked up by email. Paging through every account missed the
+ * oldest ones on production (853 accounts; Ken and andreteow01 sat on the last page, which did not
+ * come back), so the direct lookup comes first. The page scan stays only as a fallback for a
+ * database that does not have `ops_alert_recipient_ids` yet.
+ */
+async function lookUpRecipientIds(
+  service: SupabaseClient,
+  wanted: Set<string>,
+): Promise<{ byEmail: Map<string, string>; scanIncomplete: boolean }> {
+  const byEmail = new Map<string, string>()
+  const { data, error } = await service.rpc('ops_alert_recipient_ids', { p_emails: [...wanted] })
+  if (!error && Array.isArray(data)) {
+    for (const row of data as Array<{ id?: unknown; email?: unknown }>) {
+      const email = typeof row.email === 'string' ? row.email.toLowerCase() : ''
+      if (wanted.has(email) && typeof row.id === 'string' && row.id) byEmail.set(email, row.id)
+    }
+    return { byEmail, scanIncomplete: false }
+  }
+  console.error('[urgent-alert] recipient lookup by email failed, scanning accounts instead:', error?.message ?? 'no rows')
+
+  let scanIncomplete = false
+  for (let page = 1; page <= LIST_USERS_MAX_PAGES && byEmail.size < wanted.size; page += 1) {
+    try {
+      const { data, error } = await service.auth.admin.listUsers({ page, perPage: LIST_USERS_PAGE_SIZE })
+      if (error) {
+        // One unreadable page must not hide the pages after it. People who sit ON
+        // that page are still missing: listUsers does not return them.
+        scanIncomplete = true
+        console.error('[urgent-alert] account page could not be read:', { page, error: error.message })
+        continue
+      }
+      const users = data?.users ?? []
+      for (const user of users) {
+        const email = user.email?.toLowerCase()
+        if (email && wanted.has(email) && user.id) byEmail.set(email, user.id)
+      }
+      if (users.length < LIST_USERS_PAGE_SIZE) break
+    } catch (err) {
+      scanIncomplete = true
+      console.error('[urgent-alert] account page threw:', { page, error: err instanceof Error ? err.message : err })
+    }
+  }
+  return { byEmail, scanIncomplete }
+}
+
 /**
  * Emails are the addresses in {@link URGENT_ALERT_RECIPIENTS}. Bell rows need the Supabase
  * auth id for that address in THIS database. `PING_USERS` ids are Linear mention ids and are not
  * auth ids, so a bell insert with them fails the `notifications.publisher_id` foreign key and
- * `getUserById` finds nobody to email.
+ * `getUserById` finds nobody to email. A recipient with no account here is logged by name, never
+ * skipped silently.
  */
 async function resolveRecipients(service: SupabaseClient): Promise<{ emails: string[]; publisherIds: string[] }> {
   const wanted = new Set(URGENT_ALERT_RECIPIENTS.map((person) => person.email.toLowerCase()))
-  const byEmail = new Map<string, string>()
-  try {
-    for (let page = 1; page <= 10 && byEmail.size < wanted.size; page += 1) {
-      const { data, error } = await service.auth.admin.listUsers({ page, perPage: 200 })
-      if (error || !data?.users?.length) break
-      for (const user of data.users) {
-        const email = user.email?.toLowerCase()
-        if (email && wanted.has(email) && user.id) byEmail.set(email, user.id)
-      }
-      if (data.users.length < 200) break
-    }
-  } catch (err) {
-    console.error('[urgent-alert] recipient lookup failed:', err instanceof Error ? err.message : err)
+  const { byEmail, scanIncomplete } = await lookUpRecipientIds(service, wanted)
+  const missing = URGENT_ALERT_RECIPIENTS
+    .map((person) => person.email)
+    .filter((email) => !byEmail.has(email.toLowerCase()))
+  if (missing.length > 0) {
+    console.error(
+      scanIncomplete
+        ? '[urgent-alert] bell skipped, account list could not be read for:'
+        : '[urgent-alert] bell skipped, no account found for:',
+      missing,
+    )
   }
   return {
     emails: URGENT_ALERT_RECIPIENTS.map((person) => person.email),

@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   loadRecentUserMessages: vi.fn(),
   loadRecentUserMessageWindow: vi.fn(),
   loadWorkspaceConversationsForNap: vi.fn(),
+  consolidateAfterLearning: vi.fn(),
 }))
 
 vi.mock('@/lib/supabase/service', () => ({
@@ -20,6 +21,9 @@ vi.mock('./distill', () => ({
   distillExplicitPreference: mocks.distillExplicitPreference,
   distillPassivePreference: mocks.distillPassivePreference,
   distillDreamPreference: mocks.distillDreamPreference,
+}))
+vi.mock('./consolidate', () => ({
+  consolidateAfterLearning: mocks.consolidateAfterLearning,
 }))
 vi.mock('./store', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./store')>()
@@ -41,6 +45,7 @@ describe('runPreferenceNap', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.createServiceClient.mockResolvedValue({})
+    mocks.consolidateAfterLearning.mockResolvedValue(undefined)
     mocks.loadRecentUserMessageWindow.mockImplementation(async (client: unknown, conversationId: string, limit?: number) => {
       const texts = await mocks.loadRecentUserMessages(client, conversationId, limit)
       const list = Array.isArray(texts) ? texts : []
@@ -103,6 +108,10 @@ describe('runPreferenceNap', () => {
       rule_text: 'Default to LinkedIn carousel.',
       signature: 'default_format_linkedin',
     })
+    expect(mocks.consolidateAfterLearning).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ kind: 'explicit', workspaceId: '11111111-1111-4111-8111-111111111111' }),
+    )
   })
 
   it('upserts an explicit preference', async () => {
@@ -179,6 +188,13 @@ describe('runPreferenceNap', () => {
       expect.objectContaining({
         signature: 'default_format_linkedin',
         ruleText: 'Default to LinkedIn carousel.',
+      }),
+    )
+    expect(mocks.consolidateAfterLearning).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        kind: 'passive',
+        added: [{ rule_text: 'Default to LinkedIn carousel.', signature: 'default_format_linkedin' }],
       }),
     )
   })
@@ -292,6 +308,7 @@ describe('runPreferenceNap', () => {
     expect(result.threads[0]).toMatchObject({ conversationId: emptyId, drop_reason: 'empty_window' })
     expect(mocks.distillPassivePreference).toHaveBeenCalledTimes(2)
     expect(mocks.insertDreamedPreference).not.toHaveBeenCalled()
+    expect(mocks.consolidateAfterLearning).not.toHaveBeenCalled()
   })
 
   it('accumulates a kept signature so a later thread cannot re-keep it', async () => {
@@ -360,7 +377,12 @@ describe('runPreferenceNap', () => {
     })
 
     expect(result.keeps).toHaveLength(1)
+    expect(result.recorded).toHaveLength(1)
     expect(mocks.insertDreamedPreference).toHaveBeenCalledTimes(1)
+    expect(mocks.consolidateAfterLearning).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ kind: 'scan' }),
+    )
   })
 
   it('caps the workspace scan at 20 threads', async () => {
@@ -443,5 +465,32 @@ describe('runPreferenceNap', () => {
         evidenceAt: '2026-10-01T00:00:00.000Z',
       }),
     )
+    expect(mocks.consolidateAfterLearning).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ kind: 'dream' }),
+    )
+  })
+
+  it('leaves per-chat dream scans for the desk pass to tidy', async () => {
+    mocks.loadChatPreferences.mockResolvedValue([])
+    mocks.loadRecentUserMessages.mockResolvedValue(['Always default to LinkedIn carousel.'])
+    mocks.distillDreamPreference.mockResolvedValue({
+      keep: true,
+      rule_text: 'Default to LinkedIn carousel format.',
+      signature: 'default_format_linkedin',
+      drop_reason: '',
+    })
+    mocks.insertDreamedPreference.mockResolvedValue('recorded')
+
+    const result = await scanWorkspacePassiveNap({
+      workspaceId: '11111111-1111-4111-8111-111111111111',
+      actorUserId: '22222222-2222-4222-8222-222222222222',
+      conversations: [{ id: '33333333-3333-4333-8333-333333333333', title: 'Recent' }],
+      quality: 'dream',
+      consolidate: false,
+    })
+
+    expect(result.recorded).toHaveLength(1)
+    expect(mocks.consolidateAfterLearning).not.toHaveBeenCalled()
   })
 })

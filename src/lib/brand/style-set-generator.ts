@@ -57,7 +57,7 @@ export interface StyleRoundSlide {
   /** Null until that slide is painted, so a column fills in slide by slide. */
   url: string | null
   /** The engine's checks; `unplanned` lists words on the slide that nobody planned. */
-  checks?: { words: 'pass' | 'flagged' | 'unread'; unplanned: string[]; logoArea?: 'pass' | 'flagged' } | null
+  checks?: { words: 'pass' | 'flagged' | 'unread'; unplanned: string[]; logoArea?: 'pass' | 'flagged'; hardToRead?: string[] | null } | null
 }
 
 /**
@@ -73,6 +73,12 @@ export function slideWordWarning(slide: Pick<StyleRoundSlide, 'checks'>): string
 /** The painter left a frame or a letter in the rectangle the logo file occupies. */
 export function slideLogoWarning(slide: Pick<StyleRoundSlide, 'checks'>): string | null {
   return slide.checks?.logoArea === 'flagged' ? 'The logo box had extra marks. Check the logo sits cleanly.' : null
+}
+
+/** ENG-1732 — words a version from notes left hard to read on their new colours. */
+export function slideReadabilityWarning(slide: Pick<StyleRoundSlide, 'checks'>): string | null {
+  const words = (slide.checks?.hardToRead ?? []).filter((item) => item.trim())
+  return words.length > 0 ? `Hard to read on the new colours: ${words.join(', ')}` : null
 }
 
 export interface StyleRoundVariation {

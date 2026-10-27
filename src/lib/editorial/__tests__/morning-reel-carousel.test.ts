@@ -109,6 +109,24 @@ describe('the clip the carousel is cut from (ENG-1665, pure)', () => {
     const items = new Map([['a', 'item-a'], ['b', 'item-b'], ['c', 'item-c']])
     expect(reelCarouselOffers(chosen, items, true).map((o) => o.item_id)).toEqual(['item-b', 'item-c'])
   })
+
+  it('ENG-1726 — the offer names the creator the slides credit, and keeps the candidate\'s own post for the accept', () => {
+    // prod, 27 Oct: a @lovindubai repost, a clean X copy, credited to the original creator
+    const repost = { id: 'a', account: '@lovindubai', post_url: 'https://www.instagram.com/p/De8sMH8D5TD/', platform: 'instagram', source_seconds: 40 }
+    const clean = { post_url: 'https://x.com/SantaExqCobarr/status/2113689891879965014', account: '@SantaExqCobarr', platform: 'x' }
+    const credit = { post_url: 'https://www.instagram.com/222lava_official/', account: '@222lava_official', platform: 'instagram' }
+    const items = new Map([['a', 'item-a']])
+
+    expect(reelCarouselOffers([{ ...repost, analysis: { clean_copy: clean, credit } }], items, true)).toEqual([{
+      item_id: 'item-a', candidate_id: 'a', account: '@lovindubai', post_url: repost.post_url, slides: 6,
+      credit_account: '@222lava_official', credit_url: credit.post_url,
+    }])
+    // A clean copy with no separate creator: its poster is the one credited.
+    expect(reelCarouselOffers([{ ...repost, analysis: { clean_copy: clean } }], items, true)[0])
+      .toMatchObject({ credit_account: '@SantaExqCobarr', credit_url: clean.post_url })
+    // No clean copy: the post's own account, nothing extra.
+    expect(reelCarouselOffers([{ ...repost, analysis: null }], items, true)[0]).not.toHaveProperty('credit_account')
+  })
 })
 
 describe('accepting the offer', () => {

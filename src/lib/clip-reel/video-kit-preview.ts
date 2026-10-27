@@ -31,12 +31,14 @@ export async function renderVideoKitPreview(
   kit: VideoKit,
   branding: ReelBranding,
   brandName: string,
-  /** ENG-1549 — a set's video cover is previewed on its cover page. */
-  role: 'cover' | 'inside' = 'inside',
+  /** ENG-1549 — a set's video cover is previewed on its cover page. ENG-1548 — a reel style's wide page. */
+  role: 'cover' | 'inside' | 'reel_wide' = 'inside',
 ): Promise<string> {
   await ensureVideoKitFonts()
   const canvas = VIDEO_CANVAS[kit.format]
-  const page = kitPageFor(kit, kit.format === 'reel' ? 'reel' : role)
+  const page = kit.format === 'reel'
+    ? (role === 'reel_wide' && kit.pages.reel_wide) || kitPageFor(kit, 'reel')
+    : kitPageFor(kit, role === 'reel_wide' ? 'inside' : role)
   const drawn = await renderKitPage({
     page,
     format: kit.format,

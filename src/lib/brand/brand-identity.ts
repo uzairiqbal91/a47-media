@@ -1045,6 +1045,8 @@ export function applyPieceStyleOverride(
     assetIds: string[]
     assignments: Array<{ asset_id: string; slide_class: 'cover' | 'content' | 'closing' }>
     slideCount: number
+    /** ENG-1727 — the set's own analysed profile, when it has one (`style_profile`). */
+    styleProfile?: unknown
   },
 ): BrandIdentity {
   const base: VisualIdentity = identity.visualIdentity ?? {
@@ -1055,10 +1057,14 @@ export function applyPieceStyleOverride(
     subjects: [],
     photography_style: '',
   }
+  // ENG-1727 — the kit's profile describes the kit's set, never this one: the set's own, or none
+  // (the reader then analyses the set, and keeps the result on the set).
+  const { carousel_style_profile: _kitProfile, ...withoutKitProfile } = base as VisualIdentity & { carousel_style_profile?: unknown }
   return {
     ...identity,
     visualIdentity: {
-      ...base,
+      ...withoutKitProfile,
+      ...(override.styleProfile ? { carousel_style_profile: override.styleProfile as VisualIdentity['carousel_style_profile'] } : {}),
       style_reference_kind: 'reference_set',
       style_reference_asset_ids: [...override.assetIds],
       style_reference_slide_count: override.slideCount,

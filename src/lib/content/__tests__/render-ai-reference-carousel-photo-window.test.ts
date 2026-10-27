@@ -630,6 +630,39 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
     expect(composed.slide.resolvedImageUrl).toMatch(/^data:image\/png;base64,/)
   })
 
+  it('ENG-1731 — a template cover whose words were fitted to its box says how, and what it shows', async () => {
+    setup({})
+    mocks.generate.mockImplementation(async () => ({ bytes: plainPaint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))
+    mocks.recognize.mockResolvedValue(wordsInWindow())
+    const drawnCopy = { headline: 'Dubai Fitness Challenge begins its 10th edition', body: '' }
+    mocks.composeFallback.mockResolvedValue({ composite: plainPaint, background: plainPaint, copyFitFallback: { headline: 'shortened' }, drawnCopy })
+    const { slides, completed } = await render()
+    expect(slides[0].reason_codes).toEqual(expect.arrayContaining(['html_fallback', 'photo_placed_in_template']))
+    expect(slides[0]).toMatchObject({ copy_fit_fallback: { headline: 'shortened' }, drawn_copy: drawnCopy })
+    // The QA snapshot reads it off `layout_metrics`, as it does the html loop's slides.
+    expect(completed.renderMetadata.layout_metrics).toEqual(expect.arrayContaining([expect.objectContaining({ position: 1, copyFitFallback: { headline: 'shortened' } })]))
+    expect(completed.qaSnapshot.reasonCodes).toContain('copy_fit_fallback_used')
+  })
+
+  it('ENG-1731 — a template cover whose operator words were kept over their box goes to a reviewer, saying so', async () => {
+    setup({})
+    mocks.generate.mockImplementation(async () => ({ bytes: plainPaint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))
+    mocks.recognize.mockResolvedValue(wordsInWindow())
+    mocks.composeFallback.mockResolvedValue({ composite: plainPaint, background: plainPaint, copyShortening: ['operator_words_kept_over_box'] })
+    const { slides, completed } = await render()
+    expect(slides[0].reason_codes).toContain('operator_words_kept_over_box')
+    expect(completed.qaSnapshot.reasonCodes).toContain('operator_words_kept_over_box')
+  })
+
+  it('ENG-1731 — the template rescue is handed the render\'s deadline', async () => {
+    setup({})
+    mocks.generate.mockImplementation(async () => ({ bytes: plainPaint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))
+    mocks.recognize.mockResolvedValue(wordsInWindow())
+    const deadlineAt = Date.now() + 250_000
+    await render({ deadlineAt })
+    expect(mocks.composeFallback).toHaveBeenCalledWith(expect.objectContaining({ deadlineAt }))
+  })
+
   describe('ENG-984 — a full-bleed photo spot (the photo is the whole slide, the copy on it)', () => {
     const FULL_BLEED = { x: 0, y: 0, width: 1, height: 0.84 }
     /** The painter's failure shape: no window, the copy (OCR's words, in white) on a dark panel. */

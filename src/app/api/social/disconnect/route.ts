@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { disconnectAccount } from '@/lib/social/postforme-client'
+import { disconnectProviderAccount } from '@/lib/social/disconnect-provider-account'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
 /**
@@ -37,7 +37,7 @@ export async function DELETE(req: NextRequest) {
     // Disconnect from Post for Me if we have an account ID
     if (connection?.postforme_account_id) {
       try {
-        await disconnectAccount(connection.postforme_account_id)
+        await disconnectProviderAccount(connection.postforme_account_id)
       } catch (error) {
         // Log but don't fail — still mark as disconnected locally
         console.error('Post for Me disconnect error:', error)

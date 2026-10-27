@@ -2101,7 +2101,8 @@ function leadingSentencesWithin(text: string, maxWords: number, keepTakeaway = f
  * - `highlight_phrase`: the writer's highlighted phrase — its own pick of the story's key words.
  * - `shortened`: the copy's leading words (headline) or sentences (body) inside the slot's caps.
  */
-export type CarouselCopyFitFallback = 'smaller_type' | 'planned_copy' | 'highlight_phrase' | 'shortened'
+/** ENG-1733 — `rewritten`: the template rescue's one rewrite of a headline that did not fit (never a candidate here). */
+export type CarouselCopyFitFallback = 'smaller_type' | 'planned_copy' | 'highlight_phrase' | 'shortened' | 'rewritten'
 
 export type CarouselFallbackCopy = Pick<CarouselRenderSlide, 'headline' | 'body' | 'highlightPhrase'>
 
@@ -2158,6 +2159,8 @@ export function carouselHeadlineFallbackCandidates(params: {
    * tried before any below it, so a cut to "SA clinch" is the last resort, never the first.
    */
   slot: Pick<CarouselTextSlotContract, 'maxWords'> & { maxCharacters: number; minWords?: number }
+  /** ENG-1731 — kinds never offered (the template rescue drops `highlight_phrase`). */
+  exclude?: readonly CarouselCopyFitFallback[]
 }): CarouselCopyFitFallbackCandidate[] {
   const { maxWords, maxCharacters } = params.slot
   const within = (text: string) => {
@@ -2177,7 +2180,8 @@ export function carouselHeadlineFallbackCandidates(params: {
   const add = (text: string, fallback: CarouselCopyFitFallback, highlightFrom?: string) => {
     const trimmed = text.trim()
     const key = trimmed.toLocaleLowerCase()
-    if (!trimmed || seen.has(key)) return
+    // Skipped before the de-duplication, so an excluded phrase never hides an identical cut.
+    if (!trimmed || seen.has(key) || params.exclude?.includes(fallback)) return
     seen.add(key)
     candidates.push({ text: trimmed, fallback, highlightPhrase: containsPhrase(trimmed, highlightFrom) })
   }
@@ -2277,6 +2281,11 @@ export async function fitCarouselCopyWithFallback(params: {
    * cover whose words are right and whose box is too small, before any rewrite could shorten them.
    */
   onlySmallerType?: boolean
+  /**
+   * ENG-1731 — headline kinds never tried. The template rescue has no rewrite before it, so a lone
+   * highlight phrase ("October 31, 2026") would stand in for the whole cover: it drops them.
+   */
+  excludeFallbacks?: readonly CarouselCopyFitFallback[]
 }): Promise<CarouselCopyFitFallbackResult | null> {
   const fitFloorPx: CarouselCopyFitFallbackResult['fitFloorPx'] = {}
   const fallback: CarouselCopyFitFallbackResult['fallback'] = {}
@@ -2288,7 +2297,7 @@ export async function fitCarouselCopyWithFallback(params: {
   for (const name of slotsToFit) {
     fitFloorPx[name] = params.slots.safeArea.slots[name].budget.minFontSizePx
     const candidates = name === 'headline'
-      ? carouselHeadlineFallbackCandidates({ current: copy, planned: params.planned, slot: params.slots.headline })
+      ? carouselHeadlineFallbackCandidates({ current: copy, planned: params.planned, slot: params.slots.headline, exclude: params.excludeFallbacks })
       : carouselBodyFallbackCandidates({
           current: copy,
           planned: params.planned,

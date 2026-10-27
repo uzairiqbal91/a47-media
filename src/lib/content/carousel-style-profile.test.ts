@@ -1,10 +1,12 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import type { SupabaseClient } from '@supabase/supabase-js'
 import {
   DEFAULT_CAROUSEL_STYLE_PROFILE,
   ensureCarouselCategoryFallbacks,
   carouselStyleProfileSchema,
   measureCarouselCoverBuffer,
   isCarouselStyleProfileReady,
+  keepAnalysedStyleProfile,
   loadSelectedStyleReferenceUrls,
   normalizeCarouselReferenceSequence,
   referenceSetContentOrdinal,
@@ -291,6 +293,42 @@ describe('carouselStyleProfileSchema', () => {
     expect(parsed.frame.signatureDivider.lineWidthPercent).toBe(44)
     expect(parsed.frame.signatureDivider.markSizePx).toBe(28)
     expect(parsed.referenceSequence).toEqual(DEFAULT_CAROUSEL_STYLE_PROFILE.referenceSequence)
+  })
+
+  it('ENG-1727 — keeps a slot\'s line and word counts in bounds instead of rejecting the analysis', () => {
+    const archetype = DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes[0]
+    const sanitized = sanitizeCarouselStyleVisionOutput({
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+      slideArchetypes: [{
+        ...archetype,
+        slots: {
+          // staging, 27 Oct: `body.maxLines` 14 rejected the whole profile
+          headline: { ...archetype.slots.headline, minLines: 1, targetLines: 2.4, maxLines: 14 },
+          body: { ...archetype.slots.body, minLines: 9, targetLines: 3, maxLines: 4, minWords: 130, maxWords: 150 },
+        },
+      }],
+    }) as typeof DEFAULT_CAROUSEL_STYLE_PROFILE
+    const parsed = carouselStyleProfileSchema.safeParse(sanitized)
+    expect(parsed.success).toBe(true)
+    const [slots] = [parsed.success ? parsed.data.slideArchetypes[0].slots : null]
+    expect(slots?.headline).toMatchObject({ minLines: 1, targetLines: 2, maxLines: 12 })
+    expect(slots?.body).toMatchObject({ minLines: 4, targetLines: 4, maxLines: 9, minWords: 80, maxWords: 120 })
+  })
+
+  it('ENG-1727 — an unsupported copy alignment falls back instead of rejecting the analysis', () => {
+    const [first, ...rest] = DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes
+    const sanitized = sanitizeCarouselStyleVisionOutput({
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+      cover: { ...DEFAULT_CAROUSEL_STYLE_PROFILE.cover, textAlign: 'justify' },
+      // staging, 27 Oct: `slideArchetypes.3.textAlign` 'right' rejected the whole profile
+      slideArchetypes: [{ ...first, textAlign: 'right' }, { ...(rest[0] ?? first), textAlign: 'middle' }, ...rest.slice(1)],
+    })
+    const parsed = carouselStyleProfileSchema.safeParse(sanitized)
+    expect(parsed.success).toBe(true)
+    if (!parsed.success) return
+    expect(parsed.data.cover.textAlign).toBe('left')
+    expect(parsed.data.slideArchetypes[0].textAlign).toBe('left')
+    expect(parsed.data.slideArchetypes[1].textAlign).toBe('center')
   })
 
   it('normalizes Gemini generic sans into the supported body-sans category', () => {
@@ -583,5 +621,63 @@ describe('ENG-785 — a reference SET: one cover, one ending, MANY content slide
       })),
     })
     expect(parsed.success).toBe(true)
+  })
+})
+
+describe('ENG-1727 — a set\'s analysed profile is kept on the set', () => {
+  const SET = '2b1cd3b9-b3ef-465f-8730-475999938e56'
+  const KIT_ASSET = '38af71a3-ed1d-4446-8a01-09049d722590'
+  const SET_ASSET = '5d6c9486-2a89-4b23-9042-813e4cb94f9b'
+
+  function kitAndSets(kitIdentity: Record<string, unknown>) {
+    const writes: Array<{ table: string; payload: Record<string, unknown>; filters: Array<[string, unknown]> }> = []
+    const client = {
+      from(table: string) {
+        let payload: Record<string, unknown> | null = null
+        const filters: Array<[string, unknown]> = []
+        const result = () => {
+          if (payload) writes.push({ table, payload, filters })
+          if (table === 'brand_kits') return { data: payload ? [{ visual_identity: payload.visual_identity }] : { visual_identity: kitIdentity }, error: null }
+          return { data: payload ? [{ id: SET }] : null, error: null }
+        }
+        const builder: Record<string, unknown> = {
+          select: () => builder,
+          update: (value: Record<string, unknown>) => { payload = value; return builder },
+          eq: (column: string, value: unknown) => { filters.push([column, value]); return builder },
+          maybeSingle: async () => result(),
+          then: (resolve: (value: unknown) => unknown) => Promise.resolve(result()).then(resolve),
+        }
+        return builder
+      },
+    }
+    return { client: client as unknown as SupabaseClient, writes }
+  }
+
+  const profile = carouselStyleProfileSchema.parse({ ...DEFAULT_CAROUSEL_STYLE_PROFILE, referenceKind: 'reference_set', referenceAssetIds: [SET_ASSET] })
+  const selection = { selectedIds: [SET_ASSET], referenceKind: 'reference_set' as const, referenceAssignments: [] }
+
+  it('a set that is not the kit\'s own: kept on the set, the kit untouched', async () => {
+    const { client, writes } = kitAndSets({ style_reference_kind: 'reference_set', style_reference_asset_ids: [KIT_ASSET] })
+    const visual = { style_reference_kind: 'reference_set', style_reference_set_id: SET, style_reference_asset_ids: [SET_ASSET] }
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    await expect(keepAnalysedStyleProfile(client, 'ws-1', visual, profile, selection)).resolves.toBe(false)
+    warn.mockRestore()
+    expect(writes.map((write) => write.table)).toEqual(['brand_kit_reference_sets'])
+    expect(writes[0].payload.style_profile).toMatchObject({ referenceAssetIds: [SET_ASSET] })
+    expect(writes[0].filters).toEqual([['client_workspace_id', 'ws-1'], ['id', SET]])
+  })
+
+  it('the kit\'s own set: kept on the kit as before, and on the set', async () => {
+    const kit = { style_reference_kind: 'reference_set', style_reference_set_id: SET, style_reference_asset_ids: [SET_ASSET] }
+    const { client, writes } = kitAndSets(kit)
+    await expect(keepAnalysedStyleProfile(client, 'ws-1', kit, profile, selection)).resolves.toBe(true)
+    expect(writes.map((write) => write.table)).toEqual(['brand_kits', 'brand_kit_reference_sets'])
+  })
+
+  it('a selection that is no set (a hand-picked kit style): nothing written to any set', async () => {
+    const kit = { style_reference_kind: 'single', style_reference_asset_ids: [SET_ASSET] }
+    const { client, writes } = kitAndSets(kit)
+    await keepAnalysedStyleProfile(client, 'ws-1', kit, profile, { ...selection, referenceKind: 'single' as never })
+    expect(writes.map((write) => write.table)).not.toContain('brand_kit_reference_sets')
   })
 })

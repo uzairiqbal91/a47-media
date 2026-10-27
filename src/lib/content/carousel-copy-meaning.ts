@@ -200,6 +200,21 @@ const AUXILIARIES = new Set([
 ])
 
 /**
+ * ENG-1651 — everyday terms written with a capital that are never a name to check ("Wi-Fi" in "food,
+ * Wi-Fi, and quieter chairs"). Read beside the function words and auxiliaries by the claim name rule;
+ * a brand or product name never belongs here.
+ */
+const EVERYDAY_CAPITALISED = new Set([
+  'wi-fi', 'wifi', 'tv', 'internet', 'e-mail', 'email', 'atm', 'gps', 'usb', 'sms', 'pdf', 'faq', 'qr', 'diy',
+])
+
+/** ENG-1651 — interjections and discourse words that may open a quote ("Okay, …"); never a name there. */
+const QUOTE_OPENERS = new Set([
+  'okay', 'ok', 'honestly', 'maybe', 'well', 'yes', 'no', 'so', 'look', 'listen', 'wait', 'oh', 'hey', 'sure',
+  'right', 'fine', 'please', 'thanks', 'hmm', 'ah', 'wow', 'seriously', 'actually', 'imagine', 'remember',
+])
+
+/**
  * Irregular FINITE forms a headline uses — simple past and third person. Past participles ("taken",
  * "given") are not here: on their own they do not make a sentence.
  */
@@ -1254,6 +1269,11 @@ function evidenceHasClaim(evidence: string, claim: string): boolean {
   return new RegExp(`(?<![\\p{L}\\p{N}]|\\p{N}[.,])${escapeRegExp(needle)}(?![\\p{L}\\p{N}]|[.,]\\p{N})`, 'u').test(evidence)
 }
 
+/** ENG-1651 — an opening quotation mark: at a line start, or after a space, bracket, dash or comma. */
+const OPENING_QUOTE = /(^|[\s([{—–,:;])["“«‘]+(?=[\p{L}\p{N}])/gu
+/** An invisible mark (U+2063) left on the word a quotation opens; `claimToken` trims it. */
+const QUOTE_OPENS = String.fromCharCode(0x2063)
+
 /**
  * ENG-890 review, finding 12 (round 2, finding 6) — the specific claims (a figure, a name, a date)
  * the operator's DRAFT makes that the research article does not contain. Read from the draft itself,
@@ -1268,7 +1288,8 @@ export function operatorClaimsUnsupported(operatorCopy: string | undefined, arti
   const haystack = claimText(article)
   const claims: string[] = []
   for (const line of operatorCopy.split(/\n+/)) {
-    const raw = line.replace(/["“”«»]/g, ' ').split(/\s+/).filter(Boolean)
+    // ENG-1651 — the word an opening quotation mark opens keeps a mark (QUOTE_OPENS) after the quotes go.
+    const raw = line.replace(OPENING_QUOTE, `$1 ${QUOTE_OPENS}`).replace(/["“”«»]/g, ' ').split(/\s+/).filter(Boolean)
     raw.forEach((word, index) => {
       const token = claimToken(word)
       if (!token) return
@@ -1276,10 +1297,14 @@ export function operatorClaimsUnsupported(operatorCopy: string | undefined, arti
       const figure = /\d/.test(token) || SCALE_WORD.test(token) || MARKETING_CLAIM_WORDS.has(token.toLocaleLowerCase())
       const date = MONTH.test(token) && /^\p{Lu}/u.test(token)
       const pronoun = /^i(?:['’`´]\p{L}+)?$/iu.test(token)
-      // ENG-1622 — an auxiliary verb is never a name: "Does" opening a quoted question mid-sentence
-      // (prod, 24 Oct: 'The useful question is not, "Does this card give me lounge access?"').
-      const name = !sentenceStart && !pronoun && /^\p{Lu}/u.test(token) && token.length > 1
-        && !FUNCTION_WORDS.has(token.toLocaleLowerCase()) && !AUXILIARIES.has(token.toLocaleLowerCase())
+      const lower = token.toLocaleLowerCase()
+      // ENG-1651 — an interjection opening a quote is no name: "Okay" in 'and think, “Okay, maybe this
+      // annual fee is doing something.”' (prod 25 Oct, e992a91d). Any other word opening a quote
+      // ("Maybank pays…") is still a name to check.
+      const quoteOpener = word.startsWith(QUOTE_OPENS) && QUOTE_OPENERS.has(lower)
+      // ENG-1622 — an auxiliary verb is never a name. ENG-1651 — nor an everyday capitalised term ("Wi-Fi").
+      const name = !sentenceStart && !quoteOpener && !pronoun && /^\p{Lu}/u.test(token) && token.length > 1
+        && !FUNCTION_WORDS.has(lower) && !AUXILIARIES.has(lower) && !EVERYDAY_CAPITALISED.has(lower)
       if ((figure || date || name) && !evidenceHasClaim(haystack, token) && !claims.includes(token)) claims.push(token)
     })
   }

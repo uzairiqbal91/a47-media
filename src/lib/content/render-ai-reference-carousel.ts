@@ -122,7 +122,7 @@ import {
   isNamedPersonSlideAsset,
   type CarouselRenderSlide,
 } from '@/lib/content/carousel-render-contract'
-import { composeHtmlFallbackSlide, loadHtmlCarouselContext, type CarouselContentStageRecord } from '@/lib/content/render-html-carousel'
+import { composeHtmlFallbackSlide, loadHtmlCarouselContext, type CarouselContentStageRecord, type HtmlFallbackSlideResult } from '@/lib/content/render-html-carousel'
 import { referencePrewarmTimings } from '@/lib/content/carousel-reference-prewarm'
 import { carouselCopyFingerprint } from '@/lib/content/carousel-no-photo-slides'
 import { pictureFailureRecord } from '@/lib/ai/image-failure-class'
@@ -141,6 +141,7 @@ import {
   noRealPhotoTextOnlyNote,
   paintedSlideReviewNote,
   withTextOnlyNote,
+  COPY_FIT_FALLBACK_USED_CODE,
   type NoPhotoPictureRegister,
 } from '@/lib/content/carousel-qa-snapshot'
 import {
@@ -1376,7 +1377,9 @@ async function renderAiReferenceCarouselForRunInScope(params: {
   // ENG-615 — clean text-free backgrounds for the slides that fell back to the template, so the
   // Canva export layers editable text on these instead of OCR-reconstructing one from a composite
   // that already has the text baked in. Read off `render_metadata.layout_metrics[position].backgroundUrl`.
-  const fallbackLayoutMetrics: Array<{ position: number; backgroundUrl: string }> = [...keptLayoutMetrics]
+  // ENG-1731 review — and how the template fitted the words, which the QA snapshot turns into
+  // `copy_fit_fallback_used` / `operator_words_kept_over_box`, as it does for the html loop's slides.
+  const fallbackLayoutMetrics: Array<{ position: number; backgroundUrl: string } & Pick<HtmlFallbackSlideResult, 'copyFitFallback' | 'copyShortening'>> = [...keptLayoutMetrics]
   let manifests: CarouselReferenceManifest[] = []
   const requestedModel = params.imageModel ?? (
     referenceMode === 'raw'
@@ -1636,6 +1639,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         context,
         slide,
         logo: manifest.logo?.placement === 'none' ? undefined : await loadFallbackLogo(),
+        deadlineAt: params.deadlineAt,
       })
       const fileStem = `slide-${index + 1}${repeatSuffix(index)}`
       const path = `CarouselVariants/${params.runId}/${variant.id}/${fileStem}.png`
@@ -1657,6 +1661,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         fallbackLayoutMetrics.push({
           position: slide.position,
           backgroundUrl: params.serviceClient.storage.from('A47').getPublicUrl(bgPath).data.publicUrl,
+          ...(fallback.copyFitFallback ? { copyFitFallback: fallback.copyFitFallback } : {}),
+          ...(fallback.copyShortening ? { copyShortening: fallback.copyShortening } : {}),
         })
       }
       models.add('html')
@@ -1667,6 +1673,9 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           'html_fallback',
           rescue.causeCode,
           ...(rescue.reasonCodes ?? []),
+          // ENG-1731 review — the template fitted the words (or kept the operator's over their box).
+          ...(fallback.copyFitFallback ? [COPY_FIT_FALLBACK_USED_CODE] : []),
+          ...(fallback.copyShortening ?? []),
           ...carouselBrandIsolationReasonCodes(manifest),
           ...contentAssetReviewCodes(slide),
         ])),
@@ -1684,6 +1693,11 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         // photo-style one is labelled (review card, caption line) as on a painted slide.
         ...(slide.resolvedImageUrl && slide.asset?.assetType === 'ai_fallback' && slide.asset.imageRegister === 'photographic'
           ? { picture_register: 'photographic' }
+          : {}),
+        // ENG-1731 — the template fitted the words to its box (smaller, or cut at a word): the
+        // reviewer sees how, and the words the slide actually shows.
+        ...(fallback.copyFitFallback
+          ? { copy_fit_fallback: fallback.copyFitFallback, ...(fallback.drawnCopy ? { drawn_copy: fallback.drawnCopy } : {}) }
           : {}),
         ...(rescue.extra ?? {}),
       }
@@ -3843,6 +3857,9 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             ...PAINTED_SLIDE_REVIEW_CODES.filter((code) => slideReasonCodes.has(code)),
             // ENG-891 — a photo that could not go in its window, or never passed the desk.
             ...PHOTO_WINDOW_SUMMARY_CODES.filter((code) => slideReasonCodes.has(code) && !CONTENT_ASSET_REVIEW_CODES.has(code)),
+            // ENG-1731 review — a template slide whose words were fitted to its box, lifted as the
+            // html loop's snapshot raises them.
+            ...[COPY_FIT_FALLBACK_USED_CODE, 'operator_words_kept_over_box'].filter((code) => slideReasonCodes.has(code)),
           ]
         : ['missing_rendered_slide', 'ai_reference_render_failed'],
       // ENG-856 — the text-only slides by name, so the chat can say which had no suitable photo.

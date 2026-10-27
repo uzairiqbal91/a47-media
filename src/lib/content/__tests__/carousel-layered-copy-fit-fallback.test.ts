@@ -570,7 +570,9 @@ describe('the layered renderer wires the fallback after the shortener', () => {
     const fallback = source.slice(source.indexOf('export async function composeHtmlFallbackSlide('), source.indexOf('export async function renderHtmlCarouselForRun('))
     expect(fallback).toContain('const meaning = context.copyMeaning ? { ...context.copyMeaning, painted: false } : undefined')
     expect(fallback).toContain('...(meaning ? { meaning } : {}),')
-    expect(fallback).toContain('normalizeCarouselCopyForSlots(slide, context.input.styleProfile, meaning)')
+    // ENG-1733 — the render's own style, its cover headline moved into an empty panel when it has one.
+    expect(fallback).toContain('const styleProfile = coverHeadlineInEmptyPanel(context.input.styleProfile, slide) ?? context.input.styleProfile')
+    expect(fallback).toContain('normalizeCarouselCopyForSlots(slide, styleProfile, meaning)')
   })
 
   it('round 3, finding 9 — the retry-slide routes hand the render their deadline', () => {

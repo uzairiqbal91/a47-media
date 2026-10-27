@@ -158,6 +158,45 @@ export async function loadReferenceSet(
   return setFromRow(setRow as SetRow, (itemRows ?? []) as ItemRow[])
 }
 
+/**
+ * ENG-1727 — the carousel style profile last analysed for this set (`style_profile`, ENG-1540), or
+ * null. A piece painted in a set that is not the kit's own reads it instead of re-analysing the set
+ * on every render; the reader still checks it describes the set's current selection.
+ */
+export async function loadReferenceSetStyleProfile(
+  client: SupabaseClient,
+  workspaceId: string,
+  setId: string,
+): Promise<unknown | null> {
+  if (!isUuid(setId)) return null
+  const { data, error } = await client
+    .from('brand_kit_reference_sets')
+    .select('style_profile')
+    .eq('client_workspace_id', workspaceId)
+    .eq('id', setId)
+    .maybeSingle()
+  if (error) throw new Error(`reference sets: could not read the style profile: ${error.message}`)
+  return (data as { style_profile?: unknown } | null)?.style_profile ?? null
+}
+
+/** ENG-1727 — keeps a set's analysed profile. Writing it touches no kit (the set triggers watch only its name). */
+export async function saveReferenceSetStyleProfile(
+  client: SupabaseClient,
+  workspaceId: string,
+  setId: string,
+  profile: unknown,
+): Promise<boolean> {
+  if (!isUuid(setId)) return false
+  const { data, error } = await client
+    .from('brand_kit_reference_sets')
+    .update({ style_profile: profile })
+    .eq('client_workspace_id', workspaceId)
+    .eq('id', setId)
+    .select('id')
+  if (error) throw new Error(`reference sets: could not save the style profile: ${error.message}`)
+  return (data ?? []).length > 0
+}
+
 export type ReferenceSetSelection = Readonly<{
   /** Enabled, usable slides in position order — the kit's `style_reference_asset_ids`. */
   assetIds: string[]

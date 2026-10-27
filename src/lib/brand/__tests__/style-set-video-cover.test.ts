@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-import { kitFromStyleSet, measureCoverColours, videoCoverKitForRun, videoCoverPage } from '@/lib/brand/style-set-video-cover'
+import { kitFromStyleSet, measureCoverColours, readableHeadline, videoCoverKitForRun, videoCoverPage } from '@/lib/brand/style-set-video-cover'
 import type { BrandStyleSpec } from '@/lib/brand/style-generations'
 import { videoKitSchema } from '@/lib/clip-reel/video-kit'
 
@@ -78,6 +78,20 @@ describe('ENG-1549 video cover from a style set', () => {
     await expect(measureCoverColours(grey, { x: 0, y: 0, width: 1, height: 1 })).resolves.toMatchObject({ band: expect.stringMatching(/^#[0-9a-f]{6}$/) })
     const kit = kitFromStyleSet({ spec: spec({ x: 0.9, y: 0.74, width: 0.08, height: 0.17 }), logo: LOGO, subtitlesShow: false })
     expect(videoKitSchema.safeParse(kit).success).toBe(true)
+  })
+
+  it('grows a hairline headline zone into a band a headline fits, on the plan\'s side of the page', () => {
+    // A real staging plan (Torchlight 10, 23 Oct): the cover headline drawn 2% of the slide tall.
+    const top = videoCoverPage({ palette: PALETTE, headline: { x: 0.059259, y: 0.055556, width: 0.35, height: 0.02 }, logo: LOGO })
+    expect(top.texts[0]!.box.height).toBeGreaterThanOrEqual(0.14)
+    expect(top.texts[0]!.box.width).toBeGreaterThanOrEqual(0.6)
+    expect(top.texts[0]!.box.y).toBeCloseTo(0.0556, 3)
+    expect(top.media!.box.y).toBeGreaterThan(top.texts[0]!.box.y + top.texts[0]!.box.height)
+    const bottom = readableHeadline({ x: 0.9, y: 0.95, width: 0.05, height: 0.02 })
+    expect(bottom.y + bottom.height).toBeLessThanOrEqual(0.96 + 1e-9)
+    expect(bottom.x + bottom.width).toBeLessThanOrEqual(0.96 + 1e-9)
+    // A plan's own readable band is kept as drawn.
+    expect(readableHeadline({ x: 0.08, y: 0.74, width: 0.84, height: 0.17 })).toEqual({ x: 0.08, y: 0.74, width: 0.84, height: 0.17 })
   })
 
   it('makes a carousel video style the renderer accepts, keeping the brand\'s subtitles choice', () => {

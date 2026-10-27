@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { isArticleTextRequest, isScalarArticleTextRequest } from './article-text-format'
+import { isArticleTextRequest, isReadAloudTextRequest, isScalarArticleTextRequest } from './article-text-format'
 
 describe('isArticleTextRequest', () => {
   it('uses explicit structured article intent even when the subject contains a script keyword', () => {
@@ -96,5 +96,25 @@ describe('isArticleTextRequest', () => {
       intent: undefined,
       formatSpecName: 'Blog Post Long',
     })).toBe(false)
+  })
+})
+
+describe('ENG-1651 — isReadAloudTextRequest', () => {
+  const ask = (description: string, textKind: 'article' | 'non_article' = 'non_article') =>
+    isReadAloudTextRequest({ intent: { modality: 'text', description, textKind }, formatSpecName: 'Custom Text' })
+
+  it('is the prod request (e992a91d), and other ways to ask for words spoken aloud', () => {
+    expect(ask("Another short read-aloud script from the saved idea 'Why every airline lounge now looks like a credit-card ad'.")).toBe(true)
+    expect(ask('A 60-second script to read aloud')).toBe(true)
+    expect(ask('A voiceover for the reel')).toBe(true)
+    expect(ask('A spoken script for the podcast intro')).toBe(true)
+  })
+
+  it('never an article, another written form, or a non-text run', () => {
+    expect(ask('A read-aloud explainer article', 'article')).toBe(false)
+    expect(ask('A 60-second video script with scene headings')).toBe(false)
+    expect(ask('A LinkedIn post')).toBe(false)
+    expect(isReadAloudTextRequest({ intent: { modality: 'audio', description: 'A read-aloud script' }, formatSpecName: 'Podcast' })).toBe(false)
+    expect(isReadAloudTextRequest({ intent: undefined, formatSpecName: 'Custom Text' })).toBe(false)
   })
 })

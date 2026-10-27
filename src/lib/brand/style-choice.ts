@@ -12,7 +12,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { classifyStoryStyleTags } from '@/lib/ai/article-classifier'
 import { applyPieceStyleOverride, type BrandIdentity } from '@/lib/brand/brand-identity'
-import { deriveReferenceSetSelection, isUuid, loadReferenceSet, loadUsableByAssetId } from '@/lib/brand/reference-sets'
+import { deriveReferenceSetSelection, isUuid, loadReferenceSet, loadReferenceSetStyleProfile, loadUsableByAssetId } from '@/lib/brand/reference-sets'
 import { listBrandStyleSets, type BrandStyleSetSummary } from '@/lib/brand/style-generations'
 import { brandChosenSetId, withChosenCarouselDefault } from '@/lib/brand/style-set-gallery'
 import { styleTagsFromArticleTopics, suggestStyleSetTags } from '@/lib/brand/style-set-tags'
@@ -679,12 +679,18 @@ export async function identityForPieceStyle(
     const usableAssets = await loadUsableByAssetId(client, workspaceId, set.items.map((item) => item.assetId))
     const selection = deriveReferenceSetSelection(set, usableAssets)
     if (selection.assetIds.length === 0) return fallBack('the chosen set has no usable pictures')
+    // ENG-1727 — its analysed profile, so the set is not re-analysed on every render and export.
+    const styleProfile = await loadReferenceSetStyleProfile(client, workspaceId, set.id).catch((error: unknown) => {
+      console.warn('[style-choice] set style profile unread; the set is analysed again:', error instanceof Error ? error.message : error)
+      return null
+    })
     return applyPieceStyleOverride(identity, {
       setId: set.id,
       setName: set.name,
       assetIds: selection.assetIds,
       assignments: selection.assignments,
       slideCount: selection.slideCount,
+      styleProfile,
     })
   } catch (error) {
     if (options.strict) throw error

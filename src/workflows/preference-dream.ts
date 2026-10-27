@@ -1,5 +1,6 @@
 import { z } from 'zod'
 
+import { consolidateAfterLearning } from '@/lib/chat-preferences/consolidate'
 import {
   finishPreferenceDream,
   loadPreferenceDreamChatMemory,
@@ -69,7 +70,14 @@ async function dreamConversationFromStep(input: {
   actorUserId: string
   conversation: { id: string; title: string | null }
   storedHash: string | null
-}): Promise<{ recorded: number; empty: number; hash: string | null; skipped?: boolean; error?: string }> {
+}): Promise<{
+  recorded: number
+  empty: number
+  hash: string | null
+  added: Array<{ rule_text: string; signature: string }>
+  skipped?: boolean
+  error?: string
+}> {
   'use step'
   const conversation = conversationSchema.parse(input.conversation)
   const storedHash =
@@ -77,10 +85,10 @@ async function dreamConversationFromStep(input: {
   try {
     const client = await createServiceClient()
     const window = await loadRecentUserMessageWindow(client, conversation.id)
-    if (window.length === 0) return { recorded: 0, empty: 1, hash: null }
+    if (window.length === 0) return { recorded: 0, empty: 1, hash: null, added: [] }
     const hash = preferenceWindowHash(window.map((row) => row.id))
     if (samePreferenceWindow(storedHash, hash)) {
-      return { recorded: 0, empty: 0, hash, skipped: true }
+      return { recorded: 0, empty: 0, hash, skipped: true, added: [] }
     }
     const scan = await scanWorkspacePassiveNap({
       workspaceId: input.workspaceId,
@@ -88,15 +96,21 @@ async function dreamConversationFromStep(input: {
       dryRun: false,
       conversations: [conversation],
       quality: 'dream',
+      consolidate: false,
     })
-    return { recorded: scan.keeps.length, empty: scan.empty, hash }
+    return {
+      recorded: scan.recorded.length,
+      empty: scan.empty,
+      hash,
+      added: scan.recorded.map((row) => ({ rule_text: row.rule_text, signature: row.signature })),
+    }
   } catch (err) {
     const message = err instanceof Error ? err.message : 'dream failed'
     console.error(
       `[preference-dream] workspace ${input.workspaceId} conversation ${conversation.id}:`,
       message,
     )
-    return { recorded: 0, empty: 0, hash: null, error: message }
+    return { recorded: 0, empty: 0, hash: null, error: message, added: [] }
   }
 }
 
@@ -119,6 +133,7 @@ export async function preferenceDreamWorkflow(
   let empty = 0
   let errors = 0
   let skippedUnchanged = 0
+  const added: Array<{ rule_text: string; signature: string }> = []
   for (const conversation of listed.conversations) {
     const outcome = await dreamConversationFromStep({
       workspaceId: parsed.workspaceId,
@@ -128,10 +143,15 @@ export async function preferenceDreamWorkflow(
     })
     recorded += outcome.recorded
     empty += outcome.empty
+    added.push(...(outcome.added ?? []))
     if (outcome.skipped) skippedUnchanged += 1
     if (outcome.hash) hashes[conversation.id] = outcome.hash
     if (outcome.error) errors += 1
   }
+  await consolidatePreferenceDreamFromStep({
+    workspaceId: parsed.workspaceId,
+    added,
+  })
   await recordPreferenceDreamFromStep({
     workspaceId: parsed.workspaceId,
     inputHash: parsed.inputHash,
@@ -147,6 +167,19 @@ export async function preferenceDreamWorkflow(
     errors,
     skippedUnchanged,
   }
+}
+
+async function consolidatePreferenceDreamFromStep(input: {
+  workspaceId: string
+  added: Array<{ rule_text: string; signature: string }>
+}): Promise<void> {
+  'use step'
+  const client = await createServiceClient()
+  await consolidateAfterLearning(client, {
+    workspaceId: input.workspaceId,
+    kind: 'dream',
+    added: input.added,
+  })
 }
 
 async function recordPreferenceDreamFromStep(input: {
