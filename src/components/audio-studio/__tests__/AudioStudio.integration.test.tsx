@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AudioStudio } from '../AudioStudio'
 import { MediaLibrary } from '@/components/media-library/MediaLibrary'
@@ -68,15 +68,17 @@ describe('Audio Studio user journeys (HTTP boundaries mocked)', () => {
     })
     vi.stubGlobal('fetch', fetcher)
     const view = render(<AudioStudio {...props} />)
-    expect(screen.getByRole('button', { name: /audio mode: sound scene/i })).toBeVisible()
+    expect(screen.getByRole('radio', { name: 'Sound scene' })).toHaveAttribute('aria-checked', 'true')
     const editor = await screen.findByRole('textbox', { name: 'Describe your sound scene' })
     editor.innerHTML = '<p>Rain on a tin roof</p>'
     fireEvent.input(editor)
     await waitFor(() => expect(screen.getByTestId('scene-character-count')).toHaveTextContent('18'))
-    fireEvent.click(screen.getByRole('button', { name: '30s' }))
+    expect(screen.getByRole('slider', { name: 'Length' })).toHaveAttribute('aria-valuetext', '30 seconds')
+    const generate = screen.getByRole('button', { name: /^Generate sound scene/ })
+    expect(generate).toHaveTextContent('$0.30')
     vi.useFakeTimers()
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Generate sound scene · $0.30' })) })
-    expect(screen.getByText('Queued')).toBeVisible()
+    await act(async () => { fireEvent.click(generate) })
+    expect(screen.getByRole('progressbar', { name: `Generating ${readyScene.prompt}` })).toHaveAttribute('aria-valuetext', expect.stringMatching(/^Queued/))
     const submissions = fetcher.mock.calls.filter(([url, init]) => url === '/api/audio-scenes' && init?.method === 'POST')
     expect(submissions).toHaveLength(1)
     const payload = JSON.parse(submissions[0][1]!.body as string)
@@ -88,14 +90,15 @@ describe('Audio Studio user journeys (HTTP boundaries mocked)', () => {
 
     await act(() => vi.advanceTimersByTimeAsync(2000))
     vi.useRealTimers()
-    expect(screen.getByText('Ready')).toBeVisible()
-    const audio = screen.getByLabelText('Sound scene playback') as HTMLAudioElement
+    expect(screen.getByRole('button', { name: `Download ${readyScene.prompt}, MP3` })).toBeEnabled()
+    fireEvent.click(screen.getByRole('button', { name: `Preview ${readyScene.prompt}` }))
+    const preview = await screen.findByRole('dialog', { name: readyScene.prompt })
+    const audio = preview.querySelector('audio') as HTMLAudioElement
     expect(audio).toHaveAttribute('src', readyScene.outputUrl)
-    expect(audio).toHaveAttribute('controls')
     const play = vi.spyOn(audio, 'play').mockResolvedValue()
-    await audio.play()
+    fireEvent.click(within(preview).getByRole('button', { name: `Play ${readyScene.prompt}` }))
     expect(play).toHaveBeenCalledOnce()
-    expect(screen.getByRole('button', { name: 'Download MP3' })).toBeEnabled()
+    expect(within(preview).getByRole('button', { name: 'Download MP3' })).toBeEnabled()
 
     view.rerender(<MediaLibrary />)
     await screen.findByRole('button', { name: `Open voice: ${readyScene.prompt}` })
@@ -108,8 +111,11 @@ describe('Audio Studio user journeys (HTTP boundaries mocked)', () => {
     navigation.mode = 'sound-scene'
     view.rerender(<AudioStudio {...props} soundScene={{ initialGenerations: [readyScene] }} />)
     expect(await screen.findByRole('textbox', { name: 'Describe your sound scene' })).toHaveTextContent(readyScene.prompt)
-    fireEvent.click(screen.getByRole('button', { name: 'Delete sound scene' }))
-    await waitFor(() => expect(screen.queryByText('Ready')).not.toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: `Preview ${readyScene.prompt}` }))
+    const studioPreview = await screen.findByRole('dialog', { name: readyScene.prompt })
+    fireEvent.click(within(studioPreview).getByRole('button', { name: 'Delete' }))
+    fireEvent.click(within(studioPreview).getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: `Preview ${readyScene.prompt}`, hidden: true })).not.toBeInTheDocument())
     expect(fetcher.mock.calls.filter(([, init]) => init?.method === 'DELETE')).toEqual([[`/api/audio-scenes/${readyScene.id}`, { method: 'DELETE' }]])
   })
 

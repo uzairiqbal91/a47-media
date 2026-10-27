@@ -4,18 +4,17 @@ import type { VoiceRecreation } from '@/lib/dashboard/saved-recreation'
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
-import { AudioLines, ChevronDown, Loader2, Play, Plus, Square, X } from 'lucide-react'
+import { AudioLines, ChevronDown, Play, Plus, Square, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { PlainButton } from '@/components/ui/plain-button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
-import { CreationResultsToolbar, type CreationResultSort, type CreationResultView } from '@/components/creation/CreationResultsToolbar'
+import type { CreationResultSort, CreationResultView } from '@/components/creation/CreationResultsToolbar'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
-import { CreationSheet } from '@/components/dashboard/CreationSheet'
 import { submitAccepted, submitRefused, type SubmitResult } from '@/lib/dashboard/submit-result'
 import { ProviderMark } from '@/components/shared/ProviderMark'
 import { useIsPhoneViewport } from '@/hooks/useIsPhoneViewport'
 import { VoiceCloneSheet, type VoiceCloneCreateAttempt, type VoiceCloneCreateResult } from './VoiceCloneSheet'
-import { VoiceHistoryList } from './VoiceHistoryList'
 import { VoiceLibrary, type VoiceLibraryRefreshResult } from './VoiceLibrary'
 import {
   AI_VOICE_MODELS,
@@ -82,8 +81,6 @@ interface VoiceStudioProps {
   initialDraft?: Extract<OnboardingDraft, { mode: 'voice' }>
   initialRecreation?: VoiceRecreation
   onRecreate?: (id: string) => void
-  /** Creator New Direction (flag on): the A47 studio layout (AU08 / AU10). */
-  newDirection?: boolean
 }
 
 /** The three voices on the empty Voiceover stage (AU08): real stock voices, Maia first. */
@@ -118,7 +115,7 @@ function isAmbiguousCloneLifecycle(voice: StudioClonedVoice) {
 
 type PendingClone = { id: string; name: string; seenOnServer: boolean }
 
-export function VoiceStudio({ stockVoices, initialClones, initialGenerations, galleryPromise, initialDraft, initialRecreation, onRecreate, active = true, modeSwitcher, newDirection = false }: VoiceStudioProps) {
+export function VoiceStudio({ stockVoices, initialClones, initialGenerations, galleryPromise, initialDraft, initialRecreation, onRecreate, active = true, modeSwitcher }: VoiceStudioProps) {
   const { balance: availableCredits, refresh: refreshCredits } = useCreditBalance()
   const isPhone = useIsPhoneViewport()
   const [resolvedVoices, setResolvedVoices] = useState<VoiceWithSample[] | null>(null)
@@ -154,9 +151,6 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
   const [resultSort, setResultSort] = useState<CreationResultSort>('newest')
   const [resultView, setResultView] = useState<CreationResultView>('grid')
   const voicePickerDialogRef = useRef<HTMLDivElement>(null)
-  const [creationOpen, setCreationOpen] = useState(false)
-  const [hasInitialCreationPrefill, setHasInitialCreationPrefill] = useState(false)
-  const prefillAutoOpenedRef = useRef(false)
 
   useEffect(() => {
     if (!isPhone && voicePickerOpen) voicePickerDialogRef.current?.focus()
@@ -226,14 +220,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
     const draft = initialDraft ?? consumeCreationPrefill('voice')
     if (!draft) return
     setText(draft.script)
-    setHasInitialCreationPrefill(true)
   }, [initialDraft, initialRecreation])
-
-  useEffect(() => {
-    if (!isPhone || !hasInitialCreationPrefill || prefillAutoOpenedRef.current) return
-    prefillAutoOpenedRef.current = true
-    setCreationOpen(true)
-  }, [hasInitialCreationPrefill, isPhone])
 
   const restoredVoice = useRef<VoiceRecreation | null>(null)
   const scriptApplied = useRef<VoiceRecreation | null>(null)
@@ -243,9 +230,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
     if (scriptApplied.current !== initialRecreation) {
       scriptApplied.current = initialRecreation
       setText(initialRecreation.script)
-      setHasInitialCreationPrefill(true)
       setOpenVoiceoverId(null)
-      if (isPhone) setCreationOpen(true)
     }
     const stock = catalogVoices.find(voice => voice.id === initialRecreation.voiceId && stockVoiceModelId(voice) === initialRecreation.model)
     const clone = clones.find(voice => voice.id === initialRecreation.voiceId && voice.status === 'ready')
@@ -255,7 +240,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
     if (stock) setSelection({ type: 'stock', model: stockVoiceModelId(stock), voiceId: stock.id })
     else if (clone) setSelection({ type: 'clone', cloneId: clone.id })
     else setRecreationVoiceError('The original voice is unavailable. Choose an available voice before generating.')
-  }, [active, initialRecreation, catalogVoices, clones, galleryReady, isPhone])
+  }, [active, initialRecreation, catalogVoices, clones, galleryReady])
 
   const selectedModel = getVoiceModel(selection.type === 'clone' ? ILMU_TTS_MODEL : selection.model)
   const recreationPending = Boolean(initialRecreation && restoredVoice.current !== initialRecreation)
@@ -652,7 +637,6 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
     setVoicePickerTab('mine')
     setSheetOpen(false)
     setVoicePickerOpen(true)
-    if (isPhone) setCreationOpen(true)
   }
 
   const handleCreated = (voice: StudioClonedVoice) => {
@@ -793,8 +777,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
                     }`}
                   >
                     <ProviderMark provider={stockVoiceProviderMark(voice)} className="self-start" />
-                    <button
-                      type="button"
+                    <PlainButton
                       aria-label={`Select ${voice.label}`}
                       aria-describedby={`${cardId}-metadata ${cardId}-description ${cardId}-best-for`}
                       onClick={() => {
@@ -812,18 +795,19 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
                       </span>
                       <span id={`${cardId}-description`} className="mt-1 block text-xs leading-relaxed text-muted-foreground">{voice.characteristics}</span>
                       <span id={`${cardId}-best-for`} className="mt-2 block text-xs font-medium text-foreground">Best for: {voice.bestFor.join(' · ')}</span>
-                    </button>
+                    </PlainButton>
                     {voice.sampleUrl && (
-                      <button
+                      <Button
                         type="button"
+                        kind="icon-ghost"
                         aria-label={`${playingSample === voice.id ? 'Pause' : 'Play'} ${voice.label} sample`}
                         onClick={() => toggleSample(voice)}
-                        className="flex h-11 w-11 shrink-0 items-center justify-center self-center rounded-sm border border-transparent text-muted-foreground hover:border-border hover:bg-muted hover:text-foreground"
+                        className="size-11 self-center border border-transparent text-muted-foreground hover:border-border hover:bg-muted hover:text-foreground [&_svg]:size-3"
                       >
                         {playingSample === voice.id
                           ? <Square className="h-3 w-3" aria-hidden="true" />
                           : <Play className="h-3 w-3" aria-hidden="true" />}
-                      </button>
+                      </Button>
                     )}
                   </div>
                 )
@@ -895,14 +879,13 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
     >
       <div>
         {sheetOpen && (
-          <button
-            type="button"
+          <PlainButton
             onClick={() => setSheetOpen(false)}
             aria-label="Back to choose a voice"
             className="mb-3 text-sm font-medium text-primary hover:underline"
           >
             ← Choose a voice
-          </button>
+          </PlainButton>
         )}
         <h3 className="text-base font-semibold text-foreground">{voicePickerTitle}</h3>
         <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
@@ -936,110 +919,31 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
       >
         <div className="border-b border-border px-6 pb-4 pt-6">
           {sheetOpen && (
-            <button
-              type="button"
+            <PlainButton
               onClick={() => setSheetOpen(false)}
               aria-label="Back to choose a voice"
               className="mb-3 text-sm font-medium text-primary hover:underline"
             >
               ← Choose a voice
-            </button>
+            </PlainButton>
           )}
           <h2 id="voice-picker-title" className="text-lg font-semibold leading-none tracking-tight">{voicePickerTitle}</h2>
           <p id="voice-picker-description" className="mt-2 text-sm text-muted-foreground">
             {voicePickerDescription}
           </p>
         </div>
-        <button
+        <Button
           type="button"
+          kind="icon-ghost"
           aria-label="Close"
           onClick={closeVoicePicker}
-          className="absolute right-2 top-2 flex h-11 w-11 items-center justify-center rounded-sm opacity-70 transition-opacity hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2"
+          className="absolute right-2 top-2 size-11 opacity-70 transition-opacity hover:opacity-100 [&_svg]:size-4"
         >
           <X className="h-4 w-4" aria-hidden="true" />
-        </button>
+        </Button>
         <div className="min-h-0 overflow-y-auto px-6 py-5">{voicePickerBody}</div>
       </div>
     </div>
-  )
-
-  const composerFields = (
-    <>
-      {recreationPending && <p role="status" className="text-sm text-muted-foreground">Loading the original voice…</p>}
-      <section>
-        <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Voice</div>
-        <Button
-          type="button"
-          variant="outline"
-          onClick={() => setVoicePickerOpen((current) => !current)}
-          aria-label={`Choose voice. ${selectedVoiceLabel} selected`}
-          aria-expanded={voicePickerOpen}
-          aria-controls="voice-picker"
-          className="h-auto min-h-[56px] w-full justify-between rounded-xl px-3 py-2 text-left lg:rounded-sm"
-        >
-          <span className="flex min-w-0 items-center gap-3">
-            {selectedStockVoice ? (
-              <ProviderMark provider={stockVoiceProviderMark(selectedStockVoice)} className="h-9 w-9" />
-            ) : (
-              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-muted text-foreground">
-                <AudioLines className="h-4 w-4" aria-hidden="true" />
-              </span>
-            )}
-            <span className="min-w-0">
-              <span className="block truncate text-sm font-medium text-foreground">{selectedVoiceLabel}</span>
-              <span className="block truncate text-xs font-normal text-muted-foreground">{selectedVoiceKind}</span>
-            </span>
-          </span>
-          <ChevronDown
-            className={`ml-3 h-4 w-4 shrink-0 text-muted-foreground transition-transform ${voicePickerOpen ? 'rotate-180' : ''}`}
-            aria-hidden="true"
-          />
-        </Button>
-        {voicePicker}
-      </section>
-
-      <section>
-        <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Script</div>
-        <Textarea
-          value={text}
-          onChange={(event) => setText(event.target.value)}
-          placeholder="Paste or write the script to voice — Bahasa Melayu, English, or both…"
-          minRows={8}
-          maxRows={24}
-          expandLabel="Edit script"
-          className="rounded-xl lg:rounded-sm"
-        />
-        <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-muted-foreground">
-          <span className={overCap ? 'text-destructive' : ''}>
-            {wordCount.toLocaleString()} words · {characterCount.toLocaleString()}/{maxChars.toLocaleString()} billable characters{overCap && ' — over the model limit'}
-          </span>
-          <span data-testid="credit-cost" className="font-medium text-foreground">
-            {creditCost === null
-              ? 'Pricing unavailable'
-              : creditCost > 0 ? formatUsageDollars(creditCost) : '—'}
-          </span>
-        </div>
-      </section>
-    </>
-  )
-
-  const generateButton = (onGenerate: () => Promise<SubmitResult>) => (
-    <>
-    {recreationVoiceError && <p role="alert" className="text-sm text-destructive">{recreationVoiceError}</p>}
-    <Button onClick={onGenerate} disabled={!canSubmit} aria-busy={currentPayloadBusy} className="h-auto min-h-[44px] w-full whitespace-normal rounded-xl py-2 lg:rounded-sm">
-      {currentPayloadBusy
-        ? <><Loader2 className="mr-2 h-4 w-4 shrink-0 animate-spin" aria-hidden="true" /> Generating… long scripts can take a few minutes</>
-        : `Generate voiceover${creditCost && creditCost > 0 ? ` — ${formatUsageDollars(creditCost)}` : ''}${activeVoiceovers > 0 ? ` · ${activeVoiceovers}/${MAX_ACTIVE_VOICEOVERS} active` : ''}`}
-    </Button>
-    </>
-  )
-  // ENG-1142 (b): "about X% of your week" under the legacy button too.
-  const generateButtonHint = <UsageCostHint cents={creditCost} className="mt-2 text-center" />
-
-  // The phone results view does not mount the composer until its creation sheet opens.
-  // Keep one hidden library alive between openings so pending clone polling continues.
-  const backgroundVoiceLibrary = isPhone && !creationOpen && (
-    <div hidden aria-hidden="true">{voiceLibrary}</div>
   )
 
   const voiceoverSkeleton = (
@@ -1059,195 +963,128 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
     ) : gallery
   )
 
-  if (newDirection) {
-    const listed = visibleGenerations.filter((generation) => generation.status !== 'failed')
-    // The gallery hides failed voiceovers, so preview arrows must not step into them.
-    const previewItems = listed.flatMap((generation) => {
-      const item = mediaItems.find((candidate) => candidate.id === generation.id)
-      return item ? [item] : []
-    })
-    const starterVoices = [
-      ...STARTER_VOICE_LABELS.map((label) => catalogVoices.find((voice) => voice.label === label)),
-      ...catalogVoices,
-    ].filter((voice, index, all): voice is VoiceWithSample => Boolean(voice) && all.indexOf(voice) === index).slice(0, 3)
-    const creditsLabel = creditCost === null
-      ? 'Pricing unavailable'
-      : creditCost > 0 ? formatUsageDollars(creditCost) : '—'
-    const panel = <>
-      {modeSwitcher}
-      {recreationPending && <p role="status" className="type-body-sm text-muted-foreground">Loading the original voice…</p>}
-      {recreationVoiceError && <p role="alert" className="type-body-sm text-destructive">{recreationVoiceError}</p>}
-      <section className="flex flex-col gap-2">
-        <button
-          type="button"
-          onClick={() => setVoicePickerOpen((current) => !current)}
-          aria-label={`Choose voice. ${selectedVoiceLabel} selected`}
-          aria-expanded={voicePickerOpen}
-          aria-controls="voice-picker"
-          className="a47-press flex min-h-[60px] w-full items-center gap-3 rounded-control bg-muted px-4 py-2 text-left hover-fine:bg-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
-        >
-          {selectedStockVoice ? (
-            <ProviderMark provider={stockVoiceProviderMark(selectedStockVoice)} className="size-9" />
-          ) : (
-            <span className="flex size-9 shrink-0 items-center justify-center rounded-pill bg-card text-foreground">
-              <AudioLines className="size-4" aria-hidden="true" />
-            </span>
-          )}
-          <span className="min-w-0 flex-1">
-            <span className="type-caption block text-muted-foreground">Voice</span>
-            <span className="type-label-md block truncate text-foreground">{selectedVoiceLabel}</span>
-            <span className="type-caption block truncate text-muted-foreground">{selectedVoiceKind}</span>
+  const listed = visibleGenerations.filter((generation) => generation.status !== 'failed')
+  // The gallery hides failed voiceovers, so preview arrows must not step into them.
+  const previewItems = listed.flatMap((generation) => {
+    const item = mediaItems.find((candidate) => candidate.id === generation.id)
+    return item ? [item] : []
+  })
+  const starterVoices = [
+    ...STARTER_VOICE_LABELS.map((label) => catalogVoices.find((voice) => voice.label === label)),
+    ...catalogVoices,
+  ].filter((voice, index, all): voice is VoiceWithSample => Boolean(voice) && all.indexOf(voice) === index).slice(0, 3)
+  const creditsLabel = creditCost === null
+    ? 'Pricing unavailable'
+    : creditCost > 0 ? formatUsageDollars(creditCost) : '—'
+  const panel = <>
+    {modeSwitcher}
+    {recreationPending && <p role="status" className="type-body-sm text-muted-foreground">Loading the original voice…</p>}
+    {recreationVoiceError && <p role="alert" className="type-body-sm text-destructive">{recreationVoiceError}</p>}
+    <section className="flex flex-col gap-2">
+      <PlainButton
+        onClick={() => setVoicePickerOpen((current) => !current)}
+        aria-label={`Choose voice. ${selectedVoiceLabel} selected`}
+        aria-expanded={voicePickerOpen}
+        aria-controls="voice-picker"
+        className="a47-press flex min-h-[60px] w-full items-center gap-3 rounded-control bg-muted px-4 py-2 text-left hover-fine:bg-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
+      >
+        {selectedStockVoice ? (
+          <ProviderMark provider={stockVoiceProviderMark(selectedStockVoice)} className="size-9" />
+        ) : (
+          <span className="flex size-9 shrink-0 items-center justify-center rounded-pill bg-card text-foreground">
+            <AudioLines className="size-4" aria-hidden="true" />
           </span>
-          <ChevronDown className={`size-[18px] shrink-0 text-foreground transition-transform motion-reduce:transition-none ${voicePickerOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
-        </button>
-        {voicePicker}
-      </section>
-      <section className="flex flex-col gap-2">
-        <label htmlFor="voiceover-script" className="type-label-md text-foreground">Script</label>
-        <Textarea
-          id="voiceover-script"
-          value={text}
-          onChange={(event) => setText(event.target.value)}
-          placeholder="Paste or write the script to voice — Bahasa Melayu, English, or both…"
-          minRows={8}
-          maxRows={24}
-          expandLabel="Edit script"
-          kind="filled"
-        />
-        <div className="type-caption flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-muted-foreground">
-          <span className={overCap ? 'text-destructive' : ''}>
-            {wordCount.toLocaleString()} words · {characterCount.toLocaleString()} of {maxChars.toLocaleString()} characters{overCap && ' — over the model limit'}
-          </span>
-          <span data-testid="credit-cost" className="text-foreground">{creditsLabel}</span>
-        </div>
-      </section>
-      <div className="flex flex-col gap-2">
-        <GenerateButton
-          state={currentPayloadBusy ? 'loading' : canSubmit ? 'default' : 'disabled'}
-          credits={creditsLabel}
-          label="Generate voiceover"
-          loadingLabel="Generating…"
-          onClick={() => void generateAndToast()}
-        />
-        <UsageCostHint cents={creditCost} className="type-caption" />
-        {currentPayloadBusy && <p className="type-caption text-muted-foreground">Long scripts can take a few minutes.</p>}
-        {activeVoiceovers > 0 && <p className="type-caption text-muted-foreground">{activeVoiceovers} of {MAX_ACTIVE_VOICEOVERS} voiceovers running</p>}
+        )}
+        <span className="min-w-0 flex-1">
+          <span className="type-caption block text-muted-foreground">Voice</span>
+          <span className="type-label-md block truncate text-foreground">{selectedVoiceLabel}</span>
+          <span className="type-caption block truncate text-muted-foreground">{selectedVoiceKind}</span>
+        </span>
+        <ChevronDown className={`size-[18px] shrink-0 text-foreground transition-transform motion-reduce:transition-none ${voicePickerOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
+      </PlainButton>
+      {voicePicker}
+    </section>
+    <section className="flex flex-col gap-2">
+      <label htmlFor="voiceover-script" className="type-label-md text-foreground">Script</label>
+      <Textarea
+        id="voiceover-script"
+        value={text}
+        onChange={(event) => setText(event.target.value)}
+        placeholder="Paste or write the script to voice — Bahasa Melayu, English, or both…"
+        minRows={8}
+        maxRows={24}
+        expandLabel="Edit script"
+        kind="filled"
+      />
+      <div className="type-caption flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-muted-foreground">
+        <span className={overCap ? 'text-destructive' : ''}>
+          {wordCount.toLocaleString()} words · {characterCount.toLocaleString()} of {maxChars.toLocaleString()} characters{overCap && ' — over the model limit'}
+        </span>
+        <span data-testid="credit-cost" className="text-foreground">{creditsLabel}</span>
       </div>
-    </>
-    const stage = voiceGallery(
-      <Tabs value="creations" className="flex min-h-0 flex-1 flex-col">
-        <StageHeader tab="creations" count={listed.length} noun="voiceover" templatesLabel={null} sort={resultSort} onSortChange={setResultSort} view={resultView} onViewChange={setResultView} />
-        <StagePanel value="creations">
-          {listed.length === 0 ? (
-            <StudioEmptyState studio="audio" title="Audio Studio" subtitle="Find your voice. Hear each one before you pick.">
-              <StarterRow label="Starter voices">
-                {starterVoices.map((voice) => {
-                  const voiceModelId = stockVoiceModelId(voice)
-                  return (
-                    <VoiceCard
-                      key={`${voiceModelId}:${voice.id}`}
-                      name={voice.label}
-                      descriptor={voice.characteristics}
-                      picked={selection.type === 'stock' && selection.model === voiceModelId && selection.voiceId === voice.id}
-                      onPick={() => selectStock(voice)}
-                      onPlay={voice.sampleUrl ? () => toggleSample(voice) : undefined}
-                      playing={playingSample === voice.id}
-                    />
-                  )
-                })}
-              </StarterRow>
-            </StudioEmptyState>
-          ) : (
-            <AudioCreations label="Voiceover library" view={resultView} sort={resultSort} selectedKey={openVoiceoverId ? `voice:${openVoiceoverId}` : null}
-              onOpen={(item) => setOpenVoiceoverId(item.id)}
-              items={listed.map((generation): AudioCreation => {
-                const format = generation.audio_format === 'wav' ? 'WAV' : 'MP3'
-                const voiceLabel = generation.voice_label ?? catalogVoices.find((voice) => voice.id === generation.voice_id)?.label ?? generation.voice_id
-                return {
-                  id: generation.id,
-                  key: `voice:${generation.id}`,
-                  title: voiceoverMetadata[generation.id]?.title ?? generation.input_text,
-                  detail: audioDetail(voiceLabel, generation.duration_sec, format),
-                  createdAt: generation.created_at,
-                  state: generation.status === 'completed' ? 'ready' : 'generating',
-                  url: generation.audioUrl ?? null,
-                  filename: `voiceover-${generation.id.slice(0, 8)}.${format.toLowerCase()}`,
-                  format,
-                }
-              })} />
-          )}
-        </StagePanel>
-      </Tabs>,
-    )
-    return (
-      <>
-        <StudioShell responsive panelLabel="Voice creation controls" stageLabel="Voice creations library" panel={panel} stage={stage} />
-        {backgroundVoiceLibrary}
-        <MediaDetailDialog appearance="new-direction" open={Boolean(openItem)} item={openItem} items={previewItems} onRecreate={onRecreate ? item => onRecreate(item.id) : undefined} onOpenChange={open => { if (!open) setOpenVoiceoverId(null) }} onOpenItem={item => setOpenVoiceoverId(item.id)} onUpdate={updateVoiceoverMetadata} onDelete={async item => { await handleDeleteGeneration(item.id) }} onCreate={item => { setText(item.prompt ?? ''); setOpenVoiceoverId(null) }} />
-      </>
-    )
-  }
-
-  if (isPhone) {
-    return (
-      <>
-        <div className="flex mobile-shell-min-height flex-col bg-background text-foreground">
-          {modeSwitcher && <div className="py-3">{modeSwitcher}</div>}
-          <div className="sticky top-0 z-10 flex items-center gap-3 border-b border-border bg-background/95 py-3 backdrop-blur-sm">
-            <h2 className="font-heading text-lg font-semibold text-foreground">My voiceovers</h2>
-            {generations.length > 0 && (
-              <span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">{generations.length}</span>
-            )}
-          </div>
-          <div className="flex-1 py-4">
-            {voiceGallery(<VoiceHistoryList active={active} generations={visibleGenerations} voices={catalogVoices} onOpen={generation => setOpenVoiceoverId(generation.id)} onDelete={handleDeleteGeneration} showHeading={false} />)}
-          </div>
-          <CreationSheet
-            open={active && creationOpen}
-            onOpenChange={(open) => {
-              setCreationOpen(open)
-              if (!open) setVoicePickerOpen(false)
-            }}
-            title="New voiceover"
-            description="Choose a voice and write the script you want to hear."
-            triggerLabel="Create voiceover"
-          >
-            {(submit) => <div className="space-y-6">{modeSwitcher}{composerFields}{generateButton(() => submit(handleGenerate))}{generateButtonHint}</div>}
-          </CreationSheet>
-        </div>
-        {backgroundVoiceLibrary}
-      </>
-    )
-  }
-
+    </section>
+    <div className="flex flex-col gap-2">
+      <GenerateButton
+        state={currentPayloadBusy ? 'loading' : canSubmit ? 'default' : 'disabled'}
+        credits={creditsLabel}
+        label="Generate voiceover"
+        loadingLabel="Generating…"
+        onClick={() => void generateAndToast()}
+      />
+      <UsageCostHint cents={creditCost} className="type-caption" />
+      {currentPayloadBusy && <p className="type-caption text-muted-foreground">Long scripts can take a few minutes.</p>}
+      {activeVoiceovers > 0 && <p className="type-caption text-muted-foreground">{activeVoiceovers} of {MAX_ACTIVE_VOICEOVERS} voiceovers running</p>}
+    </div>
+  </>
+  const stage = voiceGallery(
+    <Tabs value="creations" className="flex min-h-0 flex-1 flex-col">
+      <StageHeader tab="creations" count={listed.length} noun="voiceover" templatesLabel={null} sort={resultSort} onSortChange={setResultSort} view={resultView} onViewChange={setResultView} />
+      <StagePanel value="creations">
+        {listed.length === 0 ? (
+          <StudioEmptyState studio="audio" title="Audio Studio" subtitle="Find your voice. Hear each one before you pick.">
+            <StarterRow label="Starter voices">
+              {starterVoices.map((voice) => {
+                const voiceModelId = stockVoiceModelId(voice)
+                return (
+                  <VoiceCard
+                    key={`${voiceModelId}:${voice.id}`}
+                    name={voice.label}
+                    descriptor={voice.characteristics}
+                    picked={selection.type === 'stock' && selection.model === voiceModelId && selection.voiceId === voice.id}
+                    onPick={() => selectStock(voice)}
+                    onPlay={voice.sampleUrl ? () => toggleSample(voice) : undefined}
+                    playing={playingSample === voice.id}
+                  />
+                )
+              })}
+            </StarterRow>
+          </StudioEmptyState>
+        ) : (
+          <AudioCreations label="Voiceover library" view={resultView} sort={resultSort} selectedKey={openVoiceoverId ? `voice:${openVoiceoverId}` : null}
+            onOpen={(item) => setOpenVoiceoverId(item.id)}
+            items={listed.map((generation): AudioCreation => {
+              const format = generation.audio_format === 'wav' ? 'WAV' : 'MP3'
+              const voiceLabel = generation.voice_label ?? catalogVoices.find((voice) => voice.id === generation.voice_id)?.label ?? generation.voice_id
+              return {
+                id: generation.id,
+                key: `voice:${generation.id}`,
+                title: voiceoverMetadata[generation.id]?.title ?? generation.input_text,
+                detail: audioDetail(voiceLabel, generation.duration_sec, format),
+                createdAt: generation.created_at,
+                state: generation.status === 'completed' ? 'ready' : 'generating',
+                url: generation.audioUrl ?? null,
+                filename: `voiceover-${generation.id.slice(0, 8)}.${format.toLowerCase()}`,
+                format,
+              }
+            })} />
+        )}
+      </StagePanel>
+    </Tabs>,
+  )
   return (
     <>
-      <div className="hidden min-h-0 flex-1 overflow-hidden bg-background px-3 pb-3 pt-1 text-foreground lg:block xl:px-5 xl:pb-5 xl:pt-1">
-        <div className="mx-auto flex h-full min-h-0 w-full max-w-[96rem] gap-4 xl:gap-5">
-          <section aria-label="Voice creation controls" className="flex w-[320px] flex-shrink-0 flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-[0_8px_30px_rgba(20,20,20,0.05)] xl:w-[360px]">
-            <div className="border-b border-border px-6 py-5">
-              {modeSwitcher ?? <h2 className="text-xl font-semibold tracking-[-0.02em] text-foreground">Create voiceover</h2>}
-            </div>
-            <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-6 py-5">{composerFields}</div>
-            <div className="flex-shrink-0 border-t border-border px-6 py-4">{generateButton(generateAndToast)}{generateButtonHint}</div>
-          </section>
-
-          <section aria-label="Voice creations library" className="relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-[0_8px_30px_rgba(20,20,20,0.05)]">
-            <CreationResultsToolbar
-              resultCount={visibleGenerations.length}
-              itemLabel="voiceover"
-              sort={resultSort}
-              onSortChange={setResultSort}
-              showViewToggle={false}
-            />
-            <div className="min-h-0 flex-1 overflow-y-auto bg-background/40 px-4 py-4 xl:px-6 xl:py-5">
-              {voiceGallery(<VoiceHistoryList active={active} generations={visibleGenerations} voices={catalogVoices} onOpen={generation => setOpenVoiceoverId(generation.id)} onDelete={handleDeleteGeneration} showHeading={false} />)}
-            </div>
-          </section>
-        </div>
-      </div>
-      {backgroundVoiceLibrary}
-      <MediaDetailDialog open={Boolean(openItem)} item={openItem} items={mediaItems} onOpenChange={open => { if (!open) setOpenVoiceoverId(null) }} onOpenItem={item => setOpenVoiceoverId(item.id)} onUpdate={updateVoiceoverMetadata} onDelete={async item => { await handleDeleteGeneration(item.id) }} onCreate={item => { setText(item.prompt ?? ''); setOpenVoiceoverId(null) }} />
+      <StudioShell responsive panelLabel="Voice creation controls" stageLabel="Voice creations library" panel={panel} stage={stage} />
+      <MediaDetailDialog appearance="new-direction" open={Boolean(openItem)} item={openItem} items={previewItems} onRecreate={onRecreate ? item => onRecreate(item.id) : undefined} onOpenChange={open => { if (!open) setOpenVoiceoverId(null) }} onOpenItem={item => setOpenVoiceoverId(item.id)} onUpdate={updateVoiceoverMetadata} onDelete={async item => { await handleDeleteGeneration(item.id) }} onCreate={item => { setText(item.prompt ?? ''); setOpenVoiceoverId(null) }} />
     </>
   )
 }

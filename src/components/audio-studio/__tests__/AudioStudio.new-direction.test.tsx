@@ -55,7 +55,6 @@ const voiceover: AiVoiceGeneration = {
 function renderStudio(overrides: { scenes?: PublicAudioScene[]; generations?: AiVoiceGeneration[] } = {}) {
   return render(
     <AudioStudio
-      newDirection
       feature={{ soundScene: true, imageMode: false, timing: false }}
       voiceover={{
         stockVoices: dashscope.voices.map((voice) => ({ ...voice, provider: dashscope.provider, sampleUrl: null })) as never,
@@ -128,7 +127,6 @@ describe('AudioStudio · Creator New Direction', () => {
     const galleryPromise = flightThenable<AudioStudioGallery>((resolve) => { publish = resolve })
     render(
       <AudioStudio
-        newDirection
         galleryPromise={galleryPromise}
         feature={{ soundScene: true, imageMode: false, timing: false }}
         voiceover={{
@@ -175,7 +173,6 @@ describe('AudioStudio · Creator New Direction', () => {
       }
       render(
         <AudioStudio
-          newDirection
           galleryPromise={Promise.resolve(resolved)}
           feature={{ soundScene: true, imageMode: false, timing: false }}
           voiceover={{

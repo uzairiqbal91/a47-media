@@ -203,7 +203,6 @@ export default async function AiAudioPage({ searchParams }: { searchParams?: Pro
         voiceover={{ stockVoices: stockVoicesForControls(), initialClones: [], initialGenerations: [] }}
         soundScene={{ initialGenerations: [] }}
         music={{ enabled: musicEnabled, initialGenerations: [] }}
-        newDirection
       />
     </div>
   )

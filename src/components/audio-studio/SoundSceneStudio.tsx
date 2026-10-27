@@ -1,24 +1,20 @@
 'use client'
 
-import { CircleHelp, ImagePlus, Plus, X } from 'lucide-react'
-import Image from 'next/image'
+import { ImagePlus, Plus, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
 import { UsageCostHint } from '@/components/usage/UsageCostHint'
 import { formatUsageDollars, SOUND_SCENE_CENTS_PER_SECOND } from '@/lib/usage/prices'
-import { AUDIO_SCENE_DURATION, AUDIO_SCENE_MAX_PROMPT_CHARS, AUDIO_SCENE_MAX_REFERENCE_BYTES, AUDIO_SCENE_MODEL, calculateAudioSceneCredits, type PublicAudioScene, type AudioSceneSourceMode, type AudioSceneOutputConfig } from '@/lib/ai/audio-scene-model'
+import { AUDIO_SCENE_MAX_PROMPT_CHARS, AUDIO_SCENE_MAX_REFERENCE_BYTES, AUDIO_SCENE_MODEL, calculateAudioSceneCredits, type PublicAudioScene, type AudioSceneSourceMode, type AudioSceneOutputConfig } from '@/lib/ai/audio-scene-model'
 import type { SoundSceneStudioSlotProps } from './AudioStudio'
-import { AudioModeSwitcher } from './AudioModeSwitcher'
 import { SoundScenePromptEditor, type SoundScenePromptDraft, type SoundScenePromptInitialDraft } from './SoundScenePromptEditor'
-import { SoundSceneHistoryList } from './SoundSceneHistoryList'
 import { consumeCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import { MediaDetailDialog } from '@/components/media-library/MediaDetailDialog'
 import type { MediaLibraryItem } from '@/lib/media-library/types'
-import { InspirationVariationSheet, type InspirationVariation } from '@/components/dashboard/InspirationVariationSheet'
+import type { InspirationVariation } from '@/components/dashboard/inspiration-variation'
 import { AudioTemplatePreview, soundSceneVariation } from '@/components/audio-studio/AudioTemplatePreview'
 import { inspirationCatalog, type AudioInspirationItem } from '@/lib/dashboard/inspiration-catalog'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
+import { Tabs } from '@/components/ui/tabs'
 import { Button } from '@/components/ui/button'
 import { StudioShell } from '@/components/shell/studio-shell'
 import { StageGrid, StageHeader, StagePanel, type StageTab } from '@/components/patterns/StudioHeader'
@@ -46,7 +42,7 @@ function draftFromPrompt(prompt: string): SoundScenePromptInitialDraft {
   return { parts, references: [], text: prompt, referenceLabels: {} }
 }
 
-export function SoundSceneStudio({ active, mode, onModeChange, feature, initialGenerations, galleryPromise, availableModes, initialRecreation, onRecreate, newDirection = false }: SoundSceneStudioSlotProps) {
+export function SoundSceneStudio({ active, mode, onModeChange, feature, initialGenerations, galleryPromise, availableModes, initialRecreation, onRecreate }: SoundSceneStudioSlotProps) {
   const { balance, refresh } = useCreditBalance()
   const [sourceMode, setSourceMode] = useState<AudioSceneSourceMode>('text')
   const [draft, setDraft] = useState<SoundScenePromptDraft>({ parts: [], references: [], text: '', hasInvalidTiming: false })
@@ -69,22 +65,16 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
   useEffect(() => {
     setHoldCreations(false)
   }, [])
-  // The new look opens on Creations even when empty: its empty state is the intro + starter sounds (AU07).
-  // While the gallery is still loading, stay on Creations so the skeleton is the visible panel.
-  const [libraryTab, setLibraryTab] = useState<'creations' | 'inspirations'>(
-    galleryPromise ? 'creations' : (initialGenerations.length || newDirection ? 'creations' : 'inspirations'),
-  )
+  // Opens on Creations even when empty: its empty state is the intro + starter sounds (AU07).
+  const [libraryTab, setLibraryTab] = useState<'creations' | 'inspirations'>('creations')
   const hydrateScenes = useCallback((rows: PublicAudioScene[]) => {
     const merged = mergeGalleryRows(generationsRef.current, rows)
     generationsRef.current = merged
     setGenerations(merged)
-    if (rows.length === 0 && !newDirection) setLibraryTab('inspirations')
     setGalleryReady(true)
-  }, [newDirection])
+  }, [])
   const [selectedInspiration, setSelectedInspiration] = useState<AudioInspirationItem | null>(null)
   const [inspirationNotice, setInspirationNotice] = useState('')
-  const libraryRef = useRef<HTMLElement>(null)
-  const creationControlsRef = useRef<HTMLElement>(null)
   const [openSceneId, setOpenSceneId] = useState<string | null>(null)
   const [resultSort, setResultSort] = useState<CreationResultSort>('newest')
   const [resultView, setResultView] = useState<CreationResultView>('grid')
@@ -266,8 +256,11 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
       const response = await fetch(`/api/audio-scenes/${id}`, { method: 'DELETE' })
       if (!response.ok) throw new Error()
       setGenerations(current => current.filter(scene => scene.id !== id)); setOpenSceneId(current => current === id ? null : current)
-    } catch { setError('Could not delete this sound scene. Please try again.') }
-    finally { setDeletingId(null) }
+    } catch {
+      // Rethrow so the preview keeps itself open and shows the error, as Music does.
+      setError('Could not delete this sound scene. Please try again.')
+      throw new Error('Could not delete this sound scene. Please try again.')
+    } finally { setDeletingId(null) }
   }
 
   const mediaItems: MediaLibraryItem[] = generations.map(scene => ({
@@ -288,20 +281,6 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
 
   const hasCurrentDraft = () => Boolean(draft.text.trim() || imagePrompt.trim() || imageAsset)
   const confirmDraftReplacement = () => !hasCurrentDraft() || window.confirm('Replace your current sound scene draft?')
-  const showEditor = () => creationControlsRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
-  const startFromScratch = () => {
-    if (!confirmDraftReplacement()) return
-    const empty = draftFromPrompt('')
-    setSourceMode('text')
-    setInitialDraft(empty)
-    setDraft(empty)
-    setEditorKey(key => key + 1)
-    setImagePrompt('')
-    removeImage()
-    setInspirationNotice('')
-    setSelectedInspiration(null)
-    showEditor()
-  }
   const useInspiration = (variation: InspirationVariation) => {
     if (variation.mode !== 'sound-scene' || !confirmDraftReplacement()) return
     const parts = feature.timing ? variation.promptParts : variation.promptParts.filter(part => part.type !== 'timing')
@@ -314,7 +293,6 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
     setDuration(variation.durationSeconds)
     setInspirationNotice(feature.timing ? '' : 'Timing cues were removed because timing is not available here.')
     setSelectedInspiration(null)
-    showEditor()
   }
 
   const createFromItem = (item: MediaLibraryItem) => {
@@ -339,234 +317,119 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
     ) : gallery
   )
 
-  if (newDirection) {
-    const creditsLabel = cost === null ? '—' : formatUsageDollars(cost)
-    const generateState = submitting ? 'loading' : canGenerate ? 'default' : 'disabled'
-    const stageTab: StageTab = libraryTab === 'inspirations' ? 'templates' : 'creations'
-    const panel = <>
-      {availableModes && availableModes.length > 1 && <AudioModeSegmented mode={mode} onChange={onModeChange} availableModes={availableModes} />}
-      <div className="flex flex-col gap-1 rounded-control bg-muted px-4 py-3">
-        <span className="type-caption text-muted-foreground">Model</span>
-        <span className="type-label-md text-foreground">Seed Audio 1.0</span>
-      </div>
-      {feature.imageMode && <Segmented label="Scene source" options={[{ value: 'text', label: 'Text' }, { value: 'image', label: 'Image' }] as const} value={sourceMode} onChange={setSourceMode} />}
-      {inspirationNotice && <p role="status" className="type-body-sm text-muted-foreground">{inspirationNotice}</p>}
-      <div hidden={sourceMode !== 'text'} className="flex flex-col gap-2">
-        {initialDraft !== null && <SoundScenePromptEditor key={editorKey} initialDraft={initialDraft} active={active && sourceMode === 'text'} timingEnabled={feature.timing} onChange={setDraft} appearance="new-direction" />}
-        <p className="type-caption text-muted-foreground">Describe the voices, ambience, music and sound effects. Type @ to add up to three audio references{feature.timing ? ', or / to add timing' : ''}.</p>
-      </div>
-      {sourceMode === 'image' && <div className="flex flex-col gap-3">
-        {imageAsset && <div className="flex items-center gap-3 rounded-control bg-muted p-3">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={imageAsset.previewUrl} alt={`Uploaded image: ${imageAsset.displayName}`} className="size-14 rounded-control object-cover" />
-          <p className="type-body-sm min-w-0 flex-1 truncate text-foreground">{imageAsset.displayName}</p>
-          <button type="button" onClick={removeImage} aria-label="Remove image" className="a47-press-icon flex size-9 shrink-0 items-center justify-center rounded-pill bg-card text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-            <X className="size-4" aria-hidden="true" />
-          </button>
-        </div>}
-        <label
-          className={`flex cursor-pointer flex-col items-center gap-1 rounded-control border border-dashed px-4 py-5 text-center ${isDraggingImage ? 'border-primary bg-accent' : 'border-input hover-fine:bg-muted'} ${uploadingImage ? 'pointer-events-none opacity-60' : ''}`}
-          onDragOver={event => { event.preventDefault(); setIsDraggingImage(true) }}
-          onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setIsDraggingImage(false) }}
-          onDrop={event => { event.preventDefault(); setIsDraggingImage(false); void uploadImage(event.dataTransfer.files[0]) }}
-        >
-          <input aria-label="Upload image" type="file" accept="image/png,image/jpeg,image/webp" onChange={event => { void uploadImage(event.target.files?.[0]); event.target.value = '' }} className="sr-only" />
-          {uploadingImage ? <span role="status" className="type-body-sm text-muted-foreground">Uploading image…</span> : <>
-            <ImagePlus className="size-5 text-muted-foreground" aria-hidden="true" />
-            <span className="type-body-sm text-foreground">{isDraggingImage ? 'Drop image here' : 'Click or drag an image here'}</span>
-            <span className="type-caption text-muted-foreground">PNG, JPEG or WebP · up to 10 MB</span>
-          </>}
-        </label>
-        <label className="type-label-md flex flex-col gap-2 text-foreground">Describe the image sound
-          <textarea value={imagePrompt} onChange={event => setImagePrompt(event.target.value)} rows={5} className="type-body-md block w-full resize-y rounded-control bg-muted p-3 text-foreground placeholder:text-placeholder focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" />
-        </label>
-      </div>}
-      <p data-testid="scene-character-count" className={`type-caption -mt-3 text-right ${overLimit ? 'text-destructive' : 'text-muted-foreground'}`}>{promptText.length.toLocaleString()} / 3,000 characters</p>
-      {overLimit && <p role="alert" className="type-body-sm text-destructive">Shorten your scene to fit 3,000 characters, including references and the duration instruction.</p>}
-      <SliderRow label="Length" min={5} max={120} step={5} value={duration} onChange={setDuration}
-        valueLabel={validDuration ? `${duration} s` : '—'} valueText={validDuration ? `${duration} seconds` : 'Not set'} />
-      {!validDuration && <p role="alert" className="type-body-sm text-destructive">Choose a whole number from 5 to 120 seconds.</p>}
-      <details className="group">
-        <summary className="type-label-md flex h-11 cursor-pointer list-none items-center justify-between rounded-control text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
-          More settings<Plus aria-hidden="true" className="size-[18px] transition-transform group-open:rotate-45 motion-reduce:transition-none" strokeWidth={1.75} />
-        </summary>
-        <div className="flex flex-col gap-4 pt-2">
-          <label className="type-body-sm flex items-center justify-between gap-3 text-foreground">Exact length (seconds)
-            <input type="number" min={5} max={120} step={1} value={Number.isNaN(duration) ? '' : duration} onChange={event => setDuration(event.target.value === '' ? NaN : Number(event.target.value))} className="type-body-sm h-10 w-24 rounded-control border border-input bg-card px-3 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" />
-          </label>
-          <p className="type-caption text-muted-foreground">For dialogue, allow about 2.5 spoken words a second, plus pauses. Each second costs {formatUsageDollars(SOUND_SCENE_CENTS_PER_SECOND)} of usage.</p>
-          <p className="type-caption text-muted-foreground">Output: MP3 audio.</p>
-          {tuningFields.map(field => <label key={field.key} className="type-body-sm flex items-center justify-between gap-3 text-foreground">
-            <span>{field.label}<span className="type-caption block text-muted-foreground">{field.description}</span></span>
-            <input id={`scene-${field.key}`} type="number" min={field.min} max={field.max} step={1} value={Number.isNaN(config[field.key]) ? '' : config[field.key]}
-              onChange={event => setConfig(current => ({ ...current, [field.key]: event.target.value === '' ? NaN : Number(event.target.value) }))}
-              className="type-body-sm h-10 w-24 shrink-0 rounded-control border border-input bg-card px-3 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" />
-          </label>)}
-        </div>
-      </details>
-      {!validConfig && <p role="alert" className="type-body-sm text-destructive">Use whole numbers: speech rate and loudness from −50 to 100, and pitch from −12 to 12.</p>}
-      {error && <p role="alert" className="type-body-sm text-destructive">{error}</p>}
-      <div className="flex flex-col gap-2">
-        <GenerateButton state={generateState} credits={creditsLabel} label="Generate sound scene" onClick={() => void generate()} />
-        <UsageCostHint cents={cost} className="type-caption" />
-        {balance !== null && cost !== null && balance < cost && <p className="type-body-sm text-muted-foreground">This needs {formatUsageDollars(cost)} of usage, and you don&apos;t have enough left.</p>}
-        {balance === null && <p className="type-body-sm text-muted-foreground">Checking your usage…</p>}
-      </div>
-    </>
-    // Preview arrows follow the gallery: same date order, and list view leaves failed scenes out.
-    const previewItems = sortAudioCreations(mediaItems, resultSort)
-      .filter(item => resultView === 'grid' || item.status !== 'failed' || item.id === openSceneId)
-    const starterSounds = audioInspirations.slice(0, 3)
-    const soundCards = (items: AudioInspirationItem[]) => items.map(item => <SoundCard key={item.id} templateId={item.id} title={item.title} coverSrc={item.posterSrc} onOpen={() => setSelectedInspiration(item)} />)
-    const stage = sceneGallery(<Tabs value={stageTab} onValueChange={value => setLibraryTab(value === 'templates' ? 'inspirations' : 'creations')} className="flex min-h-0 flex-1 flex-col">
-      <StageHeader tab={stageTab} count={generations.filter(scene => scene.status !== 'failed').length} noun="sound scene" templatesLabel="Inspirations"
-        sort={resultSort} onSortChange={setResultSort} view={resultView} onViewChange={setResultView} />
-      <StagePanel value="creations">
-        {generations.length === 0 ? <StudioEmptyState
-          studio="audio"
-          title="Audio Studio"
-          subtitle="Start with a sound. Pick a scene, or describe your own."
-          action={<Button type="button" kind="outline-pill" onClick={() => setLibraryTab('inspirations')}>Browse all sounds</Button>}
-        >
-          <StarterRow label="Starter sounds">{soundCards(starterSounds)}</StarterRow>
-        </StudioEmptyState> : <AudioCreations label="Sound scene library" view={resultView} sort={resultSort} selectedKey={openSceneId ? `voice:sound-scene:${openSceneId}` : null}
-          onOpen={item => setOpenSceneId(item.id)} onRetry={onRecreate ? item => onRecreate(item.id) : undefined}
-          items={generations.map((scene): AudioCreation => ({
-            id: scene.id,
-            key: `voice:sound-scene:${scene.id}`,
-            title: sceneMetadata[scene.id]?.title ?? scene.prompt,
-            detail: audioDetail('Seed Audio 1.0', scene.outputDurationSeconds ?? scene.requestedDurationSeconds, 'MP3'),
-            createdAt: scene.createdAt,
-            state: scene.status === 'completed' ? 'ready' : scene.status === 'failed' ? 'failed' : 'generating',
-            lead: scene.status === 'indeterminate' ? 'Checking whether it finished' : scene.status === 'queued' ? 'Queued' : undefined,
-            failedMeta: scene.creditsRefunded ? `${formatUsageDollars(scene.creditsCharged)} returned` : 'Refund being checked',
-            url: scene.outputUrl,
-            filename: `sound-scene-${scene.id.slice(0, 8)}.mp3`,
-            format: 'MP3',
-          }))} />}
-      </StagePanel>
-      <StagePanel value="templates">
-        <p className="type-body-sm mb-4 text-stage-muted">Listen to a scene and see the prompt behind it.</p>
-        <StageGrid label="Inspirations">{soundCards(audioInspirations)}</StageGrid>
-      </StagePanel>
-    </Tabs>)
-    return <>
-      <StudioShell responsive panelLabel="Sound scene creation controls" stageLabel="Sound scene media panel" panel={panel} stage={stage} />
-      <MediaDetailDialog appearance="new-direction" open={Boolean(openItem)} item={openItem} items={previewItems} onRecreate={onRecreate ? item => onRecreate(item.id) : undefined} onOpenChange={open => { if (!open) setOpenSceneId(null) }} onOpenItem={item => setOpenSceneId(item.id)} onUpdate={updateMetadata} onDelete={async item => { await deleteGeneration(item.id) }} onCreate={createFromItem} />
-      <AudioTemplatePreview template={selectedInspiration} onClose={() => setSelectedInspiration(null)} onUse={item => useInspiration(soundSceneVariation(item))} />
-    </>
-  }
-
-  return <div className="flex min-h-0 flex-1 flex-col lg:overflow-hidden lg:bg-background lg:px-3 lg:pb-3 lg:pt-1 xl:px-5 xl:pb-5">
-    <div className="mx-auto flex min-h-0 w-full max-w-[96rem] flex-1 flex-col gap-4 lg:flex-row lg:gap-5">
-    <section ref={creationControlsRef} aria-label="Sound scene creation controls" className="flex w-full flex-col rounded-2xl border border-border bg-card shadow-[0_8px_30px_rgba(20,20,20,0.05)] lg:w-[320px] lg:shrink-0 lg:overflow-hidden xl:w-[360px]">
-      <div className="border-b border-border px-5 py-5 sm:px-6"><AudioModeSwitcher mode={mode} onChange={onModeChange} availableModes={availableModes} /></div>
-      <div className="space-y-5 p-5 sm:p-6 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
-        <div><h1 className="font-heading text-xl font-semibold">Create a sound scene</h1><p className="mt-1 text-sm text-muted-foreground">Describe what you want to hear.</p></div>
-        <details open className="rounded-xl bg-muted/40 p-3 text-sm text-muted-foreground">
-          <summary className="cursor-pointer font-medium text-foreground">Tips</summary>
-          <div className="mt-2 space-y-2">
-            <p>Describe the voices, ambience, music, and sound effects. Use @ to add up to three audio references{feature.timing ? ', or / to add timing.' : '.'}</p>
-            <button type="button" onClick={() => { setLibraryTab('inspirations'); libraryRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' }) }} className="font-medium text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Browse examples</button>
-          </div>
-        </details>
-        {inspirationNotice && <p role="status" className="text-sm text-muted-foreground">{inspirationNotice}</p>}
-        <div role="group" aria-label="Scene source" className="flex gap-2">
-          <button type="button" aria-pressed={sourceMode === 'text'} onClick={() => setSourceMode('text')} className="rounded-lg border border-border px-4 py-2 text-sm aria-pressed:bg-muted">Text</button>
-          <button type="button" aria-pressed={sourceMode === 'image'} disabled={!feature.imageMode} onClick={() => setSourceMode('image')} className="rounded-lg border border-border px-4 py-2 text-sm aria-pressed:bg-muted disabled:opacity-40">Image</button>
-        </div>
-        <div hidden={sourceMode !== 'text'}>{initialDraft !== null && <SoundScenePromptEditor key={editorKey} initialDraft={initialDraft} active={active && sourceMode === 'text'} timingEnabled={feature.timing} onChange={setDraft} />}</div>
-        {sourceMode === 'image' && <div className="space-y-3">
-          {imageAsset && <div className="flex items-center gap-3 rounded-xl border border-border bg-muted/30 p-3">
-            {/* A local object URL previews the exact file selected by the user; the submitted asset remains server-owned. */}
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={imageAsset.previewUrl} alt={`Uploaded image: ${imageAsset.displayName}`} className="h-14 w-14 rounded-lg border border-border object-cover" />
-            <p className="min-w-0 flex-1 truncate text-sm text-foreground">{imageAsset.displayName}</p>
-            <button type="button" onClick={removeImage} className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-background hover:text-destructive" aria-label="Remove image">
-              <X className="h-4 w-4" aria-hidden="true" />
-            </button>
-          </div>}
-          <label
-            className={`flex cursor-pointer flex-col items-center gap-1 rounded-xl border-2 border-dashed px-4 py-5 text-center transition-colors ${isDraggingImage ? 'border-primary bg-primary/5' : 'border-border/50 hover:border-primary/50'} ${uploadingImage ? 'pointer-events-none opacity-60' : ''}`}
-            onDragOver={event => { event.preventDefault(); setIsDraggingImage(true) }}
-            onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setIsDraggingImage(false) }}
-            onDrop={event => { event.preventDefault(); setIsDraggingImage(false); void uploadImage(event.dataTransfer.files[0]) }}
-          >
-            <input aria-label="Upload image" type="file" accept="image/png,image/jpeg,image/webp" onChange={event => { void uploadImage(event.target.files?.[0]); event.target.value = '' }} className="sr-only" />
-            {uploadingImage ? <span role="status" className="text-sm text-muted-foreground">Uploading image…</span> : <>
-              <ImagePlus className="h-5 w-5 text-muted-foreground/50" aria-hidden="true" />
-              <span className="text-sm text-muted-foreground">{isDraggingImage ? 'Drop image here' : 'Click or drag image here'}</span>
-            </>}
-          </label>
-          <p className="text-xs text-muted-foreground/60">PNG, JPEG, or WebP · up to 10 MB</p>
-          <label className="block text-sm">Describe the image sound<textarea value={imagePrompt} onChange={event => setImagePrompt(event.target.value)} rows={6} className="mt-2 block w-full resize-y rounded-xl border border-border bg-background p-4" /></label>
-        </div>}
-        <p data-testid="scene-character-count" className={`text-right text-xs ${overLimit ? 'text-destructive' : 'text-muted-foreground'}`}>{promptText.length.toLocaleString()} / 3,000 characters</p>
-        {overLimit && <p role="alert" className="text-sm text-destructive">Shorten your scene to fit 3,000 characters, including references and the duration instruction.</p>}
-        <fieldset className="space-y-3"><legend className="mb-2 text-sm font-medium">Duration</legend>
-          <div className="flex flex-wrap gap-2">{AUDIO_SCENE_DURATION.presets.map(seconds => <button type="button" key={seconds} aria-pressed={duration === seconds} onClick={() => setDuration(seconds)} className="rounded-lg border border-border px-3 py-2 text-sm aria-pressed:bg-muted">{seconds}s</button>)}</div>
-          <label className="flex items-center gap-3 text-sm">Duration (seconds)<input type="number" min={5} max={120} step={1} value={Number.isNaN(duration) ? '' : duration} onChange={event => setDuration(event.target.value === '' ? NaN : Number(event.target.value))} className="w-24 rounded-lg border border-border bg-background p-2" /></label>
-          {!validDuration && <p role="alert" className="text-sm text-destructive">Choose a whole number from 5 to 120 seconds.</p>}
-        </fieldset>
-        <p className="-mt-3 text-xs leading-relaxed text-muted-foreground">For dialogue, estimate about 2.5 spoken words per second, then add pauses. For sound-only scenes, add up the moments and transitions. Choose any whole number from 5–120 seconds; the usage estimate updates below.</p>
-        <details className="text-sm text-muted-foreground">
-          <summary className="cursor-pointer">Advanced settings</summary>
-          <p className="mt-2">Output: MP3 audio.</p>
-          <TooltipProvider delayDuration={150}>
-            <div className="mt-3 space-y-3">{tuningFields.map(field => <div key={field.key} className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-1">
-                <label htmlFor={`scene-${field.key}`}>{field.label}</label>
-                <Tooltip>
-                  <TooltipTrigger asChild><button type="button" aria-label={`About ${field.label}`} className="inline-flex h-8 w-8 items-center justify-center rounded-full text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><CircleHelp className="h-3.5 w-3.5" aria-hidden="true" /></button></TooltipTrigger>
-                  <TooltipContent side="right" align="center" className="max-w-56 text-xs"><p>{field.description}</p><p className="mt-1">Allowed: {String(field.min).replace('-', '−')} to {field.max}{field.unit}; whole numbers.</p></TooltipContent>
-                </Tooltip>
-              </div>
-              <input id={`scene-${field.key}`} type="number" min={field.min} max={field.max} step={1} value={Number.isNaN(config[field.key]) ? '' : config[field.key]}
-                onChange={event => setConfig(current => ({ ...current, [field.key]: event.target.value === '' ? NaN : Number(event.target.value) }))}
-                className="w-24 rounded-lg border border-border bg-background p-2 text-foreground" />
-            </div>)}</div>
-          </TooltipProvider>
-        </details>
-        {!validConfig && <p role="alert" className="text-sm text-destructive">Use whole numbers: speech rate and loudness from −50 to 100, and pitch from −12 to 12.</p>}
-        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-      </div>
-      <div className="border-t border-border p-5 sm:p-6">
-        <button type="button" disabled={!canGenerate} onClick={() => void generate()} className="w-full rounded-xl bg-primary px-4 py-3 text-sm font-medium text-primary-foreground disabled:opacity-50">Generate sound scene · {cost === null ? '—' : formatUsageDollars(cost)}</button>
-        <UsageCostHint cents={cost} className="mt-2" />
-        {balance !== null && cost !== null && balance < cost && <p className="mt-3 text-sm text-muted-foreground">This needs {formatUsageDollars(cost)} of usage, and you don&apos;t have enough left.</p>}
-        {balance === null && <p className="mt-3 text-sm text-muted-foreground">Checking your usage…</p>}
-      </div>
-    </section>
-    <section ref={libraryRef} aria-label="Sound scene media panel" className="flex min-h-0 min-w-0 flex-1 flex-col rounded-2xl border border-border bg-card shadow-[0_8px_30px_rgba(20,20,20,0.05)] lg:overflow-hidden">
-      <Tabs value={libraryTab} onValueChange={value => setLibraryTab(value as 'creations' | 'inspirations')} className="flex min-h-0 flex-1 flex-col">
-        <div className="border-b border-border bg-background px-5 py-4 sm:px-6">
-          <TabsList aria-label="Sound scene library views" className="h-auto rounded-full bg-muted p-1">
-            <TabsTrigger value="creations" className="rounded-full px-4 py-2 data-[state=active]:border-0 data-[state=active]:shadow-sm">Creations</TabsTrigger>
-            <TabsTrigger value="inspirations" className="rounded-full px-4 py-2 data-[state=active]:border-0 data-[state=active]:shadow-sm">Inspirations</TabsTrigger>
-          </TabsList>
-          <p className="mt-2 text-xs text-muted-foreground">{libraryTab === 'creations' ? `${generations.length} sound scene${generations.length === 1 ? '' : 's'}` : 'Listen to a scene and see the prompt behind it.'}</p>
-        </div>
-        <TabsContent value="creations" className="mt-0 min-h-0 flex-1 overflow-y-auto bg-background/40 p-4 sm:p-5 sm:px-6">
-          {sceneGallery(<SoundSceneHistoryList generations={generations} active={active} onOpen={scene => setOpenSceneId(scene.id)} onDelete={id => void deleteGeneration(id)} deletingId={deletingId} showHeading={false} />)}
-        </TabsContent>
-        <TabsContent value="inspirations" className="mt-0 min-h-0 flex-1 overflow-y-auto bg-background/40 p-4 sm:p-5 sm:px-6">
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">{audioInspirations.map(item => <button key={item.id} type="button" aria-label={`Explore ${item.title}`} onClick={() => setSelectedInspiration(item)} className="overflow-hidden rounded-xl border border-border bg-card text-left shadow-sm transition-shadow hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-              <Image src={item.posterSrc} alt="" width={item.width} height={item.height} className="aspect-[4/3] w-full object-cover" />
-              <span className="block p-4 text-sm font-medium text-foreground">{item.title}</span>
-            </button>)}</div>
-        </TabsContent>
-      </Tabs>
-    </section>
+  const creditsLabel = cost === null ? '—' : formatUsageDollars(cost)
+  const generateState = submitting ? 'loading' : canGenerate ? 'default' : 'disabled'
+  const stageTab: StageTab = libraryTab === 'inspirations' ? 'templates' : 'creations'
+  const panel = <>
+    {availableModes && availableModes.length > 1 && <AudioModeSegmented mode={mode} onChange={onModeChange} availableModes={availableModes} />}
+    <div className="flex flex-col gap-1 rounded-control bg-muted px-4 py-3">
+      <span className="type-caption text-muted-foreground">Model</span>
+      <span className="type-label-md text-foreground">Seed Audio 1.0</span>
     </div>
-    <MediaDetailDialog open={Boolean(openItem)} item={openItem} items={mediaItems} onOpenChange={open => { if (!open) setOpenSceneId(null) }} onOpenItem={item => setOpenSceneId(item.id)} onUpdate={updateMetadata} onDelete={async item => { await deleteGeneration(item.id) }} onCreate={item => {
-      const next = draftFromPrompt(item.prompt ?? '')
-      setSourceMode('text')
-      setInitialDraft(next)
-      setDraft(next)
-      setEditorKey(key => key + 1)
-      setInspirationNotice('')
-      setOpenSceneId(null)
-    }} />
-    <InspirationVariationSheet item={selectedInspiration} open={selectedInspiration !== null} onOpenChange={open => { if (!open) setSelectedInspiration(null) }} onCreate={useInspiration} onStartFromScratch={startFromScratch} />
-  </div>
+    {feature.imageMode && <Segmented label="Scene source" options={[{ value: 'text', label: 'Text' }, { value: 'image', label: 'Image' }] as const} value={sourceMode} onChange={setSourceMode} />}
+    {inspirationNotice && <p role="status" className="type-body-sm text-muted-foreground">{inspirationNotice}</p>}
+    <div hidden={sourceMode !== 'text'} className="flex flex-col gap-2">
+      {initialDraft !== null && <SoundScenePromptEditor key={editorKey} initialDraft={initialDraft} active={active && sourceMode === 'text'} timingEnabled={feature.timing} onChange={setDraft} />}
+      <p className="type-caption text-muted-foreground">Describe the voices, ambience, music and sound effects. Type @ to add up to three audio references{feature.timing ? ', or / to add timing' : ''}.</p>
+    </div>
+    {sourceMode === 'image' && <div className="flex flex-col gap-3">
+      {imageAsset && <div className="flex items-center gap-3 rounded-control bg-muted p-3">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src={imageAsset.previewUrl} alt={`Uploaded image: ${imageAsset.displayName}`} className="size-14 rounded-control object-cover" />
+        <p className="type-body-sm min-w-0 flex-1 truncate text-foreground">{imageAsset.displayName}</p>
+        <Button type="button" kind="icon-light" onClick={removeImage} aria-label="Remove image" className="[&_svg]:size-4">
+          <X className="size-4" aria-hidden="true" />
+        </Button>
+      </div>}
+      <label
+        className={`flex cursor-pointer flex-col items-center gap-1 rounded-control border border-dashed px-4 py-5 text-center ${isDraggingImage ? 'border-primary bg-accent' : 'border-input hover-fine:bg-muted'} ${uploadingImage ? 'pointer-events-none opacity-60' : ''}`}
+        onDragOver={event => { event.preventDefault(); setIsDraggingImage(true) }}
+        onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setIsDraggingImage(false) }}
+        onDrop={event => { event.preventDefault(); setIsDraggingImage(false); void uploadImage(event.dataTransfer.files[0]) }}
+      >
+        <input aria-label="Upload image" type="file" accept="image/png,image/jpeg,image/webp" onChange={event => { void uploadImage(event.target.files?.[0]); event.target.value = '' }} className="sr-only" />
+        {uploadingImage ? <span role="status" className="type-body-sm text-muted-foreground">Uploading image…</span> : <>
+          <ImagePlus className="size-5 text-muted-foreground" aria-hidden="true" />
+          <span className="type-body-sm text-foreground">{isDraggingImage ? 'Drop image here' : 'Click or drag an image here'}</span>
+          <span className="type-caption text-muted-foreground">PNG, JPEG or WebP · up to 10 MB</span>
+        </>}
+      </label>
+      <label className="type-label-md flex flex-col gap-2 text-foreground">Describe the image sound
+        <textarea value={imagePrompt} onChange={event => setImagePrompt(event.target.value)} rows={5} className="type-body-md block w-full resize-y rounded-control bg-muted p-3 text-foreground placeholder:text-placeholder focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" />
+      </label>
+    </div>}
+    <p data-testid="scene-character-count" className={`type-caption -mt-3 text-right ${overLimit ? 'text-destructive' : 'text-muted-foreground'}`}>{promptText.length.toLocaleString()} / 3,000 characters</p>
+    {overLimit && <p role="alert" className="type-body-sm text-destructive">Shorten your scene to fit 3,000 characters, including references and the duration instruction.</p>}
+    <SliderRow label="Length" min={5} max={120} step={5} value={duration} onChange={setDuration}
+      valueLabel={validDuration ? `${duration} s` : '—'} valueText={validDuration ? `${duration} seconds` : 'Not set'} />
+    {!validDuration && <p role="alert" className="type-body-sm text-destructive">Choose a whole number from 5 to 120 seconds.</p>}
+    <details className="group">
+      <summary className="type-label-md flex h-11 cursor-pointer list-none items-center justify-between rounded-control text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+        More settings<Plus aria-hidden="true" className="size-[18px] transition-transform group-open:rotate-45 motion-reduce:transition-none" strokeWidth={1.75} />
+      </summary>
+      <div className="flex flex-col gap-4 pt-2">
+        <label className="type-body-sm flex items-center justify-between gap-3 text-foreground">Exact length (seconds)
+          <input type="number" min={5} max={120} step={1} value={Number.isNaN(duration) ? '' : duration} onChange={event => setDuration(event.target.value === '' ? NaN : Number(event.target.value))} className="type-body-sm h-10 w-24 rounded-control border border-input bg-card px-3 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" />
+        </label>
+        <p className="type-caption text-muted-foreground">For dialogue, allow about 2.5 spoken words a second, plus pauses. Each second costs {formatUsageDollars(SOUND_SCENE_CENTS_PER_SECOND)} of usage.</p>
+        <p className="type-caption text-muted-foreground">Output: MP3 audio.</p>
+        {tuningFields.map(field => <label key={field.key} className="type-body-sm flex items-center justify-between gap-3 text-foreground">
+          <span>{field.label}<span className="type-caption block text-muted-foreground">{field.description}</span></span>
+          <input id={`scene-${field.key}`} type="number" min={field.min} max={field.max} step={1} value={Number.isNaN(config[field.key]) ? '' : config[field.key]}
+            onChange={event => setConfig(current => ({ ...current, [field.key]: event.target.value === '' ? NaN : Number(event.target.value) }))}
+            className="type-body-sm h-10 w-24 shrink-0 rounded-control border border-input bg-card px-3 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" />
+        </label>)}
+      </div>
+    </details>
+    {!validConfig && <p role="alert" className="type-body-sm text-destructive">Use whole numbers: speech rate and loudness from −50 to 100, and pitch from −12 to 12.</p>}
+    {error && <p role="alert" className="type-body-sm text-destructive">{error}</p>}
+    <div className="flex flex-col gap-2">
+      <GenerateButton state={generateState} credits={creditsLabel} label="Generate sound scene" onClick={() => void generate()} />
+      <UsageCostHint cents={cost} className="type-caption" />
+      {balance !== null && cost !== null && balance < cost && <p className="type-body-sm text-muted-foreground">This needs {formatUsageDollars(cost)} of usage, and you don&apos;t have enough left.</p>}
+      {balance === null && <p className="type-body-sm text-muted-foreground">Checking your usage…</p>}
+    </div>
+  </>
+  // Preview arrows follow the gallery: same date order, and list view leaves failed scenes out.
+  const previewItems = sortAudioCreations(mediaItems, resultSort)
+    .filter(item => resultView === 'grid' || item.status !== 'failed' || item.id === openSceneId)
+  const starterSounds = audioInspirations.slice(0, 3)
+  const soundCards = (items: AudioInspirationItem[]) => items.map(item => <SoundCard key={item.id} templateId={item.id} title={item.title} coverSrc={item.posterSrc} onOpen={() => setSelectedInspiration(item)} />)
+  const stage = sceneGallery(<Tabs value={stageTab} onValueChange={value => setLibraryTab(value === 'templates' ? 'inspirations' : 'creations')} className="flex min-h-0 flex-1 flex-col">
+    <StageHeader tab={stageTab} count={generations.filter(scene => scene.status !== 'failed').length} noun="sound scene" templatesLabel="Inspirations"
+      sort={resultSort} onSortChange={setResultSort} view={resultView} onViewChange={setResultView} />
+    <StagePanel value="creations">
+      {generations.length === 0 ? <StudioEmptyState
+        studio="audio"
+        title="Audio Studio"
+        subtitle="Start with a sound. Pick a scene, or describe your own."
+        action={<Button type="button" kind="outline-pill" onClick={() => setLibraryTab('inspirations')}>Browse all sounds</Button>}
+      >
+        <StarterRow label="Starter sounds">{soundCards(starterSounds)}</StarterRow>
+      </StudioEmptyState> : <AudioCreations label="Sound scene library" view={resultView} sort={resultSort} selectedKey={openSceneId ? `voice:sound-scene:${openSceneId}` : null}
+        onOpen={item => setOpenSceneId(item.id)} onRetry={onRecreate ? item => onRecreate(item.id) : undefined}
+        items={generations.map((scene): AudioCreation => ({
+          id: scene.id,
+          key: `voice:sound-scene:${scene.id}`,
+          title: sceneMetadata[scene.id]?.title ?? scene.prompt,
+          detail: audioDetail('Seed Audio 1.0', scene.outputDurationSeconds ?? scene.requestedDurationSeconds, 'MP3'),
+          createdAt: scene.createdAt,
+          state: scene.status === 'completed' ? 'ready' : scene.status === 'failed' ? 'failed' : 'generating',
+          lead: scene.status === 'indeterminate' ? 'Checking whether it finished' : scene.status === 'queued' ? 'Queued' : undefined,
+          failedMeta: scene.creditsRefunded ? `${formatUsageDollars(scene.creditsCharged)} returned` : 'Refund being checked',
+          url: scene.outputUrl,
+          filename: `sound-scene-${scene.id.slice(0, 8)}.mp3`,
+          format: 'MP3',
+        }))} />}
+    </StagePanel>
+    <StagePanel value="templates">
+      <p className="type-body-sm mb-4 text-stage-muted">Listen to a scene and see the prompt behind it.</p>
+      <StageGrid label="Inspirations">{soundCards(audioInspirations)}</StageGrid>
+    </StagePanel>
+  </Tabs>)
+  return <>
+    <StudioShell responsive panelLabel="Sound scene creation controls" stageLabel="Sound scene media panel" panel={panel} stage={stage} />
+    <MediaDetailDialog appearance="new-direction" open={Boolean(openItem)} item={openItem} items={previewItems} onRecreate={onRecreate ? item => onRecreate(item.id) : undefined} onOpenChange={open => { if (!open) setOpenSceneId(null) }} onOpenItem={item => setOpenSceneId(item.id)} onUpdate={updateMetadata} onDelete={async item => { await deleteGeneration(item.id) }} onCreate={createFromItem} />
+    <AudioTemplatePreview template={selectedInspiration} onClose={() => setSelectedInspiration(null)} onUse={item => useInspiration(soundSceneVariation(item))} />
+  </>
 }

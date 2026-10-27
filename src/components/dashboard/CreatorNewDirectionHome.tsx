@@ -7,7 +7,7 @@ import { HeroPrompt, HomeHero, type HeroType } from '@/components/home/hero-prom
 import { SectionHeader } from '@/components/home/section-header'
 import { UseCaseCard } from '@/components/home/use-case-card'
 import { GallerySkeleton, StreamedGallery } from '@/components/creation/streamed-gallery'
-import type { InspirationVariation } from '@/components/dashboard/InspirationVariationSheet'
+import type { InspirationVariation } from '@/components/dashboard/inspiration-variation'
 import { HomeRecipeDialog, variationFor } from '@/components/home/home-recipe-dialog'
 import { saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import { VIDEO_STUDIO_TEMPLATES } from '@/lib/dashboard/video-studio-templates'

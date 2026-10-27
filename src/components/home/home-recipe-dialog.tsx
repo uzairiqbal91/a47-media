@@ -2,7 +2,7 @@
 
 /**
  * Home (New Direction) · the recipe behind a use-case card. ENG-1064.
- * Replaces InspirationVariationSheet on the New Direction Home. The Live Home keeps the sheet.
+ * Replaced InspirationVariationSheet (removed in ENG-1716) on the Home.
  * Read-only recipe: the prompt (copy, See more), settings as chips, then Use this recipe, which fills
  * the studio exactly as the sheet's Create did. People edit in the studio, not here.
  * Image cards also offer Animate in Video (the sheet's Output → Video).
@@ -11,7 +11,7 @@
 import { Clapperboard, Sparkles } from 'lucide-react'
 import { RecipeDialog } from '@/components/creation/recipe-dialog'
 import type { RecipeSetting } from '@/components/creation/recipe-panel'
-import type { InspirationVariation } from '@/components/dashboard/InspirationVariationSheet'
+import type { InspirationVariation } from '@/components/dashboard/inspiration-variation'
 import { AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
 import type { InspirationItem } from '@/lib/dashboard/inspiration-catalog'
 import { aspectRatioLabel } from '@/lib/media/aspect-ratio-label'

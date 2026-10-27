@@ -4,6 +4,8 @@ import { AudioLines, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { AudioSceneReferenceOption } from '@/lib/ai/audio-scene-references'
 import { AUDIO_SCENE_MAX_REFERENCE_BYTES, type AudioSceneReferenceSelection } from '@/lib/ai/audio-scene-model'
+import { Button } from '@/components/ui/button'
+import { PlainButton } from '@/components/ui/plain-button'
 import { AudioClipSelector, releaseAudioPreview } from './AudioClipSelector'
 
 const SEARCH_DEBOUNCE_MS = 250
@@ -92,9 +94,9 @@ export function AudioReferencePicker({ query, onSelect, onClose }: Props) {
   return <section aria-label="Audio references" className="space-y-4 rounded-xl border border-border bg-card p-4 shadow-lg">
     <div className="flex items-center gap-2">
       <input aria-label="Search audio references" value={search} maxLength={100} onChange={event => setSearch(event.target.value)} placeholder="Search voices and audio" className="min-w-0 flex-1 rounded-lg border border-border bg-background p-2 text-sm" />
-      <button type="button" aria-label="Close audio references" title="Close references" onClick={onClose} className="inline-flex size-9 shrink-0 items-center justify-center rounded-lg border border-border text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">
+      <Button type="button" kind="icon-ghost" aria-label="Close audio references" title="Close references" onClick={onClose} className="size-9 border border-border text-muted-foreground [&_svg]:size-4">
         <X className="size-4" aria-hidden="true" />
-      </button>
+      </Button>
     </div>
     {loading && <p role="status" className="text-sm">Loading references…</p>}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
@@ -105,8 +107,8 @@ export function AudioReferencePicker({ query, onSelect, onClose }: Props) {
         return options.length > 0 && <section key={group} aria-label={group}>
           <h3 className="mb-1 text-xs font-semibold text-muted-foreground">{group}</h3>
           {options.map(option => <div key={option.referenceKey} className="flex items-center justify-between gap-3 rounded-lg px-1 py-1 text-sm transition-colors hover:bg-muted/60">
-            <button type="button" aria-label={`Use ${option.label}`} className="min-w-0 flex-1 truncate rounded-md px-2 py-1.5 text-left transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => select(option)}>{option.label}</button>
-            <button type="button" aria-label={`Preview ${option.label}`} className="rounded-md border border-border px-2 py-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => setPreview(option)}>Preview</button>
+            <PlainButton aria-label={`Use ${option.label}`} className="min-w-0 flex-1 truncate rounded-md px-2 py-1.5 text-left transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => select(option)}>{option.label}</PlainButton>
+            <Button type="button" kind="secondary" aria-label={`Preview ${option.label}`} className="h-auto px-2 py-1.5 text-muted-foreground" onClick={() => setPreview(option)}>Preview</Button>
           </div>)}
         </section>
       })}
@@ -135,7 +137,7 @@ export function AudioReferencePicker({ query, onSelect, onClose }: Props) {
           <span>16-bit PCM</span>
         </div>}
         <label className="flex gap-2"><input type="checkbox" checked={consent} onChange={event => setConsent(event.target.checked)} />I have permission to use this audio and any voices in it.</label>
-        <button type="button" disabled={!file || !consent || uploading} onClick={() => void upload()} className="rounded-lg bg-primary px-3 py-2 text-primary-foreground disabled:opacity-50">{uploading ? 'Uploading…' : 'Upload reference'}</button>
+        <Button type="button" kind="primary" disabled={!file || !consent || uploading} onClick={() => void upload()} className="h-auto px-3 py-2">{uploading ? 'Uploading…' : 'Upload reference'}</Button>
       </div>
     </details>
   </section>

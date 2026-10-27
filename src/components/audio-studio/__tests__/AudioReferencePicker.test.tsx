@@ -25,7 +25,7 @@ describe('AudioReferencePicker', () => {
 
     const useButton = await screen.findByRole('button', { name: 'Use Alice' })
     expect(useButton).toHaveClass('hover:bg-accent')
-    expect(screen.getByRole('button', { name: 'Preview Alice' })).toHaveClass('hover:bg-accent')
+    expect(screen.getByRole('button', { name: 'Preview Alice' })).toHaveClass('hover-fine:bg-muted')
   })
   it('aborts stale searches and reports empty and error states', async () => {
     const fetcher = vi.fn().mockResolvedValueOnce({ ok: true, json: async () => ({ references: [] }) }).mockResolvedValueOnce({ ok: false })
