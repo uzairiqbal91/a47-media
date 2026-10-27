@@ -131,6 +131,13 @@ export function portraitAccountCandidates(accountCount: number): number[] {
   return candidates.length > 0 ? candidates : [0]
 }
 
+/** Every position with a portrait key pair: where a portrait whose position is unknown may sit. */
+export function portraitAccountsWithKeys(): number[] {
+  const lists = portraitLists()
+  if (!lists) return portraitCredentialsForAccount(0) ? [0] : []
+  return lists.accessKeys.flatMap((accessKey, index) => (accessKey && lists.secretKeys[index] ? [index] : []))
+}
+
 /**
  * Calendar day (YYYY-MM-DD) this position's temporary stop ends, or null when it has no end date.
  * The capacity page prints this day. The limit itself changes at the stored instant
