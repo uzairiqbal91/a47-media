@@ -1,0 +1,171 @@
+{
+  "note": "Status families for the rows no source decides (ENG-1590). Fish confirms by family, not row by row (Decision inbox, 25 Oct). The script gives every TBC row the status of the first family that matches it. Until `confirmed` holds a date, the sheet shows each one as `<status> (proposed)`. Match fields are regular expressions on the row's columns; `paths` is an exact list of file paths.",
+  "confirmed": "2026-10-26",
+  "families": [
+    {
+      "id": "screen-figma-only",
+      "label": "Screens drawn in Figma, not built",
+      "status": "Experimental",
+      "match": {
+        "type": "screen",
+        "item": "\\(Figma only\\)"
+      },
+      "reason": "EX1 Explore stays off until its page exists (23 Oct); X1 and X3 are error states with no route of their own."
+    },
+    {
+      "id": "screen-mc-preview",
+      "label": "Mission Control sample-client preview",
+      "status": "Experimental",
+      "match": {
+        "type": "screen",
+        "path": "^src/app/mission-control/preview/"
+      },
+      "reason": "Staff-only walkthrough on a made-up client, still in the old DashboardNav shell; ENG-1486 did not restyle it."
+    },
+    {
+      "id": "screen-power-studio-workbench",
+      "label": "Power Studio workbench pages",
+      "status": "Experimental",
+      "match": {
+        "type": "screen",
+        "item": "^/dashboard/power-studio/(local|extend)$"
+      },
+      "reason": "`/local` is the workbench without saving; `/extend` is Ken's Path B entry with no link to it."
+    },
+    {
+      "id": "screen-live",
+      "label": "Live screens (creator app, Mission Control, site)",
+      "status": "Approved",
+      "match": {
+        "type": "screen"
+      },
+      "reason": "On production in the A47 look, including the OAuth callbacks and staff tools."
+    },
+    {
+      "id": "component-old-look",
+      "label": "Parts only the old look reaches",
+      "status": "Deprecated",
+      "match": {
+        "type": "component",
+        "paths": [
+          "src/components/dashboard/DashboardCreatorHome.tsx",
+          "src/components/dashboard/InspirationGallery.tsx",
+          "src/components/dashboard/InspirationPlaceholder.tsx",
+          "src/components/dashboard/DashboardNav.tsx",
+          "src/components/dashboard/NavSheetContent.tsx",
+          "src/components/settings/SettingsDialog.tsx",
+          "src/components/settings/SettingsForm.tsx"
+        ]
+      },
+      "reason": "Production runs CREATOR_NEW_DIRECTION_ENABLED (theme-a47 on <html>, checked 26 Oct), so the `else` branches never render. DashboardNav and NavSheetContent also frame the MC preview; they go when it moves to AppShell."
+    },
+    {
+      "id": "component-mc-preview",
+      "label": "Mission Control sample-client preview parts",
+      "status": "Experimental",
+      "match": {
+        "type": "component",
+        "path": "^src/components/mission-control/preview/"
+      },
+      "reason": "Follow the preview screens."
+    },
+    {
+      "id": "component-unreached",
+      "label": "Parts no page reaches",
+      "status": "Deprecated",
+      "match": {
+        "type": "component",
+        "scope": "^unreached$"
+      },
+      "reason": "No page or layout imports them (four old post modals, feed/*, clients/* lens editor, ui/card, ui/scroll-area, ui/slider…). Delete candidates."
+    },
+    {
+      "id": "component-live",
+      "label": "Live parts (ui/ bricks and product parts)",
+      "status": "Approved",
+      "match": {
+        "type": "component"
+      },
+      "reason": "Reached by a live route. Approved means in use, not finished: Phase 3 still folds the duplicate families."
+    },
+    {
+      "id": "variant-button-variant-axis",
+      "label": "Button's old `variant` axis",
+      "status": "Deprecated",
+      "replaces": "→ buttonKindVariants · kind",
+      "match": {
+        "type": "variant",
+        "item": "^buttonVariants · variant"
+      },
+      "reason": "C-calls 22 Oct: use `kind` with the Figma names; no new `variant` uses (PR #1949)."
+    },
+    {
+      "id": "variant-figma-unsettled",
+      "label": "Figma sets not settled yet",
+      "status": "Experimental",
+      "match": {
+        "type": "variant",
+        "item": "^Figma (Mock images|Text field|Frame) "
+      },
+      "reason": "Mock images are stand-ins; Text field states are being redrawn to match code (inbox, 25 Oct); the four sets named only `Frame` need a name or a fold."
+    },
+    {
+      "id": "variant-current",
+      "label": "Code axes and Figma library sets",
+      "status": "Approved",
+      "match": {
+        "type": "variant"
+      },
+      "reason": "The `kind` axes (Button, Input, Select, Tabs, Dialog), Badge and Sheet, and the A47 New Direction component sets."
+    },
+    {
+      "id": "token-unused-handwritten",
+      "label": "Hand-written tokens nothing reads",
+      "status": "Deprecated",
+      "match": {
+        "type": "token",
+        "item": "^--(input-background|switch-background|stage-texture|hero-halftone)$"
+      },
+      "reason": "0 uses and not read by Tailwind. Delete with the next token PR."
+    },
+    {
+      "id": "token-newsroom-font",
+      "label": "Newsroom serif (Newsreader)",
+      "status": "Deprecated",
+      "replaces": "→ --font-heading (Fraunces)",
+      "match": {
+        "type": "token",
+        "item": "^--font-newsreader$"
+      },
+      "reason": "Tailwind `font-display` and bare h1–h6 outside .theme-creator still set Newsreader on live parts (onboarding, style-set wizard, Sound scene, Music, social callbacks, notifications, MC spend). A47 headings are Fraunces; move those to `font-heading`."
+    },
+    {
+      "id": "token-mcp-gallery",
+      "label": "MCP gallery widget tokens",
+      "status": "Experimental",
+      "match": {
+        "type": "token",
+        "path": "^src/lib/mcp/gallery/"
+      },
+      "reason": "The gallery views shown inside other AI apps. D10 names no scope for them and MCP generate is still to come."
+    },
+    {
+      "id": "token-current",
+      "label": "Token source, shell and site tokens",
+      "status": "Approved",
+      "match": {
+        "type": "token"
+      },
+      "reason": "Generated from tokens/a47.tokens.json (change values there only), shell sizes, Sonner's --normal-*, and the Site files (landing, MC demo, pricing). Zero-use generated tokens stay: the JSON decides them."
+    },
+    {
+      "id": "figma-files",
+      "label": "Figma library and its consumers",
+      "status": "Approved",
+      "match": {
+        "type": "Figma file"
+      },
+      "reason": "A47 New Direction is the library; Landing hi-fi and the MC preview file use it."
+    }
+  ]
+}
