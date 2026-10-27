@@ -879,8 +879,66 @@
   --normal-text: hsl(var(--foreground));
   --normal-border: hsl(var(--border));
   --border-radius: var(--radius);
+  --width: 480px; /* Figma Toast 88:1132 */
   font-family: var(--font-inter), system-ui, sans-serif;
 }
+
+/* ENG-1714 · the Figma Toast (Feedback & overlays 88:1128 › Toast 88:1132): a white card with no
+   outline and a soft shadow, a 24px status icon in accent/brand, title in label/md, the line in
+   body/sm muted, an outlined 44-high action (Button kind "secondary") and a 40 ghost close. Written
+   as CSS, not classNames, because sonner's own `[data-sonner-toast] [data-button]` rules outrank a
+   single utility class. Status colours: success = accent/brand, error = status/destructive,
+   warning = D7 amber; no filled rich-colour backgrounds. */
+.theme-a47 .theme-creator [data-sonner-toast] {
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 0;
+  border-radius: var(--radius);
+  box-shadow: 0 12px 32px -8px hsl(var(--foreground) / 0.18), 0 2px 6px hsl(var(--foreground) / 0.08);
+}
+.theme-a47 .theme-creator [data-sonner-toast] [data-icon] {
+  width: 24px;
+  height: 24px;
+  margin: 0;
+  color: hsl(var(--primary));
+}
+.theme-a47 .theme-creator [data-sonner-toast] [data-icon] svg { width: 24px; height: 24px; }
+.theme-a47 .theme-creator [data-sonner-toast][data-type='error'] [data-icon] { color: hsl(var(--destructive)); }
+.theme-a47 .theme-creator [data-sonner-toast][data-type='warning'] [data-icon] { color: hsl(var(--warning, 38 92% 40%)); }
+.theme-a47 .theme-creator [data-sonner-toast] [data-content] { gap: 0; }
+.theme-a47 .theme-creator [data-sonner-toast] [data-title] {
+  font-weight: 500; font-size: 0.875rem; line-height: 1.25rem; color: hsl(var(--foreground));
+}
+.theme-a47 .theme-creator [data-sonner-toast] [data-description] {
+  font-weight: 400; font-size: 0.875rem; line-height: 1.25rem; color: hsl(var(--muted-foreground));
+}
+.theme-a47 .theme-creator [data-sonner-toast] [data-button] {
+  height: 44px;
+  margin-left: 12px;
+  padding: 0 16px;
+  border-radius: var(--radius-control);
+  border: 1px solid hsl(var(--input));
+  background: hsl(var(--card));
+  color: hsl(var(--foreground));
+  font-weight: 500; font-size: 0.875rem; line-height: 1.25rem;
+}
+.theme-a47 .theme-creator [data-sonner-toast] [data-button]:hover { background: hsl(var(--muted)); }
+.theme-a47 .theme-creator [data-sonner-toast] [data-close-button] {
+  /* sonner injects its stylesheet at runtime, after ours; its 20px square and absolute offset have to be beaten here. */
+  position: static !important;
+  width: 40px !important; height: 40px !important;
+  left: auto !important; top: auto !important;
+  margin-left: 4px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: hsl(var(--foreground));
+  transform: none !important;
+  order: 10;
+}
+.theme-a47 .theme-creator [data-sonner-toast] [data-close-button]:hover { background: hsl(var(--muted)); }
+.theme-a47 .theme-creator [data-sonner-toast] [data-close-button] svg { width: 18px; height: 18px; }
 
 /* Power Studio · template wall: on hover / focus, a rust glow on the tile's edge (Fish, 6 Oct: glow only, no trail). */
 .ugc-tile { transition: box-shadow 0.25s ease-out; }

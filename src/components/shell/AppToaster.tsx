@@ -1,3 +1,4 @@
+import type React from 'react'
 import { Toaster } from 'sonner'
 
 /**
@@ -14,14 +15,17 @@ import { Toaster } from 'sonner'
  *    `--toaster-offset-bottom` at the real breakpoint instead.
  *
  * A shell without a bottom bar does not need this and should keep its own plain `<Toaster>`.
+ *
+ * Look: the Figma Toast (88:1132), styled in globals.css under `.theme-a47 .theme-creator
+ * [data-sonner-toast]` (ENG-1714). No `richColors`: status shows in the icon, not a filled background.
  */
 export function AppToaster() {
   return (
     <Toaster
       position="bottom-right"
-      richColors
       closeButton
-      style={{ zIndex: 60 }}
+      // `--width`: sonner sets its own inline, so the Figma width (480, Toast 88:1132) has to be inline too.
+      style={{ zIndex: 60, '--width': '480px' } as React.CSSProperties}
       offset={{ bottom: 'var(--toaster-offset-bottom)' }}
       mobileOffset={{ bottom: 'var(--toaster-offset-bottom)' }}
     />
