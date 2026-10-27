@@ -9,7 +9,14 @@ vi.mock('@/lib/content/carousel-satori-compositor', async (importActual) => {
   return { ...actual, composeSatoriCarouselSlide: (...args: unknown[]) => composeMock(...args) }
 })
 
-import { composeHtmlFallbackSlide } from '@/lib/content/render-html-carousel'
+// ENG-1733 — the rescue's one headline rewrite; every other copy-fit helper stays real.
+const rewriteMock = vi.fn()
+vi.mock('@/lib/content/carousel-copy-fit', async (importActual) => {
+  const actual = await importActual<typeof import('@/lib/content/carousel-copy-fit')>()
+  return { ...actual, rewriteCarouselCopyRemembering: (...args: unknown[]) => rewriteMock(...args) }
+})
+
+import { composeHtmlFallbackSlide, coverHeadlineInEmptyPanel } from '@/lib/content/render-html-carousel'
 import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
 
 function context(): { input: CarouselRenderInput } {
@@ -284,5 +291,113 @@ describe('composeHtmlFallbackSlide — a cover headline is never cut with "…" 
     expect(call.fitFloorPx).toBeUndefined()
     expect(result.copyFitFallback).toBeUndefined()
     expect((await drawnHeadline()).truncated).toBe(false)
+  })
+})
+
+describe('composeHtmlFallbackSlide — the template cover fills its panel and is rewritten, not cut (ENG-1733)', () => {
+  const HEADLINE = 'Late-October UAE forecasts paired morning fog risk with gradual cooling'
+  // "Design 6 Visual Feature" (staging, 27 Oct): picture on top, solid blue panel below, the headline
+  // on the picture's lower edge, the standfirst in the panel.
+  const PANEL = { x: 0, y: 0.536, width: 1, height: 0.464 }
+  const headlineOnPhoto = { box: { x: 0.058, y: 0.366, width: 0.74, height: 0.196 }, align: 'left', maxLines: 3, maxWords: 8, minLines: 1, minWords: 3, overflow: 'fit', presence: 'required', targetLines: 2, verticalAlign: 'bottom' }
+  const panelSet = (headlineSlot: Record<string, unknown>, panel: Record<string, unknown> | null = { type: 'solid_panel', box: PANEL, color: '#2669cd', opacity: 1, source: 'pixel_measurement', confidence: 0.83 }) => ({
+    ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+    referenceKind: 'multi_seed_set',
+    referenceCount: 1,
+    referenceSequence: [{
+      position: 1,
+      slideClass: 'cover',
+      archetypeId: 'cover',
+      layout: {
+        source: 'reconciled_component_analysis',
+        confidence: 0.95,
+        mediaBox: { x: 0, y: 0, width: 1, height: 0.536 },
+        logoSlot: { box: { x: 0.05, y: 0.05, width: 0.12, height: 0.08 }, confidence: 0.95 },
+        headlineSlot,
+        bodySlot: { box: { x: 0.058, y: 0.586, width: 0.575, height: 0.264 }, align: 'left', maxLines: 4, maxWords: 24, minLines: 0, minWords: 0, overflow: 'hide_optional', presence: 'optional', targetLines: 3, verticalAlign: 'top' },
+        ...(panel ? { backgroundTreatment: panel } : {}),
+        warnings: [],
+        overlayTreatments: [],
+      },
+    }],
+  })
+  async function photoCover(body = ''): Promise<CarouselRenderSlide> {
+    const sharp = (await import('sharp')).default
+    const photo = await sharp({ create: { width: 1080, height: 1350, channels: 3, background: '#2b4a6f' } }).png().toBuffer()
+    return {
+      position: 1, kind: 'cover', headline: HEADLINE, body, highlightPhrase: 'morning fog risk',
+      resolvedImageUrl: `data:image/png;base64,${photo.toString('base64')}`,
+      asset: { assetType: 'real_photo', reasonCode: 'web_search_relevant_image' },
+    } as unknown as CarouselRenderSlide
+  }
+  const ctx = (profile: unknown) => {
+    const base = context()
+    const siblings = [{ position: 1, kind: 'cover', headline: HEADLINE, body: '' }, { position: 2, kind: 'content', headline: 'Fog lifts by mid-morning', body: '' }]
+    return { input: { ...base.input, styleProfile: profile, slides: siblings }, articleTitle: 'UAE weather', articleSummary: 'Fog and cooling.', brandVoiceBrief: null } as never
+  }
+  async function drawn() {
+    const { layoutSatoriSlideText } = await import('@/lib/content/carousel-satori-compositor')
+    const call = composeMock.mock.calls[0][0]
+    const laidOut = await layoutSatoriSlideText(call)
+    return { call, truncated: laidOut.metrics.headline?.truncated, text: laidOut.items.map((item) => item.text).join(' ') }
+  }
+
+  it('moves a cover headline with no standfirst into the style\'s empty panel; the profile itself is untouched', () => {
+    const profile = panelSet(headlineOnPhoto) as never
+    const moved = coverHeadlineInEmptyPanel(profile, { position: 1, kind: 'cover', body: '' })
+    const slot = moved?.referenceSequence[0].layout?.headlineSlot
+    expect(slot?.box.y).toBeGreaterThanOrEqual(PANEL.y)
+    expect((slot?.box.y ?? 0) + (slot?.box.height ?? 0)).toBeLessThanOrEqual(PANEL.y + PANEL.height)
+    expect(slot?.maxWords).toBeGreaterThanOrEqual(16)
+    expect((profile as { referenceSequence: Array<{ layout: { headlineSlot: { box: { y: number } } } }> }).referenceSequence[0].layout.headlineSlot.box.y).toBe(0.366)
+    // A standfirst fills the panel, as the style draws it: the headline stays on the picture.
+    expect(coverHeadlineInEmptyPanel(profile, { position: 1, kind: 'cover', body: 'Fog is likely on several mornings.' })).toBeNull()
+    // No panel, or a headline already inside it: nothing to move.
+    expect(coverHeadlineInEmptyPanel(panelSet(headlineOnPhoto, null) as never, { position: 1, kind: 'cover', body: '' })).toBeNull()
+    expect(coverHeadlineInEmptyPanel(panelSet({ ...headlineOnPhoto, box: { ...headlineOnPhoto.box, y: 0.6 } }) as never, { position: 1, kind: 'cover', body: '' })).toBeNull()
+  })
+
+  it('draws the whole headline in the panel, with no cut and no rewrite', async () => {
+    composeMock.mockReset()
+    rewriteMock.mockReset()
+    composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+    const result = await composeHtmlFallbackSlide({ context: ctx(panelSet(headlineOnPhoto)), slide: await photoCover(), deadlineAt: Date.now() + 120_000 })
+    const { call, truncated, text } = await drawn()
+    expect(call.headlineSlot.box.y).toBeGreaterThanOrEqual(PANEL.y)
+    expect(truncated).toBe(false)
+    expect(text.split(/\s+/)).toEqual(HEADLINE.toUpperCase().split(/\s+/))
+    expect(result.copyFitFallback).toBeUndefined()
+    expect(rewriteMock).not.toHaveBeenCalled()
+  })
+
+  it('rewrites a headline that does not fit, before any cut, when the render has time', async () => {
+    composeMock.mockReset()
+    rewriteMock.mockReset()
+    composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+    rewriteMock.mockResolvedValue({ headline: 'Morning fog returns as UAE cools', body: '', highlightPhrase: 'Morning fog' })
+    // A standfirst keeps the headline on the picture, in its small box.
+    const result = await composeHtmlFallbackSlide({ context: ctx(panelSet(headlineOnPhoto)), slide: await photoCover('Fog is likely on several mornings.'), deadlineAt: Date.now() + 120_000 })
+    expect(rewriteMock).toHaveBeenCalledTimes(1)
+    // Review — measured against the OTHER slides only: a trim of its own headline overlaps itself.
+    const siblings = (rewriteMock.mock.calls[0][1] as { siblingSlides: Array<{ position: number }> }).siblingSlides
+    expect(siblings.map((other) => other.position)).not.toContain(1)
+    expect(result.copyFitFallback?.headline).toBe('rewritten')
+    const { truncated, text } = await drawn()
+    expect(truncated).toBe(false)
+    expect(text).toContain('MORNING FOG RETURNS AS UAE COOLS')
+  })
+
+  it('cuts at a word, as before, when the rewrite is refused or the render is short of time', async () => {
+    for (const deadlineAt of [Date.now() + 120_000, Date.now() + 10_000]) {
+      composeMock.mockReset()
+      rewriteMock.mockReset()
+      composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+      rewriteMock.mockResolvedValue(null)
+      const result = await composeHtmlFallbackSlide({ context: ctx(panelSet(headlineOnPhoto)), slide: await photoCover('Fog is likely on several mornings.'), deadlineAt })
+      expect(rewriteMock).toHaveBeenCalledTimes(deadlineAt - Date.now() > 60_000 ? 1 : 0)
+      expect(result.copyFitFallback?.headline).toBe('shortened')
+      const { truncated } = await drawn()
+      expect(truncated).toBe(false)
+    }
   })
 })

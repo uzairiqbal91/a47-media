@@ -3520,9 +3520,10 @@ export interface HtmlFallbackSlideResult {
  * `renderHtmlCarouselForRun`'s per-slide loop runs up to two `rewriteCarouselCopyToFit` LLM passes
  * to fit copy. This does not: the slide's per-image-model budget is already spent by the refusal,
  * and two more model calls per rescued slide would blow the 300s render ceiling. It lays out once
- * and composes. ENG-1731 — when the words overflow the template's box, the loop's no-model ENG-866
- * fallback (`fitCarouselCopyWithFallback`: smaller type, then the slide's own words cut at a word
- * boundary) fits them first, so the compositor never cuts them with "…".
+ * and composes. ENG-1731 — when the words overflow the template's box, the loop's ENG-866 fallback
+ * (`fitCarouselCopyWithFallback`: smaller type, then the slide's own words cut at a word boundary)
+ * fits them first, so the compositor never cuts them with "…". ENG-1733 — before that cut, ONE rewrite
+ * of the headline when the render still has the loop's margin (`RENDER_REWRITE_MIN_REMAINING_MS`).
  *
  * ── Touches no rows, mutates no shared state ──
  * The AI renderer runs `CAROUSEL_AI_PAINT_CONCURRENCY` workers over ONE shared
@@ -3544,11 +3545,13 @@ export async function composeHtmlFallbackSlide(params: {
   // Clone: normalizeCarouselCopyForSlots mutates, and this slide is shared across concurrent workers.
   const slide: CarouselRenderSlide = { ...params.slide }
   const theme = context.input.theme
+  // ENG-1733 — a cover with no standfirst puts its headline in the style's empty colour panel.
+  const styleProfile = coverHeadlineInEmptyPanel(context.input.styleProfile, slide) ?? context.input.styleProfile
   // ENG-890 review, finding 8 — the same stored meaning policy as the deck pass. Review round 3,
   // finding 4 — this compose DRAWS the type in the real box, like the main loop, so the painted
   // allowances never apply here; the policy's other fields are kept.
   const meaning = context.copyMeaning ? { ...context.copyMeaning, painted: false } : undefined
-  const copySlots = resolveCarouselCopySlots(context.input.styleProfile, slide, {
+  const copySlots = resolveCarouselCopySlots(styleProfile, slide, {
     hasBrandMark: Boolean(theme.brandMarkUrl?.trim()),
     logoPlacement: theme.logoPlacement,
     copySample: `${slide.headline} ${slide.body ?? ''}`,
@@ -3556,7 +3559,7 @@ export async function composeHtmlFallbackSlide(params: {
     ...(meaning ? { meaning } : {}),
   })
   const slideTheme = resolveArchetypeRenderTheme(theme, copySlots.archetype)
-  const normalized = normalizeCarouselCopyForSlots(slide, context.input.styleProfile, meaning)
+  const normalized = normalizeCarouselCopyForSlots(slide, styleProfile, meaning)
   if (normalized.changed) {
     slide.headline = normalized.headline
     slide.body = normalized.body
@@ -3575,7 +3578,7 @@ export async function composeHtmlFallbackSlide(params: {
     }
   }
 
-  const referenceLayout = resolveCarouselReferenceEntry(context.input.styleProfile, slide)?.layout
+  const referenceLayout = resolveCarouselReferenceEntry(styleProfile, slide)?.layout
   // ENG-1132 — a slide drawn with NO picture on a style whose layout keeps room for one (a refused or
   // fake-photo paint) used that layout's small text boxes around an empty picture area: 7 Oct, a taxi
   // slide came out as a few small lines on a bare page. The words take the page instead, in the
@@ -3585,7 +3588,7 @@ export async function composeHtmlFallbackSlide(params: {
   // reference alone drew the archetype's small boxes at the foot of an empty page. The same rule the
   // photo pool uses to decide which slides take a picture.
   let composeParams: ComposeSatoriSlideParams
-  if (!background && referenceSlideHasPictureBox(context.input.styleProfile, slide)) {
+  if (!background && referenceSlideHasPictureBox(styleProfile, slide)) {
     const page = textOnlyPageSlots(copySlots.headline, copySlots.body, context.input.height)
     composeParams = {
       // No eyebrow: with no eyebrow slot the compositor sets it a fixed step above the headline BOX,
@@ -3635,7 +3638,48 @@ export async function composeHtmlFallbackSlide(params: {
   // the slide's own words cut at a word boundary (the operator's own words are only set smaller).
   // Nothing fits → today's compose, as the loop does.
   const storedSlide = context.carouselCopy?.slides?.[slide.position - 1]
+  // ENG-1733 — ONE rewrite before any cut, as the loop's cover rule does, held to the same checks: a
+  // shorter headline, still over the slot's floor, that stands alone as a cover. Only with the render's
+  // deadline known and the loop's margin before it; otherwise the cut, as before.
+  const deadlineAt = params.deadlineAt
+  const rewriteHeadline = deadlineAt !== undefined && Date.now() + RENDER_REWRITE_MIN_REMAINING_MS <= deadlineAt
+    ? async (
+      copy: CarouselFallbackCopy,
+      metrics: { headline: { lines: number; truncated: boolean } | null; body: { lines: number; truncated: boolean } | null },
+    ) => {
+      const current = { ...slide, ...copy }
+      const rewritten = await rewriteCarouselCopyRemembering({ previousRefusal: null }, {
+        slide: current,
+        metric: { headlineLines: metrics.headline?.lines ?? 0, bodyLines: metrics.body?.lines ?? 0, fitScale: 1, headlineOverflow: true },
+        profile: styleProfile,
+        articleTitle: context.articleTitle,
+        articleSummary: context.articleSummary,
+        reasons: ['headline_overfilled'],
+        // The OTHER slides, as the loop passes them: a rewrite is refused for overlapping a sibling, and
+        // a trim of this slide's own headline would overlap itself (review).
+        siblingSlides: context.input.slides
+          .filter((other) => other.position !== slide.position)
+          .map((other) => ({ position: other.position, kind: other.kind, headline: other.headline, body: other.body })),
+        ...(meaning ? { meaning } : {}),
+        brandVoiceBrief: context.brandVoiceBrief,
+        layered: true,
+      })
+      if (!rewritten) return null
+      const standsAlone = carouselWordCount(rewritten.headline) < carouselWordCount(copy.headline)
+        && carouselWordCount(rewritten.headline) >= copySlots.headline.minWords
+        && !evaluateCarouselCopyContract(
+          { ...current, headline: rewritten.headline },
+          styleProfile,
+          context.input.slides.filter((other) => other.position !== slide.position).map((other) => other.headline),
+          meaning,
+        ).reasons.some(isCoverMeaningReason)
+      // Drawn, and recorded as the slide's `drawn_copy`; `carousel_copy` keeps the writer's words, as for
+      // ENG-1731's cuts (an AI-reference deck's Canva copy is read from the painted slides, not from it).
+      return standsAlone ? { headline: rewritten.headline, highlightPhrase: rewritten.highlightPhrase } : null
+    }
+    : undefined
   const fit = await fitFallbackSlideCopy({
+    rewriteHeadline,
     params: composeParams,
     // The loop's rule: an exact-copy deck's every field is the operator's, else the fields the deck
     // pass marked as theirs.
@@ -3669,9 +3713,11 @@ export async function composeHtmlFallbackSlide(params: {
 /**
  * ENG-1731 — the rescue compose's copy-fit: null when the slide's words already fit their boxes (or
  * the layout pass itself fails, or the render's deadline is reached, which leaves today's compose to
- * answer), else the copy and floors to draw. Never a model call: the rescue's time is already spent.
+ * answer), else the copy and floors to draw. ENG-1733 — at most ONE model call, `rewriteHeadline`, which
+ * the caller passes only when the render has the loop's margin left.
  *
- * The writer's words: smaller type, then the planned copy, then a cut at a word boundary. Never a lone
+ * The writer's words: smaller type, then (ENG-1733) one rewrite of the headline, then the planned copy,
+ * then a cut at a word boundary. Never a lone
  * highlight phrase (review): with no rewrite before it, "October 31, 2026" would become the cover.
  * The operator's own words (the loop's rule, review round 3, finding 1) are only ever set smaller;
  * when even the readable minimum cannot hold them they are drawn at it and flagged
@@ -3683,6 +3729,11 @@ async function fitFallbackSlideCopy(input: {
   planned: CarouselFallbackCopy[]
   operatorFields: readonly OperatorWordsField[]
   deadlineAt?: number
+  /** ENG-1733 — one rewrite of a writer's headline that does not fit, or null when refused or unfit. */
+  rewriteHeadline?: (
+    copy: CarouselFallbackCopy,
+    metrics: { headline: { lines: number; truncated: boolean } | null; body: { lines: number; truncated: boolean } | null },
+  ) => Promise<Pick<CarouselFallbackCopy, 'headline' | 'highlightPhrase'> | null>
 }): Promise<(CarouselCopyFitFallbackResult & { operatorKeptOverBox: boolean }) | null> {
   const { params } = input
   const layout = async (copy: CarouselFallbackCopy, fitFloorPx: { headline?: number; body?: number }) => {
@@ -3706,12 +3757,43 @@ async function fitFallbackSlideCopy(input: {
     let operatorKeptOverBox = false
 
     const writerOverflow = { headline: overflow.headline && !own('headline'), body: overflow.body && !own('body') }
-    if (writerOverflow.headline || writerOverflow.body) {
+    let writerLeft = writerOverflow
+    // ENG-1733 — a cut headline reads unfinished ("…forecasts paired morning fog"): before any cut, the
+    // writer's own headline set smaller, then ONE rewrite to a complete shorter headline when the
+    // render has time for it (`rewriteHeadline` is absent when it has not).
+    if (writerOverflow.headline && input.rewriteHeadline) {
+      const smaller = await fitCarouselCopyWithFallback({
+        current: copy,
+        planned: [],
+        slots: input.slots,
+        overflow: { headline: true, body: false },
+        layout: (trial, floor) => layout(trial, { ...fitFloorPx, ...floor }),
+        onlySmallerType: true,
+      })
+      if (smaller) {
+        copy = smaller.copy
+        Object.assign(fitFloorPx, smaller.fitFloorPx)
+        Object.assign(fallback, smaller.fallback)
+      } else {
+        const rewritten = await input.rewriteHeadline(copy, metrics).catch(() => null)
+        if (rewritten) {
+          const floor = input.slots.safeArea.slots.headline.budget.minFontSizePx
+          const laid = await layout({ ...copy, ...rewritten }, { ...fitFloorPx, headline: floor })
+          if (laid.headline && !laid.headline.truncated) {
+            copy = { ...copy, ...rewritten }
+            fitFloorPx.headline = floor
+            fallback.headline = 'rewritten'
+          }
+        }
+      }
+      if (fallback.headline) writerLeft = { ...writerOverflow, headline: false }
+    }
+    if (writerLeft.headline || writerLeft.body) {
       const step = await fitCarouselCopyWithFallback({
         current: copy,
         planned: input.planned,
         slots: input.slots,
-        overflow: writerOverflow,
+        overflow: writerLeft,
         layout: (trial, floor) => layout(trial, { ...fitFloorPx, ...floor }),
         excludeFallbacks: ['highlight_phrase'],
       })
@@ -3750,6 +3832,57 @@ async function fitFallbackSlideCopy(input: {
     console.warn('[html-carousel] fallback slide copy-fit skipped:', error instanceof Error ? error.message : error)
     return null
   }
+}
+
+/**
+ * ENG-1733 — the style with this cover's headline moved into its empty colour panel, or null.
+ *
+ * A set like "Design 6 Visual Feature" draws its cover as a picture on top, a solid colour panel
+ * below, the headline on the picture's lower edge and a standfirst in the panel. A rescued cover
+ * whose writer gave no standfirst (staging 27 Oct, `d330479a`) kept the headline in its small box on
+ * the picture and left half the page an empty blue block. With no body to fill it, the panel holds
+ * the headline: the picture stays clear, and the headline gets the panel's room instead of being cut
+ * to fit its small box. Only the style passed to the rescue compose changes; the profile is cloned. PURE.
+ */
+export function coverHeadlineInEmptyPanel(
+  profile: CarouselStyleProfile,
+  slide: Pick<CarouselRenderSlide, 'position' | 'kind' | 'body' | 'styleArchetypeId' | 'styleArchetypeRole'>,
+): CarouselStyleProfile | null {
+  if ((slide.body ?? '').trim()) return null
+  const entry = resolveCarouselReferenceEntry(profile, slide)
+  const layout = entry?.layout
+  const panel = layout?.backgroundTreatment
+  const headline = layout?.headlineSlot
+  if (!entry || entry.slideClass !== 'cover' || !layout || !headline || headline.presence === 'forbidden') return null
+  if (panel?.type !== 'solid_panel' || !panel.box || panel.box.height < 0.25 || panel.box.width < 0.7) return null
+  // Only a headline that sits ABOVE the panel (on the picture, or across its edge) leaves it empty.
+  if (headline.box.y >= panel.box.y) return null
+  // The headline's own side margin, kept on both sides of the panel.
+  const margin = Math.max(0.04, headline.box.x - panel.box.x)
+  const box = {
+    x: panel.box.x + margin,
+    y: panel.box.y + panel.box.height * 0.1,
+    width: panel.box.width - 2 * margin,
+    // The lower part stays free: Instagram's bottom bar and the logo's corner are resolved by the
+    // safe-area contract from this box like any other.
+    height: panel.box.height * 0.7,
+  }
+  const index = profile.referenceSequence.indexOf(entry)
+  if (index < 0) return null
+  const maxLines = Math.max(headline.maxLines, 4)
+  const moved: CarouselTextSlotContract = {
+    ...headline,
+    box,
+    verticalAlign: 'center',
+    maxLines,
+    targetLines: Math.min(Math.max(headline.targetLines, 2), maxLines),
+    // The panel holds a whole headline the small box could not: its word cap is the panel's.
+    maxWords: Math.max(headline.maxWords, 16),
+    overflow: 'fit',
+  }
+  const referenceSequence = [...profile.referenceSequence]
+  referenceSequence[index] = { ...entry, layout: { ...layout, headlineSlot: moved } }
+  return { ...profile, referenceSequence }
 }
 
 /**

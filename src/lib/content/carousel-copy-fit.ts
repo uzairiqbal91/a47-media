@@ -2101,7 +2101,8 @@ function leadingSentencesWithin(text: string, maxWords: number, keepTakeaway = f
  * - `highlight_phrase`: the writer's highlighted phrase — its own pick of the story's key words.
  * - `shortened`: the copy's leading words (headline) or sentences (body) inside the slot's caps.
  */
-export type CarouselCopyFitFallback = 'smaller_type' | 'planned_copy' | 'highlight_phrase' | 'shortened'
+/** ENG-1733 — `rewritten`: the template rescue's one rewrite of a headline that did not fit (never a candidate here). */
+export type CarouselCopyFitFallback = 'smaller_type' | 'planned_copy' | 'highlight_phrase' | 'shortened' | 'rewritten'
 
 export type CarouselFallbackCopy = Pick<CarouselRenderSlide, 'headline' | 'body' | 'highlightPhrase'>
 
