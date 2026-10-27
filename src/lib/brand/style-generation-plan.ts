@@ -292,14 +292,19 @@ export function buildVariationPlan(input: {
   brand: NonNullable<StyleGenerationInputs['brand']>
   layout: ReadingSlide[]
   modelReply?: { mood?: string; name?: string; description?: string }
+  /** ENG-1550 — a trend-library format: its name, and the brand's whole look on its layout. */
+  trend?: { name: string; description: string }
 }): PlannedVariation {
-  const axis = styleAxis(input.letter)
+  const lookLetter: StyleLetter = input.trend ? 'E' : input.letter
+  const axis = styleAxis(lookLetter)
   const lines = guardPreviewCopy(assignPreviewCopy(input.approvedLines, STYLE_PREVIEW_SLIDES), input.approvedLines)
   const mood = acceptLookText(input.modelReply?.mood, input.approvedLines, 80)
-    ?? describeLook(input.letter, input.referenceMood, input.brand.lookInWords).slice(0, 80)
-  const name = acceptLookText(input.modelReply?.name, input.approvedLines, 40) ?? axis.name
-  const description = acceptLookText(input.modelReply?.description, input.approvedLines, 180)
-    ?? describeLook(input.letter, input.referenceMood, input.brand.lookInWords)
+    ?? describeLook(lookLetter, input.referenceMood, input.brand.lookInWords).slice(0, 80)
+  const name = input.trend?.name ?? acceptLookText(input.modelReply?.name, input.approvedLines, 40) ?? axis.name
+  const description = input.trend
+    ? `${input.trend.description} In the brand's own look.`.slice(0, 180)
+    : acceptLookText(input.modelReply?.description, input.approvedLines, 180)
+      ?? describeLook(input.letter, input.referenceMood, input.brand.lookInWords)
   const spec = brandStyleSpecSchema.parse({
     version: 1,
     safeZoneVersion: 1,
@@ -461,6 +466,63 @@ export function slidePaintPrompt(input: {
   ].filter(Boolean).join('\n')
 }
 
+/**
+ * ENG-1545 — turns pinned notes into one change per slide. The words on a slide come from the
+ * approved piece and the logo file is laid by code, so the planner says so instead of changing them.
+ */
+export const REFINE_PLAN_SYSTEM = [
+  'You turn an editor\'s notes on one Instagram carousel style set into a change for each slide.',
+  'Each note is pinned to one slide and a part of it (logo, headline, body, photo, background, other).',
+  'A note changes its own slide. Apply it to other slides only when its words say so ("on every slide", "all slides").',
+  'The words on the slides come from the story and cannot change: refuse a note that rewrites, adds or removes words.',
+  'The logo file is placed by the brand kit after painting: refuse a note that moves, resizes or recolours the logo, and say "The logo\'s place comes from Brand Setup".',
+  'A change is one short instruction for a painter (at most 200 characters), naming only what to change.',
+  'Reply as JSON: {"slides":[{"slide":1,"change":"…" or null}],"whatChanged":"one plain sentence, at most 200 characters, on what the new version changes and anything refused"}.',
+].join('\n')
+
+export function refinePlanUserPrompt(input: {
+  slides: Array<{ label: string; line: string }>
+  notes: Array<{ slide: number; zone: string; text: string }>
+}): string {
+  return [
+    'Slides:',
+    ...input.slides.map((slide, index) => `${index + 1}. ${slide.label}: "${slide.line}"`),
+    'Notes:',
+    ...input.notes.map((note) => `- slide ${note.slide}, ${note.zone}: ${note.text}`),
+  ].join('\n')
+}
+
+/** The planner's reply as one change per slide (null keeps the slide). Throws on an unreadable reply. */
+export function parseRefinePlan(raw: string, slideCount: number): { instructions: Array<string | null>; whatChanged: string } {
+  const reply = JSON.parse(raw) as { slides?: Array<{ slide?: unknown; change?: unknown }>; whatChanged?: unknown }
+  if (!Array.isArray(reply.slides)) throw new Error('the refine plan has no slides')
+  const instructions: Array<string | null> = Array.from({ length: slideCount }, () => null)
+  for (const item of reply.slides) {
+    const index = typeof item.slide === 'number' ? item.slide - 1 : -1
+    if (!Number.isInteger(index) || index < 0 || index >= slideCount) continue
+    const change = typeof item.change === 'string' ? item.change.replace(/\s+/g, ' ').trim().slice(0, 200) : ''
+    instructions[index] = change || null
+  }
+  const whatChanged = typeof reply.whatChanged === 'string' ? reply.whatChanged.replace(/\s+/g, ' ').trim().slice(0, 200) : ''
+  return { instructions, whatChanged: whatChanged || 'Changed what the notes asked.' }
+}
+
+/** ENG-1545 — edit one painted slide: the earlier version is the picture, the change is all that moves. */
+export function refineSlidePrompt(input: {
+  change: string
+  plannedLine: string
+  logoBox: CarouselNormalizedBox
+}): string {
+  const size = carouselPaintSize()
+  return [
+    `Edit the slide you are shown, ${size.width} by ${size.height} pixels. Return the whole slide.`,
+    `Change only this: ${input.change}`,
+    'Keep everything else exactly as it is: layout, colours, type, photo, margins and every word.',
+    `The only words on the slide are: "${input.plannedLine}". Keep them exactly. Add no other words.`,
+    `The blurred rectangle at ${boxPixels(input.logoBox)} is where the brand logo goes after you paint. Leave it empty and calm: no text, no box, no frame.`,
+  ].join('\n')
+}
+
 /** A slide already stored from an earlier attempt: skip it so a re-run does not pay the vendor twice. */
 export function slideAlreadyPainted(slide: { ready: boolean; assetId?: string | null }): boolean {
   return slide.ready === true && Boolean(slide.assetId)
@@ -491,6 +553,11 @@ export function wordCheckRepaintHint(check: Pick<StyleWordCheckResult, 'unplanne
   ].filter(Boolean)
   const what = faults.length > 0 ? faults.join(', ') : 'got the words wrong'
   return `The last paint ${what}. Paint the planned line exactly once, spelled exactly. Invent no words.`
+}
+
+/** ENG-1545 — the one repaint of an edited slide whose words still reach into the logo rectangle. */
+export function logoAreaRepaintHint(logoBox: CarouselNormalizedBox): string {
+  return `The last paint put words inside ${boxPixels(logoBox)}, where the logo goes. Move every word fully out of that rectangle, with a clear gap, and keep it empty. Change nothing else.`
 }
 
 /** Keep the redraw when it is a pass, or when it was read and names fewer faults. */

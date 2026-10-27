@@ -12,6 +12,8 @@ Story Studio, Reels/Paper Explainer, and AI Avatars are retired. Work there is l
 
 Public News site work belongs in `a47news-nextjs`; RSS/intel/Trigger.dev work belongs in `a47-trigger`. Use [.claude/skills/a47-ecosystem/SKILL.md](./.claude/skills/a47-ecosystem/SKILL.md) before cross-product work. Newsroom chat in this repo uses Workflow DevKit, never Trigger.dev.
 
+Public customer docs at `docs.a47media.com` belong in [A47-AI/a47media-docs-public](https://github.com/A47-AI/a47media-docs-public), a separate repo and deployment (typical sibling checkout: `../a47media-docs-public`). Internal engineering docs and team onboarding stay here; never publish them as customer help.
+
 ## How to communicate with Andre
 
 Andre is non-technical and reads with ADHD. Use plain English, define technical terms on first use, lead with the next action, number multi-step work (maximum five steps), and give a concrete testable outcome. Apply the `i-have-adhd` skill when available unless Andre asks to stop ADHD mode.
@@ -29,6 +31,8 @@ Andre is non-technical and reads with ADHD. Use plain English, define technical 
 ## Working policy
 
 Code, schemas, and tests are the source of truth. Prefer existing abstractions and keep changes scoped.
+
+Every user-facing change must update affected in-app help in this PR and public articles in a linked `a47media-docs-public` PR, or explain why each needs no update. Check features, navigation, permissions, model capabilities, prices, usage limits, and workflows. Verify instructions, button names, and affected screenshots against the intended released app; publish public guidance only once that behavior is available. Public articles are maintained in the docs repo; product facts and in-app contextual guidance remain app-owned. The former Help Center FAQ/search implementation is retired; `/dashboard/help` only redirects to the public site. The initial public export is a snapshot, not an automatic sync. Link both PRs to the same Linear issue; if the docs checkout is unavailable, record the affected articles and an explicit follow-up before handoff rather than claiming the docs are updated. Neither build may require the other checkout or its secrets.
 
 Follow [docs/README.md](./docs/README.md) for document lifecycle. Do not move runtime prompt assets under `src/lib/ai/prompt-assets/**`. Keep completed plans, brainstorms, todos, evaluations, reports, exports, and superseded specs out of the active docs tree unless an open Linear issue still requires one as its source of truth.
 

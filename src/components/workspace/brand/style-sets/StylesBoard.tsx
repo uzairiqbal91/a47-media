@@ -7,6 +7,7 @@ import { BrandSources } from '@/components/workspace/BrandSources'
 import { VideoStylesSection } from '@/components/workspace/brand/VideoStylesSection'
 import type { StyleSetGeneratorAccess } from './GeneratorTiles'
 import type { StylesBoardHooks, StylesSource, StylesTab } from './InUseCard'
+import { StyleSetTagsProvider } from './style-set-tags-context'
 
 /**
  * ENG-1544 round 3 (Fish's pick B, 24 Oct) — Brand Setup › Styles. "In use now" on top answers
@@ -18,6 +19,10 @@ import type { StylesBoardHooks, StylesSource, StylesTab } from './InUseCard'
  *
  * All parts stay mounted and keep their own data; the switch hides the other tab, so switching is
  * instant and the video looks (whose previews take a moment to draw) are fetched once.
+ *
+ * ENG-1560 (Fish's picks, 26 Oct): the top row is "Defaults", one per kind, each used when no tag
+ * matches a story (Defaults A). The tags come from the gallery contract (ENG-1546) and are shared
+ * through `StyleSetTagsProvider`.
  */
 export function StylesBoard({ workspaceId, canEdit, generator }: {
   workspaceId: string
@@ -62,9 +67,13 @@ export function StylesBoard({ workspaceId, canEdit, generator }: {
   ]
 
   return (
+    <StyleSetTagsProvider workspaceId={workspaceId} enabled={canEdit}>
     <div className="flex w-full max-w-[1440px] flex-col gap-6" data-testid="styles-board">
       <section aria-labelledby="styles-in-use" className="flex flex-col gap-3.5">
-        <h2 id="styles-in-use" className="font-sans text-base font-semibold text-foreground">In use now</h2>
+        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+          <h2 id="styles-in-use" className="font-sans text-base font-semibold text-foreground">Defaults</h2>
+          <span className="font-sans text-sm text-muted-foreground">Each story gets the set its tags match. No match: the default for its kind.</span>
+        </div>
         {/* Carousels first (image, then video), reels last: the same order as the library. */}
         <div className="grid gap-4 md:grid-cols-3">
           <div ref={setCarouselSlot} className="min-w-0" data-testid="in-use-carousels" />
@@ -122,5 +131,6 @@ export function StylesBoard({ workspaceId, canEdit, generator }: {
         </div>
       </section>
     </div>
+    </StyleSetTagsProvider>
   )
 }

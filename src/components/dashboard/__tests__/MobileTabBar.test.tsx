@@ -13,9 +13,8 @@ import userEvent from '@testing-library/user-event'
 import { MobileTabBar } from '../MobileTabBar'
 import {
   isMissionControlTabActive,
-  navItems,
+  navItemsForRole,
   partitionNavItems,
-  staffOnlyNavItems,
   PINNED_NAV_HREFS,
 } from '@/lib/dashboard/nav-items'
 import { ALLOWED_ROUTES_FOR_GATED_USERS } from '@/lib/constants/feature-gating'
@@ -59,7 +58,7 @@ describe('nav partition', () => {
   it('loses no destination in the split', () => {
     const { pinned, overflow } = partitionNavItems(true)
     const split = [...pinned, ...overflow].map((item) => item.href)
-    const source = [...navItems, ...staffOnlyNavItems].map((item) => item.href)
+    const source = navItemsForRole(true).map((item) => item.href)
 
     expect(pinned).toHaveLength(PINNED_NAV_HREFS.length)
     expect(split.slice().sort()).toEqual(source.slice().sort())

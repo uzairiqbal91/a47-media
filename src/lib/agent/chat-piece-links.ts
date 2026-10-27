@@ -16,6 +16,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { queryInChunks } from '@/lib/db/query-in-chunks'
+import { styleSetNameFromRunMetadata } from '@/lib/brand/style-choice'
 
 /** The task event a chat change writes when it makes a new version of a piece. */
 export const PIECE_VERSION_MADE_EVENT = 'piece_version_made'
@@ -31,6 +32,8 @@ export interface ChatPieceLink {
   kind: ChatPieceLinkKind
   /** The format's name ("Instagram Carousel"), when the run has one. */
   formatName: string | null
+  /** ENG-1561 — the style set the piece was made in, when the engine chose one. Display only. */
+  styleSetName?: string | null
 }
 
 export interface AnchorMessage {
@@ -115,7 +118,7 @@ export function anchorPieceLinks(
     const listed = list.find((link) => link.contentOutputId === piece.contentOutputId)
     if (listed && piece.kind === 'made') listed.kind = 'made'
     if (!listed) {
-      list.push({ contentOutputId: piece.contentOutputId, kind: piece.kind, formatName: piece.formatName })
+      list.push({ contentOutputId: piece.contentOutputId, kind: piece.kind, formatName: piece.formatName, ...(piece.styleSetName ? { styleSetName: piece.styleSetName } : {}) })
     }
     out[anchor] = list
   }
@@ -176,6 +179,7 @@ export async function loadConversationPieceLinks(
       contentOutputId: row.id,
       kind: 'made',
       formatName: specName(run),
+      styleSetName: styleSetNameFromRunMetadata(run.metadata),
       taskId: typeof taskId === 'string' ? taskId : null,
       at: run.created_at,
     })
@@ -200,13 +204,14 @@ export async function loadConversationPieceLinks(
   const changedRows = await queryInChunks(changedIds, async (chunk) => {
     const { data, error } = await client
       .from('content_outputs')
-      .select('id, runs ( format_specs!runs_format_spec_id_fkey ( spec_name ) )')
+      .select('id, runs ( metadata, format_specs!runs_format_spec_id_fkey ( spec_name ) )')
       .eq('client_workspace_id', workspaceId)
       .in('id', chunk)
     if (error) throw new Error(error.message)
     return (data ?? []) as Array<{ id: string; runs: unknown }>
   })
   const formatById = new Map(changedRows.map((row) => [row.id, specName(one(row.runs as unknown[] | null))]))
+  const styleById = new Map(changedRows.map((row) => [row.id, styleSetNameFromRunMetadata((one(row.runs as unknown[] | null) as { metadata?: unknown } | null)?.metadata)]))
   for (const event of events) {
     const id = event.metadata?.contentOutputId
     if (typeof id !== 'string' || !formatById.has(id)) continue
@@ -214,6 +219,7 @@ export async function loadConversationPieceLinks(
       contentOutputId: id,
       kind: 'changed',
       formatName: formatById.get(id) ?? null,
+      styleSetName: styleById.get(id) ?? null,
       taskId: event.task_id,
       at: event.created_at,
     })

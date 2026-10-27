@@ -23,7 +23,7 @@ export async function POST(request: NextRequest, { params }: Params) {
       workspaceId: auth.workspaceId,
       generationId,
       actorUserId: auth.actorUserId,
-    }, letter, body.data.name, body.data.useNow === true)
+    }, letter, body.data.name, body.data.useNow === true, body.data.videoCover === true)
     return NextResponse.json(saved)
   } catch (error) {
     return styleRoundErrorResponse(error)

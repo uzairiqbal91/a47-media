@@ -51,6 +51,7 @@ import { transcribeReelWindow, type SpokenWord } from './reel-subtitles'
 import { burnedInWordRows, ownTextShowing, showsBurnedInWords, type ClutterItem, type SubtitleBand, type TimedBand } from './reel-watch'
 import { VIDEO_CANVAS, kitPageFor } from './video-kit'
 import { resolveVideoKit } from './video-kit-store'
+import { videoCoverKitForRun } from '@/lib/brand/style-set-video-cover'
 
 const execFileAsync = promisify(execFile)
 
@@ -226,11 +227,11 @@ export function videoCarouselRefusal(carousel: { review_status: string; generate
   return null
 }
 
-type CarouselRow = { review_status: string; generated_image_urls: string[] | null; carousel_copy: { caption?: unknown; slides?: Array<{ content?: { headline?: unknown } }> } | null; sources: Source[] | null; content_class: string | null; content: { caption?: unknown; text?: unknown; kind?: unknown } | null; language?: string | null }
+type CarouselRow = { run_id?: string | null; review_status: string; generated_image_urls: string[] | null; carousel_copy: { caption?: unknown; slides?: Array<{ content?: { headline?: unknown } }> } | null; sources: Source[] | null; content_class: string | null; content: { caption?: unknown; text?: unknown; kind?: unknown } | null; language?: string | null }
 
 async function readCarousel(service: SupabaseClient, workspaceId: string, carouselId: string): Promise<CarouselRow | null> {
   const { data, error } = await service.from('content_outputs')
-    .select('id, review_status, generated_image_urls, carousel_copy, sources, content_class, content, language')
+    .select('id, run_id, review_status, generated_image_urls, carousel_copy, sources, content_class, content, language')
     .eq('id', carouselId).eq('client_workspace_id', workspaceId).maybeSingle()
   return error ? null : (data as CarouselRow | null)
 }
@@ -475,8 +476,11 @@ export async function makeVideoCarouselFromCandidate(service: SupabaseClient, pa
     let rendered: boolean
     if (styled) {
       const kit = await resolveVideoKit(service, params.workspaceId, 'carousel', null)
+      // ENG-1549 — a carousel painted in a style set with its video cover on opens with that set's
+      // cover (its colours, headline place and logo); otherwise the brand's carousel video style, as before.
+      const setCover = await videoCoverKitForRun(service, params.workspaceId, carousel.run_id ?? null, kit.kit.subtitles.show)
       // The video opens the carousel: drawn on the style's cover page (its inside page when the cover has no video box).
-      const page = kitPageFor(kit.kit, kit.kit.pages.cover?.media ? 'cover' : 'inside')
+      const page = setCover ? kitPageFor(setCover, 'cover') : kitPageFor(kit.kit, kit.kit.pages.cover?.media ? 'cover' : 'inside')
       // ENG-1317 (Andre, 14 Oct) — the story sets a slide's length, not the style: the watched window
       // (its edges on clean breaks), up to Instagram's 60 s per slide.
       const seconds = Math.min(end - Number(candidate.window_start), probed.durationSeconds - start, CAROUSEL_SLIDE_MAX_SECONDS)

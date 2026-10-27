@@ -1,8 +1,8 @@
 # A47 Media Workbench
 
-*Last Updated: August 20, 2026*
+*Last Updated: October 26, 2026*
 
-The **agentic newsroom for digital publishers**. A47 runs a publisher's content operation on a team of AI agents — source to verified, on-brand, multi-format story (video, audio, text, graphic) in the masthead's voice via the "House Lens" brand-voice system, with no editors in the loop. The supported self-serve generation tools are **AI Videos, AI Images, and Audio Studio**.
+The **agentic newsroom for digital publishers**. A47 runs a publisher's content operation on a team of AI agents — source to verified, on-brand, multi-format story (video, audio, text, graphic) in the masthead's voice via the "House Lens" brand-voice system, with no editors in the loop. The supported self-serve generation tools are **AI Videos, AI Images, Audio Studio, and Power Studio**. Personal media tools are also available through MCP.
 
 > **Product retirement — August 20, 2026:** Story Studio, Reels (including Paper Explainer), and AI Avatars are retired and unsupported. Their dashboard routes redirect to `/dashboard`, and their product components and dedicated APIs have been removed. Historical media/data contracts and shared helpers used by active agent video remain. Do not onboard users, route new product work to them, fix or extend them as features, or describe them as part of the current product. Only incident containment, data preservation, security work, and removal work are in scope.
 
@@ -25,6 +25,16 @@ npm run build    # next build
 
 Node 24.x. Deployed on Vercel (team `a47-media`, project `a47-newsroom-platform-andre`); push to `main` auto-deploys.
 
+### Public documentation
+
+Customer documentation is owned by [A47-AI/a47media-docs-public](https://github.com/A47-AI/a47media-docs-public), with its own [Vercel project](https://vercel.com/a47-media/a47media-docs-public) targeting **https://docs.a47media.com**. This site is independent of the platform deployment. Build settings are configured; GitHub connection, domain attachment, and first deployment remain pending. See that repo's README for build commands, deployment setup, and current rollout status.
+
+The typical local layout is sibling checkouts (`a47-newsroom-platform-andre/` or this `sw-worktree/`, beside `a47media-docs-public/`). This is a working convenience: builds must work independently, without sibling imports, symlinks, or shared environment files. Internal `docs/engineering/`, `docs/solutions/`, and the private team guide in `docs/onboarding/` remain here.
+
+The first public articles were seeded from the former in-app FAQs; the docs repo preserves that initial snapshot’s provenance. The unused FAQ, search UI, and help-only fact renderers have been removed from this app. Public articles are maintained independently, with no live sync. Product code, schemas, and tests remain authoritative for capabilities, prices, and limits.
+
+For every user-facing change, update affected in-app help in the platform PR and public articles in a linked docs PR, or explain why each needs no update. Link both PRs to the same Linear issue, verify the instructions and affected screenshots, and publish docs after the matching product behavior is released. Docs-only corrections can ship independently. Do not overwrite edited public articles with an unreviewed re-export.
+
 ---
 
 ## 🧭 Product Shape
@@ -40,7 +50,11 @@ A47 is **two products sharing one editorial design language**:
   | AI Videos (multi-provider T2V/I2V/R2V) | `/dashboard/ai-videos` |
   | AI Images (multi-model T2I) | `/dashboard/ai-images` |
   | Audio Studio (Voiceover; Sound Scene and Music for enabled users) | `/dashboard/ai-audio` |
+  | Power Studio (desktop canvas, templates, connected image/video blocks) | `/dashboard/power-studio` |
+  | API keys and MCP connection instructions | `/dashboard/settings?tab=api` |
   | Settings, Help, Notifications | `/dashboard/settings`, `/dashboard/help`, `/dashboard/notifications` |
+
+  Help Center links at `/dashboard/help` permanently redirect to `https://docs.a47media.com/` before dashboard authentication. The login screen links directly to the public docs. The former Help Center page also redirects for client navigation. Public help answers are maintained in the docs repository; this app retains only the compatibility redirect. Verify model capabilities, prices, and MCP tools against their product registries when updating public articles. Update workflow instructions alongside feature changes. Power Studio finishing tools appear only when enabled; MCP client configurations and the downloadable A47 Generate skill are maintained in Settings → API & MCP.
 
   **Staff tier (`is_staff = true`, adds)** — the agentic newsroom:
   | Surface | Route | What it is |

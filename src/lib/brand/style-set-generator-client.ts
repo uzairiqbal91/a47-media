@@ -79,8 +79,17 @@ export function createApiProvider(workspaceId: string): StyleSetProvider {
       return readRound(roundId)
     },
     async adoptVariation(roundId, letter: StyleVariationLetter, input) {
-      const res = await postJson(`${base}/${roundId}/variations/${letter}/adopt`, input)
-      return readJson<{ referenceSetId: string }>(res, 'The set could not be saved.')
+      const { tags, ...adopt } = input
+      const res = await postJson(`${base}/${roundId}/variations/${letter}/adopt`, adopt)
+      const { referenceSetId } = await readJson<{ referenceSetId: string }>(res, 'The set could not be saved.')
+      if (!tags || tags.length === 0) return { referenceSetId }
+      // ENG-1560 — the tags go on the saved set (ENG-1546's accept). The set is saved either way.
+      const tagged = await fetch(`/api/w/${workspaceId}/brand-kit/style-sets/${referenceSetId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tags }),
+      }).catch(() => null)
+      return { referenceSetId, tagsSaved: Boolean(tagged?.ok) }
     },
     async cancelRound(roundId) {
       await readJson(await fetch(`${base}/${roundId}/cancel`, { method: 'POST' }), 'The round could not be stopped.')

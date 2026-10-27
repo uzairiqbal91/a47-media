@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server'
 import {
   setStyleSetDefault,
   setStyleSetTags,
+  setStyleSetVideoCover,
   StyleSetTagError,
   suggestTagsForStyleSet,
 } from '@/lib/brand/style-set-gallery'
@@ -19,7 +20,11 @@ import {
  *
  *   PATCH { tags: string[] }           → the accepted tags. This is the only write of `topic_tags`.
  *   POST  { action: 'suggest', notes? } → { suggestedTags }. Does not save them.
- *   POST  { action: 'default' }        → this set becomes the brand's only default.
+ *   POST  { action: 'video_cover', on } → ENG-1549: a generated carousel set's matching video cover.
+ *   POST  { action: 'default' }        → this set becomes the default of its kind (image carousel,
+ *                                        video carousel or reel); the other kinds keep theirs.
+ *                                        A carousel set also becomes the chosen style and answers
+ *                                        `analyseStyle: true`: run style analysis next.
  *
  * Staff only, after workspace access (`created_by` or staff). An external reviewer is refused.
  */
@@ -67,7 +72,7 @@ export async function POST(request: Request, { params }: Params) {
   const { workspaceId, setId } = await params
   const auth = await authorise(workspaceId)
   if (!auth.ok) return auth.response
-  const body = await request.json().catch(() => null) as { action?: unknown; notes?: unknown } | null
+  const body = await request.json().catch(() => null) as { action?: unknown; notes?: unknown; on?: unknown } | null
   const action = body?.action
   try {
     if (action === 'suggest') {
@@ -79,7 +84,12 @@ export async function POST(request: Request, { params }: Params) {
       const result = await setStyleSetDefault(auth.client, auth.workspaceId, setId)
       return NextResponse.json(result)
     }
-    return NextResponse.json({ error: 'action must be "suggest" or "default"' }, { status: 400 })
+    if (action === 'video_cover') {
+      // ENG-1549 — a carousel painted in this set opens with a matching video cover.
+      if (typeof body?.on !== 'boolean') return NextResponse.json({ error: 'on must be true or false' }, { status: 400 })
+      return NextResponse.json(await setStyleSetVideoCover(auth.client, auth.workspaceId, setId, body.on))
+    }
+    return NextResponse.json({ error: 'action must be "suggest", "default" or "video_cover"' }, { status: 400 })
   } catch (error) {
     return failure(error)
   }

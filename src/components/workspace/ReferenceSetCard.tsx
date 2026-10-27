@@ -60,6 +60,13 @@ export interface ReferenceSetCardProps {
   status?: ReactNode
   /** Dialog layout: the Done button (edits save as they happen, so there is nothing to cancel). */
   onClose?: () => void
+  /**
+   * ENG-1560 — on the Styles board the chosen set is the image carousel default (Fish's Defaults A,
+   * 26 Oct), so the button says "Use as default" / "Default for image carousels".
+   */
+  defaultWording?: boolean
+  /** Dialog layout: "Best for", under the status line. */
+  tagsSlot?: ReactNode
 }
 
 const ORIGIN_LABEL = {
@@ -137,8 +144,8 @@ export function ReferenceSetCard(props: ReferenceSetCardProps) {
     : liveCount === 0
       ? 'All slides off'
       : selected
-        ? hovered ? 'Rescan' : 'Selected style'
-        : 'Use this style'
+        ? hovered ? 'Rescan' : props.defaultWording ? 'Default for image carousels' : 'Selected style'
+        : props.defaultWording ? 'Use as default' : 'Use this style'
 
   const dialog = props.layout === 'dialog'
 
@@ -229,7 +236,7 @@ export function ReferenceSetCard(props: ReferenceSetCardProps) {
             </button>
           ) : (
             <span className="flex items-center gap-1.5 font-sans text-xs">
-              <span className="text-foreground">Delete the set? Its pictures stay.</span>
+              <span className="text-foreground">Delete the set?</span>
               <Button type="button" variant="destructive" size="sm" disabled={busy} onClick={props.onDelete} className="h-6 px-2 text-[11px]">Delete</Button>
               <Button type="button" variant="ghost" size="sm" onClick={() => setConfirmingDelete(false)} className="h-6 px-2 text-[11px]">Keep</Button>
             </span>
@@ -395,6 +402,7 @@ export function ReferenceSetCard(props: ReferenceSetCardProps) {
           {meta}
         </div>
         {props.status}
+        {props.tagsSlot}
         <div className="space-y-2">{hints}</div>
         {slides}
         {saving}

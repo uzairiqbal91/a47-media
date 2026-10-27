@@ -14,10 +14,11 @@ import { classifyStoryStyleTags } from '@/lib/ai/article-classifier'
 import { applyPieceStyleOverride, type BrandIdentity } from '@/lib/brand/brand-identity'
 import { deriveReferenceSetSelection, isUuid, loadReferenceSet, loadUsableByAssetId } from '@/lib/brand/reference-sets'
 import { listBrandStyleSets, type BrandStyleSetSummary } from '@/lib/brand/style-generations'
-import { withChosenCarouselDefault } from '@/lib/brand/style-set-gallery'
+import { brandChosenSetId, withChosenCarouselDefault } from '@/lib/brand/style-set-gallery'
 import { styleTagsFromArticleTopics, suggestStyleSetTags } from '@/lib/brand/style-set-tags'
 import { breakStyleSetTie } from '@/lib/brand/style-set-tiebreak'
 import { isMadeVideoKind } from '@/lib/content/agent-media-kinds'
+import { renderInFlight } from '@/lib/content/render-in-flight'
 import { type CarouselRenderMethod } from '@/lib/content/carousel-render-variants'
 import { OPERATOR_COPY_SOURCE_TYPE } from '@/lib/content/content-class'
 import { GRAPHIC_SPEC_NAME } from '@/lib/content/format-intent'
@@ -31,6 +32,7 @@ export const STYLE_SWITCH_FREE_CAP = 3
  * its pictures were not in (ENG-1656).
  */
 export const STYLE_SWITCH_RENDERS = true
+
 
 export const STYLE_CHOICE_SOURCES = ['match', 'tie', 'default', 'named', 'switch', 'auto'] as const
 export type StyleChoiceSource = (typeof STYLE_CHOICE_SOURCES)[number]
@@ -49,6 +51,10 @@ export interface StyleSetForMatch {
   id: string
   name: string
   medium: 'carousel' | 'video'
+  /** ENG-1708 — `image_carousel`, `video_carousel` or `reel`: each kind keeps its own default. */
+  kind?: string
+  /** A video look's format (`reel` / `carousel`), what the renderer picks a look by. */
+  format?: string | null
   tags: string[]
   isDefault: boolean
   createdAt: string
@@ -232,6 +238,8 @@ export function setsForMatch(sets: readonly BrandStyleSetSummary[]): StyleSetFor
     id: set.id,
     name: set.name,
     medium: set.medium,
+    kind: set.kind,
+    format: set.format,
     tags: set.topicTags,
     isDefault: set.isDefault,
     createdAt: set.createdAt,
@@ -251,22 +259,6 @@ async function loadSets(client: SupabaseClient, workspaceId: string): Promise<St
   }
 }
 
-async function brandChosenSetId(client: SupabaseClient, workspaceId: string): Promise<string | null> {
-  if (!isUuid(workspaceId)) return null
-  try {
-    const { data, error } = await client
-      .from('brand_kits')
-      .select('visual_identity')
-      .eq('client_workspace_id', workspaceId)
-      .maybeSingle()
-    if (error) throw new Error(error.message)
-    const id = (data as { visual_identity?: { style_reference_set_id?: unknown } | null } | null)?.visual_identity?.style_reference_set_id
-    return typeof id === 'string' ? id : null
-  } catch (error) {
-    console.warn('[style-choice] could not read the brand\'s chosen style:', error instanceof Error ? error.message : error)
-    return null
-  }
-}
 
 function wantsStyle(modality: string | null | undefined): boolean {
   return modality == null || modality === 'carousel' || modality === 'image'
@@ -312,6 +304,19 @@ export function readRawStyleChoice(metadata: unknown): unknown {
   if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return null
   const raw = (metadata as { style_choice?: unknown }).style_choice
   return raw ?? null
+}
+
+/**
+ * ENG-1561 — the set name a feed or chat card shows (a quiet label, staff only). Display only: the
+ * open piece re-checks the choice against the brand's sets (`loadStyleChoiceScreen`) before it
+ * offers anything, so this is just the stored name, cleaned and capped.
+ */
+export function styleSetNameFromRunMetadata(metadata: unknown): string | null {
+  const raw = readRawStyleChoice(metadata)
+  const name = raw && typeof raw === 'object' ? (raw as { name?: unknown }).name : null
+  if (typeof name !== 'string') return null
+  const clean = name.replace(/[\x00-\x1f\x7f]/g, ' ').replace(/\s+/g, ' ').trim()
+  return clean ? clean.slice(0, 80) : null
 }
 
 function stringList(value: unknown): string[] {
@@ -495,6 +500,15 @@ export async function switchPieceStyle(
     next = asChoice(set, 'switch', `Switched${from} to ${set.name}.`, matchedTags(set, previous?.storyTags ?? []), previous?.storyTags ?? [])
   }
   if (!next) throw new StyleChoiceError('This brand has no style set to switch to', 404)
+  // A repaint in the set already on screen spends a free switch on the same look.
+  if (previous && next.setId === previous.setId) {
+    throw new StyleChoiceError(
+      input.setId === 'auto'
+        ? `Auto picks ${next.name}, which this piece already uses.`
+        : `This piece already uses ${next.name}.`,
+      400,
+    )
+  }
   // The paint fails on a set it cannot apply (strict `identityForPieceStyle`); refuse it here instead
   // of queueing a switch that can only fail. The brand's own set is painted from the kit as is.
   if (next.setId !== await brandChosenSetId(client, input.workspaceId)) {
@@ -507,11 +521,32 @@ export async function switchPieceStyle(
 
   const { data: variants, error: variantError } = await client
     .from('content_render_variants')
-    .select('id, method, is_selected')
+    .select('id, method, is_selected, status, updated_at, render_metadata')
     .eq('content_output_id', input.contentOutputId)
     .eq('client_workspace_id', input.workspaceId)
   if (variantError) throw new Error(`style choice: could not read the versions: ${variantError.message}`)
-  const rows = (variants ?? []) as Array<{ id: string; method?: string; is_selected?: boolean }>
+  const rows = (variants ?? []) as Array<{ id: string; method?: string; is_selected?: boolean; status?: string; updated_at?: string; render_metadata?: unknown }>
+  // A switch whose function was killed never settled its row, and the RPC refuses every switch while
+  // one is queued or rendering. Fail the dead ones first; a switch is free, so nothing is refunded.
+  const deadSwitches = rows.filter((row) =>
+    metadataRecord(row.render_metadata).styleSwitch === true
+    && (row.status === 'queued' || row.status === 'rendering')
+    && !renderInFlight(row.status, row.updated_at),
+  )
+  if (deadSwitches.length > 0) {
+    const { error: settleError } = await client
+      .from('content_render_variants')
+      .update({ status: 'failed' })
+      .in('id', deadSwitches.map((row) => row.id))
+      .in('status', ['queued', 'rendering'])
+    if (settleError) throw new Error(`style choice: could not settle a dead switch: ${settleError.message}`)
+  }
+  // The RPC refuses while a SWITCH paints; this covers the first paint (or a re-render), which a
+  // switch would otherwise take as its previous version and race. Unlocked: a render that starts
+  // between this read and the insert is the same race as before, and rare.
+  if (rows.some((row) => renderInFlight(row.status, row.updated_at))) {
+    throw new StyleChoiceError('This piece is still being painted. Switch once it has finished.', 409)
+  }
   const previousVariant = rows.find((row) => row.is_selected) ?? rows[0] ?? null
   // The layered (photo layout) renderer does not paint from style sets, and it writes the piece's
   // pictures directly, so a failed switch would replace the deck on screen.
@@ -600,7 +635,8 @@ export async function morningStyleSetId(
   const storyTags = suggestStyleSetTags({ notes: storyText })
   if (!storyText.trim() || storyTags.length === 0) return null
   try {
-    const video = (await loadSets(client, workspaceId)).filter((set) => set.medium === 'video')
+    // ENG-1708 — a reel is matched among reel looks only; a video carousel look never makes a reel.
+    const video = (await loadSets(client, workspaceId)).filter((set) => set.medium === 'video' && set.format === 'reel')
     if (video.length === 0) return null
     const choice = await chooseStyleSetForStory({ sets: video, storyTags }, undefined, { title: storyText.slice(0, 200) }, workspaceId)
     // ENG-1653: only a tag match moves a reel. With no match the brand's own reel kit default stays.

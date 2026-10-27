@@ -27,10 +27,16 @@ function panel(raw: PixelBox, canvas: { width: number; height: number }): sharp.
 }
 
 /** The style's preview as a JPEG data URL. Throws when the page cannot be drawn. */
-export async function renderVideoKitPreview(kit: VideoKit, branding: ReelBranding, brandName: string): Promise<string> {
+export async function renderVideoKitPreview(
+  kit: VideoKit,
+  branding: ReelBranding,
+  brandName: string,
+  /** ENG-1549 — a set's video cover is previewed on its cover page. */
+  role: 'cover' | 'inside' = 'inside',
+): Promise<string> {
   await ensureVideoKitFonts()
   const canvas = VIDEO_CANVAS[kit.format]
-  const page = kitPageFor(kit, kit.format === 'reel' ? 'reel' : 'inside')
+  const page = kitPageFor(kit, kit.format === 'reel' ? 'reel' : role)
   const drawn = await renderKitPage({
     page,
     format: kit.format,

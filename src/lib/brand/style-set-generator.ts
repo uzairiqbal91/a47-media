@@ -131,7 +131,8 @@ export interface StyleSetProvider {
   readRound(roundId: string): Promise<StyleRound>
   approveReading(roundId: string, picks: { keep: string[]; leaveOut: string[] }): Promise<StyleRound>
   retryVariation(roundId: string, letter: StyleVariationLetter): Promise<StyleRound>
-  adoptVariation(roundId: string, letter: StyleVariationLetter, input: { name: string; useNow: boolean }): Promise<{ referenceSetId: string }>
+  /** ENG-1560: `tags` are saved on the new set after it is adopted; `tagsSaved` is false when that write failed. */
+  adoptVariation(roundId: string, letter: StyleVariationLetter, input: { name: string; useNow: boolean; tags?: string[] }): Promise<{ referenceSetId: string; tagsSaved?: boolean }>
   activeRound(): Promise<ActiveRoundSummary | null>
   /** Stops a round still on the reading step. Nothing has been charged by then. */
   cancelRound(roundId: string): Promise<void>

@@ -191,7 +191,7 @@ export async function listStyleVariations(
 ): Promise<VariationRowForView[]> {
   const { data, error } = await client
     .from('brand_style_variations')
-    .select('id, letter, version, spec, preview_paths, paint_state, charge_status, charge, adopted_reference_set_id')
+    .select('id, letter, version, spec, preview_paths, paint_state, charge_status, charge, adopted_reference_set_id, created_at')
     .eq('generation_id', generationId)
     .order('letter', { ascending: true })
     .order('version', { ascending: true })

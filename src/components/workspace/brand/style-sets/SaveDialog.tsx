@@ -7,6 +7,8 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import type { StyleRoundVariation } from '@/lib/brand/style-set-generator'
+import { STYLE_SET_TOPIC_TAGS, suggestStyleSetTags } from '@/lib/brand/style-set-tags'
+import { TagPicker } from './TagPicker'
 
 /**
  * ENG-1544 step 4 — Save (Fish's pick B, 23 Oct): a dialog over Compare. Name, prefilled with the
@@ -25,13 +27,17 @@ export function SaveDialog({
   currentStyleName: string | null
   busy: boolean
   onClose: () => void
-  onSave: (input: { name: string; useNow: boolean }) => void
+  onSave: (input: { name: string; useNow: boolean; tags: string[] }) => void
 }) {
   const [name, setName] = useState('')
   const [useNow, setUseNow] = useState(true)
+  const [tags, setTags] = useState<string[]>([])
   useEffect(() => {
-    if (variation) { setName(variation.name); setUseNow(true) }
+    if (variation) { setName(variation.name); setUseNow(true); setTags([]) }
   }, [variation])
+  // ENG-1560 (Fish, 26 Oct): "Best for" tags (Tags B), saved with the set. Suggestions stay unsaved
+  // until tapped.
+  const suggestions = variation ? suggestStyleSetTags({ name: variation.name, notes: variation.description }) : []
 
   return (
     <Dialog open={variation !== null} onOpenChange={(open) => { if (!open && !busy) onClose() }}>
@@ -52,12 +58,13 @@ export function SaveDialog({
               <Label htmlFor="style-set-name" className="font-sans text-sm font-semibold text-muted-foreground">Name</Label>
               <Input id="style-set-name" value={name} onChange={(e) => setName(e.target.value)} className="h-11 font-sans text-base font-medium" />
             </div>
+            <TagPicker tags={tags} suggestions={suggestions} fixedTags={STYLE_SET_TOPIC_TAGS} onChange={setTags} disabled={busy} testId="save-tags" />
             <label className="flex cursor-pointer items-start gap-3.5">
-              <Switch checked={useNow} onCheckedChange={setUseNow} className="mt-0.5" aria-label="Use as the style now" />
+              <Switch checked={useNow} onCheckedChange={setUseNow} className="mt-0.5" aria-label="Use as the default for image carousels" />
               <span className="flex flex-col gap-0.5">
-                <span className="font-sans text-sm font-semibold text-foreground">Use as the style now</span>
+                <span className="font-sans text-sm font-semibold text-foreground">Use as the default for image carousels</span>
                 <span className="font-sans text-sm leading-snug text-muted-foreground">
-                  The next carousel is made in it.{currentStyleName ? ` ${currentStyleName} stays saved.` : ''}
+                  Used when no tag matches a story.{currentStyleName ? ` ${currentStyleName} stays saved.` : ''}
                 </span>
               </span>
             </label>
@@ -65,7 +72,7 @@ export function SaveDialog({
               <button type="button" onClick={onClose} disabled={busy} className="inline-flex h-11 items-center rounded-md border border-border bg-card px-4 font-sans text-sm font-medium text-foreground hover:border-foreground disabled:opacity-50">Cancel</button>
               <button
                 type="button"
-                onClick={() => onSave({ name: name.trim() || variation.name, useNow })}
+                onClick={() => onSave({ name: name.trim() || variation.name, useNow, tags })}
                 disabled={busy}
                 className="inline-flex h-11 items-center gap-2 rounded-md bg-primary px-5 font-sans text-sm font-semibold text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
                 data-testid="save-confirm"

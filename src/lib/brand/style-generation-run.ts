@@ -9,7 +9,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { DEFAULT_GPT_IMAGE_MODEL, FALLBACK_RUNG_RESERVE_MS, GRAPHIC_MODEL_SELECTED_CEILING_MS } from '@/lib/ai/graphic-ladder-limits'
 import { generateGraphicImage } from '@/lib/ai/generate-graphic-image'
 import { isAllowedImageHost } from '@/lib/ai/ai-image-models'
-import { callOpenRouter, GEMINI_FLASH_LATEST_MODEL } from '@/lib/ai/openrouter'
+import { callOpenRouter, callOpenRouterVisionWithFinishReason, GEMINI_FLASH_LATEST_MODEL, GEMINI_FLASH_MODEL, parseAIResponse } from '@/lib/ai/openrouter'
 import type { CostAttribution } from '@/lib/ai/usage-meter'
 import { staffStillAuthorised } from '@/lib/brand/style-generation-access'
 import {
@@ -21,11 +21,14 @@ import {
   type StylePaintCostTally,
 } from '@/lib/brand/style-generation-charge'
 import {
+  currentVariation,
   isStyleLetter,
+  STYLE_REFINES_PER_SET,
   styleGenerationActive,
   styleGenerationView,
   stylePaintStateSchema,
   STYLE_LETTERS,
+  type RefineStyleVariationBody,
   type StyleGenerationInputs,
   type StyleGenerationView,
   type StyleLetter,
@@ -40,8 +43,13 @@ import {
   checkPlannedBoxes,
   describeExample,
   describeLook,
+  logoAreaRepaintHint,
   paintColours,
+  parseRefinePlan,
   readingFromReference,
+  REFINE_PLAN_SYSTEM,
+  refinePlanUserPrompt,
+  refineSlidePrompt,
   seedreamStylePaintSize,
   setSettleCostUsd,
   preferWordCheck,
@@ -75,8 +83,17 @@ import {
   setReferenceSetItemRole,
 } from '@/lib/brand/reference-sets'
 import { StyleGenerationError, updateStyleVariation, type BrandStyleSpec } from '@/lib/brand/style-generations'
+import type { VariationRowForView } from '@/lib/brand/style-generation-contract'
 import { STYLE_SET_CHARGE_INDETERMINATE_KIND, finishStyleSetCharge, styleSetDedupeKey } from '@/lib/usage/style-set-billing'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
+import { styleRedoHoldCents } from '@/lib/usage/prices'
+import {
+  trendFormatById,
+  trendFormatForLetter,
+  trendReadingLayout,
+  trendWireframeIndex,
+  trendWireframeSvg,
+} from '@/lib/brand/style-trend-library'
 import type { WorkspaceChargeResult } from '@/lib/usage/workspace-billing'
 import { analyseReferenceSlide, type ReferenceSlideAnalysis } from '@/lib/content/eval/carousel-reference-analysis'
 import { checkGraphicWords } from '@/lib/content/graphic-word-check'
@@ -291,12 +308,60 @@ function slideClassOf(analysis: ReferenceSlideAnalysis, index: number, count: nu
   return 'content'
 }
 
-export async function readReferenceRound(service: SupabaseClient, job: StyleGenerationJob): Promise<{ continue: boolean }> {
+/**
+ * ENG-1550 — a trends round has no example to read: each letter's format is drawn as a grey
+ * wireframe and stored, and the round is approved straight away (there is nothing to keep or leave out).
+ */
+async function readTrendRound(service: SupabaseClient, round: StyleGenerationRow): Promise<{ continue: boolean; skipReading?: boolean }> {
+  try {
+    const [brand, story] = await Promise.all([loadBrand(service, round), loadStory(service, round.workspaceId)])
+    if (!story) throw new StyleRoundRefusal(NO_COPY, 400)
+    const formatIds = round.inputs.trends?.formatIds ?? []
+    if (formatIds.length !== STYLE_LETTERS.length) throw new StyleRoundRefusal('A trends round paints five formats.', 400)
+    const size = carouselPaintSize()
+    const wireframes: Record<string, string[]> = {}
+    for (const [index, letter] of STYLE_LETTERS.entries()) {
+      const format = trendFormatById(formatIds[index] ?? '')
+      if (!format || format.kind !== 'image_carousel') throw new StyleRoundRefusal('A trend format is not in the library.', 400)
+      const paths: string[] = []
+      for (const [slideIndex, slide] of format.slides.entries()) {
+        const png = await sharp(Buffer.from(trendWireframeSvg(slide, size))).png().toBuffer()
+        const path = `${round.workspaceId}/${round.brandKitId}/style-sets/${round.id}/trend/${letter}/${slideIndex}.png`
+        const { error } = await service.storage.from(BRAND_KIT_BUCKET).upload(path, png, { contentType: 'image/png', upsert: true })
+        if (error) throw new Error(`style generations: could not store a wireframe: ${error.message}`)
+        paths.push(path)
+      }
+      wireframes[letter] = paths
+    }
+    await writeRound(service, round, {
+      ...round.inputs,
+      // Straight to painting: there is no reading to show (an empty form with a Paint button would 409).
+      stage: 'painting',
+      approved: true,
+      reference: null,
+      brand,
+      story,
+      layout: [],
+      reading: { keep: [], leaveOut: [] },
+      readingCostUsd: 0,
+      trends: { ...round.inputs.trends!, wireframes },
+      error: null,
+    })
+    return { continue: true, skipReading: true }
+  } catch (error) {
+    const known = refusal(error)
+    await failRound(service, round, known?.message ?? 'The formats could not be prepared.')
+    return { continue: false }
+  }
+}
+
+export async function readReferenceRound(service: SupabaseClient, job: StyleGenerationJob): Promise<{ continue: boolean; skipReading?: boolean }> {
   const round = await loadRound(service, job)
   if (!(await authorised(service, round, job))) {
     await failRound(service, round, 'The person who started this round is no longer on the A47 team, so it was stopped.')
     return { continue: false }
   }
+  if (round.inputs.mode === 'trends') return readTrendRound(service, round)
   let readingCost = 0
   try {
     const [reference, brand, story] = await Promise.all([
@@ -428,7 +493,19 @@ export async function prepareVariationPlans(service: SupabaseClient, job: StyleG
   }
   const exampleLook = describeExample({ backgrounds: exampleBackgrounds, solid: exampleSolid })
   const referenceMood = exampleBackgrounds.length > 0 ? exampleLook : painting.layout?.[0] ? 'the example\'s arrangement' : 'the example'
-  const plans = await Promise.all(STYLE_LETTERS.map(async (letter) => {
+  const plans = painting.mode === 'trends' ? STYLE_LETTERS.map((letter) => {
+    // ENG-1550 — the format is the plan: its layout, its name, the brand's whole look.
+    const format = trendFormatForLetter(painting.trends?.formatIds, letter)
+    if (!format) throw new StyleRoundRefusal('A trend format is not in the library.', 400)
+    return buildVariationPlan({
+      letter,
+      approvedLines: painting.story!.lines,
+      referenceMood: format.description,
+      brand: painting.brand!,
+      layout: trendReadingLayout(format),
+      trend: { name: format.name, description: format.description },
+    })
+  }) : await Promise.all(STYLE_LETTERS.map(async (letter) => {
     let reply: { mood?: string; name?: string; description?: string } = {}
     try {
       const raw = await callOpenRouter(PLAN_SYSTEM, [
@@ -605,6 +682,249 @@ async function stopSetBeforePaint(
   await savePaintState(service, round.workspaceId, variation.id, { ...paint, status: 'failed', error: why.uncharged })
 }
 
+/** ENG-1545 — room left for the after-paint "did anything else change" look at one slide. */
+const UNASKED_CHECK_MS = 30_000
+
+const UNASKED_SYSTEM = [
+  'You compare two versions of one Instagram carousel slide: Before and After.',
+  'The editor asked for one change. List the visible changes in After that the request did not ask for.',
+  'Ignore tiny rendering differences: noise, slight sharpness, compression, a few pixels of shift.',
+  'Reply as JSON: {"unasked":["…"]}, at most 5 items of at most 80 characters, and an empty list when nothing else changed.',
+].join('\n')
+
+/** Changes the edit made that no note asked for. Null when the look could not be taken: it never fails the set. */
+async function unaskedChanges(before: Buffer, after: Buffer, change: string, tally: StylePaintCostTally): Promise<string[] | null> {
+  const call = tally.side()
+  try {
+    const jpeg = async (bytes: Buffer) => (await sharp(bytes).resize(768, 768, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 80 }).toBuffer()).toString('base64')
+    const completion = await callOpenRouterVisionWithFinishReason(
+      UNASKED_SYSTEM,
+      [
+        { base64: await jpeg(before), mimeType: 'image/jpeg', label: 'Before' },
+        { base64: await jpeg(after), mimeType: 'image/jpeg', label: 'After' },
+      ],
+      `Requested change: ${change}`,
+      {
+        model: GEMINI_FLASH_MODEL,
+        temperature: 0,
+        maxTokens: 400,
+        timeout: 25_000,
+        responseFormat: { type: 'json_object' },
+        tag: 'style-set.refine-check',
+        attribution: call.attribution,
+      },
+    )
+    call.require()
+    const reply = parseAIResponse<{ unasked?: unknown }>(completion.content)
+    if (!Array.isArray(reply?.unasked)) return null
+    return reply.unasked
+      .filter((item): item is string => typeof item === 'string')
+      .map((item) => item.replace(/\s+/g, ' ').trim().slice(0, 80))
+      .filter(Boolean)
+      .slice(0, 5)
+  } catch (error) {
+    console.error('[style-generation] refine check failed', { error: error instanceof Error ? error.message : String(error) })
+    return null
+  }
+}
+
+/**
+ * ENG-1545 — paints a version made from notes, inside `paintOneVariation`'s charge. The notes are
+ * planned once (one change per slide, kept on the paint state so a step re-run paints to the same
+ * plan). A slide with no change keeps the earlier version's file and asset; an edited slide is
+ * painted from the earlier slide (its logo blurred out) and gets the logo file laid again. Nothing to
+ * change, or notes the planner could not read, is a definite failure before any image is painted:
+ * the hold is returned.
+ */
+async function paintRefinedSlides(ctx: {
+  service: SupabaseClient
+  round: StyleGenerationRow
+  variationId: string
+  version: number
+  letter: StyleLetter
+  spec: BrandStyleSpec
+  plan: ReturnType<typeof buildVariationPlan>
+  paintState: StylePaintState
+  allowed: string[]
+  logoBytes: Buffer | null
+  startedAt: number
+  lostSpend: boolean
+  onSent: () => void
+  onBytes: () => void
+}): Promise<{ outcome: 'painted' | 'failed' | 'unknown'; costUsd?: number; costComplete?: boolean }> {
+  const { service, round, variationId, letter, spec, plan } = ctx
+  const roomFor = (ms: number) => Date.now() - ctx.startedAt + ms <= STEP_BUDGET_MS
+  const refine = spec.refine!
+  let paintState = ctx.paintState
+  // An earlier attempt that painted (or was killed painting) makes any stop unknown, never a refund.
+  const spent = ctx.lostSpend || paintState.slides.some((slide) => slideAlreadyPainted(slide) && slide.reused !== true)
+  const stop = async (error: string) => {
+    await savePaintState(service, round.workspaceId, variationId, { ...paintState, error })
+    return { outcome: spent ? 'unknown' as const : 'failed' as const }
+  }
+  const rows = await listStyleVariations(service, round.id)
+  const fromRow = rows.find((row) => row.letter === letter && row.version === refine.fromVersion)
+  const from = stylePaintStateSchema.safeParse(fromRow?.paint_state)
+  if (!from.success || from.data.status !== 'ready') return stop('The version these notes are on could not be read. Nothing was charged.')
+  const lineFor = (index: number) => plan.lines[index] ?? plan.lines[0] ?? ''
+  let refined = paintState.refine
+  if (!refined) {
+    const tally = createStylePaintCostTally(round.workspaceId)
+    const call = tally.side()
+    let planned: ReturnType<typeof parseRefinePlan>
+    try {
+      const raw = await callOpenRouter(REFINE_PLAN_SYSTEM, refinePlanUserPrompt({
+        slides: from.data.slides.map((slide, index) => ({ label: slide.label, line: lineFor(index) })),
+        notes: refine.notes,
+      }), {
+        temperature: 0.2,
+        maxTokens: 800,
+        model: GEMINI_FLASH_LATEST_MODEL,
+        responseFormat: { type: 'json_object' },
+        tag: `style-set.refine.${letter}`,
+        attribution: call.attribution,
+      })
+      call.require()
+      planned = parseRefinePlan(raw, from.data.slides.length)
+    } catch (error) {
+      console.error('[style-generation] refine plan failed', { letter, error: error instanceof Error ? error.message : String(error) })
+      return stop('The notes could not be turned into changes. Nothing was charged; try again.')
+    }
+    refined = { ...planned, costUsd: tally.totalUsd(), costComplete: tally.complete() }
+    // Not kept: a retry of this version must plan again, not paint an identical copy.
+    if (refined.instructions.every((change) => change === null)) {
+      return stop(`Nothing to repaint. ${refined.whatChanged} Nothing was charged.`)
+    }
+    paintState = { ...paintState, refine: refined }
+    await savePaintState(service, round.workspaceId, variationId, paintState)
+  }
+  const slides = paintState.slides.map((slide) => ({ ...slide }))
+  const state = (pendingSlide: number | null): StylePaintState => ({
+    ...paintState,
+    status: 'painting',
+    done: slides.filter((item) => item.ready).length,
+    slides,
+    pendingSlide,
+  })
+  for (const [index, slide] of slides.entries()) {
+    if (slideAlreadyPainted(slide)) continue
+    const source = from.data.slides[index]
+    if (!source || !slideAlreadyPainted(source)) throw new Error('the version these notes are on is missing a slide')
+    const change = refined.instructions[index] ?? null
+    if (!change) {
+      // Kept as it was: the same file and asset, no paint and no charge for it.
+      slides[index] = {
+        ...slide,
+        path: source.path,
+        ready: true,
+        assetId: source.assetId ?? null,
+        checks: source.checks ? { ...source.checks, unasked: [] } : null,
+        costUsd: 0,
+        costComplete: true,
+        reused: true,
+      }
+      await savePaintState(service, round.workspaceId, variationId, state(null))
+      continue
+    }
+    if (!roomFor(PAINT_BUDGET_MS + AFTER_PAINT_MS)) throw new StylePaintNeedsAnotherAttempt()
+    const sourceBytes = await downloadBytes(service, source.path)
+    if (!sourceBytes) throw new Error('a slide of the version these notes are on could not be read')
+    // The laid logo is blurred out of the picture the painter edits, or it paints a second one.
+    const refPath = slide.path.replace(/\/[^/]+$/, `/ref-${index}.png`)
+    const blanked = await blankExamplePng(sourceBytes, [{ role: 'media', box: plan.logoBox }], spec.palette.background)
+    const { error: refError } = await service.storage.from(BRAND_KIT_BUCKET).upload(refPath, blanked, { contentType: 'image/png', upsert: true })
+    if (refError) throw new Error(`style generations: could not store the slide to edit: ${refError.message}`)
+    const refUrl = await signPath(service, refPath)
+    if (!refUrl) throw new Error('style generations: could not sign the slide to edit')
+    const line = lineFor(index)
+    const prompt = refineSlidePrompt({ change, plannedLine: line, logoBox: plan.logoBox })
+    const tally = createStylePaintCostTally(round.workspaceId)
+    const paintOnce = async (extra: string) => {
+      ctx.onSent()
+      const call = tally.paint()
+      const image = await generateGraphicImage({
+        model: DEFAULT_GPT_IMAGE_MODEL,
+        fallbackModels: ['seedream-pro'],
+        aspectRatio: carouselPaintSize().aspectRatio,
+        seedreamSize: seedreamStylePaintSize().seedreamSize,
+        prompt: extra ? `${prompt}\n${extra}` : prompt,
+        referenceImageUrls: [refUrl],
+        // 'content', not 'layout': a layout reference has its faces mosaiced, and this is the picture.
+        referenceLabels: ['content'],
+        quality: 'medium',
+        usageTag: `style-set.${round.id}.${letter}.v${ctx.version}.${index}`,
+        attribution: call.attribution,
+        referenceAttribution: tally.side().attribution,
+        budgetMs: PAINT_BUDGET_MS,
+      })
+      ctx.onBytes()
+      if (rungsMayHavePainted(image.fellBackFrom ?? [])) call.unaccounted()
+      return fitPaintedToCarousel(image.bytes)
+    }
+    await savePaintState(service, round.workspaceId, variationId, state(index))
+    let png = await paintOnce('')
+    let words = await wordCheck(png, line, ctx.allowed, tally)
+    if (wordCheckNeedsRepaint(words) && Date.now() - ctx.startedAt < REPAINT_UNTIL_MS && roomFor(PAINT_BUDGET_MS + AFTER_PAINT_MS)) {
+      try {
+        const retry = await paintOnce(wordCheckRepaintHint(words))
+        const retryWords = await wordCheck(retry, line, ctx.allowed, tally)
+        if (preferWordCheck(retryWords, words)) {
+          png = retry
+          words = retryWords
+        }
+      } catch (error) {
+        console.error('[style-generation] refine word-check redraw failed', { letter, index, error: error instanceof Error ? error.message : String(error) })
+      }
+    }
+    let logoArea = await logoAreaOrNothing(png, plan.logoBox)
+    // ENG-1545 — words still in the logo rectangle (staging, 27 Oct: "move the headline clear of the
+    // logo" moved it only partway): one repaint naming the rectangle. Kept only when the rectangle is
+    // clear and its words were read and are no worse.
+    if (logoArea === 'flagged' && Date.now() - ctx.startedAt < REPAINT_UNTIL_MS && roomFor(PAINT_BUDGET_MS + AFTER_PAINT_MS)) {
+      try {
+        const retry = await paintOnce(logoAreaRepaintHint(plan.logoBox))
+        if (await logoAreaOrNothing(retry, plan.logoBox) === 'pass') {
+          const retryWords = await wordCheck(retry, line, ctx.allowed, tally)
+          if (retryWords.words !== 'unread' && !preferWordCheck(words, retryWords)) {
+            png = retry
+            words = retryWords
+            logoArea = 'pass'
+          }
+        }
+      } catch (error) {
+        console.error('[style-generation] refine logo-area redraw failed', { letter, index, error: error instanceof Error ? error.message : String(error) })
+      }
+    }
+    let logo: StyleSlideCheck['logo'] = 'missing'
+    if (ctx.logoBytes) {
+      const laid = await layLogoOnPaintedSlide({ painted: png, logo: ctx.logoBytes, placement: ctx.round.inputs.brand?.logoPlacement })
+      png = laid.png
+      logo = 'laid'
+    }
+    const zones = spec.roles[index]?.zones.map((zone) => zone.box) ?? []
+    const layout = checkPlannedBoxes(zones, plan.logoBox)
+    const assetId = await storePaintedPng(service, round, slide.path, png)
+    const unasked = roomFor(UNASKED_CHECK_MS) ? await unaskedChanges(sourceBytes, png, change, tally) : null
+    slides[index] = {
+      ...slide,
+      ready: true,
+      assetId,
+      checks: { words: words.words, unplanned: words.unplanned, ...layout, logo, ...(logoArea ? { logoArea } : {}), unasked },
+      costUsd: tally.totalUsd(),
+      costComplete: index !== paintState.pendingSlide && tally.painted() && tally.complete(),
+      reused: false,
+    }
+    await savePaintState(service, round.workspaceId, variationId, state(null))
+  }
+  const ownUsd = slides.reduce((sum, slide) => sum + (slide.costUsd ?? 0), 0) + refined.costUsd
+  return {
+    outcome: 'painted',
+    // Its own calls only: the round's reading and planning were settled by the round's sets.
+    costUsd: setSettleCostUsd({ sharedUsd: 0, setCount: 1, ownUsd }),
+    costComplete: !ctx.lostSpend && slides.every((slide) => slide.costComplete === true) && refined.costComplete,
+  }
+}
+
 export async function paintOneVariation(service: SupabaseClient, job: StyleGenerationJob, letter: StyleLetter): Promise<void> {
   const startedAt = Date.now()
   const roomFor = (ms: number) => Date.now() - startedAt + ms <= STEP_BUDGET_MS
@@ -657,7 +977,7 @@ export async function paintOneVariation(service: SupabaseClient, job: StyleGener
   const lostSpend = paintState.pendingSlide != null
   // An earlier attempt spent with the vendor (a stored slide, or a paint it was killed in): this set
   // is never refunded automatically, whatever the next error looks like.
-  const priorSpend = lostSpend || paintState.slides.some(slideAlreadyPainted)
+  const priorSpend = lostSpend || paintState.slides.some((slide) => slideAlreadyPainted(slide) && slide.reused !== true)
   // Read after the charge is finished; a closure write that TypeScript cannot see through.
   const painted: { outcome: 'painted' | 'failed' | 'unknown' } = { outcome: 'failed' }
   const finished = await runChargedPaint(service, {
@@ -667,7 +987,7 @@ export async function paintOneVariation(service: SupabaseClient, job: StyleGener
     variationId: variation.id,
     letter,
     version: variation.version,
-    runOnA47: round.inputs.runOnA47 === true,
+    runOnA47: round.inputs.runOnA47 === true || spec.refine?.runOnA47 === true,
   }, async () => {
     let sawBytes = false
     let sentVendor = priorSpend
@@ -675,10 +995,47 @@ export async function paintOneVariation(service: SupabaseClient, job: StyleGener
       const logoBytes = brand.logoPath ? await downloadBytes(service, brand.logoPath) : null
       const { data: workspace } = await service.from('client_workspaces').select('name').eq('id', round.workspaceId).maybeSingle()
       const allowed = [typeof (workspace as { name?: string } | null)?.name === 'string' ? (workspace as { name: string }).name : ''].filter(Boolean)
+      if (spec.refine) {
+        // ENG-1545 — a version from notes edits the version it starts from, slide by slide.
+        const refined = await paintRefinedSlides({
+          service,
+          round,
+          variationId: variation.id,
+          version: variation.version,
+          letter,
+          spec,
+          plan,
+          paintState,
+          allowed,
+          logoBytes,
+          startedAt,
+          lostSpend,
+          onSent: () => { sentVendor = true },
+          onBytes: () => { sawBytes = true },
+        })
+        painted.outcome = refined.outcome
+        return refined
+      }
       const layoutRefs = round.inputs.reference?.slides.slice(0, 2) ?? []
-      const grey = styleAxis(letter).greyReference
+      // ENG-1550 — a trends set is shown its format's wireframe and wears the brand's whole look.
+      const trend = round.inputs.mode === 'trends' ? trendFormatForLetter(round.inputs.trends?.formatIds, letter) : null
+      const lookLetter: StyleLetter = trend ? 'E' : letter
+      const grey = styleAxis(lookLetter).greyReference
+      const wireframeUrls: string[] = []
+      for (const path of trend ? (round.inputs.trends?.wireframes?.[letter] ?? []) : []) {
+        const url = await signPath(service, path)
+        if (url) wireframeUrls.push(url)
+      }
+      // Before any paint, so nothing reached the vendor and the hold is returned.
+      if (trend && wireframeUrls.length < trend.slides.length) throw new Error('style generations: a format wireframe could not be read')
+      // ENG-1550 — a format with several photo boxes is given the story's photos, never asked to invent one.
+      const trendPhotos: string[] = []
+      for (const path of trend ? (story.photos ?? []).slice(0, 3) : []) {
+        const url = await signPath(service, path)
+        if (url) trendPhotos.push(url)
+      }
       const referenceUrls: string[] = []
-      for (const slide of layoutRefs) {
+      for (const slide of trend ? [] : layoutRefs) {
         // The blanked copy when there is one; rounds prepared before ENG-1569 only have the raw example.
         const path = grey ? round.inputs.greyByPath?.[slide.path] : (round.inputs.maskedByPath?.[slide.path] ?? slide.path)
         if (!path) continue
@@ -702,20 +1059,41 @@ export async function paintOneVariation(service: SupabaseClient, job: StyleGener
         }
         if (!roomFor(PAINT_BUDGET_MS + AFTER_PAINT_MS)) throw new StylePaintNeedsAnotherAttempt()
         const line = plan.lines[index] ?? plan.lines[0]!
-        const refs = index === 0
-          ? [...referenceUrls, ...(photo ? [photo] : [])].slice(0, 4)
-          : [...(coverUrl ? [coverUrl] : []), ...referenceUrls.slice(0, 1), ...(photo ? [photo] : [])].slice(0, 4)
-        const labels = index === 0
-          ? refs.map((_, refIndex) => (photo && refIndex === refs.length - 1 ? 'content' : 'layout'))
-          : refs.map((_, refIndex) => (refIndex === 0 && coverUrl ? 'same series' : 'layout'))
+        let refs: string[]
+        let labels: string[]
+        if (trend) {
+          const frameIndex = trendWireframeIndex(trend, index, slides.length)
+          const frame = wireframeUrls[frameIndex]!
+          const photoBoxes = trend.slides[frameIndex]?.parts.filter((part) => part.role === 'photo' || part.role === 'video').length ?? 0
+          const sources = [
+            ...(index > 0 && coverUrl ? [{ url: coverUrl, label: 'same series' }] : []),
+            { url: frame, label: 'layout' },
+            ...trendPhotos.slice(0, Math.min(photoBoxes, 2)).map((url) => ({ url, label: 'content' })),
+          ]
+          refs = sources.map((source) => source.url)
+          labels = sources.map((source) => source.label)
+        } else {
+          refs = index === 0
+            ? [...referenceUrls, ...(photo ? [photo] : [])].slice(0, 4)
+            : [...(coverUrl ? [coverUrl] : []), ...referenceUrls.slice(0, 1), ...(photo ? [photo] : [])].slice(0, 4)
+          labels = index === 0
+            ? refs.map((_, refIndex) => (photo && refIndex === refs.length - 1 ? 'content' : 'layout'))
+            : refs.map((_, refIndex) => (refIndex === 0 && coverUrl ? 'same series' : 'layout'))
+        }
         const prompt = slidePaintPrompt({
-          letter,
+          letter: lookLetter,
           plannedLine: line,
-          layoutNotes: plan.lines.length ? (round.inputs.reading?.keep.filter((item) => item.checked).map((item) => item.text) ?? []) : [],
-          referenceMood: round.inputs.exampleLook ?? 'the example\'s arrangement',
+          layoutNotes: trend
+            ? [
+                trend.paintNote,
+                'In the wireframe, grey boxes with a cross mark where the story\'s photos go: put the photos you are given there, sharp. Never paint the cross, the grey, or the bars.',
+                'Use only the photos you are given. When there are more photo boxes than photos, fill the others with a different crop of a given photo or a solid brand colour. Never invent a news photo.',
+              ]
+            : plan.lines.length ? (round.inputs.reading?.keep.filter((item) => item.checked).map((item) => item.text) ?? []) : [],
+          referenceMood: trend ? 'a plain grey wireframe' : round.inputs.exampleLook ?? 'the example\'s arrangement',
           brandLook: brand.lookInWords,
           palette: brand.palette,
-          colours: paintColours({ letter, role: slide.role, exampleBackgrounds: round.inputs.exampleBackgrounds ?? [], brand }),
+          colours: paintColours({ letter: lookLetter, role: slide.role, exampleBackgrounds: round.inputs.exampleBackgrounds ?? [], brand }),
           fonts: { heading: brand.headingFont, body: brand.bodyFont },
           logoBox: plan.logoBox,
           sameSeries: index > 0,
@@ -829,7 +1207,9 @@ export async function paintOneVariation(service: SupabaseClient, job: StyleGener
     const reason = finished.outcome === 'indeterminate'
       ? 'The paint finished in a way that could not be confirmed, so the hold was kept.'
       : 'This set could not be painted. The hold was returned.'
-    await savePaintState(service, round.workspaceId, variation.id, { ...state, status: 'failed', error: state.error ?? reason })
+    // A refund that could not be confirmed outranks a stop's "Nothing was charged".
+    const error = finished.outcome === 'indeterminate' && /Nothing was charged/.test(state.error ?? '') ? reason : (state.error ?? reason)
+    await savePaintState(service, round.workspaceId, variation.id, { ...state, status: 'failed', error })
     return
   }
   if (!('ok' in finished)) {
@@ -842,7 +1222,13 @@ export async function paintOneVariation(service: SupabaseClient, job: StyleGener
       })
       return
     }
-    await savePaintState(service, round.workspaceId, variation.id, { ...state, status: 'ready', error: null })
+    await savePaintState(service, round.workspaceId, variation.id, {
+      ...state,
+      status: 'ready',
+      error: null,
+      // ENG-1545 — a version from notes that finishes is the one on screen, even after a restore meanwhile.
+      ...(spec.refine ? { restoredAt: new Date().toISOString() } : {}),
+    })
   }
 }
 
@@ -856,9 +1242,10 @@ export async function finishStyleRound(service: SupabaseClient, job: StyleGenera
     return paint.success && (paint.data.status === 'queued' || paint.data.status === 'painting')
   })
   if (stillPainting) return
+  // ENG-1545 — a painted set stays painted when a later version from notes fails: the round that
+  // was charged must not turn `failed` (and hand back its place in the week) over a refine.
   const ready = STYLE_LETTERS.some((letter) => {
-    const latest = latestVariation(rows, letter)
-    const paint = stylePaintStateSchema.safeParse(latest?.paint_state)
+    const paint = stylePaintStateSchema.safeParse(currentVariation(rows, letter)?.paint_state)
     return paint.success && paint.data.status === 'ready'
   })
   await writeRound(
@@ -903,6 +1290,8 @@ export async function presentSignedStyleGeneration(
   service: SupabaseClient,
   workspaceId: string,
   generationId: string,
+  /** ENG-1545 — one letter's slides from another of its versions. */
+  show?: { letter: StyleLetter; version: number } | null,
 ): Promise<StyleGenerationView | null> {
   const round = await readStyleGeneration(service, workspaceId, generationId)
   if (!round) return null
@@ -922,6 +1311,9 @@ export async function presentSignedStyleGeneration(
     inputs: round.inputs,
     variations,
     sign: (path) => signed.get(path) ?? null,
+    refineHoldCents: styleRedoHoldCents(),
+    show: show ?? null,
+    trendTags: (id) => trendFormatById(id)?.suggestedTags ?? [],
   })
 }
 
@@ -948,10 +1340,12 @@ export async function adoptVariation(
   letter: StyleLetter,
   name: string,
   useNow: boolean,
+  videoCover = false,
 ): Promise<{ referenceSetId: string }> {
   const round = await loadRound(service, job)
   if (!(await authorised(service, round, job))) throw new StyleRoundRefusal('Only the A47 team can generate style sets.', 403)
-  const variation = latestVariation(await listStyleVariations(service, round.id), letter)
+  // ENG-1545 — the version on screen (restored or newest painted), not a newer one still painting.
+  const variation = currentVariation(await listStyleVariations(service, round.id), letter)
   if (!variation) throw new StyleRoundRefusal('That set was not found', 404)
   const paint = stylePaintStateSchema.safeParse(variation.paint_state)
   if (!paint.success || paint.data.status !== 'ready') {
@@ -970,7 +1364,7 @@ export async function adoptVariation(
   })
   const { error } = await service
     .from('brand_kit_reference_sets')
-    .update({ generated_variation_id: variation.id })
+    .update({ generated_variation_id: variation.id, ...(videoCover ? { video_cover: true } : {}) })
     .eq('id', set.id)
     .eq('client_workspace_id', round.workspaceId)
   if (error) throw new Error(`style generations: could not link the saved set: ${error.message}`)
@@ -1037,7 +1431,17 @@ export async function openRetry(
     assetId: null,
     checks: null,
   }))
-  const next: StylePaintState = { ...paint.data, status: 'queued', done: 0, slides, pendingSlide: null, error: null }
+  const next: StylePaintState = {
+    ...paint.data,
+    status: 'queued',
+    done: 0,
+    slides: slides.map(({ reused: _reused, ...slide }) => slide),
+    pendingSlide: null,
+    error: null,
+    // ENG-1545 — a version from notes keeps its planned changes; their cost was the failed version's.
+    ...(paint.data.refine ? { refine: { ...paint.data.refine, costUsd: 0, costComplete: true } } : {}),
+    restoredAt: undefined,
+  }
   const spec = variation.spec
   // The round reopens first: if another round took the brand meanwhile, no orphan version is left.
   if (round.status !== 'running') await reopenRound(service, round)
@@ -1052,11 +1456,120 @@ export async function openRetry(
       previewPaths: slides.map((slide) => ({ path: slide.path, label: slide.label })),
     }, next)
   } catch (error) {
-    if (round.status !== 'running') await finishStyleRound(service, job).catch(() => undefined)
+    // A second click lost to the first: that click's job owns the reopened round, so it is left open.
     if (isUniqueViolation(error)) throw new StyleRoundRefusal('That set is already being tried again.', 409)
+    if (round.status !== 'running') await finishStyleRound(service, job).catch(() => undefined)
     throw error
   }
   return { version, variationId }
+}
+
+/**
+ * ENG-1545 — a new version of a painted set from notes pinned to its slides. Paid as a redo (the
+ * hold for any version after 1, settled at its real cost), outside the three rounds a week, at most
+ * three per set. The notes are frozen on the new version's plan; the retry job paints it
+ * (`paintOneVariation` → `paintRefinedSlides`).
+ */
+export async function openRefine(
+  service: SupabaseClient,
+  job: StyleGenerationJob,
+  letter: StyleLetter,
+  body: RefineStyleVariationBody,
+): Promise<{ version: number; variationId: string; usageCents: number }> {
+  const round = await loadRound(service, job)
+  if (!(await authorised(service, round, job))) throw new StyleRoundRefusal('Only the A47 team can generate style sets.', 403)
+  if (round.status === 'failed') throw new StyleRoundRefusal('This round did not finish. Start a new round instead.', 409)
+  const rows = await listStyleVariations(service, round.id)
+  const painting = (row: VariationRowForView | null) => {
+    const paint = stylePaintStateSchema.safeParse(row?.paint_state)
+    return paint.success && (paint.data.status === 'queued' || paint.data.status === 'painting')
+  }
+  if (round.status === 'running' || STYLE_LETTERS.some((each) => painting(latestVariation(rows, each)))) {
+    throw new StyleRoundRefusal('Wait for the round to finish painting, then pin your notes.', 409)
+  }
+  const own = rows.filter((row) => row.letter === letter)
+  const fromRow = own.find((row) => row.version === body.fromVersion)
+  if (!fromRow) throw new StyleRoundRefusal('That version was not found', 404)
+  const from = stylePaintStateSchema.safeParse(fromRow.paint_state)
+  if (!from.success || from.data.status !== 'ready') throw new StyleRoundRefusal('Only a painted version can take notes.', 409)
+  if (body.notes.some((note) => note.slide > from.data.slides.length)) {
+    throw new StyleRoundRefusal('A note points at a slide this version does not have.', 400)
+  }
+  const latest = latestVariation(rows, letter)!
+  if (latest.charge_status === 'held' || latest.charge_status === 'settling' || latest.charge_status === 'refunding') {
+    throw new StyleRoundRefusal('That set\'s charge is still being settled.', 409)
+  }
+  const refined = own.filter((row) => row.spec?.refine && stylePaintStateSchema.safeParse(row.paint_state).data?.status !== 'failed')
+  if (refined.length >= STYLE_REFINES_PER_SET) {
+    throw new StyleRoundRefusal(`This set already has ${STYLE_REFINES_PER_SET} versions from notes. Start a new round for more.`, 409)
+  }
+  const other = await findRunningStyleGeneration(service, round.workspaceId)
+  if (other && other.id !== round.id) throw alreadyRunning(other.id)
+  const version = latest.version + 1
+  const { refine: _earlier, ...base } = fromRow.spec as BrandStyleSpec
+  const spec: BrandStyleSpec = {
+    ...base,
+    refine: { fromVersion: fromRow.version, notes: body.notes, ...(body.runOnA47 ? { runOnA47: true } : {}) },
+  }
+  const slides = from.data.slides.map((slide, index) => ({
+    role: slide.role,
+    label: slide.label,
+    path: `${round.workspaceId}/${round.brandKitId}/style-sets/${round.id}/${letter}/v${version}/${index}.png`,
+    ready: false,
+    assetId: null,
+    checks: null,
+  }))
+  const next: StylePaintState = {
+    status: 'queued',
+    name: from.data.name,
+    description: from.data.description,
+    done: 0,
+    total: slides.length,
+    slides,
+    pendingSlide: null,
+    error: null,
+  }
+  // The round reopens first, as for a retry: one running round per brand.
+  await reopenRound(service, round)
+  let variationId: string
+  try {
+    variationId = await insertPlannedVariation(service, round.workspaceId, round.id, {
+      letter,
+      version,
+      parentVariationId: fromRow.id,
+      parent: { letter, version: fromRow.version },
+      spec,
+      previewPaths: slides.map((slide) => ({ path: slide.path, label: slide.label })),
+    }, next)
+  } catch (error) {
+    // A second click lost to the first: that click's job owns the reopened round, so it is left open.
+    if (isUniqueViolation(error)) throw new StyleRoundRefusal('That set is already being changed.', 409)
+    await finishStyleRound(service, job).catch(() => undefined)
+    throw error
+  }
+  return { version, variationId, usageCents: styleRedoHoldCents() }
+}
+
+/** ENG-1545 — shows (and saves) an earlier painted version again. Free: nothing is repainted. */
+export async function restoreVariationVersion(
+  service: SupabaseClient,
+  job: StyleGenerationJob,
+  letter: StyleLetter,
+  version: number,
+): Promise<{ letter: StyleLetter; currentVersion: number }> {
+  const round = await loadRound(service, job)
+  if (!(await authorised(service, round, job))) throw new StyleRoundRefusal('Only the A47 team can generate style sets.', 403)
+  const rows = await listStyleVariations(service, round.id)
+  const target = rows.find((row) => row.letter === letter && row.version === version)
+  if (!target) throw new StyleRoundRefusal('That version was not found', 404)
+  const latest = stylePaintStateSchema.safeParse(latestVariation(rows, letter)?.paint_state)
+  if (latest.success && (latest.data.status === 'queued' || latest.data.status === 'painting')) {
+    throw new StyleRoundRefusal('Wait for the new version to finish painting.', 409)
+  }
+  const paint = stylePaintStateSchema.safeParse(target.paint_state)
+  if (!paint.success || paint.data.status !== 'ready') throw new StyleRoundRefusal('Only a painted version can be restored.', 409)
+  await savePaintState(service, round.workspaceId, target.id, { ...paint.data, restoredAt: new Date().toISOString() })
+  return { letter, currentVersion: version }
 }
 
 async function reopenRound(service: SupabaseClient, round: StyleGenerationRow): Promise<void> {

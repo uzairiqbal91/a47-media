@@ -16,6 +16,10 @@ import { toast } from 'sonner'
 import { createPortal } from 'react-dom'
 import { BrandTile, TileAction } from './BrandTile'
 import { InUseCard, type StylesBoardHooks } from './style-sets/InUseCard'
+import { useStyleSetTags } from './style-sets/style-set-tags-context'
+import { TagChipRow, TagPicker } from './style-sets/TagPicker'
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
+import { Button } from '@/components/ui/button'
 
 type Format = 'carousel' | 'reel'
 interface PresetCard { id: string; name: string; format: Format; styleId: string | null; isDefault: boolean; subtitles: boolean; preview: string | null }
@@ -58,6 +62,12 @@ export function VideoStylesSection({ workspaceId, canEdit, layout = 'tile', boar
   // ENG-1544 round 3 — on the Styles board the learn panel opens beside the section that asked:
   // Reels (Video tab) or Video carousels (Carousels tab).
   const [learnTarget, setLearnTarget] = useState<Format>('reel')
+  // ENG-1560 (Fish, 26 Oct) — a saved look carries tags too: the morning reel moves to the reel look
+  // whose tags match the story (ENG-1547). A house look with no saved row has nothing to tag.
+  const boardTags = useStyleSetTags()
+  const tags = layout === 'board' && canEdit ? boardTags : null
+  const [tagLook, setTagLook] = useState<{ id: string; name: string; format: Format } | null>(null)
+  const tagsOfLook = (id: string | null | undefined) => (tags?.status === 'ready' && id ? tags.tagsFor(id)?.tags ?? [] : null)
   function toggleLearn(target: Format) {
     if (learnOpen && learnTarget === target) { setLearnOpen(false); return }
     setLearnTarget(target)
@@ -191,6 +201,7 @@ export function VideoStylesSection({ workspaceId, canEdit, layout = 'tile', boar
         image={card?.preview ?? null}
         imageAlt={`${current.name}, drawn in your brand`}
         shape={format === 'reel' ? 'reel' : 'carousel'}
+        tags={tagsOfLook(card ? ('styleId' in card ? card.styleId : card.id) : null) ?? []}
         onChange={canEdit && board ? () => board.onChange(format === 'reel' ? 'video' : 'carousels') : undefined}
         testId={format === 'reel' ? 'in-use-reel-card' : 'in-use-video-carousel-card'}
       />
@@ -249,6 +260,43 @@ export function VideoStylesSection({ workspaceId, canEdit, layout = 'tile', boar
       {/* On the board the Video tab is reels only; video carousels live in the Carousels tab. */}
       {styles && (layout === 'board' ? formatRows(['reel'], false) : formatRows())}
     </BrandTile>
+    {tags && (
+      <Dialog open={tagLook !== null} onOpenChange={(open) => { if (!open) setTagLook(null) }}>
+        <DialogContent
+          className="theme-creator theme-a47 sm:max-w-[480px]"
+          data-testid="look-tags-dialog"
+          onEscapeKeyDown={(event) => { if (event.target instanceof HTMLInputElement) event.preventDefault() }}
+        >
+          {tagLook && (
+            <div className="flex flex-col gap-5">
+              <div className="flex flex-col gap-1.5 pr-8">
+                {/* The theme styles every heading in Inter, so the display face goes on the name itself. */}
+                <DialogTitle className="leading-tight"><span className="font-display text-2xl font-medium text-foreground">{tagLook.name}</span></DialogTitle>
+                <DialogDescription className="font-sans text-sm text-muted-foreground">
+                  {/* Only the morning clip reel matches a look by tags today (`morningStyleSetId`). */}
+                  {tagLook.format === 'reel'
+                    ? 'Morning reels whose story matches a tag are made in this look.'
+                    : 'Tags are saved now. Video carousels start following them once tag matching reaches them.'}
+                </DialogDescription>
+              </div>
+              <TagPicker
+                tags={tags.tagsFor(tagLook.id)?.tags ?? []}
+                suggestions={tags.tagsFor(tagLook.id)?.suggestedTags ?? []}
+                fixedTags={tags.fixedTags}
+                loading={tags.status === 'loading'}
+                disabled={tags.status !== 'ready'}
+                error={tags.errorFor(tagLook.id)}
+                onChange={(next) => void tags.save(tagLook.id, next)}
+                testId="look-tags"
+              />
+              <div className="flex justify-end border-t border-border pt-4">
+                <Button type="button" kind="secondary" onClick={() => setTagLook(null)}>Done</Button>
+              </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+    )}
     </>
   )
 
@@ -319,6 +367,9 @@ export function VideoStylesSection({ workspaceId, canEdit, layout = 'tile', boar
                   line={PRESET_LINES[p.id] ?? ''}
                   preview={p.preview}
                   active={p.isDefault || (current.house && current.name === p.name)}
+                  activeLabel={layout === 'board' ? 'Default' : 'In use'}
+                  tags={tagsOfLook(p.styleId)}
+                  onTags={p.styleId ? () => setTagLook({ id: p.styleId!, name: p.name, format }) : undefined}
                   canEdit={canEdit}
                   busy={busy === `use-${p.id}`}
                   disabled={busy !== null}
@@ -337,6 +388,9 @@ export function VideoStylesSection({ workspaceId, canEdit, layout = 'tile', boar
                   pending={s.learning ? 'learning' : s.failed ? 'failed' : undefined}
                   preview={s.preview}
                   active={s.isDefault}
+                  activeLabel={layout === 'board' ? 'Default' : 'In use'}
+                  tags={tagsOfLook(s.id)}
+                  onTags={() => setTagLook({ id: s.id, name: s.name, format })}
                   canEdit={canEdit}
                   busy={busy === `use-${s.id}` || busy === `confirm-${s.id}`}
                   disabled={busy !== null}
@@ -360,6 +414,11 @@ function StyleCard(props: {
   line: string
   preview: string | null
   active: boolean
+  /** ENG-1560 — "Default" on the Styles board (one default per kind), "In use" elsewhere. */
+  activeLabel?: string
+  /** ENG-1560 — the look's tags on the Styles board; null when it can't carry any (no saved row). */
+  tags?: readonly string[] | null
+  onTags?: () => void
   canEdit: boolean
   busy: boolean
   disabled: boolean
@@ -379,7 +438,7 @@ function StyleCard(props: {
   return (
     <div className={`relative flex flex-col rounded-lg border p-2.5 ${props.active ? 'border-primary ring-1 ring-primary' : 'border-border'}`}>
       {props.active && (
-        <span className="absolute left-3.5 top-3.5 rounded-full bg-primary px-2 py-0.5 font-sans text-[10px] font-semibold text-primary-foreground">In use</span>
+        <span className="absolute left-3.5 top-3.5 rounded-full bg-primary px-2 py-0.5 font-sans text-[10px] font-semibold text-primary-foreground">{props.activeLabel ?? 'In use'}</span>
       )}
       {props.preview
         // eslint-disable-next-line @next/next/no-img-element -- a data URL drawn by the server
@@ -397,6 +456,11 @@ function StyleCard(props: {
         </p>
       )}
       <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{props.line}</p>
+      {props.canEdit && props.tags && !props.pending && !props.waiting && props.onTags && (
+        props.tags.length > 0
+          ? <Button type="button" variant="ghost" onClick={props.onTags} className="mt-1.5 h-auto self-start justify-start p-0 text-left hover:bg-transparent" aria-label={`Edit tags of ${props.name}`} data-testid={`look-tags-${props.name}`}><TagChipRow tags={props.tags} /></Button>
+          : <Button type="button" variant="ghost" onClick={props.onTags} className="mt-1.5 h-auto self-start rounded-full border border-dashed border-muted-foreground/60 px-2 py-0 type-micro leading-4 text-muted-foreground hover:border-foreground hover:bg-transparent hover:text-foreground" data-testid={`look-add-tags-${props.name}`}>+ Add tags</Button>
+      )}
       {props.pending === 'learning' && <p className="mt-1 flex items-center gap-1 text-xs text-muted-foreground"><Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />This takes a minute or two.</p>}
       {props.canEdit && props.pending === 'failed' && props.onDelete && (
         <div className="mt-auto pt-2"><button type="button" disabled={props.disabled} onClick={props.onDelete} className="rounded border px-2 py-1 text-xs">Remove</button></div>

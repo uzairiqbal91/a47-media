@@ -8,7 +8,7 @@ import { render, screen, fireEvent, waitFor, within } from '@testing-library/rea
 
 const push = vi.fn()
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push, replace: vi.fn(), refresh: vi.fn() }) }))
-vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }))
 
 import { StyleSetWizard } from '../StyleSetWizard'
 import { createSampleProvider, type SampleStore, type StoredSampleRound } from '@/lib/brand/style-set-generator-sample'
@@ -24,7 +24,7 @@ function sampleProvider(startAt = 1_000_000) {
 
 const WS = '00000000-0000-4000-8000-000000000001'
 
-beforeEach(() => { push.mockClear(); vi.mocked(toast.error).mockClear() })
+beforeEach(() => { push.mockClear(); vi.mocked(toast.error).mockClear(); vi.mocked(toast.warning).mockClear() })
 
 const ROUND_ID = '11111111-1111-4111-8111-111111111111'
 
@@ -208,5 +208,23 @@ describe('StyleSetWizard', () => {
     expect(screen.getByTestId('set-C-reason')).toHaveTextContent('the hold was kept')
     expect(screen.getByTestId('set-C')).toHaveTextContent('checking this set’s charge')
     expect(within(screen.getByTestId('set-C')).queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
+  })
+
+  it('saves the set and only warns when its tags did not save', async () => {
+    const round = apiRound({
+      status: 'ready',
+      stage: 'done',
+      variations: [failedSet('A', { status: 'ready', chargeStatus: 'settled', slides: [{ role: 'cover', label: 'Cover', url: '/a.jpg' }] })],
+    })
+    const adoptVariation = vi.fn(async () => ({ referenceSetId: 'set', tagsSaved: false }))
+    render(<StyleSetWizard workspaceId={WS} providerKind="api" initialRoundId={ROUND_ID} currentStyleName={null} providerOverride={stubProvider(round, { adoptVariation })} />)
+    await waitFor(() => expect(screen.getByTestId('style-set-customise')).toBeInTheDocument())
+    fireEvent.click(screen.getByTestId('customise-pick'))
+    await waitFor(() => expect(screen.getByTestId('save-dialog')).toBeInTheDocument())
+    fireEvent.click(screen.getByTestId('save-confirm'))
+    await waitFor(() => expect(push).toHaveBeenCalledWith(`/w/${WS}/brand?screen=styles`))
+    expect(adoptVariation).toHaveBeenCalled()
+    expect(toast.warning).toHaveBeenCalledWith(expect.stringContaining("The tags didn't save"))
+    expect(toast.error).not.toHaveBeenCalled()
   })
 })
