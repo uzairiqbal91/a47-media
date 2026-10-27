@@ -82,7 +82,7 @@ export function BrandScreen({ screen, data, canEdit, currentUserDisplayName, rev
             </Link>
           </Button>
           {/* ENG-1544 round 3 (Fish, 24 Oct): no "Used by" chips here; the in-use cards say it. */}
-          <h1 className="font-display text-3xl font-semibold text-foreground">{meta.title}</h1>
+          <h1 className="font-heading text-3xl font-semibold text-foreground">{meta.title}</h1>
         </div>
       ) : (
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">

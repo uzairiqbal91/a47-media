@@ -191,7 +191,7 @@ export function PublishModal({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent kind="form" className="sm:max-w-2xl">
         <DialogHeader>
-          <DialogTitle className="font-display text-xl font-bold">
+          <DialogTitle className="font-heading text-xl font-bold">
             Publish
           </DialogTitle>
           <p className="text-sm text-muted-foreground font-sans">

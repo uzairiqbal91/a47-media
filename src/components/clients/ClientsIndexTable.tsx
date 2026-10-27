@@ -172,7 +172,7 @@ function ClientRow({ client }: { client: ClientListItem }) {
       <td className="px-6 py-4 whitespace-nowrap">
         <Link
           href={href}
-          className="font-display font-bold text-foreground hover:text-primary transition-colors"
+          className="font-heading font-bold text-foreground hover:text-primary transition-colors"
         >
           {client.name}
         </Link>
@@ -385,7 +385,7 @@ function ClientsEmptyState({ onAddClient }: { onAddClient: () => void }) {
           <UsersRound className="h-10 w-10 text-primary" />
         </div>
         <div className="flex-1 min-w-0">
-          <h2 className="text-white font-display text-2xl font-bold mb-2">
+          <h2 className="text-white font-heading text-2xl font-bold mb-2">
             No clients yet
           </h2>
           <p className="text-white/70 text-sm leading-relaxed max-w-2xl mb-4">

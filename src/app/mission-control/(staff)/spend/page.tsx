@@ -186,7 +186,7 @@ export default async function MissionControlSpendPage({
             Mission Control
           </Link>
           <div>
-            <h1 className="text-3xl lg:text-4xl font-display font-bold text-foreground">Spending</h1>
+            <h1 className="text-3xl lg:text-4xl font-heading font-bold text-foreground">Spending</h1>
             <p className="text-sm text-muted-foreground mt-1">
               What every AI vendor charges us, {longDay(spendWindow.fromDay)} to {longDay(spendWindow.toDay)}. Only Andre and Ken can see this page.
             </p>

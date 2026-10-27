@@ -462,7 +462,7 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
     <section ref={creationControlsRef} aria-label="Sound scene creation controls" className="flex w-full flex-col rounded-2xl border border-border bg-card shadow-[0_8px_30px_rgba(20,20,20,0.05)] lg:w-[320px] lg:shrink-0 lg:overflow-hidden xl:w-[360px]">
       <div className="border-b border-border px-5 py-5 sm:px-6"><AudioModeSwitcher mode={mode} onChange={onModeChange} availableModes={availableModes} /></div>
       <div className="space-y-5 p-5 sm:p-6 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
-        <div><h1 className="font-display text-xl font-semibold">Create a sound scene</h1><p className="mt-1 text-sm text-muted-foreground">Describe what you want to hear.</p></div>
+        <div><h1 className="font-heading text-xl font-semibold">Create a sound scene</h1><p className="mt-1 text-sm text-muted-foreground">Describe what you want to hear.</p></div>
         <details open className="rounded-xl bg-muted/40 p-3 text-sm text-muted-foreground">
           <summary className="cursor-pointer font-medium text-foreground">Tips</summary>
           <div className="mt-2 space-y-2">

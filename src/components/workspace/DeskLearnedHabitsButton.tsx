@@ -176,7 +176,7 @@ export function DeskLearnedHabitsButton() {
               style={{ position: 'fixed', top: anchor.top, right: anchor.right, zIndex: 80 }}
             >
               <div className="mb-3 pr-2">
-                <h2 className="font-display text-base text-foreground">What this desk has learned</h2>
+                <h2 className="font-heading text-base text-foreground">What this desk has learned</h2>
                 <p className="mt-1 font-sans text-xs text-muted-foreground">
                   Lines in the prompt are the ones the agent sees next (up to 8, you told it first, 1,200 characters).
                 </p>

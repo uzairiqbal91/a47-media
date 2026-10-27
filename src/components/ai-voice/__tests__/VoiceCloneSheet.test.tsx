@@ -238,7 +238,7 @@ describe('VoiceCloneSheet guided flow', () => {
 
     await goToReview(user)
 
-    expect(screen.getByText('Maya', { selector: 'p' })).not.toHaveClass('font-display')
+    expect(screen.getByText('Maya', { selector: 'p' })).not.toHaveClass('font-heading')
   })
 
   it('rejects a blank or overlong name and announces the step error', async () => {

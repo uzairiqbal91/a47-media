@@ -145,7 +145,7 @@ export function SocialConnectModal({
       <Dialog open={open} onOpenChange={onOpenChange}>
         <DialogContent kind="form">
           <DialogHeader>
-            <DialogTitle className="font-display text-xl font-bold flex items-center gap-3">
+            <DialogTitle className="font-heading text-xl font-bold flex items-center gap-3">
               {icon} Connect {platform}
             </DialogTitle>
           </DialogHeader>
@@ -168,7 +168,7 @@ export function SocialConnectModal({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent kind="form">
         <DialogHeader>
-          <DialogTitle className="font-display text-xl font-bold flex items-center gap-3">
+          <DialogTitle className="font-heading text-xl font-bold flex items-center gap-3">
             {icon}
             Connect {platform}
           </DialogTitle>

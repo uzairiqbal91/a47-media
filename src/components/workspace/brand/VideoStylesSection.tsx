@@ -271,7 +271,7 @@ export function VideoStylesSection({ workspaceId, canEdit, layout = 'tile', boar
             <div className="flex flex-col gap-5">
               <div className="flex flex-col gap-1.5 pr-8">
                 {/* The theme styles every heading in Inter, so the display face goes on the name itself. */}
-                <DialogTitle className="leading-tight"><span className="font-display text-2xl font-medium text-foreground">{tagLook.name}</span></DialogTitle>
+                <DialogTitle className="leading-tight"><span className="font-heading text-2xl font-medium text-foreground">{tagLook.name}</span></DialogTitle>
                 <DialogDescription className="font-sans text-sm text-muted-foreground">
                   {/* Only the morning clip reel matches a look by tags today (`morningStyleSetId`). */}
                   {tagLook.format === 'reel'

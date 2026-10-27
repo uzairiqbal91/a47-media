@@ -190,7 +190,7 @@ export function StyleSetWizard({
             Styles
           </Link>
         </Button>
-        <h1 className="font-display text-3xl font-semibold text-foreground">New style set</h1>
+        <h1 className="font-heading text-3xl font-semibold text-foreground">New style set</h1>
       </div>
       <StepStrip current={step} />
 

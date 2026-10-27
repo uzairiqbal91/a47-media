@@ -69,7 +69,7 @@ export default function XCallbackPage() {
 
         {status === 'loading' && (
           <>
-            <h2 className="font-display text-xl font-bold text-foreground">
+            <h2 className="font-heading text-xl font-bold text-foreground">
               Connecting X...
             </h2>
             <p className="text-sm text-muted-foreground font-sans">
@@ -81,7 +81,7 @@ export default function XCallbackPage() {
 
         {status === 'success' && (
           <>
-            <h2 className="font-display text-xl font-bold text-foreground">
+            <h2 className="font-heading text-xl font-bold text-foreground">
               X Connected!
             </h2>
             <div className="flex justify-center">
@@ -95,7 +95,7 @@ export default function XCallbackPage() {
 
         {status === 'error' && (
           <>
-            <h2 className="font-display text-xl font-bold text-foreground">
+            <h2 className="font-heading text-xl font-bold text-foreground">
               Connection Failed
             </h2>
             <div className="flex justify-center">

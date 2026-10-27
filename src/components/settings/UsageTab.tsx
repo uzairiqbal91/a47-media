@@ -74,7 +74,7 @@ function WeekBreakdown({ week, limitCents }: { week: UsageWeekBreakdown | null; 
   const widths = splitBarWidths(week.rows.map((row) => row.weeklyCents), limitCents)
   return (
     <section aria-labelledby="week-breakdown-heading">
-      <h3 id="week-breakdown-heading" className="font-display text-2xl font-medium text-foreground">Where this week went</h3>
+      <h3 id="week-breakdown-heading" className="font-heading text-2xl font-medium text-foreground">Where this week went</h3>
       <div className="mt-4 rounded-xl border border-border bg-card p-4 sm:p-5">
         {used === 0 ? (
           <p className="text-sm text-muted-foreground">Nothing has used this week&apos;s usage yet.</p>
@@ -230,7 +230,7 @@ export function UsageTab() {
   return (
     <div className="space-y-8">
       <section aria-labelledby="weekly-usage-heading">
-        <h3 id="weekly-usage-heading" className="font-display text-2xl font-medium text-foreground">This week</h3>
+        <h3 id="weekly-usage-heading" className="font-heading text-2xl font-medium text-foreground">This week</h3>
         <div className="mt-4 rounded-xl border border-border bg-card p-4 sm:p-5">
           <WeekUsageRows usage={usage} extraCents={usage?.extraCents ?? 0} />
         </div>
@@ -240,7 +240,7 @@ export function UsageTab() {
 
       <section aria-labelledby="credit-activity-heading">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h3 id="credit-activity-heading" className="font-display text-2xl font-medium text-foreground">Activity</h3>
+          <h3 id="credit-activity-heading" className="font-heading text-2xl font-medium text-foreground">Activity</h3>
           <Button asChild variant="outline" size="sm" className="min-h-11">
             <a href={csvHref} download>
               <Download className="mr-2 size-4" aria-hidden="true" />Download CSV

@@ -12,7 +12,7 @@ import { fieldKindVariants } from '@/components/ui/input'
 import { useNewDirection } from '@/lib/dashboard/new-direction-context'
 
 const live = {
-  title: 'font-display text-2xl font-bold tracking-tight text-foreground lg:text-3xl',
+  title: 'font-heading text-2xl font-bold tracking-tight text-foreground lg:text-3xl',
   subtitle: 'text-sm text-muted-foreground',
   body: 'mt-3 text-sm leading-relaxed text-muted-foreground',
   label: 'text-sm font-medium text-foreground',

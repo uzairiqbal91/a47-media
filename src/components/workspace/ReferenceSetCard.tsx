@@ -171,13 +171,13 @@ export function ReferenceSetCard(props: ReferenceSetCardProps) {
               disabled={busy}
               onClick={() => setRenaming(true)}
               title="Rename this set"
-              className={dialog ? 'flex min-w-0 items-center gap-2 text-left font-display text-2xl font-medium text-foreground hover:underline disabled:opacity-60' : 'flex min-w-0 items-center gap-1.5 font-sans text-xs font-medium text-foreground hover:underline disabled:opacity-60'}
+              className={dialog ? 'flex min-w-0 items-center gap-2 text-left font-heading text-2xl font-medium text-foreground hover:underline disabled:opacity-60' : 'flex min-w-0 items-center gap-1.5 font-sans text-xs font-medium text-foreground hover:underline disabled:opacity-60'}
             >
               <span className="truncate">{set.name}</span>
               <Pencil className={dialog ? 'h-4 w-4 shrink-0 text-muted-foreground' : 'h-3 w-3 shrink-0 text-muted-foreground'} aria-hidden="true" />
             </button>
           ) : (
-            <span className={dialog ? 'font-display text-2xl font-medium text-foreground' : 'truncate font-sans text-xs font-medium text-foreground'}>{set.name}</span>
+            <span className={dialog ? 'font-heading text-2xl font-medium text-foreground' : 'truncate font-sans text-xs font-medium text-foreground'}>{set.name}</span>
           )
   )
 
