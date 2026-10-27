@@ -2,12 +2,14 @@
 
 import { useMemo, useState } from 'react'
 import { Loader2, X } from 'lucide-react'
+import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import type { StudioAssetView, StudioJobView } from '@/lib/studio/types'
 import { formatUsd, timeAgo } from './api'
 import { JobActions } from './JobActions'
 import { MediaPreview } from './MediaPreview'
 import { optionSummary, statusLine } from './ProgressCard'
+import { PlainButton } from './PlainButton'
 import { ui } from './theme'
 
 type KindFilter = 'all' | 'image' | 'video'
@@ -74,17 +76,17 @@ export function Gallery({
     <div className="flex min-h-0 flex-1">
       <div className="flex min-w-0 flex-1 flex-col gap-4 overflow-y-auto p-5">
         <div className="flex flex-wrap items-center gap-3">
-          <div className={cn(ui.display, 'mr-2 text-[24px]')}>Team gallery</div>
+          <div className={cn(ui.display, 'mr-2 text-2xl')}>Team gallery</div>
           <div className={ui.segment}>
             {(['all', 'image', 'video'] as const).map((k) => (
-              <button key={k} type="button" onClick={() => setKind(k)} className={kind === k ? ui.segmentOn : ui.segmentOff}>
+              <Button key={k} type="button" kind="ghost" onClick={() => setKind(k)} className={kind === k ? ui.segmentOn : ui.segmentOff}>
                 {k === 'all' ? 'All' : k === 'image' ? 'Images' : 'Videos'}
-              </button>
+              </Button>
             ))}
           </div>
-          <button type="button" onClick={() => setMine((v) => !v)} className={cn(ui.button, 'px-3 py-1.5 text-xs', mine ? 'border-primary bg-accent' : '')}>
+          <Button type="button" kind="secondary" onClick={() => setMine((v) => !v)} className={cn(ui.fitSm, mine ? 'border-primary bg-accent hover:bg-accent hover-fine:bg-accent' : '')}>
             Mine only
-          </button>
+          </Button>
           <select value={model} onChange={(e) => setModel(e.target.value)} aria-label="Model" className={cn(ui.button, 'px-3 py-1.5 text-xs')}>
             <option value="any">Any model</option>
             {models.map((m) => (
@@ -99,7 +101,7 @@ export function Gallery({
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search prompts and people"
             aria-label="Search prompts and people"
-            className="w-full rounded-lg border border-border bg-card px-3 py-2 text-[13px] outline-none focus:border-primary sm:w-[260px]"
+            className="w-full rounded-lg border border-border bg-card px-3 py-2 type-label-sm outline-none focus:border-primary sm:w-[260px]"
           />
         </div>
 
@@ -127,9 +129,9 @@ export function Gallery({
         <div className={cn('hidden w-[420px] shrink-0 flex-col gap-3.5 overflow-y-auto border-l p-5 lg:flex', ui.line)}>
           <div className="flex items-center justify-between">
             <div className={ui.label}>Selected</div>
-            <button type="button" aria-label="Close" onClick={() => onSelect(null)} className={cn(ui.button, 'h-8 w-8 px-0')}>
-              <X className="h-3.5 w-3.5" />
-            </button>
+            <Button type="button" kind="secondary" aria-label="Close" onClick={() => onSelect(null)} className="size-8 px-0 [&_svg]:size-3.5">
+              <X />
+            </Button>
           </div>
           {selected.status === 'ready' && selected.assets[0] ? (
             <div className={cn('flex h-[222px] items-center justify-center overflow-hidden rounded-2xl', selected.assets[0].kind === 'video' ? 'bg-black' : 'bg-muted')}>
@@ -158,7 +160,7 @@ export function Gallery({
             <span className={ui.chip}>{selected.inputs.some((i) => i.role === 'start') ? 'Image to video' : selected.inputs.length > 0 ? 'With references' : selected.kind === 'video' ? 'Text to video' : 'Text to image'}</span>
             <span className={ui.chip}>{optionSummary(selected)}</span>
           </div>
-          <div className="grid grid-cols-2 gap-x-4 gap-y-2.5 text-[13px]">
+          <div className="grid grid-cols-2 gap-x-4 gap-y-2.5 type-label-sm">
             <Meta label="Made by" value={`${selected.creatorName} · ${timeAgo(selected.createdAt)}`} />
             <Meta label="Cost" value={formatUsd(selected.costEstimateUsd)} />
             <Meta label="Render time" value={renderTime(selected)} />
@@ -179,9 +181,9 @@ export function Gallery({
             <JobActions job={selected} asset={selected.assets[0] ?? null} onUseAsInput={onUseAsInput} onRemix={onRemix} compact />
           ) : selected.status === 'waiting' || selected.status === 'rendering' ? (
             selected.createdBy === viewerId ? (
-              <button type="button" onClick={() => onCancel(selected)} className={ui.button}>
+              <Button type="button" kind="secondary" onClick={() => onCancel(selected)} className={ui.fit}>
                 {selected.status === 'waiting' ? 'Leave line' : 'Cancel'}
-              </button>
+              </Button>
             ) : null
           ) : (
             <JobActions job={selected} asset={null} onUseAsInput={onUseAsInput} onRemix={onRemix} compact />
@@ -196,7 +198,7 @@ function GalleryCard({ job, selected, isMine, onClick }: { job: StudioJobView; s
   const active = job.status === 'waiting' || job.status === 'rendering' || job.status === 'saving'
   const isNew = isMine && job.status === 'ready' && !job.viewedAt
   return (
-    <button type="button" onClick={onClick} className={cn('relative aspect-[4/3] overflow-hidden rounded-xl border-2 text-left', selected ? 'border-primary' : 'border-transparent')}>
+    <PlainButton type="button" onClick={onClick} className={cn('relative block aspect-[4/3] overflow-hidden rounded-xl border-2', selected ? 'border-primary' : 'border-transparent')}>
       {job.status === 'ready' && job.assets[0] ? (
         <MediaPreview asset={job.assets[0]} hoverPlay className="h-full w-full rounded-card" />
       ) : (
@@ -208,18 +210,18 @@ function GalleryCard({ job, selected, isMine, onClick }: { job: StudioJobView; s
         </div>
       )}
       <div className="pointer-events-none absolute bottom-2 left-2 flex gap-1.5">
-        <span className="rounded-md bg-background px-1.5 py-0.5 text-[10px] text-foreground">{job.modelTitle}</span>
-        {typeof job.options.duration === 'number' ? <span className="rounded-md bg-background px-1.5 py-0.5 text-[10px] text-muted-foreground">{job.options.duration} s</span> : null}
+        <span className="rounded-md bg-background px-1.5 py-0.5 type-micro text-foreground">{job.modelTitle}</span>
+        {typeof job.options.duration === 'number' ? <span className="rounded-md bg-background px-1.5 py-0.5 type-micro text-muted-foreground">{job.options.duration} s</span> : null}
       </div>
-      {isNew ? <span className="pointer-events-none absolute right-2 top-2 rounded-md bg-foreground px-1.5 py-0.5 text-[10px] font-semibold text-background">New</span> : null}
-    </button>
+      {isNew ? <span className="pointer-events-none absolute right-2 top-2 rounded-md bg-foreground px-1.5 py-0.5 type-micro text-background">New</span> : null}
+    </PlainButton>
   )
 }
 
 function Meta({ label, value }: { label: string; value: string }) {
   return (
     <div className="flex flex-col gap-0.5">
-      <span className={cn('text-[11px]', ui.muted)}>{label}</span>
+      <span className={cn('type-micro', ui.muted)}>{label}</span>
       <span>{value}</span>
     </div>
   )

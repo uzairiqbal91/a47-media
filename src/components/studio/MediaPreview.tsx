@@ -3,13 +3,13 @@
 import { AudioLines, Play } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { StudioAssetView } from '@/lib/studio/types'
-import { tintFor } from './theme'
+import { ui } from './theme'
 
 /** A clip's measured length, top left: chips put their label along the bottom (ENG-838). */
 function ClipLength({ seconds }: { seconds: number | null }) {
   if (!seconds) return null
   return (
-    <span className="pointer-events-none absolute left-1.5 top-1.5 rounded bg-foreground/75 px-1 py-px text-[10px] font-medium leading-tight text-background">
+    <span className="pointer-events-none absolute left-1.5 top-1.5 rounded bg-foreground/75 px-1 py-px type-micro text-background">
       {Math.round(seconds)} s
     </span>
   )
@@ -34,13 +34,13 @@ export function MediaPreview({
   showLength?: boolean
 }) {
   if (!asset) {
-    return <div className={cn('flex items-center justify-center rounded-xl', tintFor('empty'), className)} />
+    return <div className={cn('flex items-center justify-center rounded-xl', ui.placeholder, className)} />
   }
   if (asset.kind === 'audio') {
     // A sound clip (ENG-831) has no picture: a player when shown in full, a labelled tile otherwise.
     if (full) return <audio key={asset.id} src={asset.url} controls preload="metadata" className={cn('w-full', className)} />
     return (
-      <div className={cn('relative flex items-center justify-center rounded-xl text-foreground/70', tintFor(asset.id), className)}>
+      <div className={cn('relative flex items-center justify-center rounded-xl text-foreground/70', ui.placeholder, className)}>
         <AudioLines className="h-5 w-5" />
         <ClipLength seconds={asset.durationSeconds} />
       </div>
@@ -61,7 +61,7 @@ export function MediaPreview({
       )
     }
     return (
-      <div className={cn('relative overflow-hidden rounded-xl', tintFor(asset.id), className)}>
+      <div className={cn('relative overflow-hidden rounded-xl', ui.placeholder, className)}>
         {hoverPlay ? (
           <video
             src={asset.url}
@@ -96,7 +96,7 @@ export function MediaPreview({
     )
   }
   return (
-    <div className={cn('overflow-hidden rounded-xl', tintFor(asset.id), className)}>
+    <div className={cn('overflow-hidden rounded-xl', ui.placeholder, className)}>
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img src={asset.thumbnailUrl ?? asset.url} alt="" className="h-full w-full object-cover" />
     </div>

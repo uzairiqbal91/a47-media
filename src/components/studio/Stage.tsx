@@ -6,6 +6,7 @@ import { formatUsd, timeAgo } from './api'
 import { JobActions } from './JobActions'
 import { MediaPreview } from './MediaPreview'
 import { ProgressCard, optionSummary } from './ProgressCard'
+import { PlainButton } from './PlainButton'
 import { ui } from './theme'
 
 function isActive(j: StudioJobView) {
@@ -49,7 +50,7 @@ export function Stage({
       ) : isActive(selected) ? (
         <>
           <div className="flex items-baseline gap-3">
-            <div className={cn(ui.display, 'text-[24px]')}>In progress</div>
+            <div className={cn(ui.display, 'text-2xl')}>In progress</div>
             <div className={cn('text-xs', ui.muted)}>You can leave this page. We&apos;ll tell you when it&apos;s ready.</div>
           </div>
           <ProgressCard job={selected} onCancel={onCancel} large />
@@ -58,7 +59,7 @@ export function Stage({
         <>
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-baseline gap-3">
-              <div className={cn(ui.display, 'text-[24px]')}>{selected.status === 'ready' ? 'Result' : 'Did not finish'}</div>
+              <div className={cn(ui.display, 'text-2xl')}>{selected.status === 'ready' ? 'Result' : 'Did not finish'}</div>
               <div className={cn('text-xs', ui.muted)}>
                 {selected.status === 'ready' ? `Ready ${timeAgo(selected.completedAt ?? selected.createdAt)}` : timeAgo(selected.createdAt)}
               </div>
@@ -75,14 +76,14 @@ export function Stage({
             </div>
           ) : (
             <div className={cn('flex min-h-[200px] flex-col items-center justify-center gap-2 rounded-2xl p-6 text-center', ui.card)}>
-              <div className="text-[15px] font-semibold">{selected.status === 'canceled' ? 'Canceled' : selected.status === 'unconfirmed' ? 'Not confirmed by Higgsfield' : 'Higgsfield could not finish this one'}</div>
-              <div className={cn('max-w-md text-[13px]', ui.muted)}>{selected.errorMessage ?? 'Nothing was charged.'}</div>
+              <div className="type-title-md">{selected.status === 'canceled' ? 'Canceled' : selected.status === 'unconfirmed' ? 'Not confirmed by Higgsfield' : 'Higgsfield could not finish this one'}</div>
+              <div className={cn('max-w-md type-label-sm', ui.muted)}>{selected.errorMessage ?? 'Nothing was charged.'}</div>
             </div>
           )}
 
           {selected.status === 'ready' && selected.errorMessage ? (
             // A ready job's note is why an extension is its new part only (ENG-844).
-            <div className={cn('text-[13px]', ui.muted)}>{selected.errorMessage}</div>
+            <div className={cn('type-label-sm', ui.muted)}>{selected.errorMessage}</div>
           ) : null}
 
           {selected.assets.length > 1 ? (
@@ -109,9 +110,9 @@ export function Stage({
         <div className="flex flex-col gap-2">
           <div className={ui.label}>Also in your line</div>
           {myActive.map((j) => (
-            <button key={j.id} type="button" onClick={() => onSelect(j.id)} className="text-left">
+            <PlainButton key={j.id} type="button" onClick={() => onSelect(j.id)} className="block">
               <ProgressCard job={j} onCancel={onCancel} />
-            </button>
+            </PlainButton>
           ))}
         </div>
       ) : null}
@@ -126,10 +127,10 @@ export function Stage({
             <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
               {teamActive.slice(0, 8).map((j) => (
                 <div key={j.id} className={cn('flex flex-col gap-0.5 rounded-xl px-3.5 py-3', ui.card)}>
-                  <div className="truncate text-[13px] font-medium">
+                  <div className="truncate type-label-sm">
                     {j.creatorName} · {j.modelTitle}
                   </div>
-                  <div className="text-xs text-[#A8721B]">{j.status === 'waiting' ? `${j.queuePosition ? `${j.queuePosition} in line` : 'waiting'}` : 'rendering'}</div>
+                  <div className={cn('text-xs', ui.warning)}>{j.status === 'waiting' ? `${j.queuePosition ? `${j.queuePosition} in line` : 'waiting'}` : 'rendering'}</div>
                 </div>
               ))}
             </div>
@@ -143,15 +144,15 @@ export function Stage({
         <div className="flex flex-col gap-2">
           <div className="flex items-baseline justify-between">
             <div className={ui.label}>Your recent</div>
-            <button type="button" onClick={onOpenGallery} className={cn('text-xs', ui.muted, 'hover:text-foreground')}>
+            <PlainButton type="button" onClick={onOpenGallery} className={cn('text-xs', ui.muted, 'hover:text-foreground')}>
               Open team gallery
-            </button>
+            </PlainButton>
           </div>
           <div className="flex gap-2.5 overflow-x-auto pb-1">
             {recent.map((j) => (
-              <button key={j.id} type="button" onClick={() => onSelect(j.id)} className={cn('shrink-0 rounded-card border-2', j.id === selected?.id ? 'border-primary' : 'border-transparent')}>
+              <PlainButton key={j.id} type="button" onClick={() => onSelect(j.id)} className={cn('block shrink-0 rounded-card border-2', j.id === selected?.id ? 'border-primary' : 'border-transparent')}>
                 <MediaPreview asset={j.assets[0] ?? null} className="h-[84px] w-[148px]" />
-              </button>
+              </PlainButton>
             ))}
           </div>
         </div>
@@ -163,7 +164,7 @@ export function Stage({
 function EmptyStage() {
   return (
     <div className="flex flex-1 flex-col items-center justify-center gap-3 text-center">
-      <div className={cn(ui.display, 'text-[30px] italic')}>Describe it. Watch it arrive.</div>
+      <div className={cn(ui.display, 'text-3xl italic')}>Describe it. Watch it arrive.</div>
       <div className={cn('max-w-md text-sm', ui.muted)}>
         Pick a model on the left, type a few words, press Enhance if you like, then Generate. Results land here and in the team gallery.
       </div>

@@ -1,6 +1,7 @@
 'use client'
 
 import { Loader2 } from 'lucide-react'
+import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { findFeaturedModel, videoReferenceRules } from '@/lib/studio/models'
 import type { StudioJobView } from '@/lib/studio/types'
@@ -50,9 +51,9 @@ export function ProgressCard({
         {job.inputAssets[0] ? (
           <MediaPreview asset={job.inputAssets[0]} className="h-full w-full opacity-70" />
         ) : (
-          <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-[#DDD3C4]">
+          <div className={cn('flex h-full w-full flex-col items-center justify-center gap-2', ui.placeholder)}>
             {waiting ? (
-              <div className={cn(ui.display, 'text-[34px] leading-none')}>{job.queuePosition ? ordinal(job.queuePosition) : '…'}</div>
+              <div className={cn(ui.display, 'text-4xl leading-none')}>{job.queuePosition ? ordinal(job.queuePosition) : '…'}</div>
             ) : (
               <Loader2 className="h-8 w-8 animate-spin text-primary" />
             )}
@@ -62,12 +63,12 @@ export function ProgressCard({
       </div>
       <div className="flex min-w-0 flex-1 flex-col gap-2">
         <div className="flex items-baseline justify-between gap-3">
-          <div className={cn('truncate font-semibold', large ? 'text-[16px]' : 'text-sm')}>
+          <div className={cn('truncate', large ? 'type-title-md' : 'text-sm font-semibold')}>
             {waiting ? `Waiting for a slot · ${job.modelTitle}` : `Rendering with ${job.modelTitle}`}
           </div>
-          <div className={cn('shrink-0 text-[13px]', waiting ? ui.muted : 'text-[#A8721B]')}>{waiting ? formatEta(job.etaSeconds) : statusLine(job)}</div>
+          <div className={cn('shrink-0 type-label-sm', waiting ? ui.muted : ui.warning)}>{waiting ? formatEta(job.etaSeconds) : statusLine(job)}</div>
         </div>
-        <div className={cn('truncate text-[13px]', ui.muted)}>{job.prompt}</div>
+        <div className={cn('truncate type-label-sm', ui.muted)}>{job.prompt}</div>
         <div className="h-1.5 overflow-hidden rounded-full bg-muted">
           <div className={cn('h-1.5 rounded-full transition-[width] duration-1000', waiting ? 'bg-muted' : 'bg-primary')} style={{ width: `${pct}%` }} />
         </div>
@@ -78,9 +79,9 @@ export function ProgressCard({
             <span className={ui.chip}>{job.creatorName}</span>
           </div>
           {onCancel && (job.status === 'waiting' || job.status === 'rendering') ? (
-            <button type="button" onClick={() => onCancel(job)} className={cn('shrink-0 rounded-lg border px-3 py-1.5 text-xs', ui.line, ui.muted, 'hover:text-foreground')}>
+            <Button type="button" kind="secondary" onClick={() => onCancel(job)} className={cn(ui.fitSm, 'shrink-0', ui.muted, 'hover:text-foreground')}>
               {waiting ? 'Leave line' : 'Cancel'}
-            </button>
+            </Button>
           ) : null}
         </div>
       </div>
