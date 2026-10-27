@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import React from 'react'
 import { createPowerNodeData, type PowerNodeData } from './power-studio-graph'
 import { optionsForSourceSize, ReframeBlockFace, ReframeInspectorFields, reframeSummary } from './ReframeBlockControls'
@@ -100,6 +100,47 @@ describe('Reframe block (settings live in the Inspector)', () => {
     expect(onPatch).toHaveBeenCalledWith({ options: expect.objectContaining({ reframeAsk: expect.any(Number) }) })
   })
 
+  it('once the panel has a price, the block button says Start · price like the panel (Fish, 25 Oct)', () => {
+    const onPatch = vi.fn()
+    const onOpenSettings = vi.fn()
+    render(
+      <ReframeBlockFace
+        data={reframe({ options: { ...reframe().options, reframeQuotedCents: 216 } })}
+        source={source}
+        sourceUrl={null}
+        sourceDurationSec={8}
+        onPatch={onPatch}
+        onOpenSettings={onOpenSettings}
+        wait={<p>waiting</p>}
+        well={<p>result well</p>}
+      />,
+    )
+    expect(screen.queryByRole('button', { name: /^Reframe/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Start · $2.16' }))
+    expect(onOpenSettings).toHaveBeenCalled()
+    expect(onPatch).toHaveBeenCalledWith({ options: expect.objectContaining({ reframeStart: expect.any(Number) }) })
+  })
+
+  it('drops a quoted price when a different clip is wired in', () => {
+    const onPatch = vi.fn()
+    const data = reframe({ options: { ...reframe().options, reframeQuotedCents: 216, reframePrompt: 'Extend the room.' } })
+    const props = {
+      data,
+      sourceUrl: null,
+      sourceDurationSec: 8,
+      onPatch,
+      wait: <p>waiting</p>,
+      well: <p>result well</p>,
+    }
+    const { rerender } = render(<ReframeBlockFace {...props} source={source} />)
+    expect(screen.getByRole('button', { name: 'Start · $2.16' })).toBeInTheDocument()
+    rerender(<ReframeBlockFace {...props} source={{ generationId: 'gen-2' }} />)
+    const patch = onPatch.mock.calls.at(-1)?.[0] as { options: Record<string, unknown> }
+    expect(patch.options).not.toHaveProperty('reframeQuotedCents')
+    expect(patch.options).not.toHaveProperty('reframeStart')
+    expect(patch.options).not.toHaveProperty('reframePrompt')
+  })
+
   it('asks for a video when none is wired', () => {
     face(reframe(), { source: null, durationSec: null })
     expect(screen.getByText('Wire in a video to reframe it.')).toBeInTheDocument()
@@ -189,6 +230,107 @@ describe('Reframe Inspector', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Reframe/ }))
     expect(await screen.findByRole('button', { name: 'Start · $2.16' })).toBeEnabled()
     expect(screen.getByRole('textbox', { name: 'AI fill prompt' })).toHaveValue('Extend the room above and below.')
+  })
+
+  it('puts the quoted price on the block, so both buttons say Start · price', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify(quote), { status: 200 }))
+    const onPatch = inspector(reframe(), { source, durationSec: 8 })
+    fireEvent.click(screen.getByRole('button', { name: /^Reframe/ }))
+    await screen.findByRole('button', { name: 'Start · $2.16' })
+    await waitFor(() => expect(onPatch).toHaveBeenCalledWith({ options: expect.objectContaining({ reframeQuotedCents: 216 }) }))
+  })
+
+  it('starts the quoted run when the block\'s Start is pressed, and clears the handshake', async () => {
+    let answer: (r: Response) => void = () => {}
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(new Response(JSON.stringify(quote), { status: 200 }))
+      .mockImplementationOnce(() => new Promise<Response>(resolve => { answer = resolve }))
+    const onPatch = vi.fn()
+    const base = reframe()
+    const { rerender } = render(
+      <ReframeInspectorFields data={base} source={source} sourceDurationSec={8} fieldClassName="" onPatch={onPatch} />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: /^Reframe/ }))
+    await screen.findByRole('button', { name: 'Start · $2.16' })
+    // The block's Start button writes the start request; the panel runs the quote it holds.
+    const pressed = { ...base, options: { ...base.options, reframeQuotedCents: 216, reframeStart: Date.now() } }
+    rerender(<ReframeInspectorFields data={pressed} source={source} sourceDurationSec={8} fieldClassName="" onPatch={onPatch} />)
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.length).toBe(2))
+    const saved = onPatch.mock.calls.map(c => c[0]).find(p => p.status === 'running')
+    expect(saved?.options?.reframeJobId).toMatch(/^[0-9a-f-]{36}$/)
+    expect(saved?.options).not.toHaveProperty('reframeQuotedCents')
+    expect(saved?.options).not.toHaveProperty('reframeStart')
+    const startBody = JSON.parse(String(vi.mocked(fetch).mock.calls[1][1]?.body))
+    expect(startBody.shownCents).toBe(216)
+    expect(startBody.reframeId).toBe(saved?.options?.reframeJobId)
+    answer(new Response(JSON.stringify({ id: startBody.reframeId, status: 'processing', cents: 216 }), { status: 202 }))
+  })
+
+  it('does not start when the price on the block is not the quote', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify(quote), { status: 200 }))
+    const onPatch = vi.fn()
+    const base = reframe()
+    const { rerender } = render(
+      <ReframeInspectorFields data={base} source={source} sourceDurationSec={8} fieldClassName="" onPatch={onPatch} />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: /^Reframe/ }))
+    await screen.findByRole('button', { name: 'Start · $2.16' })
+    rerender(
+      <ReframeInspectorFields
+        data={{ ...base, options: { ...base.options, reframeQuotedCents: 999, reframeStart: Date.now() } }}
+        source={source}
+        sourceDurationSec={8}
+        fieldClassName=""
+        onPatch={onPatch}
+      />,
+    )
+    await waitFor(() => expect(onPatch).toHaveBeenCalledWith({ options: expect.not.objectContaining({ reframeStart: expect.anything() }) }))
+    expect(vi.mocked(fetch).mock.calls).toHaveLength(1)
+  })
+
+  it('ignores a quote that arrives after the clip changed', async () => {
+    let resolveQuote: (response: Response) => void = () => {}
+    vi.mocked(fetch).mockImplementationOnce(() => new Promise(resolve => { resolveQuote = resolve }))
+    const onPatch = vi.fn()
+    const base = reframe()
+    const { rerender } = render(
+      <ReframeInspectorFields data={base} source={source} sourceDurationSec={8} fieldClassName="" onPatch={onPatch} />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: /^Reframe/ }))
+    rerender(
+      <ReframeInspectorFields data={base} source={{ generationId: 'gen-2' }} sourceDurationSec={8} fieldClassName="" onPatch={onPatch} />,
+    )
+    await act(async () => {
+      resolveQuote(new Response(JSON.stringify(quote), { status: 200 }))
+    })
+    expect(screen.queryByRole('button', { name: 'Start · $2.16' })).toBeNull()
+    expect(onPatch.mock.calls.map(call => call[0])).not.toEqual(
+      expect.arrayContaining([expect.objectContaining({ options: expect.objectContaining({ reframeQuotedCents: 216 }) })]),
+    )
+  })
+
+  it('a second Start while the first request is open does not send another charge', async () => {
+    let answer: (response: Response) => void = () => {}
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(new Response(JSON.stringify(quote), { status: 200 }))
+      .mockImplementation(() => new Promise(resolve => { answer = resolve }))
+    const onPatch = vi.fn()
+    const base = reframe()
+    const { rerender } = render(
+      <ReframeInspectorFields data={base} source={source} sourceDurationSec={8} fieldClassName="" onPatch={onPatch} />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: /^Reframe/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Start · $2.16' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Start · $2.16' }))
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.length).toBe(2))
+    const pressed = { ...base, options: { ...base.options, reframeQuotedCents: 216, reframeStart: Date.now() } }
+    rerender(<ReframeInspectorFields data={pressed} source={source} sourceDurationSec={8} fieldClassName="" onPatch={onPatch} />)
+    await act(async () => { await Promise.resolve() })
+    const starts = vi.mocked(fetch).mock.calls.filter(call => String(call[0]).endsWith('/api/v1/video-reframes'))
+    expect(starts).toHaveLength(1)
+    const startBody = JSON.parse(String(starts[0][1]?.body))
+    expect(startBody.shownCents).toBe(216)
+    answer(new Response(JSON.stringify({ id: startBody.reframeId, status: 'processing', cents: 216 }), { status: 202 }))
   })
 
   it('marks the block when the server refuses the clip', async () => {

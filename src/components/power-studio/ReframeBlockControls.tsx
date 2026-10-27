@@ -46,6 +46,13 @@ const REFUSAL_OPTION = 'reframeRefusal'
 const SOURCE_SIZE_OPTION = 'reframeSourceSize'
 /** Set by the block's Reframe button: the side panel writes the prompt and price, then clears it. */
 const ASK_OPTION = 'reframeAsk'
+/**
+ * The price the side panel quoted (cents), so the block's button says what the panel's says:
+ * "Reframe ~$x" before a quote, "Start · $x" after it (Fish, 25 Oct). Cleared when the run starts or the quote is dropped.
+ */
+const QUOTED_OPTION = 'reframeQuotedCents'
+/** Set by the block's Start button: the side panel starts the quoted run, as its own Start button does. */
+const START_OPTION = 'reframeStart'
 
 function text(data: Pick<PowerNodeData, 'options'>, key: string): string {
   const value = data.options[key]
@@ -143,6 +150,18 @@ export function optionsForSourceSize(
 function withoutJob(options: Record<string, PowerNodeOptionValue>): Record<string, PowerNodeOptionValue> {
   const { [JOB_OPTION]: _job, ...rest } = options
   return rest
+}
+
+/** Drops the quote handshake between block and panel (a started or dropped run has no open quote). */
+function withoutQuote(options: Record<string, PowerNodeOptionValue>): Record<string, PowerNodeOptionValue> {
+  const { [QUOTED_OPTION]: _quoted, [START_OPTION]: _start, ...rest } = options
+  return rest
+}
+
+/** The panel's quoted price, as the block reads it. */
+export function quotedCentsOf(data: Pick<PowerNodeData, 'options'>): number | null {
+  const cents = data.options[QUOTED_OPTION]
+  return typeof cents === 'number' && cents > 0 ? cents : null
 }
 
 /** The finished clip's link and length (`options.duration`, else the stored whole seconds). */
@@ -385,7 +404,7 @@ export function ReframeBlockFace({
     },
   })
 
-  // A new clip wired in: the written prompt, any refusal and the size were about the previous one.
+  // A new clip wired in: the written prompt, any refusal, the size and the quoted price were about the previous one.
   // The signed link's token changes on every load; the clip is its path.
   const sourceKey = source ? ('generationId' in source ? source.generationId : source.uploadUrl.split('?')[0]) : null
   const lastSourceKey = useRef(sourceKey)
@@ -393,8 +412,16 @@ export function ReframeBlockFace({
     if (lastSourceKey.current === sourceKey) return
     lastSourceKey.current = sourceKey
     if (data.status === 'running') return
-    if (text(data, PROMPT_OPTION) || text(data, REFUSAL_OPTION) || text(data, SOURCE_SIZE_OPTION)) {
-      const { [PROMPT_OPTION]: _prompt, [REFUSAL_OPTION]: _refusal, [SOURCE_SIZE_OPTION]: _size, ...rest } = data.options
+    const quoted = data.options[QUOTED_OPTION] !== undefined || data.options[START_OPTION] !== undefined
+    if (text(data, PROMPT_OPTION) || text(data, REFUSAL_OPTION) || text(data, SOURCE_SIZE_OPTION) || quoted) {
+      const {
+        [PROMPT_OPTION]: _prompt,
+        [REFUSAL_OPTION]: _refusal,
+        [SOURCE_SIZE_OPTION]: _size,
+        [QUOTED_OPTION]: _quoted,
+        [START_OPTION]: _start,
+        ...rest
+      } = data.options
       onPatch({ options: rest })
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -452,6 +479,8 @@ export function ReframeBlockFace({
   const choice = reframeChoiceOf(data)
   if (choice.mode !== 'ai_fill') return <>{well}</>
   const estimate = sourceDurationSec ? lumaReframeCents(choice.resolution, sourceDurationSec) : null
+  // Same words as the panel's button: "Reframe ~$x" asks for the prompt and price, "Start · $x" runs the quote.
+  const quotedCents = quotedCentsOf(data)
   return (
     <>
       {data.previewUrl ? well : <ReframePreview aspectRatio={choice.aspectRatio} clipUrl={playable} clipSize={sourceSizeOf(data)} />}
@@ -459,14 +488,24 @@ export function ReframeBlockFace({
         type="button"
         className={blockRunClass}
         disabled={!source}
+        aria-label={quotedCents ? `Start · ${formatUsageDollars(quotedCents)}` : undefined}
         onClick={event => {
           event.stopPropagation()
           onOpenSettings?.()
-          onPatch({ options: { ...data.options, [ASK_OPTION]: Date.now() } })
+          onPatch({ options: { ...data.options, [quotedCents ? START_OPTION : ASK_OPTION]: Date.now() } })
         }}
       >
-        <span>{data.previewUrl ? 'Reframe again' : 'Reframe'}</span>
-        {estimate ? <span className="opacity-90">~{formatUsageDollars(estimate)}</span> : null}
+        {quotedCents ? (
+          <>
+            <span>Start</span>
+            <span className="opacity-90">{formatUsageDollars(quotedCents)}</span>
+          </>
+        ) : (
+          <>
+            <span>{data.previewUrl ? 'Reframe again' : 'Reframe'}</span>
+            {estimate ? <span className="opacity-90">~{formatUsageDollars(estimate)}</span> : null}
+          </>
+        )}
       </button>
     </>
   )
@@ -520,12 +559,12 @@ export function ReframeInspectorFields({
     source,
     poll: false,
     // Saved on the block before the server is called, so a reload mid-start still finds the run.
-    onStarting: id => onPatch({ status: 'running', runStartedAt: new Date().toISOString(), options: { ...data.options, [JOB_OPTION]: id } }),
+    onStarting: id => onPatch({ status: 'running', runStartedAt: new Date().toISOString(), options: { ...withoutQuote(data.options), [JOB_OPTION]: id } }),
     // Refused before the job was saved: nothing was charged, the block goes back to how it was.
-    onStartFailed: () => onPatch({ status: data.status, runStartedAt: null, options: withoutJob(data.options) }),
+    onStartFailed: () => onPatch({ status: data.status, runStartedAt: null, options: withoutQuote(withoutJob(data.options)) }),
     // The block polls from here on. Crop and follow finishes inside the start call instead.
     onStarted: (id, quote) => {
-      if (quote.mode === 'ai_fill') onPatch({ status: 'running', runStartedAt: new Date().toISOString(), options: { ...data.options, [JOB_OPTION]: id } })
+      if (quote.mode === 'ai_fill') onPatch({ status: 'running', runStartedAt: new Date().toISOString(), options: { ...withoutQuote(data.options), [JOB_OPTION]: id } })
     },
     onFinished: async generationId => {
       const clip = await finishedClip(generationId).catch(() => ({ url: null, durationSec: null }))
@@ -595,6 +634,31 @@ export function ReframeInspectorFields({
     if (phase.kind === 'idle' && source && !refusal && !running) void getQuote(choice)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ask])
+
+  // The quoted price goes on the block too, so its button reads "Start · $x" like the one here.
+  const publishCents = quote && quote.mode === 'ai_fill' && quote.cents > 0 && !short && phase.kind === 'quoted' ? quote.cents : null
+  useEffect(() => {
+    const current = data.options[QUOTED_OPTION]
+    if (publishCents != null && current !== publishCents) setOptions({ [QUOTED_OPTION]: publishCents })
+    else if (publishCents == null && phase.kind === 'idle' && current !== undefined) onPatch({ options: withoutQuote(data.options) })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [publishCents, phase.kind])
+
+  // The block's Start button: run this panel's quote when it is the price on the block.
+  // Anything else (no quote, a different price, not enough usage) is not charged.
+  const start = data.options[START_OPTION]
+  useEffect(() => {
+    if (typeof start !== 'number') return
+    const shown = quotedCentsOf(data)
+    if (phase.kind === 'quoted' && quote && quote.mode === 'ai_fill' && !short && shown === quote.cents) {
+      const current = { ...quote, choice: { ...quote.choice, position: choice.position } }
+      void confirm(current, text(data, PROMPT_OPTION) || quote.prompt || '')
+      return
+    }
+    onPatch({ options: withoutQuote(data.options) })
+    if (phase.kind === 'idle' && source && !refusal && !running) void getQuote(choice)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [start])
 
   return (
     <div className="grid gap-3" aria-label="Reframe settings">
