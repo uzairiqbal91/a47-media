@@ -518,6 +518,8 @@ export function refineSlidePrompt(input: {
     `Edit the slide you are shown, ${size.width} by ${size.height} pixels. Return the whole slide.`,
     `Change only this: ${input.change}`,
     'Keep everything else exactly as it is: layout, colours, type, photo, margins and every word.',
+    // ENG-1732 — a navy page kept a navy accent line "as it was", and it vanished.
+    'Every word must still read clearly against what is behind it. If the change puts words on a colour close to their own, give those words a colour that reads.',
     `The only words on the slide are: "${input.plannedLine}". Keep them exactly. Add no other words.`,
     `The blurred rectangle at ${boxPixels(input.logoBox)} is where the brand logo goes after you paint. Leave it empty and calm: no text, no box, no frame.`,
   ].join('\n')
@@ -558,6 +560,24 @@ export function wordCheckRepaintHint(check: Pick<StyleWordCheckResult, 'unplanne
 /** ENG-1545 — the one repaint of an edited slide whose words still reach into the logo rectangle. */
 export function logoAreaRepaintHint(logoBox: CarouselNormalizedBox): string {
   return `The last paint put words inside ${boxPixels(logoBox)}, where the logo goes. Move every word fully out of that rectangle, with a clear gap, and keep it empty. Change nothing else.`
+}
+
+/**
+ * ENG-1732 — the one repaint of an edited slide whose words no longer read on their new ground. It
+ * quotes only lines that are part of the planned line, which the prompt already holds: a fragment
+ * the look misread ("HO") written into the prompt is a word the painter may paint.
+ */
+export function readableRepaintHint(hardToRead: string[], plannedLine: string): string {
+  // Whole words only, quoted as the line spells them: "nge blo" is a fragment, not a line.
+  const quoted = hardToRead.flatMap((item) => {
+    const words = item.trim().split(/\s+/).filter(Boolean)
+    if (words.join('').replace(/[^\p{L}\p{N}]/gu, '').length < 3) return []
+    const pattern = words.map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+')
+    const found = new RegExp(`(?<![\\p{L}\\p{N}])${pattern}(?![\\p{L}\\p{N}])`, 'iu').exec(plannedLine)
+    return found ? [found[0]] : []
+  })
+  const which = quoted.length > 0 ? `These words: ${quoted.map((item) => `"${item}"`).join(', ')}` : 'Some words'
+  return `${which} now blend into the colour behind them. Give only those words a colour that reads clearly on their background, light on a dark ground or dark on a light one. Keep the requested change and everything else.`
 }
 
 /** Keep the redraw when it is a pass, or when it was read and names fewer faults. */

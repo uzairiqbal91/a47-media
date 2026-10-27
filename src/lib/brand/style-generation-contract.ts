@@ -190,6 +190,8 @@ export const styleSlideCheckSchema = z.object({
   logoArea: z.enum(['pass', 'flagged']).optional(),
   /** ENG-1545 — on a refined slide: changes no note asked for. Null when the check could not run. */
   unasked: z.array(z.string()).nullable().optional(),
+  /** ENG-1732 — on a refined slide: words still hard to read on their ground after one repaint. Null when the check could not run. */
+  hardToRead: z.array(z.string()).nullable().optional(),
 })
 export type StyleSlideCheck = z.infer<typeof styleSlideCheckSchema>
 
@@ -280,6 +282,8 @@ export interface StyleGenerationVersionView {
   whatChanged: string | null
   /** Changes no note asked for, from the after-paint check. */
   unaskedChanges: string[]
+  /** ENG-1732 — words hard to read on their ground on this version's slides (a kept slide keeps its verdict). */
+  hardToRead: string[]
   error: string | null
   createdAt: string | null
 }
@@ -385,6 +389,7 @@ function versionView(row: VariationRowForView, latest: number, current: number):
     notes: row.spec?.refine?.notes ?? [],
     whatChanged: state?.status === 'ready' ? (state.refine?.whatChanged ?? null) : null,
     unaskedChanges: (state?.slides ?? []).flatMap((slide) => slide.checks?.unasked ?? []),
+    hardToRead: (state?.slides ?? []).flatMap((slide) => slide.checks?.hardToRead ?? []),
     error: state?.status === 'failed' ? (state.error ?? null) : null,
     createdAt: row.created_at ?? null,
   }

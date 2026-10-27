@@ -72,6 +72,8 @@ import {
   type VariationRowForView,
 } from '@/lib/brand/style-generation-contract'
 import { finishStyleRound, openRefine, paintOneVariation, restoreVariationVersion } from '@/lib/brand/style-generation-run'
+import { readableRepaintHint } from '@/lib/brand/style-generation-plan'
+import { slideReadabilityWarning } from '@/lib/brand/style-set-generator'
 
 const WS = '11111111-1111-4111-8111-111111111111'
 const KIT = '22222222-2222-4222-8222-222222222222'
@@ -238,11 +240,19 @@ beforeEach(() => {
     opts.attribution?.onCost?.(0.04)
     return { bytes: editedPng, contentType: 'image/png', model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }
   })
-  callOpenRouterVisionWithFinishReason.mockImplementation(async (_s: string, _i: unknown, _u: string, opts: { attribution?: { onCost?: (usd: number) => void } }) => {
-    opts.attribution?.onCost?.(0.001)
-    return { content: JSON.stringify({ unasked: [] }), finishReason: 'stop' }
-  })
+  looksSay({ unasked: () => [], hardToRead: () => [] })
 })
+
+/** The after-paint looks: the unasked-change look and the readability look (ENG-1732), each costing 0.001. */
+function looksSay(say: { unasked: () => unknown; hardToRead: () => unknown }) {
+  callOpenRouterVisionWithFinishReason.mockImplementation(async (system: string, _i: unknown, _u: string, opts: { attribution?: { onCost?: (usd: number) => void } }) => {
+    opts.attribution?.onCost?.(0.001)
+    const readable = system.includes('can still be read')
+    const reply = readable ? say.hardToRead() : say.unasked()
+    if (reply instanceof Error) throw reply
+    return { content: JSON.stringify(readable ? { hardToRead: reply } : { unasked: reply }), finishReason: 'stop' }
+  })
+}
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -269,10 +279,10 @@ describe('paintOneVariation on a version from notes (ENG-1545)', () => {
     expect(saved.refine).toMatchObject({ instructions: [null, 'Swap the skyline for a rainy highway'], whatChanged: 'Swapped the skyline for a rainy highway.' })
     expect(saved.slides[0]).toMatchObject({ path: 'set/A/v1/0.png', assetId: 'asset-v1-0', ready: true, reused: true, costUsd: 0 })
     expect(saved.slides[1]).toMatchObject({ path: 'set/A/v2/1.png', assetId: 'asset-new', ready: true, reused: false })
-    expect(saved.slides[1].checks).toMatchObject({ words: 'pass', unasked: [] })
-    // Its own calls only (planner + paint + word check + face scan + look): no share of the round's reading.
+    expect(saved.slides[1].checks).toMatchObject({ words: 'pass', unasked: [], hardToRead: [] })
+    // Its own calls only (planner + paint + word check + readability look + unasked look): no share of the round's reading.
     expect(result.value?.outcome).toBe('painted')
-    expect(result.value?.costUsd).toBeCloseTo(0.004 + 0.04 + 0.002 + 0.001, 6)
+    expect(result.value?.costUsd).toBeCloseTo(0.004 + 0.04 + 0.002 + 0.001 + 0.001, 6)
     expect(result.value?.costComplete).toBe(true)
     // A version from notes that finishes is the one on screen, even after a restore meanwhile.
     expect(lastSave()).toMatchObject({ status: 'ready', restoredAt: expect.any(String) })
@@ -336,14 +346,105 @@ describe('paintOneVariation on a version from notes (ENG-1545)', () => {
   it('keeps what the look found, and paints anyway when the look cannot be taken', async () => {
     listStyleVariations.mockResolvedValue([row(1, painted(1)), refineRow()])
     plannerSays({ slides: [{ slide: 1, change: 'Make the headline red' }, { slide: 2, change: 'Swap the skyline' }], whatChanged: 'Red headline; new photo.' })
-    callOpenRouterVisionWithFinishReason
-      .mockResolvedValueOnce({ content: JSON.stringify({ unasked: ['A palm tree was added'] }), finishReason: 'stop' })
-      .mockRejectedValueOnce(new Error('vision down'))
+    const unasked = [['A palm tree was added'], new Error('vision down')]
+    looksSay({ unasked: () => unasked.shift(), hardToRead: () => [] })
     const result = chargeRunsThePaint()
     await paintOneVariation(service() as never, job, 'A')
     const saved = savePaintState.mock.calls.map((call) => call[3]).filter((state) => state.status === 'painting').at(-1)
     expect(saved.slides[0].checks.unasked).toEqual(['A palm tree was added'])
     expect(saved.slides[1].checks.unasked).toBeNull()
+    expect(result.value?.outcome).toBe('painted')
+  })
+
+  it('repaints an edited slide once when its words no longer read on the new ground, and keeps the readable one (ENG-1732)', async () => {
+    listStyleVariations.mockResolvedValue([row(1, painted(1)), refineRow()])
+    plannerSays({ slides: [{ slide: 1, change: null }, { slide: 2, change: 'Make the page background deep navy' }], whatChanged: 'Navy page on slide 2.' })
+    const hard = [['The deal closes in May'], []]
+    looksSay({ unasked: () => [], hardToRead: () => hard.shift() })
+    const result = chargeRunsThePaint()
+    await paintOneVariation(service() as never, job, 'A')
+    expect(generateGraphicImage).toHaveBeenCalledTimes(2)
+    const retryPrompt = (generateGraphicImage.mock.calls[1]![0] as { prompt: string }).prompt
+    expect(retryPrompt).toContain('These words: "The deal closes in May" now blend into the colour behind them')
+    expect(retryPrompt).toContain('Change only this: Make the page background deep navy')
+    const saved = savePaintState.mock.calls.map((call) => call[3]).filter((state) => state.status === 'painting').at(-1)
+    expect(saved.slides[1].checks).toMatchObject({ words: 'pass', hardToRead: [] })
+    expect(result.value?.costUsd).toBeGreaterThan(0.08)
+  })
+
+  it('keeps the first paint and flags the words when the readability repaint reads no better (ENG-1732)', async () => {
+    listStyleVariations.mockResolvedValue([row(1, painted(1)), refineRow()])
+    plannerSays({ slides: [{ slide: 1, change: null }, { slide: 2, change: 'Make the headline bright red' }], whatChanged: 'Red headline.' })
+    looksSay({ unasked: () => [], hardToRead: () => ['The deal closes in May'] })
+    chargeRunsThePaint()
+    await paintOneVariation(service() as never, job, 'A')
+    expect(generateGraphicImage).toHaveBeenCalledTimes(2)
+    const saved = savePaintState.mock.calls.map((call) => call[3]).filter((state) => state.status === 'painting').at(-1)
+    expect(saved.slides[1].checks.hardToRead).toEqual(['The deal closes in May'])
+  })
+
+  it('a readability repaint that loses words or reaches the logo is not kept (ENG-1732)', async () => {
+    listStyleVariations.mockResolvedValue([row(1, painted(1)), refineRow()])
+    plannerSays({ slides: [{ slide: 1, change: null }, { slide: 2, change: 'Make the page background deep navy' }], whatChanged: 'Navy page.' })
+    const hard = [['The deal closes in May'], []]
+    looksSay({ unasked: () => [], hardToRead: () => hard.shift() })
+    checkLogoArea.mockResolvedValueOnce('pass').mockResolvedValueOnce('flagged')
+    chargeRunsThePaint()
+    await paintOneVariation(service() as never, job, 'A')
+    expect(generateGraphicImage).toHaveBeenCalledTimes(2)
+    const saved = savePaintState.mock.calls.map((call) => call[3]).filter((state) => state.status === 'painting').at(-1)
+    expect(saved.slides[1].checks).toMatchObject({ logoArea: 'pass', hardToRead: ['The deal closes in May'] })
+  })
+
+  it('a readability repaint whose words read worse, or whose logo look could not run, is not kept (ENG-1732)', async () => {
+    for (const worse of ['words', 'logo look'] as const) {
+      vi.clearAllMocks()
+      readStyleGeneration.mockResolvedValue(round())
+      savePaintState.mockResolvedValue(undefined)
+      staffStillAuthorised.mockResolvedValue(true)
+      fitPaintedToCarousel.mockImplementation(async (bytes: Buffer) => bytes)
+      checkLogoArea.mockResolvedValue('pass')
+      if (worse === 'logo look') checkLogoArea.mockResolvedValueOnce('pass').mockRejectedValueOnce(new Error('sharp down'))
+      checkGraphicWords.mockResolvedValue({ status: 'match', unexpectedText: [], misspelled: [], missing: [], repeated: [] })
+      if (worse === 'words') {
+        checkGraphicWords.mockResolvedValueOnce({ status: 'match', unexpectedText: [], misspelled: [], missing: [], repeated: [] })
+          .mockResolvedValueOnce({ status: 'mismatch', unexpectedText: ['EXTRA'], misspelled: [], missing: [], repeated: [] })
+      }
+      listStyleVariations.mockResolvedValue([row(1, painted(1)), refineRow()])
+      plannerSays({ slides: [{ slide: 1, change: null }, { slide: 2, change: 'Make the page background deep navy' }], whatChanged: 'Navy page.' })
+      const hard = [['The deal closes in May'], []]
+      looksSay({ unasked: () => [], hardToRead: () => hard.shift() })
+      chargeRunsThePaint()
+      await paintOneVariation(service() as never, job, 'A')
+      expect(generateGraphicImage, worse).toHaveBeenCalledTimes(2)
+      const saved = savePaintState.mock.calls.map((call) => call[3]).filter((state) => state.status === 'painting').at(-1)
+      expect(saved.slides[1].checks, worse).toMatchObject({ words: 'pass', logoArea: 'pass', hardToRead: ['The deal closes in May'] })
+    }
+  })
+
+  it('skips the readability repaint when it would leave no room for the next edited slide, but not on the last one (ENG-1732)', async () => {
+    const start = Date.now()
+    let calls = 0
+    // The step's clock reads its start once, then 200 s in: room for one repaint, not for a repaint and another slide.
+    vi.spyOn(Date, 'now').mockImplementation(() => (calls++ === 0 ? start : start + 200_000))
+    listStyleVariations.mockResolvedValue([row(1, painted(1)), refineRow()])
+    plannerSays({ slides: [{ slide: 1, change: 'Make the page background deep navy' }, { slide: 2, change: 'Make the page background deep navy' }], whatChanged: 'Navy pages.' })
+    looksSay({ unasked: () => [], hardToRead: () => ['Kenya sells a stake'] })
+    chargeRunsThePaint()
+    await paintOneVariation(service() as never, job, 'A')
+    // Cover: painted once (the end slide still waits). End: painted, then repainted once.
+    expect(generateGraphicImage).toHaveBeenCalledTimes(3)
+  })
+
+  it('paints once and records no verdict when the readability look cannot be taken (ENG-1732)', async () => {
+    listStyleVariations.mockResolvedValue([row(1, painted(1)), refineRow()])
+    plannerSays({ slides: [{ slide: 1, change: null }, { slide: 2, change: 'Make the page background deep navy' }], whatChanged: 'Navy page.' })
+    looksSay({ unasked: () => [], hardToRead: () => new Error('vision down') })
+    const result = chargeRunsThePaint()
+    await paintOneVariation(service() as never, job, 'A')
+    expect(generateGraphicImage).toHaveBeenCalledTimes(1)
+    const saved = savePaintState.mock.calls.map((call) => call[3]).filter((state) => state.status === 'painting').at(-1)
+    expect(saved.slides[1].checks.hardToRead).toBeNull()
     expect(result.value?.outcome).toBe('painted')
   })
 
@@ -445,5 +546,24 @@ describe('the current version (ENG-1545)', () => {
     expect(lastSave()).toMatchObject({ status: 'ready', restoredAt: expect.any(String) })
     listStyleVariations.mockResolvedValue([row(1, painted(1)), refineRow({ status: 'painting' })])
     await expect(restoreVariationVersion(service() as never, job, 'A', 1)).rejects.toMatchObject({ status: 409 })
+  })
+})
+
+describe('readability (ENG-1732)', () => {
+  it('the repaint note quotes only lines from the planned line, never a misread fragment', () => {
+    const line = 'A hummingbird hovers beside orange blooms'
+    expect(readableRepaintHint(['A HUMMINGBIRD', 'HO', 'ORANGE BLOSSOMS'], line)).toMatch(/^These words: "A hummingbird" now blend/)
+    expect(readableRepaintHint(['HO'], line)).toMatch(/^Some words now blend/)
+    // A run of letters inside words is a fragment, not a line.
+    expect(readableRepaintHint(['nge blo', 'ummingbird hov'], line)).toMatch(/^Some words now blend/)
+    expect(readableRepaintHint(['2028 PRODUCTION.'], 'Footage shows a demo ahead of planned 2028 production.')).toContain('"2028 production."')
+  })
+
+  it('the slide warning names the words, and a version lists them', () => {
+    expect(slideReadabilityWarning({ checks: { words: 'pass', unplanned: [], hardToRead: ['2028 PRODUCTION.'] } })).toBe('Hard to read on the new colours: 2028 PRODUCTION.')
+    expect(slideReadabilityWarning({ checks: { words: 'pass', unplanned: [], hardToRead: null } })).toBeNull()
+    const v2 = row(2, { ...painted(2), slides: painted(2).slides.map((slide, index) => ({ ...slide, checks: { ...slide.checks, hardToRead: index === 0 ? ['2028 PRODUCTION.'] : [] } })) })
+    const view = styleGenerationView({ id: ROUND, status: 'ready', inputs: inputs('done'), variations: [row(1, painted(1)), v2], sign: () => null } as never)
+    expect(view.variations[0]!.versions.at(-1)!.hardToRead).toEqual(['2028 PRODUCTION.'])
   })
 })
