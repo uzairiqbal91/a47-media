@@ -56,6 +56,13 @@ export interface ReelCarouselOffer {
   post_url: string
   /** ENG-1373 — present only on a reel's offer: how many slides (each a different moment) it would have. */
   slides: number
+  /**
+   * ENG-1726 — whom the carousel credits when it is not whoever posted `post_url`: a clean copy's
+   * original creator (ENG-1665), so the offer names the account the slides will. `account` and
+   * `post_url` stay the candidate's own: the accept falls back to them when no clean copy was found.
+   */
+  credit_account?: string
+  credit_url?: string
 }
 
 /** How many slides a clip of this length is offered as (6–8), or null when it is too short. PURE. */
@@ -120,9 +127,16 @@ export function reelCarouselOffers(
     const itemId = itemByCandidate.get(c.id)
     const slides = reelCarouselSlides(c.source_seconds ?? c.duration_seconds)
     // ENG-1665 — a clean copy the maker cannot cut from: no offer (the repost is never used in its place).
-    return itemId && slides && REEL_CAROUSEL_PLATFORMS.has(c.platform) && reelCarouselSource(c, c.analysis)
-      ? [{ item_id: itemId, candidate_id: c.id, account: c.account, post_url: c.post_url, slides }]
-      : []
+    const source = itemId && slides && REEL_CAROUSEL_PLATFORMS.has(c.platform) ? reelCarouselSource(c, c.analysis) : null
+    if (!itemId || !slides || !source) return []
+    // ENG-1726 — the creator the slides credit: the original one, else the clean copy's poster.
+    const credit = source.credit
+      ? { account: source.credit.account, url: source.credit.postUrl }
+      : source.url !== c.post_url && source.account ? { account: source.account, url: source.url } : null
+    return [{
+      item_id: itemId, candidate_id: c.id, account: c.account, post_url: c.post_url, slides,
+      ...(credit ? { credit_account: credit.account, credit_url: credit.url } : {}),
+    }]
   })
 }
 
