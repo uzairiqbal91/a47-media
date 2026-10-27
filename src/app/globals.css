@@ -248,6 +248,13 @@
     letter-spacing: -0.02em;
   }
 
+  /* The rule above is specificity 0,1,1. `.font-heading` is 0,1,0, and the built
+     CSS drops @layer, so a heading that asks for Fraunces stays Inter. This
+     selector is 0,2,1 and only changes the family. ENG-1696. */
+  .theme-creator :is(h1, h2, h3, h4, h5, h6).font-heading {
+    font-family: var(--font-heading);
+  }
+
   h1, h2, h3, h4, h5, h6 {
     font-family: var(--font-newsreader), Georgia, "Times New Roman", serif;
   }
