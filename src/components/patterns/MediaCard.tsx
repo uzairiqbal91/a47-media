@@ -1,10 +1,16 @@
 'use client'
 
+/**
+ * patterns/MediaCard (design system C2, 22 Oct): the one media card, on the ENG-1243 / #1608 card rules
+ * (hover, touch, video, Recreate / Download). TemplateCard, UseCaseCard, CreationCard and the Library
+ * build on it. `ui/card` stays the plain card. Moved from creation/media-card.tsx in ENG-1714.
+ */
+
 import { useEffect, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from 'react'
 import Link from 'next/link'
 import { AudioWaveform, Download, ImageIcon, Loader2, Sparkles, Video } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { VisibleCardVideo } from './visible-card-video'
+import { VisibleCardVideo } from '@/components/creation/visible-card-video'
 
 /** The own-creation primary action (ENG-1309). Audio passes its format: "Download MP3". */
 export interface MediaCardDownload {

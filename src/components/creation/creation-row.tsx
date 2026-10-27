@@ -18,7 +18,7 @@ import { createdAtTitle, formatCreatedAt } from '@/lib/format/created-at'
 import { generationProgress, generationTimeCopy } from '@/lib/studio/generation-estimate'
 import { useReducedMotion } from '@/hooks/useReducedMotion'
 import { useGenerationNow } from './generating-tile'
-import type { MediaCardDownload } from './media-card'
+import type { MediaCardDownload } from '@/components/patterns/MediaCard'
 
 const stageFocus =
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stage-accent focus-visible:ring-offset-2 focus-visible:ring-offset-stage'

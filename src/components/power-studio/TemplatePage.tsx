@@ -12,7 +12,7 @@ import type { PowerGraphState } from '@/lib/power-studio/graph-state'
 import { UGC_AD_GRAPH_STATE, ugcAdStarterPromptText } from '@/lib/power-studio/templates/ugc-ad'
 import { PRODUCT_HERO_GRAPH_STATE, productHeroStarterPromptText } from '@/lib/power-studio/templates/product-hero'
 import { cn } from '@/lib/utils'
-import { MediaCard } from '@/components/creation/media-card'
+import { MediaCard } from '@/components/patterns/MediaCard'
 
 export type TemplatePageId = 'ugc' | 'product'
 

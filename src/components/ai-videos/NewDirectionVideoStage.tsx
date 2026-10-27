@@ -28,7 +28,7 @@ import { estimateGenerationSeconds, videoClipSeconds } from '@/lib/studio/genera
 import { useBlobDownload, videoDownloadName } from '@/components/creation/use-blob-download'
 import { CreationRow, StageList } from '@/components/creation/creation-row'
 import { TemplateMasonry } from '@/components/creation/template-masonry'
-import { StageGrid, StageHeader, StagePanel, type StageTab } from '@/components/creation/stage-header'
+import { StageGrid, StageHeader, StagePanel, type StageTab } from '@/components/patterns/StudioHeader'
 import type { CreationResultSort, CreationResultView } from '@/components/creation/CreationResultsToolbar'
 import { videoModelDisplay, type AiVideoGeneration } from '@/lib/ai/ai-video-models'
 import { videoStillFromOptions } from '@/lib/ai/video-still'

@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { VisibleCardVideo } from './visible-card-video'
-import { MediaCard } from './media-card'
+import { MediaCard } from '@/components/patterns/MediaCard'
 
 const preference = vi.hoisted(() => ({ reduced: false }))
 vi.mock('@/hooks/useReducedMotion', () => ({ useReducedMotion: () => preference.reduced }))

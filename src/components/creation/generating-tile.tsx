@@ -10,7 +10,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { MediaCard } from './media-card'
+import { MediaCard } from '@/components/patterns/MediaCard'
 import { generationProgress, generationTimeCopy } from '@/lib/studio/generation-estimate'
 import { useReducedMotion } from '@/hooks/useReducedMotion'
 

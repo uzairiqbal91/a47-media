@@ -238,12 +238,12 @@
       "hex": 5,
       "rgb": 1,
       "textPx": 1,
-      "rounded": 4,
+      "rounded": 1,
       "shadow": 3,
       "portals": 0,
       "palette": 0,
       "radix": 2,
-      "rawButton": 18
+      "rawButton": 14
     },
     "components/dashboard": {
       "hex": 0,
@@ -409,6 +409,17 @@
       "palette": 0,
       "radix": 0,
       "rawButton": 2
+    },
+    "components/patterns": {
+      "hex": 0,
+      "rgb": 0,
+      "textPx": 0,
+      "rounded": 3,
+      "shadow": 0,
+      "portals": 0,
+      "palette": 0,
+      "radix": 0,
+      "rawButton": 4
     },
     "components/power-studio": {
       "hex": 0,

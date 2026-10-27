@@ -2,7 +2,7 @@ import { act, cleanup, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TemplateMasonry, masonryPositions } from './template-masonry'
 import { CreationCard } from './creation-card'
-import { SAVED_GRID_CLASS, StageGrid } from './stage-header'
+import { SAVED_GRID_CLASS, StageGrid } from '@/components/patterns/StudioHeader'
 import { inspirationCatalog } from '@/lib/dashboard/inspiration-catalog'
 import { VIDEO_STUDIO_TEMPLATES } from '@/lib/dashboard/video-studio-templates'
 

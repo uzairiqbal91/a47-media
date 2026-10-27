@@ -12,7 +12,7 @@ import { imageDownloadName, useBlobDownload } from '@/components/creation/use-bl
 import { CreationRow, StageList } from '@/components/creation/creation-row'
 import { TemplateMasonry } from '@/components/creation/template-masonry'
 import { TemplatePreviewDialog } from '@/components/creation/template-preview-dialog'
-import { StageGrid, StageHeader, StagePanel, type StageTab } from '@/components/creation/stage-header'
+import { StageGrid, StageHeader, StagePanel, type StageTab } from '@/components/patterns/StudioHeader'
 import type { CreationResultSort, CreationResultView } from '@/components/creation/CreationResultsToolbar'
 import { imageModelDisplay, type AiImageGeneration } from '@/lib/ai/ai-image-models'
 import { inspirationCatalog, type ImageInspirationItem } from '@/lib/dashboard/inspiration-catalog'
