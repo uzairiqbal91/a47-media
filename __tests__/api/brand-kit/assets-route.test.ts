@@ -116,12 +116,14 @@ describe('GET brand-kit assets', () => {
 
     expect(body.assets).toHaveLength(1)
     expect(body.assets[0].url).toBe('https://signed/abc?token=xyz')
+    expect(body.unavailable).toBe(0)
     // The raw storage path must never reach the client.
     expect(JSON.stringify(body)).not.toContain('ws-1/kit-1/abc.jpg')
     expect(body.runs[0]).toMatchObject({ status: 'completed', item_count: 3 })
   })
 
-  it('fails explicitly when any stored object cannot be signed', async () => {
+  it('leaves out one unsignable object and still returns the rest (ENG-204)', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
     vi.mocked(resolveWorkspaceActor).mockResolvedValue({
       ok: true,
       client: serviceClient(
@@ -129,7 +131,7 @@ describe('GET brand-kit assets', () => {
           { id: 'a1', storage_path: 'p1', kind: 'image', source_url: null, width: null, height: null },
           { id: 'a2', storage_path: 'p2', kind: 'image', source_url: null, width: null, height: null },
         ],
-        [],
+        [{ id: 'r1', source_type: 'instagram', source_ref: '@x', status: 'completed', item_count: 2, failure_reason: null, created_at: 't' }],
       ),
     } as never)
     createSignedUrls.mockResolvedValue({
@@ -138,6 +140,31 @@ describe('GET brand-kit assets', () => {
         { path: 'p2', signedUrl: null, error: { message: 'not found' } },
       ],
       error: null,
+    })
+
+    const res = await GET(req(), { params })
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.assets.map((asset: { id: string }) => asset.id)).toEqual(['a1'])
+    expect(body.assets[0].url).toBe('https://signed/p1')
+    expect(body.unavailable).toBe(1)
+    expect(body.runs).toHaveLength(1)
+    expect(JSON.stringify(body)).not.toContain('p2')
+    expect(errorSpy).toHaveBeenCalledWith('[brand-kit/assets] 1 object(s) could not be signed')
+    errorSpy.mockRestore()
+  })
+
+  it('still fails the request when the signing call itself fails', async () => {
+    vi.mocked(resolveWorkspaceActor).mockResolvedValue({
+      ok: true,
+      client: serviceClient(
+        [{ id: 'a1', storage_path: 'p1', kind: 'image', source_url: null, width: null, height: null }],
+        [],
+      ),
+    } as never)
+    createSignedUrls.mockResolvedValue({
+      data: null,
+      error: { message: 'storage unavailable' },
     })
 
     const res = await GET(req(), { params })
@@ -191,6 +218,7 @@ describe('GET brand-kit assets', () => {
       // ENG-785 — the workspace's reference sets ride along; none yet.
       referenceSets: [],
       truncated: false,
+      unavailable: 0,
     })
     expect(createSignedUrls).not.toHaveBeenCalled() // no assets -> no signing round-trip
   })

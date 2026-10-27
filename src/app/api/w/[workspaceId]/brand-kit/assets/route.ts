@@ -226,7 +226,9 @@ export async function GET(
   for (const run of allRuns) runsById.set(run.id, run)
 
   // Sign every path in one batch rather than N round-trips. `createSignedUrls` returns one entry
-  // per input path; a path that fails to sign is dropped rather than shown broken.
+  // per input path. ENG-204 — a path that fails to sign (its object is gone, or the path drifted)
+  // is left out and counted in `unavailable`, so one orphaned row cannot take the whole gallery
+  // down; only a failed signing call, where nothing signed, fails the request.
   let signed: Array<{
     id: string
     url: string
@@ -246,6 +248,7 @@ export async function GET(
       slideCount: number
     } | null
   }> = []
+  let unavailable = 0
   if (assets.length > 0) {
     // One signing call per page of paths, so the request body stays bounded at the ceiling; at
     // today's sizes (hundreds) that is still the single call it always was.
@@ -255,12 +258,8 @@ export async function GET(
       const { data: signedList, error: signingError } = await client.storage
         .from(BRAND_KIT_BUCKET)
         .createSignedUrls(paths.slice(from, from + ROW_PAGE), 3600)
-      const failedEntries = (signedList ?? []).filter((entry) => entry.error || !entry.signedUrl)
-      if (signingError || failedEntries.length > 0) {
-        console.error(
-          '[brand-kit/assets] failed to sign gallery assets:',
-          signingError?.message ?? `${failedEntries.length} object(s) could not be signed`,
-        )
+      if (signingError) {
+        console.error('[brand-kit/assets] failed to sign gallery assets:', signingError.message)
         return NextResponse.json({ error: 'Failed to load brand asset files' }, { status: 502 })
       }
       for (const s of signedList ?? []) {
@@ -300,6 +299,10 @@ export async function GET(
         height: a.height,
       }))
       .filter((a) => a.url)
+    unavailable = assets.length - signed.length
+    if (unavailable > 0) {
+      console.error(`[brand-kit/assets] ${unavailable} object(s) could not be signed`)
+    }
   }
 
   const signedById = new Map(signed.map((asset) => [asset.id, asset]))
@@ -421,6 +424,8 @@ export async function GET(
     // ENG-772 — true when the workspace holds more pictures than one response carries
     // (`MAX_GALLERY_ASSETS`); the screen says so rather than presenting a page as the whole.
     truncated,
+    // ENG-204 — pictures left out because their file could not be signed (0 when all are fine).
+    unavailable,
   })
 }
 
