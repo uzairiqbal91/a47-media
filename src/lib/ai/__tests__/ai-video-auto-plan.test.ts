@@ -280,7 +280,7 @@ describe('locked file jobs', () => {
     [[], 'seedance-2-5', 'create', [], { duration: 5, ratio: 'adaptive', resolution: '480p', audio: 'generated' }, 182, 'provider_reconciled'],
     [['image'], 'seedance-2-5', 'reference_guided', ['visual_reference'], { resolution: '480p', audio: 'generated' }, 182, 'provider_reconciled'],
     [['image', 'audio'], 'seedance-2-5', 'reference_guided', ['visual_reference', 'audio_reference'], { resolution: '480p', audio: 'reference' }, 182, 'provider_reconciled'],
-    [['audio'], 'wan3.0-t2v', 'attach_audio', ['audio_track'], { duration: 5, ratio: '16:9', resolution: '720P', audio: 'track' }, 122, 'exact'],
+    [['audio'], 'wan3.0-t2v', 'attach_audio', ['audio_track'], { duration: 5, ratio: '16:9', resolution: '720P', audio: 'track' }, 171, 'exact'],
     [['video'], 'gemini-omni-flash', 'edit_video', ['edit_video'], { duration: 'provider_determined', ratio: 'source_derived', resolution: '720p', audio: 'native' }, 246, 'maximum_hold'],
     [['image', 'video'], 'kling-3-0-motion', 'motion_transfer', ['appearance_image', 'motion_video'], { duration: 'provider_determined', audio: 'original' }, 918, 'maximum_hold'],
   ] as const)('maps %j to %s', (types, model, operation, uses, settings, credits, estimateKind) => {

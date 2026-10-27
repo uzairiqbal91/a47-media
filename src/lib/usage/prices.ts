@@ -159,8 +159,9 @@ export function seedance25HoldCents(
 export const VIDEO_COST_USD_PER_SECOND: Record<string, Record<string, number>> = {
   'gemini-omni-flash': { '720p': 0.109 },
   happyhorse: { '720p': 0.151, '1080p': 0.194 },
-  // Wan 2.7 is hidden; priced on the 3.0 row.
-  wan: { '720p': 0.108, '1080p': 0.216 },
+  // Wan 3.0 Prime (ENG-1729): Alibaba's Singapore list $0.14 / $0.28 × 1.08 tax. Was the
+  // standard tier's $0.10 / $0.20. Wan 2.7 is hidden; priced on this row.
+  wan: { '720p': 0.1512, '1080p': 0.3024 },
   kling: { '720p': 0.091, '1080p': 0.121, '4k': 0.454 },
   'kling-sound': { '720p': 0.136, '1080p': 0.181, '4k': 0.454 },
   'kling-3-0-turbo': { '720p': 0.121, '1080p': 0.151 },
@@ -230,6 +231,8 @@ export const CHECKED_VENDOR_LIST_PRICES: ReadonlyArray<{
   { table: 'video', key: 'minimax-h3', resolution: '480p', listUsdPerSecond: 0.05, tax: 1.08, source: 'fal.ai/models/minimax/h3-max, 19 Oct 2026' },
   { table: 'video', key: 'minimax-h3', resolution: '768p', listUsdPerSecond: 0.08, tax: 1.08, source: 'fal.ai/models/minimax/h3-max, 19 Oct 2026' },
   { table: 'video', key: 'minimax-h3', resolution: '1080p', listUsdPerSecond: 0.16, tax: 1.08, source: 'fal.ai/models/minimax/h3-max, 19 Oct 2026' },
+  { table: 'video', key: 'wan', resolution: '720p', listUsdPerSecond: 0.14, tax: 1.08, source: 'alibabacloud.com/help/en/model-studio/wan3-0-video-prime (Singapore), 27 Oct 2026' },
+  { table: 'video', key: 'wan', resolution: '1080p', listUsdPerSecond: 0.28, tax: 1.08, source: 'alibabacloud.com/help/en/model-studio/wan3-0-video-prime (Singapore), 27 Oct 2026' },
   { table: 'seedance-overflow', key: 'seedance-2-5', resolution: '720p', listUsdPerSecond: 0.473, tax: 1.08, source: 'fal.ai/models/bytedance/seedance-2.5 per-second estimate, 19 Oct 2026' },
   { table: 'seedance-overflow', key: 'seedance-2-5', resolution: '1080p', listUsdPerSecond: 1.164, tax: 1.08, source: 'fal.ai/models/bytedance/seedance-2.5 per-second estimate, 19 Oct 2026' },
 ]

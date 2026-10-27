@@ -606,6 +606,66 @@ describe('VideoGeneratorForm Fish picture slot', () => {
     expect(onSubmit.mock.calls[0]?.[0]?.options.imgUrl).toBeUndefined()
   })
 
+  // ENG-1729: Fish's panel has no mode switch, so "Add a video" is the way into Wan 3.0 Reference.
+  function stubReferenceClip(durationSec: number) {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => url === '/api/v1/ai-videos/upload-video'
+      ? new Response(JSON.stringify({ signedUrl: 'https://storage.test/signed', publicUrl: 'https://storage.test/clip.mp4' }))
+      : new Response('')))
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => 'blob:clip', revokeObjectURL: () => {} }))
+    const createElement = document.createElement.bind(document)
+    vi.spyOn(document, 'createElement').mockImplementation((tagName, options) => {
+      const element = createElement(tagName, options)
+      if (tagName === 'video') {
+        Object.defineProperties(element, {
+          duration: { get: () => durationSec },
+          src: { set: () => queueMicrotask(() => element.dispatchEvent(new Event('loadedmetadata'))) },
+        })
+      }
+      return element
+    })
+  }
+
+  it('adds a reference video to Wan 3.0 and keeps the photo as a reference image', async () => {
+    stubReferenceClip(6)
+    const user = userEvent.setup()
+    const onSubmit = renderNew({
+      model: 'wan3.0-i2v',
+      options: { imgUrl: 'https://storage.test/street.jpg' },
+    })
+
+    expect(await screen.findByRole('button', { name: 'Add a video' })).toBeInTheDocument()
+    await user.upload(screen.getByLabelText('Video file'), new File(['clip'], 'clip.mp4', { type: 'video/mp4' }))
+
+    expect(await screen.findByRole('button', { name: /Remove video \(6\.0s\)/ })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /^Generate/ }))
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+      model: 'wan3.0-r2v',
+      options: expect.objectContaining({
+        media: [
+          { type: 'image', url: 'https://storage.test/street.jpg', name: 'ref_1.jpg' },
+          { type: 'video', url: 'https://storage.test/clip.mp4', name: 'reference.mp4', durationSec: 6 },
+        ],
+      }),
+    }))
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  it('returns Wan 3.0 to a prompt video when the only reference video is removed', async () => {
+    stubReferenceClip(4)
+    const user = userEvent.setup()
+    const onSubmit = renderNew({ model: 'wan3.0-t2v' })
+
+    await user.upload(await screen.findByLabelText('Video file'), new File(['clip'], 'clip.mp4', { type: 'video/mp4' }))
+    await user.click(await screen.findByRole('button', { name: /Remove video/ }))
+
+    expect(await screen.findByRole('button', { name: 'Add a photo' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /^Generate/ }))
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ model: 'wan3.0-t2v' }))
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
   it('sends a Kling Turbo start photo and does not send one from the old form', async () => {
     const user = userEvent.setup()
     const onSubmit = renderNew({

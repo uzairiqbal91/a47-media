@@ -52,6 +52,13 @@ const MINIMAX_H3_SHARED_OPTIONS = {
   },
 }
 
+/**
+ * ENG-1729: the DashScope model every Wan 3.0 mode calls — Prime, the faster tier. Was
+ * `wan3.0-video`. Rows store our registry keys (`wan3.0-t2v` …), never this, and running tasks
+ * are polled by task id, so swapping it moves only new submissions.
+ */
+export const WAN3_WIRE_MODEL = 'wan3.0-video-prime'
+
 export const AI_VIDEO_MODELS = {
   'seedance-1-5': {
     label: 'Seedance 1.5',
@@ -672,7 +679,8 @@ export const AI_VIDEO_MODELS = {
   // Same DashScope endpoint, same DASHSCOPE_API_KEY, same submit/poll client as Wan 2.7 —
   // verified live 2026-08-25/26, not inferred. The public docs advertise a workspace-scoped
   // host ({WorkspaceId}.ap-southeast-1.maas.aliyuncs.com); it is NOT required, the flat
-  // dashscope-intl endpoint accepts wan3.0-video. Returned video_url is on
+  // dashscope-intl endpoint accepts wan3.0-video and wan3.0-video-prime (probed 2026-10-27,
+  // ENG-1729; the wire model is WAN3_WIRE_MODEL). Returned video_url is on
   // oss-accelerate.aliyuncs.com, already covered by ALLOWED_VIDEO_HOSTS and the CSP.
   //
   // `prompt_extend`, `negative_prompt`, and `ratio` are all ACCEPTED — a live task carrying
@@ -693,7 +701,7 @@ export const AI_VIDEO_MODELS = {
   'wan3.0-t2v': {
     label: 'Wan 3.0 T2V',
     provider: 'dashscope' as const,
-    modelId: 'wan3.0-video',
+    modelId: WAN3_WIRE_MODEL,
     description: 'DashScope — text to video with native audio, 5000 char prompts',
     maxPromptChars: 5000,
     maxNegativePromptChars: 500,
@@ -744,7 +752,7 @@ export const AI_VIDEO_MODELS = {
   'wan3.0-i2v': {
     label: 'Wan 3.0 I2V',
     provider: 'dashscope' as const,
-    modelId: 'wan3.0-video',
+    modelId: WAN3_WIRE_MODEL,
     description: 'DashScope — image to video, animate any image',
     maxPromptChars: 5000,
     maxNegativePromptChars: 500,
@@ -781,7 +789,7 @@ export const AI_VIDEO_MODELS = {
   'wan3.0-r2v': {
     label: 'Wan 3.0 R2V',
     provider: 'dashscope' as const,
-    modelId: 'wan3.0-video',
+    modelId: WAN3_WIRE_MODEL,
     description: 'DashScope — reference to video, character-consistent generation',
     maxPromptChars: 5000,
     maxNegativePromptChars: 500,

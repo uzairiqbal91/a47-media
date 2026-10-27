@@ -331,10 +331,10 @@ describe('Kling registry entries (ENG-205)', () => {
   })
 
   it('holds WAN 3.0 reference video at the 15-second allowance and settles from provider usage', () => {
-    expect(calculateVideoCreditCost('wan3.0-r2v', 5, '720P', 15)).toBe(486)
-    expect(calculateVideoCreditCost('wan3.0-r2v', 5, '1080P', 15)).toBe(972)
-    expect(calculateVideoCreditCost('wan3.0-r2v', 5, '720P', 1)).toBe(146)
-    expect(calculateVideoCreditCost('wan3.0-r2v', 5, '1080P', 1)).toBe(292)
+    expect(calculateVideoCreditCost('wan3.0-r2v', 5, '720P', 15)).toBe(681)
+    expect(calculateVideoCreditCost('wan3.0-r2v', 5, '1080P', 15)).toBe(1361)
+    expect(calculateVideoCreditCost('wan3.0-r2v', 5, '720P', 1)).toBe(205)
+    expect(calculateVideoCreditCost('wan3.0-r2v', 5, '1080P', 1)).toBe(409)
   })
 
   it('settles the measured Standard 720p reference-video smoke job at 475 cents', () => {

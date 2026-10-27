@@ -227,7 +227,7 @@ export async function submitWanJob(
 
   // The WIRE model id, which is NOT always the registry key. Every Wan 2.7 / HappyHorse entry
   // happens to declare `modelId` identical to its key, so this read is a no-op for them — but
-  // Wan 3.0 is a single All-in-One wire model (`wan3.0-video`) fronted by three registry keys
+  // Wan 3.0 is a single All-in-One wire model (WAN3_WIRE_MODEL) fronted by three registry keys
   // (t2v/i2v/r2v, distinguished by the media in `input`, not by the model string). Sending the
   // key there is a 400. Seedance and Kling already pass `modelConfig.modelId` at their call
   // sites; deriving it here fixes both DashScope callers (submit route + drain queue) at once.
