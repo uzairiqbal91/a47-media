@@ -352,6 +352,9 @@ const MAX_STREAM_REATTACHES = 5
 /** Statuses where "Online" is the honest badge — the task is over. Mirrors `AgentTaskStatus`. */
 const TERMINAL_TASK_STATUSES = new Set(['completed', 'failed', 'cancelled'])
 
+/** ENG-1719 — shown under the box when Enter is pressed while the agent is still on the last message. */
+export const AGENT_STILL_WORKING_NOTE = 'The agent is still working. Send this when it finishes.'
+
 export const ACTIVE_TASK_POLL_MS = 15_000
 /**
  * ENG-848 — while the task is actually working, ask every 3 s instead of every 15 s. Two reasons:
@@ -1520,6 +1523,18 @@ export function ChatPanel() {
   }), [activeTask?.status, activityLabel, headerTaskLabel, stopRequested, streaming])
 
   /**
+   * ENG-1719 — the agent is still on the last message: the stream is open, or the task is working
+   * with the stream closed (the header then shows the task's stage, e.g. "Writing the words...").
+   * The same rule that swaps Send for Stop.
+   */
+  const turnLive = stopChrome.showStopControl
+  /** ENG-1719 — Enter was pressed during a live turn; the words stayed in the box. */
+  const [busyNote, setBusyNote] = useState(false)
+  useEffect(() => {
+    if (!turnLive) setBusyNote(false)
+  }, [turnLive])
+
+  /**
    * ENG-540 — the composer is locked while a send is held, EXCEPT when a question is on screen.
    *
    * Two rules meet here. The queue locks the box because the operator's words are already held and
@@ -2280,6 +2295,14 @@ export function ChatPanel() {
     const readyAttachments = attachments.filter((attachment) => (
       attachment.path && !attachment.uploading
     ))
+    // ENG-1719 — the agent is still on the last message. This returned silently with the stream
+    // open, and with it closed it sent anyway: the box was cleared and the refusal went into a queue
+    // that fires on its own later. Keep the words in the box and say why nothing went. No auto-send:
+    // a message firing later could start paid work the person did not see coming.
+    if (turnLive && (text || readyAttachments.length > 0)) {
+      if (overrideText === undefined) setBusyNote(true)
+      return
+    }
     if (
       (!text && readyAttachments.length === 0)
       || streaming
@@ -2366,7 +2389,7 @@ export function ChatPanel() {
     // ENG-540 — a previous turn's refusal must not suppress this one's re-attach.
     busyRefusalRef.current = false
     await chat.sendMessage({ text: displayText, metadata })
-  }, [activeTask?.pendingQuestions, attachments, canReply, chat, input, loadedArchived, loadingMessages, streaming, viewerName])
+  }, [activeTask?.pendingQuestions, attachments, canReply, chat, input, loadedArchived, loadingMessages, streaming, turnLive, viewerName])
 
   /**
    * ENG-477 U7 — the first article, arriving from onboarding.
@@ -2907,6 +2930,12 @@ export function ChatPanel() {
           </div>
         )}
 
+        {busyNote && (
+          <p className="px-4 pt-3 type-caption text-muted-foreground" role="status" data-testid="chat-busy-note">
+            {AGENT_STILL_WORKING_NOTE}
+          </p>
+        )}
+
         {queuedSend && (
           <div className="px-4 pt-3 flex items-center gap-2 text-xs text-muted-foreground">
             <Loader2 className="h-3.5 w-3.5 animate-spin flex-shrink-0" />
@@ -2981,12 +3010,11 @@ export function ChatPanel() {
             // `transition-colors`, not `transition-all` — the height is set in
             // JS on every keystroke and animating it lags behind the caret.
             className="w-full border border-border rounded-2xl px-4 py-2.5 text-[13px] font-sans outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-colors disabled:bg-muted/40 disabled:cursor-not-allowed"
-            // ENG-780 — a question card on screen keeps the box open even while the stream is
-            // still running: the card says "Your reply answers question 1 of 2", and a disabled
-            // box under that sentence is the lock ENG-478 D4 forbids (watched on staging).
-            disabled={
-              (streaming && !questionAwaitingAnswer) || queueLocksComposer || !canReply || loadedArchived || loadingMessages
-            }
+            // ENG-1719 — open while the agent works, so the next request can be written. It was
+            // disabled on an open stream, and keys typed into a disabled box are dropped with no
+            // sign. Sending still waits for the turn: see `handleSend`. (ENG-780's question card
+            // relied on the same openness.)
+            disabled={queueLocksComposer || !canReply || loadedArchived || loadingMessages}
           />
           {stopChrome.showStopControl && !questionAwaitingAnswer ? (
             <button
