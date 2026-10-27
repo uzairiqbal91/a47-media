@@ -8,6 +8,7 @@ import { normaliseSetName, createReferenceSet, loadReferenceSet, type ReferenceS
 import type { StartFromExampleBody, StartStyleGenerationBody, StyleGenerationInputs } from '@/lib/brand/style-generation-contract'
 import { roundTrendFormats } from '@/lib/brand/style-trend-library'
 import { suggestTrendFormatsForBrand } from '@/lib/brand/style-trend-suggest'
+import { findRunningReelRound, releaseStaleReelRound } from '@/lib/brand/reel-style-round'
 import { ALREADY_RUNNING, StyleRoundRefusal, alreadyRunning, releaseStaleRound } from '@/lib/brand/style-generation-run'
 import { findRunningStyleGeneration, insertStyleGeneration } from '@/lib/brand/style-generation-store'
 import { quoteStyleRound } from '@/lib/usage/style-set-billing'
@@ -92,8 +93,12 @@ export async function openStyleRound(
     now?: number
   },
 ): Promise<{ id: string; quote: StyleGenerationInputs['quote'] }> {
+  const now = input.now ?? Date.now()
   const running = await findRunningStyleGeneration(service, input.workspaceId)
-  if (running && !(await releaseStaleRound(service, running, input.now ?? Date.now()))) throw alreadyRunning(running.id)
+  if (running && !(await releaseStaleRound(service, running, now))) throw alreadyRunning(running.id)
+  // ENG-1548 — one round of either kind per brand: a reel round blocks a picture round too.
+  const reel = await findRunningReelRound(service, input.workspaceId)
+  if (reel && !(await releaseStaleReelRound(service, reel, now))) throw alreadyRunning(reel.id)
   const body = input.body
   // ENG-1550 — a trends round: the formats picked, then suggestions until there are five.
   const trends = body.mode === 'trends'
@@ -146,7 +151,7 @@ export async function openStyleRound(
     a47Reason: quote.billing.a47Reason,
   })
   if (!round) {
-    const other = await findRunningStyleGeneration(service, input.workspaceId)
+    const other = await findRunningStyleGeneration(service, input.workspaceId) ?? await findRunningReelRound(service, input.workspaceId)
     throw other ? alreadyRunning(other.id) : new StyleRoundRefusal(ALREADY_RUNNING, 409)
   }
   return { id: round.id, quote: inputs.quote }

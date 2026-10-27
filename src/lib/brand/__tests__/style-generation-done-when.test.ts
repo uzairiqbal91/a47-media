@@ -77,6 +77,11 @@ vi.mock('@/lib/brand/style-generation-store', async (orig) => {
     savePaintState,
   }
 })
+// ENG-1548 — no reel round is running in these tests.
+vi.mock('@/lib/brand/reel-style-round', () => ({
+  findRunningReelRound: vi.fn(async () => null),
+  releaseStaleReelRound: vi.fn(async () => true),
+}))
 vi.mock('@/lib/brand/style-generation-charge', async (orig) => {
   const actual = await orig<typeof import('@/lib/brand/style-generation-charge')>()
   return { ...actual, runChargedPaint }

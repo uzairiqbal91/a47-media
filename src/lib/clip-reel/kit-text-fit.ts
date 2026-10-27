@@ -25,7 +25,7 @@ import { MINIMAL_REASONING, SMALL_JOB_MODEL } from '@/lib/ai/text-models'
 import { onlyCutWords } from './reel-copy'
 import type { ReelCostRef } from './reel-watch'
 import { cutToFit, fitSlot, keepsClaimWords, kitSlotCapacity, measuredFaceRatio, pixelBox, sentencesOf, slotWords, type KitPageText } from './render-kit-page'
-import { VIDEO_CANVAS, kitPageFor, type KitPage, type VideoFormat, type VideoKit } from './video-kit'
+import { VIDEO_CANVAS, kitPageFor, reelPages, type KitPage, type VideoFormat, type VideoKit } from './video-kit'
 import { kitFontFace } from './video-kit-fonts'
 import { resolveVideoKit } from './video-kit-store'
 
@@ -91,13 +91,20 @@ export type StyleSpace = Partial<Record<SpaceRole, { headline?: number; body?: n
 export async function styleTextSpace(kit: VideoKit, format: VideoFormat): Promise<StyleSpace> {
   const space: StyleSpace = {}
   for (const role of (format === 'reel' ? ['reel'] : ['cover', 'inside']) as SpaceRole[]) {
-    const page = kitPageFor(kit, role)
-    if (!page) continue
-    const headline = await kitSlotCapacity(page, format, 'headline')
-    const body = await kitSlotCapacity(page, format, 'body')
+    // ENG-1548 — a reel is written before its clip's shape decides the page: the smaller space of the two.
+    const pages = role === 'reel' ? reelPages(kit) : [kitPageFor(kit, role)]
+    if (!pages.length || !pages[0]) continue
+    const headline = smallest(await Promise.all(pages.map((page) => kitSlotCapacity(page, format, 'headline'))))
+    const body = smallest(await Promise.all(pages.map((page) => kitSlotCapacity(page, format, 'body'))))
     space[role] = { ...(headline ? { headline } : {}), ...(body ? { body } : {}) }
   }
   return space
+}
+
+/** The smallest of the spaces a page has; null when no page has the slot. PURE. */
+function smallest(capacities: ReadonlyArray<number | null>): number | null {
+  const known = capacities.filter((c): c is number => c != null)
+  return known.length ? Math.min(...known) : null
 }
 
 /** The request's style's space, read once; {} when the style cannot be read (the writer's own limits stand). */

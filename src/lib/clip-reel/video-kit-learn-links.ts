@@ -25,6 +25,7 @@ import { acquireSocialVideo, classifyReelSourceUrl, resolveSocialPostMedia } fro
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 
 import { ffmpegBinaryPath } from './compose-seventy-thirty'
+import type { CostSink } from './fetch-instagram-clip'
 import { VIDEO_CANVAS, type VideoFormat } from './video-kit'
 import type { ReelCostRef } from './reel-watch'
 import { groundColourOf, kitFromPages, luminance } from './video-kit-learn'
@@ -49,9 +50,10 @@ const BUSY = 'could not be read just now'
 
 export interface VideoStyleExample { url: string; error?: string }
 
-type Read = { analysed: Analysed } | { error: string; busy?: boolean }
+export type ExampleRead = { analysed: Analysed } | { error: string; busy?: boolean }
+type Read = ExampleRead
 type Analysed = { cover?: ReferenceSlideAnalysis; inside: ReferenceSlideAnalysis[]; end?: ReferenceSlideAnalysis; grounds: string[] }
-type Deps = {
+export type ExampleReadDeps = {
   resolvePost?: typeof resolveSocialPostMedia
   acquire?: typeof acquireSocialVideo
   analyse?: typeof analyseReferenceSlide
@@ -68,7 +70,7 @@ async function frameAt(videoPath: string, workDir: string): Promise<Buffer> {
   return readFile(out)
 }
 
-async function readCarousel(url: string, sink: { service: SupabaseClient; workspaceId: string; actorUserId: string }, canvas: { width: number; height: number }, deps: Deps, onCompletion: OnCompletion): Promise<Read> {
+async function readCarousel(url: string, sink: { service: SupabaseClient; workspaceId: string; actorUserId: string }, canvas: { width: number; height: number }, deps: ExampleReadDeps, onCompletion: OnCompletion): Promise<Read> {
   const media = await (deps.resolvePost ?? resolveSocialPostMedia)(url, sink).catch(() => null)
   if (!media) return { error: 'could not be read (private, removed, or not an Instagram post)' }
   // A video page (Evolving AI's are all video) is read from its cover frame: the page's layout is drawn on it.
@@ -94,7 +96,8 @@ async function readCarousel(url: string, sink: { service: SupabaseClient; worksp
   return { analysed: { cover: cover?.analysis, inside: inside.map((r) => r.analysis), end: end?.analysis, grounds: inside.map((r) => r.ground) } }
 }
 
-async function readReel(url: string, sink: { service: SupabaseClient; workspaceId: string; actorUserId: string }, deps: Deps, onCompletion: OnCompletion): Promise<Read> {
+/** ENG-1548 — one example reel read as a 9:16 page (also the reel style generator's reader). */
+export async function readReel(url: string, sink: CostSink & { workspaceId: string }, deps: ExampleReadDeps, onCompletion: OnCompletion): Promise<Read> {
   const target = classifyReelSourceUrl(url)
   if (!target.ok || target.platform === 'youtube') return { error: 'is not an Instagram, TikTok or X video post' }
   const workDir = await mkdtemp(join(tmpdir(), 'video-style-learn-'))
@@ -123,7 +126,7 @@ export async function learnVideoKitFromLinks(
   service: SupabaseClient,
   styleId: string,
   actorUserId: string,
-  deps: Deps = {},
+  deps: ExampleReadDeps = {},
   /** V11 — a reference pasted in chat is one example. */
   minExamples: number = VIDEO_STYLE_EXAMPLES_MIN,
   /** ENG-1281 — a chat reference's reads also go on its video's cost record. */

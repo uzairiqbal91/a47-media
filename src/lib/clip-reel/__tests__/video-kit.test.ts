@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { kitPageFor, resolveKitColour, videoKitSchema } from '../video-kit'
+import { kitPageFor, reelPageForClip, reelPages, resolveKitColour, videoKitSchema } from '../video-kit'
 import { DEFAULT_VIDEO_PRESET, VIDEO_PRESET_IDS, presetIdOf, presetRef, videoPreset } from '../video-kit-presets'
 import { resolveVideoKit, type VideoKitRow } from '../video-kit-store'
 
@@ -71,6 +71,26 @@ describe('kit helpers', () => {
     const parsed = videoKitSchema.parse(bare)
     expect(parsed.subtitles.show).toBe(true)
     expect(parsed.pacing.maxSeconds).toBe(60)
+  })
+
+  it('ENG-1548: a reel style draws wide footage on its wide page, and tall footage on its reel page', () => {
+    const reel = videoPreset('a47_reel')
+    const wide = videoPreset('evolving_reel').pages.reel!
+    const kit = videoKitSchema.parse({ ...reel, pages: { ...reel.pages, reel_wide: wide } })
+    expect(reelPageForClip(kit, { width: 1920, height: 1080 })).toEqual(wide)
+    expect(reelPageForClip(kit, { width: 720, height: 1280 })).toEqual(kit.pages.reel)
+    // Square-ish footage stays on the reel page.
+    expect(reelPageForClip(kit, { width: 1080, height: 1000 })).toEqual(kit.pages.reel)
+    expect(reelPageForClip(kit, null)).toEqual(kit.pages.reel)
+    expect(reelPages(kit)).toEqual([kit.pages.reel, wide])
+    // No wide page: every clip is drawn on the reel page.
+    expect(reelPageForClip(reel, { width: 1920, height: 1080 })).toBe(reel.pages.reel)
+    expect(reelPages(reel)).toEqual([reel.pages.reel])
+  })
+
+  it('ENG-1548: a carousel kit refuses a wide reel page', () => {
+    const carousel = videoPreset('cream_editorial')
+    expect(videoKitSchema.safeParse({ ...carousel, pages: { ...carousel.pages, reel_wide: videoPreset('a47_reel').pages.reel } }).success).toBe(false)
   })
 
   it('refuses a carousel kit with no inside page', () => {

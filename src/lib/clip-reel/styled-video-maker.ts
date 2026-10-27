@@ -49,7 +49,7 @@ import { renderKitPage, type KitPageText } from './render-kit-page'
 import { pageReviewNotes, splitEvidenceHedges } from './reel-review-notes'
 import { readStyledRequest, videoPagesOf, type StyledClip, type StyledMadePage, type StyledPage, type StyledRequest } from './styled-request'
 import { closeDraftPiece, freePlanClips, pastedVideoIsTheSource, setDraftContent } from './styled-video-planner'
-import { VIDEO_CANVAS, kitPageFor, type KitPage, type VideoKit } from './video-kit'
+import { VIDEO_CANVAS, kitPageFor, reelPageForClip, type KitPage, type VideoKit } from './video-kit'
 import { ensureVideoKitFonts } from './video-kit-fonts'
 import { resolveVideoKit } from './video-kit-store'
 
@@ -237,7 +237,8 @@ export function clipWindows(clips: readonly StyledClip[], role: StyledPage['role
 /** The kit page a plan page is drawn on: a photo page uses the kit's photo page when it has one. PURE. */
 export function kitPageOf(kit: VideoKit, page: StyledPage, hasPhoto: boolean): KitPage {
   const role = page.role === 'reel' ? 'reel' : page.role === 'cover' ? 'cover' : page.role === 'end' ? 'end' : page.kind === 'photo' && kit.pages.photo ? 'photo' : 'inside'
-  const drawn = kitPageFor(kit, role)
+  // ENG-1548 — a reel of wide footage (its first clip's shape) takes the style's wide page when it has one.
+  const drawn = role === 'reel' && page.kind === 'video' ? reelPageForClip(kit, page.clip) : kitPageFor(kit, role)
   // A photo page with no picture, or a text page, has no empty box to show.
   if (page.kind === 'text' || (page.kind === 'photo' && !hasPhoto)) return { ...drawn, media: undefined, still: undefined }
   return drawn

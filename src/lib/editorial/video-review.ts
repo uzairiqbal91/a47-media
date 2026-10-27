@@ -19,7 +19,7 @@ import { clipPickProblem } from '@/lib/clip-reel/candidate-store'
 import { getReelForItem, type EditorialReelRow, type ReelEdit } from '@/lib/clip-reel/reel-store'
 import { sanitizeReelHeadline } from '@/lib/clip-reel/render-brand-reel-overlay'
 import { contextCanFitUnderHeadline } from '@/lib/clip-reel/render-kit-page'
-import { fullFrameKitPage, kitPageFor } from '@/lib/clip-reel/video-kit'
+import { fullFrameKitPage, reelPages } from '@/lib/clip-reel/video-kit'
 import { resolveVideoKit } from '@/lib/clip-reel/video-kit-store'
 import { REEL_CONTEXT_MAX_CHARS, REEL_HEADLINE_MAX_CHARS, REVIEW_TRIM_MAX_SECONDS, REVIEW_TRIM_MIN_SECONDS, handleFromPostUrl, isInstagramOrTikTokUrl } from '@/lib/clip-reel/reel-limits'
 import type { DailyPlanItemRow } from '@/types/database'
@@ -323,7 +323,10 @@ export async function requestVideoChange(
   // before the approval is taken back or a render is paid for.
   if (change.kind === 'context' && reel.kit_ref && reel.headline && sanitizeReelHeadline(change.context)) {
     const kit = await resolveVideoKit(service, reel.client_workspace_id, 'reel', reel.kit_ref).catch(() => null)
-    if (kit && !contextCanFitUnderHeadline(fullFrameKitPage(kitPageFor(kit.kit, 'reel')), 'reel', reel.headline, sanitizeReelHeadline(change.context))) {
+    const headline = reel.headline
+    const line = sanitizeReelHeadline(change.context)
+    // ENG-1548 — a style with a wide page: the line must fit whichever page the clip is drawn on.
+    if (kit && reelPages(kit.kit).some((page) => !contextCanFitUnderHeadline(fullFrameKitPage(page), 'reel', headline, line))) {
       throw new VideoReviewRefusedError('bad_change', 'This video\'s style has no room under its headline for that line. Try a shorter line or a shorter headline.')
     }
   }

@@ -69,7 +69,7 @@ import { handleFromPostUrl } from './reel-limits'
 import { overVideoBudget, videoSpendForDay, VIDEO_DAILY_CAP_USD } from './video-budget'
 import { renderKitVideoPage } from './kit-video-page'
 import { cleanFromBands, morningKitFor, morningReelCents, morningVideoKitsEnabled, ownTextRows } from './morning-kit'
-import { kitPageFor } from './video-kit'
+import { reelPageForClip } from './video-kit'
 import { presetIdOf } from './video-kit-presets'
 import type { ResolvedVideoKit } from './video-kit-store'
 import { cachedSubtitleWords, joinedSubtitleSkipReason, ownSubtitleSpans, subtitleSkipReason, subtitleWordsCache, transcribeReelWindow, wordsOutside, type SpokenWord } from './reel-subtitles'
@@ -229,7 +229,8 @@ async function renderKitReel(kit: ResolvedVideoKit, params: {
   const bands = params.clutter.filter((c) => (c.from_seconds == null || c.from_seconds < end) && (c.to_seconds == null || c.to_seconds > params.startSeconds))
   const subtitled = Boolean(kit.kit.subtitles.show && words?.length)
   const { seconds, warnings, drawn } = await renderKitVideoPage({
-    page: kitPageFor(kit.kit, 'reel'),
+    // ENG-1548 — wide footage takes the style's wide page when it has one.
+    page: reelPageForClip(kit.kit, { width: params.sourceWidth, height: params.sourceHeight }),
     format: 'reel',
     colours: { accent: params.branding.colors.accentHex, ground: params.branding.colors.groundHex, ink: params.branding.colors.inkHex },
     text: { brandName: params.brandName, headline: params.headline, page: { index: 1, total: 1 }, ...(params.contextLine ? { context: params.contextLine } : {}) },

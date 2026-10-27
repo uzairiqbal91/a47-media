@@ -103,6 +103,14 @@ describe('fitPageWords', () => {
     expect(space.inside?.headline).toBeGreaterThan(10)
     expect(space.reel).toBeUndefined()
   }, 30_000)
+
+  it('ENG-1548: a reel style with a wide page tells the writer the smaller headline space', async () => {
+    const reel = videoPreset('a47_reel')
+    const tall = await styleTextSpace(reel, 'reel')
+    const narrow = { ...reel.pages.reel!, texts: reel.pages.reel!.texts.map((t) => (t.content === 'headline' ? { ...t, box: { ...t.box, width: t.box.width / 3 } } : t)) }
+    const both = await styleTextSpace({ ...reel, pages: { ...reel.pages, reel_wide: narrow } }, 'reel')
+    expect(tall.reel?.headline).toBeGreaterThan(both.reel?.headline ?? Infinity)
+  }, 30_000)
 })
 
 describe('withDrawnWords', () => {
