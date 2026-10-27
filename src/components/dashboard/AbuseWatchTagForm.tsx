@@ -3,6 +3,7 @@
 import { useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import { tagAbuseWatchAccount } from '@/app/mission-control/abuse-watch/actions'
+import { PlainButton } from '@/components/ui/plain-button'
 
 export function AbuseWatchTagForm({ publisherId }: { publisherId: string }) {
   const router = useRouter()
@@ -37,13 +38,13 @@ export function AbuseWatchTagForm({ publisherId }: { publisherId: string }) {
         aria-label="Note"
         className="w-36 rounded-md border border-border bg-background px-2 py-1 text-xs"
       />
-      <button
+      <PlainButton
         type="submit"
         disabled={isPending}
         className="rounded-md bg-muted px-2 py-1 text-xs font-medium text-foreground hover:bg-muted/70 disabled:opacity-50"
       >
         {isPending ? 'Saving…' : 'Tag'}
-      </button>
+      </PlainButton>
       {error ? <p className="w-full text-xs text-destructive">{error}</p> : null}
     </form>
   )

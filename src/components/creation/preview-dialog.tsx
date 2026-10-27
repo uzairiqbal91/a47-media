@@ -24,10 +24,9 @@
  */
 
 import { useState, type ComponentPropsWithoutRef, type ReactNode } from 'react'
-import type * as DialogPrimitive from '@radix-ui/react-dialog'
 import { Heart, Pencil, Trash2, type LucideIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { DialogDescription, DialogTitle } from '@/components/ui/dialog'
+import { DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { RecipeDialogFrame } from '@/components/creation/recipe-dialog'
 import { RECIPE_STAGE_SECONDARY, RecipePrompt, RecipeSettings } from '@/components/creation/recipe-panel'
 import { cn } from '@/lib/utils'
@@ -90,19 +89,19 @@ export interface PreviewDialogProps {
   error?: string | null
   /** Leave out to hide Delete (a video that is still generating). */
   onDelete?: () => Promise<void>
-  onEscapeKeyDown?: ComponentPropsWithoutRef<typeof DialogPrimitive.Content>['onEscapeKeyDown']
+  onEscapeKeyDown?: ComponentPropsWithoutRef<typeof DialogContent>['onEscapeKeyDown']
   /** Focus this on open instead of the close button, e.g. the audio Play button. */
   initialFocus?: string
   /** Overrides the data-media-key lookup for where focus goes on close. */
   returnFocus?: () => HTMLElement | null
   /** Radix's own close-focus handler, for callers that already have one (VideoPreviewDialog). */
-  onCloseAutoFocus?: ComponentPropsWithoutRef<typeof DialogPrimitive.Content>['onCloseAutoFocus']
+  onCloseAutoFocus?: ComponentPropsWithoutRef<typeof DialogContent>['onCloseAutoFocus']
   previousLabel?: string
   nextLabel?: string
 }
 
 /** Text and red for Delete on the dark panel (see the header note). */
-const STAGE_DESTRUCTIVE = 'text-[#F97066] hover:text-[#F97066] hover-fine:bg-stage-control'
+const STAGE_DESTRUCTIVE = 'text-stage-destructive hover:text-stage-destructive hover-fine:bg-stage-control'
 
 export function PreviewDialog(props: PreviewDialogProps) {
   const {
@@ -232,7 +231,7 @@ export function PreviewDialog(props: PreviewDialogProps) {
         {details}
 
         {error && (
-          <p role="alert" className="type-body-sm text-[#F97066]">
+          <p role="alert" className="type-body-sm text-stage-destructive">
             {error}
           </p>
         )}
@@ -286,13 +285,13 @@ function DeleteControl({ noun, onDelete }: { noun: PreviewNoun; onDelete: () => 
   return (
     <div className="flex flex-col gap-2">
       {deleteError && (
-        <p role="alert" className="type-body-sm text-[#F97066]">
+        <p role="alert" className="type-body-sm text-stage-destructive">
           {deleteError}
         </p>
       )}
       {confirming ? (
         <div className="flex items-center justify-between gap-2">
-          <p className="type-label-md text-[#F97066]">Delete {noun}?</p>
+          <p className="type-label-md text-stage-destructive">Delete {noun}?</p>
           <div className="flex items-center gap-1">
             <Button type="button" disabled={deleting} onClick={() => setConfirming(false)} kind="ghost" className={cn(STAGE_GHOST)}>
               Cancel

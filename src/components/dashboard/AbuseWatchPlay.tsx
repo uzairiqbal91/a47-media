@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from 'react'
 import { abuseWatchPlayLink, type AbuseWatchPlayResult } from '@/app/mission-control/abuse-watch/actions'
+import { PlainButton } from '@/components/ui/plain-button'
 
 /** Asks for a fresh 10-minute private link only when a reviewer presses Play. */
 export function AbuseWatchPlay({ kind, id }: { kind: 'video' | 'image'; id: string }) {
@@ -18,22 +19,21 @@ export function AbuseWatchPlay({ kind, id }: { kind: 'video' | 'image'; id: stri
           // eslint-disable-next-line @next/next/no-img-element
           <img className="w-full rounded-md bg-black object-contain" src={result.url} alt="" />
         )}
-        <p className="mt-1 text-[11px] text-muted-foreground">Private link, expires in 10 minutes.</p>
+        <p className="mt-1 type-micro text-muted-foreground">Private link, expires in 10 minutes.</p>
       </div>
     )
   }
 
   return (
     <span className="inline-flex flex-col">
-      <button
-        type="button"
+      <PlainButton
         disabled={isPending}
         onClick={() => startTransition(async () => setResult(await abuseWatchPlayLink(kind, id)))}
         className="rounded-md bg-muted px-2 py-1 text-xs font-medium text-foreground hover:bg-muted/70 disabled:opacity-50"
       >
         {isPending ? 'Opening…' : kind === 'video' ? 'Play' : 'View'}
-      </button>
-      {result && !result.ok ? <span className="mt-1 text-[11px] text-destructive">{result.error}</span> : null}
+      </PlainButton>
+      {result && !result.ok ? <span className="mt-1 type-micro text-destructive">{result.error}</span> : null}
     </span>
   )
 }

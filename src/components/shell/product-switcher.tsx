@@ -13,6 +13,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { DEFAULT_DASHBOARD_ROUTE } from '@/lib/dashboard/routes'
 import { MISSION_CONTROL_HREF } from '@/lib/dashboard/nav-items'
 import { cn } from '@/lib/utils'
+import { PlainButton } from '@/components/ui/plain-button'
 
 /**
  * ENG-1486 (Fish, 22 Oct, option B) — the product switcher that replaces the static "Personal
@@ -49,8 +50,7 @@ export function ProductSwitcher({
   const product = PRODUCTS[current]
   const Icon = product.icon
   const trigger = (
-    <button
-      type="button"
+    <PlainButton
       aria-label={`Switch product, now ${product.name}`}
       className={cn('shell-nav-product rounded-control bg-sidebar-accent text-foreground', focusRing)}
     >
@@ -60,7 +60,7 @@ export function ProductSwitcher({
         {subtitle ? <span className="block truncate type-caption text-muted-foreground">{subtitle}</span> : null}
       </span>
       <ChevronsUpDown aria-hidden="true" className="shell-nav-reveal size-4 shrink-0 text-muted-foreground" strokeWidth={1.75} />
-    </button>
+    </PlainButton>
   )
 
   return (

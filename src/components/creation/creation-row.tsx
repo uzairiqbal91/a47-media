@@ -19,6 +19,7 @@ import { generationProgress, generationTimeCopy } from '@/lib/studio/generation-
 import { useReducedMotion } from '@/hooks/useReducedMotion'
 import { useGenerationNow } from './generating-tile'
 import type { MediaCardDownload } from '@/components/patterns/MediaCard'
+import { PlainButton } from '@/components/ui/plain-button'
 
 const stageFocus =
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stage-accent focus-visible:ring-offset-2 focus-visible:ring-offset-stage'
@@ -72,8 +73,7 @@ export function CreationRow({ id, kind, title, detail, createdAt, selected, onOp
   const second = progress ? progress.line : detail
   return (
     <div data-selected={selected || undefined} className={cn('creation-row flex h-16 min-w-0 items-center gap-4 border-b border-stage-border', className)}>
-      <button
-        type="button"
+      <PlainButton
         data-media-key={id}
         aria-label={openLabel}
         aria-current={selected ? 'true' : undefined}
@@ -95,7 +95,7 @@ export function CreationRow({ id, kind, title, detail, createdAt, selected, onOp
             {date}
           </time>
         )}
-      </button>
+      </PlainButton>
       <span className="creation-row-actions flex min-w-[124px] shrink-0 items-center justify-end gap-1">
         {progress ? (
           <span
@@ -112,8 +112,7 @@ export function CreationRow({ id, kind, title, detail, createdAt, selected, onOp
         ) : (
           <>
             {download && (
-              <button
-                type="button"
+              <PlainButton
                 data-row-download
                 onClick={download.onDownload}
                 disabled={download.busy}
@@ -123,7 +122,7 @@ export function CreationRow({ id, kind, title, detail, createdAt, selected, onOp
               >
                 {download.busy ? <Loader2 aria-hidden="true" className="size-4 animate-spin" strokeWidth={1.75} /> : <Download aria-hidden="true" className="size-4" strokeWidth={1.75} />}
                 <span>Download</span>
-              </button>
+              </PlainButton>
             )}
             {extraAction}
           </>

@@ -24,6 +24,7 @@ import { Check, Copy, Image as ImageIcon, Package, User, Video, type LucideIcon 
 import { Button } from '@/components/ui/button'
 import { useCopyText } from '@/components/creation/use-copy-text'
 import { cn } from '@/lib/utils'
+import { PlainButton } from '@/components/ui/plain-button'
 
 export type RecipeTone = 'stage' | 'light'
 
@@ -109,14 +110,13 @@ export function RecipePrompt({ prompt, tone = 'stage', label = 'Prompt', lines =
           {prompt}
         </p>
         {(overflows || expanded) && (
-          <button
-            type="button"
+          <PlainButton
             aria-expanded={expanded}
             onClick={() => setExpanded((open) => !open)}
             className={cn('type-label-sm mt-1.5 rounded-control focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring', t.link)}
           >
             {expanded ? 'See less' : 'See more'}
-          </button>
+          </PlainButton>
         )}
       </div>
     </section>

@@ -3,6 +3,7 @@
 import { Grid2X2, LayoutList } from 'lucide-react'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { cn } from '@/lib/utils'
+import { PlainButton } from '@/components/ui/plain-button'
 
 export type CreationResultSort = 'newest' | 'oldest'
 export type CreationResultView = 'grid' | 'list'
@@ -50,24 +51,22 @@ export function CreationResultsToolbar({
           </SelectContent>
         </Select>
         {showViewToggle && <div className="flex overflow-hidden rounded-lg border border-border" aria-label={`${itemLabel[0].toUpperCase()}${itemLabel.slice(1)} result layout`}>
-          <button
-            type="button"
+          <PlainButton
             aria-label="Grid view"
             aria-pressed={view === 'grid'}
             onClick={() => onViewChange?.('grid')}
             className={cn('flex h-9 w-9 items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring', view === 'grid' ? 'bg-accent text-foreground' : 'text-muted-foreground hover:bg-accent')}
           >
             <Grid2X2 className="h-4 w-4" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
+          </PlainButton>
+          <PlainButton
             aria-label="List view"
             aria-pressed={view === 'list'}
             onClick={() => onViewChange?.('list')}
             className={cn('flex h-9 w-9 items-center justify-center border-l border-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring', view === 'list' ? 'bg-accent text-foreground' : 'text-muted-foreground hover:bg-accent')}
           >
             <LayoutList className="h-4 w-4" aria-hidden="true" />
-          </button>
+          </PlainButton>
         </div>}
       </div>
     </div>

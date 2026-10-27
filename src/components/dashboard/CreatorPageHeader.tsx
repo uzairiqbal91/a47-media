@@ -17,7 +17,7 @@ export function CreatorPageHeader({
     <header className="mb-6">
       <div className="flex min-h-11 items-start justify-between gap-4">
         <div className="min-w-0">
-          <h1 className="text-2xl font-semibold tracking-[-0.025em] text-foreground lg:text-[2rem]">
+          <h1 className="type-heading-md text-foreground">
             {title}
           </h1>
           {description && (

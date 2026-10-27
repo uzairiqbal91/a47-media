@@ -16,7 +16,7 @@ export function CreationModeNav() {
 
   return (
     <header className="mb-3 flex min-h-14 items-center gap-4 lg:gap-8">
-      <h1 className="shrink-0 text-2xl font-semibold tracking-[-0.025em] text-foreground lg:text-[2rem]">
+      <h1 className="type-heading-sm shrink-0 text-foreground">
         Create
       </h1>
       <nav aria-label="Creation mode" className="min-w-0 overflow-x-auto">

@@ -21,6 +21,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { Pause, Play, Volume2, VolumeX } from 'lucide-react'
 import { releaseAudioPreview } from '@/components/audio-studio/AudioClipSelector'
 import { cn } from '@/lib/utils'
+import { PlainButton } from '@/components/ui/plain-button'
 
 const PLAY_EVENT = 'a47:audio-player-play'
 
@@ -109,8 +110,7 @@ export function AudioPlayer({ src, label, durationHint, active = true, surface =
         }}
         onError={onError}
       />
-      <button
-        type="button"
+      <PlainButton
         data-audio-play
         aria-label={`${playing ? 'Pause' : 'Play'} ${label}`}
         onClick={() => void toggle()}
@@ -121,7 +121,7 @@ export function AudioPlayer({ src, label, durationHint, active = true, surface =
         )}
       >
         {playing ? <Pause aria-hidden="true" className="size-4" strokeWidth={1.75} /> : <Play aria-hidden="true" className="size-4" strokeWidth={1.75} />}
-      </button>
+      </PlainButton>
       <span className={cn('type-caption shrink-0 tabular-nums', stage ? 'text-stage-muted' : 'text-muted-foreground')}>
         {formatAudioTime(time)} / {formatAudioTime(total)}
       </span>
@@ -142,8 +142,7 @@ export function AudioPlayer({ src, label, durationHint, active = true, surface =
         }}
         className={cn('h-11 min-w-0 flex-1 cursor-pointer disabled:cursor-default', stage ? 'accent-stage-foreground' : 'accent-primary', focus)}
       />
-      <button
-        type="button"
+      <PlainButton
         aria-label={muted ? `Unmute ${label}` : `Mute ${label}`}
         aria-pressed={muted}
         onClick={() => {
@@ -159,7 +158,7 @@ export function AudioPlayer({ src, label, durationHint, active = true, surface =
         )}
       >
         {muted ? <VolumeX aria-hidden="true" className="size-[18px]" strokeWidth={1.75} /> : <Volume2 aria-hidden="true" className="size-[18px]" strokeWidth={1.75} />}
-      </button>
+      </PlainButton>
     </div>
   )
 }

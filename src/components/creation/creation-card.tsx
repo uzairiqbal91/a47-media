@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { cn } from '@/lib/utils'
 import { MediaCard, type MediaCardDownload } from '@/components/patterns/MediaCard'
 import { GeneratingTile } from './generating-tile'
+import { PlainButton } from '@/components/ui/plain-button'
 
 export type CreationCardState = 'default' | 'selected' | 'generating' | 'failed' | 'cancelled'
 export type CreationKind = 'image' | 'video' | 'audio'
@@ -77,14 +78,13 @@ export function CreationCard({ id, state, title, meta, kind = 'image', src, fall
         <div className="flex aspect-square w-full flex-col items-center justify-center gap-3 overflow-hidden rounded-card border border-stage-border bg-stage-card">
           <span className="type-body-sm text-stage-foreground">Didn’t work</span>
           {onRetry && (
-            <button
-              type="button"
+            <PlainButton
               onClick={onRetry}
               aria-label={`Try again: ${title}`}
               className={cn('a47-press type-title-md rounded-control text-stage-accent', stageFocus)}
             >
               Try again
-            </button>
+            </PlainButton>
           )}
         </div>
         {text}

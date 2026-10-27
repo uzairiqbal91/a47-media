@@ -8,6 +8,7 @@ import { DashboardAccountMenu } from '@/components/dashboard/DashboardAccountMen
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
 import { UsageMeter } from '@/components/usage/UsageMeter'
 import { cn } from '@/lib/utils'
+import { Button } from '@/components/ui/button'
 
 interface DashboardNavProps {
   user: SupabaseUser
@@ -66,18 +67,19 @@ export function DashboardNav({ user, avatarUrl, publisherName, isStaff = false, 
         isStaff={isStaff}
         isExternal={isExternal}
         headerAction={
-          <button
+          <Button
+            kind="icon-ghost"
             type="button"
             onClick={toggleCollapsed}
             aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="size-9 text-muted-foreground hover:bg-muted hover:text-foreground"
           >
             {collapsed ? (
               <PanelLeftOpen className="h-5 w-5" />
             ) : (
               <PanelLeftClose className="h-5 w-5" />
             )}
-          </button>
+          </Button>
         }
         footer={footer}
       />
