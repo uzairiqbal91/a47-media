@@ -1709,6 +1709,18 @@ function applyExplicitReferenceAssignments(
   })
 }
 
+/**
+ * ENG-1727 — an archetype, cover or middle aligns its copy left or center (each has a default). The
+ * model also answers 'right', 'justify', 'start'… (staging, 27 Oct: one archetype's 'right' rejected
+ * the whole analysis); the nearest supported value, or the field's default.
+ */
+function sanitizeCopyAlignment<T extends Record<string, unknown>>(value: T): T {
+  if (!('textAlign' in value) || value.textAlign === 'left' || value.textAlign === 'center') return value
+  const nearest = value.textAlign === 'middle' ? 'center' : value.textAlign === 'start' || value.textAlign === 'justify' ? 'left' : undefined
+  const { textAlign: _unsupported, ...rest } = value
+  return (nearest ? { ...rest, textAlign: nearest } : rest) as unknown as T
+}
+
 function clamp(value: unknown, min: number, max: number): unknown {
   return typeof value === 'number' && Number.isFinite(value)
     ? Math.max(min, Math.min(max, value))
@@ -1769,6 +1781,8 @@ function sanitizeSlotCounts(slot: Record<string, unknown>): Record<string, unkno
 export function sanitizeCarouselStyleVisionOutput(input: unknown): unknown {
   if (!input || typeof input !== 'object') return input
   const value = structuredClone(input) as Record<string, any>
+  if (value.cover && typeof value.cover === 'object') value.cover = sanitizeCopyAlignment(value.cover)
+  if (value.middle && typeof value.middle === 'object') value.middle = sanitizeCopyAlignment(value.middle)
   const cover = value.cover
   if (cover) {
     cover.imageHeightPercent = clamp(cover.imageHeightPercent, 45, 82)
@@ -1834,7 +1848,7 @@ export function sanitizeCarouselStyleVisionOutput(input: unknown): unknown {
     value.slideArchetypes = value.slideArchetypes
       .filter((archetype: unknown) => archetype && typeof archetype === 'object')
       .map((archetype: Record<string, unknown>) => ({
-        ...archetype,
+        ...sanitizeCopyAlignment(archetype),
         imageHeightPercent: clamp(archetype.imageHeightPercent, 0, 82),
         imageInsetPx: clamp(archetype.imageInsetPx, 0, 120),
         imageRadiusPx: clamp(archetype.imageRadiusPx, 0, 48),

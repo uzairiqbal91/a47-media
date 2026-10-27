@@ -315,6 +315,22 @@ describe('carouselStyleProfileSchema', () => {
     expect(slots?.body).toMatchObject({ minLines: 4, targetLines: 4, maxLines: 9, minWords: 80, maxWords: 120 })
   })
 
+  it('ENG-1727 — an unsupported copy alignment falls back instead of rejecting the analysis', () => {
+    const [first, ...rest] = DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes
+    const sanitized = sanitizeCarouselStyleVisionOutput({
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+      cover: { ...DEFAULT_CAROUSEL_STYLE_PROFILE.cover, textAlign: 'justify' },
+      // staging, 27 Oct: `slideArchetypes.3.textAlign` 'right' rejected the whole profile
+      slideArchetypes: [{ ...first, textAlign: 'right' }, { ...(rest[0] ?? first), textAlign: 'middle' }, ...rest.slice(1)],
+    })
+    const parsed = carouselStyleProfileSchema.safeParse(sanitized)
+    expect(parsed.success).toBe(true)
+    if (!parsed.success) return
+    expect(parsed.data.cover.textAlign).toBe('left')
+    expect(parsed.data.slideArchetypes[0].textAlign).toBe('left')
+    expect(parsed.data.slideArchetypes[1].textAlign).toBe('center')
+  })
+
   it('normalizes Gemini generic sans into the supported body-sans category', () => {
     const sanitized = sanitizeCarouselStyleVisionOutput({
       ...DEFAULT_CAROUSEL_STYLE_PROFILE,
