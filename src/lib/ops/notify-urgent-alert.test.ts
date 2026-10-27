@@ -9,7 +9,7 @@ vi.mock('@/lib/email/transactional', () => ({
 import { buildUrgentAlertEmail, noticeAfterReport, sendUrgentReminders } from './notify-urgent-alert'
 import { URGENT_ALERT_RECIPIENTS } from './urgent-alerts'
 
-const AUTH_IDS = ['auth-ken', 'auth-andre', 'auth-haris']
+const AUTH_IDS = URGENT_ALERT_RECIPIENTS.map((person) => `auth-${person.label}`)
 
 interface Fake {
   service: SupabaseClient
@@ -19,22 +19,49 @@ interface Fake {
 
 function fakeService(
   openAlerts: Record<string, unknown>[] = [],
-  options: { bellError?: boolean; users?: Array<{ id: string; email: string }> } = {},
-): Fake {
+  options: {
+    bellError?: boolean
+    users?: Array<{ id: string; email: string }>
+    /** What `ops_alert_recipient_ids` answers; 'missing' = the function is not in this database. */
+    rpc?: 'ok' | 'missing'
+    /** Per-page answers for the listUsers fallback, 1-based. */
+    pages?: Array<{ users: Array<{ id: string; email: string }> } | { error: string }>
+  } = {},
+): Fake & { rpcCalls: unknown[]; pagesRead: number[] } {
   const bells: Record<string, unknown>[] = []
   const stateUpdates: Fake['stateUpdates'] = []
+  const rpcCalls: unknown[] = []
+  const pagesRead: number[] = []
+  const users = options.users ?? URGENT_ALERT_RECIPIENTS.map((person, index) => ({
+    id: AUTH_IDS[index]!,
+    email: person.email,
+  }))
   const service = {
+    rpc: async (name: string, args: { p_emails: string[] }) => {
+      rpcCalls.push({ name, args })
+      if (options.rpc === 'missing') {
+        return { data: null, error: { message: 'Could not find the function public.ops_alert_recipient_ids' } }
+      }
+      const wanted = new Set(args.p_emails.map((email) => email.toLowerCase()))
+      return {
+        data: users
+          .filter((user) => wanted.has(user.email.toLowerCase()))
+          .map((user) => ({ id: user.id, email: user.email.toLowerCase() })),
+        error: null,
+      }
+    },
     auth: {
       admin: {
-        listUsers: async () => ({
-          data: {
-            users: options.users ?? URGENT_ALERT_RECIPIENTS.map((person, index) => ({
-              id: AUTH_IDS[index]!,
-              email: person.email,
-            })),
-          },
-          error: null,
-        }),
+        listUsers: async ({ page }: { page: number }) => {
+          pagesRead.push(page)
+          if (options.pages) {
+            const answer = options.pages[page - 1]
+            if (!answer) return { data: { users: [] }, error: null }
+            if ('error' in answer) return { data: { users: [] }, error: { message: answer.error } }
+            return { data: { users: answer.users }, error: null }
+          }
+          return { data: { users }, error: null }
+        },
       },
     },
     from(table: string) {
@@ -68,7 +95,7 @@ function fakeService(
       return query
     },
   } as unknown as SupabaseClient
-  return { service, bells, stateUpdates }
+  return { service, bells, stateUpdates, rpcCalls, pagesRead }
 }
 
 const critical = {
@@ -93,7 +120,7 @@ afterEach(() => {
 })
 
 describe('noticeAfterReport — the first email + bell', () => {
-  it('emails all three and rings each bell when an urgent alert opens', async () => {
+  it('emails every recipient and rings each bell when an urgent alert opens', async () => {
     const fake = fakeService()
     await noticeAfterReport(fake.service, { ...critical, status: 'open', outcome: 'inserted', occurrenceCount: 1 })
 
@@ -181,7 +208,7 @@ describe('noticeAfterReport — the first email + bell', () => {
     expect((fake.stateUpdates[0]!.context.urgent as { firstSentAt: string | null }).firstSentAt).toBeNull()
   })
 
-  it('still emails the three addresses when none of them resolve to an auth user', async () => {
+  it('still emails every address when none of them resolve to an auth user', async () => {
     const fake = fakeService([], { users: [] })
     await noticeAfterReport(fake.service, { ...critical, status: 'open', outcome: 'inserted', occurrenceCount: 1 })
     const email = sendTransactionalEmailMock.mock.calls[0]![0] as Record<string, unknown>
@@ -197,6 +224,84 @@ describe('noticeAfterReport — the first email + bell', () => {
       noticeAfterReport(fake.service, { ...critical, status: 'open', outcome: 'inserted', occurrenceCount: 1 }),
     ).resolves.toMatchObject({ streak: 1, firstSentAt: null, remindersSent: 0 })
     expect((fake.stateUpdates[0]!.context.urgent as { firstSentAt: string | null }).firstSentAt).toBeNull()
+  })
+})
+
+describe('recipient lookup (ENG-1584)', () => {
+  const open = { ...critical, status: 'open', outcome: 'inserted' as const, occurrenceCount: 1 }
+  const everyone = URGENT_ALERT_RECIPIENTS.map((person, index) => ({ id: AUTH_IDS[index]!, email: person.email }))
+  const others = (count: number, offset: number) =>
+    Array.from({ length: count }, (_, index) => ({ id: `other-${offset + index}`, email: `user${offset + index}@example.com` }))
+
+  it('looks the recipients up by email and rings every bell without paging through accounts', async () => {
+    const fake = fakeService([], { users: [...others(900, 0), ...everyone] })
+    await noticeAfterReport(fake.service, open)
+    expect(fake.rpcCalls).toEqual([{
+      name: 'ops_alert_recipient_ids',
+      args: { p_emails: URGENT_ALERT_RECIPIENTS.map((person) => person.email.toLowerCase()) },
+    }])
+    expect(fake.pagesRead).toEqual([])
+    expect(fake.bells.map((bell) => bell.publisher_id)).toEqual(AUTH_IDS)
+  })
+
+  it('without the lookup function, keeps reading past an earlier unreadable page', async () => {
+    // A failed page must not hide the pages after it. The 22 Oct miss is the other
+    // shape: Ken and andreteow01 sat on the page that could not be read, so the
+    // scan cannot return them. The email lookup is what finds that page.
+    const [ken, andreteow, andre, haris] = everyone
+    const fake = fakeService([], {
+      rpc: 'missing',
+      pages: [
+        { users: [...others(199, 0), haris!] },
+        { users: others(200, 200) },
+        { users: [...others(199, 400), andre!] },
+        { error: 'Database error finding users' },
+        { users: [...others(53, 800), ken!, andreteow!] },
+      ],
+    })
+    await noticeAfterReport(fake.service, open)
+    expect(fake.pagesRead).toEqual([1, 2, 3, 4, 5])
+    expect(new Set(fake.bells.map((bell) => bell.publisher_id))).toEqual(new Set(AUTH_IDS))
+    expect(console.error).toHaveBeenCalledWith(
+      '[urgent-alert] account page could not be read:',
+      { page: 4, error: 'Database error finding users' },
+    )
+  })
+
+  it('does not call an unreadable page a missing account', async () => {
+    const [ken, andreteow] = everyone
+    const fake = fakeService([], {
+      rpc: 'missing',
+      pages: [
+        { users: others(200, 0) },
+        { users: others(200, 200) },
+        { users: others(200, 400) },
+        { users: others(200, 600) },
+        { error: 'Database error finding users' },
+      ],
+    })
+    await noticeAfterReport(fake.service, open)
+    expect(fake.bells).toHaveLength(0)
+    expect(console.error).toHaveBeenCalledWith(
+      '[urgent-alert] bell skipped, account list could not be read for:',
+      expect.arrayContaining([ken!.email, andreteow!.email]),
+    )
+    expect(console.error).not.toHaveBeenCalledWith(
+      '[urgent-alert] bell skipped, no account found for:',
+      expect.anything(),
+    )
+  })
+
+  it('names every recipient whose bell is skipped, and still emails all of them', async () => {
+    const fake = fakeService([], { users: everyone.slice(2) })
+    await noticeAfterReport(fake.service, open)
+    expect(fake.bells.map((bell) => bell.publisher_id)).toEqual(AUTH_IDS.slice(2))
+    expect(console.error).toHaveBeenCalledWith(
+      '[urgent-alert] bell skipped, no account found for:',
+      URGENT_ALERT_RECIPIENTS.slice(0, 2).map((person) => person.email),
+    )
+    const email = sendTransactionalEmailMock.mock.calls[0]![0] as Record<string, unknown>
+    expect(email.to).toEqual(URGENT_ALERT_RECIPIENTS.map((person) => person.email))
   })
 })
 
