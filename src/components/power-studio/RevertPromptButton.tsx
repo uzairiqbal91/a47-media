@@ -1,5 +1,6 @@
 'use client'
 
+import { PlainButton } from '@/components/ui/plain-button'
 import React from 'react'
 import { RotateCcw } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -33,7 +34,7 @@ export function RevertPromptButton({
   const tooltip = `Revert to previous prompt: "${preview}" (${count} previous version${count === 1 ? '' : 's'} available)`
 
   return (
-    <button
+    <PlainButton
       type="button"
       aria-label="Revert prompt"
       onClick={handleClick}
@@ -41,7 +42,7 @@ export function RevertPromptButton({
       className={cn(
         'group nodrag nopan inline-flex items-center gap-1 rounded font-medium transition-all duration-200',
         'border border-stage-border text-stage-muted hover:border-stage-accent/50 hover:bg-stage-accent/10 hover:text-stage-foreground',
-        size === 'sm' ? 'px-1.5 py-0.5 text-[10px]' : 'px-2 py-1 text-xs',
+        size === 'sm' ? 'px-1.5 py-0.5 type-micro' : 'px-2 py-1 text-xs',
         className,
       )}
     >
@@ -55,6 +56,6 @@ export function RevertPromptButton({
       <span className="hidden whitespace-nowrap transition-all duration-200 group-hover:inline">
         Revert{count > 1 ? ` (${count})` : ''}
       </span>
-    </button>
+    </PlainButton>
   )
 }

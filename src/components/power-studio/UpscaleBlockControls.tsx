@@ -1,5 +1,6 @@
 'use client'
 
+import { PlainButton } from '@/components/ui/plain-button'
 import { useEffect } from 'react'
 import Link from 'next/link'
 import type { Edge } from '@xyflow/react'
@@ -177,20 +178,20 @@ export function UpscaleBlockControls({
       ) : null}
       {error ? <p className="text-xs text-stage-destructive">{error}</p> : null}
       {phase.kind === 'running' ? (
-        <button type="button" disabled aria-label="Upscaling" className={runButtonClass}>
+        <PlainButton type="button" disabled aria-label="Upscaling" className={runButtonClass}>
           <span className="inline-flex items-center gap-1.5">
             <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
             {phase.status === 'checking' ? 'Checking with Topaz…' : 'Upscaling…'}
           </span>
           {phase.progress != null && phase.progress > 0 ? <span>{Math.round(phase.progress)}%</span> : null}
-        </button>
+        </PlainButton>
       ) : quote && short ? (
         <Link href={USAGE_BILLING_HREF} className={runButtonClass}>
           <span>Add extra usage</span>
           <span className="opacity-90">{formatUsageDollars(quote.cents)}</span>
         </Link>
       ) : quote ? (
-        <button
+        <PlainButton
           type="button"
           aria-label={`Start · ${formatUsageDollars(quote.cents)}`}
           className={runButtonClass}
@@ -202,9 +203,9 @@ export function UpscaleBlockControls({
         >
           <span>{phase.kind === 'starting' ? 'Starting…' : 'Start'}</span>
           <span className="opacity-90">{formatUsageDollars(quote.cents)}</span>
-        </button>
+        </PlainButton>
       ) : (
-        <button
+        <PlainButton
           type="button"
           className={runButtonClass}
           disabled={!source || phase.kind === 'quoting'}
@@ -217,11 +218,11 @@ export function UpscaleBlockControls({
             {phase.kind === 'quoting' ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : null}
             {phase.kind === 'quoting' ? 'Checking the clip…' : data.status === 'done' ? 'Upscale again' : 'Upscale'}
           </span>
-        </button>
+        </PlainButton>
       )}
       {quote && phase.kind === 'quoted' ? (
         <div className="flex items-center justify-end text-xs text-stage-muted">
-          <button
+          <PlainButton
             type="button"
             className="nodrag nopan hover:text-stage-foreground"
             onClick={event => {
@@ -230,7 +231,7 @@ export function UpscaleBlockControls({
             }}
           >
             Cancel
-          </button>
+          </PlainButton>
         </div>
       ) : null}
     </div>

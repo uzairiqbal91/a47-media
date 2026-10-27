@@ -1,5 +1,6 @@
 'use client'
 
+import { PlainButton } from '@/components/ui/plain-button'
 import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import type { Edge } from '@xyflow/react'
@@ -256,19 +257,19 @@ export function RemoveBackgroundBlockControls({
       ) : null}
       {error ? <p className="text-xs text-destructive">{error}</p> : null}
       {phase.kind === 'running' ? (
-        <button type="button" disabled aria-label="Removing background" className={runButtonClass}>
+        <PlainButton type="button" disabled aria-label="Removing background" className={runButtonClass}>
           <span className="inline-flex items-center gap-1.5">
             <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
             {phase.status === 'checking' ? 'Checking with fal…' : 'Removing background…'}
           </span>
-        </button>
+        </PlainButton>
       ) : quote && short ? (
         <Link href={USAGE_BILLING_HREF} className={runButtonClass}>
           <span>Add extra usage</span>
           <span className="opacity-90">{formatUsageDollars(quote.cents)}</span>
         </Link>
       ) : quote ? (
-        <button
+        <PlainButton
           type="button"
           aria-label={`Start · ${formatUsageDollars(quote.cents)}`}
           className={runButtonClass}
@@ -280,9 +281,9 @@ export function RemoveBackgroundBlockControls({
         >
           <span>{phase.kind === 'starting' ? 'Starting…' : 'Start'}</span>
           <span className="opacity-90">{formatUsageDollars(quote.cents)}</span>
-        </button>
+        </PlainButton>
       ) : (
-        <button
+        <PlainButton
           type="button"
           className={runButtonClass}
           disabled={!source || phase.kind === 'quoting'}
@@ -299,12 +300,12 @@ export function RemoveBackgroundBlockControls({
                 ? 'Remove again'
                 : 'Remove background'}
           </span>
-        </button>
+        </PlainButton>
       )}
       {quote && phase.kind === 'quoted' ? (
         <div className="flex items-center justify-between text-xs text-stage-muted">
           <span>{quote.usageLeftCents != null ? `${formatUsageDollars(quote.usageLeftCents)} left` : null}</span>
-          <button
+          <PlainButton
             type="button"
             className="nodrag nopan hover:text-stage-foreground"
             onClick={event => {
@@ -314,7 +315,7 @@ export function RemoveBackgroundBlockControls({
             }}
           >
             Cancel
-          </button>
+          </PlainButton>
         </div>
       ) : null}
     </div>

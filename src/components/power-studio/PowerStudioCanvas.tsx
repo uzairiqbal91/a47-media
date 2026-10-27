@@ -1,5 +1,6 @@
 'use client'
 
+import { PlainButton } from '@/components/ui/plain-button'
 import {
   createContext,
   useCallback,
@@ -313,7 +314,7 @@ function PortHandle({
           'transition-[scale,background-color] [transition-duration:120ms] ease-out motion-reduce:transition-none',
           'hover:!bg-[var(--port-color)] hover:[scale:1.2] focus-visible:!bg-[var(--port-color)] focus-visible:[scale:1.2]',
           'data-[connected]:!bg-[var(--port-color)]',
-          'data-[moving]:[scale:1.4] data-[moving]:!shadow-[0_0_0_4px_color-mix(in_srgb,var(--port-color)_45%,transparent)]',
+          'data-[moving]:[scale:1.4] data-[moving]:!ring-4 data-[moving]:ring-[color:color-mix(in_srgb,var(--port-color)_45%,transparent)]',
           // 24 × 24 hit area around the 10 px dot. `scale`, not `transform`: React Flow positions the dot with transform.
           "after:absolute after:-inset-[7px] after:content-['']",
         )}
@@ -427,7 +428,7 @@ function MediaDownloadButton({
   const [busy, setBusy] = useState(false)
 
   return (
-    <button
+    <PlainButton
       type="button"
       aria-label={kind === 'video' ? 'Download video' : 'Download image'}
       title="Download"
@@ -446,7 +447,7 @@ function MediaDownloadButton({
       ) : (
         <Download className="h-3 w-3" aria-hidden="true" />
       )}
-    </button>
+    </PlainButton>
   )
 }
 
@@ -526,7 +527,7 @@ function GenerationWait({
 
 /** The usual "this is see-through" pattern, light squares over the well's dark base. */
 const TRANSPARENCY_CHECKERBOARD = {
-  backgroundImage: 'repeating-conic-gradient(rgb(255 255 255 / 0.16) 0% 25%, transparent 0% 50%)',
+  backgroundImage: 'repeating-conic-gradient(hsl(var(--stage-foreground) / 0.16) 0% 25%, transparent 0% 50%)',
   backgroundSize: '16px 16px',
 } as const
 
@@ -597,7 +598,7 @@ function MediaWell({
               role="group"
               aria-label="Previous runs on this cube"
             >
-              <button
+              <PlainButton
                 type="button"
                 aria-label="Newer run"
                 title="Newer run"
@@ -610,12 +611,12 @@ function MediaWell({
                 }}
               >
                 ‹
-              </button>
+              </PlainButton>
               <span className="min-w-[4.5rem] text-center text-xs tabular-nums text-stage-muted">
                 Run {activeIndex + 1} of {runs.length}
                 {activeIndex === 0 ? ' · latest' : ''}
               </span>
-              <button
+              <PlainButton
                 type="button"
                 aria-label="Older run"
                 title="Older run"
@@ -628,7 +629,7 @@ function MediaWell({
                 }}
               >
                 ›
-              </button>
+              </PlainButton>
               <label className="sr-only" htmlFor={runPickId}>
                 Jump to run
               </label>
@@ -675,7 +676,7 @@ function MediaWell({
                   {items.length} ver.
                 </span>
               )}
-              <button
+              <PlainButton
                 type="button"
                 aria-label="Show versions stacked"
                 aria-pressed={layout === 'row'}
@@ -690,8 +691,8 @@ function MediaWell({
                 }}
               >
                 1×2
-              </button>
-              <button
+              </PlainButton>
+              <PlainButton
                 type="button"
                 aria-label="Show versions in a square grid"
                 aria-pressed={layout === 'square'}
@@ -706,7 +707,7 @@ function MediaWell({
                 }}
               >
                 2×2
-              </button>
+              </PlainButton>
             </>
           ) : null}
         </div>
@@ -827,7 +828,7 @@ function UploadImageWell({
           <MediaDownloadButton kind="image" url={url} id="upload" />
         </div>
       ) : (
-        <button
+        <PlainButton
           type="button"
           className="flex aspect-square min-h-48 w-full flex-col items-center justify-center gap-1 px-3 text-center"
           onClick={() => inputRef.current?.click()}
@@ -836,16 +837,16 @@ function UploadImageWell({
             {uploadError ? `Couldn't upload ${uploadError}` : dragging ? 'Drop image' : 'Drop image here'}
           </span>
           <span className="text-xs text-stage-muted">or click to browse</span>
-        </button>
+        </PlainButton>
       )}
       <div className="flex items-center justify-between gap-2 border-t border-stage-border bg-stage-card px-2 py-1.5">
-        <button
+        <PlainButton
           type="button"
           className="text-xs text-stage-muted hover:text-stage-foreground"
           onClick={() => inputRef.current?.click()}
         >
           {url ? 'Replace image' : 'Add image'}
-        </button>
+        </PlainButton>
         {uploading ? <span className="text-xs text-stage-muted">Uploading…</span> : null}
       </div>
       <input
@@ -931,7 +932,7 @@ function UploadVideoWell({
           <MediaDownloadButton kind="video" url={url} id="upload" />
         </div>
       ) : (
-        <button
+        <PlainButton
           type="button"
           className="flex aspect-square min-h-48 w-full flex-col items-center justify-center gap-1 px-3 text-center"
           onClick={() => inputRef.current?.click()}
@@ -940,16 +941,16 @@ function UploadVideoWell({
             {uploadError ? `Couldn't upload ${uploadError}` : dragging ? 'Drop video' : 'Drop video here'}
           </span>
           <span className="text-xs text-stage-muted">or click to browse</span>
-        </button>
+        </PlainButton>
       )}
       <div className="flex items-center justify-between gap-2 border-t border-stage-border bg-stage-card px-2 py-1.5">
-        <button
+        <PlainButton
           type="button"
           className="text-xs text-stage-muted hover:text-stage-foreground"
           onClick={() => inputRef.current?.click()}
         >
           {url ? 'Replace video' : 'Add video'}
-        </button>
+        </PlainButton>
         {uploading ? <span className="text-xs text-stage-muted">Uploading…</span> : null}
       </div>
       <input
@@ -1485,7 +1486,7 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
         ) : showRunModel && runBusy ? (
           <div className="mt-2 flex flex-col gap-2">
             {requirements.canAddReferenceSlot ? (
-              <button
+              <PlainButton
                 type="button"
                 aria-label="Add another input"
                 className="nodrag nopan inline-flex w-fit items-center gap-1 rounded-control px-1 py-1 text-xs font-medium text-stage-muted hover:bg-white/10 hover:text-stage-foreground"
@@ -1497,9 +1498,9 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
               >
                 <span aria-hidden>+</span>
                 Add another input
-              </button>
+              </PlainButton>
             ) : null}
-            <button
+            <PlainButton
               type="button"
               disabled
               aria-label="Running"
@@ -1510,13 +1511,13 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
                 Running...
               </span>
               {creditEstimate ? <span>{creditEstimate.label}</span> : null}
-            </button>
+            </PlainButton>
           </div>
         ) : showRunModel ? (
           <>
             <div className="mt-2 flex flex-col gap-2">
               {requirements.canAddReferenceSlot ? (
-                <button
+                <PlainButton
                   type="button"
                   aria-label="Add another input"
                   className="nodrag nopan inline-flex items-center gap-1 rounded-control px-1 py-1 text-xs font-medium text-stage-muted hover:bg-white/10 hover:text-stage-foreground"
@@ -1528,10 +1529,10 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
                 >
                   <span aria-hidden>+</span>
                   Add another input
-                </button>
+                </PlainButton>
               ) : null}
               {lockUnanswered ? (
-                <button
+                <PlainButton
                   type="button"
                   className="nodrag nopan flex w-full items-center justify-center rounded-control border border-primary px-3 py-2 text-sm font-medium text-stage-foreground hover:bg-primary/20"
                   onClick={event => {
@@ -1540,9 +1541,9 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
                   }}
                 >
                   Answer the questions first
-                </button>
+                </PlainButton>
               ) : (
-              <button
+              <PlainButton
                 type="button"
                 aria-label={runLabel}
                 title={creditEstimate?.detail}
@@ -1556,7 +1557,7 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
               >
                 <span>{runBusy ? 'Running…' : runVerb}</span>
                 {!runBusy && creditEstimate ? <span className="opacity-90">{creditEstimate.label}</span> : null}
-              </button>
+              </PlainButton>
               )}
             </div>
             {weekPreview && !runBusy ? (
@@ -1697,7 +1698,7 @@ function VideoOptionFields({
                 <span className="text-muted-foreground">{spec.label}</span>
                 <div role="group" aria-label={spec.label} className="flex gap-1.5">
                   {choices.map(n => (
-                    <button
+                    <PlainButton
                       key={n}
                       type="button"
                       aria-pressed={current === n}
@@ -1711,7 +1712,7 @@ function VideoOptionFields({
                     >
                       {n}
                       {spec.suffix ?? ''}
-                    </button>
+                    </PlainButton>
                   ))}
                 </div>
               </div>
@@ -1791,14 +1792,14 @@ function VideoOptionFields({
                 </span>
               ) : null}
               {isSeedance25Resolution && promote1080 ? (
-                <button
+                <PlainButton
                   type="button"
                   className="mt-1 inline-flex items-center justify-center rounded-control border border-input bg-background px-3 py-2 text-sm font-medium text-foreground hover:bg-muted disabled:opacity-50"
                   disabled={promote1080.busy}
                   onClick={promote1080.onClick}
                 >
                   {promote1080.busy ? 'Starting 1080p…' : promote1080.label}
-                </button>
+                </PlainButton>
               ) : null}
             </label>
           )
@@ -2062,9 +2063,9 @@ function UgcFillPanel({
         Add these and the canvas fills in. Nothing runs yet.
       </p>
       {legacyVideo ? (
-        <button type="button" className="type-label-sm w-fit text-primary hover:underline" onClick={useSamples}>
+        <PlainButton type="button" className="type-label-sm w-fit text-primary hover:underline" onClick={useSamples}>
           Try it with sample photos →
-        </button>
+        </PlainButton>
       ) : null}
 
       <PhotoSlot
@@ -2121,14 +2122,14 @@ function UgcFillPanel({
             placeholder="Product page link"
             className="min-w-0 flex-1 rounded-control border border-input bg-background px-2.5 py-2 text-sm placeholder:text-placeholder"
           />
-          <button
+          <PlainButton
             type="button"
             className="type-label-sm shrink-0 rounded-control border border-input px-3 hover:bg-muted"
             disabled={reading || !pageUrl.trim()}
             onClick={() => void readPage()}
           >
             {reading ? 'Reading…' : 'Read'}
-          </button>
+          </PlainButton>
         </div>
         {pageError ? <p className="text-xs text-destructive">{pageError}</p> : null}
       </div>
@@ -2164,13 +2165,13 @@ function UgcFillPanel({
           />
         </label>
         {prompt && !prompt.data.text.trim() ? (
-          <button
+          <PlainButton
             type="button"
             className="type-label-sm w-fit text-primary hover:underline"
             onClick={() => onPatch(prompt.id, { text: UGC_SUGGESTED_PROMPT })}
           >
             Use this suggestion
-          </button>
+          </PlainButton>
         ) : (
           <span className="text-xs text-muted-foreground">This is the prompt on the canvas.</span>
         )}
@@ -2293,7 +2294,7 @@ function ContextMenu({
             {CATALOG_CATEGORY_LABEL[cat]}
           </p>
           {catalogByCategory(cat).map(entry => (
-            <button
+            <PlainButton
               key={entry.id}
               type="button"
               role="menuitem"
@@ -2304,7 +2305,7 @@ function ContextMenu({
               }}
             >
               {entry.title}
-            </button>
+            </PlainButton>
           ))}
         </div>
       ))}
@@ -2450,7 +2451,7 @@ function PortAddMenu({
           const count = byCategory[item].length
           const selected = expanded === item
           return (
-            <button
+            <PlainButton
               key={item}
               type="button"
               role="tab"
@@ -2469,7 +2470,7 @@ function PortAddMenu({
               <span className="mt-0.5 block text-xs font-normal text-muted-foreground">
                 {count === 0 ? 'None for this port' : `${count} option${count === 1 ? '' : 's'}`}
               </span>
-            </button>
+            </PlainButton>
           )
         })}
       </div>
@@ -2489,7 +2490,7 @@ function PortAddMenu({
             <p className="px-1.5 py-2 text-xs text-muted-foreground">No options in this category</p>
           ) : (
             options.map(entry => (
-              <button
+              <PlainButton
                 key={entry.id}
                 type="button"
                 role="option"
@@ -2505,7 +2506,7 @@ function PortAddMenu({
                 ) : entry.subtitle ? (
                   <span className="line-clamp-1 text-xs text-muted-foreground">{entry.subtitle}</span>
                 ) : null}
-              </button>
+              </PlainButton>
             ))
           )}
         </div>
@@ -3799,7 +3800,7 @@ export function PowerStudioCanvas({
           aria-label="Canvas rail"
         >
           {templateId === UGC_AD_TEMPLATE_ID ? (
-            <button
+            <PlainButton
               type="button"
               className="flex flex-col items-center gap-1 text-center text-xs font-medium leading-4 text-foreground"
               onClick={() => {
@@ -3809,9 +3810,9 @@ export function PowerStudioCanvas({
             >
               <Menu className="h-4 w-4" aria-hidden="true" />
               Fill in
-            </button>
+            </PlainButton>
           ) : null}
-          <button
+          <PlainButton
             type="button"
             className="flex flex-col items-center gap-1 text-center text-xs font-medium leading-4 text-foreground"
             onClick={() => {
@@ -3821,12 +3822,12 @@ export function PowerStudioCanvas({
           >
             <Plus className="h-4 w-4" aria-hidden="true" />
             Blocks
-          </button>
+          </PlainButton>
         </aside>
       ) : templateId === UGC_AD_TEMPLATE_ID ? (
         <aside className="order-3 flex max-h-52 w-full shrink-0 flex-col overflow-y-auto border-border bg-card lg:order-none lg:max-h-none lg:min-h-0 lg:w-[312px] lg:border-r" aria-label="Fill in">
           <div className="flex gap-6 border-b border-border px-6 pt-4">
-            <button
+            <PlainButton
               type="button"
               aria-pressed={fillTab === 'fill'}
               className={cn(
@@ -3836,8 +3837,8 @@ export function PowerStudioCanvas({
               onClick={() => setFillTab('fill')}
             >
               Fill in
-            </button>
-            <button
+            </PlainButton>
+            <PlainButton
               type="button"
               aria-pressed={fillTab === 'blocks'}
               className={cn(
@@ -3847,7 +3848,7 @@ export function PowerStudioCanvas({
               onClick={() => setFillTab('blocks')}
             >
               Add blocks
-            </button>
+            </PlainButton>
           </div>
           {fillTab === 'fill' ? (
             <UgcFillPanel nodes={nodes} onPatch={patchNode} />
@@ -3892,20 +3893,20 @@ export function PowerStudioCanvas({
               })()} its real size?{' '}
               <span className="text-muted-foreground">A Scale chart shows the video how big it is next to the person.</span>
             </p>
-            <button
+            <PlainButton
               type="button"
               className="rounded-control bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary/90"
               onClick={addScaleChartFromHint}
             >
               Add Scale chart
-            </button>
-            <button
+            </PlainButton>
+            <PlainButton
               type="button"
               className="rounded-control px-3 py-1.5 text-sm text-muted-foreground hover:text-foreground"
               onClick={dismissScaleChartHint}
             >
               Not now
-            </button>
+            </PlainButton>
           </div>
         ) : null}
         <div
@@ -4034,14 +4035,14 @@ export function PowerStudioCanvas({
               }}
             />
           ) : null}
-          <button
+          <PlainButton
             type="button"
             aria-label="Canvas shortcuts"
             title={CANVAS_SHORTCUTS_HINT}
             className="absolute bottom-4 right-4 z-10 hidden h-9 w-9 items-center justify-center rounded-control border border-stage-border bg-stage-card text-stage-muted hover:text-stage-foreground lg:flex"
           >
             <Keyboard className="h-4 w-4" aria-hidden />
-          </button>
+          </PlainButton>
         </div>
       </div>
 
@@ -4069,7 +4070,7 @@ export function PowerStudioCanvas({
                   <p className="text-sm text-muted-foreground">Takes</p>
                   <div className="flex gap-2 overflow-x-auto">
                     {takes.map(take => (
-                      <button
+                      <PlainButton
                         key={take.id}
                         type="button"
                         aria-pressed={take.inUse}
@@ -4106,7 +4107,7 @@ export function PowerStudioCanvas({
                           {take.label}
                           {take.inUse ? ' · in use' : ''}
                         </span>
-                      </button>
+                      </PlainButton>
                     ))}
                   </div>
                   <p className="text-xs text-muted-foreground">
@@ -4347,7 +4348,7 @@ export function PowerStudioCanvas({
                   </label>
                   <span className="text-xs text-muted-foreground">{note}</span>
                   {decided ? (
-                    <button
+                    <PlainButton
                       type="button"
                       className="w-fit text-xs font-medium text-primary hover:underline"
                       onClick={() => {
@@ -4358,7 +4359,7 @@ export function PowerStudioCanvas({
                       }}
                     >
                       Let the prompt decide
-                    </button>
+                    </PlainButton>
                   ) : null}
                 </div>
               )
@@ -4478,7 +4479,7 @@ export function PowerStudioCanvas({
                       Check Library
                     </a>
                   ) : (
-                  <button
+                  <PlainButton
                     type="button"
                     aria-label={busy ? 'Running' : `${runVerb} · ${credits.label}`}
                     className="inline-flex min-h-12 items-center justify-between gap-2 rounded-control bg-primary px-4 text-base font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-40"
@@ -4493,7 +4494,7 @@ export function PowerStudioCanvas({
                       {busy ? 'Running…' : runVerb}
                     </span>
                     <span className="text-sm opacity-90">{credits.label}</span>
-                  </button>
+                  </PlainButton>
                   )}
                 </div>
               )
@@ -4529,13 +4530,13 @@ export function PowerStudioCanvas({
                 <span className="text-xs text-muted-foreground">Shown above the block on the canvas.</span>
               </label>
             </details>
-            <button
+            <PlainButton
               type="button"
               className="w-fit text-sm font-medium text-destructive hover:underline"
               onClick={deleteSelected}
             >
               Delete block
-            </button>
+            </PlainButton>
           </div>
         ) : (
           <p className="text-sm text-muted-foreground">Select a block to see its settings.</p>
