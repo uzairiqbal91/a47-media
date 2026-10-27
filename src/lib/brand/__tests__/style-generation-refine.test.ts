@@ -356,6 +356,26 @@ describe('paintOneVariation on a version from notes (ENG-1545)', () => {
     expect(result.value?.outcome).toBe('painted')
   })
 
+  it.each([
+    ['with', 'logo.png'],
+    ['without', null],
+  ])('asks the unasked look to pass words recoloured to read, %s a laid logo, with room to answer (ENG-1740)', async (_label, logoPath) => {
+    const withLogo = round()
+    withLogo.inputs.brand = { ...withLogo.inputs.brand!, logoPath }
+    readStyleGeneration.mockResolvedValue(withLogo)
+    listStyleVariations.mockResolvedValue([row(1, painted(1)), refineRow()])
+    plannerSays({ slides: [{ slide: 1, change: null }, { slide: 2, change: 'Make the page background navy' }], whatChanged: 'Navy page.' })
+    chargeRunsThePaint()
+    await paintOneVariation(service() as never, job, 'A')
+    const look = callOpenRouterVisionWithFinishReason.mock.calls.find((call) => !String(call[0]).includes('can still be read'))!
+    expect(look[0]).toContain('Words given a new colour so they still read clearly on a colour the request changed are part of the request')
+    // Only a logo we laid is ignored: without a logo file, a painted one is the painter's change.
+    expect(String(look[0]).includes('ignore that logo and any plate or box behind it. A second logo anywhere else is a change.')).toBe(logoPath !== null)
+    expect(look[3]).toMatchObject({ maxTokens: 1500, tag: 'style-set.refine-check' })
+    const saved = savePaintState.mock.calls.map((call) => call[3]).filter((state) => state.status === 'painting').at(-1)
+    expect(saved.slides[1].checks.logo).toBe(logoPath ? 'laid' : 'missing')
+  })
+
   it('repaints an edited slide once when its words no longer read on the new ground, and keeps the readable one (ENG-1732)', async () => {
     listStyleVariations.mockResolvedValue([row(1, painted(1)), refineRow()])
     plannerSays({ slides: [{ slide: 1, change: null }, { slide: 2, change: 'Make the page background deep navy' }], whatChanged: 'Navy page on slide 2.' })
