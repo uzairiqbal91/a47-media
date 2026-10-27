@@ -47,6 +47,7 @@ const HOUSEKEEPING: Record<string, string> = {
   'api/notifications/[id]/read/route.ts': 'mark a notification read',
   'api/notifications/mark-all-read/route.ts': 'mark notifications read',
   'api/onboarding/complete/route.ts': 'dismiss the consumer onboarding picker (own preference)',
+  'api/dashboard/how-it-works/dismiss/route.ts': 'dismiss the consumer dashboard guide (own preference)',
   'api/saved-articles/route.ts': 'own bookmarks',
   'api/saved-articles/[articleId]/route.ts': 'own bookmarks',
   'api/settings/avatar/route.ts': 'own profile picture',

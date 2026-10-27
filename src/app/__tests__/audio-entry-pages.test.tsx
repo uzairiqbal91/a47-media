@@ -6,7 +6,12 @@ import DashboardPage from '../dashboard/page'
 import OnboardingPage from '../onboarding/page'
 
 const { getUser, push, replace } = vi.hoisted(() => ({ getUser: vi.fn(), push: vi.fn(), replace: vi.fn() }))
-vi.mock('@/lib/supabase/server', () => ({ createClient: async () => ({ auth: { getUser } }) }))
+vi.mock('@/lib/supabase/server', () => ({ createClient: async () => ({
+  auth: { getUser },
+  from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({
+    data: { dashboard_how_it_works_dismissed_at: '2026-10-26T00:00:00Z' }, error: null,
+  }) }) }) }),
+}) }))
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push, replace }), redirect: vi.fn() }))
 
 beforeEach(() => {

@@ -5305,6 +5305,7 @@ export type Database = {
           brand_synthesis: Json | null
           created_at: string | null
           creator_onboarding_completed_at: string | null
+          dashboard_how_it_works_dismissed_at: string | null
           default_format: string | null
           default_lens_id: string | null
           display_name: string | null
@@ -5326,6 +5327,7 @@ export type Database = {
           brand_synthesis?: Json | null
           created_at?: string | null
           creator_onboarding_completed_at?: string | null
+          dashboard_how_it_works_dismissed_at?: string | null
           default_format?: string | null
           default_lens_id?: string | null
           display_name?: string | null
@@ -5347,6 +5349,7 @@ export type Database = {
           brand_synthesis?: Json | null
           created_at?: string | null
           creator_onboarding_completed_at?: string | null
+          dashboard_how_it_works_dismissed_at?: string | null
           default_format?: string | null
           default_lens_id?: string | null
           display_name?: string | null
