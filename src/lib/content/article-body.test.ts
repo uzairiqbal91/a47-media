@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { replaceArticleBody, resolveArticleBody, stripInlineImagePlaceholders } from './article-body'
+import { headingLineText, replaceArticleBody, resolveArticleBody, stripHeadingLines, stripInlineImagePlaceholders } from './article-body'
 
 /**
  * The resolver is the single source of truth for WHERE a text body lives — the U1 display, the
@@ -160,5 +160,54 @@ describe('stripInlineImagePlaceholders', () => {
     expect(stripInlineImagePlaceholders('The [Hero] section.')).toBe('The [Hero] section.')
     expect(stripInlineImagePlaceholders('A [Figure 3: the table] B')).toBe('A  B')
     expect(stripInlineImagePlaceholders('A [Visual: wide shot] B')).toBe('A  B')
+  })
+})
+
+describe('ENG-1651 — stripHeadingLines (a script read aloud has no headings)', () => {
+  it('takes out the bold label lines a read-aloud script carried in prod (e992a91d), and Markdown headings', () => {
+    const body = [
+      'If you have walked through an airport lately, you have noticed something weird.',
+      '',
+      '**The Spot**',
+      '',
+      'Airports are one of the few places where people pay to feel less miserable.',
+      '',
+      '**The Explain**',
+      '',
+      'Banks are not really selling plastic cards.',
+      '',
+      '## Joke',
+      'Honestly, respect.',
+      '',
+      '__Takeaway:__',
+      '**Before:**',
+      'Ask yourself how often you actually fly.',
+    ].join('\n')
+    expect(stripHeadingLines(body)).toBe([
+      'If you have walked through an airport lately, you have noticed something weird.',
+      '',
+      'Airports are one of the few places where people pay to feel less miserable.',
+      '',
+      'Banks are not really selling plastic cards.',
+      '',
+      'Honestly, respect.',
+      '',
+      'Ask yourself how often you actually fly.',
+    ].join('\n'))
+  })
+
+  it('keeps a bold SENTENCE, a label that opens a line of prose, and inline bold', () => {
+    const body = '**Not a flight perk.**\n\n**Spot:** airports are miserable.\n\nThe lounge is **the product**.'
+    expect(stripHeadingLines(body)).toBe(body)
+    expect(stripHeadingLines('')).toBe('')
+  })
+
+  it('headingLineText reads a heading line\'s words, and null for any other line', () => {
+    expect(headingLineText('**The Spot**')).toBe('The Spot')
+    expect(headingLineText('**Spot:**')).toBe('Spot')
+    expect(headingLineText('## Spot: The Lounge Took Over the Ad')).toBe('Spot: The Lounge Took Over the Ad')
+    expect(headingLineText('**That feeling is the product.**')).toBeNull()
+    expect(headingLineText('Plain prose.')).toBeNull()
+    expect(headingLineText('#hashtag')).toBeNull()
   })
 })

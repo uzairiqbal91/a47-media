@@ -31,6 +31,19 @@ export function isArticleTextRequest({
   return false
 }
 
+/** ENG-1651 — the words that ask for text spoken aloud: "read-aloud script", "voiceover", "spoken script". */
+const READ_ALOUD_FORMAT = /\bread(?:[\s-]+it)?[\s-]+aloud\b|\bvoice[\s-]?over\b|\bspoken[\s-]+(?:script|word|version)\b/i
+
+/**
+ * ENG-1651 — a free-form NON-article text asked for as words read aloud ("Another short read-aloud
+ * script from the saved idea …", prod 25 Oct). Its heading lines are taken out of the finished body,
+ * since nobody says "The Spot" aloud. Read from the format description only (WHAT to produce), never
+ * an article, and the strip it allows removes only lines that are wholly a heading.
+ */
+export function isReadAloudTextRequest({ intent }: ArticleTextRequestContext): boolean {
+  return intent?.modality === 'text' && intent.textKind !== 'article' && READ_ALOUD_FORMAT.test(intent.description ?? '')
+}
+
 /**
  * True when the generated output contract is the free-form scalar Markdown
  * body that can be validated and repaired without flattening structured JSON.

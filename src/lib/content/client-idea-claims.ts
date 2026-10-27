@@ -10,7 +10,7 @@
  *   - the names, dates and scale words the own-copy check finds unbacked (`writtenClaims`, computed by
  *     the caller with `ownCopyUnsupportedClaims` against the same support);
  *   - (never an ordinary word written with a capital — "Power" in a title-case headline — that the piece
- *     or the idea also uses in lower case, nor a word only used in headings — "## Spot",
+ *     or the idea also uses in lower case, nor a word only used in headings — "## Spot", "**The Spot**",
  *     "## Spot: The Lounge Took Over the Ad", a title-case title; two names side by side in the body read as one,
  *     "Eiffel Tower");
  *   - the idea's own unbacked claims that the written piece carries (one it left out cannot mislead a
@@ -21,6 +21,7 @@
  * Support is the supporting research (none: there is no news search), the cited sources and the
  * confirmed facts — never the knowledge brief, the shelf or the instructions, which are background.
  */
+import { headingLineText } from './article-body'
 import { MONTH } from './carousel-copy-meaning'
 import { allowedYearsAt, buildClaimWordPool, buildNumberPool, inventedFigures } from './source-numbers'
 
@@ -92,8 +93,9 @@ function numberForms(word: string): string[] {
   return [...forms]
 }
 
-/** A Markdown heading line: "## Spot". */
-const HEADING_LINE = /^[ \t]{0,3}#{1,6}[ \t]/
+// ENG-1651 — a heading line is a Markdown heading ("## Spot") OR a bold label line ("**The Spot**"):
+// the writer labels a script's sections either way.
+const isHeadingLine = (line: string): boolean => headingLineText(line) !== null
 
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
@@ -116,16 +118,16 @@ function isTitleCase(text: string): boolean {
  * or one that ends a sentence ("Meet Jamal Rahman."), is never taken for one. PURE.
  */
 function isTitleLine(line: string, index: number): boolean {
-  return index === 0 && !HEADING_LINE.test(line) && !/[.!]["”’)]*\s*$/u.test(line) && isTitleCase(line)
+  return index === 0 && !isHeadingLine(line) && !/[.!]["”’)]*\s*$/u.test(line) && isTitleCase(line)
 }
 
 /**
- * Does the capital of each use of `pattern` on this Markdown heading line say nothing? Yes when the
+ * Does the capital of each use of `pattern` on this heading line (Markdown or bold label) say nothing? Yes when the
  * heading is in title case, or the use opens the heading or follows a colon ("## Spot: why it works"). PURE.
  */
 function capitalSaysNothing(line: string, pattern: RegExp): boolean {
-  if (!HEADING_LINE.test(line)) return false
-  const heading = line.replace(HEADING_LINE, '')
+  const heading = headingLineText(line)
+  if (heading === null) return false
   if (isTitleCase(heading)) return true
   return [...heading.matchAll(pattern)].every((match) => /^\s*$|[.!?:]\s+$/u.test(heading.slice(0, match.index ?? 0)))
 }
@@ -154,7 +156,7 @@ const WEEKDAY = /^(?:mon|tues|wednes|thurs|fri|satur|sun)day$/i
  * whole joined name stands on a body line — never words that just meet in a title-case heading. PURE.
  */
 function joinAdjacentNames(claims: readonly string[], written: string): string[] {
-  const body = written.split('\n').filter((line, index) => !HEADING_LINE.test(line) && !isTitleLine(line, index)).join('\n')
+  const body = written.split('\n').filter((line, index) => !isHeadingLine(line) && !isTitleLine(line, index)).join('\n')
   const isWord = (claim: string) => /^\p{Lu}[\p{L}'’-]*$/u.test(claim) && !MONTH.test(claim) && !WEEKDAY.test(claim)
   const joined: string[] = []
   for (const claim of claims) {

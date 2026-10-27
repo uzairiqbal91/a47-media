@@ -131,6 +131,42 @@ export function stripInlineImagePlaceholders(body: string): string {
     .trim()
 }
 
+/** A Markdown heading line: "## Spot". */
+const MARKDOWN_HEADING_LINE = /^[ \t]{0,3}#{1,6}[ \t]+(.*?)[ \t#]*$/
+
+/**
+ * ENG-1651 — a line that is only a bold label: "**The Spot**", "__Spot__", "**Spot:**". A short label
+ * (at most eight words) that ends no sentence; a bold sentence ("**Not a flight perk.**") is prose.
+ */
+const BOLD_LABEL_LINE = /^[ \t]{0,3}(\*\*|__)(?=\S)([^*_\n]*?\S)\1[ \t]*:?[ \t]*$/
+
+/**
+ * ENG-1651 — the words of a heading line (a Markdown heading or a bold label line), or null for any
+ * other line. PURE.
+ */
+export function headingLineText(line: string): string | null {
+  const heading = MARKDOWN_HEADING_LINE.exec(line)
+  if (heading) return heading[1]
+  const label = BOLD_LABEL_LINE.exec(line)
+  if (!label) return null
+  const text = label[2].replace(/:$/, '').trim()
+  if (/[.!?…]["”’)]*$/u.test(text) || text.split(/\s+/).length > 8) return null
+  return text
+}
+
+/**
+ * ENG-1651 — a read-aloud script with its heading lines taken out (prod 25 Oct, e992a91d: "**The
+ * Spot**", "**The Explain**" in a script read aloud). A structure the operator names orders what is
+ * said; it is never said as a label. Only lines that are WHOLLY a heading go; the blank lines they
+ * leave collapse to one paragraph break. Idempotent and safe on any string.
+ */
+export function stripHeadingLines(body: string): string {
+  if (!body) return body
+  const kept = body.split('\n').filter((line) => headingLineText(line) === null)
+  if (kept.length === body.split('\n').length) return body
+  return kept.join('\n').replace(/\n{3,}/g, '\n\n').trim()
+}
+
 /**
  * Return a copy of `content` with `newBody` written back to the same location
  * `resolveArticleBody` resolved — never a sibling field. For a bare-string body (`path: []`)

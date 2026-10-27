@@ -6,6 +6,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { clientIdeaClaims, withoutBrandNames } from '../client-idea-claims'
+import { ownCopyUnsupportedClaims } from '../own-copy'
 
 const now = new Date('2026-10-21T00:00:00Z')
 const base = { ideaClaims: [] as string[], writtenClaims: [] as string[], supportingResearch: '', confirmedFacts: '', sources: [], now }
@@ -210,6 +211,48 @@ describe('clientIdeaClaims — ordinary words with a capital (staging 8d1451c2)'
     const record = clientIdeaClaims({ ...base, written: 'Best lanterns in Sabah. We make the best lanterns.', writtenClaims: ['Best'] })
     expect(record.status).toBe('flagged')
     expect(record.claims.some((claim) => /best/i.test(claim))).toBe(true)
+  })
+})
+
+describe('ENG-1651 — the read-aloud script from a saved idea (prod 25 Oct, e992a91d)', () => {
+  // The piece's title and body as written, its bold section labels included (the pipeline now takes
+  // them out of a read-aloud body; the check must not list them either way).
+  const written = [
+    'Why Banks Turned Lounges Into the Product',
+    'If you have walked through an airport lately, you have probably noticed something weird.',
+    '',
+    '**The Spot**',
+    '',
+    'You have the gate area: crowded seats, loud announcements. Then there is the lounge: quieter chairs, food, Wi-Fi, and the vague promise that you are a person with their life together.',
+    '',
+    '**The Explain**',
+    '',
+    'A lounge is tangible. You walk through a door, sit down, grab a snack, and immediately think, “Okay, maybe this annual fee is doing something.”',
+    '',
+    'The useful question is not, "Does this card give me lounge access?"',
+    '',
+    '**The Joke**',
+    '',
+    'Honestly, respect. I also enjoy being marketed to through tiny sandwiches.',
+    '',
+    '**The Takeaway**',
+    '',
+    'If the answer is no, you may be buying a very expensive place to eat scrambled eggs near Gate B12.',
+  ].join('\n')
+
+  it('lists only "Gate B12" — never the section labels, "Okay" opening a quote, or "Wi-Fi"', () => {
+    const writtenClaims = ownCopyUnsupportedClaims({ draft: written, supportingResearch: '' }, [])
+    const record = clientIdeaClaims({ ...base, written, writtenClaims })
+    // A gate number can be a real detail to check, so it stays listed.
+    expect(record.claims).toEqual(['Gate', 'B12'])
+    expect(record.status).toBe('flagged')
+  })
+
+  it('a bold label line is a heading like "## Spot": its words are not claims; the same name in the body still is', () => {
+    const labelled = ['A trip', '**Why Khazanah Backed It**', 'The fund put money in.'].join('\n')
+    expect(clientIdeaClaims({ ...base, written: labelled, writtenClaims: ['Khazanah'] }).claims).toEqual([])
+    const inBody = ['A trip', '**Why Khazanah Backed It**', 'The fund, Khazanah, put money in.'].join('\n')
+    expect(clientIdeaClaims({ ...base, written: inBody, writtenClaims: ['Khazanah'] }).claims).toEqual(['Khazanah'])
   })
 })
 
