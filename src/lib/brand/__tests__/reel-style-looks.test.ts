@@ -116,3 +116,28 @@ describe('checkReelPage', () => {
     expect(lines.tall).toBeTruthy()
   })
 })
+
+describe('look A from words under the clip (staging, 27 Oct: Gulf News)', () => {
+  // The look learned on staging: the clip on the top 78%, a small headline on a pale band below it.
+  const gulf = videoKitSchema.parse({
+    version: 1,
+    format: 'reel',
+    pages: { reel: {
+      background: { kind: 'solid', colours: ['#92a7ae'] },
+      media: { box: { x: 0, y: 0, width: 1, height: 0.779 }, radiusPx: 0 },
+      logo: { box: { x: 0.724, y: 0.065, width: 0.191, height: 0.191 }, shape: 'none' },
+      texts: [{ content: 'headline', box: { x: 0.158, y: 0.826, width: 0.684, height: 0.0742 }, sizePx: 38, colour: '#141414', maxLines: 3 }],
+    } },
+  })
+
+  it('keeps the words under the clip, inside the safe area, readable, with the clip ending above them', () => {
+    const kit = learnedLook(gulf)
+    const page = kit.pages.reel!
+    const headline = page.texts[0]
+    expect(headline.sizePx).toBeGreaterThanOrEqual(52)
+    expect(headline.box.width).toBeCloseTo(950 / 1080, 2)
+    expect(page.media!.box.y).toBe(0)
+    expect(page.media!.box.y + page.media!.box.height).toBeLessThan(headline.box.y)
+    expect(checkReelLook(kit)).toMatchObject({ safeZone: 'pass', overlaps: 'pass' })
+  })
+})

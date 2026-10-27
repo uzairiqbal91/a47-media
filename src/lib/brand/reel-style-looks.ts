@@ -325,7 +325,8 @@ export function checkReelPage(page: KitPage, label: string): { safeZone: boolean
   }
   if (page.media && !fullFrame(page)) {
     const media = pixels(page.media.box)
-    for (const item of items.filter((each) => boxesOverlap(each.box, media))) {
+    // A logo on the footage is a watermark, a look of its own; words on a framed clip hide it.
+    for (const item of items.filter((each) => each.name !== 'the logo' && boxesOverlap(each.box, media))) {
       overlaps = true
       notes.push(`${label}: ${item.name} sits on the clip.`)
     }
@@ -354,16 +355,56 @@ function intoSafe(box: { x: number; y: number; width: number; height: number }) 
   return frac(x, y, width, height)
 }
 
+/** The smallest headline a reel look is drawn at (a phone held at arm's length). */
+const MIN_HEADLINE_PX = 52
+const CLIP_GAP = 24
+/** Below this share of the page, a clip shortened to clear the words is too small: words go over it instead. */
+const MIN_CLIP_SHARE = 0.4
+
 /**
  * Look A: the learned page with its words and logo moved inside the safe area (the examples' own
- * may sit where Instagram draws its buttons). The clip and the page colour stay where they were. PURE.
+ * often sit where Instagram draws its caption: staging, 27 Oct, Gulf News's band under the clip).
+ * Words moved onto a framed clip make room: the clip ends above them (or starts below them); when
+ * that leaves too little clip, it fills the page and the words sit on a fade over it. The headline
+ * runs the safe area's width at a readable size. PURE.
  */
 export function learnedPageInSafeArea(page: KitPage): KitPage {
-  return {
-    ...page,
-    texts: page.texts.map((slot) => ({ ...slot, box: intoSafe(slot.box) })),
-    ...(page.logo ? { logo: { ...page.logo, box: intoSafe(page.logo.box) } } : {}),
+  let texts = page.texts.map((slot) => ({ ...slot, box: intoSafe(slot.box) }))
+  const logo = page.logo ? { ...page.logo, box: intoSafe(page.logo.box) } : undefined
+  // The headline: the safe area's width and three lines' height where nothing else is in the way.
+  texts = texts.map((slot) => {
+    if (slot.content !== 'headline') return slot
+    const sizePx = Math.max(slot.sizePx, MIN_HEADLINE_PX)
+    const p = pixels(slot.box)
+    const height = Math.max(p.height, Math.round(sizePx * slot.lineHeight * Math.min(3, slot.maxLines)))
+    const wide = { ...slot, sizePx, box: intoSafe(frac(SAFE.x, Math.min(p.y, SAFE.y + SAFE.height - height), SAFE.width, height)) }
+    const others = [...texts.filter((t) => t !== slot).map((t) => pixels(t.box)), ...(logo ? [pixels(logo.box)] : [])]
+    return others.some((o) => boxesOverlap(pixels(wide.box), o)) ? { ...slot, sizePx } : wide
+  })
+  let next: KitPage = { ...page, texts, ...(logo ? { logo } : {}) }
+  if (!page.media || fullFrame(next)) return next
+  const media = pixels(page.media.box)
+  const onClip = texts.map((t) => pixels(t.box)).filter((b) => boxesOverlap(b, media))
+  if (!onClip.length) return next
+  const top = Math.min(...onClip.map((b) => b.y))
+  const bottom = Math.max(...onClip.map((b) => b.y + b.height))
+  const wordsBelow = top + (bottom - top) / 2 > media.y + media.height / 2
+  const clip = wordsBelow
+    ? { ...media, height: top - CLIP_GAP - media.y }
+    : { ...media, y: bottom + CLIP_GAP, height: media.y + media.height - (bottom + CLIP_GAP) }
+  if (clip.height >= H * MIN_CLIP_SHARE) {
+    return { ...next, media: { ...page.media, box: frac(clip.x, clip.y, clip.width, clip.height) } }
   }
+  // Too little clip left: it fills the page and the words sit on a dark fade, readable in white.
+  next = {
+    ...next,
+    media: { ...page.media, box: frac(0, 0, W, H), radiusPx: 0 },
+    scrims: [...next.scrims, wordsBelow
+      ? { box: frac(0, Math.max(0, top - 420), W, H - Math.max(0, top - 420)), toward: 'bottom' as const, colour: '#000000', opacity: 0.85 }
+      : { box: frac(0, 0, W, Math.min(H, bottom + 300)), toward: 'top' as const, colour: '#000000', opacity: 0.85 }],
+    texts: texts.map((slot) => ({ ...slot, colour: typeof slot.colour === 'string' && slot.colour.startsWith('#') && contrast(slot.colour, '#000000') < 3 ? '#ffffff' : slot.colour })),
+  }
+  return next
 }
 
 /** Which recipe layout a learned page is closest to. PURE. */
