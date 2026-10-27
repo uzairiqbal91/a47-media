@@ -779,17 +779,34 @@
   .shell-nav-items { display: flex; flex-direction: column; gap: 8px; }
   .shell-nav-row { display: flex; height: 48px; width: 100%; align-items: center; gap: 16px; }
   .shell-nav-tile { display: flex; width: 44px; height: 44px; flex-shrink: 0; align-items: center; justify-content: center; overflow: hidden; }
+  /* Short laptop windows (26 Oct, Fish saw the closed rail scroll at ~1170 × 636): tighter padding and
+     tile rhythm so every row, the usage meter and the avatar fit without the list scrolling. Tiles stay at x 12. */
+  @media (max-height: 640px) {
+    .shell-nav { padding-block: var(--space-12); }
+    .shell-nav-list { padding-top: var(--space-4); }
+    .shell-nav-items { gap: var(--space-4); }
+  }
+  /* 600 or less (a 1280 × 720 screen with the browser chrome): the sections close up and the row hugs its tile. */
+  @media (max-height: 600px) {
+    .shell-nav { gap: var(--space-4); }
+    .shell-nav-row { height: auto; }
+  }
 
 
   /* Usage: both meters in one cell, cross-faded. The compact one sits under the tile column. */
-  /* min-width: 0 so the hidden wide meter cannot stretch this row past the rail. */
-  .shell-nav-usage { display: grid; flex-shrink: 0; width: 100%; min-width: 0; }
+  /* min-width: 0 and the minmax column so the hidden wide meter cannot stretch this row past the rail. */
+  .shell-nav-usage { display: grid; grid-template-columns: minmax(0, 1fr); flex-shrink: 0; width: 100%; min-width: 0; }
   .shell-nav-usage > * { grid-area: 1 / 1; min-width: 0; max-width: 100%; }
-  .shell-nav-usage-panel { opacity: 0; visibility: hidden; pointer-events: none; overflow: hidden; }
-  .shell-nav-usage-compact { width: 100%; justify-self: stretch; }
-  .shell-nav-usage-compact a { width: 100%; min-width: 0; padding-left: 0; padding-right: 0; text-align: center; }
+  /* The panel keeps the open width in both states, so it never re-wraps while the width moves. Closed, it used to
+     wrap into the 48 px column and stand ~174 px tall (invisible), which pushed the nav rows into a scroll and left a
+     big gap between the meter and the avatar. Closed, it also takes no height (max-height 0, eased with the width),
+     so the cell hugs the compact meter and the free space stays above the divider, as when open. */
+  .shell-nav-usage-panel { width: calc(var(--shell-nav-open) - 2 * var(--space-12)); max-width: none; max-height: 0; opacity: 0; visibility: hidden; pointer-events: none; overflow: hidden; }
+  .shell-nav-usage-compact { width: 100%; justify-self: stretch; align-self: end; }
+  /* Same 4 px inset as the open panel (py-1), so divider → meter → avatar spacing matches open and closed. */
+  .shell-nav-usage-compact a { width: 100%; min-width: 0; min-height: 0; padding: var(--space-4) 0; text-align: center; }
   .shell-nav-usage-compact a > span { max-width: 100%; text-align: center; line-height: 1.15; }
-  .shell-nav[data-open="true"] .shell-nav-usage-panel { opacity: 1; visibility: visible; pointer-events: auto; }
+  .shell-nav[data-open="true"] .shell-nav-usage-panel { max-height: calc(2 * var(--space-64)); opacity: 1; visibility: visible; pointer-events: auto; }
   .shell-nav[data-open="true"] .shell-nav-usage-compact { opacity: 0; visibility: hidden; pointer-events: none; }
 
   .shell-nav-account { position: relative; display: flex; flex-shrink: 0; align-items: center; gap: 12px; }
@@ -802,7 +819,7 @@
     .shell-nav[data-variant="app"] .shell-nav-lockup { width: 46px; }
     .shell-nav[data-variant="app"] .shell-nav-ws { height: 44px; width: 44px; }
     .shell-nav[data-variant="app"] .shell-nav-product { height: 44px; width: 44px; gap: 12px; }
-    .shell-nav[data-variant="app"] .shell-nav-usage-panel { opacity: 0; visibility: hidden; pointer-events: none; }
+    .shell-nav[data-variant="app"] .shell-nav-usage-panel { max-height: 0; opacity: 0; visibility: hidden; pointer-events: none; }
     .shell-nav[data-variant="app"] .shell-nav-usage-compact { opacity: 1; visibility: visible; pointer-events: auto; }
   }
 
@@ -813,7 +830,7 @@
   html[data-sidebar-collapsed="true"] .shell-nav[data-variant="app"]:not([data-open="false"]) .shell-nav-lockup { width: 46px; }
   html[data-sidebar-collapsed="true"] .shell-nav[data-variant="app"]:not([data-open="false"]) .shell-nav-ws { height: 44px; width: 44px; }
   html[data-sidebar-collapsed="true"] .shell-nav[data-variant="app"]:not([data-open="false"]) .shell-nav-product { height: 44px; width: 44px; gap: 12px; }
-  html[data-sidebar-collapsed="true"] .shell-nav[data-variant="app"]:not([data-open="false"]) .shell-nav-usage-panel { opacity: 0; visibility: hidden; pointer-events: none; }
+  html[data-sidebar-collapsed="true"] .shell-nav[data-variant="app"]:not([data-open="false"]) .shell-nav-usage-panel { max-height: 0; opacity: 0; visibility: hidden; pointer-events: none; }
   html[data-sidebar-collapsed="true"] .shell-nav[data-variant="app"]:not([data-open="false"]) .shell-nav-usage-compact { opacity: 1; visibility: visible; pointer-events: auto; }
 
   /* Motion, on the D8 tokens. Width, lockup and workspace row share one curve;
@@ -825,8 +842,9 @@
   .shell-nav[data-animate] .shell-nav-product { transition: width var(--shell-nav-duration) var(--ease-out), height var(--shell-nav-duration) var(--ease-out), gap var(--shell-nav-duration) var(--ease-out); }
   .shell-nav[data-animate] .shell-nav-usage > * { transition: opacity var(--motion-fast) var(--ease-out), visibility 0s linear var(--motion-fast); }
   .shell-nav[data-animate] .shell-nav-reveal { transition: opacity var(--motion-fast) var(--ease-out), visibility 0s linear var(--motion-fast); }
-  .shell-nav[data-animate][data-open="true"] .shell-nav-reveal,
-  .shell-nav[data-animate][data-open="true"] .shell-nav-usage-panel { transition: opacity var(--motion-base) var(--ease-out), visibility 0s linear 0s; }
+  .shell-nav[data-animate] .shell-nav-usage-panel { transition: opacity var(--motion-fast) var(--ease-out), visibility 0s linear var(--motion-fast), max-height var(--shell-nav-duration) var(--ease-out); }
+  .shell-nav[data-animate][data-open="true"] .shell-nav-reveal { transition: opacity var(--motion-base) var(--ease-out), visibility 0s linear 0s; }
+  .shell-nav[data-animate][data-open="true"] .shell-nav-usage-panel { transition: opacity var(--motion-base) var(--ease-out), visibility 0s linear 0s, max-height var(--shell-nav-duration) var(--ease-out); }
   .shell-nav[data-animate]:not([data-open="true"]) .shell-nav-usage-compact { transition: opacity var(--motion-fast) var(--ease-out), visibility 0s linear 0s; }
   @media (prefers-reduced-motion: reduce) {
     .shell-nav[data-animate],
@@ -834,7 +852,7 @@
     .shell-nav[data-animate] .shell-nav-ws,
     .shell-nav[data-animate] .shell-nav-product { transition: none; }
     .shell-nav[data-animate] .shell-nav-reveal,
-    .shell-nav[data-animate] .shell-nav-usage > * { transition-duration: var(--motion-fast), 0s !important; }
+    .shell-nav[data-animate] .shell-nav-usage > * { transition-duration: var(--motion-fast), 0s, 0s !important; }
   }
 }
 
