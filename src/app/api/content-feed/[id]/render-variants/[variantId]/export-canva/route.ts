@@ -140,11 +140,37 @@ function isAssetSizeLimitFailure(error: unknown): boolean {
   return cause instanceof CarouselAssetResolutionError && cause.code === 'asset_size_limit_exceeded'
 }
 
-async function prepareExport(
+/**
+ * ENG-1725 — an AI-painted carousel whose editable copy has not been prepared yet: nothing can be
+ * exported until it is, so the route answers before loading the render context (a piece painted in
+ * a chosen style set re-analyses that set there, past the route's limit). Null when it may export.
+ */
+function awaitingPreparation(
+  variant: ReturnType<typeof mapCarouselRenderVariant>,
+  positions: number[] | undefined,
+) {
+  if (variant.method !== 'ai_reference') return null
+  if (!carouselEditableExportPreparationEnabled(variant.clientWorkspaceId)) return null
+  if (preparedPerSlide(variant, positions)) return null
+  const reconstruction = readCarouselEditableReconstruction(variant.renderMetadata)
+  if (reconstruction?.status === 'ready' || reconstruction?.status === 'partial') return null
+  return { reconstruction, expectedSlides: reconstruction?.expectedSlides ?? variant.imageUrls.length }
+}
+
+type ExportVariant = {
+  response?: undefined
+  output: { run_id: unknown; client_workspace_id: unknown }
+  variant: ReturnType<typeof mapCarouselRenderVariant>
+  service: Awaited<ReturnType<typeof createServiceClient>>
+  positions: number[] | undefined
+}
+
+/** The caller, the piece and its selected render — everything short of the render context. */
+async function loadExportVariant(
   request: NextRequest,
   { params }: { params: Promise<{ id: string; variantId: string }> },
   access: 'read' | 'write',
-) {
+): Promise<ExportVariant | { response: Response }> {
   const { id, variantId } = await params
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
@@ -179,6 +205,15 @@ async function prepareExport(
     return { response: NextResponse.json({ error: 'Selected render variant is not exportable' }, { status: 422 }) }
   }
 
+  const positions = requestedPositions(request)
+  if (positions?.some((position) => position > variant.imageUrls.length)) {
+    return { response: NextResponse.json({ error: 'Requested slide does not exist' }, { status: 400 }) }
+  }
+  return { output, variant, service, positions }
+}
+
+async function prepareExport(loaded: ExportVariant, id: string) {
+  const { output, variant, service, positions } = loaded
   const context = await loadHtmlCarouselContext(
     String(output.run_id),
     service,
@@ -187,10 +222,6 @@ async function prepareExport(
   )
   if (!context || context.input.contentOutputId !== id) {
     return { response: NextResponse.json({ error: 'Carousel export context is unavailable' }, { status: 422 }) }
-  }
-  const positions = requestedPositions(request)
-  if (positions?.some((position) => position > variant.imageUrls.length)) {
-    return { response: NextResponse.json({ error: 'Requested slide does not exist' }, { status: 400 }) }
   }
   const document = buildEditableCarouselDocument({ input: context.input, variant, positions })
   return { document, context, variant, service, positions }
@@ -201,7 +232,21 @@ export async function GET(
   routeContext: { params: Promise<{ id: string; variantId: string }> },
 ) {
   const { id, variantId } = await routeContext.params
-  const prepared = await prepareExport(request, routeContext, 'read')
+  const loaded = await loadExportVariant(request, routeContext, 'read')
+  if (loaded.response) return loaded.response
+  const waiting = awaitingPreparation(loaded.variant, loaded.positions)
+  if (waiting) {
+    return NextResponse.json({
+      classification: 'unavailable',
+      requiresPreparation: true,
+      preparationStatus: waiting.reconstruction?.status ?? 'not_started',
+      completedSlides: waiting.reconstruction?.completedSlides ?? 0,
+      expectedSlides: waiting.expectedSlides,
+      reasonCodes: ['post_render_reconstruction_required'],
+      warnings: waiting.reconstruction?.error ? [waiting.reconstruction.error] : [],
+    })
+  }
+  const prepared = await prepareExport(loaded, id)
   if (prepared.response) return prepared.response
   const resolveAsset = createWorkspaceCarouselAssetResolver({
     serviceClient: prepared.service,
@@ -212,21 +257,6 @@ export async function GET(
   const reconstruction = prepared.variant.method === 'ai_reference'
     ? readCarouselEditableReconstruction(prepared.variant.renderMetadata)
     : null
-  if (prepared.variant.method === 'ai_reference'
-    && carouselEditableExportPreparationEnabled(prepared.variant.clientWorkspaceId)
-    && !preparedPerSlide(prepared.variant, prepared.positions)
-    && reconstruction?.status !== 'ready'
-    && reconstruction?.status !== 'partial') {
-    return NextResponse.json({
-      classification: 'unavailable',
-      requiresPreparation: true,
-      preparationStatus: reconstruction?.status ?? 'not_started',
-      completedSlides: reconstruction?.completedSlides ?? 0,
-      expectedSlides: reconstruction?.expectedSlides ?? prepared.variant.imageUrls.length,
-      reasonCodes: ['post_render_reconstruction_required'],
-      warnings: reconstruction?.error ? [reconstruction.error] : [],
-    })
-  }
   if (prepared.document.classification !== 'unavailable') {
     try {
       await validateEditableCarouselAssets(prepared.document, resolveAsset, {
@@ -271,7 +301,19 @@ export async function POST(
   routeContext: { params: Promise<{ id: string; variantId: string }> },
 ) {
   const { id, variantId } = await routeContext.params
-  const prepared = await prepareExport(request, routeContext, 'write')
+  const loaded = await loadExportVariant(request, routeContext, 'write')
+  if (loaded.response) return loaded.response
+  const waiting = awaitingPreparation(loaded.variant, loaded.positions)
+  if (waiting) {
+    return NextResponse.json({
+      error: 'Prepare the editable PPTX before downloading it.',
+      classification: 'unavailable',
+      requiresPreparation: true,
+      preparationStatus: waiting.reconstruction?.status ?? 'not_started',
+      reasonCodes: ['post_render_reconstruction_required'],
+    }, { status: 409 })
+  }
+  const prepared = await prepareExport(loaded, id)
   if (prepared.response) return prepared.response
   const { document, context, variant, service, positions } = prepared
   const seedreamLayers = preparedPerSlide(variant, positions)
@@ -281,22 +323,6 @@ export async function POST(
     supabaseUrl: process.env.NEXT_PUBLIC_SUPABASE_URL,
     ...(seedreamLayers ? { maxTotalBytes: SEEDREAM_CANVA_ASSET_BUDGET_BYTES } : {}),
   })
-  const reconstruction = variant.method === 'ai_reference'
-    ? readCarouselEditableReconstruction(variant.renderMetadata)
-    : null
-  if (variant.method === 'ai_reference'
-    && carouselEditableExportPreparationEnabled(variant.clientWorkspaceId)
-    && !preparedPerSlide(variant, positions)
-    && reconstruction?.status !== 'ready'
-    && reconstruction?.status !== 'partial') {
-    return NextResponse.json({
-      error: 'Prepare the editable PPTX before downloading it.',
-      classification: 'unavailable',
-      requiresPreparation: true,
-      preparationStatus: reconstruction?.status ?? 'not_started',
-      reasonCodes: ['post_render_reconstruction_required'],
-    }, { status: 409 })
-  }
   if (document.classification === 'unavailable') {
     return NextResponse.json({
       error: 'This carousel cannot be reconstructed safely for Canva yet.',

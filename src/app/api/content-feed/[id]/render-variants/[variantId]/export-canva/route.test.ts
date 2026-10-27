@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   variant: {} as Record<string, unknown> | null,
   classification: 'layered' as 'layered' | 'partial' | 'unavailable',
   resolveWorkspaceActor: vi.fn(),
+  forbidIfExternal: vi.fn(async () => null as Response | null),
   loadHtmlCarouselContext: vi.fn(),
   buildEditableCarouselDocument: vi.fn(),
   validateEditableCarouselAssets: vi.fn(),
@@ -69,6 +70,7 @@ vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({
   resolveWorkspaceActor: mocks.resolveWorkspaceActor,
   workspaceActorErrorResponse: vi.fn(() => Response.json({ error: 'Forbidden' }, { status: 403 })),
 }))
+vi.mock('@/lib/workspace/mc-capability-gates', () => ({ forbidIfExternal: mocks.forbidIfExternal }))
 vi.mock('@/lib/content/render-html-carousel', () => ({ loadHtmlCarouselContext: mocks.loadHtmlCarouselContext }))
 vi.mock('@/lib/content/build-editable-carousel-document', () => ({ buildEditableCarouselDocument: mocks.buildEditableCarouselDocument }))
 vi.mock('@/lib/content/export-editable-carousel-pptx', () => ({
@@ -201,8 +203,35 @@ describe('Canva carousel export route', () => {
       requiresPreparation: true,
       preparationStatus: 'not_started',
     })
-    expect(mocks.buildEditableCarouselDocument).toHaveBeenCalled()
+    // ENG-1725 — answered before the render context: a piece painted in a chosen style set
+    // re-analyses that set there, which ran past the route's 60 s limit on production.
+    expect(mocks.loadHtmlCarouselContext).not.toHaveBeenCalled()
+    expect(mocks.buildEditableCarouselDocument).not.toHaveBeenCalled()
     expect(mocks.exportEditableCarouselPptx).not.toHaveBeenCalled()
+  })
+
+  it('refuses the download of an unprepared AI-reference variant without loading its render context', async () => {
+    mocks.variant = { ...mocks.variant!, render_metadata: {} }
+    const response = await POST(new NextRequest('http://localhost/api/export', { method: 'POST' }), { params })
+    expect(response.status).toBe(409)
+    await expect(response.json()).resolves.toMatchObject({ requiresPreparation: true, preparationStatus: 'not_started' })
+    expect(mocks.loadHtmlCarouselContext).not.toHaveBeenCalled()
+    expect(mocks.exportEditableCarouselPptx).not.toHaveBeenCalled()
+  })
+
+  it('keeps an external (review-only) user out of the download before saying it needs preparing', async () => {
+    mocks.variant = { ...mocks.variant!, render_metadata: {} }
+    mocks.forbidIfExternal.mockResolvedValueOnce(Response.json({ error: 'Forbidden' }, { status: 403 }))
+    const response = await POST(new NextRequest('http://localhost/api/export', { method: 'POST' }), { params })
+    expect(response.status).toBe(403)
+    await expect(response.json()).resolves.not.toHaveProperty('requiresPreparation')
+  })
+
+  it('still loads the render context once the editable copy is prepared', async () => {
+    const response = await GET(new NextRequest('http://localhost/api/export'), { params })
+    expect(response.status).toBe(200)
+    expect(mocks.loadHtmlCarouselContext).toHaveBeenCalledTimes(1)
+    expect(mocks.buildEditableCarouselDocument).toHaveBeenCalled()
   })
 
   it('returns a signed download JSON for a layered selected variant when requested by the new client', async () => {
