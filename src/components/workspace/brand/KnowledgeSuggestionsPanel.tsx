@@ -122,7 +122,7 @@ function SuggestionCard({
 
   return (
     <li className="space-y-2 rounded-md border border-border px-3 py-3" data-testid="knowledge-suggestion">
-      <p className="font-sans text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+      <p className="font-sans type-micro uppercase text-muted-foreground">
         {suggestion.target === 'voice' ? 'Voice · change a passage' : `Rules · add to ${suggestion.fieldLabel}`}
       </p>
       <p className="font-sans text-sm text-foreground">{suggestion.reason}</p>
@@ -137,7 +137,7 @@ function SuggestionCard({
         {editing ? (
           <Textarea value={draft} onChange={(e) => setDraft(e.target.value)} rows={suggestion.target === 'voice' ? 8 : 3} aria-label="Your wording" />
         ) : (
-          <p className="whitespace-pre-wrap rounded bg-emerald-50 px-2 py-1.5 font-sans text-xs text-emerald-950">{proposedText}</p>
+          <p className="whitespace-pre-wrap rounded bg-success/[0.08] px-2 py-1.5 font-sans text-xs text-success">{proposedText}</p>
         )}
       </div>
       <p className="font-sans text-xs text-muted-foreground">

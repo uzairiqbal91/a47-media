@@ -184,12 +184,12 @@ export function LensVersionHistoryList({
                       Version {v.version_number}
                     </span>
                     {v.is_current && (
-                      <span className="text-[10px] uppercase tracking-wide bg-emerald-500/10 text-emerald-700 px-1.5 py-0.5 rounded">
+                      <span className="type-micro uppercase bg-success/10 text-success px-1.5 py-0.5 rounded">
                         Current
                       </span>
                     )}
                     {v.is_definitive && (
-                      <span className="text-[10px] uppercase tracking-wide bg-primary/10 text-primary px-1.5 py-0.5 rounded">
+                      <span className="type-micro uppercase bg-primary/10 text-primary px-1.5 py-0.5 rounded">
                         Definitive
                       </span>
                     )}

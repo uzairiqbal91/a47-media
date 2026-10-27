@@ -344,12 +344,12 @@ export function TodayPickCard({
       )}
       <div className="min-w-0">
       <header className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-        <h3 className="text-[17px] font-bold leading-snug text-foreground">
+        <h3 className="type-title-lg text-foreground">
           {item.headline}
         </h3>
       </header>
 
-      <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+      <div className="mt-1.5 flex flex-wrap items-center gap-1.5 type-micro text-muted-foreground">
         {origin.tag && <span className="rounded border border-border px-1.5 py-0.5">{origin.tag}</span>}
         {bucket && <span className="rounded border border-border px-1.5 py-0.5">{bucket}</span>}
         <span>{formatLine(item)}</span>
@@ -357,12 +357,12 @@ export function TodayPickCard({
       </div>
 
       {item.angle && (
-        <p className="mt-2 text-[13px] leading-relaxed text-foreground/90">{item.angle}</p>
+        <p className="mt-2 type-body-xs text-foreground/90">{item.angle}</p>
       )}
 
       {/* The run's own sentence, in the team's language. This is the product: it is what a client
           reads and disagrees with, which is why `reason` is NOT NULL on the row. */}
-      <p className="mt-2 text-[13px] leading-relaxed text-muted-foreground">
+      <p className="mt-2 type-body-xs text-muted-foreground">
         <span className="font-semibold text-foreground">Because:</span> {item.reason}
       </p>
 
@@ -386,10 +386,10 @@ export function TodayPickCard({
 
       {refreshApproval && (
         <div
-          className="mt-2.5 space-y-2 rounded-md border border-emerald-600/30 bg-emerald-600/5 p-2.5"
+          className="mt-2.5 space-y-2 rounded-md border border-success/30 bg-success/5 p-2.5"
           data-testid="refresh-approval"
         >
-          <p className="text-[11.5px] leading-relaxed text-foreground">
+          <p className="type-body-xs text-foreground">
             <span className="font-semibold">
               {refreshApproval.replaces
                 ? `Replaces “${refreshApproval.replaces}”, whose article couldn’t be opened.`
@@ -402,7 +402,7 @@ export function TodayPickCard({
               type="button"
               disabled={busy}
               onClick={refreshApproval.onApprove}
-              className="min-h-[44px] flex-1 rounded-md border border-border bg-card text-[13px] font-semibold text-foreground disabled:opacity-50"
+              className="min-h-[44px] flex-1 rounded-md border border-border bg-card type-label-sm text-foreground disabled:opacity-50"
             >
               Approve
             </button>
@@ -410,7 +410,7 @@ export function TodayPickCard({
               type="button"
               disabled={busy}
               onClick={refreshApproval.onSkip}
-              className="min-h-[44px] flex-1 rounded-md border border-border bg-card text-[13px] font-semibold text-muted-foreground disabled:opacity-50"
+              className="min-h-[44px] flex-1 rounded-md border border-border bg-card type-label-sm text-muted-foreground disabled:opacity-50"
             >
               Skip
             </button>
@@ -422,7 +422,7 @@ export function TodayPickCard({
           yet answered about is asked here; the story is held, never made or posted, until they do.
           The answer holds for this newsroom from now on. */}
       {refusedOutlets.length > 0 && (
-        <p className="mt-2.5 rounded-md border border-border bg-muted/40 p-2 text-[11.5px] leading-relaxed text-foreground">
+        <p className="mt-2.5 rounded-md border border-border bg-muted/40 p-2 type-body-xs text-foreground">
           You said {refusedOutlets.join(' and ')} cannot be trusted, so this story will not be made.
         </p>
       )}
@@ -431,7 +431,7 @@ export function TodayPickCard({
           className="mt-2.5 space-y-2 rounded-md border border-sky-500/30 bg-sky-500/5 p-2.5"
           data-testid="outlet-trust-prompt"
         >
-          <p className="text-[11.5px] leading-relaxed text-foreground">
+          <p className="type-body-xs text-foreground">
             No news outlet reported this, but these websites did. Can we trust them? I will only make it
             once you say yes, and I will remember your answer.
           </p>
@@ -450,7 +450,7 @@ export function TodayPickCard({
                   type="button"
                   disabled={busy || !onTrustOutlet}
                   onClick={() => onTrustOutlet?.(outlet.host, true)}
-                  className="min-h-[36px] rounded-md border border-border bg-card px-3 text-[11.5px] font-semibold text-foreground disabled:opacity-50"
+                  className="min-h-[36px] rounded-md border border-border bg-card px-3 type-micro text-foreground disabled:opacity-50"
                 >
                   Yes, trust it
                 </button>
@@ -458,7 +458,7 @@ export function TodayPickCard({
                   type="button"
                   disabled={busy || !onTrustOutlet}
                   onClick={() => onTrustOutlet?.(outlet.host, false)}
-                  className="min-h-[36px] rounded-md border border-border bg-card px-3 text-[11.5px] font-semibold text-muted-foreground disabled:opacity-50"
+                  className="min-h-[36px] rounded-md border border-border bg-card px-3 type-micro text-muted-foreground disabled:opacity-50"
                 >
                   No
                 </button>
@@ -474,7 +474,7 @@ export function TodayPickCard({
           It is a different kind of problem: every other flag is about whether the story should go
           out, and this one is about whether we can make it at all. */}
       {unmakeable && (
-        <p className="mt-2.5 rounded-md border border-border bg-muted/40 p-2 text-[11.5px] font-medium leading-relaxed text-foreground">
+        <p className="mt-2.5 rounded-md border border-border bg-muted/40 p-2 type-body-xs text-foreground">
           There is no source to cite for this one, so I cannot make it.
         </p>
       )}
@@ -553,7 +553,7 @@ export function TodayPickCard({
         />
       )}
       {repostVideo && !onVideoAction && (
-        <p className="mt-2.5 rounded-md border border-border bg-background p-2 text-[11.5px] leading-relaxed text-muted-foreground">
+        <p className="mt-2.5 rounded-md border border-border bg-background p-2 type-body-xs text-muted-foreground">
           {repostVideoSentence(repostVideo)}{' '}
           <a href={repostVideo.postUrl} target="_blank" rel="noopener noreferrer" className="font-semibold text-foreground underline underline-offset-2">
             See the original post
@@ -562,14 +562,14 @@ export function TodayPickCard({
       )}
 
       {slideshowPiece && (
-        <p className="mt-2.5 rounded-md border border-border bg-background p-2 text-[11.5px] leading-relaxed text-muted-foreground">
+        <p className="mt-2.5 rounded-md border border-border bg-background p-2 type-body-xs text-muted-foreground">
           A photo slideshow of one of today&apos;s carousel stories. A person approved it, so it posts by itself in this video slot.
         </p>
       )}
 
       {footageLine && (
         <div className="mt-2.5 rounded-md border border-border bg-background p-2">
-          <p className="text-[11.5px] leading-relaxed text-muted-foreground">{footageLine}</p>
+          <p className="type-body-xs text-muted-foreground">{footageLine}</p>
           {answerable && footageIsAnswerable(footage) && (
             <>
               <button
@@ -584,11 +584,11 @@ export function TodayPickCard({
               {footageOpen && (
                 <div className="mt-1.5 space-y-2">
                   {footageError && (
-                    <p role="alert" className="text-[11.5px] leading-snug text-destructive">
+                    <p role="alert" className="type-micro text-destructive">
                       {footageError}
                     </p>
                   )}
-                  <label className="block text-[11.5px] text-muted-foreground" htmlFor={`clip-${item.id}`}>
+                  <label className="block type-micro text-muted-foreground" htmlFor={`clip-${item.id}`}>
                     Paste a link to a clip you have the rights to use
                   </label>
                   <div className="flex gap-2">
@@ -599,13 +599,13 @@ export function TodayPickCard({
                       value={clipUrl}
                       onChange={(event) => setClipUrl(event.target.value)}
                       placeholder="https://…"
-                      className="min-h-[44px] flex-1 rounded-lg border border-border bg-card px-3 text-[13px]"
+                      className="min-h-[44px] flex-1 rounded-lg border border-border bg-card px-3 type-label-sm"
                     />
                     <button
                       type="button"
                       disabled={footageBusy || !clipUrl.trim()}
                       onClick={() => supply({ clipUrl: clipUrl.trim() })}
-                      className="flex min-h-[44px] items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-[13px] font-semibold disabled:opacity-50"
+                      className="flex min-h-[44px] items-center gap-1.5 rounded-lg border border-border bg-card px-3 type-label-sm disabled:opacity-50"
                     >
                       {footageBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
                       Use
@@ -616,7 +616,7 @@ export function TodayPickCard({
                       be discovered: a pasted Instagram link already names its owner, a raw video file
                       names nobody, and a clip we cannot credit is a clip we may not use. */}
                   <label
-                    className="block text-[11.5px] text-muted-foreground"
+                    className="block type-micro text-muted-foreground"
                     htmlFor={`clip-owner-${item.id}`}
                   >
                     Whose clip is it? (only needed if the link is not an Instagram post)
@@ -628,7 +628,7 @@ export function TodayPickCard({
                     value={ownerHandle}
                     onChange={(event) => setOwnerHandle(event.target.value)}
                     placeholder="@handle"
-                    className="min-h-[44px] w-full rounded-lg border border-border bg-card px-3 text-[13px]"
+                    className="min-h-[44px] w-full rounded-lg border border-border bg-card px-3 type-label-sm"
                   />
 
                   {/* The upload arm's ceiling is the PLATFORM's and it is said before the tap, not
@@ -677,13 +677,13 @@ export function TodayPickCard({
       {!answerable && (
         <div className="mt-3 space-y-1.5">
           {approvalLine && (
-            <p className="text-[12.5px] font-semibold leading-relaxed text-foreground">{approvalLine}</p>
+            <p className="type-body-xs text-foreground">{approvalLine}</p>
           )}
           {execution && (
-            <p className="text-[12.5px] font-medium leading-relaxed text-foreground">{execution}</p>
+            <p className="type-body-xs text-foreground">{execution}</p>
           )}
           {mismatch && (
-            <p className="text-[11.5px] leading-relaxed text-muted-foreground">{mismatch}</p>
+            <p className="type-body-xs text-muted-foreground">{mismatch}</p>
           )}
           <div className="flex flex-wrap items-center gap-2 pt-1">
             {/* ENG-1006 — a HELD piece is waiting for this person, so its link is the next action
@@ -694,7 +694,7 @@ export function TodayPickCard({
                 className={
                   item.execution_status === 'held'
                     ? 'flex min-h-[44px] w-full items-center justify-center rounded-lg border-[1.5px] border-primary bg-card px-4 text-sm font-semibold text-primary transition-colors hover:bg-primary/10 sm:inline-flex sm:w-auto'
-                    : 'inline-flex min-h-[44px] items-center text-[12.5px] font-semibold underline underline-offset-2'
+                    : 'inline-flex min-h-[44px] items-center type-caption underline underline-offset-2'
                 }
               >
                 {item.execution_status === 'held' ? 'Open the piece' : 'See the piece'}
@@ -716,7 +716,7 @@ export function TodayPickCard({
                 href={item.published_url}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex min-h-[44px] items-center text-[12.5px] font-semibold underline underline-offset-2"
+                className="inline-flex min-h-[44px] items-center type-caption underline underline-offset-2"
               >
                 See the post
               </a>
@@ -801,7 +801,7 @@ function SlideshowOffer({ accepted, onAccept }: { accepted: AcceptedSlideshow | 
     ?? (accepted?.started_at ? 'The photo slideshow is being made. It appears in the feed as a video to watch and approve.'
       : accepted ? 'Photo slideshow accepted: it is made once this carousel is approved.' : null)
   return (
-    <div className="mt-2.5 rounded-md border border-border bg-background p-2 text-[11.5px] leading-relaxed">
+    <div className="mt-2.5 rounded-md border border-border bg-background p-2 type-body-xs">
       {line ? (
         <p className="text-muted-foreground">{line}</p>
       ) : (
@@ -811,7 +811,7 @@ function SlideshowOffer({ accepted, onAccept }: { accepted: AcceptedSlideshow | 
             <button
               type="button"
               disabled={busy}
-              className="mt-1.5 rounded-md border border-border px-2 py-1 text-[11.5px] font-semibold text-foreground disabled:opacity-60"
+              className="mt-1.5 rounded-md border border-border px-2 py-1 type-micro text-foreground disabled:opacity-60"
               onClick={() => {
                 setBusy(true)
                 setMessage(null)
@@ -843,7 +843,7 @@ function ReelCarouselOffer({ offer, material, progress, pieceHref, onAccept }: {
   if (chosen?.started_at) {
     const line = reelCarouselLine(progress)
     return (
-      <p className="mt-2.5 rounded-md border border-border bg-background p-2 text-[11.5px] leading-relaxed text-muted-foreground">
+      <p className="mt-2.5 rounded-md border border-border bg-background p-2 type-body-xs text-muted-foreground">
         {line.text}
         {line.link && pieceHref && (
           <>
@@ -886,7 +886,7 @@ function MorningOffer({ accepted, offer, button, acceptedLine, startedLine, onAc
   const [message, setMessage] = useState<string | null>(null)
   const line = accepted?.note ?? (accepted?.started_at ? startedLine : accepted ? acceptedLine : null)
   return (
-    <div className="mt-2.5 rounded-md border border-border bg-background p-2 text-[11.5px] leading-relaxed">
+    <div className="mt-2.5 rounded-md border border-border bg-background p-2 type-body-xs">
       {line ? (
         <p className="text-muted-foreground">{line}</p>
       ) : (
@@ -896,7 +896,7 @@ function MorningOffer({ accepted, offer, button, acceptedLine, startedLine, onAc
             <button
               type="button"
               disabled={busy}
-              className="mt-1.5 rounded-md border border-border px-2 py-1 text-[11.5px] font-semibold text-foreground disabled:opacity-60"
+              className="mt-1.5 rounded-md border border-border px-2 py-1 type-micro text-foreground disabled:opacity-60"
               onClick={() => {
                 setBusy(true)
                 setMessage(null)

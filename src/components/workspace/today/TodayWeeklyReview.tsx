@@ -142,7 +142,7 @@ export function TodayWeeklyReview({
   if (loading && !view) {
     return (
       <Section>
-        <p className="text-[12.5px] text-muted-foreground">Loading the weekly review…</p>
+        <p className="type-caption text-muted-foreground">Loading the weekly review…</p>
       </Section>
     )
   }
@@ -150,7 +150,7 @@ export function TodayWeeklyReview({
   if (error && !view?.report) {
     return (
       <Section>
-        <p role="alert" className="text-[12.5px] leading-relaxed text-muted-foreground">
+        <p role="alert" className="type-body-xs text-muted-foreground">
           {error}
         </p>
       </Section>
@@ -166,7 +166,7 @@ export function TodayWeeklyReview({
       onClick={() => void generate()}
       disabled={generating}
       data-testid="weekly-review-run-now"
-      className="mt-3 inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-border bg-card px-4 text-[13px] font-semibold disabled:opacity-50"
+      className="mt-3 inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-border bg-card px-4 type-label-sm disabled:opacity-50"
     >
       {generating && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
       Generate this week’s review now
@@ -176,7 +176,7 @@ export function TodayWeeklyReview({
   if (!report) {
     return (
       <Section>
-        <p className="text-[12.5px] leading-relaxed text-muted-foreground">{NO_REVIEW_YET}</p>
+        <p className="type-body-xs text-muted-foreground">{NO_REVIEW_YET}</p>
         {staffButton}
       </Section>
     )
@@ -199,16 +199,16 @@ export function TodayWeeklyReview({
       <div className="rounded-xl border border-border bg-card p-5">
         <p
           data-testid="weekly-review-lead-number"
-          className="text-[52px] font-bold leading-none text-foreground lg:text-[64px]"
+          className="text-5xl font-bold leading-none text-foreground lg:text-6xl"
         >
           {lead.value}
         </p>
         <p className="mt-2 text-sm leading-relaxed text-foreground">{lead.caption}</p>
-        <p className="mt-3 text-[12.5px] leading-relaxed text-muted-foreground">
+        <p className="mt-3 type-body-xs text-muted-foreground">
           {cumulativeSentence(report.cumulative, report.routine_started_on ?? null)}
         </p>
         {partial && (
-          <p className="mt-2 text-[12.5px] leading-relaxed text-muted-foreground">{partial}</p>
+          <p className="mt-2 type-body-xs text-muted-foreground">{partial}</p>
         )}
       </div>
 
@@ -237,16 +237,16 @@ export function TodayWeeklyReview({
 
       {report.published_pieces.length > 0 && (
         <div className="mt-5">
-          <h3 className="text-[11px] font-bold uppercase tracking-[0.12em] text-muted-foreground">
+          <h3 className="type-micro uppercase text-muted-foreground">
             What went out
           </h3>
           <ul className="mt-2 divide-y divide-border rounded-lg border border-border bg-card">
             {report.published_pieces.map((piece, index) => (
               <li key={`${piece.plan_date}-${index}`} className="px-3 py-2.5">
-                <p className="text-[13px] font-semibold leading-snug text-foreground">
+                <p className="type-label-sm text-foreground">
                   {piece.headline}
                 </p>
-                <p className="mt-0.5 text-[11.5px] text-muted-foreground">{pieceLine(piece)}</p>
+                <p className="mt-0.5 type-micro text-muted-foreground">{pieceLine(piece)}</p>
                 {piece.published_url && (
                   <a
                     href={piece.published_url}
@@ -278,7 +278,7 @@ export function TodayWeeklyReview({
 
       {otherWeeks.length > 0 && (
         <div className="mt-5">
-          <h3 className="text-[11px] font-bold uppercase tracking-[0.12em] text-muted-foreground">
+          <h3 className="type-micro uppercase text-muted-foreground">
             Earlier weeks
           </h3>
           <ul className="mt-2 flex flex-wrap gap-2">
@@ -286,7 +286,7 @@ export function TodayWeeklyReview({
               <li key={value}>
                 <Link
                   href={todayReviewHref(workspaceId, value)}
-                  className="inline-flex min-h-[36px] items-center rounded-lg border border-border bg-card px-3 text-[12.5px] font-semibold"
+                  className="inline-flex min-h-[36px] items-center rounded-lg border border-border bg-card px-3 type-caption"
                 >
                   {weekHeading(value, null)}
                 </Link>
@@ -297,7 +297,7 @@ export function TodayWeeklyReview({
       )}
 
       {error && (
-        <p role="alert" className="mt-3 text-[12.5px] leading-relaxed text-destructive">
+        <p role="alert" className="mt-3 type-body-xs text-destructive">
           {error}
         </p>
       )}
@@ -309,11 +309,11 @@ export function TodayWeeklyReview({
 function Section({ heading, children }: { heading?: string; children: React.ReactNode }) {
   return (
     <section className="mt-8" aria-label="Weekly review">
-      <h2 className="text-[11px] font-bold uppercase tracking-[0.12em] text-muted-foreground">
+      <h2 className="type-micro uppercase text-muted-foreground">
         Weekly review
       </h2>
       {heading && (
-        <p className="mt-0.5 mb-2 text-[18px] font-bold leading-snug text-foreground">
+        <p className="mt-0.5 mb-2 type-title-lg text-foreground">
           {heading}
         </p>
       )}
@@ -326,10 +326,10 @@ function Section({ heading, children }: { heading?: string; children: React.Reac
 function Prose({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <div className="mt-5">
-      <h3 className="text-[11px] font-bold uppercase tracking-[0.12em] text-muted-foreground">
+      <h3 className="type-micro uppercase text-muted-foreground">
         {title}
       </h3>
-      <div className="mt-1.5 space-y-1.5 text-[13px] leading-relaxed text-foreground">{children}</div>
+      <div className="mt-1.5 space-y-1.5 type-body-xs text-foreground">{children}</div>
     </div>
   )
 }

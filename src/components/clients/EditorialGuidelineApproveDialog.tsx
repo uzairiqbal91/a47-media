@@ -148,7 +148,7 @@ export function EditorialGuidelineApproveDialog({
       <DialogContent className="theme-creator theme-a47">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <CheckCircle2 className="w-5 h-5 text-emerald-600" />
+            <CheckCircle2 className="w-5 h-5 text-success" />
             Approve version {currentVersionNumber}?
           </DialogTitle>
           <DialogDescription className="pt-2 space-y-3 text-left">
@@ -164,7 +164,7 @@ export function EditorialGuidelineApproveDialog({
             <span className="block space-y-1.5 rounded-md border border-border bg-muted/40 p-3">
               <span className="flex items-center gap-2 text-sm">
                 <CheckCircle2
-                  className="h-3.5 w-3.5 shrink-0 text-emerald-600"
+                  className="h-3.5 w-3.5 shrink-0 text-success"
                   aria-hidden="true"
                 />
                 {/* The qualifier used to read "counted across the full document, not just the
@@ -180,7 +180,7 @@ export function EditorialGuidelineApproveDialog({
               </span>
               <span className="flex items-center gap-2 text-sm">
                 <HelpCircle
-                  className="h-3.5 w-3.5 shrink-0 text-amber-600"
+                  className="h-3.5 w-3.5 shrink-0 text-warning"
                   aria-hidden="true"
                 />
                 <span className="text-foreground">
@@ -201,12 +201,12 @@ export function EditorialGuidelineApproveDialog({
             </span>
 
             {nothingConfirmed && (
-              <span className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2">
+              <span className="flex items-start gap-2 rounded-md border border-warning/30 bg-warning/[0.08] px-3 py-2">
                 <AlertTriangle
-                  className="mt-0.5 h-4 w-4 shrink-0 text-amber-600"
+                  className="mt-0.5 h-4 w-4 shrink-0 text-warning"
                   aria-hidden="true"
                 />
-                <span className="text-sm text-amber-800">
+                <span className="text-sm text-warning">
                   No field here has been confirmed by a human yet — this guideline is entirely
                   AI-written. Worth reading the amber fields before your name goes on it.
                 </span>

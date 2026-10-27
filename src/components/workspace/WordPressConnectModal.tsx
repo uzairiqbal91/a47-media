@@ -192,7 +192,7 @@ export function WordPressConnectModal({
           {testResult && (
             <div
               className={`flex items-start gap-2 text-xs rounded-md p-2 ${
-                testResult.ok ? 'bg-emerald-50 text-emerald-700' : 'bg-destructive/10 text-destructive'
+                testResult.ok ? 'bg-success/[0.08] text-success' : 'bg-destructive/10 text-destructive'
               }`}
             >
               {testResult.ok ? (

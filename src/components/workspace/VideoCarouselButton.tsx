@@ -75,12 +75,12 @@ export function VideoCarouselButton({ contentId, reviewStatus }: { contentId: st
           <fieldset className="max-h-56 space-y-1 overflow-y-auto">
             <legend className="sr-only">Choose the reel for slide 1</legend>
             {reels.map((reel) => (
-              <label key={reel.id} className="flex cursor-pointer items-center gap-2 rounded-lg border border-border p-2 text-[13px] has-[:checked]:border-foreground">
+              <label key={reel.id} className="flex cursor-pointer items-center gap-2 rounded-lg border border-border p-2 type-label-sm has-[:checked]:border-foreground">
                 <input type="radio" name={`video-carousel-${contentId}`} value={reel.id} checked={chosen === reel.id} onChange={() => setChosen(reel.id)} />
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 {reel.thumbnailUrl && <img src={reel.thumbnailUrl} alt="" className="h-12 w-7 shrink-0 rounded object-cover" />}
                 <span className="min-w-0 flex-1 truncate">{reel.headline}</span>
-                <span className="shrink-0 text-[11px] text-muted-foreground">{new Date(reel.createdAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}</span>
+                <span className="shrink-0 type-micro text-muted-foreground">{new Date(reel.createdAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}</span>
               </label>
             ))}
           </fieldset>

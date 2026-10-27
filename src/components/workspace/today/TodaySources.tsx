@@ -125,7 +125,7 @@ export function TodaySources({ sources, label, className, showAddress = false }:
     // layout classes to change two, which is the copy this component exists to remove.
     <p
       className={cn(
-        'mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-muted-foreground',
+        'mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 type-micro text-muted-foreground',
         className,
       )}
     >

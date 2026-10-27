@@ -69,7 +69,7 @@ export function AgentTaskInputCard({
 
   return (
     <div className="mx-4 mt-3 rounded-lg border border-border bg-background px-3 py-3">
-      <div className="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+      <div className="mb-2 type-micro uppercase text-muted-foreground">
         Reply to continue
       </div>
       <div className="flex items-end gap-2">
@@ -81,7 +81,7 @@ export function AgentTaskInputCard({
           expandLabel="Edit reply"
           wrapperClassName="flex-1 min-w-0"
           maxLength={10_000}
-          className="w-full rounded-lg border border-border px-3 py-2 text-[13px] outline-none transition-colors focus:border-primary focus:ring-2 focus:ring-primary/20 disabled:cursor-not-allowed disabled:bg-muted/40"
+          className="w-full rounded-lg border border-border px-3 py-2 type-label-sm outline-none transition-colors focus:border-primary focus:ring-2 focus:ring-primary/20 disabled:cursor-not-allowed disabled:bg-muted/40"
           placeholder="Reply to continue this task..."
           disabled={submitting}
         />

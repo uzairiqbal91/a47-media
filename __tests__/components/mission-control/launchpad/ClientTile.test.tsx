@@ -159,7 +159,7 @@ describe('<ClientTile />', () => {
     const classes = bar ? [...bar.children].map((c) => c.className).join(' ') : ''
     expect(classes).not.toContain('bg-primary')
     // …and it still distinguishes the four states, from the sanctioned status palette (§3.3).
-    expect(classes).toContain('bg-amber-500')
+    expect(classes).toContain('bg-warning')
     expect(classes).toContain('bg-editorial-teal')
     expect(classes).toContain('bg-editorial-ink')
   })

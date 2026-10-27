@@ -185,7 +185,7 @@ export function OnboardingInterviewGap({
       data-testid="interview-gap"
     >
       <p className="flex items-start gap-2.5 font-sans text-sm text-foreground">
-        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
+        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
         <span>
           {total === 1 ? (
             <>
@@ -208,7 +208,7 @@ export function OnboardingInterviewGap({
             return (
               <li key={key} className="flex items-center gap-2">
                 {done ? (
-                  <Check className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+                  <Check className="h-3.5 w-3.5 text-success" aria-hidden="true" />
                 ) : (
                   <span
                     className="h-3.5 w-3.5 rounded-full border border-border"
@@ -425,7 +425,7 @@ export function VoiceGuideRetry({
   return (
     <div className="border-t border-border pt-6" data-testid={testId}>
       <p className="flex items-start gap-2.5 font-sans text-sm text-foreground">
-        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
+        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
         <span>{lede}</span>
       </p>
       <button

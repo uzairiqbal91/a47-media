@@ -438,7 +438,7 @@ function StyleCard(props: {
   return (
     <div className={`relative flex flex-col rounded-lg border p-2.5 ${props.active ? 'border-primary ring-1 ring-primary' : 'border-border'}`}>
       {props.active && (
-        <span className="absolute left-3.5 top-3.5 rounded-full bg-primary px-2 py-0.5 font-sans text-[10px] font-semibold text-primary-foreground">{props.activeLabel ?? 'In use'}</span>
+        <span className="absolute left-3.5 top-3.5 rounded-full bg-primary px-2 py-0.5 font-sans type-micro text-primary-foreground">{props.activeLabel ?? 'In use'}</span>
       )}
       {props.preview
         // eslint-disable-next-line @next/next/no-img-element -- a data URL drawn by the server

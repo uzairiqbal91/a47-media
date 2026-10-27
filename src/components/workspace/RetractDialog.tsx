@@ -64,19 +64,19 @@ export function RetractDialog({ open, onOpenChange, onConfirm }: RetractDialogPr
       {refusal && (
         <p
           role="alert"
-          className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-[12.5px] leading-snug text-destructive"
+          className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 type-caption text-destructive"
         >
           {refusal}
         </p>
       )}
-      <p className="text-[13px] leading-relaxed text-muted-foreground">
+      <p className="type-body-xs text-muted-foreground">
         This records a compelled takedown. Posts published directly to LinkedIn or X can be
         deleted automatically. Instagram, TikTok, YouTube, Facebook, and anything posted through
         Post for Me or Postiz stay live until you remove them by hand. A Postiz delete only
         removes the calendar entry.
       </p>
       <div className="space-y-1.5">
-        <Label htmlFor="retract-reason" className="text-[13px] font-medium">
+        <Label htmlFor="retract-reason" className="type-label-sm">
           Why are you retracting this?
         </Label>
         <textarea
@@ -84,7 +84,7 @@ export function RetractDialog({ open, onOpenChange, onConfirm }: RetractDialogPr
           value={reason}
           onChange={(e) => setReason(e.target.value)}
           placeholder="Required — the audit trail keeps this reason."
-          className="h-24 w-full resize-none rounded-lg border border-border p-3 font-sans text-[13px] outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
+          className="h-24 w-full resize-none rounded-lg border border-border p-3 font-sans type-label-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
           autoFocus={!isPhone}
         />
       </div>
@@ -97,7 +97,7 @@ export function RetractDialog({ open, onOpenChange, onConfirm }: RetractDialogPr
         type="button"
         variant="outline"
         onClick={() => onOpenChange(false)}
-        className="min-h-[44px] text-[13px] lg:min-h-0"
+        className="min-h-[44px] type-label-sm lg:min-h-0"
       >
         Cancel
       </Button>
@@ -106,7 +106,7 @@ export function RetractDialog({ open, onOpenChange, onConfirm }: RetractDialogPr
         variant="destructive"
         disabled={!canSubmit}
         onClick={submit}
-        className="min-h-[44px] text-[13px] lg:min-h-0"
+        className="min-h-[44px] type-label-sm lg:min-h-0"
       >
         {submitting ? 'Retracting…' : 'Retract piece'}
       </Button>
@@ -132,7 +132,7 @@ export function RetractDialog({ open, onOpenChange, onConfirm }: RetractDialogPr
       <DialogContent className="theme-creator theme-a47 sm:max-w-[480px]">
         <DialogHeader>
           <DialogTitle className="text-lg">Retract this piece</DialogTitle>
-          <DialogDescription className="text-[13px]">
+          <DialogDescription className="type-label-sm">
             A reason is required. Some platforms must be taken down by hand.
           </DialogDescription>
         </DialogHeader>

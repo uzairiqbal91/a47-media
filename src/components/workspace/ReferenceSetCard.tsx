@@ -182,7 +182,7 @@ export function ReferenceSetCard(props: ReferenceSetCardProps) {
   )
 
   const meta = (
-    <span className={dialog ? 'font-sans text-sm text-muted-foreground' : 'whitespace-nowrap font-sans text-[11px] text-muted-foreground'}>
+    <span className={dialog ? 'font-sans text-sm text-muted-foreground' : 'whitespace-nowrap font-sans type-micro text-muted-foreground'}>
       {ORIGIN_LABEL[set.origin]} · {items.length} slide{items.length === 1 ? '' : 's'}
       {liveCount < items.length ? ` · ${items.length - liveCount} off` : ''}
     </span>
@@ -237,8 +237,8 @@ export function ReferenceSetCard(props: ReferenceSetCardProps) {
           ) : (
             <span className="flex items-center gap-1.5 font-sans text-xs">
               <span className="text-foreground">Delete the set?</span>
-              <Button type="button" variant="destructive" size="sm" disabled={busy} onClick={props.onDelete} className="h-6 px-2 text-[11px]">Delete</Button>
-              <Button type="button" variant="ghost" size="sm" onClick={() => setConfirmingDelete(false)} className="h-6 px-2 text-[11px]">Keep</Button>
+              <Button type="button" variant="destructive" size="sm" disabled={busy} onClick={props.onDelete} className="h-6 px-2 type-micro">Delete</Button>
+              <Button type="button" variant="ghost" size="sm" onClick={() => setConfirmingDelete(false)} className="h-6 px-2 type-micro">Keep</Button>
             </span>
           ))}
     </>
@@ -247,12 +247,12 @@ export function ReferenceSetCard(props: ReferenceSetCardProps) {
   const hints = (
     <>
       {canEdit && (
-      <p className={dialog ? 'font-sans text-xs text-muted-foreground' : 'font-sans text-[11px] text-muted-foreground'}>
+      <p className={dialog ? 'font-sans text-xs text-muted-foreground' : 'font-sans type-micro text-muted-foreground'}>
         Order is the slide order. Drag a slide, or use the arrows. {contentCount} middle slide{contentCount === 1 ? '' : 's'}
         {missing.length > 0 && (
           <>
             {' · '}
-            <span className="text-amber-700 dark:text-amber-400" role="note" data-testid={`missing-roles-${set.id}`}>
+            <span className="text-warning" role="note" data-testid={`missing-roles-${set.id}`}>
               No {missing.map((role) => (role === 'cover' ? 'Cover' : 'Ending')).join(' or ')} set, so a brand-safe fallback is used for {missing.length === 1 ? 'that slide' : 'those slides'}.
             </span>
           </>
@@ -260,12 +260,12 @@ export function ReferenceSetCard(props: ReferenceSetCardProps) {
       </p>
       )}
       {restored > 0 && (
-        <p className="font-sans text-[11px] text-muted-foreground" role="note">
+        <p className="font-sans type-micro text-muted-foreground" role="note">
           {restored} slide{restored === 1 ? '' : 's'} the grader had switched off {restored === 1 ? 'is' : 'are'} back on. Inside a set, only you switch a slide off.
         </p>
       )}
       {selected && props.note && (
-        <p role="note" className="font-sans text-[11px] text-amber-700 dark:text-amber-400">{props.note}</p>
+        <p role="note" className="font-sans type-micro text-warning">{props.note}</p>
       )}
 
     </>
@@ -274,7 +274,7 @@ export function ReferenceSetCard(props: ReferenceSetCardProps) {
   const slides = (
     <>
       {items.length === 0 ? (
-        <p className="font-sans text-[11px] text-muted-foreground">No slides yet.</p>
+        <p className="font-sans type-micro text-muted-foreground">No slides yet.</p>
       ) : (
         <ol className="grid grid-cols-3 gap-2 sm:grid-cols-4 md:grid-cols-6" aria-label={`Slides of ${set.name}`}>
           {items.map((item, index) => {
@@ -303,9 +303,9 @@ export function ReferenceSetCard(props: ReferenceSetCardProps) {
                     // eslint-disable-next-line @next/next/no-img-element
                     <img src={tile.url} alt={`Slide ${index + 1}`} loading="lazy" className="h-full w-full object-cover" />
                   ) : (
-                    <div className="grid h-full w-full place-items-center font-sans text-[10px] text-muted-foreground">Missing</div>
+                    <div className="grid h-full w-full place-items-center font-sans type-micro text-muted-foreground">Missing</div>
                   )}
-                  <span className="absolute left-1 top-1 rounded bg-black/60 px-1 py-0.5 font-sans text-[9px] font-medium text-white">
+                  <span className="absolute left-1 top-1 rounded bg-black/60 px-1 py-0.5 font-sans type-micro text-white">
                     {index + 1}{item.role === 'cover' ? ' · Cover' : item.role === 'closing' ? ' · Ending' : ''}
                   </span>
                   {canEdit && (
@@ -314,7 +314,7 @@ export function ReferenceSetCard(props: ReferenceSetCardProps) {
                   </span>
                   )}
                   {(off || pictureOff) && (
-                    <span className="absolute bottom-1 left-1 rounded bg-black/70 px-1 py-0.5 font-sans text-[9px] font-medium text-white">
+                    <span className="absolute bottom-1 left-1 rounded bg-black/70 px-1 py-0.5 font-sans type-micro text-white">
                       {pictureOff ? 'AI ref off' : 'Off'}
                     </span>
                   )}
@@ -351,7 +351,7 @@ export function ReferenceSetCard(props: ReferenceSetCardProps) {
                       const value = event.target.value
                       props.onSetRole(item.assetId, value === 'cover' || value === 'closing' ? value : null)
                     }}
-                    className="h-6 w-full rounded-md border border-input bg-background px-1 font-sans text-[10px] text-foreground disabled:cursor-not-allowed disabled:opacity-50"
+                    className="h-6 w-full rounded-md border border-input bg-background px-1 font-sans type-micro text-foreground disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <option value="">Middle</option>
                     <option value="cover">Cover</option>
@@ -359,7 +359,7 @@ export function ReferenceSetCard(props: ReferenceSetCardProps) {
                   </select>
                 ) : (
                   // ENG-705 — a switched-off slide cannot be the Cover or Ending; the control hides and the hint says why.
-                  <p className="text-center font-sans text-[9px] leading-tight text-muted-foreground" data-testid={`set-role-off-${set.id}-${item.assetId}`}>
+                  <p className="text-center font-sans type-micro text-muted-foreground" data-testid={`set-role-off-${set.id}-${item.assetId}`}>
                     {pictureOff ? 'Picture off for AI' : 'Off. Switch on to give it a role'}
                   </p>
                 ))}
@@ -369,7 +369,7 @@ export function ReferenceSetCard(props: ReferenceSetCardProps) {
                     value=""
                     disabled={busy}
                     onChange={(event) => { if (event.target.value) props.onMoveItem(item.assetId, event.target.value) }}
-                    className="h-6 w-full rounded-md border border-input bg-background px-1 font-sans text-[10px] text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50"
+                    className="h-6 w-full rounded-md border border-input bg-background px-1 font-sans type-micro text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <option value="">Move to…</option>
                     {otherSets.map((other) => (
@@ -386,7 +386,7 @@ export function ReferenceSetCard(props: ReferenceSetCardProps) {
   )
 
   const saving = busy && (
-    <p className="flex items-center gap-1 font-sans text-[11px] text-muted-foreground" role="status">
+    <p className="flex items-center gap-1 font-sans type-micro text-muted-foreground" role="status">
       <Loader2 className="h-3 w-3 animate-spin" /> Saving…
     </p>
   )

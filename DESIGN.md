@@ -97,6 +97,7 @@ Use a class, not a size. The classes work anywhere on the page.
 | `type-body-lg` | Inter 400 · 17/26 | Lead paragraph |
 | `type-body-md` | Inter 400 · 15/22 | Body |
 | `type-body-sm` | Inter 400 · 14/20 | Dense body, table cells |
+| `type-body-xs` | Inter 400 · 12/18 | Small paragraphs: multi-line text at 11–13 px (chat bubbles, Today reasons, brand notes). Fish, 26 Oct |
 | `type-label-md` | Inter 500 · 14/20 | Button and field labels |
 | `type-label-sm` | Inter 500 · 13/16 | Small labels |
 | `type-nav-md` | Inter 500 · 16/20 | Navigation |

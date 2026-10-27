@@ -73,13 +73,13 @@ function SpendBody({ report }: { report: SpendReport }) {
               className={
                 alert.level === 'critical'
                   ? 'flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm text-foreground'
-                  : 'flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-foreground'
+                  : 'flex items-start gap-2 rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm text-foreground'
               }
             >
               {alert.level === 'critical' ? (
                 <CircleAlert className="h-4 w-4 mt-0.5 shrink-0 text-destructive" aria-hidden="true" />
               ) : (
-                <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0 text-amber-600" aria-hidden="true" />
+                <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0 text-warning" aria-hidden="true" />
               )}
               <span>
                 <strong>{alert.level === 'critical' ? 'Alert' : 'Warning'}:</strong> {alert.message}

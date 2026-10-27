@@ -148,14 +148,14 @@ export function RailList({
 }) {
   return (
     <nav aria-label={heading} className="space-y-1">
-      <p className="px-3 pb-1 font-sans text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+      <p className="px-3 pb-1 font-sans type-micro uppercase text-muted-foreground">
         {heading}
       </p>
       {items.map((item) => (
         <a
           key={item.href}
           href={item.href}
-          className="block rounded-md px-3 py-1.5 font-sans text-[13px] text-foreground/80 hover:bg-accent hover:text-foreground"
+          className="block rounded-md px-3 py-1.5 font-sans type-label-sm text-foreground/80 hover:bg-accent hover:text-foreground"
         >
           {item.label}
         </a>
@@ -187,7 +187,7 @@ function RulesScreen({
           />
           <RulesReviewNotice state={data.rulesReview} className="text-xs" />
           {data.live && data.masterLens && !data.masterLens.isDefinitive && (
-            <p className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 font-sans text-xs text-amber-900">
+            <p className="rounded-md border border-warning/30 bg-warning/[0.08] px-3 py-2 font-sans text-xs text-warning">
               A voice draft is waiting for its review. These rules stay as they are, and limits
               agreed now go live with the draft.
             </p>
@@ -234,7 +234,7 @@ function RulesScreen({
       <details id="brand-claims" className="group scroll-mt-24 rounded-lg border border-border bg-card">
         <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 [&::-webkit-details-marker]:hidden">
           <span className="flex flex-col">
-            <span className="font-sans text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">Advanced</span>
+            <span className="font-sans type-micro uppercase text-muted-foreground">Advanced</span>
             <span className="text-lg font-semibold text-foreground">What we can say about ourselves</span>
           </span>
           <span className="font-sans text-xs text-muted-foreground">For regulated clients · <span className="font-semibold text-primary group-open:hidden">Open</span><span className="hidden font-semibold text-primary group-open:inline">Close</span></span>

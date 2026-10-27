@@ -178,6 +178,7 @@
 .type-body-lg, :is(.theme-product, .theme-site, .theme-creator) .type-body-lg { font-family: var(--font-inter), system-ui, sans-serif; font-weight: 400; font-size: 1.0625rem; line-height: 1.625rem; letter-spacing: 0; }
 .type-body-md, :is(.theme-product, .theme-site, .theme-creator) .type-body-md { font-family: var(--font-inter), system-ui, sans-serif; font-weight: 400; font-size: 0.9375rem; line-height: 1.375rem; letter-spacing: 0; }
 .type-body-sm, :is(.theme-product, .theme-site, .theme-creator) .type-body-sm { font-family: var(--font-inter), system-ui, sans-serif; font-weight: 400; font-size: 0.875rem; line-height: 1.25rem; letter-spacing: 0; }
+.type-body-xs, :is(.theme-product, .theme-site, .theme-creator) .type-body-xs { font-family: var(--font-inter), system-ui, sans-serif; font-weight: 400; font-size: 0.75rem; line-height: 1.125rem; letter-spacing: 0; }
 .type-label-md, :is(.theme-product, .theme-site, .theme-creator) .type-label-md { font-family: var(--font-inter), system-ui, sans-serif; font-weight: 500; font-size: 0.875rem; line-height: 1.25rem; letter-spacing: 0; }
 .type-label-sm, :is(.theme-product, .theme-site, .theme-creator) .type-label-sm { font-family: var(--font-inter), system-ui, sans-serif; font-weight: 500; font-size: 0.8125rem; line-height: 1rem; letter-spacing: 0; }
 .type-nav-md, :is(.theme-product, .theme-site, .theme-creator) .type-nav-md { font-family: var(--font-inter), system-ui, sans-serif; font-weight: 500; font-size: 1rem; line-height: 1.25rem; letter-spacing: -0.002em; }

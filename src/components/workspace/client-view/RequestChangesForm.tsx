@@ -97,7 +97,7 @@ export function RequestChangesForm({
         <h2 id={titleId} className="text-xl font-semibold text-foreground">
           What should change?
         </h2>
-        <p className="mt-1.5 text-[0.9375rem] text-muted-foreground">
+        <p className="mt-1.5 type-body-md text-muted-foreground">
           Your editor-in-chief reads this word for word and sends you a new version.
         </p>
 
@@ -111,7 +111,7 @@ export function RequestChangesForm({
                 aria-pressed={pressed}
                 onClick={() => pickReason(reason.id)}
                 className={cn(
-                  'inline-flex min-h-11 items-center rounded-pill border px-4 text-[0.9375rem] font-medium transition-colors',
+                  'inline-flex min-h-11 items-center rounded-pill border px-4 type-body-md transition-colors',
                   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2',
                   pressed
                     ? 'border-primary bg-primary/[0.08] text-primary'
@@ -141,7 +141,7 @@ export function RequestChangesForm({
             if (showRequired) setShowRequired(false)
           }}
           className={cn(
-            'mt-2 rounded-control bg-card text-[0.9375rem] placeholder:text-placeholder',
+            'mt-2 rounded-control bg-card type-body-md placeholder:text-placeholder',
             errorText && 'border-destructive ring-1 ring-destructive',
           )}
         />
@@ -153,7 +153,7 @@ export function RequestChangesForm({
         ) : null}
 
         <div className="mt-4 flex items-center gap-3">
-          <Button type="button" onClick={send} disabled={submitting} className="h-11 flex-1 rounded-control text-[0.9375rem]">
+          <Button type="button" onClick={send} disabled={submitting} className="h-11 flex-1 rounded-control type-body-md">
             {submitting ? <Loader2 className="animate-spin" aria-hidden /> : null}
             Send to your editor-in-chief
           </Button>
@@ -162,7 +162,7 @@ export function RequestChangesForm({
             variant="ghost"
             onClick={onCancel}
             disabled={submitting}
-            className="h-11 rounded-control text-[0.9375rem]"
+            className="h-11 rounded-control type-body-md"
           >
             Cancel
           </Button>

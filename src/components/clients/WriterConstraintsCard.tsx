@@ -523,7 +523,7 @@ export function WriterConstraintsCard({
   if (!state.ok) {
     return (
       <CardShell>
-        <p className="font-sans text-sm text-amber-700">
+        <p className="font-sans text-sm text-warning">
           Could not check which writing constraints are confirmed. Reload to try again — confirming
           now could overwrite values that are already set.
         </p>
@@ -1102,8 +1102,8 @@ export function WriterConstraintsCard({
             written by any unrelated confirm, as a band nobody chose.
           */}
           {bandSuggestion ? (
-            <div className="rounded-md border border-dashed border-amber-400 bg-amber-50/60 p-3">
-              <p className="font-sans text-xs text-amber-900">
+            <div className="rounded-md border border-dashed border-warning/30 bg-warning/[0.08] p-3">
+              <p className="font-sans text-xs text-warning">
                 No word band is set for this client. Suggested from the target:{' '}
                 <strong>
                   {bandSuggestion.min}–{bandSuggestion.max} words
@@ -1121,7 +1121,7 @@ export function WriterConstraintsCard({
                   }))
                 }}
                 disabled={isSubmitting}
-                className="mt-1.5 font-sans text-xs font-semibold text-amber-900 underline underline-offset-2"
+                className="mt-1.5 font-sans text-xs font-semibold text-warning underline underline-offset-2"
               >
                 Use this band
               </button>
@@ -1130,7 +1130,7 @@ export function WriterConstraintsCard({
 
           {/* R10 — the two numbers contradicting each other. Never blocks the save. */}
           {targetBandConflict ? (
-            <p className="font-sans text-xs text-amber-700">{targetBandConflict}</p>
+            <p className="font-sans text-xs text-warning">{targetBandConflict}</p>
           ) : null}
 
           {/*
@@ -1140,20 +1140,20 @@ export function WriterConstraintsCard({
             weeks, which is why a warning nobody reads was rejected as the fix.
           */}
           {statedDisagreements.length > 0 ? (
-            <div className="rounded-md border border-amber-300 bg-amber-50 p-3">
-              <p className="font-sans text-xs font-semibold text-amber-900">
+            <div className="rounded-md border border-warning/30 bg-warning/[0.08] p-3">
+              <p className="font-sans text-xs font-semibold text-warning">
                 This client&rsquo;s §15 states different numbers
               </p>
               <ul className="mt-1.5 space-y-1.5">
                 {statedDisagreements.map((d) => (
-                  <li key={d.field} className="font-sans text-xs text-amber-900">
+                  <li key={d.field} className="font-sans text-xs text-warning">
                     <span className="font-semibold">{d.label}:</span> their guideline says{' '}
                     {d.stated}, this card has {d.confirmed}.
-                    <span className="mt-0.5 block italic text-amber-800">&ldquo;{d.line}&rdquo;</span>
+                    <span className="mt-0.5 block italic text-warning">&ldquo;{d.line}&rdquo;</span>
                   </li>
                 ))}
               </ul>
-              <p className="mt-1.5 font-sans text-xs text-amber-800">
+              <p className="mt-1.5 font-sans text-xs text-warning">
                 Nothing is changed for you. Set the value you want and confirm.
               </p>
             </div>
@@ -1181,7 +1181,7 @@ export function WriterConstraintsCard({
           </div>
 
           {formError ? (
-            <p className="font-sans text-sm text-amber-700">{formError}</p>
+            <p className="font-sans text-sm text-warning">{formError}</p>
           ) : null}
 
           {/*
@@ -1223,7 +1223,7 @@ export function WriterConstraintsCard({
             and NOT armed — that was Daman's exact state.
           */}
           {armingWouldStart ? (
-            <label className="flex cursor-pointer items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-3">
+            <label className="flex cursor-pointer items-start gap-2 rounded-md border border-warning/30 bg-warning/[0.08] p-3">
               <input
                 type="checkbox"
                 checked={armingAcknowledged}
@@ -1231,7 +1231,7 @@ export function WriterConstraintsCard({
                 disabled={isSubmitting}
                 className="mt-0.5 h-4 w-4 shrink-0"
               />
-              <span className="font-sans text-xs text-amber-900">
+              <span className="font-sans text-xs text-warning">
                 I understand these rules will start being checked on every article for this client.
                 This client is not being checked today.
               </span>
@@ -1251,7 +1251,7 @@ export function WriterConstraintsCard({
             not ask again, on the same reasoning as the structure tick.
           */}
           {bandArmingWouldStart ? (
-            <label className="flex cursor-pointer items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-3">
+            <label className="flex cursor-pointer items-start gap-2 rounded-md border border-warning/30 bg-warning/[0.08] p-3">
               <input
                 type="checkbox"
                 checked={bandArmingAcknowledged}
@@ -1259,7 +1259,7 @@ export function WriterConstraintsCard({
                 disabled={isSubmitting}
                 className="mt-0.5 h-4 w-4 shrink-0"
               />
-              <span className="font-sans text-xs text-amber-900">
+              <span className="font-sans text-xs text-warning">
                 I understand I am setting this client&rsquo;s first word band. {BAND_ARMING_CONSEQUENCE}
               </span>
             </label>

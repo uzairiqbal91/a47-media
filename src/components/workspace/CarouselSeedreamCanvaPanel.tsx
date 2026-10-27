@@ -72,12 +72,12 @@ const STATUS_META: Record<SlideStatus | 'idle', { label: string; badge: string; 
   layering: { label: 'Layering', badge: 'bg-sky-100 text-sky-800', card: 'border-sky-200', bar: 'bg-sky-400 animate-pulse', icon: spinner },
   scanning: { label: 'Scanning', badge: 'bg-sky-100 text-sky-800', card: 'border-sky-200', bar: 'bg-sky-400 animate-pulse', icon: spinner },
   fixing: { label: 'Fixing', badge: 'bg-sky-100 text-sky-800', card: 'border-sky-200', bar: 'bg-sky-400 animate-pulse', icon: spinner },
-  flagged: { label: 'Copyright risk', badge: 'bg-amber-100 text-amber-900', card: 'border-amber-300', bar: 'bg-amber-400', icon: warning },
-  blocked: { label: 'Blocked', badge: 'bg-amber-100 text-amber-900', card: 'border-amber-300', bar: 'bg-amber-400', icon: warning },
+  flagged: { label: 'Copyright risk', badge: 'bg-warning/[0.08] text-warning', card: 'border-warning/30', bar: 'bg-warning', icon: warning },
+  blocked: { label: 'Blocked', badge: 'bg-warning/[0.08] text-warning', card: 'border-warning/30', bar: 'bg-warning', icon: warning },
   fix_review: { label: 'Review fix', badge: 'bg-violet-100 text-violet-900', card: 'border-violet-300', bar: 'bg-violet-400', icon: <Wand2 aria-hidden className="h-3 w-3" /> },
-  provider_unknown: { label: 'Outcome unknown', badge: 'bg-amber-100 text-amber-900', card: 'border-amber-300', bar: 'bg-amber-400', icon: warning },
-  failed: { label: 'Needs a choice', badge: 'bg-red-100 text-destructive', card: 'border-destructive/30', bar: 'bg-red-400', icon: warning },
-  ready: { label: 'Ready', badge: 'bg-emerald-100 text-emerald-800', card: 'border-emerald-300', bar: 'bg-emerald-500', icon: <CheckCircle2 aria-hidden className="h-3 w-3" /> },
+  provider_unknown: { label: 'Outcome unknown', badge: 'bg-warning/[0.08] text-warning', card: 'border-warning/30', bar: 'bg-warning', icon: warning },
+  failed: { label: 'Needs a choice', badge: 'bg-destructive/[0.08] text-destructive', card: 'border-destructive/30', bar: 'bg-destructive', icon: warning },
+  ready: { label: 'Ready', badge: 'bg-success/[0.08] text-success', card: 'border-success/30', bar: 'bg-success', icon: <CheckCircle2 aria-hidden className="h-3 w-3" /> },
 }
 
 const SCAN_EXPLAINED = 'Skips Seedream and rebuilds this slide with the GPT Image 2.5 Flare 5-step scan instead (a few minutes).'
@@ -87,7 +87,7 @@ function explained(control: ReactNode, description: string) {
   return (
     <div className="space-y-0.5">
       {control}
-      <p className="px-0.5 text-[10px] leading-snug text-muted-foreground">{description}</p>
+      <p className="px-0.5 type-micro text-muted-foreground">{description}</p>
     </div>
   )
 }
@@ -225,8 +225,8 @@ export function CarouselSeedreamCanvaPanel({
       <div className="rounded-xl border border-border/60 bg-background p-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0">
-            <p className="text-[13px] font-semibold">Prepare for Canva</p>
-            <p className="text-[11px] text-muted-foreground">
+            <p className="type-label-sm">Prepare for Canva</p>
+            <p className="type-micro text-muted-foreground">
               {loaded ? summary : 'Loading slide status…'}
             </p>
           </div>
@@ -271,21 +271,21 @@ export function CarouselSeedreamCanvaPanel({
           ))}
         </div>
         <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-          <p className="text-[10px] text-muted-foreground">
+          <p className="type-micro text-muted-foreground">
             PowerPoint file (.pptx) · import into Canva{gpt ? '' : ` · ${COST_NOTE}`}
           </p>
           {/* ENG-1142 (b): preparing every startable slide holds up to this much of the week. Prepare
               never starts a Seedream edit itself — Auto-fix and Start again are separate operator
               actions — so their charge is previewed on its own line. */}
           {!gpt && startablePositions.length > 0 && (
-            <UsageCostHint cents={SEEDREAM_LAYER_RESERVE_CENTS * startablePositions.length} upTo className="text-[10px]" />
+            <UsageCostHint cents={SEEDREAM_LAYER_RESERVE_CENTS * startablePositions.length} upTo className="type-micro" />
           )}
           {!gpt && fixPreview && (
-            <p data-testid="usage-cost-hint" className="text-[10px] text-muted-foreground">
+            <p data-testid="usage-cost-hint" className="type-micro text-muted-foreground">
               Each automatic fix or redraw: {fixPreview}
             </p>
           )}
-          <div role="radiogroup" aria-label="Slide layout" className="flex overflow-hidden rounded-md border border-border text-[11px]">
+          <div role="radiogroup" aria-label="Slide layout" className="flex overflow-hidden rounded-md border border-border type-micro">
             {([
               ['grid', 'Grid', <LayoutGrid key="grid" aria-hidden className="h-3 w-3" />],
               ['single', 'One by one', <Square key="single" aria-hidden className="h-3 w-3" />],
@@ -325,7 +325,7 @@ export function CarouselSeedreamCanvaPanel({
               key={action}
               size="sm"
               variant={variant}
-              className={cn('h-8 w-full justify-start px-2.5 text-[11px]', variant === 'outline' && 'bg-background')}
+              className={cn('h-8 w-full justify-start px-2.5 type-micro', variant === 'outline' && 'bg-background')}
               disabled={disabled}
               onClick={() => run(action, [position])}
             >
@@ -338,7 +338,7 @@ export function CarouselSeedreamCanvaPanel({
               key="edit"
               size="sm"
               variant="outline"
-              className="h-8 w-full justify-start bg-background px-2.5 text-[11px]"
+              className="h-8 w-full justify-start bg-background px-2.5 type-micro"
               onClick={() => onEditSlide(position, url)}
             >
               <Pencil className="mr-1.5 h-3 w-3" />
@@ -373,14 +373,14 @@ export function CarouselSeedreamCanvaPanel({
                       <figure className="relative">
                         {/* eslint-disable-next-line @next/next/no-img-element */}
                         <img src={pendingFix.beforeImageUrl} alt={`Slide ${position} before`} className="h-auto w-full rounded-md" />
-                        <figcaption className="absolute bottom-1 left-1 rounded bg-black/60 px-1.5 py-0.5 text-[10px] text-white">Before</figcaption>
+                        <figcaption className="absolute bottom-1 left-1 rounded bg-black/60 px-1.5 py-0.5 type-micro text-white">Before</figcaption>
                       </figure>
                       <figure className="relative">
                         <a href={pendingFix.imageUrl} target="_blank" rel="noreferrer">
                           {/* eslint-disable-next-line @next/next/no-img-element */}
                           <img src={pendingFix.imageUrl} alt={`Slide ${position} after`} className="h-auto w-full rounded-md" />
                         </a>
-                        <figcaption className="absolute bottom-1 left-1 rounded bg-black/60 px-1.5 py-0.5 text-[10px] text-white">After · click to enlarge</figcaption>
+                        <figcaption className="absolute bottom-1 left-1 rounded bg-black/60 px-1.5 py-0.5 type-micro text-white">After · click to enlarge</figcaption>
                       </figure>
                     </div>
                   ) : (
@@ -394,16 +394,16 @@ export function CarouselSeedreamCanvaPanel({
                       )}
                     </>
                   )}
-                  <span className="absolute left-2 top-2 rounded-md bg-black/65 px-1.5 py-0.5 text-[10px] font-medium text-white">
+                  <span className="absolute left-2 top-2 rounded-md bg-black/65 px-1.5 py-0.5 type-micro text-white">
                     Slide {position}
                   </span>
-                  <span className={cn('absolute right-2 top-2 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium', meta.badge)}>
+                  <span className={cn('absolute right-2 top-2 inline-flex items-center gap-1 rounded-full px-2 py-0.5 type-micro', meta.badge)}>
                     {meta.icon}
                     {meta.label}
                   </span>
                 </div>
 
-                <div className={cn('flex flex-1 flex-col gap-2 p-2.5 text-[11px] leading-snug', reviewing && !single && 'sm:w-1/2', single && 'p-3 text-xs')}>
+                <div className={cn('flex flex-1 flex-col gap-2 p-2.5 type-micro', reviewing && !single && 'sm:w-1/2', single && 'p-3 text-xs')}>
                   {status === 'idle' && (
                     <>
                       <p className="text-muted-foreground">Not prepared yet.</p>
@@ -417,7 +417,7 @@ export function CarouselSeedreamCanvaPanel({
 
                   {active && slide?.overdue && (
                     <>
-                      <p className="text-amber-800">
+                      <p className="text-warning">
                         This is taking much longer than usual, so it has probably stopped (for example if the app restarted).
                       </p>
                       {explained(
@@ -444,7 +444,7 @@ export function CarouselSeedreamCanvaPanel({
 
                   {status === 'flagged' && (
                     <>
-                      <p className="text-amber-800">
+                      <p className="text-warning">
                         Possible copyright issue: <span className="font-medium">{labels(slide?.copyrightFlags)}</span>.
                         Seedream may refuse this slide. Nothing changes until you approve.
                       </p>
@@ -457,7 +457,7 @@ export function CarouselSeedreamCanvaPanel({
 
                   {status === 'blocked' && (
                     <>
-                      <p className="text-amber-800">{slide?.error || BLOCKED_MESSAGE}</p>
+                      <p className="text-warning">{slide?.error || BLOCKED_MESSAGE}</p>
                       <div className="grid gap-1.5">{copyrightChoices}</div>
                     </>
                   )}
@@ -499,7 +499,7 @@ export function CarouselSeedreamCanvaPanel({
 
                   {status === 'provider_unknown' && (
                     <>
-                      <p className="text-amber-800">{slide?.error}</p>
+                      <p className="text-warning">{slide?.error}</p>
                       <div className="grid gap-1.5">
                         {explained(button('scan', 'Export with GPT Image 2.5 Flare', <ScanText className="mr-1.5 h-3 w-3" />), SCAN_EXPLAINED)}
                       </div>
@@ -532,11 +532,11 @@ export function CarouselSeedreamCanvaPanel({
                         {slide?.method === 'gpt_image_2' ? ' · GPT Image 2.5 Flare scan' : ' · Seedream'}
                         {slide?.approvedFix ? (slide.approvedFix.reason === 'unprocessable' ? ' · redrawn by Seedream' : ' · copyright fix applied') : ''}
                       </p>
-                      {keptAsImage && <p className="text-amber-700">{keptAsImage}</p>}
+                      {keptAsImage && <p className="text-warning">{keptAsImage}</p>}
                       <div className="grid gap-1.5">
                         <Button
                           size="sm"
-                          className="h-8 w-full justify-start px-2.5 text-[11px]"
+                          className="h-8 w-full justify-start px-2.5 type-micro"
                           disabled={downloading !== null}
                           onClick={() => download([position])}
                         >

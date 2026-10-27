@@ -233,7 +233,7 @@ export function WorkspaceConnectors() {
 
           {wpConnected ? (
             <div className="flex items-center gap-2 shrink-0">
-              <Badge variant="outline" className="border-emerald-200 text-emerald-700 font-semibold">
+              <Badge variant="outline" className="border-success/30 text-success font-semibold">
                 Connected
               </Badge>
               <Button
@@ -324,7 +324,7 @@ export function WorkspaceConnectors() {
                 <div className="flex items-center gap-2 shrink-0">
                   <Badge
                     variant="outline"
-                    className="border-emerald-200 text-emerald-700 font-semibold"
+                    className="border-success/30 text-success font-semibold"
                   >
                     Connected
                   </Badge>

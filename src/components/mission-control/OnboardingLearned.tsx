@@ -236,7 +236,7 @@ export function OnboardingLearned({
                     step.state === 'working'
                       ? 'animate-spin text-muted-foreground'
                       : step.state === 'done'
-                        ? 'text-emerald-700'
+                        ? 'text-success'
                         : step.state === 'failed'
                           ? 'text-primary'
                           : 'text-muted-foreground'

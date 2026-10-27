@@ -196,7 +196,7 @@ export function PhoneDecisionBar({
                 type="button"
                 onClick={() => onRequestReject?.(detail.id)}
                 disabled={approving}
-                className="flex min-h-[44px] flex-1 items-center justify-center rounded-lg border border-border bg-card text-[13px] font-semibold text-foreground disabled:opacity-50"
+                className="flex min-h-[44px] flex-1 items-center justify-center rounded-lg border border-border bg-card type-label-sm text-foreground disabled:opacity-50"
               >
                 Reject
               </button>
@@ -207,7 +207,7 @@ export function PhoneDecisionBar({
                 onClick={approve}
                 disabled={approving || Boolean(approveBlockedReason)}
                 aria-describedby={approveBlockedReason ? 'approve-blocked-reason' : undefined}
-                className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-lg bg-primary text-[13px] font-semibold text-primary-foreground disabled:opacity-50"
+                className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-lg bg-primary type-label-sm text-primary-foreground disabled:opacity-50"
               >
                 {approving && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
                 Approve
@@ -217,7 +217,7 @@ export function PhoneDecisionBar({
           {approveBlockedReason && (
             // Tied to the control with `aria-describedby`, not merely placed near it: a screen
             // reader landing on a disabled button otherwise hears only "Approve, dimmed".
-            <p id="approve-blocked-reason" className="mt-1.5 text-center text-[11.5px] text-muted-foreground">
+            <p id="approve-blocked-reason" className="mt-1.5 text-center type-micro text-muted-foreground">
               {approveBlockedReason}
             </p>
           )}

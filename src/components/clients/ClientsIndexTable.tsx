@@ -245,11 +245,11 @@ function ClientRow({ client }: { client: ClientListItem }) {
 const LENS_STATUS_CONFIG: Record<LensStatus, { label: string; className: string }> = {
   definitive: {
     label: 'Definitive',
-    className: 'bg-emerald-500/20 text-emerald-700 border-emerald-500/30',
+    className: 'bg-success/20 text-success border-success/30',
   },
   draft: {
     label: 'Draft',
-    className: 'bg-amber-500/20 text-amber-700 border-amber-500/30',
+    className: 'bg-warning/20 text-warning border-warning/30',
   },
   none: {
     label: 'No lens',
@@ -309,7 +309,7 @@ export function RefreshDueCell({ dueDate }: { dueDate: string | null }) {
       {isOverdue && (
         <Badge
           data-testid="refresh-overdue"
-          className="bg-red-500/20 text-red-700 border-red-500/30 font-semibold gap-1"
+          className="bg-destructive/20 text-destructive border-destructive/30 font-semibold gap-1"
         >
           <AlertTriangle className="w-3 h-3" />
           Overdue
@@ -318,7 +318,7 @@ export function RefreshDueCell({ dueDate }: { dueDate: string | null }) {
       {!isOverdue && isDueSoon && (
         <Badge
           data-testid="refresh-due-soon"
-          className="bg-amber-500/20 text-amber-700 border-amber-500/30 font-semibold gap-1"
+          className="bg-warning/20 text-warning border-warning/30 font-semibold gap-1"
         >
           <Clock className="w-3 h-3" />
           Due Soon

@@ -14,7 +14,7 @@ export const dynamic = 'force-dynamic'
 
 const LEVEL_CLASS: Record<ReturnType<typeof usageLevel>, string> = {
   ok: 'bg-primary',
-  warn: 'bg-amber-500',
+  warn: 'bg-warning',
   full: 'bg-destructive',
   unknown: 'bg-muted-foreground/40',
 }

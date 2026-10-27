@@ -238,18 +238,18 @@ export function TodayVideoReview({
                   }
                 }}
               />
-            : <span className="absolute inset-0 flex items-center justify-center text-[11px] text-muted-foreground">No preview</span>}
+            : <span className="absolute inset-0 flex items-center justify-center type-micro text-muted-foreground">No preview</span>}
           {clip.seconds != null && (
-            <span className="absolute bottom-1 right-1 rounded bg-black/75 px-1 text-[10.5px] font-semibold text-white">{clock(clip.seconds)}</span>
+            <span className="absolute bottom-1 right-1 rounded bg-black/75 px-1 type-micro text-white">{clock(clip.seconds)}</span>
           )}
         </div>
         <div className="flex flex-1 flex-col gap-1 p-1.5">
-          <a href={clip.postUrl} target="_blank" rel="noreferrer" className="truncate text-[11.5px] font-semibold text-foreground underline-offset-2 hover:underline">
+          <a href={clip.postUrl} target="_blank" rel="noreferrer" className="truncate type-micro text-foreground underline-offset-2 hover:underline">
             {handle} · {platformName(clip.platform)}
           </a>
-          {clip.reason && <p className="line-clamp-3 text-[10.5px] leading-snug text-muted-foreground">{clip.reason}</p>}
+          {clip.reason && <p className="line-clamp-3 type-micro text-muted-foreground">{clip.reason}</p>}
           {inUse
-            ? <p className="mt-auto text-[11px] font-semibold text-muted-foreground">In this video now</p>
+            ? <p className="mt-auto type-micro text-muted-foreground">In this video now</p>
             : (
               <button
                 type="button"
@@ -271,18 +271,18 @@ export function TodayVideoReview({
     <div className="space-y-1.5">
       {clips.length > 0 && (
         <section aria-label="Clips found today" className="space-y-1.5">
-          <p className="text-[11.5px] font-semibold text-foreground">Clips found today</p>
+          <p className="type-micro text-foreground">Clips found today</p>
           {fitting.length > 0 && <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3">{fitting.map(clipTile)}</ul>}
           {notFitting.length > 0 && (
-            <details className="text-[11.5px]">
+            <details className="type-micro">
               <summary className="cursor-pointer font-semibold text-muted-foreground">{notFitting.length} more that did not fit your brand</summary>
               <ul className="mt-1.5 grid grid-cols-2 gap-2 sm:grid-cols-3">{notFitting.map(clipTile)}</ul>
             </details>
           )}
-          <p className="pt-1 text-[11.5px] font-semibold text-muted-foreground">Or use another video</p>
+          <p className="pt-1 type-micro text-muted-foreground">Or use another video</p>
         </section>
       )}
-      <label className="block text-[11.5px] font-semibold text-foreground" htmlFor={`swap-${reelId}`}>Link to a different Instagram or TikTok video</label>
+      <label className="block type-micro text-foreground" htmlFor={`swap-${reelId}`}>Link to a different Instagram or TikTok video</label>
       <input
         id={`swap-${reelId}`}
         type="url"
@@ -290,9 +290,9 @@ export function TodayVideoReview({
         value={swapUrl}
         onChange={(event) => setSwapUrl(event.target.value)}
         placeholder="https://www.instagram.com/reel/…"
-        className="min-h-[44px] w-full rounded-md border border-border bg-card px-2 text-[13px]"
+        className="min-h-[44px] w-full rounded-md border border-border bg-card px-2 type-label-sm"
       />
-      <label className="block text-[11.5px] font-semibold text-foreground" htmlFor={`swap-file-${reelId}`}>
+      <label className="block type-micro text-foreground" htmlFor={`swap-file-${reelId}`}>
         Instagram won’t let us download it? Upload the video file instead (optional)
       </label>
       <input
@@ -302,7 +302,7 @@ export function TodayVideoReview({
         onChange={(event) => setSwapFile(event.target.files?.[0] ?? null)}
         className="block min-h-[44px] w-full text-xs file:mr-2 file:min-h-[44px] file:rounded-md file:border file:border-border file:bg-card file:px-3 file:text-xs file:font-semibold"
       />
-      <label className="block text-[11.5px] font-semibold text-foreground" htmlFor={`swap-handle-${reelId}`}>
+      <label className="block type-micro text-foreground" htmlFor={`swap-handle-${reelId}`}>
         Whose video is it?{' '}
         <span className="font-normal text-muted-foreground">Only needed when the link doesn’t show the @handle.</span>
       </label>
@@ -312,13 +312,13 @@ export function TodayVideoReview({
         value={swapHandle}
         onChange={(event) => setSwapHandle(event.target.value)}
         placeholder="@lovindubai"
-        className="min-h-[44px] w-full rounded-md border border-border bg-card px-2 text-[13px]"
+        className="min-h-[44px] w-full rounded-md border border-border bg-card px-2 type-label-sm"
       />
-      <p className="text-[11px] text-muted-foreground">
+      <p className="type-micro text-muted-foreground">
         It is credited in the caption to whoever posted it. The new video is made in about a minute.
       </p>
       {uploading && (
-        <p className="flex items-center gap-2 text-[11.5px] text-muted-foreground">
+        <p className="flex items-center gap-2 type-micro text-muted-foreground">
           <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
           Uploading the video…
         </p>
@@ -339,7 +339,7 @@ export function TodayVideoReview({
   // No video row long after the story was planned: it was never started, so it will not post.
   if (!reel && Date.now() - new Date(plannedAt).getTime() > NEVER_STARTED_AFTER_MS) {
     return (
-      <p className="mt-2.5 rounded-md border border-border bg-muted/40 p-2 text-[11.5px] leading-relaxed text-foreground" data-testid="video-not-made">
+      <p className="mt-2.5 rounded-md border border-border bg-muted/40 p-2 type-body-xs text-foreground" data-testid="video-not-made">
         This video could not be started, so it will not post.
       </p>
     )
@@ -348,7 +348,7 @@ export function TodayVideoReview({
   // A rescue of a failed video (ENG-1148) is a change with no previous video to show: "making" too.
   if (!reel || ((reel.status === 'queued' || reel.status === 'making') && (!reel.changing || !reel.videoUrl))) {
     return (
-      <p className="mt-2.5 flex items-center gap-2 rounded-md border border-border bg-background p-2 text-[11.5px] text-muted-foreground" data-testid="video-making">
+      <p className="mt-2.5 flex items-center gap-2 rounded-md border border-border bg-background p-2 type-micro text-muted-foreground" data-testid="video-making">
         <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
         Making the video. It takes about a minute; this card updates by itself.
       </p>
@@ -360,13 +360,13 @@ export function TodayVideoReview({
     const rescuable = reel.status === 'failed' && editable && !reel.videoUrl
     return (
       <div className="mt-2.5 space-y-1.5" data-testid="video-not-made">
-        <p className="rounded-md border border-border bg-muted/40 p-2 text-[11.5px] leading-relaxed text-foreground">
+        <p className="rounded-md border border-border bg-muted/40 p-2 type-body-xs text-foreground">
           {/* ENG-1698 — the generic reason only repeated the sentence ("could not be made: The video could not be made."). */}
           {reel.error && /^the video could not be made\.?$/i.test(reel.error.trim())
             ? 'This video could not be made.'
             : `This video could not be made: ${reel.error ?? 'no reason was recorded.'}`} It will not post.
         </p>
-        {error && <p role="alert" className="rounded-md border border-red-500/30 bg-red-500/5 p-2 text-[11.5px] text-destructive">{error}</p>}
+        {error && <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/5 p-2 type-micro text-destructive">{error}</p>}
         {rescuable && (editing === 'swap' ? swapForm(reel.id) : (
           <button
             type="button"
@@ -376,7 +376,7 @@ export function TodayVideoReview({
               setError(null)
               setEditing('swap')
             }}
-            className="min-h-[44px] rounded-md border border-border bg-card px-3 text-[13px] font-semibold text-foreground"
+            className="min-h-[44px] rounded-md border border-border bg-card px-3 type-label-sm text-foreground"
           >
             Use a different video
           </button>
@@ -467,44 +467,44 @@ export function TodayVideoReview({
       </div>
 
       {changing && (
-        <p className="flex items-center gap-2 text-[11.5px] text-muted-foreground" data-testid="video-changing">
+        <p className="flex items-center gap-2 type-micro text-muted-foreground" data-testid="video-changing">
           <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
           {reel.changing ? CHANGE_LABEL[reel.changing] : 'Making the video'}. The video above is the previous one until it is ready.
         </p>
       )}
       {reel.changeError && !changing && (
-        <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/10 p-2 text-[11.5px] text-destructive">{reel.changeError}</p>
+        <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/10 p-2 type-micro text-destructive">{reel.changeError}</p>
       )}
-      {error && <p role="alert" className="rounded-md border border-red-500/30 bg-red-500/5 p-2 text-[11.5px] text-destructive">{error}</p>}
+      {error && <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/5 p-2 type-micro text-destructive">{error}</p>}
 
       {editing === 'headline' && (
         <div className="space-y-1.5">
-          <label className="block text-[11.5px] font-semibold text-foreground" htmlFor={`headline-${reel.id}`}>New headline</label>
+          <label className="block type-micro text-foreground" htmlFor={`headline-${reel.id}`}>New headline</label>
           <textarea
             id={`headline-${reel.id}`}
             value={headline}
             maxLength={REEL_HEADLINE_MAX_CHARS}
             onChange={(event) => setHeadline(event.target.value)}
             rows={2}
-            className="w-full rounded-md border border-border bg-card p-2 text-[13px]"
+            className="w-full rounded-md border border-border bg-card p-2 type-label-sm"
           />
-          <p className="text-[11px] text-muted-foreground">{headline.length} of {REEL_HEADLINE_MAX_CHARS} characters. One sentence that says what the viewer is watching.</p>
+          <p className="type-micro text-muted-foreground">{headline.length} of {REEL_HEADLINE_MAX_CHARS} characters. One sentence that says what the viewer is watching.</p>
           <EditButtons busy={busy} disabled={!headline.trim()} onSave={() => void run({ action: 'headline', headline })} onCancel={() => setEditing(null)} />
         </div>
       )}
 
       {editing === 'context' && (
         <div className="space-y-1.5">
-          <label className="block text-[11.5px] font-semibold text-foreground" htmlFor={`context-${reel.id}`}>Line under the headline</label>
+          <label className="block type-micro text-foreground" htmlFor={`context-${reel.id}`}>Line under the headline</label>
           <textarea
             id={`context-${reel.id}`}
             value={contextText}
             maxLength={REEL_CONTEXT_MAX_CHARS}
             onChange={(event) => setContextText(event.target.value)}
             rows={2}
-            className="w-full rounded-md border border-black/15 bg-card p-2 text-[13px]"
+            className="w-full rounded-md border border-black/15 bg-card p-2 type-label-sm"
           />
-          <p className="text-[11px] text-muted-foreground">{contextText.length} of {REEL_CONTEXT_MAX_CHARS} characters. One fact the clip does not say. Leave it empty to take the line off.</p>
+          <p className="type-micro text-muted-foreground">{contextText.length} of {REEL_CONTEXT_MAX_CHARS} characters. One fact the clip does not say. Leave it empty to take the line off.</p>
           <EditButtons busy={busy} disabled={contextText.trim() === (reel.contextLine ?? '').trim()} onSave={() => void run({ action: 'context', context: contextText })} onCancel={() => setEditing(null)} />
         </div>
       )}
@@ -513,7 +513,7 @@ export function TodayVideoReview({
         <div className="space-y-1.5" data-testid="trim-editor">
           <NudgeRow label="Start" value={start} onLess={() => nudge('start', -1)} onMore={() => nudge('start', 1)} />
           <NudgeRow label="End" value={end} onLess={() => nudge('end', -1)} onMore={() => nudge('end', 1)} />
-          <p className={`text-[11px] ${trimProblem ? 'text-destructive' : 'text-muted-foreground'}`}>
+          <p className={`type-micro ${trimProblem ? 'text-destructive' : 'text-muted-foreground'}`}>
             {trimProblem ?? `${Math.round(span)} seconds of a ${clock(sourceLength)} clip.`}
           </p>
           <EditButtons busy={busy} disabled={Boolean(trimProblem)} onSave={() => void run({ action: 'trim', start, end })} onCancel={() => setEditing(null)} />
@@ -524,17 +524,17 @@ export function TodayVideoReview({
 
       {editing === 'style' && (
         <div className="space-y-1.5">
-          <label className="block text-[11.5px] font-semibold text-foreground" htmlFor={`style-${reel.id}`}>
+          <label className="block type-micro text-foreground" htmlFor={`style-${reel.id}`}>
             Make this video in another of your styles{reel.style ? ` (now: ${reel.style.name})` : ''}
           </label>
           {!styles ? (
-            <p className="flex items-center gap-2 text-[11.5px] text-muted-foreground"><Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> Loading your styles…</p>
+            <p className="flex items-center gap-2 type-micro text-muted-foreground"><Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> Loading your styles…</p>
           ) : (
             <select
               id={`style-${reel.id}`}
               value={styleRef}
               onChange={(event) => setStyleRef(event.target.value)}
-              className="min-h-[44px] w-full rounded-md border border-border bg-card px-2 text-[13px]"
+              className="min-h-[44px] w-full rounded-md border border-border bg-card px-2 type-label-sm"
             >
               <option value="">Choose a style</option>
               {styles.filter((style) => style.ref !== reel.style?.ref).map((style) => (
@@ -542,7 +542,7 @@ export function TodayVideoReview({
               ))}
             </select>
           )}
-          <p className="text-[11px] text-muted-foreground">Same clip, trim and headline; only the look changes. Add styles in Brand Setup.</p>
+          <p className="type-micro text-muted-foreground">Same clip, trim and headline; only the look changes. Add styles in Brand Setup.</p>
           <EditButtons busy={busy} disabled={!styleRef} onSave={() => void run({ action: 'style', ref: styleRef })} onCancel={() => setEditing(null)} />
         </div>
       )}
@@ -583,7 +583,7 @@ export function TodayVideoReview({
       )}
 
       {approvedAt ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-600/30 bg-emerald-600/5 p-2" data-testid="video-approved">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-success/30 bg-success/5 p-2" data-testid="video-approved">
           <p className="text-xs font-medium text-foreground">
             You approved this video.{slot ? ` It posts at ${slot}.` : ''}
           </p>
@@ -605,12 +605,12 @@ export function TodayVideoReview({
               type="button"
               disabled={busy || changing || Boolean(editing)}
               onClick={() => void run({ action: 'approve' })}
-              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-md bg-foreground text-[13px] font-semibold text-background disabled:opacity-50"
+              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-md bg-foreground type-label-sm text-background disabled:opacity-50"
             >
               {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
               Approve video
             </button>
-            <p className="text-[11px] text-muted-foreground">It posts only after you approve it. Keeping the story is not enough.</p>
+            <p className="type-micro text-muted-foreground">It posts only after you approve it. Keeping the story is not enough.</p>
           </div>
         )
       )}
@@ -623,9 +623,9 @@ function NudgeRow({ label, value, onLess, onMore }: { label: string; value: numb
     <div className="flex items-center justify-between gap-2">
       <span className="text-xs font-semibold text-foreground">{label}</span>
       <span className="flex items-center gap-1.5">
-        <button type="button" aria-label={`${label} one second earlier`} onClick={onLess} className="h-11 w-11 rounded-md border border-border bg-card text-[16px]">‹</button>
-        <span className="w-12 text-center font-mono text-[13px]" aria-live="polite">{clock(value)}</span>
-        <button type="button" aria-label={`${label} one second later`} onClick={onMore} className="h-11 w-11 rounded-md border border-border bg-card text-[16px]">›</button>
+        <button type="button" aria-label={`${label} one second earlier`} onClick={onLess} className="h-11 w-11 rounded-md border border-border bg-card type-body-md">‹</button>
+        <span className="w-12 text-center font-mono type-label-sm" aria-live="polite">{clock(value)}</span>
+        <button type="button" aria-label={`${label} one second later`} onClick={onMore} className="h-11 w-11 rounded-md border border-border bg-card type-body-md">›</button>
       </span>
     </div>
   )
@@ -638,12 +638,12 @@ function EditButtons({ busy, disabled, onSave, onCancel }: { busy: boolean; disa
         type="button"
         disabled={busy || disabled}
         onClick={onSave}
-        className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-md bg-foreground text-[13px] font-semibold text-background disabled:opacity-50"
+        className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-md bg-foreground type-label-sm text-background disabled:opacity-50"
       >
         {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
         Make the video again
       </button>
-      <button type="button" disabled={busy} onClick={onCancel} className="min-h-[44px] rounded-md border border-border bg-card px-3 text-[13px] font-semibold text-muted-foreground">
+      <button type="button" disabled={busy} onClick={onCancel} className="min-h-[44px] rounded-md border border-border bg-card px-3 type-label-sm text-muted-foreground">
         Cancel
       </button>
     </div>

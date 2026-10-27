@@ -82,7 +82,7 @@ export interface ClarifyingQuestionsProps {
 
 const OPTION_ROW = 'grid w-full grid-cols-[26px_1fr_auto] items-center gap-2.5 border-b '
   + 'border-l-2 border-b-black/10 border-l-transparent bg-card px-2.5 py-2.5 text-left '
-  + 'text-[13.5px] text-foreground transition-colors last:border-b-0 '
+  + 'type-label-sm text-foreground transition-colors last:border-b-0'
   + 'hover:border-l-primary hover:bg-accent focus-visible:border-l-primary '
   + 'focus-visible:bg-accent focus-visible:outline-none active:bg-accent '
   // 44px on a narrow column, matching `min-h-[44px] lg:min-h-0` used across ChatPanel.
@@ -226,7 +226,7 @@ export const ClarifyingQuestions = forwardRef<
   return (
     <div className="grid gap-2.5" onKeyDown={onKeyDown}>
       <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <span className="text-[10.5px] font-semibold uppercase tracking-[0.13em] text-primary">
+        <span className="type-micro uppercase text-primary">
           {total === 1 ? 'One quick thing' : isLastOutstanding ? 'Last one' : 'A few quick things'}
         </span>
         {total > 1 && (
@@ -242,7 +242,7 @@ export const ClarifyingQuestions = forwardRef<
                 />
               ))}
             </span>
-            <span className="font-mono text-[10.5px] tabular-nums tracking-wide text-muted-foreground">
+            <span className="font-mono type-micro tabular-nums text-muted-foreground">
               {step + 1} of {total}
             </span>
           </span>
@@ -258,17 +258,17 @@ export const ClarifyingQuestions = forwardRef<
               disabled={!interactive}
               onClick={() => { setDirection(index < step ? 'back' : 'forward'); setStep(index) }}
               className="cq-tap-target group grid w-full grid-cols-[13px_1fr] items-center gap-2
-                border-l-2 border-border py-1 pl-2.5 pr-1.5 text-left text-[12.5px] leading-snug
+                border-l-2 border-border py-1 pl-2.5 pr-1.5 text-left type-caption
                 text-muted-foreground transition-colors hover:border-l-primary hover:bg-accent
                 focus-visible:border-l-primary focus-visible:bg-accent focus-visible:outline-none
                 disabled:cursor-default"
             >
-              <Check className="h-3 w-3 text-emerald-700" aria-hidden />
+              <Check className="h-3 w-3 text-success" aria-hidden />
               <span className="min-w-0">
                 <span className="truncate">{questions[index].question} → </span>
                 <span className="font-medium text-foreground">{answer?.answer}</span>
                 {/* Permanent on touch: there is no hover to reveal it. */}
-                <span className="ml-1.5 text-[11px] text-primary opacity-0
+                <span className="ml-1.5 type-micro text-primary opacity-0
                   group-hover:opacity-100 group-focus-visible:opacity-100
                   [@media(hover:none)]:opacity-100">
                   change
@@ -282,7 +282,7 @@ export const ClarifyingQuestions = forwardRef<
       <p
         key={`${step}-${direction}`}
         className={cn(
-          'm-0 text-balance text-[14.5px] font-medium leading-snug text-foreground',
+          'm-0 text-balance type-label-md text-foreground',
           'motion-safe:animate-in motion-safe:fade-in motion-safe:duration-200',
           direction === 'forward'
             ? 'motion-safe:slide-in-from-right-3'
@@ -310,7 +310,7 @@ export const ClarifyingQuestions = forwardRef<
             // 16px below 480px stops iOS zooming the page on focus. Tolerable at a pinned
             // composer; disorienting halfway up a conversation, which is where this sits.
             className="cq-free-text min-h-[62px] w-full resize-y rounded-md border border-border
-              px-2.5 py-2 text-[13.5px] outline-none transition-colors focus:border-primary
+              px-2.5 py-2 text-sm outline-none transition-colors focus:border-primary
               focus:ring-2 focus:ring-primary/20"
           />
           <div className="flex items-center gap-2">
@@ -318,16 +318,16 @@ export const ClarifyingQuestions = forwardRef<
               type="button"
               onClick={sendDraft}
               disabled={!draft.trim() || !interactive}
-              className="cq-tap-target rounded-md bg-primary px-4 py-1.5 text-[12.5px]
-                font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50"
+              className="cq-tap-target rounded-md bg-primary px-4 py-1.5 type-caption
+                text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50"
             >
               {isLastOutstanding ? 'Send' : 'Next'}
             </button>
             <button
               type="button"
               onClick={() => { setWriting(false); setDraft('') }}
-              className="cq-tap-target rounded-md border border-border px-4 py-1.5 text-[12.5px]
-                font-medium text-muted-foreground transition-colors hover:bg-accent
+              className="cq-tap-target rounded-md border border-border px-4 py-1.5 type-caption
+                text-muted-foreground transition-colors hover:bg-accent
                 hover:text-foreground"
             >
               Back to the options
@@ -356,7 +356,7 @@ export const ClarifyingQuestions = forwardRef<
               )}
             >
               <span className={cn(
-                'text-center font-mono text-[11px] tabular-nums',
+                'text-center font-mono type-micro tabular-nums',
                 chosen?.optionIndex === index ? 'text-primary' : 'text-muted-foreground',
               )}>
                 {index + 1}
@@ -387,13 +387,13 @@ export const ClarifyingQuestions = forwardRef<
       )}
 
       {state === 'locked' && (
-        <p className="m-0 text-[11.5px] text-muted-foreground">
+        <p className="m-0 type-micro text-muted-foreground">
           Only {ownerName ?? 'the person who started this task'} can answer this.
         </p>
       )}
 
       {state === 'pending' && !writing && (
-        <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1.5 text-[11.5px]
+        <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1.5 type-micro
           text-muted-foreground">
           {step > 0 && (
             <button
@@ -430,14 +430,14 @@ export const ClarifyingQuestions = forwardRef<
         </div>
       )}
 
-      {error && <p className="m-0 text-[11.5px] text-destructive">{error}</p>}
+      {error && <p className="m-0 type-micro text-destructive">{error}</p>}
     </div>
   )
 })
 
 function Key({ children }: { children: React.ReactNode }) {
   return (
-    <kbd className="rounded-sm border border-border bg-card px-1 font-mono text-[10.5px]
+    <kbd className="rounded-sm border border-border bg-card px-1 font-mono text-xs
       text-foreground">
       {children}
     </kbd>
@@ -455,8 +455,8 @@ export function ClarifyingQuestionsSummary({
   const byIndex = new Map(answers.map((answer) => [answer.questionIndex, answer]))
   return (
     <div className="grid grid-cols-[14px_1fr] items-start gap-2.5 border-l-2 border-border
-      px-2.5 py-2 text-[13px] leading-relaxed text-muted-foreground">
-      <Check className="mt-1 h-3 w-3 text-emerald-700" aria-hidden />
+      px-2.5 py-2 type-body-xs text-muted-foreground">
+      <Check className="mt-1 h-3 w-3 text-success" aria-hidden />
       <ul className="m-0 grid list-none gap-0.5 p-0">
         {questions.map((question, index) => {
           const answer = byIndex.get(index)

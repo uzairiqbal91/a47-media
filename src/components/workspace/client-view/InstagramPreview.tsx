@@ -99,14 +99,14 @@ export function InstagramPreview({
     <figure
       aria-label="Instagram preview"
       className={cn(
-        'w-full max-w-[344px] overflow-hidden rounded-control border border-border bg-white text-[13px] text-[#242424] max-md:max-w-none',
+        'w-full max-w-[344px] overflow-hidden rounded-control border border-border bg-white type-label-sm text-[#242424] max-md:max-w-none',
         faded && 'opacity-60 saturate-50',
       )}
     >
       <div className="flex items-center gap-2 p-2.5">
         <div
           aria-hidden="true"
-          className="grid size-8 shrink-0 place-items-center rounded-full bg-[#37505C] text-[11px] font-semibold text-white"
+          className="grid size-8 shrink-0 place-items-center rounded-full bg-[#37505C] type-micro text-white"
         >
           {initialsOf(displayName)}
         </div>

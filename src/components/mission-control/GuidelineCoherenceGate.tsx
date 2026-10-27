@@ -120,7 +120,7 @@ export function GuidelineCoherenceGate({
       </Button>
 
       {verdict?.status === 'clean' && (
-        <p className="font-sans text-sm text-emerald-700" data-testid="coherence-clean">
+        <p className="font-sans text-sm text-success" data-testid="coherence-clean">
           These rules agree with their voice guide. Saved.
         </p>
       )}
@@ -136,7 +136,7 @@ export function GuidelineCoherenceGate({
         <div className="space-y-4" data-testid="coherence-contradicts">
           <div className="flex items-start gap-2.5">
             <AlertTriangle
-              className="mt-0.5 h-4 w-4 shrink-0 text-amber-700"
+              className="mt-0.5 h-4 w-4 shrink-0 text-warning"
               aria-hidden="true"
             />
             <p className="max-w-prose font-sans text-sm leading-relaxed text-foreground">
@@ -187,7 +187,7 @@ export function GuidelineCoherenceGate({
  */
 function Contradiction({ contradiction }: { contradiction: GuidelineContradiction }) {
   return (
-    <li className="border-l-2 border-amber-700 pl-4">
+    <li className="border-l-2 border-warning pl-4">
       <p className="mb-2 max-w-prose font-sans text-sm text-foreground">{contradiction.why}</p>
       <dl className="space-y-1.5">
         <div className="grid gap-1 sm:grid-cols-[9rem_1fr] sm:gap-4">

@@ -77,7 +77,7 @@ export function ConflictDialog({
     >
       <div className="bg-card rounded-xl border border-border max-w-3xl w-full max-h-[80vh] overflow-y-auto p-6 space-y-4">
         <div className="flex items-start gap-3">
-          <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+          <AlertCircle className="w-5 h-5 text-warning shrink-0 mt-0.5" />
           <div>
             <h2
               id={dialogTitleId}

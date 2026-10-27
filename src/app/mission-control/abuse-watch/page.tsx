@@ -87,7 +87,7 @@ export default async function AbuseWatchPage({ searchParams }: { searchParams: P
           ['Blocked prompts', blocked],
         ].map(([label, value]) => (
           <div key={label} className="rounded-xl border border-border bg-card p-3">
-            <p className="text-[11px] uppercase tracking-wider text-muted-foreground">{label}</p>
+            <p className="type-micro uppercase text-muted-foreground">{label}</p>
             <p className="mt-1 text-lg font-semibold tabular-nums">{value}</p>
           </div>
         ))}
@@ -162,7 +162,7 @@ export default async function AbuseWatchPage({ searchParams }: { searchParams: P
                     <td className="px-2 py-2">
                       <div className="flex flex-wrap gap-1">
                         {a.flags.map((f) => (
-                          <span key={f} className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] text-amber-700 dark:text-amber-300">
+ <span key={f} className="rounded-full bg-warning/15 px-2 py-0.5 type-micro text-warning ">
                             {ABUSE_FLAG_LABELS[f]}
                           </span>
                         ))}

@@ -97,7 +97,7 @@
       "textPx": 0,
       "rounded": 0,
       "shadow": 0,
-      "portals": 1,
+      "portals": 0,
       "palette": 0,
       "radix": 0,
       "rawButton": 4
@@ -204,11 +204,11 @@
     "components/clients": {
       "hex": 0,
       "rgb": 0,
-      "textPx": 7,
+      "textPx": 0,
       "rounded": 0,
       "shadow": 0,
-      "portals": 7,
-      "palette": 146,
+      "portals": 4,
+      "palette": 26,
       "radix": 0,
       "rawButton": 10
     },
@@ -219,7 +219,7 @@
       "rounded": 0,
       "shadow": 0,
       "portals": 1,
-      "palette": 33,
+      "palette": 17,
       "radix": 0,
       "rawButton": 5
     },
@@ -369,13 +369,13 @@
     "components/mission-control": {
       "hex": 0,
       "rgb": 0,
-      "textPx": 49,
+      "textPx": 10,
       "rounded": 6,
       "shadow": 5,
-      "portals": 6,
-      "palette": 27,
+      "portals": 3,
+      "palette": 0,
       "radix": 0,
-      "rawButton": 25
+      "rawButton": 23
     },
     "components/mission-control-demo": {
       "hex": 76,
@@ -521,13 +521,13 @@
       "rawButton": 1
     },
     "components/workspace": {
-      "hex": 16,
+      "hex": 13,
       "rgb": 0,
-      "textPx": 623,
-      "rounded": 5,
+      "textPx": 0,
+      "rounded": 4,
       "shadow": 3,
-      "portals": 12,
-      "palette": 322,
+      "portals": 1,
+      "palette": 46,
       "radix": 0,
       "rawButton": 138
     },

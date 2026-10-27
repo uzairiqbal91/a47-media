@@ -420,7 +420,7 @@ function revokeBlobPreview(attachment: PendingAttachment) {
 
 function SwitcherNote({ children }: { children: React.ReactNode }) {
   return (
-    <div className="flex items-center gap-2 px-3 py-3 text-[11px] text-muted-foreground">
+    <div className="flex items-center gap-2 px-3 py-3 type-micro text-muted-foreground">
       {children}
     </div>
   )
@@ -457,12 +457,12 @@ function ConversationRow({
           <p className="truncate font-sans text-xs font-medium">
             {conv.title}
             {archived && (
-              <span className="ml-1.5 rounded border border-border px-1 py-px align-middle text-[9px] font-semibold uppercase tracking-wide text-muted-foreground">
+              <span className="ml-1.5 rounded border border-border px-1 py-px align-middle type-micro uppercase text-muted-foreground">
                 Archived
               </span>
             )}
           </p>
-          <p className="mt-0.5 font-sans text-[10px] text-muted-foreground">
+          <p className="mt-0.5 font-sans type-micro text-muted-foreground">
             {archived && conv.archived_at
               ? `Archived ${formatRelativeTime(conv.archived_at)}${
                   conv.archivedBy ? ` by ${conv.archivedBy.name}` : ''
@@ -515,12 +515,12 @@ function SearchResultRow({
         <p className="truncate font-sans text-xs font-medium">
           {result.title}
           {result.archived && (
-            <span className="ml-1.5 rounded border border-border px-1 py-px align-middle text-[9px] font-semibold uppercase tracking-wide text-muted-foreground">
+            <span className="ml-1.5 rounded border border-border px-1 py-px align-middle type-micro uppercase text-muted-foreground">
               Archived
             </span>
           )}
         </p>
-        <p className="mt-0.5 line-clamp-2 font-sans text-[11px] text-muted-foreground">
+        <p className="mt-0.5 line-clamp-2 font-sans type-micro text-muted-foreground">
           {result.snippetSegments.length > 0
             ? result.snippetSegments.map((segment, index) =>
                 segment.match ? (
@@ -530,7 +530,7 @@ function SearchResultRow({
                 ) : <span key={index}>{segment.text}</span>)
             : result.snippet}
         </p>
-        <p className="mt-0.5 font-sans text-[10px] text-muted-foreground">
+        <p className="mt-0.5 font-sans type-micro text-muted-foreground">
           {result.senderName ? `${result.senderName} · ` : ''}
           {formatRelativeTime(result.createdAt)}
         </p>
@@ -2520,7 +2520,7 @@ export function ChatPanel() {
             )
           ) : (
             <>
-              <div className="flex border-b border-border font-sans text-[11px] font-medium">
+              <div className="flex border-b border-border font-sans type-micro">
                 {(['active', 'archived'] as const).map((tab) => (
                   <button
                     key={tab}
@@ -2619,7 +2619,7 @@ export function ChatPanel() {
               {conversationTitle || `${workspace.name} Agent`}
             </span>
             <ChevronDown className="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" />
-            <span className="bg-teal-600/10 text-teal-600 text-[10px] font-semibold px-1.5 py-0.5 rounded flex-shrink-0 max-w-[9rem] truncate">
+            <span className="bg-teal-600/10 text-teal-600 type-micro px-1.5 py-0.5 rounded flex-shrink-0 max-w-[9rem] truncate">
               {stopChrome.headerBadge}
             </span>
           </button>
@@ -2670,7 +2670,7 @@ export function ChatPanel() {
             `space-y-3` moves here with the children it spaces; the padding stays on the scroller. */}
         <div ref={messagesContentRef} className="space-y-3">
           {jumpNote && (
-            <div className="flex items-start gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-[11px] text-muted-foreground">
+            <div className="flex items-start gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 type-micro text-muted-foreground">
               <span className="flex-1">{jumpNote}</span>
               <button
                 type="button"
@@ -2797,7 +2797,7 @@ export function ChatPanel() {
                   <button
                     type="button"
                     onClick={() => void handleStop()}
-                    className="cq-tap-target inline-flex items-center gap-1.5 text-[11.5px]
+                    className="cq-tap-target inline-flex items-center gap-1.5 type-micro
                       text-muted-foreground underline decoration-border underline-offset-[3px]
                       transition-colors hover:text-destructive hover:decoration-destructive"
                   >
@@ -2832,7 +2832,7 @@ export function ChatPanel() {
         {questionStep && questionAwaitingAnswer ? (
           // D4 — the composer is never locked, so it has to say where a typed reply will land.
           // Without this line the operator types an aside and is surprised it became their answer.
-          <div className="flex items-center gap-1.5 px-4 pt-2.5 text-[11px] leading-snug text-primary">
+          <div className="flex items-center gap-1.5 px-4 pt-2.5 type-micro text-primary">
             <span className="h-1 w-1 shrink-0 rounded-full bg-primary" aria-hidden />
             {questionStep.total > 1
               ? `Your reply answers question ${questionStep.index + 1} of ${questionStep.total}`
@@ -2840,11 +2840,11 @@ export function ChatPanel() {
           </div>
         ) : null}
         {loadedArchived ? (
-          <div className="px-4 pt-2.5 text-[11px] text-muted-foreground leading-snug">
+          <div className="px-4 pt-2.5 type-micro text-muted-foreground">
             Archived — restore this chat from the switcher to reply.
           </div>
         ) : !canReply ? (
-          <div className="px-4 pt-2.5 text-[11px] text-muted-foreground leading-snug">
+          <div className="px-4 pt-2.5 type-micro text-muted-foreground">
             Read-only — this conversation was started by someone else. Start a new chat to reply.
           </div>
         ) : null}
@@ -2859,7 +2859,7 @@ export function ChatPanel() {
                 {attachment.kind === 'video' || attachment.kind === 'document' ? (
                   <div className="h-full w-full flex flex-col items-center justify-center gap-0.5 px-1 text-muted-foreground">
                     {attachment.kind === 'video' ? <Film className="h-4 w-4" /> : <FileText className="h-4 w-4" />}
-                    <span className="text-[9px] leading-none tabular-nums">{attachment.sizeLabel}</span>
+                    <span className="type-micro tabular-nums">{attachment.sizeLabel}</span>
                   </div>
                 ) : (
                   /* eslint-disable-next-line @next/next/no-img-element */
@@ -2904,7 +2904,7 @@ export function ChatPanel() {
         */}
         {a47Offer && (
           <div
-            className="mx-4 mt-3 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-100"
+ className="mx-4 mt-3 rounded-md border border-warning/30 bg-warning/[0.08] px-3 py-2 text-xs text-warning "
             role="alertdialog"
             aria-label="Client out of usage"
             data-testid="run-on-a47-offer"
@@ -3009,7 +3009,7 @@ export function ChatPanel() {
             wrapperClassName="flex-1 min-w-0"
             // `transition-colors`, not `transition-all` — the height is set in
             // JS on every keystroke and animating it lags behind the caret.
-            className="w-full border border-border rounded-2xl px-4 py-2.5 text-[13px] font-sans outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-colors disabled:bg-muted/40 disabled:cursor-not-allowed"
+            className="w-full border border-border rounded-2xl px-4 py-2.5 type-label-sm font-sans outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-colors disabled:bg-muted/40 disabled:cursor-not-allowed"
             // ENG-1719 — open while the agent works, so the next request can be written. It was
             // disabled on an open stream, and keys typed into a disabled box are dropped with no
             // sign. Sending still waits for the turn: see `handleSend`. (ENG-780's question card

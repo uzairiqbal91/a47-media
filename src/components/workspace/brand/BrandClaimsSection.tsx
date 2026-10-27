@@ -117,7 +117,7 @@ export function BrandClaimsSection({ workspaceId, canEdit }: { workspaceId: stri
     <section className="space-y-3 rounded-xl border border-border bg-background p-5" data-testid="brand-claims-section">
       <div className="space-y-1">
         <h2 className="text-lg font-semibold text-foreground">What we can say about ourselves</h2>
-        <p className="font-sans text-[13px] text-muted-foreground">
+        <p className="font-sans type-label-sm text-muted-foreground">
           One claim per line, one sentence each, written as the brand says it, for example &ldquo;We make the best coffee in Dubai.&rdquo;
           Scheduled posts may use only these claims about the brand. They are not fact-checked against the news and
           are labelled &ldquo;Brand claim&rdquo; for your team, never on the post. Claims about a competitor, health,
@@ -134,7 +134,7 @@ export function BrandClaimsSection({ workspaceId, canEdit }: { workspaceId: stri
             aria-label="Always check brand claims (regulated client)"
           />
           <span className="space-y-0.5">
-            <span className="block font-sans text-[13px] font-medium text-foreground">Always check brand claims (regulated client)</span>
+            <span className="block font-sans type-label-sm text-foreground">Always check brand claims (regulated client)</span>
             <span className="block font-sans text-xs text-muted-foreground">
               {alwaysChecked
                 ? 'On: nothing the brand says about itself is labelled or skipped, even from this list. Every claim needs a source or a person\u2019s approval.'
@@ -145,7 +145,7 @@ export function BrandClaimsSection({ workspaceId, canEdit }: { workspaceId: stri
         </label>
       )}
       {loading ? (
-        <p className="flex items-center gap-2 font-sans text-[13px] text-muted-foreground">
+        <p className="flex items-center gap-2 font-sans type-label-sm text-muted-foreground">
           <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Loading…
         </p>
       ) : (

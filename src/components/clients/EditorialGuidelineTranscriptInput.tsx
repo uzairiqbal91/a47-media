@@ -149,7 +149,7 @@ export function EditorialGuidelineTranscriptInput({
           Operational interview transcript
         </label>
         {showSaved && (
-          <span className="inline-flex items-center gap-1 text-xs text-emerald-600 transition-opacity">
+          <span className="inline-flex items-center gap-1 text-xs text-success transition-opacity">
             <Check className="w-3 h-3" aria-hidden="true" />
             Saved
           </span>

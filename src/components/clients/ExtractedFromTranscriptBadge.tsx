@@ -12,7 +12,7 @@ import { Sparkles } from 'lucide-react'
  */
 export function ExtractedFromTranscriptBadge() {
   return (
-    <span className="inline-flex items-center gap-1 text-xs text-amber-600 bg-amber-500/10 border border-amber-500/20 rounded-full px-2 py-0.5">
+    <span className="inline-flex items-center gap-1 text-xs text-warning bg-warning/10 border border-warning/20 rounded-full px-2 py-0.5">
       <Sparkles className="w-3 h-3" />
       AI-extracted
     </span>

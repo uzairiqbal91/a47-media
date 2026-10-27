@@ -110,16 +110,16 @@ export function ClaimCheckOverrideDialog({
             <AlertTriangle className="h-4 w-4 text-primary" aria-hidden />
             The claim check flagged this piece
           </DialogTitle>
-          <DialogDescription className="text-[13px]">
+          <DialogDescription className="type-label-sm">
             Publishing to {destination}.
           </DialogDescription>
         </DialogHeader>
 
-        <div className="rounded-control border border-border p-3 text-[13px] leading-relaxed">
+        <div className="rounded-control border border-border p-3 type-body-xs">
           {refusal?.reason}
         </div>
 
-        <p className="text-[13px] text-muted-foreground">
+        <p className="type-label-sm text-muted-foreground">
           You can publish it anyway. Your name, this piece and the verdict you overruled are
           recorded.
         </p>

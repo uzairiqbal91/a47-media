@@ -112,7 +112,7 @@ export function TodaySwapSheet({
       )}
 
       {backups.length === 0 ? (
-        <p className="text-[13px] leading-relaxed text-muted-foreground">
+        <p className="type-body-xs text-muted-foreground">
           There are no researched backups for today. Drop this pick instead, or tell the chat what
           you would rather run.
         </p>
@@ -139,10 +139,10 @@ export function TodaySwapSheet({
                       : 'border-border bg-card hover:bg-muted'
                   }`}
                 >
-                  <span className="text-[15px] font-semibold leading-snug text-foreground">
+                  <span className="type-title-md text-foreground">
                     {backup.headline}
                   </span>
-                  <span className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                  <span className="flex flex-wrap items-center gap-1.5 type-micro text-muted-foreground">
                     {bucket && (
                       <span className="rounded border border-border px-1.5 py-0.5">{bucket}</span>
                     )}
@@ -154,7 +154,7 @@ export function TodaySwapSheet({
                     Because: {backup.reason}
                   </span>
                   {takenByAnother && (
-                    <span className="text-[11px] font-medium text-muted-foreground">
+                    <span className="type-micro text-muted-foreground">
                       Already standing in for “{takenBy}”.
                     </span>
                   )}

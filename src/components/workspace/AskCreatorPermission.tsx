@@ -38,15 +38,15 @@ export function AskCreatorPermission({ handle, platform, postUrl, note }: { hand
 
   if (!open) {
     return (
-      <button ref={opener} type="button" onClick={() => setOpen(true)} className="inline-flex min-h-[44px] items-center text-[12px] font-semibold underline underline-offset-2">
+      <button ref={opener} type="button" onClick={() => setOpen(true)} className="inline-flex min-h-[44px] items-center type-caption underline underline-offset-2">
         Ask {name} for permission
       </button>
     )
   }
   return (
     <div className="space-y-2 rounded-md border border-border p-3" data-testid="ask-creator-permission">
-      <p className="text-[12px] text-muted-foreground">Copy this message (edit it if you like), then send it to {name}. Post the clip once they say yes.</p>
-      {note && <p className="text-[12px] text-muted-foreground">{note}</p>}
+      <p className="type-caption text-muted-foreground">Copy this message (edit it if you like), then send it to {name}. Post the clip once they say yes.</p>
+      {note && <p className="type-caption text-muted-foreground">{note}</p>}
       <label className="sr-only" htmlFor={id}>Message to {name}</label>
       <textarea
         ref={box}
@@ -54,22 +54,22 @@ export function AskCreatorPermission({ handle, platform, postUrl, note }: { hand
         value={message}
         onChange={(e) => { setMessage(e.target.value); setCopied(null) }}
         rows={6}
-        className="w-full rounded-sm border border-input bg-transparent px-2 py-1.5 text-[12px] focus-visible:border-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        className="w-full rounded-sm border border-input bg-transparent px-2 py-1.5 type-caption focus-visible:border-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
       />
       <div className="flex flex-wrap items-center gap-2">
-        <button type="button" onClick={copy} className="inline-flex min-h-[44px] items-center rounded-md bg-primary px-3 text-[12px] font-semibold text-primary-foreground">
+        <button type="button" onClick={copy} className="inline-flex min-h-[44px] items-center rounded-md bg-primary px-3 type-caption text-primary-foreground">
           {copied === 'yes' ? 'Copied' : 'Copy message'}
         </button>
         {link && (
-          <a href={link.url} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-[44px] items-center rounded-md border border-border px-3 text-[12px] font-semibold">
+          <a href={link.url} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-[44px] items-center rounded-md border border-border px-3 type-caption">
             {link.label}
           </a>
         )}
-        <button type="button" onClick={() => setOpen(false)} className="inline-flex min-h-[44px] items-center px-2 text-[12px] text-muted-foreground underline underline-offset-2">
+        <button type="button" onClick={() => setOpen(false)} className="inline-flex min-h-[44px] items-center px-2 type-caption text-muted-foreground underline underline-offset-2">
           Close
         </button>
       </div>
-      {copied === 'failed' && <p role="alert" className="text-[12px] text-amber-900">Could not copy. Select the message and copy it by hand.</p>}
+      {copied === 'failed' && <p role="alert" className="type-caption text-warning">Could not copy. Select the message and copy it by hand.</p>}
     </div>
   )
 }

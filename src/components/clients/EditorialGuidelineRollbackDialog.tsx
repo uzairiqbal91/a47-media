@@ -89,7 +89,7 @@ export function EditorialGuidelineRollbackDialog({
               that is a copy of V{sourceVersionNumber}. The current version V
               {currentVersionNumber} stays in history.
             </span>
-            <span className="block text-sm text-amber-700">
+            <span className="block text-sm text-warning">
               Approval does <strong>NOT</strong> transfer — you&apos;ll need to
               re-approve V{newVersionNumber} before it becomes the export
               endpoint&apos;s response.

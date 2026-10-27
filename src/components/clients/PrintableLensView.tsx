@@ -70,7 +70,7 @@ export function PrintableLensView({
           <span aria-hidden="true"> · </span>
           <span>v{versionNumber}</span>
           {isDefinitive && (
-            <span className="ml-2 text-[10px] uppercase tracking-wide bg-emerald-500/10 text-emerald-700 px-1.5 py-0.5 rounded">
+            <span className="ml-2 type-micro uppercase bg-success/10 text-success px-1.5 py-0.5 rounded">
               Definitive
             </span>
           )}

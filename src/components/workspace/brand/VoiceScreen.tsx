@@ -100,7 +100,7 @@ export function VoiceScreen({ workspaceId, live, canEdit, masterLens, reviewGate
               onApplied={() => router.refresh()}
             />
           ) : (
-            <p className="px-3 font-sans text-[11px] text-muted-foreground">
+            <p className="px-3 font-sans type-micro text-muted-foreground">
               Version {masterLens.versionNumber}
               {masterLens.isDefinitive ? ' · the writer uses this' : ' · saved'}
             </p>
@@ -206,7 +206,7 @@ function DraftBlock({
     <div
       role="status"
       data-testid="voice-draft-block"
-      className="space-y-2.5 rounded-md border border-amber-300 bg-amber-50 p-3 font-sans text-xs text-amber-900"
+      className="space-y-2.5 rounded-md border border-warning/30 bg-warning/[0.08] p-3 font-sans text-xs text-warning"
     >
       <p className="font-semibold">Draft, not live</p>
       <p>
@@ -222,7 +222,7 @@ function DraftBlock({
             {running ? 'Review in progress' : 'Run the review'}
           </Button>
           {confirming ? (
-            <div className="space-y-1.5 rounded border border-amber-300 bg-white/60 p-2">
+            <div className="space-y-1.5 rounded border border-warning/30 bg-white/60 p-2">
               <p>Send version {versionNumber} to the writer now, without a review? The rules rebuild from it.</p>
               <div className="flex gap-1.5">
                 <Button size="sm" variant="outline" className="flex-1" onClick={applyWithoutReview} disabled={applying}>
@@ -238,7 +238,7 @@ function DraftBlock({
               type="button"
               onClick={() => setConfirming(true)}
               disabled={running}
-              className="w-full text-center text-[11px] underline underline-offset-2 disabled:opacity-50"
+              className="w-full text-center type-micro underline underline-offset-2 disabled:opacity-50"
             >
               Apply without review
             </button>

@@ -152,12 +152,12 @@ describe('WriterInputsPanel — the two warning kinds stay visually distinct (R1
 
     const badge = screen.getByText('Not live').closest('span')!
     expect(badge.className).toMatch(/destructive/)
-    expect(badge.className).not.toMatch(/amber/)
+    expect(badge.className).not.toMatch(/warning/)
     // …and the row itself is highlighted, not just the badge.
     expect(container.querySelector('li')?.className).toMatch(/destructive/)
   })
 
-  it('AWAITING FIRST USE keeps the amber caution style — nothing is wrong there', async () => {
+  it('AWAITING FIRST USE keeps the warning caution style — nothing is wrong there', async () => {
     mockResponse({
       workspaceId: WS,
       inputs: [
@@ -174,7 +174,7 @@ describe('WriterInputsPanel — the two warning kinds stay visually distinct (R1
     await waitFor(() => expect(screen.getByText('Not used yet')).toBeInTheDocument())
 
     const badge = screen.getByText('Not used yet').closest('span')!
-    expect(badge.className).toMatch(/amber/)
+    expect(badge.className).toMatch(/warning/)
     expect(badge.className).not.toMatch(/destructive/)
     // The loud banner must stay quiet for this state.
     expect(screen.queryByText(/not reaching the writer/i)).not.toBeInTheDocument()

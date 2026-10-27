@@ -113,7 +113,7 @@ function TabBar({ workspaceId, pendingCount }: { workspaceId: string; pendingCou
               href={`/w/${workspaceId}/${segment}`}
               aria-current={isActive ? 'page' : undefined}
               className={cn(
-                'flex flex-col items-center justify-center gap-1 text-[13px] font-medium',
+                'flex flex-col items-center justify-center gap-1 type-label-sm',
                 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
                 isActive ? 'text-primary' : 'text-muted-foreground',
               )}
@@ -123,7 +123,7 @@ function TabBar({ workspaceId, pendingCount }: { workspaceId: string; pendingCou
                 {segment === 'approvals' && pendingCount > 0 ? (
                   <Badge
                     count={pendingCount}
-                    className="absolute -right-3 -top-2 min-w-5 border-2 border-card leading-4 text-[11px]"
+                    className="absolute -right-3 -top-2 min-w-5 border-2 border-card type-micro"
                   />
                 ) : null}
               </span>
@@ -141,7 +141,7 @@ function WorkspaceLabel({ name, compact = false }: { name: string; compact?: boo
     <div
       className={cn(
         'flex min-w-0 items-center gap-2.5 bg-muted font-medium text-foreground',
-        compact ? 'h-11 rounded-full px-3 text-[15px]' : 'h-[52px] rounded-card px-3.5',
+        compact ? 'h-11 rounded-full px-3 type-body-md' : 'h-[52px] rounded-card px-3.5',
       )}
     >
       <CircleUserRound className="size-5 shrink-0" aria-hidden />
@@ -210,7 +210,7 @@ export function ClientWorkspaceShell({
             <SidebarNav workspaceId={workspaceId} pendingCount={pendingCount} />
           </Suspense>
           <div className="flex-1" />
-          <div className="rounded-card bg-muted p-3 text-[13px] text-muted-foreground">
+          <div className="rounded-card bg-muted p-3 type-label-sm text-muted-foreground">
             <p className="mb-0.5 text-sm font-semibold text-foreground">Your editor-in-chief</p>
             Writes and schedules {workspaceName}&rsquo;s posts. You approve each one.
           </div>
@@ -220,7 +220,7 @@ export function ClientWorkspaceShell({
             </span>
             <div className="min-w-0">
               <p className="truncate font-semibold">{viewerName ?? 'You'}</p>
-              <p className="truncate text-[13px] text-muted-foreground">{workspaceName}</p>
+              <p className="truncate type-label-sm text-muted-foreground">{workspaceName}</p>
             </div>
           </div>
         </aside>

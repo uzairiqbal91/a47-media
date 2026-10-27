@@ -56,10 +56,10 @@ const PLATFORM_LABELS: Record<string, string> = {
 /** The month item's left edge, by status. */
 const EDGE: Record<ClientPostStatus, string> = {
   planned: 'border-l-input',
-  awaiting: 'border-l-amber-500',
+  awaiting: 'border-l-warning',
   changes: 'border-l-muted-foreground',
   scheduled: 'border-l-slate-600',
-  published: 'border-l-emerald-700',
+  published: 'border-l-success',
   failed: 'border-l-destructive',
 }
 
@@ -391,7 +391,7 @@ function WeekGrid({ days, today, postsOn, workspaceId, locale }: GridProps & { d
                   entry={entry}
                   locale={locale}
                   className={cn(
-                    'block w-full rounded-md border bg-card p-2 text-left text-[13px] leading-[1.35] hover:border-input',
+                    'block w-full rounded-md border bg-card p-2 text-left type-label-sm hover:border-input',
                     entry.status === 'failed' ? 'border-destructive' : 'border-border',
                   )}
                 >
@@ -430,7 +430,7 @@ function MonthGrid({
       {cells.slice(0, 7).map((cell, i) => (
         <div
           key={`h-${i}`}
-          className={cn('border-b border-border p-2.5 text-[13px] text-muted-foreground', i < 6 && 'border-r')}
+          className={cn('border-b border-border p-2.5 type-label-sm text-muted-foreground', i < 6 && 'border-r')}
         >
           {weekday.format(cell.date)}
         </div>
@@ -450,7 +450,7 @@ function MonthGrid({
           >
             <span
               className={cn(
-                'grid size-[26px] place-items-center rounded-full text-[13px] font-medium',
+                'grid size-[26px] place-items-center rounded-full type-label-sm',
                 isToday ? 'bg-primary text-primary-foreground' : cell.inMonth ? 'text-foreground' : 'text-muted-foreground/70',
               )}
               aria-current={isToday ? 'date' : undefined}

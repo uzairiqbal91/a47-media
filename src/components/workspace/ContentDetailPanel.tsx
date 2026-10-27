@@ -210,7 +210,7 @@ function ContentImageDownloadButton({
       type="button"
       size="sm"
       variant="outline"
-      className={cn('h-8 text-[11px]', className)}
+      className={cn('h-8 type-micro', className)}
       aria-label={ariaLabel}
       disabled={disabled || downloading}
       onClick={download}
@@ -615,7 +615,7 @@ export function ContentDetailPanel({
       <div className="flex items-center gap-2 px-5 py-3 border-b border-border flex-shrink-0">
         <button
           onClick={handleClose}
-          className="inline-flex items-center gap-1.5 text-[13px] font-medium text-muted-foreground hover:text-foreground"
+          className="inline-flex items-center gap-1.5 type-label-sm text-muted-foreground hover:text-foreground"
         >
           <ArrowLeft className="h-4 w-4" />
           Back to feed
@@ -632,7 +632,7 @@ export function ContentDetailPanel({
             <Button
               size="sm"
               variant="outline"
-              className="ml-auto text-[11px] h-11 lg:h-7 px-3"
+              className="ml-auto type-micro h-11 lg:h-7 px-3"
               onClick={() => onRequestRetract(detail.id)}
             >
               Retract
@@ -774,7 +774,7 @@ function DetailBody({
           <p className="mx-auto max-w-[520px] rounded-xl border border-sky-200 bg-sky-50 p-3 text-xs font-medium text-sky-950">Approving this also approves the carousel it was made from. That carousel&apos;s own checks run first; if one fails, nothing is approved.</p>
         )}
         {detail.videoCarouselStale && (
-          <p className="mx-auto max-w-[520px] rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs font-medium text-amber-950">{detail.videoCarouselStale}</p>
+          <p className="mx-auto max-w-[520px] rounded-xl border border-warning/30 bg-warning/[0.08] p-3 text-xs font-medium text-warning">{detail.videoCarouselStale}</p>
         )}
         <VideoDetail detail={detail} onApproveBlockedReasonChange={onApproveBlockedReasonChange} />
         <div className="mx-auto max-w-[520px]">
@@ -939,7 +939,7 @@ function DetailBody({
                 onClick={() => setEditing(true)}
                 disabled={picturesPending}
                 title={picturesPending ? 'Editing opens when the pictures are in' : undefined}
-                className="inline-flex items-center gap-1.5 text-[13px] font-medium text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50 disabled:hover:text-muted-foreground"
+                className="inline-flex items-center gap-1.5 type-label-sm text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50 disabled:hover:text-muted-foreground"
               >
                 <Pencil className="h-4 w-4" />
                 Edit
@@ -985,7 +985,7 @@ function ArticleCoverPicture({ detail }: { detail: ContentDetail }) {
         className="flex aspect-[4/3] w-full flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border bg-muted/50 px-6 text-center"
       >
         <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" aria-hidden="true" />
-        <p className="text-[13px] font-medium text-foreground">Cover picture coming</p>
+        <p className="type-label-sm text-foreground">Cover picture coming</p>
         <p className="max-w-[360px] text-xs leading-relaxed text-muted-foreground">
           It is being made now and appears here by itself, usually within a minute. Read the article
           meanwhile — approving, editing and the download open once the pictures are in.
@@ -995,7 +995,7 @@ function ArticleCoverPicture({ detail }: { detail: ContentDetail }) {
   }
   if (hero?.status === 'failed' && !hero.image_url) {
     return (
-      <div role="status" className="rounded-xl border border-amber-300 bg-amber-50/60 p-3 text-xs text-amber-950">
+      <div role="status" className="rounded-xl border border-warning/30 bg-warning/[0.08] p-3 text-xs text-warning">
         <p className="font-medium">Cover picture failed</p>
         <p className="mt-0.5 leading-relaxed">
           The cover picture could not be made. The article itself is complete without it.
@@ -1182,7 +1182,7 @@ function SlideViewer({
 
       {/* A failed render is said by the banner above; "still being made" would be false there. */}
       {missing > 0 && renderState !== 'failed' && (
-        <p className="text-center text-[11.5px] text-muted-foreground">
+        <p className="text-center type-micro text-muted-foreground">
           {missing} of {total} pictures are still being made.
         </p>
       )}
@@ -1232,7 +1232,7 @@ function VideoDetail({
     <div className="mx-auto max-w-[520px] space-y-3">
       {/* Context ABOVE the video (the Glassdoor shape, not a Reels feed): a reviewer should know
           what they are about to watch before it starts, and the caption is what the piece claims. */}
-      {detail.summary && <p className="text-[13px] leading-relaxed text-foreground/80">{detail.summary}</p>}
+      {detail.summary && <p className="type-body-xs text-foreground/80">{detail.summary}</p>}
       {/* ENG-1349 — a refetch re-signs the link; the player keeps the one it started with. */}
       {detail.videoUrl && (
         <ShowcaseStableVideo
@@ -1329,7 +1329,7 @@ function PhoneAwareArticleBody({ markdown, pieceId }: { markdown: string; pieceI
           <button
             type="button"
             onClick={() => setExpanded(true)}
-            className="inline-flex min-h-[44px] w-full items-center justify-center rounded-lg border border-border text-[13px] font-semibold"
+            className="inline-flex min-h-[44px] w-full items-center justify-center rounded-lg border border-border type-label-sm"
           >
             Show the rest
           </button>
@@ -1358,12 +1358,12 @@ function PhoneAwareArticleBody({ markdown, pieceId }: { markdown: string; pieceI
                 setTimeout(() => setCopyFailed(false), COPY_NOTICE_MS)
               }
             }}
-            className="inline-flex min-h-[44px] w-full items-center justify-center rounded-lg border border-border text-[12.5px] font-medium text-muted-foreground"
+            className="inline-flex min-h-[44px] w-full items-center justify-center rounded-lg border border-border type-caption text-muted-foreground"
           >
             {copied ? 'Link copied — open it on a computer' : 'Copy a link to read this at a desk'}
           </button>
           {copyFailed && (
-            <p role="status" className="text-center text-[11px] text-muted-foreground">
+            <p role="status" className="text-center type-micro text-muted-foreground">
               Could not reach the clipboard. Copy this page&rsquo;s address from the browser instead.
             </p>
           )}
@@ -1849,16 +1849,16 @@ function CarouselDetail({
         const render = renderState
         if (render.state === 'rendering') {
           return (
-            <div className="flex items-center gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3">
-              <Loader2 className="h-4 w-4 flex-shrink-0 animate-spin text-amber-700 dark:text-amber-400" />
+            <div className="flex items-center gap-3 rounded-xl border border-warning/30 bg-warning/10 p-3">
+ <Loader2 className="h-4 w-4 flex-shrink-0 animate-spin text-warning "/>
               <div>
-                <p className="text-[13px] font-medium text-amber-800 dark:text-amber-300">
+ <p className="type-label-sm text-warning ">
                   Drawing the images
                   {render.expectedSlides ? ` — ${render.renderedSlides} of ${render.expectedSlides} slides` : ''}
                 </p>
                 {/* The measured range, so a four-minute wait reads as normal rather than broken.
                     prod 2026-09-01: p50 3.2m, p90 7.8m. */}
-                <p className="text-[11px] text-amber-700/80 dark:text-amber-400/80">
+ <p className="type-micro text-warning/80 ">
                   This usually takes 3–8 minutes. Slides appear here as they finish — no need to reload.
                 </p>
               </div>
@@ -1868,10 +1868,10 @@ function CarouselDetail({
         if (render.state === 'failed') {
           return (
             <div className="rounded-xl border border-destructive/30 bg-destructive/10 p-3">
-              <p className="text-[13px] font-medium text-destructive">
+              <p className="type-label-sm text-destructive">
                 The images were not rendered
               </p>
-              <p className="text-[11px] text-destructive/80">
+              <p className="type-micro text-destructive/80">
                 {readOnly
                   ? 'The copy below is saved. The slides were not drawn.'
                   : 'The copy below is saved and safe to edit. Press Render under “Re-render and Canva export” below to draw the slides again.'}
@@ -1905,8 +1905,8 @@ function CarouselDetail({
           {decision}
           {(caption || photoCredits.length > 0) && (
             <div className="space-y-1.5">
-              <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Caption</p>
-              <div className="rounded-xl bg-muted/40 p-4 text-[13px] text-foreground whitespace-pre-wrap">
+              <p className="type-micro uppercase text-muted-foreground">Caption</p>
+              <div className="rounded-xl bg-muted/40 p-4 type-label-sm text-foreground whitespace-pre-wrap">
                 {caption}
                 {/* ENG-845 — a web-found photo is credited in the caption, not on the slide. Shown here
                     so the approver sees the line before the post goes out. */}
@@ -1919,13 +1919,13 @@ function CarouselDetail({
             </div>
           )}
           {ownCopyFigures.length > 0 && (
-            <p className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs font-medium text-amber-950">
+            <p className="rounded-xl border border-warning/30 bg-warning/[0.08] p-3 text-xs font-medium text-warning">
               These figures are the operator&apos;s own, from their copy, and no source backs them: {nameClaims(ownCopyFigures, 12)}.
               Check them before approving.
             </p>
           )}
           {ownCopyOffSlideClaims.length > 0 && (
-            <p className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs font-medium text-amber-950">
+            <p className="rounded-xl border border-warning/30 bg-warning/[0.08] p-3 text-xs font-medium text-warning">
               The operator&apos;s draft says {nameClaims(ownCopyOffSlideClaims, 12)}, which no source backs. The slides reworded or dropped
               {ownCopyOffSlideClaims.length === 1 ? ' it' : ' them'}; check before approving.
             </p>
@@ -1959,11 +1959,11 @@ function CarouselDetail({
         <div className="mx-auto max-w-[520px] space-y-6 border-t border-border/60 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+              <p className="type-micro uppercase text-muted-foreground">
                 Selected output · {selectedMethod === 'ai_reference' ? 'AI + references' : 'Layered'}
               </p>
               {(items.length > 1 || items.some((item) => !item.image)) && (
-                <p className="text-[10px] text-muted-foreground">
+                <p className="type-micro text-muted-foreground">
                   {items.filter((item) => item.image).length} of {items.length} slides ready
                 </p>
               )}
@@ -2001,7 +2001,7 @@ function CarouselDetail({
           </div>
 
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] text-muted-foreground">Slide {i + 1}</span>
+            <span className="type-micro text-muted-foreground">Slide {i + 1}</span>
             <div className="flex items-center gap-2">
               {it.image && (
                 <ContentImageDownloadButton
@@ -2017,7 +2017,7 @@ function CarouselDetail({
               {selectedMethod === 'html_css' && <Button
                 size="sm"
                 variant="outline"
-                className="h-7 px-2.5 text-[11px]"
+                className="h-7 px-2.5 type-micro"
                 disabled={retryingSlide !== null}
                 onClick={() => {
                   setOpenIdx(openIdx === i ? null : i)
@@ -2051,15 +2051,15 @@ function CarouselDetail({
                 expandLabel="Edit slide feedback"
                 wrapperClassName="w-full"
                 maxLength={500}
-                className="w-full rounded-md border border-border bg-background p-2 text-[13px] focus:outline-none focus:ring-1 focus:ring-primary"
+                className="w-full rounded-md border border-border bg-background p-2 type-label-sm focus:outline-none focus:ring-1 focus:ring-primary"
               />
               <div className="flex justify-end gap-2">
-                <Button size="sm" variant="ghost" className="h-7 text-[11px]" onClick={() => setOpenIdx(null)}>
+                <Button size="sm" variant="ghost" className="h-7 type-micro" onClick={() => setOpenIdx(null)}>
                   Cancel
                 </Button>
                 <Button
                   size="sm"
-                  className="h-7 text-[11px]"
+                  className="h-7 type-micro"
                   disabled={retryingSlide !== null}
                   onClick={() => retrySlide(i + 1, feedback)}
                 >
@@ -2122,7 +2122,7 @@ function CarouselDetail({
             <div className="space-y-3 border-t border-border/60 p-4">
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <label className="space-y-1">
-                <span className="block text-[11px] font-medium text-muted-foreground">References</span>
+                <span className="block type-micro text-muted-foreground">References</span>
                 <select
                   aria-label="Carousel reference guidance"
                   value={referenceMode}
@@ -2136,7 +2136,7 @@ function CarouselDetail({
               </label>
               {referenceMode === 'structured' && (
                 <label className="space-y-1">
-                  <span className="block text-[11px] font-medium text-muted-foreground">Typography</span>
+                  <span className="block type-micro text-muted-foreground">Typography</span>
                   <select
                     aria-label="Carousel typography source"
                     value={typographyMode}
@@ -2151,7 +2151,7 @@ function CarouselDetail({
                 </label>
               )}
               <label className="space-y-1">
-                <span className="block text-[11px] font-medium text-muted-foreground">Image model</span>
+                <span className="block type-micro text-muted-foreground">Image model</span>
                 <select
                   aria-label="Carousel image model"
                   value={imageModel}
@@ -2165,7 +2165,7 @@ function CarouselDetail({
                 </select>
               </label>
             </div>
-            <div className="space-y-0.5 text-[11px] text-muted-foreground">
+            <div className="space-y-0.5 type-micro text-muted-foreground">
               <p>{referenceMode === 'raw'
                   ? 'Raw mode uses the selected image as visual evidence and does not require its Gemini/OCR layout scan.'
                   : `${carouselTypographyModeLabel(typographyMode)} · the resolved choice is stored with this attempt.`}</p>
@@ -2274,7 +2274,7 @@ function PartialExportNotice({ slideIssues, slideCount }: {
     issues.map((issue) => SLIDE_ISSUE_TEXT[issue][many ? 'many' : 'one']).join(' ')
   )
   return (
-    <div className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-snug text-amber-800">
+    <div className="flex items-start gap-2 rounded-md border border-warning/30 bg-warning/[0.08] px-3 py-2 type-micro text-warning">
       <AlertTriangle aria-hidden className="mt-px h-3.5 w-3.5 shrink-0" />
       {everySlideSame ? (
         <div className="min-w-0 space-y-1.5" data-slide-issue="all">
@@ -2592,7 +2592,7 @@ function CarouselSlideSeedreamControls({
         <Button
           size="sm"
           variant="outline"
-          className="h-7 text-[11px]"
+          className="h-7 type-micro"
           onClick={() => seedream.setLayerTarget((current) => (
             current?.variantId === variant.id && current.slideNumber === slideNumber
               ? null
@@ -2606,7 +2606,7 @@ function CarouselSlideSeedreamControls({
           <Button
             size="sm"
             variant="outline"
-            className="h-7 text-[11px]"
+            className="h-7 type-micro"
             onClick={() => seedream.openEdit(variant, slideNumber, url)}
           >
             {editActive ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : <Pencil className="mr-1 h-3 w-3" />}
@@ -2629,13 +2629,13 @@ function CarouselSlideSeedreamControls({
         </div>
       )}
       {visibleEdit && visibleEditCopy && url && (
-        <div className={`rounded-xl border p-3 text-[11px] leading-relaxed ${
+        <div className={`rounded-xl border p-3 type-body-xs ${
           visibleEditCopy.tone === 'success'
-            ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+            ? 'border-success/30 bg-success/[0.08] text-success'
             : visibleEditCopy.tone === 'danger'
               ? 'border-destructive/30 bg-destructive/10 text-destructive'
               : visibleEditCopy.tone === 'warning'
-                ? 'border-amber-200 bg-amber-50 text-amber-800'
+                ? 'border-warning/30 bg-warning/[0.08] text-warning'
                 : 'border-border bg-muted/40 text-foreground'
         }`}>
           <div className="flex items-start gap-2">
@@ -2645,7 +2645,7 @@ function CarouselSlideSeedreamControls({
               <p className="mt-0.5 opacity-80">{visibleEditCopy.message}</p>
               <p className="mt-1 truncate opacity-65">“{visibleEdit.instruction}”</p>
               {visibleEditRefreshError && (
-                <p className="mt-1 text-[10px] text-amber-700">
+                <p className="mt-1 type-micro text-warning">
                   {visibleEditRefreshError}
                 </p>
               )}
@@ -2655,7 +2655,7 @@ function CarouselSlideSeedreamControls({
             <Button
               size="sm"
               variant="outline"
-              className="mt-2 h-7 bg-background text-[11px]"
+              className="mt-2 h-7 bg-background type-micro"
               onClick={() => void seedream.refreshReadyEditCarousel(visibleEdit, { notifyOnSuccess: true })}
             >
               <RefreshCw className="mr-1 h-3 w-3" /> Refresh carousel
@@ -2665,7 +2665,7 @@ function CarouselSlideSeedreamControls({
             <Button
               size="sm"
               variant="outline"
-              className="mt-2 h-7 bg-background text-[11px]"
+              className="mt-2 h-7 bg-background type-micro"
               onClick={() => seedream.composeEdit(variant, slideNumber, url)}
             >
               <Pencil className="mr-1 h-3 w-3" /> Create another edit
@@ -2804,7 +2804,7 @@ function CarouselVariantComparison({
                     : 'Download Canva export'}
             </Button>
             {(!exportUnavailable || preparationRequired) && (
-              <span className="text-right text-[10px] leading-tight text-muted-foreground">
+              <span className="text-right type-micro text-muted-foreground">
                 PowerPoint file (.pptx) · import into Canva
               </span>
             )}
@@ -2848,12 +2848,12 @@ function CarouselVariantComparison({
                 </div>
               </div>
               <div className="flex shrink-0 flex-col items-end gap-2">
-                <span className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium capitalize ${
+                <span className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 type-micro capitalize ${
                   variant.status === 'failed'
                     ? 'border-destructive/30 bg-destructive/10 text-destructive'
                     : variant.status === 'pass'
-                      ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                      : 'border-amber-200 bg-amber-50 text-amber-700'
+                      ? 'border-success/30 bg-success/[0.08] text-success'
+                      : 'border-warning/30 bg-warning/[0.08] text-warning'
                 }`}>
                   <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-current" />
                   {variant.status.replace('_', ' ')}
@@ -2862,10 +2862,10 @@ function CarouselVariantComparison({
               </div>
             </div>
             {variant.method === 'ai_reference' && typographyResolution && (
-              <div className={`rounded-md border px-2.5 py-2 text-[10px] leading-relaxed ${
+              <div className={`rounded-md border px-2.5 py-2 type-body-xs ${
                 typographyResolution.compatibility === 'forced' || typographyResolution.compatibility === 'poor'
-                  ? 'border-amber-200 bg-amber-50 text-amber-800'
-                  : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                  ? 'border-warning/30 bg-warning/[0.08] text-warning'
+                  : 'border-success/30 bg-success/[0.08] text-success'
               }`}>
                 <div className="font-medium">
                   Typography: {typographyMode ? carouselTypographyModeLabel(typographyMode) : typographyResolution.mode}
@@ -2924,13 +2924,13 @@ function CarouselVariantComparison({
                           />
                         </div>
                       ) : (
-                        <div style={{ aspectRatio: variantCanvasAspect(variant.renderMetadata) }} className="flex w-full items-center justify-center rounded-lg border border-dashed border-destructive/30 bg-destructive/10 px-3 text-center text-[11px] leading-relaxed text-destructive">
+                        <div style={{ aspectRatio: variantCanvasAspect(variant.renderMetadata) }} className="flex w-full items-center justify-center rounded-lg border border-dashed border-destructive/30 bg-destructive/10 px-3 text-center type-body-xs text-destructive">
                           Slide {slideNumber} didn’t render
                           {slideErrorByPosition.get(slideNumber) ? ` — ${slideErrorByPosition.get(slideNumber)}` : ''}
                         </div>
                       ))}
                       {variant.isSelected && url && (
-                        <p className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">Slide {slideNumber}</p>
+                        <p className="type-micro uppercase text-muted-foreground">Slide {slideNumber}</p>
                       )}
                       {selectable && url && (
                         <CarouselSlideSeedreamControls
@@ -2949,7 +2949,7 @@ function CarouselVariantComparison({
             )}
             </div>
             <div className="space-y-3 border-t border-border/60 bg-muted/30 px-4 py-3">
-            <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+            <div className="flex flex-wrap items-center gap-2 type-micro text-muted-foreground">
               <span>Attempt {variant.attemptNumber}</span>
               {variant.model && (
                 <>
@@ -2958,7 +2958,7 @@ function CarouselVariantComparison({
                 </>
               )}
               {variant.isSelected && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 font-medium text-emerald-700">
+                <span className="inline-flex items-center gap-1 rounded-full bg-success/[0.08] px-2 py-0.5 font-medium text-success">
                   <CheckCircle2 aria-hidden className="h-3 w-3" />
                   Selected output
                 </span>
@@ -2980,12 +2980,12 @@ function CarouselVariantComparison({
                   <PartialExportNotice slideIssues={slideIssues} slideCount={variant.imageUrls.length} />
                 )}
                 {logoMissing && (
-                  <p className="text-[11px] leading-snug text-muted-foreground">
+                  <p className="type-micro text-muted-foreground">
                     No logo was added because this workspace doesn’t have one saved yet.
                   </p>
                 )}
                 {fontMismatch && (
-                  <div className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-snug text-amber-800">
+                  <div className="flex items-start gap-2 rounded-md border border-warning/30 bg-warning/[0.08] px-3 py-2 type-micro text-warning">
                     <AlertTriangle aria-hidden className="mt-px h-3.5 w-3.5 shrink-0" />
                     <span>
                       Font changed: detected {fontMismatch.detected} → exporting {fontMismatch.selected}
@@ -2996,7 +2996,7 @@ function CarouselVariantComparison({
                   </div>
                 )}
                 {exportUnavailable && !preparationRequired && (
-                  <div className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-[11px] leading-snug text-destructive">
+                  <div className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 type-micro text-destructive">
                     <AlertTriangle aria-hidden className="mt-px h-3.5 w-3.5 shrink-0" />
                     <span>Required editable assets could not be reconstructed safely.</span>
                   </div>
@@ -3378,13 +3378,13 @@ function AttentionPanel({
 
   return (
     <details
-      className="rounded-xl border border-amber-300 bg-amber-50/60 p-3 text-xs text-amber-950"
+      className="rounded-xl border border-warning/30 bg-warning/[0.08] p-3 text-xs text-warning"
       open={lines.length > 0 || notChecked}
     >
       <summary className="flex cursor-pointer list-none items-center justify-between gap-3 font-medium">
         <span>What needs attention</span>
         {lines.length > 0 && (
-          <span className="rounded-full border border-current/20 px-2 py-0.5 text-[10px]">
+          <span className="rounded-full border border-current/20 px-2 py-0.5 type-micro">
             {lines.length} {lines.length === 1 ? 'thing' : 'things'}
           </span>
         )}
@@ -3401,11 +3401,11 @@ function AttentionPanel({
               </blockquote>
             )}
             {line.changedSince && (
-              <p className="mt-1 text-[11px] opacity-80">
+              <p className="mt-1 type-micro opacity-80">
                 The text has changed since this was checked, so the exact wording is not shown.
               </p>
             )}
-            <p className="mt-1.5 text-[11px] font-medium opacity-90">{line.action}</p>
+            <p className="mt-1.5 type-micro opacity-90">{line.action}</p>
           </div>
         ))}
 
@@ -3419,7 +3419,7 @@ function AttentionPanel({
               Nobody has checked this piece against the publication’s standing writing rules. It has
               neither passed nor failed them.
             </p>
-            <p className="mt-1.5 text-[11px] font-medium opacity-90">Read it through before it goes out.</p>
+            <p className="mt-1.5 type-micro opacity-90">Read it through before it goes out.</p>
           </div>
         )}
 
@@ -3433,7 +3433,7 @@ function AttentionPanel({
           <Button
             size="sm"
             variant="outline"
-            className="text-[11px] h-11 lg:h-7 px-3"
+            className="type-micro h-11 lg:h-7 px-3"
             onClick={onEdit}
             disabled={Boolean(waitReason)}
           >
@@ -3450,7 +3450,7 @@ function AttentionPanel({
           */}
           <div className="contents max-lg:hidden">
           {canReview && canApprove && (
-            <Button size="sm" className="text-[11px] h-7 px-3" disabled={approving || Boolean(waitReason)} onClick={approve}>
+            <Button size="sm" className="type-micro h-7 px-3" disabled={approving || Boolean(waitReason)} onClick={approve}>
               {approving ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : null}
               Approve as OK
             </Button>
@@ -3459,7 +3459,7 @@ function AttentionPanel({
             <Button
               size="sm"
               variant="outline"
-              className="text-[11px] h-7 px-3"
+              className="type-micro h-7 px-3"
               disabled={approving}
               onClick={() => onRequestReject(detail.id)}
             >
@@ -3469,7 +3469,7 @@ function AttentionPanel({
           </div>
         </div>
         )}
-        {waitReason && <p className="text-[11px] opacity-80">{waitReason}.</p>}
+        {waitReason && <p className="type-micro opacity-80">{waitReason}.</p>}
       </div>
     </details>
   )
@@ -3477,15 +3477,15 @@ function AttentionPanel({
 
 function CarouselStyleContractNotice({ contract }: { contract: CarouselStyleContract }) {
   const tone = contract.warning
-    ? 'border-amber-300 bg-amber-50 text-amber-950'
-    : 'border-emerald-200 bg-emerald-50 text-emerald-950'
+    ? 'border-warning/30 bg-warning/[0.08] text-warning'
+    : 'border-success/30 bg-success/[0.08] text-success'
   const title = carouselStyleContractTitle(contract)
 
   return (
     <div className={`rounded-xl border p-3 text-xs ${tone}`}>
       <div className="flex items-center justify-between gap-3">
         <p className="font-medium">{title}</p>
-        <span className="rounded-full border border-current/20 px-2 py-0.5 text-[10px]">
+        <span className="rounded-full border border-current/20 px-2 py-0.5 type-micro">
           {contract.slideCount} slide{contract.slideCount === 1 ? '' : 's'}
         </span>
       </div>
@@ -3498,7 +3498,7 @@ function CarouselStyleContractNotice({ contract }: { contract: CarouselStyleCont
       ) : (
         <p className="mt-1 leading-relaxed">No selected carousel style constrained this output count.</p>
       )}
-      <p className="mt-1 text-[10px] opacity-70">
+      <p className="mt-1 type-micro opacity-70">
         {contract.requestedSlideCountSource === 'operator_request'
           ? 'Count source: your request'
           : contract.source === 'selected_style'
@@ -3510,9 +3510,9 @@ function CarouselStyleContractNotice({ contract }: { contract: CarouselStyleCont
 }
 
 function qaTone(status: CarouselQaStatus): string {
-  if (status === 'pass') return 'border-emerald-300 bg-emerald-50 text-emerald-800'
+  if (status === 'pass') return 'border-success/30 bg-success/[0.08] text-success'
   if (status === 'failed') return 'border-destructive/30 bg-destructive/10 text-destructive'
-  if (status === 'needs_review') return 'border-amber-300 bg-amber-50 text-amber-800'
+  if (status === 'needs_review') return 'border-warning/30 bg-warning/[0.08] text-warning'
   return 'border-border bg-muted text-muted-foreground'
 }
 
@@ -3926,10 +3926,10 @@ function CarouselCopyTrace({ slide }: { slide?: DetailSlide }) {
   if (!changed && !hasContract && unsupportedClaims.length === 0 && notes.length === 0) return null
 
   return (
-    <details className="mt-3 rounded-md bg-muted/40 p-2 text-[10px]" open={unsupportedClaims.length > 0 || notes.length > 0}>
+    <details className="mt-3 rounded-md bg-muted/40 p-2 type-micro" open={unsupportedClaims.length > 0 || notes.length > 0}>
       <summary className="cursor-pointer font-medium">Copy source and template capacity</summary>
       {unsupportedClaims.length > 0 && (
-        <p className="mt-2 font-medium text-amber-700 dark:text-amber-400">
+ <p className="mt-2 font-medium text-warning ">
           The operator&apos;s own line says {nameClaims(unsupportedClaims, 8)}, which the research does not mention. Check it before approving.
         </p>
       )}
@@ -3984,7 +3984,7 @@ function CarouselQaDetails({
     >
       <summary className="flex cursor-pointer list-none items-center justify-between gap-3 font-medium">
         <span>Render details</span>
-        <span className={`rounded-full border px-2 py-0.5 text-[10px] ${qaTone(qa?.status ?? 'unknown')}`}>
+        <span className={`rounded-full border px-2 py-0.5 type-micro ${qaTone(qa?.status ?? 'unknown')}`}>
           {qaLabel(qa?.status ?? 'unknown')}
         </span>
       </summary>
@@ -4002,12 +4002,12 @@ function CarouselQaDetails({
                 : qa.safeSummary}
             </p>
             {qa.status === 'needs_review' && (
-              <p className="mt-1 text-[11px] text-muted-foreground">
+              <p className="mt-1 type-micro text-muted-foreground">
                 Inspect each flagged slide below. Retry it if the copy or image is unsuitable; if it looks correct,
                 approve it here.
               </p>
             )}
-            <p className="mt-1 text-[11px] text-muted-foreground">
+            <p className="mt-1 type-micro text-muted-foreground">
               {qa.renderedCount}/{qa.expectedCount} slides
               {measured
                 ? ` · palette ${measured.paletteStatus.replace('_', ' ')} · snapshot v${measured.version}`
@@ -4016,7 +4016,7 @@ function CarouselQaDetails({
           </div>
 
           {!measured ? (
-            <p className="text-[11px] text-muted-foreground">
+            <p className="type-micro text-muted-foreground">
               This render draws each slide whole, so there are no per-slide measurements to show.
               Compare the slides against the reference and check the wording before approving.
             </p>
@@ -4024,12 +4024,12 @@ function CarouselQaDetails({
             <div key={slide.position} className="rounded-lg border border-border p-3">
               <div className="flex items-center justify-between gap-2">
                 <p className="font-medium">Slide {slide.position}</p>
-                <span className={`rounded-full border px-2 py-0.5 text-[10px] ${qaTone(slide.status)}`}>
+                <span className={`rounded-full border px-2 py-0.5 type-micro ${qaTone(slide.status)}`}>
                   {qaLabel(slide.status)}
                 </span>
               </div>
 
-              <dl className="mt-2 grid grid-cols-[96px_1fr] gap-x-2 gap-y-1 text-[11px]">
+              <dl className="mt-2 grid grid-cols-[96px_1fr] gap-x-2 gap-y-1 type-micro">
                 <dt className="text-muted-foreground">Style</dt>
                 <dd>{slide.style.archetypeRole || slide.style.archetypeId || 'Unknown'}</dd>
                 <dt className="text-muted-foreground">Image</dt>
@@ -4069,13 +4069,13 @@ function CarouselQaDetails({
               {slide.reasonCodes.length > 0 && (
                 <div className="mt-3 space-y-2">
                   {slide.reasonCodes.filter((reason) => !QA_INFORMATIONAL_REASONS.has(reason)).map((reason) => (
-                    <div key={reason} className="rounded-md bg-amber-50 p-2 text-amber-950">
+                    <div key={reason} className="rounded-md bg-warning/[0.08] p-2 text-warning">
                       <p className="font-medium">{reasonGuidance(reason).label}</p>
-                      <p className="mt-0.5 text-[10px] leading-relaxed opacity-80">{reasonGuidance(reason).detail}</p>
+                      <p className="mt-0.5 type-body-xs opacity-80">{reasonGuidance(reason).detail}</p>
                     </div>
                   ))}
                   <div className="flex items-center justify-between gap-3 pt-1">
-                    <details className="text-[10px] text-muted-foreground">
+                    <details className="type-micro text-muted-foreground">
                       <summary className="cursor-pointer">Technical details</summary>
                       <p className="mt-1">{slide.reasonCodes.join(', ')}</p>
                     </details>

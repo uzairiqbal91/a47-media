@@ -158,7 +158,7 @@ export function KnowledgeBriefPanel({
 
   if (loadFailed && !view) {
     return (
-      <section className="flex items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 font-sans text-sm text-amber-900">
+      <section className="flex items-center justify-between gap-3 rounded-lg border border-warning/30 bg-warning/[0.08] px-4 py-3 font-sans text-sm text-warning">
         The knowledge brief could not be loaded.
         <Button variant="outline" size="sm" onClick={() => void load()}>Try again</Button>
       </section>
@@ -185,7 +185,7 @@ export function KnowledgeBriefPanel({
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div className="space-y-0.5">
           <h2 className="text-lg font-semibold text-foreground">Knowledge brief</h2>
-          <p className={cn('font-sans text-xs', view.error ? 'text-amber-900' : 'text-muted-foreground')} data-testid="knowledge-brief-status" role="status">
+          <p className={cn('font-sans text-xs', view.error ? 'text-warning' : 'text-muted-foreground')} data-testid="knowledge-brief-status" role="status">
             {(view.building || (view.outOfDate && current?.origin !== 'edited' && !view.error)) && (
               <Loader2 className="mr-1 inline h-3 w-3 animate-spin" aria-hidden="true" />
             )}
@@ -217,7 +217,7 @@ export function KnowledgeBriefPanel({
 
       {editing ? (
         <div className="space-y-2">
-          <Textarea value={draft} onChange={(e) => setDraft(e.target.value)} rows={18} aria-label="Knowledge brief" className="font-mono text-[13px]" />
+          <Textarea value={draft} onChange={(e) => setDraft(e.target.value)} rows={18} aria-label="Knowledge brief" className="font-mono type-label-sm" />
           <p className="font-sans text-xs text-muted-foreground">
             Markdown. Write what the client knows, not how they sound (that is Voice) or what they must not do (that is Rules).
           </p>

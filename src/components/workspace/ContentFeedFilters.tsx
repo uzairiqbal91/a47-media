@@ -56,7 +56,7 @@ export function ContentFeedFilters({
         <select
           value={sourceFilter ?? 'all'}
           onChange={(e) => onSourceChange(e.target.value)}
-          className="min-h-[44px] lg:min-h-0 px-3 py-1.5 border border-border rounded text-[11px] font-sans bg-card text-muted-foreground outline-none focus:ring-1 focus:ring-primary/20"
+          className="min-h-[44px] lg:min-h-0 px-3 py-1.5 border border-border rounded type-micro font-sans bg-card text-muted-foreground outline-none focus:ring-1 focus:ring-primary/20"
         >
           {SOURCE_OPTIONS.map((opt) => (
             <option key={opt.value} value={opt.value}>
@@ -68,7 +68,7 @@ export function ContentFeedFilters({
       <select
         value={formatFilter}
         onChange={(e) => onFormatChange(e.target.value)}
-        className="min-h-[44px] lg:min-h-0 px-3 py-1.5 border border-border rounded text-[11px] font-sans bg-card text-muted-foreground outline-none focus:ring-1 focus:ring-primary/20"
+        className="min-h-[44px] lg:min-h-0 px-3 py-1.5 border border-border rounded type-micro font-sans bg-card text-muted-foreground outline-none focus:ring-1 focus:ring-primary/20"
       >
         {FORMAT_OPTIONS.map((opt) => (
           <option key={opt.value} value={opt.value}>
@@ -79,7 +79,7 @@ export function ContentFeedFilters({
       <select
         value={statusFilter}
         onChange={(e) => onStatusChange(e.target.value)}
-        className="min-h-[44px] lg:min-h-0 px-3 py-1.5 border border-border rounded text-[11px] font-sans bg-card text-muted-foreground outline-none focus:ring-1 focus:ring-primary/20"
+        className="min-h-[44px] lg:min-h-0 px-3 py-1.5 border border-border rounded type-micro font-sans bg-card text-muted-foreground outline-none focus:ring-1 focus:ring-primary/20"
       >
         {STATUS_OPTIONS.map((opt) => (
           <option key={opt.value} value={opt.value}>

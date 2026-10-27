@@ -23,7 +23,7 @@ export function ClientUsageBar({ usage, now }: { usage: ClientUsageDisplay; now?
       data-tone={tone}
     >
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <p className={`font-sans text-xs ${tone === 'out' ? 'font-semibold text-destructive' : tone === 'warn' ? 'font-semibold text-amber-700 dark:text-amber-400' : 'text-muted-foreground'}`}>
+ <p className={`font-sans text-xs ${tone === 'out'? 'font-semibold text-destructive': tone === 'warn'? 'font-semibold text-warning ': 'text-muted-foreground'}`}>
           {headline}
         </p>
         {usage.state === 'client' && (
@@ -36,7 +36,7 @@ export function ClientUsageBar({ usage, now }: { usage: ClientUsageDisplay; now?
             aria-valuenow={percent}
           >
             <div
-              className={`h-full rounded-full ${tone === 'out' ? 'bg-destructive' : tone === 'warn' ? 'bg-amber-500' : 'bg-primary'}`}
+              className={`h-full rounded-full ${tone === 'out' ? 'bg-destructive' : tone === 'warn' ? 'bg-warning' : 'bg-primary'}`}
               style={{ width: `${Math.max(2, percent)}%` }}
             />
           </div>

@@ -276,7 +276,7 @@ function Shelf({ workspaceId, isStaff }: { workspaceId: string; isStaff: boolean
       ))}
 
       {loadFailed && (
-        <div className="flex items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 font-sans text-sm text-amber-900">
+        <div className="flex items-center justify-between gap-3 rounded-lg border border-warning/30 bg-warning/[0.08] px-4 py-3 font-sans text-sm text-warning">
           The shelf could not be loaded.
           <Button variant="outline" size="sm" onClick={() => void load()}>Try again</Button>
         </div>

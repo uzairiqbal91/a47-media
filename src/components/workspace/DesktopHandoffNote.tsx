@@ -15,7 +15,7 @@ export function DesktopHandoffNote({ children }: { children: React.ReactNode }) 
   if (!isPhone) return null
 
   return (
-    <div className="mb-4 rounded-lg border border-black/10 bg-muted/40 px-4 py-3 text-[12.5px] leading-snug text-muted-foreground">
+    <div className="mb-4 rounded-lg border border-black/10 bg-muted/40 px-4 py-3 type-caption text-muted-foreground">
       {children}
     </div>
   )

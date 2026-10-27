@@ -69,7 +69,7 @@ export function TodayResearchReceipt({ context, pickCount }: { context: unknown;
         type="button"
         onClick={() => setOpen((prev) => !prev)}
         aria-expanded={open}
-        className="inline-flex min-h-[44px] items-center text-[11px] font-bold uppercase tracking-[0.12em] text-muted-foreground underline underline-offset-4"
+        className="inline-flex min-h-[44px] items-center type-micro uppercase text-muted-foreground underline underline-offset-4"
       >
         What we looked at this morning
       </button>
@@ -90,7 +90,7 @@ export function TodayResearchReceipt({ context, pickCount }: { context: unknown;
 
           {feeds.length > 0 && (
             <div>
-              <h3 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground/80">
+              <h3 className="type-micro uppercase text-muted-foreground/80">
                 Publications read
               </h3>
               <ul className="mt-1 space-y-0.5">
@@ -122,7 +122,7 @@ export function TodayResearchReceipt({ context, pickCount }: { context: unknown;
 
           {scans.length > 0 && (
             <div>
-              <h3 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground/80">
+              <h3 className="type-micro uppercase text-muted-foreground/80">
                 Trending scans
               </h3>
               <ul className="mt-1 space-y-0.5">
@@ -138,7 +138,7 @@ export function TodayResearchReceipt({ context, pickCount }: { context: unknown;
 
           {unsearched.length > 0 && (
             <div>
-              <h3 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground/80">
+              <h3 className="type-micro uppercase text-muted-foreground/80">
                 Not searched
               </h3>
               <ul className="mt-1 space-y-1.5">

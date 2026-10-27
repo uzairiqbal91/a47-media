@@ -250,20 +250,20 @@ export function GuidelineRefreshControl({ workspaceId, onCompleted }: GuidelineR
         </div>
       )}
       {run && run.status === 'completed' && !declineText(run.decline_reason) && (
-        <div className="flex items-center gap-2 text-xs text-emerald-700">
+        <div className="flex items-center gap-2 text-xs text-success">
           <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
           Last refresh read {run.sources?.length ?? 0} source
           {(run.sources?.length ?? 0) === 1 ? '' : 's'}. Review what it flagged for validation.
         </div>
       )}
       {run && run.status === 'failed' && (
-        <div className="flex items-center gap-2 text-xs text-amber-700">
+        <div className="flex items-center gap-2 text-xs text-warning">
           <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
           Last refresh failed{run.error ? `: ${researchErrorText(run.error)}` : '. You can retry.'}
         </div>
       )}
       {run && run.status === 'running' && run.stale && (
-        <div className="flex items-center gap-2 text-xs text-amber-700">
+        <div className="flex items-center gap-2 text-xs text-warning">
           <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
           The last refresh stopped without finishing. You can retry.
         </div>

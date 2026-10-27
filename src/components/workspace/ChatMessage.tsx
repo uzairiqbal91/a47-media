@@ -62,7 +62,7 @@ function MarkdownText({ content }: { content: string }) {
   return (
     <div
       className={cn(
-        'text-[13px] leading-relaxed',
+        'type-body-xs',
         '[&_p]:my-1.5 first:[&_p]:mt-0 last:[&_p]:mb-0',
         '[&_ul]:my-1.5 [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:my-1.5 [&_ol]:list-decimal [&_ol]:pl-5',
         '[&_li]:my-0.5',
@@ -101,7 +101,7 @@ function Citations({ sources }: { sources: Source[] }) {
             target="_blank"
             rel="noopener noreferrer"
             title={s.title}
-            className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
+            className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-2 py-0.5 type-micro text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
           >
             <ExternalLink className="h-3 w-3" aria-hidden="true" />
             {s.source_name || hostOf(s.url)}
@@ -235,10 +235,10 @@ function UserMessage({
   return (
     <div className="flex flex-col items-end gap-1" data-message-id={message.id}>
       {label && (
-        <span className="text-[11px] text-muted-foreground pr-1.5">{label}</span>
+        <span className="type-micro text-muted-foreground pr-1.5">{label}</span>
       )}
       {message.content && (
-        <div className="max-w-[85%] px-4 py-3 bg-primary text-primary-foreground rounded-2xl rounded-br-sm text-[13px] leading-relaxed">
+        <div className="max-w-[85%] px-4 py-3 bg-primary text-primary-foreground rounded-2xl rounded-br-sm type-body-xs">
           {message.content}
         </div>
       )}
@@ -255,7 +255,7 @@ function UserMessage({
                 target="_blank"
                 rel="noopener noreferrer"
                 title={a.name || 'Attached document'}
-                className="h-16 max-w-[10rem] rounded-lg border border-border bg-muted flex items-center gap-1.5 px-2 text-[10px] text-muted-foreground hover:text-foreground"
+                className="h-16 max-w-[10rem] rounded-lg border border-border bg-muted flex items-center gap-1.5 px-2 type-micro text-muted-foreground hover:text-foreground"
               >
                 <FileText className="h-4 w-4 flex-shrink-0" />
                 <span className="line-clamp-3 break-all">{a.name || 'Document'}</span>
@@ -264,7 +264,7 @@ function UserMessage({
               <span
                 key={`${a.path ?? i}`}
                 title={a.name || 'Attached video'}
-                className="h-16 w-16 rounded-lg border border-border bg-muted flex flex-col items-center justify-center gap-1 text-[9px] text-muted-foreground"
+                className="h-16 w-16 rounded-lg border border-border bg-muted flex flex-col items-center justify-center gap-1 type-micro text-muted-foreground"
               >
                 <Film className="h-4 w-4" />
                 Video
@@ -302,7 +302,7 @@ function UserMessage({
               <span
                 key={`${a.path ?? i}`}
                 title={a.name || (isDocument ? 'Attached document (expired)' : isVideo ? 'Attached video (expired)' : 'Attached image (expired)')}
-                className="h-16 w-16 rounded-lg border border-border bg-muted flex items-center justify-center text-[9px] text-muted-foreground text-center px-1"
+                className="h-16 w-16 rounded-lg border border-border bg-muted flex items-center justify-center type-micro text-muted-foreground text-center px-1"
               >
                 expired
               </span>
@@ -450,12 +450,12 @@ function ToolStepRow({
         <span className="font-medium text-foreground">{step.label}</span>
         {step.detail && <span className="text-muted-foreground">{step.detail}</span>}
         {progressLabel && (
-          <span className="text-[11px] tabular-nums text-muted-foreground">{progressLabel}</span>
+          <span className="type-micro tabular-nums text-muted-foreground">{progressLabel}</span>
         )}
       </div>
 
       {step.errorText && (
-        <p className="mt-1.5 rounded-md border border-destructive/20 bg-destructive/5 p-2 text-[11px] leading-relaxed text-destructive">
+        <p className="mt-1.5 rounded-md border border-destructive/20 bg-destructive/5 p-2 type-body-xs text-destructive">
           {step.errorText}
         </p>
       )}
@@ -488,7 +488,7 @@ function StepPayload({ step, rendered }: { step: ToolGroupStep; rendered: boolea
         type="button"
         onClick={() => setRaw(!raw)}
         aria-expanded={raw}
-        className="text-[10px] uppercase tracking-wide text-muted-foreground underline underline-offset-2 hover:text-foreground"
+        className="type-micro uppercase text-muted-foreground underline underline-offset-2 hover:text-foreground"
       >
         {raw ? 'Hide details' : rendered ? 'Show raw' : 'Show details'}
       </button>
@@ -554,12 +554,12 @@ function ResearchResult({ data }: { data: ResearchResultData }) {
   return (
     <div className="mt-1.5 space-y-1.5">
       {data.unverified_note && (
-        <p className="rounded-md border border-destructive/20 bg-destructive/5 p-2 text-[11px] leading-relaxed text-destructive">
+        <p className="rounded-md border border-destructive/20 bg-destructive/5 p-2 type-body-xs text-destructive">
           {data.unverified_note}
         </p>
       )}
       {data.unread_urls?.length ? (
-        <p className="rounded-md border border-border bg-card p-2 text-[11px] leading-relaxed text-muted-foreground">
+        <p className="rounded-md border border-border bg-card p-2 type-body-xs text-muted-foreground">
           Could not read: {data.unread_urls.join(', ')}
         </p>
       ) : null}
@@ -587,10 +587,10 @@ function ResearchResult({ data }: { data: ResearchResultData }) {
                   ) : (
                     <Globe className="h-3 w-3 flex-shrink-0 text-muted-foreground" aria-hidden="true" />
                   )}
-                  <span className="truncate text-[11px] text-foreground">
+                  <span className="truncate type-micro text-foreground">
                     {s.source_class === 'video' ? `Watched: ${s.title}` : s.title}
                   </span>
-                  <span className="ml-auto flex-shrink-0 text-[10px] text-muted-foreground">
+                  <span className="ml-auto flex-shrink-0 type-micro text-muted-foreground">
                     {s.source_name || hostOf(s.url)}
                     {fresh ? ` · ${fresh}` : ''}
                   </span>
@@ -601,10 +601,10 @@ function ResearchResult({ data }: { data: ResearchResultData }) {
         </ul>
       )}
       {data.title && (
-        <p className="text-[11px] font-medium leading-snug text-foreground">{data.title}</p>
+        <p className="type-micro text-foreground">{data.title}</p>
       )}
       {data.summary && (
-        <p className="line-clamp-3 text-[11px] leading-relaxed text-muted-foreground">
+        <p className="line-clamp-3 type-body-xs text-muted-foreground">
           {data.summary}
         </p>
       )}
@@ -677,14 +677,14 @@ function ScanTrendingResult({ data }: { data: ScanResultData }) {
   return (
     <div className="mt-1.5 space-y-1.5">
       {topics.length > 0 && (
-        <p className="rounded-md border border-amber-500/30 bg-amber-500/5 p-2 text-[11px] font-medium leading-relaxed text-amber-700">
+        <p className="rounded-md border border-warning/30 bg-warning/5 p-2 type-body-xs text-warning">
           Leads, not verified stories — this is what people are posting about on {platform}, not
           reporting. Nothing here is a source. Pick one and it goes through normal research first.
         </p>
       )}
 
       {notice && (
-        <p className="rounded-md border border-border bg-card p-2 text-[11px] leading-relaxed text-muted-foreground">
+        <p className="rounded-md border border-border bg-card p-2 type-body-xs text-muted-foreground">
           {notice}
         </p>
       )}
@@ -696,23 +696,23 @@ function ScanTrendingResult({ data }: { data: ScanResultData }) {
             return (
               <li key={`${t.topic}-${i}`} className="border-b border-border/60 px-2.5 py-2 last:border-b-0">
                 <div className="flex items-baseline gap-1.5">
-                  <span className="text-[10px] tabular-nums text-muted-foreground">{t.rank ?? i + 1}.</span>
-                  <span className="text-[11px] font-medium leading-snug text-foreground">{t.topic}</span>
+                  <span className="type-micro tabular-nums text-muted-foreground">{t.rank ?? i + 1}.</span>
+                  <span className="type-micro text-foreground">{t.topic}</span>
                   {t.traction && (
-                    <span className="ml-auto flex-shrink-0 text-[10px] text-muted-foreground">
+                    <span className="ml-auto flex-shrink-0 type-micro text-muted-foreground">
                       {t.traction}
                     </span>
                   )}
                 </div>
                 {t.why_trending && (
-                  <p className="mt-0.5 pl-4 text-[11px] leading-relaxed text-muted-foreground">
+                  <p className="mt-0.5 pl-4 type-body-xs text-muted-foreground">
                     {t.why_trending}
                   </p>
                 )}
                 {links.length > 0 && (
                   <div className="mt-1 flex flex-wrap items-center gap-1.5 pl-4">
                     {/* "chatter", never "sources" — the word is the point. */}
-                    <span className="text-[10px] uppercase tracking-wide text-muted-foreground/70">
+                    <span className="type-micro uppercase text-muted-foreground/70">
                       chatter
                     </span>
                     {links.map((url, j) => (
@@ -722,7 +722,7 @@ function ScanTrendingResult({ data }: { data: ScanResultData }) {
                         target="_blank"
                         rel="noopener noreferrer"
                         title={url}
-                        className="rounded border border-border px-1.5 py-0.5 text-[10px] text-muted-foreground transition-colors hover:bg-black/[0.03]"
+                        className="rounded border border-border px-1.5 py-0.5 type-micro text-muted-foreground transition-colors hover:bg-black/[0.03]"
                       >
                         {hostOf(url)} post {j + 1}
                       </a>
@@ -740,7 +740,7 @@ function ScanTrendingResult({ data }: { data: ScanResultData }) {
           subject is '' and there was no beat. Without the check this printed "Scanned this brand’s
           own beat:" with nothing after the colon, claiming a scan that never happened. */}
       {(data.off_beat || (data.subject_source === 'workspace_beat' && data.subject_scanned)) && (
-        <p className="text-[11px] leading-relaxed text-muted-foreground">
+        <p className="type-body-xs text-muted-foreground">
           {data.off_beat
             ? 'Outside this brand’s usual beat — you asked for it specifically.'
             : `Scanned this brand’s own beat: ${data.subject_scanned}`}
@@ -749,7 +749,7 @@ function ScanTrendingResult({ data }: { data: ScanResultData }) {
 
       {/* Only X can bound the window server-side; saying so beats implying a freshness we cannot enforce. */}
       {topics.length > 0 && data.window_enforced === false && (
-        <p className="text-[11px] leading-relaxed text-muted-foreground">
+        <p className="type-body-xs text-muted-foreground">
           {platform} results cannot be limited to a recent window — some of these may be older than
           they look.
         </p>
@@ -778,12 +778,12 @@ function JsonBlock({
 
   return (
     <div className="space-y-1">
-      <h4 className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+      <h4 className="type-micro uppercase text-muted-foreground">
         {heading}
       </h4>
       <pre
         className={cn(
-          'max-h-56 overflow-auto rounded border border-border bg-card p-2 font-mono text-[10px] leading-relaxed whitespace-pre-wrap break-words',
+          'max-h-56 overflow-auto rounded border border-border bg-card p-2 font-mono type-body-xs whitespace-pre-wrap break-words',
           tone === 'error' ? 'text-destructive' : 'text-muted-foreground',
         )}
       >
