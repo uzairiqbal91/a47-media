@@ -125,9 +125,11 @@ describe('the composer at 390px (R25)', () => {
 
     for (const title of ['Send', /Attach an image/]) {
       const control = typeof title === 'string' ? screen.getByTitle(title) : screen.getByTitle(title)
-      expect(control.className, String(title)).toContain('w-11 h-11')
-      expect(control.className, String(title)).toContain('lg:w-9 lg:h-9')
+      expect(control.className, String(title)).toContain('size-11')
+      expect(control.className, String(title)).toContain('lg:size-10')
     }
+    // ENG-1722 — the field is the same height as the buttons beside it: 44 px on a phone, 40 at a desk.
+    expect(composer().className).toContain('py-[11px] lg:py-[9px] type-body-sm')
   })
 })
 

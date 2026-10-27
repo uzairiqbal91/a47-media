@@ -19,6 +19,7 @@ import { BRAND_SECTION_META } from '@/lib/clients/brand-setup-copy'
 import type { BrandBookData } from '@/lib/clients/brand-book'
 import type { LensReviewGateState } from '@/lib/clients/lens-review-open-findings'
 import type { EditorialGuidelineVersion } from '@/types/database'
+import { WorkspacePage } from '../WorkspacePage'
 
 /**
  * ENG-481 — one focused Brand Setup screen: Voice, Rules, Identity or Styles (ENG-1332: Look and
@@ -70,7 +71,8 @@ export interface BrandScreenProps {
 export function BrandScreen({ screen, data, canEdit, currentUserDisplayName, reviewGate, canUseKnowledge = false, generator = null }: BrandScreenProps) {
   const meta = BRAND_SECTION_META[screen]
   return (
-    <div className="flex-1 space-y-5 p-4 lg:p-6" data-testid={`brand-screen-${screen}`}>
+    <WorkspacePage className="space-y-5">
+    <div className="space-y-5" data-testid={`brand-screen-${screen}`}>
       {screen === 'styles' ? (
         // ENG-1544 round 2 (Fish, 23 Oct): on Styles the back action sits on its own row and the
         // title under it, no lede; the two columns say what each kind is.
@@ -82,7 +84,7 @@ export function BrandScreen({ screen, data, canEdit, currentUserDisplayName, rev
             </Link>
           </Button>
           {/* ENG-1544 round 3 (Fish, 24 Oct): no "Used by" chips here; the in-use cards say it. */}
-          <h1 className="font-heading text-3xl font-semibold text-foreground">{meta.title}</h1>
+          <h1 className="type-heading-sm text-foreground lg:type-heading-md">{meta.title}</h1>
         </div>
       ) : (
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -122,6 +124,7 @@ export function BrandScreen({ screen, data, canEdit, currentUserDisplayName, rev
       {screen === 'styles' && <StylesScreen data={data} canEdit={canEdit} generator={generator} />}
       {screen === 'knowledge' && <KnowledgeScreen workspaceId={data.workspaceId} canUse={canUseKnowledge} isStaff={canEdit} />}
     </div>
+    </WorkspacePage>
   )
 }
 

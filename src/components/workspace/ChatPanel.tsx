@@ -2668,7 +2668,8 @@ export function ChatPanel() {
       >
         {/* The scroller is fixed-height, so only this inner box reports the growth worth following.
             `space-y-3` moves here with the children it spaces; the padding stays on the scroller. */}
-        <div ref={messagesContentRef} className="space-y-3">
+        {/* ENG-1722 — at least the panel's height, so an empty or loading chat can centre in it. */}
+        <div ref={messagesContentRef} className="flex min-h-full flex-col space-y-3">
           {jumpNote && (
             <div className="flex items-start gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 type-micro text-muted-foreground">
               <span className="flex-1">{jumpNote}</span>
@@ -2683,11 +2684,11 @@ export function ChatPanel() {
             </div>
           )}
           {loadingMessages ? (
-            <div className="flex items-center justify-center h-full">
+            <div className="flex flex-1 items-center justify-center">
               <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
             </div>
           ) : messages.length === 0 ? (
-            <div className="flex items-center justify-center h-full">
+            <div className="flex flex-1 items-center justify-center">
               <div className="text-center max-w-[280px]">
                 <div className="w-14 h-14 rounded-2xl bg-primary flex items-center justify-center mx-auto mb-4">
                   <Bot className="h-7 w-7 text-white" />
@@ -2975,7 +2976,7 @@ export function ChatPanel() {
               || loadingMessages
               || attachments.length >= MAX_CHAT_ATTACHMENTS_PER_TURN
             }
-            className="w-11 h-11 lg:w-9 lg:h-9 rounded-full border border-border flex items-center justify-center text-muted-foreground hover:text-foreground hover:border-foreground/30 disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex-shrink-0"
+            className="size-11 lg:size-10 rounded-full border border-border flex items-center justify-center text-muted-foreground hover:text-foreground hover:border-foreground/30 disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex-shrink-0"
             title={`Attach an image, a video, or a PDF or Word (.docx) report (up to ${MAX_CHAT_ATTACHMENTS_PER_TURN})`}
           >
             <Paperclip className="h-4 w-4" />
@@ -3009,7 +3010,9 @@ export function ChatPanel() {
             wrapperClassName="flex-1 min-w-0"
             // `transition-colors`, not `transition-all` — the height is set in
             // JS on every keystroke and animating it lags behind the caret.
-            className="w-full border border-border rounded-2xl px-4 py-2.5 type-label-sm font-sans outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-colors disabled:bg-muted/40 disabled:cursor-not-allowed"
+            // ENG-1722 — one row the height of the round buttons beside it: 20 px line + padding + 2 px
+            // border = 44 px on a phone (44 px buttons), 40 px at a desk. The JS height reads the same.
+            className="block w-full border border-border rounded-2xl px-4 py-[11px] lg:py-[9px] type-body-sm font-sans outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-colors disabled:bg-muted/40 disabled:cursor-not-allowed"
             // ENG-1719 — open while the agent works, so the next request can be written. It was
             // disabled on an open stream, and keys typed into a disabled box are dropped with no
             // sign. Sending still waits for the turn: see `handleSend`. (ENG-780's question card
@@ -3019,7 +3022,7 @@ export function ChatPanel() {
           {stopChrome.showStopControl && !questionAwaitingAnswer ? (
             <button
               onClick={handleStop}
-              className="w-11 h-11 lg:w-9 lg:h-9 rounded-full bg-muted-foreground text-primary-foreground flex items-center justify-center hover:bg-foreground transition-colors flex-shrink-0"
+              className="size-11 lg:size-10 rounded-full bg-muted-foreground text-primary-foreground flex items-center justify-center hover:bg-foreground transition-colors flex-shrink-0"
               title="Stop"
             >
               <Square className="h-3.5 w-3.5" />
@@ -3041,7 +3044,7 @@ export function ChatPanel() {
                 || attachments.some((attachment) => attachment.uploading)
               }
               title="Send"
-              className="w-11 h-11 lg:w-9 lg:h-9 rounded-full bg-primary text-primary-foreground flex items-center justify-center disabled:opacity-50 disabled:cursor-not-allowed hover:bg-primary/90 transition-colors flex-shrink-0"
+              className="size-11 lg:size-10 rounded-full bg-primary text-primary-foreground flex items-center justify-center disabled:opacity-50 disabled:cursor-not-allowed hover:bg-primary/90 transition-colors flex-shrink-0"
             >
               <Send className="h-4 w-4" />
             </button>

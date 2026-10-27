@@ -22,6 +22,7 @@ import {
 import { toast } from 'sonner'
 import type { WordPressConnectionPublic } from '@/lib/social/wordpress/wordpress-connection-store'
 import { socialConnectionErrorMessage } from '@/lib/social/connection-scope'
+import { WorkspacePage, WorkspacePageTitle } from '@/components/workspace/WorkspacePage'
 
 /**
  * Per-client Connectors tab (`/w/[workspaceId]/connectors`).
@@ -191,12 +192,13 @@ export function WorkspaceConnectors() {
   const wpConnected = !!wpConnection
 
   return (
-    <div className="flex-1 flex flex-col p-6 md:p-8 max-w-3xl">
-      <h1 className="type-heading-sm text-foreground mb-1 lg:type-heading-md">Connectors</h1>
-      <p className="font-sans text-sm text-muted-foreground mb-8">
-        Connect the destinations {workspace.name} publishes to. Approved content can be pushed to
-        any connected platform.
-      </p>
+    <WorkspacePage>
+      <WorkspacePageTitle
+        description={`Connect the destinations ${workspace.name} publishes to. Approved content can be pushed to any connected platform.`}
+      >
+        Connectors
+      </WorkspacePageTitle>
+      <div className="max-w-3xl">
 
       {/* WordPress — per-client */}
       <h2 className="font-sans text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-3">
@@ -377,6 +379,7 @@ export function WorkspaceConnectors() {
         existing={wpConnection}
         onSaved={(connection) => setWpConnection(connection)}
       />
-    </div>
+      </div>
+    </WorkspacePage>
   )
 }

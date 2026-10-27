@@ -10,6 +10,7 @@ import { fraunces } from '@/app/fonts'
 import { cn } from '@/lib/utils'
 import { clientViewRedirect } from '@/lib/workspace/client-view'
 import { ClientViewProvider } from './ClientViewProvider'
+import { WorkspacePage } from '../WorkspacePage'
 
 /**
  * ENG-1073 — the shell an invited client sees inside a Mission Control workspace. Four pages, no chat,
@@ -242,7 +243,7 @@ export function ClientWorkspaceShell({
           </header>
 
           <main id="main" className="min-h-0 flex-1 overflow-y-auto mobile-nav-clearance">
-            <div className="mx-auto w-full max-w-[1280px] px-4 py-5 lg:px-16 lg:py-12">
+            <WorkspacePage>
               {waitingForLive ? (
                 <div className="max-w-lg space-y-3">
                   <h1 className="type-heading-sm text-foreground">A47 is still setting this up</h1>
@@ -255,7 +256,7 @@ export function ClientWorkspaceShell({
                   <ClientRouteGate workspaceId={workspaceId}>{children}</ClientRouteGate>
                 </Suspense>
               )}
-            </div>
+            </WorkspacePage>
           </main>
         </div>
 

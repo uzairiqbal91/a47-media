@@ -16,6 +16,7 @@ import { cn } from '@/lib/utils'
 import { ChangeDirectionAction } from '@/components/workspace/brand/ChangeDirectionAction'
 import { UndoDirectionChange } from '@/components/workspace/brand/UndoDirectionChange'
 import type { UndoableReonboarding } from '@/lib/clients/reonboarding-history'
+import { WorkspacePage } from '../WorkspacePage'
 
 /**
  * ENG-481 — the Brand Setup overview: what is set, what needs a look, what is missing.
@@ -72,7 +73,7 @@ export function BrandSetupOverview({
   knowledge,
 }: BrandSetupOverviewProps) {
   return (
-    <div className="flex-1 space-y-6 p-4 lg:p-6">
+    <WorkspacePage className="space-y-6">
       <IdentityHeader data={data} canEdit={canEdit} lastChange={lastChange} />
       <Meter status={status} />
       <div className="grid gap-4 lg:grid-cols-2">
@@ -88,7 +89,7 @@ export function BrandSetupOverview({
           <KnowledgeCard count={knowledge} href={brandSetupHref(data.workspaceId, 'knowledge')} />
         )}
       </div>
-    </div>
+    </WorkspacePage>
   )
 }
 
