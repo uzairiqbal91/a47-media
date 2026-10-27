@@ -16,32 +16,37 @@ function httpsImage(url: string): boolean {
 /**
  * Reviewer or customer canvas. The video block stays empty so Run is their own take.
  * Their clip, our 480p, our 1080p, and the logo are not nodes.
+ * A null sheet is a post with no reference image: the image slot is left empty for staff to fill.
  */
 export function buildShowcaseCanvasGraph(input: {
   prompt: string
-  sheetUrl: string
+  sheetUrl: string | null
   extraUrls: string[]
   ratio: string | null
   duration: number | null
   generateAudio: boolean
 }): PowerGraphState {
-  const sheetUrl = input.sheetUrl.trim()
-  if (!httpsImage(sheetUrl)) throw new Error('Character sheet must be our stored image')
-  const extras = input.extraUrls
-    .map((url) => url.trim())
-    .filter((url) => httpsImage(url) && url !== sheetUrl)
-    .slice(0, SHOWCASE_IMAGE_CAP - 1)
-  const pictures = [sheetUrl, ...extras]
+  const sheetUrl = input.sheetUrl?.trim() ?? null
+  if (sheetUrl !== null && !httpsImage(sheetUrl)) throw new Error('Character sheet must be our stored image')
+  const extras = sheetUrl === null
+    ? []
+    : input.extraUrls
+      .map((url) => url.trim())
+      .filter((url) => httpsImage(url) && url !== sheetUrl)
+      .slice(0, SHOWCASE_IMAGE_CAP - 1)
+  const pictures = sheetUrl === null ? [null] : [sheetUrl, ...extras]
   const ratio = input.ratio && SEEDANCE_RATIOS.has(input.ratio) ? input.ratio : '16:9'
   const uploads = pictures.map((url, index) => catalogNode(
     'tool-upload-image',
     index === 0 ? 'upload-sheet' : `upload-extra-${index + 1}`,
     { x: 40, y: 40 + index * 200 },
-    {
-      label: index === 0 ? 'Character sheet' : `Picture ${index + 1}`,
-      previewUrl: url.slice(0, 4_000),
-      status: 'done',
-    },
+    url === null
+      ? { label: 'Your character image' }
+      : {
+          label: index === 0 ? 'Character sheet' : `Picture ${index + 1}`,
+          previewUrl: url.slice(0, 4_000),
+          status: 'done',
+        },
   ))
   const prompt = catalogNode('tool-prompt', 'prompt-showcase', { x: 360, y: 80 }, {
     label: 'Prompt',
