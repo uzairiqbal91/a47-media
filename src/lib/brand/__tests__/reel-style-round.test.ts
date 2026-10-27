@@ -158,7 +158,7 @@ describe('starting a reel round', () => {
     expect(inputs.samples.tall).toMatchObject({ candidateId: 'c-tall', startSeconds: 0, endSeconds: 8 })
     expect(inputs.samples.wide.band?.height).toBeCloseTo((720 * 9) / 16 / 1280, 3)
     expect(inputs.samples.headline).toBe('Christmas Wonderland returns to Al Quoz')
-    expect(opened.quote).toEqual({ usageCents: 265, minutes: 5, roundsLeftThisWeek: 2 })
+    expect(opened.quote).toEqual({ usageCents: 265, minutes: 9, roundsLeftThisWeek: 2 })
   })
 
   it('takes a wide kept clip for the wide sample when the brand has one', async () => {

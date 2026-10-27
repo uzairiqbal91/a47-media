@@ -69,7 +69,7 @@ const execFileAsync = promisify(execFile)
 /** The planner's call, in the cost ledger (its cost is in the looks' settle). */
 export const REEL_ROUND_PLAN_OPERATION = 'reel_style_round_plan'
 /** Shown before a round: reading 2–6 reels and rendering five samples took about this long. */
-export const REEL_ROUND_MINUTES = 5
+export const REEL_ROUND_MINUTES = 9
 /** Where samples are kept: the kept clips' private bucket, read through signed links. */
 const SAMPLE_BUCKET = 'ai_videos'
 const SIGNED_SECONDS = 60 * 60
@@ -782,7 +782,8 @@ function etaOf(round: ReelRoundRow, states: Array<ReelRenderState | null>): { se
   switch (round.inputs.stage) {
     case 'reading': return { secondsLeft: 150 }
     case 'planning': return { secondsLeft: 120 }
-    case 'rendering': return { secondsLeft: states.some((s) => s?.status === 'queued') ? 120 : 60 }
+    // The looks render one after another (ENG-1741): about a minute for each one still to finish.
+    case 'rendering': return { secondsLeft: 60 * Math.max(1, states.filter((s) => s && s.status !== 'ready' && s.status !== 'failed').length) }
     default: return null
   }
 }

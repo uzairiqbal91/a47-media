@@ -15,7 +15,7 @@ export interface ReelStyleRoundWorkflowInput {
 
 /**
  * ENG-1548 — one reel style round: read the examples, plan five looks, render each look's samples
- * (each its own step, so one failure does not lose the other four), then close the round.
+ * (each its own step, one after another, so one failure does not lose the other four), then close the round.
  */
 export async function reelStyleRoundWorkflow(input: ReelStyleRoundWorkflowInput) {
   'use workflow'
@@ -24,14 +24,17 @@ export async function reelStyleRoundWorkflow(input: ReelStyleRoundWorkflowInput)
     if (!read.continue) return { generationId: input.generationId, status: 'failed' as const }
     const planned = await planReelLooksStep(input)
     if (!planned.ok) return { generationId: input.generationId, status: 'failed' as const }
-    const settled = await Promise.all(STYLE_LETTERS.map(async (letter) => {
+    // ENG-1741 — one look at a time. Started together, the five steps landed on one server and its
+    // ffmpeg renders ran out of memory (killed with exit 137): three of five looks were lost on 27 Oct.
+    const settled: boolean[] = []
+    for (const letter of STYLE_LETTERS) {
       try {
         await renderReelLookStep({ ...input, letter })
-        return true
+        settled.push(true)
       } catch {
-        return false
+        settled.push(false)
       }
-    }))
+    }
     // A look that could not even be marked would keep the round running; stop it instead.
     if (settled.every(Boolean)) await finishReelRoundStep(input)
     else await stopReelRoundStep(input)
