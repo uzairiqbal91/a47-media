@@ -40,6 +40,7 @@
     "lint:bloat": "node scripts/lint/check-repo-bloat.mjs",
     "lint:server-traces": "node scripts/lint/check-repo-bloat.mjs --traces",
     "check:design": "tsx scripts/check-design-drift.ts",
+    "prepare": "sh -c 'if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then git config core.hooksPath .githooks; fi'",
     "design:inventory": "tsx scripts/design-inventory.ts",
     "tokens:build": "tsx scripts/tokens/build-tokens.ts",
     "tokens:check": "tsx scripts/tokens/build-tokens.ts --check"
