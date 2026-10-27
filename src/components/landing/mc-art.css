@@ -13,5 +13,5 @@
 .landing-r5 .mc-wire circle { fill: #F5EDE0; stroke: #140A05; stroke-width: 2.6; }
 /* The approve step, set on Fish's red block. On a phone-sized scene it's too small to read,
    so it goes and the lede carries it. */
-.landing-r5 .mc-say { display: grid; place-items: center; z-index: 120; color: #fff; font: 600 1.3cqw/1 var(--sans); letter-spacing: .1em; text-transform: uppercase; white-space: nowrap; }
+.landing-r5 .mc-say { display: grid; place-items: center; z-index: 120; color: var(--color-white); font: 600 1.3cqw/1 var(--sans); letter-spacing: .1em; text-transform: uppercase; white-space: nowrap; }
 @container (max-width: 560px) { .landing-r5 .mc-say { display: none; } }

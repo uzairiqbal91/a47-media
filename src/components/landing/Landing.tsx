@@ -4,6 +4,7 @@ import { useEffect, useRef } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { MusicCard } from '@/components/ui/music-card'
+import { PlainButton } from '@/components/ui/plain-button'
 import { STUDIO } from './landing-data'
 import { clock, initLanding, studioPanel } from './landing-runtime'
 import { SocialLinks, Wordmark } from './LandingMarks'
@@ -57,7 +58,7 @@ export function Landing({ showPricing = false }: { showPricing?: boolean } = {})
     <div className="landing-r5" ref={rootRef}>
       <a
         href="#top"
-        className="sr-only focus:not-sr-only focus:absolute focus:z-[100] focus:m-2 focus:rounded-md focus:bg-[#973126] focus:px-4 focus:py-2 focus:text-white"
+        className="sr-only focus:not-sr-only focus:absolute focus:z-[100] focus:m-2 focus:rounded-control focus:bg-primary focus:px-4 focus:py-2 focus:text-primary-foreground"
       >
         Skip to content
       </a>
@@ -74,8 +75,8 @@ export function Landing({ showPricing = false }: { showPricing?: boolean } = {})
         {/* 1 · Hero: the curved wall */}
         <section className="wall" aria-label="Examples you can start from" id="wall">
           <div className="stage" id="stage"><div className="ring" id="ring"></div></div>
-          <button className="arrow prev" id="prev" type="button" aria-label="Previous examples">‹</button>
-          <button className="arrow next" id="next" type="button" aria-label="Next examples">›</button>
+          <PlainButton className="arrow prev" id="prev" type="button" aria-label="Previous examples">‹</PlainButton>
+          <PlainButton className="arrow next" id="next" type="button" aria-label="Next examples">›</PlainButton>
           <div className="added-tip" id="addedTip" aria-hidden="true">Prompt added ↓</div>
         </section>
 
@@ -84,19 +85,19 @@ export function Landing({ showPricing = false }: { showPricing?: boolean } = {})
           <form className="box" id="box" autoComplete="off">
             <div className="source" id="source" hidden>
               <span id="sourceText"></span>
-              <button type="button" className="listen" id="sourceListen" hidden></button>
-              <button type="button" id="clearSource" aria-label="Clear the borrowed prompt">✕</button>
+              <PlainButton type="button" className="listen" id="sourceListen" hidden></PlainButton>
+              <PlainButton type="button" id="clearSource" aria-label="Clear the borrowed prompt">✕</PlainButton>
             </div>
             <div className="row">
-              <button type="button" className="attach" id="attach" aria-label="Add a photo">+</button>
+              <PlainButton type="button" className="attach" id="attach" aria-label="Add a photo">+</PlainButton>
               {/* 40px: the height the runtime gives the empty box (content-box, under its 8px top padding) */}
               <textarea id="prompt" rows={1} style={{ height: 40 }} aria-label="Describe what to make" placeholder="Describe a video, an image or a voiceover, or pick a clip above."></textarea>
-              <button type="submit" className="send" id="send" aria-label="Create" disabled>→</button>
+              <PlainButton type="submit" className="send" id="send" aria-label="Create" disabled>→</PlainButton>
             </div>
             <div className="types" role="radiogroup" aria-label="What to make">
-              <button type="button" className="type" role="radio" aria-checked="true" data-type="Video">Video</button>
-              <button type="button" className="type" role="radio" aria-checked="false" data-type="Image">Image</button>
-              <button type="button" className="type" role="radio" aria-checked="false" data-type="Voice">Audio</button>
+              <PlainButton type="button" className="type" role="radio" aria-checked="true" data-type="Video">Video</PlainButton>
+              <PlainButton type="button" className="type" role="radio" aria-checked="false" data-type="Image">Image</PlainButton>
+              <PlainButton type="button" className="type" role="radio" aria-checked="false" data-type="Voice">Audio</PlainButton>
             </div>
           </form>
         </section>
@@ -156,7 +157,7 @@ export function Landing({ showPricing = false }: { showPricing?: boolean } = {})
                 </div>
               </article>
             </div>
-            <button className="vc-toggle" type="button" aria-label="Pause videos" hidden></button>
+            <PlainButton className="vc-toggle" type="button" aria-label="Pause videos" hidden></PlainButton>
           </div>
         </section>
 
@@ -265,8 +266,8 @@ export function Landing({ showPricing = false }: { showPricing?: boolean } = {})
                 <div className="fs-scrim" aria-hidden="true"></div>
                 <p className="fs-count" id="fsCount" aria-hidden="true"></p>
                 <ol className="fs-list" id="fsList" aria-label="Use cases"></ol>
-                <button className="fs-toggle fs-sound" id="fsSound" type="button" aria-pressed="false" aria-label="Turn sound on" hidden></button>
-                <button className="fs-toggle" id="fsToggle" type="button" aria-label="Pause videos"></button>
+                <PlainButton className="fs-toggle fs-sound" id="fsSound" type="button" aria-pressed="false" aria-label="Turn sound on" hidden></PlainButton>
+                <PlainButton className="fs-toggle" id="fsToggle" type="button" aria-label="Pause videos"></PlainButton>
               </div>
             </div>
           </div>
@@ -279,7 +280,7 @@ export function Landing({ showPricing = false }: { showPricing?: boolean } = {})
               <h2>Discover what you can make with <span className="h-accent">A47</span></h2>
             </div>
             <div className="masonry" id="masonry"></div>
-            <div className="made-more"><button className="pill ghost sm" type="button" data-soon="Explore">See all in Explore</button></div>
+            <div className="made-more"><PlainButton className="pill ghost sm" type="button" data-soon="Explore">See all in Explore</PlainButton></div>
           </div>
         </section>
 
@@ -347,7 +348,7 @@ export function Landing({ showPricing = false }: { showPricing?: boolean } = {})
       </footer>
 
       <dialog id="recipe" aria-labelledby="recipeTitle">
-        <button className="close" type="button" id="closeRecipe" aria-label="Close">✕</button>
+        <PlainButton className="close" type="button" id="closeRecipe" aria-label="Close">✕</PlainButton>
         <div className="recipe" id="recipeBody"></div>
       </dialog>
 

@@ -135,7 +135,7 @@ function WhoFor() {
         <p className="sub" data-scroll-reveal data-reveal-delay="1">{WHO_FOR_NOTE}</p>
         <div className="bento">
           <a className="wt span7" href={MAIN_CTA.href} data-scroll-reveal>
-            <div className="wt-h"><h3><b>B2B companies</b> with a one-person marketing team, who approve posts instead of making them</h3><span className="arr" aria-hidden="true">&#8599;</span></div>
+            <div className="wt-h"><h3><b>B2B companies</b> with a one-person marketing team, who approve posts instead of making them</h3><span className="arr" aria-hidden="true">↗</span></div>
             <div className="wt-v v-b2b">
               {/* eslint-disable @next/next/no-img-element -- composed product shots */}
               <img className="cal" src="/about/mc-morning-brief.webp" alt="Mission Control's morning brief for Dhow Invoicing, a sample client" loading="lazy" decoding="async" />
@@ -143,7 +143,7 @@ function WhoFor() {
             </div>
           </a>
           <a className="wt span5" href={STUDIO_CTA.href} data-scroll-reveal data-reveal-delay="1">
-            <div className="wt-h"><h3><b>Creators and small brands</b> making launch, vlog and UGC-style videos</h3><span className="arr" aria-hidden="true">&#8599;</span></div>
+            <div className="wt-h"><h3><b>Creators and small brands</b> making launch, vlog and UGC-style videos</h3><span className="arr" aria-hidden="true">↗</span></div>
             <div className="wt-v v-fan">
               <img src="/about/snack.webp" alt="UGC-style clip made in A47 Studio" loading="lazy" decoding="async" />
               <img src="/landing/goldgown.jpg" alt="Cinematic clip made in A47 Studio" loading="lazy" decoding="async" />
@@ -151,7 +151,7 @@ function WhoFor() {
             </div>
           </a>
           <a className="wt span5" href={STUDIO_CTA.href} data-scroll-reveal>
-            <div className="wt-h"><h3><b>Agencies</b> making video, images and voiceovers for their own clients</h3><span className="arr" aria-hidden="true">&#8599;</span></div>
+            <div className="wt-h"><h3><b>Agencies</b> making video, images and voiceovers for their own clients</h3><span className="arr" aria-hidden="true">↗</span></div>
             <div className="wt-v v-grid">
               <img src="/landing/plateddish.jpg" alt="Food image made in A47 Studio" loading="lazy" decoding="async" />
               <img src="/landing/spicesouk.jpg" alt="Market image made in A47 Studio" loading="lazy" decoding="async" />
@@ -160,7 +160,7 @@ function WhoFor() {
             </div>
           </a>
           <a className="wt span7" href={MAIN_CTA.href} data-scroll-reveal data-reveal-delay="1">
-            <div className="wt-h"><h3><b>Publishers and media</b> in news, sports streaming and financial media, where the engine started</h3><span className="arr" aria-hidden="true">&#8599;</span></div>
+            <div className="wt-h"><h3><b>Publishers and media</b> in news, sports streaming and financial media, where the engine started</h3><span className="arr" aria-hidden="true">↗</span></div>
             <div className="wt-v v-pub">
               <img className="news" src="/about/mena-newsroom.webp" alt="MENA Fintech Association newsroom run on A47" loading="lazy" decoding="async" />
               <img className="still" src="/marketing/agentic-newstoom/myco-poster.jpg" alt="Match-day content for Myco" loading="lazy" decoding="async" />

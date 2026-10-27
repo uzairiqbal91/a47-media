@@ -3,6 +3,7 @@
 import { useEffect, useId, useRef, useState, useTransition } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { track } from '@vercel/analytics'
+import { PlainButton } from '@/components/ui/plain-button'
 import { getMissionControlViewer, submitMissionControlLead } from '@/app/mission-control/demo/actions'
 import {
   DEFAULT_LEAD_DIAL,
@@ -206,9 +207,9 @@ export function MissionControlLeadDialog({ open, placement, container, returnFoc
               </p>
               {/* Honeypot: hidden from people and screen readers; bots fill it. */}
               <input className="lead-hp" type="text" name="company_website" tabIndex={-1} autoComplete="off" aria-hidden="true" />
-              <button className="btn rust lead-submit" type="submit" disabled={pending}>
+              <PlainButton className="btn rust lead-submit" type="submit" disabled={pending}>
                 {pending ? 'Sending…' : 'Submit'}
-              </button>
+              </PlainButton>
               <p className="lead-small">
                 {viewer.email ? <>Signed in as {viewer.email}. </> : null}
                 We only use it to talk to you about Mission Control. See our <a href="/privacy-policy">privacy policy</a>.

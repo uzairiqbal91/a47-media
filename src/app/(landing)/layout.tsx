@@ -14,5 +14,7 @@ const fraunces = Fraunces({
 // (marketing) group and its B2B chrome. Signed-in visitors never see it: middleware
 // sends them from / to /dashboard.
 export default function LandingLayout({ children }: { children: React.ReactNode }) {
-  return <div className={fraunces.variable}>{children}</div>
+  // `theme-site` (D2): the Site theme's tokens for anything drawn with the shared classes (the skip link,
+  // ui/music-card). The landing's own stylesheet still sets its look under .landing-r5.
+  return <div className={`${fraunces.variable} theme-site`}>{children}</div>
 }
