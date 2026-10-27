@@ -21,6 +21,7 @@ import { isCreatorSocialPostingEnabled } from '@/lib/social/creator-video-contra
 import { type ReactNode } from 'react'
 import { Heart } from 'lucide-react'
 import { SearchField } from '@/components/ui/search-field'
+import { Chip } from '@/components/ui/chip'
 import { Button } from '@/components/ui/button'
 import { MediaCard, type MediaCardDownload } from '@/components/creation/media-card'
 import { CreationRow, StageList } from '@/components/creation/creation-row'
@@ -177,11 +178,6 @@ function Toolbar({ filters, onChange, view, onViewChange }: {
   view: 'grid' | 'list'
   onViewChange: (view: 'grid' | 'list') => void
 }) {
-  const chip = (on: boolean) => cn(
-    'a47-press type-label-md inline-flex h-9 items-center gap-2 rounded-pill border px-4',
-    on ? 'border-primary-dark bg-primary-dark text-primary-foreground' : 'border-stage-input text-stage-foreground hover-fine:bg-stage-control',
-    stageFocus,
-  )
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-4">
@@ -202,18 +198,18 @@ function Toolbar({ filters, onChange, view, onViewChange }: {
         {TABS.map((tab) => {
           const on = !filters.favorite && filters.type === tab.value
           return (
-            <button key={tab.value} type="button" role="tab" aria-selected={on} onClick={() => onChange({ ...filters, type: tab.value, favorite: false })} className={chip(on)}>
+            <Chip key={tab.value} kind="filter-stage" selected={on} role="tab" aria-selected={on} onClick={() => onChange({ ...filters, type: tab.value, favorite: false })}>
               {tab.label}
-            </button>
+            </Chip>
           )
         })}
-        <button type="button" role="tab" aria-selected={filters.favorite} onClick={() => onChange({ ...filters, type: 'all', favorite: true })} className={chip(filters.favorite)}>
+        <Chip kind="filter-stage" selected={filters.favorite} role="tab" aria-selected={filters.favorite} onClick={() => onChange({ ...filters, type: 'all', favorite: true })}>
           <Heart aria-hidden="true" className="size-4" strokeWidth={1.75} /> Favourites
-        </button>
+        </Chip>
       </div>
       {isCreatorSocialPostingEnabled() && <div aria-label="Posting status" className="flex flex-wrap gap-2">
         {([['all', 'All posts'], ['posted', 'Posted'], ['not-posted', 'Not posted'], ['drafts', 'Drafts']] as const).map(([value, label]) => (
-          <button key={value} type="button" aria-pressed={(filters.social ?? 'all') === value} onClick={() => onChange({ ...filters, social: value })} className={chip((filters.social ?? 'all') === value)}>{label}</button>
+          <Chip key={value} kind="filter-stage" selected={(filters.social ?? 'all') === value} aria-pressed={(filters.social ?? 'all') === value} onClick={() => onChange({ ...filters, social: value })}>{label}</Chip>
         ))}
       </div>}
     </div>

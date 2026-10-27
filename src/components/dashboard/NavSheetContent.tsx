@@ -97,7 +97,7 @@ export function NavSheetContent({
                       )}
                     </Link>
                   </TooltipTrigger>
-                  {!showLabels && <TooltipContent side="right">{item.label}</TooltipContent>}
+                  {!showLabels && <TooltipContent side="right" kind="product">{item.label}</TooltipContent>}
                 </Tooltip>
               )
             })}

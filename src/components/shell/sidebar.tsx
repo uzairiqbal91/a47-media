@@ -91,7 +91,7 @@ export function Named({ open, label, children }: { open: boolean; label: string;
   return (
     <Tooltip>
       <TooltipTrigger asChild>{children}</TooltipTrigger>
-      <TooltipContent side="right">{label}</TooltipContent>
+      <TooltipContent side="right" kind="product">{label}</TooltipContent>
     </Tooltip>
   )
 }

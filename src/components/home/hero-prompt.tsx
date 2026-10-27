@@ -32,6 +32,7 @@
 import { useId, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { ArrowRight, Image as ImageIcon, Music, SquarePlay, type LucideIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { Chip } from '@/components/ui/chip'
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import { useRadioGroup } from '@/hooks/use-radio-group'
 import { cn } from '@/lib/utils'
@@ -138,18 +139,10 @@ export function HeroPrompt({
               const Icon = meta.icon
               const on = option === picked
               return (
-                <button
-                  key={option}
-                  {...getRadioProps(option)}
-                  className={cn(
-                    'a47-press type-label-md flex h-10 items-center gap-2 rounded-pill border px-4',
-                    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-muted',
-                    on ? 'border-primary bg-accent text-primary' : 'border-input bg-card text-foreground hover-fine:bg-muted',
-                  )}
-                >
+                <Chip key={option} kind="type" selected={on} {...getRadioProps(option)}>
                   <Icon aria-hidden="true" className="size-[18px]" strokeWidth={1.75} />
                   {meta.label}
-                </button>
+                </Chip>
               )
             })}
           </div>
