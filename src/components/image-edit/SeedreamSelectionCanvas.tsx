@@ -128,7 +128,7 @@ export function SeedreamSelectionCanvas({
       variant={mode === value ? 'default' : 'outline'}
       aria-pressed={mode === value}
       onClick={() => { setMode(value); setDrag(null) }}
-      className="min-h-11 rounded-[14px]"
+      className="min-h-11 rounded-control"
     >
       <Icon className="h-4 w-4" aria-hidden="true" />
       {label}
@@ -143,10 +143,10 @@ export function SeedreamSelectionCanvas({
         {tool('protect', `Keep unchanged${protectedAreas.length ? ` (${protectedAreas.length}/5)` : ''}`, ShieldCheck)}
         {tool('pan', 'Pan', Hand)}
         <div className="ml-auto flex items-center gap-1">
-          <Button type="button" size="icon" variant="outline" aria-label="Zoom out" disabled={zoom <= 1} onClick={() => setZoom(value => Math.max(1, value - 0.25))} className="h-11 w-11 rounded-[14px]"><Minus className="h-4 w-4" /></Button>
+          <Button type="button" size="icon" variant="outline" aria-label="Zoom out" disabled={zoom <= 1} onClick={() => setZoom(value => Math.max(1, value - 0.25))} className="h-11 w-11 rounded-control"><Minus className="h-4 w-4" /></Button>
           <span className="min-w-12 text-center text-xs text-muted-foreground">{Math.round(zoom * 100)}%</span>
-          <Button type="button" size="icon" variant="outline" aria-label="Zoom in" disabled={zoom >= 4} onClick={() => setZoom(value => Math.min(4, value + 0.25))} className="h-11 w-11 rounded-[14px]"><Plus className="h-4 w-4" /></Button>
-          <Button type="button" size="sm" variant="ghost" onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }) }} className="min-h-11 rounded-[14px]">Fit</Button>
+          <Button type="button" size="icon" variant="outline" aria-label="Zoom in" disabled={zoom >= 4} onClick={() => setZoom(value => Math.min(4, value + 0.25))} className="h-11 w-11 rounded-control"><Plus className="h-4 w-4" /></Button>
+          <Button type="button" size="sm" variant="ghost" onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }) }} className="min-h-11 rounded-control">Fit</Button>
         </div>
       </div>
       <div
@@ -157,7 +157,7 @@ export function SeedreamSelectionCanvas({
         onPointerUp={onPointerUp}
         onPointerCancel={() => setDrag(null)}
         className={cn(
-          'relative min-h-[20rem] flex-1 overflow-hidden rounded-[18px] bg-zinc-950 touch-none select-none',
+          'relative min-h-[20rem] flex-1 overflow-hidden rounded-card bg-stage touch-none select-none',
           mode === 'pan' ? 'cursor-grab active:cursor-grabbing' : 'cursor-crosshair',
         )}
       >
@@ -175,19 +175,19 @@ export function SeedreamSelectionCanvas({
         />
         <div className="pointer-events-none absolute" style={imageRect} aria-hidden="true">
           {selection?.type === 'point' && (
-            <span className="absolute h-6 w-6 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-primary shadow-[0_0_0_3px_rgba(0,0,0,0.45)]" style={selectionStyle(selection)} />
+            <span className="absolute h-6 w-6 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-primary ring-[3px] ring-black/45" style={selectionStyle(selection)} />
           )}
           {selection?.type === 'bbox' && (
-            <span className="absolute border-2 border-primary bg-primary/15 shadow-[0_0_0_1px_white]" style={selectionStyle(selection)} />
+            <span className="absolute border-2 border-primary bg-primary/15 ring-1 ring-white" style={selectionStyle(selection)} />
           )}
           {protectedAreas.map((area, index) => (
-            <span key={`${area.x1}-${area.y1}-${index}`} className="absolute border-2 border-emerald-400 bg-emerald-400/10" style={selectionStyle(area)} />
+            <span key={`${area.x1}-${area.y1}-${index}`} className="absolute border-2 border-success bg-success/10" style={selectionStyle(area)} />
           ))}
           {draft && (
-            <span className={cn('absolute border-2 border-dashed', mode === 'protect' ? 'border-emerald-300 bg-emerald-300/10' : 'border-primary bg-primary/10')} style={selectionStyle(draft)} />
+            <span className={cn('absolute border-2 border-dashed', mode === 'protect' ? 'border-success bg-success/10' : 'border-primary bg-primary/10')} style={selectionStyle(draft)} />
           )}
         </div>
-        {!natural.width && <div className="absolute inset-0 grid place-items-center text-sm text-zinc-400">Loading source image…</div>}
+        {!natural.width && <div className="absolute inset-0 grid place-items-center text-sm text-stage-muted">Loading source image…</div>}
       </div>
     </div>
   )

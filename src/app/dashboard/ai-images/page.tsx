@@ -61,7 +61,6 @@ export default async function AiImagesPage({ searchParams }: { searchParams?: Pr
         galleryPromise={galleryPromise}
         initialRecreation={recreation?.kind === 'image' ? recreation : undefined}
         maxConcurrent={maxConcurrent}
-        newDirection
       />
     </div>
   )

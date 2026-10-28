@@ -5,6 +5,7 @@ import { ChevronDown } from 'lucide-react'
 import { ProviderMark } from '@/components/shared/ProviderMark'
 import { cn } from '@/lib/utils'
 import { AI_IMAGE_MODELS, type ChoosableImageModelId, type ImageModelId } from '@/lib/ai/ai-image-models'
+import { PlainButton } from '@/components/ui/plain-button'
 
 interface Props {
   selectedModel: ImageModelId
@@ -61,7 +62,7 @@ export function ImageModelSelector({ selectedModel, onSelect }: Props) {
 
   return (
     <div ref={containerRef} className="relative">
-      <button
+      <PlainButton
         type="button"
         onClick={() => setOpen(!open)}
         aria-haspopup="listbox"
@@ -83,7 +84,7 @@ export function ImageModelSelector({ selectedModel, onSelect }: Props) {
           aria-hidden="true"
           className={cn('h-4 w-4 shrink-0 text-muted-foreground transition-transform', open && 'rotate-180')}
         />
-      </button>
+      </PlainButton>
 
       {open && (
         <div
@@ -95,7 +96,7 @@ export function ImageModelSelector({ selectedModel, onSelect }: Props) {
             <div key={group.provider} role="group" aria-label={group.provider}>
               <div className={cn('flex items-center gap-2 px-3 pb-1 pt-2.5', index > 0 && 'border-t border-border')}>
                 <ProviderMark provider={group.provider} />
-                <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                <span className="type-micro uppercase text-muted-foreground">
                   {group.provider}
                 </span>
               </div>
@@ -135,7 +136,7 @@ function ModelOption({
   onClick: () => void
 }) {
   return (
-    <button
+    <PlainButton
       type="button"
       role="option"
       aria-label={label}
@@ -157,10 +158,10 @@ function ModelOption({
         <span className={cn('text-sm font-medium', isActive ? 'text-foreground' : 'text-foreground/80')}>
           {label}
         </span>
-        <p className="text-[11px] text-muted-foreground mt-0.5 leading-snug">
+        <p className="type-micro text-muted-foreground mt-0.5">
           {description}
         </p>
       </div>
-    </button>
+    </PlainButton>
   )
 }
