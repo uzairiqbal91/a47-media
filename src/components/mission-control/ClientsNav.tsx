@@ -2,16 +2,17 @@
 
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
-import { Clapperboard, Plus } from 'lucide-react'
+import { Clapperboard, House, Plus } from 'lucide-react'
 import { Named, ShellDivider } from '@/components/shell/sidebar'
 import { initials } from '@/lib/format/initials'
 import { cn } from '@/lib/utils'
 
 /**
- * ENG-1486 — Mission Control's rows in the creator sidebar: Studio, the client list and Add client.
- * In `product="mission-control"` mode the sidebar shows no creator items, so this IS the list. There is
- * no Mission Control row (Fish, 22 Oct: redundant): the product switcher and the logo both go to the
- * launchpad. Rendered through `AppShell`'s `renderExtra` slot, so it sits inside the one scrolling
+ * ENG-1486 — Mission Control's rows in the creator sidebar: Dashboard, Studio, the client list and Add
+ * client. In `product="mission-control"` mode the sidebar shows no creator items, so this IS the list.
+ * Dashboard is the launchpad (`/mission-control`, every client). Fish dropped it on 22 Oct as redundant
+ * with the logo and the product switcher, then brought it back on 28 Oct: from inside a client nobody
+ * found the way back. Rendered through `AppShell`'s `renderExtra` slot, so it sits inside the one scrolling
  * list and follows the nav's open state: 44 px tiles that stay at x 12 when the nav is closed, labels
  * that fade with `shell-nav-reveal`, names as tooltips when closed. The tiles are the same classes
  * `NavItem` uses (`shell-nav-row`, `shell-nav-tile`), so nothing here has its own geometry.
@@ -99,12 +100,26 @@ function Row({
   )
 }
 
+/** The launchpad and the staff pages it opens (View archived, Vendor costs, Capacity, Spend). */
+const DASHBOARD_PATHS = ['/mission-control', '/mission-control/archived', '/mission-control/costs', '/mission-control/capacity', '/mission-control/spend']
+
 export function ClientsNav({ open, onNavigate, clients, studioNewCount = 0, isExternal = false }: ClientsNavProps) {
   const pathname = usePathname()
   const studioActive = pathname?.startsWith('/mission-control/studio') ?? false
+  const dashboardActive = pathname ? DASHBOARD_PATHS.includes(pathname) : false
 
   return (
     <div className="flex flex-col gap-2" data-testid="clients-nav">
+      <Named open={open} label="Dashboard">
+        <Row
+          href="/mission-control"
+          label="Dashboard"
+          active={dashboardActive}
+          onNavigate={onNavigate}
+          tile={<House className="size-5" strokeWidth={1.75} />}
+        />
+      </Named>
+
       {!isExternal && (
         <Named open={open} label="Studio">
           <Row
