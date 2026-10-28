@@ -8,6 +8,7 @@
 import { useRef } from 'react'
 import { ImagePlus, Plus, X } from 'lucide-react'
 import { Spinner } from '@/components/ui/spinner'
+import { PlainButton } from '@/components/ui/plain-button'
 
 const ACCEPT = 'image/jpeg,image/png,image/webp'
 
@@ -52,7 +53,7 @@ export function NewDirectionPictureSlot({
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src={url} alt={fileName || 'Photo'} className="size-11 shrink-0 rounded-lg object-cover" />
           <span className="type-label-md min-w-0 flex-1 truncate text-foreground">{fileName || 'Photo'}</span>
-          <button
+          <PlainButton
             type="button"
             onClick={open}
             disabled={busy}
@@ -60,8 +61,8 @@ export function NewDirectionPictureSlot({
             className="inline-flex size-11 shrink-0 items-center justify-center rounded-lg text-foreground hover:bg-muted disabled:opacity-40"
           >
             {uploading ? <Spinner className="size-4" /> : <Plus className="size-4" aria-hidden="true" />}
-          </button>
-          <button
+          </PlainButton>
+          <PlainButton
             type="button"
             onClick={onClear}
             disabled={busy}
@@ -69,10 +70,10 @@ export function NewDirectionPictureSlot({
             className="inline-flex size-11 shrink-0 items-center justify-center rounded-lg text-foreground hover:bg-muted disabled:opacity-40"
           >
             <X className="size-4" aria-hidden="true" />
-          </button>
+          </PlainButton>
         </>
       ) : (
-        <button
+        <PlainButton
           type="button"
           onClick={open}
           disabled={busy}
@@ -83,7 +84,7 @@ export function NewDirectionPictureSlot({
           </span>
           <span className="type-label-md min-w-0 flex-1 truncate">Add a photo</span>
           <Plus className="size-4 shrink-0" aria-hidden="true" />
-        </button>
+        </PlainButton>
       )}
     </div>
   )

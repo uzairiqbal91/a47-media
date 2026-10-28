@@ -64,7 +64,6 @@ export default async function AiVideosPage({ searchParams }: { searchParams?: Pr
         galleryPromise={galleryPromise}
         initialRecreation={recreation?.kind === 'video' ? recreation : undefined}
         maxConcurrent={maxConcurrent}
-        newDirection
       />
     </div>
   )

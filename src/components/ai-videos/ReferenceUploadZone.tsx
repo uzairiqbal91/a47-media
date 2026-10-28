@@ -11,6 +11,7 @@ import {
   VideoReferenceUploader, ReferenceImagePreview, uploadVideoReferenceFile, REFERENCE_IMAGE_TYPES, MAX_REFERENCE_IMAGE_BYTES,
   type ClientVideoReference, type VideoReferenceMetadata,
 } from './VideoReferenceUploader'
+import { PlainButton } from '@/components/ui/plain-button'
 
 export type Seedance2Mode = 'none' | 'first_last_frame' | 'reference'
 
@@ -200,7 +201,7 @@ export function ReferenceUploadZone({ references, onChange, mode: requestedMode,
                 onClear={() => onChange(references.filter(ref => ref.role !== 'last_frame'))}
               />
             </div>
-            <p className="text-[11px] leading-snug text-muted-foreground">
+            <p className="type-micro text-muted-foreground">
               Optional. Leave both empty and the video is made from the prompt. A last frame can stand on its own.
             </p>
           </>
@@ -220,7 +221,7 @@ export function ReferenceUploadZone({ references, onChange, mode: requestedMode,
               disabled={disabled}
             />
             {references.length > 0 && (
-              <p className="text-[11px] text-muted-foreground">
+              <p className="type-micro text-muted-foreground">
                 Use @Image 1, @Video 1, or @Audio 1 in the prompt to point at a file.
               </p>
             )}
@@ -235,7 +236,7 @@ export function ReferenceUploadZone({ references, onChange, mode: requestedMode,
       {/* Mode selector */}
       <div className="flex items-center justify-between">
         <div ref={modeRef} className="relative">
-          <button
+          <PlainButton
             type="button"
             onClick={() => setModeOpen(!modeOpen)}
             disabled={disabled || isUploading}
@@ -250,12 +251,12 @@ export function ReferenceUploadZone({ references, onChange, mode: requestedMode,
             {mode === 'reference' && <Film className="h-3 w-3" />}
             {currentModeOption.label}
             <ChevronDown className={cn('h-3 w-3 transition-transform', modeOpen && 'rotate-180')} />
-          </button>
+          </PlainButton>
 
           {modeOpen && (
             <div className="absolute z-50 mt-1 w-52 rounded-lg border border-border bg-background shadow-lg overflow-hidden">
               {modeOptions.map(opt => (
-                <button
+                <PlainButton
                   key={opt.value}
                   type="button"
                   onClick={() => handleModeSwitch(opt.value)}
@@ -267,8 +268,8 @@ export function ReferenceUploadZone({ references, onChange, mode: requestedMode,
                   <span className={cn('text-xs font-medium', mode === opt.value ? 'text-primary' : 'text-foreground')}>
                     {opt.label}
                   </span>
-                  <span className="text-[10px] text-muted-foreground">{opt.description}</span>
-                </button>
+                  <span className="type-micro text-muted-foreground">{opt.description}</span>
+                </PlainButton>
               ))}
             </div>
           )}
@@ -293,15 +294,15 @@ export function ReferenceUploadZone({ references, onChange, mode: requestedMode,
             {firstFrame ? (
               <>
                 <ReferenceImagePreview key={firstFrame.url} url={firstFrame.url} alt="First frame" disabled={disabled || isUploading} className="w-full h-full object-cover rounded-lg" />
-                <button type="button" disabled={disabled || isUploading} onClick={(e) => { e.stopPropagation(); onChange(references.filter(r => r.role !== 'first_frame')) }} aria-label="Remove first frame"
+                <PlainButton type="button" disabled={disabled || isUploading} onClick={(e) => { e.stopPropagation(); onChange(references.filter(r => r.role !== 'first_frame')) }} aria-label="Remove first frame"
                   className="absolute -top-1.5 -right-1.5 h-4 w-4 rounded-full bg-background border border-border flex items-center justify-center text-muted-foreground hover:text-destructive">
                   <XIcon className="h-2.5 w-2.5" />
-                </button>
+                </PlainButton>
               </>
             ) : (
               <div className="absolute inset-0 flex flex-col items-center justify-center gap-1">
                 <ImagePlus className="h-4 w-4 text-muted-foreground/50" />
-                <span className="text-[10px] text-muted-foreground/50 leading-tight text-center">First</span>
+                <span className="type-micro text-muted-foreground/50 text-center">First</span>
               </div>
             )}
           </div>
@@ -328,20 +329,20 @@ export function ReferenceUploadZone({ references, onChange, mode: requestedMode,
             {lastFrame ? (
               <>
                 <ReferenceImagePreview key={lastFrame.url} url={lastFrame.url} alt="Last frame" disabled={disabled || isUploading} className="w-full h-full object-cover rounded-lg" />
-                <button type="button" disabled={disabled || isUploading} onClick={(e) => { e.stopPropagation(); onChange(references.filter(r => r.role !== 'last_frame')) }} aria-label="Remove last frame"
+                <PlainButton type="button" disabled={disabled || isUploading} onClick={(e) => { e.stopPropagation(); onChange(references.filter(r => r.role !== 'last_frame')) }} aria-label="Remove last frame"
                   className="absolute -top-1.5 -right-1.5 h-4 w-4 rounded-full bg-background border border-border flex items-center justify-center text-muted-foreground hover:text-destructive">
                   <XIcon className="h-2.5 w-2.5" />
-                </button>
+                </PlainButton>
               </>
             ) : (
               <div className="absolute inset-0 flex flex-col items-center justify-center gap-1">
                 <ImagePlus className="h-4 w-4 text-muted-foreground/50" />
-                <span className="text-[10px] text-muted-foreground/50 leading-tight text-center">Last</span>
+                <span className="type-micro text-muted-foreground/50 text-center">Last</span>
               </div>
             )}
           </div>
 
-          <p className="text-[10px] text-muted-foreground/60 leading-snug pt-1 flex-1">
+          <p className="type-micro text-muted-foreground/60 pt-1 flex-1">
             Guide start and end frames. Prompt is optional.
           </p>
         </div>
@@ -362,7 +363,7 @@ export function ReferenceUploadZone({ references, onChange, mode: requestedMode,
             disabled={disabled}
           />
           {references.length > 0 && (
-            <p className="text-[10px] text-muted-foreground/50">
+            <p className="type-micro text-muted-foreground/50">
               Tip: Use @Image 1, @Video 1, @Audio 1 in your prompt to reference uploads.
             </p>
           )}
@@ -411,8 +412,8 @@ function FrameCard({
       {url ? (
         <>
           <ReferenceImagePreview key={url} url={url} alt={alt} disabled={disabled} className="h-16 w-full rounded-lg object-cover" />
-          {fileName && <span className="max-w-full truncate text-[11px] text-foreground">{fileName}</span>}
-          <button
+          {fileName && <span className="max-w-full truncate type-micro text-foreground">{fileName}</span>}
+          <PlainButton
             type="button"
             disabled={disabled}
             aria-label={removeLabel}
@@ -420,13 +421,13 @@ function FrameCard({
             className="absolute right-1.5 top-1.5 flex h-4 w-4 items-center justify-center rounded-full border border-border bg-background text-muted-foreground hover:text-destructive"
           >
             <XIcon className="h-2.5 w-2.5" />
-          </button>
+          </PlainButton>
         </>
       ) : (
         <>
           <ImagePlus className="h-4 w-4 text-muted-foreground" />
           <span className="text-xs font-medium text-foreground">{title}</span>
-          <span className="text-[10px] text-muted-foreground">Optional</span>
+          <span className="type-micro text-muted-foreground">Optional</span>
         </>
       )}
     </div>

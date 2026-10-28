@@ -6,6 +6,7 @@ import type { WanI2vMedia } from '@/lib/ai/wan-video-inputs'
 import { cn } from '@/lib/utils'
 import { FrameUploadSlot } from './FrameUploadSlot'
 import { ACCEPTED_AUDIO_TYPES, ACCEPTED_VIDEO_TYPES } from './image-constants'
+import { PlainButton } from '@/components/ui/plain-button'
 
 export interface WanUploadResult {
   url: string
@@ -53,7 +54,7 @@ function UploadControl({ label, accept, helpText, onUpload }: {
         }}
       />
     </label>
-    <p className="text-[10px] leading-snug text-muted-foreground/60">{helpText}</p>
+    <p className="type-micro text-muted-foreground/60">{helpText}</p>
   </div>
 }
 
@@ -103,10 +104,10 @@ export function WanI2vInputSection({ media, onChange, uploads }: {
           ['first_last_frame', 'Connect start and end images'],
           ['first_clip', 'Continue a video'],
         ] as const).map(([value, label]) => (
-          <button key={value} type="button" aria-pressed={mode === value} onClick={() => changeMode(value)}
+          <PlainButton key={value} type="button" aria-pressed={mode === value} onClick={() => changeMode(value)}
             className={cn('rounded-lg border px-3 py-1.5 text-xs', mode === value ? 'border-primary bg-primary/10 text-primary' : 'border-border text-muted-foreground')}>
             {label}
-          </button>
+          </PlainButton>
         ))}
       </div>
     </div>

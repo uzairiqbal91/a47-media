@@ -7,20 +7,12 @@ import { savedRecreationUrl, type VideoRecreation } from '@/lib/dashboard/saved-
 
 import { VideoGeneratorForm, type VideoFormSnapshot, type VideoGeneratorFormHandle } from './VideoGeneratorForm'
 import type { OptimisticVideoDraft, VideoGenerationEnvelope } from './AutoVideoGeneratorForm'
-import { VideoHistoryList } from './VideoHistoryList'
 import { NewDirectionVideoStage } from './NewDirectionVideoStage'
 import { NewDirectionAppliedBanner, VideoTemplatePreview } from './NewDirectionVideoParts'
-import {
-  CreationResultsToolbar,
-  type CreationResultSort,
-  type CreationResultView,
-} from '@/components/creation/CreationResultsToolbar'
-import { FloatingProcessingIndicator } from '@/components/shared/FloatingProcessingIndicator'
+import type { CreationResultSort, CreationResultView } from '@/components/creation/CreationResultsToolbar'
 import { VideoPreviewDialog, type VideoPreviewItem } from '@/components/shared/VideoPreviewDialog'
 import { StudioShell } from '@/components/shell/studio-shell'
 import { normalizeVideo } from '@/lib/media-library/normalize'
-import { CreationSheet, type CreationSubmit } from '@/components/dashboard/CreationSheet'
-import { useIsPhoneViewport } from '@/hooks/useIsPhoneViewport'
 import { submitAccepted, submitRefused, type SubmitResult } from '@/lib/dashboard/submit-result'
 import { consumeCreationPrefill, importCreationReference, importInspirationReference, requestAnimateMotionPrompt, sanitizeVideoCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import type { OnboardingDraft } from '@/lib/onboarding/creator-onboarding'
@@ -94,18 +86,14 @@ interface AiVideoStudioProps {
   maxConcurrent: number
   initialDraft?: Extract<OnboardingDraft, { mode: 'video' }>
   initialRecreation?: VideoRecreation
-  /** Creator New Direction (Video V01–V05, ENG-871/874). Server-only flag, read by the page. Default false. */
-  newDirection?: boolean
 }
 
-export function AiVideoStudio({ initialVideos = [], initialHasMore = false, initialTotalCount, galleryPromise, maxConcurrent, initialDraft, initialRecreation, newDirection = false }: AiVideoStudioProps) {
+export function AiVideoStudio({ initialVideos = [], initialHasMore = false, initialTotalCount, galleryPromise, maxConcurrent, initialDraft, initialRecreation }: AiVideoStudioProps) {
   const router = useRouter()
   const handleRecreate = (id: string) => {
     if (initialRecreation?.id === id) router.refresh()
     else router.push(savedRecreationUrl('video', id))
   }
-  const isPhone = useIsPhoneViewport()
-  const [isCreateOpen, setIsCreateOpen] = useState(false)
   const [videos, setVideos] = useState<AiVideoGeneration[]>(initialVideos)
   const [hasMore, setHasMore] = useState(initialHasMore)
   const [isLoadingMore, setIsLoadingMore] = useState(false)
@@ -133,7 +121,6 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
   const [isImportingReference, setIsImportingReference] = useState(false)
   const [retryData, setRetryData] = useState<Partial<SubmitFormData> | null>(null)
   const [creationPrefill, setCreationPrefill] = useState<Partial<SubmitFormData> | null>(null)
-  const [hasInitialCreationPrefill, setHasInitialCreationPrefill] = useState(false)
   const [referenceImport, setReferenceImport] = useState<{
     draft: Extract<OnboardingDraft, { mode: 'video' }>
     prefill: Partial<SubmitFormData>
@@ -146,10 +133,8 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
   const abortMapRef = useRef<Map<string, AbortController>>(new Map())
   // Ref to form handle for focusing prompt textarea on retry
   const formRef = useRef<VideoGeneratorFormHandle>(null)
-  const galleryRef = useRef<HTMLDivElement>(null)
-  const prefillAutoOpenedRef = useRef(false)
-  // New look only: the stage's preview (VideoHistoryList owns its own in today's look), the template
-  // preview (V03), and the template the panel was filled from, with what Undo restores (V04).
+  // The stage's preview, the template preview (V03), and the template the panel was filled from,
+  // with what Undo restores (V04).
   const [previewId, setPreviewId] = useState<string | null>(null)
   const [templatePreview, setTemplatePreview] = useState<VideoInspirationItem | null>(null)
   const [appliedTemplate, setAppliedTemplate] = useState<{ title: string; snapshot: VideoFormSnapshot } | null>(null)
@@ -170,8 +155,6 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
     setRetryData(null)
     setAppliedTemplate(null)
     setCreationPrefill(prefill)
-    setHasInitialCreationPrefill(true)
-    if (initialRecreation && isPhone) setIsCreateOpen(true)
     const needsReference = Boolean(draft.referenceUrl || draft.sourceImageId)
     setIsImportingReference(needsReference)
     setReferenceImport(needsReference ? { draft, prefill } : null)
@@ -221,12 +204,6 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
 
     return () => { cancelled = true }
   }, [referenceImport])
-
-  useEffect(() => {
-    if (!isPhone || !hasInitialCreationPrefill || prefillAutoOpenedRef.current) return
-    prefillAutoOpenedRef.current = true
-    setIsCreateOpen(true)
-  }, [hasInitialCreationPrefill, isPhone])
 
   async function pollJob(id: string) {
     const controller = new AbortController()
@@ -354,10 +331,7 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
   // only on an acceptance — a rejection (402/429/413/any !ok) must leave the operator's
   // inputs, including multi-MB motion references, exactly where they were.
   //
-  // It does NOT toast. The reason is in the return value now, because the phone creation
-  // sheet has to render it inside itself: the toast corner is exactly where the on-screen
-  // keyboard and the tab bar both sit. `submitAndToast` below restores the toast for every
-  // caller that has no sheet to render into, so desktop is unchanged.
+  // It does NOT toast: the reason is in the return value. `submitAndToast` below shows it.
   async function submitGeneration(envelope: VideoGenerationEnvelope, optimistic: SubmitFormData | OptimisticVideoDraft, meta?: SubmitMetadata): Promise<SubmitResult> {
     if (isSubmitting) return submitRefused('A generation is already being submitted.')
     setIsSubmitting(true)
@@ -513,10 +487,7 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
     }
   }
 
-  /**
-   * The submit path for callers with no creation sheet to render a refusal into.
-   * Rebuilds the exact two-line toast those callers have always shown.
-   */
+  /** The submit path: the panel has no sheet to render a refusal into, so it is a two-line toast. */
   // Deliberately not memoised: it closes over `isSubmitting`, and a `useCallback([])`
   // here would freeze that at `false` and let a double-tap submit twice.
   async function submitAndToast(envelope: VideoGenerationEnvelope, optimistic: SubmitFormData | OptimisticVideoDraft, meta?: SubmitMetadata): Promise<SubmitResult> {
@@ -568,12 +539,9 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
       model: prefill.model,
       options: prefill.options ?? {},
     })
-    // On a phone the prefilled form lives in the creation sheet, so retry has to open it —
-    // otherwise the prompt is loaded into a form the user cannot see.
-    if (isPhone) setIsCreateOpen(true)
     // Focus the prompt textarea in the left panel (no window.scrollTo in split layout)
     setTimeout(() => formRef.current?.focusPrompt(), 50)
-  }, [isPhone])
+  }, [])
 
   const handleUpdateMetadata = useCallback(async (
     video: AiVideoGeneration,
@@ -660,51 +628,10 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
     ) : gallery
   )
 
-  const resultsList = (
-    <VideoHistoryList
-      videos={videos}
-      onDelete={handleDelete}
-      onPrefill={handlePreviewPrefill}
-      onUpdateMetadata={handleUpdateMetadata}
-      onCreate={() => { setIsCreateOpen(true); setTimeout(() => formRef.current?.focusPrompt(), 0) }}
-      onPromoted={async (videoId) => {
-        const res = await fetch(`/api/v1/ai-videos/${videoId}`)
-        if (!res.ok) return
-        const row = await res.json() as AiVideoGeneration
-        if (!row?.id) return
-        setVideos(prev => {
-          if (!prev.some(video => video.id === row.id)) setTotalVideoCount(count => count + 1)
-          return [row, ...prev.filter(video => video.id !== row.id)]
-        })
-        pollJob(row.id)
-      }}
-      hasMore={hasMore}
-      isLoadingMore={isLoadingMore}
-      onLoadMore={handleLoadMore}
-      view={resultView}
-    />
-  )
-
-  const resultsToolbar = (compact = false) => (
-    <CreationResultsToolbar
-      resultCount={totalVideoCount}
-      itemLabel="video"
-      sort={resultSort}
-      view={resultView}
-      onSortChange={handleSortChange}
-      onViewChange={setResultView}
-      compact={compact}
-    />
-  )
-
-  function renderCreationControls(submit?: CreationSubmit) {
-    const generate = (envelope: VideoGenerationEnvelope, optimistic: SubmitFormData | OptimisticVideoDraft) => submit
-      ? submit(() => submitGeneration(envelope, optimistic))
-      : submitAndToast(envelope, optimistic)
-
+  function renderCreationControls() {
     return (
       <div className="flex h-full min-h-0 flex-col">
-        {newDirection && appliedTemplate && (
+        {appliedTemplate && (
           <NewDirectionAppliedBanner
             title={appliedTemplate.title}
             onUndo={() => {
@@ -714,10 +641,9 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
           />
         )}
         <div className="min-h-0 flex-1 overflow-y-auto">
-          <VideoGeneratorForm ref={formRef} onSubmit={data => generate({ mode: 'manual', body: data }, data)}
+          <VideoGeneratorForm ref={formRef} onSubmit={data => submitAndToast({ mode: 'manual', body: data }, data)}
             isSubmitting={isSubmitting} isImportingReference={isImportingReference}
-            prefillData={retryData ?? creationPrefill} availableSlots={availableSlots}
-            newDirection={newDirection} />
+            prefillData={retryData ?? creationPrefill} availableSlots={availableSlots} />
         </div>
       </div>
     )
@@ -734,145 +660,76 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
     setCreationPrefill({ prompt: template.prompt })
   }
 
-  // ── NEW DIRECTION (V01–V05): the Studio shell, white create panel + charcoal stage ──
-  // Before the phone branch, as AiImageStudio: StudioShell `responsive` stacks the two on small screens.
-  if (newDirection) {
-    const stageVideos = videos.filter(video => video.status !== 'failed')
-    const previewIndex = previewId ? stageVideos.findIndex(video => video.id === previewId) : -1
-    const previewVideo = previewIndex >= 0 ? stageVideos[previewIndex] : null
-    return (
-      <>
-        <StudioShell
-          responsive
-          panelLabel="Video creation controls"
-          stageLabel="Video creations library"
-          panel={renderCreationControls()}
-          stage={videoGallery(
-            <NewDirectionVideoStage
-              videos={videos}
-              count={totalVideoCount}
-              sort={resultSort}
-              view={resultView}
-              onSortChange={handleSortChange}
-              onViewChange={setResultView}
-              selectedId={previewVideo?.id ?? null}
-              hasMore={hasMore}
-              isLoadingMore={isLoadingMore}
-              onLoadMore={handleLoadMore}
-              onOpen={video => setPreviewId(video.id)}
-              onPreviewTemplate={setTemplatePreview}
-              paused={Boolean(previewVideo || templatePreview)}
-              onRecreateTemplate={applyTemplate}
-            />,
-          )}
-        />
-
-        {previewVideo && (
-          <VideoPreviewDialog
-            open
-            appearance={newDirection ? 'new-direction' : 'live'}
-            item={normalizeVideo(previewVideo as unknown as Record<string, unknown>, {
-              display_name: previewVideo.display_name ?? null,
-              is_favorite: previewVideo.is_favorite === true,
-            }) as VideoPreviewItem}
-            onOpenChange={(open) => { if (!open) setPreviewId(null) }}
-            onPrevious={previewIndex > 0 ? () => setPreviewId(stageVideos[previewIndex - 1].id) : undefined}
-            onNext={previewIndex < stageVideos.length - 1 ? () => setPreviewId(stageVideos[previewIndex + 1].id) : undefined}
-            onUpdate={(_, update) => handleUpdateMetadata(previewVideo, update)}
-            onDelete={() => handleDelete(previewVideo.id)}
-            onCancel={() => handleDelete(previewVideo.id)}
-            onPrefill={async () => {
-              handlePreviewPrefill(previewVideo)
-              setPreviewId(null)
-            }}
-            onRecreate={() => handleRecreate(previewVideo.id)}
-            onPromoted={async (videoId) => {
-              const res = await fetch(`/api/v1/ai-videos/${videoId}`)
-              if (!res.ok) return
-              const row = await res.json() as AiVideoGeneration
-              if (!row?.id) return
-              setVideos(prev => {
-                if (!prev.some(video => video.id === row.id)) setTotalVideoCount(count => count + 1)
-                return [row, ...prev.filter(video => video.id !== row.id)]
-              })
-              pollJob(row.id)
-            }}
-          />
-        )}
-
-        <VideoTemplatePreview
-          template={templatePreview}
-          onClose={() => setTemplatePreview(null)}
-          onUse={applyTemplate}
-        />
-      </>
-    )
-  }
-
-  // ── PHONE: results first, creation in a sheet over them (R7, R8, KD1) ──
-  //
-  // A branch, not a `lg:` class: the desktop split-pane's 380px control panel must not
-  // MOUNT here, or the generator form runs twice — once behind `display:none` and once
-  // inside the sheet — with two sets of uploads and two prompt states (KTD11).
-  //
-  // No pinned viewport-height box and no inner scroll region: `<main>` is the one scroll
-  // container on a phone, and it already reserves the tab bar via `mobile-nav-clearance`.
-  // `mobile-shell-min-height` is a floor, not a cap, so a long list grows instead of
-  // clipping under the bar — which is what the old `h-[calc(100vh-80px)]` did here.
-  if (isPhone) {
-    return (
-      <div className="flex flex-col mobile-shell-min-height bg-background text-foreground">
-        <div className="sticky top-0 z-10">{resultsToolbar(true)}</div>
-
-        {/* The credit balance moved to the shared mobile header (U4/R21) — it is visible
-            before the user opens this page's creation sheet, not only beside its results. */}
-        <div className="flex-1 py-4">{videoGallery(resultsList)}</div>
-
-        <CreationSheet
-          open={isCreateOpen}
-          onOpenChange={setIsCreateOpen}
-          title="New video"
-          description="Describe the shot you want."
-          triggerLabel="Create video"
-        >
-          {renderCreationControls}
-        </CreationSheet>
-      </div>
-    )
-  }
-
-  // ── DESKTOP: creation controls + library-first results ──
+  // ── V01–V05: the Studio shell, white create panel + charcoal stage ──
+  // StudioShell `responsive` stacks the two on small screens.
+  const stageVideos = videos.filter(video => video.status !== 'failed')
+  const previewIndex = previewId ? stageVideos.findIndex(video => video.id === previewId) : -1
+  const previewVideo = previewIndex >= 0 ? stageVideos[previewIndex] : null
   return (
-    <div className="hidden min-h-0 flex-1 overflow-hidden bg-background px-3 pb-3 pt-1 text-foreground lg:block xl:px-5 xl:pb-5 xl:pt-1">
-      <div className="mx-auto flex h-full min-h-0 w-full max-w-[96rem] gap-4 xl:gap-5">
-        {/* ── LEFT PANEL ── */}
-        <section aria-label="Video creation controls" className="flex w-[320px] flex-shrink-0 flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-[0_8px_30px_rgba(20,20,20,0.05)] xl:w-[360px]">
-          <div className="border-b border-border px-6 py-5">
-            <h2 className="text-xl font-semibold tracking-[-0.02em] text-foreground">
-              Create video
-            </h2>
-          </div>
-          <div className="min-h-0 flex-1">
-            {renderCreationControls()}
-          </div>
-        </section>
+    <>
+      <StudioShell
+        responsive
+        panelLabel="Video creation controls"
+        stageLabel="Video creations library"
+        panel={renderCreationControls()}
+        stage={videoGallery(
+          <NewDirectionVideoStage
+            videos={videos}
+            count={totalVideoCount}
+            sort={resultSort}
+            view={resultView}
+            onSortChange={handleSortChange}
+            onViewChange={setResultView}
+            selectedId={previewVideo?.id ?? null}
+            hasMore={hasMore}
+            isLoadingMore={isLoadingMore}
+            onLoadMore={handleLoadMore}
+            onOpen={video => setPreviewId(video.id)}
+            onPreviewTemplate={setTemplatePreview}
+            paused={Boolean(previewVideo || templatePreview)}
+            onRecreateTemplate={applyTemplate}
+          />,
+        )}
+      />
 
-        {/* ── RIGHT GALLERY ── */}
-        <section aria-label="Video creations library" className="relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-[0_8px_30px_rgba(20,20,20,0.05)]">
-          {resultsToolbar()}
+      {previewVideo && (
+        <VideoPreviewDialog
+          open
+          appearance="new-direction"
+          item={normalizeVideo(previewVideo as unknown as Record<string, unknown>, {
+            display_name: previewVideo.display_name ?? null,
+            is_favorite: previewVideo.is_favorite === true,
+          }) as VideoPreviewItem}
+          onOpenChange={(open) => { if (!open) setPreviewId(null) }}
+          onPrevious={previewIndex > 0 ? () => setPreviewId(stageVideos[previewIndex - 1].id) : undefined}
+          onNext={previewIndex < stageVideos.length - 1 ? () => setPreviewId(stageVideos[previewIndex + 1].id) : undefined}
+          onUpdate={(_, update) => handleUpdateMetadata(previewVideo, update)}
+          onDelete={() => handleDelete(previewVideo.id)}
+          onCancel={() => handleDelete(previewVideo.id)}
+          onPrefill={async () => {
+            handlePreviewPrefill(previewVideo)
+            setPreviewId(null)
+          }}
+          onRecreate={() => handleRecreate(previewVideo.id)}
+          onPromoted={async (videoId) => {
+            const res = await fetch(`/api/v1/ai-videos/${videoId}`)
+            if (!res.ok) return
+            const row = await res.json() as AiVideoGeneration
+            if (!row?.id) return
+            setVideos(prev => {
+              if (!prev.some(video => video.id === row.id)) setTotalVideoCount(count => count + 1)
+              return [row, ...prev.filter(video => video.id !== row.id)]
+            })
+            pollJob(row.id)
+          }}
+        />
+      )}
 
-          {/* Scrollable gallery */}
-          <div ref={galleryRef} className="min-h-0 flex-1 overflow-y-auto bg-background/40 px-4 py-4 xl:px-6 xl:py-5">
-            {videoGallery(resultsList)}
-          </div>
-
-          <FloatingProcessingIndicator
-            processingCount={activeJobCount}
-            galleryRef={galleryRef}
-            processingSelector="[data-processing]"
-          />
-        </section>
-      </div>
-    </div>
+      <VideoTemplatePreview
+        template={templatePreview}
+        onClose={() => setTemplatePreview(null)}
+        onUse={applyTemplate}
+      />
+    </>
   )
 }

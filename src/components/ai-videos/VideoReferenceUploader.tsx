@@ -5,6 +5,7 @@ import { Film, Loader2, Music, RotateCcw, Upload, X as XIcon } from 'lucide-reac
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import { seedanceReferenceLimits, type SeedanceReferenceLimits } from '@/lib/ai/ai-video-models'
+import { PlainButton } from '@/components/ui/plain-button'
 
 export interface ClientVideoReference {
   id: string
@@ -113,12 +114,12 @@ export function ReferenceImagePreview({ url, alt, className, disabled, compact =
   }
 
   if (failed) return (
-    <button type="button" disabled={disabled || retrying} aria-label={`Retry preview for ${alt}`}
+    <PlainButton type="button" disabled={disabled || retrying} aria-label={`Retry preview for ${alt}`}
       title={`Retry preview for ${alt}`} onClick={event => { event.stopPropagation(); void retry() }}
       className={cn(className, 'flex flex-col items-center justify-center gap-1 bg-muted text-xs text-muted-foreground')}>
       {retrying ? <Loader2 className="h-4 w-4 animate-spin" /> : <RotateCcw className="h-4 w-4" />}
       {!compact && <span>{retrying ? 'Loading preview…' : 'Retry preview'}</span>}
-    </button>
+    </PlainButton>
   )
   // eslint-disable-next-line @next/next/no-img-element
   return <img src={previewUrl} alt={alt} className={className} onError={() => setFailed(true)} />
@@ -358,14 +359,14 @@ export function VideoReferenceUploader({
   )
 
   const clearAll = references.length > 1 ? (
-    <button
+    <PlainButton
       type="button"
       onClick={() => onChange([])}
       disabled={locked}
-      className="text-[10px] text-destructive transition-colors hover:text-destructive/80"
+      className="type-micro text-destructive transition-colors hover:text-destructive/80"
     >
       Clear all
-    </button>
+    </PlainButton>
   ) : null
 
   if (presentation === 'grid') {
@@ -394,27 +395,27 @@ export function VideoReferenceUploader({
                   <ReferenceImagePreview key={ref.url} url={ref.url} alt={ref.fileName} disabled={locked} className="h-full w-full object-cover" />
                 ) : (
                   <div className="flex h-full flex-col items-center justify-center gap-1 px-2 text-center">
-                    <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                    <span className="type-micro uppercase text-muted-foreground">
                       {ref.type === 'video' ? 'Video' : 'Audio'}
                     </span>
                     <span className="max-w-full truncate text-xs font-medium text-foreground">{ref.fileName}</span>
                     {ref.type === 'video' && seconds && (
-                      <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">{seconds}</span>
+                      <span className="type-micro uppercase text-muted-foreground">{seconds}</span>
                     )}
                   </div>
                 )}
-                <span className="absolute left-1.5 top-1.5 rounded-full bg-background/90 px-1.5 text-[11px] font-semibold text-foreground">{index + 1}</span>
-                <button
+                <span className="absolute left-1.5 top-1.5 rounded-full bg-background/90 px-1.5 type-micro text-foreground">{index + 1}</span>
+                <PlainButton
                   type="button"
                   onClick={() => onChange(references.filter(item => item.id !== ref.id))}
                   disabled={locked}
                   aria-label={`Remove ${ref.fileName}`}
-                  className="absolute right-1.5 top-1.5 flex h-[18px] w-[18px] items-center justify-center rounded-full bg-foreground text-[11px] text-background"
+                  className="absolute right-1.5 top-1.5 flex h-[18px] w-[18px] items-center justify-center rounded-full bg-foreground type-micro text-background"
                 >
                   <XIcon className="h-2.5 w-2.5" />
-                </button>
+                </PlainButton>
                 {ref.type === 'image' && (
-                  <span className="absolute inset-x-1.5 bottom-1.5 truncate rounded-md bg-background/90 px-1.5 py-1 text-[11px] text-foreground" title={ref.fileName}>
+                  <span className="absolute inset-x-1.5 bottom-1.5 truncate rounded-md bg-background/90 px-1.5 py-1 type-micro text-foreground" title={ref.fileName}>
                     {ref.fileName}
                   </span>
                 )}
@@ -422,7 +423,7 @@ export function VideoReferenceUploader({
             )
           })}
           {references.length < maxTotal && (
-            <button
+            <PlainButton
               type="button"
               disabled={locked}
               onClick={() => { if (!locked) inputRef.current?.click() }}
@@ -434,7 +435,7 @@ export function VideoReferenceUploader({
             >
               {isUploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
               {isUploading ? statusLabel : 'Add'}
-            </button>
+            </PlainButton>
           )}
         </div>
         {fileInput}
@@ -443,7 +444,7 @@ export function VideoReferenceUploader({
             {statusLabel} {uploadingCount} file{uploadingCount !== 1 ? 's' : ''}...
           </div>
         )}
-        <p className="text-[11px] leading-snug text-muted-foreground">{formatHint}</p>
+        <p className="type-micro text-muted-foreground">{formatHint}</p>
       </div>
     )
   }
@@ -473,10 +474,10 @@ export function VideoReferenceUploader({
                 {ref.type === 'video' && ref.width !== undefined && ref.height !== undefined && (
                   <span className="text-muted-foreground/60" title="Browser-reported dimensions">{ref.width}×{ref.height}</span>
                 )}
-                <button type="button" onClick={() => onChange(references.filter(item => item.id !== ref.id))} disabled={locked}
+                <PlainButton type="button" onClick={() => onChange(references.filter(item => item.id !== ref.id))} disabled={locked}
                   className="ml-0.5 text-muted-foreground/40 hover:text-destructive transition-colors" aria-label={`Remove ${ref.fileName}`}>
                   <XIcon className="h-3 w-3" />
-                </button>
+                </PlainButton>
               </div>
             ))}
           </div>

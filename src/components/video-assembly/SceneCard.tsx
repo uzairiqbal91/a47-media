@@ -2,6 +2,7 @@
 
 import { cn } from '@/lib/utils'
 import { Play, RefreshCw } from 'lucide-react'
+import { PlainButton } from '@/components/ui/plain-button'
 
 export interface SceneData {
   index: number
@@ -23,9 +24,9 @@ interface SceneCardProps {
 
 const SWATCH_COLORS = [
   'bg-primary',
-  'bg-teal-600',
+  'bg-success',
   'bg-editorial-teal',
-  'bg-amber-500',
+  'bg-warning',
   'bg-secondary',
   'bg-muted-foreground',
 ]
@@ -41,7 +42,7 @@ export function SceneCard({ scene, isSelected, onSelect, disabled }: SceneCardPr
   const hasLowConfidence = scene.confidence != null && scene.confidence < 70
 
   return (
-    <button
+    <PlainButton
       onClick={() => onSelect(scene.index)}
       disabled={disabled}
       className={cn(
@@ -49,7 +50,7 @@ export function SceneCard({ scene, isSelected, onSelect, disabled }: SceneCardPr
         isSelected
           ? 'border-primary ring-2 ring-primary/20'
           : hasLowConfidence
-            ? 'border-amber-400'
+            ? 'border-warning'
             : 'border-border hover:border-foreground/30',
         disabled && 'opacity-60 cursor-not-allowed'
       )}
@@ -62,12 +63,12 @@ export function SceneCard({ scene, isSelected, onSelect, disabled }: SceneCardPr
           </div>
         </div>
         {scene.confidence != null && scene.confidence < 70 && (
-          <div className="absolute top-1.5 right-1.5 bg-amber-500 text-white text-[9px] font-bold px-1.5 py-0.5 rounded">
+          <div className="absolute top-1.5 right-1.5 bg-warning text-white type-micro px-1.5 py-0.5 rounded">
             {Math.round(scene.confidence)}%
           </div>
         )}
         {scene.confidence != null && scene.confidence >= 85 && (
-          <div className="absolute top-1.5 right-1.5 w-5 h-5 bg-teal-600 text-white rounded-full flex items-center justify-center text-[10px]">
+          <div className="absolute top-1.5 right-1.5 w-5 h-5 bg-success text-white rounded-full flex items-center justify-center type-micro">
             ✓
           </div>
         )}
@@ -75,15 +76,15 @@ export function SceneCard({ scene, isSelected, onSelect, disabled }: SceneCardPr
 
       {/* Info */}
       <div className="p-3">
-        <div className="flex items-center justify-between text-[11px] text-muted-foreground mb-1">
+        <div className="flex items-center justify-between type-micro text-muted-foreground mb-1">
           <span>Scene {scene.index + 1}</span>
           <span>{formatDuration(scene.duration)}</span>
         </div>
         <div className="font-semibold text-xs mb-1 truncate">{scene.title}</div>
-        <div className="text-[11px] text-muted-foreground truncate">
+        <div className="type-micro text-muted-foreground truncate">
           🎙 {scene.caption.slice(0, 50)}{scene.caption.length > 50 ? '...' : ''}
         </div>
       </div>
-    </button>
+    </PlainButton>
   )
 }

@@ -2,12 +2,12 @@
 
 import { useState, useEffect, useRef, useCallback, useMemo, forwardRef, useImperativeHandle } from 'react'
 import { toast } from 'sonner'
-import { Sparkles, Zap, X as XIcon, Volume2, Music, ChevronDown, Upload, Loader2, Undo2 } from 'lucide-react'
+import { Sparkles, X as XIcon, Volume2, Music, ChevronDown, Upload, Loader2, Undo2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import { cn } from '@/lib/utils'
-import { AI_VIDEO_MODELS, DEFAULT_VIDEO_MODEL_ID, GENERATION_MODE_TOGGLE_LABELS, getDefaultOptions, calculateVideoCreditCost, generationModeOptions, getModelDurationBounds, getVideoModelSelection, isHiddenVideoModel, isSeedance2, isVideoGenerationMode, klingMotionCapSeconds, seedanceReferenceLimits, seedanceReferenceVideoHoldSeconds, seedance25MeasuredClipHold, WAN3_REFERENCE_VIDEO_HOLD_SECONDS, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB, HIDDEN_VIDEO_MODEL_UNAVAILABLE, type ModelId, lockedRatioForReferences, lastFrameWithoutFirst, SEEDANCE_LAST_FRAME_NEEDS_FIRST_MESSAGE } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, DEFAULT_VIDEO_MODEL_ID, getDefaultOptions, calculateVideoCreditCost, getModelDurationBounds, getVideoModelSelection, isHiddenVideoModel, isSeedance2, klingMotionCapSeconds, seedanceReferenceLimits, seedanceReferenceVideoHoldSeconds, seedance25MeasuredClipHold, WAN3_REFERENCE_VIDEO_HOLD_SECONDS, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB, HIDDEN_VIDEO_MODEL_UNAVAILABLE, type ModelId, lockedRatioForReferences, lastFrameWithoutFirst, SEEDANCE_LAST_FRAME_NEEDS_FIRST_MESSAGE } from '@/lib/ai/ai-video-models'
 import { ModelTabSelector } from './ModelTabSelector'
 import { ReferenceUploadZone, type UploadedReference, type Seedance2Mode } from './ReferenceUploadZone'
 import { completeReferenceImageUpload, uploadVideoReferenceFile } from './VideoReferenceUploader'
@@ -35,14 +35,13 @@ import {
   genjutsuToolOf,
 } from '@/lib/ai/genjutsu-rules'
 import { ToggleSwitch } from './video-form/ToggleSwitch'
-import { CameraMoveControl, type CameraMode } from './video-form/CameraMoveControl'
-import { NewDirectionCameraControl } from './video-form/NewDirectionCameraControl'
+import { NewDirectionCameraControl, type CameraMode } from './video-form/NewDirectionCameraControl'
 import { NewDirectionPictureSlot } from './video-form/NewDirectionPictureSlot'
 import { NewDirectionVideoSlot } from './video-form/NewDirectionVideoSlot'
 import { GenerateButton } from '@/components/creation/generate-button'
 import { UsageCostHint } from '@/components/usage/UsageCostHint'
 import { SliderRow } from '@/components/creation/slider-row'
-import { RatioSelector, DurationSlider, ResolutionPills, QuantityPills } from './video-form/OptionControls'
+import { RatioSelector, ResolutionPills, QuantityPills } from './video-form/OptionControls'
 import {
   applyCameraAssets,
   applyCameraPhrase,
@@ -57,6 +56,7 @@ import { getWanR2vDurationBounds, parseWan27Media, type WanI2vMedia, type WanR2v
 import { calculateSeedance25ReservationCredits, seedance25BillableResolution } from '@/lib/ai/seedance-2-5-pricing'
 import { formatUsageDollars, VIDEO_ENHANCE_HOLD_CENTS } from '@/lib/usage/prices'
 import { classifySeedance25InputTier } from '@/lib/ai/ai-video-providers'
+import { PlainButton } from '@/components/ui/plain-button'
 
 /** ENG-1142: Enhance holds a ceiling and keeps only its exact cost. */
 const ENHANCE_COST_LABEL = `up to ${formatUsageDollars(VIDEO_ENHANCE_HOLD_CENTS)}`
@@ -73,8 +73,6 @@ interface VideoGeneratorFormProps {
   prefillData?: Partial<SubmitFormData> | null
   availableSlots: number
   onAutoSelect?: () => void
-  /** Creator New Direction (Video V01–V05): the A47 look. Default false = today's form, unchanged. */
-  newDirection?: boolean
 }
 
 /** What a template may set (V03 "Use template"). Only the prompt today: no catalog template carries settings. */
@@ -258,7 +256,7 @@ const PICTURE_T2V_MODEL: Partial<Record<ModelId, ModelId>> = {
 // ── Main Component ───────────────────────────────────────────
 
 export const VideoGeneratorForm = forwardRef<VideoGeneratorFormHandle, VideoGeneratorFormProps>(
-function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = false, prefillData, availableSlots, onAutoSelect, newDirection = false }, ref) {
+function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = false, prefillData, availableSlots, onAutoSelect }, ref) {
   const [selectedModelId, setSelectedModelId] = useState<ModelId>(DEFAULT_VIDEO_MODEL_ID)
   const [prompt, setPrompt] = useState('')
   const [cameraMode, setCameraMode] = useState<CameraMode>('static')
@@ -585,7 +583,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
   const isDashScopeModel = modelConfig.provider === 'dashscope'
   const isGoogleModel = modelConfig.provider === 'google'
   const isGoogleEdit = isGoogleModel && geminiMode === 'edit'
-  const showPictureSlot = newDirection && (
+  const showPictureSlot = (
     (selectedModelId === 'gemini-omni-flash' && geminiMode === 'generate' && geminiImageUrls.length <= 1)
     || selectedModelId === 'kling-3-0-turbo'
     || (selectedModelId === 'kling-3-0' && !lastFrameUrl)
@@ -653,7 +651,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
 
   // ENG-1729: Fish's panel has no mode switch, so an empty Wan 3.0 Reference form (clip and
   // reference images all removed, or the clip upload failed) goes back to a prompt video.
-  const wan3ReferenceEmpty = newDirection && selectedModelId === 'wan3.0-r2v'
+  const wan3ReferenceEmpty = selectedModelId === 'wan3.0-r2v'
     && !isUploadingR2v && !isUploadingR2vVideo && !r2vVideoUrl && r2vImageUrls.length === 0
   useEffect(() => {
     if (wan3ReferenceEmpty) handleModelChange('wan3.0-t2v')
@@ -1176,7 +1174,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
 
     // Seedance 1.5 and Kling 3.0 send both frames. Kling Turbo's picture slot is a
     // start frame only — the provider accepts that and rejects a last frame.
-    const klingTurboStartFrame = newDirection && selectedModelId === 'kling-3-0-turbo'
+    const klingTurboStartFrame = selectedModelId === 'kling-3-0-turbo'
     if (selectedModelId === 'seedance-1-5' || klingSupportsFrames || klingTurboStartFrame) {
       if (firstFrameUrl) submitOptions.firstFrameUrl = firstFrameUrl
       if (lastFrameUrl && (selectedModelId === 'seedance-1-5' || klingSupportsFrames)) {
@@ -1436,67 +1434,20 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
           pushing the settings off the first screenful. */}
       <div className="flex-1 overflow-y-auto min-h-0">
       {/* ── Model Selector ── */}
-      <div className={newDirection ? 'flex flex-col gap-2 pb-2' : 'px-4 pt-4 pb-2'}>
-        {newDirection && (
-          <span className="type-label-md text-foreground">Model</span>
-        )}
-        <div className={newDirection ? 'min-w-0' : undefined}>
+      <div className="flex flex-col gap-2 pb-2">
+        <span className="type-label-md text-foreground">Model</span>
+        <div className="min-w-0">
           <ModelTabSelector
             selectedModel={selectedModelId}
             showAuto={Boolean(onAutoSelect)}
             autoEnabled={Boolean(onAutoSelect) && !isImportingReference}
-            hideProvider={newDirection}
+            hideProvider
             onSelect={model => model === 'auto' ? onAutoSelect?.() : handleModelChange(model)}
           />
         </div>
       </div>
 
-      {/* Gemini: Generate | Edit video mode toggle. Hidden on Fish's panel. */}
-      {!newDirection && isGoogleModel && (
-        <div className={newDirection ? 'pt-3 -mb-1' : 'px-6 pt-3 -mb-1'}>
-          <div className="flex w-fit gap-1 rounded-lg bg-muted p-0.5">
-            {(['generate', 'edit'] as const).map(m => (
-              <button
-                key={m}
-                type="button"
-                onClick={() => setGeminiMode(m)}
-                className={cn(
-                  'rounded-md px-3 py-1 text-xs font-medium transition-colors',
-                  geminiMode === m ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
-                )}
-              >
-                {m === 'generate' ? 'Generate' : 'Edit video'}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {!newDirection && generationModeOptions(selectedModelId).length > 0 && (
-        <div className={newDirection ? 'pt-3 -mb-1' : 'px-6 pt-3 -mb-1'}>
-          <div className="flex w-fit gap-1 rounded-lg bg-muted p-0.5" role="group" aria-label="Generation mode">
-            {generationModeOptions(selectedModelId).map(choice => {
-              const selected = getVideoModelSelection(selectedModelId).mode === choice.mode
-              return (
-                <button
-                  key={choice.mode}
-                  type="button"
-                  aria-pressed={selected}
-                  onClick={() => handleModelChange(choice.modelId)}
-                  className={cn(
-                    'rounded-md px-3 py-1 text-xs font-medium transition-colors',
-                    selected ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
-                  )}
-                >
-                  {isVideoGenerationMode(choice.mode) ? GENERATION_MODE_TOGGLE_LABELS[choice.mode] : choice.label}
-                </button>
-              )
-            })}
-          </div>
-        </div>
-      )}
-
-      {newDirection && usesReferenceZone && (
+      {usesReferenceZone && (
         <div className="pt-4">
           <ReferenceUploadZone
             key={selectedModelId}
@@ -1515,9 +1466,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
 
       {/* ── Prompt ── */}
       {/* Fish V01: one photo sits on the first row of the prompt card, then the words. */}
-      <div className={newDirection
-        ? (showPictureSlot ? 'mt-3 rounded-xl bg-muted p-3' : 'py-4')
-        : 'px-6 py-4 lg:border-b lg:border-border'}>
+      <div className={showPictureSlot ? 'mt-3 rounded-xl bg-muted p-3' : 'py-4'}>
         {showPictureSlot && (
           <div className="mb-2">
             <NewDirectionPictureSlot
@@ -1548,7 +1497,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
               <span className={cn(
                 'text-xs tabular-nums',
                 promptPercentage >= 100 ? 'text-destructive font-medium' :
-                promptPercentage >= 90  ? 'text-amber-500' :
+                promptPercentage >= 90  ? 'text-warning' :
                 'text-muted-foreground'
               )}>
                 {promptLength} / {maxPromptChars}
@@ -1614,7 +1563,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
                   type="button" variant="ghost" size="sm"
                   onClick={handleUndoEnhance}
                   disabled={isEnhancing || isSubmitting}
-                  className="gap-1 text-[10px] h-6 px-1.5 text-muted-foreground hover:text-foreground"
+                  className="gap-1 type-micro h-6 px-1.5 text-muted-foreground hover:text-foreground"
                   title="Revert to your prompt before enhancing"
                 >
                   <Undo2 className="h-3 w-3" />
@@ -1622,7 +1571,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
                 </Button>
               )}
               {mediaRefsBlockEnhance && (
-                <span className="text-[10px] text-muted-foreground/60">
+                <span className="type-micro text-muted-foreground/60">
                   Use @Video 1, @Audio 1 in your prompt
                 </span>
               )}
@@ -1632,7 +1581,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
                 size="sm"
                 onClick={handleEnhancePrompt}
                 disabled={hiddenSelectedModel || isEnhancing || isSubmitting || mediaRefsBlockEnhance}
-                className="gap-1 text-[10px] h-6 px-1.5 text-primary border-primary/30 hover:bg-primary/10 hover:text-primary disabled:opacity-40"
+                className="gap-1 type-micro h-6 px-1.5 text-primary border-primary/30 hover:bg-primary/10 hover:text-primary disabled:opacity-40"
                 title={mediaRefsBlockEnhance ? 'Enhance is not available when video or audio references are attached' : undefined}
               >
                 {isEnhancing ? (
@@ -1655,7 +1604,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       </div>
 
       {/* ── Settings ── */}
-      <div className={newDirection ? 'py-5 space-y-4' : 'px-6 py-5 space-y-4'}>
+      <div className="py-5 space-y-4">
         {/* I2V: Image upload (required) — drag-and-drop */}
         {isI2V && hasWan27InputContract && (
           <WanI2vInputSection media={wanI2vMedia} onChange={setWanI2vMedia} uploads={wanUploads} />
@@ -1711,11 +1660,11 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
                   />
                 </label>
                 {r2vVideoUrl && (
-                  <button type="button" className="mt-1 text-[10px] text-destructive" onClick={() => { setR2vVideoUrl(null); setR2vVideoDurationSec(null) }}>
+                  <PlainButton type="button" className="mt-1 type-micro text-destructive" onClick={() => { setR2vVideoUrl(null); setR2vVideoDurationSec(null) }}>
                     Remove video{r2vVideoDurationSec ? ` (${r2vVideoDurationSec.toFixed(1)}s)` : ''}
-                  </button>
+                  </PlainButton>
                 )}
-                <p className="mt-1 text-[10px] text-muted-foreground/60">Input video seconds are billed. Unused held usage comes back after completion.</p>
+                <p className="mt-1 type-micro text-muted-foreground/60">Input video seconds are billed. Unused held usage comes back after completion.</p>
               </div>
             )}
           </div>
@@ -1754,17 +1703,17 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
                   muted
                   onLoadedMetadata={e => setGeminiEditDurationSec(Math.max(1, Math.min(10, Math.ceil(e.currentTarget.duration || 10))))}
                 />
-                <button
+                <PlainButton
                   type="button"
                   onClick={() => {
                     setGeminiEditVideoUrl(null)
                     setGeminiEditDurationSec(null)
-                    if (newDirection) setGeminiMode('generate')
+                    setGeminiMode('generate')
                   }}
                   className="absolute right-1.5 top-1.5 rounded-full bg-background/80 p-1 hover:bg-background"
                 >
                   <XIcon className="h-3.5 w-3.5" />
-                </button>
+                </PlainButton>
               </div>
             ) : (
               <label className={cn(
@@ -1781,23 +1730,8 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
                 />
               </label>
             )}
-            <p className="mt-1.5 text-[10px] text-muted-foreground/60">Video editing isn&apos;t available to users in the EEA, Switzerland, or the UK.</p>
+            <p className="mt-1.5 type-micro text-muted-foreground/60">Video editing isn&apos;t available to users in the EEA, Switzerland, or the UK.</p>
           </div>
-        )}
-
-        {/* Current form keeps the Text / Frames / References dropdown. */}
-        {!newDirection && usesReferenceZone && (
-          <ReferenceUploadZone
-            key={selectedModelId}
-            references={s2References}
-            onChange={setS2References}
-            mode={s2Mode}
-            onModeChange={setS2Mode}
-            allowedModes={minimaxH3Modes}
-            videoLimits={isMinimaxH3 ? 'duration' : 'seedance'}
-            referenceLimits={seedanceReferenceLimits(selectedModelId)}
-            disabled={isSubmitting}
-          />
         )}
 
         {/* Seedance 1.5: Frame guides */}
@@ -1820,7 +1754,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
                 onClear={() => setLastFrameUrl(null)}
               />
               <div className="flex-1 min-w-0">
-                <p className="text-[11px] text-muted-foreground leading-snug">
+                <p className="type-micro text-muted-foreground">
                   Guide start and end motion.
                 </p>
               </div>
@@ -1850,7 +1784,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
                 onClear={() => setLastFrameUrl(null)}
               />
               <div className="flex-1 min-w-0">
-                <p className="text-[11px] text-muted-foreground leading-snug">
+                <p className="type-micro text-muted-foreground">
                   Pin the start and end of the motion. Last frame needs a first frame; aspect ratio follows the first frame.
                 </p>
               </div>
@@ -1885,14 +1819,14 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
               {genjutsuVideoUrl ? (
                 <div className="relative overflow-hidden rounded-lg border border-border">
                   <video src={genjutsuVideoUrl} className="w-full max-h-40 object-contain bg-black" controls muted />
-                  <button
+                  <PlainButton
                     type="button"
                     onClick={() => { setGenjutsuVideoUrl(null); setGenjutsuVideoDurationSec(null) }}
                     className="absolute top-1.5 right-1.5 rounded-full bg-background/80 p-1 hover:bg-background"
                     aria-label="Remove clip"
                   >
                     <XIcon className="h-3.5 w-3.5" />
-                  </button>
+                  </PlainButton>
                 </div>
               ) : (
                 <label className={cn(
@@ -1907,7 +1841,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
                   />
                 </label>
               )}
-              <p className="mt-1.5 text-[10px] text-muted-foreground/60 leading-snug">
+              <p className="mt-1.5 type-micro text-muted-foreground/60">
                 {genjutsuTool === 'object-swap'
                   ? `The first frame should be at least about 640×640. A smaller frame is refunded if it is rejected. Clips can be up to ${genjutsuMaxSourceSeconds(selectedModelId)} seconds.`
                   : `Usage follows the clip: ${genjutsuRateCopy(selectedModelId)} a second at 480p, 720p, and 1080p. Clips can be up to ${genjutsuMaxSourceSeconds(selectedModelId)} seconds.`}
@@ -1956,14 +1890,14 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
                       setMotionVideoDurationSec(Number.isFinite(d) && d > 0 ? Math.round(d * 10) / 10 : null)
                     }}
                   />
-                  <button
+                  <PlainButton
                     type="button"
                     onClick={() => setMotionVideoUrl(null)}
                     className="absolute top-1.5 right-1.5 rounded-full bg-background/80 p-1 hover:bg-background"
                     aria-label="Remove motion video"
                   >
                     <XIcon className="h-3.5 w-3.5" />
-                  </button>
+                  </PlainButton>
                 </div>
               ) : (
                 <label className={cn(
@@ -1978,7 +1912,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
                   />
                 </label>
               )}
-              <p className="mt-1.5 text-[10px] text-muted-foreground/60 leading-snug">
+              <p className="mt-1.5 type-micro text-muted-foreground/60">
                 One person, continuous single take, no cuts or camera moves. Smooth motion works best — the model extracts the usable motion, so the output can be shorter than the upload.
               </p>
             </div>
@@ -1996,7 +1930,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
                   onClear={() => setMotionImageUrl(null)}
                 />
                 <div className="flex-1 min-w-0">
-                  <p className="text-[11px] text-muted-foreground leading-snug">
+                  <p className="type-micro text-muted-foreground">
                     The character to drive. Upper body or full body clearly visible, unobstructed; proportions should match the motion video.
                   </p>
                 </div>
@@ -2007,7 +1941,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
               <label className="text-xs text-muted-foreground mb-2 block">Character orientation</label>
               <div className="flex gap-1.5">
                 {(modelOptions.characterOrientation?.choices ?? ['video', 'image']).map(choice => (
-                  <button key={choice} type="button"
+                  <PlainButton key={choice} type="button"
                     onClick={() => handleOptionChange('characterOrientation', choice)}
                     className={cn(
                       'rounded-md border px-2.5 py-1 text-xs font-medium transition-colors',
@@ -2016,38 +1950,31 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
                         : 'border-border bg-background text-muted-foreground hover:border-primary/50'
                     )}>
                     {choice === 'video' ? 'Follow video (≤30s)' : 'Follow image (≤10s)'}
-                  </button>
+                  </PlainButton>
                 ))}
               </div>
-              <p className="mt-1.5 text-[10px] text-muted-foreground/60">
+              <p className="mt-1.5 type-micro text-muted-foreground/60">
                 Usage is held for the cap ({klingMotionCapSeconds(options.characterOrientation ?? 'video')}s) and the rest comes back at the actual output length.
               </p>
             </div>
           </>
         )}
 
-        {showCameraControl && (newDirection ? (
+        {showCameraControl && (
           <NewDirectionCameraControl
             mode={cameraMode}
             moveKey={cameraMoveKey}
             onStatic={() => handleCameraModeChange('static')}
             onPick={handleCameraPick}
           />
-        ) : (
-          <CameraMoveControl
-            mode={cameraMode}
-            moveKey={cameraMoveKey}
-            onModeChange={handleCameraModeChange}
-            onMoveSelect={handleCameraMoveSelect}
-          />
-        ))}
+        )}
 
         {/* Aspect ratio (icon-grid for Seedance, pill-group for Wan T2V) */}
         {hasRatio && (lockedRatio ? (
           <div className="flex items-center justify-between">
             <div>
               <label className="text-xs text-muted-foreground">Aspect ratio</label>
-              <p className="text-[10px] text-muted-foreground/60">
+              <p className="type-micro text-muted-foreground/60">
                 {requestHasFirstFrame(s2References) ? 'Follows the first frame' : 'Follows the uploaded frame'}
               </p>
             </div>
@@ -2083,7 +2010,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
             </span>
           </div>
         )}
-        {hasDuration && !isGoogleModel && !klingMotion && !isGenjutsu && (newDirection ? (() => {
+        {hasDuration && !isGoogleModel && !klingMotion && !isGenjutsu && (() => {
           const durationOption = wanR2vDurationBounds ? { ...modelOptions.duration, ...wanR2vDurationBounds } : modelOptions.duration
           return (
             <SliderRow
@@ -2097,16 +2024,10 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
               valueText={`${durationSec} seconds`}
             />
           )
-        })() : (
-          <DurationSlider
-            option={wanR2vDurationBounds ? { ...modelOptions.duration, ...wanR2vDurationBounds } : modelOptions.duration}
-            value={durationSec}
-            onChange={(v) => handleOptionChange('duration', v)}
-          />
-        ))}
+        })()}
 
         {/* New look (V01): Resolution sits with the main settings, not in Advanced. */}
-        {newDirection && hasResolution && (
+        {hasResolution && (
           <ResolutionPills
             option={modelOptions.resolution}
             value={resolution}
@@ -2114,7 +2035,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
           />
         )}
 
-        {newDirection && isSeedance2Model && hasGenerateAudio && (
+        {isSeedance2Model && hasGenerateAudio && (
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Volume2 className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
@@ -2129,7 +2050,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
         )}
 
         <div className="rounded-xl border border-border bg-card px-3">
-          <button
+          <PlainButton
             type="button"
             aria-expanded={showAdvanced}
             aria-controls="video-advanced-settings"
@@ -2139,7 +2060,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
             <ChevronDown className={cn('h-3.5 w-3.5 transition-transform', showAdvanced && 'rotate-180')} aria-hidden="true" />
             Advanced settings
             {audioUrl && <Music className="ml-auto h-3 w-3 text-primary" aria-label="Custom audio attached" />}
-          </button>
+          </PlainButton>
 
           {showAdvanced && (
             <div id="video-advanced-settings" className="space-y-4 border-t border-border pb-4 pt-4">
@@ -2150,7 +2071,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
                 </div>
               )}
 
-              {hasGenerateAudio && !(newDirection && isSeedance2Model) && (
+              {hasGenerateAudio && !isSeedance2Model && (
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <Volume2 className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
@@ -2168,7 +2089,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
                 <div className="flex items-center justify-between">
                   <div>
                     <span className="text-xs text-muted-foreground">Prompt Extend</span>
-                    <p className="text-[10px] text-muted-foreground/60">DashScope expands your prompt automatically</p>
+                    <p className="type-micro text-muted-foreground/60">DashScope expands your prompt automatically</p>
                   </div>
                   <ToggleSwitch
                     checked={Boolean(options.promptExtend)}
@@ -2176,14 +2097,6 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
                     label="Prompt Extend"
                   />
                 </div>
-              )}
-
-              {hasResolution && !newDirection && (
-                <ResolutionPills
-                  option={modelOptions.resolution}
-                  value={resolution}
-                  onChange={(value) => handleOptionChange('resolution', value)}
-                />
               )}
 
               {hasVariableQuantity && (
@@ -2200,7 +2113,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
                     <label htmlFor="negative-prompt" className="text-xs text-muted-foreground">Negative prompt</label>
                     {negativePrompt.length > 0 && (
                       <span className={cn(
-                        'text-[10px] tabular-nums',
+                        'type-micro tabular-nums',
                         negativePrompt.length > maxNegativeChars ? 'font-medium text-destructive' : 'text-muted-foreground',
                       )}>
                         {negativePrompt.length} / {maxNegativeChars}
@@ -2231,20 +2144,20 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
               {supportsAudio && !(isI2V && hasWan27InputContract) && (
                 <div>
                   <label className="mb-1.5 block text-xs text-muted-foreground">Custom soundtrack</label>
-                  <p className="mb-2 text-[10px] text-muted-foreground/60">WAV or MP3, 2–30s. Replaces automatically generated audio.</p>
+                  <p className="mb-2 type-micro text-muted-foreground/60">WAV or MP3, 2–30s. Replaces automatically generated audio.</p>
 
                   {audioUrl ? (
                     <div className="flex items-center gap-2 rounded-lg border border-border bg-muted/50 px-3 py-2">
                       <Music className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
                       <span className="flex-1 truncate text-xs text-foreground">{audioFileName}</span>
-                      <button
+                      <PlainButton
                         type="button"
                         aria-label="Remove custom audio"
                         onClick={() => { setAudioUrl(null); setAudioFileName(null) }}
                         className="text-muted-foreground transition-colors hover:text-destructive"
                       >
                         <XIcon className="h-3.5 w-3.5" aria-hidden="true" />
-                      </button>
+                      </PlainButton>
                     </div>
                   ) : isUploadingAudio ? (
                     <div className="flex items-center gap-2 rounded-lg border border-dashed border-border px-3 py-3">
@@ -2277,45 +2190,22 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       {/* ── end of the scroll region ── */}
 
       {/* ── Pinned generate button ── */}
-      <div className={newDirection ? 'pt-4' : 'px-6 py-4 lg:border-t lg:border-border'}>
+      <div className="pt-4">
         {/* Credit cost breakdown. New look: the cost is on the Generate button; only the notes stay. */}
-        {newDirection && (isDashScopeModel || selectedModelId === 'seedance-2-5') && (
+        {(isDashScopeModel || selectedModelId === 'seedance-2-5') && (
           <p className="type-caption mb-2 text-muted-foreground">
             {isDashScopeModel
               ? 'DashScope models use more usage than Seedance'
               : `Holds up to ${formatUsageDollars(totalCreditCost)} · You'll only pay for the video you get. Anything unused comes back.`}
           </p>
         )}
-        {!newDirection && promptLength > 0 && (
-          <div className="mb-3 rounded-lg bg-muted/50 px-3 py-2">
-            <div className="flex items-center justify-between text-xs">
-              <span className="text-muted-foreground">
-                {durationSec}s × {resolution}{hasSeedanceVideoInput || hasWan3VideoInput ? ' + video reference hold' : ''}{quantity > 1 ? ` × ${quantity}` : ''}
-              </span>
-              <span className="font-semibold text-foreground">
-                {selectedModelId === 'seedance-2-5' ? 'Up to ' : ''}{formatUsageDollars(totalCreditCost)}
-              </span>
-            </div>
-            {isDashScopeModel && (
-              <p className="text-[10px] text-muted-foreground/70 mt-0.5">
-                DashScope models use more usage than Seedance
-              </p>
-            )}
-            {selectedModelId === 'seedance-2-5' && (
-              <p className="text-[10px] text-muted-foreground/70 mt-0.5">
-                You&apos;ll only pay for the video you get. Anything unused comes back.
-              </p>
-            )}
-          </div>
-        )}
-
         {isGoogleModel && !isSubmitting && (
-          <p className="text-[10px] text-muted-foreground/70 mb-2 text-center">
+          <p className="type-micro text-muted-foreground/70 mb-2 text-center">
             Gemini generates in one pass — this takes ~30–40s. Keep this tab open.
           </p>
         )}
         {availableSlots === 0 && !isSubmitting && (
-          <p className="text-xs text-amber-500 mb-2 text-center">All slots in use — wait for a video to finish.</p>
+          <p className="text-xs text-warning mb-2 text-center">All slots in use — wait for a video to finish.</p>
         )}
         {selectedModelId === 'seedance-2-5' && (
           <div className="mb-2">
@@ -2335,38 +2225,18 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
                 <>Preview 480p · {formatUsageDollars(previewCreditCost)}</>
               )}
             </Button>
-            <p className="mt-1 text-center text-[10px] text-muted-foreground/70">
+            <p className="mt-1 text-center type-micro text-muted-foreground/70">
               A low-resolution look at this exact take. 1080p is a second charge if you keep it.
             </p>
           </div>
         )}
-        {newDirection ? (
-          <GenerateButton
-            type="submit"
-            state={isSubmitting ? 'loading' : generateDisabled ? 'disabled' : 'default'}
-            label={quantity === 1 ? 'Generate' : `Generate ${quantity} videos`}
-            loadingLabel={isGoogleModel ? 'Generating (~30s)…' : 'Generating…'}
-            credits={`${selectedModelId === 'seedance-2-5' ? 'up to ' : ''}${formatUsageDollars(totalCreditCost)}`}
-          />
-        ) : (
-        <Button
+        <GenerateButton
           type="submit"
-          disabled={generateDisabled}
-          className="w-full gap-1.5 rounded-xl lg:rounded-sm"
-        >
-          {isSubmitting ? (
-            <>
-              <Spinner className="h-4 w-4" />
-              {isGoogleModel ? 'Generating (~30s)…' : 'Generating...'}
-            </>
-          ) : (
-            <>
-              <Zap className="h-4 w-4" aria-hidden="true" />
-              Generate {quantity} {quantity === 1 ? 'video' : 'videos'} · {formatUsageDollars(totalCreditCost)}
-            </>
-          )}
-        </Button>
-        )}
+          state={isSubmitting ? 'loading' : generateDisabled ? 'disabled' : 'default'}
+          label={quantity === 1 ? 'Generate' : `Generate ${quantity} videos`}
+          loadingLabel={isGoogleModel ? 'Generating (~30s)…' : 'Generating…'}
+          credits={`${selectedModelId === 'seedance-2-5' ? 'up to ' : ''}${formatUsageDollars(totalCreditCost)}`}
+        />
         {/* ENG-1142 (b): "about X% of your week" when this uses more than 2% of it. Seedance 2.5 holds
             its token reservation and settles DOWN to the real count, so it reads "up to". */}
         <UsageCostHint cents={totalCreditCost} upTo={selectedModelId === 'seedance-2-5'} className="mt-2 text-center" />

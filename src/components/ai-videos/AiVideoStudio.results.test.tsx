@@ -5,8 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 import type { SubmitFormData } from './AiVideoStudio'
 
-vi.mock('@/hooks/useIsPhoneViewport', () => ({ useIsPhoneViewport: () => false }))
-vi.mock('@/components/shared/FloatingProcessingIndicator', () => ({ FloatingProcessingIndicator: () => null }))
 vi.mock('./VideoGeneratorForm', () => ({
   VideoGeneratorForm: ({ onSubmit }: { onSubmit: (data: SubmitFormData) => Promise<unknown> }) => (
     <button
@@ -59,11 +57,11 @@ describe('AiVideoStudio results controls', () => {
   ])('preserves Manual request serialization and removes optimistic rows on %s', async (status, body, reason, description) => {
     const fetch = vi.fn().mockResolvedValue({ ok: false, status, json: async () => body })
     vi.stubGlobal('fetch', fetch)
-    const { container } = render(<AiVideoStudio initialVideos={[]} maxConcurrent={2} />)
+    render(<AiVideoStudio initialVideos={[]} maxConcurrent={2} />)
     await userEvent.click(screen.getByRole('button', { name: 'Submit test video' }))
     expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ prompt: 'A newsroom at night', model: 'seedance-2-0', options: {} })
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(reason, { description }))
-    expect(container.querySelectorAll('[data-processing]')).toHaveLength(0)
+    await waitFor(() => expect(screen.queryAllByLabelText(/^Generating /)).toHaveLength(0))
   })
 
   it('removes a failed generation and explains an audio copyright refund', async () => {
@@ -82,7 +80,7 @@ describe('AiVideoStudio results controls', () => {
 
     render(<AiVideoStudio initialVideos={[processing]} initialTotalCount={1} maxConcurrent={2} />)
 
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Open video: A cat crosses the room' })).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Preview A cat crosses the room' })).not.toBeInTheDocument())
     expect(toast.error).toHaveBeenCalledWith('The video\'s sound was blocked for copyright', {
       description: 'The provider thought the generated sound might copy existing music. Turn sound off and try again. Your $0.05 of usage was returned.',
     })
@@ -96,8 +94,7 @@ describe('AiVideoStudio results controls', () => {
     render(<AiVideoStudio initialVideos={[]} maxConcurrent={2} />)
     await user.click(screen.getByRole('button', { name: 'Submit test video' }))
 
-    const processing = await screen.findByRole('status', { name: 'Video generation in progress' })
-    expect(processing.querySelectorAll('.generation-wave')).toHaveLength(3)
+    expect(await screen.findByLabelText('Generating A newsroom at night')).toBeInTheDocument()
 
     acknowledge?.({ ok: true, json: async () => ({ ids: ['server-video'] }) })
   })
@@ -116,19 +113,19 @@ describe('AiVideoStudio results controls', () => {
     await user.click(screen.getByRole('combobox', { name: 'Sort videos' }))
     await user.click(screen.getByRole('option', { name: 'Oldest' }))
 
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Open video: Oldest video' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Preview Oldest video' })).toBeInTheDocument())
     expect(fetch).toHaveBeenCalledWith('/api/v1/ai-videos?offset=0&sort=oldest')
-    expect(screen.queryByRole('button', { name: 'Open video: Newest video' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Preview Newest video' })).not.toBeInTheDocument()
   })
 
-  it('switches the results to fixed-size list previews', async () => {
+  it('switches the results to the compact list', async () => {
     const user = userEvent.setup()
     render(<AiVideoStudio initialVideos={[video('one', 'One video', '2026-08-30T10:00:00.000Z')]} maxConcurrent={2} />)
 
-    await user.click(screen.getByRole('button', { name: 'List view' }))
+    await user.click(screen.getByRole('radio', { name: 'List view' }))
 
-    expect(screen.getByRole('button', { name: 'List view' })).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByTestId('video-thumbnail')).toHaveClass('h-24', 'w-40')
+    expect(screen.getByRole('radio', { name: 'List view' })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByRole('list', { name: 'Creations' }).querySelector('.creation-row')).not.toBeNull()
   })
 
   it('shows actionable feedback when the video submission cannot reach the server', async () => {
