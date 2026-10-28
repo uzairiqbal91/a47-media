@@ -52,13 +52,17 @@ export function CustomiseStep({
         <h2 className="font-sans text-base font-semibold text-foreground">Pick the set that feels most like you</h2>
         <span className="flex-1" />
         <span className="block h-1.5 w-[120px] overflow-hidden rounded-full bg-border" aria-hidden="true">
-          <span className="block h-full bg-foreground transition-[width]" style={{ width: `${(ready / total) * 100}%` }} />
+          <span className="block h-full bg-foreground transition-[width]" style={{ width: `${total > 0 ? (ready / total) * 100 : 0}%` }} />
         </span>
-        <span className="font-sans text-sm font-medium text-foreground">{ready} of {total} ready</span>
+        {/* ENG-1565 — a trends round comes here before its sets exist (the formats are still being drawn). */}
+        <span className="font-sans text-sm font-medium text-foreground">{total > 0 ? `${ready} of ${total} ready` : 'Getting your 5 sets ready'}</span>
         {round.stage === 'painting' && round.eta && <span className="font-sans text-sm text-muted-foreground">{styleRoundEtaLabel(round.eta.secondsLeft)} · you can leave this page</span>}
       </div>
 
       <div role="radiogroup" aria-label="Sets" className="grid grid-cols-5 gap-4">
+        {total === 0 && Array.from({ length: 5 }, (_, n) => (
+          <span key={n} aria-hidden="true" className="aspect-[3/4] w-full animate-pulse rounded-md border border-dashed border-border bg-muted/40 motion-reduce:animate-none" data-testid="set-placeholder" />
+        ))}
         {round.variations.map((variation) => {
           const cover = variation.slides[0]?.url ?? null
           const isSelected = variation.letter === selected

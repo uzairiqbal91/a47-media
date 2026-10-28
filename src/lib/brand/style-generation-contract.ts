@@ -311,6 +311,8 @@ export interface StyleGenerationView {
 
 export interface StyleGenerationActive {
   id: string
+  /** ENG-1565 — a trends round has no example to read, so the Styles tile names its own first step. */
+  mode: StyleGenerationView['mode']
   stage: StyleStage
   readyCount: number
   total: number
@@ -502,6 +504,7 @@ export function styleGenerationView(input: {
 export function styleGenerationActive(view: StyleGenerationView): StyleGenerationActive {
   return {
     id: view.id,
+    mode: view.mode,
     stage: view.stage,
     readyCount: view.variations.filter((variation) => variation.status === 'ready').length,
     total: 5,

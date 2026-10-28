@@ -151,6 +151,8 @@ export function StyleSetWizard({
     }
   }
 
+  const loadTrends = useCallback(() => provider.listTrends(), [provider])
+
   // ENG-1562 — refine and restore answer with the round read back; a poll keeps it current while the new version paints.
   const refineActions = useMemo<RefineActions | undefined>(() => {
     if (!roundId) return undefined
@@ -198,7 +200,8 @@ export function StyleSetWizard({
 
   // A round that stopped before any set was ready has nothing to pick from: say why, offer a new one.
   const stopped = round !== null && round.status === 'failed' && readyCount(round) === 0
-  const step: StyleSetStep = !roundId ? 1 : !round ? 2 : round.stage === 'reading' || round.stage === 'awaiting_approval' ? 2 : 3
+  // ENG-1565 — a trends round has nothing to read: it goes straight to Customise.
+  const step: StyleSetStep = !roundId ? 1 : !round ? 2 : round.mode !== 'trends' && (round.stage === 'reading' || round.stage === 'awaiting_approval') ? 2 : 3
 
   return (
     <div className="flex-1 space-y-5 p-4 lg:p-6" data-testid="style-set-wizard" data-provider={providerKind}>
@@ -222,7 +225,7 @@ export function StyleSetWizard({
       )}
 
       {step === 1 && !loadError && (
-        <StartStep reelHref={`${stylesHref}${LEARN_REELS_HASH}`} busy={busy} onContinue={(input) => void start(input)} />
+        <StartStep reelHref={`${stylesHref}${LEARN_REELS_HASH}`} busy={busy} onContinue={(input) => void start(input)} loadTrends={loadTrends} />
       )}
       {stopped && round && (
         <div role="alert" className="mx-auto flex w-full max-w-[1060px] flex-col gap-3 rounded-lg border border-border bg-card p-6 font-sans text-sm text-foreground" data-testid="style-round-stopped">

@@ -11,7 +11,7 @@
  * starts from their asset ids.
  */
 import type { StyleVariationLetter } from '@/lib/brand/style-generations'
-import type { ActiveRoundSummary, StartRoundInput, StyleRound, StyleSetProvider, StyleSetProviderKind } from '@/lib/brand/style-set-generator'
+import type { ActiveRoundSummary, StartRoundInput, StyleRound, StyleSetProvider, StyleSetProviderKind, TrendLibrary } from '@/lib/brand/style-set-generator'
 import { RoundAlreadyRunningError } from '@/lib/brand/style-set-generator'
 import { createSampleProvider } from '@/lib/brand/style-set-generator-sample'
 import { compressToJpeg, isHeicFile } from '@/lib/ai/image-compress'
@@ -53,6 +53,12 @@ export function createApiProvider(workspaceId: string): StyleSetProvider {
     readJson<StyleRound>(await fetch(`${base}/${roundId}`), 'The round could not be read.')
   return {
     async startRound(input) {
+      if (input.mode === 'trends') {
+        // ENG-1550 — no example: the formats picked (up to five); the engine fills the rest.
+        const res = await postJson(base, { kind: input.kind, mode: 'trends', source: { trendFormatIds: input.source.trendFormatIds ?? [] } })
+        const { id } = await readJson<{ id: string }>(res, 'The round could not be started.')
+        return readRound(id)
+      }
       const files = input.source.files ?? []
       const source = files.length > 0
         ? { assetIds: await uploadExamples(workspaceId, files) }
@@ -90,6 +96,9 @@ export function createApiProvider(workspaceId: string): StyleSetProvider {
         body: JSON.stringify({ tags }),
       }).catch(() => null)
       return { referenceSetId, tagsSaved: Boolean(tagged?.ok) }
+    },
+    async listTrends() {
+      return readJson<TrendLibrary>(await fetch(`/api/w/${workspaceId}/brand-kit/style-trends`), 'The trend library could not be read.')
     },
     async refineVariation(roundId, letter, input) {
       const res = await postJson(`${base}/${roundId}/variations/${letter}/refine`, input)

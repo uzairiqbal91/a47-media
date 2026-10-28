@@ -102,3 +102,24 @@ describe('sample style set provider', () => {
     await expect(provider.readRound('nope')).rejects.toThrow(/not here/)
   })
 })
+
+describe('sample trends round (ENG-1565)', () => {
+  it('has no example and no reading: it paints from the start', async () => {
+    const { provider } = harness()
+    const round = await provider.startRound({ kind: 'image_carousel', mode: 'trends', source: { trendFormatIds: ['stat-card'] } })
+    expect(round.mode).toBe('trends')
+    expect(round.reference).toBeNull()
+    expect(round.reading).toBeNull()
+    expect(round.approved).toBe(true)
+    expect(['painting', 'done']).toContain(round.stage)
+  })
+
+  it('lists the library with five suggestions and a reason for each', async () => {
+    const { provider } = harness()
+    const library = await provider.listTrends()
+    expect(library.formats).toHaveLength(11)
+    expect(library.formats.every((format) => format.wireframeUrls.length === format.slides.length)).toBe(true)
+    expect(library.suggested.formatIds).toHaveLength(5)
+    expect(library.suggested.why['breaking-banner']).toBe('Your Breaking stories and sets')
+  })
+})

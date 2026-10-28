@@ -35,7 +35,7 @@ export function RunningRoundTile({ workspaceId, access }: { workspaceId: string;
     ? `Painting 5 sets · ${active.readyCount} of ${active.total} ready`
     : active.stage === 'awaiting_approval'
       ? 'Waiting for your approval'
-      : 'Reading your example'
+      : active.mode === 'trends' ? 'Drawing your formats' : 'Reading your example'
   return (
     <Link href={styleSetGeneratorHref(workspaceId, active.id)} className="flex min-w-0 flex-col gap-1.5 text-foreground no-underline" data-testid="style-round-running">
       <span className="flex aspect-[3/4] flex-col overflow-hidden rounded-md border border-border bg-card">

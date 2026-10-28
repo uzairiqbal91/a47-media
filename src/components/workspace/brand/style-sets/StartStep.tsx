@@ -4,7 +4,9 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { Film, LayoutGrid, Loader2, Upload } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import type { StartRoundInput } from '@/lib/brand/style-set-generator'
+import { Button } from '@/components/ui/button'
+import type { StartRoundInput, TrendLibrary } from '@/lib/brand/style-set-generator'
+import { TrendPicker } from './TrendPicker'
 
 /**
  * ENG-1544 step 1 — Start, round 2 (Fish, 23 Oct, after testing the preview): one question on the
@@ -12,18 +14,26 @@ import type { StartRoundInput } from '@/lib/brand/style-set-generator'
  * field) or upload files (secondary). Reel goes to today's "Learn a look" on Styles until the reel
  * generator lands in Phase 3. No price here: it shows once, on the Paint button, before anything
  * is charged. The "Use as is" switch is gone; saving an example as-is stays in Sources & pictures.
+ *
+ * ENG-1565 — with the trend library, Carousel asks "Start from": an example (as above) or trending
+ * formats (`TrendPicker`, Fish's pick A, 28 Oct). A trends round has no reading, so its Paint button
+ * carries the price.
  */
 export function StartStep({
   reelHref,
   busy,
   onContinue,
+  loadTrends,
 }: {
   /** Where Reel goes today: Styles › Video styles › Learn a look, opened on reels. */
   reelHref: string
   busy: boolean
   onContinue: (input: StartRoundInput) => void
+  /** ENG-1565 — the trend library. Left out, Carousel starts from an example only. */
+  loadTrends?: () => Promise<TrendLibrary>
 }) {
   const [format, setFormat] = useState<'carousel' | null>(null)
+  const [source, setSource] = useState<'example' | 'trends'>('example')
   const [link, setLink] = useState('')
   const [files, setFiles] = useState<File[]>([])
   const fileInput = useRef<HTMLInputElement>(null)
@@ -34,7 +44,7 @@ export function StartStep({
     [files],
   )
   useEffect(() => () => { previews.forEach((p) => { if (p.url && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(p.url) }) }, [previews])
-  useEffect(() => { if (format === 'carousel') linkInput.current?.focus() }, [format])
+  useEffect(() => { if (format === 'carousel' && source === 'example') linkInput.current?.focus() }, [format, source])
 
   const ready = link.trim().length > 0 || files.length > 0
 
@@ -58,7 +68,7 @@ export function StartStep({
   const choice = 'flex flex-col items-start gap-3 rounded-lg border bg-card p-6 text-left transition-colors'
 
   return (
-    <div className="mx-auto flex w-full max-w-[880px] flex-col gap-6" data-testid="style-set-start">
+    <div className={cn('mx-auto flex w-full flex-col gap-6', source === 'trends' && format === 'carousel' ? 'max-w-[1060px]' : 'max-w-[880px]')} data-testid="style-set-start">
       <h2 className="font-sans text-base font-semibold text-foreground">What are you making a style for?</h2>
 
       <div role="radiogroup" aria-label="Format" className="grid gap-4 md:grid-cols-2">
@@ -91,7 +101,35 @@ export function StartStep({
 
       {format === 'carousel' && (
         <section className="flex flex-col gap-4 rounded-lg border border-border bg-card p-6" data-testid="start-source">
+          {loadTrends ? (
+            <>
+              <h3 className="type-title-md m-0 text-foreground">Start from</h3>
+              <div role="group" aria-label="Start from" className="inline-flex gap-0.5 self-start rounded-control bg-muted p-[3px]">
+                {(['example', 'trends'] as const).map((item) => (
+                  <Button
+                    key={item}
+                    variant="ghost"
+                    aria-pressed={source === item}
+                    onClick={() => setSource(item)}
+                    className={cn('type-label-md h-[34px] rounded-md px-4', source === item ? 'bg-card font-semibold text-foreground shadow-sm hover:bg-card hover:text-foreground' : 'text-muted-foreground hover:bg-transparent hover:text-foreground')}
+                    data-testid={`start-from-${item}`}
+                  >
+                    {item === 'example' ? 'An example I like' : 'Trending formats'}
+                  </Button>
+                ))}
+              </div>
+            </>
+          ) : (
           <h3 className="font-sans text-base font-semibold text-foreground">Show us a carousel you like</h3>
+          )}
+          {source === 'trends' && loadTrends ? (
+            <TrendPicker
+              loadTrends={loadTrends}
+              busy={busy}
+              onPaint={(trendFormatIds) => onContinue({ kind: 'image_carousel', mode: 'trends', source: { trendFormatIds } })}
+            />
+          ) : (
+          <>
           {files.length === 0 ? (
             <div className="flex flex-col gap-3 sm:flex-row">
               <input
@@ -146,6 +184,8 @@ export function StartStep({
               Read my example
             </button>
           </div>
+          </>
+          )}
         </section>
       )}
     </div>

@@ -17,6 +17,7 @@
 import type { StyleVariationLetter } from '@/lib/brand/style-generations'
 import type {
   ActiveRoundSummary,
+  TrendLibrary,
   StartRoundInput,
   StyleRefineNote,
   StyleRound,
@@ -29,6 +30,7 @@ import type {
 } from '@/lib/brand/style-set-generator'
 import { STYLE_REFINES_PER_SET, STYLE_ROUND_MINUTES } from '@/lib/brand/style-set-generator'
 import { STYLE_ROUNDS_PER_BRAND_PER_WEEK, styleRedoHoldCents, styleRoundHoldCents } from '@/lib/usage/prices'
+import { STYLE_TREND_FORMATS, suggestTrendFormats, trendWireframeSvg } from '@/lib/brand/style-trend-library'
 import sampleBrand from './style-set-generator-sample-brand.json'
 
 /** The letters as `style-generations.ts` lists them; copied, not imported, because that module pulls sharp into the client bundle. */
@@ -382,7 +384,7 @@ export function sampleRoundView(stored: StoredSampleRound, now: number): StyleRo
     reference: stored.reference,
     brand: SAMPLE_BRAND,
     reading:
-      stage === 'reading'
+      stage === 'reading' || stored.mode === 'trends'
         ? null
         : {
             keep: KEEP.map((item) => ({ ...item, checked: stored.keep ? stored.keep.includes(item.id) : true })),
@@ -395,10 +397,27 @@ export function sampleRoundView(stored: StoredSampleRound, now: number): StyleRo
   }
 }
 
+/** ENG-1565 — the real library, with suggestions for a brand that posts Breaking and Explainer stories. */
+export function sampleTrendLibrary(): TrendLibrary {
+  const size = { width: 1080, height: 1440 }
+  return {
+    formats: STYLE_TREND_FORMATS.map((format) => ({
+      id: format.id,
+      name: format.name,
+      description: format.description,
+      kind: format.kind,
+      suggestedTags: [...format.suggestedTags],
+      slides: format.slides.map((slide) => ({ role: slide.role, label: slide.label })),
+      wireframeUrls: format.slides.map((slide) => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(trendWireframeSvg(slide, size))}`),
+    })),
+    suggested: suggestTrendFormats({ tagCounts: { Breaking: 6, Explainer: 4 } }),
+  }
+}
+
 export function sampleActiveSummary(stored: StoredSampleRound, now: number): ActiveRoundSummary | null {
   const view = sampleRoundView(stored, now)
   if (stored.adopted) return null
-  return { id: view.id, stage: view.stage, readyCount: view.variations.filter((v) => v.status === 'ready').length, total: view.variations.length, eta: view.eta }
+  return { id: view.id, mode: view.mode, stage: view.stage, readyCount: view.variations.filter((v) => v.status === 'ready').length, total: view.variations.length, eta: view.eta }
 }
 
 export function createSampleProvider(
@@ -417,11 +436,12 @@ export function createSampleProvider(
         id,
         mode: input.mode,
         startedAt: clock.now(),
-        approvedAt: null,
+        // ENG-1565 — a trends round has nothing to read: it paints from the start.
+        approvedAt: input.mode === 'trends' ? clock.now() : null,
         keep: null,
         leaveOut: null,
         retriedAt: {},
-        reference: referenceFromInput(input, id),
+        reference: input.mode === 'trends' ? null : referenceFromInput(input, id),
         adopted: null,
       }
       store.write(stored)
@@ -451,6 +471,9 @@ export function createSampleProvider(
     async activeRound() {
       const stored = store.read()
       return stored ? sampleActiveSummary(stored, clock.now()) : null
+    },
+    async listTrends() {
+      return sampleTrendLibrary()
     },
     async refineVariation(roundId, letter, input) {
       const stored = current(roundId)

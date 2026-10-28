@@ -40,7 +40,8 @@ export function styleSetGeneratorHref(workspaceId: string, roundId?: string | nu
 
 export type StyleRoundStage = 'reading' | 'awaiting_approval' | 'painting' | 'done'
 export type StyleVariationStatus = 'queued' | 'painting' | 'ready' | 'failed'
-export type StyleRoundMode = 'make_it_mine' | 'use_as_is'
+/** ENG-1550 — `trends` starts from formats in the trend library: no example, no reading step. */
+export type StyleRoundMode = 'make_it_mine' | 'use_as_is' | 'trends'
 export type StyleReferenceOrigin = 'upload' | 'instagram_post' | 'reference_set'
 
 export interface StyleRoundReadingItem {
@@ -194,6 +195,8 @@ export interface StyleRound {
 
 export interface ActiveRoundSummary {
   id: string
+  /** ENG-1565 — left out by older servers. */
+  mode?: StyleRoundMode
   stage: StyleRoundStage
   readyCount: number
   total: number
@@ -203,7 +206,44 @@ export interface ActiveRoundSummary {
 export interface StartRoundInput {
   kind: StyleGenerationKind
   mode: StyleRoundMode
-  source: { referenceSetId?: string; files?: File[]; instagramPostUrl?: string }
+  source: { referenceSetId?: string; files?: File[]; instagramPostUrl?: string; trendFormatIds?: string[] }
+}
+
+// ─── The trend library (ENG-1550 engine, ENG-1565 screens) ───
+
+/** A format as `GET …/brand-kit/style-trends` sends it: a layout only, painted in the brand's look. */
+export interface TrendFormatView {
+  id: string
+  name: string
+  description: string
+  kind: 'image_carousel' | 'reel'
+  suggestedTags: string[]
+  slides: Array<{ role: 'cover' | 'middle' | 'end'; label: string }>
+  /** One small SVG wireframe per slide, as data URLs. */
+  wireframeUrls: string[]
+}
+
+export interface TrendLibrary {
+  formats: TrendFormatView[]
+  /** Five formats for this brand, with the reason for each. */
+  suggested: { formatIds: string[]; why: Record<string, string> }
+}
+
+/** Most formats one round paints: one per set. */
+export const TREND_PICKS_PER_ROUND = 5
+
+/**
+ * The picks filled up to five the way the engine fills them (`roundTrendFormats`): the suggestions
+ * first, then the library's own order. Carousel formats only.
+ */
+export function fillTrendPicks(picked: readonly string[], library: TrendLibrary): string[] {
+  const carousel = new Set(library.formats.filter((format) => format.kind === 'image_carousel').map((format) => format.id))
+  const out = picked.filter((id) => carousel.has(id))
+  for (const id of [...library.suggested.formatIds, ...library.formats.map((format) => format.id)]) {
+    if (out.length >= TREND_PICKS_PER_ROUND) break
+    if (carousel.has(id) && !out.includes(id)) out.push(id)
+  }
+  return out
 }
 
 export interface StyleSetProvider {
@@ -216,6 +256,8 @@ export interface StyleSetProvider {
   activeRound(): Promise<ActiveRoundSummary | null>
   /** Stops a round still on the reading step. Nothing has been charged by then. */
   cancelRound(roundId: string): Promise<void>
+  /** ENG-1550 — the trend library and five formats suggested for this brand. */
+  listTrends(): Promise<TrendLibrary>
   /** ENG-1545 — a new version of a painted set from notes. Answers with the round read back. */
   refineVariation(roundId: string, letter: StyleVariationLetter, input: { fromVersion: number; notes: StyleRefineNote[] }): Promise<StyleRound>
   /** ENG-1545 — makes an earlier painted version the one in use again. Free. */
