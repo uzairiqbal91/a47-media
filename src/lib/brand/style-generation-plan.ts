@@ -275,18 +275,23 @@ const DEFAULT_ZONES: BrandStyleSpec['roles'] = [
   { role: 'end', zones: [{ name: 'headline', box: { x: 0.08, y: 0.58, width: 0.62, height: 0.14 } }] },
 ]
 
+/**
+ * ENG-1760 — a slide's headline box: its biggest part read as a headline, else its biggest block of
+ * text. Never simply the first: a byline can be read first, and even read as a headline (Fish's
+ * example: a small "Name · @handle" line on top, the headline at the bottom, and every set put its
+ * headline where the byline was).
+ */
+export function headlineBoxOf(slide: ReadingSlide | undefined): CarouselNormalizedBox | null {
+  const texts = slide?.parts.filter((part) => TEXT_ROLES.has(part.role)) ?? []
+  const headlines = texts.filter((part) => part.role === 'headline')
+  const biggest = (parts: typeof texts) => [...parts].sort((a, b) => b.box.width * b.box.height - a.box.width * a.box.height)[0]
+  return (biggest(headlines) ?? biggest(texts))?.box ?? null
+}
+
 function zonesFromLayout(layout: ReadingSlide[]): BrandStyleSpec['roles'] {
   const cover = layout.find((slide) => slide.slideClass === 'cover') ?? layout[0]
   const end = layout.find((slide) => slide.slideClass === 'closing') ?? layout[layout.length - 1]
-  // ENG-1760 — the slide's headline, else its biggest block of text: the first text part read can be
-  // a byline (Fish's example: a small "Name · @handle" line on top, the headline at the bottom, and
-  // every set put its headline where the byline was).
-  const textBox = (slide: ReadingSlide | undefined, fallback: CarouselNormalizedBox) => {
-    const texts = slide?.parts.filter((candidate) => TEXT_ROLES.has(candidate.role)) ?? []
-    const part = texts.find((candidate) => candidate.role === 'headline')
-      ?? [...texts].sort((a, b) => b.box.width * b.box.height - a.box.width * a.box.height)[0]
-    return fitZone(part?.box ?? fallback)
-  }
+  const textBox = (slide: ReadingSlide | undefined, fallback: CarouselNormalizedBox) => fitZone(headlineBoxOf(slide) ?? fallback)
   return [
     { role: 'cover', zones: [{ name: 'headline', box: textBox(cover, DEFAULT_ZONES[0]!.zones[0]!.box) }] },
     { role: 'middle', type: 'quote', zones: [{ name: 'headline', box: textBox(layout.find((slide) => slide.slideClass === 'content'), DEFAULT_ZONES[1]!.zones[0]!.box) }] },

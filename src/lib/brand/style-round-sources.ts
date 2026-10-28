@@ -8,7 +8,7 @@ import sharp from 'sharp'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { CostAttribution } from '@/lib/ai/usage-meter'
 import { cropText, findTextOnPicture, loadSheetFaces, rankFaces, renderSpecimenSheet, sheetWords, type FontRole } from '@/lib/brand/font-finder'
-import { readingFromReference, type ReadingSlide } from '@/lib/brand/style-generation-plan'
+import { headlineBoxOf, readingFromReference, type ReadingSlide } from '@/lib/brand/style-generation-plan'
 import { blankExamplePng, greyReferencePng, measureExamplePage } from '@/lib/brand/style-generation-logo'
 import { measureCoverColours } from '@/lib/brand/style-set-video-cover'
 import { analyseReferenceSlide } from '@/lib/content/eval/carousel-reference-analysis'
@@ -16,13 +16,6 @@ import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
 
 const TEXT_ROLES = new Set(['headline', 'body', 'footer', 'pill'])
 const PHOTO_ROLES = new Set(['media', 'figure', 'screenshot', 'photo'])
-
-/** The cover's headline box: the part read as the headline, else its biggest block of text. */
-export function headlineBoxOf(slide: ReadingSlide | undefined) {
-  const texts = slide?.parts.filter((part) => TEXT_ROLES.has(part.role)) ?? []
-  return (texts.find((part) => part.role === 'headline')
-    ?? [...texts].sort((a, b) => b.box.width * b.box.height - a.box.width * a.box.height)[0])?.box ?? null
-}
 
 const hex = (rgb: number[]) => `#${rgb.map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('')}`
 const saturation = ([r, g, b]: number[]) => {

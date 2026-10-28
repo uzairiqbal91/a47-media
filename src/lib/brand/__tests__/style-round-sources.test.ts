@@ -9,7 +9,8 @@ import { describe, expect, it, vi } from 'vitest'
 const { analyseReferenceSlide } = vi.hoisted(() => ({ analyseReferenceSlide: vi.fn() }))
 vi.mock('@/lib/content/eval/carousel-reference-analysis', async (orig) => ({ ...(await orig<typeof import('@/lib/content/eval/carousel-reference-analysis')>()), analyseReferenceSlide }))
 
-import { brandLayoutOf, exampleAccentOf, exampleColoursOf, headlineBoxOf } from '../style-round-sources'
+import { headlineBoxOf } from '../style-generation-plan'
+import { brandLayoutOf, exampleAccentOf, exampleColoursOf } from '../style-round-sources'
 
 /** A 1080 × 1440 cover: a page colour, dark headline bars at the bottom, and an optional coloured block. */
 async function cover(page: string, words: string, block?: string): Promise<Buffer> {
@@ -31,6 +32,11 @@ describe('headlineBoxOf', () => {
     expect(headlineBoxOf(layout)?.y).toBe(0.69)
     expect(headlineBoxOf({ ...layout, parts: layout.parts.map((part) => ({ ...part, role: 'body' })) })?.y).toBe(0.69)
     expect(headlineBoxOf(undefined)).toBeNull()
+  })
+
+  it('takes the biggest headline when the byline above it is read as a headline too', () => {
+    const both = { ...layout, parts: [{ role: 'headline', box: { x: 0.178, y: 0.071, width: 0.49, height: 0.054 } }, { role: 'headline', box: { x: 0.081, y: 0.708, width: 0.826, height: 0.21 } }] }
+    expect(headlineBoxOf(both)?.y).toBe(0.708)
   })
 })
 
