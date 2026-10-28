@@ -17,6 +17,48 @@ function isTier(value: unknown): value is Seedance25InputTier {
   return value === 'with-reference-video' || value === 'without-reference-video'
 }
 
+// GET /api/ai-videos/[id]/promote — the 1080p of this take, wherever it was started (ENG-1453).
+// A preview answers with its live 1080p, if any. A 1080p answers with itself and its preview.
+export async function GET(
+  _req: Request,
+  { params }: { params: Promise<{ id: string }> },
+) {
+  const { id } = await params
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const serviceClient = await createServiceClient()
+  const capabilityDenial = await forbidIfExternal(serviceClient, user.id)
+  if (capabilityDenial) return capabilityDenial
+
+  const { data: row } = await serviceClient
+    .from('ai_video_generations')
+    .select('id, model, status, seedance_draft_role, parent_video_id')
+    .eq('id', id)
+    .eq('publisher_id', user.id)
+    .maybeSingle()
+  if (!row) return NextResponse.json({ error: 'Video not found' }, { status: 404 })
+
+  if (row.model === 'seedance-2-5' && row.seedance_draft_role === 'final' && typeof row.parent_video_id === 'string') {
+    return NextResponse.json({ previewId: row.parent_video_id, final: { id: row.id, status: row.status } })
+  }
+  if (row.model !== 'seedance-2-5' || row.seedance_draft_role !== 'preview') {
+    return NextResponse.json({ previewId: null, final: null })
+  }
+
+  const { data: final } = await serviceClient
+    .from('ai_video_generations')
+    .select('id, status')
+    .eq('parent_video_id', row.id)
+    .eq('publisher_id', user.id)
+    .eq('seedance_draft_role', 'final')
+    .in('status', LIVE_FINAL_STATUSES)
+    .limit(1)
+    .maybeSingle()
+  return NextResponse.json({ previewId: row.id, final: final ? { id: final.id, status: final.status } : null })
+}
+
 // POST /api/ai-videos/[id]/promote — 1080p of one Seedance 2.5 preview, same take.
 export async function POST(
   _req: Request,

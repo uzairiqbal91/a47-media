@@ -54,6 +54,12 @@ export type PowerOutputRun = {
 /** Keep a short stack so graph_state stays under the byte budget. */
 export const MAX_OUTPUT_RUNS = 8
 
+/** ENG-1453 — a Seedance 2.5 480p take and its 1080p, wherever the 1080p was started. */
+export type PowerFinalTake = { previewId: string; finalId: string }
+
+/** One 1080p per take; keep as many as the takes a block holds. */
+export const MAX_FINAL_TAKES = 16
+
 export type PowerNodeData = {
   kind: PowerNodeKind
   label: string
@@ -109,6 +115,8 @@ export type PowerNodeData = {
   durationSec: number | null
   /** Previous versions of the prompt text for 1-click revert / undo (newest at end). */
   promptHistory?: string[]
+  /** Seedance 2.5 takes known to have a 1080p (ENG-1453). Missing on blocks that never had one. */
+  finalTakes?: PowerFinalTake[]
 }
 
 export function newOutputRunId(): string {
@@ -149,6 +157,32 @@ export function selectOutputRunPatch(
     previewUrl: run.versions[0]?.url ?? null,
     generationId: run.versions[0]?.generationId ?? null,
   }
+}
+
+/** Record a take's 1080p, newest first. */
+export function withFinalTake(existing: PowerFinalTake[] | undefined, take: PowerFinalTake): PowerFinalTake[] {
+  const rest = (existing ?? []).filter(item => item.previewId !== take.previewId && item.finalId !== take.finalId)
+  return [take, ...rest].slice(0, MAX_FINAL_TAKES)
+}
+
+/** The block already holds this generation as one of its takes. */
+export function blockHoldsTake(data: Pick<PowerNodeData, 'outputRuns' | 'outputVersions'>, generationId: string): boolean {
+  return [...(data.outputVersions ?? []), ...(data.outputRuns ?? []).flatMap(run => run.versions)].some(
+    version => version.generationId === generationId,
+  )
+}
+
+/** The take in use is a 1080p. */
+export function takeInUseIs1080p(data: Pick<PowerNodeData, 'generationId' | 'finalTakes'>): boolean {
+  return Boolean(data.generationId) && (data.finalTakes ?? []).some(take => take.finalId === data.generationId)
+}
+
+/** The take in use is a 1080p, or its 480p has a 1080p among this block's takes. */
+export function takeInUseHas1080p(
+  data: Pick<PowerNodeData, 'generationId' | 'finalTakes' | 'outputRuns' | 'outputVersions'>,
+): boolean {
+  if (takeInUseIs1080p(data)) return true
+  return (data.finalTakes ?? []).some(take => take.previewId === data.generationId && blockHoldsTake(data, take.finalId))
 }
 
 export const POWER_NODE_KIND_LABEL: Record<PowerNodeKind, string> = {

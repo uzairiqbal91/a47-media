@@ -229,7 +229,7 @@ import {
   SEEDANCE_25_REFERENCE_CATALOG_ID,
 } from './power-studio-catalog'
 import { PowerStudioCanvas, portMenuFromConnectEnd, switchRemoveBgKind } from './PowerStudioCanvas'
-import { createPowerNodeData } from './power-studio-graph'
+import { createPowerNodeData, type PowerNodeData } from './power-studio-graph'
 import { isValidPowerConnection } from './power-studio-graph'
 
 describe('isValidPowerConnection', () => {
@@ -1141,10 +1141,151 @@ describe('Power Studio canvas', () => {
 
     await vi.waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith('/api/v1/ai-videos/draft-1/promote', { method: 'POST' })
-      expect(within(container.querySelector('[data-node-id="video-draft"]') as HTMLElement).getByRole('button', { name: 'Running' })).toBeInTheDocument()
+      expect(within(container.querySelector('[data-node-id="video-draft"]') as HTMLElement).getByRole('button', { name: 'Making 1080p' })).toBeInTheDocument()
     })
 
     vi.unstubAllGlobals()
+  })
+
+  describe('ENG-1453: a Seedance block shows its 1080p, wherever it was made', () => {
+    const draftNode = (over: Partial<PowerNodeData> = {}) => ({
+      id: 'video-draft',
+      type: 'videoGen' as const,
+      position: { x: 0, y: 0 },
+      data: {
+        ...createPowerNodeData('videoGen', 'Seedance 2.5'),
+        status: 'done' as const,
+        modelId: 'seedance-2-5',
+        catalogId: 'video-seedance-2-5',
+        generationId: 'draft-1',
+        previewUrl: 'https://cdn/draft.mp4',
+        outputVersions: [{ generationId: 'draft-1', url: 'https://cdn/draft.mp4' }],
+        outputRuns: [{ id: 'run-1', at: '2026-10-20T00:00:00.000Z', versions: [{ generationId: 'draft-1', url: 'https://cdn/draft.mp4' }] }],
+        activeOutputRunId: 'run-1',
+        options: { resolution: '480p', duration: 5, ratio: '9:16', quantity: 1 },
+        ...over,
+      },
+    })
+    const reply = (body: unknown, status = 200) => ({ ok: status < 400, status, json: async () => body })
+    const block = (container: HTMLElement) => container.querySelector('[data-node-id="video-draft"]') as HTMLElement
+
+    function routeFetch(routes: Record<string, unknown>) {
+      const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const key = `${init?.method ?? 'GET'} ${String(input)}`
+        return key in routes ? reply(routes[key]) : reply({ error: 'Not found' }, 404)
+      })
+      vi.stubGlobal('fetch', fetchMock)
+      return fetchMock
+    }
+
+    it('shows a 1080p made in the Library, says 1080p, and hides the convert button', async () => {
+      routeFetch({
+        'GET /api/v1/ai-videos/draft-1/promote': { previewId: 'draft-1', final: { id: 'hd-1', status: 'completed' } },
+        'GET /api/v1/ai-videos/hd-1': { status: 'completed', video_url: 'https://cdn/hd.mp4' },
+      })
+      const { container } = render(<PowerStudioCanvas initialNodes={[draftNode()]} initialEdges={[]} />)
+
+      await vi.waitFor(() => {
+        expect(block(container).querySelector('video')).toHaveAttribute('src', 'https://cdn/hd.mp4')
+      })
+      expect(block(container)).toHaveTextContent('5s · 1080p')
+      fireEvent.click(block(container))
+      const inspector = screen.getByLabelText('Node inspector')
+      expect(within(inspector).queryByRole('button', { name: /Convert this to 1080p/ })).not.toBeInTheDocument()
+      // The block still makes 480p drafts: Run again is not a 1080p run.
+      expect(within(inspector).getByLabelText('Resolution')).toHaveValue('480p')
+
+      vi.unstubAllGlobals()
+    })
+
+    it('shows "Making 1080p…" while a 1080p started elsewhere is still being made', async () => {
+      routeFetch({
+        'GET /api/v1/ai-videos/draft-1/promote': { previewId: 'draft-1', final: { id: 'hd-1', status: 'processing' } },
+        'GET /api/v1/ai-videos/hd-1': { status: 'processing', created_at: new Date().toISOString() },
+      })
+      const { container } = render(<PowerStudioCanvas initialNodes={[draftNode()]} initialEdges={[]} />)
+
+      await vi.waitFor(() => {
+        expect(within(block(container)).getByRole('button', { name: 'Making 1080p' })).toBeInTheDocument()
+      })
+      expect(block(container)).toHaveTextContent('Making 1080p…')
+      fireEvent.click(block(container))
+      const inspector = screen.getByLabelText('Node inspector')
+      expect(within(inspector).queryByRole('button', { name: /Convert this to 1080p/ })).not.toBeInTheDocument()
+
+      vi.unstubAllGlobals()
+    })
+
+    it('loads the 1080p that already exists when convert is pressed, and starts nothing new', async () => {
+      const fetchMock = routeFetch({
+        'GET /api/v1/ai-videos/draft-1/promote': { previewId: 'draft-1', final: null },
+        'POST /api/v1/ai-videos/draft-1/promote': { id: 'hd-1', status: 'completed', already: true },
+        'GET /api/v1/ai-videos/hd-1': { status: 'completed', video_url: 'https://cdn/hd.mp4' },
+      })
+      const { container } = render(<PowerStudioCanvas initialNodes={[draftNode()]} initialEdges={[]} />)
+      await vi.waitFor(() => {
+        expect(fetchMock).toHaveBeenCalledWith('/api/v1/ai-videos/draft-1/promote')
+      })
+
+      fireEvent.click(block(container))
+      fireEvent.click(within(screen.getByLabelText('Node inspector')).getByRole('button', { name: /Convert this to 1080p/ }))
+
+      await vi.waitFor(() => {
+        expect(block(container).querySelector('video')).toHaveAttribute('src', 'https://cdn/hd.mp4')
+      })
+      expect(block(container)).toHaveTextContent('5s · 1080p')
+      expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1)
+
+      vi.unstubAllGlobals()
+    })
+
+    it('brings the convert button back when the 1080p fails', async () => {
+      routeFetch({
+        'GET /api/v1/ai-videos/hd-1': { status: 'failed', error_message: 'Seedance could not finish this video' },
+      })
+      const { container } = render(
+        <PowerStudioCanvas
+          initialNodes={[draftNode({ status: 'running', pendingGenerationIds: ['hd-1'], finalTakes: [{ previewId: 'draft-1', finalId: 'hd-1' }] })]}
+          initialEdges={[]}
+        />,
+      )
+
+      await vi.waitFor(() => {
+        expect(block(container)).not.toHaveTextContent('Making 1080p')
+      })
+      expect(block(container).querySelector('video')).toHaveAttribute('src', 'https://cdn/draft.mp4')
+      expect(block(container)).toHaveTextContent('5s · 480p')
+      fireEvent.click(block(container))
+      expect(within(screen.getByLabelText('Node inspector')).getByRole('button', { name: /Convert this to 1080p/ })).toBeInTheDocument()
+
+      vi.unstubAllGlobals()
+    })
+
+    it('says 1080p in the header once a canvas conversion finishes', () => {
+      vi.stubGlobal('fetch', vi.fn(async () => reply({ previewId: 'draft-1', final: { id: 'hd-1', status: 'completed' } })))
+      const { container } = render(
+        <PowerStudioCanvas
+          initialNodes={[
+            draftNode({
+              generationId: 'hd-1',
+              previewUrl: 'https://cdn/hd.mp4',
+              outputVersions: [{ generationId: 'hd-1', url: 'https://cdn/hd.mp4' }],
+              outputRuns: [
+                { id: 'run-2', at: '2026-10-20T00:01:00.000Z', versions: [{ generationId: 'hd-1', url: 'https://cdn/hd.mp4' }] },
+                { id: 'run-1', at: '2026-10-20T00:00:00.000Z', versions: [{ generationId: 'draft-1', url: 'https://cdn/draft.mp4' }] },
+              ],
+              activeOutputRunId: 'run-2',
+              finalTakes: [{ previewId: 'draft-1', finalId: 'hd-1' }],
+            }),
+          ]}
+          initialEdges={[]}
+        />,
+      )
+      expect(block(container)).toHaveTextContent('5s · 1080p')
+      expect(block(container)).not.toHaveTextContent('480p')
+
+      vi.unstubAllGlobals()
+    })
   })
 
   it('posts draftPreview when Seedance 2.5 resolution is 480p draft', async () => {
