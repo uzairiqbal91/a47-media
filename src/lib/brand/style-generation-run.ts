@@ -104,6 +104,10 @@ import { analyseReferenceSlide, type ReferenceSlideAnalysis } from '@/lib/conten
 import { checkGraphicWords } from '@/lib/content/graphic-word-check'
 import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
 import { DEFAULT_BRAND_COLORS, type BrandColors } from '@/types/brand-kit'
+import { loadBrandIdentity } from '@/lib/brand/brand-identity'
+import { colorContrastRatio } from '@/lib/brand/brand-color-overrides'
+import { resolveCarouselTheme } from '@/lib/content/carousel-theme'
+import type { CarouselRenderTheme } from '@/lib/content/carousel-render-contract'
 
 export class StyleRoundRefusal extends Error {
   constructor(
@@ -189,10 +193,36 @@ async function signPath(service: SupabaseClient, path: string): Promise<string |
   return data.signedUrl
 }
 
+function readableInk(background: string): string {
+  return (colorContrastRatio('#111111', background) ?? 0) >= (colorContrastRatio('#ffffff', background) ?? 0) ? '#111111' : '#ffffff'
+}
+
 function hexColour(value: unknown, fallback: string): string {
   if (typeof value !== 'string') return fallback
   const match = value.trim().match(/^#?([0-9a-fA-F]{6})$/)
   return match ? `#${match[1].toLowerCase()}` : fallback
+}
+
+/**
+ * ENG-1776 — a round's brand colours are the ones its carousels use: the learned palette (else the
+ * legacy `colors`), with hand-set and brand book overrides on top (`resolveCarouselTheme`). Reading
+ * `colors` alone gave most brands the built-in blue. Without a theme, the legacy colours as before.
+ */
+export function roundBrandPalette(
+  theme: Pick<CarouselRenderTheme, 'background' | 'foreground' | 'accent' | 'surface'> | null,
+  colors: Partial<BrandColors>,
+): { palette: { background: string; foreground: string; accent: string }; colours: string[] } {
+  const background = hexColour(theme?.background ?? colors.background, DEFAULT_BRAND_COLORS.background)
+  const text = hexColour(theme?.foreground ?? colors.text, DEFAULT_BRAND_COLORS.text)
+  const palette = {
+    background,
+    // A one-colour palette, or a hand-set page in the text's colour, would paint words the page can
+    // swallow: the text then goes to whichever of ink and white reads on that page.
+    foreground: (colorContrastRatio(text, background) ?? 0) >= 3 ? text : readableInk(background),
+    accent: hexColour(theme?.accent ?? colors.accent, DEFAULT_BRAND_COLORS.accent),
+  }
+  const fourth = hexColour(theme ? theme.surface : colors.primary, DEFAULT_BRAND_COLORS.primary)
+  return { palette, colours: [...new Set([palette.background, palette.foreground, palette.accent, fourth])] }
 }
 
 async function loadBrand(service: SupabaseClient, round: StyleGenerationRow): Promise<NonNullable<StyleGenerationInputs['brand']>> {
@@ -204,12 +234,12 @@ async function loadBrand(service: SupabaseClient, round: StyleGenerationRow): Pr
     .maybeSingle()
   if (error || !data) throw new StyleRoundRefusal('The brand kit was not found', 404)
   const kit = data as { colors?: Partial<BrandColors> | null; visual_identity?: Record<string, unknown> | null; logo_placement?: unknown }
-  const colors = kit.colors ?? {}
-  const palette = {
-    background: hexColour(colors.background, DEFAULT_BRAND_COLORS.background),
-    foreground: hexColour(colors.text, DEFAULT_BRAND_COLORS.text),
-    accent: hexColour(colors.accent, DEFAULT_BRAND_COLORS.accent),
-  }
+  // A style round reads no editorial guideline, so it must not raise the "generated without it" alert.
+  const brandIdentity = await loadBrandIdentity(round.workspaceId, service, { suppressGuidelineApprovalAlert: true }).catch(() => null)
+  // An identity that could not be read comes back empty (no brand kit): the legacy colours then, not
+  // the house theme.
+  const theme = brandIdentity?.hasBrandKit ? resolveCarouselTheme(brandIdentity) : null
+  const { palette, colours } = roundBrandPalette(theme, kit.colors ?? {})
   const identity = kit.visual_identity ?? {}
   const look = [identity.mood, identity.typography, identity.photography_style]
     .filter((part): part is string => typeof part === 'string' && part.trim().length > 0)
@@ -231,7 +261,7 @@ async function loadBrand(service: SupabaseClient, round: StyleGenerationRow): Pr
     .limit(1)
     .maybeSingle()
   return {
-    colours: [palette.background, palette.foreground, palette.accent, hexColour(colors.primary, DEFAULT_BRAND_COLORS.primary)],
+    colours,
     headingFont: heading.family_name,
     bodyFont: body.family_name,
     headingCatalogId: heading.id,
