@@ -29,12 +29,20 @@ const set = (id: string, name: string, assetId: string) => ({
 })
 
 let calls: Array<{ url: string; tags: string[] }> = []
+let coverCalls: Array<{ url: string; body: unknown }> = []
+let failCover = false
+let coverGate: Promise<void> | null = null
+let previewFails = 0
 let failTags = false
 let withLook = false
 const LOOK = '44444444-4444-4444-8444-444444444444'
 
 function stubFetch() {
   calls = []
+  coverCalls = []
+  failCover = false
+  coverGate = null
+  previewFails = 0
   failTags = false
   withLook = false
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -47,7 +55,17 @@ function stubFetch() {
         visualIdentity: { style_reference_kind: 'reference_set', style_reference_set_id: SET_A, style_reference_asset_ids: [A1] },
       })
     }
+    if (url.includes('/video-cover-preview')) {
+      if (previewFails > 0) { previewFails -= 1; return new Response(JSON.stringify({ error: 'The cover could not be drawn.' }), { status: 500 }) }
+      return reply({ cover: 'data:image/jpeg;base64,AAAA' })
+    }
     if (url.includes('/brand-kit/style-sets')) {
+      if (init?.method === 'POST') {
+        coverCalls.push({ url, body: JSON.parse(String(init.body)) })
+        if (coverGate) await coverGate
+        if (failCover) return new Response(JSON.stringify({ error: 'nope' }), { status: 500 })
+        return reply({ id: url.split('/').pop(), videoCover: true })
+      }
       if (init?.method === 'PATCH') {
         const body = JSON.parse(String(init.body)) as { tags: string[] }
         calls.push({ url, tags: body.tags })
@@ -56,8 +74,8 @@ function stubFetch() {
       }
       return reply({
         sets: [
-          { id: SET_A, medium: 'carousel', kind: 'image_carousel', name: 'Clean Arc', cover: null, tags: ['Serious news', 'Data & numbers'], isDefault: true, suggestedTags: [], origin: 'generated', status: null },
-          { id: SET_B, medium: 'carousel', kind: 'image_carousel', name: 'Aurum Story', cover: null, tags: [], isDefault: false, suggestedTags: ['Business & markets'], origin: 'generated', status: null },
+          { id: SET_A, medium: 'carousel', kind: 'image_carousel', name: 'Clean Arc', cover: null, tags: ['Serious news', 'Data & numbers'], isDefault: true, suggestedTags: [], origin: 'generated', status: null, videoCover: false },
+          { id: SET_B, medium: 'carousel', kind: 'image_carousel', name: 'Aurum Story', cover: null, tags: [], isDefault: false, suggestedTags: ['Business & markets'], origin: 'generated', status: null, videoCover: null },
           ...(withLook ? [{ id: LOOK, medium: 'video', kind: 'reel', name: 'Match day', cover: null, tags: [], isDefault: false, suggestedTags: ['Sports'], origin: 'learned', status: 'confirmed' }] : []),
         ],
         fixedTags: ['Breaking', 'Serious news', 'Uplifting', 'Sports', 'Business & markets', 'Tech', 'Explainer', 'Opinion', 'Lifestyle', 'Entertainment', 'Data & numbers', 'Promo'],
@@ -237,6 +255,70 @@ describe('StylesBoard', () => {
     fireEvent.change(within(tags).getByLabelText('Find or type your own tag'), { target: { value: 'spo' } })
     fireEvent.click(within(tags).getByRole('button', { name: 'Sports' }))
     await waitFor(() => expect(calls.at(-1)?.tags).toEqual(['Business & markets', 'Weather', 'Sports']))
+  })
+
+  it('turns on a generated set\'s video cover and shows the cover; a set that can\'t have one has no row (ENG-1564)', async () => {
+    stubFetch()
+    render(<StylesBoard workspaceId={WS} canEdit generator={null} />)
+    await waitFor(() => expect(screen.getByTestId(`style-add-tags-${SET_B}`)).toBeTruthy())
+    fireEvent.click(screen.getByTestId(`style-thumb-${SET_B}`))
+    expect(within(await screen.findByTestId('open-style')).queryByTestId('video-cover-row')).toBeNull()
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByTestId('open-style')).toBeNull())
+
+    fireEvent.click(screen.getByTestId(`style-thumb-${SET_A}`))
+    const panel = await screen.findByTestId('open-style')
+    const row = within(panel).getByTestId('video-cover-row')
+    expect(within(row).queryByTestId('video-cover-preview')).toBeNull()
+    fireEvent.click(within(row).getByTestId('video-cover-switch'))
+    await waitFor(() => expect(coverCalls).toEqual([{ url: `/api/w/${WS}/brand-kit/style-sets/${SET_A}`, body: { action: 'video_cover', on: true } }]))
+    expect(await within(row).findByAltText('Video cover')).toHaveAttribute('src', 'data:image/jpeg;base64,AAAA')
+  })
+
+  it('moves the video cover switch back when the save fails', async () => {
+    stubFetch()
+    failCover = true
+    render(<StylesBoard workspaceId={WS} canEdit generator={null} />)
+    await waitFor(() => expect(screen.getByTestId(`style-add-tags-${SET_B}`)).toBeTruthy())
+    fireEvent.click(screen.getByTestId(`style-thumb-${SET_A}`))
+    const row = within(await screen.findByTestId('open-style')).getByTestId('video-cover-row')
+    fireEvent.click(within(row).getByTestId('video-cover-switch'))
+    await waitFor(() => expect(within(row).getByTestId('video-cover-switch')).toHaveAttribute('aria-checked', 'false'))
+    expect(coverCalls).toHaveLength(1)
+  })
+
+  it('holds the video cover switch while its save runs, so quick taps cannot race (review of #2136)', async () => {
+    stubFetch()
+    let open: () => void = () => undefined
+    coverGate = new Promise((resolve) => { open = resolve })
+    render(<StylesBoard workspaceId={WS} canEdit generator={null} />)
+    await waitFor(() => expect(screen.getByTestId(`style-add-tags-${SET_B}`)).toBeTruthy())
+    fireEvent.click(screen.getByTestId(`style-thumb-${SET_A}`))
+    const row = within(await screen.findByTestId('open-style')).getByTestId('video-cover-row')
+    fireEvent.click(within(row).getByTestId('video-cover-switch'))
+    await waitFor(() => expect(within(row).getByTestId('video-cover-switch')).toBeDisabled())
+    fireEvent.click(within(row).getByTestId('video-cover-switch'))
+    open()
+    await waitFor(() => expect(within(row).getByTestId('video-cover-switch')).toBeEnabled())
+    expect(coverCalls).toHaveLength(1)
+    expect(within(row).getByTestId('video-cover-switch')).toHaveAttribute('aria-checked', 'true')
+  })
+
+  it('draws the cover afresh each time the switch goes back on, so an old error does not linger', async () => {
+    stubFetch()
+    previewFails = 1
+    render(<StylesBoard workspaceId={WS} canEdit generator={null} />)
+    await waitFor(() => expect(screen.getByTestId(`style-add-tags-${SET_B}`)).toBeTruthy())
+    fireEvent.click(screen.getByTestId(`style-thumb-${SET_A}`))
+    const row = within(await screen.findByTestId('open-style')).getByTestId('video-cover-row')
+    fireEvent.click(within(row).getByTestId('video-cover-switch'))
+    expect(await within(row).findByText('The cover could not be drawn.')).toBeInTheDocument()
+    await waitFor(() => expect(within(row).getByTestId('video-cover-switch')).toBeEnabled())
+    fireEvent.click(within(row).getByTestId('video-cover-switch'))
+    await waitFor(() => expect(within(row).getByTestId('video-cover-switch')).toBeEnabled())
+    fireEvent.click(within(row).getByTestId('video-cover-switch'))
+    expect(within(row).queryByText('The cover could not be drawn.')).toBeNull()
+    expect(await within(row).findByAltText('Video cover')).toHaveAttribute('src', 'data:image/jpeg;base64,AAAA')
   })
 
   it('puts the old tags back and says so when the save fails', async () => {

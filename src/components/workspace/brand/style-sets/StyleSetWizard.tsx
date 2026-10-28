@@ -135,7 +135,7 @@ export function StyleSetWizard({
     }
   }
 
-  async function save(input: { name: string; useNow: boolean; tags: string[] }) {
+  async function save(input: { name: string; useNow: boolean; tags: string[]; videoCover: boolean }) {
     if (!roundId || !picked) return
     setBusy(true)
     try {

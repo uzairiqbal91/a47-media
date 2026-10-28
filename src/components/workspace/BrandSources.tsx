@@ -24,6 +24,7 @@ import { NewStyleSetTile, RunningRoundTile, type StyleSetGeneratorAccess } from 
 import { InUseCard, type StylesBoardHooks } from './brand/style-sets/InUseCard'
 import { useStyleSetTags } from './brand/style-sets/style-set-tags-context'
 import { TagChipRow, TagPicker } from './brand/style-sets/TagPicker'
+import { VideoCoverRow } from './brand/style-sets/VideoCoverRow'
 import { STYLE_SET_TOPIC_TAGS } from '@/lib/brand/style-set-tags'
 import { styleSetGeneratorHref } from '@/lib/brand/style-set-generator'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
@@ -1936,16 +1937,29 @@ export function BrandSources({
                 canEdit={canEdit}
                 defaultWording={layout === 'board'}
                 tagsSlot={tags && tags.status !== 'off' ? (
-                  <TagPicker
-                    tags={tagsOf(openSet)}
-                    suggestions={tags.tagsFor(openSet.id)?.suggestedTags ?? []}
-                    fixedTags={tags.fixedTags}
-                    loading={tags.status === 'loading'}
-                    disabled={tags.status !== 'ready'}
-                    error={tags.errorFor(openSet.id)}
-                    onChange={(next) => void tags.save(openSet.id, next)}
-                    testId="open-style-tags"
-                  />
+                  <>
+                    <TagPicker
+                      tags={tagsOf(openSet)}
+                      suggestions={tags.tagsFor(openSet.id)?.suggestedTags ?? []}
+                      fixedTags={tags.fixedTags}
+                      loading={tags.status === 'loading'}
+                      disabled={tags.status !== 'ready'}
+                      error={tags.errorFor(openSet.id)}
+                      onChange={(next) => void tags.save(openSet.id, next)}
+                      testId="open-style-tags"
+                    />
+                    {tags.videoCoverFor(openSet.id) !== null && (
+                      <VideoCoverRow
+                        workspaceId={workspaceId}
+                        setId={openSet.id}
+                        on={tags.videoCoverFor(openSet.id) === true}
+                        disabled={tags.videoCoverSaving(openSet.id)}
+                        onChange={(on) => void tags.saveVideoCover(openSet.id, on).then((saved) => {
+                          if (!saved) toast.error("Couldn't save the video cover. Try again.")
+                        })}
+                      />
+                    )}
+                  </>
                 ) : undefined}
                 layout="dialog"
                 renderTitle={(name) => <DialogTitle className="min-w-0 leading-tight">{name}</DialogTitle>}
