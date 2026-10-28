@@ -18,11 +18,15 @@ import {
   Video,
 } from 'lucide-react'
 import { useReducedMotion } from '@/hooks/useReducedMotion'
+import { PlainButton } from '@/components/ui/plain-button'
 
 interface DemoState {
   phase: number
   still: boolean
 }
+
+/** The guide's CSS module draws its own focus outline, so PlainButton's ring stays off here. */
+export const GUIDE_FOCUS = 'focus-visible:ring-0 focus-visible:ring-offset-0'
 
 const ASSETS = [
   '/power-studio/showreel/product-bottle.jpg',
@@ -54,7 +58,7 @@ function Cursor({
       <MousePointer2
         size={25}
         fill="white"
-        stroke="#242424"
+        style={{ stroke: 'var(--color-charcoal)' }}
         strokeWidth={1.7}
       />
     </span>
@@ -77,7 +81,7 @@ function ToolPills({
     <div className="mock-input-actions">
       <div className="tool-pills">
         {[Video, Image, AudioLines].map((Icon, i) => (
-          <button
+          <PlainButton
             disabled
             key={i}
             className={`tool-pill ${selected === i ? 'selected' : ''}`}
@@ -87,10 +91,10 @@ function ToolPills({
             {pointAtTool && selected === i && (
               <Cursor x="65%" y="70%" click={click} />
             )}
-          </button>
+          </PlainButton>
         ))}
       </div>
-      <button
+      <PlainButton
         disabled
         className={`create-demo ${creating ? 'pressed' : ''} ${done ? 'done' : ''}`}
       >
@@ -110,7 +114,7 @@ function ToolPills({
             <ArrowRight size={13} />
           </>
         )}
-      </button>
+      </PlainButton>
     </div>
   )
 }
@@ -247,14 +251,14 @@ function LibraryDemo({ phase, still }: DemoState) {
           Skincare product.jpg
         </span>
         <div>
-          <button disabled>
+          <PlainButton disabled>
             <Download size={12} />
             Download
-          </button>
-          <button disabled>
+          </PlainButton>
+          <PlainButton disabled>
             <RotateCcw size={12} />
             Reuse
-          </button>
+          </PlainButton>
         </div>
       </div>
       {!still && phase > 0.4 && (
@@ -417,24 +421,24 @@ export function GuideMotionControls({
 }) {
   return (
     <div className="motion-controls">
-      <button
+      <PlainButton
         type="button"
-        className="icon-button motion-button"
+        className={`icon-button motion-button ${GUIDE_FOCUS}`}
         aria-label={playing && !reduced ? 'Pause animation' : 'Play animation'}
         disabled={reduced}
         onClick={onToggle}
       >
         {playing && !reduced ? <Pause size={17} /> : <Play size={17} />}
-      </button>
-      <button
+      </PlainButton>
+      <PlainButton
         type="button"
-        className="icon-button replay-button"
+        className={`icon-button replay-button ${GUIDE_FOCUS}`}
         aria-label="Replay animation"
         disabled={reduced}
         onClick={onReplay}
       >
         <RotateCcw size={16} />
-      </button>
+      </PlainButton>
     </div>
   )
 }

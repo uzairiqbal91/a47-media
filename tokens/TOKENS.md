@@ -34,6 +34,13 @@ One record: `tokens/a47.tokens.json`. Values follow design system D1–D10 (Fish
 | `success-light` | `#47CD89` | `--color-success-light` | D7 success on the charcoal stage. |
 | `warning` | `#B54708` | `--color-warning` | D7 warning on light surfaces. |
 | `warning-light` | `#FDB022` | `--color-warning-light` | D7 warning on the charcoal stage. |
+| `chart-1` | `#2A78D6` | `--color-chart-1` | Chart category, blue (Fish, 28 Oct). Charts only, never UI or status. |
+| `chart-2` | `#EDA100` | `--color-chart-2` | Chart category, gold (Fish, 28 Oct). Charts only, never UI or status. |
+| `chart-3` | `#1BAF7A` | `--color-chart-3` | Chart category, aqua (Fish, 28 Oct). Charts only, never UI or status. |
+| `chart-4` | `#6250D6` | `--color-chart-4` | Chart category, violet (Fish, 28 Oct). Charts only, never UI or status. |
+| `chart-5` | `#D55181` | `--color-chart-5` | Chart category, magenta (Fish, 28 Oct). Charts only, never UI or status. |
+| `chart-6` | `#0E8FA3` | `--color-chart-6` | Chart category, teal (Fish, 28 Oct). Charts only, never UI or status. |
+| `chart-other` | `#B8BDC3` | `--color-chart-other` | Chart category, grey for Other (Fish, 28 Oct). Charts only, never UI or status. |
 
 ## Semantic (`.theme-product`, `.theme-site`, `.theme-creator`)
 
@@ -77,6 +84,13 @@ One record: `tokens/a47.tokens.json`. Values follow design system D1–D10 (Fish
 | `status.success-on-stage` | `#47CD89` | `--stage-success` | `status/success-on-stage` |
 | `status.warning` | `#B54708` | `--warning` | `status/warning` |
 | `status.warning-on-stage` | `#FDB022` | `--stage-warning` | `status/warning-on-stage` |
+| `chart.1` | `#2A78D6` | `--chart-1` | `chart/1` |
+| `chart.2` | `#EDA100` | `--chart-2` | `chart/2` |
+| `chart.3` | `#1BAF7A` | `--chart-3` | `chart/3` |
+| `chart.4` | `#6250D6` | `--chart-4` | `chart/4` |
+| `chart.5` | `#D55181` | `--chart-5` | `chart/5` |
+| `chart.6` | `#0E8FA3` | `--chart-6` | `chart/6` |
+| `chart.other` | `#B8BDC3` | `--chart-other` | `chart/other` |
 | `port.text` | `#A8C0CA` | `--port-text` | `port/text` |
 | `port.image` | `#FFE8A3` | `--port-image` | `port/image` |
 | `port.video` | `#D9735F` | `--port-video` | `port/video` |

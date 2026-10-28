@@ -14,5 +14,5 @@ export default async function OnboardingPage() {
   }
 
   const soundSceneEnabled = getAudioSceneFeature().soundScene
-  return <CreatorOnboarding soundSceneEnabled={soundSceneEnabled} newDirection />
+  return <CreatorOnboarding soundSceneEnabled={soundSceneEnabled} />
 }

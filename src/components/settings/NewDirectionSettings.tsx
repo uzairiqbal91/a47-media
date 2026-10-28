@@ -22,6 +22,7 @@ import { BillingTab } from './BillingTab'
 import { UsageTab } from './UsageTab'
 import { PreferencesTab } from './PreferencesTab'
 import { ApiKeysTab } from './ApiKeysTab'
+import { PlainButton } from '@/components/ui/plain-button'
 
 type Section = 'profile' | 'security' | 'preferences' | 'credits' | 'usage' | 'api'
 
@@ -64,7 +65,7 @@ export function NewDirectionSettingsPage({ user, publisher, hasPassword, preferr
                 const current = item.value === section
                 return (
                   <li key={item.value}>
-                    <button
+                    <PlainButton
                       type="button"
                       onClick={() => choose(item.value)}
                       aria-current={current ? 'page' : undefined}
@@ -76,7 +77,7 @@ export function NewDirectionSettingsPage({ user, publisher, hasPassword, preferr
                     >
                       <Icon aria-hidden="true" className="size-[18px] shrink-0" strokeWidth={1.75} />
                       {item.label}
-                    </button>
+                    </PlainButton>
                   </li>
                 )
               })}
@@ -90,7 +91,7 @@ export function NewDirectionSettingsPage({ user, publisher, hasPassword, preferr
             {section === 'profile' && <ProfileTab user={user} publisher={publisher} />}
             {section === 'security' && <AccountSecurityTab user={user} hasPassword={hasPassword} />}
             {section === 'preferences' && <PreferencesTab initialMode={preferredMode} />}
-            {section === 'credits' && <BillingTab appearance="new-direction" />}
+            {section === 'credits' && <BillingTab />}
             {section === 'usage' && <UsageTab />}
             {section === 'api' && <ApiKeysTab />}
           </section>

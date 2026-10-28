@@ -39,8 +39,8 @@ import {
   type PaidPlan,
 } from '@/lib/billing/plans'
 import type { BillingStatus } from '@/lib/billing/status-types'
+import { PlainButton } from '@/components/ui/plain-button'
 
-type Appearance = 'live' | 'new-direction'
 
 const PROMO_CODE_HINT = 'Have a promo code? You can enter it on the payment page.'
 
@@ -65,16 +65,16 @@ async function postForUrl(path: string, body?: unknown): Promise<{ url?: string;
   return { url: data.url }
 }
 
-function Section({ id, title, children, appearance }: { id: string; title: string; children: ReactNode; appearance: Appearance }) {
+function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
   return (
-    <section aria-labelledby={id} className={cn('flex flex-col gap-4 border border-border bg-card p-5 sm:p-6', appearance === 'new-direction' ? 'rounded-card' : 'rounded-xl')}>
+    <section aria-labelledby={id} className="flex flex-col gap-4 rounded-card border border-border bg-card p-5 sm:p-6">
       <h3 id={id} className="font-sans text-xl font-semibold tracking-tight text-foreground">{title}</h3>
       {children}
     </section>
   )
 }
 
-export function BillingTab({ appearance = 'live' }: { appearance?: Appearance } = {}) {
+export function BillingTab() {
   const { balance: liveBalance, usage, refresh } = useCreditBalance()
   const searchParams = useSearchParams()
   const router = useRouter()
@@ -160,7 +160,7 @@ export function BillingTab({ appearance = 'live' }: { appearance?: Appearance } 
 
   return (
     <div className="flex flex-col gap-6">
-      <Section id="usage-heading" title="Usage" appearance={appearance}>
+      <Section id="usage-heading" title="Usage">
         {isStaff ? (
           <p className="text-sm text-muted-foreground">Staff — unlimited. Every charge is still recorded.</p>
         ) : (
@@ -173,7 +173,7 @@ export function BillingTab({ appearance = 'live' }: { appearance?: Appearance } 
         )}
       </Section>
 
-      <Section id="plan-heading" title="Plan" appearance={appearance}>
+      <Section id="plan-heading" title="Plan">
         {loadError && <p role="alert" className="text-sm text-destructive">Couldn&apos;t load your plan. Refresh to try again.</p>}
         {!billing && !loadError ? (
           <p className="text-sm text-muted-foreground">Loading your plan…</p>
@@ -209,7 +209,7 @@ export function BillingTab({ appearance = 'live' }: { appearance?: Appearance } 
             <ul role="list" aria-label="Plans" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
               {PAID_PLANS.map((p) => (
                 <li key={p.plan} className="min-w-0">
-                  <button
+                  <PlainButton
                     type="button"
                     data-plan={p.plan}
                     aria-pressed={selectedPlan === p.plan}
@@ -223,7 +223,7 @@ export function BillingTab({ appearance = 'live' }: { appearance?: Appearance } 
                     <span className="font-semibold text-foreground">{p.label}</span>
                     <span className="font-sans text-2xl font-bold tabular-nums text-foreground">{usd(p.monthlyCents)}<span className="text-sm font-normal text-muted-foreground"> /month</span></span>
                     <span className="text-sm text-muted-foreground">{usageVsFreeLabel(p.plan)}</span>
-                  </button>
+                  </PlainButton>
                 </li>
               ))}
             </ul>
@@ -244,7 +244,7 @@ export function BillingTab({ appearance = 'live' }: { appearance?: Appearance } 
         )}
       </Section>
 
-      <Section id="extra-usage-heading" title="Extra usage" appearance={appearance}>
+      <Section id="extra-usage-heading" title="Extra usage">
         <p className="text-sm text-muted-foreground">
           Used only after your weekly usage runs out. $1 buys $1 of usage, valid {EXTRA_USAGE_VALID_MONTHS} months.
         </p>
@@ -276,7 +276,7 @@ export function BillingTab({ appearance = 'live' }: { appearance?: Appearance } 
       </Section>
 
       {billing?.planState === 'active' && (
-        <Section id="auto-reload-heading" title="Auto-reload" appearance={appearance}>
+        <Section id="auto-reload-heading" title="Auto-reload">
           <p className="text-sm text-muted-foreground">
             When your week is used up and extra usage drops below {usd(AUTO_RELOAD_THRESHOLD_CENTS)}, buy {usd(AUTO_RELOAD_AMOUNT_CENTS)} of extra usage on your saved card, up to a monthly limit.
           </p>

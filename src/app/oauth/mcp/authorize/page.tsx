@@ -1,6 +1,7 @@
 import { headers } from 'next/headers'
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
+import { Button } from '@/components/ui/button'
 import { MCP_OAUTH_AUTHORIZE_PATH, MCP_OAUTH_CONSENT_PATH } from '@/lib/mcp/oauth/constants'
 import { consentCreateDefault, MCP_CONSENT_CREATE_LABEL } from '@/lib/mcp/oauth/scopes'
 import { pageSearchParams, parseAuthorizeRequest } from '@/lib/mcp/oauth/authorize'
@@ -83,22 +84,12 @@ export default async function McpAuthorizePage({
             />
             <span>{MCP_CONSENT_CREATE_LABEL}</span>
           </label>
-          <button
-            type="submit"
-            name="decision"
-            value="allow"
-            className="a47-press inline-flex h-11 w-full items-center justify-center rounded-control bg-primary type-label-md text-primary-foreground"
-          >
+          <Button type="submit" name="decision" value="allow" kind="primary" className="w-full">
             Allow
-          </button>
-          <button
-            type="submit"
-            name="decision"
-            value="deny"
-            className="a47-press inline-flex h-11 w-full items-center justify-center rounded-control border border-input bg-card type-label-md text-foreground"
-          >
+          </Button>
+          <Button type="submit" name="decision" value="deny" kind="secondary" className="w-full">
             Cancel
-          </button>
+          </Button>
         </form>
       </div>
     </main>

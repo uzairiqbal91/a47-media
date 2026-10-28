@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
+import { PlainButton } from '@/components/ui/plain-button'
 
 type Action = 'signup' | 'login' | 'recovery' | 'password_change'
 interface TurnstileApi {
@@ -125,9 +126,9 @@ export function TurnstileChallenge({ action, onToken, resetKey }: {
       {failed && (
         <div role="alert" className="space-y-2 text-sm text-destructive">
           <p>Verification could not load. Check your connection and try again.</p>
-          <button type="button" className="underline focus-visible:outline focus-visible:outline-2" onClick={() => setRetry((value) => value + 1)}>
+          <PlainButton className="underline" onClick={() => setRetry((value) => value + 1)}>
             Retry verification
-          </button>
+          </PlainButton>
         </div>
       )}
     </div>

@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { AlertCircle, CheckCircle, Eye, EyeOff, Lock } from 'lucide-react'
+import { PlainButton } from '@/components/ui/plain-button'
 
 interface ChangePasswordModalProps {
   open: boolean
@@ -139,7 +140,7 @@ export function ChangePasswordModal({ open, onOpenChange, mode, userEmail, onPas
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent kind="form">
+      <DialogContent kind="form" className="theme-creator">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 font-sans text-xl font-semibold">
             <Lock className="h-5 w-5" />
@@ -155,7 +156,7 @@ export function ChangePasswordModal({ open, onOpenChange, mode, userEmail, onPas
         {message && (
           <div className={`p-3 rounded-lg text-sm flex items-center gap-2 ${
             message.type === 'success'
-              ? 'bg-emerald-50 border border-emerald-200 text-emerald-700'
+              ? 'bg-success/[0.08] border border-success/30 text-success'
               : 'bg-destructive/5 border border-destructive/20 text-destructive'
           }`} role="alert">
             {message.type === 'success' ? <CheckCircle className="w-4 h-4" /> : <AlertCircle className="w-4 h-4" />}
@@ -178,14 +179,14 @@ export function ChangePasswordModal({ open, onOpenChange, mode, userEmail, onPas
                   className="h-11 rounded-lg pr-11"
                   autoComplete="current-password"
                 />
-                <button
+                <PlainButton
                   type="button"
                   onClick={() => setShowCurrentPassword((visible) => !visible)}
                   aria-label={showCurrentPassword ? 'Hide current password' : 'Show current password'}
                   className="absolute right-1 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   {showCurrentPassword ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
-                </button>
+                </PlainButton>
               </div>
             </div>
           )}
@@ -203,14 +204,14 @@ export function ChangePasswordModal({ open, onOpenChange, mode, userEmail, onPas
                 className="h-11 rounded-lg pr-11"
                 autoComplete="new-password"
               />
-              <button
+              <PlainButton
                 type="button"
                 onClick={() => setShowNewPassword((visible) => !visible)}
                 aria-label={showNewPassword ? 'Hide password' : 'Show password'}
                 className="absolute right-1 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 {showNewPassword ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
-              </button>
+              </PlainButton>
             </div>
           </div>
           <div className="space-y-2">
@@ -227,14 +228,14 @@ export function ChangePasswordModal({ open, onOpenChange, mode, userEmail, onPas
                 className="h-11 rounded-lg pr-11"
                 autoComplete="new-password"
               />
-              <button
+              <PlainButton
                 type="button"
                 onClick={() => setShowConfirmPassword((visible) => !visible)}
                 aria-label={showConfirmPassword ? 'Hide password' : 'Show password'}
                 className="absolute right-1 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 {showConfirmPassword ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
-              </button>
+              </PlainButton>
             </div>
           </div>
           {mode === 'add' && verificationSent && (

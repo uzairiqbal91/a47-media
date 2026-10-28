@@ -14,6 +14,7 @@ import { Loader2, Eye, EyeOff } from 'lucide-react'
 import { trackEvent } from '@/lib/analytics/gtag'
 import { safeNextPath } from '@/lib/auth/safe-next-path'
 import { DEFAULT_DASHBOARD_ROUTE } from '@/lib/dashboard/routes'
+import { PlainButton } from '@/components/ui/plain-button'
 
 function LoginForm() {
   const challenge = useAuthChallenge()
@@ -144,13 +145,13 @@ function LoginForm() {
 
       {/* Success banner */}
       {resetSuccess && (
-        <div className="mb-6 flex items-start gap-3 rounded-sm border border-emerald-200 bg-emerald-50 p-4">
-          <div className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-emerald-500">
+        <div className="mb-6 flex items-start gap-3 rounded-sm border border-success/30 bg-success/[0.08] p-4">
+          <div className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-success">
             <svg className="h-3 w-3 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
             </svg>
           </div>
-          <p className="text-sm font-medium text-emerald-800">
+          <p className="text-sm font-medium text-success">
             Password reset successful! Sign in with your new password.
           </p>
         </div>
@@ -207,14 +208,14 @@ function LoginForm() {
               required
               className={ui.inputWithToggle}
             />
-            <button
+            <PlainButton
               type="button"
               onClick={() => setShowPassword(!showPassword)}
               className={ui.toggle}
               aria-label={showPassword ? 'Hide password' : 'Show password'}
             >
               {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-            </button>
+            </PlainButton>
           </div>
         </div>
 

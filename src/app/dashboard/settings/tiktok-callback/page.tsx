@@ -95,7 +95,7 @@ export default function TikTokCallbackPage() {
               TikTok Connected!
             </h2>
             <div className="flex justify-center">
-              <CheckCircle className="w-10 h-10 text-emerald-500" />
+              <CheckCircle className="w-10 h-10 text-success" />
             </div>
             <p className="text-sm text-muted-foreground font-sans">
               Redirecting you back to Settings...

@@ -10,6 +10,7 @@ import {
   NotificationIcon,
   notificationHref,
 } from '@/components/notifications/notification-presentation'
+import { PlainButton } from '@/components/ui/plain-button'
 
 const PAGE_SIZE = 20
 
@@ -37,19 +38,19 @@ function formatTimeAgo(dateString: string) {
 function getTypeBadge(type: string) {
   switch (type) {
     case 'automation_complete':
-      return <Badge className="bg-emerald-100 text-emerald-700 hover:bg-emerald-100 text-[10px]">Completed</Badge>
+      return <Badge className="bg-success/[0.08] text-success hover:bg-success/[0.08] type-micro">Completed</Badge>
     case 'automation_failed':
-      return <Badge className="bg-destructive/10 text-destructive hover:bg-destructive/10 text-[10px]">Failed</Badge>
+      return <Badge className="bg-destructive/10 text-destructive hover:bg-destructive/10 type-micro">Failed</Badge>
     case 'morning_card_ready':
-      return <Badge className="bg-amber-100 text-amber-700 hover:bg-amber-100 text-[10px]">Today&rsquo;s card</Badge>
+      return <Badge className="bg-warning/[0.08] text-warning hover:bg-warning/[0.08] type-micro">Today&rsquo;s card</Badge>
     case 'morning_card_confirmed':
-      return <Badge className="bg-emerald-100 text-emerald-700 hover:bg-emerald-100 text-[10px]">Confirmed</Badge>
+      return <Badge className="bg-success/[0.08] text-success hover:bg-success/[0.08] type-micro">Confirmed</Badge>
     case 'morning_card_held':
-      return <Badge className="bg-amber-100 text-amber-700 hover:bg-amber-100 text-[10px]">Held</Badge>
+      return <Badge className="bg-warning/[0.08] text-warning hover:bg-warning/[0.08] type-micro">Held</Badge>
     case 'weekly_review_ready':
-      return <Badge className="bg-blue-100 text-blue-700 hover:bg-blue-100 text-[10px]">Weekly review</Badge>
+      return <Badge className="bg-muted text-muted-foreground hover:bg-muted type-micro">Weekly review</Badge>
     default:
-      return <Badge className="bg-blue-100 text-blue-700 hover:bg-blue-100 text-[10px]">System</Badge>
+      return <Badge className="bg-muted text-muted-foreground hover:bg-muted type-micro">System</Badge>
   }
 }
 
@@ -182,7 +183,7 @@ export default function NotificationsPage() {
         >
           Unread
           {unreadCount > 0 && (
-            <Badge variant="secondary" className="ml-1.5 h-5 px-1.5 text-[10px]">
+            <Badge variant="secondary" className="ml-1.5 h-5 px-1.5 type-micro">
               {unreadCount}
             </Badge>
           )}
@@ -220,7 +221,7 @@ export default function NotificationsPage() {
               key={notification.id}
               className={`flex gap-4 p-4 rounded-lg border transition-colors ${
                 !notification.is_read
-                  ? 'bg-blue-50/50 border-blue-100'
+                  ? 'bg-muted border-transparent'
                   : 'bg-card border-transparent'
               }`}
             >
@@ -268,12 +269,12 @@ export default function NotificationsPage() {
                       View content
                     </Link>
                   )}
-                  <button
+                  <PlainButton
                     onClick={() => handleToggleRead(notification.id, notification.is_read)}
                     className="text-xs text-muted-foreground hover:text-foreground ml-auto transition-colors"
                   >
                     {notification.is_read ? 'Mark unread' : 'Mark read'}
-                  </button>
+                  </PlainButton>
                 </div>
               </div>
             </div>

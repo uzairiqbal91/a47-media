@@ -94,7 +94,7 @@ export function ProfileTab({ user, publisher }: ProfileTabProps) {
           role="alert"
           aria-live="polite"
           className={message.type === 'success'
-            ? 'mb-6 flex gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-emerald-700'
+            ? 'mb-6 flex gap-3 rounded-xl border border-success/30 bg-success/[0.08] p-4 text-success'
             : 'mb-6 flex gap-3 rounded-xl border border-destructive/20 bg-destructive/5 p-4 text-destructive'}
         >
           {message.type === 'success'

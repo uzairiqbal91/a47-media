@@ -51,10 +51,10 @@ export function notificationTone(type: string): NotificationTone {
 }
 
 const TONE_CLASSES: Record<NotificationTone, { wrap: string; stroke: string }> = {
-  positive: { wrap: 'bg-emerald-100', stroke: 'text-emerald-600' },
+  positive: { wrap: 'bg-success/[0.08]', stroke: 'text-success' },
   negative: { wrap: 'bg-destructive/10', stroke: 'text-destructive' },
-  attention: { wrap: 'bg-amber-100', stroke: 'text-amber-700' },
-  neutral: { wrap: 'bg-blue-100', stroke: 'text-blue-600' },
+  attention: { wrap: 'bg-warning/[0.08]', stroke: 'text-warning' },
+  neutral: { wrap: 'bg-muted', stroke: 'text-muted-foreground' },
 }
 
 /** One `d` per tone: a tick, a cross, a bell-with-clock, and the existing information circle. */

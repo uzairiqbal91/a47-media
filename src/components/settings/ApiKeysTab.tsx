@@ -34,6 +34,7 @@ import {
 } from '@/lib/mcp/connect'
 import { a47SkillFile, MCP_PUBLIC_TOOLS, type McpHarness } from '@/lib/mcp/public-tools'
 import { cn } from '@/lib/utils'
+import { PlainButton } from '@/components/ui/plain-button'
 
 export { KEY_ENV, MCP_PATH }
 
@@ -135,7 +136,7 @@ function CodeBlock({ id, code, caption, label, copyState, idleLabel }: {
         <span className="type-caption min-w-0 truncate font-mono text-muted-foreground">{caption}</span>
         <CopyButton id={id} text={code} label={label} copyState={copyState} idleLabel={idleLabel} />
       </div>
-      <pre className="overflow-x-auto px-4 py-3 font-mono text-[0.8125rem] leading-5 text-foreground">
+      <pre className="overflow-x-auto px-4 py-3 type-label-sm !font-mono !font-normal !leading-5 text-foreground">
         <code>{code}</code>
       </pre>
     </div>
@@ -157,7 +158,7 @@ function ClientSwitcher({ value, onChange }: { value: McpClient; onChange: (valu
       {CLIENTS.map((option) => {
         const picked = option.value === value
         return (
-          <button
+          <PlainButton
             key={option.value}
             type="button"
             aria-pressed={picked}
@@ -169,7 +170,7 @@ function ClientSwitcher({ value, onChange }: { value: McpClient; onChange: (valu
             )}
           >
             {option.label}
-          </button>
+          </PlainButton>
         )
       })}
     </div>
@@ -335,7 +336,7 @@ export function ApiKeysTab() {
               )}
             </p>
             <p className="type-body-sm mt-0.5 text-muted-foreground">
-              <span className="font-mono text-[0.8125rem]">{key.prefix}…</span>
+              <span className="type-label-sm !font-mono !font-normal">{key.prefix}…</span>
               {' · '}Created {formatDate(key.created_at)}
               {' · '}{revoked && key.revoked_at
                 ? `Revoked ${formatDate(key.revoked_at)}`
@@ -433,7 +434,7 @@ export function ApiKeysTab() {
               </p>
             </div>
             <div className="flex items-center gap-2 rounded-control border border-border bg-card py-2 pl-4 pr-2">
-              <code data-testid="api-key-secret" className="min-w-0 flex-1 break-all font-mono text-[0.8125rem] leading-5 text-foreground">{secret.value}</code>
+              <code data-testid="api-key-secret" className="min-w-0 flex-1 break-all type-label-sm !font-mono !font-normal !leading-5 text-foreground">{secret.value}</code>
               <CopyButton id="secret" text={secret.value} label="key" copyState={copyState} />
             </div>
             <div className="flex flex-col gap-2">
@@ -601,7 +602,7 @@ export function ApiKeysTab() {
           <div className="flex flex-col gap-3">
             <StepLabel n={client === 'codex' ? 4 : 3}>Download the A47 Generate skill</StepLabel>
             <p className="type-body-sm text-muted-foreground">
-              Save the file as <code className="font-mono text-[0.8125rem] text-foreground">{skill.path}</code>. In a new chat, type <code className="font-mono text-[0.8125rem] text-foreground">/a47-generate</code>. For an image, Cursor and Claude open choice cards for shape, model, quality, and how many. Codex asks those same options as text.
+              Save the file as <code className="type-label-sm !font-mono !font-normal text-foreground">{skill.path}</code>. In a new chat, type <code className="type-label-sm !font-mono !font-normal text-foreground">/a47-generate</code>. For an image, Cursor and Claude open choice cards for shape, model, quality, and how many. Codex asks those same options as text.
             </p>
             <Button type="button" variant="outline" className="a47-press h-8 w-fit rounded-control bg-card" onClick={() => downloadSkill(client)}>
               Download a47-generate skill
@@ -612,14 +613,14 @@ export function ApiKeysTab() {
             <div className="flex items-center gap-3">
               <div className="flex min-w-0 flex-1 flex-col gap-0.5 sm:flex-row sm:items-baseline sm:gap-3">
                 <span className="type-label-md shrink-0 text-muted-foreground">Server URL</span>
-                <code className="min-w-0 break-all font-mono text-[0.8125rem] text-foreground">{serverUrl}</code>
+                <code className="min-w-0 break-all type-label-sm !font-mono !font-normal text-foreground">{serverUrl}</code>
               </div>
               <CopyButton id="server-url" text={serverUrl} label="server URL" copyState={copyState} />
             </div>
             <div className="flex items-center gap-3">
               <div className="flex min-w-0 flex-1 flex-col gap-0.5 sm:flex-row sm:items-baseline sm:gap-3">
                 <span className="type-label-md shrink-0 text-muted-foreground">For an AI tool</span>
-                <code className="min-w-0 break-all font-mono text-[0.8125rem] text-foreground">{origin}/llms.txt</code>
+                <code className="min-w-0 break-all type-label-sm !font-mono !font-normal text-foreground">{origin}/llms.txt</code>
               </div>
               <CopyButton id="llms" text={`${origin}/llms.txt`} label="instructions link" copyState={copyState} />
             </div>
@@ -638,7 +639,7 @@ export function ApiKeysTab() {
         <ul role="list" aria-label="MCP tools" className="divide-y divide-border rounded-card border border-border bg-card">
           {MCP_PUBLIC_TOOLS.map((tool) => (
             <li key={tool.name} className="flex flex-col gap-0.5 px-5 py-3.5 sm:flex-row sm:items-baseline sm:gap-4">
-              <code className="shrink-0 font-mono text-[0.8125rem] text-foreground sm:w-52">{tool.name}</code>
+              <code className="shrink-0 type-label-sm !font-mono !font-normal text-foreground sm:w-52">{tool.name}</code>
               <span className="type-body-sm text-muted-foreground">{tool.line}</span>
             </li>
           ))}

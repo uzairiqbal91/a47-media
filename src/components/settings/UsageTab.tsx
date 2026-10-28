@@ -31,15 +31,16 @@ import {
   type UsageCategory,
   type UsageWeekBreakdown,
 } from '@/lib/usage/usage-activity'
+import { PlainButton } from '@/components/ui/plain-button'
 
 const CATEGORY_DOT: Record<UsageCategory, string> = {
-  video: 'bg-primary',
-  image: 'bg-emerald-500',
-  voice: 'bg-sky-500',
-  music: 'bg-violet-500',
-  prompt: 'bg-amber-500',
-  agent: 'bg-slate-500',
-  other: 'bg-zinc-400',
+  video: 'bg-chart-1',
+  image: 'bg-chart-2',
+  voice: 'bg-chart-3',
+  music: 'bg-chart-4',
+  prompt: 'bg-chart-5',
+  agent: 'bg-chart-6',
+  other: 'bg-chart-other',
 }
 
 type RequestDetails = {
@@ -249,7 +250,7 @@ export function UsageTab() {
         </div>
         <div role="group" aria-label="Filter by type" className="mt-4 flex flex-wrap gap-2">
           {[null, ...filters].map((value) => (
-            <button
+            <PlainButton
               key={value ?? 'all'}
               type="button"
               aria-pressed={category === value}
@@ -260,7 +261,7 @@ export function UsageTab() {
               )}
             >
               {value ? USAGE_CATEGORY_LABELS[value] : 'All'}
-            </button>
+            </PlainButton>
           ))}
         </div>
 
@@ -315,7 +316,7 @@ export function UsageTab() {
                                 </Link>
                               )}
                               {item.hasRequestDetails && ledgerId && (
-                                <button
+                                <PlainButton
                                   type="button"
                                   className="min-h-11 text-xs font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                                   aria-controls={isDetailsExpanded ? detailsPanelId : undefined}
@@ -325,7 +326,7 @@ export function UsageTab() {
                                   onClick={() => void loadRequestDetails(ledgerId)}
                                 >
                                   {loadingRequestId === ledgerId ? 'Loading request details…' : isDetailsExpanded ? 'Hide request details' : 'View request details'}
-                                </button>
+                                </PlainButton>
                               )}
                             </div>
                           )}

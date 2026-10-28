@@ -53,6 +53,20 @@
   --color-warning-rgb: 181 71 8;
   --color-warning-light: #FDB022;
   --color-warning-light-rgb: 253 176 34;
+  --color-chart-1: #2A78D6;
+  --color-chart-1-rgb: 42 120 214;
+  --color-chart-2: #EDA100;
+  --color-chart-2-rgb: 237 161 0;
+  --color-chart-3: #1BAF7A;
+  --color-chart-3-rgb: 27 175 122;
+  --color-chart-4: #6250D6;
+  --color-chart-4-rgb: 98 80 214;
+  --color-chart-5: #D55181;
+  --color-chart-5-rgb: 213 81 129;
+  --color-chart-6: #0E8FA3;
+  --color-chart-6-rgb: 14 143 163;
+  --color-chart-other: #B8BDC3;
+  --color-chart-other-rgb: 184 189 195;
 
   /* Space (Figma A47 / Space). */
   --space-4: 4px;
@@ -138,6 +152,15 @@
   --stage-success: 149.6 57.3% 54.1%;  /* #47CD89 · status/success-on-stage */
   --warning: 21.8 91.5% 37.1%;  /* #B54708 · status/warning */
   --stage-warning: 38.9 98.2% 56.3%;  /* #FDB022 · status/warning-on-stage */
+
+  /* chart */
+  --chart-1: 212.8 67.7% 50.2%;  /* #2A78D6 · chart/1 */
+  --chart-2: 40.8 100% 46.5%;  /* #EDA100 · chart/2 */
+  --chart-3: 158.5 73.3% 39.6%;  /* #1BAF7A · chart/3 */
+  --chart-4: 248.1 62% 57.6%;  /* #6250D6 · chart/4 */
+  --chart-5: 338.2 61.1% 57.6%;  /* #D55181 · chart/5 */
+  --chart-6: 188.1 84.2% 34.7%;  /* #0E8FA3 · chart/6 */
+  --chart-other: 212.7 8.4% 74.3%;  /* #B8BDC3 · chart/other */
 
   /* port */
   --port-text: 197.6 24.3% 72.5%;  /* #A8C0CA · port/text */

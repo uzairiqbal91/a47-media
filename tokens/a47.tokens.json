@@ -27,7 +27,14 @@
       "success": { "$value": "#067647", "$description": "D7 success on light surfaces." },
       "success-light": { "$value": "#47CD89", "$description": "D7 success on the charcoal stage." },
       "warning": { "$value": "#B54708", "$description": "D7 warning on light surfaces." },
-      "warning-light": { "$value": "#FDB022", "$description": "D7 warning on the charcoal stage." }
+      "warning-light": { "$value": "#FDB022", "$description": "D7 warning on the charcoal stage." },
+      "chart-1": { "$value": "#2A78D6", "$description": "Chart category, blue (Fish, 28 Oct). Charts only, never UI or status." },
+      "chart-2": { "$value": "#EDA100", "$description": "Chart category, gold (Fish, 28 Oct). Charts only, never UI or status." },
+      "chart-3": { "$value": "#1BAF7A", "$description": "Chart category, aqua (Fish, 28 Oct). Charts only, never UI or status." },
+      "chart-4": { "$value": "#6250D6", "$description": "Chart category, violet (Fish, 28 Oct). Charts only, never UI or status." },
+      "chart-5": { "$value": "#D55181", "$description": "Chart category, magenta (Fish, 28 Oct). Charts only, never UI or status." },
+      "chart-6": { "$value": "#0E8FA3", "$description": "Chart category, teal (Fish, 28 Oct). Charts only, never UI or status." },
+      "chart-other": { "$value": "#B8BDC3", "$description": "Chart category, grey for Other (Fish, 28 Oct). Charts only, never UI or status." }
     },
     "space": {
       "$type": "dimension",
@@ -127,6 +134,17 @@
       "success-on-stage": { "$value": "{base.color.success-light}", "$extensions": { "a47": { "css": "--stage-success", "figma": "status/success-on-stage" } } },
       "warning": { "$value": "{base.color.warning}", "$extensions": { "a47": { "css": "--warning", "figma": "status/warning" } } },
       "warning-on-stage": { "$value": "{base.color.warning-light}", "$extensions": { "a47": { "css": "--stage-warning", "figma": "status/warning-on-stage" } } }
+    },
+    "chart": {
+      "$type": "color",
+      "$description": "Categorical chart colours, in fixed order. Validated 28 Oct: adjacent colour-blind separation ΔE >= 8.8. Gold and aqua sit below 3:1 on white, so a chart using them always shows a legend or labels.",
+      "1": { "$value": "{base.color.chart-1}", "$extensions": { "a47": { "css": "--chart-1", "figma": "chart/1" } } },
+      "2": { "$value": "{base.color.chart-2}", "$extensions": { "a47": { "css": "--chart-2", "figma": "chart/2" } } },
+      "3": { "$value": "{base.color.chart-3}", "$extensions": { "a47": { "css": "--chart-3", "figma": "chart/3" } } },
+      "4": { "$value": "{base.color.chart-4}", "$extensions": { "a47": { "css": "--chart-4", "figma": "chart/4" } } },
+      "5": { "$value": "{base.color.chart-5}", "$extensions": { "a47": { "css": "--chart-5", "figma": "chart/5" } } },
+      "6": { "$value": "{base.color.chart-6}", "$extensions": { "a47": { "css": "--chart-6", "figma": "chart/6" } } },
+      "other": { "$value": "{base.color.chart-other}", "$extensions": { "a47": { "css": "--chart-other", "figma": "chart/other" } } }
     },
     "port": {
       "$type": "color",

@@ -61,8 +61,8 @@ export default function ForgotPasswordPage() {
     return (
       <AuthLayout tagline="Check your inbox.">
         <div className="flex flex-col items-center text-center">
-          <div className="mb-6 flex h-16 w-16 items-center justify-center rounded-full bg-emerald-50">
-            <Mail className="h-8 w-8 text-emerald-500" />
+          <div className="mb-6 flex h-16 w-16 items-center justify-center rounded-full bg-success/[0.08]">
+            <Mail className="h-8 w-8 text-success" />
           </div>
           <h1 className={ui.title}>
             Check your email

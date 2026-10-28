@@ -53,7 +53,7 @@ describe('Settings · Creator New Direction', () => {
       ? { plan: 'free', subscribedPlan: null, planState: 'none', currentPeriodEnd: null, cancelAtPeriodEnd: false, hasCustomer: false, isStaff: false, canBuyExtraUsage: false, extraCents: 0, nextExpiry: null, autoReload: { enabled: false, monthlyCapCents: 10000, spentThisMonthCents: 0, disabledReason: null } }
       : { error: 'nope' }), { status: url === '/api/billing' ? 200 : 500 }))
     vi.stubGlobal('fetch', fetchMock)
-    render(<BillingTab appearance="new-direction" />)
+    render(<BillingTab />)
     const plans = await screen.findByRole('list', { name: 'Plans' })
     for (const label of ['Creator', 'Editor', 'Producer', 'Publisher']) expect(within(plans).getByText(label)).toBeInTheDocument()
 

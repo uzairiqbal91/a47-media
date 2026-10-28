@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { createClient } from '@/lib/supabase/client'
 import type { Notification } from '@/types/database'
 import { NotificationIcon, notificationHref } from './notification-presentation'
+import { PlainButton } from '@/components/ui/plain-button'
 
 type NotificationBellProps = {
   userId: string
@@ -220,7 +221,7 @@ export function NotificationBell({ userId }: NotificationBellProps) {
   return (
     <div className="relative" ref={dropdownRef}>
       {/* Bell Button */}
-      <button
+      <PlainButton
         onClick={() => setIsOpen(!isOpen)}
         className="relative p-2 rounded-lg hover:bg-muted transition-colors"
       >
@@ -234,7 +235,7 @@ export function NotificationBell({ userId }: NotificationBellProps) {
             {unreadCount > 9 ? '9+' : unreadCount}
           </span>
         )}
-      </button>
+      </PlainButton>
 
       {/* Dropdown */}
       {isOpen && (
@@ -242,13 +243,13 @@ export function NotificationBell({ userId }: NotificationBellProps) {
           <div className="px-4 py-3 bg-muted/50 border-b border flex items-center justify-between">
             <h3 className="font-semibold text-foreground">Notifications</h3>
             {unreadCount > 0 && (
-              <button
+              <PlainButton
                 onClick={handleMarkAllRead}
                 disabled={isLoading}
                 className="text-xs text-primary hover:underline disabled:opacity-50"
               >
                 Mark all read
-              </button>
+              </PlainButton>
             )}
           </div>
 
@@ -266,7 +267,7 @@ export function NotificationBell({ userId }: NotificationBellProps) {
                 <div
                   key={notification.id}
                   className={`px-4 py-3 border-b border-border/50 last:border-b-0 hover:bg-muted/50 transition-colors ${
-                    !notification.is_read ? 'bg-blue-50/50' : ''
+                    !notification.is_read ? 'bg-muted' : ''
                   }`}
                 >
                   <div className="flex gap-3">
@@ -298,7 +299,7 @@ export function NotificationBell({ userId }: NotificationBellProps) {
                         </p>
                       </NotificationBody>
                     </div>
-                    <button
+                    <PlainButton
                       onClick={() => handleToggleRead(notification.id, notification.is_read)}
                       className="flex-shrink-0 mt-1 p-1 rounded-full hover:bg-muted transition-colors group/btn"
                       title={notification.is_read ? 'Mark as unread' : 'Mark as read'}
@@ -308,7 +309,7 @@ export function NotificationBell({ userId }: NotificationBellProps) {
                       ) : (
                         <div className="w-3 h-3 rounded-full bg-primary group-hover/btn:bg-primary/70 transition-colors" />
                       )}
-                    </button>
+                    </PlainButton>
                   </div>
                 </div>
               ))

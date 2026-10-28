@@ -11,10 +11,12 @@ import {
 } from '@/components/ui/dialog'
 import {
   GuideMotionControls,
+  GUIDE_FOCUS,
   HowItWorksDemo,
   useGuideAnimation,
 } from './HowItWorksDemo'
 import styles from './HowItWorks.module.css'
+import { PlainButton } from '@/components/ui/plain-button'
 
 const linkClass =
   'text-primary underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:text-stage-accent dark:focus-visible:ring-stage-accent'
@@ -140,7 +142,7 @@ export function HowItWorksGuide({
     >
       <DialogContent
         kind="form"
-        className={`${styles.root} ${styles.dialog} max-h-[calc(100dvh-2rem)] w-[calc(100%-1.5rem)] gap-0 rounded-card p-0 dark:border-stage-border dark:bg-stage dark:text-stage-foreground sm:max-w-[680px]`}
+        className={`theme-creator ${styles.root} ${styles.dialog} max-h-[calc(100dvh-2rem)] w-[calc(100%-1.5rem)] gap-0 rounded-card p-0 dark:border-stage-border dark:bg-stage dark:text-stage-foreground sm:max-w-[680px]`}
         data-playing={playing && !reduced}
         onCloseAutoFocus={onCloseAutoFocus}
       >
@@ -152,16 +154,16 @@ export function HowItWorksGuide({
         <div className="guide-content">
           <nav className="step-progress" aria-label="Guide steps">
             {steps.map(({ title }, index) => (
-              <button
+              <PlainButton
                 type="button"
                 key={title}
                 aria-label={`Step ${index + 1}: ${title}`}
                 aria-current={index === step ? 'step' : undefined}
-                className={index <= step ? 'reached' : ''}
+                className={`${index <= step ? 'reached' : ''} ${GUIDE_FOCUS}`}
                 onClick={() => chooseStep(index)}
               >
                 <span />
-              </button>
+              </PlainButton>
             ))}
           </nav>
           <div className="guide-copy" aria-live="polite" aria-atomic="true">
@@ -183,23 +185,23 @@ export function HowItWorksGuide({
             />
             <div className="step-actions">
               {step > 0 && (
-                <button
+                <PlainButton
                   type="button"
-                  className="back-button"
+                  className={`back-button ${GUIDE_FOCUS}`}
                   onClick={() => chooseStep(step - 1)}
                 >
                   <ChevronLeft size={15} />
                   Back
-                </button>
+                </PlainButton>
               )}
-              <button
+              <PlainButton
                 type="button"
-                className="primary-button"
+                className={`primary-button ${GUIDE_FOCUS}`}
                 onClick={() => (step < 3 ? chooseStep(step + 1) : dismiss())}
               >
                 {step < 3 ? 'Next' : 'Start creating'}
                 <ArrowRight size={16} />
-              </button>
+              </PlainButton>
             </div>
           </div>
         </div>

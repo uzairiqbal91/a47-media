@@ -1,102 +1,59 @@
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { render, screen } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-
-const { push, replace } = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }))
-
-vi.mock('next/navigation', () => ({
-  useRouter: () => ({ push, replace }),
-}))
-
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CreatorOnboarding } from '../CreatorOnboarding'
+import { consumeCreationPrefill } from '@/lib/dashboard/creation-prefill'
+
+const replace = vi.fn()
+vi.mock('next/navigation', () => ({ useRouter: () => ({ replace, push: vi.fn() }) }))
 
 beforeEach(() => {
-  vi.clearAllMocks()
+  replace.mockReset()
   sessionStorage.clear()
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true }))
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 })))
 })
+afterEach(() => { vi.unstubAllGlobals() })
 
 describe('CreatorOnboarding', () => {
-  it('opens default Audio mode with the scene brief', async () => {
+  it('picks a mode from the choice cards, then hands the prompt to that studio', async () => {
+    const user = userEvent.setup()
+    render(<CreatorOnboarding />)
+
+    expect(screen.getByRole('heading', { level: 1, name: 'Welcome to A47' })).toBeInTheDocument()
+    expect(screen.getByText('Free usage every week')).toBeInTheDocument()
+    expect(screen.getByText('1 of 2')).toBeInTheDocument()
+    const continueButton = screen.getByRole('button', { name: 'Continue' })
+    expect(continueButton).toBeDisabled()
+
+    const group = screen.getByRole('radiogroup', { name: /What do you want to make first/ })
+    expect(group).toBeInTheDocument()
+    await user.click(screen.getByRole('radio', { name: /Image/ }))
+    expect(screen.getByRole('radio', { name: /Image/ })).toHaveAttribute('aria-checked', 'true')
+    await user.click(continueButton)
+
+    await user.type(screen.getByLabelText('Describe your image'), 'Aurora serum on travertine')
+    await user.click(screen.getByRole('button', { name: 'Continue to Image Studio' }))
+
+    await waitFor(() => expect(replace).toHaveBeenCalledWith('/dashboard/ai-images'))
+    expect(fetch).toHaveBeenCalledWith('/api/onboarding/complete', expect.objectContaining({ method: 'POST', body: JSON.stringify({ mode: 'image' }) }))
+    expect(consumeCreationPrefill('image')).toMatchObject({ mode: 'image', prompt: 'Aurora serum on travertine' })
+  })
+
+  it('hands an Audio idea to the sound scene brief when sound scenes are on', async () => {
     const user = userEvent.setup()
     render(<CreatorOnboarding soundSceneEnabled />)
-    await user.click(screen.getByRole('button', { name: 'Audio' }))
+    await user.click(screen.getByRole('radio', { name: /Audio/ }))
     await user.click(screen.getByRole('button', { name: 'Continue' }))
-    await user.type(screen.getByRole('textbox', { name: 'Describe your sound scene' }), 'Rain over the city')
-    await user.click(screen.getByRole('button', { name: 'Start creating' }))
-    expect(replace).toHaveBeenCalledWith('/dashboard/ai-audio')
-    expect(JSON.parse(sessionStorage.getItem('a47.creator-creation-prefill')!)).toMatchObject({ draft: { mode: 'sound-scene', prompt: 'Rain over the city' } })
+    await user.type(screen.getByLabelText('Describe your sound scene'), 'Rain over the city')
+    await user.click(screen.getByRole('button', { name: 'Continue to Audio Studio' }))
+    await waitFor(() => expect(replace).toHaveBeenCalledWith('/dashboard/ai-audio'))
+    expect(consumeCreationPrefill('sound-scene')).toMatchObject({ mode: 'sound-scene', prompt: 'Rain over the city' })
   })
-  it('uses responsive visual mode cards without changing their button semantics', () => {
+
+  it('skips to Home without a preferred mode', async () => {
     render(<CreatorOnboarding />)
-
-    const modeButtons = ['Image', 'Video', 'Audio'].map((name) =>
-      screen.getByRole('button', { name }),
-    )
-    expect(modeButtons[0].parentElement).toHaveClass('md:grid-cols-3')
-    expect(modeButtons.every((button) => button.querySelector('img'))).toBe(true)
-    expect(modeButtons[0]).toHaveClass('md:flex-col')
-  })
-
-  it('uses the canonical credit icon rather than a text glyph', () => {
-    const { container } = render(<CreatorOnboarding />)
-
-    const credits = screen.getByText('Free usage every week')
-    expect(credits.querySelector('svg')).not.toBeNull()
-    expect(container.textContent).not.toContain('ϟ')
-  })
-
-  it('moves from mode selection to image draft fields', async () => {
-    const user = userEvent.setup()
-    render(<CreatorOnboarding />)
-
-    expect(screen.getByText('Step 1 of 2')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Image' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Video' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Audio' })).toBeInTheDocument()
-    expect(screen.queryByRole('navigation')).not.toBeInTheDocument()
-
-    await user.click(screen.getByRole('button', { name: 'Image' }))
-    await user.click(screen.getByRole('button', { name: 'Continue' }))
-
-    expect(screen.getByText('Step 2 of 2')).toBeInTheDocument()
-    expect(screen.getByRole('textbox', { name: 'Describe your image' })).toBeInTheDocument()
-    expect(screen.queryByRole('textbox', { name: 'Reference image URL (optional)' })).not.toBeInTheDocument()
-    expect(screen.getByText('Free usage every week')).toBeInTheDocument()
-  })
-
-  it('skips without a preferred mode and returns to Home', async () => {
-    const user = userEvent.setup()
-    render(<CreatorOnboarding />)
-
-    await user.click(screen.getByRole('button', { name: 'Skip for now' }))
-
-    expect(fetch).toHaveBeenCalledWith('/api/onboarding/complete', expect.objectContaining({
-      method: 'POST',
-      body: JSON.stringify({ mode: null }),
-    }))
-    expect(replace).toHaveBeenCalledWith('/dashboard')
-  })
-
-  it('stores an image draft, completes onboarding, and opens the image studio', async () => {
-    const user = userEvent.setup()
-    render(<CreatorOnboarding />)
-
-    await user.click(screen.getByRole('button', { name: 'Image' }))
-    await user.click(screen.getByRole('button', { name: 'Continue' }))
-    await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), 'A jungle gateway')
-    await user.click(screen.getByRole('button', { name: 'Start creating' }))
-
-    expect(fetch).toHaveBeenCalledWith('/api/onboarding/complete', expect.objectContaining({
-      method: 'POST',
-      body: JSON.stringify({ mode: 'image' }),
-    }))
-    expect(JSON.parse(sessionStorage.getItem('a47.creator-creation-prefill')!)).toMatchObject({
-      draft: {
-        mode: 'image',
-        prompt: 'A jungle gateway',
-      },
-    })
-    expect(replace).toHaveBeenCalledWith('/dashboard/ai-images')
+    await userEvent.click(screen.getByRole('button', { name: 'Skip for now' }))
+    await waitFor(() => expect(replace).toHaveBeenCalledWith('/dashboard'))
+    expect(fetch).toHaveBeenCalledWith('/api/onboarding/complete', expect.objectContaining({ method: 'POST', body: JSON.stringify({ mode: null }) }))
   })
 })
