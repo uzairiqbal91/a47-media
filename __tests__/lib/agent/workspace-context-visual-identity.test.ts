@@ -32,6 +32,7 @@ function makeClient(workspace: Record<string, unknown>): SupabaseClient {
       b.or = chain
       b.order = chain
       b.is = chain
+      b.in = chain
       // terminal for content_outputs / video_voices reads
       b.limit = () => Promise.resolve({ data: [], error: null })
       b.single = () =>

@@ -26,6 +26,9 @@ interface PrefRow {
   created_by: string | null
   created_at: string
   removed_at: string | null
+  review_status: string | null
+  decided_at: string | null
+  decided_by: string | null
 }
 
 const MISSING = { code: '42703', message: 'column removed_at does not exist' }
@@ -43,15 +46,25 @@ class PrefQuery implements PromiseLike<{ data: unknown; error: { code?: string; 
   constructor(
     private readonly rows: PrefRow[],
     private readonly missingRemovedAt: boolean,
+    private readonly missingReview = false,
   ) {}
 
   private rejectRemoved(column: string) {
     if (this.missingRemovedAt && column === 'removed_at') this.failed = MISSING
   }
 
+  private rejectReview(column: string) {
+    if (this.missingReview && (column === 'review_status' || column === 'decided_at' || column === 'decided_by')) {
+      this.failed = { code: '42703', message: `column ${column} does not exist` }
+    }
+  }
+
   select(columns: string) {
     this.columns = columns
     if (this.missingRemovedAt && columns.includes('removed_at')) this.failed = MISSING
+    if (this.missingReview && /review_status|decided_at|decided_by/.test(columns)) {
+      this.failed = { code: '42703', message: 'column review_status does not exist' }
+    }
     return this
   }
 
@@ -72,6 +85,12 @@ class PrefQuery implements PromiseLike<{ data: unknown; error: { code?: string; 
     return this
   }
 
+  in(column: keyof PrefRow, values: readonly string[]) {
+    this.rejectReview(column)
+    this.filters.push((row) => values.includes(String(row[column] ?? '')))
+    return this
+  }
+
   order() {
     return this
   }
@@ -86,6 +105,14 @@ class PrefQuery implements PromiseLike<{ data: unknown; error: { code?: string; 
     this.patch = patch
     if (this.missingRemovedAt && Object.prototype.hasOwnProperty.call(patch, 'removed_at')) {
       this.failed = MISSING
+    }
+    if (
+      this.missingReview &&
+      (Object.prototype.hasOwnProperty.call(patch, 'review_status') ||
+        Object.prototype.hasOwnProperty.call(patch, 'decided_at') ||
+        Object.prototype.hasOwnProperty.call(patch, 'decided_by'))
+    ) {
+      this.failed = { code: '42703', message: 'column review_status does not exist' }
     }
     return this
   }
@@ -154,6 +181,9 @@ class PrefQuery implements PromiseLike<{ data: unknown; error: { code?: string; 
         created_by: (this.insertRow.created_by as string | null) ?? null,
         created_at: new Date().toISOString(),
         removed_at: null,
+        review_status: 'pending',
+        decided_at: null,
+        decided_by: null,
       }
       this.rows.push(created)
       return Promise.resolve({ data: [this.project(created)], error: null })
@@ -167,10 +197,10 @@ class PrefQuery implements PromiseLike<{ data: unknown; error: { code?: string; 
   }
 }
 
-function client(rows: PrefRow[], missingRemovedAt = false): SupabaseClient {
+function client(rows: PrefRow[], missingRemovedAt = false, missingReview = false): SupabaseClient {
   return {
     from() {
-      return new PrefQuery(rows, missingRemovedAt)
+      return new PrefQuery(rows, missingRemovedAt, missingReview)
     },
   } as unknown as SupabaseClient
 }
@@ -186,6 +216,9 @@ function row(overrides: Partial<PrefRow> = {}): PrefRow {
     created_by: ACTOR,
     created_at: '2026-10-01T00:00:00.000Z',
     removed_at: null,
+    review_status: 'kept',
+    decided_at: null,
+    decided_by: null,
     ...overrides,
   }
 }
@@ -275,6 +308,7 @@ describe('desk habit removal', () => {
     })
     expect(outcome).toBe('recorded')
     expect(habit.removed_at).toBeNull()
+    expect(habit.review_status).toBe('pending')
     expect(habit.conversation_id).toBe('chat-9')
     const loaded = await loadChatPreferences(client([habit]), MINE)
     expect(loaded.map((item) => item.id)).toEqual(['habit-1'])
@@ -291,6 +325,48 @@ describe('desk habit removal', () => {
     })
     expect(outcome).toBe('recorded')
     expect(habit.removed_at).toBeNull()
+  })
+
+  it('keeps pending and kept habits in the prompt and leaves a review-removed habit out', async () => {
+    const rows = [
+      row({ id: 'waiting', review_status: 'pending', rule_text: 'Wait for a decision.', signature: 'wait' }),
+      row({ id: 'saved', review_status: 'kept', rule_text: 'Already kept.', signature: 'saved' }),
+      row({ id: 'rejected', review_status: 'removed', removed_at: null, rule_text: 'Do not use this.', signature: 'rejected' }),
+    ]
+    const loaded = await loadChatPreferences(client(rows), MINE)
+    expect(loaded.map((item) => item.id).sort()).toEqual(['saved', 'waiting'])
+  })
+
+  it('records remove as removed, and undo of a pending habit returns it to pending', async () => {
+    const habit = row({ review_status: 'pending' })
+    const removed = await removeChatPreference(client([habit]), {
+      workspaceId: MINE,
+      preferenceId: habit.id,
+      actorUserId: ACTOR,
+    })
+    expect(removed).toEqual({ ok: true })
+    expect(habit.review_status).toBe('removed')
+    expect(habit.decided_by).toBe(ACTOR)
+    expect(habit.removed_at).not.toBeNull()
+
+    const restored = await restoreChatPreference(client([habit]), {
+      workspaceId: MINE,
+      preferenceId: habit.id,
+      reviewStatus: 'pending',
+    })
+    expect(restored).toEqual({ ok: true })
+    expect(habit.removed_at).toBeNull()
+    expect(habit.review_status).toBe('pending')
+    expect(habit.decided_at).toBeNull()
+    expect(habit.decided_by).toBeNull()
+  })
+
+  it('still loads the prompt when review_status is not on the table yet', async () => {
+    const habit = row({ rule_text: 'Keep replies short.', signature: 'replies_short' })
+    const loaded = await loadChatPreferences(client([habit], false, true), MINE)
+    expect(loaded.map((item) => item.rule_text)).toEqual(['Keep replies short.'])
+    const listed = await listLearnedHabits(client([habit], false, true), MINE)
+    expect(listed.map((item) => item.review_status)).toEqual(['kept'])
   })
 
   it('still loads habits when removed_at is not on the table yet, and refuses to hard-delete', async () => {

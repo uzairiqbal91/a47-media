@@ -28,6 +28,7 @@ function makeClient(workspace: Record<string, unknown>): SupabaseClient {
       b.or = chain
       b.order = chain
       b.is = chain
+      b.in = chain
       b.limit = () => Promise.resolve({ data: [], error: null })
       b.single = () => Promise.resolve({ data: table === 'client_workspaces' ? workspace : null, error: null })
       b.maybeSingle = () => Promise.resolve({ data: table === 'client_workspaces' ? workspace : null, error: null })

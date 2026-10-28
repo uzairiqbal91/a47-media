@@ -109,7 +109,9 @@ export function ChatPreferencesPanel({ workspaceId }: { workspaceId: string }) {
         Every 10 messages, and at most once every 6 hours, a quiet pass may add a line.
         Once a day each live desk gets its own dream job, which reads only the chats
         that changed, looking for high-quality production habits (format, platform,
-        length, language). Nothing is auto-deleted. Only you can remove a line. Custom
+        length, language). Nothing is auto-deleted. New lines wait under Review until you
+        keep or remove them. After 24 hours with no answer, they stay. Only you can
+        remove a line. Custom
         Instructions above stays the note you type yourself.
       </p>
       {isStaffViewer && (

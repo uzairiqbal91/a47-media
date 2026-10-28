@@ -1,7 +1,8 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { generateEmbeddings } from '@/lib/ai/embeddings'
-import { preferenceSchemaGap } from './store'
+import { readPreferenceRunDiff, type RunDiffDrop, type RunDiffHabit, type RunDiffMerge } from './review'
+import { applyUnansweredHabitReview, preferenceSchemaGap } from './store'
 import type { ChatPreferenceSource } from './types'
 
 /**
@@ -32,7 +33,6 @@ export const SEMANTIC_MIN_SIZE_RATIO = 0.8
 /** Embedding calls stay on the lines that can still make the prompt, plus anything this run just wrote. */
 export const SEMANTIC_COMPARE_CAP = 32
 
-const EXAMPLE_CAP = 20
 const PAGE = 1000
 
 const STOP_WORDS = new Set([
@@ -116,6 +116,11 @@ export interface PreferenceLearningRunRecord {
   added_count: number
   merged_count: number
   dropped_count: number
+  added: RunDiffHabit[]
+  merged: RunDiffMerge[]
+  dropped: RunDiffDrop[]
+  review_prompt_answered_at: string | null
+  review_prompt_dismissed_at: string | null
 }
 
 interface HabitGroup {
@@ -605,15 +610,24 @@ async function applyConsolidation(
 
   const removedAt = new Date().toISOString()
   const removeBatchSize = DESK_HABIT_CONSOLIDATION.removeBatchSize
+  let reviewColumn = true
   for (let index = 0; index < removeIds.length; index += removeBatchSize) {
     const chunk = removeIds.slice(index, index + removeBatchSize)
-    const write = await client
-      .from('workspace_chat_preferences')
-      .update({ removed_at: removedAt })
-      .in('id', chunk)
-      .eq('client_workspace_id', workspaceId)
-      .is('removed_at', null)
-    if (write.error) throw write.error
+    const write = (withReview: boolean) =>
+      client
+        .from('workspace_chat_preferences')
+        .update(withReview
+          ? { removed_at: removedAt, review_status: 'removed', decided_at: removedAt, decided_by: null }
+          : { removed_at: removedAt })
+        .in('id', chunk)
+        .eq('client_workspace_id', workspaceId)
+        .is('removed_at', null)
+    let result = await write(reviewColumn)
+    if (result.error && preferenceSchemaGap(result.error, 'review_status')) {
+      reviewColumn = false
+      result = await write(false)
+    }
+    if (result.error) throw result.error
   }
 }
 
@@ -628,9 +642,9 @@ async function recordLearningRun(
   const write = await client.from('workspace_chat_preference_runs').insert({
     client_workspace_id: workspaceId,
     kind,
-    added: plan.added.slice(0, EXAMPLE_CAP),
-    merged: plan.merged.slice(0, EXAMPLE_CAP),
-    dropped: plan.dropped.slice(0, EXAMPLE_CAP),
+    added: plan.added,
+    merged: plan.merged,
+    dropped: plan.dropped,
     added_count: plan.added.length,
     merged_count: plan.merged.length,
     dropped_count: plan.dropped.length,
@@ -677,6 +691,14 @@ export async function consolidateDeskHabits(
     runRecorded: false,
   }
   if (params.dryRun) return report
+  try {
+    await applyUnansweredHabitReview(client, params.workspaceId)
+  } catch (err) {
+    console.error(
+      '[chat-preferences] unanswered review default:',
+      err instanceof Error ? err.message : err,
+    )
+  }
   await applyConsolidation(client, params.workspaceId, loaded.habits, plan, loaded.reinforced)
   report.applied = true
   report.runRecorded = await recordLearningRun(client, params.workspaceId, params.kind, plan)
@@ -707,30 +729,114 @@ function countField(value: unknown, fallback: unknown): number {
   return Array.isArray(fallback) ? fallback.length : 0
 }
 
+const RUN_COLUMNS =
+  'id, kind, added, merged, dropped, added_count, merged_count, dropped_count, created_at, review_prompt_answered_at, review_prompt_dismissed_at'
+const RUN_COLUMNS_WITHOUT_PROMPT =
+  'id, kind, added, merged, dropped, added_count, merged_count, dropped_count, created_at'
+
 export async function loadLatestPreferenceLearningRun(
   client: SupabaseClient,
   workspaceId: string,
+  options?: { addedOnly?: boolean },
 ): Promise<PreferenceLearningRunRecord | null> {
-  const read = await client
-    .from('workspace_chat_preference_runs')
-    .select('id, kind, added, merged, dropped, added_count, merged_count, dropped_count, created_at')
-    .eq('client_workspace_id', workspaceId)
-    .order('created_at', { ascending: false })
-    .limit(1)
-    .maybeSingle()
+  const readRun = async (columns: string) => {
+    let query = client
+      .from('workspace_chat_preference_runs')
+      .select(columns)
+      .eq('client_workspace_id', workspaceId)
+    if (options?.addedOnly) query = query.gt('added_count', 0)
+    return await query.order('created_at', { ascending: false }).limit(1).maybeSingle()
+  }
+
+  let read = await readRun(RUN_COLUMNS)
+  if (
+    read.error &&
+    (preferenceSchemaGap(read.error, 'review_prompt_answered_at') ||
+      preferenceSchemaGap(read.error, 'review_prompt_dismissed_at'))
+  ) {
+    read = await readRun(RUN_COLUMNS_WITHOUT_PROMPT)
+  }
   if (read.error) {
     if (preferenceSchemaGap(read.error, 'workspace_chat_preference_runs')) return null
     throw read.error
   }
-  if (!read.data?.id) return null
-  const kind = parseKind(read.data.kind)
+  // The column list is chosen at runtime (the prompt timestamps are optional until
+  // the migration), so the client types the row as a parser error instead of a record.
+  const row = runRow(read.data)
+  if (!row?.id) return null
+  const kind = parseKind(row.kind)
   if (!kind) return null
+  const diff = readPreferenceRunDiff(row)
   return {
-    id: String(read.data.id),
+    id: row.id,
     kind,
-    created_at: String(read.data.created_at ?? ''),
-    added_count: countField(read.data.added_count, read.data.added),
-    merged_count: countField(read.data.merged_count, read.data.merged),
-    dropped_count: countField(read.data.dropped_count, read.data.dropped),
+    created_at: typeof row.created_at === 'string' ? row.created_at : '',
+    added_count: countField(row.added_count, row.added),
+    merged_count: countField(row.merged_count, row.merged),
+    dropped_count: countField(row.dropped_count, row.dropped),
+    added: diff.added,
+    merged: diff.merged,
+    dropped: diff.dropped,
+    review_prompt_answered_at:
+      typeof row.review_prompt_answered_at === 'string' ? row.review_prompt_answered_at : null,
+    review_prompt_dismissed_at:
+      typeof row.review_prompt_dismissed_at === 'string' ? row.review_prompt_dismissed_at : null,
   }
+}
+
+function runRow(value: unknown): {
+  id: string
+  kind: unknown
+  added: unknown
+  merged: unknown
+  dropped: unknown
+  added_count: unknown
+  merged_count: unknown
+  dropped_count: unknown
+  created_at: unknown
+  review_prompt_answered_at: unknown
+  review_prompt_dismissed_at: unknown
+} | null {
+  if (!value || typeof value !== 'object') return null
+  const row = value as { id?: unknown }
+  if (typeof row.id !== 'string' || !row.id) return null
+  return row as {
+    id: string
+    kind: unknown
+    added: unknown
+    merged: unknown
+    dropped: unknown
+    added_count: unknown
+    merged_count: unknown
+    dropped_count: unknown
+    created_at: unknown
+    review_prompt_answered_at: unknown
+    review_prompt_dismissed_at: unknown
+  }
+}
+
+export async function markHabitReviewPrompt(
+  client: SupabaseClient,
+  params: { workspaceId: string; runId: string; action: 'answer' | 'dismiss' },
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const now = new Date().toISOString()
+  const patch = params.action === 'answer'
+    ? { review_prompt_answered_at: now }
+    : { review_prompt_dismissed_at: now }
+  const write = await client
+    .from('workspace_chat_preference_runs')
+    .update(patch)
+    .eq('id', params.runId)
+    .eq('client_workspace_id', params.workspaceId)
+    .select('id')
+    .maybeSingle()
+  if (write.error && preferenceSchemaGap(write.error, 'review_prompt')) {
+    return {
+      ok: false,
+      error: 'Desk habit review needs supabase/migrations/20261028_01_chat_preference_review.sql',
+    }
+  }
+  if (write.error) return { ok: false, error: write.error.message }
+  if (!write.data) return { ok: false, error: 'Learning run not found' }
+  return { ok: true }
 }

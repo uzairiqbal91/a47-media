@@ -3,9 +3,12 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { BookOpen } from 'lucide-react'
+import { toast } from 'sonner'
 
+import { readPreferenceRunDiff, type RunDiffDrop, type RunDiffHabit, type RunDiffMerge } from '@/lib/chat-preferences/review'
 import { useWorkspace } from './WorkspaceProvider'
 import { LearnedHabitList, type LearnedHabitRow } from './LearnedHabitList'
+import { HabitReview, type HabitReviewCard } from './HabitReview'
 import { useHabitRemoval } from './habit-removal'
 
 interface PanelAnchor {
@@ -18,6 +21,9 @@ interface LastRunSummary {
   added: number
   merged: number
   dropped: number
+  addedHabits: RunDiffHabit[]
+  mergedHabits: RunDiffMerge[]
+  droppedHabits: RunDiffDrop[]
 }
 
 function countOf(value: unknown): number {
@@ -25,11 +31,25 @@ function countOf(value: unknown): number {
   return Array.isArray(value) ? value.length : 0
 }
 
+function summaryCount(count: unknown, list: unknown): number {
+  if (typeof count === 'number' && Number.isFinite(count)) return count
+  return countOf(list)
+}
+
 function readLastRun(data: unknown): LastRunSummary | null {
   if (!data || typeof data !== 'object') return null
   const run = (data as { last_run?: unknown }).last_run
   if (!run || typeof run !== 'object') return null
-  const record = run as { kind?: unknown; added?: unknown; merged?: unknown; dropped?: unknown }
+  const record = run as {
+    kind?: unknown
+    added?: unknown
+    merged?: unknown
+    dropped?: unknown
+    added_count?: unknown
+    merged_count?: unknown
+    dropped_count?: unknown
+  }
+  const diff = readPreferenceRunDiff(record)
   switch (record.kind) {
     case 'explicit':
     case 'passive':
@@ -37,13 +57,31 @@ function readLastRun(data: unknown): LastRunSummary | null {
     case 'scan':
       return {
         kind: record.kind,
-        added: countOf(record.added),
-        merged: countOf(record.merged),
-        dropped: countOf(record.dropped),
+        added: summaryCount(record.added_count, record.added),
+        merged: summaryCount(record.merged_count, record.merged),
+        dropped: summaryCount(record.dropped_count, record.dropped),
+        addedHabits: diff.added,
+        mergedHabits: diff.merged,
+        droppedHabits: diff.dropped,
       }
     default:
       return null
   }
+}
+
+function readReviewCard(data: unknown): HabitReviewCard | null {
+  if (!data || typeof data !== 'object') return null
+  const card = (data as { review_card?: unknown }).review_card
+  if (!card || typeof card !== 'object') return null
+  const record = card as { run_id?: unknown; habits?: unknown }
+  if (typeof record.run_id !== 'string' || !Array.isArray(record.habits)) return null
+  const habits = record.habits.filter((item): item is LearnedHabitRow => {
+    if (!item || typeof item !== 'object') return false
+    const habit = item as LearnedHabitRow
+    return typeof habit.id === 'string' && typeof habit.rule_text === 'string'
+  })
+  if (habits.length === 0) return null
+  return { run_id: record.run_id, habits }
 }
 
 function lastRunLabel(kind: string): string {
@@ -66,6 +104,8 @@ export function DeskLearnedHabitsButton() {
   const [open, setOpen] = useState(false)
   const [habits, setHabits] = useState<LearnedHabitRow[] | null>(null)
   const [lastRun, setLastRun] = useState<LastRunSummary | null>(null)
+  const [reviewCard, setReviewCard] = useState<HabitReviewCard | null>(null)
+  const [reviewing, setReviewing] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [anchor, setAnchor] = useState<PanelAnchor | null>(null)
@@ -85,14 +125,17 @@ export function DeskLearnedHabitsButton() {
       if (!res.ok) {
         setHabits([])
         setLastRun(null)
+        setReviewCard(null)
         setError(typeof data.error === 'string' ? data.error : 'Could not load habits')
         return
       }
       setHabits(Array.isArray(data.preferences) ? data.preferences : [])
       setLastRun(readLastRun(data))
+      setReviewCard(readReviewCard(data))
     } catch {
       setHabits([])
       setLastRun(null)
+      setReviewCard(null)
       setError('Could not load habits')
     } finally {
       setLoading(false)
@@ -143,10 +186,84 @@ export function DeskLearnedHabitsButton() {
   }, [open])
 
   const pendingIds = new Set(removal.pending.map((item) => item.id))
+  const visibleCard = reviewCard
+    ? { ...reviewCard, habits: reviewCard.habits.filter((habit) => !pendingIds.has(habit.id)) }
+    : null
+  const cardIds = new Set((visibleCard?.habits ?? []).map((habit) => habit.id))
+  const pendingReview = (habits ?? []).filter(
+    (habit) => habit.review_status === 'pending' && !pendingIds.has(habit.id) && !cardIds.has(habit.id),
+  )
   const visibleCount = habits === null
     ? null
     : habits.filter((habit) => !pendingIds.has(habit.id)).length
   const label = visibleCount === null ? 'Learned' : `Learned (${visibleCount})`
+
+  const postReview = async (body: Record<string, unknown>) => {
+    try {
+      const res = await fetch(`/api/clients/${workspace.id}/chat-preferences/review`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        toast.error(typeof data.error === 'string' ? data.error : 'Could not save the review')
+        return false
+      }
+      return true
+    } catch {
+      toast.error('Could not save the review')
+      return false
+    }
+  }
+
+  const markKept = (ids: Set<string>) => {
+    setHabits((current) => current?.map((habit) => (
+      ids.has(habit.id) ? { ...habit, review_status: 'kept' as const } : habit
+    )) ?? current)
+    setReviewCard((current) => {
+      if (!current) return current
+      const next = current.habits.filter((habit) => !ids.has(habit.id))
+      return next.length > 0 ? { ...current, habits: next } : null
+    })
+  }
+
+  const keepHabit = (id: string) => {
+    void postReview({ action: 'keep', ids: [id] }).then((ok) => {
+      if (ok) markKept(new Set([id]))
+    })
+  }
+
+  const keepAllPending = () => {
+    const ids = new Set(pendingReview.map((habit) => habit.id))
+    void postReview({ action: 'keep_all' }).then((ok) => {
+      if (ok) markKept(ids)
+    })
+  }
+
+  const answerCard = (runId: string) => {
+    const ids = new Set((reviewCard?.habits ?? []).filter((habit) => habit.review_status === 'pending').map((habit) => habit.id))
+    void postReview({ action: 'answer', run_id: runId }).then((ok) => {
+      if (!ok) return
+      markKept(ids)
+      setReviewCard(null)
+    })
+  }
+
+  const dismissCard = (runId: string) => {
+    void postReview({ action: 'dismiss', run_id: runId }).then((ok) => {
+      if (ok) setReviewCard(null)
+    })
+  }
+
+  const dropHabit = (id: string) => {
+    setHabits((current) => current?.filter((habit) => habit.id !== id) ?? current)
+    setReviewCard((current) => {
+      if (!current) return current
+      const next = current.habits.filter((habit) => habit.id !== id)
+      return next.length > 0 ? { ...current, habits: next } : null
+    })
+  }
 
   return (
     <div className="relative flex-shrink-0" ref={rootRef}>
@@ -181,18 +298,38 @@ export function DeskLearnedHabitsButton() {
                   Lines in the prompt are the ones the agent sees next (up to 8, you told it first, 1,200 characters).
                 </p>
                 {lastRun ? (
-                  <p className="mt-2 font-sans text-xs text-muted-foreground">
-                    {lastRunLabel(lastRun.kind)}: {lastRun.added} added, {lastRun.merged} merged, {lastRun.dropped} dropped.
-                  </p>
+                  <div className="mt-2 space-y-2">
+                    <p className="font-sans text-xs text-muted-foreground">
+                      {lastRunLabel(lastRun.kind)}: {lastRun.added} added, {lastRun.merged} merged, {lastRun.dropped} dropped.
+                    </p>
+                    <RunDiffGroup title="Added" lines={lastRun.addedHabits.map((habit) => habit.rule_text)} />
+                    <RunDiffGroup
+                      title="Merged"
+                      lines={lastRun.mergedHabits.map((merge) => `${merge.kept.rule_text} (dropped ${merge.dropped.rule_text})`)}
+                    />
+                    <RunDiffGroup title="Dropped" lines={lastRun.droppedHabits.map((habit) => habit.rule_text)} />
+                  </div>
                 ) : null}
               </div>
+              <HabitReview
+                pending={pendingReview}
+                card={visibleCard}
+                canEdit={!isExternalUser}
+                reviewing={reviewing}
+                onToggle={() => setReviewing((current) => !current)}
+                onKeep={keepHabit}
+                onKeepAll={keepAllPending}
+                onRemove={(habit) => removal.schedule(habit)}
+                onAnswerCard={answerCard}
+                onDismissCard={dismissCard}
+              />
               <LearnedHabitList
                 workspaceId={workspace.id}
-                habits={habits ?? []}
+                habits={(habits ?? []).filter((habit) => !cardIds.has(habit.id))}
                 loading={loading}
                 error={error}
                 canRemove={!isExternalUser}
-                onRemoved={(id) => setHabits((current) => current?.filter((habit) => habit.id !== id) ?? current)}
+                onRemoved={dropHabit}
                 onOpenSource={(conversationId) => {
                   requestChatOpen({
                     conversationId,
@@ -209,5 +346,19 @@ export function DeskLearnedHabitsButton() {
           )
         : null}
     </div>
+  )
+}
+
+function RunDiffGroup({ title, lines }: { title: string; lines: string[] }) {
+  if (lines.length === 0) return null
+  return (
+    <section className="space-y-1">
+      <h3 className="font-sans text-xs font-medium uppercase tracking-wide text-muted-foreground">{title}</h3>
+      <ul className="space-y-1">
+        {lines.map((line, index) => (
+          <li key={`${title}-${index}`} className="font-sans text-xs text-foreground">{line}</li>
+        ))}
+      </ul>
+    </section>
   )
 }

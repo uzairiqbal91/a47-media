@@ -28,6 +28,7 @@ interface PendingRemoval {
   id: string
   workspaceId: string
   ruleText: string
+  reviewStatus: 'pending' | 'kept'
   timer: ReturnType<typeof setTimeout> | null
   undoRequested: boolean
   sending: boolean
@@ -73,7 +74,13 @@ async function commitHabitRemoval(item: PendingRemoval) {
     const res = await fetch(url, { method: 'DELETE' })
     const data = await res.json().catch(() => ({}))
     if (item.undoRequested) {
-      if (res.ok) await fetch(url, { method: 'PATCH' })
+      if (res.ok) {
+        await fetch(url, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ review_status: item.reviewStatus }),
+        })
+      }
       pending.delete(item.id)
       emit()
       return
@@ -96,12 +103,16 @@ async function commitHabitRemoval(item: PendingRemoval) {
   }
 }
 
-export function scheduleHabitRemoval(workspaceId: string, habit: { id: string; rule_text: string }) {
+export function scheduleHabitRemoval(
+  workspaceId: string,
+  habit: { id: string; rule_text: string; review_status?: string | null },
+) {
   if (pending.has(habit.id)) return
   const item: PendingRemoval = {
     id: habit.id,
     workspaceId,
     ruleText: habit.rule_text,
+    reviewStatus: habit.review_status === 'pending' ? 'pending' : 'kept',
     timer: null,
     undoRequested: false,
     sending: false,
@@ -148,7 +159,7 @@ export function useHabitRemoval(workspaceId: string, onRemoved?: (id: string) =>
     }
   }, [workspaceId])
 
-  const schedule = useCallback((habit: { id: string; rule_text: string }) => {
+  const schedule = useCallback((habit: { id: string; rule_text: string; review_status?: string | null }) => {
     scheduleHabitRemoval(workspaceId, habit)
   }, [workspaceId])
 

@@ -125,6 +125,59 @@ describe('DeskLearnedHabitsButton', () => {
     expect(screen.getByRole('button', { name: 'What this desk has learned' })).toHaveTextContent('Learned (0)')
   })
 
+  it('lists pending habits for review and names the last run', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const method = init?.method ?? 'GET'
+      if (method === 'POST') return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      return new Response(JSON.stringify({
+        preferences: [{ ...HABIT, review_status: 'pending' }],
+        last_run: {
+          kind: 'dream',
+          created_at: '2026-10-26T05:00:00.000Z',
+          added_count: 1,
+          merged_count: 1,
+          dropped_count: 1,
+          added: [{ id: 'a', rule_text: 'Use a carousel.' }],
+          merged: [{
+            kept: { id: 'k', rule_text: 'Open with the fact.' },
+            dropped: { id: 'd', rule_text: 'Open with the fact' },
+          }],
+          dropped: [{ id: 'x', rule_text: 'One-off aside.' }],
+        },
+        review_card: {
+          run_id: '55555555-5555-4555-8555-555555555555',
+          habits: [{ ...HABIT, id: 'card-habit', rule_text: 'Keep captions short.', review_status: 'kept' }],
+        },
+      }), { status: 200 })
+    }))
+    render(<DeskLearnedHabitsButton />)
+    fireEvent.click(await screen.findByRole('button', { name: 'What this desk has learned' }))
+    expect(await screen.findByRole('heading', { name: 'Added' })).toBeInTheDocument()
+    expect(screen.getByText('Use a carousel.')).toBeInTheDocument()
+    expect(screen.getByText('Open with the fact. (dropped Open with the fact)')).toBeInTheDocument()
+    expect(screen.getByText('One-off aside.')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Check what was learned' })).toBeInTheDocument()
+    expect(screen.getByText('Keep captions short.')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Check what was learned' })).toBeNull())
+
+    fireEvent.click(screen.getByRole('button', { name: 'Review (1)' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Keep' }))
+    await waitFor(() => {
+      const posts = vi.mocked(fetch).mock.calls.filter((call) => (call[1] as RequestInit | undefined)?.method === 'POST')
+      expect(JSON.parse(String((posts[0]?.[1] as RequestInit).body))).toEqual({
+        action: 'dismiss',
+        run_id: '55555555-5555-4555-8555-555555555555',
+      })
+      expect(JSON.parse(String((posts[1]?.[1] as RequestInit).body))).toEqual({
+        action: 'keep',
+        ids: [HABIT.id],
+      })
+    })
+    expect(screen.queryByRole('button', { name: 'Keep' })).toBeNull()
+  })
+
   it('paints a different badge for each way a habit was learned', () => {
     render(
       <LearnedHabitList
