@@ -165,7 +165,7 @@ export function StyleSetWizard({
       async restore(variation, version) {
         const next = await provider.restoreVariation(roundId, variation.letter, version)
         setRound(next)
-        toast.success(`V${version} is in use. Pick saves V${version}.`)
+        toast.success(`V${version} is in use. Select Style saves V${version}.`)
         return next
       },
       readVersion: (variation, version) => provider.readVariationVersion(roundId, variation.letter, version),

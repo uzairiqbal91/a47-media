@@ -132,7 +132,7 @@ export function CustomiseStep({
               className="inline-flex h-11 items-center rounded-md bg-primary px-5 font-sans text-sm font-semibold text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
               data-testid="customise-pick"
             >
-              Pick {chosen.name}
+              Select Style
             </button>
           </div>
           {refining && refine ? (

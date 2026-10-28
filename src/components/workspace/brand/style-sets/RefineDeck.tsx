@@ -91,7 +91,7 @@ function fromWire(notes: StyleRefineNote[], slides: number): DraftNote[] {
  * leaves a note on the background. A slide without parts (the engine doesn't send them yet) takes a
  * click anywhere and the bubble asks which part. The notes list sits on the right with "Make V2".
  * A new version opens in Compare: drag across the slide to see before and after. Versions are a list
- * with "Use V1"; Pick saves the version in use. Refusals and failures are the engine's own lines.
+ * with "Use V1"; Select Style saves the version in use. Refusals and failures are the engine's own lines.
  *
  * Drafts live in the parent, keyed by set and version, so switching sets keeps the notes.
  */
@@ -300,7 +300,7 @@ export function RefineDeck({
 
   let hint = ''
   if (comparing) hint = 'Drag across the slide to compare. Switch to Add notes to change more.'
-  else if (status === 'ready' && viewN !== current) hint = `This is V${viewN}. V${current} is in use, so Pick saves V${current} until you use V${viewN}. Notes left here make the next version from V${viewN}.`
+  else if (status === 'ready' && viewN !== current) hint = `This is V${viewN}. V${current} is in use, so Select Style saves V${current} until you use V${viewN}. Notes left here make the next version from V${viewN}.`
   else if (canPin && draft.length === 0) hint = parts.length > 0 ? 'Hover the slide to see its parts. Click one to leave a note; click anywhere else for the background.' : 'Click the slide where something should change.'
 
   let why: string
