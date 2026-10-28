@@ -12,6 +12,9 @@ import { styleGenerationWorkflow } from '@/workflows/style-generation'
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
 
+// ENG-1760 — starting from a post that is not saved yet reads it first (up to about a minute).
+export const maxDuration = 300
+
 type Params = { params: Promise<{ workspaceId: string }> }
 
 /** The newest round still running, for the Styles tile. */
@@ -38,7 +41,7 @@ export async function POST(request: NextRequest, { params }: Params) {
   }
   try {
     if (body.data.mode === 'use_as_is') {
-      const saved = await saveExampleAsIs(auth.client, auth.workspaceId, body.data.source)
+      const saved = await saveExampleAsIs(auth.client, auth.workspaceId, body.data.source, auth.actorUserId)
       return NextResponse.json({ mode: 'use_as_is', ...saved }, { status: saved.created ? 201 : 200 })
     }
     const opened = await openStyleRound(auth.client, {

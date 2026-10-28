@@ -112,6 +112,10 @@ vi.mock('@/lib/brand/reference-sets', async (orig) => {
   return { ...actual, createReferenceSet, setReferenceSetItemRole, selectReferenceSetAsStyle }
 })
 
+// ENG-1760 — a post that is not saved yet is read and saved (mocked: no Apify call here).
+const { savePostLinkAsSet } = vi.hoisted(() => ({ savePostLinkAsSet: vi.fn() }))
+vi.mock('@/lib/brand/instagram-post-set', async (orig) => ({ ...(await orig<typeof import('@/lib/brand/instagram-post-set')>()), savePostLinkAsSet }))
+
 vi.mock('@/lib/brand/style-generations', async (orig) => {
   const actual = await orig<typeof import('@/lib/brand/style-generations')>()
   return { ...actual, updateStyleVariation }
@@ -544,21 +548,62 @@ describe('Phase 1 review fixes (ENG-1569)', () => {
     expect(insertStyleGeneration).toHaveBeenCalled()
   })
 
-  it('refuses to start from an Instagram link that is not saved as a set, before any round exists', async () => {
-    quoteStyleRound.mockResolvedValue(quote)
-    const query = {
-      select: () => query,
-      eq: () => query,
-      in: () => query,
-      limit: () => query,
-      maybeSingle: async () => ({ data: null, error: null }),
+  describe('a pasted Instagram link that is not saved yet (ENG-1760)', () => {
+    const unsaved = () => {
+      const query: Record<string, unknown> = {
+        select: () => query,
+        eq: () => query,
+        in: () => query,
+        limit: () => query,
+        maybeSingle: async () => ({ data: { brand_kit_id: 'kit-1' }, error: null }),
+      }
+      // The post lookup finds nothing; the brand kit lookup finds the kit.
+      return { from: (table: string) => (table === 'brand_kit_reference_sets' ? { ...query, maybeSingle: async () => ({ data: null, error: null }) } : query) }
     }
-    await expect(openStyleRound({ from: () => query } as never, {
+    const start = (link: string) => openStyleRound(unsaved() as never, {
       workspaceId: WS,
       actorUserId: ACTOR,
-      body: { kind: 'image_carousel', mode: 'make_it_mine', source: { instagramPostUrl: 'https://www.instagram.com/p/DcabLGrk8F0/?igsh=abc' } },
-    })).rejects.toMatchObject({ status: 404, message: expect.stringMatching(/Save that Instagram post/) })
-    expect(insertStyleGeneration).not.toHaveBeenCalled()
+      body: { kind: 'image_carousel', mode: 'make_it_mine', source: { instagramPostUrl: link } },
+    })
+    beforeEach(() => {
+      savePostLinkAsSet.mockReset()
+      quoteStyleRound.mockResolvedValue(quote)
+    })
+
+    it('reads and saves the post as a set, then starts the round from it (not the brand\'s chosen style)', async () => {
+      savePostLinkAsSet.mockResolvedValue({ ok: true, set: { id: 'set-new', items: [] }, itemCount: 7, videoCoverCount: 0, runStatus: 'completed' })
+      await start('https://www.instagram.com/p/DbC7ch4DAmp/?img_index=1')
+      expect(savePostLinkAsSet).toHaveBeenCalledWith(expect.anything(), { brandKitId: 'kit-1', workspaceId: WS, actorUserId: ACTOR, postUrl: 'https://www.instagram.com/p/DbC7ch4DAmp/' })
+      expect(insertStyleGeneration.mock.calls.at(-1)![1]).toMatchObject({ inputs: { source: { referenceSetId: 'set-new' } } })
+      expect(selectReferenceSetAsStyle).not.toHaveBeenCalled()
+    })
+
+    it('says why in words when the post cannot be read, and opens no round', async () => {
+      savePostLinkAsSet.mockResolvedValue({ ok: false, failureReason: 'private_or_unavailable', error: 'That post could not be read — it may be private or unavailable.', httpStatus: 502 })
+      await expect(start('https://www.instagram.com/p/DcabLGrk8F0/')).rejects.toMatchObject({ status: 502, message: expect.stringMatching(/private or unavailable/) })
+      expect(insertStyleGeneration).not.toHaveBeenCalled()
+    })
+
+    it('refuses a reel link before any read', async () => {
+      await expect(start('https://www.instagram.com/reel/C1234abcd/')).rejects.toMatchObject({ status: 400, message: expect.stringMatching(/Reels can't be a style/) })
+      expect(savePostLinkAsSet).not.toHaveBeenCalled()
+    })
+
+    it('reads nothing for a post already saved', async () => {
+      const saved: Record<string, unknown> = { select: () => saved, eq: () => saved, in: () => saved, limit: () => saved, order: () => saved, maybeSingle: async () => ({ data: { id: REF }, error: null }) }
+      await openStyleRound({ from: () => saved } as never, {
+        workspaceId: WS,
+        actorUserId: ACTOR,
+        body: { kind: 'image_carousel', mode: 'make_it_mine', source: { instagramPostUrl: 'instagram.com/p/DbC7ch4DAmp/' } },
+      }).catch(() => undefined)
+      expect(savePostLinkAsSet).not.toHaveBeenCalled()
+    })
+
+    it('reads nothing when the round is not allowed this week', async () => {
+      quoteStyleRound.mockResolvedValue({ ...quote, blocked: { message: 'This brand has made 3 rounds this week.' } })
+      await expect(start('https://www.instagram.com/p/DcabLGrk8F0/')).rejects.toMatchObject({ status: 429 })
+      expect(savePostLinkAsSet).not.toHaveBeenCalled()
+    })
   })
 
   it('matches a pasted link to the stored form, query or reel path and all', () => {

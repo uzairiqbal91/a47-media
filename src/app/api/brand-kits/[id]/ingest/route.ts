@@ -11,11 +11,10 @@ import {
   visualIdentityFromWebsite,
 } from '@/lib/ingest/visual-identity-from-website'
 import { publicBaseUrl } from '@/lib/net/public-base-url'
-import { mirrorAll, mirrorRunUpdate, type MirrorInput } from '@/lib/ingest/mirror-images'
-import { canonicalInstagramPostUrl, isInstagramReelUrl, resolveSocialPostMedia } from '@/lib/ingest/social-post-media'
+import { canonicalInstagramPostUrl, isInstagramReelUrl } from '@/lib/ingest/social-post-media'
+import { importInstagramPostAsSet } from '@/lib/brand/instagram-post-set'
 import {
   findReferenceSetByPostUrl,
-  materialiseCarouselSet,
   ReferenceSetError,
   selectReferenceSetAsStyle,
   type ReferenceSet,
@@ -27,17 +26,17 @@ import {
  * Start brand-kit ingestion from Instagram/YouTube or website.
  */
 
-export const maxDuration = 60
+// The single-post read alone may wait 75 s (ENG-787); a function stopped mid-read strands its run.
+export const maxDuration = 300
 
 const bodySchema = z.object({
   sourceType: z.enum(['instagram', 'instagram_post', 'youtube', 'website']),
   sourceRef: z.string().trim().min(1).max(500),
 })
 
-/** ENG-787 — what the Look screen says when a reel link is pasted as a style. Refused for free. */
-export const REEL_REFUSAL = "Reels can't be a style. Paste a photo or carousel post."
-/** A `/p/` link that turns out to be a single video, found out after the (bounded, ≤ $0.05) read. */
-export const VIDEO_POST_REFUSAL = 'That post is a video, not a photo or carousel — it can\'t be a style.'
+import { REEL_REFUSAL, VIDEO_POST_REFUSAL } from '@/lib/brand/instagram-post-set'
+
+export { REEL_REFUSAL, VIDEO_POST_REFUSAL }
 
 interface RouteOutcome {
   alreadyRunning?: boolean
@@ -407,106 +406,33 @@ async function completeWebsiteIngest(
 }
 
 /**
- * ENG-787 — one Instagram post, read synchronously with the chat's bounded single-post reader
- * (`apify/instagram-scraper`, one result, 75 s wait, ≤ $0.05), mirrored under this run so every
- * slide gets a `brand_kit_asset_sources` row with its position, made into a set, and selected as
- * the style. A video slide inside a carousel is kept as its cover frame (Andre's decision 03); a
- * post that is itself a video is refused after the read (the row is the only way to know).
- *
- * Text density is not scored here: a set member is never switched off by the grader (ENG-788),
- * so the read would only be spend.
+ * ENG-787 — one Instagram post saved as a set (`importInstagramPostAsSet`, shared with style rounds
+ * since ENG-1760), then selected as the brand's style: the Look screen's link means "use this".
  */
 async function completePostLinkIngest(
   service: Awaited<ReturnType<typeof createServiceClient>>,
   input: { brandKitId: string; workspaceId: string; actorUserId: string; ingestRunId: string; postUrl: string },
 ): Promise<RouteOutcome> {
-  const fail = async (failureReason: string, error: string, httpStatus: number): Promise<RouteOutcome> => {
-    await service
-      .from('brand_kit_ingest_runs')
-      .update({ status: 'failed', failure_reason: failureReason, item_count: 0, updated_at: new Date().toISOString() })
-      .eq('id', input.ingestRunId)
-    return { ingestRunId: input.ingestRunId, sourceType: 'instagram_post', status: 'failed', itemCount: 0, error, httpStatus }
+  const imported = await importInstagramPostAsSet(service, input)
+  if (!imported.ok) {
+    return { ingestRunId: input.ingestRunId, sourceType: 'instagram_post', status: 'failed', itemCount: 0, error: imported.error, httpStatus: imported.httpStatus }
   }
   try {
-    const costs: Array<{ cost_usd: number }> = []
-    // The chat's own cost sink writes `workspace_cost_ledger`; the run row records the same number.
-    const sink = {
-      service: {
-        from: (table: string) => ({
-          insert: async (row: { cost_usd?: number }) => {
-            if (typeof row.cost_usd === 'number') costs.push({ cost_usd: row.cost_usd })
-            return service.from(table).insert(row)
-          },
-        }),
-      } as unknown as Awaited<ReturnType<typeof createServiceClient>>,
-      workspaceId: input.workspaceId,
-      actorUserId: input.actorUserId,
-    }
-    const media = await resolveSocialPostMedia(input.postUrl, sink)
-    const costUsd = costs.reduce((total, row) => total + row.cost_usd, 0)
-    if (costs.length > 0) {
-      await service.from('brand_kit_ingest_runs').update({ cost_usd: costUsd }).eq('id', input.ingestRunId)
-    }
-    if (!media) return fail('private_or_unavailable', 'That post could not be read — it may be private or unavailable.', 502)
-    if (media.kind === 'video') return fail('not_a_photo_post', VIDEO_POST_REFUSAL, 400)
-
-    const slides = media.slides
-      .map((slide) => (slide.kind === 'image'
-        ? { url: slide.url, fromVideo: false }
-        : slide.posterUrl ? { url: slide.posterUrl, fromVideo: true } : null))
-      .filter((slide): slide is { url: string; fromVideo: boolean } => slide !== null)
-    if (slides.length === 0) return fail('no_images', 'That post has no picture to use as a style.', 400)
-    const videoCoverCount = slides.filter((slide) => slide.fromVideo).length
-
-    const inputs: MirrorInput[] = slides.map((slide, index) => ({
-      brandKitId: input.brandKitId,
-      clientWorkspaceId: input.workspaceId,
-      ingestRunId: input.ingestRunId,
-      sourceUrl: slide.url,
-      kind: 'image',
-      caption: media.caption ?? null,
-      sourceType: 'instagram_post',
-      sourcePostUrl: input.postUrl,
-      sourcePostKey: input.postUrl,
-      sourceTimestamp: media.postedAt ?? null,
-      slideIndex: index,
-      slideCount: slides.length,
-    }))
-    const mirrored = await mirrorAll(service, inputs)
-    const runUpdate = mirrorRunUpdate(mirrored)
-    await service
-      .from('brand_kit_ingest_runs')
-      .update({ ...runUpdate, item_count: slides.length, updated_at: new Date().toISOString() })
-      .eq('id', input.ingestRunId)
-    if (mirrored.mirrored + mirrored.reused === 0) {
-      return fail('mirror_failed', 'The post was read but none of its pictures could be saved.', 502)
-    }
-
-    const when = media.postedAt ? new Date(media.postedAt) : new Date()
-    const name = `${media.authorHandle ?? 'Instagram post'} · ${when.getUTCDate()} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][when.getUTCMonth()]}`
-    const made = await materialiseCarouselSet(service, {
-      workspaceId: input.workspaceId,
-      brandKitId: input.brandKitId,
-      ingestRunId: input.ingestRunId,
-      postKey: input.postUrl,
-      name,
-      origin: 'instagram_post',
-    })
-    const selected = await selectReferenceSetAsStyle(service, input.workspaceId, made.set.id)
+    const selected = await selectReferenceSetAsStyle(service, input.workspaceId, imported.set.id)
     return {
       ingestRunId: input.ingestRunId,
       sourceType: 'instagram_post',
-      status: runUpdate.status,
-      itemCount: slides.length,
+      status: imported.runStatus,
+      itemCount: imported.itemCount,
       set: selected.set,
       reused: false,
-      videoCoverCount,
+      videoCoverCount: imported.videoCoverCount,
       missingRoles: selected.selection.missingRoles,
       httpStatus: 200,
     }
   } catch (error) {
     console.error('[brand-kit/ingest] post link read failed:', error)
-    return fail('post_read_failed', error instanceof Error ? error.message : 'The post could not be read.', 502)
+    return { ingestRunId: input.ingestRunId, sourceType: 'instagram_post', status: 'failed', itemCount: 0, error: error instanceof Error ? error.message : 'The post could not be read.', httpStatus: 502 }
   }
 }
 

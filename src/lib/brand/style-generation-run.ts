@@ -106,7 +106,8 @@ import { DEFAULT_BRAND_COLORS, type BrandColors } from '@/types/brand-kit'
 export class StyleRoundRefusal extends Error {
   constructor(
     message: string,
-    readonly status: 400 | 403 | 404 | 409 | 429,
+    /** 502: an outside read (an Instagram post, ENG-1760) failed; nothing was charged. */
+    readonly status: 400 | 403 | 404 | 409 | 429 | 502,
     /** Extra fields for the JSON body, e.g. the running round a 409 points at. */
     readonly detail: Record<string, string> = {},
   ) {
