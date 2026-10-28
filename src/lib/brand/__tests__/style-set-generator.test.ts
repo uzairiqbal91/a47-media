@@ -58,3 +58,16 @@ describe('round and set states the screens read', () => {
     expect(slideLogoWarning({ checks: { words: 'pass', unplanned: [], logoArea: 'pass' } })).toBeNull()
   })
 })
+
+describe('refine limits copied from the engine contract (ENG-1562)', () => {
+  it('match the contract, so the screen and the server never disagree', async () => {
+    const contract = await import('../style-generation-contract')
+    const screen = await import('../style-set-generator')
+    expect([...screen.STYLE_NOTE_ZONES]).toEqual([...contract.STYLE_NOTE_ZONES])
+    expect(screen.STYLE_REFINES_PER_SET).toBe(contract.STYLE_REFINES_PER_SET)
+    const notes = Array.from({ length: screen.STYLE_NOTES_PER_VERSION }, () => ({ slide: 1, zone: 'body' as const, text: 'x'.repeat(screen.STYLE_NOTE_MAX_CHARS) }))
+    expect(contract.refineStyleVariationBodySchema.safeParse({ fromVersion: 1, notes }).success).toBe(true)
+    expect(contract.refineStyleVariationBodySchema.safeParse({ fromVersion: 1, notes: [...notes, notes[0]] }).success).toBe(false)
+    expect(contract.refineStyleVariationBodySchema.safeParse({ fromVersion: 1, notes: [{ ...notes[0], text: 'x'.repeat(screen.STYLE_NOTE_MAX_CHARS + 1) }] }).success).toBe(false)
+  })
+})

@@ -56,7 +56,7 @@ describe('R11 — every remaining viewer closes through a control with an access
         onPrefill={vi.fn()}
       />
     )
-    expect(screen.getByRole('button', { name: 'Close video viewer' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Close video preview' })).toBeInTheDocument()
   })
 
   it('the image viewer', () => {
@@ -73,7 +73,7 @@ describe('R11 — every remaining viewer closes through a control with an access
         onEditReady={vi.fn().mockResolvedValue(undefined)}
       />
     )
-    expect(screen.getByRole('button', { name: 'Close image viewer' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Close image preview' })).toBeInTheDocument()
   })
 
   it('hides split into layers on the image preview and keeps edit image', () => {
@@ -88,14 +88,7 @@ describe('R11 — every remaining viewer closes through a control with an access
       onUpdate: vi.fn().mockResolvedValue(undefined),
       onEditReady: vi.fn().mockResolvedValue(undefined),
     }
-    const { unmount } = render(<ImageLightbox {...props} />)
-    expect(screen.getByRole('button', { name: 'Edit image' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Split into layers' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Hide layers' })).not.toBeInTheDocument()
-    expect(screen.queryByTestId('layer-decomposition-panel')).not.toBeInTheDocument()
-    unmount()
-
-    render(<ImageLightbox {...props} appearance="new-direction" />)
+    render(<ImageLightbox {...props} />)
     expect(screen.getByRole('button', { name: 'Edit image' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Split into layers' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Hide layers' })).not.toBeInTheDocument()
@@ -137,8 +130,7 @@ describe('R11 — every remaining viewer closes through a control with an access
       />
     )
 
-    expect(await screen.findByText('Edited result ready')).toBeInTheDocument()
-    fireEvent.click(screen.getAllByRole('button', { name: 'View edited result' })[0])
+    fireEvent.click((await screen.findAllByRole('button', { name: 'View edited result' }))[0])
 
     expect(await screen.findByRole('dialog', { name: 'Edit image with Seedream 5.0 Pro' })).toBeInTheDocument()
     expect(screen.getByText('Original · unchanged')).toBeInTheDocument()

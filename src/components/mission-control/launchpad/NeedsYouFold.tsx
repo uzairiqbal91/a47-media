@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { ChevronRight } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { ExceptionRow } from '@/components/mission-control/ExceptionQueue'
+import { QueueBatchBar, SelectAllCheckbox, useQueueBatch } from '@/components/mission-control/queue-batch'
 import type { NeedsYouModel } from '@/lib/mission-control/launchpad'
 
 /**
@@ -19,6 +20,15 @@ import type { NeedsYouModel } from '@/lib/mission-control/launchpad'
  */
 export function NeedsYouFold({ needsYou }: { needsYou: NeedsYouModel }) {
   const [expanded, setExpanded] = useState<string | null>(null)
+  const batch = useQueueBatch(
+    needsYou.groups.flatMap((group) =>
+      group.items.map((item) => ({
+        id: item.id,
+        label: `${item.workspaceName}: ${item.title}`,
+      })),
+    ),
+  )
+  const anyOpen = needsYou.groups.some((group) => group.items.some((item) => batch.isOpen(item.id)))
 
   if (needsYou.groups.length === 0) {
     return (
@@ -44,8 +54,29 @@ export function NeedsYouFold({ needsYou }: { needsYou: NeedsYouModel }) {
         </p>
       )}
 
+      <QueueBatchBar batch={batch} />
+
+      {anyOpen && (
+        <div className="flex items-center gap-3 border-t border-border px-5 py-2">
+          <SelectAllCheckbox
+            checked={batch.allSelected}
+            indeterminate={batch.someSelected}
+            onChange={batch.selectAll}
+          />
+          <span className="text-xs text-muted-foreground">Select all</span>
+        </div>
+      )}
+
+      {!anyOpen ? (
+        <p className="px-5 py-4 text-sm text-muted-foreground">
+          No approvals pending, no content waiting on review, no failed runs. Every client is
+          moving on its own.
+        </p>
+      ) : (
       <ul className="border-t border-border">
         {needsYou.groups.map((group) => {
+          const items = group.items.filter((item) => batch.isOpen(item.id))
+          if (items.length === 0) return null
           const open = expanded === group.workspaceId
           return (
             <li key={group.workspaceId} className="border-b border-border last:border-b-0">
@@ -78,14 +109,21 @@ export function NeedsYouFold({ needsYou }: { needsYou: NeedsYouModel }) {
                   </span>
                 </span>
                 <span className="shrink-0 text-sm tabular-nums text-muted-foreground">
-                  {group.count}
+                  {items.length}
                 </span>
               </button>
 
               {open && (
                 <ul className="border-t border-border bg-muted/20">
-                  {group.items.map((item) => (
-                    <ExceptionRow key={item.id} exception={item} showClientName={false} />
+                  {items.map((item) => (
+                    <ExceptionRow
+                      key={item.id}
+                      exception={item}
+                      showClientName={false}
+                      selected={batch.selected.has(item.id)}
+                      onSelectedChange={(on) => batch.toggle(item.id, on)}
+                      failureReason={batch.reasonFor(item.id)}
+                    />
                   ))}
                 </ul>
               )}
@@ -93,6 +131,7 @@ export function NeedsYouFold({ needsYou }: { needsYou: NeedsYouModel }) {
           )
         })}
       </ul>
+      )}
     </div>
   )
 }

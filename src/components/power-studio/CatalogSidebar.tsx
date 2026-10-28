@@ -1,9 +1,10 @@
 'use client'
 
+import { PlainButton } from '@/components/ui/plain-button'
 import { useId, useState } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { ProviderMark } from '@/components/shared/ProviderMark'
-import * as TooltipPrimitive from '@radix-ui/react-tooltip'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import {
   CATALOG_CATEGORY_LABEL,
@@ -35,13 +36,13 @@ function CatalogCard({ entry }: { entry: CatalogEntry }) {
       <div className="flex items-center gap-2.5">
         {entry.provider ? <ProviderMark provider={entry.provider} className="h-7 w-7 shrink-0" /> : null}
         <div className="min-w-0 flex-1">
-          <p className="text-[15px] font-semibold leading-snug text-foreground">{entry.title}</p>
+          <p className="type-title-md text-foreground">{entry.title}</p>
           <p className="text-xs text-muted-foreground">{entry.provider ?? 'Tool'}</p>
         </div>
       </div>
       {entry.card ? <p className="text-sm leading-relaxed text-foreground">{entry.card.sentence}</p> : null}
       {sets.length > 0 ? (
-        <dl className="grid grid-cols-[6.5em_minmax(0,1fr)] items-baseline gap-x-3 gap-y-2 text-[13px]">
+        <dl className="grid grid-cols-[6.5em_minmax(0,1fr)] items-baseline gap-x-3 gap-y-2 type-label-sm">
           {sets.map(set => (
             <div key={set.label} className="contents">
               <dt className="text-muted-foreground">{set.label}</dt>
@@ -67,7 +68,7 @@ function CatalogCard({ entry }: { entry: CatalogEntry }) {
         </dl>
       ) : null}
       {hasChoice ? (
-        <p className="-mt-1.5 text-[11px] text-muted-foreground">Filled: what the block starts on. Change it on the block.</p>
+        <p className="-mt-1.5 type-micro text-muted-foreground">Filled: what the block starts on. Change it on the block.</p>
       ) : null}
       {entry.card?.limits ? (
         <p className="border-t border-border pt-2.5 text-xs leading-relaxed text-muted-foreground">{entry.card.limits}</p>
@@ -87,9 +88,9 @@ function ModelButton({
   onAdd: (entry: CatalogEntry) => void
 }) {
   return (
-    <TooltipPrimitive.Root>
-      <TooltipPrimitive.Trigger asChild>
-        <button
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <PlainButton
           type="button"
           className={cn(
             'flex w-full items-center text-left',
@@ -101,7 +102,7 @@ function ModelButton({
         >
           {!nested && entry.provider ? <ProviderMark provider={entry.provider} className="h-6 w-6 shrink-0" /> : null}
           <span className="min-w-0 flex-1">
-            <span className={cn('block truncate font-medium text-foreground', nested ? 'text-[13px]' : 'text-sm')}>
+            <span className={cn('block truncate font-medium text-foreground', nested ? 'type-label-sm' : 'text-sm')}>
               {entry.title}
             </span>
             {nested ? (
@@ -110,19 +111,19 @@ function ModelButton({
               <span className="mt-0.5 block truncate text-xs text-muted-foreground">{entry.provider ?? entry.subtitle}</span>
             ) : null}
           </span>
-        </button>
-      </TooltipPrimitive.Trigger>
-      {/* No portal: the card stays inside the panel's theme (A47 or Live), so its colours match the list. */}
-      <TooltipPrimitive.Content
+        </PlainButton>
+      </TooltipTrigger>
+      {/* ui/tooltip portals to <body>, so the card carries the panel's theme classes itself. */}
+      <TooltipContent
         side="right"
         align="start"
         sideOffset={36}
         collisionPadding={12}
-        className="z-50 w-[340px] max-w-[calc(100vw-32px)] rounded-card border border-border bg-background p-4 text-foreground shadow-lg animate-in fade-in-0 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 motion-reduce:animate-none"
+        className="theme-creator theme-a47 z-50 w-[340px] max-w-[calc(100vw-32px)] overflow-visible rounded-card border border-border bg-background p-4 text-foreground shadow-lg animate-in fade-in-0 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 motion-reduce:animate-none"
       >
         <CatalogCard entry={entry} />
-      </TooltipPrimitive.Content>
-    </TooltipPrimitive.Root>
+      </TooltipContent>
+    </Tooltip>
   )
 }
 
@@ -173,7 +174,7 @@ export function CatalogSidebar({
     >
       <div className="flex gap-6 border-b border-border px-6 pt-3" role="tablist" aria-label="Catalog categories">
         {(['tools', 'image', 'video'] as CatalogCategory[]).map(item => (
-          <button
+          <PlainButton
             key={item}
             type="button"
             role="tab"
@@ -185,7 +186,7 @@ export function CatalogSidebar({
             onClick={() => onCategoryChange(item)}
           >
             {CATALOG_CATEGORY_LABEL[item]}
-          </button>
+          </PlainButton>
         ))}
       </div>
       <div className="grid gap-3 px-6 pt-1">
@@ -198,7 +199,7 @@ export function CatalogSidebar({
         />
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-4">
-        <TooltipPrimitive.Provider delayDuration={300} skipDelayDuration={400}>
+        <TooltipProvider delayDuration={300} skipDelayDuration={400}>
           {consistent.length ? (
             <section className="mb-4" aria-label="Keep it consistent">
               <h2 className="text-sm font-semibold text-foreground">Keep it consistent</h2>
@@ -232,7 +233,7 @@ export function CatalogSidebar({
               const provider = group.entries[0]?.provider
               return (
                 <li key={family.id} className="overflow-hidden rounded-card border border-border bg-background" data-family={family.id}>
-                  <button
+                  <PlainButton
                     type="button"
                     aria-expanded={open}
                     aria-controls={listId}
@@ -244,7 +245,7 @@ export function CatalogSidebar({
                       <span className="block text-sm font-medium text-foreground">{family.name}</span>
                       <span className="mt-0.5 block text-xs text-muted-foreground">{family.line}</span>
                     </span>
-                    <span className="shrink-0 rounded-full border border-border px-1.5 text-[11px] font-medium leading-4 text-muted-foreground">
+                    <span className="shrink-0 rounded-full border border-border px-1.5 type-micro text-muted-foreground">
                       {group.entries.length}
                     </span>
                     <ChevronDown
@@ -254,7 +255,7 @@ export function CatalogSidebar({
                         open && 'rotate-180',
                       )}
                     />
-                  </button>
+                  </PlainButton>
                   {/* Closed families keep their models in the DOM (hidden), so search and tests can still reach them. */}
                   <ul id={listId} hidden={!open} className="divide-y divide-border border-t border-border">
                     {group.entries.map(entry => (
@@ -267,7 +268,7 @@ export function CatalogSidebar({
               )
             })}
           </ul>
-        </TooltipPrimitive.Provider>
+        </TooltipProvider>
       </div>
     </aside>
   )

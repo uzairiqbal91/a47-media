@@ -2,6 +2,7 @@
 
 import { GENJUTSU_RESTYLE_STYLES, genjutsuRestyleStylePreviewUrl } from '@/lib/ai/genjutsu-restyle-styles'
 import { cn } from '@/lib/utils'
+import { PlainButton } from '@/components/ui/plain-button'
 
 /** Picture picker for Restyle. The id under each picture is what the job sends. */
 export function GenjutsuStyleGrid({
@@ -17,7 +18,7 @@ export function GenjutsuStyleGrid({
       {GENJUTSU_RESTYLE_STYLES.map(style => {
         const selected = style.id === selectedId
         return (
-          <button
+          <PlainButton
             key={style.id}
             type="button"
             role="option"
@@ -33,8 +34,8 @@ export function GenjutsuStyleGrid({
               alt=""
               className="aspect-video w-full rounded-md object-cover"
             />
-            <span className="mt-1 block px-0.5 text-[11px] leading-tight text-foreground">{style.name}</span>
-          </button>
+            <span className="mt-1 block px-0.5 type-micro text-foreground">{style.name}</span>
+          </PlainButton>
         )
       })}
     </div>

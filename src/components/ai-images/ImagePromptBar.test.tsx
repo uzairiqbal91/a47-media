@@ -38,13 +38,13 @@ describe('ImagePromptBar model limits', () => {
 
     await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), 'An editorial portrait')
 
-    expect(screen.getByRole('button', { name: 'Configure' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: /^Configure/ })).toBeEnabled()
     expect(screen.queryByRole('button', { name: 'Advanced settings' })).not.toBeInTheDocument()
     expect(screen.queryByText('Quantity')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '2' })).not.toBeInTheDocument()
     expect(screen.queryByText(/Generates 1 image per request/)).not.toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'Configure' }))
+    await user.click(screen.getByRole('button', { name: /^Configure/ }))
 
     expect(onGenerate).toHaveBeenCalledWith(expect.objectContaining({ count: 1 }))
   })
@@ -88,7 +88,7 @@ describe('ImagePromptBar model limits', () => {
     const { container } = render(
       <ImagePromptBar {...props} model="seedream" isAuto hasAutoPlan initialPrompt="A configured image" />,
     )
-    const generate = screen.getByRole('button', { name: /^Generate 1 image/ })
+    const generate = screen.getByRole('button', { name: /^Generate/ })
     expect(generate).toBeEnabled()
 
     const input = container.querySelector<HTMLInputElement>('input[type="file"]')
@@ -122,12 +122,7 @@ describe('ImagePromptBar model limits', () => {
     render(<ImagePromptBar {...props} model="gpt-image-2" />)
 
     // ENG-1142: a GPT image holds $0.27 of usage and settles to its exact cost, so it reads "up to".
-    expect(screen.getByRole('button', { name: 'Generate 1 image · up to $0.27' })).toHaveClass(
-      'min-h-12',
-      'text-base',
-      'font-semibold',
-      'shadow-sm',
-    )
+    expect(screen.getByRole('button', { name: 'Generateup to $0.27' })).toHaveClass('h-12', 'w-full', 'bg-primary-dark')
   })
 
   it('does not offer a multi-image batch for GPT Image 2', () => {
@@ -180,13 +175,13 @@ describe('ImagePromptBar model limits', () => {
     )
 
     expect(screen.getByText(/supports up to 10 reference images — remove 1 to continue/)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /^Generate 1 image/ })).toBeDisabled()
+    expect(screen.getByRole('button', { name: /^Generate/ })).toBeDisabled()
   })
 
   it('holds generation until an inspiration reference finishes importing', () => {
     render(<ImagePromptBar {...props} model="seedream" initialPrompt="A reference-led image" isImportingReference />)
 
-    expect(screen.getByRole('button', { name: /^Generate 1 image/ })).toBeDisabled()
+    expect(screen.getByRole('button', { name: /^Generate/ })).toBeDisabled()
   })
 
   it('uses rounded mobile fields, uploads, and quantity controls', () => {
@@ -203,6 +198,17 @@ describe('ImagePromptBar model limits', () => {
     expect(screen.getByRole('button', { name: '2' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '3' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '4' })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Generate 1 image · $0.09' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Generate$0.09' })).toBeEnabled()
+  })
+})
+
+// Moved from __tests__/components/mobile/touch-reachable-controls.test.tsx (ENG-303 U5) when the
+// old-look ImageCard and VideoCard it also covered were deleted (ENG-1716).
+describe('ImagePromptBar touch reach', () => {
+  it('starts nothing at `opacity-0` unless the hiding itself is desktop-only', async () => {
+    const { readFileSync } = await import('node:fs')
+    const { resolve } = await import('node:path')
+    const source = readFileSync(resolve(process.cwd(), 'src/components/ai-images/ImagePromptBar.tsx'), 'utf8')
+    expect(/(?<![\w:-])opacity-0(?![\w.])/.exec(source), 'ImagePromptBar still starts a control at opacity-0 on a phone').toBeNull()
   })
 })

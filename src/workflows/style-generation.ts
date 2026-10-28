@@ -29,7 +29,8 @@ export async function styleGenerationWorkflow(input: StyleGenerationWorkflowInpu
   try {
     const read = await readRoundStep(input)
     if (!read.continue) return { generationId: input.generationId, status: 'failed' as const }
-    // ENG-1550 — a trends round has nothing to approve: it goes straight to painting.
+    // ENG-1550 — a trends round has nothing to approve; ENG-1766 — nor does one started with the
+    // go-ahead (`paintAfterReading`). Both go straight to painting.
     if (!read.skipReading) {
       const hook = createHook<ReadingWake>({ token: styleReadingHookToken(input.generationId) })
       const conflict = await hook.getConflict()

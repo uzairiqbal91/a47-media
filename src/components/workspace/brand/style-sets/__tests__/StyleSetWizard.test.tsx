@@ -74,17 +74,22 @@ function stubProvider(round: StyleRound, over: Partial<StyleSetProvider> = {}): 
     adoptVariation: vi.fn(async () => ({ referenceSetId: 'set' })),
     activeRound: vi.fn(async () => null),
     cancelRound: vi.fn(async () => undefined),
+    listTrends: vi.fn(async () => ({ formats: [], suggested: { formatIds: [], why: {} } })),
+    refineVariation: vi.fn(async () => round),
+    restoreVariation: vi.fn(async () => round),
+    readVariationVersion: vi.fn(async () => round.variations[0]),
     ...over,
   }
 }
 
 describe('StyleSetWizard', () => {
-  it('starts with one question, Carousel or Reel, and Reel goes to Learn a look on Styles', () => {
+  it('starts with one question, Carousel or Reel, and Reel asks for example reel links', () => {
     const { provider } = sampleProvider()
     render(<StyleSetWizard workspaceId={WS} providerKind="sample" initialRoundId={null} currentStyleName="Aurum Story" providerOverride={provider} />)
     expect(screen.getByTestId('style-set-steps')).toHaveTextContent('Customise')
     expect(screen.queryByTestId('start-source')).not.toBeInTheDocument()
-    expect(screen.getByTestId('start-reel')).toHaveAttribute('href', `/w/${WS}/brand?screen=styles#learn-reels`)
+    fireEvent.click(screen.getByTestId('start-reel'))
+    expect(screen.getByTestId('reel-start')).toBeInTheDocument()
     fireEvent.click(screen.getByTestId('start-carousel'))
     expect(screen.getByTestId('start-source')).toBeInTheDocument()
     expect(screen.getByTestId('start-continue')).toBeDisabled()

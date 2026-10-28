@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { seedanceChargeLine, seedanceChargePending, seedanceReadyToast } from '@/lib/ai/seedance-charge-note'
+import { seedanceChargeLine, seedanceChargePending, seedanceEditNote, seedanceReadyToast } from '@/lib/ai/seedance-charge-note'
 
 // ENG-1334: settlement rewrites credit_cost to the final charge; heldUsageCents keeps the hold.
 const settled = {
@@ -62,5 +62,14 @@ describe('the Seedance 2.5 ready toast', () => {
   it('nothing for an unsettled normal video or another model', () => {
     expect(seedanceReadyToast({ ...settled, usage_reconciliation_status: 'pending' })).toBeNull()
     expect(seedanceReadyToast({ ...settled, model: 'kling-3-0' })).toBeNull()
+  })
+})
+
+describe('the edit note in the video panel (ENG-1730)', () => {
+  it('shows for a video resent as an edit, and only then', () => {
+    expect(seedanceEditNote({ seedanceEditRetry: true })).toBe('Seedance treated your prompt as an edit, so the video keeps your clip\'s length.')
+    expect(seedanceEditNote({ seedanceEditRetry: 'true' })).toBeNull()
+    expect(seedanceEditNote({})).toBeNull()
+    expect(seedanceEditNote(null)).toBeNull()
   })
 })

@@ -26,13 +26,9 @@ import { DEFAULT_GPT_IMAGE_MODEL } from '@/lib/ai/graphic-ladder-limits'
 import { ImagePromptBar } from './ImagePromptBar'
 import type { ImagePromptBarHandle } from './ImagePromptBar'
 import { AutoImagePlanPreview } from './AutoImagePlanPreview'
-import { ImageGrid } from './ImageGrid'
-import { ImageResultsToolbar, type ImageResultSort, type ImageResultView } from './ImageResultsToolbar'
+import type { CreationResultSort, CreationResultView } from '@/components/creation/CreationResultsToolbar'
 import { NewDirectionImageStage } from './NewDirectionImageStage'
 import { StudioShell } from '@/components/shell/studio-shell'
-import { FloatingProcessingIndicator } from '@/components/shared/FloatingProcessingIndicator'
-import { CreationSheet } from '@/components/dashboard/CreationSheet'
-import { useIsPhoneViewport } from '@/hooks/useIsPhoneViewport'
 import { submitAccepted, submitRefused, type SubmitResult } from '@/lib/dashboard/submit-result'
 import { animateImageToVideoPrefill, consumeCreationPrefill, importCreationReference, importInspirationReference, saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import type { OnboardingDraft } from '@/lib/onboarding/creator-onboarding'
@@ -48,8 +44,6 @@ interface Props {
   initialDraft?: Extract<OnboardingDraft, { mode: 'image' }>
   initialRecreation?: ImageRecreation
   maxConcurrent?: number
-  /** Fish Creator New Direction chrome. Generate still posts to /api/v1/ai-images. */
-  newDirection?: boolean
 }
 
 interface ImageGenerationResult {
@@ -104,10 +98,8 @@ function isImageStudioHistoryRow(image: AiImageGeneration) {
   return image.source == null
 }
 
-export function AiImageStudio({ initialImages = [], galleryPromise, initialDraft, initialRecreation, maxConcurrent = 4, newDirection = false }: Props) {
+export function AiImageStudio({ initialImages = [], galleryPromise, initialDraft, initialRecreation, maxConcurrent = 4 }: Props) {
   const router = useRouter()
-  const isPhone = useIsPhoneViewport()
-  const [isCreateOpen, setIsCreateOpen] = useState(false)
   const [images, setImages] = useState<AiImageGeneration[]>(initialImages)
   const [galleryReady, setGalleryReady] = useState(!galleryPromise)
   const imagesRef = useRef(initialImages)
@@ -183,7 +175,6 @@ export function AiImageStudio({ initialImages = [], galleryPromise, initialDraft
   }, [galleryReady, lightboxIndex, localGenerationPending])
   const [referenceImages, setReferenceImages] = useState<{ url: string }[]>([])
   const [creationPrompt, setCreationPrompt] = useState<string | undefined>(undefined)
-  const [hasInitialCreationPrefill, setHasInitialCreationPrefill] = useState(false)
   // ENG-1315: the studio opens on a real model. Auto stays available to the dashboard home box and MCP.
   const [modelSelection, setModelSelection] = useState<ImageModelSelection>(initialRecreation?.model ?? DEFAULT_GPT_IMAGE_MODEL)
   const [manualModel, setManualModel] = useState<ImageModelId>(initialRecreation?.model ?? DEFAULT_GPT_IMAGE_MODEL)
@@ -191,22 +182,18 @@ export function AiImageStudio({ initialImages = [], galleryPromise, initialDraft
   const [isConfiguring, setIsConfiguring] = useState(false)
   const [gptQuality, setGptQuality] = useState<GptImage2Quality>('medium')
   const [gptSize, setGptSize] = useState<GptImage2Size>('1:1')
-  const [resultSort, setResultSort] = useState<ImageResultSort>('newest')
-  const [resultView, setResultView] = useState<ImageResultView>('grid')
+  const [resultSort, setResultSort] = useState<CreationResultSort>('newest')
+  const [resultView, setResultView] = useState<CreationResultView>('grid')
   const promptBarRef = useRef<ImagePromptBarHandle | null>(null)
-  const galleryRef = useRef<HTMLDivElement>(null)
-  const prefillAutoOpenedRef = useRef(false)
   const submissionInFlightRef = useRef(false)
   const autoInputRevisionRef = useRef(0)
   const activeImageCountRef = useRef(countActiveImages(initialImages))
-  const phoneInFlightRef = useRef(0)
 
   useEffect(() => {
     if (initialRecreation) return
     const draft = initialDraft ?? consumeCreationPrefill('image')
     if (!draft) return
     setCreationPrompt(draft.prompt)
-    setHasInitialCreationPrefill(true)
     if (!draft.referenceUrl && !draft.sourceImageId) return
 
     let cancelled = false
@@ -230,12 +217,6 @@ export function AiImageStudio({ initialImages = [], galleryPromise, initialDraft
     return () => { cancelled = true }
   }, [initialDraft, initialRecreation])
 
-  useEffect(() => {
-    if (!isPhone || !hasInitialCreationPrefill || prefillAutoOpenedRef.current) return
-    prefillAutoOpenedRef.current = true
-    setIsCreateOpen(true)
-  }, [hasInitialCreationPrefill, isPhone])
-
   const activeImageCount = useMemo(
     () => countActiveImages(images),
     [images]
@@ -243,17 +224,10 @@ export function AiImageStudio({ initialImages = [], galleryPromise, initialDraft
   const availableSlots = Math.max(0, maxConcurrent - activeImageCount)
   activeImageCountRef.current = activeImageCount
 
-  const visibleImages = useMemo(() => (
-    images.filter(image => image.status !== 'failed').sort((a, b) => {
-      const direction = resultSort === 'newest' ? -1 : 1
-      return direction * (new Date(a.created_at).getTime() - new Date(b.created_at).getTime())
-    })
-  ), [images, resultSort])
-
   // Memoize lightbox-eligible images (P2 #283: prevent -1 index)
   const lightboxImages = useMemo(
-    () => images.filter(img => newDirection ? img.status !== 'failed' : img.status === 'completed'),
-    [images, newDirection],
+    () => images.filter(img => img.status !== 'failed'),
+    [images],
   )
 
   const invalidateAutoPlan = useCallback(() => {
@@ -308,9 +282,7 @@ export function AiImageStudio({ initialImages = [], galleryPromise, initialDraft
     }
   }, [])
 
-  // Returns the submit-result contract (KTD12) and does NOT toast: on a phone the reason
-  // has to render inside the creation sheet, where the on-screen keyboard cannot cover it.
-  // `submitAndToast` below restores the toast for the desktop panel, which has no sheet.
+  // Returns the submit-result contract (KTD12) and does NOT toast: `submitAndToast` below does.
   const handleGenerate = useCallback(async (opts: {
     prompt: string
     size: ImageSize
@@ -432,7 +404,7 @@ export function AiImageStudio({ initialImages = [], galleryPromise, initialDraft
     }
   }, [autoPlan, modelSelection, manualModel, gptQuality, gptSize, maxConcurrent])
 
-  /** The desktop path: no sheet to render a refusal into, so the toast stays. */
+  /** The panel has no sheet to render a refusal into, so a refusal is a toast. */
   const submitAndToast = useCallback(
     async (opts: Parameters<typeof handleGenerate>[0]): Promise<SubmitResult> => {
       const result = modelSelection === 'auto' && !autoPlan
@@ -467,22 +439,9 @@ export function AiImageStudio({ initialImages = [], galleryPromise, initialDraft
     if (image.quality) setGptQuality(image.quality)
     if (image.size === '1:1' || image.size === '9:16' || image.size === '16:9') setGptSize(image.size)
     setLightboxIndex(null)
-
-    if (isPhone && !newDirection) {
-      // The prompt bar only exists while the creation sheet is open on a phone, so the
-      // sheet has to open first — setting the prompt on an unmounted ref is a silent
-      // no-op, and the user gets an empty form where they asked for a retry.
-      setIsCreateOpen(true)
-      setTimeout(() => {
-        promptBarRef.current?.setPrompt(image.prompt)
-        promptBarRef.current?.setNegativePrompt(image.negative_prompt ?? '')
-      }, 50)
-      return
-    }
-
     promptBarRef.current?.setPrompt(image.prompt)
     promptBarRef.current?.setNegativePrompt(image.negative_prompt ?? '')
-  }, [isPhone, newDirection])
+  }, [])
 
   const restoredImage = useRef<ImageRecreation | null>(null)
   useEffect(() => {
@@ -497,10 +456,8 @@ export function AiImageStudio({ initialImages = [], galleryPromise, initialDraft
     if (item.quality) setGptQuality(item.quality)
     const ratio = item.size === '1024x1024' ? '1:1' : item.size === '1024x1536' || item.size === '720x1440' ? '9:16' : item.size === '1536x1024' || item.size === '1440x720' ? '16:9' : item.size
     if (ratio === '1:1' || ratio === '9:16' || ratio === '16:9') setGptSize(ratio)
-    setHasInitialCreationPrefill(true)
-    if (isPhone) setIsCreateOpen(true)
     setLightboxIndex(null)
-  }, [initialRecreation, isPhone])
+  }, [initialRecreation])
 
   const handleRecreate = (id: string) => {
     if (initialRecreation?.id === id) router.refresh()
@@ -516,13 +473,8 @@ export function AiImageStudio({ initialImages = [], galleryPromise, initialDraft
     if (image.quality) setGptQuality(image.quality)
     if (image.size === '1:1' || image.size === '9:16' || image.size === '16:9') setGptSize(image.size)
     setLightboxIndex(null)
-    if (isPhone && !newDirection) {
-      setIsCreateOpen(true)
-      setTimeout(() => promptBarRef.current?.setPrompt(image.prompt), 50)
-      return
-    }
     promptBarRef.current?.setPrompt(image.prompt)
-  }, [isPhone, newDirection])
+  }, [])
 
   const handleAnimate = useCallback((image: AiImageGeneration) => {
     saveCreationPrefill(animateImageToVideoPrefill(image.id))
@@ -574,8 +526,6 @@ export function AiImageStudio({ initialImages = [], galleryPromise, initialDraft
     return idx >= 0 ? idx : null
   }, [lightboxIndex, images, lightboxImages])
 
-  // One definition of each control, consumed by both branches — a second copy of this
-  // prop list is how the phone sheet and the desktop panel drift apart.
   const modelSelector = (
     <ImageModelSelector
       selectedModel={manualModel}
@@ -601,12 +551,12 @@ export function AiImageStudio({ initialImages = [], galleryPromise, initialDraft
     setAutoPlan(null)
   }
 
-  const promptBar = (onGenerate: typeof handleGenerate) => (
+  const promptBar = (
     <ImagePromptBar
       ref={promptBarRef}
       initialPrompt={creationPrompt}
       initialSettings={initialRecreation}
-      onGenerate={onGenerate}
+      onGenerate={submitAndToast}
       isGenerating={false}
       availableSlots={availableSlots}
       isConfiguring={isConfiguring}
@@ -635,7 +585,6 @@ export function AiImageStudio({ initialImages = [], galleryPromise, initialDraft
         prev.filter((_, i) => i !== index)
       )}
       onClearAllReferences={() => setReferenceImages([])}
-      newDirection={newDirection}
     />
   )
 
@@ -651,32 +600,6 @@ export function AiImageStudio({ initialImages = [], galleryPromise, initialDraft
     ) : gallery
   )
 
-  const resultsGrid = (
-    <ImageGrid
-      images={visibleImages}
-      onImageClick={(index) => {
-        const clicked = visibleImages[index]
-        if (!clicked || clicked.status !== 'completed') return
-        setLightboxIndex(images.findIndex(image => image.id === clicked.id))
-      }}
-      onDelete={handleDelete}
-      onRetry={handleRetry}
-      onCreate={() => { setIsCreateOpen(true); setTimeout(() => promptBarRef.current?.setPrompt(''), 0) }}
-      view={resultView}
-    />
-  )
-
-  const resultsToolbar = (compact = false) => (
-    <ImageResultsToolbar
-      resultCount={visibleImages.length}
-      sort={resultSort}
-      view={resultView}
-      onSortChange={setResultSort}
-      onViewChange={setResultView}
-      compact={compact}
-    />
-  )
-
   const lightbox = resolvedLightboxIndex !== null && (
     <ImageLightbox
       images={lightboxImages}
@@ -689,123 +612,45 @@ export function AiImageStudio({ initialImages = [], galleryPromise, initialDraft
       onAnimate={handleAnimate}
       onUpdate={handleUpdateMetadata}
       onEditReady={refreshImagesAfterEdit}
-      appearance={newDirection ? 'new-direction' : 'live'}
     />
   )
 
-  if (newDirection) {
-    const selectedId = resolvedLightboxIndex !== null ? lightboxImages[resolvedLightboxIndex]?.id ?? null : null
-    const stageImages = [...images].sort((a, b) => {
-      const direction = resultSort === 'newest' ? -1 : 1
-      return direction * (new Date(a.created_at).getTime() - new Date(b.created_at).getTime())
-    })
-    return (
-      <>
-        <StudioShell
-          responsive
-          panelLabel="Image creation controls"
-          stageLabel="Image creations library"
-          panel={(
-            <div className="flex h-full min-h-0 flex-col">
-              {modelSelector}
-              {promptBar(submitAndToast)}
-            </div>
-          )}
-          stage={imageGallery(
-            <NewDirectionImageStage
-              images={stageImages}
-              sort={resultSort}
-              view={resultView}
-              onSortChange={setResultSort}
-              onViewChange={setResultView}
-              selectedId={selectedId}
-              onOpen={(image) => {
-                if (image.status === 'failed' || (!newDirection && image.status !== 'completed')) return
-                setLightboxIndex(images.findIndex((candidate) => candidate.id === image.id))
-              }}
-              onRetry={handleRetry}
-              paused={selectedId !== null}
-              onUseTemplate={(prompt) => promptBarRef.current?.setPrompt(prompt)}
-            />,
-          )}
-        />
-        {lightbox}
-      </>
-    )
-  }
-
-  // ── PHONE: results first, creation in a sheet over them (R7, R8, KD1) ──
-  // Same conversion as AI Videos. A branch, not a `lg:` class, so the 340px control
-  // panel does not MOUNT here — two prompt bars would mean two prompt states and two
-  // reference-image lists (KTD11).
-  if (isPhone) {
-    return (
-      <div className="flex flex-col mobile-shell-min-height bg-background text-foreground">
-        <div className="sticky top-0 z-10">{resultsToolbar(true)}</div>
-
-        <div className="flex-1 py-4">{imageGallery(resultsGrid)}</div>
-
-        <CreationSheet
-          open={isCreateOpen}
-          onOpenChange={setIsCreateOpen}
-          title="New image"
-          description="Describe the image you want."
-          triggerLabel="Create images"
-        >
-          {(submit) => (
-            <div className="space-y-4">
-              <div className="px-6">{modelSelector}</div>
-              {promptBar((opts) => modelSelection === 'auto' && !autoPlan
-                ? submit(() => handleConfigure(opts), { dismissOnAccepted: false })
-                : (() => {
-                    const overlapping = phoneInFlightRef.current > 0
-                    phoneInFlightRef.current += 1
-                    const run = overlapping
-                      ? submitAndToast(opts)
-                      : submit(() => handleGenerate(opts))
-                    return run.finally(() => { phoneInFlightRef.current -= 1 })
-                  })())}
-            </div>
-          )}
-        </CreationSheet>
-
-        {lightbox}
-      </div>
-    )
-  }
-
-  // ── DESKTOP: creation controls + library-first results ──
-  // `hidden lg:block` — see AiVideoStudio: the hook reports desktop for the first render,
-  // and a phone must not paint the split-pane while waiting for it.
+  const selectedId = resolvedLightboxIndex !== null ? lightboxImages[resolvedLightboxIndex]?.id ?? null : null
+  const stageImages = [...images].sort((a, b) => {
+    const direction = resultSort === 'newest' ? -1 : 1
+    return direction * (new Date(a.created_at).getTime() - new Date(b.created_at).getTime())
+  })
   return (
-    <div className="hidden min-h-0 flex-1 overflow-hidden bg-background px-3 pb-3 pt-1 text-foreground lg:block xl:px-5 xl:pb-5 xl:pt-1">
-      <div className="mx-auto flex h-full min-h-0 w-full max-w-[96rem] gap-4 xl:gap-5">
-        {/* ── LEFT PANEL ── */}
-        <section aria-label="Image creation controls" className="flex w-[320px] flex-shrink-0 flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-[0_8px_30px_rgba(20,20,20,0.05)] xl:w-[360px]">
-          <div className="border-b border-border px-6 py-5">
-            <h2 className="text-xl font-semibold tracking-[-0.02em] text-foreground">Create image</h2>
+    <>
+      <StudioShell
+        responsive
+        panelLabel="Image creation controls"
+        stageLabel="Image creations library"
+        panel={(
+          <div className="flex h-full min-h-0 flex-col">
+            {modelSelector}
+            {promptBar}
           </div>
-          {/* Model selector dropdown */}
-          <div className="px-6 pb-0 pt-4">{modelSelector}</div>
-
-          {promptBar(submitAndToast)}
-        </section>
-
-        {/* ── RIGHT CREATIONS LIBRARY ── */}
-        <section aria-label="Image creations library" className="relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-[0_8px_30px_rgba(20,20,20,0.05)]">
-          {resultsToolbar()}
-          <div ref={galleryRef} className="min-h-0 flex-1 overflow-y-auto bg-background/40 px-4 py-4 xl:px-6 xl:py-5">
-            {imageGallery(resultsGrid)}
-          </div>
-
-          <FloatingProcessingIndicator
-            processingCount={activeImageCount}
-            galleryRef={galleryRef}
-            processingSelector="[data-processing]"
-          />
-        </section>
-      </div>
+        )}
+        stage={imageGallery(
+          <NewDirectionImageStage
+            images={stageImages}
+            sort={resultSort}
+            view={resultView}
+            onSortChange={setResultSort}
+            onViewChange={setResultView}
+            selectedId={selectedId}
+            onOpen={(image) => {
+              if (image.status === 'failed') return
+              setLightboxIndex(images.findIndex((candidate) => candidate.id === image.id))
+            }}
+            onRetry={handleRetry}
+            paused={selectedId !== null}
+            onUseTemplate={(prompt) => promptBarRef.current?.setPrompt(prompt)}
+          />,
+        )}
+      />
       {lightbox}
-    </div>
+    </>
   )
 }

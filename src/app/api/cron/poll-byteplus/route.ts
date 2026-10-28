@@ -76,7 +76,7 @@ export async function GET(request: NextRequest) {
           .from('ai_video_generations').update({ status: 'downloading' })
           .eq('id', row.id).eq('status', 'processing').select('id').maybeSingle()
         if (!claimed) { pending++; continue }
-        const completion = await handleVideoCompletion(client, row, result.videoUrl, 'poll')
+        const completion = await handleVideoCompletion(client, row, result.videoUrl, 'poll', result.durationSec)
         if (completion.success) {
           if (row.model === 'seedance-2-5') await reconcileSeedance25Completion(client, row, result.totalTokens)
           else await reconcileSeedanceCompletion(client, row, result.completionTokens)

@@ -1,7 +1,8 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { Check, ChevronLeft, Loader2 } from 'lucide-react'
+import { Check, ChevronDown, ChevronLeft, Loader2 } from 'lucide-react'
+import { PlainButton } from '@/components/ui/plain-button'
 import { cn } from '@/lib/utils'
 import type { StyleRound, StyleRoundReadingItem } from '@/lib/brand/style-set-generator'
 import { STYLE_ROUND_MINUTES, styleRoundUsageLabel } from '@/lib/brand/style-set-generator'
@@ -12,6 +13,11 @@ import { STYLE_ROUND_MINUTES, styleRoundUsageLabel } from '@/lib/brand/style-set
  * will carry from the example; "I don't want this", grey, what they leave out. Tapping a row flips
  * it. Green here is a status, not a second accent: it says "in". Painting, and the charge, start
  * on the button.
+ *
+ * The engine lists every piece of the example's text as its own leave-out (`leave:words:*`), so a
+ * text-heavy carousel gave 30 grey rows that all said the same thing (Fish, 28 Oct). They show as one
+ * "The example's words" row that flips all of them, with the pieces behind "Show them". Colours carry
+ * a swatch. The ids sent on Paint are unchanged.
  */
 
 const READING_LINES = ['Reading your example', 'Learning its patterns', 'Matching them to your brand', 'Planning five sets']
@@ -52,7 +58,8 @@ interface ReadingStepProps {
 }
 
 export function ReadingStep(props: ReadingStepProps) {
-  if (!props.round.reading) return <ReadingProgress />
+  // ENG-1766 — an approved reading (one that approved itself, or a Paint already pressed) has no form.
+  if (!props.round.reading || props.round.approved) return <ReadingProgress />
   // Mounted only once the reading exists, so the rows start from what was read.
   return <ReadingForm {...props} reading={props.round.reading} />
 }
@@ -62,7 +69,6 @@ function ReadingForm({ round, reading, busy, onBack, onApprove }: ReadingStepPro
   const [inSet, setInSet] = useState<Set<string>>(() => new Set([...reading.keep.filter((i) => i.checked), ...reading.leaveOut.filter((i) => !i.checked)].map((i) => i.id)))
   const toggle = (id: string) => setInSet((prev) => { const next = new Set(prev); if (next.has(id)) next.delete(id); else next.add(id); return next })
   const keepCount = reading.keep.filter((i) => inSet.has(i.id)).length
-  const dropCount = reading.leaveOut.filter((i) => !inSet.has(i.id)).length
 
   return (
     <div className="mx-auto flex w-full max-w-[1060px] flex-col gap-5" data-testid="style-set-reading">
@@ -91,7 +97,7 @@ function ReadingForm({ round, reading, busy, onBack, onApprove }: ReadingStepPro
 
       <div className="grid gap-5 md:grid-cols-2">
         <ReadingGroup title="Keep this" count={`${keepCount} of ${reading.keep.length}`} tone="keep" items={reading.keep} inSet={inSet} onToggle={toggle} testId="reading-keep" />
-        <ReadingGroup title="I don’t want this" count={`${dropCount} of ${reading.leaveOut.length}`} tone="drop" items={reading.leaveOut} inSet={inSet} onToggle={toggle} testId="reading-leave-out" />
+        <LeaveOutGroup items={reading.leaveOut} inSet={inSet} setInSet={setInSet} />
       </div>
       <p className="font-sans text-sm text-muted-foreground">Tap a row to change it. Green goes into every set; grey stays out.</p>
 
@@ -130,33 +136,102 @@ function ReadingGroup({ title, count, tone, items, inSet, onToggle, testId }: {
 }) {
   return (
     <section className="flex flex-col rounded-lg border border-border bg-card px-5 py-4" data-testid={testId}>
-      <div className="flex items-baseline justify-between gap-3 pb-2">
-        <h2 className={cn('font-sans text-base font-semibold', tone === 'keep' ? 'text-success' : 'text-muted-foreground')}>{title}</h2>
-        <span className="font-sans text-sm text-muted-foreground">{count}</span>
-      </div>
-      {items.map((item) => {
-        const on = inSet.has(item.id)
-        return (
-          <button
-            key={item.id}
-            type="button"
-            aria-pressed={on}
-            onClick={() => onToggle(item.id)}
-            className={cn(
-              'flex items-start gap-3 rounded-md border-l-2 px-3 py-2.5 text-left font-sans text-sm leading-snug transition-colors',
-              on ? 'border-success bg-success/[0.08] text-foreground' : 'border-transparent text-muted-foreground hover:bg-muted/40',
-            )}
+      <GroupHeading title={title} count={count} tone={tone} />
+      {items.map((item) => (
+        <ReadingRow key={item.id} on={inSet.has(item.id)} onClick={() => onToggle(item.id)}>
+          {item.text}
+          {item.why && <span className={inSet.has(item.id) ? 'text-muted-foreground' : ''}> · {item.why}</span>}
+        </ReadingRow>
+      ))}
+    </section>
+  )
+}
+
+const WORDS_PREFIX = 'leave:words:'
+const COLOUR_PREFIX = 'leave:colour:'
+
+function LeaveOutGroup({ items, inSet, setInSet }: {
+  items: StyleRoundReadingItem[]
+  inSet: Set<string>
+  setInSet: (update: (prev: Set<string>) => Set<string>) => void
+}) {
+  const [showWords, setShowWords] = useState(false)
+  const words = items.filter((i) => i.id.startsWith(WORDS_PREFIX))
+  const rest = items.filter((i) => !i.id.startsWith(WORDS_PREFIX))
+  // "In" means kept in the sets after all; the words row is in only when every piece is.
+  const wordsOn = words.length > 0 && words.every((i) => inSet.has(i.id))
+  const flipWords = () => setInSet((prev) => {
+    const next = new Set(prev)
+    for (const word of words) { if (wordsOn) next.delete(word.id); else next.add(word.id) }
+    return next
+  })
+  const flip = (id: string) => setInSet((prev) => { const next = new Set(prev); if (next.has(id)) next.delete(id); else next.add(id); return next })
+  const rows = (words.length > 0 ? 1 : 0) + rest.length
+  const out = (words.length > 0 && !wordsOn ? 1 : 0) + rest.filter((i) => !inSet.has(i.id)).length
+
+  return (
+    <section className="flex flex-col rounded-lg border border-border bg-card px-5 py-4" data-testid="reading-leave-out">
+      <GroupHeading title="I don’t want this" count={`${out} of ${rows}`} tone="drop" />
+      {words.length > 0 && (
+        <div>
+          <ReadingRow on={wordsOn} onClick={flipWords} testId="reading-words">
+            The example’s words <span className="text-muted-foreground">({words.length} {words.length === 1 ? 'piece' : 'pieces'} of text)</span>
+            <span className={wordsOn ? 'text-muted-foreground' : ''}> · The previews use an approved piece instead.</span>
+          </ReadingRow>
+          <PlainButton
+            aria-expanded={showWords}
+            onClick={() => setShowWords((v) => !v)}
+            className="ml-11 inline-flex items-center gap-1 pb-1 font-sans text-xs font-medium text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
           >
-            <span className={cn('mt-0.5 flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full border', on ? 'border-success bg-success text-white' : 'border-dashed border-border')} aria-hidden="true">
-              {on && <Check className="h-3 w-3" />}
-            </span>
-            <span>
-              {item.text}
-              {item.why && <span className={on ? 'text-muted-foreground' : ''}> · {item.why}</span>}
-            </span>
-          </button>
+            {showWords ? 'Hide them' : 'Show them'}
+            <ChevronDown className={cn('h-3.5 w-3.5 transition-transform', showWords && 'rotate-180')} aria-hidden="true" />
+          </PlainButton>
+          {showWords && (
+            <ul className="mb-2 ml-11 flex flex-col gap-1 border-l border-border pl-3" data-testid="reading-words-list">
+              {words.map((word) => <li key={word.id} className="truncate font-sans text-xs text-muted-foreground" title={word.text}>{word.text}</li>)}
+            </ul>
+          )}
+        </div>
+      )}
+      {rest.map((item) => {
+        const on = inSet.has(item.id)
+        const colour = item.id.startsWith(COLOUR_PREFIX) ? item.text : null
+        return (
+          <ReadingRow key={item.id} on={on} onClick={() => flip(item.id)}>
+            {colour && <span className="mr-1.5 inline-block h-3.5 w-3.5 rounded-sm border border-border align-text-bottom" style={{ backgroundColor: colour }} aria-hidden="true" />}
+            {item.text}
+            {item.why && <span className={on ? 'text-muted-foreground' : ''}> · {item.why}</span>}
+          </ReadingRow>
         )
       })}
     </section>
+  )
+}
+
+function GroupHeading({ title, count, tone }: { title: string; count: string; tone: 'keep' | 'drop' }) {
+  return (
+    <div className="flex items-baseline justify-between gap-3 pb-2">
+      <h2 className={cn('font-sans text-base font-semibold', tone === 'keep' ? 'text-success' : 'text-muted-foreground')}>{title}</h2>
+      <span className="font-sans text-sm text-muted-foreground">{count}</span>
+    </div>
+  )
+}
+
+function ReadingRow({ on, onClick, testId, children }: { on: boolean; onClick: () => void; testId?: string; children: React.ReactNode }) {
+  return (
+    <PlainButton
+      aria-pressed={on}
+      onClick={onClick}
+      data-testid={testId}
+      className={cn(
+        'flex w-full items-start gap-3 rounded-md border-l-2 px-3 py-2.5 text-left font-sans text-sm leading-snug transition-colors',
+        on ? 'border-success bg-success/[0.08] text-foreground' : 'border-transparent text-muted-foreground hover:bg-muted/40',
+      )}
+    >
+      <span className={cn('mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full border', on ? 'border-success bg-success text-white' : 'border-dashed border-border')} aria-hidden="true">
+        {on && <Check className="h-3 w-3" />}
+      </span>
+      <span>{children}</span>
+    </PlainButton>
   )
 }

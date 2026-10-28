@@ -39,6 +39,7 @@ function makeClient(
   // ENG-334: the pre-selected-article lookup now applies the editorial / own-publisher filter.
   b.or = () => b
   b.is = () => b
+  b.in = () => b
   // ENG-892: the lessons read (`deliverWorkspaceLessons`) orders and limits; this workspace has none.
   b.order = () => b
   // ENG-1527 — the desk habits the writer now reads end on `.limit()`: this workspace has none (an

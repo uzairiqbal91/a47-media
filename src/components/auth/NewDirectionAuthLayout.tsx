@@ -4,7 +4,7 @@ import type { ReactNode } from 'react'
 
 /**
  * A47 New Direction · auth split layout (Figma A1–A6, 90:454…). Look only.
- * Goes to: src/components/auth/NewDirectionAuthLayout.tsx (AuthLayout renders it when the flag is on).
+ * Goes to: src/components/auth/NewDirectionAuthLayout.tsx (AuthLayout renders it).
  *
  * Left (≥1024): the charcoal stage with a wall of real A47 outputs (decorative: aria-hidden, alt="";
  *   public/studio/outputs, from the landing's real examples: no stock, no brand-book photos) and one
@@ -20,7 +20,7 @@ const WALL = [
 
 export function NewDirectionAuthLayout({ children, tagline }: { children: ReactNode; tagline?: string }) {
   return (
-    <div className="theme-creator theme-a47 flex min-h-screen bg-card">
+    <div className="theme-creator flex min-h-screen bg-card">
       <aside aria-hidden="true" className="stage-surface relative hidden w-1/2 max-w-[720px] shrink-0 overflow-hidden lg:block">
         <div className="absolute inset-0 grid grid-cols-3 gap-2 p-2">
           {WALL.map((column, index) => (

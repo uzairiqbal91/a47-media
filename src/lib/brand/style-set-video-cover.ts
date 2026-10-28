@@ -17,6 +17,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { logoBoxFor } from '@/lib/brand/style-generation-plan'
 import { brandStyleSpecSchema, type BrandStyleSpec } from '@/lib/brand/style-generations'
 import { isUuid } from '@/lib/brand/reference-sets'
+import { contrastRatio, luminance } from '@/lib/brand/text-contrast'
 import { videoKitSchema, type KitPage, type VideoKit } from '@/lib/clip-reel/video-kit'
 import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
 
@@ -145,15 +146,6 @@ export function coverHeadlineBox(spec: BrandStyleSpec): Box | null {
 }
 
 const hex = (r: number, g: number, b: number) => `#${[r, g, b].map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('')}`
-const luminance = ([r, g, b]: number[]) => {
-  const lin = (v: number) => { const c = v / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4 }
-  return 0.2126 * lin(r!) + 0.7152 * lin(g!) + 0.0722 * lin(b!)
-}
-const contrast = (a: number[], b: number[]) => {
-  const [x, y] = [luminance(a), luminance(b)].sort((m, n) => n - m)
-  return (x! + 0.05) / (y! + 0.05)
-}
-
 /**
  * The colours the painted cover shows in its headline zone: the most common colour (the band behind
  * the words) and the most common one that reads on it (the words). The painter is shown the brand's
@@ -185,7 +177,7 @@ export async function measureCoverColours(png: Buffer, box: Box): Promise<{ band
   if (!sorted[0] || sorted[0].n / total < 0.4) return null
   const ranked = sorted.map((entry) => entry.sum.map((v) => v / entry.n))
   const band = ranked[0]!
-  const text = ranked.slice(1, 12).find((colour) => contrast(colour, band) >= 3)
+  const text = ranked.slice(1, 12).find((colour) => contrastRatio(colour, band) >= 3)
     ?? (luminance(band) > 0.4 ? [17, 17, 17] : [255, 255, 255])
   return { band: hex(band[0]!, band[1]!, band[2]!), text: hex(text[0]!, text[1]!, text[2]!) }
 }

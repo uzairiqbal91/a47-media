@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { StageMesh } from '@/components/shell/stage-mesh'
+import { PlainButton } from '@/components/ui/plain-button'
 import {
   H1,
   SUBLINE,
@@ -122,9 +123,9 @@ export function PricingExplorer() {
           <p className="lede">{SUBLINE}</p>
           <div className="seg" role="group" aria-label="Two ways to get your content made">
             {SIDES.map((s) => (
-              <button key={s.key} type="button" aria-pressed={side === s.key} aria-controls={s.target} onClick={() => setSide(s.key)}>
+              <PlainButton key={s.key} type="button" aria-pressed={side === s.key} aria-controls={s.target} onClick={() => setSide(s.key)}>
                 {s.label}
-              </button>
+              </PlainButton>
             ))}
           </div>
         </div>

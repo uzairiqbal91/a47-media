@@ -89,7 +89,7 @@ export function NavSheetContent({
                         <span className="flex min-w-0 flex-col items-start gap-1">
                           <span className="max-w-full truncate">{item.label}</span>
                           {item.badge && (
-                            <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-semibold text-muted-foreground">
+                            <span className="rounded-full bg-muted px-2 py-0.5 type-micro text-muted-foreground">
                               {item.badge}
                             </span>
                           )}

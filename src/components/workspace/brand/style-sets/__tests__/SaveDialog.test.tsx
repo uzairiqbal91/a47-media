@@ -30,7 +30,19 @@ describe('SaveDialog', () => {
     fireEvent.click(within(tags).getByTestId('save-tags-custom'))
 
     fireEvent.click(within(dialog).getByTestId('save-confirm'))
-    expect(onSave).toHaveBeenCalledWith({ name: 'Weather desk', useNow: true, tags: ['Data & numbers', 'Weather'] })
+    expect(onSave).toHaveBeenCalledWith({ name: 'Weather desk', useNow: true, tags: ['Data & numbers', 'Weather'], videoCover: false })
+  })
+
+  it('turns on a matching video cover and marks the cover slide Video (ENG-1564)', () => {
+    const onSave = vi.fn()
+    const withSlides = { ...variation, slides: [{ label: 'Cover', url: '/c.jpg' }, { label: 'Inside', url: '/i.jpg' }] } as unknown as StyleRoundVariation
+    render(<SaveDialog variation={withSlides} currentStyleName={null} busy={false} onClose={() => {}} onSave={onSave} />)
+    const dialog = screen.getByTestId('save-dialog')
+    expect(within(dialog).queryByTestId('video-mark')).toBeNull()
+    fireEvent.click(within(dialog).getByTestId('save-video-cover'))
+    expect(within(dialog).getAllByTestId('video-mark')).toHaveLength(1)
+    fireEvent.click(within(dialog).getByTestId('save-confirm'))
+    expect(onSave).toHaveBeenCalledWith({ name: 'Weather desk', useNow: true, tags: [], videoCover: true })
   })
 
   it('stops at eight tags', () => {

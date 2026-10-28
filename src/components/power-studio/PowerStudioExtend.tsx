@@ -1,5 +1,6 @@
 'use client'
 
+import { PlainButton } from '@/components/ui/plain-button'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
 import type { Edge } from '@xyflow/react'
@@ -166,7 +167,7 @@ export function PowerStudioExtend({
       <div className="grid min-h-0 flex-1 lg:grid-cols-[312px_minmax(0,1fr)]">
         <aside className="flex h-full min-h-0 flex-col gap-5 overflow-y-auto border-border bg-card px-6 py-4 lg:border-r">
           <div className="flex gap-6 border-b border-border">
-            <button
+            <PlainButton
               type="button"
               aria-pressed={tab === 'fill'}
               className={cn(
@@ -176,8 +177,8 @@ export function PowerStudioExtend({
               onClick={() => setTab('fill')}
             >
               Fill in
-            </button>
-            <button
+            </PlainButton>
+            <PlainButton
               type="button"
               aria-pressed={tab === 'blocks'}
               className={cn(
@@ -187,7 +188,7 @@ export function PowerStudioExtend({
               onClick={() => setTab('blocks')}
             >
               Add blocks
-            </button>
+            </PlainButton>
           </div>
 
           {tab === 'blocks' ? (
@@ -245,7 +246,7 @@ export function PowerStudioExtend({
                   {EXTEND_LENGTHS.map(seconds => {
                     const on = pushDuration && addedSeconds === seconds
                     return (
-                      <button
+                      <PlainButton
                         key={seconds}
                         type="button"
                         aria-pressed={on}
@@ -259,7 +260,7 @@ export function PowerStudioExtend({
                         )}
                       >
                         +{seconds} s
-                      </button>
+                      </PlainButton>
                     )
                   })}
                 </div>
@@ -283,7 +284,7 @@ export function PowerStudioExtend({
             </>
           )}
           <div className="flex flex-col gap-2">
-            <button
+            <PlainButton
               type="submit"
               disabled={!canRun}
               aria-label={runCost ? `Run Model · ${runCost.label}` : 'Run Model'}
@@ -291,7 +292,7 @@ export function PowerStudioExtend({
             >
               <span>Run Model</span>
               {runCost ? <span className="text-sm opacity-90">{runCost.label}</span> : null}
-            </button>
+            </PlainButton>
             <p className="text-xs text-muted-foreground">
               {canRun
                 ? 'Held while it runs. Unused usage comes back when the job settles.'
@@ -394,7 +395,7 @@ export function PowerStudioExtendEntry() {
       {error ? (
         <>
           <p className="text-sm text-destructive">{error}</p>
-          <button
+          <PlainButton
             type="button"
             className="type-label-md w-fit rounded-control bg-primary px-4 py-2 text-primary-foreground"
             onClick={() => {
@@ -403,7 +404,7 @@ export function PowerStudioExtendEntry() {
             }}
           >
             Try again
-          </button>
+          </PlainButton>
         </>
       ) : (
         <p className="text-sm text-muted-foreground">Opening your Extend project…</p>

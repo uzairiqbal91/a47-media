@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { AUDIO_SCENE_MAX_REFERENCE_SECONDS } from '@/lib/ai/audio-scene-model'
+import { Button } from '@/components/ui/button'
 
 interface Props {
   previewUrl: string
@@ -48,13 +49,13 @@ export function AudioClipSelector({ previewUrl, durationSeconds, onSelect, onCan
     </div>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     <div className="flex flex-wrap gap-3 text-sm">
-      <button type="button" disabled={!valid || !!error} onClick={() => {
+      <Button type="button" kind="secondary" disabled={!valid || !!error} onClick={() => {
         if (!audio.current) return
         audio.current.currentTime = start
         void audio.current.play().catch(() => setError('Could not preview this audio. Select another reference.'))
-      }} className="rounded-lg border border-border px-3 py-2 transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50">Preview clip</button>
-      <button type="button" disabled={!valid || !!error} onClick={() => onSelect({ clipStartSeconds: start, clipDurationSeconds: selectedDuration })} className="rounded-lg border border-primary bg-primary px-3 py-2 text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50">Use clip</button>
-      <button type="button" onClick={onCancel} className="rounded-lg border border-border px-3 py-2 transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Cancel clip</button>
+      }} className="h-auto px-3 py-2">Preview clip</Button>
+      <Button type="button" kind="primary" disabled={!valid || !!error} onClick={() => onSelect({ clipStartSeconds: start, clipDurationSeconds: selectedDuration })} className="h-auto px-3 py-2">Use clip</Button>
+      <Button type="button" kind="secondary" onClick={onCancel} className="h-auto px-3 py-2">Cancel clip</Button>
     </div>
   </section>
 }

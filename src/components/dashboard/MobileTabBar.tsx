@@ -13,6 +13,7 @@ import {
 import { isDashboardRouteActive } from '@/lib/dashboard/routes'
 import { isOAuthCallbackRoute } from '@/lib/dashboard/mobile-chrome'
 import { BottomSheet } from '@/components/dashboard/BottomSheet'
+import { PlainButton } from '@/components/ui/plain-button'
 
 interface MobileTabBarProps {
   isStaff?: boolean
@@ -32,7 +33,7 @@ function isRouteActive(pathname: string | null, href: string): boolean {
 
 /** Shared shape for the direct tabs and the More trigger, so the row stays even. */
 const TAB_CLASS =
-  'relative flex h-full min-h-[44px] min-w-[44px] flex-1 flex-col items-center justify-center gap-1 px-1 text-[10px] font-medium leading-none transition-colors'
+  'relative flex h-full min-h-[44px] min-w-[44px] flex-1 flex-col items-center justify-center gap-1 px-1 type-micro transition-colors'
 
 /**
  * The product's mobile navigation below `lg` — Home and Library, with creation tools in More.
@@ -80,9 +81,8 @@ export function MobileTabBar({ isStaff = false, isExternal = false }: MobileTabB
           ))}
 
           {overflow.length > 0 && (
-            <button
+            <PlainButton
               ref={moreTriggerRef}
-              type="button"
               onClick={() => setMoreOpen(true)}
               aria-haspopup="dialog"
               aria-expanded={moreOpen}
@@ -94,7 +94,7 @@ export function MobileTabBar({ isStaff = false, isExternal = false }: MobileTabB
             >
               <TabIcon icon={MoreHorizontal} active={moreActive} />
               <span className="leading-none">More</span>
-            </button>
+            </PlainButton>
           )}
         </div>
       </nav>

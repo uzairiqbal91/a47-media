@@ -6,21 +6,20 @@ import { CREATOR_ONBOARDING_PREFILL_STORAGE_KEY } from '@/lib/onboarding/creator
 import { saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
 
 vi.mock('@/components/credits/CreditBalanceProvider', () => ({ useCreditBalance: () => ({ balance: 10 }) }))
-vi.mock('@/hooks/useIsPhoneViewport', () => ({ useIsPhoneViewport: () => false }))
-vi.mock('./VideoHistoryList', () => ({
-  VideoHistoryList: ({ videos, onPrefill, onUpdateMetadata }: {
-    videos: AiVideoGeneration[]
-    onPrefill: (video: AiVideoGeneration) => void
-    onUpdateMetadata: (video: AiVideoGeneration, update: { title?: string; isFavorite?: boolean }) => void
-  }) => videos[0] ? (
-    <div>
-      <button onClick={() => onPrefill(videos[0])}>Prefill selected video</button>
-      <button onClick={() => onUpdateMetadata(videos[0], { title: 'Renamed cut', isFavorite: true })}>Update selected video</button>
-      <output data-testid="video-metadata">{JSON.stringify({ title: videos[0].display_name, favorite: videos[0].is_favorite })}</output>
+// The stage card opens the shared preview; the stand-in exposes its prefill and metadata callbacks.
+vi.mock('@/components/shared/VideoPreviewDialog', () => ({
+  VideoPreviewDialog: ({ item, onPrefill, onUpdate }: {
+    item: { title: string; isFavorite: boolean }
+    onPrefill: (item: unknown) => void
+    onUpdate: (item: unknown, update: { title?: string; isFavorite?: boolean }) => void
+  }) => (
+    <div role="dialog" aria-label="Video preview">
+      <button onClick={() => onPrefill(item)}>Prefill selected video</button>
+      <button onClick={() => onUpdate(item, { title: 'Renamed cut', isFavorite: true })}>Update selected video</button>
+      <output data-testid="video-metadata">{JSON.stringify({ title: item.title, favorite: item.isFavorite })}</output>
     </div>
-  ) : null,
+  ),
 }))
-vi.mock('@/components/shared/FloatingProcessingIndicator', () => ({ FloatingProcessingIndicator: () => null }))
 vi.mock('./VideoGeneratorForm', () => ({ VideoGeneratorForm: ({ prefillData }: { prefillData: unknown }) => (
   <output data-testid="video-prefill">{JSON.stringify(prefillData)}</output>
 ) }))
@@ -185,18 +184,14 @@ describe('AiVideoStudio creation prefill', () => {
     }))
   })
 
-  it('uses the same two-container desktop hierarchy as AI Images', () => {
+  it('puts the panel and the stage in the Studio shell', () => {
     render(<AiVideoStudio initialVideos={[]} maxConcurrent={2} />)
 
-    const creationControls = screen.getByRole('region', { name: 'Video creation controls' })
-    expect(creationControls).toBeInTheDocument()
-    expect(within(creationControls).queryByText('Create', { exact: true })).not.toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'Create video' })).toBeInTheDocument()
-    expect(screen.getByRole('region', { name: 'Video creations library' })).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'Creations' })).toBeInTheDocument()
-    expect(screen.getByRole('combobox', { name: 'Sort videos' })).toHaveTextContent('Newest')
-    expect(screen.getByRole('button', { name: 'Grid view' })).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.queryByText(/credits$/i)).not.toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'Video creation controls' })).toBeInTheDocument()
+    const stage = screen.getByRole('region', { name: 'Video creations library' })
+    expect(within(stage).getByRole('tab', { name: /Creations/ })).toBeInTheDocument()
+    expect(within(stage).getByRole('combobox', { name: 'Sort videos' })).toHaveTextContent('Newest')
+    expect(within(stage).getByRole('radio', { name: 'Grid view' })).toHaveAttribute('aria-checked', 'true')
   })
 
   it('prefills the ordinary form with sanitized original settings', async () => {
@@ -209,6 +204,7 @@ describe('AiVideoStudio creation prefill', () => {
     } as AiVideoGeneration
     render(<AiVideoStudio initialVideos={[video]} maxConcurrent={2} />)
 
+    await user.click(screen.getByRole('button', { name: `Preview ${video.prompt}` }))
     await user.click(screen.getByRole('button', { name: 'Prefill selected video' }))
 
     expect(JSON.parse(screen.getByTestId('video-prefill').textContent ?? '{}')).toEqual({
@@ -241,7 +237,8 @@ describe('AiVideoStudio creation prefill', () => {
     } as AiVideoGeneration
     try {
       render(<AiVideoStudio initialVideos={[video]} maxConcurrent={2} />)
-      await user.click(screen.getByRole('button', { name: 'Prefill selected video' }))
+      await user.click(screen.getByRole('button', { name: `Preview ${video.prompt}` }))
+    await user.click(screen.getByRole('button', { name: 'Prefill selected video' }))
       expect(JSON.parse(screen.getByTestId('video-prefill').textContent ?? '{}')).toEqual({
         prompt: 'Original prompt',
         model: 'seedance-2-0',
@@ -274,6 +271,7 @@ describe('AiVideoStudio creation prefill', () => {
     } as AiVideoGeneration
     render(<AiVideoStudio initialVideos={[video]} maxConcurrent={2} />)
 
+    await user.click(screen.getByRole('button', { name: `Preview ${video.prompt}` }))
     await user.click(screen.getByRole('button', { name: 'Update selected video' }))
 
     await waitFor(() => expect(screen.getByTestId('video-metadata')).toHaveTextContent('Renamed cut'))
@@ -301,6 +299,7 @@ describe('AiVideoStudio creation prefill', () => {
 
     render(<AiVideoStudio initialVideos={[processingVideo]} maxConcurrent={2} />)
 
+    await userEvent.click(await screen.findByRole('button', { name: 'Preview Renamed cut' }, { timeout: 3000 }))
     await waitFor(() => expect(screen.getByTestId('video-metadata')).toHaveTextContent('Renamed cut'))
     expect(screen.getByTestId('video-metadata')).toHaveTextContent('"favorite":true')
   })
@@ -312,6 +311,7 @@ it('replaces an earlier retry when a mounted studio receives another saved Recre
   vi.stubGlobal('fetch', fetcher)
   const video = { id: 'old-video', publisher_id: 'owner', prompt: 'Earlier retry', model: 'seedance-2-0', options: { ratio: '9:16', duration: 8 }, status: 'completed', created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z', credit_cost: 10, credits_refunded: false, storage_provider: 'supabase' } as AiVideoGeneration
   const { rerender } = render(<AiVideoStudio initialVideos={[video]} maxConcurrent={2} />)
+  await userEvent.click(screen.getByRole('button', { name: `Preview ${video.prompt}` }))
   await userEvent.click(screen.getByRole('button', { name: 'Prefill selected video' }))
   expect(screen.getByTestId('video-prefill')).toHaveTextContent('Earlier retry')
   rerender(<AiVideoStudio initialVideos={[video]} maxConcurrent={2} initialRecreation={{ kind: 'video', id: 'new-video', ownerId: 'owner', draft: { mode: 'video', prompt: 'New saved choice', model: 'seedance-2-0', negativePrompt: 'No logos', options: { ratio: '16:9', duration: 10 } } }} />)

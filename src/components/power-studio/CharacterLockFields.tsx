@@ -1,5 +1,6 @@
 'use client'
 
+import { PlainButton } from '@/components/ui/plain-button'
 import { useEffect, useRef, useState } from 'react'
 import {
   buildCharacterLockPrompt,
@@ -50,7 +51,7 @@ function Tiles({
       {choices.map(choice => {
         const on = choice.value === value
         return (
-          <button
+          <PlainButton
             key={choice.value}
             type="button"
             aria-pressed={on}
@@ -63,7 +64,7 @@ function Tiles({
           >
             {choice.icon ? <span aria-hidden className={large ? 'text-2xl' : ''}>{choice.icon}</span> : null}
             <span>{choice.label}</span>
-          </button>
+          </PlainButton>
         )
       })}
     </div>
@@ -132,9 +133,9 @@ export function CharacterLockFields({
             {characterLockSummary(spec)}
           </p>
         </div>
-        <button type="button" className="nodrag nopan w-fit text-sm text-primary underline" onClick={() => setStep(0)}>
+        <PlainButton type="button" className="nodrag nopan w-fit text-sm text-primary underline" onClick={() => setStep(0)}>
           Change answers
-        </button>
+        </PlainButton>
         {prompt ? (
           <details className="text-sm">
             <summary className="cursor-pointer text-muted-foreground">Prompt it will send</summary>
@@ -281,22 +282,22 @@ export function CharacterLockFields({
 
       <div className="flex items-center gap-2">
         {step > 0 ? (
-          <button type="button" className="nodrag nopan rounded-control border border-input px-3 py-2 text-sm" onClick={() => setStep(step - 1)}>
+          <PlainButton type="button" className="nodrag nopan rounded-control border border-input px-3 py-2 text-sm" onClick={() => setStep(step - 1)}>
             Back
-          </button>
+          </PlainButton>
         ) : null}
         {step === 2 && !custom ? (
-          <button
+          <PlainButton
             type="button"
             disabled={!ready}
             className="nodrag nopan rounded-control bg-primary px-3 py-2 text-sm text-primary-foreground disabled:opacity-50"
             onClick={() => setStep(3)}
           >
             Next
-          </button>
+          </PlainButton>
         ) : null}
         {step === 3 || (step === 2 && custom) ? (
-          <button
+          <PlainButton
             type="button"
             disabled={!ready || running}
             className="nodrag nopan rounded-control bg-primary px-3 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50"
@@ -306,7 +307,7 @@ export function CharacterLockFields({
             }}
           >
             Make sheet · {runLabel}
-          </button>
+          </PlainButton>
         ) : null}
       </div>
     </div>

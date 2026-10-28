@@ -48,9 +48,8 @@ describe('Library: video started from the preview', () => {
     await user.click(await screen.findByRole('button', { name: `Open video: ${PREVIEW.title}` }))
     await user.click(screen.getByRole('button', { name: 'Make this 1080p' }))
 
-    const added = await screen.findByRole('button', { name: `Open video: ${FINAL_ROW.prompt}` })
-    expect(added).toHaveAttribute('data-media-key', `video:${FINAL_ID}`)
-    expect(screen.getAllByRole('button', { name: /^Open video: / })[0]).toBe(added)
+    const added = await screen.findByRole('button', { name: `Open ${FINAL_ROW.prompt}, generating` })
+    expect(screen.getAllByRole('button', { name: /^Open / })[0]).toBe(added)
     // The live-status check asks the status route about the pending row; that read is what sends it on staging.
     expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).includes(`/api/v1/ai-videos/${FINAL_ID}`))).toBe(true)
   })

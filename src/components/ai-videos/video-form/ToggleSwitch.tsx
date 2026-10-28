@@ -1,11 +1,12 @@
 'use client'
 
 import { cn } from '@/lib/utils'
+import { PlainButton } from '@/components/ui/plain-button'
 
 /** Compact custom toggle switch used for the audio / prompt-extend options. */
 export function ToggleSwitch({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label: string }) {
   return (
-    <button
+    <PlainButton
       type="button"
       onClick={() => onChange(!checked)}
       className={cn(
@@ -20,6 +21,6 @@ export function ToggleSwitch({ checked, onChange, label }: { checked: boolean; o
         'inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform',
         checked ? 'translate-x-[18px]' : 'translate-x-[3px]'
       )} />
-    </button>
+    </PlainButton>
   )
 }

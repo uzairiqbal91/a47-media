@@ -4,6 +4,7 @@ import { useRef } from 'react'
 import { ImagePlus, X as XIcon } from 'lucide-react'
 import { Spinner } from '@/components/ui/spinner'
 import { cn } from '@/lib/utils'
+import { PlainButton } from '@/components/ui/plain-button'
 
 interface FrameUploadSlotProps {
   label: string
@@ -54,17 +55,17 @@ export function FrameUploadSlot({
         <>
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src={url} alt={label} className="w-full h-full object-cover rounded-lg" />
-          <button
+          <PlainButton
             type="button"
             onClick={(e) => { e.stopPropagation(); onClear() }}
             className="absolute -top-1.5 -right-1.5 h-4 w-4 rounded-full bg-background border border-border flex items-center justify-center text-muted-foreground hover:text-destructive"
             aria-label={`Remove ${label}`}
           >
             <XIcon className="h-2.5 w-2.5" />
-          </button>
+          </PlainButton>
         </>
       ) : (
-        <button
+        <PlainButton
           type="button"
           onClick={() => inputRef.current?.click()}
           className="absolute inset-0 flex w-full flex-col items-center justify-center gap-1 rounded-lg"
@@ -72,10 +73,10 @@ export function FrameUploadSlot({
         >
           <ImagePlus className="h-4 w-4 text-muted-foreground/50" />
           <span className="text-xs text-muted-foreground/50 leading-tight text-center">{label}</span>
-        </button>
+        </PlainButton>
       )}
       </div>
-      {helpText && <p className="max-w-40 text-[10px] leading-snug text-muted-foreground/60">{helpText}</p>}
+      {helpText && <p className="max-w-40 type-micro text-muted-foreground/60">{helpText}</p>}
     </div>
   )
 }

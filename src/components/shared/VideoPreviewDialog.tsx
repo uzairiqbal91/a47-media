@@ -37,6 +37,8 @@ import { formatUsageDollars } from "@/lib/usage/prices";
 import { UsageCostHint } from "@/components/usage/UsageCostHint";
 import { UpscaleVideoPanel, videoUpscaleUiEnabled } from "@/components/video-upscale/UpscaleVideoPanel";
 import { referenceVideoHoldSeconds, referenceVideoSeconds, seedanceChargedSeconds, seedanceDraftPromoteOpen } from "@/lib/ai/seedance-draft";
+import { seedanceEditNote } from "@/lib/ai/seedance-charge-note";
+import { videoLengthLabel } from "@/lib/ai/video-length";
 import { categorizeVideoError } from "@/lib/ai/video-error-categories";
 import type { MediaLibraryItem } from "@/lib/media-library/types";
 import { cn } from "@/lib/utils";
@@ -216,14 +218,7 @@ function videoReferences(
 }
 
 function durationLabel(item: VideoPreviewItem): string | null {
-  const optionDuration = item.videoOptions?.duration;
-  const seconds =
-    typeof item.durationSeconds === "number"
-      ? item.durationSeconds
-      : typeof optionDuration === "number"
-        ? optionDuration
-        : null;
-  return seconds != null && Number.isFinite(seconds) ? `${seconds}s` : null;
+  return videoLengthLabel({ duration_sec: item.durationSeconds, options: item.videoOptions });
 }
 
 function displayDate(value: string): string {
@@ -642,6 +637,7 @@ export function VideoPreviewDialog({
     "aspect_ratio",
   ]);
   const duration = durationLabel(item);
+  const editNote = seedanceEditNote(item.videoOptions);
   const references = videoReferences(item.videoOptions);
   const categorizedError = failed
     ? categorizeVideoError(item.errorMessage)
@@ -905,6 +901,7 @@ export function VideoPreviewDialog({
               ...(duration ? [{ label: "Duration", value: duration }] : []),
               ...(ratio ? [{ label: "Aspect ratio", value: ratio }] : []),
               ...(resolution ? [{ label: "Resolution", value: resolution }] : []),
+              ...(editNote ? [{ label: "Length", value: editNote }] : []),
             ]}
           />
         </div>
@@ -968,6 +965,12 @@ export function VideoPreviewDialog({
               <div className="col-span-2">
                 <dt className="text-muted-foreground">Usage</dt>
                 <dd className="mt-1 font-medium text-foreground">{item.usageChargeLine}</dd>
+              </div>
+            )}
+            {editNote && (
+              <div className="col-span-2">
+                <dt className="text-muted-foreground">Length</dt>
+                <dd className="mt-1 font-medium text-foreground">{editNote}</dd>
               </div>
             )}
           </dl>
@@ -1145,8 +1148,14 @@ export function VideoPreviewDialog({
         prompt={item.prompt}
         settings={ndSettings}
         extra={
-          item.negativePrompt || references.length > 0 ? (
+          editNote || item.negativePrompt || references.length > 0 ? (
             <>
+              {editNote && (
+                <section>
+                  <h3 className="type-label-sm mb-2.5 font-semibold text-stage-foreground">Length</h3>
+                  <p className="type-body-sm text-stage-foreground">{editNote}</p>
+                </section>
+              )}
               {item.negativePrompt && (
                 <RecipePrompt prompt={item.negativePrompt} label="Negative prompt" tone="stage" />
               )}

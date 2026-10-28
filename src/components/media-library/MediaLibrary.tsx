@@ -5,14 +5,10 @@ import { isCreatorSocialPostingEnabled, type CreatorVideoSocialResponse } from '
 import { normalizeVideo } from '@/lib/media-library/normalize'
 import { useRouter } from 'next/navigation'
 import type { MediaLibraryItem } from '@/lib/media-library/types'
-import { LibraryGrid } from './LibraryGrid'
-import { LibraryToolbar, type LibraryFilters } from './LibraryToolbar'
 import { MediaDetailDialog } from './MediaDetailDialog'
 import { savedRecreationUrl } from '@/lib/dashboard/saved-recreation'
 import { animateImageToVideoPrefill, saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
-import { CreatorEmptyState } from '@/components/shared/CreatorEmptyState'
-import { CreatorPageHeader } from '@/components/dashboard/CreatorPageHeader'
-import { NewDirectionLibraryView } from './NewDirectionLibrary'
+import { NewDirectionLibraryView, type LibraryFilters } from './NewDirectionLibrary'
 import { useLibraryLiveStatus } from './use-library-live-status'
 import { useAnnouncer } from '@/components/creation/creation-card'
 import { categorizeVideoError } from '@/lib/ai/video-error-categories'
@@ -53,11 +49,9 @@ async function readResponse(response: Response): Promise<LibraryResponse> {
 }
 
 export function MediaLibrary({
-  newDirection = false,
   initialItems,
   initialNextCursor = null,
 }: {
-  newDirection?: boolean
   initialItems?: MediaLibraryItem[]
   initialNextCursor?: string | null
 } = {}) {
@@ -322,32 +316,14 @@ export function MediaLibrary({
   }
   const filtered = Boolean(requestFilters.query || requestFilters.favorite || requestFilters.type !== 'all' || (requestFilters.social && requestFilters.social !== 'all'))
 
-  if (newDirection) {
-    return <NewDirectionLibraryView
-      filters={filters} onFiltersChange={changeFilters} view={view} onViewChange={setView}
-      state={state} error={error} loadMoreError={loadMoreError} loadingMore={loadingMore}
-      items={items} hasMore={Boolean(nextCursor)} filtered={filtered}
-      onRetry={retry} onLoadMore={() => void load(requestFilters, nextCursor)} onClearFilters={clearFilters}
-      onStartCreating={() => router.push('/dashboard/create')}
-      previewOpen={Boolean(openItem)} openKey={openKey} liveMessage={liveMessage} announce={announce}
-      onFavorite={toggleFavorite} onOpen={(item) => setOpenKey(item.key)}
-      dialog={<MediaDetailDialog appearance="new-direction" open={Boolean(openItem)} item={openItem} items={items} onOpenChange={closeDetail} onOpenItem={(item) => setOpenKey(item.key)} onUpdate={updateMetadata} onDelete={deleteItem} onCancelVideo={cancelVideo} onCreate={createWith} onRecreate={recreate} onPromoted={promoted} />}
-    />
-  }
-
-  return <div className="mx-auto w-full max-w-[1600px] pb-[calc(5.5rem+env(safe-area-inset-bottom))] lg:pb-10">
-    <CreatorPageHeader title="Library">
-      <LibraryToolbar filters={filters} onChange={changeFilters} view={view} onViewChange={setView} />
-    </CreatorPageHeader>
-    {state !== 'error' && error && <div role="alert" className="mt-5 border border-destructive/20 bg-destructive/5 p-4 text-sm text-destructive">{error}</div>}
-    <div className="mt-1">
-      {state === 'loading' && <LoadingGrid />}
-      {state === 'error' && <div role="alert" className="border border-destructive/20 bg-destructive/5 p-5"><p className="text-sm text-destructive">{error}</p><button type="button" onClick={retry} className="mt-3 min-h-10 rounded-sm border border-destructive/20 px-4 text-sm font-medium text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Retry</button></div>}
-      {state === 'ready' && items.length === 0 && !nextCursor && <CreatorEmptyState kind={Boolean(requestFilters.query || requestFilters.favorite || requestFilters.type !== 'all') ? 'no-results' : 'empty'} onAction={Boolean(requestFilters.query || requestFilters.favorite || requestFilters.type !== 'all') ? clearFilters : () => router.push('/dashboard/create')} />}
-      {state === 'ready' && (items.length > 0 || nextCursor) && <>{items.length > 0 && <LibraryGrid items={items} view={view} onFavorite={toggleFavorite} onOpen={(item) => setOpenKey(item.key)} />}{loadMoreError && nextCursor && <div role="alert" className="mt-5 flex flex-wrap items-center justify-between gap-3 border border-destructive/20 bg-destructive/5 p-4"><p className="text-sm text-destructive">{loadMoreError}</p><button type="button" onClick={() => void load(requestFilters, nextCursor)} className="min-h-10 rounded-sm border border-destructive/20 px-4 text-sm font-medium text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Retry load more</button></div>}{nextCursor && <div className="mt-7 text-center"><button type="button" disabled={loadingMore} onClick={() => void load(requestFilters, nextCursor)} className="min-h-11 rounded-sm border border-border bg-card px-5 text-sm font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60">{loadingMore ? 'Loading…' : 'Load more'}</button></div>}</>}
-    </div>
-    <MediaDetailDialog open={Boolean(openItem)} item={openItem} items={items} onOpenChange={closeDetail} onOpenItem={(item) => setOpenKey(item.key)} onUpdate={updateMetadata} onDelete={deleteItem} onCancelVideo={cancelVideo} onCreate={createWith} onPromoted={promoted} />
-  </div>
+  return <NewDirectionLibraryView
+    filters={filters} onFiltersChange={changeFilters} view={view} onViewChange={setView}
+    state={state} error={error} loadMoreError={loadMoreError} loadingMore={loadingMore}
+    items={items} hasMore={Boolean(nextCursor)} filtered={filtered}
+    onRetry={retry} onLoadMore={() => void load(requestFilters, nextCursor)} onClearFilters={clearFilters}
+    onStartCreating={() => router.push('/dashboard/create')}
+    previewOpen={Boolean(openItem)} openKey={openKey} liveMessage={liveMessage} announce={announce}
+    onFavorite={toggleFavorite} onOpen={(item) => setOpenKey(item.key)}
+    dialog={<MediaDetailDialog open={Boolean(openItem)} item={openItem} items={items} onOpenChange={closeDetail} onOpenItem={(item) => setOpenKey(item.key)} onUpdate={updateMetadata} onDelete={deleteItem} onCancelVideo={cancelVideo} onCreate={createWith} onRecreate={recreate} onPromoted={promoted} />}
+  />
 }
-
-function LoadingGrid() { return <div role="status" aria-live="polite" aria-label="Loading library" className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">{Array.from({ length: 8 }, (_, index) => <div key={index} className="aspect-[4/3] animate-pulse rounded-[18px] bg-muted" />)}</div> }

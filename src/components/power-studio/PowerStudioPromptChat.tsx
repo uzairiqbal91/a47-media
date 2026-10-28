@@ -1,5 +1,6 @@
 'use client'
 
+import { PlainButton } from '@/components/ui/plain-button'
 import { useEffect, useId, useRef, useState } from 'react'
 import {
   PROMPT_CHAT_MODELS,
@@ -65,14 +66,14 @@ export function PowerStudioPromptChat({
     >
       <div>
         <p className="text-xs font-semibold text-foreground">Prompt chat</p>
-        <p className="text-[11px] text-muted-foreground">
+        <p className="type-micro text-muted-foreground">
           Talk through a better prompt. Each send uses a little of your usage (its exact cost).
         </p>
       </div>
 
       <div className="relative grid gap-1" ref={menuRef}>
         <span className="text-xs text-muted-foreground">Model</span>
-        <button
+        <PlainButton
           type="button"
           aria-label="Prompt chat model"
           aria-haspopup="listbox"
@@ -84,13 +85,13 @@ export function PowerStudioPromptChat({
         >
           <ProviderMark provider={model.provider} className="h-6 w-6" />
           <span className="min-w-0 flex-1 truncate font-medium">{model.label}</span>
-          <span className="shrink-0 text-[11px] text-muted-foreground">
+          <span className="shrink-0 type-micro text-muted-foreground">
             up to {formatUsageDollars(credits)}
           </span>
           <span aria-hidden className="shrink-0 text-xs text-muted-foreground">
             {menuOpen ? '▴' : '▾'}
           </span>
-        </button>
+        </PlainButton>
         {menuOpen ? (
           <div
             id={listboxId}
@@ -101,7 +102,7 @@ export function PowerStudioPromptChat({
             {PROMPT_CHAT_MODELS.map(item => {
               const selected = item.id === modelId
               return (
-                <button
+                <PlainButton
                   key={item.id}
                   type="button"
                   role="option"
@@ -118,19 +119,19 @@ export function PowerStudioPromptChat({
                   <ProviderMark provider={item.provider} className="h-6 w-6" />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate font-medium">{item.label}</span>
-                    <span className="block truncate text-[10px] text-muted-foreground">{item.hint}</span>
+                    <span className="block truncate type-micro text-muted-foreground">{item.hint}</span>
                   </span>
-                  <span className="shrink-0 text-[11px] text-muted-foreground">
+                  <span className="shrink-0 type-micro text-muted-foreground">
                     up to {formatUsageDollars(item.credits)}
                   </span>
-                </button>
+                </PlainButton>
               )
             })}
           </div>
         ) : null}
       </div>
 
-      <p className="text-[11px] text-muted-foreground" aria-label="Prompt chat usage cost">
+      <p className="type-micro text-muted-foreground" aria-label="Prompt chat usage cost">
         Up to {formatUsageDollars(credits)} per message (charged at exact cost) · coaching for {target.modelId}
         {target.references.length > 0
           ? ` · ${target.references.length} ref${target.references.length === 1 ? '' : 's'} (${target.references
@@ -138,7 +139,7 @@ export function PowerStudioPromptChat({
               .join(', ')})`
           : ''}
       </p>
-      <UsageCostHint cents={credits} upTo className="text-[11px]" />
+      <UsageCostHint cents={credits} upTo className="type-micro" />
 
       <div className="max-h-72 space-y-2 overflow-y-auto rounded-md border border-border bg-background p-2">
         {messages.length === 0 ? (
@@ -154,7 +155,7 @@ export function PowerStudioPromptChat({
                 message.role === 'user' ? 'bg-muted text-foreground' : 'bg-primary/5 text-foreground',
               )}
             >
-              <p className="mb-0.5 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+              <p className="mb-0.5 flex items-center gap-1.5 type-micro uppercase text-muted-foreground">
                 {message.role === 'user' ? (
                   'You'
                 ) : (
@@ -172,14 +173,14 @@ export function PowerStudioPromptChat({
 
       {lastSuggested ? (
         <div className="rounded-md border border-primary/30 bg-primary/5 p-2">
-          <p className="text-[10px] font-medium uppercase tracking-wide text-primary">Ready prompt</p>
+          <p className="type-micro uppercase text-primary">Ready prompt</p>
           <p className="mt-1 max-h-48 overflow-y-auto whitespace-pre-wrap break-words text-xs leading-snug text-foreground/80">
             {lastSuggested}
           </p>
-          <p className="mt-1 text-[10px] text-muted-foreground">
+          <p className="mt-1 type-micro text-muted-foreground">
             {lastSuggested.length.toLocaleString()} characters — scroll if needed; Use applies the full text.
           </p>
-          <button
+          <PlainButton
             type="button"
             className="mt-2 w-full rounded-md bg-primary px-2 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90"
             onClick={() => {
@@ -191,7 +192,7 @@ export function PowerStudioPromptChat({
             }}
           >
             Use in prompt block
-          </button>
+          </PlainButton>
         </div>
       ) : null}
 
@@ -214,7 +215,7 @@ export function PowerStudioPromptChat({
           }}
         />
       </label>
-      <button
+      <PlainButton
         type="button"
         aria-label="Send prompt chat"
         className="inline-flex items-center justify-center gap-1.5 rounded-md border border-primary/30 px-3 py-2 text-sm font-medium text-primary hover:bg-primary/10 disabled:opacity-50"
@@ -223,7 +224,7 @@ export function PowerStudioPromptChat({
       >
         <ProviderMark provider={model.provider} className="h-5 w-5" />
         {promptChatSendLabel(modelId, busy)}
-      </button>
+      </PlainButton>
     </div>
   )
 }

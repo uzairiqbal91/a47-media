@@ -3,6 +3,7 @@ import { createClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { validateFontFile } from '@/lib/brand/font-file'
+import { suggestedMatch } from '@/lib/brand/font-suggestions'
 
 export const runtime = 'nodejs'
 export const maxDuration = 30
@@ -71,15 +72,25 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
       .eq('client_workspace_id', workspaceId).eq('status', 'active').maybeSingle()
     if (!font) return NextResponse.json({ error: 'Uploaded font not found' }, { status: 404 })
   }
+  // ENG-1552 — a pick from "find my fonts" saves the run's own confidence, read from the stored
+  // suggestions; a font the run did not suggest for this role is refused.
+  let detected: Awaited<ReturnType<typeof suggestedMatch>> = null
+  if (body.fromSuggestion === true) {
+    if (role === 'accent') return NextResponse.json({ error: 'Suggestions are for heading and body fonts' }, { status: 400 })
+    detected = await suggestedMatch(auth.client, { workspaceId, brandKitId: workspace.brand_kit_id, role, fontId: (systemFontId ?? uploadedFontId)! })
+    if (!detected || detected.match.kind !== (systemFontId ? 'catalog' : 'upload')) {
+      return NextResponse.json({ error: 'That font is not one of the suggestions' }, { status: 409 })
+    }
+  }
   const { error } = await auth.client.from('brand_kit_font_selections').upsert({
     brand_kit_id: workspace.brand_kit_id,
     client_workspace_id: workspaceId,
     role,
     system_font_id: systemFontId,
     uploaded_font_id: uploadedFontId,
-    selection_source: 'manual',
-    match_confidence: 1,
-    detection_metadata: {},
+    selection_source: detected ? 'detector' : 'manual',
+    match_confidence: detected ? detected.match.confidence : 1,
+    detection_metadata: detected ? { rank: detected.rank, closeness: detected.match.closeness, samples: detected.samples } : {},
     created_by: auth.user.id,
     updated_at: new Date().toISOString(),
   }, { onConflict: 'brand_kit_id,role' })

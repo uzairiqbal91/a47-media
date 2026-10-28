@@ -53,6 +53,76 @@
   --color-warning-rgb: 181 71 8;
   --color-warning-light: #FDB022;
   --color-warning-light-rgb: 253 176 34;
+  --color-chart-1: #2A78D6;
+  --color-chart-1-rgb: 42 120 214;
+  --color-chart-2: #EDA100;
+  --color-chart-2-rgb: 237 161 0;
+  --color-chart-3: #1BAF7A;
+  --color-chart-3-rgb: 27 175 122;
+  --color-chart-4: #6250D6;
+  --color-chart-4-rgb: 98 80 214;
+  --color-chart-5: #D55181;
+  --color-chart-5-rgb: 213 81 129;
+  --color-chart-6: #0E8FA3;
+  --color-chart-6-rgb: 14 143 163;
+  --color-chart-other: #B8BDC3;
+  --color-chart-other-rgb: 184 189 195;
+  --color-brand-coral: #D35152;
+  --color-brand-coral-rgb: 211 81 82;
+  --color-brand-cream: #FDEED8;
+  --color-brand-cream-rgb: 253 238 216;
+  --color-brand-teal: #37505C;
+  --color-brand-teal-rgb: 55 80 92;
+  --color-site-media: #C9CDD2;
+  --color-site-media-rgb: 201 205 210;
+  --color-site-card-light: #F1F2F4;
+  --color-site-card-light-rgb: 241 242 244;
+  --color-site-card-dark: #202020;
+  --color-site-card-dark-rgb: 32 32 32;
+  --color-site-fill-dark: #2A2A2A;
+  --color-site-fill-dark-rgb: 42 42 42;
+  --color-site-art-ground: #151515;
+  --color-site-art-ground-rgb: 21 21 21;
+  --color-site-stage-black: #0B0B0B;
+  --color-site-stage-black-rgb: 11 11 11;
+  --color-site-plan-raised: #2B2B2B;
+  --color-site-plan-raised-rgb: 43 43 43;
+  --color-site-rust-soft: #D0705F;
+  --color-site-rust-soft-rgb: 208 112 95;
+  --color-site-rust-dim: #8F5148;
+  --color-site-rust-dim-rgb: 143 81 72;
+  --color-site-body: #3C4043;
+  --color-site-body-rgb: 60 64 67;
+  --color-site-placeholder: #6B7076;
+  --color-site-placeholder-rgb: 107 112 118;
+  --color-site-shot: #ECEEF1;
+  --color-site-shot-rgb: 236 238 241;
+  --color-site-panel-cool: #EFF1F3;
+  --color-site-panel-cool-rgb: 239 241 243;
+  --color-site-line-cool: #DFE2E6;
+  --color-site-line-cool-rgb: 223 226 230;
+  --color-site-mc-paper: #FAF8F4;
+  --color-site-mc-paper-rgb: 250 248 244;
+  --color-site-mc-panel: #F4F1EB;
+  --color-site-mc-panel-rgb: 244 241 235;
+  --color-site-mc-field: #EFEBE4;
+  --color-site-mc-field-rgb: 239 235 228;
+  --color-site-mc-ok: #1E6B45;
+  --color-site-mc-ok-rgb: 30 107 69;
+  --color-site-mc-tint-interview: #FAE8E7;
+  --color-site-mc-tint-interview-rgb: 250 232 231;
+  --color-site-mc-tint-lens: #E4E9EB;
+  --color-site-mc-tint-lens-rgb: 228 233 235;
+  --color-site-mc-tint-brief: #FFF1C9;
+  --color-site-mc-tint-brief-rgb: 255 241 201;
+  --color-site-mc-tint-draft: #EEECE8;
+  --color-site-mc-tint-draft-rgb: 238 236 232;
+  --color-site-mc-tone-auto: #E9A48F;
+  --color-site-mc-tone-auto-rgb: 233 164 143;
+  --color-site-mc-on-finale: #F3F1EC;
+  --color-site-mc-on-finale-rgb: 243 241 236;
+  --color-site-mc-quiet-finale: #A9A7A1;
+  --color-site-mc-quiet-finale-rgb: 169 167 161;
 
   /* Space (Figma A47 / Space). */
   --space-4: 4px;
@@ -138,6 +208,15 @@
   --stage-success: 149.6 57.3% 54.1%;  /* #47CD89 · status/success-on-stage */
   --warning: 21.8 91.5% 37.1%;  /* #B54708 · status/warning */
   --stage-warning: 38.9 98.2% 56.3%;  /* #FDB022 · status/warning-on-stage */
+
+  /* chart */
+  --chart-1: 212.8 67.7% 50.2%;  /* #2A78D6 · chart/1 */
+  --chart-2: 40.8 100% 46.5%;  /* #EDA100 · chart/2 */
+  --chart-3: 158.5 73.3% 39.6%;  /* #1BAF7A · chart/3 */
+  --chart-4: 248.1 62% 57.6%;  /* #6250D6 · chart/4 */
+  --chart-5: 338.2 61.1% 57.6%;  /* #D55181 · chart/5 */
+  --chart-6: 188.1 84.2% 34.7%;  /* #0E8FA3 · chart/6 */
+  --chart-other: 212.7 8.4% 74.3%;  /* #B8BDC3 · chart/other */
 
   /* port */
   --port-text: 197.6 24.3% 72.5%;  /* #A8C0CA · port/text */

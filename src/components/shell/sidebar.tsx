@@ -39,6 +39,7 @@ import { MISSION_CONTROL_HREF } from '@/lib/dashboard/nav-items'
 import type { UsageSnapshot } from '@/lib/usage/usage-snapshot'
 import { UsageMeter } from '@/components/usage/UsageMeter'
 import { SETTINGS_HREF, SHELL_TOOLS, isNavActive, isToolActive, shellNavItems } from './shell-nav'
+import { PlainButton } from '@/components/ui/plain-button'
 
 /** Official two-tone lockup (A47 brand coral + Media charcoal), white backgrounds only. CODE.md › Assets. */
 export const LOGO_SRC = '/brand/a47-media-horizontal-two-tone.svg'
@@ -176,8 +177,7 @@ export function Sidebar({
         <div className="shell-nav-head">
           {!labelsOpen && onToggle && !widthLocked ? (
             <Named open={false} label="Expand sidebar">
-              <button
-                type="button"
+              <PlainButton
                 data-shell-expand
                 aria-label="Expand sidebar"
                 onClick={() => toggleTo(true)}
@@ -187,7 +187,7 @@ export function Sidebar({
                 <span aria-hidden="true" className="shell-nav-swap rounded-control bg-sidebar-accent text-sidebar-foreground">
                   <PanelLeft className="size-5" strokeWidth={1.75} />
                 </span>
-              </button>
+              </PlainButton>
             </Named>
           ) : (
             <Named open={labelsOpen} label="A47 Media, Home">
@@ -332,9 +332,8 @@ export const AccountTrigger = forwardRef<HTMLButtonElement, AccountTriggerProps>
 ) {
   const initial = name.trim().charAt(0).toUpperCase() || '?'
   return (
-    <button
+    <PlainButton
       ref={ref}
-      type="button"
       aria-label={`Open account menu for ${name}`}
       className={cn('a47-press flex min-w-0 items-center gap-3 rounded-pill text-left', showName && 'flex-1', shellFocusRing, className)}
       {...props}
@@ -348,6 +347,6 @@ export const AccountTrigger = forwardRef<HTMLButtonElement, AccountTriggerProps>
         )}
       </span>
       {showName && <span className="shell-nav-reveal type-label-md min-w-0 truncate text-foreground">{name}</span>}
-    </button>
+    </PlainButton>
   )
 })

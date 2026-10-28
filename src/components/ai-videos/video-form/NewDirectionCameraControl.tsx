@@ -19,7 +19,8 @@ import { Segmented } from '@/components/creation/segmented'
 import { CameraMovePicker } from '@/components/creation/camera-move-picker'
 import { useStageOverlay } from '@/components/shell/studio-shell'
 import { CAMERA_VOCAB } from '@/lib/ai/seedance-prompt-kit'
-import type { CameraMode } from './CameraMoveControl'
+
+export type CameraMode = 'static' | 'move'
 
 const MOVES = CAMERA_VOCAB.filter(move => move.key !== 'static').map(({ key, label }) => ({ key, label }))
 

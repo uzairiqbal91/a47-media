@@ -5,7 +5,8 @@ import { Loader2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { StyleVariationLetter } from '@/lib/brand/style-generations'
 import type { StyleRound, StyleRoundVariation } from '@/lib/brand/style-set-generator'
-import { failedSetLine, isChargeUnderReview, readyCount, slideLogoWarning, slideReadabilityWarning, slideWordWarning, styleRoundEtaLabel } from '@/lib/brand/style-set-generator'
+import { failedSetLine, isChargeUnderReview, paintingVersion, readyCount, slideLogoWarning, slideReadabilityWarning, slideWordWarning, styleRoundEtaLabel } from '@/lib/brand/style-set-generator'
+import { RefineDeck, type DraftNote, type RefineActions } from './RefineDeck'
 
 /**
  * ENG-1544 step 3 — Customise, round 2 (Fish, 23 Oct): five named sets in a row, no letters and no
@@ -13,17 +14,23 @@ import { failedSetLine, isChargeUnderReview, readyCount, slideLogoWarning, slide
  * and Pick. Covers fill in as each set finishes; a painting set shows which slide it is on; a failed
  * set says why and, when its charge is settled either way and the round is still open, offers to try
  * again in its own place.
+ *
+ * ENG-1562 — with `refine`, the open set takes notes and versions (Fish's pick A, `RefineDeck`); Pick
+ * saves the version in use and waits while a new one paints.
  */
 export function CustomiseStep({
   round,
   busyLetters,
   onRetry,
   onPick,
+  refine,
 }: {
   round: StyleRound
   busyLetters: ReadonlySet<StyleVariationLetter>
   onRetry: (letter: StyleVariationLetter) => void
   onPick: (variation: StyleRoundVariation) => void
+  /** Notes and versions on the open set. Left out, the set shows its slides only. */
+  refine?: RefineActions
 }) {
   const ready = readyCount(round)
   const total = round.variations.length
@@ -34,6 +41,10 @@ export function CustomiseStep({
     if (!touched && firstReady && selected === null) setSelected(firstReady)
   }, [firstReady, selected, touched])
   const chosen = round.variations.find((v) => v.letter === selected) ?? null
+  const [drafts, setDrafts] = useState<Record<string, DraftNote[]>>({})
+  // A set still on its first paint (or a plain retry) shows its slides filling in, not the notes deck.
+  const refining = Boolean(refine && chosen?.versions?.some((item) => item.status === 'ready'))
+  const chosenPainting = chosen ? paintingVersion(chosen.versions ?? []) : null
 
   return (
     <div className="mx-auto flex w-full max-w-[1060px] flex-col gap-5" data-testid="style-set-customise">
@@ -41,13 +52,17 @@ export function CustomiseStep({
         <h2 className="font-sans text-base font-semibold text-foreground">Pick the set that feels most like you</h2>
         <span className="flex-1" />
         <span className="block h-1.5 w-[120px] overflow-hidden rounded-full bg-border" aria-hidden="true">
-          <span className="block h-full bg-foreground transition-[width]" style={{ width: `${(ready / total) * 100}%` }} />
+          <span className="block h-full bg-foreground transition-[width]" style={{ width: `${total > 0 ? (ready / total) * 100 : 0}%` }} />
         </span>
-        <span className="font-sans text-sm font-medium text-foreground">{ready} of {total} ready</span>
+        {/* ENG-1565 — a trends round comes here before its sets exist (the formats are still being drawn). */}
+        <span className="font-sans text-sm font-medium text-foreground">{total > 0 ? `${ready} of ${total} ready` : 'Getting your 5 sets ready'}</span>
         {round.stage === 'painting' && round.eta && <span className="font-sans text-sm text-muted-foreground">{styleRoundEtaLabel(round.eta.secondsLeft)} · you can leave this page</span>}
       </div>
 
       <div role="radiogroup" aria-label="Sets" className="grid grid-cols-5 gap-4">
+        {total === 0 && Array.from({ length: 5 }, (_, n) => (
+          <span key={n} aria-hidden="true" className="aspect-[3/4] w-full animate-pulse rounded-md border border-dashed border-border bg-muted/40 motion-reduce:animate-none" data-testid="set-placeholder" />
+        ))}
         {round.variations.map((variation) => {
           const cover = variation.slides[0]?.url ?? null
           const isSelected = variation.letter === selected
@@ -113,13 +128,23 @@ export function CustomiseStep({
             <button
               type="button"
               onClick={() => onPick(chosen)}
-              disabled={chosen.status !== 'ready'}
+              disabled={chosen.status !== 'ready' || chosenPainting !== null}
               className="inline-flex h-11 items-center rounded-md bg-primary px-5 font-sans text-sm font-semibold text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
               data-testid="customise-pick"
             >
-              Pick {chosen.name}
+              Select Style
             </button>
           </div>
+          {refining && refine ? (
+            <RefineDeck
+              key={chosen.letter}
+              round={round}
+              variation={chosen}
+              actions={refine}
+              drafts={drafts}
+              setDraft={(key, notes) => setDrafts((prev) => ({ ...prev, [key]: notes }))}
+            />
+          ) : (
           <div className="grid grid-cols-4 gap-3">
             {chosen.slides.map((slide) => (
               // Keyed by set and slide: a shared key kept the last set's picture up until the new one loaded.
@@ -143,6 +168,7 @@ export function CustomiseStep({
               </figure>
             ))}
           </div>
+          )}
           {round.story && <p className="font-sans text-sm text-muted-foreground">Every set shows the same recent story, {round.story.title}, so you judge the set, not one cover.</p>}
         </section>
       ) : (

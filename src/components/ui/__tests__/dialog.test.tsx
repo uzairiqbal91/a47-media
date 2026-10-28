@@ -17,7 +17,7 @@ const sites: Array<[string, string, string]> = [
   ['Instagram / LinkedIn / X / YouTube post modals', 'theme-creator sm:max-w-lg', 'sm:max-w-lg'],
   ['PublishModal', 'theme-creator sm:max-w-2xl', 'sm:max-w-2xl'],
   ['VoiceLibrary rename / delete', 'theme-creator max-w-md [&>button]:h-11 [&>button]:w-11', 'max-w-md [&>button]:h-11 [&>button]:w-11'],
-  ['ProductHeroIntake / UgcAdIntake', 'theme-creator theme-a47 max-h-[90vh] overflow-y-auto sm:max-w-lg', 'theme-a47 max-h-[90vh] overflow-y-auto sm:max-w-lg'],
+  ['ProductHeroIntake', 'theme-creator theme-a47 max-h-[90vh] overflow-y-auto sm:max-w-lg', 'theme-a47 max-h-[90vh] overflow-y-auto sm:max-w-lg'],
   ['GrowingTextarea expand', 'theme-creator flex h-[100dvh] max-h-[100dvh] w-full max-w-none flex-col gap-4 sm:h-auto sm:max-h-[85vh] sm:max-w-3xl', 'flex h-[100dvh] max-h-[100dvh] w-full max-w-none flex-col gap-4 sm:h-auto sm:max-h-[85vh] sm:max-w-3xl'],
 ]
 
@@ -36,7 +36,8 @@ describe('DialogContent kind="form" = the old call-site strings', () => {
 
   it('confirm is the Figma Dialog 88:1150: 440 wide, 24 padding, card radius, product tokens', () => {
     const c = classSet(dialogContentClassName({ kind: 'confirm' }))
-    for (const k of ['theme-creator', 'w-[440px]', 'p-6', 'rounded-card', 'sm:rounded-card', 'bg-card', 'shadow-2xl']) expect(c).toContain(k)
+    for (const k of ['theme-creator', 'w-[440px]', 'p-6', 'rounded-card', 'sm:rounded-card', 'bg-card', 'shadow-overlay']) expect(c).toContain(k)
+    expect(c).not.toContain('shadow-2xl')
     // The base's `max-w-lg` is replaced; `sm:rounded-lg` only drops once cn() knows `rounded-card` (#1976).
     expect(c).not.toContain('max-w-lg')
   })
@@ -59,7 +60,9 @@ describe('DialogContent kind="confirm" styles its parts through context', () => 
     )
     expect(screen.getByText('Not enough credits')).toHaveClass('type-heading-sm')
     expect(screen.getByText('This needs 4 credits.')).toHaveClass('type-body-md', 'mt-4')
-    expect(screen.getByTestId('footer')).toHaveClass('mt-4', 'gap-2')
+    expect(screen.getByTestId('footer')).toHaveClass('mt-6', 'gap-2')
+    // Figma's Dialog has no close cross; Cancel and Esc close it.
+    expect(screen.queryByRole('button', { name: 'Close' })).not.toBeInTheDocument()
   })
 
   it('leaves the parts alone without a kind', () => {
@@ -73,5 +76,6 @@ describe('DialogContent kind="confirm" styles its parts through context', () => 
     )
     expect(screen.getByText('Plain')).not.toHaveClass('type-heading-sm')
     expect(screen.getByText('Plain')).toHaveClass('text-lg')
+    expect(screen.getByRole('button', { name: 'Close' })).toBeInTheDocument()
   })
 })

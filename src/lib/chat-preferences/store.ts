@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
-import type { ChatPreferenceRow, ChatPreferenceSource } from './types'
+import { HABIT_REVIEW, parseHabitReviewStatus, unansweredReviewCutoff } from './review'
+import type { ChatPreferenceRow, ChatPreferenceSource, HabitReviewStatus } from './types'
 
 export const PROMPT_LIMIT = 8
 const PROMPT_MAX_CHARS = 1200
@@ -69,10 +70,22 @@ export function preferExplicitChatPreferences<T extends { source: ChatPreference
 
 type PreferenceQueryError = { code?: string; message: string }
 
+const REVIEW_COLUMNS = new Set(['review_status', 'decided_at', 'decided_by'])
+
+function stripReviewColumns(columns: string): string {
+  return columns
+    .split(',')
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0 && !REVIEW_COLUMNS.has(part))
+    .join(', ')
+}
+
 /**
  * Active rows for one workspace. `removed_at` is a filter, not a selected column:
  * a missing column retries without the filter so the prompt does not go blank
- * before the migration is applied. Any other error is returned to the caller.
+ * before the migration is applied. `review_status` is the same kind of filter:
+ * pending and kept stay in the prompt, removed does not. Any other error is
+ * returned to the caller.
  */
 async function selectWorkspacePreferences(
   client: SupabaseClient,
@@ -80,12 +93,13 @@ async function selectWorkspacePreferences(
   columns: string,
   limit: number,
 ): Promise<{ data: Array<Record<string, unknown>> | null; error: PreferenceQueryError | null }> {
-  const run = async (hideRemoved: boolean) => {
+  const run = async (hideRemoved: boolean, filterReview: boolean, selected: string) => {
     let query = client
       .from('workspace_chat_preferences')
-      .select(columns)
+      .select(selected)
       .eq('client_workspace_id', workspaceId)
     if (hideRemoved) query = query.is('removed_at', null)
+    if (filterReview) query = query.in('review_status', ['pending', 'kept'])
     // This table is not in the generated Database type, so the client types the
     // row as an error string. The columns are the ones this file has always read.
     return await query.order('created_at', { ascending: false }).limit(limit) as {
@@ -94,9 +108,12 @@ async function selectWorkspacePreferences(
     }
   }
 
-  const filtered = await run(true)
+  let filtered = await run(true, true, columns)
+  if (filtered.error && preferenceSchemaGap(filtered.error, 'review_status')) {
+    filtered = await run(true, false, stripReviewColumns(columns))
+  }
   if (filtered.error && missingRemovedAtColumn(filtered.error)) {
-    return run(false)
+    return run(false, false, stripReviewColumns(columns))
   }
   return filtered
 }
@@ -128,8 +145,9 @@ export async function loadChatPreferences(
   const queryLimit = limit <= PROMPT_LIMIT ? Math.max(limit * 4, 32) : limit
   // Do not add columns to this select. Any error, including a missing column,
   // returns [] and would drop every desk habit from the agent prompt.
-  // `removed_at` is filtered in selectWorkspacePreferences, with a retry when
-  // that column is not on the table yet.
+  // `removed_at` and `review_status` are filters in selectWorkspacePreferences,
+  // each retried without the filter when that column is not on the table yet.
+  // Pending and kept habits stay. Removed habits do not.
   const { data, error } = await selectWorkspacePreferences(
     client,
     workspaceId,
@@ -204,19 +222,8 @@ export function formatChatPreferencesForPrompt(
   return selected.map((pref) => `- ${sanitizeRuleText(pref.rule_text)}`).join('\n')
 }
 
-export async function listChatPreferences(
-  client: SupabaseClient,
-  workspaceId: string,
-): Promise<ChatPreferenceRow[]> {
-  const { data, error } = await selectWorkspacePreferences(
-    client,
-    workspaceId,
-    'id, client_workspace_id, conversation_id, rule_text, signature, source, created_by, created_at',
-    50,
-  )
-
-  if (error) throw error
-  return (data ?? []).map((row) => ({
+function mapPreferenceRow(row: Record<string, unknown>): ChatPreferenceRow {
+  return {
     id: String(row.id),
     client_workspace_id: String(row.client_workspace_id),
     conversation_id: row.conversation_id ? String(row.conversation_id) : null,
@@ -225,7 +232,25 @@ export async function listChatPreferences(
     source: parseSource(row.source),
     created_by: row.created_by ? String(row.created_by) : null,
     created_at: String(row.created_at),
-  }))
+    review_status: parseHabitReviewStatus(row.review_status),
+    decided_at: typeof row.decided_at === 'string' ? row.decided_at : null,
+    decided_by: typeof row.decided_by === 'string' ? row.decided_by : null,
+  }
+}
+
+export async function listChatPreferences(
+  client: SupabaseClient,
+  workspaceId: string,
+): Promise<ChatPreferenceRow[]> {
+  const { data, error } = await selectWorkspacePreferences(
+    client,
+    workspaceId,
+    'id, client_workspace_id, conversation_id, rule_text, signature, source, created_by, created_at, review_status, decided_at, decided_by',
+    50,
+  )
+
+  if (error) throw error
+  return (data ?? []).map((row) => mapPreferenceRow(row))
 }
 
 export interface LearnedHabit extends ChatPreferenceRow {
@@ -342,7 +367,7 @@ async function insertPreference(
   const existing = await findPreferenceBySignature(client, params.workspaceId, params.signature)
   if (existing?.removedAt) {
     if (!habitMayRevive(existing.removedAt, params.evidenceAt)) return 'duplicate'
-    const revive = (source: ChatPreferenceSource) =>
+    const revive = (source: ChatPreferenceSource, withReview: boolean) =>
       client
         .from('workspace_chat_preferences')
         .update({
@@ -351,12 +376,19 @@ async function insertPreference(
           source,
           conversation_id: params.conversationId,
           created_by: params.actorUserId,
+          ...(withReview
+            ? { review_status: 'pending', decided_at: null, decided_by: null }
+            : {}),
         })
         .eq('id', existing.id)
         .eq('client_workspace_id', params.workspaceId)
-    let { error } = await revive(params.source)
+    let { error } = await revive(params.source, true)
+    if (error && preferenceSchemaGap(error, 'review_status')) {
+      const withoutReview = await revive(params.source, false)
+      error = withoutReview.error
+    }
     if (error && params.source === 'passive' && passiveSourceRejected(error)) {
-      const fallback = await revive('dreamed')
+      const fallback = await revive('dreamed', false)
       error = fallback.error
     }
     if (error) throw error
@@ -571,18 +603,36 @@ export async function conversationBelongsToWorkspace(
   return !error && Boolean(data?.id)
 }
 
+const REVIEW_MIGRATION = 'supabase/migrations/20261028_01_chat_preference_review.sql'
+
 export async function removeChatPreference(
   client: SupabaseClient,
-  params: { workspaceId: string; preferenceId: string },
+  params: { workspaceId: string; preferenceId: string; actorUserId?: string | null },
 ): Promise<{ ok: true } | { ok: false; error: string }> {
-  const { data, error } = await client
-    .from('workspace_chat_preferences')
-    .update({ removed_at: new Date().toISOString() })
-    .eq('id', params.preferenceId)
-    .eq('client_workspace_id', params.workspaceId)
-    .is('removed_at', null)
-    .select('id')
-    .maybeSingle()
+  const removedAt = new Date().toISOString()
+  const write = (withReview: boolean) =>
+    client
+      .from('workspace_chat_preferences')
+      .update(withReview
+        ? {
+            removed_at: removedAt,
+            review_status: 'removed',
+            decided_at: removedAt,
+            decided_by: params.actorUserId ?? null,
+          }
+        : { removed_at: removedAt })
+      .eq('id', params.preferenceId)
+      .eq('client_workspace_id', params.workspaceId)
+      .is('removed_at', null)
+      .select('id')
+      .maybeSingle()
+
+  let { data, error } = await write(true)
+  if (error && preferenceSchemaGap(error, 'review_status')) {
+    const fallback = await write(false)
+    data = fallback.data
+    error = fallback.error
+  }
 
   if (error && missingRemovedAtColumn(error)) {
     return {
@@ -597,16 +647,29 @@ export async function removeChatPreference(
 
 export async function restoreChatPreference(
   client: SupabaseClient,
-  params: { workspaceId: string; preferenceId: string },
+  params: { workspaceId: string; preferenceId: string; reviewStatus?: 'pending' | 'kept' },
 ): Promise<{ ok: true } | { ok: false; error: string }> {
-  const { data, error } = await client
-    .from('workspace_chat_preferences')
-    .update({ removed_at: null })
-    .eq('id', params.preferenceId)
-    .eq('client_workspace_id', params.workspaceId)
-    .not('removed_at', 'is', null)
-    .select('id')
-    .maybeSingle()
+  const reviewStatus = params.reviewStatus === 'pending' ? 'pending' : 'kept'
+  const write = (withReview: boolean) =>
+    client
+      .from('workspace_chat_preferences')
+      .update(withReview
+        ? reviewStatus === 'pending'
+          ? { removed_at: null, review_status: 'pending', decided_at: null, decided_by: null }
+          : { removed_at: null, review_status: 'kept' }
+        : { removed_at: null })
+      .eq('id', params.preferenceId)
+      .eq('client_workspace_id', params.workspaceId)
+      .not('removed_at', 'is', null)
+      .select('id')
+      .maybeSingle()
+
+  let { data, error } = await write(true)
+  if (error && preferenceSchemaGap(error, 'review_status')) {
+    const fallback = await write(false)
+    data = fallback.data
+    error = fallback.error
+  }
 
   if (error && missingRemovedAtColumn(error)) {
     return {
@@ -617,4 +680,60 @@ export async function restoreChatPreference(
   if (error) return { ok: false, error: error.message }
   if (!data) return { ok: false, error: 'Preference not found' }
   return { ok: true }
+}
+
+/** Person chose to keep these pending habits. Omitted ids keeps every pending row on the desk. */
+export async function keepChatPreferences(
+  client: SupabaseClient,
+  params: { workspaceId: string; actorUserId: string; ids?: string[] },
+): Promise<{ ok: true; ids: string[] } | { ok: false; error: string }> {
+  const now = new Date().toISOString()
+  let query = client
+    .from('workspace_chat_preferences')
+    .update({
+      review_status: 'kept' satisfies HabitReviewStatus,
+      decided_at: now,
+      decided_by: params.actorUserId,
+    })
+    .eq('client_workspace_id', params.workspaceId)
+    .is('removed_at', null)
+    .eq('review_status', 'pending')
+  if (params.ids) query = query.in('id', params.ids)
+  const write = await query.select('id')
+  if (write.error && preferenceSchemaGap(write.error, 'review_status')) {
+    return { ok: false, error: `Desk habit review needs ${REVIEW_MIGRATION}` }
+  }
+  if (write.error) return { ok: false, error: write.error.message }
+  const ids = Array.isArray(write.data)
+    ? write.data.flatMap((row) => (row && typeof row === 'object' && 'id' in row && row.id ? [String(row.id)] : []))
+    : []
+  return { ok: true, ids }
+}
+
+/**
+ * Pending habits older than the review window are kept. A person did not choose,
+ * so decided_by stays empty and the 24h card can still name them.
+ */
+export async function applyUnansweredHabitReview(
+  client: SupabaseClient,
+  workspaceId: string,
+  now = new Date(),
+): Promise<void> {
+  const cutoff = unansweredReviewCutoff(now.toISOString())
+  if (!cutoff) return
+  const write = await client
+    .from('workspace_chat_preferences')
+    .update({
+      review_status: HABIT_REVIEW.defaultDecision,
+      decided_at: now.toISOString(),
+      decided_by: null,
+    })
+    .eq('client_workspace_id', workspaceId)
+    .is('removed_at', null)
+    .eq('review_status', 'pending')
+    .lte('created_at', cutoff)
+  if (write.error && preferenceSchemaGap(write.error, 'review_status')) return
+  if (write.error) {
+    console.error('[chat-preferences] unanswered review default:', write.error.message)
+  }
 }

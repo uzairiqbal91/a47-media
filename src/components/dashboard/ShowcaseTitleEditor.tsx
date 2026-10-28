@@ -4,6 +4,7 @@ import { useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import { Loader2, Pencil } from 'lucide-react'
 import { saveShowcaseTitle } from '@/app/dashboard/showcase-review/actions'
+import { PlainButton } from '@/components/ui/plain-button'
 
 interface Props {
   id: string
@@ -50,15 +51,14 @@ export function ShowcaseTitleEditor({ id, title }: Props) {
 
   if (!editing) {
     return (
-      <button
-        type="button"
+      <PlainButton
         onClick={() => setEditing(true)}
         className="group inline-flex items-center gap-1.5 font-medium cursor-pointer"
         title="Rename"
       >
         <h2>{title}</h2>
         <Pencil className="h-3.5 w-3.5 text-muted-foreground group-hover:text-foreground" />
-      </button>
+      </PlainButton>
     )
   }
 
@@ -82,22 +82,21 @@ export function ShowcaseTitleEditor({ id, title }: Props) {
         className="rounded-md border border-border bg-background px-2 py-1 text-sm font-medium"
         aria-label="Showcase name"
       />
-      <button
+      <PlainButton
         type="submit"
         disabled={isPending}
         className="inline-flex items-center gap-1 rounded-full bg-foreground px-3 py-1 text-xs font-medium text-background cursor-pointer disabled:opacity-60"
       >
         {isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
         Save
-      </button>
-      <button
-        type="button"
+      </PlainButton>
+      <PlainButton
         onClick={cancel}
         disabled={isPending}
         className="rounded-full bg-muted px-3 py-1 text-xs font-medium text-muted-foreground hover:text-foreground cursor-pointer"
       >
         Cancel
-      </button>
+      </PlainButton>
       {error ? <span className="text-xs text-destructive">{error}</span> : null}
     </form>
   )

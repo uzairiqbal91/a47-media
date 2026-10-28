@@ -57,6 +57,16 @@ describe('style set api provider (ENG-1543 contract)', () => {
     expect(result).toEqual(round('reading'))
   })
 
+  it('sends the go-ahead to paint straight after reading only when asked (ENG-1766)', async () => {
+    replies.push(() => json({ id: ROUND_ID }, 201), () => json(round('reading')), () => json({ id: ROUND_ID }, 201), () => json(round('reading')))
+    const provider = createApiProvider(WS)
+    const source = { instagramPostUrl: 'https://www.instagram.com/p/DbC7ch4DAmp/' }
+    await provider.startRound({ kind: 'image_carousel', mode: 'make_it_mine', source, paintAfterReading: true })
+    await provider.startRound({ kind: 'image_carousel', mode: 'make_it_mine', source })
+    expect(JSON.parse(String(calls[0].init?.body))).toMatchObject({ paintAfterReading: true })
+    expect(JSON.parse(String(calls[2].init?.body))).not.toHaveProperty('paintAfterReading')
+  })
+
   it('refuses a PDF before uploading anything', async () => {
     const files = [new File(['%PDF'], 'deck.pdf', { type: 'application/pdf' })]
     await expect(createApiProvider(WS).startRound({ kind: 'image_carousel', mode: 'make_it_mine', source: { files } }))
@@ -120,5 +130,31 @@ describe('style set api provider (ENG-1543 contract)', () => {
     expect(await provider.activeRound()).toEqual(active)
     expect(await provider.activeRound()).toBeNull()
     expect(calls[0].url).toBe(BASE)
+  })
+})
+
+describe('refineVariation (ENG-1562)', () => {
+  it('reads the round again when the first read after a started version fails, so the page can poll it', async () => {
+    vi.useFakeTimers()
+    replies.push(
+      () => json({ letter: 'C', version: 2, status: 'queued' }, 202),
+      () => json({ error: 'busy' }, 500),
+      () => json(round('painting')),
+    )
+    const provider = createApiProvider(WS)
+    const pending = provider.refineVariation(ROUND_ID, 'C', { fromVersion: 1, notes: [{ slide: 1, zone: 'photo', text: 'Rain.' }] })
+    await vi.advanceTimersByTimeAsync(1500)
+    await expect(pending).resolves.toMatchObject({ id: ROUND_ID, stage: 'painting' })
+    expect(calls.map((call) => call.url)).toEqual([`${BASE}/${ROUND_ID}/variations/C/refine`, `${BASE}/${ROUND_ID}`, `${BASE}/${ROUND_ID}`])
+  })
+
+  it('says the version started when the page still cannot read it back', async () => {
+    vi.useFakeTimers()
+    replies.push(() => json({ letter: 'C', version: 2, status: 'queued' }, 202), () => json({ error: 'busy' }, 500), () => json({ error: 'busy' }, 500))
+    const provider = createApiProvider(WS)
+    const pending = provider.refineVariation(ROUND_ID, 'C', { fromVersion: 1, notes: [{ slide: 1, zone: 'photo', text: 'Rain.' }] })
+    const settled = expect(pending).rejects.toThrow('The new version started, but this page could not refresh. Reload to see it.')
+    await vi.advanceTimersByTimeAsync(1500)
+    await settled
   })
 })

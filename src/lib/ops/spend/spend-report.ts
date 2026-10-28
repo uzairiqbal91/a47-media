@@ -3,7 +3,15 @@ import 'server-only'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { unstable_cache } from 'next/cache'
 
-import { readFalWallet, readOpenRouterWallet, type WalletRead } from '@/lib/ops/vendor-wallets'
+import {
+  readApifyWallet,
+  readFalWallet,
+  readMonidWallet,
+  readOpenRouterWallet,
+  readTopazWallet,
+  type WalletProvider,
+  type WalletRead,
+} from '@/lib/ops/vendor-wallets'
 import { callArk, type ArkCredentials } from '@/lib/ai/byteplus-openapi'
 import {
   BYTEPLUS_BILLING_ENDPOINT,
@@ -75,7 +83,7 @@ export interface SpendReport {
   peopleError: string | null
   alerts: SpendAlert[]
   byteplusAccounts: ByteplusAccountSummary[]
-  wallets: { fal: WalletRead; openrouter: WalletRead }
+  wallets: Record<'fal' | 'openrouter' | 'apify' | 'monid' | 'topaz', WalletRead>
   limits: SpendLimit[]
 }
 
@@ -98,6 +106,11 @@ function cachedBillingCall(accountId: string, now: Date): BillingCall {
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+/** A wallet read that throws becomes that vendor's "couldn't read", never a failed page. */
+function readWallet(provider: WalletProvider, read: () => Promise<WalletRead>): Promise<WalletRead> {
+  return read().catch((error: unknown): WalletRead => ({ ok: false, provider, reason: 'http', detail: message(error) }))
 }
 
 function toNumber(value: unknown): number {
@@ -144,7 +157,7 @@ export async function loadSpendReport(service: SupabaseClient, window: SpendWind
   const since = new Date(`${readFrom}T00:00:00Z`)
   const until = new Date(`${readUntil}T00:00:00Z`)
 
-  const [bills, activity, records, limits, fal, openrouter] = await Promise.all([
+  const [bills, activity, records, limits, fal, openrouter, apify, monid, topaz] = await Promise.all([
     Promise.all(
       BYTEPLUS_BILLING_ACCOUNTS.map((account) =>
         readByteplusAccountBill(account.index, since, until, { call: cachedBillingCall(account.accountId, now) }),
@@ -159,8 +172,11 @@ export async function loadSpendReport(service: SupabaseClient, window: SpendWind
       console.error('[spend] limits read failed:', error)
       return [] as SpendLimit[]
     }),
-    readFalWallet().catch((error: unknown): WalletRead => ({ ok: false, provider: 'fal', reason: 'http', detail: message(error) })),
-    readOpenRouterWallet().catch((error: unknown): WalletRead => ({ ok: false, provider: 'openrouter', reason: 'http', detail: message(error) })),
+    readWallet('fal', () => readFalWallet()),
+    readWallet('openrouter', () => readOpenRouterWallet()),
+    readWallet('apify', () => readApifyWallet()),
+    readWallet('monid', () => readMonidWallet()),
+    readWallet('topaz', () => readTopazWallet()),
   ])
 
   const billErrors = bills.flatMap((bill, i) => (bill.ok ? [] : [`${BYTEPLUS_BILLING_ACCOUNTS[i]!.label}: ${bill.error}`]))
@@ -220,7 +236,7 @@ export async function loadSpendReport(service: SupabaseClient, window: SpendWind
       balance: bill.ok ? bill.balance : null,
       error: bill.ok ? bill.balanceError : bill.error,
     })),
-    wallets: { fal, openrouter },
+    wallets: { fal, openrouter, apify, monid, topaz },
     limits,
   }
 }

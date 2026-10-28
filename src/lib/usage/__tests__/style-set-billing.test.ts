@@ -12,6 +12,7 @@ import {
   beginStyleSetCharge,
   countStyleRoundsThisWeek,
   finishStyleSetCharge,
+  quoteStyleRound,
   styleRoundCap,
   styleRoundsAhead,
   styleRoundWindow,
@@ -117,6 +118,47 @@ describe('ENG-1541 cap', () => {
       created_at: '2026-10-01T00:00:00.000Z',
     })
     await expect(countStyleRoundsThisWeek(db as never, 'ws-1', window.windowStart, window.resetsAt)).resolves.toBe(2)
+  })
+
+  it('keeps reel rounds and carousel rounds apart: reels have their own ceiling of 10 (ENG-1759)', async () => {
+    const window = styleRoundWindow(PERIOD, NOW)
+    // Three carousel rounds this week (the carousel cap is full) plus nine reel rounds.
+    const db = ready(3, false)
+    for (let i = 0; i < 9; i += 1) {
+      db.rows('brand_style_generations').push({
+        id: `reel-${i}`, client_workspace_id: 'ws-1', status: 'ready', kind: 'reel',
+        created_at: new Date(Date.parse(window.windowStart) + 60_000 * (10 + i)).toISOString(),
+      })
+    }
+    await expect(countStyleRoundsThisWeek(db as never, 'ws-1', window.windowStart, window.resetsAt)).resolves.toBe(3)
+    await expect(countStyleRoundsThisWeek(db as never, 'ws-1', window.windowStart, window.resetsAt, 'reel')).resolves.toBe(9)
+
+    // The tenth reel round is still allowed although the carousel cap is full...
+    db.rows('brand_style_generations').push({ id: 'reel-10th', client_workspace_id: 'ws-1', status: 'running', kind: 'reel', created_at: new Date(Date.parse(window.windowStart) + 60_000 * 30).toISOString() })
+    db.rows('brand_style_variations').push({ id: 'reel-10th-A', generation_id: 'reel-10th', letter: 'A', version: 1, charge_status: null })
+    expect(await begin(db, { generationId: 'reel-10th', variationId: 'reel-10th-A' })).toMatchObject({ ok: true })
+
+    // ...the eleventh is refused with the reel wording...
+    db.rows('brand_style_generations').push({ id: 'reel-11th', client_workspace_id: 'ws-1', status: 'running', kind: 'reel', created_at: new Date(Date.parse(window.windowStart) + 60_000 * 31).toISOString() })
+    db.rows('brand_style_variations').push({ id: 'reel-11th-A', generation_id: 'reel-11th', letter: 'A', version: 1, charge_status: null })
+    const eleventh = await begin(db, { generationId: 'reel-11th', variationId: 'reel-11th-A' })
+    expect(eleventh).toMatchObject({ ok: false, outcome: 'cap' })
+    expect((eleventh as { message: string }).message).toContain('10 reel rounds this week')
+
+    // ...and a fourth carousel round is still refused: reels never freed a carousel place.
+    startRound(db, 'fourth-carousel', 40)
+    db.rows('brand_style_variations').push({ id: 'fourth-carousel-A', generation_id: 'fourth-carousel', letter: 'A', version: 1, charge_status: null })
+    expect(await begin(db, { generationId: 'fourth-carousel', variationId: 'fourth-carousel-A' })).toMatchObject({ ok: false, outcome: 'cap' })
+  })
+
+  it('quotes reel rounds against 10 and carousel rounds against 3 (ENG-1759)', async () => {
+    const window = styleRoundWindow(PERIOD, NOW)
+    const db = ready(2, false)
+    db.rows('brand_style_generations').push({ id: 'one-reel', client_workspace_id: 'ws-1', status: 'ready', kind: 'reel', created_at: new Date(Date.parse(window.windowStart) + 60_000 * 9).toISOString() })
+    const carousel = await quoteStyleRound(db as never, { workspaceId: 'ws-1', actorUserId: 'staff-actor', now: NOW })
+    const reel = await quoteStyleRound(db as never, { workspaceId: 'ws-1', actorUserId: 'staff-actor', now: NOW, kind: 'reel' })
+    expect(carousel).toMatchObject({ roundsLeftThisWeek: 1, blocked: null })
+    expect(reel).toMatchObject({ roundsLeftThisWeek: 9, blocked: null })
   })
 
   it('lets every set of the third round through and stops the fourth, never counting a round against itself', async () => {

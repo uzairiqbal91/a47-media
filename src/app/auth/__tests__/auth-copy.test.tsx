@@ -13,15 +13,13 @@ vi.mock('@/lib/supabase/client', () => ({
 }))
 
 describe('authentication presentation', () => {
-  it('renders the approved sign-in heading, Google control, and support link', () => {
+  it('renders the approved sign-in heading and Google control', () => {
     render(<LoginPage />)
 
     expect(screen.getByRole('heading', { name: 'Welcome back' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Continue with Google' })).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Help Center' })).toHaveAttribute(
-      'href',
-      'https://docs.a47media.com/'
-    )
+    // ENG-1244: the A47 auth layout has no "Need help?" line (Fish, 12 Oct); ENG-1716 removed the old one.
+    expect(screen.queryByRole('link', { name: 'Help Center' })).not.toBeInTheDocument()
   })
 
   it('derives the sign-up free-usage message from the free weekly limit', () => {

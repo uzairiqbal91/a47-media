@@ -1,5 +1,6 @@
 'use client'
 
+import { PlainButton } from '@/components/ui/plain-button'
 import React from 'react'
 import { Loader2, Sparkles } from 'lucide-react'
 import { usePromptChatSession } from './power-studio-prompt-chat-session'
@@ -86,7 +87,7 @@ export function ImprovePromptButton({
         : `Improve prompt for ${directionSummary} · up to ${price}`
 
   return (
-    <button
+    <PlainButton
       type="button"
       aria-label="Improve prompt"
       disabled={!canClick}
@@ -95,7 +96,7 @@ export function ImprovePromptButton({
       className={cn(
         'group nodrag nopan inline-flex items-center gap-1 rounded font-medium transition-all duration-200',
         'border border-primary/30 text-primary hover:bg-primary/10 disabled:opacity-40 disabled:cursor-not-allowed',
-        size === 'sm' ? 'px-1.5 py-0.5 text-[10px]' : 'px-2 py-1 text-xs',
+        size === 'sm' ? 'px-1.5 py-0.5 type-micro' : 'px-2 py-1 text-xs',
         className,
       )}
     >
@@ -112,8 +113,8 @@ export function ImprovePromptButton({
       )}
       <span className={cn('whitespace-nowrap transition-all duration-200', busy ? 'inline' : 'hidden group-hover:inline')}>
         {busy ? 'Improving…' : 'Improve prompt'}
-        <span className="ml-1 text-[9px] font-normal opacity-75">· up to {price}</span>
+        <span className="ml-1 type-micro opacity-75">· up to {price}</span>
       </span>
-    </button>
+    </PlainButton>
   )
 }

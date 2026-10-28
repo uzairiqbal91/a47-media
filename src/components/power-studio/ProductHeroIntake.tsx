@@ -1,5 +1,6 @@
 'use client'
 
+import { PlainButton } from '@/components/ui/plain-button'
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import {
@@ -209,23 +210,23 @@ export function ProductHeroIntake({
               inputMode="url"
               disabled={Boolean(busy)}
             />
-            <button
+            <PlainButton
               type="submit"
               className="rounded-md border border-border bg-background px-2.5 py-1.5 text-foreground hover:bg-muted disabled:opacity-50"
               disabled={Boolean(busy) || !pageUrl.trim()}
             >
               Read the page
-            </button>
+            </PlainButton>
           </form>
           {!plan ? (
-            <button
+            <PlainButton
               type="button"
               className="w-fit text-xs font-medium text-primary disabled:opacity-50"
               disabled={Boolean(busy)}
               onClick={startManual}
             >
               Upload a photo instead
-            </button>
+            </PlainButton>
           ) : null}
 
           {busy ? <p className="text-muted-foreground">{busy}…</p> : null}
@@ -281,7 +282,7 @@ export function ProductHeroIntake({
                 <p className="text-xs text-muted-foreground">Camera move</p>
                 <div className="mt-1 flex flex-wrap gap-1" role="group" aria-label="Camera move">
                   {PRODUCT_HERO_MOVES.map(move => (
-                    <button
+                    <PlainButton
                       key={move}
                       type="button"
                       aria-pressed={plan.cameraMove === move}
@@ -295,14 +296,14 @@ export function ProductHeroIntake({
                       )}
                     >
                       {MOVE_LABELS[move]}
-                    </button>
+                    </PlainButton>
                   ))}
                 </div>
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div role="group" aria-label="Shape">
                   {(['9:16', '1:1'] as ProductHeroRatio[]).map(ratio => (
-                    <button
+                    <PlainButton
                       key={ratio}
                       type="button"
                       aria-pressed={plan.ratio === ratio}
@@ -316,10 +317,10 @@ export function ProductHeroIntake({
                       )}
                     >
                       {ratio === '9:16' ? 'Vertical' : 'Square'}
-                    </button>
+                    </PlainButton>
                   ))}
                 </div>
-                <button
+                <PlainButton
                   type="button"
                   role="switch"
                   aria-checked={plan.hand}
@@ -332,7 +333,7 @@ export function ProductHeroIntake({
                   )}
                 >
                   {plan.hand ? 'Hand places it' : 'No hand'}
-                </button>
+                </PlainButton>
               </div>
               {productPhotoError ? (
                 <p role="status" className="text-destructive">
@@ -375,14 +376,14 @@ export function ProductHeroIntake({
                   className="mt-1 w-full resize-none rounded-md border border-border bg-background px-2 py-1.5 text-sm text-foreground"
                 />
               </label>
-              <button
+              <PlainButton
                 type="button"
                 className="justify-self-start rounded-md border border-border bg-foreground px-3 py-1.5 text-background hover:opacity-90 disabled:opacity-50"
                 disabled={Boolean(busy) || !productPhotoUrl}
                 onClick={() => void openCanvas()}
               >
                 Open canvas
-              </button>
+              </PlainButton>
               <p className="text-xs text-muted-foreground">
                 Nothing has been charged yet. Run Seedance on the board when you are ready.
               </p>

@@ -13,6 +13,7 @@ import {
   HIDDEN_VIDEO_MODEL_UNAVAILABLE,
   type ModelId,
 } from '@/lib/ai/ai-video-models'
+import { PlainButton } from '@/components/ui/plain-button'
 
 export type VideoModelSelection = ModelId | 'auto'
 
@@ -64,7 +65,7 @@ export function ModelTabSelector({ selectedModel, onSelect, showAuto = true, aut
 
   return (
     <div ref={containerRef} className="relative">
-      <button
+      <PlainButton
         type="button"
         onClick={() => setOpen(!open)}
         onKeyDown={(event) => {
@@ -90,7 +91,7 @@ export function ModelTabSelector({ selectedModel, onSelect, showAuto = true, aut
             {selectedLabel}
           </span>
           {!hideProvider && (selectedModel === 'auto' ? selected.provider : providerLabel(selected.provider)) && (
-            <span className="shrink-0 text-[10px] font-medium text-muted-foreground">
+            <span className="shrink-0 type-micro text-muted-foreground">
               {selectedModel === 'auto' ? selected.provider : providerLabel(selected.provider)}
             </span>
           )}
@@ -99,7 +100,7 @@ export function ModelTabSelector({ selectedModel, onSelect, showAuto = true, aut
           aria-hidden="true"
           className={cn('h-4 w-4 shrink-0 text-muted-foreground transition-transform', open && 'rotate-180')}
         />
-      </button>
+      </PlainButton>
 
       {open && (
         <div
@@ -107,7 +108,7 @@ export function ModelTabSelector({ selectedModel, onSelect, showAuto = true, aut
           aria-label="Video models"
           className="absolute z-50 mt-1 max-h-[min(24rem,60vh)] w-full overflow-y-auto rounded-2xl border border-border bg-card lg:rounded-lg"
         >
-          {showAuto && <button
+          {showAuto && <PlainButton
             type="button"
             role="option"
             aria-selected={selectedModel === 'auto'}
@@ -130,19 +131,19 @@ export function ModelTabSelector({ selectedModel, onSelect, showAuto = true, aut
               <div className="flex items-center gap-2">
                 <span className={cn('text-sm font-medium', selectedModel === 'auto' ? 'text-foreground' : 'text-foreground/80')}>{AUTO_MODEL.label}</span>
               </div>
-              <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">{AUTO_MODEL.description}</p>
+              <p className="mt-0.5 type-micro text-muted-foreground">{AUTO_MODEL.description}</p>
             </div>
-          </button>}
+          </PlainButton>}
           {PROVIDER_GROUPS.map(group => (
             <div key={group.provider} role="group" aria-label={group.label}>
-              <div className="sticky top-0 z-10 flex items-center gap-1.5 border-b border-border bg-muted/80 px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+              <div className="sticky top-0 z-10 flex items-center gap-1.5 border-b border-border bg-muted/80 px-3 py-1.5 type-micro uppercase text-muted-foreground">
                 {group.provider === 'higgsfield' ? <ProviderMark provider={group.provider} className="h-4 w-4" /> : null}
                 {group.label}
               </div>
               {group.products.map(product => {
                 const isActive = selectedModel !== 'auto' && product.models.includes(selectedModel)
                 return (
-                  <button
+                  <PlainButton
                     key={product.defaultModelId}
                     type="button"
                     role="option"
@@ -167,16 +168,16 @@ export function ModelTabSelector({ selectedModel, onSelect, showAuto = true, aut
                           {product.label}
                         </span>
                         {product.models.includes('seedance-2-5') && (
-                          <span className="shrink-0 rounded-sm bg-red-600 px-1.5 py-0.5 text-[8px] font-bold leading-none text-white">
+                          <span className="shrink-0 rounded-sm bg-destructive px-1.5 py-0.5 type-micro text-white">
                             HOT
                           </span>
                         )}
                       </div>
-                      <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
+                      <p className="mt-0.5 type-micro text-muted-foreground">
                         {product.description}
                       </p>
                     </div>
-                  </button>
+                  </PlainButton>
                 )
               })}
             </div>

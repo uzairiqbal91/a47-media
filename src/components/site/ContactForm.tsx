@@ -1,6 +1,7 @@
 'use client'
 
 import { useRef, useState, useTransition } from 'react'
+import { PlainButton } from '@/components/ui/plain-button'
 import { sendContactForm, type ContactResult } from '@/app/(site)/contact/actions'
 
 const TO_NAME = 'Andre at A47'
@@ -28,7 +29,7 @@ export function ContactForm() {
       <div className="composer sent" role="status">
         <h2>Message sent</h2>
         <p>Thanks for writing in. Replies come from {TO_EMAIL}.</p>
-        <button type="button" className="textlink" onClick={() => setResult(null)}>Write another</button>
+        <PlainButton type="button" className="textlink" onClick={() => setResult(null)}>Write another</PlainButton>
       </div>
     )
   }
@@ -78,9 +79,9 @@ export function ContactForm() {
         <p className="note" id="contact-error" aria-live="polite">
           {err ? <span className="error">{err.error}</span> : `Replies come from ${TO_EMAIL}.`}
         </p>
-        <button type="submit" className="pill" disabled={pending}>
+        <PlainButton type="submit" className="pill" disabled={pending}>
           {pending ? 'Sending…' : <>Send <span aria-hidden="true">→</span></>}
-        </button>
+        </PlainButton>
       </div>
     </form>
   )

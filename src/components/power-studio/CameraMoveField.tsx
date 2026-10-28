@@ -1,5 +1,6 @@
 'use client'
 
+import { PlainButton } from '@/components/ui/plain-button'
 import { useEffect, useId, useRef, useState } from 'react'
 import { CAMERA_VOCAB } from '@/lib/ai/seedance-prompt-kit'
 import { cameraPreview } from '@/lib/studio/camera-previews'
@@ -46,7 +47,7 @@ export function CameraMoveField({
         Camera
       </span>
       <div className="flex gap-1.5" role="group" aria-labelledby={labelId}>
-        <button
+        <PlainButton
           type="button"
           aria-pressed={mode === 'static'}
           className={cn(
@@ -61,8 +62,8 @@ export function CameraMoveField({
           }}
         >
           Static
-        </button>
-        <button
+        </PlainButton>
+        <PlainButton
           ref={moveRef}
           type="button"
           aria-pressed={mode === 'move'}
@@ -75,14 +76,14 @@ export function CameraMoveField({
           onClick={() => setOpen(true)}
         >
           Move
-        </button>
+        </PlainButton>
       </div>
       {mode === 'move' && selected ? (
         <p className="text-xs text-foreground">
           {selected.label}{' '}
-          <button type="button" className="text-primary" onClick={() => setOpen(true)}>
+          <PlainButton type="button" className="text-primary" onClick={() => setOpen(true)}>
             Change
-          </button>
+          </PlainButton>
         </p>
       ) : null}
       {open ? (
@@ -103,16 +104,16 @@ export function CameraMoveField({
                   Select how the camera moves through your clip.
                 </p>
               </div>
-              <button type="button" aria-label="Close" className="text-stage-muted" onClick={close}>
+              <PlainButton type="button" aria-label="Close" className="text-stage-muted" onClick={close}>
                 ×
-              </button>
+              </PlainButton>
             </div>
             <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4" role="group" aria-label="Camera shot">
               {MOVES.map(move => {
                 const preview = cameraPreview(move.key)
                 const picked = moveKey === move.key
                 return (
-                  <button
+                  <PlainButton
                     key={move.key}
                     type="button"
                     aria-pressed={picked}
@@ -149,7 +150,7 @@ export function CameraMoveField({
                     <span className={cn('truncate text-xs', picked ? 'text-stage-foreground' : 'text-stage-muted')}>
                       {move.label}
                     </span>
-                  </button>
+                  </PlainButton>
                 )
               })}
             </div>

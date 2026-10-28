@@ -12,6 +12,7 @@ import { isAllowedImageHost } from '@/lib/ai/ai-image-models'
 import { callOpenRouter, callOpenRouterVisionWithFinishReason, GEMINI_FLASH_LATEST_MODEL, GEMINI_FLASH_MODEL, parseAIResponse } from '@/lib/ai/openrouter'
 import type { CostAttribution } from '@/lib/ai/usage-meter'
 import { staffStillAuthorised } from '@/lib/brand/style-generation-access'
+import { linesStillHardToRead } from '@/lib/brand/text-contrast'
 import {
   classifyStylePaintFailure,
   createStylePaintCostTally,
@@ -44,6 +45,7 @@ import {
   describeExample,
   describeLook,
   logoAreaRepaintHint,
+  letterRecipe,
   paintColours,
   readableRepaintHint,
   parseRefinePlan,
@@ -96,6 +98,8 @@ import {
   trendWireframeSvg,
 } from '@/lib/brand/style-trend-library'
 import type { WorkspaceChargeResult } from '@/lib/usage/workspace-billing'
+import { loadRoundFonts } from '@/lib/brand/style-round-fonts'
+import { brandLayoutOf, exampleColoursOf, exampleFontsOf } from '@/lib/brand/style-round-sources'
 import { analyseReferenceSlide, type ReferenceSlideAnalysis } from '@/lib/content/eval/carousel-reference-analysis'
 import { checkGraphicWords } from '@/lib/content/graphic-word-check'
 import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
@@ -104,7 +108,8 @@ import { DEFAULT_BRAND_COLORS, type BrandColors } from '@/types/brand-kit'
 export class StyleRoundRefusal extends Error {
   constructor(
     message: string,
-    readonly status: 400 | 403 | 404 | 409 | 429,
+    /** 502: an outside read (an Instagram post, ENG-1760) failed; nothing was charged. */
+    readonly status: 400 | 403 | 404 | 409 | 429 | 502,
     /** Extra fields for the JSON body, e.g. the running round a 409 points at. */
     readonly detail: Record<string, string> = {},
   ) {
@@ -210,22 +215,13 @@ async function loadBrand(service: SupabaseClient, round: StyleGenerationRow): Pr
     .filter((part): part is string => typeof part === 'string' && part.trim().length > 0)
     .join(' ')
     .slice(0, 400)
-  const { data: catalog, error: catalogError } = await service
-    .from('system_font_catalog')
-    .select('id, family_name')
-    .limit(30)
-  if (catalogError) throw new Error(`style generations: could not read fonts: ${catalogError.message}`)
-  const faces = (catalog ?? []) as Array<{ id: string; family_name: string }>
-  if (faces.length < 1) throw new StyleRoundRefusal('This brand has no fonts yet, so a set cannot be planned.', 400)
-  const { data: selections } = await service
-    .from('brand_kit_font_selections')
-    .select('role, system_font_id')
-    .eq('brand_kit_id', round.brandKitId)
-    .eq('client_workspace_id', round.workspaceId)
-  const chosen = new Map(((selections ?? []) as Array<{ role: string; system_font_id: string | null }>).map((row) => [row.role, row.system_font_id]))
-  const face = (id: string | null | undefined) => faces.find((row) => row.id === id) ?? faces[0]!
-  const heading = face(chosen.get('heading'))
-  const body = face(chosen.get('body')) ?? faces[Math.min(1, faces.length - 1)]!
+  const fonts = await loadRoundFonts(service, {
+    brandKitId: round.brandKitId,
+    workspaceId: round.workspaceId,
+    typography: typeof identity.typography === 'string' ? identity.typography : null,
+  })
+  if (!fonts) throw new StyleRoundRefusal('This brand has no fonts yet, so a set cannot be planned.', 400)
+  const { heading, body } = fonts
   const { data: logo } = await service
     .from('brand_kit_assets')
     .select('storage_path')
@@ -356,6 +352,38 @@ async function readTrendRound(service: SupabaseClient, round: StyleGenerationRow
   }
 }
 
+/**
+ * What a finished reading writes. ENG-1766 — a round started with the go-ahead (`paintAfterReading`)
+ * is approved as read, with its default ticks, and does not stop for it.
+ */
+export function readingRecorded(
+  inputs: StyleGenerationInputs,
+  read: {
+    reference: NonNullable<StyleGenerationInputs['reference']>
+    brand: NonNullable<StyleGenerationInputs['brand']>
+    story: StyleGenerationInputs['story']
+    reading: ReturnType<typeof readingFromReference>
+    readingCostUsd: number
+  },
+): { inputs: StyleGenerationInputs; skipReading: boolean } {
+  const approvedAsRead = inputs.paintAfterReading === true
+  return {
+    inputs: {
+      ...inputs,
+      stage: 'reading',
+      ...(approvedAsRead ? { approved: true } : {}),
+      reference: read.reference,
+      brand: read.brand,
+      story: read.story,
+      layout: read.reading.layout,
+      reading: { keep: read.reading.keep, leaveOut: read.reading.leaveOut },
+      readingCostUsd: read.readingCostUsd,
+      error: null,
+    },
+    skipReading: approvedAsRead,
+  }
+}
+
 export async function readReferenceRound(service: SupabaseClient, job: StyleGenerationJob): Promise<{ continue: boolean; skipReading?: boolean }> {
   const round = await loadRound(service, job)
   if (!(await authorised(service, round, job))) {
@@ -403,20 +431,15 @@ export async function readReferenceRound(service: SupabaseClient, job: StyleGene
     }
     if (analysed.length === 0) throw new StyleRoundRefusal('The example\'s pictures could not be read.', 404)
     if (!story) throw new StyleRoundRefusal(NO_COPY, 400)
-    const reading = readingFromReference({ slides: analysed, brandColours: brand.colours })
-    const inputs: StyleGenerationInputs = {
-      ...round.inputs,
-      stage: 'reading',
+    const read = readingRecorded(round.inputs, {
       reference,
       brand,
       story,
-      layout: reading.layout,
-      reading: { keep: reading.keep, leaveOut: reading.leaveOut },
+      reading: readingFromReference({ slides: analysed, brandColours: brand.colours }),
       readingCostUsd: readingCost,
-      error: null,
-    }
-    await writeRound(service, round, inputs)
-    return { continue: true }
+    })
+    await writeRound(service, round, read.inputs)
+    return read.skipReading ? { continue: true, skipReading: true } : { continue: true }
   } catch (error) {
     const known = refusal(error)
     await failRound(service, round, known?.message ?? 'The example could not be read.')
@@ -476,9 +499,11 @@ export async function prepareVariationPlans(service: SupabaseClient, job: StyleG
   const maskedByPath: Record<string, string> = {}
   const exampleBackgrounds: string[] = []
   const exampleSolid: boolean[] = []
+  let exampleCover: Buffer | null = null
   for (const [index, slide] of (painting.reference?.slides ?? []).entries()) {
     const bytes = await downloadBytes(service, slide.path)
     if (!bytes) continue
+    if (index === 0) exampleCover = bytes
     const page = await measureExamplePage(bytes)
     exampleBackgrounds.push(page.background)
     exampleSolid.push(page.solid)
@@ -494,6 +519,22 @@ export async function prepareVariationPlans(service: SupabaseClient, job: StyleG
   }
   const exampleLook = describeExample({ backgrounds: exampleBackgrounds, solid: exampleSolid })
   const referenceMood = exampleBackgrounds.length > 0 ? exampleLook : painting.layout?.[0] ? 'the example\'s arrangement' : 'the example'
+  // ENG-1760 — the full spread: the example's colours and nearest faces for A and B, the brand's
+  // usual layout for D and E. Each is best effort: without it those sets stay on the brand's.
+  const exampleCoverLayout = painting.layout?.find((slide) => slide.slideClass === 'cover') ?? painting.layout?.[0]
+  const sources = painting.mode === 'trends' || !exampleCover ? null : await Promise.all([
+    exampleColoursOf(exampleCover, exampleCoverLayout).catch(() => null),
+    exampleFontsOf(service, { png: exampleCover, workspaceId: round.workspaceId, brandKitId: round.brandKitId, attribution }).catch(() => null),
+    brandLayoutOf(service, {
+      workspaceId: round.workspaceId,
+      brandKitId: round.brandKitId,
+      roundId: round.id,
+      exampleAssetIds: (painting.reference?.slides ?? []).map((slide) => slide.assetId).filter((id): id is string => Boolean(id)),
+      brandColours: painting.brand!.colours,
+      onCost: (usd) => { costs.push(usd) },
+    }).catch(() => null),
+  ])
+  const [exampleColours, exampleFonts, brandLayout] = sources ?? [null, null, null]
   const plans = painting.mode === 'trends' ? STYLE_LETTERS.map((letter) => {
     // ENG-1550 — the format is the plan: its layout, its name, the brand's whole look.
     const format = trendFormatForLetter(painting.trends?.formatIds, letter)
@@ -532,6 +573,11 @@ export async function prepareVariationPlans(service: SupabaseClient, job: StyleG
       brand: painting.brand!,
       layout: painting.layout ?? [],
       modelReply: reply,
+      brandLayout: brandLayout?.layout,
+      exampleFonts: exampleFonts ? { headingCatalogId: exampleFonts.heading?.catalogId ?? null, bodyCatalogId: exampleFonts.body?.catalogId ?? null } : null,
+      exampleBackgrounds,
+      exampleSolid,
+      exampleColours,
     })
   }))
   for (const plan of plans) {
@@ -564,7 +610,11 @@ export async function prepareVariationPlans(service: SupabaseClient, job: StyleG
     greyByPath,
     maskedByPath,
     exampleBackgrounds,
+    exampleSolid,
     exampleLook,
+    ...(exampleColours ? { exampleColours } : {}),
+    ...(exampleFonts ? { exampleFonts } : {}),
+    ...(brandLayout ? { brandLayout: brandLayout.layout, brandRefPaths: brandLayout.refPaths, brandKeep: brandLayout.keep } : {}),
   })
   return { ok: true }
   } catch (error) {
@@ -702,8 +752,8 @@ const unaskedSystem = (logoLaid: boolean) => [
   'Reply as JSON: {"unasked":["…"]}, at most 5 items of at most 80 characters, and an empty list when nothing else changed.',
 ].join('\n')
 
-/** ENG-1732 — room left for the after-paint "can every word still be read" look at one slide. */
-const READABLE_CHECK_MS = 30_000
+/** ENG-1732 — room left for the after-paint "can every word still be read" look at one slide, and (ENG-1754) finding a flagged line to measure it. */
+const READABLE_CHECK_MS = 50_000
 
 /**
  * ENG-1732 — measured 27 Oct on the production navy-page refine, a synthetic low-contrast page and
@@ -767,9 +817,16 @@ function unaskedChanges(before: Buffer, after: Buffer, change: string, tally: St
   return lookAtEdit({ system: unaskedSystem(logoLaid), key: 'unasked', tag: 'style-set.refine-check', maxTokens: 1500 }, before, after, change, tally)
 }
 
-/** ENG-1732 — words the edit left hard to read on their ground. Both pictures without the logo file. */
-function wordsHardToRead(before: Buffer, after: Buffer, change: string, tally: StylePaintCostTally): Promise<string[] | null> {
-  return lookAtEdit({ system: READABLE_SYSTEM, key: 'hardToRead', tag: 'style-set.refine-readable', maxTokens: 1500 }, before, after, change, tally)
+/**
+ * ENG-1732 — words the edit left hard to read on their ground. Both pictures without the logo file.
+ * ENG-1754 — a flagged line whose words measure readable in pixels is dropped (the look alone
+ * flagged readable lines on 10 of 22 readable test slides, and none after the measure).
+ */
+async function wordsHardToRead(before: Buffer, after: Buffer, change: string, tally: StylePaintCostTally): Promise<string[] | null> {
+  const flagged = await lookAtEdit({ system: READABLE_SYSTEM, key: 'hardToRead', tag: 'style-set.refine-readable', maxTokens: 1500 }, before, after, change, tally)
+  if (!flagged || flagged.length === 0) return flagged
+  const call = tally.side()
+  return linesStillHardToRead(after, flagged, { attribution: call.attribution, onAnswered: call.require })
 }
 
 /**
@@ -1106,14 +1163,22 @@ export async function paintOneVariation(service: SupabaseClient, job: StyleGener
         const url = await signPath(service, path)
         if (url) trendPhotos.push(url)
       }
+      // ENG-1760 — where this set takes its colours, type and layout from.
+      const recipe = letterRecipe(lookLetter)
+      const brandLaidOut = !trend && recipe.layout === 'brand' && (round.inputs.brandRefPaths?.length ?? 0) > 0
       const referenceUrls: string[] = []
-      for (const slide of trend ? [] : layoutRefs) {
+      for (const path of brandLaidOut ? round.inputs.brandRefPaths! : []) {
+        const url = await signPath(service, path)
+        if (url) referenceUrls.push(url)
+      }
+      for (const slide of trend || brandLaidOut ? [] : layoutRefs) {
         // The blanked copy when there is one; rounds prepared before ENG-1569 only have the raw example.
         const path = grey ? round.inputs.greyByPath?.[slide.path] : (round.inputs.maskedByPath?.[slide.path] ?? slide.path)
         if (!path) continue
         const url = await signPath(service, path)
         if (url) referenceUrls.push(url)
       }
+      const exampleType = recipe.fonts === 'example' ? round.inputs.exampleFonts : null
       const photo = story.photos[0] ? await signPath(service, story.photos[0]) : null
       let coverUrl: string | null = null
       const slides = paintState.slides.map((slide) => ({ ...slide }))
@@ -1161,12 +1226,13 @@ export async function paintOneVariation(service: SupabaseClient, job: StyleGener
                 'In the wireframe, grey boxes with a cross mark where the story\'s photos go: put the photos you are given there, sharp. Never paint the cross, the grey, or the bars.',
                 'Use only the photos you are given. When there are more photo boxes than photos, fill the others with a different crop of a given photo or a solid brand colour. Never invent a news photo.',
               ]
+            : brandLaidOut ? (round.inputs.brandKeep ?? [])
             : plan.lines.length ? (round.inputs.reading?.keep.filter((item) => item.checked).map((item) => item.text) ?? []) : [],
           referenceMood: trend ? 'a plain grey wireframe' : round.inputs.exampleLook ?? 'the example\'s arrangement',
           brandLook: brand.lookInWords,
           palette: brand.palette,
-          colours: paintColours({ letter: lookLetter, role: slide.role, exampleBackgrounds: round.inputs.exampleBackgrounds ?? [], brand }),
-          fonts: { heading: brand.headingFont, body: brand.bodyFont },
+          colours: paintColours({ letter: lookLetter, role: slide.role, exampleBackgrounds: round.inputs.exampleBackgrounds ?? [], exampleSolid: round.inputs.exampleSolid, exampleColours: round.inputs.exampleColours, brand }),
+          fonts: { heading: exampleType?.heading?.family ?? brand.headingFont, body: exampleType?.body?.family ?? brand.bodyFont },
           logoBox: plan.logoBox,
           sameSeries: index > 0,
           greyReference: grey,

@@ -1,6 +1,5 @@
 import { redirect } from 'next/navigation'
 import { MediaLibrary } from '@/components/media-library/MediaLibrary'
-import { isCreatorNewDirectionEnabled } from '@/lib/dashboard/creator-new-direction'
 import { loadMediaLibraryPage } from '@/lib/media-library/load-page'
 
 export const metadata = {
@@ -16,11 +15,10 @@ export default async function LibraryPage() {
   }))
   if (!page.ok) {
     if (page.status === 401) redirect('/auth/login')
-    return isCreatorNewDirectionEnabled() ? <MediaLibrary newDirection /> : <MediaLibrary />
+    return <MediaLibrary />
   }
   return (
     <MediaLibrary
-      newDirection={isCreatorNewDirectionEnabled()}
       initialItems={page.items}
       initialNextCursor={page.nextCursor}
     />

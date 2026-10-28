@@ -35,7 +35,7 @@ export type UsageMeterVariant = 'panel' | 'inline' | 'compact'
 
 function fillClass(percent: number): string {
   if (percent >= 100) return 'bg-destructive'
-  if (percent >= USAGE_WARNING_PERCENT) return 'bg-amber-500'
+  if (percent >= USAGE_WARNING_PERCENT) return 'bg-warning'
   return 'bg-primary'
 }
 

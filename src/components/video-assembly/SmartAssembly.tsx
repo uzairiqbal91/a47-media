@@ -52,8 +52,8 @@ function formatDuration(seconds: number): string {
 
 const RENDER_BADGE: Record<string, { label: string; className: string }> = {
   queued: { label: 'Queued', className: 'bg-muted text-muted-foreground' },
-  submitted: { label: 'Rendering', className: 'bg-amber-500/10 text-amber-600' },
-  completed: { label: 'Rendered', className: 'bg-teal-600/10 text-teal-600' },
+  submitted: { label: 'Rendering', className: 'bg-warning/10 text-warning' },
+  completed: { label: 'Rendered', className: 'bg-success/10 text-success' },
   failed: { label: 'Failed', className: 'bg-destructive/10 text-destructive' },
 }
 
@@ -323,24 +323,24 @@ export function SmartAssembly({
       {/* Top bar */}
       <div className="px-6 py-3 bg-card border-b border-border flex items-center gap-4 flex-shrink-0">
         <div className="flex-1 min-w-0">
-          <div className="text-[13px] font-semibold truncate">🎬 {title}</div>
-          <div className="text-[11px] text-muted-foreground">
+          <div className="type-label-sm truncate">🎬 {title}</div>
+          <div className="type-micro text-muted-foreground">
             {scenes.length} scenes · {formatDuration(totalDuration)}
-            {isReviewable && <span className="ml-2 bg-amber-500/10 text-amber-600 font-semibold px-2 py-0.5 rounded">Review storyboard</span>}
-            {isRendering && <span className="ml-2 bg-amber-500/10 text-amber-600 font-semibold px-2 py-0.5 rounded">Rendering {renderedCount}/{scenes.length}</span>}
-            {isStitching && <span className="ml-2 bg-amber-500/10 text-amber-600 font-semibold px-2 py-0.5 rounded">Stitching…</span>}
+            {isReviewable && <span className="ml-2 bg-warning/10 text-warning font-semibold px-2 py-0.5 rounded">Review storyboard</span>}
+            {isRendering && <span className="ml-2 bg-warning/10 text-warning font-semibold px-2 py-0.5 rounded">Rendering {renderedCount}/{scenes.length}</span>}
+            {isStitching && <span className="ml-2 bg-warning/10 text-warning font-semibold px-2 py-0.5 rounded">Stitching…</span>}
             {/* `rendered` and `completed` are different states — say which one it is. */}
-            {videoStatus === 'completed' && <span className="ml-2 bg-teal-600/10 text-teal-600 font-semibold px-2 py-0.5 rounded">Completed</span>}
+            {videoStatus === 'completed' && <span className="ml-2 bg-success/10 text-success font-semibold px-2 py-0.5 rounded">Completed</span>}
             {videoStatus === 'rendered' && isStitchFailedStage && (
               <span className="ml-2 bg-destructive/10 text-destructive font-semibold px-2 py-0.5 rounded">Stitch failed · retry available</span>
             )}
             {videoStatus === 'rendered' && !isStitchFailedStage && failedCount > 0 && (
-              <span className="ml-2 bg-amber-500/10 text-amber-600 font-semibold px-2 py-0.5 rounded">
+              <span className="ml-2 bg-warning/10 text-warning font-semibold px-2 py-0.5 rounded">
                 Partial · {failedCount} failed {failedCount === 1 ? 'scene' : 'scenes'}
               </span>
             )}
             {videoStatus === 'rendered' && !isStitchFailedStage && failedCount === 0 && (
-              <span className="ml-2 bg-teal-600/10 text-teal-600 font-semibold px-2 py-0.5 rounded">Rendered · awaiting stitch</span>
+              <span className="ml-2 bg-success/10 text-success font-semibold px-2 py-0.5 rounded">Rendered · awaiting stitch</span>
             )}
             {partialAccept && (
               <span className="ml-2 bg-muted text-muted-foreground font-semibold px-2 py-0.5 rounded">
@@ -356,7 +356,7 @@ export function SmartAssembly({
           </Button>
         )}
         {isRendering && (
-          <span className="flex items-center text-xs text-amber-600 font-semibold">
+          <span className="flex items-center text-xs text-warning font-semibold">
             <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> Rendering scenes…
           </span>
         )}
@@ -412,7 +412,7 @@ export function SmartAssembly({
             <div key={scene.index} className="relative">
               <SceneCard scene={scene} isSelected={selectedIndex === scene.index} onSelect={setSelectedIndex} disabled={busy} />
               {scene.renderStatus && RENDER_BADGE[scene.renderStatus] && (
-                <span className={cn('absolute top-1 right-1 text-[10px] font-semibold px-1.5 py-0.5 rounded', RENDER_BADGE[scene.renderStatus].className)}>
+                <span className={cn('absolute top-1 right-1 type-micro px-1.5 py-0.5 rounded', RENDER_BADGE[scene.renderStatus].className)}>
                   {RENDER_BADGE[scene.renderStatus].label}
                 </span>
               )}
@@ -448,7 +448,7 @@ export function SmartAssembly({
               Scene {(selectedScene?.index ?? 0) + 1}: {selectedScene?.title}
             </h3>
             {selectedScene?.renderStatus && RENDER_BADGE[selectedScene.renderStatus] && (
-              <span className={cn('text-[11px] font-semibold px-2 py-0.5 rounded inline-flex items-center gap-1', RENDER_BADGE[selectedScene.renderStatus].className)}>
+              <span className={cn('type-micro px-2 py-0.5 rounded inline-flex items-center gap-1', RENDER_BADGE[selectedScene.renderStatus].className)}>
                 {selectedScene.renderStatus === 'completed' ? <CheckCircle2 className="h-3 w-3" /> : selectedScene.renderStatus === 'failed' ? <AlertCircle className="h-3 w-3" /> : null}
                 {RENDER_BADGE[selectedScene.renderStatus].label}
               </span>
@@ -457,12 +457,12 @@ export function SmartAssembly({
 
           <div className="space-y-4">
             <div>
-              <div className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wide mb-1">Duration</div>
-              <div className="text-[13px]">{selectedScene?.duration}s</div>
+              <div className="type-micro text-muted-foreground uppercase mb-1">Duration</div>
+              <div className="type-label-sm">{selectedScene?.duration}s</div>
             </div>
 
             <div>
-              <div className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wide mb-1">Narration</div>
+              <div className="type-micro text-muted-foreground uppercase mb-1">Narration</div>
               <textarea
                 value={draftNarration}
                 onChange={(e) => setDraftNarration(e.target.value)}
@@ -473,7 +473,7 @@ export function SmartAssembly({
             </div>
 
             <div>
-              <div className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wide mb-1">Image prompt</div>
+              <div className="type-micro text-muted-foreground uppercase mb-1">Image prompt</div>
               <textarea
                 value={draftPrompt}
                 onChange={(e) => setDraftPrompt(e.target.value)}
@@ -501,7 +501,7 @@ export function SmartAssembly({
             )}
 
             {selectedScene?.renderStatus === 'failed' && selectedScene && (
-              <p className="text-[11px] text-destructive">This scene was skipped after a failed render (any charge for it is refunded). The other scenes still combine into the final video.</p>
+              <p className="type-micro text-destructive">This scene was skipped after a failed render (any charge for it is refunded). The other scenes still combine into the final video.</p>
             )}
           </div>
         </div>

@@ -50,12 +50,35 @@ function Section({ title, children, hint }: { title: string; children: React.Rea
 
 function WalletLine({ name, wallet }: { name: string; wallet: WalletRead }) {
   return (
-    <div className="rounded-lg border bg-card p-4">
+    <div className="rounded-lg border bg-card p-4" data-testid={`wallet-${wallet.provider}`}>
       <p className="text-sm text-muted-foreground">{name} money left</p>
       {wallet.ok ? (
         <p className="text-2xl font-semibold tabular-nums">{usd(wallet.remaining)}</p>
       ) : (
         <p className="text-sm text-destructive mt-1">Couldn&apos;t read: {wallet.detail}</p>
+      )}
+    </div>
+  )
+}
+
+/**
+ * Apify has no wallet, only a monthly spending cap: `readApifyWallet` gives remaining = cap − this
+ * month's use and lastTopup = cap. Shown as use against the cap, and never as a negative balance.
+ */
+function ApifyCapLine({ wallet }: { wallet: WalletRead }) {
+  if (!wallet.ok || wallet.lastTopup == null) return <WalletLine name="Apify" wallet={wallet} />
+  const cap = wallet.lastTopup
+  const used = cap - wallet.remaining
+  return (
+    <div className="rounded-lg border bg-card p-4" data-testid="wallet-apify">
+      <p className="text-sm text-muted-foreground">Apify monthly cap</p>
+      <p className="text-2xl font-semibold tabular-nums">
+        {usd(used)} used of {usd(cap)} monthly cap
+      </p>
+      {wallet.remaining < 0 && (
+        <p className="text-sm text-warning mt-1">
+          Over the monthly cap by {usd(-wallet.remaining)}: Instagram/TikTok reads may fail until the cap is raised
+        </p>
       )}
     </div>
   )
@@ -139,9 +162,12 @@ function SpendBody({ report }: { report: SpendReport }) {
       </Section>
 
       <Section title="Money left">
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
           <WalletLine name="FAL" wallet={report.wallets.fal} />
           <WalletLine name="OpenRouter" wallet={report.wallets.openrouter} />
+          <ApifyCapLine wallet={report.wallets.apify} />
+          <WalletLine name="Monid" wallet={report.wallets.monid} />
+          <WalletLine name="Topaz" wallet={report.wallets.topaz} />
         </div>
       </Section>
 

@@ -4,6 +4,7 @@ import { useRef, useState } from 'react'
 import { Spinner } from '@/components/ui/spinner'
 import { cn } from '@/lib/utils'
 import { MIN_IMAGE_PX, MAX_IMAGE_PX, ACCEPTED_IMAGE_TYPES } from './image-constants'
+import { PlainButton } from '@/components/ui/plain-button'
 
 interface ImageDropZoneProps {
   urls: string[]
@@ -55,7 +56,7 @@ export function ImageDropZone({ urls, maxFiles, isUploading, onUpload, onClear, 
             <div key={i} className="relative w-16 h-16 rounded-lg border border-border overflow-hidden">
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img src={url} alt={`Image ${i + 1}`} className="w-full h-full object-cover" />
-              <button
+              <PlainButton
                 type="button"
                 onClick={() => onClear(i)}
                 className="absolute -top-1 -right-1 h-4 w-4 rounded-full bg-background border border-border flex items-center justify-center text-muted-foreground hover:text-destructive"
@@ -64,7 +65,7 @@ export function ImageDropZone({ urls, maxFiles, isUploading, onUpload, onClear, 
                 <svg className="h-2.5 w-2.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M6 18L18 6M6 6l12 12" />
                 </svg>
-              </button>
+              </PlainButton>
             </div>
           ))}
         </div>
@@ -111,7 +112,7 @@ export function ImageDropZone({ urls, maxFiles, isUploading, onUpload, onClear, 
       )}
 
       {/* Limits + help */}
-      <p className="text-[10px] text-muted-foreground/60 mt-1.5 leading-snug">
+      <p className="type-micro text-muted-foreground/60 mt-1.5">
         {helpText}
         {' '}Max {maxSizeMB} MB per image, {MIN_IMAGE_PX}–{MAX_IMAGE_PX}px. JPEG, PNG, or WebP.
         {maxFiles > 1 && ` (${urls.length}/${maxFiles})`}

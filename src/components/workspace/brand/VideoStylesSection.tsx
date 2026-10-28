@@ -20,6 +20,7 @@ import { useStyleSetTags } from './style-sets/style-set-tags-context'
 import { TagChipRow, TagPicker } from './style-sets/TagPicker'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
+import { PlainButton } from '@/components/ui/plain-button'
 
 type Format = 'carousel' | 'reel'
 interface PresetCard { id: string; name: string; format: Format; styleId: string | null; isDefault: boolean; subtitles: boolean; preview: string | null }
@@ -356,8 +357,10 @@ export function VideoStylesSection({ workspaceId, canEdit, layout = 'tile', boar
                 )}
               </p>
             </div>
+            {/* Board reels: at most five a row. Eight (24 Oct) left ~150 px cards whose name, line, button and
+                subtitles box wrapped word by word (Fish, 28 Oct). */}
             <div className={layout === 'board'
-              ? `grid gap-3 ${format === 'reel' ? 'grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 xl:grid-cols-8' : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6'}`
+              ? `grid gap-3 ${format === 'reel' ? 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5' : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6'}`
               : `grid grid-cols-2 gap-3 ${format === 'reel' ? 'sm:grid-cols-4' : 'sm:grid-cols-3'}`}>
               {presets.map((p) => (
                 <StyleCard
@@ -447,7 +450,7 @@ function StyleCard(props: {
       {renaming ? (
         <div className="mt-2 flex gap-1.5">
           <input className="min-w-0 flex-1 rounded border px-2 py-1 text-sm" value={draft} maxLength={60} onChange={(e) => setDraft(e.target.value)} aria-label="Style name" />
-          <button type="button" className="rounded bg-foreground px-2 text-xs text-background" onClick={() => { props.onRename?.(draft); setRenaming(false) }}>Save</button>
+          <PlainButton className="rounded bg-foreground px-2 text-xs text-background" onClick={() => { props.onRename?.(draft); setRenaming(false) }}>Save</PlainButton>
         </div>
       ) : (
         <p className="mt-2 flex items-center gap-1.5 text-sm font-semibold text-foreground">
@@ -463,20 +466,20 @@ function StyleCard(props: {
       )}
       {props.pending === 'learning' && <p className="mt-1 flex items-center gap-1 text-xs text-muted-foreground"><Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />This takes a minute or two.</p>}
       {props.canEdit && props.pending === 'failed' && props.onDelete && (
-        <div className="mt-auto pt-2"><button type="button" disabled={props.disabled} onClick={props.onDelete} className="rounded border px-2 py-1 text-xs">Remove</button></div>
+        <div className="mt-auto pt-2"><PlainButton disabled={props.disabled} onClick={props.onDelete} className="rounded border px-2 py-1 text-xs">Remove</PlainButton></div>
       )}
       {props.canEdit && !props.pending && props.waiting && (
         <div className="mt-auto flex flex-wrap gap-1.5 pt-2">
-          <button type="button" disabled={props.disabled} onClick={props.waiting.onConfirm} className="rounded bg-foreground px-2 py-1 text-xs font-medium text-background disabled:opacity-50">Yes, save it</button>
-          {props.onDelete && <button type="button" disabled={props.disabled} onClick={props.onDelete} className="rounded border px-2 py-1 text-xs">Discard</button>}
+          <PlainButton disabled={props.disabled} onClick={props.waiting.onConfirm} className="rounded bg-foreground px-2 py-1 text-xs font-medium text-background disabled:opacity-50">Yes, save it</PlainButton>
+          {props.onDelete && <PlainButton disabled={props.disabled} onClick={props.onDelete} className="rounded border px-2 py-1 text-xs">Discard</PlainButton>}
         </div>
       )}
       {props.canEdit && !props.pending && !props.waiting && (
         <div className="mt-auto space-y-1.5 pt-2">
           {!props.active && (
-            <button type="button" disabled={props.disabled} onClick={props.onUse} className="w-full rounded border border-foreground/30 px-2 py-1 text-xs font-medium hover:border-foreground disabled:opacity-50">
+            <PlainButton disabled={props.disabled} onClick={props.onUse} className="w-full rounded border border-foreground/30 px-2 py-1 text-xs font-medium hover:border-foreground disabled:opacity-50">
               {props.useLabel}
-            </button>
+            </PlainButton>
           )}
           {props.subtitles && (
             <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -486,10 +489,10 @@ function StyleCard(props: {
           )}
           {(props.onRename || props.onDelete) && (
             <div className="flex gap-3 text-xs">
-              {props.onRename && !renaming && <button type="button" className="underline underline-offset-2" onClick={() => { setDraft(props.name); setRenaming(true) }}>Rename</button>}
+              {props.onRename && !renaming && <PlainButton className="underline underline-offset-2" onClick={() => { setDraft(props.name); setRenaming(true) }}>Rename</PlainButton>}
               {props.onDelete && (confirmDelete
-                ? <span>Delete it? <button type="button" className="font-semibold text-destructive underline underline-offset-2" onClick={props.onDelete}>Delete</button> · <button type="button" className="underline underline-offset-2" onClick={() => setConfirmDelete(false)}>Keep</button></span>
-                : <button type="button" className="text-destructive underline underline-offset-2" onClick={() => setConfirmDelete(true)}>Delete</button>)}
+                ? <span>Delete it? <PlainButton className="font-semibold text-destructive underline underline-offset-2" onClick={props.onDelete}>Delete</PlainButton> · <PlainButton className="underline underline-offset-2" onClick={() => setConfirmDelete(false)}>Keep</PlainButton></span>
+                : <PlainButton className="text-destructive underline underline-offset-2" onClick={() => setConfirmDelete(true)}>Delete</PlainButton>)}
             </div>
           )}
         </div>

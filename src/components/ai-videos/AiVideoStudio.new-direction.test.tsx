@@ -31,7 +31,7 @@ const completed: AiVideoGeneration = {
 }
 
 function renderStudio(initialVideos: AiVideoGeneration[] = []) {
-  return render(<AiVideoStudio newDirection initialVideos={initialVideos} maxConcurrent={2} />)
+  return render(<AiVideoStudio initialVideos={initialVideos} maxConcurrent={2} />)
 }
 
 const prompt = () => screen.getByRole('textbox', { name: 'Describe your video' })

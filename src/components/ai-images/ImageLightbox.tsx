@@ -1,18 +1,14 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Download, Loader2, Pencil, RefreshCw, Sparkles, SquarePlay } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Download, Pencil, RefreshCw, Sparkles, SquarePlay } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   SeedreamTargetedEditDialog,
   type SeedreamTargetedEditJob,
   type SeedreamTargetedEditRequest,
 } from '@/components/image-edit/SeedreamTargetedEditDialog'
-import { LibraryImagePreview } from '@/components/media-library/LibraryImagePreview'
-import { Button } from '@/components/ui/button'
 import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
-import { normalizeImage } from '@/lib/media-library/normalize'
-import type { MediaLibraryItem } from '@/lib/media-library/types'
 import { PreviewDialog } from '@/components/creation/preview-dialog'
 import { downloadFile } from '@/components/ai-videos/utils'
 
@@ -22,14 +18,12 @@ interface Props {
   onClose: () => void
   onDelete: (id: string) => Promise<void>
   onCreateVariation: (image: AiImageGeneration) => void
-  /** New Direction: opens the studio with this image's saved settings (ENG-1309: moved here from the card). */
+  /** Opens the studio with this image's saved settings (ENG-1309: moved here from the card). */
   onRecreate?: (image: AiImageGeneration) => void
   onRegenerate: (image: AiImageGeneration) => void
   onAnimate: (image: AiImageGeneration) => void
   onUpdate: (image: AiImageGeneration, update: { title?: string; isFavorite?: boolean }) => Promise<void>
   onEditReady: (sourceImageId: string) => Promise<void>
-  /** New Direction preview. Default keeps LibraryImagePreview. */
-  appearance?: 'live' | 'new-direction'
 }
 
 type SavedImageEdit = {
@@ -57,38 +51,6 @@ const BLOCKING_EDIT_STATUSES = new Set<SavedImageEdit['status']>([
   'provider_unknown',
 ])
 
-function editStatusCopy(edit: SavedImageEdit) {
-  if (edit.status === 'ready') {
-    return {
-      tone: 'success' as const,
-      title: 'Edited result ready',
-      message: 'A new image is saved in your library. The source image remains unchanged.',
-    }
-  }
-  if (edit.status === 'provider_unknown') {
-    return {
-      tone: 'warning' as const,
-      title: 'Provider outcome needs review',
-      message: 'BytePlus may have accepted the request. The usage reserved for it stays held and the edit will not retry automatically.',
-    }
-  }
-  if (edit.status === 'failed' || edit.status === 'expired') {
-    const policyBlock = /SensitiveContentDetected|PolicyViolation|copyright|content (?:safety|policy)|moderation/i.test(edit.error_message ?? '')
-    return {
-      tone: 'danger' as const,
-      title: policyBlock ? 'BytePlus blocked this edit' : 'Targeted edit failed',
-      message: policyBlock
-        ? 'The source or result was flagged by BytePlus’s content or copyright policy. The source was not changed and the reserved usage was returned.'
-        : 'No edited result was saved. The source was not changed and the reserved usage was returned.',
-    }
-  }
-  return {
-    tone: 'working' as const,
-    title: edit.status === 'persistence_incomplete' ? 'Saving the edited result…' : 'Creating the edited result…',
-    message: 'This continues in the background. You can close the viewer and return later.',
-  }
-}
-
 export function ImageLightbox({
   images,
   currentIndex,
@@ -100,7 +62,6 @@ export function ImageLightbox({
   onAnimate,
   onUpdate,
   onEditReady,
-  appearance = 'live',
 }: Props) {
   const [index, setIndex] = useState(currentIndex)
   const [showEditor, setShowEditor] = useState(false)
@@ -110,14 +71,6 @@ export function ImageLightbox({
   const notifiedReadyEdits = useRef(new Set<string>())
   const activeEditId = useRef<string | null>(null)
   const image = images[index]
-  const items = useMemo(() => images.map((candidate) => normalizeImage(
-    candidate as unknown as Record<string, unknown>,
-    {
-      display_name: candidate.display_name ?? null,
-      is_favorite: candidate.is_favorite === true,
-    },
-  )), [images])
-  const item = items[index]
 
   useEffect(() => {
     setIndex(currentIndex)
@@ -186,7 +139,7 @@ export function ImageLightbox({
     toast.success('Seedream edit queued. You can leave this viewer while it runs.')
   }
 
-  if (!image || !item || (!image.image_url && appearance !== 'new-direction')) return null
+  if (!image) return null
 
   const hasFile = Boolean(image.image_url)
   const resultImageUrl = savedEdit?.result_image?.image_url
@@ -201,171 +154,51 @@ export function ImageLightbox({
         ? 'Editing image'
         : 'Edit image'
 
-  if (appearance === 'new-direction') {
-    const title = image.display_name?.trim() || image.prompt?.trim() || 'Untitled image'
-    const statusWord = image.status === 'completed' ? 'Completed' : image.status === 'failed' ? 'Didn’t work' : 'Generating'
-    return (
-      <>
-        <PreviewDialog
-          open
-          onOpenChange={(open) => { if (!open) onClose() }}
-          itemKey={`image:${image.id}`}
-          noun="image"
-          title={title}
-          status={`Image · ${statusWord}`}
-          src={image.image_url}
-          alt={title}
-          mediaFallback={<span className="type-body-sm text-stage-muted">Generating…</span>}
-          index={index}
-          total={images.length}
-          onPrevious={index > 0 ? () => setIndex(index - 1) : undefined}
-          onNext={index < images.length - 1 ? () => setIndex(index + 1) : undefined}
-          prompt={image.prompt}
-          settings={[
-            { label: 'Model', value: image.model || '—' },
-            { label: 'Size', value: image.size || '—' },
-          ]}
-          primaryAction={hasFile ? { label: 'Create variation', icon: Pencil, onSelect: () => onCreateVariation(image) } : null}
-          secondaryActions={hasFile ? [
-            { label: 'Regenerate', icon: RefreshCw, onSelect: () => onRegenerate(image) },
-            { label: 'Download', icon: Download, onSelect: () => { if (image.image_url) void downloadFile(image.image_url, `ai-image-${image.id.slice(0, 8)}.png`) } },
-            { label: 'Animate in Video', icon: SquarePlay, onSelect: () => onAnimate(image) },
-            ...(onRecreate && image.status === 'completed' ? [{ label: 'Recreate', icon: Sparkles, onSelect: () => onRecreate(image) }] : []),
-          ] : []}
-          toolActions={hasFile ? [
-            { label: editActionLabel, icon: Pencil, onSelect: () => { setShowExistingEdit(Boolean(savedEdit)); setShowEditor(true) } },
-          ] : []}
-          favourite={image.is_favorite === true}
-          onFavouriteChange={(next) => { void onUpdate(image, { isFavorite: next }) }}
-          onDelete={image.status === 'completed' ? () => onDelete(image.id) : undefined}
-        />
-        {image.image_url && <SeedreamTargetedEditDialog
-          open={showEditor}
-          title="Edit image with Seedream 5.0 Pro"
-          sourceUrl={image.image_url}
-          sourceAlt={title}
-          job={showExistingEdit && savedEdit ? {
-            id: savedEdit.id,
-            status: savedEdit.status,
-            instruction: savedEdit.instruction,
-            selection: savedEdit.selection,
-            protectedAreas: savedEdit.protected_areas,
-            resultUrl: resultImageUrl,
-            errorMessage: savedEdit.error_message,
-          } : null}
-          onOpenChange={setShowEditor}
-          onSubmit={queueEdit}
-          onStartNew={() => setShowExistingEdit(false)}
-          onUseResult={(() => {
-            if (!showExistingEdit || savedEdit?.status !== 'ready' || !savedEdit.result_image_generation_id) return undefined
-            const resultIndex = images.findIndex((candidate) => candidate.id === savedEdit.result_image_generation_id)
-            if (resultIndex < 0) return undefined
-            return () => {
-              setIndex(resultIndex)
-              setShowEditor(false)
-            }
-          })()}
-          resultActionLabel="Open edited image"
-        />}
-      </>
-    )
-  }
-
-  if (!image.image_url) return null
-
+  const title = image.display_name?.trim() || image.prompt?.trim() || 'Untitled image'
+  const statusWord = image.status === 'completed' ? 'Completed' : image.status === 'failed' ? 'Didn’t work' : 'Generating'
   return (
     <>
-      <LibraryImagePreview
-      open
-      item={item}
-      items={items}
-      onOpenChange={(open) => { if (!open) onClose() }}
-      onOpenItem={(nextItem: MediaLibraryItem) => {
-        const nextIndex = items.findIndex(candidate => candidate.id === nextItem.id)
-        if (nextIndex >= 0) {
-          setIndex(nextIndex)
-          setShowEditor(false)
-        }
-      }}
-      onUpdate={(_item, update) => onUpdate(image, update)}
-      onDelete={() => onDelete(image.id)}
-      onRegenerate={() => onRegenerate(image)}
-      onCreate={(_item, mode) => {
-        if (mode === 'video') onAnimate(image)
-        else onCreateVariation(image)
-      }}
-      additionalSecondaryActions={image.status === 'completed' ? [
-        {
-          label: editActionLabel,
-          icon: savedEdit && ACTIVE_EDIT_STATUSES.has(savedEdit.status) ? Loader2 : Pencil,
-          onSelect: () => {
-            setShowExistingEdit(Boolean(savedEdit))
-            setShowEditor(true)
-          },
-        },
-      ] : []}
-      detailsContent={image.status === 'completed' && savedEdit ? (
-        <div className="space-y-3">
-          {savedEdit && (() => {
-            const copy = editStatusCopy(savedEdit)
-            const terminal = savedEdit.status === 'ready' || savedEdit.status === 'failed' || savedEdit.status === 'expired'
-            return (
-              <div className={`rounded-xl border p-3 text-sm leading-relaxed ${
-                copy.tone === 'success'
-                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                  : copy.tone === 'danger'
-                    ? 'border-red-200 bg-red-50 text-red-800'
-                    : copy.tone === 'warning'
-                      ? 'border-amber-200 bg-amber-50 text-amber-800'
-                      : 'border-border bg-muted/40 text-foreground'
-              }`}>
-                <div className="flex items-start gap-2">
-                  {copy.tone === 'working' && <Loader2 className="mt-0.5 h-4 w-4 flex-shrink-0 animate-spin" />}
-                  <div className="min-w-0 flex-1">
-                    <p className="font-semibold">{copy.title}</p>
-                    <p className="mt-0.5 opacity-80">{copy.message}</p>
-                    <p className="mt-1 truncate opacity-65">“{savedEdit.instruction}”</p>
-                    {savedEdit.status === 'ready' && libraryRefreshPending && (
-                      <p className="mt-1 opacity-65">The result is ready to view here. The library list is still refreshing.</p>
-                    )}
-                  </div>
-                </div>
-                {savedEdit.status === 'ready' && resultImageUrl && (
-                  <Button
-                    size="sm"
-                    className="mt-3"
-                    onClick={() => {
-                      setShowExistingEdit(true)
-                      setShowEditor(true)
-                    }}
-                  >
-                    View edited result
-                  </Button>
-                )}
-                {terminal && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="mt-3 bg-background"
-                    onClick={() => {
-                      setShowExistingEdit(false)
-                      setShowEditor(true)
-                    }}
-                  >
-                    <Pencil className="h-4 w-4" /> Create another edit
-                  </Button>
-                )}
-              </div>
-            )
-          })()}
-        </div>
-      ) : null}
+      <PreviewDialog
+        open
+        onOpenChange={(open) => { if (!open) onClose() }}
+        itemKey={`image:${image.id}`}
+        noun="image"
+        title={title}
+        status={`Image · ${statusWord}`}
+        src={image.image_url}
+        alt={title}
+        mediaFallback={<span className="type-body-sm text-stage-muted">Generating…</span>}
+        index={index}
+        total={images.length}
+        onPrevious={index > 0 ? () => setIndex(index - 1) : undefined}
+        onNext={index < images.length - 1 ? () => setIndex(index + 1) : undefined}
+        previousLabel="Previous creation"
+        nextLabel="Next creation"
+        closeLabel="Close image preview"
+        prompt={image.prompt}
+        settings={[
+          { label: 'Model', value: image.model || '—' },
+          { label: 'Size', value: image.size || '—' },
+        ]}
+        primaryAction={hasFile ? { label: 'Create variation', icon: Pencil, onSelect: () => onCreateVariation(image) } : null}
+        secondaryActions={hasFile ? [
+          { label: 'Regenerate', icon: RefreshCw, onSelect: () => onRegenerate(image) },
+          { label: 'Download', icon: Download, onSelect: () => { if (image.image_url) void downloadFile(image.image_url, `ai-image-${image.id.slice(0, 8)}.png`) } },
+          { label: 'Animate in Video', icon: SquarePlay, onSelect: () => onAnimate(image) },
+          ...(onRecreate && image.status === 'completed' ? [{ label: 'Recreate', icon: Sparkles, onSelect: () => onRecreate(image) }] : []),
+        ] : []}
+        toolActions={hasFile ? [
+          { label: editActionLabel, icon: Pencil, onSelect: () => { setShowExistingEdit(Boolean(savedEdit)); setShowEditor(true) } },
+        ] : []}
+        favourite={image.is_favorite === true}
+        onFavouriteChange={(next) => { void onUpdate(image, { isFavorite: next }) }}
+        onDelete={image.status === 'completed' ? () => onDelete(image.id) : undefined}
       />
-      <SeedreamTargetedEditDialog
+      {image.image_url && <SeedreamTargetedEditDialog
         open={showEditor}
         title="Edit image with Seedream 5.0 Pro"
         sourceUrl={image.image_url}
-        sourceAlt={image.display_name ?? image.prompt ?? 'AI image'}
+        sourceAlt={title}
         job={showExistingEdit && savedEdit ? {
           id: savedEdit.id,
           status: savedEdit.status,
@@ -388,7 +221,7 @@ export function ImageLightbox({
           }
         })()}
         resultActionLabel="Open edited image"
-      />
+      />}
     </>
   )
 }

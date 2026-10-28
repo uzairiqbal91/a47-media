@@ -147,6 +147,7 @@ export async function saveClaimedHiggsfieldCustomerFile(
         provider_video_url: sourceUrl,
         storage_path: saved.storagePath,
         storage_provider: saved.storageProvider,
+        ...(saved.durationSec ? { duration_sec: saved.durationSec } : {}),
         reupload_status: 'completed',
         reupload_completed_at: new Date().toISOString(),
         completed_at: new Date().toISOString(),

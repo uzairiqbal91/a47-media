@@ -61,8 +61,8 @@ export default function ForgotPasswordPage() {
     return (
       <AuthLayout tagline="Check your inbox.">
         <div className="flex flex-col items-center text-center">
-          <div className="mb-6 flex h-16 w-16 items-center justify-center rounded-full bg-emerald-50">
-            <Mail className="h-8 w-8 text-emerald-500" />
+          <div className="mb-6 flex h-16 w-16 items-center justify-center rounded-full bg-success/[0.08]">
+            <Mail className="h-8 w-8 text-success" />
           </div>
           <h1 className={ui.title}>
             Check your email
@@ -108,7 +108,7 @@ export default function ForgotPasswordPage() {
 
       {/* Error banner */}
       {error && (
-        <div role={ui.nd ? 'alert' : undefined} className={ui.errorBox}>
+        <div role="alert" className={ui.errorBox}>
           <div className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-destructive">
             <svg className="h-3 w-3 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />

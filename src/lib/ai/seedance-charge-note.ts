@@ -4,6 +4,14 @@ import { formatUsageDollars } from '@/lib/usage/prices'
 /** Stored on a Seedance 2.5 row at submit: the hold taken, before settlement rewrites `credit_cost` (ENG-1334). */
 export const HELD_USAGE_CENTS_OPTION = 'heldUsageCents'
 
+/** Why an edit-retry video keeps its reference clip's length (ENG-1331, ENG-1730). */
+const SEEDANCE_EDIT_NOTE = 'Seedance treated your prompt as an edit, so the video keeps your clip\'s length.'
+
+/** The edit note for a video resent as an edit (flag set by the ENG-1331 retry), else null. */
+export function seedanceEditNote(options: Record<string, unknown> | null | undefined): string | null {
+  return options?.seedanceEditRetry === true ? SEEDANCE_EDIT_NOTE : null
+}
+
 const SETTLED = new Set(['applied', 'no-adjustment', 'absorbed-overage'])
 
 type ChargeRow = Pick<AiVideoGeneration, 'model' | 'status' | 'credit_cost' | 'usage_reconciliation_status' | 'options'>
@@ -33,15 +41,12 @@ export function seedanceChargeLine(video: ChargeRow): string | null {
 export function seedanceReadyToast(video: ChargeRow & Pick<AiVideoGeneration, 'duration_sec'>): { title: string; description: string } | null {
   if (video.model !== 'seedance-2-5' || video.status !== 'completed') return null
   const charge = seedanceChargeLine(video)
-  const editRetry = video.options?.seedanceEditRetry === true
-  if (!charge && !editRetry) return null
+  const editNote = seedanceEditNote(video.options)
+  if (!charge && !editNote) return null
   const seconds = video.duration_sec ? `${video.duration_sec} s` : null
-  const title = editRetry
+  const title = editNote
     ? (seconds ? `Your video is ready (${seconds}, same as your clip)` : 'Your video is ready')
     : (seconds ? `Your video is ready (${seconds})` : 'Your video is ready')
-  const description = [
-    editRetry ? 'Seedance treated your prompt as an edit, so the video keeps your clip\'s length.' : null,
-    charge,
-  ].filter(Boolean).join(' ')
+  const description = [editNote, charge].filter(Boolean).join(' ')
   return { title, description }
 }

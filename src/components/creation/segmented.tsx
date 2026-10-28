@@ -15,6 +15,7 @@
 
 import { useRadioGroup } from '@/hooks/use-radio-group'
 import { cn } from '@/lib/utils'
+import { PlainButton } from '@/components/ui/plain-button'
 
 export interface SegmentedOption<T extends string> {
   value: T
@@ -37,7 +38,7 @@ export function Segmented<T extends string>({ label, options, value, onChange, c
       {options.map((option) => {
         const picked = option.value === value
         return (
-          <button
+          <PlainButton
             key={option.value}
             {...getRadioProps(option.value)}
             className={cn(
@@ -47,7 +48,7 @@ export function Segmented<T extends string>({ label, options, value, onChange, c
             )}
           >
             {option.label}
-          </button>
+          </PlainButton>
         )
       })}
     </div>

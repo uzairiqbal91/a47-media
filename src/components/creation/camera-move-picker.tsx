@@ -26,6 +26,7 @@ import { Button } from '@/components/ui/button'
 import { useRadioGroup } from '@/hooks/use-radio-group'
 import { cameraPreview } from '@/lib/studio/camera-previews'
 import { cn } from '@/lib/utils'
+import { PlainButton } from '@/components/ui/plain-button'
 
 export interface CameraMoveOption {
   key: string
@@ -91,7 +92,7 @@ export function CameraMovePicker({ moves, value, onPick, onClose, className }: C
           const radio = getRadioProps(move.key)
           const preview = cameraPreview(move.key)
           return (
-            <button
+            <PlainButton
               key={move.key}
               {...radio}
               // Nothing picked yet: the first tile is the group's tab stop.
@@ -102,7 +103,7 @@ export function CameraMovePicker({ moves, value, onPick, onClose, className }: C
               <span
                 className={cn(
                   'relative block aspect-[7/6] w-full overflow-hidden rounded-control bg-stage-control',
-                  picked && "after:pointer-events-none after:absolute after:inset-0 after:rounded-[inherit] after:border-2 after:border-stage-accent after:content-['']",
+                  picked && "after:pointer-events-none after:absolute after:inset-0 after:rounded-control after:border-2 after:border-stage-accent after:content-['']",
                 )}
               >
                 {preview && (
@@ -121,7 +122,7 @@ export function CameraMovePicker({ moves, value, onPick, onClose, className }: C
                 )}
               </span>
               <span className={cn('type-label-sm truncate', picked ? 'text-stage-foreground' : 'text-stage-muted')}>{move.label}</span>
-            </button>
+            </PlainButton>
           )
         })}
       </div>

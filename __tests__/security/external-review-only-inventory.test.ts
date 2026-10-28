@@ -88,6 +88,9 @@ const DELEGATED: Record<string, string> = {
   'api/w/[workspaceId]/knowledge/brief/facts/[factId]/route.ts': 'src/lib/knowledge/shelf-access.ts',
   'api/w/[workspaceId]/knowledge/suggestions/route.ts': 'src/lib/knowledge/shelf-access.ts',
   'api/w/[workspaceId]/knowledge/suggestions/[suggestionId]/route.ts': 'src/lib/knowledge/shelf-access.ts',
+  // ENG-1551 — staff-only brand book readings. The gate (forbidIfExternal, then isStaffActor) is shared.
+  'api/w/[workspaceId]/brand-kit/brand-book/route.ts': 'src/lib/brand/brand-book-access.ts',
+  'api/w/[workspaceId]/brand-kit/brand-book/[readingId]/values/[valueId]/route.ts': 'src/lib/brand/brand-book-access.ts',
   // ENG-1543 — staff-only style rounds. The gate (forbidIfExternal, then isStaffActor) is shared.
   'api/w/[workspaceId]/brand-kit/style-generations/route.ts': 'src/lib/brand/style-generation-access.ts',
   'api/w/[workspaceId]/brand-kit/style-generations/[generationId]/approve/route.ts': 'src/lib/brand/style-generation-access.ts',
@@ -99,6 +102,9 @@ const DELEGATED: Record<string, string> = {
   'api/w/[workspaceId]/brand-kit/reel-style-rounds/route.ts': 'src/lib/brand/style-generation-access.ts',
   'api/w/[workspaceId]/brand-kit/reel-style-rounds/[roundId]/variations/[letter]/adopt/route.ts': 'src/lib/brand/style-generation-access.ts',
   'api/clients/[workspaceId]/learning/rules/[id]/approve/route.ts': 'src/lib/learning/rule-route.ts',
+  // ENG-137 — approve/reject call the existing review handlers (external reviewers allowed).
+  // Reschedule is not a review: forbidIfExternal runs on that action before the slot moves.
+  'api/mission-control/batch/route.ts': 'src/lib/mission-control/batch-actions.ts',
   'api/clients/[workspaceId]/learning/rules/[id]/dismiss/route.ts': 'src/lib/learning/rule-route.ts',
   'api/clients/[workspaceId]/learning/rules/[id]/revert/route.ts': 'src/lib/learning/rule-route.ts',
 }

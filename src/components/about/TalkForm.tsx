@@ -1,6 +1,7 @@
 'use client'
 
 import { useState, useTransition } from 'react'
+import { PlainButton } from '@/components/ui/plain-button'
 import { requestTalk, type TalkResult } from '@/app/(site)/about-us/actions'
 
 // Closing box on /about-us: one email field and "Talk to us" (Fish, 15 Oct).
@@ -39,7 +40,7 @@ export function TalkForm() {
         aria-describedby={result && !result.ok ? 'talk-error' : undefined}
       />
       <input type="text" name="company_website" tabIndex={-1} autoComplete="off" className="hp" aria-hidden="true" />
-      <button className="pill" type="submit" disabled={pending}>{pending ? 'Sending…' : 'Talk to us'}</button>
+      <PlainButton className="pill" type="submit" disabled={pending}>{pending ? 'Sending…' : 'Talk to us'}</PlainButton>
       {result && !result.ok && <p id="talk-error" className="talk-error" role="alert">{result.error}</p>}
     </form>
   )

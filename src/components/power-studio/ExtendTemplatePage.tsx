@@ -2,6 +2,7 @@
 
 /** Extend a clip template preview (Figma 546:17945): a finished example, the direction behind it, then your own clip. */
 
+import { PlainButton } from '@/components/ui/plain-button'
 import { useEffect, useRef, useState } from 'react'
 import { Play } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -60,14 +61,14 @@ function FinishedResult() {
           <>
             {/* eslint-disable-next-line @next/next/no-img-element -- static template still */}
             <img src={EXAMPLE.finishedPoster} alt="" className="absolute inset-0 size-full object-cover" />
-            <button
+            <PlainButton
               type="button"
               onClick={() => setPlaying(true)}
               aria-label="Play the finished result"
-              className="a47-press-icon absolute left-1/2 top-1/2 z-10 grid size-[52px] -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border border-white/15 bg-[rgba(16,17,17,0.85)] text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stage-accent"
+              className="a47-press-icon absolute left-1/2 top-1/2 z-10 grid size-[52px] -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border border-white/15 bg-stage-card/85 text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stage-accent"
             >
               <Play strokeWidth={1.75} className="size-5 translate-x-px" aria-hidden="true" />
-            </button>
+            </PlainButton>
           </>
         )}
         <span className="type-caption pointer-events-none absolute left-3.5 top-3.5 rounded-control bg-primary px-2.5 py-1.5 text-stage-foreground">
@@ -76,8 +77,8 @@ function FinishedResult() {
       </div>
       <div className="flex flex-col gap-2">
         <div className="flex h-2 gap-[3px]" aria-hidden="true">
-          <span className="rounded-[2px] bg-[hsl(var(--stage-foreground)/0.4)]" style={{ flexGrow: originalSeconds, flexBasis: 0 }} />
-          <span className="rounded-[2px] bg-stage-accent" style={{ flexGrow: addedSeconds, flexBasis: 0 }} />
+          <span className="rounded-pill bg-[hsl(var(--stage-foreground)/0.4)]" style={{ flexGrow: originalSeconds, flexBasis: 0 }} />
+          <span className="rounded-pill bg-stage-accent" style={{ flexGrow: addedSeconds, flexBasis: 0 }} />
         </div>
         <p className="type-caption flex gap-[3px]">
           <span className="text-stage-muted" style={{ flexGrow: originalSeconds, flexBasis: 0 }}>
@@ -100,7 +101,7 @@ function ExampleDirection() {
     <section aria-labelledby="extend-example-direction" className="flex flex-col gap-5 rounded-card bg-stage-card p-6">
       <div className="flex flex-col gap-2">
         <p className="type-label-sm uppercase text-stage-accent">Example direction</p>
-        <h2 id="extend-example-direction" className="type-heading-md text-stage-foreground !text-[28px] !leading-[34px]">
+        <h2 id="extend-example-direction" className="type-heading-md text-stage-foreground">
           What happens after the last frame?
         </h2>
       </div>
@@ -126,7 +127,7 @@ function ExampleDirection() {
               <li
                 key={seconds}
                 aria-current={current ? 'true' : undefined}
-                className={cn('type-label-sm rounded-[4px] px-3.5 py-2 text-stage-foreground', current && 'bg-primary')}
+                className={cn('type-label-sm rounded-control px-3.5 py-2 text-stage-foreground', current && 'bg-primary')}
               >
                 +{seconds}s
               </li>

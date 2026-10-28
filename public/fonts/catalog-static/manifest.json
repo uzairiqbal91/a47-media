@@ -1,0 +1,128 @@
+{
+  "anton": {
+    "category": "condensed_sans",
+    "family": "Anton",
+    "weights": [
+      400
+    ]
+  },
+  "archivo": {
+    "category": "sans",
+    "family": "Archivo",
+    "weights": [
+      400,
+      700
+    ]
+  },
+  "barlowcondensed": {
+    "category": "condensed_sans",
+    "family": "Barlow Condensed",
+    "weights": [
+      400,
+      700
+    ]
+  },
+  "bebasneue": {
+    "category": "condensed_sans",
+    "family": "Bebas Neue",
+    "weights": [
+      400
+    ]
+  },
+  "fraunces": {
+    "category": "serif",
+    "family": "Fraunces",
+    "weights": [
+      400,
+      700
+    ]
+  },
+  "inter": {
+    "category": "sans",
+    "family": "Inter",
+    "weights": [
+      400,
+      700
+    ]
+  },
+  "librebaskerville": {
+    "category": "serif",
+    "family": "Libre Baskerville",
+    "weights": [
+      400,
+      700
+    ]
+  },
+  "montserrat": {
+    "category": "sans",
+    "family": "Montserrat",
+    "weights": [
+      400,
+      700
+    ]
+  },
+  "newsreader": {
+    "category": "serif",
+    "family": "Newsreader",
+    "weights": [
+      400,
+      700
+    ]
+  },
+  "opensans": {
+    "category": "sans",
+    "family": "Open Sans",
+    "weights": [
+      400,
+      700
+    ]
+  },
+  "oswald": {
+    "category": "condensed_sans",
+    "family": "Oswald",
+    "weights": [
+      400,
+      700
+    ]
+  },
+  "playfairdisplay": {
+    "category": "serif",
+    "family": "Playfair Display",
+    "weights": [
+      400,
+      700
+    ]
+  },
+  "roboto": {
+    "category": "sans",
+    "family": "Roboto",
+    "weights": [
+      400,
+      700
+    ]
+  },
+  "robotocondensed": {
+    "category": "condensed_sans",
+    "family": "Roboto Condensed",
+    "weights": [
+      400,
+      700
+    ]
+  },
+  "sairasemicondensed": {
+    "category": "condensed_sans",
+    "family": "Saira SemiCondensed",
+    "weights": [
+      400,
+      700
+    ]
+  },
+  "sourceserif4": {
+    "category": "serif",
+    "family": "Source Serif 4",
+    "weights": [
+      400,
+      700
+    ]
+  }
+}

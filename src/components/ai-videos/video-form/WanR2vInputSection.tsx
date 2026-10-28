@@ -7,6 +7,7 @@ import type { WanR2vMedia } from '@/lib/ai/wan-video-inputs'
 import { FrameUploadSlot } from './FrameUploadSlot'
 import { ACCEPTED_AUDIO_TYPES, ACCEPTED_IMAGE_TYPES, ACCEPTED_VIDEO_TYPES } from './image-constants'
 import type { WanInputUploads } from './WanI2vInputSection'
+import { PlainButton } from '@/components/ui/plain-button'
 
 const references = (media: WanR2vMedia[]) => media.filter((entry): entry is Extract<WanR2vMedia, { type: 'reference_image' | 'reference_video' }> =>
   entry.type === 'reference_image' || entry.type === 'reference_video')
@@ -25,9 +26,9 @@ function FileButton({ label, accept, disabled, onSelect }: {
         if (file) void onSelect(file).catch(() => undefined)
         event.target.value = ''
       }} />
-    <button type="button" disabled={disabled} onClick={() => ref.current?.click()} className="rounded-lg border border-border px-3 py-1.5 text-xs text-muted-foreground disabled:opacity-50">
+    <PlainButton type="button" disabled={disabled} onClick={() => ref.current?.click()} className="rounded-lg border border-border px-3 py-1.5 text-xs text-muted-foreground disabled:opacity-50">
       {label}
-    </button>
+    </PlainButton>
   </>
 }
 
@@ -75,7 +76,7 @@ export function WanR2vInputSection({ media, onChange, uploads }: {
     <div className="space-y-2">
       <div>
         <p className="text-xs text-muted-foreground">References ({visualReferences.length}/5)</p>
-        <p className="mt-1 text-[10px] leading-snug text-muted-foreground/60">References can be people, objects, animals, or scenes. Use Image 1, Video 1, and so on in your prompt; images and videos are numbered independently.</p>
+        <p className="mt-1 type-micro text-muted-foreground/60">References can be people, objects, animals, or scenes. Use Image 1, Video 1, and so on in your prompt; images and videos are numbered independently.</p>
       </div>
       {visualReferences.length > 0 && <ol className="space-y-2">
         {visualReferences.map((reference, index) => <li key={`${reference.type}-${reference.url}`} className="flex flex-wrap items-center gap-2 rounded-lg border border-border p-2 text-xs">
@@ -85,9 +86,9 @@ export function WanR2vInputSection({ media, onChange, uploads }: {
               const voice = await uploads.audio(file)
               replaceReference(index, { ...reference, reference_voice: voice.url, ...(voice.durationSec !== undefined && { referenceVoiceDurationSec: voice.durationSec }) })
             }} />
-          <button type="button" aria-label={`Remove ${reference.name}`} onClick={() => replaceReference(index)} className="text-muted-foreground hover:text-destructive">
+          <PlainButton type="button" aria-label={`Remove ${reference.name}`} onClick={() => replaceReference(index)} className="text-muted-foreground hover:text-destructive">
             <XIcon className="h-4 w-4" aria-hidden="true" />
-          </button>
+          </PlainButton>
         </li>)}
       </ol>}
       <div className="flex flex-wrap gap-2">
@@ -119,7 +120,7 @@ export function WanR2vInputSection({ media, onChange, uploads }: {
         {visualReferences.length === 0 && <FileButton label="Add voice reference" accept={ACCEPTED_AUDIO_TYPES} disabled
           onSelect={async () => undefined} />}
       </div>
-      <p className="text-[10px] leading-snug text-muted-foreground/60">JPEG, PNG, or WebP up to 4 MB. MP4 or MOV up to 50 MB. WAV or MP3 up to 15 MB. Add an image or video reference before attaching its voice reference; it guides vocal identity, not dialogue.</p>
+      <p className="type-micro text-muted-foreground/60">JPEG, PNG, or WebP up to 4 MB. MP4 or MOV up to 50 MB. WAV or MP3 up to 15 MB. Add an image or video reference before attaching its voice reference; it guides vocal identity, not dialogue.</p>
     </div>
   </section>
 }

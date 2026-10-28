@@ -170,7 +170,7 @@ export function ShowcaseStaffPromoteSection({
           className={`mt-4 rounded-xl px-4 py-3 text-sm font-medium ${
             statusMessage.error
               ? 'border border-destructive/30 bg-destructive/10 text-destructive'
-              : 'border border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+              : 'border border-success/30 bg-success/10 text-success'
           }`}
         >
           {statusMessage.text}
@@ -397,7 +397,7 @@ function GenerationCard({
           <Badge variant="secondary" className="text-xs font-medium">
             {modelDisplayTitle(gen.model)}
           </Badge>
-          <Badge variant={is1080p ? 'default' : 'outline'} className="text-[10px] font-mono">
+          <Badge variant={is1080p ? 'default' : 'outline'} className="type-micro font-mono">
             {gen.resolution || '720p'}
           </Badge>
           <span className="text-xs text-muted-foreground">
@@ -418,7 +418,7 @@ function GenerationCard({
         )}
 
         <div>
-          <label className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Showcase Title</label>
+          <label className="type-micro uppercase text-muted-foreground">Showcase Title</label>
           <Input
             value={title}
             onChange={(e) => setTitle(e.target.value)}
@@ -428,7 +428,7 @@ function GenerationCard({
         </div>
 
         <div>
-          <label className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Prompt</label>
+          <label className="type-micro uppercase text-muted-foreground">Prompt</label>
           <p className="line-clamp-3 text-xs text-muted-foreground" title={gen.prompt}>
             {gen.prompt}
           </p>
@@ -455,7 +455,7 @@ function GenerationCard({
           variant="ghost"
           disabled={disabled}
           onClick={() => onPromote(title)}
-          className="w-full text-[11px] text-muted-foreground hover:text-foreground"
+          className="w-full type-micro text-muted-foreground hover:text-foreground"
         >
           Direct Burn & Publish
         </Button>

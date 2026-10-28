@@ -34,6 +34,41 @@ One record: `tokens/a47.tokens.json`. Values follow design system D1–D10 (Fish
 | `success-light` | `#47CD89` | `--color-success-light` | D7 success on the charcoal stage. |
 | `warning` | `#B54708` | `--color-warning` | D7 warning on light surfaces. |
 | `warning-light` | `#FDB022` | `--color-warning-light` | D7 warning on the charcoal stage. |
+| `chart-1` | `#2A78D6` | `--color-chart-1` | Chart category, blue (Fish, 28 Oct). Charts only, never UI or status. |
+| `chart-2` | `#EDA100` | `--color-chart-2` | Chart category, gold (Fish, 28 Oct). Charts only, never UI or status. |
+| `chart-3` | `#1BAF7A` | `--color-chart-3` | Chart category, aqua (Fish, 28 Oct). Charts only, never UI or status. |
+| `chart-4` | `#6250D6` | `--color-chart-4` | Chart category, violet (Fish, 28 Oct). Charts only, never UI or status. |
+| `chart-5` | `#D55181` | `--color-chart-5` | Chart category, magenta (Fish, 28 Oct). Charts only, never UI or status. |
+| `chart-6` | `#0E8FA3` | `--color-chart-6` | Chart category, teal (Fish, 28 Oct). Charts only, never UI or status. |
+| `chart-other` | `#B8BDC3` | `--color-chart-other` | Chart category, grey for Other (Fish, 28 Oct). Charts only, never UI or status. |
+| `brand-coral` | `#D35152` | `--color-brand-coral` | Brand book Coral: the A47 Media logo on the Mission Control demo. |
+| `brand-cream` | `#FDEED8` | `--color-brand-cream` | Brand book Cream: the demo's Samples step tint. |
+| `brand-teal` | `#37505C` | `--color-brand-teal` | Brand book Teal: the demo's Lens step tone. |
+| `site-media` | `#C9CDD2` | `--color-site-media` | Ground behind posters and media frames before they load (landing, About us). |
+| `site-card-light` | `#F1F2F4` | `--color-site-card-light` | Landing studio cards on a light band: a step darker than the page. |
+| `site-card-dark` | `#202020` | `--color-site-card-dark` | Landing studio cards on a dark band: a step lighter than the band. |
+| `site-fill-dark` | `#2A2A2A` | `--color-site-fill-dark` | Neutral panels inside a landing dark band. |
+| `site-art-ground` | `#151515` | `--color-site-art-ground` | Ground of the recipe dialog's media panel (landing). |
+| `site-stage-black` | `#0B0B0B` | `--color-site-stage-black` | Pricing Mission Control band: the dark end of the stage mesh. |
+| `site-plan-raised` | `#2B2B2B` | `--color-site-plan-raised` | Pricing: the highlighted plan card. |
+| `site-rust-soft` | `#D0705F` | `--color-site-rust-soft` | Rust for text, lines and badges on the About us and Pricing dark grounds. |
+| `site-rust-dim` | `#8F5148` | `--color-site-rust-dim` | About us numbers chart: the second bar. |
+| `site-body` | `#3C4043` | `--color-site-body` | Body copy on the About us and Pricing light sections. |
+| `site-placeholder` | `#6B7076` | `--color-site-placeholder` | About us "Talk to us" email placeholder. |
+| `site-shot` | `#ECEEF1` | `--color-site-shot` | About us: ground behind product screenshots. |
+| `site-panel-cool` | `#EFF1F3` | `--color-site-panel-cool` | About us: the "Who it's for" cards. |
+| `site-line-cool` | `#DFE2E6` | `--color-site-line-cool` | About us: the hairline round screenshots in those cards. |
+| `site-mc-paper` | `#FAF8F4` | `--color-site-mc-paper` | Mission Control demo: warm page ground. |
+| `site-mc-panel` | `#F4F1EB` | `--color-site-mc-panel` | Mission Control demo: second panel. |
+| `site-mc-field` | `#EFEBE4` | `--color-site-mc-field` | Mission Control demo: fields. |
+| `site-mc-ok` | `#1E6B45` | `--color-site-mc-ok` | Mission Control demo: approved / done. |
+| `site-mc-tint-interview` | `#FAE8E7` | `--color-site-mc-tint-interview` | Mission Control demo: Interview step tint. |
+| `site-mc-tint-lens` | `#E4E9EB` | `--color-site-mc-tint-lens` | Mission Control demo: Lens step tint. |
+| `site-mc-tint-brief` | `#FFF1C9` | `--color-site-mc-tint-brief` | Mission Control demo: Brief step tint. |
+| `site-mc-tint-draft` | `#EEECE8` | `--color-site-mc-tint-draft` | Mission Control demo: Draft step tint. |
+| `site-mc-tone-auto` | `#E9A48F` | `--color-site-mc-tone-auto` | Mission Control demo: the Autopilot step's accent on charcoal. |
+| `site-mc-on-finale` | `#F3F1EC` | `--color-site-mc-on-finale` | Mission Control demo: text on the charcoal Autopilot card. |
+| `site-mc-quiet-finale` | `#A9A7A1` | `--color-site-mc-quiet-finale` | Mission Control demo: quiet buttons on the Autopilot card. |
 
 ## Semantic (`.theme-product`, `.theme-site`, `.theme-creator`)
 
@@ -77,6 +112,13 @@ One record: `tokens/a47.tokens.json`. Values follow design system D1–D10 (Fish
 | `status.success-on-stage` | `#47CD89` | `--stage-success` | `status/success-on-stage` |
 | `status.warning` | `#B54708` | `--warning` | `status/warning` |
 | `status.warning-on-stage` | `#FDB022` | `--stage-warning` | `status/warning-on-stage` |
+| `chart.1` | `#2A78D6` | `--chart-1` | `chart/1` |
+| `chart.2` | `#EDA100` | `--chart-2` | `chart/2` |
+| `chart.3` | `#1BAF7A` | `--chart-3` | `chart/3` |
+| `chart.4` | `#6250D6` | `--chart-4` | `chart/4` |
+| `chart.5` | `#D55181` | `--chart-5` | `chart/5` |
+| `chart.6` | `#0E8FA3` | `--chart-6` | `chart/6` |
+| `chart.other` | `#B8BDC3` | `--chart-other` | `chart/other` |
 | `port.text` | `#A8C0CA` | `--port-text` | `port/text` |
 | `port.image` | `#FFE8A3` | `--port-image` | `port/image` |
 | `port.video` | `#D9735F` | `--port-video` | `port/video` |

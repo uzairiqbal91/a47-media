@@ -2,7 +2,6 @@ import type { Metadata, Viewport } from 'next'
 import { Analytics } from '@vercel/analytics/next'
 import { GoogleAnalytics } from '@/components/analytics/GoogleAnalytics'
 import { fraunces, inter, newsreader } from './fonts'
-import { isCreatorNewDirectionEnabled } from '@/lib/dashboard/creator-new-direction'
 import { THEME_COLOR } from '@/lib/constants/theme-color'
 import { SITE_DESCRIPTION, SITE_OG_IMAGE, SITE_TITLE, SITE_URL } from '@/lib/seo/site'
 // Generated from tokens/a47.tokens.json (ENG-1459). Loaded before globals.css, which still holds the legacy editorial tokens.
@@ -70,7 +69,7 @@ export default function RootLayout({
     <html
       lang="en"
       suppressHydrationWarning
-      className={`${newsreader.variable} ${inter.variable}${isCreatorNewDirectionEnabled() ? ` ${fraunces.variable} theme-a47` : ''}`}
+      className={`${newsreader.variable} ${inter.variable} ${fraunces.variable} theme-a47`}
     >
       <body className={`${inter.className} antialiased`}>
         {children}

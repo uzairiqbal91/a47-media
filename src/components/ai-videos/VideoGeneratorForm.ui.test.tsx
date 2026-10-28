@@ -43,7 +43,7 @@ describe('VideoGeneratorForm settings hierarchy', () => {
     await waitFor(() => expect(toastMocks.error).toHaveBeenCalledWith('Image is too large. Maximum file size is 4 MB.'))
   })
 
-  it('does not restore the old camera combobox beside the prompt', () => {
+  it('starts the Camera control on Static, with no shot list open', () => {
     render(
       <VideoGeneratorForm
         onSubmit={vi.fn().mockResolvedValue(submitAccepted())}
@@ -54,8 +54,8 @@ describe('VideoGeneratorForm settings hierarchy', () => {
 
     expect(screen.queryByRole('combobox', { name: 'Insert a camera move' })).not.toBeInTheDocument()
     expect(screen.queryByText('Prompt guide ↗')).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Static' })).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.queryByRole('button', { name: 'Slow push-in' })).not.toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: 'Static' })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.queryByRole('radio', { name: 'Slow push-in' })).not.toBeInTheDocument()
   })
 
   it('reveals CAMERA_VOCAB shots when Camera is set to Move', async () => {
@@ -68,9 +68,9 @@ describe('VideoGeneratorForm settings hierarchy', () => {
       />,
     )
 
-    await user.click(screen.getByRole('button', { name: 'Move' }))
-    expect(screen.getByRole('button', { name: 'Slow push-in' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Orbit clockwise' })).toBeInTheDocument()
+    await user.click(screen.getByRole('radio', { name: 'Move' }))
+    expect(screen.getByRole('radio', { name: 'Slow push-in' })).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: 'Orbit clockwise' })).toBeInTheDocument()
   })
 
   it('writes the chosen shot into the prompt, and replaces it instead of stacking', async () => {
@@ -86,19 +86,20 @@ describe('VideoGeneratorForm settings hierarchy', () => {
     const prompt = screen.getByRole('textbox', { name: 'Describe your video' })
     await user.type(prompt, 'A chef plates a dish.')
 
-    await user.click(screen.getByRole('button', { name: 'Move' }))
-    await user.click(screen.getByRole('button', { name: 'Slow push-in' }))
+    await user.click(screen.getByRole('radio', { name: 'Move' }))
+    await user.click(screen.getByRole('radio', { name: 'Slow push-in' }))
     expect(prompt).toHaveValue(
       'A chef plates a dish. Camera: a slow, almost imperceptible push in toward the subject.',
     )
 
-    await user.click(screen.getByRole('button', { name: 'Orbit clockwise' }))
+    await user.click(screen.getByRole('radio', { name: 'Move · Slow push-in' }))
+    await user.click(screen.getByRole('radio', { name: 'Orbit clockwise' }))
     expect(prompt).toHaveValue(
       'A chef plates a dish. Camera: orbit clockwise around the subject.',
     )
     expect((prompt as HTMLTextAreaElement).value.match(/Camera:/g)).toHaveLength(1)
 
-    await user.click(screen.getByRole('button', { name: 'Static' }))
+    await user.click(screen.getByRole('radio', { name: 'Static' }))
     expect(prompt).toHaveValue(
       'A chef plates a dish. Camera: static locked-off shot, no camera movement.',
     )
@@ -126,13 +127,13 @@ describe('VideoGeneratorForm settings hierarchy', () => {
     )
 
     const prompt = await screen.findByRole('textbox', { name: 'Describe the motion' })
-    await user.click(screen.getByRole('button', { name: 'Move' }))
-    await user.click(screen.getByRole('button', { name: 'Orbit clockwise' }))
+    await user.click(screen.getByRole('radio', { name: 'Move' }))
+    await user.click(screen.getByRole('radio', { name: 'Orbit clockwise' }))
     const mapped =
       'A chef plates a dish. Assets: @Image 1 as the first frame; @Image 2 as the last frame. Camera: orbit clockwise around the subject.'
     expect(prompt).toHaveValue(mapped)
 
-    await user.click(screen.getByRole('button', { name: /Generate 1 video/ }))
+    await user.click(screen.getByRole('button', { name: /^Generate/ }))
     expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ prompt: mapped }))
   })
 
@@ -149,10 +150,10 @@ describe('VideoGeneratorForm settings hierarchy', () => {
       />,
     )
 
-    expect(screen.getByRole('button', { name: 'Static' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('radio', { name: 'Static' })).toHaveAttribute('aria-checked', 'true')
     expect(screen.getByRole('textbox', { name: 'Describe your video' })).toHaveValue(freehand)
 
-    await user.click(screen.getByRole('button', { name: /Generate 1 video/ }))
+    await user.click(screen.getByRole('button', { name: /^Generate/ }))
     expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ prompt: freehand }))
     expect(onSubmit.mock.calls[0]?.[0]?.prompt).not.toMatch(/static locked-off/i)
   })
@@ -170,9 +171,10 @@ describe('VideoGeneratorForm settings hierarchy', () => {
     expect(screen.getByText('Aspect ratio')).toBeInTheDocument()
     expect(screen.getByText('Duration')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '16:9' })).toHaveAttribute('aria-pressed', 'false')
-    expect(screen.queryByText('Resolution')).not.toBeInTheDocument()
+    // V01: Resolution and Seedance's Output sound sit with the main settings; Quantity stays in Advanced.
+    expect(screen.getByText('Resolution')).toBeInTheDocument()
+    expect(screen.getByRole('switch', { name: 'Output sound' })).toBeInTheDocument()
     expect(screen.queryByText('Quantity')).not.toBeInTheDocument()
-    expect(screen.queryByText('Output sound')).not.toBeInTheDocument()
 
     const advanced = screen.getByRole('button', { name: 'Advanced settings' })
     expect(advanced).toHaveAttribute('aria-expanded', 'false')
@@ -180,20 +182,19 @@ describe('VideoGeneratorForm settings hierarchy', () => {
     await user.click(advanced)
 
     expect(advanced).toHaveAttribute('aria-expanded', 'true')
-    expect(screen.getByText('Resolution')).toBeInTheDocument()
     expect(screen.getByText('Quantity')).toBeInTheDocument()
-    expect(screen.getByText('Output sound')).toBeInTheDocument()
+    expect(screen.getAllByRole('switch', { name: 'Output sound' })).toHaveLength(1)
     const resolution = screen.getByText('Resolution').parentElement!
     expect(within(resolution).getByRole('button', { name: '480p' })).toHaveAttribute('aria-pressed', 'true')
     expect(within(resolution).getByRole('button', { name: '720p' })).toHaveAttribute('aria-pressed', 'false')
     expect(within(resolution).getByRole('button', { name: '1080p' })).toHaveAttribute('aria-pressed', 'false')
-    expect(screen.getByRole('button', { name: 'Generate 1 video · $1.82' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Generateup to $1.82' })).toBeDisabled()
 
     await user.click(within(resolution).getByRole('button', { name: '720p' }))
-    expect(screen.getByRole('button', { name: 'Generate 1 video · $2.86' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Generateup to $2.86' })).toBeDisabled()
 
     await user.click(within(resolution).getByRole('button', { name: '1080p' }))
-    expect(screen.getByRole('button', { name: 'Generate 1 video · $9.24' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Generateup to $9.24' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Choose video model' })).toHaveTextContent('Seedance 2.5')
   })
 
@@ -212,7 +213,7 @@ describe('VideoGeneratorForm settings hierarchy', () => {
     await user.click(screen.getByRole('button', { name: 'Advanced settings' }))
 
     expect(screen.queryByText('Quantity')).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Generate 1 video · $1.03' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Generate$1.03' })).toBeDisabled()
   })
 
   it('gives the duration control an accessible name', () => {
@@ -242,26 +243,6 @@ describe('VideoGeneratorForm settings hierarchy', () => {
     expect(duration).toHaveAttribute('min', '4')
   })
 
-  it('keeps Manual text, first/last frame, and reference modes in the form', async () => {
-    const user = userEvent.setup()
-    render(<VideoGeneratorForm onSubmit={vi.fn()} isSubmitting={false} availableSlots={2} />)
-
-    expect(screen.getByRole('button', { name: 'Text only' })).toBeInTheDocument()
-    expect(screen.queryByLabelText('Upload references')).not.toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Text only' }))
-    await user.click(screen.getByRole('button', { name: /First & last frame/ }))
-    expect(screen.getByLabelText('Upload first frame')).toHaveAttribute('accept', 'image/jpeg,image/png,image/webp')
-    expect(screen.getByLabelText('Upload last frame')).toBeInTheDocument()
-    expect(screen.getByText('Guide start and end frames. Prompt is optional.')).toBeInTheDocument()
-
-    await user.click(screen.getByRole('button', { name: 'First & last frame' }))
-    await user.click(screen.getByRole('button', { name: /Reference generation/ }))
-    expect(screen.getByLabelText('Upload references')).toBeInTheDocument()
-    expect(screen.getByText(/resized to 720p/)).toBeInTheDocument()
-    expect(screen.queryByLabelText('Upload first frame')).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /^Auto$/ })).not.toBeInTheDocument()
-  })
-
   it('preserves first/last frame retry previews and clears them on mode change', async () => {
     const user = userEvent.setup()
     render(<VideoGeneratorForm onSubmit={vi.fn()} isSubmitting={false} availableSlots={2}
@@ -277,8 +258,7 @@ describe('VideoGeneratorForm settings hierarchy', () => {
     await user.click(screen.getByRole('button', { name: 'Remove first frame' }))
     expect(screen.queryByRole('img', { name: 'First frame' })).not.toBeInTheDocument()
     expect(screen.getByRole('img', { name: 'Last frame' })).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'First & last frame' }))
-    await user.click(screen.getByRole('button', { name: /Reference generation/ }))
+    await user.click(screen.getByRole('radio', { name: 'References' }))
     expect(screen.queryByRole('img', { name: 'Last frame' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Remove/ })).not.toBeInTheDocument()
   })
@@ -292,7 +272,7 @@ describe('VideoGeneratorForm settings hierarchy', () => {
       } }}
     />)
 
-    await user.click(await screen.findByRole('button', { name: /Generate 1 video/ }))
+    await user.click(await screen.findByRole('button', { name: /^Generate/ }))
 
     expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
       options: expect.objectContaining({
@@ -332,27 +312,11 @@ describe('VideoGeneratorForm settings hierarchy', () => {
       prefillData={{ model: 'wan3.0-i2v', prompt: 'The speaker turns to camera', options: { imgUrl: 'https://storage.test/start.png' } }}
     />)
 
-    await user.click(await screen.findByRole('button', { name: /Generate 1 video/ }))
+    await user.click(await screen.findByRole('button', { name: /^Generate/ }))
 
     expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
       options: expect.objectContaining({ imgUrl: 'https://storage.test/start.png' }),
     }))
-  })
-
-  it('does not submit Wan I2V after its only visual anchor is removed', async () => {
-    const user = userEvent.setup()
-    const onSubmit = vi.fn().mockResolvedValue(submitAccepted())
-    render(<VideoGeneratorForm onSubmit={onSubmit} isSubmitting={false} availableSlots={2}
-      prefillData={{ model: 'happyhorse-1.1-i2v', prompt: 'The speaker turns to camera', options: {
-        imgUrl: 'https://storage.test/start.png',
-      } }}
-    />)
-
-    await user.click(await screen.findByRole('button', { name: 'Remove image 1' }))
-    const generate = screen.getByRole('button', { name: /Generate 1 video/ })
-    expect(generate).toBeDisabled()
-    await user.click(generate)
-    expect(onSubmit).not.toHaveBeenCalled()
   })
 
   it('clears typed Wan R2V media after an accepted submit', async () => {
@@ -363,7 +327,7 @@ describe('VideoGeneratorForm settings hierarchy', () => {
       } }}
     />)
 
-    await user.click(await screen.findByRole('button', { name: /Generate 1 video/ }))
+    await user.click(await screen.findByRole('button', { name: /^Generate/ }))
 
     await waitFor(() => expect(screen.queryByRole('img', { name: 'Image 1' })).not.toBeInTheDocument())
   })
@@ -389,7 +353,7 @@ describe('VideoGeneratorForm settings hierarchy', () => {
 
     expect(await screen.findByRole('img', { name: 'Image 1' })).toHaveAttribute('src', 'https://storage.test/legacy.png')
     expect(screen.queryByRole('region', { name: 'Wan reference to video inputs' })).not.toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: /Generate 1 video/ }))
+    await user.click(screen.getByRole('button', { name: /^Generate/ }))
 
     expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
       options: expect.objectContaining({
@@ -413,7 +377,7 @@ describe('VideoGeneratorForm settings hierarchy', () => {
       }}
     />)
 
-    await user.click(await screen.findByRole('button', { name: /Generate 1 video/ }))
+    await user.click(await screen.findByRole('button', { name: /^Generate/ }))
 
     expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
       model: 'kling-3-0-motion',
@@ -443,7 +407,6 @@ describe('VideoGeneratorForm Fish picture slot', () => {
     const onSubmit = vi.fn().mockResolvedValue(submitAccepted())
     render(
       <VideoGeneratorForm
-        newDirection
         onSubmit={onSubmit}
         isSubmitting={false}
         availableSlots={2}
@@ -681,25 +644,11 @@ describe('VideoGeneratorForm Fish picture slot', () => {
       options: expect.objectContaining({ firstFrameUrl: 'https://storage.test/start.jpg' }),
     }))
     expect(onSubmit.mock.calls[0]?.[0]?.options.lastFrameUrl).toBeUndefined()
-
-    cleanup()
-    const oldSubmit = vi.fn().mockResolvedValue(submitAccepted())
-    render(
-      <VideoGeneratorForm
-        onSubmit={oldSubmit}
-        isSubmitting={false}
-        availableSlots={2}
-        prefillData={{ model: 'kling-3-0-turbo', prompt: 'A quiet street', options: { firstFrameUrl: 'https://storage.test/start.jpg' } }}
-      />,
-    )
-    expect(await screen.findByDisplayValue('A quiet street')).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: /Generate 1 video/ }))
-    expect(oldSubmit.mock.calls[0]?.[0]?.options.firstFrameUrl).toBeUndefined()
   })
 
   it('leaves Kling Motion, Kling Omni, and an Omni edit on their own controls', async () => {
     const { unmount } = render(
-      <VideoGeneratorForm newDirection onSubmit={vi.fn()} isSubmitting={false} availableSlots={2}
+      <VideoGeneratorForm onSubmit={vi.fn()} isSubmitting={false} availableSlots={2}
         prefillData={{ model: 'kling-3-0-motion', prompt: 'A quiet street', options: {} }}
       />,
     )
@@ -708,7 +657,7 @@ describe('VideoGeneratorForm Fish picture slot', () => {
     unmount()
 
     render(
-      <VideoGeneratorForm newDirection onSubmit={vi.fn()} isSubmitting={false} availableSlots={2}
+      <VideoGeneratorForm onSubmit={vi.fn()} isSubmitting={false} availableSlots={2}
         prefillData={{ model: 'kling-3-0-omni', prompt: 'A quiet street', options: {} }}
       />,
     )

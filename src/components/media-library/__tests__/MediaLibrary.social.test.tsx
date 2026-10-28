@@ -23,7 +23,7 @@ describe('creator social library integration', () => {
       if (url.startsWith('/api/media-library?')) return Promise.resolve(response({ items: [item(secondId, 'Second page')], nextCursor: 'page-three' }))
       return new Promise<Response>(resolve => { if (url.includes(firstId)) finishFirst = resolve; else finishSecond = resolve })
     })
-    render(<MediaLibrary newDirection initialItems={[item(firstId, 'First page')]} initialNextCursor="page-two" />)
+    render(<MediaLibrary initialItems={[item(firstId, 'First page')]} initialNextCursor="page-two" />)
     fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
     await screen.findByRole('button', { name: 'Open video: Second page' })
     act(() => {
@@ -45,7 +45,7 @@ describe('creator social library integration', () => {
   it('restores an owned off-page video after OAuth and removes the return marker on close', async () => {
     window.history.replaceState({}, '', `/dashboard/library?postVideo=${secondId}`)
     const fetcher = vi.mocked(fetch).mockImplementation(input => Promise.resolve(response(String(input).endsWith('/social') ? summary() : source())))
-    render(<MediaLibrary newDirection initialItems={[item(firstId, 'First page')]} />)
+    render(<MediaLibrary initialItems={[item(firstId, 'First page')]} />)
     expect(await screen.findByRole('dialog', { name: 'Returned video' })).toBeInTheDocument()
     expect(screen.getByText('Restored composer')).toBeInTheDocument()
     expect(fetcher).toHaveBeenCalledWith(`/api/ai-videos/${secondId}`, expect.anything())
@@ -58,14 +58,14 @@ describe('creator social library integration', () => {
   it('keeps OAuth restoration and status filters disabled before rollout', () => {
     vi.stubEnv('NEXT_PUBLIC_CREATOR_SOCIAL_POSTING', 'false')
     window.history.replaceState({}, '', `/dashboard/library?postVideo=${secondId}`)
-    render(<MediaLibrary newDirection initialItems={[item(firstId, 'First page')]} />)
+    render(<MediaLibrary initialItems={[item(firstId, 'First page')]} />)
     expect(fetch).not.toHaveBeenCalled(); expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Posted' })).not.toBeInTheDocument()
   })
   it('does not open client-workspace media or an unfinished video from an OAuth marker', async () => {
     window.history.replaceState({}, '', `/dashboard/library?postVideo=${secondId}`)
     vi.mocked(fetch).mockResolvedValue(response(source({ client_workspace_id: 'workspace' })))
-    render(<MediaLibrary newDirection initialItems={[]} />)
+    render(<MediaLibrary initialItems={[]} />)
     await waitFor(() => expect(fetch).toHaveBeenCalledOnce())
     await act(async () => { await Promise.resolve() })
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
@@ -73,7 +73,7 @@ describe('creator social library integration', () => {
   it('sends the selected social filter and removes a card when a refresh no longer matches it', async () => {
     const fetcher = vi.mocked(fetch).mockImplementation(input => Promise.resolve(response(String(input).endsWith('/social')
       ? { draft: null, posts: [] } : { items: [{ ...item(firstId, 'Posted video'), social: { hasDraft: true, posts: summary().posts } }], nextCursor: null })))
-    render(<MediaLibrary newDirection initialItems={[]} />)
+    render(<MediaLibrary initialItems={[]} />)
     fireEvent.click(screen.getByRole('button', { name: 'Posted' }))
     await screen.findByRole('button', { name: 'Open video: Posted video' })
     expect(fetcher).toHaveBeenCalledWith(expect.stringContaining('social=posted'), expect.anything())

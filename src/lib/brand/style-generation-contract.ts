@@ -35,6 +35,8 @@ export const startFromExampleBodySchema = z.object({
   source: styleGenerationSourceSchema,
   /** Staff only, and only when the client's usage is used up. Passed through to the existing hold. */
   runOnA47: z.boolean().optional(),
+  /** ENG-1766 — no "What we read" stop: the reading is approved as read and the sets paint straight away. */
+  paintAfterReading: z.boolean().optional(),
 })
 export type StartFromExampleBody = z.infer<typeof startFromExampleBodySchema>
 
@@ -108,6 +110,16 @@ export const styleLeaveOutItemSchema = styleReadingItemSchema.extend({
   why: z.string(),
 })
 
+/** Where the parts of one read slide sit (roles and boxes, never words or colours). */
+const readingLayoutSlideSchema = z.object({
+  position: z.number(),
+  slideClass: z.enum(['cover', 'content', 'closing']),
+  parts: z.array(z.object({ role: z.string(), box: boxSchema })),
+})
+
+/** ENG-1760 — the sets set in the example's type (`letterRecipe` in style-generation-plan.ts). */
+const EXAMPLE_TYPE_LETTERS = new Set(['A', 'B'])
+
 export const styleGenerationInputsSchema = z.object({
   version: z.literal(1),
   /** ENG-1550 — `trends`: each set paints a trend-library format in the brand's look; no reading step. */
@@ -124,6 +136,8 @@ export const styleGenerationInputsSchema = z.object({
   stage: z.enum(STYLE_STAGES),
   /** Set when the person approves the reading. The painter starts only after this. */
   approved: z.boolean().default(false),
+  /** ENG-1766 — the Start click was the go-ahead: the reading approves itself with its default ticks. */
+  paintAfterReading: z.boolean().optional(),
   source: z.object({
     referenceSetId: z.string().nullable().optional(),
     assetIds: z.array(z.string()).optional(),
@@ -151,11 +165,7 @@ export const styleGenerationInputsSchema = z.object({
     lines: z.array(z.string()),
     photos: z.array(z.string()),
   }).nullable(),
-  layout: z.array(z.object({
-    position: z.number(),
-    slideClass: z.enum(['cover', 'content', 'closing']),
-    parts: z.array(z.object({ role: z.string(), box: boxSchema })),
-  })).default([]),
+  layout: z.array(readingLayoutSlideSchema).default([]),
   reading: z.object({
     keep: z.array(styleReadingItemSchema),
     leaveOut: z.array(styleLeaveOutItemSchema),
@@ -176,6 +186,21 @@ export const styleGenerationInputsSchema = z.object({
   exampleBackgrounds: z.array(z.string()).optional(),
   /** The example's look in words (`describeExample`), for the planner and the painter. */
   exampleLook: z.string().optional(),
+  /** ENG-1760 — whether each example page is one flat colour: a photo page has no one colour for A and B to wear. */
+  exampleSolid: z.array(z.boolean()).optional(),
+  /** ENG-1760 — measured on the example's cover: its words' colour and its highlight. A and B wear them. */
+  exampleColours: z.object({ text: z.string().nullable(), accent: z.string().nullable() }).optional(),
+  /** ENG-1760 — the catalog faces closest to the example's type (font finder). A and B are set in them. */
+  exampleFonts: z.object({
+    heading: z.object({ catalogId: z.string(), family: z.string() }).nullable(),
+    body: z.object({ catalogId: z.string(), family: z.string() }).nullable(),
+  }).optional(),
+  /** ENG-1760 — the brand's usual layout (its chosen style, read like the example). D and E keep it. */
+  brandLayout: z.array(readingLayoutSlideSchema).optional(),
+  /** ENG-1760 — that style's slides, blanked and greyed, shown to D and E as their layout. */
+  brandRefPaths: z.array(z.string()).optional(),
+  /** ENG-1760 — that layout in words ("Cover: headline, photo."), as the example's reading gives A–C. */
+  brandKeep: z.array(z.string()).optional(),
   error: z.string().nullable().optional(),
 })
 export type StyleGenerationInputs = z.infer<typeof styleGenerationInputsSchema>
@@ -278,6 +303,8 @@ export interface StyleGenerationVersionView {
   isCurrent: boolean
   /** The notes this version was made from. Empty for version 1 and for a plain retry. */
   notes: StyleRefineNote[]
+  /** ENG-1562 — the version those notes were pinned on. Null for version 1 and for a plain retry. */
+  fromVersion: number | null
   /** The AI's one line on what this version changed. Null until it has painted, and for plain versions. */
   whatChanged: string | null
   /** Changes no note asked for, from the after-paint check. */
@@ -309,6 +336,8 @@ export interface StyleGenerationView {
 
 export interface StyleGenerationActive {
   id: string
+  /** ENG-1565 — a trends round has no example to read, so the Styles tile names its own first step. */
+  mode: StyleGenerationView['mode']
   stage: StyleStage
   readyCount: number
   total: number
@@ -387,6 +416,7 @@ function versionView(row: VariationRowForView, latest: number, current: number):
     isLatest: row.version === latest,
     isCurrent: row.version === current,
     notes: row.spec?.refine?.notes ?? [],
+    fromVersion: row.spec?.refine?.fromVersion ?? null,
     whatChanged: state?.status === 'ready' ? (state.refine?.whatChanged ?? null) : null,
     unaskedChanges: (state?.slides ?? []).flatMap((slide) => slide.checks?.unasked ?? []),
     hardToRead: (state?.slides ?? []).flatMap((slide) => slide.checks?.hardToRead ?? []),
@@ -434,9 +464,10 @@ export function styleGenerationView(input: {
       version: row.version,
       name: state?.name || AXIS_NAME[letter],
       description: state?.description || '',
+      // ENG-1760 — A and B are set in the faces closest to the example's type, when they were found.
       fonts: {
-        heading: inputs.brand?.headingFont || '',
-        body: inputs.brand?.bodyFont || '',
+        heading: (EXAMPLE_TYPE_LETTERS.has(letter) ? inputs.exampleFonts?.heading?.family : null) || inputs.brand?.headingFont || '',
+        body: (EXAMPLE_TYPE_LETTERS.has(letter) ? inputs.exampleFonts?.body?.family : null) || inputs.brand?.bodyFont || '',
       },
       palette: {
         background: palette?.background || inputs.brand?.palette.background || '#111111',
@@ -499,6 +530,7 @@ export function styleGenerationView(input: {
 export function styleGenerationActive(view: StyleGenerationView): StyleGenerationActive {
   return {
     id: view.id,
+    mode: view.mode,
     stage: view.stage,
     readyCount: view.variations.filter((variation) => variation.status === 'ready').length,
     total: 5,

@@ -29,6 +29,12 @@ export interface StyleSetTagsValue {
   /** The gallery filter: one tag, or null for All. */
   filter: string | null
   setFilter: (tag: string | null) => void
+  /** ENG-1564 — a generated carousel set's matching video cover (ENG-1549); null when it can't have one. */
+  videoCoverFor: (setId: string) => boolean | null
+  /** Saves the switch (`POST …/style-sets/{id}` `video_cover`); the screen moves first and moves back on a failure. */
+  saveVideoCover: (setId: string, on: boolean) => Promise<boolean>
+  /** True while that set's video cover switch is being saved: the switch waits, so two taps can't race. */
+  videoCoverSaving: (setId: string) => boolean
 }
 
 const StyleSetTagsContext = createContext<StyleSetTagsValue | null>(null)
@@ -38,7 +44,7 @@ export function useStyleSetTags(): StyleSetTagsValue | null {
 }
 
 type GalleryResponse = {
-  sets?: Array<{ id: string; tags?: string[]; suggestedTags?: string[] }>
+  sets?: Array<{ id: string; tags?: string[]; suggestedTags?: string[]; videoCover?: boolean | null }>
   fixedTags?: string[]
 }
 
@@ -49,6 +55,9 @@ export function StyleSetTagsProvider({ workspaceId, enabled, children }: { works
   const [savingId, setSavingId] = useState<string | null>(null)
   const [errors, setErrors] = useState<Map<string, string>>(new Map())
   const [filter, setFilter] = useState<string | null>(null)
+  const [covers, setCovers] = useState<Map<string, boolean>>(new Map())
+  const [coverSaving, setCoverSaving] = useState<ReadonlySet<string>>(new Set())
+  const coverInFlight = useRef<Set<string>>(new Set())
   const byIdRef = useRef(byId)
   byIdRef.current = byId
 
@@ -62,6 +71,7 @@ export function StyleSetTagsProvider({ workspaceId, enabled, children }: { works
         if (cancelled) return
         if (!data) { setStatus('off'); return }
         setById(new Map((data.sets ?? []).map((set) => [set.id, { tags: set.tags ?? [], suggestedTags: set.suggestedTags ?? [] }])))
+        setCovers(new Map((data.sets ?? []).flatMap((set) => (typeof set.videoCover === 'boolean' ? [[set.id, set.videoCover] as const] : []))))
         if (Array.isArray(data.fixedTags) && data.fixedTags.length > 0) setFixedTags(data.fixedTags)
         setStatus('ready')
       })
@@ -115,6 +125,30 @@ export function StyleSetTagsProvider({ workspaceId, enabled, children }: { works
     return next
   }, [workspaceId])
 
+  const saveVideoCover = useCallback(async (setId: string, on: boolean) => {
+    // One save at a time per set: two quick taps could otherwise land in either order on the server.
+    if (coverInFlight.current.has(setId)) return false
+    coverInFlight.current.add(setId)
+    setCoverSaving(new Set(coverInFlight.current))
+    setCovers((prev) => new Map(prev).set(setId, on))
+    try {
+      const res = await fetch(`/api/w/${workspaceId}/brand-kit/style-sets/${setId}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'video_cover', on }),
+      })
+      if (!res.ok) throw new Error('video cover not saved')
+      return true
+    } catch {
+      // Saves never overlap, so the value before this tap is the other one.
+      setCovers((prev) => new Map(prev).set(setId, !on))
+      return false
+    } finally {
+      coverInFlight.current.delete(setId)
+      setCoverSaving(new Set(coverInFlight.current))
+    }
+  }, [workspaceId])
+
   const value = useMemo<StyleSetTagsValue>(() => ({
     status,
     fixedTags,
@@ -124,7 +158,10 @@ export function StyleSetTagsProvider({ workspaceId, enabled, children }: { works
     errorFor: (setId) => errors.get(setId) ?? null,
     filter,
     setFilter,
-  }), [status, fixedTags, byId, save, savingId, errors, filter])
+    videoCoverFor: (setId) => covers.get(setId) ?? null,
+    saveVideoCover,
+    videoCoverSaving: (setId) => coverSaving.has(setId),
+  }), [status, fixedTags, byId, save, savingId, errors, filter, covers, saveVideoCover, coverSaving])
 
   return <StyleSetTagsContext.Provider value={value}>{children}</StyleSetTagsContext.Provider>
 }

@@ -124,10 +124,9 @@ describe('the A to E axis', () => {
     const closest = describeLook('A', 'bold red blocks', 'quiet navy')
     const own = describeLook('E', 'bold red blocks', 'quiet navy')
     expect(closest).toContain('bold red blocks')
-    expect(closest).toContain("brand's colours")
+    expect(closest).toContain('own colours')
     expect(own).toContain('quiet navy')
-    expect(own.toLowerCase()).toContain('layout')
-    expect(own.toLowerCase()).toContain('only')
+    expect(own.toLowerCase()).toContain('usual layout')
   })
 
   it('opens exactly five letters A–E, holds 53¢ per set, and settles vendor cost × 2.25', () => {
@@ -146,8 +145,8 @@ describe('the A to E axis', () => {
     }))
     expect(plans.map((plan) => plan.letter)).toEqual(['A', 'B', 'C', 'D', 'E'])
     expect(plans.map((plan) => plan.greyReference)).toEqual([false, false, true, true, true])
-    expect(plans[0]?.description).toContain("brand's colours")
-    expect(plans[4]?.description.toLowerCase()).toContain('layout')
+    expect(plans[0]?.description).toContain('own colours')
+    expect(plans[4]?.description.toLowerCase()).toContain('usual layout')
     for (const plan of plans) {
       expect(plan.lines.every((line) => APPROVED.includes(line))).toBe(true)
       expect(plan.lines.join(' ')).not.toContain('Download the A47 app now')
@@ -185,6 +184,56 @@ describe('previews do not write news', () => {
     expect(plannedCopyIsApproved(lines, APPROVED)).toBe(true)
     expect(lines).toEqual([APPROVED[0], APPROVED[1], APPROVED[0], APPROVED[1]])
     expect(() => guardPreviewCopy(['Download the A47 app now'], APPROVED)).toThrow(/approved piece/)
+  })
+
+  it('puts the cover headline where the example\'s headline is, not on its byline (ENG-1760)', () => {
+    // Fish's example (28 Oct): avatar and a small "Name · @handle" line on top, the headline at the bottom.
+    const layout = [{
+      position: 1,
+      slideClass: 'cover' as const,
+      parts: [
+        { role: 'media', box: { x: 0.0824, y: 0.0681, width: 0.075, height: 0.06 } },
+        { role: 'body', box: { x: 0.1796, y: 0.0719, width: 0.4852, height: 0.0519 } },
+        { role: 'headline', box: { x: 0.0824, y: 0.7089, width: 0.8176, height: 0.2074 } },
+      ],
+    }]
+    const cover = (parts: typeof layout[0]['parts']) => buildVariationPlan({ letter: 'A', approvedLines: APPROVED, referenceMood: 'soft grey', brand, layout: [{ ...layout[0]!, parts }] }).spec.roles[0]!.zones[0]!.box
+    expect(cover(layout[0]!.parts).y).toBeGreaterThan(0.6)
+    // With no part read as the headline, the biggest block of text is the headline.
+    const unnamed = layout[0]!.parts.map((part) => (part.role === 'headline' ? { ...part, role: 'body' } : part))
+    expect(cover(unnamed).y).toBeGreaterThan(0.6)
+  })
+
+  it('spreads the five sets from the example to the brand: colours, type and layout (ENG-1760)', () => {
+    const exampleLayout = [{ position: 1, slideClass: 'cover' as const, parts: [{ role: 'headline', box: { x: 0.08, y: 0.7, width: 0.8, height: 0.2 } }] }]
+    const brandLayout = [{ position: 1, slideClass: 'cover' as const, parts: [{ role: 'headline', box: { x: 0.08, y: 0.12, width: 0.7, height: 0.16 } }] }]
+    const plans = STYLE_LETTERS.map((letter) => buildVariationPlan({
+      letter,
+      approvedLines: APPROVED,
+      referenceMood: 'soft grey gradient',
+      brand,
+      layout: exampleLayout,
+      brandLayout,
+      exampleFonts: { headingCatalogId: '7e3c1a2b-1111-4aaa-8bbb-000000000001', bodyCatalogId: '7e3c1a2b-1111-4aaa-8bbb-000000000002' },
+      exampleBackgrounds: ['#e8e8e8'],
+      exampleColours: { text: '#111111', accent: '#ff5a1f' },
+    }))
+    const [a, b, c, d, e] = plans.map((plan) => plan.spec)
+    // Colours: the example's at A, its colours with the brand's highlight at B, the brand's at D and E.
+    expect(a!.palette).toEqual({ background: '#e8e8e8', foreground: '#111111', accent: '#ff5a1f' })
+    expect(b!.palette).toMatchObject({ background: '#e8e8e8', accent: brand.palette.accent })
+    expect(d!.palette).toEqual(brand.palette)
+    expect(e!.palette).toEqual(brand.palette)
+    // Type: close to the example's at A and B, the brand's from C.
+    expect([a, b, c, d, e].map((spec) => spec!.fonts.headingCatalogId)).toEqual(['7e3c1a2b-1111-4aaa-8bbb-000000000001', '7e3c1a2b-1111-4aaa-8bbb-000000000001', brand.headingCatalogId, brand.headingCatalogId, brand.headingCatalogId])
+    // Layout: the example's at A to C, the brand's usual one at D and E.
+    expect([a, b, c, d, e].map((spec) => spec!.roles[0]!.zones[0]!.box.y > 0.5)).toEqual([true, true, true, false, false])
+  })
+
+  it('without a found face or a brand layout, falls back to the brand\'s type and a plain layout', () => {
+    const plan = (letter: 'A' | 'E') => buildVariationPlan({ letter, approvedLines: APPROVED, referenceMood: 'x', brand, layout: [{ position: 1, slideClass: 'cover' as const, parts: [{ role: 'headline', box: { x: 0.08, y: 0.7, width: 0.8, height: 0.2 } }] }] }).spec
+    expect(plan('A').fonts.headingCatalogId).toBe(brand.headingCatalogId)
+    expect(plan('E').roles[0]!.zones[0]!.box.y).toBeLessThan(0.5)
   })
 
   it('drops a planner reply that repeats the approved sentence', () => {
@@ -260,6 +309,32 @@ describe('previews do not write news', () => {
       "The example's logo",
       '#ff0000',
     ]))
+  })
+
+  it('says where the headline sits and how big the picture is (ENG-1760)', () => {
+    // Fish's example (round 0084f01d): a byline with a round avatar on top, read as a headline too,
+    // and the real headline at the bottom of a text-only cover.
+    const reading = readingFromReference({
+      brandColours: ['#111111'],
+      slides: [
+        {
+          position: 1,
+          slideClass: 'cover',
+          parts: [
+            { role: 'media', box: { x: 0.082, y: 0.068, width: 0.075, height: 0.06 } },
+            { role: 'headline', box: { x: 0.178, y: 0.071, width: 0.49, height: 0.054 } },
+            { role: 'headline', box: { x: 0.081, y: 0.708, width: 0.826, height: 0.21 } },
+          ],
+        },
+        { position: 2, slideClass: 'content', parts: [{ role: 'body', box: { x: 0.1, y: 0.1, width: 0.8, height: 0.2 } }, { role: 'media', box: { x: 0, y: 0, width: 1, height: 1 } }] },
+        { position: 3, slideClass: 'content', parts: [{ role: 'headline', box: { x: 0.1, y: 0.4, width: 0.8, height: 0.1 } }, { role: 'media', box: { x: 0, y: 0.55, width: 1, height: 0.4 } }] },
+      ],
+    })
+    expect(reading.keep.map((item) => item.text)).toEqual([
+      'Cover: headline at the bottom, a small picture at the top.',
+      'Slide 2: body, a photo filling most of the slide.',
+      'Slide 3: headline in the middle, photo at the bottom.',
+    ])
   })
 
   it('takes copy from an approved piece and skips pictures the generator made', () => {

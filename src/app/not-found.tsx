@@ -16,18 +16,21 @@ export const metadata = NOT_FOUND_METADATA
 export default async function NotFound() {
   const signedIn = await isNotFoundSignedIn()
   return (
-    <div className={`${fraunces.variable} site-r5`}>
-      <a
-        href="#main-content"
-        className="sr-only focus:not-sr-only focus:z-[100] focus:m-2 focus:inline-block focus:self-start focus:rounded-md focus:bg-[#973126] focus:px-4 focus:py-2 focus:text-white"
-      >
-        Skip to content
-      </a>
-      <SiteHeader signedIn={signedIn} />
-      <main id="main-content">
-        <NotFoundBody signedIn={signedIn} />
-      </main>
-      <SiteFooter />
+    // `theme-site` (D2) on a wrapper, so site.css's own variables on .site-r5 still win inside it.
+    <div className={`${fraunces.variable} theme-site`}>
+      <div className="site-r5">
+        <a
+          href="#main-content"
+          className="sr-only focus:not-sr-only focus:z-[100] focus:m-2 focus:inline-block focus:self-start focus:rounded-control focus:bg-primary focus:px-4 focus:py-2 focus:text-primary-foreground"
+        >
+          Skip to content
+        </a>
+        <SiteHeader signedIn={signedIn} />
+        <main id="main-content">
+          <NotFoundBody signedIn={signedIn} />
+        </main>
+        <SiteFooter />
+      </div>
     </div>
   )
 }

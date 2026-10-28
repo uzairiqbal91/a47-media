@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { SEEDREAM_LAYER_CENTS_PER_LAYER, SEEDREAM_LAYER_RESERVE_CENTS, formatUsageDollars } from '@/lib/usage/prices'
 import { UsageCostHint } from '@/components/usage/UsageCostHint'
+import { PlainButton } from '@/components/ui/plain-button'
 
 type LayerAsset = {
   id: string
@@ -337,11 +338,11 @@ export function LayerDecompositionPanel({ startEndpoint }: { startEndpoint: stri
           )}
         </div>
         {activeJob && (
-          <p className="text-xs text-amber-200">
+          <p className="text-xs text-stage-warning">
             Another split is still {activeJob.status === 'provider_unknown' ? 'waiting for human reconciliation' : 'in progress'}.
           </p>
         )}
-        {error && <p className="text-xs text-red-300">{error}</p>}
+        {error && <p className="text-xs text-stage-destructive">{error}</p>}
       </div>
     )
   }
@@ -399,7 +400,7 @@ export function LayerDecompositionPanel({ startEndpoint }: { startEndpoint: stri
               : failedCopy?.message ?? (job.error_message || 'This continues in the background. You can leave this viewer open while it updates.')}
           </p>
           {failedCopy?.creditMessage && (
-            <p className="mt-1 text-xs text-emerald-300">{failedCopy.creditMessage}</p>
+            <p className="mt-1 text-xs text-stage-success">{failedCopy.creditMessage}</p>
           )}
           {canRetry && !showForm && (
             <Button size="sm" variant="secondary" className="mt-3" onClick={() => { setError(null); setShowForm(true) }}>
@@ -407,7 +408,7 @@ export function LayerDecompositionPanel({ startEndpoint }: { startEndpoint: stri
               Create another split
             </Button>
           )}
-          {error && !showForm && <p className="mt-2 text-xs text-red-300">{error}</p>}
+          {error && !showForm && <p className="mt-2 text-xs text-stage-destructive">{error}</p>}
         </div>
         {showForm && form()}
       </div>
@@ -459,14 +460,14 @@ export function LayerDecompositionPanel({ startEndpoint }: { startEndpoint: stri
           </Button>
           {[base, ...layers].map(asset => (
             <div key={asset.id} className="flex items-center gap-2 rounded bg-black/20 p-2 text-xs text-white">
-              <button type="button" onClick={() => toggle(asset.id)} aria-label={`Toggle ${asset.name || asset.kind}`}>
+              <PlainButton type="button" onClick={() => toggle(asset.id)} aria-label={`Toggle ${asset.name || asset.kind}`}>
                 {hidden.has(asset.id) ? <EyeOff className="h-4 w-4 text-white/45" /> : <Eye className="h-4 w-4" />}
-              </button>
+              </PlainButton>
               <div className="min-w-0 flex-1">
                 <p className="truncate font-medium">{asset.kind === 'base' ? 'Base image' : asset.name || `Layer ${asset.z_index}`}</p>
                 {asset.description && <p className="line-clamp-2 text-white/45">{asset.description}</p>}
               </div>
-              <button
+              <PlainButton
                 type="button"
                 onClick={() => {
                   const extension = asset.output_format === 'jpeg' ? 'jpg' : 'png'
@@ -476,10 +477,10 @@ export function LayerDecompositionPanel({ startEndpoint }: { startEndpoint: stri
                 aria-label={`Download ${asset.name || asset.kind}`}
               >
                 <Download className="h-4 w-4" />
-              </button>
+              </PlainButton>
             </div>
           ))}
-          {error && !showForm && <p className="pt-1 text-xs text-red-300">{error}</p>}
+          {error && !showForm && <p className="pt-1 text-xs text-stage-destructive">{error}</p>}
         </div>
       </div>
       {!showForm && (

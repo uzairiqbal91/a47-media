@@ -1,6 +1,7 @@
 'use client'
 
 import { useState } from 'react'
+import { PlainButton } from '@/components/ui/plain-button'
 import {
   MISSION_CONTROL_SERVICES,
   MISSION_CONTROL_SHOTS,
@@ -88,7 +89,7 @@ function ServicePanel({
         {services.map((s, i) => (
           <li key={s.title} className={'reveal step' + (shown && step === i ? ' is-current' : '')}>
             <h3 className="step-h">
-              <button
+              <PlainButton
                 type="button"
                 className="step-btn"
                 aria-expanded={shown && step === i}
@@ -99,7 +100,7 @@ function ServicePanel({
                 <span className="step-num">{String(i + 1).padStart(2, '0')}</span>
                 <span className="step-text">{s.short}</span>
                 <span className="sr-only">{s.title}</span>
-              </button>
+              </PlainButton>
             </h3>
             <div className="step-body">
               <div>
@@ -111,9 +112,9 @@ function ServicePanel({
         ))}
       </ol>
       <div className="panel-foot reveal later">
-        <button type="button" className="icon-btn" aria-label="Back" onClick={onBack}>
+        <PlainButton type="button" className="icon-btn" aria-label="Back" onClick={onBack}>
           <BackIcon />
-        </button>
+        </PlainButton>
         <a className="pill" href={cta.href}>{cta.label}</a>
       </div>
     </section>
@@ -135,25 +136,25 @@ export function WhatWeDoCards() {
     <div className="pair">
       <div className="slot">
         <div className={cardClass('mc', picked)}>
-          <button type="button" className="card-btn" data-scroll-reveal aria-label={`${CARD_TITLES.mc}: Mission Control, a done-for-you content team`} aria-pressed={picked === 'mc'} onClick={() => pick('mc')}>
+          <PlainButton type="button" className="card-btn" data-scroll-reveal aria-label={`${CARD_TITLES.mc}: Mission Control, a done-for-you content team`} aria-pressed={picked === 'mc'} onClick={() => pick('mc')}>
             <Frame shots={MISSION_CONTROL_SHOTS} active={picked === 'mc'} step={step} />
             <span className="card-txt">
               <span className="card-title">{CARD_TITLES.mc}</span>
               <span className="card-sub">A done-for-you content team for B2B companies whose marketing is one person.</span>
             </span>
-          </button>
+          </PlainButton>
         </div>
         <ServicePanel shown={picked === 'studio'} eyebrow="Do it myself" title="A47 Studio" services={STUDIO_SERVICES} step={step} onStep={setStep} onBack={back} cta={STUDIO_CTA} />
       </div>
       <div className="slot">
         <div className={cardClass('studio', picked)}>
-          <button type="button" className="card-btn" data-scroll-reveal data-reveal-delay="1" aria-label={`${CARD_TITLES.studio}: A47 Studio, a self-serve studio`} aria-pressed={picked === 'studio'} onClick={() => pick('studio')}>
+          <PlainButton type="button" className="card-btn" data-scroll-reveal data-reveal-delay="1" aria-label={`${CARD_TITLES.studio}: A47 Studio, a self-serve studio`} aria-pressed={picked === 'studio'} onClick={() => pick('studio')}>
             <Frame shots={STUDIO_SHOTS} active={picked === 'studio'} step={step} />
             <span className="card-txt">
               <span className="card-title">{CARD_TITLES.studio}</span>
               <span className="card-sub">A self-serve studio for making AI video, images and voice.</span>
             </span>
-          </button>
+          </PlainButton>
         </div>
         <ServicePanel shown={picked === 'mc'} eyebrow="Do it for me" title="Mission Control" services={MISSION_CONTROL_SERVICES} step={step} onStep={setStep} onBack={back} cta={MAIN_CTA} />
       </div>

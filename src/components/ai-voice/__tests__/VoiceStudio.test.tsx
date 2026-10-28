@@ -89,11 +89,13 @@ async function openVoicePicker(tab?: 'My voices' | 'Stock voices') {
   await waitFor(() => expect(voicePickerSurface()).toBeVisible())
   if (tab) await userEvent.click(screen.getByRole('tab', { name: tab }))
 }
+/** Queries inside the open voice picker (the empty stage also shows starter voice cards named "Select …"). */
+const inPicker = () => within(voicePickerSurface()!)
 async function closeVoicePicker() {
   if (viewportState.isPhone) {
     await userEvent.click(screen.getByRole('button', { name: /choose voice.*selected/i }))
   } else {
-    await userEvent.click(screen.getByRole('button', { name: 'Close' }))
+    await userEvent.click(inPicker().getByRole('button', { name: 'Close' }))
   }
   await waitFor(() => expect(voicePickerSurface()).not.toBeInTheDocument())
 }
@@ -115,18 +117,18 @@ describe('VoiceStudio', () => {
       completed_at: '2026-09-19T00:01:00.000Z', audioUrl: 'https://example.com/voice.mp3',
     }])
 
-    await userEvent.click(screen.getByText('A short narration'))
+    await userEvent.click(screen.getByRole('button', { name: 'Preview A short narration' }))
 
-    expect(screen.getByRole('dialog')).toBeVisible()
-    expect(screen.getByRole('complementary', { name: 'Creation details' })).toBeVisible()
-    expect(screen.getByRole('button', { name: 'Edit script' })).toBeVisible()
+    const dialog = await screen.findByRole('dialog', { name: 'A short narration' })
+    expect(within(dialog).getByRole('button', { name: 'Edit script' })).toBeInTheDocument()
   })
 
   it('replaces the composer heading with the supplied mode switcher', () => {
     render(<VoiceStudio stockVoices={VOICES} initialClones={[]} initialGenerations={[]}
       modeSwitcher={<button>Audio mode: Voiceover</button>} />)
     expect(screen.getByRole('button', { name: 'Audio mode: Voiceover' })).toBeVisible()
-    expect(screen.queryByRole('heading', { name: 'Create voiceover' })).not.toBeInTheDocument()
+    expect(within(screen.getByRole('region', { name: 'Voice creation controls' }))
+      .getByRole('button', { name: 'Audio mode: Voiceover' })).toBeVisible()
   })
 
   it('pauses pending clone polling while inactive and resumes without losing the script', async () => {
@@ -165,18 +167,15 @@ describe('VoiceStudio', () => {
     })
   })
 
-  it('shows the switcher on mobile and hides the creation portal when its mode becomes inactive', async () => {
+  it('shows the switcher on mobile and keeps the script when its mode becomes inactive', async () => {
     viewportState.isPhone = true
     const props = { stockVoices: VOICES, initialClones: [], initialGenerations: [],
       modeSwitcher: <button>Audio mode: Voiceover</button> }
     const view = render(<VoiceStudio {...props} active />)
-    expect(screen.getByRole('button', { name: 'Audio mode: Voiceover' })).toBeVisible()
-    await userEvent.click(screen.getByRole('button', { name: 'Create voiceover' }))
-    expect(within(screen.getByRole('dialog', { name: 'New voiceover' }))
+    expect(within(screen.getByRole('region', { name: 'Voice creation controls' }))
       .getByRole('button', { name: 'Audio mode: Voiceover' })).toBeVisible()
     fireEvent.change(scriptBox(), { target: { value: 'Keep my mobile script' } })
     view.rerender(<VoiceStudio {...props} active={false} />)
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'New voiceover' })).not.toBeInTheDocument())
     view.rerender(<VoiceStudio {...props} active />)
     await waitFor(() => expect(scriptBox()).toHaveValue('Keep my mobile script'))
   })
@@ -193,15 +192,13 @@ describe('VoiceStudio', () => {
     }))
   })
 
-  it('uses the shared two-container desktop hierarchy and creations toolbar', () => {
+  it('puts the controls in the studio panel and the creations on the stage', () => {
     setup()
 
-    const creationControls = screen.getByRole('region', { name: 'Voice creation controls' })
-    expect(creationControls).toBeVisible()
-    expect(within(creationControls).queryByText('Create', { exact: true })).not.toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'Create voiceover' })).toBeVisible()
-    expect(screen.getByRole('region', { name: 'Voice creations library' })).toBeVisible()
-    expect(screen.getByRole('heading', { name: 'Creations' })).toBeVisible()
+    expect(screen.getByRole('region', { name: 'Voice creation controls' })).toBeVisible()
+    const library = screen.getByRole('region', { name: 'Voice creations library' })
+    expect(library).toBeVisible()
+    expect(within(library).getByRole('tab', { name: /Creations/ })).toBeVisible()
     expect(screen.getByRole('combobox', { name: 'Sort voiceovers' })).toHaveTextContent('Newest')
   })
 
@@ -236,7 +233,7 @@ describe('VoiceStudio', () => {
     expect(screen.getByText(/DashScope Qwen.*male.*English/i)).toBeVisible()
     expect(screen.getAllByText(/Malaysian.*Bahasa Melayu/i)).not.toHaveLength(0)
 
-    await userEvent.click(screen.getByRole('button', { name: /select neil/i }))
+    await userEvent.click(inPicker().getByRole('button', { name: /select neil/i }))
     expect(screen.getByRole('button', { name: /choose voice.*neil selected/i })).toHaveTextContent(/DashScope Qwen.*Professional news anchor/i)
     await userEvent.type(scriptBox(), 'A short report.')
     await userEvent.click(generateButton())
@@ -253,7 +250,7 @@ describe('VoiceStudio', () => {
       .toHaveAttribute('src', '/provider-marks/ilmu.svg')
 
     await openVoicePicker('Stock voices')
-    const neilRow = screen.getByRole('button', { name: 'Select Neil' }).closest('div')
+    const neilRow = inPicker().getByRole('button', { name: 'Select Neil' }).closest('div')
     expect(neilRow?.querySelector('img')).toHaveAttribute('src', '/provider-marks/qwen.svg')
     expect(view.container.querySelectorAll('img[src="/provider-marks/ilmu.svg"]')).not.toHaveLength(0)
   })
@@ -262,7 +259,7 @@ describe('VoiceStudio', () => {
     setup([], [], [...VOICES, DASH_VOICE])
 
     await openVoicePicker('Stock voices')
-    await userEvent.click(screen.getByRole('button', { name: /select neil/i }))
+    await userEvent.click(inPicker().getByRole('button', { name: /select neil/i }))
 
     expect(screen.getByText(/DashScope Qwen.*Professional news anchor/i)).toHaveClass('truncate')
   })
@@ -271,10 +268,10 @@ describe('VoiceStudio', () => {
     setup([], [], [...VOICES, DASH_VOICE])
 
     await openVoicePicker('Stock voices')
-    await userEvent.click(screen.getByRole('button', { name: /select neil/i }))
+    await userEvent.click(inPicker().getByRole('button', { name: /select neil/i }))
     fireEvent.change(scriptBox(), { target: { value: 'x'.repeat(601) } })
 
-    expect(screen.getByText(/601\/600 billable characters.*over the model limit/i)).toBeVisible()
+    expect(screen.getByText(/601 of 600 characters.*over the model limit/i)).toBeVisible()
     expect(screen.getByTestId('credit-cost')).toHaveTextContent('$0.03')
     expect(generateButton()).toBeDisabled()
   })
@@ -286,7 +283,7 @@ describe('VoiceStudio', () => {
     stockView.unmount()
     setup([], [READY_CLONE])
     await openVoicePicker('My voices')
-    await userEvent.click(screen.getByRole('button', { name: /select maya/i }))
+    await userEvent.click(inPicker().getByRole('button', { name: /select maya/i }))
 
     expect(screen.getByTestId('credit-cost')).toHaveTextContent('—')
   })
@@ -296,7 +293,7 @@ describe('VoiceStudio', () => {
 
     await openVoicePicker('Stock voices')
 
-    expect(screen.getByRole('button', { name: 'Select Neil' })).toHaveAccessibleDescription(
+    expect(inPicker().getByRole('button', { name: 'Select Neil' })).toHaveAccessibleDescription(
       /DashScope Qwen.*male.*English.*Professional news anchor.*Best for: News.*Explainers/i,
     )
   })
@@ -317,42 +314,21 @@ describe('VoiceStudio', () => {
     ])
 
     await openVoicePicker('Stock voices')
-    await userEvent.click(screen.getByRole('button', { name: /play female 1 sample/i }))
-    await userEvent.click(screen.getByRole('button', { name: /play neil sample/i }))
+    await userEvent.click(inPicker().getByRole('button', { name: /play female 1 sample/i }))
+    await userEvent.click(inPicker().getByRole('button', { name: /play neil sample/i }))
 
     expect(play).toHaveBeenCalledTimes(2)
     expect(pause).toHaveBeenCalledTimes(1)
-    expect(screen.getByRole('button', { name: /pause neil sample/i })).toBeVisible()
+    expect(inPicker().getByRole('button', { name: /pause neil sample/i })).toBeVisible()
   })
 
   it('keeps stock cards in one column on phones', async () => {
     viewportState.isPhone = true
     setup([], [], [...VOICES, DASH_VOICE])
 
-    await userEvent.click(screen.getByRole('button', { name: 'Create voiceover' }))
     await openVoicePicker('Stock voices')
 
     expect(screen.getByTestId('stock-voice-groups')).toHaveClass('grid-cols-1')
-  })
-
-  it('shows results first on phones and opens creation in a sheet', async () => {
-    viewportState.isPhone = true
-    setup()
-
-    expect(screen.getByRole('heading', { name: 'My voiceovers' })).toBeVisible()
-    expect(screen.queryByPlaceholderText(/paste or write the script/i)).not.toBeInTheDocument()
-
-    await userEvent.click(screen.getByRole('button', { name: 'Create voiceover' }))
-    expect(screen.getByRole('dialog', { name: 'New voiceover' })).toBeVisible()
-    expect(scriptBox()).toBeVisible()
-  })
-
-  it('uses the same task-first creation heading as the other studios', () => {
-    setup()
-
-    expect(screen.getByRole('heading', { level: 2, name: 'Create voiceover' })).toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: 'AI Voice' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('heading', { level: 1 })).not.toBeInTheDocument()
   })
 
   it('sorts voiceover creations without changing the stored generation order', async () => {
@@ -384,9 +360,9 @@ describe('VoiceStudio', () => {
       generation('old', 'Oldest voiceover', '2026-08-20T10:00:00.000Z'),
     ])
 
-    const visibleScripts = () => within(screen.getByRole('list'))
-      .getAllByRole('listitem')
-      .map((item) => item.querySelector('p')?.textContent)
+    const visibleScripts = () => within(screen.getByRole('list', { name: 'Voiceover library' }))
+      .getAllByRole('button', { name: /^Preview / })
+      .map((button) => button.getAttribute('aria-label')?.replace(/^Preview /, ''))
     expect(visibleScripts()).toEqual(['Newest voiceover', 'Oldest voiceover'])
 
     screen.getByRole('combobox', { name: 'Sort voiceovers' }).focus()
@@ -450,7 +426,7 @@ describe('VoiceStudio', () => {
     fireEvent.change(scriptBox(), { target: { value: 'Ujian suara.' } })
     fireEvent.click(generateButton())
     await waitFor(() => expect(toast.error).toHaveBeenCalled())
-    expect(screen.getByText(/your generated voiceovers appear here/i)).toBeInTheDocument()
+    expect(screen.getByText('Find your voice. Hear each one before you pick.')).toBeInTheDocument()
   })
 
   it('keeps the queued card when a server error leaves the generation outcome unconfirmed', async () => {
@@ -464,7 +440,7 @@ describe('VoiceStudio', () => {
     fireEvent.click(generateButton())
 
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Internal server error'))
-    expect(screen.getByRole('status', { name: 'Generating voiceover' })).toBeVisible()
+    expect(screen.getByRole('progressbar', { name: 'Generating Keep this queued until its outcome is known.' })).toBeVisible()
   })
 
   it('shows a queued voiceover card while the generation request is still pending', async () => {
@@ -474,11 +450,8 @@ describe('VoiceStudio', () => {
     fireEvent.change(scriptBox(), { target: { value: 'This should appear before synthesis finishes.' } })
     fireEvent.click(generateButton())
 
-    await waitFor(() => expect(screen.getByRole('status', { name: 'Generating voiceover' })).toBeVisible())
-    expect(screen.getByRole('status', { name: 'Generating voiceover' })).toHaveTextContent(
-      'This should appear before synthesis finishes.',
-    )
-    expect(screen.getByRole('status', { name: 'Generating voiceover' })).toHaveTextContent(/generating/i)
+    await waitFor(() => expect(screen.getByRole('progressbar', { name: 'Generating This should appear before synthesis finishes.' })).toBeVisible())
+    expect(screen.getByRole('button', { name: 'Open This should appear before synthesis finishes., generating' })).toBeVisible()
   })
 
   it('accepts three different voiceovers while earlier requests run and blocks a fourth', async () => {
@@ -493,7 +466,7 @@ describe('VoiceStudio', () => {
     }
 
     expect(requests.map(request => request.text)).toEqual(['First script.', 'Second script.', 'Third script.'])
-    expect(screen.getAllByRole('status', { name: 'Generating voiceover' })).toHaveLength(3)
+    expect(screen.getAllByRole('progressbar', { name: /^Generating / })).toHaveLength(3)
     fireEvent.change(scriptBox(), { target: { value: 'Fourth script.' } })
     expect(generateButton()).toBeDisabled()
 
@@ -505,6 +478,7 @@ describe('VoiceStudio', () => {
 
   it('preserves a newer draft when an earlier voiceover completes', async () => {
     let finishFirst: (value: unknown) => void = () => {}
+    vi.spyOn(globalThis.crypto, 'randomUUID').mockReturnValue('voice-1' as ReturnType<typeof crypto.randomUUID>)
     ;(fetch as ReturnType<typeof vi.fn>).mockImplementation(() => new Promise(resolve => { finishFirst = resolve }))
     setup()
     fireEvent.change(scriptBox(), { target: { value: 'First script.' } })
@@ -514,7 +488,7 @@ describe('VoiceStudio', () => {
       generation: { id: 'voice-1', status: 'completed', input_text: 'First script.', voice_id: 'voice_1', voice_label: 'Female 1', credits_charged: 1, created_at: new Date().toISOString() },
       audioUrl: null,
     }) })
-    await waitFor(() => expect(screen.getByText('First script.')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Preview First script.' })).toBeInTheDocument())
     expect(scriptBox()).toHaveValue('New draft.')
   })
 
@@ -539,27 +513,6 @@ describe('VoiceStudio', () => {
     } finally { vi.useRealTimers() }
   })
 
-  it('keeps an asynchronous voiceover failure in the library with its refund line', async () => {
-    const pending: AiVoiceGeneration = {
-      id: 'voice-failed', model: ILMU_TTS_MODEL, voice_id: 'voice_1', voice_label: 'Female 1',
-      input_text: 'A short script', word_count: 3, char_count: 14, credits_charged: 1,
-      credits_refunded: false, status: 'processing', audio_format: null, duration_sec: null,
-      error_code: null, error_message: null, created_at: new Date().toISOString(), completed_at: null,
-    }
-    ;(fetch as ReturnType<typeof vi.fn>).mockResolvedValue({ ok: true, json: async () => ({
-      generations: [{ ...pending, status: 'failed', credits_refunded: true,
-        error_message: 'The voice service could not read this script.' }],
-    }) })
-    vi.useFakeTimers()
-    try {
-      setup([pending])
-      await act(() => vi.advanceTimersByTimeAsync(5000))
-      expect(screen.getByText('A short script')).toBeVisible()
-      expect(screen.getByText(/The voice service could not read this script/)).toBeVisible()
-      expect(screen.getByText(/\$0\.01 returned/)).toBeVisible()
-    } finally { vi.useRealTimers() }
-  })
-
   it('a successful generation lands at the top of the library', async () => {
     const generationId = '44444444-4444-4444-8444-444444444444'
     vi.spyOn(globalThis.crypto, 'randomUUID').mockReturnValue(generationId)
@@ -578,10 +531,8 @@ describe('VoiceStudio', () => {
     setup()
     fireEvent.change(scriptBox(), { target: { value: 'Ujian suara.' } })
     fireEvent.click(generateButton())
-    await waitFor(() => expect(screen.getByText('Ujian suara.')).toBeInTheDocument())
-    // ENG-1062 — the download is a save button now, not a link; the player carries the signed URL.
-    expect(screen.getByRole('button', { name: /download mp3/i })).toBeInTheDocument()
-    expect(document.querySelector('audio')).toHaveAttribute('src', 'https://signed.example/gen-1.mp3')
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Preview Ujian suara.' })).toBeInTheDocument())
+    expect(screen.getByRole('button', { name: 'Download Ujian suara., MP3' })).toBeInTheDocument()
     // the composer clears for the next job — the script lives on in the library entry
     expect(scriptBox()).toHaveValue('')
   })
@@ -605,7 +556,7 @@ describe('VoiceStudio', () => {
     })
     setup([], [READY_CLONE])
     await openVoicePicker('My voices')
-    await userEvent.click(screen.getByRole('button', { name: /select maya/i }))
+    await userEvent.click(inPicker().getByRole('button', { name: /select maya/i }))
     await userEvent.type(scriptBox(), 'Ujian suara.')
     await userEvent.click(generateButton())
     const call = (fetch as ReturnType<typeof vi.fn>).mock.calls.at(-1)
@@ -648,7 +599,7 @@ describe('VoiceStudio', () => {
     setup([], useClone ? [READY_CLONE] : [])
     if (useClone) {
       await openVoicePicker('My voices')
-      await userEvent.click(screen.getByRole('button', { name: /select maya/i }))
+      await userEvent.click(inPicker().getByRole('button', { name: /select maya/i }))
     }
     fireEvent.change(scriptBox(), { target: { value: 'Ujian suara.' } })
 
@@ -661,7 +612,7 @@ describe('VoiceStudio', () => {
     expect(bodies.map((body) => body.generationId)).toEqual([generationId, generationId])
     expect(globalThis.crypto.randomUUID).toHaveBeenCalledOnce()
     expect(scriptBox()).toHaveValue('Ujian suara.')
-    expect(screen.getAllByRole('status', { name: 'Generating voiceover' })).toHaveLength(1)
+    expect(screen.getAllByRole('progressbar', { name: /^Generating / })).toHaveLength(1)
   })
 
   it('uses explicit outcome-unconfirmed copy after a network loss', async () => {
@@ -689,7 +640,7 @@ describe('VoiceStudio', () => {
     const registering = { ...READY_CLONE, status: 'registering' as const }
     const view = render(studio([registering]))
     await openVoicePicker('Stock voices')
-    await userEvent.click(screen.getByRole('button', { name: 'Select Male 1' }))
+    await userEvent.click(inPicker().getByRole('button', { name: 'Select Male 1' }))
     view.rerender(studio([{ ...registering, status: 'ready' }]))
     expect(screen.getByRole('button', { name: /choose voice.*male 1 selected/i })).toBeVisible()
   })
@@ -733,7 +684,7 @@ describe('VoiceStudio', () => {
     })
     setup([], [READY_CLONE])
     await openVoicePicker('My voices')
-    await userEvent.click(screen.getByRole('button', { name: /select maya/i }))
+    await userEvent.click(inPicker().getByRole('button', { name: /select maya/i }))
     await openVoicePicker('My voices')
     await userEvent.click(screen.getByRole('button', { name: /more actions for maya/i }))
     await userEvent.click(screen.getByRole('menuitem', { name: /delete/i }))
@@ -755,7 +706,7 @@ describe('VoiceStudio', () => {
     })
     setup([], [READY_CLONE])
     await openVoicePicker('My voices')
-    await userEvent.click(screen.getByRole('button', { name: /select maya/i }))
+    await userEvent.click(inPicker().getByRole('button', { name: /select maya/i }))
     await openVoicePicker('My voices')
     await userEvent.click(screen.getByRole('button', { name: /more actions for maya/i }))
     await userEvent.click(screen.getByRole('menuitem', { name: /delete/i }))
@@ -792,7 +743,7 @@ describe('VoiceStudio', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Close' }))
     expect(listCalls).toBe(1)
     await openVoicePicker('My voices')
-    await userEvent.click(screen.getByRole('button', { name: /select maya/i }))
+    await userEvent.click(inPicker().getByRole('button', { name: /select maya/i }))
     await openVoicePicker('My voices')
     await userEvent.click(screen.getByRole('button', { name: /more actions for maya/i }))
     await userEvent.click(screen.getByRole('menuitem', { name: /delete/i }))
@@ -837,7 +788,7 @@ describe('VoiceStudio', () => {
     await userEvent.click(screen.getByRole('button', { name: /new voice clone/i }))
     await userEvent.click(screen.getByRole('button', { name: 'Close' }))
     await openVoicePicker('My voices')
-    await userEvent.click(screen.getByRole('button', { name: /select maya/i }))
+    await userEvent.click(inPicker().getByRole('button', { name: /select maya/i }))
     await openVoicePicker('My voices')
     await userEvent.click(screen.getByRole('button', { name: /more actions for maya/i }))
     await userEvent.click(screen.getByRole('menuitem', { name: /delete/i }))
@@ -881,10 +832,10 @@ describe('VoiceStudio', () => {
       />,
     )
     await openVoicePicker('Stock voices')
-    await userEvent.click(screen.getByRole('button', { name: /play female 1 sample/i }))
+    await userEvent.click(inPicker().getByRole('button', { name: /play female 1 sample/i }))
     expect(pause).not.toHaveBeenCalled()
     await userEvent.click(screen.getByRole('tab', { name: 'My voices' }))
-    await userEvent.click(screen.getByRole('button', { name: /play maya sample/i }))
+    await userEvent.click(inPicker().getByRole('button', { name: /play maya sample/i }))
     expect(play).toHaveBeenCalledTimes(2)
     expect(pause).toHaveBeenCalledTimes(1)
   })
@@ -1136,11 +1087,10 @@ describe('VoiceStudio — phone pass (ENG-303 U10)', () => {
     )
 
     setup()
-    await userEvent.click(screen.getByRole('button', { name: 'Create voiceover' }))
     fireEvent.change(scriptBox(), { target: { value: 'Ujian suara.' } })
     fireEvent.click(generateButton())
 
-    const busy = await screen.findByRole('button', { name: /generating/i })
+    const busy = await screen.findByRole('button', { name: /^generating…/i })
     expect(busy).toHaveAttribute('aria-busy', 'true')
 
     release({
@@ -1148,11 +1098,10 @@ describe('VoiceStudio — phone pass (ENG-303 U10)', () => {
       status: 502,
       json: async () => ({ error: 'The voice provider could not generate this voiceover. Your credits have been refunded.' }),
     })
-    expect(await screen.findByRole('alert')).toHaveTextContent(
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
       'The voice provider could not generate this voiceover. Your credits have been refunded.',
-    )
-    expect(screen.getByRole('dialog', { name: 'New voiceover' })).toBeVisible()
-    expect(toast.error).not.toHaveBeenCalled()
+    ))
+    expect(scriptBox()).toHaveValue('Ujian suara.')
   })
 
   it('leaves the voice picker fully operable — label and sample are separate controls', async () => {
@@ -1164,13 +1113,12 @@ describe('VoiceStudio — phone pass (ENG-303 U10)', () => {
       />
     )
 
-    await userEvent.click(screen.getByRole('button', { name: 'Create voiceover' }))
     await openVoicePicker('Stock voices')
-    const select = screen.getByRole('button', { name: 'Select Female 1' })
-    const preview = screen.getByRole('button', { name: /play female 1 sample/i })
+    const select = inPicker().getByRole('button', { name: 'Select Female 1' })
+    const preview = inPicker().getByRole('button', { name: /play female 1 sample/i })
     expect(select).toHaveAttribute('aria-pressed', 'true')
     expect(select).toHaveClass('min-h-[44px]')
-    expect(preview).toHaveClass('h-11', 'w-11')
+    expect(preview).toHaveClass('size-11')
     expect(`${select.className} ${preview.className}`).not.toMatch(/lg:(?:min-h-0|h-auto|w-auto)/)
     expect(select.closest('section')?.innerHTML).not.toContain('border-editorial-rule')
   })

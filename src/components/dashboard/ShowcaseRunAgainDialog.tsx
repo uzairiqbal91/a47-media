@@ -16,6 +16,7 @@ import { Loader2, RefreshCw } from 'lucide-react'
 import { retryShowcaseGenerationAction } from '@/app/dashboard/showcase-review/actions'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
 import { calculateShowcaseCreditCost } from '@/lib/dashboard/showcase-intake'
+import { PlainButton } from '@/components/ui/plain-button'
 
 interface Props {
   id: string
@@ -88,15 +89,15 @@ export function ShowcaseRunAgainDialog({
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        <button type="button" className={buttonClassName}>
+        <PlainButton className={buttonClassName}>
           <span className="flex items-center gap-1.5">
             <RefreshCw className="h-3.5 w-3.5" />
             <span>{buttonText}</span>
           </span>
-        </button>
+        </PlainButton>
       </DialogTrigger>
 
-      <DialogContent className="max-w-xl max-h-[90vh] overflow-y-auto">
+      <DialogContent className="theme-creator max-w-xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <div className="flex items-center justify-between gap-2 pr-6">
             <DialogTitle className="text-base font-semibold">Re-run Showcase Generation</DialogTitle>
@@ -112,7 +113,7 @@ export function ShowcaseRunAgainDialog({
         <div className="space-y-4 py-2">
           {/* Current Settings Banner */}
           <div className="flex flex-wrap items-center gap-2 rounded-lg bg-muted/40 p-2.5 text-xs text-muted-foreground">
-            <span className="font-semibold uppercase tracking-wider text-foreground text-[10px]">Current Post:</span>
+            <span className="uppercase text-foreground type-micro">Current Post:</span>
             <span className="rounded bg-background px-2 py-0.5 font-medium text-foreground">
               {currentResolution ?? '480p'}
             </span>
@@ -145,7 +146,7 @@ export function ShowcaseRunAgainDialog({
           {/* Reference Assets Preview */}
           <div className="grid grid-cols-2 gap-3 rounded-xl border border-border bg-muted/20 p-3">
             <div>
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">
+              <p className="type-micro uppercase text-muted-foreground mb-1.5">
                 Attached Character Image
               </p>
               {referenceImageUrl ? (
@@ -156,19 +157,19 @@ export function ShowcaseRunAgainDialog({
                     alt="Character reference"
                     className="h-full w-full object-cover"
                   />
-                  <span className="absolute bottom-1 right-1 rounded bg-black/70 px-1 py-0.5 text-[9px] font-medium text-white">
+                  <span className="absolute bottom-1 right-1 rounded bg-black/70 px-1 py-0.5 type-micro text-white">
                     Attached
                   </span>
                 </div>
               ) : (
-                <div className="flex h-24 items-center justify-center rounded-lg border border-dashed border-border text-[11px] text-muted-foreground">
+                <div className="flex h-24 items-center justify-center rounded-lg border border-dashed border-border type-micro text-muted-foreground">
                   No reference image
                 </div>
               )}
             </div>
 
             <div>
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">
+              <p className="type-micro uppercase text-muted-foreground mb-1.5">
                 Driving Source Video
               </p>
               {sourceVideoUrl ? (
@@ -180,7 +181,7 @@ export function ShowcaseRunAgainDialog({
                   />
                 </div>
               ) : (
-                <div className="flex h-24 items-center justify-center rounded-lg border border-dashed border-border text-[11px] text-muted-foreground">
+                <div className="flex h-24 items-center justify-center rounded-lg border border-dashed border-border type-micro text-muted-foreground">
                   No source video
                 </div>
               )}
@@ -207,13 +208,12 @@ export function ShowcaseRunAgainDialog({
               <label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                 Target Resolution &amp; Pricing
               </label>
-              <span className="text-[11px] font-mono text-muted-foreground">
+              <span className="type-micro font-mono text-muted-foreground">
                 Cost: <strong className="text-foreground">{cost} credits</strong>
               </span>
             </div>
             <div className={`mt-1.5 grid gap-2 ${seedanceFinal ? 'grid-cols-1' : 'grid-cols-2'}`}>
-              <button
-                type="button"
+              <PlainButton
                 onClick={() => setResolution('1080p')}
                 className={`flex flex-col items-center justify-center gap-0.5 rounded-lg border p-2.5 text-xs font-medium transition-colors cursor-pointer ${
                   seedanceFinal || resolution === '1080p'
@@ -222,13 +222,12 @@ export function ShowcaseRunAgainDialog({
                 }`}
               >
                 <span className="font-semibold">1080p HD (Master Render)</span>
-                <span className={`text-[11px] font-mono ${seedanceFinal || resolution === '1080p' ? 'text-background/80' : 'text-muted-foreground'}`}>
+                <span className={`type-micro font-mono ${seedanceFinal || resolution === '1080p' ? 'text-background/80' : 'text-muted-foreground'}`}>
                   {cost1080} credits
                 </span>
-              </button>
+              </PlainButton>
               {seedanceFinal ? null : (
-                <button
-                  type="button"
+                <PlainButton
                   onClick={() => setResolution('720p')}
                   className={`flex flex-col items-center justify-center gap-0.5 rounded-lg border p-2.5 text-xs font-medium transition-colors cursor-pointer ${
                     resolution === '720p'
@@ -237,19 +236,19 @@ export function ShowcaseRunAgainDialog({
                   }`}
                 >
                   <span className="font-semibold">720p (Fast Draft)</span>
-                  <span className={`text-[11px] font-mono ${resolution === '720p' ? 'text-background/80' : 'text-muted-foreground'}`}>
+                  <span className={`type-micro font-mono ${resolution === '720p' ? 'text-background/80' : 'text-muted-foreground'}`}>
                     {cost720} credits
                   </span>
-                </button>
+                </PlainButton>
               )}
             </div>
             {seedanceFinal ? (
-              <p className="mt-1.5 text-[11px] text-muted-foreground">
+              <p className="mt-1.5 type-micro text-muted-foreground">
                 Seedance finishes at 1080p. The price is for {currentDuration ?? 5}s, the length this run makes.
               </p>
             ) : null}
             {!hasEnoughCredits && balance !== null ? (
-              <p className="mt-1.5 text-[11px] text-destructive">
+              <p className="mt-1.5 type-micro text-destructive">
                 Insufficient credits: you have {balance.toLocaleString()} credits, but {cost} credits are required.
               </p>
             ) : null}
@@ -261,17 +260,16 @@ export function ShowcaseRunAgainDialog({
               <label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                 Prompt Instruction
               </label>
-              <button
-                type="button"
+              <PlainButton
                 onClick={() =>
                   setPrompt(
                     'Replace the dancer with the woman in the image provided, woman with long brown hair, white top, no sunglasses'
                   )
                 }
-                className="text-[11px] text-muted-foreground underline hover:text-foreground cursor-pointer"
+                className="type-micro text-muted-foreground underline hover:text-foreground cursor-pointer"
               >
                 Use Recommended Prompt
-              </button>
+              </PlainButton>
             </div>
             <textarea
               value={prompt}
@@ -280,23 +278,21 @@ export function ShowcaseRunAgainDialog({
               className="mt-1 w-full rounded-lg border border-border bg-background p-2.5 text-xs font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               placeholder="Describe what the AI should transfer…"
             />
-            <p className="mt-1 text-[11px] text-muted-foreground leading-relaxed">
+            <p className="mt-1 type-micro text-muted-foreground">
               💡 <strong>Tip for face/character transfer:</strong> Avoid saying <em>&quot;keep everything the same&quot;</em> as the AI may retain the original dancer&apos;s sunglasses and afro. Explicitly describe the character from the photo.
             </p>
           </div>
         </div>
 
         <DialogFooter className="gap-2 sm:gap-0">
-          <button
-            type="button"
+          <PlainButton
             disabled={isPending}
             onClick={() => setOpen(false)}
             className="rounded-full bg-muted px-4 py-2 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
           >
             Cancel
-          </button>
-          <button
-            type="button"
+          </PlainButton>
+          <PlainButton
             disabled={isPending || !hasEnoughCredits}
             onClick={handleRun}
             className="flex items-center justify-center gap-1.5 rounded-full bg-foreground px-5 py-2 text-xs font-medium text-background hover:bg-foreground/90 disabled:opacity-50 transition-colors cursor-pointer"
@@ -309,7 +305,7 @@ export function ShowcaseRunAgainDialog({
             ) : (
               <span>Start {seedanceFinal ? '1080p' : resolution} Run ({cost} credits)</span>
             )}
-          </button>
+          </PlainButton>
         </DialogFooter>
       </DialogContent>
     </Dialog>

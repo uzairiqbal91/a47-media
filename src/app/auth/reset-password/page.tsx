@@ -10,6 +10,7 @@ import { AuthLayout } from '@/components/auth/AuthLayout'
 import { useAuthLook } from '@/components/auth/auth-look'
 import { createClient } from '@/lib/supabase/client'
 import { Loader2, Eye, EyeOff, AlertTriangle, ArrowLeft } from 'lucide-react'
+import { PlainButton } from '@/components/ui/plain-button'
 
 export default function ResetPasswordPage() {
   const ui = useAuthLook()
@@ -77,8 +78,8 @@ export default function ResetPasswordPage() {
     return (
       <AuthLayout>
         <div className="flex flex-col items-center text-center">
-          <div className="mb-6 flex h-16 w-16 items-center justify-center rounded-full bg-amber-50">
-            <AlertTriangle className="h-8 w-8 text-amber-500" />
+          <div className="mb-6 flex h-16 w-16 items-center justify-center rounded-full bg-warning/[0.08]">
+            <AlertTriangle className="h-8 w-8 text-warning" />
           </div>
           <h1 className={ui.title}>
             Invalid reset link
@@ -129,7 +130,7 @@ export default function ResetPasswordPage() {
 
       {/* Error banner */}
       {error && (
-        <div role={ui.nd ? 'alert' : undefined} className={ui.errorBoxReset}>
+        <div role="alert" className={ui.errorBoxReset}>
           <div className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-destructive">
             <svg className="h-3 w-3 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
@@ -156,15 +157,14 @@ export default function ResetPasswordPage() {
               minLength={8}
               className={ui.inputWithToggleReset}
             />
-            <button
+            <PlainButton
               type="button"
               onClick={() => setShowPassword(!showPassword)}
               className={ui.toggle}
-              tabIndex={ui.nd ? undefined : -1}
               aria-label={showPassword ? 'Hide password' : 'Show password'}
             >
               {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-            </button>
+            </PlainButton>
           </div>
           <p className="text-xs text-muted-foreground">
             Must be at least 8 characters long
@@ -186,15 +186,14 @@ export default function ResetPasswordPage() {
               minLength={8}
               className={ui.inputWithToggleReset}
             />
-            <button
+            <PlainButton
               type="button"
               onClick={() => setShowConfirmPassword(!showConfirmPassword)}
               className={ui.toggle}
-              tabIndex={ui.nd ? undefined : -1}
               aria-label={showConfirmPassword ? 'Hide password' : 'Show password'}
             >
               {showConfirmPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-            </button>
+            </PlainButton>
           </div>
         </div>
 

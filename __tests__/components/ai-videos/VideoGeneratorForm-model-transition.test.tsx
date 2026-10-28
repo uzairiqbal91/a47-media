@@ -19,12 +19,10 @@ function selectModel(name: RegExp) {
   fireEvent.click(within(screen.getByRole('listbox', { name: 'Video models' })).getByRole('option', { name }))
 }
 
-function selectGenerationMode(name: 'Text' | 'Image' | 'Reference') {
-  fireEvent.click(within(screen.getByRole('group', { name: 'Generation mode' })).getByRole('button', { name }))
-}
 
 describe('VideoGeneratorForm model transitions', () => {
-  it('clears an incompatible I2V upload when switching to T2V', async () => {
+  // The panel has no Text / Image / Reference toggle: the photo slot is the switch (V01).
+  it('clears an incompatible I2V upload when the photo is removed and the run becomes T2V', async () => {
     render(
       <VideoGeneratorForm
         onSubmit={vi.fn()}
@@ -43,12 +41,11 @@ describe('VideoGeneratorForm model transitions', () => {
       />,
     )
 
-    expect(await screen.findByRole('img', { name: 'Image 1' })).toHaveAttribute('src', 'https://example.test/source.png')
-    openAdvancedSettings()
+    expect(await screen.findByRole('img', { name: 'source.png' })).toHaveAttribute('src', 'https://example.test/source.png')
 
-    selectGenerationMode('Text')
+    fireEvent.click(screen.getByRole('button', { name: 'Remove photo' }))
 
-    await waitFor(() => expect(screen.queryByRole('img', { name: 'Image 1' })).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByRole('img', { name: 'source.png' })).not.toBeInTheDocument())
     expect(screen.queryByText('Source image')).not.toBeInTheDocument()
   })
 
@@ -77,57 +74,28 @@ describe('VideoGeneratorForm model transitions', () => {
   })
 
   it('keeps configured options when switching mode inside one family', async () => {
-    // Switching T2V → I2V inside Wan 3.0 must keep the configured duration/resolution,
-    // not silently reset to registry defaults (10s/1080P → 5s/720P).
+    // Removing the photo switches Wan 3.0 I2V → T2V; the configured duration/resolution must
+    // carry, not silently reset to registry defaults.
     render(
       <VideoGeneratorForm
         onSubmit={vi.fn()}
         isSubmitting={false}
         availableSlots={1}
         prefillData={{
-          model: 'wan3.0-t2v',
+          model: 'wan3.0-i2v',
           prompt: 'A newsroom at dawn',
-          options: { duration: 10, resolution: '1080P', quantity: 2, ratio: '9:16' },
+          options: { imgUrl: 'https://example.test/source.png', duration: 10, resolution: '1080P' },
         }}
       />,
     )
 
-    openAdvancedSettings()
-    expect(screen.getByRole('slider')).toHaveValue('10')
+    expect(await screen.findByRole('img', { name: 'source.png' })).toBeInTheDocument()
+    expect(screen.getByRole('slider', { name: 'Duration' })).toHaveValue('10')
 
-    selectGenerationMode('Image')
+    fireEvent.click(screen.getByRole('button', { name: 'Remove photo' }))
 
-    await waitFor(() => expect(screen.getByText(/Source image/)).toBeInTheDocument())
-    expect(screen.getByRole('slider')).toHaveValue('10')
-    expect(screen.getByRole('button', { name: '1080P' })).toHaveClass('border-primary')
-  })
-
-  it('drops a carried option the destination model cannot accept', async () => {
-    // Carrying must never smuggle an illegal value: wan3.0-t2v allows 2 videos per run, while
-    // wan3.0-r2v declares no quantity option at all.
-    render(
-      <VideoGeneratorForm
-        onSubmit={vi.fn()}
-        isSubmitting={false}
-        availableSlots={2}
-        prefillData={{
-          model: 'wan3.0-t2v',
-          prompt: 'A newsroom at dawn',
-          options: { duration: 20, resolution: '1080P', quantity: 2, ratio: '16:9' },
-        }}
-      />,
-    )
-
-    openAdvancedSettings()
-    expect(screen.getByRole('slider', { name: 'Duration' })).toHaveValue('20')
-    expect(await screen.findByRole('button', { name: /Generate 2 videos/ })).toBeInTheDocument()
-
-    selectGenerationMode('Reference')
-
-    // Quantity is not an r2v option, so it is dropped back to a single video.
-    expect(await screen.findByRole('button', { name: /Generate 1 video/ })).toBeInTheDocument()
-    // 20s and 1080P are legal on r2v too, so the carry still happened where it was allowed.
-    expect(screen.getByRole('slider', { name: 'Duration' })).toHaveValue('20')
+    await waitFor(() => expect(screen.queryByRole('img', { name: 'source.png' })).not.toBeInTheDocument())
+    expect(screen.getByRole('slider', { name: 'Duration' })).toHaveValue('10')
     expect(screen.getByRole('button', { name: '1080P' })).toHaveClass('border-primary')
   })
 
@@ -169,12 +137,12 @@ describe('VideoGeneratorForm model transitions', () => {
       />,
     )
 
-    await screen.findByRole('img', { name: 'Image 1' })
+    await screen.findByRole('img', { name: 'source.png' })
     fireEvent.click(screen.getByRole('button', { name: /Generate/i }))
 
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
     expect(promptField()).toHaveValue('Animate this newsroom portrait')
-    expect(screen.getByRole('img', { name: 'Image 1' })).toHaveAttribute('src', 'https://example.test/source.png')
+    expect(screen.getByRole('img', { name: 'source.png' })).toHaveAttribute('src', 'https://example.test/source.png')
 
     onSubmit.mockResolvedValue(submitAccepted())
     rerender(
@@ -187,7 +155,7 @@ describe('VideoGeneratorForm model transitions', () => {
     )
     fireEvent.click(screen.getByRole('button', { name: /Generate/i }))
 
-    await waitFor(() => expect(screen.queryByRole('img', { name: 'Image 1' })).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByRole('img', { name: 'source.png' })).not.toBeInTheDocument())
     expect(promptField()).toHaveValue('')
   })
 
@@ -240,7 +208,7 @@ describe('VideoGeneratorForm model transitions', () => {
       />,
     )
 
-    expect(await screen.findByRole('img', { name: 'Image 1' })).toHaveAttribute('src', 'https://example.test/reference.png')
+    expect(await screen.findByRole('img', { name: 'reference.png' })).toHaveAttribute('src', 'https://example.test/reference.png')
     await waitFor(() => expect(document.querySelector('video[src="https://example.test/edit.mp4"]')).not.toBeInTheDocument())
   })
 })

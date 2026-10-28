@@ -41,14 +41,15 @@ describe('MediaLibrary', () => {
     await user.click(screen.getByRole('button', { name: 'Make another' }))
     expect(push).toHaveBeenCalledWith('/dashboard/ai-audio?mode=music')
     expect(consumeCreationPrefill('music')).toEqual({ mode: 'music', brief: item.prompt, trackType: 'song', length: 'full', lyricMode: 'provided', providedLyrics: item.musicLyrics })
-    await user.click(screen.getByRole('button', { name: 'Rename creation' }))
+    await user.click(screen.getByRole('button', { name: 'Rename' }))
     const input = screen.getByRole('textbox', { name: 'Creation title' })
     await user.clear(input); await user.type(input, 'Renamed{Enter}')
     await waitFor(() => expect(fetchMock()).toHaveBeenCalledWith(`/api/media-library/voice/${item.id}/metadata`, expect.objectContaining({ body: JSON.stringify({ displayName: 'Renamed', audioSourceKind: 'music' }) })))
-    await user.click(screen.getByRole('button', { name: 'Favourite Renamed' }))
+    await user.click(screen.getByRole('button', { name: 'Favourite' }))
     await waitFor(() => expect(fetchMock()).toHaveBeenCalledWith(`/api/media-library/voice/${item.id}/metadata`, expect.objectContaining({ body: JSON.stringify({ isFavorite: true, audioSourceKind: 'music' }) })))
-    await user.click(screen.getByRole('button', { name: 'Delete creation' }))
-    await user.click(screen.getByRole('button', { name: 'Confirm delete' }))
+    await user.click(screen.getByRole('button', { name: 'Delete' }))
+    expect(fetchMock()).not.toHaveBeenCalledWith(expect.stringContaining(item.id), { method: 'DELETE' })
+    await user.click(screen.getByRole('button', { name: 'Delete' }))
     expect(fetchMock()).toHaveBeenCalledWith(`/api/v1/music/${item.id}`, { method: 'DELETE' })
   })
   it.each([
@@ -63,13 +64,14 @@ describe('MediaLibrary', () => {
     await user.click(screen.getByRole('button', { name: action }))
     expect(push).toHaveBeenCalledWith(destination)
     expect(consumeCreationPrefill(audioSourceKind === 'sound-scene' ? 'sound-scene' : 'voice')).toEqual(audioSourceKind === 'sound-scene' ? { mode: 'sound-scene', prompt: item.prompt } : { mode: 'voice', script: item.prompt })
-    await user.click(screen.getByRole('button', { name: 'Rename creation' }))
+    await user.click(screen.getByRole('button', { name: 'Rename' }))
     const input = screen.getByRole('textbox', { name: 'Creation title' })
     await user.clear(input)
     await user.type(input, 'Renamed{Enter}')
     await waitFor(() => expect(fetchMock()).toHaveBeenCalledWith(`/api/media-library/voice/${item.id}/metadata`, expect.objectContaining({ body: JSON.stringify({ displayName: 'Renamed', audioSourceKind }) })))
-    await user.click(screen.getByRole('button', { name: 'Delete creation' }))
-    await user.click(screen.getByRole('button', { name: 'Confirm delete' }))
+    await user.click(screen.getByRole('button', { name: 'Delete' }))
+    expect(fetchMock()).not.toHaveBeenCalledWith(expect.stringContaining(item.id), { method: 'DELETE' })
+    await user.click(screen.getByRole('button', { name: 'Delete' }))
     expect(fetchMock()).toHaveBeenCalledWith(`${endpoint}${item.id}`, { method: 'DELETE' })
   })
   it('uses Audio as the filter label while sending the voice query value', async () => {
@@ -85,19 +87,6 @@ describe('MediaLibrary', () => {
     expect(await screen.findByText('Stone arch at dusk')).toBeInTheDocument()
     expect(fetchMock()).toHaveBeenCalledWith('/api/media-library?type=all&favorite=false&query=&sort=newest', expect.objectContaining({ signal: expect.any(AbortSignal) }))
     expect(screen.getByRole('tab', { name: 'All' })).toHaveAttribute('aria-selected', 'true')
-  })
-
-  it('shows the selected library filter as a soft pill without underlines', async () => {
-    fetchMock().mockResolvedValueOnce(response(libraryResponse()))
-    render(<MediaLibrary />)
-    await screen.findByText('Stone arch at dusk')
-
-    const activeFilter = screen.getByRole('tab', { name: 'All' })
-    const inactiveFilter = screen.getByRole('tab', { name: 'Images' })
-
-    expect(activeFilter).toHaveClass('rounded-full', 'bg-primary/10', 'text-primary')
-    expect(activeFilter).not.toHaveClass('border-b-2')
-    expect(inactiveFilter).not.toHaveClass('border-b-2')
   })
 
   it('debounces search and keeps Favourites exclusive from media-type tabs', async () => {
@@ -137,83 +126,6 @@ describe('MediaLibrary', () => {
     expect(screen.queryByText('Stale image')).not.toBeInTheDocument()
   })
 
-  it('renders date groups in a uniform mixed-media grid with visual assets filling their tiles', async () => {
-    fetchMock().mockResolvedValueOnce(response(libraryResponse()))
-    render(<MediaLibrary />)
-    expect(await screen.findByRole('heading', { name: 'Today' })).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'Earlier' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Open image: Stone arch at dusk' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Open video: Ocean passage' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Open voice: Morning briefing' })).toBeInTheDocument()
-    expect(screen.queryByText('0:42')).not.toBeInTheDocument()
-    const voiceCardMeta = screen.getByRole('button', { name: 'Open voice: Morning briefing' }).closest('article')
-    expect(within(voiceCardMeta!).queryByText('Voice')).not.toBeInTheDocument()
-    for (const grid of screen.getAllByLabelText('Library grid')) {
-      expect(grid).toHaveClass('grid', 'grid-cols-2', 'sm:grid-cols-3', 'lg:grid-cols-4')
-      expect(grid).not.toHaveClass('lg:grid-cols-5')
-      expect(grid).not.toHaveClass('columns-2')
-    }
-
-    const imageCard = screen.getByRole('button', { name: 'Open image: Stone arch at dusk' }).closest('article')
-    const videoCard = screen.getByRole('button', { name: 'Open video: Ocean passage' }).closest('article')
-    const voiceCard = screen.getByRole('button', { name: 'Open voice: Morning briefing' }).closest('article')
-    expect(imageCard).toHaveAttribute('data-presentation', 'visual-tile')
-    expect(videoCard).toHaveAttribute('data-presentation', 'visual-tile')
-    expect(voiceCard).toHaveAttribute('data-presentation', 'voice-tile')
-    expect(within(imageCard!).getByText(IMAGE.title)).toHaveClass('sr-only')
-    expect(screen.getByRole('button', { name: 'Open image: Stone arch at dusk' })).toHaveClass('aspect-[4/3]')
-    expect(screen.getByRole('button', { name: 'Open video: Ocean passage' })).toHaveClass('aspect-[4/3]')
-    expect(screen.getByRole('button', { name: 'Open voice: Morning briefing' })).toHaveClass('aspect-[4/3]')
-    expect(within(imageCard!).getByRole('img')).toHaveClass('object-cover')
-    const video = screen.getByRole('button', { name: 'Open video: Ocean passage' }).querySelector('video')
-    expect(video).toHaveClass('object-cover')
-    expect(video).not.toHaveAttribute('src')
-    expect(video).toHaveAttribute('preload', 'none')
-  })
-
-  it('uses the creations loading animation for processing visual items', async () => {
-    const processing = { ...IMAGE, status: 'processing', mediaUrl: null }
-    fetchMock().mockResolvedValueOnce(response(libraryResponse([processing])))
-    render(<MediaLibrary />)
-
-    const card = (await screen.findAllByText('processing'))[0].closest('article')
-
-    expect(card?.querySelector('button')).toHaveClass('generation-canvas')
-    expect(card?.querySelectorAll('.generation-wave')).toHaveLength(3)
-  })
-
-  it('switches the library between grid and list layouts', async () => {
-    const user = userEvent.setup()
-    fetchMock().mockResolvedValueOnce(response(libraryResponse([IMAGE, VIDEO])))
-    render(<MediaLibrary />)
-
-    await screen.findByText(IMAGE.title)
-    const gridView = screen.getByRole('button', { name: 'Grid view' })
-    const listView = screen.getByRole('button', { name: 'List view' })
-    const library = screen.getByLabelText('Library grid')
-
-    expect(gridView).toHaveAttribute('aria-pressed', 'true')
-    expect(library).toHaveClass('grid-cols-2', 'lg:grid-cols-4')
-
-    await user.click(listView)
-
-    expect(listView).toHaveAttribute('aria-pressed', 'true')
-    expect(gridView).toHaveAttribute('aria-pressed', 'false')
-    expect(library).toHaveClass('grid-cols-1')
-    expect(library).not.toHaveClass('lg:grid-cols-4')
-  })
-
-  it('centres the voice preview controls in its list thumbnail', async () => {
-    const user = userEvent.setup()
-    fetchMock().mockResolvedValueOnce(response(libraryResponse([VOICE])))
-    render(<MediaLibrary />)
-
-    await screen.findByText(VOICE.title)
-    await user.click(screen.getByRole('button', { name: 'List view' }))
-
-    expect(screen.getByRole('button', { name: `Open voice: ${VOICE.title}` })).toHaveClass('flex', 'items-center')
-  })
-
   it('opens cards directly without exposing bulk selection controls', async () => {
     fetchMock().mockResolvedValueOnce(response(libraryResponse([IMAGE])))
     render(<MediaLibrary />)
@@ -232,7 +144,7 @@ describe('MediaLibrary', () => {
       .mockResolvedValueOnce(response({ status: 'cancelled', credits_refunded: false }))
     render(<MediaLibrary />)
 
-    await user.click(await screen.findByRole('button', { name: `Open video: ${VIDEO.title}` }))
+    await user.click(await screen.findByRole('button', { name: `Open ${VIDEO.title}, generating` }))
     await user.click(screen.getByRole('button', { name: 'Cancel generation' }))
 
     await waitFor(() => expect(fetchMock()).toHaveBeenCalledWith(`/api/v1/ai-videos/${VIDEO.id}`, { method: 'DELETE' }))
@@ -240,19 +152,9 @@ describe('MediaLibrary', () => {
     await waitFor(() => expect(fetchMock()).toHaveBeenLastCalledWith(`/api/v1/ai-videos/${VIDEO.id}`))
     expect(await screen.findByText('Generation cancelled')).toBeInTheDocument()
     expect(screen.getByRole('dialog', { name: VIDEO.title })).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Close video preview' }))
-    expect(screen.getByRole('button', { name: `Open video: ${VIDEO.title}` })).toBeInTheDocument()
-  })
-
-  it('shows a useful fallback when a completed thumbnail cannot load', async () => {
-    fetchMock().mockResolvedValueOnce(response(libraryResponse([IMAGE, VIDEO])))
-    render(<MediaLibrary />)
-    await screen.findByText(IMAGE.title)
-
-    fireEvent.error(within(screen.getByRole('button', { name: `Open image: ${IMAGE.title}` })).getByRole('img'))
-    fireEvent.error(screen.getByRole('button', { name: `Open video: ${VIDEO.title}` }).querySelector('video')!)
-
-    expect(screen.getAllByText('Preview unavailable')).toHaveLength(2)
+    await user.click(screen.getByRole('button', { name: 'Close' }))
+    // The cancelled tile stays in the list.
+    expect(screen.getAllByRole('button', { name: new RegExp(`^Open .*${VIDEO.title}`) }).length).toBeGreaterThan(0)
   })
 
   it('refines a library video with its supported original settings but no media URLs', async () => {
@@ -330,7 +232,7 @@ describe('MediaLibrary', () => {
       .mockResolvedValueOnce(response(libraryResponse([IMAGE])))
     render(<MediaLibrary />)
     expect(await screen.findByText(IMAGE.title)).toBeInTheDocument()
-    expect(screen.queryByText('Your creations will appear here after you make something.')).not.toBeInTheDocument()
+    expect(screen.queryByText('Everything you make shows up here, in one place.')).not.toBeInTheDocument()
     expect(fetchMock()).toHaveBeenCalledTimes(2)
     expect(fetchMock().mock.calls[1][0]).toBe('/api/media-library?type=all&favorite=false&query=&sort=newest&cursor=cursor-2')
   })
@@ -344,7 +246,7 @@ describe('MediaLibrary', () => {
     })
     render(<MediaLibrary />)
     expect(await screen.findByRole('button', { name: 'Load more' })).toBeInTheDocument()
-    expect(screen.queryByText('Your creations will appear here after you make something.')).not.toBeInTheDocument()
+    expect(screen.queryByText('Everything you make shows up here, in one place.')).not.toBeInTheDocument()
     expect(fetchMock()).toHaveBeenCalledTimes(8)
   })
 
@@ -352,8 +254,8 @@ describe('MediaLibrary', () => {
     const user = userEvent.setup()
     fetchMock().mockResolvedValueOnce(response(libraryResponse([])))
     render(<MediaLibrary />)
-    expect(await screen.findByText('Your creations will appear here after you make something.')).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Create something' }))
+    expect(await screen.findByText('Everything you make shows up here, in one place.')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Start creating' }))
     expect(push).toHaveBeenCalledWith('/dashboard/create')
   })
 
@@ -393,7 +295,7 @@ describe('MediaLibrary', () => {
     await screen.findByText(IMAGE.title)
     await user.type(screen.getByRole('searchbox', { name: 'Search creations' }), 'none')
     await act(async () => { vi.advanceTimersByTime(250) })
-    expect(await screen.findByText('Try changing your search or filters.')).toBeInTheDocument()
+    expect(await screen.findByText('Try another filter, or clear them all.')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Clear filters' }))
     expect(screen.getByRole('tab', { name: 'All' })).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByRole('combobox', { name: 'Sort library' })).toHaveTextContent('Newest')
@@ -405,7 +307,7 @@ describe('MediaLibrary', () => {
 
 
 it('routes a saved Library Recreate to original settings without importing the completed image or generating', async () => {
-  render(<MediaLibrary newDirection initialItems={[IMAGE]} />)
+  render(<MediaLibrary initialItems={[IMAGE]} />)
   expect(screen.queryByRole('button', { name: `Recreate ${IMAGE.title}` })).not.toBeInTheDocument()
   expect(screen.getByRole('button', { name: `Download ${IMAGE.title}` })).toHaveTextContent('Download')
   await userEvent.click(screen.getByRole('button', { name: `Open image: ${IMAGE.title}` }))

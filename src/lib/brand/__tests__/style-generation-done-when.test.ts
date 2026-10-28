@@ -112,6 +112,10 @@ vi.mock('@/lib/brand/reference-sets', async (orig) => {
   return { ...actual, createReferenceSet, setReferenceSetItemRole, selectReferenceSetAsStyle }
 })
 
+// ENG-1760 — a post that is not saved yet is read and saved (mocked: no Apify call here).
+const { savePostLinkAsSet } = vi.hoisted(() => ({ savePostLinkAsSet: vi.fn() }))
+vi.mock('@/lib/brand/instagram-post-set', async (orig) => ({ ...(await orig<typeof import('@/lib/brand/instagram-post-set')>()), savePostLinkAsSet }))
+
 vi.mock('@/lib/brand/style-generations', async (orig) => {
   const actual = await orig<typeof import('@/lib/brand/style-generations')>()
   return { ...actual, updateStyleVariation }
@@ -130,10 +134,11 @@ import {
   paintOneVariation,
   prepareVariationPlans,
   stopRound,
+  readingRecorded,
 } from '@/lib/brand/style-generation-run'
 import { instagramLinkForms, openStyleRound } from '@/lib/brand/style-generation-start'
 import { POST as startRound } from '@/app/api/w/[workspaceId]/brand-kit/style-generations/route'
-import { approveStyleReadingBodySchema, type StyleGenerationInputs } from '@/lib/brand/style-generation-contract'
+import { approveStyleReadingBodySchema, startStyleGenerationBodySchema, type StyleGenerationInputs } from '@/lib/brand/style-generation-contract'
 
 const WS = '11111111-1111-4111-8111-111111111111'
 const KIT = '22222222-2222-4222-8222-222222222222'
@@ -544,21 +549,62 @@ describe('Phase 1 review fixes (ENG-1569)', () => {
     expect(insertStyleGeneration).toHaveBeenCalled()
   })
 
-  it('refuses to start from an Instagram link that is not saved as a set, before any round exists', async () => {
-    quoteStyleRound.mockResolvedValue(quote)
-    const query = {
-      select: () => query,
-      eq: () => query,
-      in: () => query,
-      limit: () => query,
-      maybeSingle: async () => ({ data: null, error: null }),
+  describe('a pasted Instagram link that is not saved yet (ENG-1760)', () => {
+    const unsaved = () => {
+      const query: Record<string, unknown> = {
+        select: () => query,
+        eq: () => query,
+        in: () => query,
+        limit: () => query,
+        maybeSingle: async () => ({ data: { brand_kit_id: 'kit-1' }, error: null }),
+      }
+      // The post lookup finds nothing; the brand kit lookup finds the kit.
+      return { from: (table: string) => (table === 'brand_kit_reference_sets' ? { ...query, maybeSingle: async () => ({ data: null, error: null }) } : query) }
     }
-    await expect(openStyleRound({ from: () => query } as never, {
+    const start = (link: string) => openStyleRound(unsaved() as never, {
       workspaceId: WS,
       actorUserId: ACTOR,
-      body: { kind: 'image_carousel', mode: 'make_it_mine', source: { instagramPostUrl: 'https://www.instagram.com/p/DcabLGrk8F0/?igsh=abc' } },
-    })).rejects.toMatchObject({ status: 404, message: expect.stringMatching(/Save that Instagram post/) })
-    expect(insertStyleGeneration).not.toHaveBeenCalled()
+      body: { kind: 'image_carousel', mode: 'make_it_mine', source: { instagramPostUrl: link } },
+    })
+    beforeEach(() => {
+      savePostLinkAsSet.mockReset()
+      quoteStyleRound.mockResolvedValue(quote)
+    })
+
+    it('reads and saves the post as a set, then starts the round from it (not the brand\'s chosen style)', async () => {
+      savePostLinkAsSet.mockResolvedValue({ ok: true, set: { id: 'set-new', items: [] }, itemCount: 7, videoCoverCount: 0, runStatus: 'completed' })
+      await start('https://www.instagram.com/p/DbC7ch4DAmp/?img_index=1')
+      expect(savePostLinkAsSet).toHaveBeenCalledWith(expect.anything(), { brandKitId: 'kit-1', workspaceId: WS, actorUserId: ACTOR, postUrl: 'https://www.instagram.com/p/DbC7ch4DAmp/' })
+      expect(insertStyleGeneration.mock.calls.at(-1)![1]).toMatchObject({ inputs: { source: { referenceSetId: 'set-new' } } })
+      expect(selectReferenceSetAsStyle).not.toHaveBeenCalled()
+    })
+
+    it('says why in words when the post cannot be read, and opens no round', async () => {
+      savePostLinkAsSet.mockResolvedValue({ ok: false, failureReason: 'private_or_unavailable', error: 'That post could not be read — it may be private or unavailable.', httpStatus: 502 })
+      await expect(start('https://www.instagram.com/p/DcabLGrk8F0/')).rejects.toMatchObject({ status: 502, message: expect.stringMatching(/private or unavailable/) })
+      expect(insertStyleGeneration).not.toHaveBeenCalled()
+    })
+
+    it('refuses a reel link before any read', async () => {
+      await expect(start('https://www.instagram.com/reel/C1234abcd/')).rejects.toMatchObject({ status: 400, message: expect.stringMatching(/Reels can't be a style/) })
+      expect(savePostLinkAsSet).not.toHaveBeenCalled()
+    })
+
+    it('reads nothing for a post already saved', async () => {
+      const saved: Record<string, unknown> = { select: () => saved, eq: () => saved, in: () => saved, limit: () => saved, order: () => saved, maybeSingle: async () => ({ data: { id: REF }, error: null }) }
+      await openStyleRound({ from: () => saved } as never, {
+        workspaceId: WS,
+        actorUserId: ACTOR,
+        body: { kind: 'image_carousel', mode: 'make_it_mine', source: { instagramPostUrl: 'instagram.com/p/DbC7ch4DAmp/' } },
+      }).catch(() => undefined)
+      expect(savePostLinkAsSet).not.toHaveBeenCalled()
+    })
+
+    it('reads nothing when the round is not allowed this week', async () => {
+      quoteStyleRound.mockResolvedValue({ ...quote, blocked: { message: 'This brand has made 3 rounds this week.' } })
+      await expect(start('https://www.instagram.com/p/DcabLGrk8F0/')).rejects.toMatchObject({ status: 429 })
+      expect(savePostLinkAsSet).not.toHaveBeenCalled()
+    })
   })
 
   it('matches a pasted link to the stored form, query or reel path and all', () => {
@@ -642,5 +688,67 @@ describe('Phase 1 review fixes (ENG-1569)', () => {
     listStyleVariations.mockResolvedValue([variationRow('ready', 'settled')])
     const active = await activeStyleGeneration(fakeClient() as never, WS)
     expect(active).toMatchObject({ id: ROUND, stage: 'done', readyCount: 1 })
+  })
+})
+
+describe('paint straight after reading (ENG-1766)', () => {
+  const quote = {
+    usageCents: 265,
+    minutes: 3,
+    roundsLeftThisWeek: 2,
+    resetsAt: '2026-10-27T00:00:00.000Z',
+    blocked: null,
+    billing: { paidBy: 'a47', billingPublisherId: null, a47Reason: 'no_billing_account' },
+  }
+  const post = (extra: Record<string, unknown>) => startRound(
+    new NextRequest('http://local.test', {
+      method: 'POST',
+      body: JSON.stringify({ kind: 'image_carousel', mode: 'make_it_mine', source: { referenceSetId: REF }, ...extra }),
+    }),
+    { params: Promise.resolve({ workspaceId: WS }) },
+  )
+
+  it('keeps the go-ahead on the round; without it, the round stops on the reading as before', async () => {
+    quoteStyleRound.mockResolvedValue(quote)
+    enqueueWorkflowRun.mockResolvedValue({ started: true, runId: 'run-1' })
+    expect((await post({ paintAfterReading: true })).status).toBe(201)
+    expect(insertStyleGeneration.mock.calls.at(-1)![1].inputs).toMatchObject({ paintAfterReading: true, approved: false, stage: 'reading' })
+    expect((await post({})).status).toBe(201)
+    expect(insertStyleGeneration.mock.calls.at(-1)![1].inputs).not.toHaveProperty('paintAfterReading')
+  })
+
+  it('a trends round never carries it: there is no reading to approve', () => {
+    const trends = startStyleGenerationBodySchema.parse({ kind: 'image_carousel', mode: 'trends', source: {}, paintAfterReading: true })
+    expect(trends).not.toHaveProperty('paintAfterReading')
+    const example = startStyleGenerationBodySchema.parse({ kind: 'image_carousel', mode: 'make_it_mine', source: { referenceSetId: REF }, paintAfterReading: true })
+    expect(example).toMatchObject({ paintAfterReading: true })
+  })
+
+  describe('what a finished reading writes', () => {
+    const fresh = (): StyleGenerationInputs => ({ ...awaitingInputs(), stage: 'reading', reading: null, layout: [] })
+    const read = () => ({
+      reference: awaitingInputs().reference!,
+      brand: awaitingInputs().brand!,
+      story: awaitingInputs().story,
+      reading: {
+        keep: [{ id: 'keep:1', text: 'Cover: headline at the bottom.', checked: true }],
+        leaveOut: [{ id: 'leave:words', text: 'The example\'s words', why: 'example words', checked: true }],
+        layout: [],
+      },
+      readingCostUsd: 0.01,
+    })
+
+    it('with the go-ahead: approved as read, default ticks kept, and no stop', () => {
+      const recorded = readingRecorded({ ...fresh(), paintAfterReading: true }, read())
+      expect(recorded.skipReading).toBe(true)
+      expect(recorded.inputs).toMatchObject({ approved: true, stage: 'reading', reading: { keep: [{ checked: true }], leaveOut: [{ checked: true }] } })
+    })
+
+    it('without it: stops for the person, unapproved, exactly as before', () => {
+      const recorded = readingRecorded(fresh(), read())
+      expect(recorded.skipReading).toBe(false)
+      expect(recorded.inputs).toMatchObject({ approved: false, stage: 'reading' })
+      expect(recorded.inputs).not.toHaveProperty('paintAfterReading')
+    })
   })
 })

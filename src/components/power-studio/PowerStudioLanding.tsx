@@ -1,5 +1,6 @@
 'use client'
 
+import { PlainButton } from '@/components/ui/plain-button'
 import { useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
@@ -106,8 +107,7 @@ const RESIGN_BATCH = 40
 
 export function PowerStudioLanding({
   initialProjects,
-  newDirection = false,
-}: { initialProjects?: ProjectListItem[]; newDirection?: boolean } = {}) {
+}: { initialProjects?: ProjectListItem[] } = {}) {
   const router = useRouter()
   const [projects, setProjects] = useState<ProjectListItem[] | null>(initialProjects ?? null)
   const [error, setError] = useState<string | null>(null)
@@ -308,8 +308,8 @@ export function PowerStudioLanding({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {/* With New Direction on, the sidebar lists Video / Image / Audio / Power, so desktop drops this row. */}
-      <div className={cn('flex items-center gap-2 border-b border-border bg-background px-4 py-3', newDirection && 'lg:hidden')}>
+      {/* The sidebar lists Video / Image / Audio / Power, so desktop drops this row. */}
+      <div className="flex items-center gap-2 border-b border-border bg-background px-4 py-3 lg:hidden">
         <nav aria-label="Creation mode" className="min-w-0 overflow-x-auto">
           <ul className="flex min-w-max items-center gap-2">
             {MODES.map(mode => {
@@ -385,14 +385,14 @@ export function PowerStudioLanding({
                       <div className="flex min-h-[164px] flex-1 flex-col gap-2 p-4">
                         <h2 className="type-title-lg text-stage-foreground">{template.title}</h2>
                         <p className="type-body-sm text-stage-muted">{template.line}</p>
-                        <button
+                        <PlainButton
                           type="button"
                           aria-label={`Create this style: ${template.title}`}
                           className="type-label-md mt-auto w-fit pt-3 text-left text-stage-accent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stage-accent"
                           onClick={() => (template.id === 'reframe' ? startTemplate('reframe') : setPreview(template.id))}
                         >
                           Create this style
-                        </button>
+                        </PlainButton>
                       </div>
                     </article>
                   </li>
@@ -431,7 +431,7 @@ export function PowerStudioLanding({
               ) : null}
               <ul className="mt-6 grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 lg:grid-cols-4">
                 <li>
-                  <button
+                  <PlainButton
                     type="button"
                     className="flex aspect-[4/3] w-full flex-col items-center justify-center gap-2 rounded-card border border-dashed border-stage-border text-stage-foreground hover:bg-stage-card disabled:opacity-50"
                     onClick={() => void createProject()}
@@ -439,7 +439,7 @@ export function PowerStudioLanding({
                   >
                     <Plus className="h-5 w-5" aria-hidden />
                     <span className="type-label-md">{creating ? 'Creating…' : 'Blank canvas'}</span>
-                  </button>
+                  </PlainButton>
                   <p className="type-title-md mt-2 text-stage-foreground">New canvas</p>
                   <p className="type-caption text-stage-muted">A prompt, an image and a video block</p>
                 </li>
@@ -470,12 +470,12 @@ export function PowerStudioLanding({
                             />
                           </label>
                           <div className="flex gap-2">
-                            <button type="submit" disabled={busy} className="type-label-sm text-stage-foreground">
+                            <PlainButton type="submit" disabled={busy} className="type-label-sm text-stage-foreground">
                               Save
-                            </button>
-                            <button type="button" disabled={busy} className="type-label-sm text-stage-muted" onClick={cancelRename}>
+                            </PlainButton>
+                            <PlainButton type="button" disabled={busy} className="type-label-sm text-stage-muted" onClick={cancelRename}>
                               Cancel
-                            </button>
+                            </PlainButton>
                           </div>
                         </form>
                       ) : (

@@ -26,6 +26,7 @@ import {
 import { cn } from '@/lib/utils'
 import { USAGE_BILLING_HREF } from './UsageMeter'
 import { useMountedNow } from './use-mounted-now'
+import { Button } from '@/components/ui/button'
 
 const DISMISS_PREFIX = 'a47-usage-banner-dismissed'
 
@@ -120,11 +121,11 @@ export function UsageBannerView({
       data-level={level}
       className={cn(
         'mx-3 mt-2 flex items-start gap-3 rounded-lg border px-4 py-3 sm:mx-4',
-        usedUp ? 'border-destructive/30 bg-destructive/10' : 'border-amber-500/30 bg-amber-500/10',
+        usedUp ? 'border-destructive/30 bg-destructive/10' : 'border-warning/30 bg-warning/10',
         className,
       )}
     >
-      <Gauge className={cn('mt-0.5 h-4 w-4 flex-shrink-0', usedUp ? 'text-destructive' : 'text-amber-600')} aria-hidden="true" />
+      <Gauge className={cn('mt-0.5 h-4 w-4 flex-shrink-0', usedUp ? 'text-destructive' : 'text-warning')} aria-hidden="true" />
       <div className="min-w-0 flex-1 text-sm">
         <p className="font-semibold text-foreground">{copy.title}</p>
         <p className="mt-0.5 text-muted-foreground">{copy.body}</p>
@@ -136,17 +137,18 @@ export function UsageBannerView({
         {copy.action}
       </Link>
       {copy.dismissible && (
-        <button
+        <Button
+          kind="icon-ghost"
           type="button"
           aria-label="Dismiss usage warning"
           onClick={() => {
             writeDismissed(key)
             setDismissedKey(key)
           }}
-          className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="size-9 text-muted-foreground hover:bg-muted hover:text-foreground [&_svg]:size-4"
         >
           <X className="h-4 w-4" aria-hidden="true" />
-        </button>
+        </Button>
       )}
     </div>
   )

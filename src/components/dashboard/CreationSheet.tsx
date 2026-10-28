@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { AlertCircle, Plus } from 'lucide-react'
 import { BottomSheet } from '@/components/dashboard/BottomSheet'
 import type { SubmitResult } from '@/lib/dashboard/submit-result'
+import { PlainButton } from '@/components/ui/plain-button'
 
 /**
  * Wraps a studio's real submit call. Returns the same result so the caller can still
@@ -85,8 +86,7 @@ export function CreationSheet({
     <>
       {/* Full-width phone action above the tab bar. `z-[25]` is the
           floating-indicator rung — above content, below the sheet it opens. */}
-      <button
-        type="button"
+      <PlainButton
         onClick={() => onOpenChange(true)}
         aria-label={triggerLabel}
         className="fixed inset-x-4 above-mobile-nav z-[25] flex h-14 min-h-[44px] items-center justify-center rounded-xl border border-primary bg-primary px-14 text-base font-semibold text-primary-foreground transition-colors hover:bg-primary/90 lg:hidden"
@@ -98,7 +98,7 @@ export function CreationSheet({
         >
           <Plus className="h-5 w-5" />
         </span>
-      </button>
+      </PlainButton>
 
       <BottomSheet
         open={open}

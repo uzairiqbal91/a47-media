@@ -8,6 +8,7 @@ import Suggestion, { exitSuggestion, type SuggestionProps } from '@tiptap/sugges
 import { PluginKey } from '@tiptap/pm/state'
 import StarterKit from '@tiptap/starter-kit'
 import { AUDIO_SCENE_MAX_REFERENCES, type AudioScenePromptPart, type AudioSceneReferenceSelection } from '@/lib/ai/audio-scene-model'
+import { PlainButton } from '@/components/ui/plain-button'
 import { AudioReferencePicker } from './AudioReferencePicker'
 
 const referencePluginKey = new PluginKey('audio-reference')
@@ -216,11 +217,9 @@ interface Props {
   active?: boolean
   timingEnabled?: boolean
   onChange(draft: SoundScenePromptDraft): void
-  /** 'new-direction': the field box of the A47 panel (surface/field, radius/control, no border). */
-  appearance?: 'live' | 'new-direction'
 }
 
-export function SoundScenePromptEditor({ active = true, timingEnabled = false, initialText = '', initialDraft, onChange, appearance = 'live' }: Props) {
+export function SoundScenePromptEditor({ active = true, timingEnabled = false, initialText = '', initialDraft, onChange }: Props) {
   const [suggestion, setSuggestion] = useState<{ type: 'reference' | 'timing'; query: string; range: Range; cursor: SuggestionCursor } | null>(null)
   const [error, setError] = useState('')
   const [, refreshSuggestionPosition] = useState(0)
@@ -295,7 +294,8 @@ export function SoundScenePromptEditor({ active = true, timingEnabled = false, i
   )
 
   return <div className="space-y-3">
-    <div className={appearance === 'new-direction' ? 'rounded-control bg-muted' : 'rounded-xl border border-border bg-background'}><EditorContent editor={editor} /></div>
+    {/* The field box of the A47 panel: surface/field, radius/control, no border. */}
+    <div className="rounded-control bg-muted"><EditorContent editor={editor} /></div>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {active && suggestion?.type === 'reference' && <div ref={referenceMenuRef} data-suggestion-menu="reference" className="fixed z-50 w-[min(24rem,calc(100vw-2rem))] overflow-y-auto overscroll-contain" style={menuPosition ?? undefined}><AudioReferencePicker query={suggestion.query} onClose={closeSuggestions} onSelect={(option, selection) => {
       if (!editor) return
@@ -306,13 +306,13 @@ export function SoundScenePromptEditor({ active = true, timingEnabled = false, i
       closeSuggestions()
     }} /></div>}
     {active && suggestion?.type === 'timing' && <div role="menu" aria-label="Prompt commands" data-suggestion-menu="timing" className="fixed z-50 rounded-xl border border-border bg-card p-3" style={menuPosition ?? undefined}>
-      <button autoFocus type="button" role="menuitem" disabled={!timingEnabled} className="rounded-md px-2 py-1 text-left text-sm hover:bg-muted focus:bg-muted focus:outline-none disabled:cursor-not-allowed disabled:opacity-50" onClick={() => {
+      <PlainButton autoFocus role="menuitem" disabled={!timingEnabled} className="rounded-md px-2 py-1 text-left text-sm hover:bg-muted focus:bg-muted focus:outline-none disabled:cursor-not-allowed disabled:opacity-50" onClick={() => {
         if (!editor) return
         // No `.focus()`: Tiptap focuses the editor on the next frame, which would pull focus back
         // out of the start field the token's `focusStart` just moved it to.
         editor.chain().insertContentAt(suggestion.range, { type: 'audioTiming', attrs: { startInput: '', endInput: '', focusStart: true } }).run()
         closeSuggestions()
-      }}>Insert timing</button>
+      }}>Insert timing</PlainButton>
       {!timingEnabled && <p className="mt-1 text-xs text-muted-foreground">Timing is not available yet.</p>}
     </div>}
   </div>

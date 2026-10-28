@@ -4,13 +4,13 @@
  * A47 New Direction · Audio template preview. The Audio studio's Inspirations open the same shared
  * TemplatePreviewDialog as Video and Image templates: full screen, the cover on a blurred backdrop,
  * the dark recipe panel on the right (prompt box with copy, settings chips, Use template).
- * Replaces InspirationVariationSheet (the white "Inspiration" card) in the new look only.
+ * Replaced InspirationVariationSheet (the old look's white "Inspiration" card, removed in ENG-1716).
  *
  * Media follows the audio preview in NewDirectionMediaPreview: the cover, then the shared AudioPlayer.
  * Use template never generates: the caller fills the editor and the duration.
  */
 
-import type { InspirationVariation } from '@/components/dashboard/InspirationVariationSheet'
+import type { InspirationVariation } from '@/components/dashboard/inspiration-variation'
 import { TemplatePreviewDialog } from '@/components/creation/template-preview-dialog'
 import { AudioPlayer, formatAudioTime } from '@/components/creation/audio-player'
 import type { PreviewSetting } from '@/components/creation/preview-dialog'

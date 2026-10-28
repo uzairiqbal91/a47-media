@@ -8,6 +8,7 @@ import { ImagePreviewDialog, type ImagePreviewAction } from '@/components/shared
 import type { MediaLibraryItem } from '@/lib/media-library/types'
 import { cn } from '@/lib/utils'
 import { imageModelDisplay } from '@/lib/ai/ai-image-models'
+import { PlainButton } from '@/components/ui/plain-button'
 
 type Metadata = Pick<MediaLibraryItem, 'title' | 'isFavorite'>
 
@@ -130,7 +131,7 @@ export function LibraryImagePreview({
             cancelEditing()
           }
         }}
-        className="min-h-11 w-full rounded-[14px] border border-input bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="min-h-11 w-full rounded-control border border-input bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       />
       {titleError && <p className="mt-2 text-sm text-destructive">{titleError}</p>}
     </div>
@@ -139,14 +140,14 @@ export function LibraryImagePreview({
       <h2 className="min-w-0 truncate !font-sans text-2xl font-semibold tracking-[-0.02em]">
         {item.title}
       </h2>
-      <button
+      <PlainButton
         type="button"
         aria-label="Rename creation"
         onClick={() => setEditing(true)}
         className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <Pencil className="h-4 w-4" aria-hidden="true" />
-      </button>
+      </PlainButton>
     </div>
   )
 
@@ -206,7 +207,7 @@ export function LibraryImagePreview({
       ]}
       detailsContent={detailsContent}
       headerActions={
-        <button
+        <PlainButton
           type="button"
           aria-label={`Favourite ${item.title}`}
           aria-pressed={favorite}
@@ -217,7 +218,7 @@ export function LibraryImagePreview({
           )}
         >
           <Heart className={cn('h-5 w-5', favorite && 'fill-current')} aria-hidden="true" />
-        </button>
+        </PlainButton>
       }
       titleContent={titleContent}
       mediaFallback={mediaFallback}

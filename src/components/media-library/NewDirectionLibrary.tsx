@@ -3,7 +3,7 @@
 /**
  * A47 New Direction · Library (Figma L12 list 103:2240, L12b grid 103:2515) + Library row (98:1373). Batch 2.
  * Goes to: src/components/media-library/NewDirectionLibrary.tsx
- * Wired by: MediaLibrary with `newDirection` (read from the flag by src/app/dashboard/library/page.tsx).
+ * Wired by: MediaLibrary (src/app/dashboard/library/page.tsx).
  *   MediaLibrary keeps every behaviour: fetch URLs, debounce, cursor paging, favourites, delete, create-with.
  *
  * The page is the charcoal stage (Sidebar Active = Library, CreatorNewDirectionFrame gives it bleed):
@@ -36,10 +36,18 @@ import { StageSortSelect, StageViewToggle } from '@/components/patterns/StudioHe
 import { formatAudioTime } from '@/components/creation/audio-player'
 import { imageModelDisplay } from '@/lib/ai/ai-image-models'
 import { videoStillFromOptions } from '@/lib/ai/video-still'
-import type { MediaLibraryItem } from '@/lib/media-library/types'
+import type { MediaLibraryItem, MediaSort, MediaType, SocialLibraryFilter } from '@/lib/media-library/types'
 import { cn } from '@/lib/utils'
 import { StageMesh } from '@/components/shell/stage-mesh'
-import type { LibraryFilters } from './LibraryToolbar'
+import { PlainButton } from '@/components/ui/plain-button'
+
+export interface LibraryFilters {
+  type: MediaType | 'all'
+  favorite: boolean
+  query: string
+  social?: SocialLibraryFilter
+  sort: MediaSort
+}
 
 const stageFocus =
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stage-accent focus-visible:ring-offset-2 focus-visible:ring-offset-stage'
@@ -115,7 +123,7 @@ export function LibraryRow({ item, onOpen, onFavorite, download, selected, finis
       finishing={finishing}
       download={download}
       extraAction={settled ? (
-        <button
+        <PlainButton
           type="button"
           aria-label={`Favourite ${item.title}`}
           aria-pressed={item.isFavorite}
@@ -127,7 +135,7 @@ export function LibraryRow({ item, onOpen, onFavorite, download, selected, finis
           )}
         >
           <Heart aria-hidden="true" className={cn('size-5', item.isFavorite && 'fill-current')} strokeWidth={1.75} />
-        </button>
+        </PlainButton>
       ) : undefined}
     />
   )
@@ -165,10 +173,10 @@ function LibraryTile({ item, onOpen, download, onFavorite, paused, finishing, se
     selected={selected}
     className="library-tile"
     // ENG-1313: the favourite is a filled stage-accent heart, as in the list; 32 px beside Download from 700 px up.
-    actions={<button type="button" aria-label={`Favourite ${item.title}`} aria-pressed={item.isFavorite} onClick={onFavorite}
+    actions={<PlainButton type="button" aria-label={`Favourite ${item.title}`} aria-pressed={item.isFavorite} onClick={onFavorite}
       className={cn('a47-press-icon flex size-9 items-center justify-center rounded-full bg-black/30 min-[700px]:size-8', item.isFavorite ? 'text-stage-accent' : 'text-white', stageFocus)}>
       <Heart aria-hidden="true" className={cn('size-4', item.isFavorite && 'fill-current')} />
-    </button>}
+    </PlainButton>}
   />
 }
 
@@ -240,7 +248,7 @@ export interface NewDirectionLibraryViewProps {
   /** The page's polite live region: "… is ready", "… didn't work." (MediaLibrary owns it). */
   liveMessage?: string
   announce?: (message: string) => void
-  /** The preview (MediaDetailDialog with appearance="new-direction"). */
+  /** The preview (MediaDetailDialog). */
   dialog: ReactNode
 }
 
@@ -261,7 +269,7 @@ export function NewDirectionLibraryView(props: NewDirectionLibraryViewProps) {
   }, [])
 
   return (
-    <div className="theme-creator theme-a47 stage-surface relative flex min-h-full flex-col gap-8 overflow-hidden px-6 pb-12 pt-12 lg:px-8">
+    <div className="theme-creator stage-surface relative flex min-h-full flex-col gap-8 overflow-hidden px-6 pb-12 pt-12 lg:px-8">
       <StageMesh />
       <header className="relative flex flex-col gap-3">
         <h1 className="type-display-lg text-stage-foreground">Library</h1>

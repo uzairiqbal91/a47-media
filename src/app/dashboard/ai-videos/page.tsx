@@ -7,7 +7,6 @@ import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 import { mergeAiVideoMetadata, type AiVideoMetadataRow } from '@/lib/ai/ai-video-metadata'
 import { withPortraitReferencePreviews } from '@/lib/ai/byteplus-library'
 import { withStudioVideoPlayback } from '@/lib/storage/studio-signed-playback'
-import { isCreatorNewDirectionEnabled } from '@/lib/dashboard/creator-new-direction'
 
 export const metadata = {
   title: 'AI Videos | A47 Media Workbench',
@@ -57,19 +56,14 @@ export default async function AiVideosPage({ searchParams }: { searchParams?: Pr
   const galleryPromise = loadVideoGallery(supabase, user)
   const maxConcurrent = parseInt(process.env.MAX_USER_CONCURRENT_JOBS ?? '2', 10) || 2
 
-  // Creator New Direction (ENG-871/874): server-only flag; off on staging and production unless set.
-  const newDirection = isCreatorNewDirectionEnabled()
   return (
-    <div className={newDirection
-      ? 'theme-creator theme-a47 flex h-full min-h-0 flex-col'
-      : 'lg:flex lg:h-full lg:min-h-0 lg:flex-col'}>
-      {newDirection ? <div className="bg-card lg:hidden"><CreationModeNav /></div> : <CreationModeNav />}
+    <div className="theme-creator flex h-full min-h-0 flex-col">
+      <div className="bg-card lg:hidden"><CreationModeNav /></div>
       {recreationError && <p role="alert" className="p-4 text-sm text-destructive">{recreationError}</p>}
       <AiVideoStudio
         galleryPromise={galleryPromise}
         initialRecreation={recreation?.kind === 'video' ? recreation : undefined}
         maxConcurrent={maxConcurrent}
-        {...(newDirection ? { newDirection } : {})}
       />
     </div>
   )

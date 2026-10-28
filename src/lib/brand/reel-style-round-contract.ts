@@ -17,7 +17,7 @@
  *   GET  `/[roundId]`                           → `ReelRoundView` (poll while `status` is running)
  *   POST `/[roundId]/variations/[letter]/adopt` body `AdoptReelLookBody` → `{ styleId }`
  * Errors are `{ error }` with 400 / 403 / 404 / 409 (a round already running: `{ error, roundId }`) /
- * 429 (three rounds this week) / 503.
+ * 429 (ten reel rounds this week, ENG-1759) / 503.
  */
 import { z } from 'zod'
 
@@ -126,7 +126,7 @@ export interface ReelRoundStartInfo {
   /** A round of any kind running for this brand (one at a time), or a finished reel round not saved from yet. */
   active: ReelRoundActive | null
   quote: { usageCents: number; minutes: number; roundsLeftThisWeek: number; resetsAt: string }
-  /** Why a round cannot start now (three rounds this week), else null. */
+  /** Why a round cannot start now (ten reel rounds this week, ENG-1759), else null. */
   blocked: string | null
   /** The brand has a kept clip to render the samples on. False: the start button explains why it is off. */
   hasSampleClip: boolean

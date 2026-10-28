@@ -501,12 +501,12 @@ function videoGenRequirements(data: PowerNodeData): RunRequirements {
 
 /**
  * Port colours as inline styles so React Flow cannot paint them black.
- * They read the theme tokens: A47 uses the Figma port colours, Live keeps sky / emerald / amber.
+ * They read the port tokens (Figma port/text, port/image, port/video), set by `.theme-creator`.
  */
 export const PORT_HEX: Record<PortKind, string> = {
-  text: 'hsl(var(--port-text, 198.6 88.7% 48.4%))',
-  image: 'hsl(var(--port-image, 160.1 84.1% 39.4%))',
-  video: 'hsl(var(--port-video, 37.7 92.1% 50.2%))',
+  text: 'hsl(var(--port-text))',
+  image: 'hsl(var(--port-image))',
+  video: 'hsl(var(--port-video))',
 }
 
 /**
@@ -516,7 +516,7 @@ export const PORT_HEX: Record<PortKind, string> = {
 export const PORT_TEXT_HEX: Record<PortKind, string> = {
   text: PORT_HEX.text,
   image: PORT_HEX.image,
-  video: 'hsl(var(--port-video-text, var(--port-video, 37.7 92.1% 50.2%)))',
+  video: 'hsl(var(--port-video-text))',
 }
 
 export const PORT_LEGEND: { kind: PortKind; label: string; hint: string }[] = [

@@ -17,6 +17,7 @@
 
 import { ArrowRight, Pause, Play, User } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { PlainButton } from '@/components/ui/plain-button'
 
 const stageFocus =
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stage-accent focus-visible:ring-offset-2 focus-visible:ring-offset-stage'
@@ -32,8 +33,7 @@ export function SoundCard({ title, coverSrc, onOpen, openLabel, templateId, clas
   className?: string
 }) {
   return (
-    <button
-      type="button"
+    <PlainButton
       data-template-id={templateId}
       aria-label={openLabel ?? `Explore ${title}`}
       onClick={onOpen}
@@ -51,7 +51,7 @@ export function SoundCard({ title, coverSrc, onOpen, openLabel, templateId, clas
       <span aria-hidden="true" className="type-title-md flex items-center gap-2 text-stage-accent">
         Use this sound <ArrowRight className="size-4" strokeWidth={1.75} />
       </span>
-    </button>
+    </PlainButton>
   )
 }
 
@@ -76,8 +76,7 @@ export function MusicStarterCard({ title, coverSrc, tags, onUse, className }: {
   className?: string
 }) {
   return (
-    <button
-      type="button"
+    <PlainButton
       aria-label={`Use the ${title} brief, ${tags.join(', ')}`}
       onClick={onUse}
       className={cn('a47-press flex w-full flex-col gap-2 rounded-card text-left', stageFocus, className)}
@@ -99,7 +98,7 @@ export function MusicStarterCard({ title, coverSrc, tags, onUse, className }: {
       <span aria-hidden="true" className="type-title-md flex items-center gap-2 text-stage-accent">
         Use this brief <ArrowRight className="size-4" strokeWidth={1.75} />
       </span>
-    </button>
+    </PlainButton>
   )
 }
 
@@ -124,8 +123,7 @@ export function VoiceCard({ name, descriptor, picked, onPick, onPlay, playing, c
       {picked && (
         <span className="type-label-sm absolute right-3 top-3 rounded-pill bg-stage-accent px-2 py-0.5 text-foreground">Picked</span>
       )}
-      <button
-        type="button"
+      <PlainButton
         aria-pressed={picked}
         aria-label={`Select ${name}`}
         onClick={onPick}
@@ -141,10 +139,9 @@ export function VoiceCard({ name, descriptor, picked, onPick, onPlay, playing, c
         )}
         <span className="type-heading-md text-stage-foreground">{name}</span>
         <span className="type-body-sm line-clamp-2 text-stage-muted">{descriptor}</span>
-      </button>
+      </PlainButton>
       {onPlay && (
-        <button
-          type="button"
+        <PlainButton
           aria-label={`${playing ? 'Pause' : 'Play'} ${name} sample`}
           onClick={onPlay}
           className={cn('a47-press type-label-md flex h-10 items-center gap-2 rounded-pill pr-3 text-stage-foreground hover-fine:bg-stage-control', stageFocus)}
@@ -153,7 +150,7 @@ export function VoiceCard({ name, descriptor, picked, onPick, onPlay, playing, c
             {playing ? <Pause aria-hidden="true" className="size-4" strokeWidth={1.75} /> : <Play aria-hidden="true" className="size-4" strokeWidth={1.75} />}
           </span>
           Hear this voice
-        </button>
+        </PlainButton>
       )}
     </div>
   )

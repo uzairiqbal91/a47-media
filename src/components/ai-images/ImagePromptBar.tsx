@@ -3,7 +3,6 @@
 import { useEffect, useState, forwardRef, useImperativeHandle, useRef, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { Loader2, X, Upload } from 'lucide-react'
-import { Button } from '@/components/ui/button'
 import { GenerateButton } from '@/components/creation/generate-button'
 import { UsageCostHint } from '@/components/usage/UsageCostHint'
 import { Spinner } from '@/components/ui/spinner'
@@ -25,6 +24,7 @@ import type { SubmitResult } from '@/lib/dashboard/submit-result'
 import { cn } from '@/lib/utils'
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion'
 import { formatUsageDollars, isExactCostImageModel } from '@/lib/usage/prices'
+import { PlainButton } from '@/components/ui/plain-button'
 
 interface Props {
   initialPrompt?: string
@@ -62,8 +62,6 @@ interface Props {
   onAddReference: (url: string) => void
   onRemoveReference: (index: number) => void
   onClearAllReferences: () => void
-  /** Swap the pinned control for the New Direction Generate button. Today's button stays the default. */
-  newDirection?: boolean
 }
 
 export interface ImagePromptBarHandle {
@@ -77,7 +75,7 @@ const GPT_IMAGE_25_VARIANTS = [
 ] as const
 
 export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
-  function ImagePromptBar({ initialPrompt, initialSettings, onGenerate, isGenerating = false, availableSlots = 4, isConfiguring = false, isImportingReference = false, isAuto = false, hasAutoPlan = false, autoPlanPreview, autoPlanCredits, onFingerprintInputChange, model, gptQuality, gptSize, onQualityChange, onSizeChange, onModelChange, referenceImages, onAddReference, onRemoveReference, onClearAllReferences, newDirection = false }, ref) {
+  function ImagePromptBar({ initialPrompt, initialSettings, onGenerate, isGenerating = false, availableSlots = 4, isConfiguring = false, isImportingReference = false, isAuto = false, hasAutoPlan = false, autoPlanPreview, autoPlanCredits, onFingerprintInputChange, model, gptQuality, gptSize, onQualityChange, onSizeChange, onModelChange, referenceImages, onAddReference, onRemoveReference, onClearAllReferences }, ref) {
     const [prompt, setPrompt] = useState('')
     const maxRefs = isAuto ? MAX_REFERENCE_IMAGES : maxReferenceImagesFor(model)
     // Auto configuration is deliberately one image per request: users supply only
@@ -186,7 +184,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
 
     const handleSubmit = () => {
       if (!canGenerate) return
-      if (newDirection) setIsSubmitting(true)
+      setIsSubmitting(true)
       void onGenerate({
         prompt,
         size,
@@ -242,12 +240,12 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
             prompt ate the settings' height. Generate stays pinned below. */}
         <div className="flex-1 overflow-y-auto min-h-0">
         {/* ── Prompt ── */}
-        <div className={cn('py-5 lg:border-b lg:border-border', newDirection ? 'px-0' : 'px-6')}>
+        <div className="py-5 lg:border-b lg:border-border">
           <div className="flex items-center justify-between mb-2">
             <label htmlFor="image-prompt" className="text-sm font-semibold text-foreground">
               Describe your image
             </label>
-            <span className="text-[10px] text-muted-foreground tabular-nums">
+            <span className="type-micro text-muted-foreground tabular-nums">
               {prompt.length}/{MAX_PROMPT_LENGTH}
             </span>
           </div>
@@ -273,8 +271,8 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
           {pendingEnhancement && (
             <div className="mt-2 rounded-lg border border-primary/30 bg-primary/5 p-3">
               <div className="flex items-center justify-between mb-1.5">
-                <span className="text-[10px] font-medium text-primary uppercase tracking-wide">Enhanced version</span>
-                <span className="text-[10px] text-muted-foreground tabular-nums">
+                <span className="type-micro text-primary uppercase">Enhanced version</span>
+                <span className="type-micro text-muted-foreground tabular-nums">
                   {pendingEnhancement.length}/{MAX_PROMPT_LENGTH}
                 </span>
               </div>
@@ -282,7 +280,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
                 {pendingEnhancement}
               </p>
               <div className="flex gap-1.5">
-                <button
+                <PlainButton
                   type="button"
                   onClick={() => {
                     setPrompt(pendingEnhancement)
@@ -291,21 +289,21 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
                   className="flex-1 rounded-md bg-primary px-2.5 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90 transition-colors"
                 >
                   Use this
-                </button>
-                <button
+                </PlainButton>
+                <PlainButton
                   type="button"
                   onClick={() => setPendingEnhancement(null)}
                   className="flex-1 rounded-md border border-border px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:bg-muted/50 transition-colors"
                 >
                   Dismiss
-                </button>
+                </PlainButton>
               </div>
             </div>
           )}
 
           {prompt.trim().length > 0 && !pendingEnhancement && (
             <div className="flex justify-end mt-2">
-              <button
+              <PlainButton
                 type="button"
                 onClick={handleEnhancePrompt}
                 disabled={isEnhancing || isBusy}
@@ -327,20 +325,20 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
                     Enhance prompt
                   </>
                 )}
-              </button>
+              </PlainButton>
             </div>
           )}
         </div>
 
         {/* ── Settings ── */}
-        <div className={cn('space-y-4 py-5', newDirection ? 'px-0' : 'px-6')}>
+        <div className="space-y-4 py-5">
           {/* Shared GPT/Gemini aspect-ratio controls stay visible because shape is a primary choice. */}
           {!isAuto && usesAspectRatioControls && (
             <div>
               <label className="text-xs font-medium text-foreground mb-2 block">Aspect ratio</label>
               <div className="flex gap-1.5">
                 {(Object.entries(GPT_IMAGE_2_SIZES) as [GptImage2Size, string][]).map(([s, label]) => (
-                  <button
+                  <PlainButton
                     key={s}
                     type="button"
                     aria-pressed={gptSize === s}
@@ -355,7 +353,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
                     )}
                   >
                     {label.split(' (')[0]}
-                  </button>
+                  </PlainButton>
                 ))}
               </div>
             </div>
@@ -368,13 +366,13 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
                   Reference images{referenceImages.length > 0 && ` (${referenceImages.length}/${maxRefs})`}
                 </label>
                 {referenceImages.length > 1 && (
-                  <button
+                  <PlainButton
                     type="button"
                     onClick={onClearAllReferences}
-                    className="text-[10px] text-destructive hover:text-destructive/80 transition-colors"
+                    className="type-micro text-destructive hover:text-destructive/80 transition-colors"
                   >
                     Clear all
-                  </button>
+                  </PlainButton>
                 )}
               </div>
 
@@ -395,7 +393,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
                           for, so below `lg` it is always on, with a 44px hit area
                           around a 20px badge (§12 sizes the target, not the paint).
                           From `lg` up it is the original 16px reveal-on-hover dot. */}
-                      <button
+                      <PlainButton
                         type="button"
                         onClick={() => onRemoveReference(index)}
                         aria-label={`Remove reference image ${index + 1}`}
@@ -404,7 +402,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
                         <span className="flex h-5 w-5 items-center justify-center rounded-full bg-destructive text-destructive-foreground lg:h-4 lg:w-4">
                           <X className="h-3 w-3 lg:h-2.5 lg:w-2.5" aria-hidden="true" />
                         </span>
-                      </button>
+                      </PlainButton>
                     </div>
                   ))}
                 </div>
@@ -479,7 +477,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
               <label className="text-xs text-muted-foreground mb-2 block">Quantity</label>
               <div className="flex gap-1.5">
                 {Array.from({ length: quantityCap }, (_, i) => i + 1).map(n => (
-                  <button key={n} type="button" onClick={() => setCount(n)} disabled={isBusy}
+                  <PlainButton key={n} type="button" onClick={() => setCount(n)} disabled={isBusy}
                     aria-pressed={count === n}
                     className={`rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors lg:rounded-md ${
                       count === n
@@ -487,7 +485,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
                         : 'border-border bg-background text-muted-foreground hover:border-primary/50'
                     }`}>
                     {n}
-                  </button>
+                  </PlainButton>
                 ))}
               </div>
             </div>
@@ -505,7 +503,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
                       <label className="mb-2 block text-xs font-medium text-foreground">Model</label>
                       <div className="flex gap-1.5">
                         {GPT_IMAGE_25_VARIANTS.map(([id, label]) => (
-                          <button
+                          <PlainButton
                             key={id}
                             type="button"
                             aria-pressed={model === id}
@@ -518,10 +516,10 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
                             )}
                           >
                             {label}
-                          </button>
+                          </PlainButton>
                         ))}
                       </div>
-                      <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
+                      <p className="mt-2 type-micro text-muted-foreground">
                         Flare is faster for quick iterations. Sunburst prioritizes visual quality for final images.
                       </p>
                     </div>
@@ -531,7 +529,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
                       <label className="mb-2 block text-xs font-medium text-foreground">Quality</label>
                       <div className="flex gap-1.5">
                         {(Object.entries(GPT_IMAGE_2_QUALITIES) as [GptImage2Quality, string][]).map(([q, label]) => (
-                          <button
+                          <PlainButton
                             key={q}
                             type="button"
                             aria-pressed={gptQuality === q}
@@ -546,7 +544,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
                             )}
                           >
                             {label.split(' — ')[0]}
-                          </button>
+                          </PlainButton>
                         ))}
                       </div>
                     </div>
@@ -578,7 +576,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
         {/* ── end of the scroll region ── */}
 
         {/* ── Pinned generate button ── */}
-        <div className={cn('py-4 lg:border-t lg:border-border', newDirection ? 'px-0' : 'px-6')}>
+        <div className="py-4 lg:border-t lg:border-border">
           {isAuto && hasAutoPlan && autoPlanPreview}
           {overCapBy > 0 && (
             <p className="mb-2 text-xs text-destructive">
@@ -586,39 +584,15 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
             </p>
           )}
           {availableSlots === 0 && (
-            <p className="mb-2 text-center text-xs text-amber-500">All image slots are in use — wait for one to finish.</p>
+            <p className="mb-2 text-center text-xs text-warning">All image slots are in use — wait for one to finish.</p>
           )}
-          {newDirection ? (
-            <GenerateButton
-              onClick={handleSubmit}
-              state={isConfiguring || isGenerating || isSubmitting ? 'loading' : canGenerate ? 'default' : 'disabled'}
-              credits={exactCost ? `up to ${formatUsageDollars(creditCost)}` : formatUsageDollars(creditCost)}
-              label={isAuto && !hasAutoPlan ? 'Configure' : 'Generate'}
-              loadingLabel={isConfiguring ? 'Configuring…' : 'Generating…'}
-            />
-          ) : (
-          <Button
+          <GenerateButton
             onClick={handleSubmit}
-            disabled={!canGenerate}
-            className="min-h-12 w-full rounded-xl text-base font-semibold shadow-sm shadow-primary/20 transition-shadow hover:shadow-md lg:rounded-sm"
-          >
-            {isConfiguring ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin mr-2" />
-                Configuring...
-              </>
-            ) : isGenerating ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin mr-2" />
-                Generating...
-              </>
-            ) : isAuto && !hasAutoPlan ? (
-              <>Configure</>
-            ) : (
-              <>Generate {effectiveCount} {effectiveCount === 1 ? 'image' : 'images'} · {exactCost ? 'up to ' : ''}{formatUsageDollars(creditCost)}</>
-            )}
-          </Button>
-          )}
+            state={isConfiguring || isGenerating || isSubmitting ? 'loading' : canGenerate ? 'default' : 'disabled'}
+            credits={exactCost ? `up to ${formatUsageDollars(creditCost)}` : formatUsageDollars(creditCost)}
+            label={isAuto && !hasAutoPlan ? 'Configure' : 'Generate'}
+            loadingLabel={isConfiguring ? 'Configuring…' : 'Generating…'}
+          />
           {/* ENG-1142 (b): "about X% of your week" when this uses more than 2% of it. */}
           {!(isAuto && !hasAutoPlan) && <UsageCostHint cents={creditCost} upTo={exactCost} className="mt-2 text-center" />}
         </div>

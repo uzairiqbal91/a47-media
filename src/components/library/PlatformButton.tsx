@@ -107,7 +107,7 @@ export function PlatformButton({ platform, label, connected, posted, uploading, 
           target="_blank"
           rel="noopener noreferrer"
           onClick={(e) => e.stopPropagation()}
-          className="ml-auto text-[10px] uppercase tracking-wide text-primary hover:text-primary/80 hover:underline"
+          className="ml-auto type-micro uppercase text-primary hover:text-primary/80 hover:underline"
         >
           View ↗
         </a>

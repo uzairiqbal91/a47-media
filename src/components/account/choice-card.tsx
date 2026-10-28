@@ -15,6 +15,7 @@
 import type { KeyboardEvent, Ref } from 'react'
 import { Check, type LucideIcon } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { PlainButton } from '@/components/ui/plain-button'
 
 export interface ChoiceCardProps {
   title: string
@@ -50,7 +51,7 @@ export function ChoiceCard({ title, line, icon: Icon, picked, layout = 'card', c
     </span>
   )
   return (
-    <button
+    <PlainButton
       {...radioProps}
       className={cn(
         'a47-press flex w-full overflow-hidden rounded-card border text-left',
@@ -89,6 +90,6 @@ export function ChoiceCard({ title, line, icon: Icon, picked, layout = 'card', c
           {check}
         </>
       )}
-    </button>
+    </PlainButton>
   )
 }

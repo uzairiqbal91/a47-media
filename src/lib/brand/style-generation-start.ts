@@ -5,6 +5,8 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { normaliseSetName, createReferenceSet, loadReferenceSet, type ReferenceSet } from '@/lib/brand/reference-sets'
+import { REEL_REFUSAL, savePostLinkAsSet } from '@/lib/brand/instagram-post-set'
+import { canonicalInstagramPostUrl, isInstagramReelUrl } from '@/lib/ingest/social-post-media'
 import type { StartFromExampleBody, StartStyleGenerationBody, StyleGenerationInputs } from '@/lib/brand/style-generation-contract'
 import { roundTrendFormats } from '@/lib/brand/style-trend-library'
 import { suggestTrendFormatsForBrand } from '@/lib/brand/style-trend-suggest'
@@ -13,13 +15,14 @@ import { ALREADY_RUNNING, StyleRoundRefusal, alreadyRunning, releaseStaleRound }
 import { findRunningStyleGeneration, insertStyleGeneration } from '@/lib/brand/style-generation-store'
 import { quoteStyleRound } from '@/lib/usage/style-set-billing'
 
-const NOT_SAVED = 'Save that Instagram post as a style set first, then choose it here.'
+const NOT_A_POST = 'Paste a link to an Instagram photo or carousel post.'
 
 /** The ways one post's link is written: as pasted, and as the scraper stores it (`/p/<code>/`, no query). */
 export function instagramLinkForms(link: string): string[] {
   const forms = new Set([link.trim()])
   try {
-    const url = new URL(link.trim())
+    // A link pasted without https:// is the same post.
+    const url = new URL(/^https?:\/\//i.test(link.trim()) ? link.trim() : `https://${link.trim()}`)
     const code = /\/(?:p|reel|tv)\/([\w-]+)/.exec(url.pathname)?.[1]
     if (/(^|\.)instagram\.com$/i.test(url.hostname) && code) {
       forms.add(`https://www.instagram.com/p/${code}/`)
@@ -31,8 +34,8 @@ export function instagramLinkForms(link: string): string[] {
   return [...forms]
 }
 
-/** The style set an Instagram post was saved as, whichever way its link was pasted. */
-async function setForInstagramLink(service: SupabaseClient, workspaceId: string, link: string): Promise<ReferenceSet> {
+/** The style set an Instagram post was saved as, whichever way its link was pasted. Null when it is not saved. */
+async function savedSetForLink(service: SupabaseClient, workspaceId: string, link: string): Promise<ReferenceSet | null> {
   const { data, error } = await service
     .from('brand_kit_reference_sets')
     .select('id')
@@ -41,9 +44,32 @@ async function setForInstagramLink(service: SupabaseClient, workspaceId: string,
     .limit(1)
     .maybeSingle()
   if (error) throw new Error(`reference sets: could not look the post up: ${error.message}`)
-  const set = data ? await loadReferenceSet(service, workspaceId, (data as { id: string }).id) : null
-  if (!set) throw new StyleRoundRefusal(NOT_SAVED, 404)
-  return set
+  return data ? await loadReferenceSet(service, workspaceId, (data as { id: string }).id) : null
+}
+
+/**
+ * ENG-1760 — the set for a pasted post: the saved one, else the post read now and saved as a set
+ * (as the Look screen's link does, ≤ $0.05, up to about a minute), without making it the brand's
+ * style. A reel link, a video post or a private post is refused in words.
+ */
+async function setForInstagramLink(
+  service: SupabaseClient,
+  input: { workspaceId: string; actorUserId: string; link: string; saved?: ReferenceSet | null },
+): Promise<ReferenceSet> {
+  const saved = input.saved !== undefined ? input.saved : await savedSetForLink(service, input.workspaceId, input.link)
+  if (saved) return saved
+  const withScheme = /^https?:\/\//i.test(input.link.trim()) ? input.link.trim() : `https://${input.link.trim()}`
+  if (isInstagramReelUrl(withScheme)) throw new StyleRoundRefusal(REEL_REFUSAL, 400)
+  const postUrl = canonicalInstagramPostUrl(input.link)
+  if (!postUrl) throw new StyleRoundRefusal(NOT_A_POST, 400)
+  const read = await savePostLinkAsSet(service, {
+    brandKitId: await brandKitId(service, input.workspaceId),
+    workspaceId: input.workspaceId,
+    actorUserId: input.actorUserId,
+    postUrl,
+  })
+  if (!read.ok) throw new StyleRoundRefusal(read.error, read.httpStatus)
+  return read.set
 }
 
 async function brandKitId(service: SupabaseClient, workspaceId: string): Promise<string> {
@@ -62,6 +88,7 @@ export async function saveExampleAsIs(
   service: SupabaseClient,
   workspaceId: string,
   source: StartFromExampleBody['source'],
+  actorUserId: string,
 ): Promise<{ referenceSetId: string; created: boolean }> {
   const kit = await brandKitId(service, workspaceId)
   if (source.referenceSetId) {
@@ -70,8 +97,10 @@ export async function saveExampleAsIs(
     return { referenceSetId: set.id, created: false }
   }
   if (source.instagramPostUrl) {
-    const set = await setForInstagramLink(service, workspaceId, source.instagramPostUrl)
-    return { referenceSetId: set.id, created: false }
+    const saved = await savedSetForLink(service, workspaceId, source.instagramPostUrl)
+    if (saved) return { referenceSetId: saved.id, created: false }
+    const set = await setForInstagramLink(service, { workspaceId, actorUserId, link: source.instagramPostUrl, saved: null })
+    return { referenceSetId: set.id, created: true }
   }
   const name = normaliseSetName('Uploaded example') ?? 'Uploaded example'
   const set = await createReferenceSet(service, {
@@ -105,16 +134,17 @@ export async function openStyleRound(
     ? roundTrendFormats(body.source.trendFormatIds ?? [], (await suggestTrendFormatsForBrand(service, input.workspaceId)).formatIds)
     : null
   const source = body.mode === 'trends' ? null : body.source
-  // A link is checked here, before the round exists: an unsaved post must not cost a wait.
-  const linkedSet = source && !source.referenceSetId && !source.assetIds?.length && source.instagramPostUrl
-    ? await setForInstagramLink(service, input.workspaceId, source.instagramPostUrl)
-    : null
+  // A link is looked up before the round exists; a post that is not saved yet is read and saved only
+  // once the round is allowed (a blocked round must not cost a read).
+  const link = source && !source.referenceSetId && !source.assetIds?.length && source.instagramPostUrl ? source.instagramPostUrl : null
+  const savedForLink = link ? await savedSetForLink(service, input.workspaceId, link) : null
   const quote = await quoteStyleRound(service, {
     workspaceId: input.workspaceId,
     actorUserId: input.actorUserId,
     now: input.now,
   })
   if (quote.blocked) throw new StyleRoundRefusal(quote.blocked.message, 429)
+  const linkedSet = link ? await setForInstagramLink(service, { workspaceId: input.workspaceId, actorUserId: input.actorUserId, link, saved: savedForLink }) : null
   const kit = await brandKitId(service, input.workspaceId)
   const inputs: StyleGenerationInputs = {
     version: 1,
@@ -139,6 +169,7 @@ export async function openStyleRound(
       roundsLeftThisWeek: Math.max(0, quote.roundsLeftThisWeek - 1),
     },
     runOnA47: body.runOnA47 === true,
+    ...(body.mode !== 'trends' && body.paintAfterReading ? { paintAfterReading: true } : {}),
     error: null,
   }
   const round = await insertStyleGeneration(service, {

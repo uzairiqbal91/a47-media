@@ -26,6 +26,9 @@
 }
 .site-r5 main { flex: 1; }
 .site-r5 :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+/* The buttons are ui/plain-button (ENG-1716). This page keeps its own focus outline above, so the
+   product focus ring that PlainButton adds is switched off here: one focus indicator, as before. */
+.site-r5 button:focus-visible { --tw-ring-offset-shadow: 0 0 transparent; --tw-ring-shadow: 0 0 transparent; }
 /* 1200px of content plus the side padding, the same as the landing's content-box .wrap (1296px at 1440). */
 .site-r5 .wrap { width: 100%; max-width: calc(1200px + 2 * clamp(16px, 3.6vw, 48px)); margin-inline: auto; padding-inline: clamp(16px, 3.6vw, 48px); }
 .site-r5 h1 { font: 600 clamp(44px, 5vw, 72px)/1.02 var(--serif); letter-spacing: -0.02em; text-wrap: balance; }
@@ -35,7 +38,7 @@
 /* ── Buttons: white on rust, 6px corners ─────────────────────────── */
 .site-r5 .pill {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 44px; padding: 0 20px; border-radius: 6px;
-  border: 1px solid var(--accent); background: var(--accent); color: #fff; font: 500 14.5px/1 var(--sans);
+  border: 1px solid var(--accent); background: var(--accent); color: var(--color-white); font: 500 14.5px/1 var(--sans);
   text-decoration: none; cursor: pointer; white-space: nowrap;
   transition: background-color .15s ease, color .15s ease, border-color .15s ease, transform .16s var(--ease-out);
 }
@@ -86,7 +89,7 @@
 .site-r5 .page-head.centered .lede { max-width: 46ch; }
 .site-r5 .composer {
   max-width: 760px; margin-inline: auto; background: var(--surface); border: 1px solid var(--rule-strong);
-  box-shadow: 0 1px 2px rgba(36,36,36,.04), 0 10px 28px rgba(36,36,36,.06);
+  box-shadow: 0 1px 2px rgb(var(--color-charcoal-rgb) / .04), 0 10px 28px rgb(var(--color-charcoal-rgb) / .06);
   transition: border-color .15s ease, box-shadow .15s ease;
 }
 .site-r5 .composer:focus-within { border-color: var(--ink); }
@@ -128,7 +131,7 @@
 .site-r5 .foot .wrap { position: relative; z-index: 1; }
 .site-r5 .foot-media { position: absolute; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; }
 .site-r5 .foot-media video { position: absolute; inset: 0; width: 100%; height: 100%; display: block; object-fit: cover; opacity: .5; filter: brightness(.45) saturate(.85); }
-.site-r5 .foot-ghost { position: absolute; z-index: 0; left: clamp(16px, 3.6vw, 48px); right: clamp(16px, 3.6vw, 48px); bottom: 0; color: #FFFFFF; opacity: .07; transform: translateY(24%); pointer-events: none; }
+.site-r5 .foot-ghost { position: absolute; z-index: 0; left: clamp(16px, 3.6vw, 48px); right: clamp(16px, 3.6vw, 48px); bottom: 0; color: var(--color-white); opacity: .07; transform: translateY(24%); pointer-events: none; }
 .site-r5 .foot-ghost svg { display: block; width: 100%; height: auto; }
 .site-r5 .foot-ghost svg path { fill: currentColor; }
 .site-r5 .foot-grid { display: grid; grid-template-columns: minmax(0, 2.2fr) repeat(2, minmax(0, .62fr)); gap: 44px 24px; }
@@ -136,19 +139,19 @@
 .site-r5 .masthead .wordmark { color: var(--bg); }
 .site-r5 .masthead .wordmark svg { height: 25px; }
 .site-r5 .masthead .wordmark svg path { fill: currentColor; }
-.site-r5 .cright { font-size: 14px; line-height: 1.55; color: rgba(247, 248, 249, .72); }
+.site-r5 .cright { font-size: 14px; line-height: 1.55; color: rgb(var(--color-paper-rgb) / .72); }
 .site-r5 .social { display: flex; gap: 6px; margin-left: -8px; }
-.site-r5 .social a { display: inline-flex; padding: 8px; color: rgba(247, 248, 249, .72); transition: color .15s ease; }
+.site-r5 .social a { display: inline-flex; padding: 8px; color: rgb(var(--color-paper-rgb) / .72); transition: color .15s ease; }
 .site-r5 .social svg { display: block; width: 18px; height: 18px; }
 .site-r5 .social svg.solid { width: 16.5px; height: 16.5px; } /* the X mark is filled, so it sits a touch smaller than the outlined two */
 .site-r5 .col h2 { margin: 0 0 14px; font: 600 14px/1 var(--sans); letter-spacing: normal; color: var(--bg); }
 .site-r5 .col ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
-.site-r5 .col a { color: rgba(247, 248, 249, .72); text-decoration: none; font-size: 14px; transition: color .15s ease; }
+.site-r5 .col a { color: rgb(var(--color-paper-rgb) / .72); text-decoration: none; font-size: 14px; transition: color .15s ease; }
 /* The rule under the columns, as on the landing (no newsletter since 19 Oct, Fish): it keeps the room for the ghost wordmark. */
 .site-r5 .foot-base { display: flex; flex-wrap: wrap; align-items: start; justify-content: flex-end; gap: 18px 40px;
              margin-top: clamp(40px, 4.6vw, 60px); padding-top: 20px; padding-bottom: clamp(96px, 12vw, 168px);
-             border-top: 1px solid rgba(247, 248, 249, .2); }
-.site-r5 .toast { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom, 0px)); z-index: 30; transform: translate(-50%, 10px); opacity: 0; pointer-events: none; background: var(--ink); color: #fff; font-size: 14px; padding: 10px 16px; border-radius: 6px; transition: opacity .2s ease, transform .25s var(--ease-out); max-width: calc(100% - 32px); text-align: center; }
+             border-top: 1px solid rgb(var(--color-paper-rgb) / .2); }
+.site-r5 .toast { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom, 0px)); z-index: 30; transform: translate(-50%, 10px); opacity: 0; pointer-events: none; background: var(--ink); color: var(--color-white); font-size: 14px; padding: 10px 16px; border-radius: 6px; transition: opacity .2s ease, transform .25s var(--ease-out); max-width: calc(100% - 32px); text-align: center; }
 .site-r5 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 .site-r5 .foot :focus-visible { outline-color: var(--bg); }
 @media (hover: hover) and (pointer: fine) {

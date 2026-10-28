@@ -62,7 +62,7 @@ export default function LinkedInCallbackPage() {
     <div className="flex items-center justify-center min-h-[60vh]">
       <div className="max-w-md w-full rounded-lg border bg-card p-8 text-center space-y-4">
         <div className="flex justify-center">
-          <div className="w-14 h-14 rounded-full bg-blue-500/10 flex items-center justify-center">
+          <div className="w-14 h-14 rounded-full bg-muted flex items-center justify-center">
             <Linkedin className="w-7 h-7 text-[#0A66C2]" />
           </div>
         </div>
@@ -85,7 +85,7 @@ export default function LinkedInCallbackPage() {
               LinkedIn Connected!
             </h2>
             <div className="flex justify-center">
-              <CheckCircle className="w-10 h-10 text-emerald-500" />
+              <CheckCircle className="w-10 h-10 text-success" />
             </div>
             <p className="text-sm text-muted-foreground font-sans">
               Redirecting you back to Settings...

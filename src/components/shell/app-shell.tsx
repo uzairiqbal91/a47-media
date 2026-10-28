@@ -165,7 +165,7 @@ export function AppShell({
 
   return (
     <div className={cn('flex h-full w-full min-w-0', className)}>
-      <div className="theme-creator theme-a47 hidden h-full shrink-0 lg:flex">
+      <div className="theme-creator hidden h-full shrink-0 lg:flex">
         <Sidebar
           usage={usage}
           explore={explore}

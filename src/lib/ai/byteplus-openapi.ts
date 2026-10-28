@@ -167,6 +167,46 @@ export async function createAigcAssetGroup(name: string, credentials?: ArkCreden
   return result.Id
 }
 
+export interface ArkAssetSummary {
+  id: string
+  groupId: string
+  /** Later of BytePlus `CreateTime` and `LastInferenceTime`; null when neither is readable. */
+  lastActiveAtMs: number | null
+}
+
+const ASSET_LIST_PAGE_SIZE = 100
+const ASSET_LIST_MAX_PAGES = 20
+
+/**
+ * Assets in these AIGC groups (ENG-1693). Read only. `complete` says whether every page was
+ * read, so a caller never treats a truncated list as the whole library.
+ */
+export async function listArkAssets(
+  groupIds: string[],
+  credentials?: ArkCredentials,
+): Promise<{ assets: ArkAssetSummary[]; complete: boolean }> {
+  const assets: ArkAssetSummary[] = []
+  if (groupIds.length === 0) return { assets, complete: true }
+  for (let page = 1; page <= ASSET_LIST_MAX_PAGES; page++) {
+    const result = await callArk<{ Items?: { Id?: string; GroupId?: string; CreateTime?: string; LastInferenceTime?: string }[]; TotalCount?: number }>('ListAssets', {
+      Filter: { GroupType: 'AIGC', GroupIds: groupIds },
+      PageNumber: page,
+      PageSize: ASSET_LIST_PAGE_SIZE,
+      ProjectName: 'default',
+    }, credentials)
+    const items = result?.Items ?? []
+    for (const item of items) {
+      if (!item.Id || !item.GroupId) continue
+      const times = [item.CreateTime, item.LastInferenceTime]
+        .map(value => (value ? Date.parse(value) : NaN))
+        .filter(Number.isFinite)
+      assets.push({ id: item.Id, groupId: item.GroupId, lastActiveAtMs: times.length > 0 ? Math.max(...times) : null })
+    }
+    if (items.length < ASSET_LIST_PAGE_SIZE) return { assets, complete: true }
+  }
+  return { assets, complete: false }
+}
+
 export async function deleteArkAsset(assetId: string, credentials?: ArkCredentials): Promise<void> {
   await callArk('DeleteAsset', { Id: assetId, ProjectName: 'default' }, credentials)
 }

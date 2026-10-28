@@ -192,8 +192,6 @@ export function ClientWorkspaceShell({
 }: ClientWorkspaceShellProps) {
   return (
     <ClientViewProvider workspaceId={workspaceId} workspaceName={workspaceName} canReview={canReview}>
-      {/* `fraunces.variable` defines --font-fraunces here, so `theme-a47` headings resolve to Fraunces even
-          when the root layout does not load it (it only does behind CREATOR_NEW_DIRECTION_ENABLED). */}
       <div className={cn('theme-creator theme-a47 flex h-dvh w-full overflow-hidden bg-background text-foreground', fraunces.variable)}>
         <aside
           aria-label={workspaceName}

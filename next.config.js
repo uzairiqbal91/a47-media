@@ -132,6 +132,8 @@ const nextConfig = {
    */
   outputFileTracingIncludes: {
     '/api/**': [FFMPEG_BINARY],
+    // ENG-1552 — the font finder reads its static specimen faces from disk (no import traces them).
+    '/api/w/*/brand-kit/fonts/suggestions': ['./public/fonts/catalog-static/**'],
     // This route does not import the package. Importing it traced the rest of the repo into the
     // function. The include adds only the binary.
     '/api/internal/showcase-logo': [SHOWCASE_FFMPEG_BINARY],
@@ -162,7 +164,8 @@ const nextConfig = {
     // is read back.
     '/api/content-feed/**': OCR_RUNTIME_FILES,
     '/api/internal/agent-effects/**': OCR_RUNTIME_FILES,
-    '/.well-known/workflow/**': [FFMPEG_BINARY, ...OCR_RUNTIME_FILES],
+    // ENG-1760 — style rounds find the example's closest faces (font finder) inside a Workflow step.
+    '/.well-known/workflow/**': [FFMPEG_BINARY, ...OCR_RUNTIME_FILES, './public/fonts/catalog-static/**'],
   },
   /**
    * Drop the package binary from every route. Without this, the 78MB file is a candidate for every

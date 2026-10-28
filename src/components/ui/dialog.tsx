@@ -34,7 +34,7 @@ const dialogContentKindVariants = cva("", {
   variants: {
     kind: {
       form: "theme-creator sm:max-w-md",
-      confirm: "theme-creator w-[440px] max-w-[calc(100%-2rem)] gap-0 rounded-card border-0 bg-card p-6 shadow-2xl sm:rounded-card",
+      confirm: "theme-creator w-[440px] max-w-[calc(100%-2rem)] gap-0 rounded-card border-0 bg-card p-6 shadow-overlay sm:rounded-card",
     },
   },
 })
@@ -50,7 +50,7 @@ const dialogPartKind = {
   confirm: {
     title: "type-heading-sm text-foreground",
     description: "type-body-md mt-4 text-muted-foreground",
-    footer: "mt-4 gap-2 sm:space-x-0",
+    footer: "mt-6 gap-2 sm:space-x-0",
   },
   form: { title: "", description: "", footer: "" },
 } as const satisfies Record<DialogKind, { title: string; description: string; footer: string }>
@@ -102,10 +102,13 @@ const DialogContent = React.forwardRef<
       {...props}
     >
       <DialogKindContext.Provider value={kind}>{children}</DialogKindContext.Provider>
+      {/* The confirm layout has no close cross (Figma Dialog): Cancel and Esc close it (ENG-1715, Fish 28 Oct). */}
+      {kind === "confirm" ? null : (
       <DialogPrimitive.Close className="absolute right-2 top-[max(0.5rem,var(--safe-top))] flex h-11 w-11 items-center justify-center rounded-sm opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 disabled:pointer-events-none data-[state=open]:bg-accent data-[state=open]:text-muted-foreground">
         <X className="h-4 w-4" />
         <span className="sr-only">Close</span>
       </DialogPrimitive.Close>
+      )}
     </DialogPrimitive.Content>
   </DialogPortal>
 ))

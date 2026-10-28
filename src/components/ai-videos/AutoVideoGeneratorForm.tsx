@@ -213,7 +213,7 @@ export function AutoVideoGeneratorForm({ onGenerate, onPromptChange, isSubmittin
         {prompt.trim() && (
           <div className="flex justify-end">
             <Button type="button" variant="outline" size="sm" onClick={() => void enhancePrompt()}
-              disabled={locked || isConfiguring || isUploading} className="gap-1 text-[10px] h-6 px-1.5 text-primary border-primary/30 hover:bg-primary/10 hover:text-primary">
+              disabled={locked || isConfiguring || isUploading} className="gap-1 type-micro h-6 px-1.5 text-primary border-primary/30 hover:bg-primary/10 hover:text-primary">
               {isEnhancing ? <><Spinner className="h-3 w-3" />Enhancing...</> : <><Sparkles className="h-3 w-3" />Enhance prompt · up to {formatUsageDollars(VIDEO_ENHANCE_HOLD_CENTS)}</>}
             </Button>
           </div>

@@ -27,6 +27,8 @@ import { formatResetForEmail } from '@/lib/usage/limit-email'
 import type { StyleChargeStatus } from '@/lib/brand/style-generations'
 import {
   STYLE_ROUNDS_PER_BRAND_PER_WEEK,
+  styleRoundsPerWeek,
+  type StyleRoundKind,
   STYLE_ROUND_COST_TOTAL_USD,
   STYLE_REDO_COST_USD,
   STYLE_SET_ROUND_SIZE,
@@ -82,44 +84,54 @@ function utcMonday(now: number): number {
 }
 
 /**
- * Three rounds a week. `roundsThisWeek` is the rounds AHEAD of this one in the week (never this
- * round itself, never a redo, never a failed round).
+ * Three carousel rounds a week; reel rounds have their own ceiling of ten (ENG-1759).
+ * `roundsThisWeek` is the rounds of the same kind AHEAD of this one in the week (never this round
+ * itself, never a redo, never a failed round).
  */
 export function styleRoundCap(input: {
   roundsThisWeek: number
   resetsAt: string
   redo: boolean
+  kind?: StyleRoundKind
 }): { ok: true } | { ok: false; message: string; resetsAt: string } {
   if (input.redo) return { ok: true }
-  if (input.roundsThisWeek < STYLE_ROUNDS_PER_BRAND_PER_WEEK) return { ok: true }
+  const kind = input.kind ?? 'image_carousel'
+  const limit = styleRoundsPerWeek(kind)
+  if (input.roundsThisWeek < limit) return { ok: true }
   const when = formatResetForEmail(input.resetsAt)
   return {
     ok: false,
     resetsAt: input.resetsAt,
-    message: `This brand has already made ${STYLE_ROUNDS_PER_BRAND_PER_WEEK} style rounds this week. The next round is available on ${when}. Redoing one set does not count toward this.`,
+    message: kind === 'reel'
+      ? `This brand has already made ${limit} reel rounds this week. The next one is available on ${when}.`
+      : `This brand has already made ${STYLE_ROUNDS_PER_BRAND_PER_WEEK} style rounds this week. The next round is available on ${when}. Redoing one set does not count toward this.`,
   }
 }
 
 /** Rounds that count this week: started or ready. A failed round was refunded and gives its place back. */
 const COUNTED_ROUND_STATUSES = ['running', 'ready'] as const
 
+/** ENG-1759 — reel rounds count among reel rounds; every other round counts among carousel rounds. */
+const sameKind = (kind: StyleRoundKind) => (row: { kind?: string | null }) => (row.kind === 'reel') === (kind === 'reel')
+
 async function roundsThisWeek(
   service: SupabaseClient,
   workspaceId: string,
   windowStart: string,
   resetsAt: string,
+  kind: StyleRoundKind,
 ): Promise<Array<{ id: string; created_at: string }>> {
   const { data, error } = await service
     .from('brand_style_generations')
-    .select('id, created_at')
+    .select('id, created_at, kind')
     .eq('client_workspace_id', workspaceId)
     .in('status', [...COUNTED_ROUND_STATUSES])
     .gte('created_at', windowStart)
     .lt('created_at', resetsAt)
   if (error) throw new Error(`style rounds: could not count this week's rounds: ${error.message}`)
   // Oldest first, id breaking a tie, so two rounds started at once agree on their order.
-  return ((data ?? []) as Array<{ id: string; created_at: string }>)
-    .slice()
+  return ((data ?? []) as Array<{ id: string; created_at: string; kind?: string | null }>)
+    .filter(sameKind(kind))
     .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id))
 }
 
@@ -132,7 +144,7 @@ export const STYLE_ROUND_MINUTES = 3
  */
 export async function quoteStyleRound(
   service: SupabaseClient,
-  input: { workspaceId: string; actorUserId: string; now?: number },
+  input: { workspaceId: string; actorUserId: string; now?: number; kind?: StyleRoundKind },
 ): Promise<{
   usageCents: number
   minutes: number
@@ -147,26 +159,28 @@ export async function quoteStyleRound(
     actorUserId: input.actorUserId,
   })
   const window = await roundWindowFor(service, billing, now)
-  const count = await countStyleRoundsThisWeek(service, input.workspaceId, window.windowStart, window.resetsAt)
-  const cap = styleRoundCap({ roundsThisWeek: count, resetsAt: window.resetsAt, redo: false })
+  const kind = input.kind ?? 'image_carousel'
+  const count = await countStyleRoundsThisWeek(service, input.workspaceId, window.windowStart, window.resetsAt, kind)
+  const cap = styleRoundCap({ roundsThisWeek: count, resetsAt: window.resetsAt, redo: false, kind })
   return {
     usageCents: styleRoundHoldCents(),
     minutes: STYLE_ROUND_MINUTES,
-    roundsLeftThisWeek: Math.max(0, STYLE_ROUNDS_PER_BRAND_PER_WEEK - count),
+    roundsLeftThisWeek: Math.max(0, styleRoundsPerWeek(kind) - count),
     resetsAt: window.resetsAt,
     blocked: cap.ok ? null : { message: cap.message, resetsAt: cap.resetsAt },
     billing,
   }
 }
 
-/** Rounds this week that count toward the cap. For the screen's "rounds left". */
+/** Rounds of this kind this week that count toward its cap. For the screen's "rounds left". */
 export async function countStyleRoundsThisWeek(
   service: SupabaseClient,
   workspaceId: string,
   windowStart: string,
   resetsAt: string,
+  kind: StyleRoundKind = 'image_carousel',
 ): Promise<number> {
-  return (await roundsThisWeek(service, workspaceId, windowStart, resetsAt)).length
+  return (await roundsThisWeek(service, workspaceId, windowStart, resetsAt, kind)).length
 }
 
 /**
@@ -180,8 +194,9 @@ export async function styleRoundsAhead(
   generationId: string,
   windowStart: string,
   resetsAt: string,
+  kind: StyleRoundKind = 'image_carousel',
 ): Promise<number> {
-  const rounds = await roundsThisWeek(service, workspaceId, windowStart, resetsAt)
+  const rounds = await roundsThisWeek(service, workspaceId, windowStart, resetsAt, kind)
   const index = rounds.findIndex((round) => round.id === generationId)
   return index === -1 ? rounds.length : index
 }
@@ -227,6 +242,8 @@ interface StyleOption {
   version: number
   /** When the round started. A reading left overnight can finish after the weekly reset. */
   createdAt: string | null
+  /** ENG-1759 — which weekly cap the round counts toward. */
+  kind: StyleRoundKind
 }
 
 /**
@@ -239,7 +256,7 @@ async function readStyleOption(
 ): Promise<StyleOption | null> {
   const { data: round, error: roundError } = await service
     .from('brand_style_generations')
-    .select('id, created_at')
+    .select('id, created_at, kind')
     .eq('id', input.generationId)
     .eq('client_workspace_id', input.workspaceId)
     .maybeSingle()
@@ -255,7 +272,8 @@ async function readStyleOption(
   if (!data) return null
   const row = data as { letter: string; version: number; charge_status?: StyleChargeStatus | null; charge?: StoredStyleCharge | null }
   const createdAt = typeof (round as { created_at?: unknown }).created_at === 'string' ? (round as { created_at: string }).created_at : null
-  return { status: row.charge_status ?? null, charge: row.charge ?? null, letter: row.letter, version: row.version, createdAt }
+  const kind: StyleRoundKind = (round as { kind?: unknown }).kind === 'reel' ? 'reel' : 'image_carousel'
+  return { status: row.charge_status ?? null, charge: row.charge ?? null, letter: row.letter, version: row.version, createdAt, kind }
 }
 
 /**
@@ -428,7 +446,7 @@ export async function beginStyleSetCharge(
     let ahead: number
     try {
       window = await roundWindowFor(service, billing, now)
-      ahead = await styleRoundsAhead(service, input.workspaceId, input.generationId, window.windowStart, window.resetsAt)
+      ahead = await styleRoundsAhead(service, input.workspaceId, input.generationId, window.windowStart, window.resetsAt, option.kind)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       return { ok: false, outcome: 'error', message }
@@ -437,7 +455,7 @@ export async function beginStyleSetCharge(
     const started = option.createdAt
     const inThisWeek = started != null && started >= window.windowStart && started < window.resetsAt
     if (inThisWeek) {
-      const cap = styleRoundCap({ roundsThisWeek: ahead, resetsAt: window.resetsAt, redo: false })
+      const cap = styleRoundCap({ roundsThisWeek: ahead, resetsAt: window.resetsAt, redo: false, kind: option.kind })
       if (!cap.ok) return { ok: false, outcome: 'cap', message: cap.message, resetsAt: cap.resetsAt }
     }
   }

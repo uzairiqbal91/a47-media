@@ -557,8 +557,18 @@ export const PIECE_MAX_QUOTE_CENTS = PIECE_CENTS.carousel + 20 * CAROUSEL_SLIDE_
  * here are the hold. The charge settles to the exact cost × 2.25 afterwards.
  */
 export const STYLE_SET_ROUND_SIZE = 5
-/** Rounds per brand per week. A redo of one set does not count. */
+/** Carousel rounds per brand per week. A redo of one set does not count. */
 export const STYLE_ROUNDS_PER_BRAND_PER_WEEK = 3
+/**
+ * ENG-1759 — reel rounds have their own safety ceiling and no longer share the 3 above (Andre,
+ * 28 Oct). The price is the real brake; 10 only stops a runaway loop (each round reads its
+ * examples through Apify and holds a server for minutes).
+ */
+export const REEL_ROUNDS_PER_BRAND_PER_WEEK = 10
+export type StyleRoundKind = 'image_carousel' | 'reel'
+export function styleRoundsPerWeek(kind: StyleRoundKind): number {
+  return kind === 'reel' ? REEL_ROUNDS_PER_BRAND_PER_WEEK : STYLE_ROUNDS_PER_BRAND_PER_WEEK
+}
 export const STYLE_ROUND_COST_USD = {
   planning: 0.35,
   flareSlides: 0.67,

@@ -40,6 +40,9 @@ const completedImage = (
   updated_at: createdAt,
 })
 
+/** Generating tiles (GeneratingTile's `Generating <title>` label), one per placeholder or processing row. */
+const processing = () => screen.queryAllByLabelText(/^Generating /)
+
 async function selectManualSeedream(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole('button', { name: 'Choose image model' }))
   await user.click(screen.getByRole('option', { name: 'Seedream 5.0' }))
@@ -54,7 +57,7 @@ afterEach(() => {
   Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
 })
 
-describe('AiImageStudio desktop generation', () => {
+describe('AiImageStudio generation', () => {
   it('starts on GPT Image 2.5 Flare with no Auto option', async () => {
     const user = userEvent.setup()
     render(<AiImageStudio initialImages={[]} />)
@@ -100,14 +103,6 @@ describe('AiImageStudio desktop generation', () => {
     }))
   })
 
-  it('keeps the creation panel focused on its specific heading', () => {
-    render(<AiImageStudio initialImages={[]} />)
-
-    const creationControls = screen.getByRole('region', { name: 'Image creation controls' })
-    expect(within(creationControls).queryByText('Create', { exact: true })).not.toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'Create image' })).toBeVisible()
-  })
-
   it('keeps creations in the library until a thumbnail is clicked', async () => {
     const user = userEvent.setup()
     const older = completedImage('older', 'Older city study', '2026-08-29T10:00:00.000Z')
@@ -118,32 +113,29 @@ describe('AiImageStudio desktop generation', () => {
     expect(screen.queryByRole('region', { name: 'Selected creation' })).not.toBeInTheDocument()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: `Open image: ${older.prompt}` }))
+    await user.click(screen.getByRole('button', { name: `Preview ${older.prompt}` }))
 
     const dialog = await screen.findByRole('dialog', { name: older.prompt }, { timeout: 10_000 })
     expect(within(dialog).getByRole('img', { name: older.prompt })).toBeInTheDocument()
   })
 
-  it('uses the same controls as the library image preview', async () => {
+  it('offers the preview actions for an own creation', async () => {
     const user = userEvent.setup()
     const image = completedImage('selected', 'A selected image', '2026-08-30T10:00:00.000Z')
 
     render(<AiImageStudio initialImages={[image]} />)
-    await user.click(screen.getByRole('button', { name: `Open image: ${image.prompt}` }))
+    await user.click(screen.getByRole('button', { name: `Preview ${image.prompt}` }))
 
     const dialog = await screen.findByRole('dialog', { name: image.prompt })
-    expect(within(dialog).getByRole('button', { name: 'Create variation' })).toHaveClass('bg-primary')
+    expect(within(dialog).getByRole('button', { name: 'Create variation' })).toHaveClass('bg-primary-dark')
     expect(within(dialog).getByRole('button', { name: 'Regenerate' })).toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: 'Download' })).toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: 'Animate in Video' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Recreate' })).toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: 'Edit image' })).toBeInTheDocument()
-    expect(within(dialog).getByRole('button', { name: 'Rename creation' })).toBeInTheDocument()
-    expect(within(dialog).getByRole('button', { name: `Favourite ${image.prompt}` })).toBeInTheDocument()
-    expect(within(dialog).getByRole('button', { name: 'Delete image' })).toBeInTheDocument()
-    expect(within(dialog).queryByText('seedream-5-0-260128')).not.toBeInTheDocument()
-    expect(within(dialog).getByText('Seedream 5.0').closest('dd')?.querySelector('img')).toHaveAttribute('src', '/provider-marks/byteplus.svg')
+    expect(within(dialog).getByRole('button', { name: 'Favourite' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Delete' })).toBeInTheDocument()
     expect(within(dialog).queryByRole('button', { name: 'Use as reference' })).not.toBeInTheDocument()
-    expect(within(dialog).queryByRole('button', { name: 'Reuse settings' })).not.toBeInTheDocument()
     expect(within(dialog).queryByRole('button', { name: 'More actions' })).not.toBeInTheDocument()
   })
 
@@ -152,7 +144,7 @@ describe('AiImageStudio desktop generation', () => {
     const image = completedImage('keyboard-image', 'Keyboard image', '2026-08-30T10:00:00.000Z')
     render(<AiImageStudio initialImages={[image]} />)
 
-    const card = screen.getByRole('button', { name: `Open image: ${image.prompt}` })
+    const card = screen.getByRole('button', { name: `Preview ${image.prompt}` })
     card.focus()
     await user.keyboard('{Enter}')
     expect(await screen.findByRole('dialog', { name: image.prompt })).toBeVisible()
@@ -162,13 +154,13 @@ describe('AiImageStudio desktop generation', () => {
     expect(await screen.findByRole('dialog', { name: image.prompt })).toBeVisible()
   })
 
-  it('hides navigation controls at image boundaries', async () => {
+  it('disables navigation controls at image boundaries', async () => {
     const user = userEvent.setup()
     const first = completedImage('first', 'First image', '2026-08-29T10:00:00.000Z')
     const second = completedImage('second', 'Second image', '2026-08-30T10:00:00.000Z')
 
     render(<AiImageStudio initialImages={[first, second]} />)
-    await user.click(screen.getByRole('button', { name: `Open image: ${first.prompt}` }))
+    await user.click(screen.getByRole('button', { name: `Preview ${first.prompt}` }))
 
     const dialog = await screen.findByRole('dialog', { name: first.prompt })
     expect(within(dialog).getByRole('button', { name: 'Previous creation' })).toBeDisabled()
@@ -189,13 +181,13 @@ describe('AiImageStudio desktop generation', () => {
     vi.stubGlobal('fetch', fetch)
 
     render(<AiImageStudio initialImages={[image]} />)
-    await user.click(screen.getByRole('button', { name: `Open image: ${image.prompt}` }))
+    await user.click(screen.getByRole('button', { name: `Preview ${image.prompt}` }))
     const dialog = await screen.findByRole('dialog', { name: image.prompt })
-    await user.click(within(dialog).getByRole('button', { name: 'Delete image' }))
-    await user.click(screen.getByRole('button', { name: 'Confirm delete' }))
+    await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
+    await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('Delete service unavailable')
-    expect(screen.getByRole('button', { name: 'Delete image' })).toBeInTheDocument()
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Delete service unavailable')
+    expect(within(dialog).getByRole('button', { name: 'Delete' })).toBeInTheDocument()
     expect(fetch).toHaveBeenCalledTimes(2)
     expect(fetch).toHaveBeenNthCalledWith(1, `/api/v1/ai-images/${image.id}/edits`)
     expect(fetch).toHaveBeenNthCalledWith(2, `/api/v1/ai-images/${image.id}`, { method: 'DELETE' })
@@ -212,7 +204,7 @@ describe('AiImageStudio desktop generation', () => {
     }
 
     render(<AiImageStudio initialImages={[image]} />)
-    await user.click(screen.getByRole('button', { name: `Open image: ${image.prompt}` }))
+    await user.click(screen.getByRole('button', { name: `Preview ${image.prompt}` }))
     await user.click(screen.getByRole('button', { name: 'Regenerate' }))
 
     expect(screen.getByRole('button', { name: 'Choose image model' })).toHaveTextContent('GPT Image 2.5')
@@ -233,7 +225,7 @@ describe('AiImageStudio desktop generation', () => {
     }
 
     render(<AiImageStudio initialImages={[image]} />)
-    await user.click(screen.getByRole('button', { name: `Open image: ${image.prompt}` }))
+    await user.click(screen.getByRole('button', { name: `Preview ${image.prompt}` }))
     await user.click(screen.getByRole('button', { name: 'Create variation' }))
 
     expect(screen.getByRole('textbox', { name: 'Describe your image' })).toHaveValue(image.prompt)
@@ -252,8 +244,8 @@ describe('AiImageStudio desktop generation', () => {
     vi.stubGlobal('fetch', fetch)
 
     render(<AiImageStudio initialImages={[image]} />)
-    await user.click(screen.getByRole('button', { name: `Open image: ${image.prompt}` }))
-    await user.click(screen.getByRole('button', { name: `Favourite ${image.prompt}` }))
+    await user.click(screen.getByRole('button', { name: `Preview ${image.prompt}` }))
+    await user.click(screen.getByRole('button', { name: 'Favourite' }))
 
     await waitFor(() => expect(fetch).toHaveBeenCalledWith(
       `/api/media-library/image/${image.id}/metadata`,
@@ -262,7 +254,7 @@ describe('AiImageStudio desktop generation', () => {
         body: JSON.stringify({ isFavorite: true }),
       }),
     ))
-    expect(screen.getByRole('button', { name: `Favourite ${image.prompt}` })).toHaveAttribute('aria-pressed', 'true')
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Favourite' })).toHaveAttribute('aria-pressed', 'true'))
   })
 
   it('hands Animate in Video to the same video prefill flow as the library', async () => {
@@ -270,7 +262,7 @@ describe('AiImageStudio desktop generation', () => {
     const image = completedImage('44444444-4444-4444-8444-444444444444', 'Animate this scene', '2026-08-30T10:00:00.000Z')
 
     render(<AiImageStudio initialImages={[image]} />)
-    await user.click(screen.getByRole('button', { name: `Open image: ${image.prompt}` }))
+    await user.click(screen.getByRole('button', { name: `Preview ${image.prompt}` }))
     await user.click(screen.getByRole('button', { name: 'Animate in Video' }))
 
     const handoff = consumeCreationPrefill('video')
@@ -298,9 +290,9 @@ describe('AiImageStudio desktop generation', () => {
     render(<AiImageStudio initialImages={[existing]} />)
     await selectManualSeedream(user)
     await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), generated.prompt)
-    await user.click(screen.getByRole('button', { name: /^Generate 1 image/ }))
+    await user.click(screen.getByRole('button', { name: /^Generate/ }))
 
-    expect(await screen.findByRole('button', { name: `Open image: ${generated.prompt}` })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: `Preview ${generated.prompt}` })).toBeInTheDocument()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
@@ -314,9 +306,9 @@ describe('AiImageStudio desktop generation', () => {
     await selectManualSeedream(user)
     await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), 'An editorial cover image')
     await user.click(screen.getByRole('button', { name: '4' }))
-    await user.click(screen.getByRole('button', { name: /^Generate 4 images/ }))
+    await user.click(screen.getByRole('button', { name: /^Generate/ }))
 
-    expect(document.querySelectorAll('[data-processing]')).toHaveLength(4)
+    await waitFor(() => expect(processing()).toHaveLength(4))
     expect(fetch).toHaveBeenCalledTimes(1)
     expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toMatchObject({
       prompt: 'An editorial cover image',
@@ -328,8 +320,8 @@ describe('AiImageStudio desktop generation', () => {
 
     resolvePost?.({ ok: false, status: 402, json: async () => ({ error: 'Not enough credits' }) })
 
-    await waitFor(() => expect(document.querySelectorAll('[data-processing]')).toHaveLength(0))
-    expect(screen.getByText('Create your first image')).toBeInTheDocument()
+    await waitFor(() => expect(processing()).toHaveLength(0))
+    expect(screen.getByRole('heading', { name: 'Image Studio' })).toBeInTheDocument()
   })
 
   it('reports a content-policy rejection returned inside a successful batch response', async () => {
@@ -351,14 +343,14 @@ describe('AiImageStudio desktop generation', () => {
     render(<AiImageStudio initialImages={[]} />)
     await selectManualSeedream(user)
     await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), 'A restricted prompt')
-    await user.click(screen.getByRole('button', { name: /^Generate 1 image/ }))
+    await user.click(screen.getByRole('button', { name: /^Generate/ }))
 
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
       'This prompt was blocked by the image model’s safety checks.',
       { description: 'Try rephrasing it and remove restricted or sensitive details.' },
     ))
     expect(toast.error).not.toHaveBeenCalledWith(expect.stringContaining('secret-request-id'), expect.anything())
-    expect(document.querySelectorAll('[data-processing]')).toHaveLength(0)
+    await waitFor(() => expect(processing()).toHaveLength(0))
   })
 
   it('reports a Gemini safety refusal with the standard safety guidance', async () => {
@@ -376,7 +368,7 @@ describe('AiImageStudio desktop generation', () => {
     render(<AiImageStudio initialImages={[]} />)
     await selectManualSeedream(user)
     await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), 'A restricted prompt')
-    await user.click(screen.getByRole('button', { name: /^Generate 1 image/ }))
+    await user.click(screen.getByRole('button', { name: /^Generate/ }))
 
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
       'This prompt was blocked by the image model’s safety checks.',
@@ -399,7 +391,7 @@ describe('AiImageStudio desktop generation', () => {
     render(<AiImageStudio initialImages={[]} />)
     await selectManualSeedream(user)
     await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), 'A busy prompt')
-    await user.click(screen.getByRole('button', { name: /^Generate 1 image/ }))
+    await user.click(screen.getByRole('button', { name: /^Generate/ }))
 
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
       'Image service is busy.',
@@ -408,11 +400,16 @@ describe('AiImageStudio desktop generation', () => {
     expect(toast.error).not.toHaveBeenCalledWith(expect.stringContaining('secret-request-id'), expect.anything())
   })
 
-  it('does not render persisted failed creations in image history', () => {
+  it('keeps a persisted failed creation on the stage with a retry that refills the form', async () => {
+    const user = userEvent.setup()
     render(<AiImageStudio initialImages={[failedImage]} />)
 
-    expect(screen.queryByText('A reconstructed newsroom desk')).not.toBeInTheDocument()
-    expect(screen.getByText('Create your first image')).toBeInTheDocument()
+    expect(screen.getByText('Didn’t work')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: `Preview ${failedImage.prompt}` })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: `Try again: ${failedImage.prompt}` }))
+
+    expect(screen.getByRole('textbox', { name: 'Describe your image' })).toHaveValue(failedImage.prompt)
+    expect(screen.getByRole('img', { name: 'Reference 1' })).toHaveAttribute('src', 'https://example.test/reference.png')
   })
 
   it('derives one submitted GPT image after switching from a four-image Manual Seedream batch', async () => {
@@ -427,16 +424,16 @@ describe('AiImageStudio desktop generation', () => {
     await user.click(screen.getByRole('button', { name: '4' }))
     await user.click(screen.getByRole('button', { name: 'Choose image model' }))
     await user.click(screen.getByRole('option', { name: 'GPT Image 2.5' }))
-    await user.click(screen.getByRole('button', { name: /^Generate 1 image/ }))
+    await user.click(screen.getByRole('button', { name: /^Generate/ }))
 
     expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toMatchObject({
       model: 'gpt-image-2.5-flare',
       count: 1,
     })
-    expect(document.querySelectorAll('[data-processing]')).toHaveLength(1)
+    await waitFor(() => expect(processing()).toHaveLength(1))
 
     resolvePost?.({ ok: false, status: 402, json: async () => ({ error: 'Not enough credits' }) })
-    await waitFor(() => expect(document.querySelectorAll('[data-processing]')).toHaveLength(0))
+    await waitFor(() => expect(processing()).toHaveLength(0))
   })
 
   it('submits Nano Banana Flash as one image after model selection', async () => {
@@ -449,7 +446,7 @@ describe('AiImageStudio desktop generation', () => {
     await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), 'A fast product illustration')
     await user.click(screen.getByRole('button', { name: 'Choose image model' }))
     await user.click(screen.getByRole('option', { name: /Nano Banana Flash/ }))
-    await user.click(screen.getByRole('button', { name: /^Generate 1 image/ }))
+    await user.click(screen.getByRole('button', { name: /^Generate/ }))
 
     expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toMatchObject({
       model: 'nano-banana-flash',
@@ -457,7 +454,7 @@ describe('AiImageStudio desktop generation', () => {
     })
 
     resolvePost?.({ ok: false, status: 402, json: async () => ({ error: 'Not enough credits' }) })
-    await waitFor(() => expect(document.querySelectorAll('[data-processing]')).toHaveLength(0))
+    await waitFor(() => expect(processing()).toHaveLength(0))
   })
 })
 
@@ -495,12 +492,12 @@ describe('AiImageStudio tab recovery', () => {
     const fetcher = vi.fn().mockResolvedValue(new Response(JSON.stringify({ images: [fresh] })))
     vi.stubGlobal('fetch', fetcher)
     render(<AiImageStudio initialImages={[stale]} />)
-    expect(document.querySelectorAll('[data-processing]')).toHaveLength(1)
+    await waitFor(() => expect(processing()).toHaveLength(1))
 
     fireEvent(document, new Event('visibilitychange'))
 
-    expect(await screen.findByRole('button', { name: `Open image: ${fresh.prompt}` })).toBeInTheDocument()
-    expect(document.querySelectorAll('[data-processing]')).toHaveLength(0)
+    expect(await screen.findByRole('button', { name: `Preview ${fresh.prompt}` })).toBeInTheDocument()
+    await waitFor(() => expect(processing()).toHaveLength(0))
     expect(fetcher).toHaveBeenCalledTimes(1)
     expect(fetcher).toHaveBeenCalledWith(IMAGE_STUDIO_HISTORY_URL)
   })
@@ -520,9 +517,9 @@ describe('AiImageStudio tab recovery', () => {
     fireEvent(document, new Event('visibilitychange'))
 
     expect(fetcher).toHaveBeenCalledWith(IMAGE_STUDIO_HISTORY_URL)
-    expect(await screen.findByRole('button', { name: `Open image: ${studio.prompt}` })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: `Preview ${studio.prompt}` })).toBeInTheDocument()
     expect(screen.queryByText(power.prompt)).not.toBeInTheDocument()
-    expect(document.querySelectorAll('[data-processing]')).toHaveLength(0)
+    await waitFor(() => expect(processing()).toHaveLength(0))
   })
 
   it('does not refresh hidden tabs and keeps history after a failed refresh, then retries on focus', async () => {
@@ -541,10 +538,10 @@ describe('AiImageStudio tab recovery', () => {
     Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
     await act(async () => { fireEvent(window, new Event('focus')) })
     expect(fetcher).toHaveBeenCalledTimes(1)
-    expect(screen.getByRole('button', { name: `Open image: ${existing.prompt}` })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: `Preview ${existing.prompt}` })).toBeInTheDocument()
     expect(toast.error).not.toHaveBeenCalled()
     fireEvent(window, new Event('focus'))
-    expect(await screen.findByRole('button', { name: `Open image: ${fresh.prompt}` })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: `Preview ${fresh.prompt}` })).toBeInTheDocument()
   })
 
   it('deduplicates overlapping focus and visibility requests and updates an existing image', async () => {
@@ -560,7 +557,8 @@ describe('AiImageStudio tab recovery', () => {
     await act(async () => {
       resolveRefresh(new Response(JSON.stringify({ images: [{ ...existing, image_url: 'https://media.example/refreshed.png' }] })))
     })
-    expect(screen.getByRole('img', { name: existing.prompt })).toHaveAttribute('src', 'https://media.example/refreshed.png')
+    const card = screen.getByRole('button', { name: `Preview ${existing.prompt}` }).closest('article')
+    expect(card?.querySelector('img')).toHaveAttribute('src', 'https://media.example/refreshed.png')
   })
 
   it('preserves an optimistic image and its completion when older refresh responses arrive', async () => {
@@ -579,10 +577,10 @@ describe('AiImageStudio tab recovery', () => {
     await selectManualSeedream(user)
     await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), generated.prompt)
     fireEvent(window, new Event('focus'))
-    await user.click(screen.getByRole('button', { name: /^Generate 1 image/ }))
-    expect(document.querySelectorAll('[data-processing]')).toHaveLength(1)
+    await user.click(screen.getByRole('button', { name: /^Generate/ }))
+    await waitFor(() => expect(processing()).toHaveLength(1))
     await act(async () => { refreshResolvers[0](new Response(JSON.stringify({ images: [] }))) })
-    expect(document.querySelectorAll('[data-processing]')).toHaveLength(1)
+    await waitFor(() => expect(processing()).toHaveLength(1))
     fireEvent(window, new Event('focus'))
     expect(refreshResolvers).toHaveLength(1)
     await act(async () => {
@@ -590,8 +588,8 @@ describe('AiImageStudio tab recovery', () => {
     })
     expect(refreshResolvers).toHaveLength(2)
     await act(async () => { refreshResolvers[1](new Response(JSON.stringify({ images: [generated] }))) })
-    expect(screen.getByRole('button', { name: `Open image: ${generated.prompt}` })).toBeInTheDocument()
-    expect(document.querySelectorAll('[data-processing]')).toHaveLength(0)
+    expect(screen.getByRole('button', { name: `Preview ${generated.prompt}` })).toBeInTheDocument()
+    await waitFor(() => expect(processing()).toHaveLength(0))
   })
 
   it.each(['completed', 'failed'] as const)('defers real processing history during a local %s generation and flushes afterward', async status => {
@@ -609,17 +607,17 @@ describe('AiImageStudio tab recovery', () => {
     render(<AiImageStudio initialImages={[]} />)
     await selectManualSeedream(user)
     await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), generated.prompt)
-    await user.click(screen.getByRole('button', { name: /^Generate 1 image/ }))
+    await user.click(screen.getByRole('button', { name: /^Generate/ }))
     await act(async () => { fireEvent(window, new Event('focus')) })
-    expect(document.querySelectorAll('[data-processing]')).toHaveLength(1)
+    await waitFor(() => expect(processing()).toHaveLength(1))
     expect(historyFetch).not.toHaveBeenCalled()
 
     finished = true
     await act(async () => {
       resolveGeneration(new Response(JSON.stringify({ images: [{ id: generated.id, status, image_url: generated.image_url, error_message: status === 'failed' ? 'Provider timed out' : undefined }] })))
     })
-    expect(document.querySelectorAll('[data-processing]')).toHaveLength(0)
-    expect(screen.queryAllByRole('button', { name: `Open image: ${generated.prompt}` })).toHaveLength(status === 'completed' ? 1 : 0)
+    await waitFor(() => expect(processing()).toHaveLength(0))
+    expect(screen.queryAllByRole('button', { name: `Preview ${generated.prompt}` })).toHaveLength(status === 'completed' ? 1 : 0)
     expect(historyFetch).toHaveBeenCalledTimes(1)
   })
 
@@ -630,7 +628,7 @@ describe('AiImageStudio tab recovery', () => {
     render(<AiImageStudio initialImages={[existing]} />)
     await act(async () => { fireEvent(window, new Event('focus')) })
     expect(fetcher).toHaveBeenCalledTimes(1)
-    expect(screen.getByRole('button', { name: `Open image: ${existing.prompt}` })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: `Preview ${existing.prompt}` })).toBeInTheDocument()
   })
 
   it('keeps the open preview selected and refreshes after it is closed', async () => {
@@ -644,7 +642,7 @@ describe('AiImageStudio tab recovery', () => {
       : Promise.resolve(new Response(JSON.stringify({ edit: null })))))
     render(<AiImageStudio initialImages={[existing]} />)
     fireEvent(window, new Event('focus'))
-    await user.click(screen.getByRole('button', { name: `Open image: ${existing.prompt}` }))
+    await user.click(screen.getByRole('button', { name: `Preview ${existing.prompt}` }))
     await act(async () => { resolveRefresh(new Response(JSON.stringify({ images: [fresh, existing] }))) })
     expect(screen.getByRole('dialog', { name: existing.prompt })).toBeInTheDocument()
     fireEvent(window, new Event('focus'))
@@ -653,7 +651,7 @@ describe('AiImageStudio tab recovery', () => {
     await user.keyboard('{Escape}')
     expect(historyFetch).toHaveBeenCalledTimes(2)
     await act(async () => { resolveRefresh(new Response(JSON.stringify({ images: [fresh, existing] }))) })
-    expect(screen.getByRole('button', { name: `Open image: ${fresh.prompt}` })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: `Preview ${fresh.prompt}` })).toBeInTheDocument()
   })
 
   it('does not refresh when closing a preview without a pending request', async () => {
@@ -664,7 +662,7 @@ describe('AiImageStudio tab recovery', () => {
       ? historyFetch()
       : Promise.resolve(new Response(JSON.stringify({ edit: null })))))
     render(<AiImageStudio initialImages={[image]} />)
-    await user.click(screen.getByRole('button', { name: `Open image: ${image.prompt}` }))
+    await user.click(screen.getByRole('button', { name: `Preview ${image.prompt}` }))
     await user.keyboard('{Escape}')
     expect(historyFetch).not.toHaveBeenCalled()
   })
@@ -677,7 +675,7 @@ describe('AiImageStudio tab recovery', () => {
       ? historyFetch()
       : Promise.resolve(new Response(JSON.stringify({ edit: null })))))
     render(<AiImageStudio initialImages={[image]} />)
-    await user.click(screen.getByRole('button', { name: `Open image: ${image.prompt}` }))
+    await user.click(screen.getByRole('button', { name: `Preview ${image.prompt}` }))
     fireEvent(window, new Event('focus'))
     fireEvent(document, new Event('visibilitychange'))
     expect(historyFetch).not.toHaveBeenCalled()

@@ -6,7 +6,6 @@ import { CreationModeNav } from '@/components/creation/CreationModeNav'
 import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
 import { mergeAiImageMetadata, type AiImageMetadataRow } from '@/lib/ai/ai-image-metadata'
 import { withStudioImagePlayback } from '@/lib/storage/studio-signed-playback'
-import { isCreatorNewDirectionEnabled } from '@/lib/dashboard/creator-new-direction'
 
 export const metadata = {
   title: 'AI Images | A47 Media Workbench',
@@ -54,18 +53,14 @@ export default async function AiImagesPage({ searchParams }: { searchParams?: Pr
   // `flex-1 overflow-auto` div was inert anyway (`<main>` is not a flex container, so
   // `flex-1` did nothing, and an auto-height box never overflows itself). Keeping it
   // would have put a second scroll container between `<main>` and the phone layout.
-  const newDirection = isCreatorNewDirectionEnabled()
   return (
-    <div className={newDirection
-      ? 'theme-creator theme-a47 flex h-full min-h-0 flex-col'
-      : 'lg:flex lg:h-full lg:min-h-0 lg:flex-col'}>
-      {newDirection ? <div className="bg-card lg:hidden"><CreationModeNav /></div> : <CreationModeNav />}
+    <div className="theme-creator flex h-full min-h-0 flex-col">
+      <div className="bg-card lg:hidden"><CreationModeNav /></div>
       {recreationError && <p role="alert" className="p-4 text-sm text-destructive">{recreationError}</p>}
       <AiImageStudio
         galleryPromise={galleryPromise}
         initialRecreation={recreation?.kind === 'image' ? recreation : undefined}
         maxConcurrent={maxConcurrent}
-        newDirection={newDirection}
       />
     </div>
   )

@@ -31,7 +31,9 @@ export async function handleVideoCompletion(
   serviceClient: SupabaseClient,
   row: CompletionRow,
   videoUrl: string,
-  completedVia: 'webhook' | 'poll'
+  completedVia: 'webhook' | 'poll',
+  /** The length the provider reports for the finished video (ENG-1730). */
+  durationSec?: number,
 ): Promise<VideoCompletionResult> {
   // SSRF check — re-validate even though webhook payload was authenticated
   if (!isAllowedVideoUrl(videoUrl)) {
@@ -54,6 +56,7 @@ export async function handleVideoCompletion(
       reupload_status: 'pending',
       completed_at: new Date().toISOString(),
       completed_via: completedVia,
+      ...(durationSec ? { duration_sec: durationSec } : {}),
     })
     .eq('id', row.id)
     .eq('status', 'downloading')

@@ -48,11 +48,11 @@ const PLATFORM_DESCRIPTIONS: Record<string, { description: string; permissions: 
 
 const PLATFORM_COLORS: Record<string, string> = {
   youtube: '#FF0000',
-  tiktok: '#000000',
+  tiktok: 'var(--color-black)',
   facebook: '#1877F2',
   instagram: '#E4405F',
   linkedin: '#0A66C2',
-  x: '#000000',
+  x: 'var(--color-black)',
 }
 
 export function SocialConnectModal({
@@ -138,12 +138,12 @@ export function SocialConnectModal({
   }
 
   const info = PLATFORM_DESCRIPTIONS[platformId]
-  const color = PLATFORM_COLORS[platformId] || '#6366f1'
+  const color = PLATFORM_COLORS[platformId] || 'hsl(var(--primary-dark))'
 
   if (!info) {
     return (
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent kind="form">
+        <DialogContent kind="form" className="theme-creator">
           <DialogHeader>
             <DialogTitle className="font-heading text-xl font-bold flex items-center gap-3">
               {icon} Connect {platform}
@@ -166,7 +166,7 @@ export function SocialConnectModal({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent kind="form">
+      <DialogContent kind="form" className="theme-creator">
         <DialogHeader>
           <DialogTitle className="font-heading text-xl font-bold flex items-center gap-3">
             {icon}
@@ -192,18 +192,18 @@ export function SocialConnectModal({
             screen there is no way back to this dialog to explain why "Select All" will be refused.
           */}
           {singleDestinationNote(platformId) && (
-            <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-xs leading-relaxed text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+            <div className="rounded-lg border border-warning/30 bg-warning/[0.08] p-4 text-xs leading-relaxed text-warning">
               <p className="font-semibold">Choose one destination on the next screen</p>
               <p className="mt-1">{singleDestinationNote(platformId)}</p>
             </div>
           )}
-          <div className="bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 rounded-lg p-4 flex gap-3">
-            <ShieldCheck className="w-5 h-5 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
+          <div className="bg-muted border border-border rounded-lg p-4 flex gap-3">
+            <ShieldCheck className="w-5 h-5 text-primary shrink-0 mt-0.5" />
             <div>
-              <p className="text-xs font-semibold text-blue-900 dark:text-blue-200 font-sans">
+              <p className="text-xs font-semibold text-foreground font-sans">
                 Secure third-party connection
               </p>
-              <p className="text-xs text-blue-700 dark:text-blue-300 font-sans mt-1 leading-relaxed">
+              <p className="text-xs text-muted-foreground font-sans mt-1 leading-relaxed">
                 You&apos;ll be redirected to authorize via our trusted integration
                 partner. Their name will appear on the authorization screen &mdash;
                 this is expected. A47 Media never sees or stores your social media

@@ -12,6 +12,7 @@ export interface LearnedHabitRow {
   created_at: string
   conversation_id: string | null
   in_prompt?: boolean
+  review_status?: 'pending' | 'kept' | 'removed'
 }
 
 const BADGE_BASE = 'rounded-full px-2 py-0.5 font-sans type-micro'
@@ -21,7 +22,7 @@ const BADGE_BASE = 'rounded-full px-2 py-0.5 font-sans type-micro'
  * Text is at least 4.5:1 on the chip in light, and the chip still
  * separates from the card if the desk is in dark mode.
  */
-function sourceBadge(source: string): { label: string; className: string } {
+export function habitSourceBadge(source: string): { label: string; className: string } {
   switch (source) {
     case 'explicit':
       return { label: 'You told it', className: `${BADGE_BASE} bg-primary text-primary-foreground` }
@@ -159,7 +160,7 @@ function HabitGroup({
       <ul className="space-y-2">
         {habits.map((habit) => {
           const open = expanded[habit.id] === true
-          const badge = sourceBadge(habit.source)
+          const badge = habitSourceBadge(habit.source)
           return (
             <li key={habit.id} className="space-y-1.5 rounded-md border border-border p-3">
               <button

@@ -1,6 +1,9 @@
 export const CHAT_PREFERENCE_SOURCES = ['explicit', 'dreamed', 'elicited', 'passive'] as const
 export type ChatPreferenceSource = (typeof CHAT_PREFERENCE_SOURCES)[number]
 
+export const HABIT_REVIEW_STATUSES = ['pending', 'kept', 'removed'] as const
+export type HabitReviewStatus = (typeof HABIT_REVIEW_STATUSES)[number]
+
 export interface ChatPreferenceRow {
   id: string
   client_workspace_id: string
@@ -10,6 +13,9 @@ export interface ChatPreferenceRow {
   source: ChatPreferenceSource
   created_by: string | null
   created_at: string
+  review_status: HabitReviewStatus
+  decided_at: string | null
+  decided_by: string | null
 }
 
 export const CHAT_PREFERENCE_NAP_KINDS = ['explicit', 'passive'] as const

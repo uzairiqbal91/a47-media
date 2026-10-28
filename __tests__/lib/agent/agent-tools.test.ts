@@ -83,6 +83,7 @@ describe('buildAgentSystemPrompt — brand context enrichment (Stage 1)', () => 
         b.select = chain
         b.eq = chain
         b.is = chain
+        b.in = chain
         b.or = chain
         b.order = chain
         b.limit = () =>

@@ -1,5 +1,6 @@
 'use client'
 
+import { Button } from '@/components/ui/button'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Check, ChevronLeft, Pencil } from 'lucide-react'
 import dynamic from 'next/dynamic'
@@ -29,15 +30,15 @@ function PhoneExplainer() {
       <p className="text-sm text-muted-foreground">
         Open this canvas on a laptop or desktop. Everything is saved, so you can pick up where you left off.
       </p>
-      <button
+      <Button
         type="button"
-        className="type-label-md min-h-11 rounded-control border border-input bg-card text-foreground"
+        kind="secondary"
         onClick={() => {
           void navigator.clipboard?.writeText(window.location.href).then(() => setCopied(true))
         }}
       >
         {copied ? 'Link copied' : 'Copy link'}
-      </button>
+      </Button>
       <a href="/dashboard/ai-videos" className="type-label-md w-fit text-primary hover:underline">
         Make a video on this phone →
       </a>

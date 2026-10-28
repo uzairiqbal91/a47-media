@@ -27,41 +27,35 @@ vi.mock('@/lib/supabase/server', () => {
 
 vi.mock('next/headers', () => ({ headers: async () => new Headers() }))
 vi.mock('next/server', async (importOriginal) => ({ ...(await importOriginal<typeof import('next/server')>()), after: vi.fn() }))
-vi.mock('@/components/dashboard/DashboardNav', () => ({
-  DashboardNav: () => <div data-testid="desktop-nav" />,
-}))
-vi.mock('@/components/dashboard/MobileTabBar', () => ({
-  MobileTabBar: ({ isStaff }: { isStaff?: boolean }) => (
-    <div data-testid="mobile-tab-bar" data-staff={String(isStaff)} />
+// ENG-1716: the layout always renders the A47 frame; the frame itself (AppShell, tab bar, banner) is
+// stubbed so this test reads what the layout hands it.
+vi.mock('@/components/dashboard/CreatorNewDirectionFrame', () => ({
+  CreatorNewDirectionFrame: ({ isStaff, children, modal }: { isStaff: boolean; children: React.ReactNode; modal: React.ReactNode }) => (
+    <div data-testid="a47-frame" data-staff={String(isStaff)}>{children}{modal}</div>
   ),
 }))
-vi.mock('@/components/dashboard/DashboardHeader', () => ({ DashboardHeader: () => <header /> }))
-vi.mock('@/components/dashboard/DashboardRouteGuard', () => ({ DashboardRouteGuard: () => null }))
 vi.mock('@/components/credits/CreditBalanceProvider', () => ({
-  CreditBalanceProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  CreditBalanceProvider: ({ children }: { children: React.ReactNode }) => <div data-testid="credit-provider">{children}</div>,
 }))
 vi.mock('@/components/credits/CreditBalanceErrorBoundary', () => ({
   CreditBalanceErrorBoundary: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }))
 vi.mock('sonner', () => ({ Toaster: () => null }))
-vi.mock('@/components/usage/UsageBanner', () => ({ UsageBanner: () => <aside data-testid="usage-banner-slot" /> }))
+vi.mock('@/components/analytics/AnalyticsIdentity', () => ({ AnalyticsIdentity: () => null }))
 
 describe('DashboardLayout', () => {
-  it('mounts the mobile tab bar with the signed-in user staff access', async () => {
+  it('hands the signed-in user staff access to the A47 frame', async () => {
     render(await DashboardLayout({ children: <p>Dashboard content</p>, modal: null }))
 
-    expect(screen.getByTestId('mobile-tab-bar')).toHaveAttribute('data-staff', 'true')
+    expect(screen.getByTestId('a47-frame')).toHaveAttribute('data-staff', 'true')
+    expect(screen.getByText('Dashboard content')).toBeInTheDocument()
   })
 
-  it('ENG-1142 (b): mounts ONE usage banner slot, under the header and inside the usage provider', async () => {
-    render(await DashboardLayout({ children: <p>Dashboard content</p>, modal: null }))
+  it('mounts the frame (and with it the one usage banner slot) inside the usage provider', async () => {
+    render(await DashboardLayout({ children: <p>Dashboard content</p>, modal: <div data-testid="modal-slot" /> }))
 
-    const slots = screen.getAllByTestId('usage-banner-slot')
-    expect(slots).toHaveLength(1)
-    // Header first, then the banner, then the page — and not inside <main> (studio pages no longer
-    // render their own banner).
-    const header = document.querySelector('header')!
-    expect(header.compareDocumentPosition(slots[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(slots[0].closest('main')).toBeNull()
+    const provider = screen.getByTestId('credit-provider')
+    expect(provider).toContainElement(screen.getByTestId('a47-frame'))
+    expect(screen.getByTestId('a47-frame')).toContainElement(screen.getByTestId('modal-slot'))
   })
 })

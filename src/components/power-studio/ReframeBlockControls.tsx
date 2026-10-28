@@ -1,5 +1,6 @@
 'use client'
 
+import { PlainButton } from '@/components/ui/plain-button'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import Link from 'next/link'
 import type { Edge } from '@xyflow/react'
@@ -164,7 +165,7 @@ export function quotedCentsOf(data: Pick<PowerNodeData, 'options'>): number | nu
   return typeof cents === 'number' && cents > 0 ? cents : null
 }
 
-/** The finished clip's link and length (`options.duration`, else the stored whole seconds). */
+/** The finished clip's link and length (a real `options.duration`, else the stored whole seconds; `-1` means "match the clip"). */
 async function finishedClip(generationId: string): Promise<{ url: string | null; durationSec: number | null }> {
   const res = await fetch(`/api/v1/ai-videos/${generationId}`)
   if (!res.ok) return { url: null, durationSec: null }
@@ -172,7 +173,8 @@ async function finishedClip(generationId: string): Promise<{ url: string | null;
     | { video_url?: string | null; duration_sec?: number | null; options?: { duration?: unknown } | null }
     | null
   const url = typeof row?.video_url === 'string' && row.video_url ? row.video_url : null
-  const length = Number(row?.options?.duration ?? row?.duration_sec)
+  const requested = Number(row?.options?.duration)
+  const length = Number.isFinite(requested) && requested > 0 ? requested : Number(row?.duration_sec)
   return { url, durationSec: Number.isFinite(length) && length > 0 ? length : null }
 }
 
@@ -316,10 +318,10 @@ function ShapeIcon({ ratio }: { ratio: string }) {
   const wide = r.w / r.h > 34 / 32
   const w = wide ? 34 : Math.round((32 * r.w) / r.h)
   const h = wide ? Math.round((34 * r.h) / r.w) : 32
-  return <span aria-hidden className="block rounded-[3px] border-[1.5px] border-current" style={{ width: w, height: h }} />
+  return <span aria-hidden className="block rounded-sm border-[1.5px] border-current" style={{ width: w, height: h }} />
 }
 
-const tileClass = 'flex h-[84px] flex-col items-center justify-center gap-1.5 rounded-card border text-[13px] font-medium disabled:cursor-not-allowed disabled:opacity-40'
+const tileClass = 'flex h-[84px] flex-col items-center justify-center gap-1.5 rounded-card border type-label-sm disabled:cursor-not-allowed disabled:opacity-40'
 const tileOn = 'border-primary bg-primary/10 text-primary'
 const tileOff = 'border-input bg-card text-foreground hover:bg-muted'
 const blockRunClass =
@@ -484,7 +486,7 @@ export function ReframeBlockFace({
   return (
     <>
       {data.previewUrl ? well : <ReframePreview aspectRatio={choice.aspectRatio} clipUrl={playable} clipSize={sourceSizeOf(data)} />}
-      <button
+      <PlainButton
         type="button"
         className={blockRunClass}
         disabled={!source}
@@ -506,7 +508,7 @@ export function ReframeBlockFace({
             {estimate ? <span className="opacity-90">~{formatUsageDollars(estimate)}</span> : null}
           </>
         )}
-      </button>
+      </PlainButton>
     </>
   )
 }
@@ -669,7 +671,7 @@ export function ReframeInspectorFields({
             const on = !customOpen && choice.aspectRatio === tile.ratio
             const own = isClipShape(tile.ratio)
             return (
-              <button
+              <PlainButton
                 key={tile.ratio}
                 type="button"
                 aria-pressed={on}
@@ -684,10 +686,10 @@ export function ReframeInspectorFields({
               >
                 <ShapeIcon ratio={tile.ratio} />
                 {tile.name} · {tile.ratio}
-              </button>
+              </PlainButton>
             )
           })}
-          <button
+          <PlainButton
             type="button"
             aria-pressed={customOpen}
             disabled={locked}
@@ -696,7 +698,7 @@ export function ReframeInspectorFields({
           >
             <span aria-hidden className="text-lg leading-none">+</span>
             Custom
-          </button>
+          </PlainButton>
         </div>
         {customOpen ? (
           <div className="grid gap-1">
@@ -737,7 +739,7 @@ export function ReframeInspectorFields({
               const on = choice.resolution === resolution
               const tallOff = resolution === '1080p' && tallOnly720
               return (
-                <button
+                <PlainButton
                   key={resolution}
                   type="button"
                   aria-pressed={on}
@@ -750,7 +752,7 @@ export function ReframeInspectorFields({
                   onClick={() => setOptions({ [RESOLUTION_OPTION]: resolution })}
                 >
                   {resolution}
-                </button>
+                </PlainButton>
               )
             })}
           </div>
@@ -799,7 +801,7 @@ export function ReframeInspectorFields({
         />
       ) : null}
       {quote && quote.mode === 'crop_follow' && choice.position ? (
-        <button
+        <PlainButton
           type="button"
           className="w-fit text-xs font-medium text-primary hover:underline"
           onClick={() => {
@@ -808,7 +810,7 @@ export function ReframeInspectorFields({
           }}
         >
           Follow the subject again
-        </button>
+        </PlainButton>
       ) : null}
       {choice.mode === 'ai_fill' ? (
         <label className="grid gap-1 text-sm">
@@ -830,20 +832,20 @@ export function ReframeInspectorFields({
         {data.status === 'error' && phase.kind === 'idle' ? <p className="text-xs text-destructive">The reframe failed.</p> : null}
         {error && error !== refusal ? <p className="text-xs text-destructive">{error}</p> : null}
         {running ? (
-          <button type="button" disabled aria-label="Reframing" className={runButtonClass}>
+          <PlainButton type="button" disabled aria-label="Reframing" className={runButtonClass}>
             <span className="inline-flex items-center gap-2">
               <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
               {/* The block is marked running at the click; until the server answers it is still preparing. */}
               {phase.kind === 'starting' ? 'Preparing…' : 'Running · 2–5 min'}
             </span>
-          </button>
+          </PlainButton>
         ) : quote && short ? (
           <Link href={USAGE_BILLING_HREF} className={runButtonClass}>
             <span>Add extra usage</span>
             <span className="text-sm opacity-90">{formatUsageDollars(quote.cents)}</span>
           </Link>
         ) : quote ? (
-          <button
+          <PlainButton
             type="button"
             aria-label={quote.cents > 0 ? `Start · ${formatUsageDollars(quote.cents)}` : 'Crop · Free'}
             className={runButtonClass}
@@ -861,9 +863,9 @@ export function ReframeInspectorFields({
             {phase.kind === 'starting' ? null : (
               <span className="text-sm opacity-90">{quote.cents > 0 ? formatUsageDollars(quote.cents) : 'Free'}</span>
             )}
-          </button>
+          </PlainButton>
         ) : (
-          <button
+          <PlainButton
             type="button"
             className={runButtonClass}
             disabled={!source || Boolean(refusal) || phase.kind === 'quoting'}
@@ -876,7 +878,7 @@ export function ReframeInspectorFields({
                 : choice.mode === 'ai_fill' ? (data.status === 'done' ? 'Reframe again' : 'Reframe') : data.status === 'done' ? 'Reframe again' : 'Preview crop'}
             </span>
             {estimate && phase.kind !== 'quoting' ? <span className="text-sm opacity-90">~{formatUsageDollars(estimate)}</span> : null}
-          </button>
+          </PlainButton>
         )}
         {quote && phase.kind === 'quoted' ? (
           <div className="flex items-center justify-between text-xs text-muted-foreground">
@@ -885,9 +887,9 @@ export function ReframeInspectorFields({
                 ? quote.cropRunsLeft != null ? `${quote.cropRunsLeft} free crops left today` : null
                 : quote.usageLeftCents != null ? `${formatUsageDollars(quote.usageLeftCents)} left` : null}
             </span>
-            <button type="button" className="hover:text-foreground" onClick={() => reset()}>
+            <PlainButton type="button" className="hover:text-foreground" onClick={() => reset()}>
               Cancel
-            </button>
+            </PlainButton>
           </div>
         ) : null}
       </div>

@@ -14,7 +14,7 @@ import { pollWanJob } from '@/lib/ai/dashscope-video-provider'
 import { syncGenerationFeedRow } from '@/lib/agent/media-bridge'
 import { hasReuploadWork } from '@/lib/ai/video-generation-idle'
 import { releaseVirtualPortraits } from '@/lib/ai/byteplus-library'
-import { uploadHeldClip } from '@/lib/storage/persist-provider-video'
+import { saveMeasuredDuration, uploadHeldClip } from '@/lib/storage/persist-provider-video'
 
 export const maxDuration = 120
 
@@ -212,6 +212,8 @@ export async function GET(request: NextRequest) {
         })
         .eq('id', row.id)
 
+      await saveMeasuredDuration(serviceClient, row.id, result.durationSec)
+
       // Verify row still exists (user may have deleted during upload)
       const { data: stillExists } = await serviceClient
         .from('ai_video_generations')
@@ -330,6 +332,7 @@ export async function GET(request: NextRequest) {
           })
           .eq('id', row.id)
 
+        await saveMeasuredDuration(serviceClient, row.id, result.durationSec)
         console.log(`[reupload] retry RECOVERED ${row.id}`)
         retryRecovered++
       } catch (err) {

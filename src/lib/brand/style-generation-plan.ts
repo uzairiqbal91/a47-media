@@ -63,17 +63,38 @@ export function styleAxis(letter: StyleLetter): { weight: number; greyReference:
   }
 }
 
+/**
+ * ENG-1760 — where each set takes its colours, type and layout from (Andre, 28 Oct: a full spread).
+ * A is the example in its own colours and a face close to its type; B keeps the example's colours
+ * but the brand's highlight; C is half and half (the example's colour pattern in brand colours, the
+ * brand's type); D and E are the brand's own colours, type and usual layout.
+ */
+export type LetterRecipe = {
+  colours: 'example' | 'mostly_example' | 'half' | 'brand'
+  fonts: 'example' | 'brand'
+  layout: 'example' | 'brand'
+}
+
+export function letterRecipe(letter: StyleLetter): LetterRecipe {
+  return ([
+    { colours: 'example', fonts: 'example', layout: 'example' },
+    { colours: 'mostly_example', fonts: 'example', layout: 'example' },
+    { colours: 'half', fonts: 'brand', layout: 'example' },
+    { colours: 'brand', fonts: 'brand', layout: 'brand' },
+    { colours: 'brand', fonts: 'brand', layout: 'brand' },
+  ] as const)[STYLE_LETTERS.indexOf(letter)]!
+}
+
 export function describeLook(letter: StyleLetter, referenceMood: string, brandLook: string): string {
-  const { weight } = styleAxis(letter)
   const reference = referenceMood.trim() || 'the example'
   const brand = brandLook.trim() || 'the brand'
-  if (weight === 0) {
-    return `The example's look (${reference}), painted in the brand's colours.`
-  }
-  if (weight === 1) {
-    return `The brand's own look (${brand}). Keep only the example's layout: where the headline, the photo, and the end line sit.`
-  }
-  return `Between the example (${reference}) and the brand (${brand}). Layout stays. Colour is the brand's.`
+  return {
+    A: `The example's own look (${reference}), in its own colours.`,
+    B: `Mostly the example's look (${reference}): its page colour, with the brand's words colour and highlight.`,
+    C: `Between the example (${reference}) and the brand (${brand}): the example's layout and colour pattern, in the brand's colours and type.`,
+    D: `Mostly the brand's own look (${brand}) and its usual layout, with a touch of the example's feel (${reference}).`,
+    E: `The brand's own look (${brand}): its colours, its type and its usual layout.`,
+  }[letter]
 }
 
 const TEXT_ROLES = new Set(['headline', 'body', 'footer', 'pill'])
@@ -116,6 +137,20 @@ function asHex(value: string): string {
   return `#${channels.map((channel) => channel.toString(16).padStart(2, '0')).join('')}`
 }
 
+/** Where a box sits on the slide, by its middle: "at the top", "in the middle" or "at the bottom". */
+function whereOnSlide(box: CarouselNormalizedBox): string {
+  const middle = box.y + box.height / 2
+  return middle < 0.34 ? 'at the top' : middle > 0.66 ? 'at the bottom' : 'in the middle'
+}
+
+/** A picture by its size: a byline's round avatar is not the cover photo. */
+function pictureInWords(box: CarouselNormalizedBox): string {
+  const share = box.width * box.height
+  if (share < 0.06) return `a small picture ${whereOnSlide(box)}`
+  if (share >= 0.45) return 'a photo filling most of the slide'
+  return `photo ${whereOnSlide(box)}`
+}
+
 /**
  * What the reading screen lists. Layout we keep, and what is off-brand (the example's words,
  * its logo, colours that are not the brand's).
@@ -131,9 +166,14 @@ export function readingFromReference(input: { slides: ReadingSlide[]; brandColou
   const seenColour = new Set<string>()
   for (const slide of input.slides) {
     const textRoles = slide.parts.filter((part) => TEXT_ROLES.has(part.role)).map((part) => part.role)
-    const hasPhoto = slide.parts.some((part) => part.role === 'media' || part.role === 'figure')
-    const bits = [...new Set(textRoles)]
-    if (hasPhoto) bits.push('photo')
+    const headline = textRoles.includes('headline') ? headlineBoxOf(slide) : null
+    // ENG-1760 — the painter is told where the headline sits and how big the picture is, in words:
+    // "headline, photo" alone let it paint a big photo with the headline on top whatever the example did.
+    const bits = [...new Set(textRoles)].map((role) => (role === 'headline' && headline ? `headline ${whereOnSlide(headline)}` : role))
+    const photo = slide.parts
+      .filter((part) => part.role === 'media' || part.role === 'figure')
+      .sort((a, b) => b.box.width * b.box.height - a.box.width * a.box.height)[0]
+    if (photo) bits.push(pictureInWords(photo.box))
     const label = slide.slideClass === 'cover' ? 'Cover' : slide.slideClass === 'closing' ? 'End' : `Slide ${slide.position}`
     keep.push({
       id: `keep:${slide.position}`,
@@ -254,13 +294,23 @@ const DEFAULT_ZONES: BrandStyleSpec['roles'] = [
   { role: 'end', zones: [{ name: 'headline', box: { x: 0.08, y: 0.58, width: 0.62, height: 0.14 } }] },
 ]
 
+/**
+ * ENG-1760 — a slide's headline box: its biggest part read as a headline, else its biggest block of
+ * text. Never simply the first: a byline can be read first, and even read as a headline (Fish's
+ * example: a small "Name · @handle" line on top, the headline at the bottom, and every set put its
+ * headline where the byline was).
+ */
+export function headlineBoxOf(slide: ReadingSlide | undefined): CarouselNormalizedBox | null {
+  const texts = slide?.parts.filter((part) => TEXT_ROLES.has(part.role)) ?? []
+  const headlines = texts.filter((part) => part.role === 'headline')
+  const biggest = (parts: typeof texts) => [...parts].sort((a, b) => b.box.width * b.box.height - a.box.width * a.box.height)[0]
+  return (biggest(headlines) ?? biggest(texts))?.box ?? null
+}
+
 function zonesFromLayout(layout: ReadingSlide[]): BrandStyleSpec['roles'] {
   const cover = layout.find((slide) => slide.slideClass === 'cover') ?? layout[0]
   const end = layout.find((slide) => slide.slideClass === 'closing') ?? layout[layout.length - 1]
-  const textBox = (slide: ReadingSlide | undefined, fallback: CarouselNormalizedBox) => {
-    const part = slide?.parts.find((candidate) => TEXT_ROLES.has(candidate.role))
-    return fitZone(part?.box ?? fallback)
-  }
+  const textBox = (slide: ReadingSlide | undefined, fallback: CarouselNormalizedBox) => fitZone(headlineBoxOf(slide) ?? fallback)
   return [
     { role: 'cover', zones: [{ name: 'headline', box: textBox(cover, DEFAULT_ZONES[0]!.zones[0]!.box) }] },
     { role: 'middle', type: 'quote', zones: [{ name: 'headline', box: textBox(layout.find((slide) => slide.slideClass === 'content'), DEFAULT_ZONES[1]!.zones[0]!.box) }] },
@@ -294,6 +344,14 @@ export function buildVariationPlan(input: {
   modelReply?: { mood?: string; name?: string; description?: string }
   /** ENG-1550 — a trend-library format: its name, and the brand's whole look on its layout. */
   trend?: { name: string; description: string }
+  /** ENG-1760 — the brand's usual layout (its chosen style), for D and E. Absent: a plain default. */
+  brandLayout?: ReadingSlide[]
+  /** ENG-1760 — the catalog faces closest to the example's type, for A and B. */
+  exampleFonts?: { headingCatalogId?: string | null; bodyCatalogId?: string | null } | null
+  /** ENG-1760 — the example's measured colours: A and B are painted in them. */
+  exampleBackgrounds?: string[]
+  exampleSolid?: boolean[]
+  exampleColours?: { text?: string | null; accent?: string | null } | null
 }): PlannedVariation {
   const lookLetter: StyleLetter = input.trend ? 'E' : input.letter
   const axis = styleAxis(lookLetter)
@@ -305,12 +363,27 @@ export function buildVariationPlan(input: {
     ? `${input.trend.description} In the brand's own look.`.slice(0, 180)
     : acceptLookText(input.modelReply?.description, input.approvedLines, 180)
       ?? describeLook(input.letter, input.referenceMood, input.brand.lookInWords)
+  const recipe = input.trend ? letterRecipe('E') : letterRecipe(input.letter)
+  // A trend's layout is its format's; otherwise the recipe says whose layout the set keeps.
+  const layout = input.trend || recipe.layout === 'example' ? input.layout : (input.brandLayout ?? [])
+  const cover = paintColours({
+    letter: lookLetter,
+    role: 'cover',
+    exampleBackgrounds: input.exampleBackgrounds ?? [],
+    exampleSolid: input.exampleSolid,
+    exampleColours: input.exampleColours,
+    brand: input.brand,
+  })
+  const exampleFonts = recipe.fonts === 'example' ? input.exampleFonts : null
   const spec = brandStyleSpecSchema.parse({
     version: 1,
     safeZoneVersion: 1,
-    roles: input.layout.length > 0 ? zonesFromLayout(input.layout) : DEFAULT_ZONES,
-    palette: input.brand.palette,
-    fonts: { headingCatalogId: input.brand.headingCatalogId, bodyCatalogId: input.brand.bodyCatalogId },
+    roles: layout.length > 0 ? zonesFromLayout(layout) : DEFAULT_ZONES,
+    palette: { background: cover.background, foreground: cover.text, accent: cover.accent },
+    fonts: {
+      headingCatalogId: exampleFonts?.headingCatalogId ?? input.brand.headingCatalogId,
+      bodyCatalogId: exampleFonts?.bodyCatalogId ?? input.brand.bodyCatalogId,
+    },
     mood,
   })
   return { letter: input.letter, name, description, lines, greyReference: axis.greyReference, spec, logoBox: logoBoxFor(input.brand.logoPlacement) }
@@ -335,6 +408,8 @@ export interface PaintColours {
   background: string
   text: string
   accent: string
+  /** ENG-1760 — whose colours these are, for the painter's wording. Absent: the brand's. */
+  from?: 'example' | 'example_page' | 'brand'
 }
 
 function rgbOf(hex: string): [number, number, number] | null {
@@ -386,31 +461,63 @@ export function brandColourFor(exampleHex: string, brand: { colours: string[]; p
   return [...colours].sort((a, b) => saturation(b) - saturation(a))[0]!
 }
 
+/** Whether one colour reads on another (WCAG 3:1, the large-text bar: these are headlines). */
+function readsOn(text: string, background: string): boolean {
+  const lum = (hex: string) => {
+    const rgb = rgbOf(hex)
+    if (!rgb) return 0.5
+    const lin = (v: number) => { const c = v / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4 }
+    return 0.2126 * lin(rgb[0]) + 0.7152 * lin(rgb[1]) + 0.0722 * lin(rgb[2])
+  }
+  const [a, b] = [lum(text), lum(background)].sort((x, y) => y - x)
+  return (a! + 0.05) / (b! + 0.05) >= 3
+}
+
 /**
- * The colours one slide is painted in. A and B wear the example's colour pattern in brand colours
- * (a strong cover stays strong, dark inside pages stay dark). C does that on the cover only. D and
- * E are the brand's own palette. Without a measured example, every set uses the brand palette.
+ * The colours one slide is painted in, by the set's recipe (`letterRecipe`). A wears the example's
+ * own colours (its page, its words' colour, its highlight, or none: a cover in greys stays in one
+ * colour); B the example's page with the brand's words and highlight; C the example's colour
+ * pattern in brand colours on its cover (a strong cover stays strong); D and E the brand's palette.
+ * A page that is a photo has no one colour to wear, and a round planned before ENG-1760 has no
+ * measured colours: A and B then take the pattern in brand colours, as before. Without a measured
+ * example, every set uses the brand palette.
  */
 export function paintColours(input: {
   letter: StyleLetter
   role: 'cover' | 'middle' | 'end'
   exampleBackgrounds: string[]
+  /** ENG-1760 — whether each example page is one flat colour (`measureExamplePage`). */
+  exampleSolid?: boolean[]
+  /** ENG-1760 — the example's words and highlight colours, measured on its cover. */
+  exampleColours?: { text?: string | null; accent?: string | null } | null
   brand: { colours: string[]; palette: { background: string; foreground: string; accent: string } }
 }): PaintColours {
   const own = { background: input.brand.palette.background, text: input.brand.palette.foreground, accent: input.brand.palette.accent }
   const backgrounds = input.exampleBackgrounds
-  if (backgrounds.length === 0) return own
-  const index = STYLE_LETTERS.indexOf(input.letter)
-  if (index >= 3 || (index === 2 && input.role !== 'cover')) return own
-  const example = input.role === 'cover' ? backgrounds[0]! : input.role === 'end' ? backgrounds[backgrounds.length - 1]! : (backgrounds[1] ?? backgrounds[0]!)
+  const recipe = letterRecipe(input.letter).colours
+  if (backgrounds.length === 0 || recipe === 'brand') return own
+  const at = input.role === 'cover' ? 0 : input.role === 'end' ? backgrounds.length - 1 : (backgrounds[1] ? 1 : 0)
+  const example = backgrounds[at]!
+  const ink = (background: string) => (lightness(background) < 0.55 ? '#ffffff' : '#111111')
+  const flatPage = input.exampleSolid?.[at] !== false
+  if ((recipe === 'example' || recipe === 'mostly_example') && input.exampleColours && flatPage) {
+    const measured = input.exampleColours.text
+    const exampleText = measured && rgbOf(measured) && readsOn(measured, example) ? measured : ink(example)
+    if (recipe === 'example') {
+      const accent = input.exampleColours.accent
+      return { background: example, text: exampleText, accent: accent && rgbOf(accent) && accent !== example ? accent : exampleText, from: 'example' }
+    }
+    const text = readsOn(own.text, example) ? own.text : exampleText
+    const accent = own.accent !== example && own.accent !== text ? own.accent : text
+    return { background: example, text, accent, from: 'example_page' }
+  }
+  if (recipe === 'half' && input.role !== 'cover') return own
   const background = brandColourFor(example, input.brand)
   const colours = [...new Set([...input.brand.colours, ...Object.values(own)].filter((hex) => rgbOf(hex)))]
   const byLight = [...colours].sort((a, b) => lightness(a) - lightness(b))
   const candidate = lightness(background) < 0.55 ? byLight[byLight.length - 1]! : byLight[0]!
   // An all-dark or all-light kit has no colour that reads on this background: fall back to white or ink.
-  const text = Math.abs(lightness(candidate) - lightness(background)) >= 0.4
-    ? candidate
-    : lightness(background) < 0.55 ? '#ffffff' : '#111111'
+  const text = Math.abs(lightness(candidate) - lightness(background)) >= 0.4 ? candidate : ink(background)
   const accent = [own.accent, ...colours].find((hex) => hex !== background && hex !== text) ?? own.accent
   return { background, text, accent }
 }
@@ -448,14 +555,18 @@ export function slidePaintPrompt(input: {
   const look = describeLook(input.letter, input.referenceMood, input.brandLook)
   const notes = input.layoutNotes.filter(Boolean).slice(0, 8).join(' ')
   const colours = input.colours ?? { background: input.palette.background, text: input.palette.foreground, accent: input.palette.accent }
+  // ENG-1760 — whose colours the painter is given (A: the example's; B: its page with the brand's words).
+  const from = input.colours?.from ?? 'brand'
+  const whose = from === 'example' ? "These are the example's own colours" : from === 'example_page' ? "The page is the example's colour; the words and highlight are the brand's" : "These are the brand's colours"
+  const exampleColours = from !== 'brand'
   return [
     `Paint one Instagram carousel slide, ${size.width} by ${size.height} pixels, ${size.aspectRatio}. Fill the whole canvas. Do not add a border that would be cropped off.`,
     look,
-    `Colours: background ${colours.background}, text ${colours.text}, highlight ${colours.accent}. These are the brand's colours; use no others outside a picture.`,
+    `Colours: background ${colours.background}, text ${colours.text}, highlight ${colours.accent}. ${whose}; use no others outside a picture.`,
     input.fonts?.heading ? `Type: headlines in the style of ${input.fonts.heading}${input.fonts.body ? `, other words in the style of ${input.fonts.body}` : ''}.` : '',
     input.greyReference
       ? 'The reference image is greyscale. Its words are replaced by plain bars that show where text sits. Use it for layout only, not for its colours or content. Do not draw bars: put the slide\'s own words where the bars are.'
-      : "In the reference, plain bars show where its words sit and its pictures are blurred. Use it for layout and proportions only. Do not copy its colours, and do not draw bars: put the slide's own words where the bars are. Where its pictures are blurred, place the story's photo there, sharp and in focus. Never blur a photo.",
+      : `In the reference, plain bars show where its words sit and its pictures are blurred. Use it for layout and proportions${exampleColours ? ' and its feel' : ' only. Do not copy its colours'}, and do not draw bars: put the slide's own words where the bars are. Where its pictures are blurred, place the story's photo there, sharp and in focus. Never blur a photo.`,
     input.sameSeries
       ? "Match the cover you are shown. This slide is the same series: same type, same margins, same colour blocks. Keep the story's photo sharp — never copy a blur."
       : 'This is the cover.',

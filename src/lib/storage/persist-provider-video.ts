@@ -81,6 +81,28 @@ export async function adoptStoredCopy(
   return adopted ? data.video_url : null
 }
 
+/**
+ * Fill a video's length from its stored file (ENG-1730). A length already saved, such as the one
+ * BytePlus reports at completion, is kept. Best-effort: a miss leaves the length empty.
+ */
+export async function saveMeasuredDuration(
+  serviceClient: SupabaseClient,
+  rowId: string,
+  durationSec: number | null | undefined,
+): Promise<void> {
+  if (!durationSec) return
+  try {
+    const { error } = await serviceClient
+      .from('ai_video_generations')
+      .update({ duration_sec: durationSec })
+      .eq('id', rowId)
+      .is('duration_sec', null)
+    if (error) console.warn('[persist-video] length not saved', rowId, error.message)
+  } catch (error) {
+    console.warn('[persist-video] length not saved', rowId, error instanceof Error ? error.message : error)
+  }
+}
+
 export type HeldClipUpload =
   | { kind: 'adopted'; videoUrl: string }
   | { kind: 'uploaded'; result: DownloadAndUploadResult }
@@ -238,6 +260,7 @@ export async function persistProviderVideo(
       }
       return { ok: false, reason: 'lost claim' }
     }
+    await saveMeasuredDuration(serviceClient, rowId, result.durationSec)
 
     await finishSave(serviceClient, row)
 

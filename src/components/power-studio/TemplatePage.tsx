@@ -2,6 +2,7 @@
 
 /** Power recipes retain their graph-owned prompt, inputs, and settings. */
 
+import { PlainButton } from '@/components/ui/plain-button'
 import { useState } from 'react'
 import { ArrowLeft, Sparkles } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -126,17 +127,18 @@ export function TemplateTitleBand({
         style={{ backgroundImage: `url("${backdropSrc}")` }}
       />
       <div className="grid items-end gap-x-4 gap-y-4 px-5 py-6 sm:grid-cols-[40px_minmax(0,1fr)_auto] sm:py-7 sm:pl-6 sm:pr-8">
-        <button
+        <Button
           type="button"
+          kind="icon-ghost-stage"
           onClick={onBack}
           aria-label="Back to Power Studio"
-          className="a47-press-icon -mt-1.5 grid size-10 place-items-center self-start rounded-control text-stage-foreground hover-fine:bg-stage-control focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stage-accent"
+          className="-mt-1.5 self-start"
         >
           <ArrowLeft strokeWidth={1.75} className="size-5" aria-hidden="true" />
-        </button>
+        </Button>
         <div className="flex min-w-0 flex-col gap-2.5">
           <p className="type-label-sm text-stage-accent">
-            <button type="button" onClick={onBack} className="text-stage-accent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stage-accent">Power Studio</button>
+            <PlainButton type="button" onClick={onBack} className="text-stage-accent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stage-accent">Power Studio</PlainButton>
             <span aria-hidden="true"> &nbsp;/&nbsp; </span>Templates
           </p>
           <h1 className="type-display-lg text-stage-foreground max-sm:!text-[40px] max-sm:!leading-[44px]">{title}</h1>

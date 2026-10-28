@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { resolveChatPreferenceActor } from '@/lib/chat-preferences/actor'
 import { removeChatPreference, restoreChatPreference } from '@/lib/chat-preferences/store'
+import { reviewStatusAfterUndo } from '@/lib/chat-preferences/review'
+import type { HabitReviewStatus } from '@/lib/chat-preferences/types'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 
 type Params = { params: Promise<{ workspaceId: string; id: string }> }
@@ -34,6 +36,7 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
   const result = await removeChatPreference(actor.session.client, {
     workspaceId: actor.session.workspaceId,
     preferenceId,
+    actorUserId: actor.session.actorUserId,
   })
   if (!result.ok) {
     return NextResponse.json({ error: result.error }, { status: 400 })
@@ -56,9 +59,18 @@ export async function PATCH(_req: NextRequest, { params }: Params) {
   const actor = await authorizedWriter(workspaceId)
   if (!actor.ok) return actor.response
 
+  let previous: HabitReviewStatus | null = null
+  try {
+    const body = await _req.json()
+    if (body && typeof body === 'object' && body.review_status === 'pending') previous = 'pending'
+    else if (body && typeof body === 'object' && body.review_status === 'kept') previous = 'kept'
+  } catch {
+    previous = null
+  }
   const result = await restoreChatPreference(actor.session.client, {
     workspaceId: actor.session.workspaceId,
     preferenceId,
+    reviewStatus: reviewStatusAfterUndo(previous),
   })
   if (!result.ok) {
     return NextResponse.json({ error: result.error }, { status: 400 })

@@ -65,8 +65,15 @@ export const ALLOWLIST_PATHS = [
   'styles/tokens.css', // generated from tokens/a47.tokens.json (ENG-1459)
 ]
 
-/** Social brand colours are fixed by the platforms, not by us. */
-export const ALLOWLIST_HEX = new Set(['#FF0000', '#1877F2', '#E4405F', '#21759B'])
+/**
+ * Brand colours fixed by the platforms, not by us: YouTube, Facebook, Instagram, WordPress, LinkedIn,
+ * and the four colours of Google's "G" on the sign-in buttons (ENG-1716).
+ */
+export const ALLOWLIST_HEX = new Set([
+  '#FF0000', '#1877F2', '#E4405F', '#21759B',
+  '#0A66C2',
+  '#4285F4', '#34A853', '#FBBC05', '#EA4335',
+])
 
 const EXTENSIONS = ['.ts', '.tsx', '.css']
 const THEME_CLASS = /\btheme-(?:creator|a47|product|site)\b/

@@ -40,7 +40,8 @@ export function styleSetGeneratorHref(workspaceId: string, roundId?: string | nu
 
 export type StyleRoundStage = 'reading' | 'awaiting_approval' | 'painting' | 'done'
 export type StyleVariationStatus = 'queued' | 'painting' | 'ready' | 'failed'
-export type StyleRoundMode = 'make_it_mine' | 'use_as_is'
+/** ENG-1550 — `trends` starts from formats in the trend library: no example, no reading step. */
+export type StyleRoundMode = 'make_it_mine' | 'use_as_is' | 'trends'
 export type StyleReferenceOrigin = 'upload' | 'instagram_post' | 'reference_set'
 
 export interface StyleRoundReadingItem {
@@ -51,9 +52,18 @@ export interface StyleRoundReadingItem {
   checked: boolean
 }
 
+/** ENG-1562 — a part of a painted slide a note can point at, in 0–1 of the slide. Not sent by the engine yet (asked on ENG-1545, 28 Oct). */
+export interface StyleSlidePart {
+  label: string
+  zone: StyleNoteZone
+  box: { x: number; y: number; width: number; height: number }
+}
+
 export interface StyleRoundSlide {
   role: 'cover' | 'middle' | 'end'
   label: string
+  /** ENG-1562 — the slide's parts. Without them a note is dropped anywhere and its part is picked. */
+  parts?: StyleSlidePart[]
   /** Null until that slide is painted, so a column fills in slide by slide. */
   url: string | null
   /** The engine's checks; `unplanned` lists words on the slide that nobody planned. */
@@ -81,6 +91,46 @@ export function slideReadabilityWarning(slide: Pick<StyleRoundSlide, 'checks'>):
   return words.length > 0 ? `Hard to read on the new colours: ${words.join(', ')}` : null
 }
 
+// ─── Refine: a new version from notes pinned to the slides (ENG-1545 engine, ENG-1562 screens) ───
+
+/** The parts of a slide a note can point at, as the engine takes them. */
+export const STYLE_NOTE_ZONES = ['logo', 'headline', 'body', 'photo', 'background', 'other'] as const
+export type StyleNoteZone = (typeof STYLE_NOTE_ZONES)[number]
+export const STYLE_NOTE_ZONE_LABEL: Record<StyleNoteZone, string> = {
+  logo: 'Logo', headline: 'Headline', body: 'Body', photo: 'Photo', background: 'Background', other: 'Other',
+}
+/** Copied from `style-generation-contract.ts` (Andre, 27 Oct): V2–V4 from notes, 1–10 notes of up to 300 characters. */
+export const STYLE_REFINES_PER_SET = 3
+export const STYLE_NOTES_PER_VERSION = 10
+export const STYLE_NOTE_MAX_CHARS = 300
+
+export interface StyleRefineNote {
+  /** 1-based, a slide of the version the notes are on. */
+  slide: number
+  zone: StyleNoteZone
+  /** Where the pin was dropped, 0–1 of the slide's width and height. */
+  point?: { x: number; y: number }
+  text: string
+}
+
+export interface StyleRoundVersion {
+  version: number
+  status: StyleVariationStatus
+  isLatest: boolean
+  /** The version shown and saved by Pick. */
+  isCurrent: boolean
+  /** The notes this version was made from. Empty for version 1 and for a plain retry. */
+  notes: StyleRefineNote[]
+  /** The version those notes were pinned on: Compare's "Before", and where "Try again" starts. Null for version 1 and a plain retry. */
+  fromVersion?: number | null
+  whatChanged: string | null
+  /** Changes no note asked for, from the after-paint check. */
+  unaskedChanges: string[]
+  hardToRead: string[]
+  error: string | null
+  createdAt: string | null
+}
+
 export interface StyleRoundVariation {
   letter: StyleVariationLetter
   version: number
@@ -94,6 +144,31 @@ export interface StyleRoundVariation {
   adoptedReferenceSetId: string | null
   /** Why a failed set did not paint, when the engine knows. */
   error?: string | null
+  /** ENG-1545 — the version Select Style saves. `version` equals it unless another version was opened. */
+  currentVersion?: number
+  /** ENG-1545 — the hold for one more version from notes; it settles at the real cost. */
+  refineQuote?: { usageCents: number }
+  versions?: StyleRoundVersion[]
+}
+
+/** "up to 45¢" under a dollar, as Fish's refine design reads; "up to $1.20" above. */
+export function refineHoldLabel(cents: number): string {
+  return cents < 100 ? `up to ${Math.max(0, Math.round(cents))}¢` : `up to ${formatUsageDollars(cents)}`
+}
+
+/** Versions made from notes that did not fail: the engine stops at `STYLE_REFINES_PER_SET`. */
+export function refinesMade(versions: readonly StyleRoundVersion[]): number {
+  return versions.filter((version) => version.notes.length > 0 && version.status !== 'failed').length
+}
+
+/** The engine numbers a new version after the newest one, failed ones included. */
+export function nextVersionNumber(versions: readonly StyleRoundVersion[]): number {
+  return versions.reduce((max, version) => Math.max(max, version.version), 1) + 1
+}
+
+/** A version from notes still painting for this set, if any. */
+export function paintingVersion(versions: readonly StyleRoundVersion[]): StyleRoundVersion | null {
+  return versions.find((version) => version.status === 'queued' || version.status === 'painting') ?? null
 }
 
 export interface StyleRound {
@@ -120,6 +195,8 @@ export interface StyleRound {
 
 export interface ActiveRoundSummary {
   id: string
+  /** ENG-1565 — left out by older servers. */
+  mode?: StyleRoundMode
   stage: StyleRoundStage
   readyCount: number
   total: number
@@ -129,7 +206,46 @@ export interface ActiveRoundSummary {
 export interface StartRoundInput {
   kind: StyleGenerationKind
   mode: StyleRoundMode
-  source: { referenceSetId?: string; files?: File[]; instagramPostUrl?: string }
+  source: { referenceSetId?: string; files?: File[]; instagramPostUrl?: string; trendFormatIds?: string[] }
+  /** ENG-1766 — no "What we read" stop: the Start click is the go-ahead and the sets paint straight away. */
+  paintAfterReading?: boolean
+}
+
+// ─── The trend library (ENG-1550 engine, ENG-1565 screens) ───
+
+/** A format as `GET …/brand-kit/style-trends` sends it: a layout only, painted in the brand's look. */
+export interface TrendFormatView {
+  id: string
+  name: string
+  description: string
+  kind: 'image_carousel' | 'reel'
+  suggestedTags: string[]
+  slides: Array<{ role: 'cover' | 'middle' | 'end'; label: string }>
+  /** One small SVG wireframe per slide, as data URLs. */
+  wireframeUrls: string[]
+}
+
+export interface TrendLibrary {
+  formats: TrendFormatView[]
+  /** Five formats for this brand, with the reason for each. */
+  suggested: { formatIds: string[]; why: Record<string, string> }
+}
+
+/** Most formats one round paints: one per set. */
+export const TREND_PICKS_PER_ROUND = 5
+
+/**
+ * The picks filled up to five the way the engine fills them (`roundTrendFormats`): the suggestions
+ * first, then the library's own order. Carousel formats only.
+ */
+export function fillTrendPicks(picked: readonly string[], library: TrendLibrary): string[] {
+  const carousel = new Set(library.formats.filter((format) => format.kind === 'image_carousel').map((format) => format.id))
+  const out = picked.filter((id) => carousel.has(id))
+  for (const id of [...library.suggested.formatIds, ...library.formats.map((format) => format.id)]) {
+    if (out.length >= TREND_PICKS_PER_ROUND) break
+    if (carousel.has(id) && !out.includes(id)) out.push(id)
+  }
+  return out
 }
 
 export interface StyleSetProvider {
@@ -137,11 +253,22 @@ export interface StyleSetProvider {
   readRound(roundId: string): Promise<StyleRound>
   approveReading(roundId: string, picks: { keep: string[]; leaveOut: string[] }): Promise<StyleRound>
   retryVariation(roundId: string, letter: StyleVariationLetter): Promise<StyleRound>
-  /** ENG-1560: `tags` are saved on the new set after it is adopted; `tagsSaved` is false when that write failed. */
-  adoptVariation(roundId: string, letter: StyleVariationLetter, input: { name: string; useNow: boolean; tags?: string[] }): Promise<{ referenceSetId: string; tagsSaved?: boolean }>
+  /**
+   * ENG-1560: `tags` are saved on the new set after it is adopted; `tagsSaved` is false when that write failed.
+   * ENG-1564: `videoCover` turns on the set's matching video cover (ENG-1549).
+   */
+  adoptVariation(roundId: string, letter: StyleVariationLetter, input: { name: string; useNow: boolean; tags?: string[]; videoCover?: boolean }): Promise<{ referenceSetId: string; tagsSaved?: boolean }>
   activeRound(): Promise<ActiveRoundSummary | null>
   /** Stops a round still on the reading step. Nothing has been charged by then. */
   cancelRound(roundId: string): Promise<void>
+  /** ENG-1550 — the trend library and five formats suggested for this brand. */
+  listTrends(): Promise<TrendLibrary>
+  /** ENG-1545 — a new version of a painted set from notes. Answers with the round read back. */
+  refineVariation(roundId: string, letter: StyleVariationLetter, input: { fromVersion: number; notes: StyleRefineNote[] }): Promise<StyleRound>
+  /** ENG-1545 — makes an earlier painted version the one in use again. Free. */
+  restoreVariation(roundId: string, letter: StyleVariationLetter, version: number): Promise<StyleRound>
+  /** ENG-1545 — one set as another of its versions shows it (its slides, progress and checks). */
+  readVariationVersion(roundId: string, letter: StyleVariationLetter, version: number): Promise<StyleRoundVariation>
 }
 
 /** A refused start that names the round already running, so the screen can open it. */
@@ -161,9 +288,9 @@ export function styleRoundUsageLabel(cents: number = styleRoundHoldCents()): str
   return `${formatUsageDollars(cents)} of usage`
 }
 
-export function styleRoundsLeftLabel(left: number): string {
+export function styleRoundsLeftLabel(left: number, perWeek: number = STYLE_ROUNDS_PER_BRAND_PER_WEEK): string {
   if (left <= 0) return 'No rounds left this week'
-  return `${left} of ${STYLE_ROUNDS_PER_BRAND_PER_WEEK} rounds left this week`
+  return `${left} of ${perWeek} rounds left this week`
 }
 
 export function styleRoundEtaLabel(secondsLeft: number): string {

@@ -1662,6 +1662,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
               provider_video_url: result.videoUrl,
               storage_path: result.storagePath,
               storage_provider: result.storageProvider,
+              ...(result.durationSec ? { duration_sec: result.durationSec } : {}),
               reupload_status: 'completed',
               credit_cost: perVideoCost,
               completed_at: new Date().toISOString(),

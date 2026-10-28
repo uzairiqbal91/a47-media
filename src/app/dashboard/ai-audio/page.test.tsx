@@ -296,10 +296,11 @@ describe('AI Voice server page clone loading', () => {
     const gallery = await loadedGallery()
     expect(screen.getByTestId('voice-studio')).toBeInTheDocument()
     expect(screen.getByTestId('voice-studio').parentElement).toHaveClass(
-      'lg:flex',
-      'lg:h-full',
-      'lg:min-h-0',
-      'lg:flex-col',
+      'theme-creator',
+      'flex',
+      'h-full',
+      'min-h-0',
+      'flex-col',
     )
 
     expect(studioProps?.stockVoices).toEqual(expect.any(Array))

@@ -2,15 +2,13 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { getUser, maybeSingle, newDirection } = vi.hoisted(() => ({ getUser: vi.fn(), maybeSingle: vi.fn(), newDirection: vi.fn() }))
+const { getUser, maybeSingle } = vi.hoisted(() => ({ getUser: vi.fn(), maybeSingle: vi.fn() }))
 vi.mock('@/lib/supabase/server', () => ({ createClient: async () => ({
   auth: { getUser },
   from: () => ({ select: () => ({ eq: () => ({ maybeSingle }) }) }),
 }) }))
-vi.mock('@/lib/dashboard/creator-new-direction', () => ({ isCreatorNewDirectionEnabled: newDirection }))
 vi.mock('@/lib/ai/audio-scene-feature', () => ({ getAudioSceneFeature: () => ({ soundScene: false, timing: false }) }))
 vi.mock('@/lib/dashboard/showcase-intake-store', () => ({ loadPublishedShowcaseCards: async () => [] }))
-vi.mock('@/components/dashboard/DashboardCreatorHome', () => ({ DashboardCreatorHome: () => <h1>Legacy Home</h1> }))
 vi.mock('@/components/dashboard/CreatorNewDirectionHome', () => ({ CreatorNewDirectionHome: () => <h1>Creator Home</h1> }))
 vi.mock('next/navigation', () => ({
   redirect: (url: string) => { throw new Error(`redirect:${url}`) },
@@ -27,14 +25,12 @@ beforeEach(() => {
 })
 
 describe('dashboard guide account state', () => {
-  it.each([false, true])('opens unseen accounts in either home design (%s)', async (enabled) => {
-    newDirection.mockReturnValue(enabled)
+  it('opens unseen accounts', async () => {
     render(await DashboardPage())
     expect(screen.getByRole('dialog', { name: 'How it works' })).toBeInTheDocument()
   })
 
-  it.each([false, true])('stays closed after a saved account dismissal (%s)', async (enabled) => {
-    newDirection.mockReturnValue(enabled)
+  it('stays closed after a saved account dismissal', async () => {
     maybeSingle.mockResolvedValue({ data: { dashboard_how_it_works_dismissed_at: '2026-10-26T00:00:00Z' }, error: null })
     render(await DashboardPage())
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
