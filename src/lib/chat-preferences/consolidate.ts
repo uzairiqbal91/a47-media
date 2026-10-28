@@ -4,8 +4,21 @@ import { generateEmbeddings } from '@/lib/ai/embeddings'
 import { preferenceSchemaGap } from './store'
 import type { ChatPreferenceSource } from './types'
 
+/**
+ * Shared limits for the nightly tidy-up and the one-time cleanup script.
+ * Explicit habits are not counted against `targetLines`.
+ */
+export const DESK_HABIT_CONSOLIDATION = {
+  /** Same ceiling as `PROMPT_LIMIT` in store.ts. */
+  targetLines: 8,
+  /** Soft-delete updates per request. */
+  removeBatchSize: 100,
+  /** Desks the cleanup script finishes before it starts the next batch. */
+  deskBatchSize: 10,
+} as const
+
 /** Same ceiling as `PROMPT_LIMIT` in store.ts. Explicit habits are not counted out. */
-export const DESK_HABIT_CAP = 8
+export const DESK_HABIT_CAP = DESK_HABIT_CONSOLIDATION.targetLines
 
 /** Cosine bar copied from research-cache reuse. High on purpose. */
 export const SEMANTIC_MIN_SIMILARITY = 0.95
@@ -20,7 +33,6 @@ export const SEMANTIC_MIN_SIZE_RATIO = 0.8
 export const SEMANTIC_COMPARE_CAP = 32
 
 const EXAMPLE_CAP = 20
-const REMOVE_CHUNK = 100
 const PAGE = 1000
 
 const STOP_WORDS = new Set([
@@ -592,8 +604,9 @@ async function applyConsolidation(
   }
 
   const removedAt = new Date().toISOString()
-  for (let index = 0; index < removeIds.length; index += REMOVE_CHUNK) {
-    const chunk = removeIds.slice(index, index + REMOVE_CHUNK)
+  const removeBatchSize = DESK_HABIT_CONSOLIDATION.removeBatchSize
+  for (let index = 0; index < removeIds.length; index += removeBatchSize) {
+    const chunk = removeIds.slice(index, index + removeBatchSize)
     const write = await client
       .from('workspace_chat_preferences')
       .update({ removed_at: removedAt })
