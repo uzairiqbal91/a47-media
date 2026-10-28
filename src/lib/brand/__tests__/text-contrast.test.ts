@@ -8,7 +8,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const { callOpenRouterVisionWithFinishReason } = vi.hoisted(() => ({ callOpenRouterVisionWithFinishReason: vi.fn() }))
 vi.mock('@/lib/ai/openrouter', async (orig) => ({ ...(await orig<typeof import('@/lib/ai/openrouter')>()), callOpenRouterVisionWithFinishReason }))
 
-import { contrastRatio, linesStillHardToRead, measureTextContrast } from '../text-contrast'
+import { contrastRatio, LARGE_LETTER_SIZE, letterSize, linesStillHardToRead, measureTextContrast } from '../text-contrast'
 
 const NAVY = '#05255a'
 const LIGHT_BLUE = '#5b94ca' // the production v4 line, about 4.6:1 on navy
@@ -96,5 +96,52 @@ describe('linesStillHardToRead', () => {
   it('asks nothing when no line was flagged', async () => {
     expect(await linesStillHardToRead(await slide(NAVY, LIGHT_BLUE, LIGHT_BLUE), [])).toEqual([])
     expect(callOpenRouterVisionWithFinishReason).not.toHaveBeenCalled()
+  })
+})
+
+describe('the large-text bar (ENG-1763)', () => {
+  const boxesSay = (boxes: unknown) => callOpenRouterVisionWithFinishReason.mockResolvedValue({ content: JSON.stringify({ boxes }), finishReason: 'stop' })
+  beforeEach(() => {
+    callOpenRouterVisionWithFinishReason.mockReset()
+  })
+
+  it('sizes the letters from the box and the number of characters, however many lines', () => {
+    // 22 characters of 36 px text: about 388 x 35 px on a 1080 x 1440 slide.
+    expect(letterSize({ x: 0, y: 0, width: 388 / 1080, height: 35 / 1440 }, 'The deal closes in May', 1440 / 1080) * 1080).toBeLessThan(48)
+    // The same 51 characters of 64 px type on one line or two give the same size.
+    const one = letterSize({ x: 0, y: 0, width: 0.9, height: 0.05 }, 'x'.repeat(51), 1)
+    const two = letterSize({ x: 0, y: 0, width: 0.45, height: 0.1 }, 'x'.repeat(51), 1)
+    expect(one).toBeCloseTo(two, 6)
+    expect(letterSize({ x: 0, y: 0, width: 794 / 1080, height: 136 / 1440 }, 'MALAYSIA TABLED ITS 2026 BUDGET ON 10 OCTOBER 2025,', 1440 / 1080)).toBeGreaterThanOrEqual(LARGE_LETTER_SIZE)
+  })
+
+  it('clears big white letters on A47 Coral (4.1:1) and keeps small ones in the same colours', async () => {
+    // A 1080 x 1440 slide: a coral page, a big white headline line (60 px tall) and a small line (24 px).
+    const bars = (y: number, h: number, w: number, n: number) => Array.from({ length: n }, (_, i) => `<rect x="${60 + i * (w + w / 3)}" y="${y}" width="${w}" height="${h}" fill="#ffffff"/>`).join('')
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1440"><rect width="1080" height="1440" fill="#D35152"/>${bars(200, 70, 40, 16)}${bars(600, 24, 14, 40)}</svg>`
+    const png = await sharp(Buffer.from(svg)).png().toBuffer()
+    const big = [125, 40, 210, 960]
+    const small = [410, 40, 430, 960]
+    boxesSay([{ text: 'BIG CORAL HEADLINE', box_2d: big }, { text: 'a small line of body copy set on the same coral page here', box_2d: small }])
+    expect(await linesStillHardToRead(png, ['BIG CORAL HEADLINE', 'a small line of body copy set on the same coral page here'])).toEqual(['a small line of body copy set on the same coral page here'])
+  })
+
+  it('keeps small letters flagged when the flag names only a few of their words, or was cut at 80 characters', async () => {
+    // A long line of small white type on Coral (4.1:1), 24 px tall, boxed whole.
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1440"><rect width="1080" height="1440" fill="#D35152"/>${Array.from({ length: 40 }, (_, i) => `<rect x="${60 + i * 24}" y="600" width="14" height="24" fill="#ffffff"/>`).join('')}</svg>`
+    const png = await sharp(Buffer.from(svg)).png().toBuffer()
+    const box = [410, 40, 430, 960]
+    // "Source" (6 characters) for a 60-character line: counted alone, its letters would look huge.
+    boxesSay([{ text: 'Source', box_2d: box }])
+    expect(await linesStillHardToRead(png, ['Source'])).toEqual(['Source'])
+    const cut = 'x'.repeat(80)
+    boxesSay([{ text: cut, box_2d: box }])
+    expect(await linesStillHardToRead(png, [cut])).toEqual([cut])
+  })
+
+  it('keeps a big line under 3:1', async () => {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1440"><rect width="1080" height="1440" fill="#37505C"/>${Array.from({ length: 16 }, (_, i) => `<rect x="${60 + i * 53}" y="200" width="40" height="70" fill="#5f7d8a"/>`).join('')}</svg>`
+    boxesSay([{ text: 'BIG TEAL HEADLINE', box_2d: [125, 40, 210, 960] }])
+    expect(await linesStillHardToRead(await sharp(Buffer.from(svg)).png().toBuffer(), ['BIG TEAL HEADLINE'])).toEqual(['BIG TEAL HEADLINE'])
   })
 })

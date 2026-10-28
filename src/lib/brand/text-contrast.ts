@@ -49,6 +49,19 @@ const MIN_TEXT_SHARE = 0.03
  * too small, shows no single ground (words on a photo), or holds only one colour.
  */
 export async function measureTextContrast(png: Buffer, box: TextBox): Promise<number | null> {
+  return (await measureTextLine(png, box))?.contrast ?? null
+}
+
+/** A run of rows with letters in it at least this tall, in pixels, counts as a line of type. */
+const MIN_BAND_ROWS = 3
+
+/**
+ * ENG-1763 — the contrast, and how tall the lines of letters in the box are as a share of the
+ * picture's width: rows of the box that hold something other than the ground, grouped into bands
+ * (one per line of type), and the median band's height. Read from the pixels, so it does not
+ * depend on how many words the flag named.
+ */
+export async function measureTextLine(png: Buffer, box: TextBox): Promise<{ contrast: number; inkHeight: number } | null> {
   const meta = await sharp(png).metadata()
   const W = meta.width ?? 0
   const H = meta.height ?? 0
@@ -93,11 +106,57 @@ export async function measureTextContrast(png: Buffer, box: TextBox): Promise<nu
     fills.push(cluster)
   }
   if (fills.length === 0) return null
-  return Math.min(...fills.map((cluster) => contrastRatio(cluster.colour, ground.colour)))
+  const contrast = Math.min(...fills.map((cluster) => contrastRatio(cluster.colour, ground.colour)))
+  const minInk = Math.max(2, Math.round(width * 0.01))
+  const bands: number[] = []
+  let run = 0
+  let gap = 0
+  for (let y = 0; y < height; y++) {
+    let ink = 0
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * info.channels
+      if (distance([data[i]!, data[i + 1]!, data[i + 2]!], ground.colour) > EDGE_DISTANCE) ink++
+    }
+    if (ink >= minInk) {
+      run += gap + 1
+      gap = 0
+    } else if (run > 0 && gap < 1) {
+      gap++
+    } else {
+      if (run >= MIN_BAND_ROWS) bands.push(run)
+      run = 0
+      gap = 0
+    }
+  }
+  if (run >= MIN_BAND_ROWS) bands.push(run)
+  bands.sort((a, b) => a - b)
+  const inkHeight = bands.length ? bands[Math.floor((bands.length - 1) / 2)]! / W : 0
+  return { contrast, inkHeight }
 }
 
 /** WCAG AA for normal text. A flagged line that measures at least this reads clearly. */
 export const READABLE_CONTRAST = 4.5
+/** ENG-1763 — WCAG AA for large text (18 pt, or 14 pt bold): big headlines read clearly from this. */
+export const LARGE_TEXT_CONTRAST = 3
+/**
+ * Letters at least this tall, as a share of the slide's width, count as large: WCAG's 14 pt bold
+ * (18.66 CSS px) at about 2.6 slide pixels per CSS pixel, a 1080-wide post shown ~410 px wide.
+ */
+export const LARGE_LETTER_SIZE = 48 / 1080
+/** The cap height of those letters (about 0.7 em): the lines of type measured in the pixels must be this tall too. */
+export const LARGE_INK_HEIGHT = 34 / 1080
+/** The readability look cuts what it lists at 80 characters: a cut line may be longer than counted. */
+const CUT_AT = 80
+
+/**
+ * How big the letters of `line` are in `box`, as a share of the slide's width. Whatever the number
+ * of lines n: the box is about (characters / n) × 0.55 em wide and n × 1.2 em tall, so em² is about
+ * width × height / (0.66 × characters). A narrow face reads a little small, which keeps it strict.
+ */
+export function letterSize(box: TextBox, line: string, heightOverWidth: number): number {
+  const characters = Math.max(1, line.replace(/\s+/g, ' ').trim().length)
+  return Math.sqrt((box.width * box.height * heightOverWidth) / (0.66 * characters))
+}
 
 export const LOCATE_LINES_SYSTEM = [
   'You find lines of words on an Instagram carousel slide.',
@@ -118,8 +177,9 @@ function sameWords(text: unknown, line: string): boolean {
  * The flagged lines the pixels do not clear. The readability look (ENG-1732) judges by eye and
  * flagged a readable line on 1 of 12 slides (production, 28 Oct: light blue on navy, 4.6:1 here).
  * Each line is found on the slide and dropped only when its words measure at least 4.5:1 against
- * their ground. A line that cannot be found or measured stays flagged, and so does every line
- * when the finding look fails: this only ever clears a flag.
+ * their ground, or 3:1 when its letters are large (ENG-1763: a big headline over part of a photo
+ * measured 4.3:1 and read clearly). A line that cannot be found or measured stays flagged, and so
+ * does every line when the finding look fails: this only ever clears a flag.
  */
 export async function linesStillHardToRead(
   png: Buffer,
@@ -146,14 +206,23 @@ export async function linesStillHardToRead(
     options.onAnswered?.()
     const reply = parseAIResponse<{ boxes?: unknown }>(completion.content)
     const boxes = Array.isArray(reply?.boxes) ? (reply.boxes as Array<{ text?: unknown; box_2d?: unknown }>) : []
+    const meta = await sharp(png).metadata()
+    const heightOverWidth = meta.width && meta.height ? meta.height / meta.width : 1
     const kept: string[] = []
     for (const line of lines) {
       // By its words only, never by position: a box for another line would measure the wrong words.
       const found = boxes.find((entry) => sameWords(entry?.text, line))
       const raw = found?.box_2d
       const box = Array.isArray(raw) && raw.length === 4 && raw.every((v) => typeof v === 'number') ? geminiBoxToNormalized(raw as number[]) : null
-      const ratio = box ? await measureTextContrast(png, box) : null
-      if (ratio === null || ratio < READABLE_CONTRAST) kept.push(line)
+      const measured = box ? await measureTextLine(png, box) : null
+      // Large only when the words counted AND the letters in the pixels both say so, and the flag
+      // was not cut short: a few words flagged out of a long small line must not look big.
+      const counted = Math.max(line.length, typeof found?.text === 'string' ? found.text.length : 0)
+      const large = box && measured && line.length < CUT_AT
+        && letterSize(box, 'x'.repeat(counted), heightOverWidth) >= LARGE_LETTER_SIZE
+        && measured.inkHeight >= LARGE_INK_HEIGHT
+      const bar = large ? LARGE_TEXT_CONTRAST : READABLE_CONTRAST
+      if (!measured || measured.contrast < bar) kept.push(line)
     }
     return kept
   } catch (error) {
