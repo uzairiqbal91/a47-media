@@ -1084,7 +1084,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
   return (
     <>
       <StudioShell responsive panelLabel="Voice creation controls" stageLabel="Voice creations library" panel={panel} stage={stage} />
-      <MediaDetailDialog appearance="new-direction" open={Boolean(openItem)} item={openItem} items={previewItems} onRecreate={onRecreate ? item => onRecreate(item.id) : undefined} onOpenChange={open => { if (!open) setOpenVoiceoverId(null) }} onOpenItem={item => setOpenVoiceoverId(item.id)} onUpdate={updateVoiceoverMetadata} onDelete={async item => { await handleDeleteGeneration(item.id) }} onCreate={item => { setText(item.prompt ?? ''); setOpenVoiceoverId(null) }} />
+      <MediaDetailDialog open={Boolean(openItem)} item={openItem} items={previewItems} onRecreate={onRecreate ? item => onRecreate(item.id) : undefined} onOpenChange={open => { if (!open) setOpenVoiceoverId(null) }} onOpenItem={item => setOpenVoiceoverId(item.id)} onUpdate={updateVoiceoverMetadata} onDelete={async item => { await handleDeleteGeneration(item.id) }} onCreate={item => { setText(item.prompt ?? ''); setOpenVoiceoverId(null) }} />
     </>
   )
 }

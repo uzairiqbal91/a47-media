@@ -17,6 +17,7 @@ import {
 } from '@/lib/social/fit-caption'
 import { sourceDomainLineFromText } from '@/lib/content/sources'
 import type { SocialPlatform, PostType } from '@/lib/social/posting-registry'
+import { PlainButton } from '@/components/ui/plain-button'
 
 interface UnifiedPostModalProps {
   open: boolean
@@ -308,9 +309,9 @@ export function UnifiedPostModal({
   if (modalState === 'success') {
     return (
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent kind="form">
+        <DialogContent kind="form" className="theme-creator">
           <div className="flex flex-col items-center py-6 gap-4">
-            <CheckCircle className="w-12 h-12 text-emerald-500" />
+            <CheckCircle className="w-12 h-12 text-success" />
             <h3 className="font-heading text-lg font-bold">Posted to {platformName}!</h3>
             {postUrl && (
               <a
@@ -335,7 +336,7 @@ export function UnifiedPostModal({
   if (modalState === 'error') {
     return (
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent kind="form">
+        <DialogContent kind="form" className="theme-creator">
           <div className="flex flex-col items-center py-6 gap-4">
             <AlertCircle className="w-12 h-12 text-destructive" />
             <h3 className="font-heading text-lg font-bold">{bookedOnToday ? 'Booked on Today' : 'Post failed'}</h3>
@@ -364,7 +365,7 @@ export function UnifiedPostModal({
   if (modalState === 'posting') {
     return (
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent kind="form">
+        <DialogContent kind="form" className="theme-creator">
           <div className="flex flex-col items-center py-8 gap-4">
             <Loader2 className="w-10 h-10 animate-spin text-primary" />
             <p className="text-sm font-medium font-sans">
@@ -385,7 +386,7 @@ export function UnifiedPostModal({
   // ─── Idle state (form) ─────────────────────────────────────
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent kind="form">
+      <DialogContent kind="form" className="theme-creator">
         <DialogHeader>
           <DialogTitle className="font-heading text-xl font-bold flex items-center gap-2">
             <span>{PLATFORM_ICONS[platform]}</span>
@@ -436,17 +437,17 @@ export function UnifiedPostModal({
               </p>
               <div className="flex items-center gap-3 shrink-0">
                 {(overBy > 0 || seedWasShortened) && (
-                  <button
+                  <PlainButton
                     type="button"
                     onClick={rewriteToFit}
                     disabled={isRewriting}
                     className="text-xs font-medium text-primary hover:underline disabled:opacity-50"
                   >
                     {isRewriting ? 'Writing…' : `Write a version for ${platformName}`}
-                  </button>
+                  </PlainButton>
                 )}
                 {overBy > 0 && (
-                  <button
+                  <PlainButton
                     type="button"
                     onClick={() => {
                       const { body, held, limit } = heldCredits()
@@ -460,15 +461,15 @@ export function UnifiedPostModal({
                     className="text-xs font-medium text-muted-foreground hover:underline"
                   >
                     Just trim it
-                  </button>
+                  </PlainButton>
                 )}
               </div>
             </div>
             {rewriteNote && (
-              <p className="text-xs text-amber-700">{rewriteNote}</p>
+              <p className="text-xs text-warning">{rewriteNote}</p>
             )}
             {!rewriteNote && seedWasShortened && overBy <= 0 && (
-              <p className="text-xs text-amber-700">
+              <p className="text-xs text-warning">
                 This was cut off to fit {platformName}&apos;s {captionLimit}-character limit, so it
                 stops mid-thought. Use <span className="font-medium">Write a version for {platformName}</span>{' '}
                 for a caption written for {platformName}.

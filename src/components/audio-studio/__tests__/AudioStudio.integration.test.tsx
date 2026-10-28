@@ -105,7 +105,7 @@ describe('Audio Studio user journeys (HTTP boundaries mocked)', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Audio' }))
     await waitFor(() => expect(fetcher).toHaveBeenCalledWith('/api/media-library?type=voice&favorite=false&query=&sort=newest', expect.anything()))
     fireEvent.click(await screen.findByRole('button', { name: `Open voice: ${readyScene.prompt}` }))
-    expect(screen.getByLabelText(`Play ${readyScene.prompt}`)).toHaveAttribute('src', readyScene.outputUrl)
+    expect((await screen.findByRole('dialog', { name: readyScene.prompt })).querySelector('audio')).toHaveAttribute('src', readyScene.outputUrl)
     fireEvent.click(screen.getByRole('button', { name: 'Edit scene' }))
     expect(navigation.push).toHaveBeenCalledWith('/dashboard/ai-audio?mode=sound-scene')
     navigation.mode = 'sound-scene'

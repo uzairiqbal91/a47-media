@@ -189,7 +189,7 @@ export function PublishModal({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent kind="form" className="sm:max-w-2xl">
+      <DialogContent kind="form" className="theme-creator sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle className="font-heading text-xl font-bold">
             Publish

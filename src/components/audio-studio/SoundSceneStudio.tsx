@@ -429,7 +429,7 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
   </Tabs>)
   return <>
     <StudioShell responsive panelLabel="Sound scene creation controls" stageLabel="Sound scene media panel" panel={panel} stage={stage} />
-    <MediaDetailDialog appearance="new-direction" open={Boolean(openItem)} item={openItem} items={previewItems} onRecreate={onRecreate ? item => onRecreate(item.id) : undefined} onOpenChange={open => { if (!open) setOpenSceneId(null) }} onOpenItem={item => setOpenSceneId(item.id)} onUpdate={updateMetadata} onDelete={async item => { await deleteGeneration(item.id) }} onCreate={createFromItem} />
+    <MediaDetailDialog open={Boolean(openItem)} item={openItem} items={previewItems} onRecreate={onRecreate ? item => onRecreate(item.id) : undefined} onOpenChange={open => { if (!open) setOpenSceneId(null) }} onOpenItem={item => setOpenSceneId(item.id)} onUpdate={updateMetadata} onDelete={async item => { await deleteGeneration(item.id) }} onCreate={createFromItem} />
     <AudioTemplatePreview template={selectedInspiration} onClose={() => setSelectedInspiration(null)} onUse={item => useInspiration(soundSceneVariation(item))} />
   </>
 }

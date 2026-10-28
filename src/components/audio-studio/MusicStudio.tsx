@@ -282,7 +282,7 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
   </Tabs>)
   return <>
     <StudioShell responsive panelLabel="Music creation controls" stageLabel="Music creations library" panel={panel} stage={stage} />
-    <MediaDetailDialog appearance="new-direction" open={Boolean(openItem)} item={openItem} items={previewItems}
+    <MediaDetailDialog open={Boolean(openItem)} item={openItem} items={previewItems}
       onRecreate={onRecreate ? item => onRecreate(item.id) : undefined}
       onOpenChange={open => { if (!open) setOpenMusicId(null) }} onOpenItem={item => setOpenMusicId(item.id)}
       onUpdate={updateMetadata} onDelete={async item => { await deleteGeneration(item.id) }}

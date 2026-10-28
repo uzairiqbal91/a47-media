@@ -8,6 +8,7 @@ import type { AudioFileMetadata, HeroImageMetadata } from '@/types/database'
 import { downloadFile } from '@/components/ai-videos/utils'
 import { storedPictureFetchUrl } from '@/lib/storage/mc-image-object'
 import { toast } from 'sonner'
+import { PlainButton } from '@/components/ui/plain-button'
 
 interface FinalContentDisplayProps {
   contentData: any
@@ -130,7 +131,7 @@ export function FinalContentDisplay({
                 {totalSlides} slides
               </span>
             </div>
-            <button
+            <PlainButton
               onClick={handleDownloadZip}
               disabled={isDownloadingZip}
               className="px-3 py-1.5 bg-primary text-white rounded-lg text-sm font-semibold hover:bg-primary/90 transition-colors flex items-center gap-2 disabled:opacity-50"
@@ -146,7 +147,7 @@ export function FinalContentDisplay({
                 </svg>
               )}
               {isDownloadingZip ? 'Creating ZIP...' : 'Download All (ZIP)'}
-            </button>
+            </PlainButton>
           </div>
         </div>
 
@@ -169,22 +170,22 @@ export function FinalContentDisplay({
             {/* Navigation arrows */}
             {totalSlides > 1 && (
               <>
-                <button
+                <PlainButton
                   onClick={() => setCurrentSlide(prev => (prev > 0 ? prev - 1 : totalSlides - 1))}
                   className="absolute left-2 top-1/2 -translate-y-1/2 w-10 h-10 bg-black/50 hover:bg-black/70 text-white rounded-full flex items-center justify-center transition-colors"
                 >
                   <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
                   </svg>
-                </button>
-                <button
+                </PlainButton>
+                <PlainButton
                   onClick={() => setCurrentSlide(prev => (prev < totalSlides - 1 ? prev + 1 : 0))}
                   className="absolute right-2 top-1/2 -translate-y-1/2 w-10 h-10 bg-black/50 hover:bg-black/70 text-white rounded-full flex items-center justify-center transition-colors"
                 >
                   <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
                   </svg>
-                </button>
+                </PlainButton>
               </>
             )}
           </div>
@@ -201,22 +202,22 @@ export function FinalContentDisplay({
             <div className="mt-3 flex gap-2 overflow-x-auto pb-2 max-w-full justify-center">
               {(validImageUrls || []).map((item, i) => (
                 <div key={i} className="relative flex-shrink-0">
-                  <button
+                  <PlainButton
                     onClick={() => setCurrentSlide(i)}
                     className={`w-14 h-14 rounded-lg overflow-hidden border-2 transition-all ${
                       i === currentSlide
                         ? 'border-primary shadow-md scale-105'
-                        : 'border border-muted hover:border-foreground/20'
+                        : 'border-muted hover:border-foreground/20'
                     }`}
                   >
                     {item ? (
                       <img src={item} alt={`Slide ${i + 1}`} className="w-full h-full object-cover" />
                     ) : (
-                      <div className="w-full h-full bg-muted/50 flex items-center justify-center text-muted-foreground text-[10px]">
+                      <div className="w-full h-full bg-muted/50 flex items-center justify-center text-muted-foreground type-micro">
                         No image
                       </div>
                     )}
-                  </button>
+                  </PlainButton>
                 </div>
               ))}
             </div>
@@ -229,14 +230,14 @@ export function FinalContentDisplay({
             className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4"
             onClick={() => setModalOpen(false)}
           >
-            <button
+            <PlainButton
               onClick={() => setModalOpen(false)}
               className="absolute top-4 right-4 text-white/80 hover:text-white z-10"
             >
               <svg className="w-8 h-8" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
               </svg>
-            </button>
+            </PlainButton>
             <div onClick={(e) => e.stopPropagation()} className="flex flex-col items-center gap-4 max-w-[90vw]">
               <div className="relative">
                 <img
@@ -247,22 +248,22 @@ export function FinalContentDisplay({
                 {/* Modal navigation */}
                 {totalSlides > 1 && (
                   <>
-                    <button
+                    <PlainButton
                       onClick={() => setModalImageIndex(prev => (prev > 0 ? prev - 1 : totalSlides - 1))}
                       className="absolute left-2 top-1/2 -translate-y-1/2 w-10 h-10 bg-black/50 hover:bg-black/70 text-white rounded-full flex items-center justify-center transition-colors"
                     >
                       <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
                       </svg>
-                    </button>
-                    <button
+                    </PlainButton>
+                    <PlainButton
                       onClick={() => setModalImageIndex(prev => (prev < totalSlides - 1 ? prev + 1 : 0))}
                       className="absolute right-2 top-1/2 -translate-y-1/2 w-10 h-10 bg-black/50 hover:bg-black/70 text-white rounded-full flex items-center justify-center transition-colors"
                     >
                       <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
                       </svg>
-                    </button>
+                    </PlainButton>
                   </>
                 )}
               </div>
@@ -270,7 +271,7 @@ export function FinalContentDisplay({
                 <span className="text-white text-sm font-semibold">
                   {modalImageIndex + 1} / {totalSlides}
                 </span>
-                <button
+                <PlainButton
                   onClick={() => handleDownloadSingle(
                     validImageUrls?.[modalImageIndex] || '',
                     `slide-${modalImageIndex + 1}.png`
@@ -281,7 +282,7 @@ export function FinalContentDisplay({
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
                   </svg>
                   Download Slide
-                </button>
+                </PlainButton>
               </div>
             </div>
           </div>
@@ -324,7 +325,7 @@ export function FinalContentDisplay({
         style={{ aspectRatio: '4/3' }}
       />
       <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-3">
-        <button
+        <PlainButton
           onClick={() => {
             if (!heroImage.image_url) return
             void downloadFile(heroImage.image_url, 'hero-image.png')
@@ -335,8 +336,8 @@ export function FinalContentDisplay({
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
           </svg>
           Download
-        </button>
-        <button
+        </PlainButton>
+        <PlainButton
           onClick={() => window.open(heroImage.image_url, '_blank')}
           className="px-4 py-2 bg-white/90 text-foreground rounded-lg text-sm font-semibold hover:bg-white transition-colors flex items-center gap-2"
         >
@@ -344,7 +345,7 @@ export function FinalContentDisplay({
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
           </svg>
           Full Size
-        </button>
+        </PlainButton>
       </div>
     </div>
   ) : null
@@ -485,7 +486,7 @@ export function FinalContentDisplay({
           {contentData.segments.map((segment: any, idx: number) => (
             <div key={idx} className="p-4 bg-card rounded-lg border border">
               <div className="flex items-center gap-2 mb-2">
-                <span className="px-2 py-1 bg-green-100 text-green-700 rounded text-xs font-semibold">
+                <span className="px-2 py-1 bg-success/[0.08] text-success rounded text-xs font-semibold">
                   Segment {idx + 1}
                 </span>
                 {segment.duration && (

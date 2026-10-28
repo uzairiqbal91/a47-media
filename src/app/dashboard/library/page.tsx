@@ -15,11 +15,10 @@ export default async function LibraryPage() {
   }))
   if (!page.ok) {
     if (page.status === 401) redirect('/auth/login')
-    return <MediaLibrary newDirection />
+    return <MediaLibrary />
   }
   return (
     <MediaLibrary
-      newDirection
       initialItems={page.items}
       initialNextCursor={page.nextCursor}
     />

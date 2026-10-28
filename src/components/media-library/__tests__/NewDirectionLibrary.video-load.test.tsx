@@ -2,7 +2,7 @@ import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { MediaLibraryItem } from '@/lib/media-library/types'
-import type { LibraryFilters } from '../LibraryToolbar'
+import type { LibraryFilters } from '../NewDirectionLibrary'
 import { NewDirectionLibraryView } from '../NewDirectionLibrary'
 
 type Observer = {

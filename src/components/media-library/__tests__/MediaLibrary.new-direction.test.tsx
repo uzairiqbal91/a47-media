@@ -25,11 +25,11 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 describe('MediaLibrary · Creator New Direction', () => {
-  it.each([true, false])('uses stored thumbnails only on cards, recovers to the original, and opens the original (newDirection=%s)', async (newDirection) => {
+  it('uses stored thumbnails only on cards, recovers to the original, and opens the original', async () => {
     const preview = 'https://media.example/thumb.webp'
-    render(<MediaLibrary newDirection={newDirection} initialItems={[{ ...IMAGE, posterUrl: preview }]} />)
+    render(<MediaLibrary initialItems={[{ ...IMAGE, posterUrl: preview }]} />)
     const card = screen.getByRole('button', { name: `Open image: ${IMAGE.title}` })
-    const image = (newDirection ? card.closest('article') : card)?.querySelector('img')!
+    const image = card.closest('article')?.querySelector('img')!
     expect(image).toHaveAttribute('src', preview)
     fireEvent.error(image)
     expect(image).toHaveAttribute('src', IMAGE.mediaUrl)
@@ -41,7 +41,7 @@ describe('MediaLibrary · Creator New Direction', () => {
   it('keeps the same requests behind the new filter chips', async () => {
     const user = userEvent.setup()
     fetchMock().mockImplementation(async () => response({ items: [IMAGE, VOICE], nextCursor: null }))
-    render(<MediaLibrary newDirection />)
+    render(<MediaLibrary />)
 
     expect(screen.getByRole('heading', { level: 1, name: 'Library' })).toBeInTheDocument()
     await screen.findByRole('button', { name: `Open image: ${IMAGE.title}` })
@@ -58,7 +58,7 @@ describe('MediaLibrary · Creator New Direction', () => {
     fetchMock().mockImplementation(async (url: string) => url.startsWith('/api/media-library?')
       ? response({ items: [IMAGE, VOICE], nextCursor: null })
       : response({ metadata: { isFavorite: true } }))
-    render(<MediaLibrary newDirection />)
+    render(<MediaLibrary />)
     await screen.findByRole('list', { name: 'Library grid' })
 
     await user.click(screen.getByRole('radio', { name: 'List view' }))

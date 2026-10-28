@@ -12,6 +12,7 @@ import { downloadFile } from '@/components/ai-videos/utils'
 import { useSignedLinkRefresh } from '@/hooks/use-signed-link-refresh'
 import { keepSignedLinks } from '@/lib/storage/keep-signed-links'
 import { durableDisplayLinks } from '@/lib/storage/durable-display-links'
+import { PlainButton } from '@/components/ui/plain-button'
 
 interface FinalContentVersionedDisplayProps {
   versions: ContentOutput[]
@@ -140,7 +141,7 @@ export function FinalContentVersionedDisplay({
           {sortedVersions.map(version => {
             const isSelected = version.version_number === selectedVersion.version_number
             return (
-              <button
+              <PlainButton
                 key={version.id}
                 type="button"
                 onClick={() => setSelectedVersionNumber(version.version_number)}
@@ -155,18 +156,18 @@ export function FinalContentVersionedDisplay({
                     V{version.version_number}
                   </p>
                   {version.is_current && (
-                    <span className="rounded-full bg-primary px-2 py-0.5 text-[10px] font-semibold text-white">
+                    <span className="rounded-full bg-primary px-2 py-0.5 type-micro text-white">
                       Current
                     </span>
                   )}
                 </div>
-                <p className="text-[11px] text-muted-foreground leading-tight mb-1">
+                <p className="type-micro text-muted-foreground mb-1">
                   {new Date(version.created_at).toLocaleString('en-US')}
                 </p>
-                <p className="text-[11px] text-muted-foreground leading-tight line-clamp-2">
+                <p className="type-micro text-muted-foreground line-clamp-2">
                   {getVoiceSummary(version, clonedVoiceNameMap) || 'No voice metadata'}
                 </p>
-              </button>
+              </PlainButton>
             )
           })}
         </div>
@@ -188,7 +189,7 @@ export function FinalContentVersionedDisplay({
             )}
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            <button
+            <PlainButton
               type="button"
               onClick={() => setPublishOpen(true)}
               disabled={!formatCategory}
@@ -197,16 +198,16 @@ export function FinalContentVersionedDisplay({
             >
               <Send className="w-3.5 h-3.5" />
               Publish
-            </button>
+            </PlainButton>
             {!selectedVersion.is_current && (
-              <button
+              <PlainButton
                 type="button"
                 onClick={handleMakeCurrent}
                 disabled={isUpdatingCurrent}
                 className="px-3 py-1.5 rounded-lg text-xs border bg-primary text-white border-primary hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {isUpdatingCurrent ? 'Updating...' : 'Make Current'}
-              </button>
+              </PlainButton>
             )}
             {/* ENG-588 — a copy carries the stored picture links, never a signed one. */}
             <CopyButton text={durableDisplayLinks(getContentText(selectedVersion))} />
@@ -247,7 +248,7 @@ export function FinalContentVersionedDisplay({
               />
             </div>
             <div className="flex justify-center gap-3">
-              <button
+              <PlainButton
                 type="button"
                 onClick={() => {
                   if (selectedVersion.video_url) {
@@ -260,7 +261,7 @@ export function FinalContentVersionedDisplay({
                 className="inline-flex items-center gap-2 px-4 py-2 bg-primary text-white rounded-lg text-sm font-semibold hover:bg-primary/90 transition-colors"
               >
                 Download
-              </button>
+              </PlainButton>
               <a
                 href={selectedVersion.video_url}
                 target="_blank"

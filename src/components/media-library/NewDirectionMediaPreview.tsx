@@ -3,7 +3,7 @@
 /**
  * A47 New Direction · Library / audio previews on the batch 1 PreviewDialog (Figma 08 image, AU11 audio).
  * Goes to: src/components/media-library/NewDirectionMediaPreview.tsx
- * Wired by: MediaDetailDialog with appearance="new-direction" (Library, and the Audio studio's rows).
+ * Wired by: MediaDetailDialog (Library, and the Audio studio's rows).
  *   Video keeps VideoPreviewDialog (its redesign is the Video PR).
  *
  * Same behaviour as today's LibraryImagePreview / LegacyMediaDetailDialog: rename (1–120 characters,
@@ -105,7 +105,7 @@ function usePreviewMetadata(item: MediaLibraryItem, onUpdate: NewDirectionPrevie
         }}
         className="type-body-md h-10 w-full rounded-control bg-stage-foreground/[0.06] px-3 text-stage-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stage-accent"
       />
-      {titleError && <p className="type-body-sm mt-2 text-[#F97066]">{titleError}</p>}
+      {titleError && <p className="type-body-sm mt-2 text-stage-destructive">{titleError}</p>}
     </div>
   ) : undefined
 
