@@ -69,6 +69,8 @@ describe('pickRoundFonts', () => {
     expect(pick('Open Sans body, Oswald headlines')).toEqual(['Oswald', 'Open Sans'])
     expect(pick('Bold sans-serif headlines with serif body copy')).toEqual(['Montserrat', 'Source Serif 4'])
     expect(pick('geometric sans-serif and refined editorial serif')[0]).toBe('Montserrat')
+    // Plural too (staging's Preview Smoke Test, 28 Oct): "sans-serifs" is sans, not a serif.
+    expect(pick('A versatile mix of clean modern sans-serifs, traditional literary serifs, and casual scripts')[0]).toBe('Montserrat')
     // Not condensed: "narrow tracking" is spacing, and "no condensed fonts" says the opposite.
     expect(pick('Narrow tracking, light weights')[0]).toBe('Bebas Neue')
     expect(pick('No condensed fonts, a modern sans')[0]).toBe('Montserrat')

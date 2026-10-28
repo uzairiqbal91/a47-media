@@ -47,7 +47,7 @@ const NEGATION = /\b(no|not|avoid|without|never)\b[^,;.]{0,20}$/
 /** The kind of type a phrase names first, ignoring a negated one ("no condensed fonts"). */
 function kindOf(phrase: string): Kind | null {
   // "sans-serif" says sans: only a serif that is not part of it counts.
-  const text = phrase.replace(/sans[\s-]?serif/g, 'sans')
+  const text = phrase.replace(/sans[\s-]?serifs?/g, 'sans')
   let best: { kind: Kind; at: number } | null = null
   for (const [kind, pattern] of KIND_WORDS) {
     for (const match of text.matchAll(pattern)) {
