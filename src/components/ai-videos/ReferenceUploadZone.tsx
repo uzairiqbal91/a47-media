@@ -12,6 +12,7 @@ import {
   type ClientVideoReference, type VideoReferenceMetadata,
 } from './VideoReferenceUploader'
 import { PlainButton } from '@/components/ui/plain-button'
+import { validateImageDimensions } from './video-form/image-constants'
 
 export type Seedance2Mode = 'none' | 'first_last_frame' | 'reference'
 
@@ -43,6 +44,25 @@ interface ReferenceUploadZoneProps {
   videoLimits?: 'seedance' | 'duration'
   /** The selected model's clip length and count limits (ENG-1193). Defaults to Seedance 2.0's. */
   referenceLimits?: SeedanceReferenceLimits
+  /**
+   * Wan needs a start frame before a last frame, crops a last frame of another shape to the start
+   * frame's, and keeps the pixel limits of its other picture uploads (ENG-1743).
+   */
+  frameRules?: 'seedance' | 'wan'
+}
+
+type FrameSize = { width: number; height: number }
+
+async function wanImageError(file: File): Promise<string | undefined> {
+  const checked = await validateImageDimensions(file)
+  return checked.valid ? undefined : checked.error ?? 'Invalid image dimensions'
+}
+
+/** Shapes count as different when their width-to-height ratios are more than 2% apart. */
+function shapesDiffer(first: FrameSize | undefined, last: FrameSize | undefined): boolean {
+  if (!first || !last) return false
+  const firstRatio = first.width / first.height
+  return Math.abs(firstRatio - last.width / last.height) > firstRatio * 0.02
 }
 
 const IMAGES_ONLY = REFERENCE_IMAGE_TYPES.join(',')
@@ -75,7 +95,7 @@ const FRAME_TABS = [
 
 const ALL_MODES: readonly Seedance2Mode[] = ['none', 'first_last_frame', 'reference']
 
-export function ReferenceUploadZone({ references, onChange, mode: requestedMode, onModeChange, disabled, tabs = false, allowedModes = ALL_MODES, videoLimits = 'seedance', referenceLimits = SEEDANCE_20_LIMITS }: ReferenceUploadZoneProps) {
+export function ReferenceUploadZone({ references, onChange, mode: requestedMode, onModeChange, disabled, tabs = false, allowedModes = ALL_MODES, videoLimits = 'seedance', referenceLimits = SEEDANCE_20_LIMITS, frameRules = 'seedance' }: ReferenceUploadZoneProps) {
   const mode = allowedModes.includes(requestedMode) ? requestedMode : allowedModes[0] ?? 'none'
   const modeOptions = MODE_OPTIONS.filter(option => allowedModes.includes(option.value))
   const validateVideo = (metadata: VideoReferenceMetadata) =>
@@ -87,6 +107,7 @@ export function ReferenceUploadZone({ references, onChange, mode: requestedMode,
   const frameUploadBusy = useRef(false)
   const mounted = useRef(true)
   const [isUploading, setIsUploading] = useState(false)
+  const [frameSizes, setFrameSizes] = useState<Record<string, FrameSize>>({})
   const [modeOpen, setModeOpen] = useState(false)
   const modeRef = useRef<HTMLDivElement>(null)
   const referenceIds = useRef(new WeakMap<UploadedReference, string>())
@@ -100,6 +121,13 @@ export function ReferenceUploadZone({ references, onChange, mode: requestedMode,
   })
   const firstFrame = references.find(ref => ref.role === 'first_frame')
   const lastFrame = references.find(ref => ref.role === 'last_frame')
+  const wanFrames = frameRules === 'wan'
+  const lastFrameLocked = wanFrames && !firstFrame
+  const lastFrameCropped = wanFrames && shapesDiffer(
+    firstFrame && frameSizes[firstFrame.url],
+    lastFrame && frameSizes[lastFrame.url],
+  )
+  const audioAllowed = referenceLimits.maxAudio > 0
 
   useEffect(() => {
     mounted.current = true
@@ -128,8 +156,18 @@ export function ReferenceUploadZone({ references, onChange, mode: requestedMode,
     frameUploadBusy.current = true
     setIsUploading(true)
     try {
+      let size: FrameSize | undefined
+      if (wanFrames) {
+        const checked = await validateImageDimensions(file)
+        if (!checked.valid) {
+          if (mounted.current) toast.error(checked.error ?? 'Invalid image dimensions')
+          return
+        }
+        if (checked.width && checked.height) size = { width: checked.width, height: checked.height }
+      }
       const uploaded = await uploadVideoReferenceFile(file, 'image', () => mounted.current)
       if (mounted.current) {
+        if (size) setFrameSizes(current => ({ ...current, [uploaded.url]: size }))
         if (tabs && mode !== 'first_last_frame') onModeChange('first_last_frame')
         onChange([...references.filter(ref => ref.role !== slot), { type: 'image', url: uploaded.url, role: slot, fileName: file.name }])
       }
@@ -186,7 +224,7 @@ export function ReferenceUploadZone({ references, onChange, mode: requestedMode,
                 inputRef={firstFrameRef}
                 disabled={disabled || isUploading}
                 onPick={file => { void handleFrameUpload('first_frame', file) }}
-                onClear={() => onChange(references.filter(ref => ref.role !== 'first_frame'))}
+                onClear={() => onChange(references.filter(ref => ref.role !== 'first_frame' && !(wanFrames && ref.role === 'last_frame')))}
               />
               <FrameCard
                 title="Last frame"
@@ -196,13 +234,15 @@ export function ReferenceUploadZone({ references, onChange, mode: requestedMode,
                 fileName={lastFrame?.fileName}
                 url={lastFrame?.url}
                 inputRef={lastFrameRef}
-                disabled={disabled || isUploading}
+                disabled={disabled || isUploading || lastFrameLocked}
+                hint={lastFrameLocked ? 'Add a start frame first' : undefined}
                 onPick={file => { void handleFrameUpload('last_frame', file) }}
                 onClear={() => onChange(references.filter(ref => ref.role !== 'last_frame'))}
               />
             </div>
             <p className="type-micro text-muted-foreground">
-              Optional. Leave both empty and the video is made from the prompt. A last frame can stand on its own.
+              Optional. Leave both empty and the video is made from the prompt. {wanFrames ? 'A last frame needs a start frame.' : 'A last frame can stand on its own.'}
+              {lastFrameCropped && <span className="block pt-1">The video follows your start frame&apos;s shape. The last frame will be cropped to fit.</span>}
             </p>
           </>
         ) : (
@@ -215,14 +255,19 @@ export function ReferenceUploadZone({ references, onChange, mode: requestedMode,
               })))}
               requireVisualCompanionForAudio
               validateVideoMetadata={validateVideo}
+              validateImageFile={wanFrames ? wanImageError : undefined}
               limits={referenceLimits}
-              formatHint={`Pictures, video, or audio. Up to ${referenceLimits.maxImages} pictures, ${referenceLimits.maxVideos} videos, and ${referenceLimits.maxAudio} audio.`}
+              formatHint={audioAllowed
+                ? `Pictures, video, or audio. Up to ${referenceLimits.maxImages} pictures, ${referenceLimits.maxVideos} videos, and ${referenceLimits.maxAudio} audio.`
+                : `Pictures or video. Up to ${referenceLimits.maxTotal} files, including ${referenceLimits.maxVideos} video of ${referenceLimits.minVideoSec}–${referenceLimits.maxVideoSec} seconds.`}
               presentation="grid"
               disabled={disabled}
             />
             {references.length > 0 && (
               <p className="type-micro text-muted-foreground">
-                Use @Image 1, @Video 1, or @Audio 1 in the prompt to point at a file.
+                {audioAllowed
+                  ? 'Use @Image 1, @Video 1, or @Audio 1 in the prompt to point at a file.'
+                  : 'Use @Image 1 or @Video 1 in the prompt to point at a file.'}
               </p>
             )}
           </>
@@ -374,7 +419,7 @@ export function ReferenceUploadZone({ references, onChange, mode: requestedMode,
 }
 
 function FrameCard({
-  title, alt, inputLabel, removeLabel, fileName, url, inputRef, disabled, onPick, onClear,
+  title, alt, inputLabel, removeLabel, fileName, url, inputRef, disabled, hint = 'Optional', onPick, onClear,
 }: {
   title: string
   alt: string
@@ -384,6 +429,7 @@ function FrameCard({
   url?: string
   inputRef: RefObject<HTMLInputElement | null>
   disabled: boolean
+  hint?: string
   onPick: (file: File) => void
   onClear: () => void
 }) {
@@ -427,7 +473,7 @@ function FrameCard({
         <>
           <ImagePlus className="h-4 w-4 text-muted-foreground" />
           <span className="text-xs font-medium text-foreground">{title}</span>
-          <span className="type-micro text-muted-foreground">Optional</span>
+          <span className="type-micro text-muted-foreground">{hint}</span>
         </>
       )}
     </div>

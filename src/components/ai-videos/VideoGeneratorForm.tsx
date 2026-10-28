@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import { cn } from '@/lib/utils'
-import { AI_VIDEO_MODELS, DEFAULT_VIDEO_MODEL_ID, getDefaultOptions, calculateVideoCreditCost, getModelDurationBounds, getVideoModelSelection, isHiddenVideoModel, isSeedance2, klingMotionCapSeconds, seedanceReferenceLimits, seedanceReferenceVideoHoldSeconds, seedance25MeasuredClipHold, WAN3_REFERENCE_VIDEO_HOLD_SECONDS, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB, HIDDEN_VIDEO_MODEL_UNAVAILABLE, type ModelId, lockedRatioForReferences, lastFrameWithoutFirst, SEEDANCE_LAST_FRAME_NEEDS_FIRST_MESSAGE } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, DEFAULT_VIDEO_MODEL_ID, getDefaultOptions, calculateVideoCreditCost, getModelDurationBounds, getVideoModelSelection, isHiddenVideoModel, isSeedance2, klingMotionCapSeconds, seedanceReferenceLimits, seedanceReferenceVideoHoldSeconds, seedance25MeasuredClipHold, WAN3_REFERENCE_LIMITS, WAN3_REFERENCE_VIDEO_HOLD_SECONDS, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB, HIDDEN_VIDEO_MODEL_UNAVAILABLE, type ModelId, lockedRatioForReferences, lastFrameWithoutFirst, SEEDANCE_LAST_FRAME_NEEDS_FIRST_MESSAGE } from '@/lib/ai/ai-video-models'
 import { ModelTabSelector } from './ModelTabSelector'
 import { ReferenceUploadZone, type UploadedReference, type Seedance2Mode } from './ReferenceUploadZone'
 import { completeReferenceImageUpload, uploadVideoReferenceFile } from './VideoReferenceUploader'
@@ -37,7 +37,6 @@ import {
 import { ToggleSwitch } from './video-form/ToggleSwitch'
 import { NewDirectionCameraControl, type CameraMode } from './video-form/NewDirectionCameraControl'
 import { NewDirectionPictureSlot } from './video-form/NewDirectionPictureSlot'
-import { NewDirectionVideoSlot } from './video-form/NewDirectionVideoSlot'
 import { GenerateButton } from '@/components/creation/generate-button'
 import { UsageCostHint } from '@/components/usage/UsageCostHint'
 import { SliderRow } from '@/components/creation/slider-row'
@@ -241,14 +240,10 @@ function hasWanI2vVisualAnchor(media: WanI2vMedia[]): boolean {
 // store those as two model ids; the slot switches them. Reference, edit, and
 // Motion stay on their own controls.
 const PICTURE_I2V_MODEL: Partial<Record<ModelId, ModelId>> = {
-  'wan3.0-t2v': 'wan3.0-i2v',
-  'wan3.0-i2v': 'wan3.0-i2v',
   'happyhorse-1.1-t2v': 'happyhorse-1.1-i2v',
   'happyhorse-1.1-i2v': 'happyhorse-1.1-i2v',
 }
 const PICTURE_T2V_MODEL: Partial<Record<ModelId, ModelId>> = {
-  'wan3.0-t2v': 'wan3.0-t2v',
-  'wan3.0-i2v': 'wan3.0-t2v',
   'happyhorse-1.1-t2v': 'happyhorse-1.1-t2v',
   'happyhorse-1.1-i2v': 'happyhorse-1.1-t2v',
 }
@@ -312,6 +307,10 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
   // Seedance 2.0 multimodal references
   const [s2Mode, setS2Mode] = useState<Seedance2Mode>('none')
   const [s2References, setS2References] = useState<UploadedReference[]>([])
+  // ENG-1743: Wan 3.0's Frames | References tab on Fish's panel. Kept apart from the model, so an
+  // empty References tab stays open while the job is still text to video.
+  const [wan3Tab, setWan3Tab] = useState<'first_last_frame' | 'reference'>('first_last_frame')
+  const [wan3FileNames, setWan3FileNames] = useState<Record<string, string>>({})
   // Kling Omni scene/style reference images (optional, cap from registry maxReferenceImages).
   // Kling frames reuse firstFrameUrl/lastFrameUrl above (same upload endpoint, same slots).
   const [klingRefUrls, setKlingRefUrls] = useState<string[]>([])
@@ -458,6 +457,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
     const sameFamily = getVideoModelSelection(newModelId).family === getVideoModelSelection(selectedModelId).family
     setSelectedModelId(newModelId)
     setOptions(sameFamily ? carryOverOptions(options, defaults, newModelId) : defaults)
+    if (!sameFamily) setWan3Tab('first_last_frame')
     clearModelSpecificInputs()
   }
 
@@ -478,6 +478,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       if (prefillData.model && prefillData.model in AI_VIDEO_MODELS) {
         setSelectedModelId(prefillData.model as ModelId)
       }
+      setWan3Tab(prefillData.model === 'wan3.0-r2v' ? 'reference' : 'first_last_frame')
       // Seedance/Kling frames
       if (prefillData.options?.firstFrameUrl) setFirstFrameUrl(prefillData.options.firstFrameUrl as string)
       if (prefillData.options?.lastFrameUrl) setLastFrameUrl(prefillData.options.lastFrameUrl as string)
@@ -649,13 +650,54 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
     setOptions(current => ({ ...current, duration: wanR2vDurationBounds.max }))
   }, [options.duration, wanR2vDurationBounds])
 
-  // ENG-1729: Fish's panel has no mode switch, so an empty Wan 3.0 Reference form (clip and
-  // reference images all removed, or the clip upload failed) goes back to a prompt video.
-  const wan3ReferenceEmpty = selectedModelId === 'wan3.0-r2v'
-    && !isUploadingR2v && !isUploadingR2vVideo && !r2vVideoUrl && r2vImageUrls.length === 0
+  // ENG-1743: on Fish's panel Wan 3.0 is one model with Frames | References tabs. The tab and its
+  // files pick the mode: nothing is text to video, a start frame is image to video, and any
+  // reference is reference to video. A form left in a mode with no files (picked in the model
+  // list, or emptied by a submit) goes back to text to video on the same tab.
+  // The new panel is the only video panel (ENG-1716 removed the old look), so these tabs
+  // are what everyone sees for Wan 3.0.
+  const wan3Panel = selectedModelId === 'wan3.0-t2v' || selectedModelId === 'wan3.0-i2v' || selectedModelId === 'wan3.0-r2v'
+  const wan3Mode: Seedance2Mode = selectedModelId === 'wan3.0-r2v' ? 'reference' : wan3Tab
+  const wan3StartFrameRatio = wan3Panel && selectedModelId === 'wan3.0-i2v'
+  const wan3Empty = wan3Panel && (
+    (selectedModelId === 'wan3.0-i2v' && !i2vImageUrl)
+    || (selectedModelId === 'wan3.0-r2v' && !r2vVideoUrl && r2vImageUrls.length === 0))
   useEffect(() => {
-    if (wan3ReferenceEmpty) handleModelChange('wan3.0-t2v')
+    if (!wan3Empty) return
+    setWan3Tab(selectedModelId === 'wan3.0-r2v' ? 'reference' : 'first_last_frame')
+    handleModelChange('wan3.0-t2v')
   })
+  const wan3FileName = (url: string, fallback: string) => wan3FileNames[url] ?? (url.split('/').pop()?.split('?')[0] || fallback)
+  const wan3References: UploadedReference[] = !wan3Panel ? [] : wan3Mode === 'reference'
+    ? [
+      ...r2vImageUrls.map(url => ({ id: url, type: 'image' as const, url, role: 'reference_image' as const, fileName: wan3FileName(url, 'Picture') })),
+      ...(r2vVideoUrl ? [{
+        id: r2vVideoUrl, type: 'video' as const, url: r2vVideoUrl, role: 'reference_video' as const,
+        fileName: wan3FileName(r2vVideoUrl, 'Video'), ...(r2vVideoDurationSec != null && { durationSec: r2vVideoDurationSec }),
+      }] : []),
+    ]
+    : [
+      ...(i2vImageUrl ? [{ id: i2vImageUrl, type: 'image' as const, url: i2vImageUrl, role: 'first_frame' as const, fileName: wan3FileName(i2vImageUrl, 'Start frame') }] : []),
+      ...(i2vImageUrl && lastFrameUrl ? [{ id: lastFrameUrl, type: 'image' as const, url: lastFrameUrl, role: 'last_frame' as const, fileName: wan3FileName(lastFrameUrl, 'Last frame') }] : []),
+    ]
+
+  function handleWan3References(next: UploadedReference[]) {
+    setWan3FileNames(current => ({ ...current, ...Object.fromEntries(next.map(ref => [ref.url, ref.fileName])) }))
+    if (wan3Mode === 'reference') {
+      const images = next.filter(ref => ref.type === 'image').map(ref => ref.url)
+      const video = next.find(ref => ref.type === 'video')
+      handleModelChange(images.length > 0 || video ? 'wan3.0-r2v' : 'wan3.0-t2v')
+      setR2vImageUrls(images)
+      setR2vVideoUrl(video?.url ?? null)
+      setR2vVideoDurationSec(video?.durationSec ?? null)
+      return
+    }
+    const start = next.find(ref => ref.role === 'first_frame')?.url ?? null
+    handleModelChange(start ? 'wan3.0-i2v' : 'wan3.0-t2v')
+    setI2vImageUrl(start)
+    // Wan rejects a last frame without a start frame, so removing the start frame clears both.
+    setLastFrameUrl(start ? next.find(ref => ref.role === 'last_frame')?.url ?? null : null)
+  }
 
   // Multi-file upload handler for ImageDropZone (I2V + R2V + Kling refs)
   async function handleMultiFileUpload(slot: 'i2v' | 'r2v' | 'gimg' | 'kref' | 'gpic', files: File[]) {
@@ -745,15 +787,6 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       setI2vImageUrl(url)
     }
     setPictureName(file.name)
-  }
-
-  // ENG-1729: a clip on Fish's panel moves Wan 3.0 to Reference mode. A photo already picked
-  // stays on as a reference image so the person's work is not dropped.
-  function handleNewDirectionVideo(file: File) {
-    const photo = i2vImageUrl
-    handleModelChange('wan3.0-r2v')
-    if (photo) setR2vImageUrls([photo])
-    void handleR2vVideoUpload(file)
   }
 
   function clearNewDirectionPicture() {
@@ -1232,6 +1265,8 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       submitOptions.media = wanI2vMedia
     } else if (isI2V && i2vImageUrl) {
       submitOptions.imgUrl = i2vImageUrl
+      // Only the visible Wan 3.0 Frames tab sends a last frame (ENG-1743).
+      if (wan3Panel && lastFrameUrl) submitOptions.lastFrameUrl = lastFrameUrl
     }
 
     // R2V references
@@ -1464,6 +1499,22 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
         </div>
       )}
 
+      {wan3Panel && (
+        <div className="pt-4">
+          <ReferenceUploadZone
+            references={wan3References}
+            onChange={handleWan3References}
+            mode={wan3Mode}
+            onModeChange={mode => setWan3Tab(mode === 'reference' ? 'reference' : 'first_last_frame')}
+            videoLimits="duration"
+            referenceLimits={WAN3_REFERENCE_LIMITS}
+            frameRules="wan"
+            disabled={isSubmitting || isImportingReference}
+            tabs
+          />
+        </div>
+      )}
+
       {/* ── Prompt ── */}
       {/* Fish V01: one photo sits on the first row of the prompt card, then the words. */}
       <div className={showPictureSlot ? 'mt-3 rounded-xl bg-muted p-3' : 'py-4'}>
@@ -1477,15 +1528,6 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
               onPick={handleNewDirectionPicture}
               onClear={clearNewDirectionPicture}
             />
-            {(selectedModelId === 'wan3.0-t2v' || selectedModelId === 'wan3.0-i2v') && (
-              <div className="mt-2">
-                <NewDirectionVideoSlot
-                  uploading={isUploadingR2vVideo}
-                  disabled={isSubmitting || isImportingReference}
-                  onPick={handleNewDirectionVideo}
-                />
-              </div>
-            )}
           </div>
         )}
         <div className={cn('flex items-center justify-between mb-2', showPictureSlot && 'sr-only')}>
@@ -1610,7 +1652,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
           <WanI2vInputSection media={wanI2vMedia} onChange={setWanI2vMedia} uploads={wanUploads} />
         )}
 
-        {isI2V && !hasWan27InputContract && !showPictureSlot && (
+        {isI2V && !hasWan27InputContract && !showPictureSlot && !wan3Panel && (
           <div>
             <label className="text-xs text-muted-foreground mb-2 block">
               Source image <span className="text-destructive">*</span>
@@ -1627,12 +1669,12 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
           </div>
         )}
 
-        {/* R2V: reference images, plus one billed video reference for WAN 3.0. */}
+        {/* R2V for the Wan 2.7 contract. Wan 3.0 uses the Frames | References tabs above. */}
         {isR2V && hasWan27InputContract && (
           <WanR2vInputSection media={wanR2vMedia} onChange={setWanR2vMedia} uploads={wanUploads} />
         )}
 
-        {isR2V && !hasWan27InputContract && (
+        {isR2V && !hasWan27InputContract && !wan3Panel && (
           <div>
             <label className="text-xs text-muted-foreground mb-2 block">
               Reference images <span className="text-destructive">*</span>
@@ -1646,27 +1688,6 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
               maxSizeMB={maxFileSizeMB}
               helpText={`Upload 1–${r2vMaxReferences} reference images for character-consistent generation.`}
             />
-            {selectedModelId === 'wan3.0-r2v' && (
-              <div className="mt-3">
-                <label className="flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-border py-3 text-xs text-muted-foreground hover:border-primary/50">
-                  {isUploadingR2vVideo ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
-                  {isUploadingR2vVideo ? 'Uploading…' : r2vVideoUrl ? 'Replace reference video' : 'Add reference video (MP4/MOV, 1–15s)'}
-                  <input
-                    type="file"
-                    accept="video/mp4,video/quicktime"
-                    className="hidden"
-                    disabled={isUploadingR2vVideo}
-                    onChange={e => { const file = e.target.files?.[0]; if (file) handleR2vVideoUpload(file); e.target.value = '' }}
-                  />
-                </label>
-                {r2vVideoUrl && (
-                  <PlainButton type="button" className="mt-1 type-micro text-destructive" onClick={() => { setR2vVideoUrl(null); setR2vVideoDurationSec(null) }}>
-                    Remove video{r2vVideoDurationSec ? ` (${r2vVideoDurationSec.toFixed(1)}s)` : ''}
-                  </PlainButton>
-                )}
-                <p className="mt-1 type-micro text-muted-foreground/60">Input video seconds are billed. Unused held usage comes back after completion.</p>
-              </div>
-            )}
           </div>
         )}
 
@@ -1969,16 +1990,17 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
           />
         )}
 
-        {/* Aspect ratio (icon-grid for Seedance, pill-group for Wan T2V) */}
-        {hasRatio && (lockedRatio ? (
+        {/* Aspect ratio (icon-grid for Seedance, pill-group for Wan T2V). Wan 3.0 image to video
+            has no ratio option; Fish's panel keeps the row, as Seedance does (ENG-1743). */}
+        {(hasRatio || wan3StartFrameRatio) && (lockedRatio || wan3StartFrameRatio ? (
           <div className="flex items-center justify-between">
             <div>
               <label className="text-xs text-muted-foreground">Aspect ratio</label>
               <p className="type-micro text-muted-foreground/60">
-                {requestHasFirstFrame(s2References) ? 'Follows the first frame' : 'Follows the uploaded frame'}
+                {wan3StartFrameRatio ? 'Follows the start frame' : requestHasFirstFrame(s2References) ? 'Follows the first frame' : 'Follows the uploaded frame'}
               </p>
             </div>
-            <span className="text-xs font-medium text-foreground capitalize">{lockedRatio}</span>
+            <span className="text-xs font-medium text-foreground capitalize">{lockedRatio ?? 'From picture'}</span>
           </div>
         ) : (
           <RatioSelector
@@ -2105,6 +2127,15 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
                   value={quantity}
                   onChange={(value) => handleOptionChange('quantity', value)}
                 />
+              )}
+              {/* Wan 3.0 makes one video from a start frame or references; the row stays (ENG-1743). */}
+              {wan3Panel && !hasVariableQuantity && (
+                <div>
+                  <label className="text-xs text-muted-foreground mb-2 block">Quantity</label>
+                  <p className="text-xs text-muted-foreground">
+                    1 video {selectedModelId === 'wan3.0-r2v' ? 'with references' : 'with a start frame'}
+                  </p>
+                </div>
               )}
 
               {!isSeedance2Model && (

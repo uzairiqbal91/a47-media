@@ -16,7 +16,7 @@ export const ACCEPTED_AUDIO_TYPES = 'audio/mpeg,audio/wav,audio/x-wav,.mp3,.wav'
  * Validate an uploaded image's pixel dimensions against the min/max bounds.
  * Loads the file into an offscreen <img> to read naturalWidth/Height.
  */
-export function validateImageDimensions(file: File): Promise<{ valid: boolean; error?: string }> {
+export function validateImageDimensions(file: File): Promise<{ valid: boolean; error?: string; width?: number; height?: number }> {
   return new Promise((resolve) => {
     const url = URL.createObjectURL(file)
     const img = new Image()
@@ -28,7 +28,7 @@ export function validateImageDimensions(file: File): Promise<{ valid: boolean; e
       } else if (w > MAX_IMAGE_PX || h > MAX_IMAGE_PX) {
         resolve({ valid: false, error: `Image too large (${w}×${h}). Maximum ${MAX_IMAGE_PX}×${MAX_IMAGE_PX} pixels allowed.` })
       } else {
-        resolve({ valid: true })
+        resolve({ valid: true, width: w, height: h })
       }
     }
     img.onerror = () => {

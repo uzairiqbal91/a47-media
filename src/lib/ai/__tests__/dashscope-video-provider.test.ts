@@ -32,6 +32,40 @@ describe('buildWanInput', () => {
     })).toMatchObject({ media: [{ type: 'first_frame', url: OWN('legacy.png'), name: 'input.jpg' }] })
   })
 
+  // ENG-1743: the exact Wan 3.0 payloads proven live on wan3.0-video-prime.
+  it.each([
+    ['text only', 'wan3.0-t2v', { ratio: '16:9' }, {}],
+    ['start frame', 'wan3.0-i2v', { imgUrl: OWN('start.png') }, {
+      media: [{ type: 'first_frame', url: OWN('start.png'), name: 'input.jpg' }],
+    }],
+    ['start + last frame', 'wan3.0-i2v', { imgUrl: OWN('start.png'), lastFrameUrl: OWN('end.png') }, {
+      media: [
+        { type: 'first_frame', url: OWN('start.png'), name: 'input.jpg' },
+        { type: 'last_frame', url: OWN('end.png'), name: 'last.jpg' },
+      ],
+    }],
+    ['references', 'wan3.0-r2v', {
+      media: [
+        { type: 'image', url: OWN('a.png'), name: 'a.png' },
+        { type: 'video', url: OWN('clip.mp4'), name: 'clip.mp4', durationSec: 5 },
+      ],
+    }, {
+      media: [
+        { type: 'reference_image', url: OWN('a.png'), name: 'a.png' },
+        { type: 'reference_video', url: OWN('clip.mp4'), name: 'clip.mp4' },
+      ],
+    }],
+  ] as const)('serializes Wan 3.0 %s', (_label, model, opts, expected) => {
+    const input = buildWanInput(model, 'A scene', undefined, { ...opts, audioUrl: OWN('ignored.mp3') })
+    expect(input).toEqual({ prompt: 'A scene', negative_prompt: undefined, ...expected })
+  })
+
+  it('ignores a last frame on an image-to-video model without first + last support', () => {
+    expect(buildWanInput('happyhorse-1.1-i2v', 'Animate', undefined, {
+      imgUrl: OWN('start.png'), lastFrameUrl: OWN('end.png'),
+    })).toMatchObject({ media: [{ type: 'first_frame', url: OWN('start.png'), name: 'input.jpg' }] })
+  })
+
   it('preserves R2V voice beside its visual reference', () => {
     expect(buildWanInput('wan2.7-r2v', 'Image 1 speaks', undefined, {
       media: [{ type: 'reference_image', url: OWN('person.png'), name: 'person.png', reference_voice: OWN('voice.wav') }],

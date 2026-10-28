@@ -165,7 +165,16 @@ export function buildWanInput(
 
   // I2V: any model with requiresImage (wan2.7-i2v, happyhorse-1.0-i2v, ...)
   if (modelConfig && 'requiresImage' in modelConfig && modelConfig.requiresImage && typeof safeOpts.imgUrl === 'string') {
-    return { prompt, negative_prompt: negativePrompt, ...(audioUrl && { audio_url: audioUrl }), media: [{ type: 'first_frame', url: safeOpts.imgUrl, name: 'input.jpg' }] }
+    // Wan 3.0 stores its optional last frame as lastFrameUrl, like Kling (ENG-1743).
+    const supportsFirstLast = 'supportsFirstLastFrame' in modelConfig && modelConfig.supportsFirstLastFrame === true
+    const lastFrameUrl = supportsFirstLast && typeof safeOpts.lastFrameUrl === 'string' ? safeOpts.lastFrameUrl : undefined
+    return {
+      prompt, negative_prompt: negativePrompt, ...(audioUrl && { audio_url: audioUrl }),
+      media: [
+        { type: 'first_frame', url: safeOpts.imgUrl, name: 'input.jpg' },
+        ...(lastFrameUrl ? [{ type: 'last_frame' as const, url: lastFrameUrl, name: 'last.jpg' }] : []),
+      ],
+    }
   }
   // R2V: any model with requiresReferences (wan2.7-r2v, happyhorse-1.0-r2v, ...)
   if (modelConfig && 'requiresReferences' in modelConfig && modelConfig.requiresReferences && Array.isArray(safeOpts.media)) {

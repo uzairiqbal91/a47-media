@@ -442,6 +442,24 @@ describe('POST /api/ai-videos persisted options', () => {
     expect(JSON.stringify(options)).not.toContain('attacker.example')
   })
 
+  // ENG-1743: before this, the last frame was dropped twice without an error and the job was charged.
+  it('persists and sends a Wan 3.0 last frame, and no custom soundtrack', async () => {
+    const options = await storedOptions({
+      model: 'wan3.0-i2v',
+      options: { imgUrl: OWN('start.png'), lastFrameUrl: OWN('end.png'), audioUrl: OWN('ignored.mp3') },
+    })
+
+    expect(options).toMatchObject({ imgUrl: OWN('start.png'), lastFrameUrl: OWN('end.png') })
+    expect(options).not.toHaveProperty('audioUrl')
+    expect(vi.mocked(submitWanJob).mock.lastCall?.[1]).toEqual(expect.objectContaining({
+      media: [
+        { type: 'first_frame', url: OWN('start.png'), name: 'input.jpg' },
+        { type: 'last_frame', url: OWN('end.png'), name: 'last.jpg' },
+      ],
+    }))
+    expect(vi.mocked(submitWanJob).mock.lastCall?.[1]).not.toHaveProperty('audio_url')
+  })
+
   it('persists every R2V reference beside its visual media', async () => {
     const options = await storedOptions({
       model: 'wan3.0-r2v',

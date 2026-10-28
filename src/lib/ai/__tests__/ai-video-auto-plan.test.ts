@@ -101,7 +101,7 @@ describe('Auto capability policy', () => {
       ['gemini-omni-flash', ['video'], 'edit_video'],
       ['happyhorse-1.1-t2v', [], 'create'], ['happyhorse-1.1-i2v', ['image'], 'animate_image'],
       ['happyhorse-1.1-r2v', ['image'], 'reference_guided'],
-      ['wan3.0-t2v', ['audio'], 'attach_audio'], ['wan3.0-i2v', ['image'], 'animate_image'],
+      ['wan3.0-t2v', [], 'create'], ['wan3.0-i2v', ['image'], 'animate_image'],
       ['wan3.0-r2v', ['image'], 'reference_guided'],
       ['kling-3-0', [], 'create'], ['kling-3-0-turbo', [], 'create'],
       ['kling-3-0-omni', ['image'], 'reference_guided'], ['kling-3-0-motion', ['image', 'video'], 'motion_transfer'],
@@ -170,7 +170,6 @@ describe('Auto capability policy', () => {
     }
     expect(() => normalizeAutoVideoCandidate(candidate('seedance-2-0', 'reference_guided', 'audio_reference'), inputs('audio'), allAvailable)).toThrow()
     expect(() => normalizeAutoVideoCandidate(candidate('seedance-2-0', 'reference_guided', 'reference_video', 'reference_video', 'reference_video'), { ...inputs('video', 'video', 'video'), references: inputs('video', 'video', 'video').references.map(ref => ({ ...ref, durationSec: 6 })) }, allAvailable)).toThrow()
-    expect(() => normalizeAutoVideoCandidate(candidate('wan3.0-t2v', 'attach_audio', 'audio_track'), { ...inputs('audio'), references: [{ ...inputs('audio').references[0], durationSec: 31 }] }, allAvailable)).toThrow()
   })
 
   it('admits complete reference sets at the supported limits', () => {
@@ -187,8 +186,6 @@ describe('Auto plan materialization', () => {
   it.each([
     ['seedance-2-0', 'reference_guided', ['image', 'audio'], ['visual_reference', 'audio_reference'], { references: [{ type: 'image', role: 'reference_image' }, { type: 'audio', role: 'reference_audio' }] }],
     ['wan3.0-i2v', 'animate_image', ['image'], ['source_image'], { imgUrl: expect.any(String) }],
-    ['wan3.0-t2v', 'attach_audio', ['audio'], ['audio_track'], { audioUrl: expect.any(String) }],
-    ['wan3.0-i2v', 'attach_audio', ['image', 'audio'], ['source_image', 'audio_track'], { imgUrl: expect.any(String), audioUrl: expect.any(String) }],
     ['happyhorse-1.1-r2v', 'reference_guided', ['image'], ['character_reference'], { media: [{ type: 'image', url: expect.any(String) }] }],
     ['gemini-omni-flash', 'reference_guided', ['image'], ['visual_reference'], { referenceUrls: [expect.any(String)] }],
     ['gemini-omni-flash', 'edit_video', ['video'], ['edit_video'], { editVideoUrl: expect.any(String) }],
@@ -280,7 +277,6 @@ describe('locked file jobs', () => {
     [[], 'seedance-2-5', 'create', [], { duration: 5, ratio: 'adaptive', resolution: '480p', audio: 'generated' }, 182, 'provider_reconciled'],
     [['image'], 'seedance-2-5', 'reference_guided', ['visual_reference'], { resolution: '480p', audio: 'generated' }, 182, 'provider_reconciled'],
     [['image', 'audio'], 'seedance-2-5', 'reference_guided', ['visual_reference', 'audio_reference'], { resolution: '480p', audio: 'reference' }, 182, 'provider_reconciled'],
-    [['audio'], 'wan3.0-t2v', 'attach_audio', ['audio_track'], { duration: 5, ratio: '16:9', resolution: '720P', audio: 'track' }, 171, 'exact'],
     [['video'], 'gemini-omni-flash', 'edit_video', ['edit_video'], { duration: 'provider_determined', ratio: 'source_derived', resolution: '720p', audio: 'native' }, 246, 'maximum_hold'],
     [['image', 'video'], 'kling-3-0-motion', 'motion_transfer', ['appearance_image', 'motion_video'], { duration: 'provider_determined', audio: 'original' }, 918, 'maximum_hold'],
   ] as const)('maps %j to %s', (types, model, operation, uses, settings, credits, estimateKind) => {
@@ -299,6 +295,16 @@ describe('locked file jobs', () => {
     expect(() => deterministicAutoVideoPlan(inputs('audio', 'audio'), allAvailable)).toThrow(/2 audio files/)
     expect(() => deterministicAutoVideoPlan(inputs('video', 'video', 'video'), allAvailable)).toThrow(/3 videos/)
     expect(() => deterministicAutoVideoPlan(inputs('image', 'video', 'audio'), allAvailable)).toThrow(/picture, a video, and audio/)
+  })
+
+  // ENG-1743: Wan 3.0 Prime ignores a custom soundtrack, so Auto never sends audio to Wan 3.0.
+  it('asks for a picture beside a lone soundtrack, and never gives Wan 3.0 audio', () => {
+    expect(() => deterministicAutoVideoPlan(inputs('audio'), allAvailable)).toThrow('To use your own audio, add a picture too.')
+    for (const model of ['wan3.0-t2v', 'wan3.0-i2v'] as const) {
+      expect(() => normalizeAutoVideoCandidate(candidate(model, 'attach_audio', 'audio_track'), inputs('audio'), allAvailable)).toThrow()
+      expect(() => normalizeAutoVideoCandidate(candidate(model, 'attach_audio', 'source_image', 'audio_track'), inputs('image', 'audio'), allAvailable)).toThrow()
+    }
+    expect(deterministicAutoVideoPlan(inputs('image', 'audio'), allAvailable)).toMatchObject({ model: 'seedance-2-5', referenceUses: [{ use: 'visual_reference' }, { use: 'audio_reference' }] })
   })
 
   it('fails when no available model can do the job', () => {
