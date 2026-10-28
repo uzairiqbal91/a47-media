@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { BrandTile, TileAction } from './brand/BrandTile'
+import { FontPickerDialog, type BookFont } from './brand/FontPickerDialog'
 
 const FONT_ROLES = ['heading', 'body', 'accent'] as const
 type FontRole = typeof FONT_ROLES[number]
@@ -30,9 +31,29 @@ const ROLE_TARGET_WEIGHT: Record<FontRole, number> = { heading: 800, body: 500, 
  * the pickers, the upload and the licence check open with "Change". `learned` is the sentence the
  * sources' read wrote about their type — what the renderer falls back to when nothing is picked —
  * shown so the two never seem to disagree.
+ *
+ * ENG-1567 — "Change" opens the font picker (fonts matched to their posts); its "Pick from the full
+ * list" opens the pickers and upload below, as Change did before.
  */
-export function BrandFonts({ workspaceId, canEdit = true, learned }: { workspaceId: string; canEdit?: boolean; learned?: string | null }) {
+export function BrandFonts({
+  workspaceId,
+  canEdit = true,
+  learned,
+  bookFonts,
+  children,
+}: {
+  workspaceId: string
+  canEdit?: boolean
+  learned?: string | null
+  /** ENG-1566 — the brand book's fonts, offered in the picker under their role. */
+  bookFonts?: BookFont[]
+  /** ENG-1566 — the brand book's suggestion, under the fonts. */
+  children?: React.ReactNode
+}) {
   const [editing, setEditing] = useState(false)
+  const [picking, setPicking] = useState(false)
+  // Set once the finder refuses this person (not staff): Change then opens the full list directly.
+  const [finderRefused, setFinderRefused] = useState(false)
   const [fonts, setFonts] = useState<BrandFont[]>([])
   const [catalog, setCatalog] = useState<CatalogFont[]>([])
   const [selections, setSelections] = useState<Partial<Record<FontRole, FontSelection>>>({})
@@ -116,7 +137,7 @@ export function BrandFonts({ workspaceId, canEdit = true, learned }: { workspace
       title="Fonts"
       testId="fonts-tile"
       note={!loaded ? 'Loading…' : picked.length > 0 ? 'Carousels, graphics and videos are set in these.' : 'None picked yet.'}
-      action={canEdit ? <TileAction onClick={() => setEditing((on) => !on)}>{editing ? 'Done' : 'Change'}</TileAction> : undefined}
+      action={canEdit ? <TileAction onClick={() => (editing ? setEditing(false) : finderRefused ? setEditing(true) : setPicking(true))}>{editing ? 'Done' : 'Change'}</TileAction> : undefined}
     >
       <dl className="space-y-1.5">
         {FONT_ROLES.map((role) => (
@@ -128,6 +149,17 @@ export function BrandFonts({ workspaceId, canEdit = true, learned }: { workspace
       </dl>
       {picked.length < FONT_ROLES.length && learned && (
         <p className="font-sans text-xs text-muted-foreground">Read from their sources: {learned}. Used where no font is picked.</p>
+      )}
+      {children}
+      {canEdit && (
+        <FontPickerDialog
+          workspaceId={workspaceId}
+          open={picking}
+          onOpenChange={setPicking}
+          onSaved={() => void refresh()}
+          onFullList={(refused) => { if (refused) setFinderRefused(true); setPicking(false); setEditing(true) }}
+          bookFonts={bookFonts}
+        />
       )}
       {editing && (
       <div className="space-y-4 border-t border-border pt-3">
