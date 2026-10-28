@@ -10,7 +10,7 @@ import { REEL_LOOK_AXIS, REEL_ROUND_LINKS_MAX, REEL_ROUND_LINKS_MIN } from '@/li
 import type { StyleVariationLetter } from '@/lib/brand/style-generations'
 import type { StyleSetProviderKind } from '@/lib/brand/style-set-generator'
 import { RoundAlreadyRunningError } from '@/lib/brand/style-set-generator'
-import { styleRoundHoldCents } from '@/lib/usage/prices'
+import { REEL_ROUNDS_PER_BRAND_PER_WEEK, styleRoundHoldCents } from '@/lib/usage/prices'
 
 export { REEL_ROUND_LINKS_MAX, REEL_ROUND_LINKS_MIN }
 
@@ -206,7 +206,7 @@ export function sampleReelRoundView(stored: StoredSampleReelRound, now: number):
     error: null,
     // The sample "can't read" a private TikTok, so the skipped-example line can be seen.
     examples: stored.links.map((url) => ({ url, error: /tiktok\.com/.test(url) ? 'This reel is private, so it was skipped.' : null })),
-    quote: { usageCents: styleRoundHoldCents(), minutes: 4, roundsLeftThisWeek: 2 },
+    quote: { usageCents: styleRoundHoldCents(), minutes: 4, roundsLeftThisWeek: REEL_ROUNDS_PER_BRAND_PER_WEEK - 1 },
     eta: stage === 'done' ? null : { secondsLeft: Math.max(5, Math.round(PLAN_S + LETTERS.length * LOOK_EVERY_S - since)) },
     looks,
   }
@@ -223,7 +223,7 @@ export function createSampleReelProvider(
   }
   return {
     async startInfo() {
-      return { active: null, quote: { usageCents: styleRoundHoldCents(), minutes: 4, roundsLeftThisWeek: 2, resetsAt: new Date(clock.now() + 4 * 86_400_000).toISOString() }, blocked: null, hasSampleClip: true }
+      return { active: null, quote: { usageCents: styleRoundHoldCents(), minutes: 4, roundsLeftThisWeek: REEL_ROUNDS_PER_BRAND_PER_WEEK - 1, resetsAt: new Date(clock.now() + 4 * 86_400_000).toISOString() }, blocked: null, hasSampleClip: true }
     },
     async start(links) {
       const stored: StoredSampleReelRound = { id: `sample-reel-${clock.now().toString(36)}`, links, startedAt: clock.now(), adopted: null }

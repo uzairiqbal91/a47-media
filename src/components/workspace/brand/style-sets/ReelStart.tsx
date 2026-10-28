@@ -8,6 +8,7 @@ import { cn } from '@/lib/utils'
 import type { ReelRoundStartInfo } from '@/lib/brand/reel-style-round-contract'
 import { REEL_ROUND_LINKS_MAX, REEL_ROUND_LINKS_MIN, reelLinkProblem, reelLinkUrl, reelPlatform } from '@/lib/brand/reel-round-client'
 import { styleRoundUsageLabel, styleRoundsLeftLabel } from '@/lib/brand/style-set-generator'
+import { REEL_ROUNDS_PER_BRAND_PER_WEEK } from '@/lib/usage/prices'
 
 /**
  * ENG-1563 — Start › Reel (Fish's ENG-1557 design, 28 Oct): 2 to 6 example reel links, one per
@@ -100,7 +101,7 @@ export function ReelStart({
         </Button>
         {info && !blockedReason && (
           <span className="type-body-sm text-muted-foreground" data-testid="reel-price">
-            {styleRoundUsageLabel(info.quote.usageCents)} · {styleRoundsLeftLabel(info.quote.roundsLeftThisWeek)}
+            {styleRoundUsageLabel(info.quote.usageCents)} · {styleRoundsLeftLabel(info.quote.roundsLeftThisWeek, REEL_ROUNDS_PER_BRAND_PER_WEEK)}
           </span>
         )}
         {blockedReason && <span className="type-body-sm text-muted-foreground" data-testid="reel-blocked">{blockedReason}</span>}

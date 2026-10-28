@@ -275,7 +275,7 @@ export async function openReelRound(
   // The clips are checked before the round exists: a brand with none must not wait for a refusal.
   const samples = await pickSampleClips(service, input.workspaceId)
   if (!samples) throw new StyleRoundRefusal(NO_SAMPLE_CLIP, 400)
-  const quote = await quoteStyleRound(service, { workspaceId: input.workspaceId, actorUserId: input.actorUserId, now })
+  const quote = await quoteStyleRound(service, { workspaceId: input.workspaceId, actorUserId: input.actorUserId, now, kind: 'reel' })
   if (quote.blocked) throw new StyleRoundRefusal(quote.blocked.message, 429)
   const brandKitId = await brandKitIdOf(service, input.workspaceId)
   const inputs: ReelRoundInputs = reelRoundInputsSchema.parse({
@@ -851,7 +851,7 @@ export async function reelRoundStartInfo(service: Service, workspaceId: string, 
       }
     }
   }
-  const quote = await quoteStyleRound(service, { workspaceId, actorUserId })
+  const quote = await quoteStyleRound(service, { workspaceId, actorUserId, kind: 'reel' })
   return {
     active,
     quote: { usageCents: quote.usageCents, minutes: REEL_ROUND_MINUTES, roundsLeftThisWeek: quote.roundsLeftThisWeek, resetsAt: quote.resetsAt },

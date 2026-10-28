@@ -286,9 +286,9 @@ export function styleRoundUsageLabel(cents: number = styleRoundHoldCents()): str
   return `${formatUsageDollars(cents)} of usage`
 }
 
-export function styleRoundsLeftLabel(left: number): string {
+export function styleRoundsLeftLabel(left: number, perWeek: number = STYLE_ROUNDS_PER_BRAND_PER_WEEK): string {
   if (left <= 0) return 'No rounds left this week'
-  return `${left} of ${STYLE_ROUNDS_PER_BRAND_PER_WEEK} rounds left this week`
+  return `${left} of ${perWeek} rounds left this week`
 }
 
 export function styleRoundEtaLabel(secondsLeft: number): string {

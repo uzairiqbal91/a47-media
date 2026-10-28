@@ -48,7 +48,7 @@ describe('reel generator', () => {
     const { start } = setup()
     fireEvent.click(screen.getByTestId('start-reel'))
     const startButton = await screen.findByTestId('reel-start-button')
-    await waitFor(() => expect(screen.getByTestId('reel-price')).toHaveTextContent('of usage · 2 of 3 rounds left this week'))
+    await waitFor(() => expect(screen.getByTestId('reel-price')).toHaveTextContent('of usage · 9 of 10 rounds left this week'))
     expect(startButton).toBeDisabled()
 
     fireEvent.change(screen.getByTestId('reel-link-1'), { target: { value: 'https://www.instagram.com/reel/DPx3kQ2gA1b/' } })
