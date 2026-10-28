@@ -97,7 +97,7 @@ describe('brandLayoutOf', () => {
     expect(brand?.layout).toHaveLength(1)
     expect(brand?.layout[0]).toMatchObject({ slideClass: 'cover', parts: [{ role: 'headline' }, { role: 'media' }] })
     expect(uploads).toEqual(['ws/kit/style-sets/round/brand-grey/1.png'])
-    expect(brand?.keep[0]).toMatch(/^Cover: headline, photo/)
+    expect(brand?.keep[0]).toBe('Cover: headline at the bottom, a photo filling most of the slide.')
   })
 
   it('has nothing to offer without a chosen style, or when the chosen style is the example itself', async () => {

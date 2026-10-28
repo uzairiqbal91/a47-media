@@ -311,6 +311,32 @@ describe('previews do not write news', () => {
     ]))
   })
 
+  it('says where the headline sits and how big the picture is (ENG-1760)', () => {
+    // Fish's example (round 0084f01d): a byline with a round avatar on top, read as a headline too,
+    // and the real headline at the bottom of a text-only cover.
+    const reading = readingFromReference({
+      brandColours: ['#111111'],
+      slides: [
+        {
+          position: 1,
+          slideClass: 'cover',
+          parts: [
+            { role: 'media', box: { x: 0.082, y: 0.068, width: 0.075, height: 0.06 } },
+            { role: 'headline', box: { x: 0.178, y: 0.071, width: 0.49, height: 0.054 } },
+            { role: 'headline', box: { x: 0.081, y: 0.708, width: 0.826, height: 0.21 } },
+          ],
+        },
+        { position: 2, slideClass: 'content', parts: [{ role: 'body', box: { x: 0.1, y: 0.1, width: 0.8, height: 0.2 } }, { role: 'media', box: { x: 0, y: 0, width: 1, height: 1 } }] },
+        { position: 3, slideClass: 'content', parts: [{ role: 'headline', box: { x: 0.1, y: 0.4, width: 0.8, height: 0.1 } }, { role: 'media', box: { x: 0, y: 0.55, width: 1, height: 0.4 } }] },
+      ],
+    })
+    expect(reading.keep.map((item) => item.text)).toEqual([
+      'Cover: headline at the bottom, a small picture at the top.',
+      'Slide 2: body, a photo filling most of the slide.',
+      'Slide 3: headline in the middle, photo at the bottom.',
+    ])
+  })
+
   it('takes copy from an approved piece and skips pictures the generator made', () => {
     const preview = approvedPreviewFromPiece({
       id: 'piece-1',

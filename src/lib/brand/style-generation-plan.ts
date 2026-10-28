@@ -137,6 +137,20 @@ function asHex(value: string): string {
   return `#${channels.map((channel) => channel.toString(16).padStart(2, '0')).join('')}`
 }
 
+/** Where a box sits on the slide, by its middle: "at the top", "in the middle" or "at the bottom". */
+function whereOnSlide(box: CarouselNormalizedBox): string {
+  const middle = box.y + box.height / 2
+  return middle < 0.34 ? 'at the top' : middle > 0.66 ? 'at the bottom' : 'in the middle'
+}
+
+/** A picture by its size: a byline's round avatar is not the cover photo. */
+function pictureInWords(box: CarouselNormalizedBox): string {
+  const share = box.width * box.height
+  if (share < 0.06) return `a small picture ${whereOnSlide(box)}`
+  if (share >= 0.45) return 'a photo filling most of the slide'
+  return `photo ${whereOnSlide(box)}`
+}
+
 /**
  * What the reading screen lists. Layout we keep, and what is off-brand (the example's words,
  * its logo, colours that are not the brand's).
@@ -152,9 +166,14 @@ export function readingFromReference(input: { slides: ReadingSlide[]; brandColou
   const seenColour = new Set<string>()
   for (const slide of input.slides) {
     const textRoles = slide.parts.filter((part) => TEXT_ROLES.has(part.role)).map((part) => part.role)
-    const hasPhoto = slide.parts.some((part) => part.role === 'media' || part.role === 'figure')
-    const bits = [...new Set(textRoles)]
-    if (hasPhoto) bits.push('photo')
+    const headline = textRoles.includes('headline') ? headlineBoxOf(slide) : null
+    // ENG-1760 — the painter is told where the headline sits and how big the picture is, in words:
+    // "headline, photo" alone let it paint a big photo with the headline on top whatever the example did.
+    const bits = [...new Set(textRoles)].map((role) => (role === 'headline' && headline ? `headline ${whereOnSlide(headline)}` : role))
+    const photo = slide.parts
+      .filter((part) => part.role === 'media' || part.role === 'figure')
+      .sort((a, b) => b.box.width * b.box.height - a.box.width * a.box.height)[0]
+    if (photo) bits.push(pictureInWords(photo.box))
     const label = slide.slideClass === 'cover' ? 'Cover' : slide.slideClass === 'closing' ? 'End' : `Slide ${slide.position}`
     keep.push({
       id: `keep:${slide.position}`,
