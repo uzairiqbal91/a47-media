@@ -1,5 +1,6 @@
 import { Readable } from 'stream'
 import { getTosClient, buildTosPublicUrl } from './tos-client'
+import { mp4DurationSeconds } from './mp4-duration'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 const SUPABASE_BUCKET = 'ai_videos'
@@ -108,7 +109,7 @@ export interface DownloadAndUploadParams {
 }
 
 export type DownloadAndUploadResult =
-  | { ok: true; storagePath: string; videoUrl: string; storageProvider: StorageProvider; fileSizeBytes: number }
+  | { ok: true; storagePath: string; videoUrl: string; storageProvider: StorageProvider; fileSizeBytes: number; durationSec?: number | null }
   | { ok: false; reason: string }
 
 /**
@@ -154,5 +155,5 @@ export async function downloadAndUploadVideo(
     if (!params.replaceExisting || !isAlreadyStoredError(error) || !(await params.replaceExisting())) throw error
     result = await uploadVideoToStorage(videoBuffer, publisherId, rowId, serviceClient, true)
   }
-  return { ok: true, ...result, fileSizeBytes: videoBuffer.byteLength }
+  return { ok: true, ...result, fileSizeBytes: videoBuffer.byteLength, durationSec: mp4DurationSeconds(videoBuffer) }
 }

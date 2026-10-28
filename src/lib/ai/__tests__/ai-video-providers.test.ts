@@ -15,6 +15,8 @@ import {
   seedance2OptionsFromStored,
   seedance25DraftFinalRequest,
   cancelQueuedSeedanceJob,
+  parseSeedanceDurationSec,
+  pollSeedanceJob,
   submitSeedance2Job,
   submitSeedance25DraftFinal,
   withSeedanceRuntimeOptions,
@@ -423,5 +425,30 @@ describe('cancelQueuedSeedanceJob', () => {
     vi.stubGlobal('fetch', fetchMock)
     await expect(cancelQueuedSeedanceJob('task-1')).resolves.toBe('finished')
     expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('Seedance finished length (ENG-1730)', () => {
+  afterEach(() => {
+    delete process.env.BYTEPLUS_API_KEY
+  })
+
+  it('reads the top-level duration a finished task or callback reports', () => {
+    expect(parseSeedanceDurationSec({ status: 'succeeded', duration: 9 })).toBe(9)
+    expect(parseSeedanceDurationSec({ duration: 9.6 })).toBe(10)
+    expect(parseSeedanceDurationSec({ duration: -1 })).toBeUndefined()
+    expect(parseSeedanceDurationSec({ duration: '9' })).toBeUndefined()
+    expect(parseSeedanceDurationSec(null)).toBeUndefined()
+  })
+
+  it('returns the length from the poll only once the task succeeded (production task cgt-20261027151214-4t2hn)', async () => {
+    process.env.BYTEPLUS_API_KEY = 'test-key'
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      status: 'succeeded', content: { video_url: 'https://example.com/v.mp4' }, duration: 9, usage: { total_tokens: 179740 },
+    }), { status: 200 })))
+    await expect(pollSeedanceJob('task-1')).resolves.toMatchObject({ status: 'succeeded', durationSec: 9 })
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ status: 'running', duration: -1 }), { status: 200 })))
+    await expect(pollSeedanceJob('task-1')).resolves.toMatchObject({ status: 'running', durationSec: undefined })
   })
 })

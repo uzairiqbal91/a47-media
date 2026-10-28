@@ -172,7 +172,7 @@ export async function generateGeminiVideo(
     referenceUrls?: string[] // reference_to_video — subjects the model carries into the clip
     editVideoUrl?: string    // edit — the user's uploaded clip to transform (Files API)
   },
-): Promise<{ videoUrl: string; storagePath: string; storageProvider: StorageProvider; outputSeconds?: number }> {
+): Promise<{ videoUrl: string; storagePath: string; storageProvider: StorageProvider; outputSeconds?: number; durationSec?: number | null }> {
   assertLiveVendorCallsAllowed('gemini')
   const key = process.env.GEMINI_API_KEY
   if (!key) throw new Error('GEMINI_API_KEY is not configured')
@@ -286,5 +286,5 @@ export async function generateGeminiVideo(
 
   // The billed length is the model's ACTUAL video output (from usage tokens) — used by
   // the route to refund the upfront cap down to what was really produced (generate + edit).
-  return { videoUrl: result.videoUrl, storagePath: result.storagePath, storageProvider: result.storageProvider, outputSeconds: outputVideoSeconds(data) }
+  return { videoUrl: result.videoUrl, storagePath: result.storagePath, storageProvider: result.storageProvider, outputSeconds: outputVideoSeconds(data), durationSec: result.durationSec }
 }

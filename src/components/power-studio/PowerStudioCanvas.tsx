@@ -45,6 +45,7 @@ import {
   type ImageModelId,
 } from '@/lib/ai/ai-image-models'
 import { AI_VIDEO_MODELS, type ModelId } from '@/lib/ai/ai-video-models'
+import { CLIP_LENGTH_LABEL } from '@/lib/ai/video-length'
 import { cn } from '@/lib/utils'
 import {
   CATALOG_CATEGORY_LABEL,
@@ -384,6 +385,7 @@ function referenceVideoWired(nodeId: string, nodes: PowerStudioNode[], edges: Ed
 function optionChips(data: PowerNodeData, editing: boolean, ratio: string | null): string | null {
   const parts: string[] = []
   if (editing) parts.push('Edit · clip length')
+  else if (data.options.duration === -1) parts.push(CLIP_LENGTH_LABEL)
   else if (typeof data.options.duration === 'number') parts.push(`${data.options.duration}s`)
   if (typeof data.options.resolution === 'string') parts.push(data.options.resolution)
   if (typeof data.options.quality === 'string') parts.push(String(data.options.quality))

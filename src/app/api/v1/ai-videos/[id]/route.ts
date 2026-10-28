@@ -198,7 +198,7 @@ export async function GET(
 
       // Provider dispatch for polling
       const rowProvider = (row as Record<string, unknown>).provider as string | undefined
-      let result: { status: string; videoUrl?: string; errorMessage?: string; errorCode?: string; completionTokens?: number; totalTokens?: number; inputVideoDuration?: number; outputVideoDuration?: number }
+      let result: { status: string; videoUrl?: string; errorMessage?: string; errorCode?: string; completionTokens?: number; totalTokens?: number; inputVideoDuration?: number; outputVideoDuration?: number; durationSec?: number }
       let klingObservedSec: number | undefined // provider-reported output duration, for reconcile
 
       if (rowProvider === 'dashscope') {
@@ -289,7 +289,7 @@ export async function GET(
           return NextResponse.json(row)
         }
 
-        const completionResult = await handleVideoCompletion(serviceClient, row, result.videoUrl, 'poll')
+        const completionResult = await handleVideoCompletion(serviceClient, row, result.videoUrl, 'poll', result.durationSec)
 
         if (completionResult.success) {
           // Kling: reconcile the upfront charge to the observed output (Motion Control

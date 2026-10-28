@@ -164,7 +164,7 @@ export function quotedCentsOf(data: Pick<PowerNodeData, 'options'>): number | nu
   return typeof cents === 'number' && cents > 0 ? cents : null
 }
 
-/** The finished clip's link and length (`options.duration`, else the stored whole seconds). */
+/** The finished clip's link and length (a real `options.duration`, else the stored whole seconds; `-1` means "match the clip"). */
 async function finishedClip(generationId: string): Promise<{ url: string | null; durationSec: number | null }> {
   const res = await fetch(`/api/v1/ai-videos/${generationId}`)
   if (!res.ok) return { url: null, durationSec: null }
@@ -172,7 +172,8 @@ async function finishedClip(generationId: string): Promise<{ url: string | null;
     | { video_url?: string | null; duration_sec?: number | null; options?: { duration?: unknown } | null }
     | null
   const url = typeof row?.video_url === 'string' && row.video_url ? row.video_url : null
-  const length = Number(row?.options?.duration ?? row?.duration_sec)
+  const requested = Number(row?.options?.duration)
+  const length = Number.isFinite(requested) && requested > 0 ? requested : Number(row?.duration_sec)
   return { url, durationSec: Number.isFinite(length) && length > 0 ? length : null }
 }
 

@@ -211,7 +211,7 @@ function GalleryCard({ job, selected, isMine, onClick }: { job: StudioJobView; s
       )}
       <div className="pointer-events-none absolute bottom-2 left-2 flex gap-1.5">
         <span className="rounded-md bg-background px-1.5 py-0.5 type-micro text-foreground">{job.modelTitle}</span>
-        {typeof job.options.duration === 'number' ? <span className="rounded-md bg-background px-1.5 py-0.5 type-micro text-muted-foreground">{job.options.duration} s</span> : null}
+        {typeof job.options.duration === 'number' && job.options.duration > 0 ? <span className="rounded-md bg-background px-1.5 py-0.5 type-micro text-muted-foreground">{job.options.duration} s</span> : null}
       </div>
       {isNew ? <span className="pointer-events-none absolute right-2 top-2 rounded-md bg-foreground px-1.5 py-0.5 type-micro text-background">New</span> : null}
     </PlainButton>

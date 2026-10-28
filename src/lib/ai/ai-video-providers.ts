@@ -572,12 +572,22 @@ export async function submitSeedanceJob(
   throw lastError ?? new Error('Seedance submit failed after retries')
 }
 
+/**
+ * The finished video's length in seconds from a BytePlus task or callback body (`duration`, top
+ * level). A `-1` request ("match the clip") comes back as the real length (ENG-1730).
+ */
+export function parseSeedanceDurationSec(payload: unknown): number | undefined {
+  const duration = payload && typeof payload === 'object' ? (payload as { duration?: unknown }).duration : undefined
+  return typeof duration === 'number' && Number.isFinite(duration) && duration > 0 ? Math.round(duration) : undefined
+}
+
 export async function pollSeedanceJob(taskId: string, apiKeyOverride?: string): Promise<{
   status: 'pending' | 'processing' | 'succeeded' | 'failed'
   videoUrl?: string
   errorMessage?: string
   completionTokens?: number
   totalTokens?: number
+  durationSec?: number
 }> {
   const apiKey = apiKeyOverride || process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
   if (!apiKey) throw new Error('BYTEPLUS_MODELARK_API_KEY / BYTEPLUS_API_KEY not configured')
@@ -609,6 +619,7 @@ export async function pollSeedanceJob(taskId: string, apiKeyOverride?: string): 
       ? data.usage.completion_tokens
       : undefined,
     totalTokens: status === 'succeeded' ? parseSeedance25TotalTokens(data) : undefined,
+    durationSec: status === 'succeeded' ? parseSeedanceDurationSec(data) : undefined,
   }
 }
 

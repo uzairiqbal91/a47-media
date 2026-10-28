@@ -32,6 +32,7 @@ import { StageGrid, StageHeader, StagePanel, type StageTab } from '@/components/
 import type { CreationResultSort, CreationResultView } from '@/components/creation/CreationResultsToolbar'
 import { videoModelDisplay, type AiVideoGeneration } from '@/lib/ai/ai-video-models'
 import { videoStillFromOptions } from '@/lib/ai/video-still'
+import { videoLengthLabel } from '@/lib/ai/video-length'
 import type { VideoInspirationItem } from '@/lib/dashboard/inspiration-catalog'
 import { VIDEO_STUDIO_TEMPLATES } from '@/lib/dashboard/video-studio-templates'
 
@@ -57,11 +58,10 @@ function cardTitle(video: AiVideoGeneration): string {
 /** "Seedance 2.0 · 5 s · 1080p", or "Cancelled · Credits returned" (the list never shows failed rows). */
 export function videoCardMeta(video: AiVideoGeneration): string {
   if (video.status === 'cancelled') return video.credits_refunded ? 'Cancelled · Credits returned' : 'Cancelled'
-  const seconds = video.duration_sec ?? (typeof video.options?.duration === 'number' ? video.options.duration : null)
   const resolution = typeof video.options?.resolution === 'string' ? video.options.resolution : null
   return [
     videoModelDisplay(video.model)?.label ?? video.model,
-    seconds ? `${Math.round(seconds)} s` : null,
+    videoLengthLabel(video, ' s'),
     resolution,
   ].filter(Boolean).join(' · ')
 }

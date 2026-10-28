@@ -7,6 +7,7 @@ import { GenerationWaves } from '@/components/shared/GenerationWaves'
 import { categorizeVideoError } from '@/lib/ai/video-error-categories'
 import { formatElapsed } from './utils'
 import { videoModelDisplay } from '@/lib/ai/ai-video-models'
+import { videoLengthLabel } from '@/lib/ai/video-length'
 import { cn } from '@/lib/utils'
 import { isSubmitIndeterminate } from '@/lib/ai/submit-indeterminate'
 
@@ -79,11 +80,7 @@ function creationDate(createdAt: string) {
 function VideoListDetails({ video }: { video: AiVideoGeneration }) {
   const title = video.display_name?.trim() || video.prompt
   const model = videoModelDisplay(video.model)?.label ?? video.model
-  const duration = typeof video.duration_sec === 'number'
-    ? `${video.duration_sec}s`
-    : typeof video.options.duration === 'number'
-      ? `${video.options.duration}s`
-      : undefined
+  const duration = videoLengthLabel(video)
   const specifications = [duration, video.options.resolution, video.options.ratio]
     .filter((value): value is string | number => typeof value === 'string' || typeof value === 'number')
     .join(' · ')
