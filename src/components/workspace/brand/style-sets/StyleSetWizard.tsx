@@ -17,6 +17,10 @@ import { ReadingStep } from './ReadingStep'
 import { CustomiseStep } from './CustomiseStep'
 import type { RefineActions } from './RefineDeck'
 import { SaveDialog } from './SaveDialog'
+import { ReelRound } from './ReelRound'
+import { ReelSaveDialog } from './ReelSaveDialog'
+import type { ReelLookView, ReelRoundView } from '@/lib/brand/reel-style-round-contract'
+import { REEL_ROUND_PARAM, createReelRoundProvider, isReelRoundWorking, readyLooks, type ReelRoundProvider } from '@/lib/brand/reel-round-client'
 
 /**
  * ENG-1544 — Brand Setup › Styles › New style set, as its own page with a step strip (Fish's pick
@@ -37,15 +41,20 @@ export function StyleSetWizard({
   workspaceId,
   providerKind,
   initialRoundId,
+  initialReelRoundId = null,
   currentStyleName,
   providerOverride,
+  reelProviderOverride,
 }: {
   workspaceId: string
   providerKind: StyleSetProviderKind
   initialRoundId: string | null
+  /** ENG-1563 — a reel round to reopen (`?reel=`). */
+  initialReelRoundId?: string | null
   currentStyleName: string | null
   /** Tests inject a provider; the page never does. */
   providerOverride?: StyleSetProvider
+  reelProviderOverride?: ReelRoundProvider
 }) {
   const router = useRouter()
   const provider = useMemo(() => providerOverride ?? createStyleSetProvider(providerKind, workspaceId), [providerOverride, providerKind, workspaceId])
@@ -56,6 +65,11 @@ export function StyleSetWizard({
   const [retrying, setRetrying] = useState<ReadonlySet<StyleVariationLetter>>(() => new Set())
   const [picked, setPicked] = useState<StyleRoundVariation | null>(null)
   const stylesHref = brandSetupHref(workspaceId, 'styles')
+  // ENG-1563 — a reel round runs beside the picture round's state: its own provider, id and poll.
+  const reelProvider = useMemo(() => reelProviderOverride ?? createReelRoundProvider(providerKind, workspaceId), [reelProviderOverride, providerKind, workspaceId])
+  const [reelId, setReelId] = useState<string | null>(initialReelRoundId)
+  const [reelRound, setReelRound] = useState<ReelRoundView | null>(null)
+  const [reelPicked, setReelPicked] = useState<ReelLookView | null>(null)
 
   const load = useCallback(async (id: string) => {
     try {
@@ -78,12 +92,33 @@ export function StyleSetWizard({
     return () => clearInterval(timer)
   }, [running, providerKind, load])
 
-  // Only the `round` query changes; the path stays whatever served this page.
-  function setUrlRound(id: string | null) {
+  const reelRef = useRef(reelId)
+  reelRef.current = reelId
+  const loadReel = useCallback(async (id: string) => {
+    try {
+      const next = await reelProvider.read(id)
+      // A poll that lands after "Start a new round" (or after another round opened) is dropped.
+      if (reelRef.current !== id) return
+      setReelRound(next)
+      setLoadError(null)
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : 'The reel round could not be read.')
+    }
+  }, [reelProvider])
+  useEffect(() => { if (reelId) void loadReel(reelId) }, [reelId, loadReel])
+  const reelRunning = isReelRoundWorking(reelRound)
+  useEffect(() => {
+    if (!reelRunning) return
+    const timer = setInterval(() => { if (reelRef.current) void loadReel(reelRef.current) }, POLL_MS[providerKind])
+    return () => clearInterval(timer)
+  }, [reelRunning, providerKind, loadReel])
+
+  // Only the `round` (or `reel`) query changes; the path stays whatever served this page.
+  function setUrlRound(id: string | null, param: string = STYLE_SET_ROUND_PARAM) {
     if (typeof window === 'undefined') return
     const url = new URL(window.location.href)
-    if (id) url.searchParams.set(STYLE_SET_ROUND_PARAM, id)
-    else url.searchParams.delete(STYLE_SET_ROUND_PARAM)
+    if (id) url.searchParams.set(param, id)
+    else url.searchParams.delete(param)
     // `null`, not `history.state`: Next's patched replaceState skips its own URL when the state
     // carries its marker, and its next refresh then writes the URL back without `?round=`.
     window.history.replaceState(null, '', url.toString())
@@ -152,6 +187,7 @@ export function StyleSetWizard({
   }
 
   const loadTrends = useCallback(() => provider.listTrends(), [provider])
+  const loadReelInfo = useCallback(() => reelProvider.startInfo(), [reelProvider])
 
   // ENG-1562 — refine and restore answer with the round read back; a poll keeps it current while the new version paints.
   const refineActions = useMemo<RefineActions | undefined>(() => {
@@ -172,10 +208,56 @@ export function StyleSetWizard({
     }
   }, [provider, roundId])
 
+  async function startReel(links: string[]) {
+    setBusy(true)
+    try {
+      const next = await reelProvider.start(links)
+      setReelRound(next)
+      setReelId(next.id)
+      setUrlRound(next.id, REEL_ROUND_PARAM)
+    } catch (error) {
+      // A reel round already running (including one this click started before its read failed) opens here.
+      if (error instanceof RoundAlreadyRunningError && error.roundId) {
+        const running = await reelProvider.read(error.roundId).catch(() => null)
+        if (running) {
+          openReel(running.id)
+          return
+        }
+      }
+      toast.error(error instanceof RoundAlreadyRunningError ? 'A round is already running for this brand. Open it from Styles.' : error instanceof Error ? error.message : 'The reel round could not be started.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  function openReel(id: string) {
+    setReelId(id)
+    setUrlRound(id, REEL_ROUND_PARAM)
+  }
+
+  async function saveReel(input: { name: string; useNow: boolean }) {
+    if (!reelId || !reelPicked) return
+    setBusy(true)
+    try {
+      await reelProvider.adopt(reelId, reelPicked.letter, input)
+      toast.success(input.useNow ? `${input.name} saved as the default for reels.` : `${input.name} saved. Pick it on Styles when you want it.`)
+      setReelPicked(null)
+      router.push(stylesHref)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'The reel style could not be saved.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   function backToStart() {
     setRound(null)
     setRoundId(null)
     setUrlRound(null)
+    setReelRound(null)
+    setReelId(null)
+    setUrlRound(null, REEL_ROUND_PARAM)
+    setLoadError(null)
   }
 
   // Back from What we read: a round waiting on the person is stopped, so it doesn't hold the brand's
@@ -201,7 +283,10 @@ export function StyleSetWizard({
   // A round that stopped before any set was ready has nothing to pick from: say why, offer a new one.
   const stopped = round !== null && round.status === 'failed' && readyCount(round) === 0
   // ENG-1565 — a trends round has nothing to read: it goes straight to Customise.
-  const step: StyleSetStep = !roundId ? 1 : !round ? 2 : round.mode !== 'trends' && (round.stage === 'reading' || round.stage === 'awaiting_approval') ? 2 : 3
+  const pictureStep: StyleSetStep = !roundId ? 1 : !round ? 2 : round.mode !== 'trends' && (round.stage === 'reading' || round.stage === 'awaiting_approval') ? 2 : 3
+  // ENG-1563 — a reel round: making the looks is step 2, comparing them step 3.
+  const step: StyleSetStep = reelId ? (!reelRound || reelRunning ? 2 : 3) : pictureStep
+  const reelStopped = reelRound !== null && reelRound.status === 'failed' && readyLooks(reelRound) === 0
 
   return (
     <div className="flex-1 space-y-5 p-4 lg:p-6" data-testid="style-set-wizard" data-provider={providerKind}>
@@ -217,7 +302,7 @@ export function StyleSetWizard({
       </div>
       <StepStrip current={step} />
 
-      {loadError && roundId && (
+      {loadError && (roundId || reelId) && (
         <div role="alert" className="mx-auto flex w-full max-w-[1060px] flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card p-5 font-sans text-sm text-foreground">
           <span>{loadError}</span>
           <button type="button" onClick={backToStart} className="font-medium text-primary hover:underline">Start a new round</button>
@@ -225,8 +310,29 @@ export function StyleSetWizard({
       )}
 
       {step === 1 && !loadError && (
-        <StartStep reelHref={`${stylesHref}${LEARN_REELS_HASH}`} busy={busy} onContinue={(input) => void start(input)} loadTrends={loadTrends} />
+        <StartStep
+          reelHref={`${stylesHref}${LEARN_REELS_HASH}`}
+          busy={busy}
+          onContinue={(input) => void start(input)}
+          loadTrends={loadTrends}
+          reel={{ loadInfo: loadReelInfo, onStart: (links) => void startReel(links), onOpenRound: openReel }}
+        />
       )}
+      {reelId && !loadError && !reelRound && (
+        <div className="mx-auto w-full max-w-[1060px] rounded-lg border border-border bg-card p-6 font-sans text-sm text-muted-foreground" role="status">Loading the round…</div>
+      )}
+      {reelStopped && reelRound && (
+        <div role="alert" className="mx-auto flex w-full max-w-[1060px] flex-col gap-3 rounded-lg border border-border bg-card p-6 font-sans text-sm text-foreground" data-testid="reel-round-stopped">
+          <span className="text-base font-semibold">This round stopped</span>
+          <span className="text-muted-foreground">{reelRound.error || 'This round stopped.'}</span>
+          <div className="flex flex-wrap gap-4">
+            <Button kind="link" className="h-auto text-primary" onClick={backToStart}>Start a new round</Button>
+            <Link href={stylesHref} className="font-medium text-primary hover:underline">Back to Styles</Link>
+          </div>
+        </div>
+      )}
+      {reelRound && !reelStopped && <ReelRound round={reelRound} onSelect={setReelPicked} />}
+      <ReelSaveDialog look={reelPicked} busy={busy} onClose={() => setReelPicked(null)} onSave={(input) => void saveReel(input)} />
       {stopped && round && (
         <div role="alert" className="mx-auto flex w-full max-w-[1060px] flex-col gap-3 rounded-lg border border-border bg-card p-6 font-sans text-sm text-foreground" data-testid="style-round-stopped">
           <span className="text-base font-semibold">This round stopped</span>
@@ -240,7 +346,7 @@ export function StyleSetWizard({
       {!stopped && step === 2 && round && (
         <ReadingStep round={round} busy={busy} onBack={() => void backFromReading()} onApprove={(picks) => void approve(picks)} />
       )}
-      {step === 2 && !round && !loadError && (
+      {step === 2 && !reelId && !round && !loadError && (
         <div className="mx-auto w-full max-w-[1060px] rounded-lg border border-border bg-card p-6 font-sans text-sm text-muted-foreground" role="status">Loading the round…</div>
       )}
       {!stopped && step === 3 && round && (

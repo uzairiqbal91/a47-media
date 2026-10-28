@@ -7,6 +7,8 @@ import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import type { StartRoundInput, TrendLibrary } from '@/lib/brand/style-set-generator'
 import { TrendPicker } from './TrendPicker'
+import { ReelStart } from './ReelStart'
+import type { ReelRoundStartInfo } from '@/lib/brand/reel-style-round-contract'
 
 /**
  * ENG-1544 step 1 — Start, round 2 (Fish, 23 Oct, after testing the preview): one question on the
@@ -18,12 +20,15 @@ import { TrendPicker } from './TrendPicker'
  * ENG-1565 — with the trend library, Carousel asks "Start from": an example (as above) or trending
  * formats (`TrendPicker`, Fish's pick A, 28 Oct). A trends round has no reading, so its Paint button
  * carries the price.
+ *
+ * ENG-1563 — with the reel generator, Reel opens its own row: 2 to 6 example reel links (`ReelStart`).
  */
 export function StartStep({
   reelHref,
   busy,
   onContinue,
   loadTrends,
+  reel,
 }: {
   /** Where Reel goes today: Styles › Video styles › Learn a look, opened on reels. */
   reelHref: string
@@ -31,8 +36,10 @@ export function StartStep({
   onContinue: (input: StartRoundInput) => void
   /** ENG-1565 — the trend library. Left out, Carousel starts from an example only. */
   loadTrends?: () => Promise<TrendLibrary>
+  /** ENG-1563 — the reel generator. Left out, Reel goes to Learn a look on Styles as before. */
+  reel?: { loadInfo: () => Promise<ReelRoundStartInfo>; onStart: (links: string[]) => void; onOpenRound: (roundId: string) => void }
 }) {
-  const [format, setFormat] = useState<'carousel' | null>(null)
+  const [format, setFormat] = useState<'carousel' | 'reel' | null>(null)
   const [source, setSource] = useState<'example' | 'trends'>('example')
   const [link, setLink] = useState('')
   const [files, setFiles] = useState<File[]>([])
@@ -86,18 +93,39 @@ export function StartStep({
           <span className="font-sans text-lg font-semibold text-foreground">Carousel</span>
           <span className="font-sans text-sm text-muted-foreground">Slides for Instagram carousels and graphics.</span>
         </button>
-        <Link
-          href={reelHref}
-          className={cn(choice, 'border-border text-foreground no-underline hover:border-foreground/40')}
-          data-testid="start-reel"
-        >
-          <span className="flex h-11 w-11 items-center justify-center rounded-md bg-muted text-foreground">
-            <Film className="h-5 w-5" aria-hidden="true" />
-          </span>
-          <span className="font-sans text-lg font-semibold">Reel</span>
-          <span className="font-sans text-sm text-muted-foreground">One upright video. Learned from example reels you like.</span>
-        </Link>
+        {reel ? (
+          <Button
+            variant="ghost"
+            role="radio"
+            aria-checked={format === 'reel'}
+            onClick={() => setFormat('reel')}
+            className={cn(choice, 'h-auto justify-start whitespace-normal font-normal hover:bg-card hover:text-foreground', format === 'reel' ? 'border-primary ring-[3px] ring-primary/10' : 'border-border hover:border-foreground/40')}
+            data-testid="start-reel"
+          >
+            <span className={cn('flex h-11 w-11 items-center justify-center rounded-md [&_svg]:size-5', format === 'reel' ? 'bg-primary text-primary-foreground' : 'bg-muted text-foreground')}>
+              <Film aria-hidden="true" />
+            </span>
+            <span className="font-sans text-lg font-semibold text-foreground">Reel</span>
+            <span className="font-sans text-sm text-muted-foreground">One upright video. Learned from example reels you like.</span>
+          </Button>
+        ) : (
+          <Link
+            href={reelHref}
+            className={cn(choice, 'border-border text-foreground no-underline hover:border-foreground/40')}
+            data-testid="start-reel"
+          >
+            <span className="flex h-11 w-11 items-center justify-center rounded-md bg-muted text-foreground">
+              <Film className="h-5 w-5" aria-hidden="true" />
+            </span>
+            <span className="font-sans text-lg font-semibold">Reel</span>
+            <span className="font-sans text-sm text-muted-foreground">One upright video. Learned from example reels you like.</span>
+          </Link>
+        )}
       </div>
+
+      {format === 'reel' && reel && (
+        <ReelStart loadInfo={reel.loadInfo} busy={busy} onStart={reel.onStart} onOpenRound={reel.onOpenRound} />
+      )}
 
       {format === 'carousel' && (
         <section className="flex flex-col gap-4 rounded-lg border border-border bg-card p-6" data-testid="start-source">

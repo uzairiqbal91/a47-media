@@ -10,6 +10,7 @@ import { brandSetupHref } from '@/lib/clients/brand-screen-param'
 import { STYLE_SET_ROUND_PARAM, isStyleSetGeneratorEnabled, styleSetGeneratorHref, styleSetProviderKind } from '@/lib/brand/style-set-generator'
 import { DesktopOnly } from '@/components/workspace/DesktopOnly'
 import { StyleSetWizard } from '@/components/workspace/brand/style-sets/StyleSetWizard'
+import { REEL_ROUND_PARAM } from '@/lib/brand/reel-round-client'
 
 /**
  * ENG-1544 — Brand Setup › Styles › New style set: `/w/[workspaceId]/brand/style-sets`, with
@@ -48,6 +49,9 @@ export default async function StyleSetGeneratorPage({ params, searchParams }: Pr
 
   const roundParam = query[STYLE_SET_ROUND_PARAM]
   const roundId = typeof roundParam === 'string' && roundParam.trim() ? roundParam.trim() : null
+  // ENG-1563 — a reel round has its own id in `?reel=`.
+  const reelParam = query[REEL_ROUND_PARAM]
+  const reelRoundId = typeof reelParam === 'string' && reelParam.trim() ? reelParam.trim() : null
 
   const live = isWorkspaceUnlocked(workspace.onboarding_status)
   const [data, sets] = await Promise.all([
@@ -69,6 +73,7 @@ export default async function StyleSetGeneratorPage({ params, searchParams }: Pr
         workspaceId={workspaceId}
         providerKind={styleSetProviderKind()}
         initialRoundId={roundId}
+        initialReelRoundId={reelRoundId}
         currentStyleName={currentStyle?.name ?? null}
       />
     </DesktopOnly>
