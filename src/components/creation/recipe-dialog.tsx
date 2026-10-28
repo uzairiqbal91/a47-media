@@ -13,6 +13,7 @@
  *   (none with reduced motion). A soft shadow keeps it legible on any poster.
  *   ← → (stage icon buttons) sit on the media's sides when there is more than one item; the arrow keys
  *   step too, unless focus is in a text field or a player.
+ * `panelTone="light"` keeps a light panel on the same frame (the legacy previews and the Seedream editor).
  * Radix: focus is trapped, Esc closes, focus returns to the card (`returnFocus`) when there is one.
  * It opens with focus on the close button, so no ring lands on the player.
  */
@@ -57,13 +58,21 @@ export interface RecipeDialogFrameProps {
   pinPanelActions?: boolean
   /** A selector inside the dialog to focus on open instead of the close button (falls back to it). */
   initialFocus?: string
+  /**
+   * The panel surface. `stage` (default) is the dark recipe / preview panel. `light` keeps a light-token
+   * panel on the same frame: the legacy image / video previews and the Seedream editor, which moved here
+   * from `shared/PreviewDialogShell` (design system Phase 3, Dialog step two) and go in Phase 6.
+   */
+  panelTone?: 'stage' | 'light'
+  /** Names the panel landmark ("Video details"). */
+  panelLabel?: string
   /** The panel. It renders DialogTitle and DialogDescription. */
   children: ReactNode
 }
 
 export function RecipeDialogFrame({
   open, onOpenChange, media, backdropSrc, mediaLabel = 'Example', mediaFooter, onPrevious, onNext,
-  previousLabel = 'Previous', nextLabel = 'Next', returnFocus, onEscapeKeyDown, onCloseAutoFocus, closeLabel = 'Close', pinPanelActions = false, initialFocus, children,
+  previousLabel = 'Previous', nextLabel = 'Next', returnFocus, onEscapeKeyDown, onCloseAutoFocus, closeLabel = 'Close', pinPanelActions = false, initialFocus, panelTone = 'stage', panelLabel, children,
 }: RecipeDialogFrameProps) {
   // ← → between items. Ignored while typing (rename field) or using a player.
   useEffect(() => {
@@ -170,7 +179,7 @@ export function RecipeDialogFrame({
             </DialogPrimitive.Close>
           </div>
 
-          <aside className={cn('relative flex flex-col bg-stage-card shadow-[0_-16px_40px_-8px_rgba(0,0,0,0.55)] lg:h-dvh lg:min-h-0 lg:shrink lg:shadow-[-24px_0_56px_-8px_rgba(0,0,0,0.6)]', pinPanelActions ? 'min-h-0 flex-1 overflow-hidden' : 'shrink-0')}>
+          <aside aria-label={panelLabel} className={cn('relative flex flex-col shadow-[0_-16px_40px_-8px_rgba(0,0,0,0.55)] lg:h-dvh lg:min-h-0 lg:shrink lg:shadow-[-24px_0_56px_-8px_rgba(0,0,0,0.6)]', panelTone === 'light' ? 'bg-card text-foreground' : 'bg-stage-card', pinPanelActions ? 'min-h-0 flex-1 overflow-hidden' : 'shrink-0')}>
             {children}
           </aside>
         </DialogPrimitive.Content>

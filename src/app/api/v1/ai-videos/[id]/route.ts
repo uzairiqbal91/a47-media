@@ -17,7 +17,7 @@ import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
 import { reconcileGenerationFailure, requeueSeedanceEditRefusal } from '@/lib/ai/reconcile-generation-failure'
 import { reconcileSeedance25Completion } from '@/lib/ai/seedance-2-5-reconcile'
 import { reconcileWan3Completion } from '@/lib/ai/wan3-reconcile'
-import { withPortraitReferencePreviews } from '@/lib/ai/byteplus-library'
+import { releaseVirtualPortraits, withPortraitReferencePreviews } from '@/lib/ai/byteplus-library'
 import { advanceHiggsfieldPublisherJob } from '@/lib/ai/power-studio-seedance-higgsfield'
 import { withStudioVideoPlayback } from '@/lib/storage/studio-signed-playback'
 import { persistProviderVideo, providerVideoStillSaveable } from '@/lib/storage/persist-provider-video'
@@ -395,7 +395,7 @@ export async function DELETE(
   // Fetch row with double ownership guard (serviceClient + .eq publisher_id)
   const { data: row, error } = await serviceClient
     .from('ai_video_generations')
-    .select('id, publisher_id, status, provider, external_task_id, storage_path, storage_provider, options, credit_cost')
+    .select('id, publisher_id, status, provider, external_task_id, storage_path, storage_provider, options, credit_cost, account_index')
     .eq('id', id)
     .eq('publisher_id', user.id)
     .maybeSingle()
@@ -427,6 +427,12 @@ export async function DELETE(
       : 'Unable to delete this video. Its files were kept.' }, { status: deleteError.code === '55000' ? 409 : 500 })
   }
   if (!deleted) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+
+  // ENG-1692: the row carried the only note that its BytePlus portraits still need deleting,
+  // so release them now. One another open video still uses stays (non-fatal, like the files).
+  await releaseVirtualPortraits(serviceClient, user.id, row.id, row.options, row.account_index ?? 0).catch((err) => {
+    console.error('[ai-videos] portrait release on delete failed:', row.id, err instanceof Error ? err.message : err)
+  })
 
   // Delete video file from correct storage backend (non-fatal after the DB change succeeded)
   if (row.storage_path) {

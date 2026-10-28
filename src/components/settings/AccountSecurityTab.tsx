@@ -25,7 +25,7 @@ export function AccountSecurityTab({ user, hasPassword }: { user: User; hasPassw
         <div className="flex items-start gap-3">
           <Fingerprint className="mt-0.5 h-5 w-5 text-primary" aria-hidden="true" />
           <div>
-            <h3 id="sign-in-heading" className="font-display text-xl font-medium">Sign-in methods</h3>
+            <h3 id="sign-in-heading" className="font-heading text-xl font-medium">Sign-in methods</h3>
             <p className="mt-1 text-sm text-muted-foreground">These methods come directly from your account identity.</p>
           </div>
         </div>
@@ -65,7 +65,7 @@ export function AccountSecurityTab({ user, hasPassword }: { user: User; hasPassw
         <div className="flex items-start gap-3">
           <KeyRound className="mt-0.5 h-5 w-5 text-primary" aria-hidden="true" />
           <div>
-            <h3 id="password-heading" className="font-display text-xl font-medium">Password</h3>
+            <h3 id="password-heading" className="font-heading text-xl font-medium">Password</h3>
             <p className="mt-1 text-sm text-muted-foreground">
               {passwordStatusUnavailable
                 ? 'Password status is temporarily unavailable.'

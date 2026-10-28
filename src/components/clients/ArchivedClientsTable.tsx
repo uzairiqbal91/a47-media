@@ -115,7 +115,7 @@ function ArchivedRow({ client }: { client: ArchivedClientListItem }) {
   return (
     <tr className="group hover:bg-muted/30 transition-colors">
       <td className="px-6 py-4 whitespace-nowrap">
-        <p className="font-display font-bold text-foreground">{client.name}</p>
+        <p className="font-heading font-bold text-foreground">{client.name}</p>
         <p className="text-xs text-muted-foreground mt-0.5">{client.slug}</p>
       </td>
       <td className="px-6 py-4 whitespace-nowrap text-sm text-foreground">

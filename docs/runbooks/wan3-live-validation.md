@@ -1,6 +1,6 @@
 # Wan 3.0 Live Validation Runbook (ENG-417)
 
-*Last updated: 2026-09-04*
+*Last updated: 2026-10-27*
 
 The gate on un-hiding any Wan 3.0 model. Run after the registry change is deployed and the
 migration is applied.
@@ -71,19 +71,20 @@ the separate un-hide gate below remain distinct steps.
 - [ ] Temporarily un-hide **locally**, or submit via curl with a staff account — do not un-hide in
       prod to test.
 
-## 1. One generation per mode (5s, 720p) — 15 credits total
+## 1. One generation per mode (5s, 720P)
 
 | Model | Input | Expect |
 |-------|-------|--------|
-| `wan3.0-t2v` | prompt only | 5 credits held |
-| `wan3.0-i2v` | prompt + `imgUrl` | 5 credits held; media sent as `first_frame` |
-| `wan3.0-r2v` | prompt + one `reference_image` | 5 credits held; media sent as `reference_image` |
+| `wan3.0-t2v` | prompt only | $1.71 held (171 cents) |
+| `wan3.0-i2v` | prompt + `imgUrl` | $1.71 held; media sent as `first_frame` |
+| `wan3.0-r2v` | prompt + one `reference_image` | $1.71 held; images are not billed; media sent as `reference_image` |
+| `wan3.0-r2v` | prompt + a reference clip | $6.81 held (5s output + the 15s clip allowance), then settle to the seconds DashScope reports |
 
 For each, verify the full arc:
 
-- [ ] Row inserted with `model` = the registry key (`wan3.0-t2v`, not `wan3.0-video`) and
+- [ ] Row inserted with `model` = the registry key (`wan3.0-t2v`, not the wire model) and
       `provider` = `dashscope`
-- [ ] **The request on the wire carries `model: "wan3.0-video"`** — check the
+- [ ] **The request on the wire carries `model: "wan3.0-video-prime"`** (`WAN3_WIRE_MODEL`) — check the
       `[dashscope] submitWanJob request:` dev log. This is the one genuinely new failure mode; if
       it shows the registry key, the wire-model read regressed and DashScope will 400.
 - [ ] Row `pending` → `processing` with `external_task_id` set
@@ -91,7 +92,7 @@ For each, verify the full arc:
       webhook for DashScope, polling is the only completion path
 - [ ] Video downloaded to our storage and plays in the app (not just the provider URL — that
       expires in 24h)
-- [ ] Credits deducted exactly once; balance matches `duration × 1`
+- [ ] Usage deducted exactly once; the hold matches `videoUsageCents` for that mode (5s at 720P is $1.71; a reference clip holds $6.81 and then settles down, never above the hold)
 
 ## 2. Failure and refund path
 
@@ -152,11 +153,12 @@ Verified live, not assumed — the public docs advertise a workspace-scoped host
 (`{WorkspaceId}.ap-southeast-1.maas.aliyuncs.com`) that is **not** required.
 
 **The one structural difference — registry key ≠ wire model.** Wan 3.0 is All-in-One: a *single*
-wire model `wan3.0-video` infers T2V/I2V/R2V from the media in `input`. Our three registry entries
-are product-level modes and all declare `modelId: 'wan3.0-video'`. `submitWanJob()` therefore reads
-`modelId` rather than sending the registry key — a no-op for every Wan 2.7 / HappyHorse entry
-(where key === modelId) and mandatory here. Do not "normalise" those three `modelId` values to
-match their keys; DashScope 400s on `wan3.0-t2v`.
+wire model `wan3.0-video-prime` (`WAN3_WIRE_MODEL`) infers T2V/I2V/R2V from the media in `input`.
+Our three registry entries are product-level modes and all declare `modelId: WAN3_WIRE_MODEL`.
+`submitWanJob()` therefore reads `modelId` rather than sending the registry key — a no-op for every
+Wan 2.7 / HappyHorse entry (where key === modelId) and mandatory here. Do not "normalise" those
+three `modelId` values to match their keys; DashScope 400s on `wan3.0-t2v`. The shorter name
+`wan3.0-prime` returns "Model not exist".
 
 **Accepted parameters** (confirmed against a live task carrying the exact payload our builders
 emit): `prompt_extend`, `negative_prompt`, `ratio`, `duration`, `resolution`, `watermark`. No
@@ -175,25 +177,29 @@ it never reduces the wallet hold.
 
 ### Provider cost and margin
 
-| Resolution | Cost/second | Exposed in product? |
-|-----------|------------|---------------------|
-| 480P | **$0.05** | No — see above |
-| 720P | **$0.10** | Yes |
-| 1080P | **$0.20** | Yes |
+Since ENG-1729 every Wan 3.0 mode calls **`wan3.0-video-prime`** (`WAN3_WIRE_MODEL` in
+`src/lib/ai/ai-video-models.ts`), the faster tier. The standard `wan3.0-video` it replaced listed
+$0.05 / $0.10 / $0.20. Prime, Singapore (international) list price, checked 2026-10-27 on
+alibabacloud.com/help/en/model-studio/wan3-0-video-prime:
+
+| Resolution | List/second | With 8% tax (our rate) | Exposed in product? |
+|-----------|------------|------------------------|---------------------|
+| 480P | **$0.068** | — | No — see above |
+| 720P | **$0.14** | $0.1512 | Yes |
+| 1080P | **$0.28** | $0.3024 | Yes |
 
 - Flat rate — audio is **not** surcharged (contrast Kling, where audio is +50%), so there is no
   margin trap in leaving it on.
-- Reference **images** are not billed. Reference **video** uses Alibaba's documented combined
-  input/output duration. Credits apply the repository's 30% provider-cost margin floor against
-  list price, not the temporary discount; unused held credits are refunded after success.
+- Reference **images** are not billed. Reference **video** is billed on the combined
+  input + output seconds DashScope reports; the hold reserves the full 15 s clip allowance and
+  the settle step refunds down to the reported usage (it never charges more than the hold).
 - Model supports 2–30s output and a `-1` "smart duration" mode. ENG-1531 opened the full 2–30s
   range on T2V, I2V and R2V; with a reference video, input + output must stay within 30s.
 
-Output-only margin at the flat product rate (Starter, $0.25/credit): **720P ≈ 60%**
-(1 cr/s vs $0.10/s cost), **1080P ≈ 60%** (2 cr/s vs $0.20/s). Reference-video jobs use the
-cost floor instead: `ceil(list-price provider cost / $0.1167 provider budget per credit)`, where
-`$0.1167 = cheapest $0.1667 credit × 70%`. Rounding up preserves at least 30% provider-cost gross
-margin even on the cheapest credit pack.
+Usage charged = rate with tax × billed seconds × 2.25, rounded up to a cent
+(`videoUsageCents` in `src/lib/usage/prices.ts`). Worked: 5 s at 720P = 5 × $0.1512 × 2.25 =
+**$1.71** (was $1.22); 5 s at 1080P = **$3.41** (was $2.43); a 5 s 720P reference job holds
+(5 + 15) × $0.1512 × 2.25 = **$6.81** (was $4.86).
 
 Verified live 2026-08-25/26 (ENG-417): tasks `37ebd957-…` (480P/2s), `415658ec-…` (full pipeline
 payload incl. `prompt_extend` + `negative_prompt`), `8e8ee1b9-…` (30s ceiling, returned

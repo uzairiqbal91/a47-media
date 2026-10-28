@@ -31,6 +31,11 @@ function makeClient(opts: {
   sourceRows?: Array<Record<string, unknown>>
   runRows?: Array<Record<string, unknown>>
   rangeError?: string
+  /** Paths whose object is gone: `createSignedUrls` answers them with a per-entry error. */
+  unsignable?: string[]
+  /** The whole signing call fails, so nothing signs. */
+  signingError?: string
+  removeError?: string
 }) {
   const touchedTables = new Set<string>()
   const removed: string[][] = []
@@ -80,14 +85,21 @@ function makeClient(opts: {
     ...b,
     storage: {
       from: (bucket: string) => ({
-        createSignedUrls: async (paths: string[]) => ({
-          data: paths.map((p) => ({ path: p, signedUrl: `signed:${p}` })),
-          error: null,
-        }),
+        createSignedUrls: async (paths: string[]) =>
+          opts.signingError
+            ? { data: null, error: { message: opts.signingError } }
+            : {
+                data: paths.map((p) =>
+                  opts.unsignable?.includes(p)
+                    ? { path: p, signedUrl: '', error: 'Object not found' }
+                    : { path: p, signedUrl: `signed:${p}`, error: null },
+                ),
+                error: null,
+              },
         remove: async (paths: string[]) => {
           expect(bucket).toBe(BRAND_KIT_BUCKET)
           removed.push(paths)
-          return { error: null }
+          return { error: opts.removeError ? { message: opts.removeError } : null }
         },
       }),
     },
@@ -381,5 +393,79 @@ describe('GET brand-kit/assets — every source, not the sources inside one page
     actorWith(c.client)
     const res = await GET({} as never, { params })
     expect(res.status).toBe(500)
+  })
+})
+
+describe('GET brand-kit/assets — one missing file does not take the gallery down (ENG-204)', () => {
+  const fivePictures = Array.from({ length: 5 }, (_, i) => ({
+    id: `a-${i}`,
+    storage_path: `${WS}/kit-1/p${i}.jpg`,
+    kind: 'image',
+    source_url: null,
+    ingest_run_id: 'run-1',
+    is_usable: true,
+    width: null,
+    height: null,
+  }))
+  const runRows = [run('run-1', 'https://www.instagram.com/acme/', '2026-10-27T08:00:00.000Z')]
+
+  it('one unsignable picture of five: 200, the other four, and unavailable: 1', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const c = makeClient({ runRows, listRows: fivePictures, unsignable: [`${WS}/kit-1/p2.jpg`] })
+    actorWith(c.client)
+    const res = await GET({} as never, { params })
+
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.assets.map((a: { id: string }) => a.id)).toEqual(['a-0', 'a-1', 'a-3', 'a-4'])
+    expect(body.assets.every((a: { url: string }) => a.url.startsWith('signed:'))).toBe(true)
+    expect(body.unavailable).toBe(1)
+    // The rest of the panel still loads.
+    expect(body.runs).toHaveLength(1)
+    expect(body.sources).toEqual([expect.objectContaining({ sourceRef: 'https://www.instagram.com/acme/' })])
+    expect(body.sources[0].assetIds).not.toContain('a-2')
+    expect(body).toHaveProperty('visualIdentity')
+    expect(body).toHaveProperty('uploads')
+    expect(body).toHaveProperty('referenceSets')
+    // …and it is still loud in the logs.
+    expect(errorSpy).toHaveBeenCalledWith('[brand-kit/assets] 1 object(s) could not be signed')
+    errorSpy.mockRestore()
+  })
+
+  it('every picture fine: the same five pictures and unavailable: 0', async () => {
+    const c = makeClient({ runRows, listRows: fivePictures })
+    actorWith(c.client)
+    const res = await GET({} as never, { params })
+
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.assets).toHaveLength(5)
+    expect(body.unavailable).toBe(0)
+    expect(body.sources[0].assetIds).toHaveLength(5)
+  })
+
+  it('the whole signing call failing (nothing signed) is still a 502', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const c = makeClient({ runRows, listRows: fivePictures, signingError: 'storage unavailable' })
+    actorWith(c.client)
+    const res = await GET({} as never, { params })
+
+    expect(res.status).toBe(502)
+    expect(await res.json()).toEqual({ error: 'Failed to load brand asset files' })
+    errorSpy.mockRestore()
+  })
+
+  it('a picture whose file is already gone can still be deleted', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const c = makeClient({
+      asset: { id: 'a-2', storage_path: `${WS}/kit-1/p2.jpg` },
+      removeError: 'Object not found',
+    })
+    actorWith(c.client)
+    const res = await DELETE(req({ id: 'a-2' }), { params })
+
+    expect(res.status).toBe(200)
+    expect(c.deletes).toContainEqual({ col: 'id', val: 'a-2' })
+    errorSpy.mockRestore()
   })
 })

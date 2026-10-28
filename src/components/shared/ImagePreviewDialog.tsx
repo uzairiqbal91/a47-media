@@ -3,13 +3,14 @@
 import { useState, type ComponentPropsWithoutRef, type ReactNode } from "react";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import type { LucideIcon } from "lucide-react";
-import { Ellipsis, X } from "lucide-react";
+import { Ellipsis } from "lucide-react";
+import { RecipeDialogFrame } from "@/components/creation/recipe-dialog";
 import { ProviderMark } from "@/components/shared/ProviderMark";
 import {
   PreviewActionButton,
   PreviewDeleteControl,
-  PreviewDialogShell,
-} from "@/components/shared/PreviewDialogShell";
+} from "@/components/shared/PreviewControls";
+import { DialogDescription } from "@/components/ui/dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -119,15 +120,9 @@ export function ImagePreviewDialog({
             {new Date(image.createdAt).toLocaleDateString()}
           </div>
         </div>
-        <div className="flex shrink-0 items-center gap-1">
-          {headerActions}
-          <DialogPrimitive.Close
-            aria-label="Close image preview"
-            className="hidden h-11 w-11 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:inline-flex"
-          >
-            <X className="h-5 w-5" aria-hidden="true" />
-          </DialogPrimitive.Close>
-        </div>
+        {headerActions && (
+          <div className="flex shrink-0 items-center gap-1">{headerActions}</div>
+        )}
       </div>
       {image.prompt && (
         <section className="mt-6">
@@ -250,22 +245,31 @@ export function ImagePreviewDialog({
       />
     </>
   );
+  // The one fullscreen preview frame (design system Phase 3, Dialog step two); the panel keeps its light
+  // tokens. The frame draws the close cross and the ← → steps.
   return (
-    <PreviewDialogShell
+    <RecipeDialogFrame
       open={open}
-      identityKey={identityKey}
-      title={image.title}
-      mediaLabel="Image viewer"
-      detailsLabel="Image details"
-      media={imageMedia}
-      details={imageDetails}
       onOpenChange={onOpenChange}
+      media={imageMedia}
+      backdropSrc={image.src}
+      mediaLabel="Image viewer"
       onPrevious={onPrevious}
       onNext={onNext}
       previousLabel={previousLabel}
       nextLabel={nextLabel}
       onCloseAutoFocus={onCloseAutoFocus}
       onEscapeKeyDown={onEscapeKeyDown}
-    />
+      closeLabel="Close image preview"
+      panelTone="light"
+      panelLabel="Image details"
+    >
+      <div className="min-h-0 flex-1 overflow-y-auto p-5 font-sans lg:p-6">
+        {imageDetails}
+        <DialogDescription className="sr-only">
+          Prompt, settings and actions for this image.
+        </DialogDescription>
+      </div>
+    </RecipeDialogFrame>
   );
 }

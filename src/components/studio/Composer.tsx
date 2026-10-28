@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react'
 import { ChevronLeft, ImagePlus, Loader2, Sparkles, X } from 'lucide-react'
 import { toast } from 'sonner'
+import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { clipAcceptTypes } from '@/lib/studio/clips'
 import { checkInputAssets, grokPictureName, jobMedia } from '@/lib/studio/inputs'
@@ -27,6 +28,7 @@ import {
 import { isSourceRole, type StudioAssetKind, type StudioAssetView, type StudioInputRole, type StudioJobView, type StudioOverview } from '@/lib/studio/types'
 import { formatUsd, pressIdFor, StudioAnswerLost, studioApi, type CatalogueEntry, type UnconfirmedPress } from './api'
 import { MediaPreview } from './MediaPreview'
+import { PlainButton } from './PlainButton'
 import { ui } from './theme'
 
 /** An Enhance or Generate in progress, and the link it is reading, if any. */
@@ -657,12 +659,12 @@ export function Composer({
       />
 
       <div className={ui.segment}>
-        <button type="button" onClick={() => pickMode('image')} className={cn('flex-1 py-2 text-center', draft.mode === 'image' ? ui.segmentOn : ui.segmentOff)}>
+        <Button type="button" kind="ghost" onClick={() => pickMode('image')} className={cn(draft.mode === 'image' ? ui.segmentOn : ui.segmentOff, 'flex-1 py-2')}>
           Image
-        </button>
-        <button type="button" onClick={() => pickMode('video')} className={cn('flex-1 py-2 text-center', draft.mode === 'video' ? ui.segmentOn : ui.segmentOff)}>
+        </Button>
+        <Button type="button" kind="ghost" onClick={() => pickMode('video')} className={cn(draft.mode === 'video' ? ui.segmentOn : ui.segmentOff, 'flex-1 py-2')}>
           Video
-        </button>
+        </Button>
       </div>
 
       {/* Model */}
@@ -670,31 +672,31 @@ export function Composer({
         <div className="flex items-baseline justify-between">
           <div className={ui.label}>Model</div>
           {draft.catalogue ? (
-            <button type="button" onClick={() => pickMode(draft.mode)} className={cn('flex items-center gap-1 text-xs', ui.muted, 'hover:text-foreground')}>
-              <ChevronLeft className="h-3 w-3" /> Back to featured
-            </button>
+            <PlainButton type="button" onClick={() => pickMode(draft.mode)} className={cn('flex items-center gap-1 text-xs [&_svg]:size-3', ui.muted, 'hover:text-foreground')}>
+              <ChevronLeft /> Back to featured
+            </PlainButton>
           ) : (
-            <button type="button" onClick={() => setShowCatalogue((v) => !v)} className={cn('text-xs', ui.muted, 'hover:text-foreground')}>
+            <PlainButton type="button" onClick={() => setShowCatalogue((v) => !v)} className={cn('text-xs', ui.muted, 'hover:text-foreground')}>
               {showCatalogue ? 'Hide' : 'More models'}
-            </button>
+            </PlainButton>
           )}
         </div>
         {draft.catalogue ? (
           <div className={cn('rounded-xl px-3.5 py-3', ui.cardActive)}>
             <div className="text-sm font-semibold">{draft.catalogue.title}</div>
             <div className={cn('text-xs', ui.muted)}>{draft.catalogue.slug}</div>
-            <div className={cn('mt-1 text-[11px]', ui.rust)}>Priced by Higgsfield when you press Generate</div>
+            <div className={cn('mt-1 type-micro', ui.rust)}>Priced by Higgsfield when you press Generate</div>
           </div>
         ) : (
           <div className={cn('grid gap-2.5', modeModels.length > 1 ? 'grid-cols-2' : 'grid-cols-1')}>
             {modeModels.map((m) => {
               const on = m.id === draft.modelId
               return (
-                <button key={m.id} type="button" onClick={() => pickModel(m)} className={cn('flex flex-col gap-1 rounded-xl px-3.5 py-3 text-left', on ? ui.cardActive : ui.card)}>
+                <PlainButton key={m.id} type="button" onClick={() => pickModel(m)} className={cn('flex flex-col items-stretch gap-1 rounded-xl px-3.5 py-3', on ? ui.cardActive : ui.card)}>
                   <span className="text-sm font-semibold">{m.title}</span>
                   <span className={cn('text-xs', ui.muted)}>{m.tagline}</span>
-                  <span className={cn('mt-1 text-[11px]', on ? ui.rust : ui.muted)}>{m.priceNote}</span>
-                </button>
+                  <span className={cn('mt-1 type-micro', on ? ui.rust : ui.muted)}>{m.priceNote}</span>
+                </PlainButton>
               )
             })}
           </div>
@@ -705,17 +707,17 @@ export function Composer({
               value={catalogueQuery}
               onChange={(e) => setCatalogueQuery(e.target.value)}
               placeholder={`Search ${draft.mode} models`}
-              className="rounded-lg border border-border bg-background px-3 py-2 text-[13px] outline-none focus:border-primary"
+              className="rounded-lg border border-border bg-background px-3 py-2 type-label-sm outline-none focus:border-primary"
             />
             <div className="flex-1 overflow-y-auto">
               {catalogue
                 .filter((c) => c.outputType === draft.mode)
                 .filter((c) => !catalogueQuery || `${c.title} ${c.slug}`.toLowerCase().includes(catalogueQuery.toLowerCase()))
                 .map((c) => (
-                  <button key={c.slug} type="button" onClick={() => pickCatalogue(c)} className="flex w-full flex-col rounded-lg px-2 py-1.5 text-left hover:bg-background">
-                    <span className="text-[13px] font-medium">{c.title}</span>
-                    <span className={cn('text-[11px]', ui.faint)}>{c.slug}</span>
-                  </button>
+                  <PlainButton key={c.slug} type="button" onClick={() => pickCatalogue(c)} className={cn('flex w-full flex-col items-stretch rounded-lg px-2 py-1.5 hover:bg-background')}>
+                    <span className="type-label-sm">{c.title}</span>
+                    <span className={cn('type-micro', ui.faint)}>{c.slug}</span>
+                  </PlainButton>
                 ))}
               {catalogue.length === 0 ? <div className={cn('px-2 py-3 text-xs', ui.muted)}>Loading the catalogue…</div> : null}
             </div>
@@ -729,17 +731,18 @@ export function Composer({
           <label htmlFor="studio-prompt" className={ui.label}>
             Your idea
           </label>
-          <button
+          <Button
             type="button"
+            kind="secondary"
             onClick={() => void enhance()}
             disabled={enhancing || submitting || draft.prompt.trim().length < 3}
-            className={cn(ui.button, 'min-w-0 max-w-[260px] px-2.5 py-1.5 text-xs')}
+            className={cn(ui.fitSm, 'min-w-0 max-w-[260px] px-2.5')}
             title={model ? `Enhance for ${model.title}` : undefined}
           >
             {enhancing ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" /> : <Sparkles className="h-3.5 w-3.5 shrink-0" />}
             {/* The whole name: "Grok" alone is both a picture and a video card (ENG-838). */}
             <span className="truncate">Enhance for {model?.title ?? 'model'}</span>
-          </button>
+          </Button>
         </div>
         <textarea
           id="studio-prompt"
@@ -763,9 +766,9 @@ export function Composer({
             {draft.promptOriginal ? (
               <>
                 Enhanced for {model?.title} ·{' '}
-                <button type="button" className="underline" onClick={() => onDraft({ ...draft, prompt: draft.promptOriginal ?? '', promptOriginal: null, enhanced: null })}>
+                <PlainButton type="button" className="inline text-xs underline" onClick={() => onDraft({ ...draft, prompt: draft.promptOriginal ?? '', promptOriginal: null, enhanced: null })}>
                   undo
-                </button>
+                </PlainButton>
               </>
             ) : (
               'Plain words work. Enhance adds camera, light and sound detail.'
@@ -799,13 +802,13 @@ export function Composer({
               </div>
             ) : null}
             {enhancedStale ? (
-              <div className="text-[#A8721B]">
+              <div className={ui.warning}>
                 {tagsPointAtOldPictures
                   ? 'This prompt was written for other pictures or another model, so Generate is paused. '
                   : 'You changed the model, settings or pictures since then. '}
-                <button type="button" className="underline" disabled={busy} onClick={() => void enhance()}>
+                <PlainButton type="button" className="inline text-xs underline" disabled={busy} onClick={() => void enhance()}>
                   Enhance again
-                </button>{' '}
+                </PlainButton>{' '}
                 so the prompt matches.
               </div>
             ) : null}
@@ -826,16 +829,16 @@ export function Composer({
                   ...(model.supports.videoEdit ? ([['edit', 'Edit'], ['extend', 'Extend']] as const) : []),
                 ] as const
               ).map(([value, label]) => (
-                <button key={value} type="button" role="tab" aria-selected={tab === value} onClick={() => pickTab(value)} className={cn('flex-1 whitespace-nowrap px-1 py-1.5 text-center text-xs', tab === value ? ui.segmentOn : ui.segmentOff)}>
+                <Button key={value} type="button" kind="ghost" role="tab" aria-selected={tab === value} onClick={() => pickTab(value)} className={cn(tab === value ? ui.segmentOn : ui.segmentOff, 'flex-1 px-1')}>
                   {label}
-                </button>
+                </Button>
               ))}
             </div>
           ) : (
             <div className={ui.label}>{model.kind === 'video' ? (motion ? 'Person & motion video' : 'Start picture & references') : 'Reference pictures'}</div>
           )}
           {tab === 'text' ? (
-            <div className={cn('text-[11px]', ui.faint)}>
+            <div className={cn('type-micro', ui.faint)}>
               Made from your words alone. Use {model.supports.endFrame ? 'Start & end' : 'Start picture'} or References to give it pictures
               {takesVideo && takesSound ? ', clips or sound' : takesVideo ? ' or a video clip' : takesSound ? ' or a sound clip' : ''}.
             </div>
@@ -844,12 +847,12 @@ export function Composer({
               {inputs.map((i) => (
                 <div key={`${i.role}-${i.asset.id}`} className="relative h-[70px] w-[118px]">
                   <MediaPreview asset={i.asset} showLength className="h-full w-full rounded-card" />
-                  <span className="absolute bottom-1.5 left-1.5 max-w-[104px] truncate rounded-md bg-background px-1.5 py-0.5 text-[10px]" title={i.asset.linkTitle ?? undefined}>
+                  <span className="absolute bottom-1.5 left-1.5 max-w-[104px] truncate rounded-md bg-background px-1.5 py-0.5 type-micro" title={i.asset.linkTitle ?? undefined}>
                     {chipLabel(i, model, tokens)}
                   </span>
-                  <button type="button" aria-label="Remove" onClick={() => removeInput(i.asset.id, i.role)} className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-foreground text-background">
-                    <X className="h-3 w-3" />
-                  </button>
+                  <PlainButton type="button" aria-label="Remove" onClick={() => removeInput(i.asset.id, i.role)} className={cn('absolute -right-1.5 -top-1.5 flex size-5 items-center justify-center rounded-full bg-foreground text-background [&_svg]:size-3')}>
+                    <X />
+                  </PlainButton>
                 </div>
               ))}
               {model.supports.startFrame && !hasStart && (tab === null ? !(model.supports.framesOrReferences && refs > 0) : tab === 'frames') ? (
@@ -867,50 +870,51 @@ export function Composer({
             </div>
           )}
           {sourceTab ? (
-            <div className={cn('text-[11px]', ui.faint)}>
+            <div className={cn('type-micro', ui.faint)}>
               {tab === 'edit'
                 ? 'Say what to change in the video (replace, add, remove…). It keeps its own length and shape. Up to 30 s.'
                 : 'Say what happens next. The new part keeps the video’s shape; Length sets how much is added. Up to a 30 s video.'}
             </div>
           ) : null}
-          {endWithoutStart ? <div className={cn('text-[11px]', ui.rust)}>Add a start picture too: the video runs from the start picture to the end picture.</div> : null}
+          {endWithoutStart ? <div className={cn('type-micro', ui.rust)}>Add a start picture too: the video runs from the start picture to the end picture.</div> : null}
           {motion ? (
-            <div className={cn('text-[11px]', motionTooLong ? ui.rust : ui.faint)}>
+            <div className={cn('type-micro', motionTooLong ? ui.rust : ui.faint)}>
               {motionTooLong ??
                 `The person in the picture copies every move of the video (${clipRange(model)?.min}–${clipRange(model)?.max} s; up to ${model.supports.motionControl?.maxSecondsFacingPicture} s facing like the picture). The result is as long as the video. Say what they wear and where it happens.`}
             </div>
           ) : null}
           {tab === 'references' && clipRules ? (
-            <div className={cn('text-[11px]', ui.faint)}>
+            <div className={cn('type-micro', ui.faint)}>
               {model.id === KLING_30.id ? 'References use Kling O3: up' : 'Up'} to {model.supports.references} pictures, or one {clipRules.clipSeconds.min}–{clipRules.clipSeconds.max} s video clip with up to {clipRules.pictures} pictures.
               {withVideo
                 ? ` With a clip it makes up to ${clipRules.maxDuration} s and no new sound: Sound on keeps the clip’s own sound, off makes the video silent. Say what to take from it: the next shot, the shot before, or its camera move or action.`
                 : ''}
             </div>
           ) : tab === 'references' && model.guide === 'seedance' ? (
-            <div className={cn('text-[11px]', ui.faint)}>
+            <div className={cn('type-micro', ui.faint)}>
               Up to {model.supports.references} pictures, {model.supports.videoReferences} video clips and {model.supports.audioReferences} sound clips; up to 30 s of each kind of clip. Name them in your idea as they’re labelled.
             </div>
           ) : tab === 'references' && model.kind === 'video' && model.guide !== 'grok' ? (
             // Words, as Enhance names them for every guide but Grok's tags.
-            <div className={cn('text-[11px]', ui.faint)}>Up to {model.supports.references} pictures. Refer to them in words: “the first picture”, “the second picture”.</div>
+            <div className={cn('type-micro', ui.faint)}>Up to {model.supports.references} pictures. Refer to them in words: “the first picture”, “the second picture”.</div>
           ) : null}
           {picker ? (
             <div className={cn('flex flex-col gap-2 rounded-xl p-3', ui.card)}>
               <div className="flex items-center justify-between">
-                <div className="text-[13px] font-medium">Add {roleLabel(picker, model).toLowerCase()}</div>
-                <button type="button" aria-label="Close" onClick={() => setPicker(null)} className={ui.muted}>
-                  <X className="h-4 w-4" />
-                </button>
+                <div className="type-label-sm">Add {roleLabel(picker, model).toLowerCase()}</div>
+                <PlainButton type="button" aria-label="Close" onClick={() => setPicker(null)} className={ui.muted}>
+                  <X />
+                </PlainButton>
               </div>
-              <button
+              <Button
                 type="button"
+                kind="secondary"
                 disabled={!!uploading}
                 onClick={() => {
                   pendingRoleRef.current = picker
                   fileRef.current?.click()
                 }}
-                className={cn(ui.button, 'justify-start')}
+                className={cn(ui.fit, 'h-auto min-h-9 justify-start whitespace-normal py-2 text-left')}
               >
                 {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <ImagePlus className="h-4 w-4" />}
                 {uploading
@@ -922,15 +926,15 @@ export function Composer({
                     : picker === 'reference' && clipRoom && !sourceTab
                       ? `Upload ${motion ? 'the motion video' : words.upload}${roomFor('video') && clipRange(model) ? ` (${clipRange(model)?.min}–${motionSecondsLimit(model, draft.options) ?? clipRange(model)?.max} s)` : ''}`
                       : 'Upload a picture (JPEG, PNG, WebP)'}
-              </button>
+              </Button>
               {pickerAssets.length > 0 ? (
                 <>
                   <div className={cn(ui.label, 'mt-1')}>{pickVideos ? 'Or pick a recent Studio video' : 'Or pick a recent Studio picture'}</div>
                   <div className="grid max-h-40 grid-cols-4 gap-2 overflow-y-auto">
                     {pickerAssets.slice(0, 24).map((a) => (
-                      <button key={a.id} type="button" onClick={() => addInput(a, picker)} className="aspect-[4/3] overflow-hidden rounded-lg border border-transparent hover:border-primary">
+                      <PlainButton key={a.id} type="button" onClick={() => addInput(a, picker)} className={cn('block aspect-[4/3] overflow-hidden rounded-lg border border-transparent hover:border-primary')}>
                         <MediaPreview asset={a} className="h-full w-full rounded-lg" />
-                      </button>
+                      </PlainButton>
                     ))}
                   </div>
                 </>
@@ -956,9 +960,9 @@ export function Composer({
               {spec.type === 'choice' ? (
                 <div className={cn(ui.segment, 'flex-wrap')}>
                   {spec.choices.map((c) => (
-                    <button key={c} type="button" onClick={() => setOption(key, c)} className={cn('flex-1 whitespace-nowrap', draft.options[key] === c ? ui.segmentOn : ui.segmentOff)}>
+                    <Button key={c} type="button" kind="ghost" onClick={() => setOption(key, c)} className={cn(draft.options[key] === c ? ui.segmentOn : ui.segmentOff, 'flex-1')}>
                       {spec.labels?.[c] ?? c}
-                    </button>
+                    </Button>
                   ))}
                 </div>
               ) : spec.type === 'range' ? (
@@ -979,7 +983,7 @@ export function Composer({
                   </span>
                 </div>
               ) : (
-                <button
+                <PlainButton
                   type="button"
                   role="switch"
                   aria-checked={draft.options[key] === true}
@@ -988,10 +992,10 @@ export function Composer({
                   title={spec.help}
                 >
                   <span>{draft.options[key] === true ? 'On' : 'Off'}</span>
-                  <span className={cn('relative inline-block h-[18px] w-[30px] rounded-full', draft.options[key] === true ? 'bg-[#2E7D5B]' : 'bg-muted')}>
+                  <span className={cn('relative inline-block h-[18px] w-[30px] rounded-full', draft.options[key] === true ? 'bg-success' : 'bg-muted')}>
                     <span className={cn('absolute top-[2px] h-[14px] w-[14px] rounded-full bg-background', draft.options[key] === true ? 'right-[2px]' : 'left-[2px]')} />
                   </span>
-                </button>
+                </PlainButton>
               )}
             </div>
           ))}
@@ -1017,15 +1021,15 @@ export function Composer({
             </strong>
             {model?.id === 'seedance-2.5' ? ' list price' : ''}
           </span>
-          <span className={beyondBalance || lineFull || mineAtCap ? 'text-[#A8721B]' : undefined}>
+          <span className={beyondBalance || lineFull || mineAtCap ? ui.warning : undefined}>
             {beyondBalance ? 'Higgsfield balance may not cover this' : mineAtCap ? `You have ${overview?.slots.mineActive} rendering · this one waits` : lineFull ? 'Line is full · this one waits' : 'Next in line: now'}
           </span>
         </div>
         {overview && !overview.configured ? <div className={cn('text-xs', ui.rust)}>Studio is not connected to Higgsfield yet. Ask Andre to add the API key pair.</div> : null}
-        <button type="button" onClick={() => void generate()} disabled={!canGenerate} className={cn(ui.buttonPrimary, 'w-full py-3.5')}>
+        <Button type="button" kind="primary" onClick={() => void generate()} disabled={!canGenerate} className="h-12 w-full">
           {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
           {lineFull || mineAtCap ? 'Add to line' : `Generate ${draft.mode}`}
-        </button>
+        </Button>
       </div>
     </div>
   )
@@ -1033,10 +1037,10 @@ export function Composer({
 
 function AddSlot({ label, onClick }: { label: string; onClick: () => void }) {
   return (
-    <button type="button" onClick={onClick} className={cn('flex h-[70px] w-[118px] flex-col items-center justify-center gap-1 rounded-card border border-dashed border-foreground/20 text-xs', ui.muted, 'hover:border-primary hover:text-foreground')}>
+    <PlainButton type="button" onClick={onClick} className={cn('flex h-[70px] w-[118px] flex-col items-center justify-center gap-1 rounded-card border border-dashed border-foreground/20 text-xs', ui.muted, 'hover:border-primary hover:text-foreground')}>
       <ImagePlus className="h-4 w-4" />
       {label}
-    </button>
+    </PlainButton>
   )
 }
 

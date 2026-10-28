@@ -51,7 +51,7 @@ export function TileAction({ children, ...props }: React.ButtonHTMLAttributes<HT
     <button
       type="button"
       {...props}
-      className={cn('font-sans text-[13px] font-semibold text-primary hover:underline disabled:opacity-50', props.className)}
+      className={cn('font-sans type-label-sm text-primary hover:underline disabled:opacity-50', props.className)}
     >
       {children}
     </button>

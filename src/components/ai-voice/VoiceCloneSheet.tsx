@@ -675,7 +675,7 @@ export function VoiceCloneSheet({
           {step === 'capture' && (
             <div className="space-y-5">
               <div>
-                <h3 className="font-display text-lg font-medium text-foreground">Add a voice sample</h3>
+                <h3 className="font-heading text-lg font-medium text-foreground">Add a voice sample</h3>
                 <p className="mt-1 text-sm text-muted-foreground">
                   Use 10–60 seconds with one clear speaker and little background noise.
                 </p>

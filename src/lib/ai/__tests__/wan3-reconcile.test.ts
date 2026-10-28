@@ -30,14 +30,14 @@ const SETTLE_1080P = calculateVideoCreditCost('wan3.0-r2v', 5, '1080P', 1)
 
 describe('WAN 3.0 hold and settle pins', () => {
   it('holds the 15-second reference-video allowance, not browser metadata', () => {
-    // ENG-1142: cents — (5 s out + 15 s held clip) × 10.8¢ / 21.6¢ × 2.25.
-    expect(HOLD_720P).toBe(486)
-    expect(HOLD_1080P).toBe(972)
+    // ENG-1142: cents — (5 s out + 15 s held clip) × 15.12¢ / 30.24¢ × 2.25 (Wan 3.0 Prime, ENG-1729).
+    expect(HOLD_720P).toBe(681)
+    expect(HOLD_1080P).toBe(1361)
   })
 
   it('settles 1s input + 5s output below the hold', () => {
-    expect(SETTLE_720P).toBe(146)
-    expect(SETTLE_1080P).toBe(292)
+    expect(SETTLE_720P).toBe(205)
+    expect(SETTLE_1080P).toBe(409)
   })
 })
 

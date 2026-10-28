@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog'
+import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { formatUsd, studioApi, timeAgo } from './api'
 import { ui } from './theme'
@@ -82,12 +83,12 @@ export function SettingsDialog({ open, onOpenChange, onSaved }: { open: boolean;
             </span>
           </label>
           <div className="flex justify-end gap-2">
-            <button type="button" onClick={() => onOpenChange(false)} className={ui.button}>
+            <Button type="button" kind="secondary" onClick={() => onOpenChange(false)} className={ui.fit}>
               Cancel
-            </button>
-            <button type="button" onClick={() => void save()} disabled={saving} className={ui.buttonPrimary}>
+            </Button>
+            <Button type="button" kind="primary" onClick={() => void save()} disabled={saving} className={ui.fit}>
               Save
-            </button>
+            </Button>
           </div>
         </div>
       </DialogContent>

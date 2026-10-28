@@ -5,7 +5,7 @@ import { redirect } from 'next/navigation'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { reviewShowcasePost } from '@/lib/dashboard/showcase-intake-store'
 import { canOpenShowcaseReview } from '@/lib/dashboard/showcase-reviewers'
-import { calculateShowcaseCreditCost, showcaseCanvasPictures, showcaseRerunPlan, showcaseVideoPrompt, type ShowcaseDraft } from '@/lib/dashboard/showcase-intake'
+import { calculateShowcaseCreditCost, showcaseCanvasPictures, showcaseReferenceUrls, showcaseRerunPlan, showcaseVideoPrompt, type ShowcaseDraft } from '@/lib/dashboard/showcase-intake'
 import { buildShowcaseCanvasGraph } from '@/lib/dashboard/showcase-canvas'
 import { parseGraphStateInput } from '@/lib/power-studio/graph-state'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
@@ -394,7 +394,10 @@ export async function openShowcaseCanvas(formData: FormData) {
     .maybeSingle()
   if (error || !data) throw new Error('Showcase post not found')
   const row = data as CanvasRow
-  if (!row.owned_poster_path.startsWith('https://')) throw new Error('Cover poster is not ready')
+  // ENG-1247: a post with no reference image opens with an empty image slot instead of waiting for a sheet.
+  const sheetReady = row.owned_poster_path.startsWith('https://')
+  const noReference = showcaseReferenceUrls(row.reference_image_url, row.settings ?? {}).length === 0
+  if (!sheetReady && !noReference) throw new Error('Cover poster is not ready')
   if (row.status === 'rejected') throw new Error('This showcase post was rejected')
   const actor = await showcaseActor()
   const reviewer = actor ? canOpenShowcaseReview(actor) : false
@@ -402,7 +405,7 @@ export async function openShowcaseCanvas(formData: FormData) {
     throw new Error('This showcase video is not on Home yet')
   }
 
-  const { sheetUrl, extraUrls } = showcaseCanvasPictures(row)
+  const { sheetUrl, extraUrls } = sheetReady ? showcaseCanvasPictures(row) : { sheetUrl: null, extraUrls: [] }
 
   const formPrompt = formData.get('prompt')
   const promptToUse = typeof formPrompt === 'string' && formPrompt.trim()

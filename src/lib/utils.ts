@@ -16,6 +16,7 @@ const TYPE_STYLES = [
   'body-lg',
   'body-md',
   'body-sm',
+  'body-xs',
   'label-md',
   'label-sm',
   'nav-md',

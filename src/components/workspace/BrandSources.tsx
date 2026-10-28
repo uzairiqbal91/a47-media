@@ -1168,7 +1168,7 @@ export function BrandSources({
           <img src={asset.url} alt={asset.kind} loading="lazy" className="h-full w-full object-cover" />
         </a>
         {asset.uploaded && (
-          <span className="absolute top-1 left-1 rounded bg-black/60 px-1 py-0.5 text-[9px] font-medium text-white">
+          <span className="absolute top-1 left-1 rounded bg-black/60 px-1 py-0.5 type-micro text-white">
             Uploaded
           </span>
         )}
@@ -1187,7 +1187,7 @@ export function BrandSources({
         )}
         {!asset.usable && (
           <span
-            className="absolute bottom-1 left-1 rounded bg-black/70 px-1 py-0.5 text-[9px] font-medium text-white"
+            className="absolute bottom-1 left-1 rounded bg-black/70 px-1 py-0.5 type-micro text-white"
             title="Excluded from AI image generation; still used to learn HTML/CSS layout"
           >
             AI ref off
@@ -1229,7 +1229,7 @@ export function BrandSources({
 
         {canEdit && confirmingDeleteId === asset.id && (
           <div className="absolute inset-0 bg-black/80 flex flex-col items-center justify-center gap-1.5 p-2 text-center">
-            <p className="text-[10px] text-white leading-tight">
+            <p className="type-micro text-white">
               Delete? Can&apos;t be undone. Past posts keep their images.
             </p>
             <div className="flex gap-1.5">
@@ -1237,7 +1237,7 @@ export function BrandSources({
                 type="button"
                 disabled={busyIds.has(asset.id)}
                 onClick={() => deleteAsset(asset)}
-                className="rounded bg-destructive px-2 py-1 text-[10px] font-medium text-destructive-foreground hover:opacity-90 disabled:opacity-60 flex items-center gap-1"
+                className="rounded bg-destructive px-2 py-1 type-micro text-destructive-foreground hover:opacity-90 disabled:opacity-60 flex items-center gap-1"
               >
                 {busyIds.has(asset.id) && <Loader2 className="h-2.5 w-2.5 animate-spin" />}
                 Delete
@@ -1245,7 +1245,7 @@ export function BrandSources({
               <button
                 type="button"
                 onClick={() => setConfirmingDeleteId(null)}
-                className="rounded bg-white/15 px-2 py-1 text-[10px] font-medium text-white hover:bg-white/25"
+                className="rounded bg-white/15 px-2 py-1 type-micro text-white hover:bg-white/25"
               >
                 Keep
               </button>
@@ -1412,7 +1412,7 @@ export function BrandSources({
           <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-open/source:rotate-90" aria-hidden="true" />
           <span className="flex min-w-0 flex-1 flex-col">
             <span className="truncate font-sans text-sm font-medium text-foreground">{group.label}</span>
-            <span className="font-sans text-[11px] text-muted-foreground">
+            <span className="font-sans type-micro text-muted-foreground">
               {group.count} image{group.count === 1 ? '' : 's'} · {group.detail}
             </span>
           </span>
@@ -1541,7 +1541,7 @@ export function BrandSources({
                 </div>
               </div>
               {isSelectedStyle(ids) && textFreeNote && (
-                <p role="note" className="font-sans text-[11px] text-amber-700 dark:text-amber-400">
+                <p role="note" className="font-sans type-micro text-warning">
                   {textFreeNote}
                 </p>
               )}
@@ -1637,7 +1637,7 @@ export function BrandSources({
               {[...pictureColours.map((c) => ({ c, from: 'pictures' })), ...siteColours.map((c) => ({ c, from: 'website' }))].map(({ c, from }) => (
                 <div key={`${from}:${c}`} className="flex w-16 flex-col gap-1">
                   <span className="h-11 rounded-md border border-border" style={{ backgroundColor: c }} aria-label={`${c}, from their ${from}`} />
-                  <span className="font-mono text-[10.5px] uppercase text-muted-foreground">{c}</span>
+                  <span className="font-mono type-micro uppercase text-muted-foreground">{c}</span>
                 </div>
               ))}
             </div>
@@ -1654,14 +1654,14 @@ export function BrandSources({
           className="lg:col-span-2"
           testId="look-words-tile"
           note="Read from their sources. The chat assistant and article pictures follow it."
-          action={stylesHref ? <a href={stylesHref} className="font-sans text-[13px] font-semibold text-primary hover:underline">References ›</a> : undefined}
+          action={stylesHref ? <a href={stylesHref} className="font-sans type-label-sm text-primary hover:underline">References ›</a> : undefined}
         >
           {words.length > 0 ? (
             <dl className="grid gap-x-6 gap-y-2 sm:grid-cols-2">
               {words.map(([label, value]) => (
                 <div key={label} className="min-w-0">
                   <dt className="font-sans text-xs text-muted-foreground">{label}</dt>
-                  <dd className="font-sans text-[13px] text-foreground">{value}</dd>
+                  <dd className="font-sans type-label-sm text-foreground">{value}</dd>
                 </div>
               ))}
             </dl>
@@ -1841,10 +1841,10 @@ export function BrandSources({
                   // eslint-disable-next-line @next/next/no-img-element
                   <img src={setTilesById.get(looseStyleIds[0])!.url} alt="" className="h-full w-full object-cover" />
                 )}
-                <span className="absolute left-1.5 top-1.5 rounded-full bg-primary px-2 py-0.5 font-sans text-[10px] font-semibold text-primary-foreground">{layout === 'board' ? 'Default' : 'In use'}</span>
+                <span className="absolute left-1.5 top-1.5 rounded-full bg-primary px-2 py-0.5 font-sans type-micro text-primary-foreground">{layout === 'board' ? 'Default' : 'In use'}</span>
               </div>
-              <span className="truncate font-sans text-[13px] font-medium text-foreground">Picked pictures</span>
-              <span className="font-sans text-[11px] text-muted-foreground">
+              <span className="truncate font-sans type-label-sm text-foreground">Picked pictures</span>
+              <span className="font-sans type-micro text-muted-foreground">
                 {looseStyleIds.length} slide{looseStyleIds.length === 1 ? '' : 's'}
                 {canEdit && looseStyleCarousel ? (
                   <>
@@ -1877,10 +1877,10 @@ export function BrandSources({
                     // eslint-disable-next-line @next/next/no-img-element
                     <img src={thumb} alt="" loading="lazy" className="h-full w-full object-cover" />
                   )}
-                  {inUse && <span className="absolute left-1.5 top-1.5 rounded-full bg-primary px-2 py-0.5 font-sans text-[10px] font-semibold text-primary-foreground">{layout === 'board' ? 'Default' : 'In use'}</span>}
+                  {inUse && <span className="absolute left-1.5 top-1.5 rounded-full bg-primary px-2 py-0.5 font-sans type-micro text-primary-foreground">{layout === 'board' ? 'Default' : 'In use'}</span>}
                 </span>
-                <span className="truncate font-sans text-[13px] font-medium text-foreground">{set.name}</span>
-                <span className="font-sans text-[11px] text-muted-foreground">{set.items.filter((item) => item.enabled).length} slide{set.items.filter((item) => item.enabled).length === 1 ? '' : 's'}</span>
+                <span className="truncate font-sans type-label-sm text-foreground">{set.name}</span>
+                <span className="font-sans type-micro text-muted-foreground">{set.items.filter((item) => item.enabled).length} slide{set.items.filter((item) => item.enabled).length === 1 ? '' : 's'}</span>
                 {tags?.status === 'ready' && (setTags.length > 0
                   ? <TagChipRow tags={setTags} />
                   : <span className="self-start rounded-full border border-dashed border-muted-foreground/60 px-2 type-micro leading-4 text-muted-foreground" data-testid={`style-add-tags-${set.id}`}>+ Add tags</span>)}
@@ -1981,7 +1981,7 @@ export function BrandSources({
         </Dialog>
         {/* The chosen style's note stays in view while another style is open. */}
         {(!openSet || !isSelectedSet(openSet)) && textFreeNote && (
-          <p role="note" className="rounded-md border border-amber-500/40 bg-amber-500/5 px-3 py-2 font-sans text-xs text-foreground">
+          <p role="note" className="rounded-md border border-warning/40 bg-warning/5 px-3 py-2 font-sans text-xs text-foreground">
             {textFreeNote}
           </p>
         )}
@@ -2006,7 +2006,7 @@ export function BrandSources({
               key={id}
               type="button"
               onClick={() => setSourceType(id)}
-              className={`flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium transition-colors ${
+              className={`flex items-center gap-1.5 px-3 py-2 type-label-sm transition-colors ${
                 sourceType === id
                   ? 'bg-primary/5 text-primary'
                   : 'text-muted-foreground hover:text-foreground'
@@ -2026,7 +2026,7 @@ export function BrandSources({
           placeholder={active.placeholder}
           className="font-sans text-sm h-10 flex-1 min-w-[200px]"
         />
-        <Button onClick={addSource} disabled={triggering || !sourceRef.trim()} className="text-[13px]">
+        <Button onClick={addSource} disabled={triggering || !sourceRef.trim()} className="type-label-sm">
           {triggering && <Loader2 className="h-4 w-4 animate-spin mr-1.5" />}
           Add source
         </Button>
@@ -2042,7 +2042,7 @@ export function BrandSources({
           variant="link"
           onClick={() => fileInputRef.current?.click()}
           disabled={uploading}
-          className="h-auto px-1 text-[13px]"
+          className="h-auto px-1 type-label-sm"
         >
           {uploading ? (
             <Loader2 className="h-4 w-4 animate-spin mr-1.5" />
@@ -2060,13 +2060,13 @@ export function BrandSources({
           {runs.slice(0, 4).map((r) => {
             const { text, tone } = runLabel(r)
             return (
-              <div key={r.id} className="flex items-center gap-2 font-sans text-[13px]">
+              <div key={r.id} className="flex items-center gap-2 font-sans type-label-sm">
                 {tone === 'busy' ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground shrink-0" />
                 ) : (
                   <span
                     className={`h-2 w-2 rounded-full shrink-0 ${
-                      tone === 'ok' ? 'bg-emerald-500' : 'bg-destructive'
+                      tone === 'ok' ? 'bg-success' : 'bg-destructive'
                     }`}
                   />
                 )}
@@ -2114,7 +2114,7 @@ export function BrandSources({
                 Make a set from selected
               </Button>
               <Button type="button" variant="ghost" size="sm" onClick={() => { setSelectMode(false); setSelectedIds(new Set()) }} className="h-7 px-2 text-xs">Cancel</Button>
-              <span className="font-sans text-[11px] text-muted-foreground">Tick loose pictures below; the order you tick is the slide order.</span>
+              <span className="font-sans type-micro text-muted-foreground">Tick loose pictures below; the order you tick is the slide order.</span>
             </div>
           )}
           {truncated && (

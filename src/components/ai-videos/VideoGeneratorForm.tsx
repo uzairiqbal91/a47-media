@@ -38,6 +38,7 @@ import { ToggleSwitch } from './video-form/ToggleSwitch'
 import { CameraMoveControl, type CameraMode } from './video-form/CameraMoveControl'
 import { NewDirectionCameraControl } from './video-form/NewDirectionCameraControl'
 import { NewDirectionPictureSlot } from './video-form/NewDirectionPictureSlot'
+import { NewDirectionVideoSlot } from './video-form/NewDirectionVideoSlot'
 import { GenerateButton } from '@/components/creation/generate-button'
 import { UsageCostHint } from '@/components/usage/UsageCostHint'
 import { SliderRow } from '@/components/creation/slider-row'
@@ -650,6 +651,14 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
     setOptions(current => ({ ...current, duration: wanR2vDurationBounds.max }))
   }, [options.duration, wanR2vDurationBounds])
 
+  // ENG-1729: Fish's panel has no mode switch, so an empty Wan 3.0 Reference form (clip and
+  // reference images all removed, or the clip upload failed) goes back to a prompt video.
+  const wan3ReferenceEmpty = newDirection && selectedModelId === 'wan3.0-r2v'
+    && !isUploadingR2v && !isUploadingR2vVideo && !r2vVideoUrl && r2vImageUrls.length === 0
+  useEffect(() => {
+    if (wan3ReferenceEmpty) handleModelChange('wan3.0-t2v')
+  })
+
   // Multi-file upload handler for ImageDropZone (I2V + R2V + Kling refs)
   async function handleMultiFileUpload(slot: 'i2v' | 'r2v' | 'gimg' | 'kref' | 'gpic', files: File[]) {
     for (const file of files) {
@@ -738,6 +747,15 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       setI2vImageUrl(url)
     }
     setPictureName(file.name)
+  }
+
+  // ENG-1729: a clip on Fish's panel moves Wan 3.0 to Reference mode. A photo already picked
+  // stays on as a reference image so the person's work is not dropped.
+  function handleNewDirectionVideo(file: File) {
+    const photo = i2vImageUrl
+    handleModelChange('wan3.0-r2v')
+    if (photo) setR2vImageUrls([photo])
+    void handleR2vVideoUpload(file)
   }
 
   function clearNewDirectionPicture() {
@@ -1510,6 +1528,15 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
               onPick={handleNewDirectionPicture}
               onClear={clearNewDirectionPicture}
             />
+            {(selectedModelId === 'wan3.0-t2v' || selectedModelId === 'wan3.0-i2v') && (
+              <div className="mt-2">
+                <NewDirectionVideoSlot
+                  uploading={isUploadingR2vVideo}
+                  disabled={isSubmitting || isImportingReference}
+                  onPick={handleNewDirectionVideo}
+                />
+              </div>
+            )}
           </div>
         )}
         <div className={cn('flex items-center justify-between mb-2', showPictureSlot && 'sr-only')}>

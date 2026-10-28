@@ -250,7 +250,7 @@ export function EditorialGuidelineMergeDialog({
                 className={cn(
                   'rounded-lg border bg-card p-4 space-y-3 transition-colors',
                   acceptance === 'accept' &&
-                    'border-emerald-200 bg-emerald-50/40',
+                    'border-success/30 bg-success/[0.08]',
                   acceptance === 'reject' &&
                     'border-slate-200 bg-slate-50/40 opacity-70'
                 )}
@@ -434,11 +434,11 @@ function UnknownFieldCard({
   return (
     <div
       className={cn(
-        'rounded-lg border-2 border-dashed border-amber-300 bg-amber-50/40 p-4 space-y-2',
+        'rounded-lg border-2 border-dashed border-warning/30 bg-warning/[0.08] p-4 space-y-2',
         acceptance === 'reject' && 'opacity-60'
       )}
     >
-      <p className="text-xs uppercase tracking-wide text-amber-800 font-sans">
+      <p className="text-xs uppercase tracking-wide text-warning font-sans">
         Unknown field
       </p>
       <p className="text-sm font-mono break-all">{fieldKey}</p>

@@ -15,19 +15,19 @@ export function PieceBrandClaims({ claims }: { claims?: PieceBrandClaimsData | n
   if (!claims || (claims.labelled.length === 0 && claims.checked.length === 0)) return null
   return (
     <div className="space-y-2" data-testid="piece-brand-claims">
-      <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+      <p className="type-micro uppercase text-muted-foreground">
         Brand claims ({claims.labelled.length + claims.checked.length})
       </p>
       {claims.labelled.length > 0 && (
         <ul className="space-y-1.5">
           {claims.labelled.map((claim) => (
-            <li key={claim.text} className="flex items-baseline gap-2 text-[13px]">
-              <span className="shrink-0 rounded-full border border-border bg-muted px-2 py-0.5 text-[11px] font-medium text-foreground">
+            <li key={claim.text} className="flex items-baseline gap-2 type-label-sm">
+              <span className="shrink-0 rounded-full border border-border bg-muted px-2 py-0.5 type-micro text-foreground">
                 {claim.label}
               </span>
               <span className="min-w-0">
                 {claim.text}
-                <span className="block text-[11px] text-muted-foreground">
+                <span className="block type-micro text-muted-foreground">
                   {claim.origin === 'brand_kit' ? 'From the Brand Kit list.' : "The operator's own words."} Not fact-checked against the news.
                 </span>
               </span>
@@ -38,19 +38,19 @@ export function PieceBrandClaims({ claims }: { claims?: PieceBrandClaimsData | n
       {claims.checked.length > 0 && (
         <ul className="space-y-1.5">
           {claims.checked.map((sentence) => (
-            <li key={sentence.text} className="flex items-baseline gap-2 text-[13px]">
-              <span className="shrink-0 rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-950">
+            <li key={sentence.text} className="flex items-baseline gap-2 type-label-sm">
+              <span className="shrink-0 rounded-full border border-warning/30 bg-warning/[0.08] px-2 py-0.5 type-micro text-warning">
                 Checked
               </span>
               <span className="min-w-0">
                 {sentence.text}
-                <span className="block text-[11px] text-muted-foreground">{sentence.why}. It needs a source or your approval.</span>
+                <span className="block type-micro text-muted-foreground">{sentence.why}. It needs a source or your approval.</span>
               </span>
             </li>
           ))}
         </ul>
       )}
-      <p className="text-[11px] text-muted-foreground">These labels are for your team. They are not printed on the post.</p>
+      <p className="type-micro text-muted-foreground">These labels are for your team. They are not printed on the post.</p>
     </div>
   )
 }

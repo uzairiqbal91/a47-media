@@ -101,7 +101,7 @@ export function ProductionBar({
   // rust and onto ink.
   const segments = [
     { key: 'draft', value: counts.draft, className: 'bg-muted-foreground/40', name: 'draft' },
-    { key: 'review', value: counts.awaitingReview, className: 'bg-amber-500', name: 'awaiting review' },
+    { key: 'review', value: counts.awaitingReview, className: 'bg-warning', name: 'awaiting review' },
     { key: 'approved', value: counts.approved, className: 'bg-editorial-teal', name: 'approved' },
     { key: 'published', value: counts.published, className: 'bg-editorial-ink', name: 'published' },
   ]

@@ -333,7 +333,7 @@ export function ClientPostScreen({ pieceId }: { pieceId: string }) {
                   <span className="grid size-10 shrink-0 place-items-center rounded-full bg-muted" aria-hidden>
                     <PencilLine className="size-[18px]" />
                   </span>
-                  <h2 className="font-heading text-[1.1875rem] font-normal leading-snug text-foreground">
+                  <h2 className="font-heading type-body-lg text-foreground">
                     Your editor-in-chief is reworking this
                   </h2>
                 </div>
@@ -357,16 +357,16 @@ export function ClientPostScreen({ pieceId }: { pieceId: string }) {
                 Caption
               </h2>
               {caption ? (
-                <p className="mt-2 whitespace-pre-line text-[0.9375rem] text-foreground">{caption}</p>
+                <p className="mt-2 whitespace-pre-line type-body-md text-foreground">{caption}</p>
               ) : (
-                <p className="mt-2 text-[0.9375rem] text-muted-foreground">This post has no caption yet.</p>
+                <p className="mt-2 type-body-md text-muted-foreground">This post has no caption yet.</p>
               )}
             </section>
           )}
 
           <section className="rounded-card border border-border bg-card p-5" aria-label="Post details">
-            <dl className="text-[0.9375rem]">
-              <dt className="text-[13px] text-muted-foreground">Where</dt>
+            <dl className="type-body-md">
+              <dt className="type-label-sm text-muted-foreground">Where</dt>
               <dd className="mt-0.5">
                 {whereLine ?? (
                   <>
@@ -381,11 +381,11 @@ export function ClientPostScreen({ pieceId }: { pieceId: string }) {
                 )}
               </dd>
               <ContentLog entries={detail.contentLog ?? []} embedded links={versionHrefs} />
-              <dt className="mt-3.5 text-[13px] text-muted-foreground">When</dt>
+              <dt className="mt-3.5 type-label-sm text-muted-foreground">When</dt>
               <dd className="mt-0.5">{slotLabel || 'Not scheduled yet'}</dd>
               {source ? (
                 <>
-                  <dt className="mt-3.5 text-[13px] text-muted-foreground">Based on</dt>
+                  <dt className="mt-3.5 type-label-sm text-muted-foreground">Based on</dt>
                   <dd className="mt-0.5">
                     <a
                       href={source.url}
@@ -398,7 +398,7 @@ export function ClientPostScreen({ pieceId }: { pieceId: string }) {
                       <span className="sr-only">(opens in a new tab)</span>
                     </a>
                     {source.title && source.name ? (
-                      <span className="mt-0.5 block text-[13px] text-muted-foreground">{source.name}</span>
+                      <span className="mt-0.5 block type-label-sm text-muted-foreground">{source.name}</span>
                     ) : null}
                   </dd>
                 </>
@@ -462,7 +462,7 @@ export function ClientPostScreen({ pieceId }: { pieceId: string }) {
                   <Button
                     onClick={() => void submit('approve')}
                     disabled={busy !== null}
-                    className="h-11 flex-1 rounded-control text-[0.9375rem] md:flex-none"
+                    className="h-11 flex-1 rounded-control type-body-md md:flex-none"
                   >
                     {busy === 'approve' ? <Loader2 className="animate-spin" aria-hidden /> : <Check aria-hidden />}
                     Approve
@@ -472,7 +472,7 @@ export function ClientPostScreen({ pieceId }: { pieceId: string }) {
                   variant="outline"
                   onClick={() => setRequesting(true)}
                   disabled={busy !== null}
-                  className="h-11 flex-1 rounded-control border-input text-[0.9375rem] md:flex-none"
+                  className="h-11 flex-1 rounded-control border-input type-body-md md:flex-none"
                 >
                   <PencilLine aria-hidden />
                   Request changes

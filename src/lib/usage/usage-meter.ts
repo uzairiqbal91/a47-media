@@ -7,7 +7,7 @@
  * never shown as a dollar amount (Andre, 24 Oct 2026, ENG-1637): $3.75 a week reads as $15 of a $19 plan.
  */
 import { formatUsageDollars } from '@/lib/usage/prices'
-import type { UsageSnapshot } from '@/lib/usage/usage-snapshot'
+import type { FreeUsageBlock, UsageSnapshot } from '@/lib/usage/usage-snapshot'
 
 /** Actions using this share of the week or less just run — no preview. */
 export const COST_PREVIEW_MIN_PERCENT = 2
@@ -76,10 +76,17 @@ export function formatExtraUsageLeft(usage: UsageSnapshot | null | undefined): s
 /** Plan 'none' for an account whose email is confirmed: a paid plan paused (failed payment) or ended. */
 export const NO_ACTIVE_PLAN_LABEL = 'No active plan — your plan is paused or ended'
 
+/** ENG-1417 (wording signed off 19 Oct 2026): why the free-plan gate gives this account nothing. */
+export const FREE_USAGE_BLOCK_LABELS: Record<FreeUsageBlock, string> = {
+  email_domain: 'Free usage needs Google sign-in. Sign in with Google, or choose a plan.',
+  inbox_taken: 'This email already has free usage on another account. Sign in to that account, or choose a plan.',
+}
+
 export type UsageMeterView =
   | { kind: 'loading'; label: string }
   | { kind: 'staff'; label: string }
   | { kind: 'verify'; label: string; extraLabel: string | null }
+  | { kind: 'free-blocked'; label: string; extraLabel: string | null }
   | { kind: 'no-plan'; label: string; extraLabel: string | null }
   | { kind: 'metered'; percent: number; label: string; resetsLabel: string | null; extraLabel: string | null }
 
@@ -93,6 +100,14 @@ export function usageMeterView(usage: UsageSnapshot | null | undefined, now: num
   if (usage.isStaff) return { kind: 'staff', label: 'Staff — unlimited' }
   const percent = weekUsedPercent(usage)
   if (percent === null) {
+    // The free-plan gate's reason wins over "verify": confirming the email would not unlock it.
+    if (usage.freeUsageBlock) {
+      return {
+        kind: 'free-blocked',
+        label: FREE_USAGE_BLOCK_LABELS[usage.freeUsageBlock],
+        extraLabel: formatExtraUsageLeft(usage),
+      }
+    }
     // Only an account we KNOW is unverified is asked to verify; a confirmed email on plan 'none'
     // (a paused or ended plan) — or an unknown one — gets the neutral wording.
     if (usage.emailVerified === false) {

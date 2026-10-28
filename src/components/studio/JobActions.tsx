@@ -2,6 +2,7 @@
 
 import { Download, Film, FastForward, Link2, RefreshCw, Scissors } from 'lucide-react'
 import { toast } from 'sonner'
+import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { CLIP_MAX_SECONDS } from '@/lib/studio/clips'
 import type { StudioAssetView, StudioJobView } from '@/lib/studio/types'
@@ -27,6 +28,7 @@ export function JobActions({
   compact?: boolean
 }) {
   const btn = cn(ui.button, compact ? 'px-3 py-2' : '')
+  const fit = cn(ui.fit, compact ? 'px-3' : '')
   return (
     <div className={cn('flex flex-wrap gap-2', compact ? 'grid grid-cols-2' : '')}>
       {asset ? (
@@ -41,34 +43,35 @@ export function JobActions({
         </a>
       ) : null}
       {asset ? (
-        <button
+        <Button
           type="button"
-          className={btn}
+          kind="secondary"
+          className={fit}
           onClick={() => {
             void navigator.clipboard.writeText(asset.url).then(() => toast('Link copied. It works for 7 days.'))
           }}
         >
           <Link2 className="h-4 w-4" /> Copy link
-        </button>
+        </Button>
       ) : null}
       {asset && asset.kind === 'image' ? (
-        <button type="button" className={btn} onClick={() => onUseAsInput(asset)}>
+        <Button type="button" kind="secondary" className={fit} onClick={() => onUseAsInput(asset)}>
           <Film className="h-4 w-4" /> Use as start frame
-        </button>
+        </Button>
       ) : null}
       {asset && canEditVideo(asset) ? (
         <>
-          <button type="button" className={btn} onClick={() => onUseAsInput(asset, 'edit')}>
+          <Button type="button" kind="secondary" className={fit} onClick={() => onUseAsInput(asset, 'edit')}>
             <Scissors className="h-4 w-4" /> Edit
-          </button>
-          <button type="button" className={btn} onClick={() => onUseAsInput(asset, 'extend')}>
+          </Button>
+          <Button type="button" kind="secondary" className={fit} onClick={() => onUseAsInput(asset, 'extend')}>
             <FastForward className="h-4 w-4" /> Extend
-          </button>
+          </Button>
         </>
       ) : null}
-      <button type="button" className={btn} onClick={() => onRemix(job)}>
+      <Button type="button" kind="secondary" className={fit} onClick={() => onRemix(job)}>
         <RefreshCw className="h-4 w-4" /> Remix prompt
-      </button>
+      </Button>
     </div>
   )
 }

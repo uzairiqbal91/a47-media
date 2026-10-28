@@ -79,7 +79,7 @@ export default function TikTokCallbackPage() {
 
         {status === 'loading' && (
           <>
-            <h2 className="font-display text-xl font-bold text-foreground">
+            <h2 className="font-heading text-xl font-bold text-foreground">
               Connecting TikTok...
             </h2>
             <p className="text-sm text-muted-foreground font-sans">
@@ -91,7 +91,7 @@ export default function TikTokCallbackPage() {
 
         {status === 'success' && (
           <>
-            <h2 className="font-display text-xl font-bold text-foreground">
+            <h2 className="font-heading text-xl font-bold text-foreground">
               TikTok Connected!
             </h2>
             <div className="flex justify-center">
@@ -105,7 +105,7 @@ export default function TikTokCallbackPage() {
 
         {status === 'error' && (
           <>
-            <h2 className="font-display text-xl font-bold text-foreground">
+            <h2 className="font-heading text-xl font-bold text-foreground">
               Connection Failed
             </h2>
             <div className="flex justify-center">

@@ -358,12 +358,12 @@ export function OnboardingBasicsStep({
             this release retires, so without this link turning the switch on would produce a client
             that can never publish and no visible way to fix it. */}
         {regulated && (
-          <div className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2">
+          <div className="flex items-start gap-2 rounded-md border border-warning/30 bg-warning/[0.08] px-3 py-2">
             <ShieldCheck
-              className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700"
+              className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning"
               aria-hidden="true"
             />
-            <p className="font-sans text-xs text-amber-800">
+            <p className="font-sans text-xs text-warning">
               A regulated client can&apos;t publish until it has at least one compliance approver.{' '}
               <Link
                 href={`/dashboard/clients/${workspaceId}/compliance`}

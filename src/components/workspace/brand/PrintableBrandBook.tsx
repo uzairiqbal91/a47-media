@@ -76,7 +76,7 @@ export function PrintableBrandBook({ data, narrator, styles = null, autoPrint, g
               className="mb-6 h-20 w-20 object-contain"
             />
           )}
-          <h1 className="font-display text-4xl font-semibold">{data.workspaceName}</h1>
+          <h1 className="font-heading text-4xl font-semibold">{data.workspaceName}</h1>
           <p className="mt-2 text-lg">Brand Book</p>
           <dl className="mt-6 space-y-1 text-sm">
             <CoverFact label="Languages" value={languages.join(' · ') || 'Not set'} />
@@ -236,7 +236,7 @@ function PrintChapter({
 }) {
   return (
     <section className="brand-book-chapter mb-10">
-      <h2 className="font-display text-2xl font-semibold">
+      <h2 className="font-heading text-2xl font-semibold">
         {number}. {title}
       </h2>
       <div className="mt-3">{children}</div>

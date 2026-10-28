@@ -87,7 +87,7 @@ export function ApprovalQueue({ workspaceId }: { workspaceId: string }) {
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
-        <h2 className="font-display text-xl text-neutral-900">Approval queue</h2>
+        <h2 className="font-heading text-xl text-neutral-900">Approval queue</h2>
         <button onClick={() => void load()} className="text-sm text-neutral-500 hover:text-neutral-900">
           Refresh
         </button>
@@ -107,7 +107,7 @@ export function ApprovalQueue({ workspaceId }: { workspaceId: string }) {
           no statement of why or what would fix it. That reads as a per-piece failure repeated N times,
           which is exactly what it is not. */}
       {ownCount > 0 && (
-        <div className="mb-4 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+        <div className="mb-4 rounded-md border border-warning/30 bg-warning/[0.08] p-3 text-sm text-warning">
           {ownCount === pieces.length ? (
             <>
               <strong>None of these can be approved by you.</strong> An approver may not clear a piece
@@ -217,9 +217,9 @@ export function ApprovalQueue({ workspaceId }: { workspaceId: string }) {
 
 function AdvisoryBadge({ status }: { status: 'pass' | 'warn' | 'fail' }) {
   const styles: Record<string, string> = {
-    pass: 'bg-green-50 text-green-700 border-green-200',
-    warn: 'bg-amber-50 text-amber-700 border-amber-200',
-    fail: 'bg-red-50 text-red-700 border-red-200',
+    pass: 'bg-success/[0.08] text-success border-success/30',
+    warn: 'bg-warning/[0.08] text-warning border-warning/30',
+    fail: 'bg-destructive/[0.08] text-destructive border-destructive/30',
   };
   return (
     <span className={`rounded-full border px-2 py-0.5 text-xs font-medium ${styles[status]}`}>

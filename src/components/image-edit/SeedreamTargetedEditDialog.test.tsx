@@ -3,12 +3,6 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { SeedreamTargetedEditDialog } from './SeedreamTargetedEditDialog'
 
-vi.mock('@/components/shared/PreviewDialogShell', () => ({
-  PreviewDialogShell: ({ open, media, details }: { open: boolean; media: React.ReactNode; details: React.ReactNode }) => (
-    open ? <div>{media}{details}</div> : null
-  ),
-}))
-
 vi.mock('./SeedreamSelectionCanvas', () => ({
   SeedreamSelectionCanvas: ({ onSelectionChange }: {
     onSelectionChange: (selection: { type: 'point'; x: number; y: number }) => void

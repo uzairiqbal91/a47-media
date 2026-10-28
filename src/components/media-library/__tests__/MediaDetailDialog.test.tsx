@@ -87,9 +87,9 @@ describe('MediaDetailDialog', () => {
   it('presents a light viewer with a distinct creation action rail', () => {
     render(<MediaDetailDialog open item={image} items={[image]} onOpenChange={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={vi.fn()} />)
 
-    expect(screen.getByRole('region', { name: 'Image viewer' })).toHaveClass('bg-muted/25')
+    expect(screen.getByRole('group', { name: 'Image viewer' })).toBeInTheDocument()
     expect(screen.getByRole('complementary', { name: 'Image details' })).toHaveClass('bg-card')
-    expect(screen.getByRole('dialog')).toHaveClass('theme-creator', 'lg:rounded-[28px]')
+    expect(screen.getByRole('dialog')).toHaveClass('theme-creator', 'theme-a47')
     expect(screen.getByRole('button', { name: 'Create variation' })).toHaveClass('bg-primary', 'rounded-[14px]')
     expect(screen.getByRole('button', { name: 'Regenerate' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Download' })).toBeInTheDocument()
@@ -139,7 +139,7 @@ describe('MediaDetailDialog', () => {
     const user = userEvent.setup()
     function Controlled() { const [current, setCurrent] = useState<MediaLibraryItem>(image); return <MediaDetailDialog open item={current} items={[image, video, voice]} onOpenChange={vi.fn()} onOpenItem={setCurrent} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={vi.fn()} /> }
     render(<Controlled />)
-    expect(screen.queryByRole('button', { name: 'Previous creation' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Previous creation' })).toBeDisabled()
     await user.click(screen.getByRole('button', { name: 'Next creation' }))
     expect(document.querySelector(`video[src="${video.mediaUrl}"]`)).toHaveAttribute('autoplay')
   })
@@ -182,7 +182,7 @@ describe('MediaDetailDialog', () => {
     const videoOrigin = screen.getByRole('button', { name: 'Video origin' })
     await user.click(videoOrigin)
     await user.click(screen.getByRole('button', { name: 'Next creation' }))
-    expect(screen.getByRole('region', { name: 'Image viewer' })).toBeInTheDocument()
+    expect(screen.getByRole('group', { name: 'Image viewer' })).toBeInTheDocument()
     await user.keyboard('{Escape}')
     expect(videoOrigin).toHaveFocus()
   })
@@ -261,7 +261,7 @@ describe('MediaDetailDialog', () => {
 
   it('covers and inerts the underlying mobile navigation', () => {
     render(<><nav aria-label="Creator navigation">Library</nav><MediaDetailDialog open item={image} items={[image]} onOpenChange={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={vi.fn()} /></>)
-    expect(screen.getByRole('dialog')).toHaveClass('inset-0', 'min-h-dvh')
+    expect(screen.getByRole('dialog')).toHaveClass('fixed', 'inset-0')
     expect(screen.getByRole('navigation', { hidden: true, name: 'Creator navigation' }).parentElement).toHaveAttribute('aria-hidden', 'true')
   })
 })

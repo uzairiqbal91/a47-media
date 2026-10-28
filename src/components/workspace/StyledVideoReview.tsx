@@ -91,11 +91,11 @@ function Flags({ sensitive, fanUpload, promo, graphics, offLimits = null }: { se
   if (!sensitive && !fanUpload && !promo && !graphics && !offLimits) return null
   return (
     <span className="flex flex-wrap gap-1">
-      {sensitive && <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-900">Sensitive story</span>}
-      {fanUpload && <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">Fan upload: check who made it</span>}
-      {promo && <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">Company&apos;s own promo video: check before posting</span>}
-      {graphics && <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">Clip shows its own graphics: check before posting</span>}
-      {offLimits && <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">Touches an off-limits topic ({offLimits}): check before posting</span>}
+      {sensitive && <span className="rounded bg-destructive/[0.08] px-1.5 py-0.5 type-micro text-destructive">Sensitive story</span>}
+      {fanUpload && <span className="rounded bg-warning/[0.08] px-1.5 py-0.5 type-micro text-warning">Fan upload: check who made it</span>}
+      {promo && <span className="rounded bg-warning/[0.08] px-1.5 py-0.5 type-micro text-warning">Company&apos;s own promo video: check before posting</span>}
+      {graphics && <span className="rounded bg-warning/[0.08] px-1.5 py-0.5 type-micro text-warning">Clip shows its own graphics: check before posting</span>}
+      {offLimits && <span className="rounded bg-warning/[0.08] px-1.5 py-0.5 type-micro text-warning">Touches an off-limits topic ({offLimits}): check before posting</span>}
     </span>
   )
 }
@@ -199,9 +199,9 @@ function PlanCard({ pieceId, content, canReview, onDecided }: { pieceId: string;
   const flagged = Boolean(plan.ownPostSource) || plan.pages.some((p) => p.flags.sensitive || p.flags.fanUpload || p.flags.promo || p.flags.graphics || p.flags.offLimits)
   const stories = plan.pages.filter((p) => p.role === 'inside').length
   const status = plan.stage === 'failed'
-    ? { text: 'Stopped', tone: 'bg-rose-100 text-rose-900' }
+    ? { text: 'Stopped', tone: 'bg-destructive/[0.08] text-destructive' }
     : plan.editable
-      ? { text: 'Waiting for you', tone: 'bg-amber-100 text-amber-900' }
+      ? { text: 'Waiting for you', tone: 'bg-warning/[0.08] text-warning' }
       : plan.stage === 'making'
         ? { text: 'Being made', tone: 'bg-sky-100 text-sky-900' }
         : { text: 'Checking a clip', tone: 'bg-sky-100 text-sky-900' }
@@ -210,20 +210,20 @@ function PlanCard({ pieceId, content, canReview, onDecided }: { pieceId: string;
     <div className="mx-auto max-w-[620px] space-y-3">
       <div className="flex items-center justify-between gap-2">
         <div>
-          <p className="text-[13px] font-semibold">Plan · {plan.format === 'reel' ? 'Reel' : plan.oneVideo ? `Video carousel, ${plan.pages.length} slides from one video` : `Video carousel, ${stories} ${stories === 1 ? 'story' : 'stories'}`}</p>
+          <p className="type-label-sm">Plan · {plan.format === 'reel' ? 'Reel' : plan.oneVideo ? `Video carousel, ${plan.pages.length} slides from one video` : `Video carousel, ${stories} ${stories === 1 ? 'story' : 'stories'}`}</p>
           <p className="text-xs text-muted-foreground">Nothing is made or posted until you approve. Subtitles {plan.subtitles ? 'on where someone speaks' : 'off'}.</p>
-          {plan.ownPostSource && <span className="mt-1 inline-block rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">{OWN_POST_NOTE}</span>}
+          {plan.ownPostSource && <span className="mt-1 inline-block rounded bg-warning/[0.08] px-1.5 py-0.5 type-micro text-warning">{OWN_POST_NOTE}</span>}
           {plan.reference && (
             <p className="text-xs text-muted-foreground">
               {plan.reference.note ?? <>In the look of <a href={plan.reference.url} target="_blank" rel="noreferrer" className="underline">your reference</a>.</>}
             </p>
           )}
         </div>
-        <span className={cn('shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold', status.tone)}>{status.text}</span>
+        <span className={cn('shrink-0 rounded-full px-2 py-0.5 type-micro', status.tone)}>{status.text}</span>
       </div>
 
       {plan.stage === 'failed' && plan.error && (
-        <p className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-950">{plan.error}</p>
+        <p className="rounded-xl border border-destructive/30 bg-destructive/[0.08] p-3 text-xs text-destructive">{plan.error}</p>
       )}
       {!plan.editable && plan.stage !== 'failed' && (
         <p className="flex items-center gap-2 rounded-xl border border-sky-200 bg-sky-50 p-3 text-xs text-sky-950">
@@ -262,7 +262,7 @@ function PlanCard({ pieceId, content, canReview, onDecided }: { pieceId: string;
               Turn down
             </Button>
           </div>
-          <p className="text-[11px] text-muted-foreground">Approving makes the video (a few minutes). You check it again before it can post. Turning it down gives the charge back.</p>
+          <p className="type-micro text-muted-foreground">Approving makes the video (a few minutes). You check it again before it can post. Turning it down gives the charge back.</p>
         </div>
       )}
     </div>
@@ -298,36 +298,36 @@ function PlanRow({ page, pages, editable, ownPostSource, storyCount, send }: {
             : <div className="flex h-full items-center justify-center"><KindIcon kind={page.kind} /></div>}
       </div>
       <div className="min-w-0 flex-1 space-y-1">
-        <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+        <p className="type-micro uppercase text-muted-foreground">
           {roleLabel(page, insideNumber)} · {page.kind === 'video' ? 'clip' : page.kind}
         </p>
         {editing ? (
           <div className="space-y-1.5">
-            <input className="w-full rounded border px-2 py-1 text-[13px] font-semibold" value={headline} maxLength={140} onChange={(e) => setHeadline(e.target.value)} aria-label="Headline" />
+            <input className="w-full rounded border px-2 py-1 type-label-sm" value={headline} maxLength={140} onChange={(e) => setHeadline(e.target.value)} aria-label="Headline" />
             <textarea className="w-full rounded border px-2 py-1 text-xs" rows={3} value={body} maxLength={320} onChange={(e) => setBody(e.target.value)} aria-label="Text" />
             <div className="flex gap-1.5">
-              <Button size="sm" className="h-7 text-[11px]" onClick={async () => { if (await send({ action: 'edit_page', index: page.index, headline, body }, 'Saved.')) setEditing(false) }}>Save</Button>
-              <Button size="sm" variant="ghost" className="h-7 text-[11px]" onClick={() => { setHeadline(page.headline); setBody(page.body); setEditing(false) }}>Cancel</Button>
+              <Button size="sm" className="h-7 type-micro" onClick={async () => { if (await send({ action: 'edit_page', index: page.index, headline, body }, 'Saved.')) setEditing(false) }}>Save</Button>
+              <Button size="sm" variant="ghost" className="h-7 type-micro" onClick={() => { setHeadline(page.headline); setBody(page.body); setEditing(false) }}>Cancel</Button>
             </div>
           </div>
         ) : (
           <>
-            <p className="text-[13px] font-semibold leading-snug">{page.headline || <span className="text-muted-foreground">No headline</span>}</p>
+            <p className="type-label-sm">{page.headline || <span className="text-muted-foreground">No headline</span>}</p>
             {page.body && <p className="text-xs text-muted-foreground">{page.body}</p>}
             {/* ENG-1625 — what of the body goes on a reel (where the style's headline space has room). */}
-            {page.role === 'reel' && reelContextLine(page.body) && <p className="text-[11px] text-muted-foreground" data-testid="plan-context-line">Under the headline on the video, when the style has room: “{reelContextLine(page.body)}”</p>}
-            {page.stat && <p className="font-mono text-[11px] text-muted-foreground">{page.stat}</p>}
+            {page.role === 'reel' && reelContextLine(page.body) && <p className="type-micro text-muted-foreground" data-testid="plan-context-line">Under the headline on the video, when the style has room: “{reelContextLine(page.body)}”</p>}
+            {page.stat && <p className="font-mono type-micro text-muted-foreground">{page.stat}</p>}
           </>
         )}
         {page.sources.length > 0 && (
-          <p className="text-[11px] text-muted-foreground">
+          <p className="type-micro text-muted-foreground">
             Sources: {page.sources.map((s, i) => (
               <span key={s.url}>{i > 0 && ', '}<a href={s.url} target="_blank" rel="noreferrer" className="underline underline-offset-2">{s.name}</a></span>
             ))}
           </p>
         )}
         {page.clip && (
-          <p className="text-[11px]">
+          <p className="type-micro">
             Video: <a href={page.clip.postUrl} target="_blank" rel="noreferrer" className="font-medium underline underline-offset-2">{page.clip.account}</a> on {PLATFORM[page.clip.platform] ?? page.clip.platform}
             <span className="text-muted-foreground">{[sourceKindLabel(page.clip), page.moreClips > 0 ? `+${page.moreClips} more clip${page.moreClips === 1 ? '' : 's'}` : null].filter(Boolean).map((part) => ` · ${part}`).join('')}</span>
             {page.clip.shows && <span className="block text-muted-foreground">Shows: {page.clip.shows}</span>}
@@ -344,39 +344,39 @@ function PlanRow({ page, pages, editable, ownPostSource, storyCount, send }: {
             note={page.moreClips > 0 ? `This page also uses ${page.moreClips} more clip${page.moreClips === 1 ? '' : 's'}: ask ${page.moreClips === 1 ? 'that creator' : 'those creators'} too.` : null}
           />
         )}
-        {page.useClipOfPage && <p className="text-[11px] text-muted-foreground">Shows the clip of page {page.useClipOfPage}.</p>}
+        {page.useClipOfPage && <p className="type-micro text-muted-foreground">Shows the clip of page {page.useClipOfPage}.</p>}
         <Flags sensitive={page.flags.sensitive} fanUpload={page.flags.fanUpload} promo={Boolean(page.flags.promo)} graphics={Boolean(page.flags.graphics)} offLimits={page.flags.offLimits ?? null} />
-        {page.clipNote && <p className="flex gap-1 text-[11px] text-amber-900"><AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />{page.clipNote}</p>}
+        {page.clipNote && <p className="flex gap-1 type-micro text-warning"><AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />{page.clipNote}</p>}
         {page.photo && (
-          <p className="text-[11px]">
+          <p className="type-micro">
             Photo: <a href={page.photo.sourceUrl} target="_blank" rel="noreferrer" className="font-medium underline underline-offset-2">{page.photo.source}</a>
             {page.photo.shows && <span className="block text-muted-foreground">Shows: {page.photo.shows}</span>}
           </p>
         )}
-        {page.photoNote && <p className="flex gap-1 text-[11px] text-amber-900"><AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />{page.photoNote}</p>}
-        {page.swapNote && <p className="flex gap-1 text-[11px] text-amber-900"><AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />{page.swapNote}</p>}
+        {page.photoNote && <p className="flex gap-1 type-micro text-warning"><AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />{page.photoNote}</p>}
+        {page.swapNote && <p className="flex gap-1 type-micro text-warning"><AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />{page.swapNote}</p>}
         {(page.reviewNotes ?? []).map((note) => (
-          <p key={note} className="flex gap-1 text-[11px] text-amber-900"><AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" /><span><span className="font-medium">Check before approving (not posted):</span> {note}</span></p>
+          <p key={note} className="flex gap-1 type-micro text-warning"><AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" /><span><span className="font-medium">Check before approving (not posted):</span> {note}</span></p>
         ))}
-        {page.swapping && <p className="flex items-center gap-1 text-[11px] text-sky-900"><Loader2 className="h-3 w-3 animate-spin" />Checking the clip you picked…</p>}
+        {page.swapping && <p className="flex items-center gap-1 type-micro text-sky-900"><Loader2 className="h-3 w-3 animate-spin" />Checking the clip you picked…</p>}
 
         {editable && !editing && (
           <div className="flex flex-wrap gap-1.5 pt-1">
-            {page.role !== 'end' || page.headline ? <Button size="sm" variant="outline" className="h-7 text-[11px]" onClick={() => setEditing(true)}>Edit words</Button> : null}
-            {canSwap && <Button size="sm" variant="outline" className="h-7 text-[11px]" onClick={() => setSwapOpen((v) => !v)}>{swapOpen ? 'Close' : `Swap clip (${page.alternates.length})`}</Button>}
-            {canRemove && <Button size="sm" variant="ghost" className="h-7 text-[11px] text-destructive" onClick={() => void send({ action: 'remove_page', index: page.index }, 'Page removed.')}>Remove page</Button>}
+            {page.role !== 'end' || page.headline ? <Button size="sm" variant="outline" className="h-7 type-micro" onClick={() => setEditing(true)}>Edit words</Button> : null}
+            {canSwap && <Button size="sm" variant="outline" className="h-7 type-micro" onClick={() => setSwapOpen((v) => !v)}>{swapOpen ? 'Close' : `Swap clip (${page.alternates.length})`}</Button>}
+            {canRemove && <Button size="sm" variant="ghost" className="h-7 type-micro text-destructive" onClick={() => void send({ action: 'remove_page', index: page.index }, 'Page removed.')}>Remove page</Button>}
           </div>
         )}
         {swapOpen && canSwap && (
           <ul className="mt-1 divide-y rounded-lg border">
             {page.alternates.map((alt) => (
-              <li key={alt.postUrl} className="flex items-center gap-2 p-2 text-[11px]">
+              <li key={alt.postUrl} className="flex items-center gap-2 p-2 type-micro">
                 <div className="min-w-0 flex-1">
                   <p className="font-medium">{alt.account || 'Unknown account'} · {PLATFORM[alt.platform] ?? alt.platform}</p>
                   {alt.caption && <p className="truncate text-muted-foreground">{alt.caption}</p>}
                 </div>
                 <a href={alt.postUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 text-muted-foreground underline underline-offset-2">Watch <ExternalLink className="h-3 w-3" /></a>
-                <Button size="sm" className="h-7 text-[11px]" aria-label={`Use the clip from ${alt.account || 'this account'}`} onClick={async () => { if (await send({ action: 'swap_clip', index: page.index, postUrl: alt.postUrl })) setSwapOpen(false) }}>Use this clip</Button>
+                <Button size="sm" className="h-7 type-micro" aria-label={`Use the clip from ${alt.account || 'this account'}`} onClick={async () => { if (await send({ action: 'swap_clip', index: page.index, postUrl: alt.postUrl })) setSwapOpen(false) }}>Use this clip</Button>
               </li>
             ))}
           </ul>
@@ -400,10 +400,10 @@ function MadePageTools({ page, busy, change }: { page: PlanPage; busy: boolean; 
     return (
       <div className="space-y-1.5 pt-1">
         <input className="w-full rounded border px-2 py-1 text-xs font-semibold" value={headline} maxLength={140} onChange={(e) => setHeadline(e.target.value)} aria-label={`Headline of page ${page.index + 1}`} />
-        <textarea className="w-full rounded border px-2 py-1 text-[11px]" rows={3} value={body} maxLength={320} onChange={(e) => setBody(e.target.value)} aria-label={`Text of page ${page.index + 1}`} />
+        <textarea className="w-full rounded border px-2 py-1 type-micro" rows={3} value={body} maxLength={320} onChange={(e) => setBody(e.target.value)} aria-label={`Text of page ${page.index + 1}`} />
         <div className="flex gap-1.5">
-          <Button size="sm" className="h-7 text-[11px]" disabled={busy} onClick={async () => { if (await change({ action: 'edit_made_page', index: page.index, headline, body })) setEditing(false) }}>Save and redraw</Button>
-          <Button size="sm" variant="ghost" className="h-7 text-[11px]" onClick={() => { setHeadline(page.headline); setBody(page.body); setEditing(false) }}>Cancel</Button>
+          <Button size="sm" className="h-7 type-micro" disabled={busy} onClick={async () => { if (await change({ action: 'edit_made_page', index: page.index, headline, body })) setEditing(false) }}>Save and redraw</Button>
+          <Button size="sm" variant="ghost" className="h-7 type-micro" onClick={() => { setHeadline(page.headline); setBody(page.body); setEditing(false) }}>Cancel</Button>
         </div>
       </div>
     )
@@ -411,8 +411,8 @@ function MadePageTools({ page, busy, change }: { page: PlanPage; busy: boolean; 
   return (
     <div className="space-y-1 pt-1">
       <div className="flex flex-wrap gap-1.5">
-        <Button size="sm" variant="outline" className="h-7 text-[11px]" disabled={busy} onClick={() => setEditing(true)}>Edit words</Button>
-        {canSwap && <Button size="sm" variant="outline" className="h-7 text-[11px]" disabled={busy} onClick={() => setSwapOpen((v) => !v)}>{swapOpen ? 'Close' : `Swap clip (${page.alternates.length})`}</Button>}
+        <Button size="sm" variant="outline" className="h-7 type-micro" disabled={busy} onClick={() => setEditing(true)}>Edit words</Button>
+        {canSwap && <Button size="sm" variant="outline" className="h-7 type-micro" disabled={busy} onClick={() => setSwapOpen((v) => !v)}>{swapOpen ? 'Close' : `Swap clip (${page.alternates.length})`}</Button>}
       </div>
       {swapOpen && canSwap && (
         <ul className="divide-y rounded-lg border">
@@ -423,7 +423,7 @@ function MadePageTools({ page, busy, change }: { page: PlanPage; busy: boolean; 
                 {alt.caption && <p className="truncate text-muted-foreground">{alt.caption}</p>}
               </div>
               <a href={alt.postUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 text-muted-foreground underline underline-offset-2">Watch <ExternalLink className="h-3 w-3" /></a>
-              <Button size="sm" className="h-7 text-[11px]" disabled={busy} aria-label={`Use the clip from ${alt.account || 'this account'}`} onClick={async () => { if (await change({ action: 'swap_made_clip', index: page.index, postUrl: alt.postUrl })) setSwapOpen(false) }}>Use this clip</Button>
+              <Button size="sm" className="h-7 type-micro" disabled={busy} aria-label={`Use the clip from ${alt.account || 'this account'}`} onClick={async () => { if (await change({ action: 'swap_made_clip', index: page.index, postUrl: alt.postUrl })) setSwapOpen(false) }}>Use this clip</Button>
             </li>
           ))}
         </ul>
@@ -506,15 +506,15 @@ function MadeVideo({ pieceId, reviewStatus, content, canReview, onApproved, onCh
   return (
     <div className="mx-auto max-w-[620px] space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-[13px] font-semibold">{content.format === 'reel' ? 'Reel' : `Video carousel · ${pages.length} pages`} <span className="font-normal text-muted-foreground">· posts to Instagram only</span></p>
-        {content.own_post_source && <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">{OWN_POST_NOTE}</span>}
+        <p className="type-label-sm">{content.format === 'reel' ? 'Reel' : `Video carousel · ${pages.length} pages`} <span className="font-normal text-muted-foreground">· posts to Instagram only</span></p>
+        {content.own_post_source && <span className="rounded bg-warning/[0.08] px-1.5 py-0.5 type-micro text-warning">{OWN_POST_NOTE}</span>}
         <div className="flex flex-wrap items-center gap-2">
           {plan?.reference?.savable && (
-            <Button size="sm" variant="outline" className="h-7 text-[11px]" disabled={busy} onClick={() => void saveLook()}>Save this look</Button>
+            <Button size="sm" variant="outline" className="h-7 type-micro" disabled={busy} onClick={() => void saveLook()}>Save this look</Button>
           )}
-          {plan?.reference?.saved && <span className="text-[11px] text-muted-foreground">Look saved to your video styles</span>}
+          {plan?.reference?.saved && <span className="type-micro text-muted-foreground">Look saved to your video styles</span>}
           {changeable && hasSubtitledVideo && (
-            <Button size="sm" variant="outline" className="h-7 text-[11px]" disabled={busy} onClick={() => void change({ action: 'remove_subtitles' })}>Remove subtitles</Button>
+            <Button size="sm" variant="outline" className="h-7 type-micro" disabled={busy} onClick={() => void change({ action: 'remove_subtitles' })}>Remove subtitles</Button>
           )}
         </div>
       </div>
@@ -527,7 +527,7 @@ function MadeVideo({ pieceId, reviewStatus, content, canReview, onApproved, onCh
                 // eslint-disable-next-line @next/next/no-img-element
                 : page.url ? <img src={page.url} alt={page.headline ?? `Page ${i + 1}`} className="h-full w-full object-cover" /> : null}
             </div>
-            <figcaption className="space-y-0.5 text-[11px]">
+            <figcaption className="space-y-0.5 type-micro">
               <span className="font-semibold">{i + 1}.</span> {page.headline}
               {page.seconds ? <span className="text-muted-foreground"> · {Math.round(page.seconds)} s</span> : null}
               {/* ENG-1633 — whether the line under the headline went on, not only where it would go. */}
@@ -545,12 +545,12 @@ function MadeVideo({ pieceId, reviewStatus, content, canReview, onApproved, onCh
       </div>
       {content.text && (
         <div className="rounded-xl border p-3">
-          <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Caption</p>
+          <p className="mb-1 type-micro uppercase text-muted-foreground">Caption</p>
           <p className="whitespace-pre-wrap text-xs">{content.text}</p>
         </div>
       )}
       {(content.warnings ?? []).length > 0 && (
-        <ul className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">
+        <ul className="rounded-xl border border-warning/30 bg-warning/[0.08] p-3 text-xs text-warning">
           {(content.warnings ?? []).map((w) => <li key={w}>{w}</li>)}
         </ul>
       )}

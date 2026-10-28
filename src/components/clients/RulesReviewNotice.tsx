@@ -35,9 +35,9 @@ import type { RulesReviewState } from '@/lib/clients/rules-review-state'
 type Tone = 'attention' | 'progress' | 'settled' | 'muted'
 
 const TONE_CLASSES: Record<Tone, string> = {
-  attention: 'border-amber-300 bg-amber-50 text-amber-900',
+  attention: 'border-warning/30 bg-warning/[0.08] text-warning',
   progress: 'border-sky-200 bg-sky-50 text-sky-900',
-  settled: 'border-emerald-200 bg-emerald-50 text-emerald-900',
+  settled: 'border-success/30 bg-success/[0.08] text-success',
   muted: 'border-border bg-muted/40 text-muted-foreground',
 }
 

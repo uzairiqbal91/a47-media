@@ -271,7 +271,7 @@ export function VideoStylesSection({ workspaceId, canEdit, layout = 'tile', boar
             <div className="flex flex-col gap-5">
               <div className="flex flex-col gap-1.5 pr-8">
                 {/* The theme styles every heading in Inter, so the display face goes on the name itself. */}
-                <DialogTitle className="leading-tight"><span className="font-display text-2xl font-medium text-foreground">{tagLook.name}</span></DialogTitle>
+                <DialogTitle className="leading-tight"><span className="font-heading text-2xl font-medium text-foreground">{tagLook.name}</span></DialogTitle>
                 <DialogDescription className="font-sans text-sm text-muted-foreground">
                   {/* Only the morning clip reel matches a look by tags today (`morningStyleSetId`). */}
                   {tagLook.format === 'reel'
@@ -438,7 +438,7 @@ function StyleCard(props: {
   return (
     <div className={`relative flex flex-col rounded-lg border p-2.5 ${props.active ? 'border-primary ring-1 ring-primary' : 'border-border'}`}>
       {props.active && (
-        <span className="absolute left-3.5 top-3.5 rounded-full bg-primary px-2 py-0.5 font-sans text-[10px] font-semibold text-primary-foreground">{props.activeLabel ?? 'In use'}</span>
+        <span className="absolute left-3.5 top-3.5 rounded-full bg-primary px-2 py-0.5 font-sans type-micro text-primary-foreground">{props.activeLabel ?? 'In use'}</span>
       )}
       {props.preview
         // eslint-disable-next-line @next/next/no-img-element -- a data URL drawn by the server

@@ -35,7 +35,7 @@ import { consumeCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import { MediaDetailDialog } from '@/components/media-library/MediaDetailDialog'
 import { normalizeVoice } from '@/lib/media-library/normalize'
 import { StudioShell } from '@/components/shell/studio-shell'
-import { StageHeader, StagePanel } from '@/components/creation/stage-header'
+import { StageHeader, StagePanel } from '@/components/patterns/StudioHeader'
 import { StarterRow, StudioEmptyState } from '@/components/creation/studio-empty-state'
 import { GenerateButton } from '@/components/creation/generate-button'
 import { UsageCostHint } from '@/components/usage/UsageCostHint'
@@ -777,7 +777,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
         const headingId = `stock-voice-group-${group.id}`
         return (
           <section key={group.id} aria-labelledby={headingId} className="space-y-2">
-            <h4 id={headingId} className="font-display text-base font-medium text-foreground">{group.label}</h4>
+            <h4 id={headingId} className="font-heading text-base font-medium text-foreground">{group.label}</h4>
             <div className="grid grid-cols-1 gap-2">
               {voices.map((voice) => {
                 const voiceModelId = stockVoiceModelId(voice)
@@ -1194,7 +1194,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
         <div className="flex mobile-shell-min-height flex-col bg-background text-foreground">
           {modeSwitcher && <div className="py-3">{modeSwitcher}</div>}
           <div className="sticky top-0 z-10 flex items-center gap-3 border-b border-border bg-background/95 py-3 backdrop-blur-sm">
-            <h2 className="font-display text-lg font-semibold text-foreground">My voiceovers</h2>
+            <h2 className="font-heading text-lg font-semibold text-foreground">My voiceovers</h2>
             {generations.length > 0 && (
               <span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">{generations.length}</span>
             )}

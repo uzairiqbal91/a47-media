@@ -152,18 +152,18 @@ export function MasterLensEditor({
 
       {!validation.valid && (
         <div
-          className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-4 flex items-start gap-3"
+          className="rounded-lg border border-warning/30 bg-warning/5 p-4 flex items-start gap-3"
           role="status"
         >
-          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+          <AlertTriangle className="w-4 h-4 text-warning shrink-0 mt-0.5" />
           <div className="flex-1 text-sm">
-            <p className="font-semibold text-amber-700">
+            <p className="font-semibold text-warning">
               Structure incomplete
             </p>
-            <p className="text-amber-700/80 mt-0.5">
+            <p className="text-warning/80 mt-0.5">
               The server will reject this save. Missing components:
             </p>
-            <ul className="list-disc pl-5 mt-1 text-amber-700/80">
+            <ul className="list-disc pl-5 mt-1 text-warning/80">
               {validation.missing.map(item => (
                 <li key={item}>{item}</li>
               ))}

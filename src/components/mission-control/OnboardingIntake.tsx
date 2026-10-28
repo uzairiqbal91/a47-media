@@ -387,7 +387,7 @@ export function OnboardingIntake({
                 placeholder="Paste a piece of their writing…"
               />
               <p
-                className={`font-sans text-xs ${short ? 'text-amber-700' : 'text-muted-foreground'}`}
+                className={`font-sans text-xs ${short ? 'text-warning' : 'text-muted-foreground'}`}
               >
                 {chars === 0
                   ? `At least ${MIN_SAMPLE_CHARS} characters`
@@ -413,12 +413,12 @@ export function OnboardingIntake({
         <div
           role="status"
           data-testid="intake-blockers"
-          className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-4"
+          className="space-y-2 rounded-lg border border-warning/30 bg-warning/[0.08] p-4"
         >
           {shownBlockers.map((blocker) => (
             <div key={blocker.code} className="flex items-start gap-2.5">
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
-              <p className="font-sans text-sm text-amber-900">{blocker.message}</p>
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+              <p className="font-sans text-sm text-warning">{blocker.message}</p>
             </div>
           ))}
         </div>

@@ -235,13 +235,13 @@ const FORMAT_BADGES: Record<string, { label: string; className: string }> = {
   carousel: { label: 'Carousel', className: 'bg-secondary/10 text-secondary' },
   video: { label: 'Video', className: 'bg-muted text-foreground' },
   text: { label: 'Text', className: 'bg-secondary/10 text-secondary' },
-  audio: { label: 'Audio', className: 'bg-amber-500/10 text-amber-600' },
+  audio: { label: 'Audio', className: 'bg-warning/10 text-warning' },
   graphic: { label: 'Graphic', className: 'bg-teal-600/10 text-teal-600' },
 }
 
 const STATUS_LABELS: Record<string, { text: string; className: string }> = {
   draft: { text: 'Draft', className: 'text-muted-foreground' },
-  pending_review: { text: 'Review needed', className: 'text-amber-600' },
+  pending_review: { text: 'Review needed', className: 'text-warning' },
   approved: { text: 'Approved', className: 'text-teal-600' },
   rejected: { text: 'Rejected', className: 'text-destructive' },
   published: { text: 'Published', className: 'text-teal-600' },
@@ -250,7 +250,7 @@ const STATUS_LABELS: Record<string, { text: string; className: string }> = {
 }
 
 const BORDER_STYLES: Record<string, string> = {
-  pending_review: 'border-l-[3px] border-l-amber-500',
+  pending_review: 'border-l-[3px] border-l-warning',
   published: 'border-l-[3px] border-l-teal-600',
   rejected: 'border-l-[3px] border-l-destructive opacity-70',
 }
@@ -273,7 +273,7 @@ function FormatThumbnailFallback({
         className="flex flex-col items-center justify-center gap-1 text-muted-foreground"
       >
         <FileText className="h-5 w-5" aria-hidden="true" />
-        {mark ? <span className="text-[10px] font-semibold tracking-wide">{mark}</span> : null}
+        {mark ? <span className="type-micro">{mark}</span> : null}
       </div>
     )
   }
@@ -281,7 +281,7 @@ function FormatThumbnailFallback({
   return (
     <span
       className={cn(
-        'text-[10px] font-medium uppercase tracking-wide text-center leading-tight',
+        'type-micro uppercase text-center',
         slot.failed ? 'text-destructive' : 'text-muted-foreground',
       )}
     >
@@ -329,7 +329,7 @@ function CreatorLabel({ creator }: { creator: NonNullable<FeedItem['creator']> }
         // eslint-disable-next-line @next/next/no-img-element
         <img src={creator.avatarUrl} alt="" className="w-4 h-4 rounded-full object-cover flex-shrink-0" />
       ) : (
-        <span className="w-4 h-4 rounded-full bg-muted flex items-center justify-center text-[8px] font-semibold flex-shrink-0">
+        <span className="w-4 h-4 rounded-full bg-muted flex items-center justify-center type-micro flex-shrink-0">
           {initials || '?'}
         </span>
       )}
@@ -355,7 +355,7 @@ function requirementsFlagTitle(status: string | null | undefined): string {
 function VersionChip({ version }: { version?: number }) {
   if (version == null) return null
   return (
-    <span className="inline-flex shrink-0 whitespace-nowrap items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-muted text-foreground">
+    <span className="inline-flex shrink-0 whitespace-nowrap items-center px-2 py-0.5 rounded type-micro bg-muted text-foreground">
       v{version}
     </span>
   )
@@ -364,7 +364,7 @@ function VersionChip({ version }: { version?: number }) {
 /** Timestamp + creator mark — shared by the list and grid footers (mirrors ItemActions). */
 function ItemFooterMeta({ item, className }: { item: FeedItem; className?: string }) {
   return (
-    <div className={cn('text-[11px] flex items-center gap-1.5 flex-wrap', item.reviewStatus === 'rejected' ? 'text-destructive' : 'text-muted-foreground', className)}>
+    <div className={cn('type-micro flex items-center gap-1.5 flex-wrap', item.reviewStatus === 'rejected' ? 'text-destructive' : 'text-muted-foreground', className)}>
       {item.awaitingGuidelineClearance && (
         <span className="flex flex-col gap-0.5">
           {/* The `title` STAYS — it is the desktop hover, and it is what the existing badge tests
@@ -376,7 +376,7 @@ function ItemFooterMeta({ item, className }: { item: FeedItem; className?: strin
           >
             Awaiting clearance
           </span>
-          <span className="lg:hidden text-[10.5px] leading-snug text-muted-foreground">
+          <span className="lg:hidden type-micro text-muted-foreground">
             Breaks a standing editorial rule — the A47 team has to clear it before it can be published.
           </span>
         </span>
@@ -392,7 +392,7 @@ function ItemFooterMeta({ item, className }: { item: FeedItem; className?: strin
           >
             Not checked yet
           </span>
-          <span className="lg:hidden text-[10.5px] leading-snug text-muted-foreground">
+          <span className="lg:hidden type-micro text-muted-foreground">
             Nobody has checked this against the writing rules — it has neither passed nor failed them.
           </span>
         </span>
@@ -404,12 +404,12 @@ function ItemFooterMeta({ item, className }: { item: FeedItem; className?: strin
         // two of them from overflowing the card when they co-occur.
         <span className="flex flex-col gap-0.5">
           <span
-            className="flex-shrink-0 self-start rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-amber-900"
+            className="flex-shrink-0 self-start rounded border border-warning/30 bg-warning/[0.08] px-1.5 py-0.5 text-warning"
             title={requirementsFlagTitle(item.requirementsStatus)}
           >
             Missed writing rules
           </span>
-          <span className="lg:hidden text-[10.5px] leading-snug text-muted-foreground">
+          <span className="lg:hidden type-micro text-muted-foreground">
             {requirementsFlagTitle(item.requirementsStatus)}
           </span>
         </span>
@@ -458,7 +458,7 @@ function ItemActions({
   // with the "I've checked this" tick: the feed opens the card instead of a bare Approve.
   if (item.kind === STYLED_VIDEO_KIND && onOpen && (item.reviewStatus === 'draft' || item.reviewStatus === 'pending_review')) {
     return (
-      <Button size="sm" className="text-[11px] h-11 lg:h-7 px-3" onClick={() => onOpen(item.id)}>
+      <Button size="sm" className="type-micro h-11 lg:h-7 px-3" onClick={() => onOpen(item.id)}>
         {item.reviewStatus === 'draft' ? 'Review plan →' : 'Review video →'}
       </Button>
     )
@@ -473,7 +473,7 @@ function ItemActions({
     return (
       <Link
         href={`/w/${workspaceId}/video/${item.id}`}
-        className="inline-flex items-center h-11 lg:h-7 px-3 text-[11px] font-semibold rounded bg-primary text-primary-foreground hover:opacity-90"
+        className="inline-flex items-center h-11 lg:h-7 px-3 type-micro rounded bg-primary text-primary-foreground hover:opacity-90"
       >
         {reviewable ? 'Review storyboard →' : 'Open video →'}
       </Link>
@@ -487,7 +487,7 @@ function ItemActions({
       // R14 — the reason was a `title` attribute, which never fires on a touchscreen: a phone
       // operator saw the words "Compliance gate" and no way to learn what they meant or where to
       // go. Both now render as text, and the link is the "right place" the requirement asks for.
-      <span className="flex flex-col items-end gap-0.5 text-[11px] text-muted-foreground">
+      <span className="flex flex-col items-end gap-0.5 type-micro text-muted-foreground">
         <span className="italic">Approve through the compliance gate</span>
         <Link
           href={`/dashboard/clients/${workspaceId}/approvals`}
@@ -502,10 +502,10 @@ function ItemActions({
     <>
       {(item.reviewStatus === 'pending_review' || item.reviewStatus === 'draft') && (
         <div className="flex gap-1.5">
-          <Button size="sm" className="text-[11px] h-11 lg:h-7 px-3" onClick={() => onApprove(item.id)} disabled={isActioning}>
+          <Button size="sm" className="type-micro h-11 lg:h-7 px-3" onClick={() => onApprove(item.id)} disabled={isActioning}>
             Approve
           </Button>
-          <Button size="sm" variant="outline" className="text-[11px] h-11 lg:h-7 px-3" onClick={() => onReject(item.id)} disabled={isActioning}>
+          <Button size="sm" variant="outline" className="type-micro h-11 lg:h-7 px-3" onClick={() => onReject(item.id)} disabled={isActioning}>
             Reject
           </Button>
         </div>
@@ -519,7 +519,7 @@ function ItemActions({
         <Button
           size="sm"
           variant="outline"
-          className="text-[11px] h-11 lg:h-7 px-3"
+          className="type-micro h-11 lg:h-7 px-3"
           onClick={() => onRetract(item.id)}
           disabled={isActioning}
         >
@@ -533,8 +533,8 @@ function ItemActions({
           and manual social publishers, which do not flip it. */}
       {item.reviewStatus === 'approved' && item.sociallyPublished !== true && onPublish && (
         hasConnectedDestination === false ? (
-          <span className="flex flex-col items-end gap-0.5 text-[11px] text-muted-foreground">
-            <Button size="sm" className="text-[11px] h-11 lg:h-7 px-3" disabled>
+          <span className="flex flex-col items-end gap-0.5 type-micro text-muted-foreground">
+            <Button size="sm" className="type-micro h-11 lg:h-7 px-3" disabled>
               Publish
             </Button>
             <span>Connect a destination first</span>
@@ -546,7 +546,7 @@ function ItemActions({
             </Link>
           </span>
         ) : (
-          <Button size="sm" className="text-[11px] h-11 lg:h-7 px-3" onClick={() => onPublish(item.id)}>
+          <Button size="sm" className="type-micro h-11 lg:h-7 px-3" onClick={() => onPublish(item.id)}>
             Publish
           </Button>
         )
@@ -607,7 +607,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
           )}
           <div className="p-3">
             <div className="flex items-center gap-2 mb-1">
-              <span className={cn('inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold', badge.className)}>
+              <span className={cn('inline-flex items-center px-2 py-0.5 rounded type-micro', badge.className)}>
                 {badge.label}
               </span>
               {(() => {
@@ -616,10 +616,10 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
                 return (
                   <span
                     className={cn(
-                      'inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded text-[10px] font-semibold',
+                      'inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded type-micro',
                       chip.failed
                         ? 'bg-destructive/10 text-destructive'
-                        : 'bg-amber-500/10 text-amber-700 dark:text-amber-400',
+ : 'bg-warning/10 text-warning ',
                     )}
                   >
                     {chip.label}
@@ -627,14 +627,14 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
                 )
               })()}
               {fromThisChat && (
-                <span className="inline-flex shrink-0 whitespace-nowrap items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-primary/15 text-primary">
+                <span className="inline-flex shrink-0 whitespace-nowrap items-center px-2 py-0.5 rounded type-micro bg-primary/15 text-primary">
                   From this chat
                 </span>
               )}
               <VersionChip version={item.versionChip} />
               {item.fromAutomation && (
                 <span
-                  className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-primary/10 text-primary"
+                  className="inline-flex items-center px-2 py-0.5 rounded type-micro bg-primary/10 text-primary"
                 >
                   Automation
                 </span>
@@ -650,7 +650,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
           </div>
         </button>
         <div className="px-3 pb-3 mt-auto flex items-center justify-between gap-2">
-          <span className={cn('text-[11px] font-medium', statusLabel.className)}>{statusLabel.text}</span>
+          <span className={cn('type-micro', statusLabel.className)}>{statusLabel.text}</span>
           <ItemActions item={item} workspaceId={workspaceId} regulated={regulated} onApprove={onApprove} onReject={onReject} onRetract={onRetract} canRetract={canRetract} onPublish={onPublish} hasConnectedDestination={hasConnectedDestination} isActioning={isActioning} viewOnly={viewOnly} onOpen={onOpen} />
         </div>
       </div>
@@ -693,7 +693,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
         <div className="flex items-center gap-2 mb-1">
           <span
             className={cn(
-              'inline-flex items-center px-2.5 py-0.5 rounded text-[11px] font-semibold',
+              'inline-flex items-center px-2.5 py-0.5 rounded type-micro',
               badge.className
             )}
           >
@@ -705,10 +705,10 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
             return (
               <span
                 className={cn(
-                  'inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded text-[10px] font-semibold',
+                  'inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded type-micro',
                   chip.failed
                     ? 'bg-destructive/10 text-destructive'
-                    : 'bg-amber-500/10 text-amber-700 dark:text-amber-400',
+ : 'bg-warning/10 text-warning ',
                 )}
               >
                 {chip.label}
@@ -716,14 +716,14 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
             )
           })()}
           {fromThisChat && (
-            <span className="inline-flex shrink-0 whitespace-nowrap items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-primary/15 text-primary">
+            <span className="inline-flex shrink-0 whitespace-nowrap items-center px-2 py-0.5 rounded type-micro bg-primary/15 text-primary">
               From this chat
             </span>
           )}
           <VersionChip version={item.versionChip} />
           {item.fromAutomation && (
             <span
-              className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-primary/10 text-primary"
+              className="inline-flex items-center px-2 py-0.5 rounded type-micro bg-primary/10 text-primary"
             >
               Automation
             </span>
@@ -750,7 +750,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
       {/* Below `lg` this is its own row under the card body, not a squeezed right-hand column:
           at 390px the three-column row left the actions ~90px wide and under the 44px floor. */}
       <div className="flex w-full flex-row items-center justify-between gap-2 lg:w-auto lg:flex-col lg:items-end lg:justify-start flex-shrink-0">
-        <div className={cn('text-[11px] font-medium', statusLabel.className)}>
+        <div className={cn('type-micro', statusLabel.className)}>
           {statusLabel.text}
         </div>
         <ItemActions

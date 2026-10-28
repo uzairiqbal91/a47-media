@@ -12,10 +12,10 @@ interface StatusStyle {
 
 export const CLIENT_STATUS: Record<ClientPostStatus, StatusStyle> = {
   planned: { label: 'Planned', icon: CircleDashed, chip: 'bg-muted text-foreground border-foreground/15' },
-  awaiting: { label: 'Awaiting approval', icon: Clock, chip: 'bg-amber-100 text-amber-900 border-amber-900/25' },
+  awaiting: { label: 'Awaiting approval', icon: Clock, chip: 'bg-warning/[0.08] text-warning border-warning/25' },
   changes: { label: 'Changes requested', icon: PencilLine, chip: 'bg-muted text-foreground border-foreground/20' },
   scheduled: { label: 'Scheduled', icon: Clock, chip: 'bg-slate-100 text-slate-700 border-slate-700/25' },
-  published: { label: 'Published', icon: CheckCircle2, chip: 'bg-emerald-50 text-emerald-800 border-emerald-800/25' },
+  published: { label: 'Published', icon: CheckCircle2, chip: 'bg-success/[0.08] text-success border-success/25' },
   failed: { label: 'Failed', icon: AlertTriangle, chip: 'bg-destructive/10 text-destructive border-destructive/30' },
 }
 

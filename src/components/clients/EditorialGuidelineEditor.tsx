@@ -401,7 +401,7 @@ export function EditorialGuidelineEditor({
         // WHICH edits never persisted rather than discovering it at the next reload.
         <div
           role="alert"
-          className="rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-700"
+          className="rounded-md border border-warning/30 bg-warning/[0.08] px-4 py-3 text-sm text-warning"
         >
           <span className="font-semibold">
             {alarmingDrops.length === 1 ? 'One edit' : 'Some edits'} could not be saved.
@@ -459,8 +459,8 @@ export function EditorialGuidelineEditor({
                   <Badge
                     variant="secondary"
                     className={cn(
-                      'border-amber-200 bg-amber-50 text-amber-700',
-                      'text-[10px] uppercase tracking-wide'
+                      'border-warning/30 bg-warning/[0.08] text-warning',
+                      'type-micro uppercase'
                     )}
                   >
                     {needsInterviewCount} needs interview

@@ -16,6 +16,7 @@ import { cn } from '@/lib/utils'
 import { ChangeDirectionAction } from '@/components/workspace/brand/ChangeDirectionAction'
 import { UndoDirectionChange } from '@/components/workspace/brand/UndoDirectionChange'
 import type { UndoableReonboarding } from '@/lib/clients/reonboarding-history'
+import { WorkspacePage } from '../WorkspacePage'
 
 /**
  * ENG-481 — the Brand Setup overview: what is set, what needs a look, what is missing.
@@ -72,7 +73,7 @@ export function BrandSetupOverview({
   knowledge,
 }: BrandSetupOverviewProps) {
   return (
-    <div className="flex-1 space-y-6 p-4 lg:p-6">
+    <WorkspacePage className="space-y-6">
       <IdentityHeader data={data} canEdit={canEdit} lastChange={lastChange} />
       <Meter status={status} />
       <div className="grid gap-4 lg:grid-cols-2">
@@ -88,17 +89,17 @@ export function BrandSetupOverview({
           <KnowledgeCard count={knowledge} href={brandSetupHref(data.workspaceId, 'knowledge')} />
         )}
       </div>
-    </div>
+    </WorkspacePage>
   )
 }
 
 /** Which outputs read this section. Static copy; see `BRAND_SECTION_USED_BY`. */
 export function UsedByChips({ section }: { section: BrandScreen }) {
   if (BRAND_SECTION_USED_BY[section].length === 0) {
-    return <span className="font-sans text-[11px] text-muted-foreground">Not used by the writers yet</span>
+    return <span className="font-sans type-micro text-muted-foreground">Not used by the writers yet</span>
   }
   return (
-    <div className="flex flex-wrap items-center gap-1.5 font-sans text-[11px] text-muted-foreground">
+    <div className="flex flex-wrap items-center gap-1.5 font-sans type-micro text-muted-foreground">
       <span>Used by</span>
       {BRAND_SECTION_USED_BY[section].map((label) => (
         <span key={label} className="rounded-full border border-border px-2 py-0.5">
@@ -184,7 +185,7 @@ function SectionCard({
 
       <div className="mt-auto flex flex-wrap items-center justify-between gap-2">
         <UsedByChips section={section.id} />
-        <span className="inline-flex items-center gap-0.5 font-sans text-[13px] font-semibold text-primary">
+        <span className="inline-flex items-center gap-0.5 font-sans type-label-sm text-primary">
           {section.state === 'unset' ? 'Set up' : 'Open'}
           <ChevronRight className="h-4 w-4" aria-hidden="true" />
         </span>
@@ -226,7 +227,7 @@ function KnowledgeCard({ count, href }: { count: KnowledgeShelfCount | null; hre
       </div>
       <div className="mt-auto flex flex-wrap items-center justify-between gap-2">
         <UsedByChips section="knowledge" />
-        <span className="inline-flex items-center gap-0.5 font-sans text-[13px] font-semibold text-primary">
+        <span className="inline-flex items-center gap-0.5 font-sans type-label-sm text-primary">
           {count?.items ? 'Open' : 'Add'}
           <ChevronRight className="h-4 w-4" aria-hidden="true" />
         </span>
@@ -243,15 +244,15 @@ const PILL_LABEL: Record<BrandSectionState, string> = {
 }
 
 const PILL_CLASS: Record<BrandSectionState, string> = {
-  set: 'bg-emerald-50 text-emerald-800 border-emerald-200',
-  attention: 'bg-amber-50 text-amber-900 border-amber-300',
+  set: 'bg-success/[0.08] text-success border-success/30',
+  attention: 'bg-warning/[0.08] text-warning border-warning/30',
   unset: 'bg-muted text-muted-foreground border-border',
   unknown: 'bg-muted text-muted-foreground border-border',
 }
 
 const DOT_CLASS: Record<BrandSectionState, string> = {
-  set: 'bg-emerald-600',
-  attention: 'bg-amber-400',
+  set: 'bg-success',
+  attention: 'bg-warning',
   unset: 'bg-border',
   unknown: 'bg-border',
 }
@@ -262,7 +263,7 @@ function StatusPill({ state, id }: { state: BrandSectionState; id: BrandSectionS
       data-testid={`brand-setup-pill-${id}`}
       data-state={state}
       className={cn(
-        'shrink-0 rounded-full border px-2.5 py-0.5 font-sans text-[11px] font-medium',
+        'shrink-0 rounded-full border px-2.5 py-0.5 font-sans type-micro',
         PILL_CLASS[state],
       )}
     >
@@ -310,7 +311,7 @@ function IdentityHeader({
                 <span>No languages set</span>
               )}
               {data.regulated && (
-                <span className="inline-flex items-center gap-1 rounded-sm border border-amber-300 bg-amber-50 px-2 py-0.5 text-amber-900">
+                <span className="inline-flex items-center gap-1 rounded-sm border border-warning/30 bg-warning/[0.08] px-2 py-0.5 text-warning">
                   <ShieldCheck className="h-3 w-3" aria-hidden="true" />
                   Regulated · {data.regulatorName ?? data.jurisdiction}
                 </span>
@@ -351,7 +352,7 @@ function IdentityHeader({
         // error that reads like a one-off.
         <p
           role="status"
-          className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 font-sans text-sm text-amber-900"
+          className="rounded-lg border border-warning/30 bg-warning/[0.08] px-4 py-2.5 font-sans text-sm text-warning"
         >
           Nobody is appointed to approve this client&apos;s work, so nothing written for them can be
           published. Appoint a compliance approver.

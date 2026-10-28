@@ -67,7 +67,7 @@ export function ChatPieceLinks({
         <Link
           key={`${link.kind}:${link.contentOutputId}`}
           href={chatPieceHref(workspaceId, link.contentOutputId, isPhone)}
-          className="inline-flex min-h-11 lg:min-h-0 items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1 text-[11px] font-medium text-foreground hover:bg-muted"
+          className="inline-flex min-h-11 lg:min-h-0 items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1 type-micro text-foreground hover:bg-muted"
         >
           <FileText aria-hidden className="h-3 w-3 text-muted-foreground" />
           {labels[index]}

@@ -1,6 +1,6 @@
 'use client'
 
-import { MediaCard } from '@/components/creation/media-card'
+import { MediaCard } from '@/components/patterns/MediaCard'
 
 export interface UseCaseCardProps {
   title: string

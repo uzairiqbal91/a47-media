@@ -153,7 +153,7 @@ export function ComplianceConfigForm({
             anything that person wrote. It is valid only when they never write; nothing distinguishes
             the two cases, so this warns and the operator judges. Daman Markets needed two. */}
         {config.jurisdiction && config.approvers.length < 2 && (
-          <div className="mb-4 rounded-md border border-amber-300 bg-amber-50 p-3 font-sans text-xs text-amber-900">
+          <div className="mb-4 rounded-md border border-warning/30 bg-warning/[0.08] p-3 font-sans text-xs text-warning">
             {config.approvers.length === 0 ? (
               <>
                 <strong>With no approver, nothing in this workspace can ever publish.</strong> A

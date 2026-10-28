@@ -18,7 +18,7 @@ import type { MusicStudioSlotProps } from './AudioStudio'
 import { consumeCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import { Tabs } from '@/components/ui/tabs'
 import { StudioShell } from '@/components/shell/studio-shell'
-import { StageHeader, StagePanel } from '@/components/creation/stage-header'
+import { StageHeader, StagePanel } from '@/components/patterns/StudioHeader'
 import { StarterRow, StudioEmptyState } from '@/components/creation/studio-empty-state'
 import { MusicStarterCard } from '@/components/creation/audio-cards'
 import { MUSIC_STARTERS, type MusicStarter } from '@/lib/dashboard/music-starters'
@@ -302,7 +302,7 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
         <AudioModeSwitcher mode={mode} onChange={onModeChange} availableModes={availableModes} />
       </div>
       <div className="space-y-6 p-5 sm:p-6 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
-        <div><h1 className="font-display text-xl font-semibold">Create music</h1><p className="mt-1 text-sm text-muted-foreground">Make a song or instrumental background track, then download its MP3.</p></div>
+        <div><h1 className="font-heading text-xl font-semibold">Create music</h1><p className="mt-1 text-sm text-muted-foreground">Make a song or instrumental background track, then download its MP3.</p></div>
         <div role="group" aria-label="Track type" className="space-y-2">
           <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Track type</p>
           <div className="grid grid-cols-2 gap-2">

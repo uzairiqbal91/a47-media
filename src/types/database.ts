@@ -7595,6 +7595,7 @@ export type Database = {
         Args: { p_publisher_id: string }
         Returns: {
           extra_cents: number
+          free_usage_block: string | null
           is_staff: boolean
           period_start: string
           plan: string

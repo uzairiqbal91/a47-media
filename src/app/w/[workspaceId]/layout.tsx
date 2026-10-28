@@ -240,7 +240,7 @@ export default async function WorkspaceLayout({
                 <main className="flex-1 min-h-0 overflow-y-auto mobile-nav-clearance empty:hidden">
                   {waitingForLive ? (
                     <div className="mx-auto max-w-lg space-y-3 p-8">
-                      <h1 className="font-display text-lg font-semibold text-foreground">
+                      <h1 className="font-heading text-lg font-semibold text-foreground">
                         A47 is still setting this client up
                       </h1>
                       <p className="text-sm text-muted-foreground">

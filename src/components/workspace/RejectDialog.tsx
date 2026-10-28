@@ -111,13 +111,13 @@ export function RejectDialog({ open, onOpenChange, onConfirm }: RejectDialogProp
   const body = (
     <div className="space-y-4">
       {refusal && (
-        <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-[12.5px] leading-snug text-destructive">
+        <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 type-caption text-destructive">
           {refusal}
         </p>
       )}
 
       <div className="space-y-2">
-        <Label className="text-[13px] font-medium">Why are you rejecting this?</Label>
+        <Label className="type-label-sm">Why are you rejecting this?</Label>
         <div className="flex flex-wrap gap-2">
           {REJECT_REASONS.map((reason) => {
             const active = reasonId === reason.id
@@ -128,7 +128,7 @@ export function RejectDialog({ open, onOpenChange, onConfirm }: RejectDialogProp
                 aria-pressed={active}
                 onClick={() => setReasonId(active ? null : reason.id)}
                 className={cn(
-                  'inline-flex min-h-[44px] items-center rounded-full border px-3.5 text-[12.5px] font-medium transition-colors',
+                  'inline-flex min-h-[44px] items-center rounded-full border px-3.5 type-caption transition-colors',
                   active
                     ? 'border-foreground bg-foreground text-background'
                     : 'border-border bg-background text-foreground',
@@ -142,7 +142,7 @@ export function RejectDialog({ open, onOpenChange, onConfirm }: RejectDialogProp
       </div>
 
       <div className="space-y-1.5">
-        <Label htmlFor="reject-reason" className="text-[13px] font-medium">
+        <Label htmlFor="reject-reason" className="type-label-sm">
           {selected?.requiresDetail ? 'Say a little more' : 'Add anything else (optional)'}
         </Label>
         <textarea
@@ -154,12 +154,12 @@ export function RejectDialog({ open, onOpenChange, onConfirm }: RejectDialogProp
               ? 'What was wrong with it?'
               : 'e.g. leads on the wrong story, buries the number…'
           }
-          className="h-24 w-full resize-none rounded-lg border border-border p-3 font-sans text-[13px] outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
+          className="h-24 w-full resize-none rounded-lg border border-border p-3 font-sans type-label-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
           // Never on a phone: it raises the keyboard over the chips that exist to avoid typing.
           autoFocus={!isPhone}
         />
         {needsDetail && (
-          <p className="text-[11.5px] text-muted-foreground">
+          <p className="type-micro text-muted-foreground">
             &ldquo;Something else&rdquo; on its own tells the agent nothing — a few words will do.
           </p>
         )}
@@ -175,7 +175,7 @@ export function RejectDialog({ open, onOpenChange, onConfirm }: RejectDialogProp
           means the only visible way out is the one that no longer works. What it was written to
           prevent is handled by `requestToken` instead: a resolution that lands after the sheet has
           moved on is dropped, so it cannot reach the next piece through ANY of the three exits. */}
-      <Button type="button" variant="outline" onClick={() => onOpenChange(false)} className="min-h-[44px] text-[13px] lg:min-h-0">
+      <Button type="button" variant="outline" onClick={() => onOpenChange(false)} className="min-h-[44px] type-label-sm lg:min-h-0">
         Cancel
       </Button>
       <Button
@@ -183,7 +183,7 @@ export function RejectDialog({ open, onOpenChange, onConfirm }: RejectDialogProp
         variant="destructive"
         disabled={!canSubmit}
         onClick={submit}
-        className="min-h-[44px] text-[13px] lg:min-h-0"
+        className="min-h-[44px] type-label-sm lg:min-h-0"
       >
         {submitting ? 'Rejecting…' : 'Reject piece'}
       </Button>
@@ -209,7 +209,7 @@ export function RejectDialog({ open, onOpenChange, onConfirm }: RejectDialogProp
       <DialogContent className="theme-creator theme-a47 sm:max-w-[460px]">
         <DialogHeader>
           <DialogTitle className="text-lg">Reject Content</DialogTitle>
-          <DialogDescription className="text-[13px]">
+          <DialogDescription className="type-label-sm">
             Provide a reason for rejection. This helps the agent improve future content.
           </DialogDescription>
         </DialogHeader>

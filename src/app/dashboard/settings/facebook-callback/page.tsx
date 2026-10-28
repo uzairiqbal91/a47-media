@@ -71,7 +71,7 @@ export default function FacebookCallbackPage() {
 
         {status === 'loading' && (
           <>
-            <h2 className="font-display text-xl font-bold text-foreground">
+            <h2 className="font-heading text-xl font-bold text-foreground">
               Connecting Facebook...
             </h2>
             <p className="text-sm text-muted-foreground font-sans">
@@ -83,7 +83,7 @@ export default function FacebookCallbackPage() {
 
         {status === 'success' && (
           <>
-            <h2 className="font-display text-xl font-bold text-foreground">
+            <h2 className="font-heading text-xl font-bold text-foreground">
               Facebook Connected!
             </h2>
             <div className="flex justify-center">
@@ -97,7 +97,7 @@ export default function FacebookCallbackPage() {
 
         {status === 'error' && (
           <>
-            <h2 className="font-display text-xl font-bold text-foreground">
+            <h2 className="font-heading text-xl font-bold text-foreground">
               Connection Failed
             </h2>
             <div className="flex justify-center">

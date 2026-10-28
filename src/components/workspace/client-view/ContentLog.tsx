@@ -72,16 +72,16 @@ export function ContentLog({
   if (embedded) {
     return (
       <>
-        <dt className="mt-3.5 text-[13px] text-muted-foreground">{label}</dt>
-        <dd className="mt-0.5 text-[0.9375rem]">
+        <dt className="mt-3.5 type-label-sm text-muted-foreground">{label}</dt>
+        <dd className="mt-0.5 type-body-md">
           <VersionList entries={entries} links={links} />
         </dd>
       </>
     )
   }
   return (
-    <section className="rounded-card border border-border bg-card p-5 text-[0.9375rem]">
-      <h2 className="text-[13px] font-normal text-muted-foreground">{label}</h2>
+    <section className="rounded-card border border-border bg-card p-5 type-body-md">
+      <h2 className="type-label-sm text-muted-foreground">{label}</h2>
       <div className="mt-1">
         <VersionList entries={entries} links={links} />
       </div>

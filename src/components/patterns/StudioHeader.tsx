@@ -58,6 +58,7 @@ export interface StageHeaderProps {
   className?: string
 }
 
+/** patterns/StudioHeader (design system C5, 22 Oct): the one studio stage header. `StageHeader` is the same function; the name stays for the six studios until Phase 6. Moved from creation/stage-header.tsx in ENG-1714. */
 export function StageHeader({ tab, count, noun, sort, onSortChange, view, onViewChange, templatesLabel = 'Template Library', className }: StageHeaderProps) {
   return (
     <div className={cn('flex h-16 shrink-0 items-center justify-between gap-4 border-b border-stage-border px-6', className)}>
@@ -168,3 +169,5 @@ export function StageGrid({ children, className, label, compact = false }: { chi
     </ul>
   )
 }
+
+export { StageHeader as StudioHeader }

@@ -183,7 +183,7 @@ export function ClientApprovals() {
             onClick={() => selectTab(t.id)}
             onKeyDown={onTabKeyDown}
             className={cn(
-              'inline-flex min-h-11 items-center rounded-pill border px-[18px] text-[0.9375rem] font-medium transition-colors',
+              'inline-flex min-h-11 items-center rounded-pill border px-[18px] type-body-md transition-colors',
               'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2',
               selected ? 'border-primary bg-primary text-primary-foreground' : 'border-input bg-card text-foreground hover:bg-muted',
             )}
@@ -376,7 +376,7 @@ function ApprovalRow({
         className={cn(
           'shrink-0 rounded-control font-medium text-foreground after:absolute after:inset-0 after:rounded-card',
           'focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-ring',
-          'md:inline-flex md:h-11 md:items-center md:border md:border-input md:bg-card md:px-[18px] md:text-[0.9375rem] md:hover:bg-muted',
+          'md:inline-flex md:h-11 md:items-center md:border md:border-input md:bg-card md:px-[18px] md:type-body-md md:hover:bg-muted',
           'max-md:grid max-md:size-11 max-md:place-items-center max-md:self-center',
         )}
       >

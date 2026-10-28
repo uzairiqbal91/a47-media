@@ -124,18 +124,18 @@ describe('<ClientsIndexTable>', () => {
 // ────────────────────────────────────────────────────────────
 
 describe('<ClientsIndexTable> lens status badges', () => {
-  it('renders the definitive variant with emerald classes', () => {
+  it('renders the definitive variant with success classes', () => {
     render(<ClientsIndexTable clients={[makeClient({ lens_status: 'definitive' })]} />)
     const badge = screen.getByTestId('lens-status-definitive')
     expect(badge).toHaveTextContent(/definitive/i)
-    expect(badge.className).toMatch(/emerald/)
+    expect(badge.className).toMatch(/success/)
   })
 
-  it('renders the draft variant with amber classes', () => {
+  it('renders the draft variant with warning classes', () => {
     render(<ClientsIndexTable clients={[makeClient({ lens_status: 'draft' })]} />)
     const badge = screen.getByTestId('lens-status-draft')
     expect(badge).toHaveTextContent(/draft/i)
-    expect(badge.className).toMatch(/amber/)
+    expect(badge.className).toMatch(/warning/)
   })
 
   it('renders the none variant with gray classes', () => {
@@ -163,7 +163,7 @@ describe('<ClientsIndexTable> refresh-due indicators', () => {
     )
     const badge = screen.getByTestId('refresh-overdue')
     expect(badge).toHaveTextContent(/overdue/i)
-    expect(badge.className).toMatch(/red/)
+    expect(badge.className).toMatch(/destructive/)
     expect(screen.queryByTestId('refresh-due-soon')).toBeNull()
   })
 
@@ -176,7 +176,7 @@ describe('<ClientsIndexTable> refresh-due indicators', () => {
     )
     const badge = screen.getByTestId('refresh-due-soon')
     expect(badge).toHaveTextContent(/due soon/i)
-    expect(badge.className).toMatch(/amber/)
+    expect(badge.className).toMatch(/warning/)
     expect(screen.queryByTestId('refresh-overdue')).toBeNull()
   })
 

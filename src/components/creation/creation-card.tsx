@@ -4,7 +4,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { cn } from '@/lib/utils'
-import { MediaCard, type MediaCardDownload } from './media-card'
+import { MediaCard, type MediaCardDownload } from '@/components/patterns/MediaCard'
 import { GeneratingTile } from './generating-tile'
 
 export type CreationCardState = 'default' | 'selected' | 'generating' | 'failed' | 'cancelled'

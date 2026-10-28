@@ -18,7 +18,7 @@ import { isUrgentAlert } from '@/lib/ops/urgent-alerts'
 
 const STATUS_META: Record<OpsAlert['status'], { label: string; className: string }> = {
   open: { label: 'Open', className: 'bg-destructive/10 text-destructive' },
-  acked: { label: 'Noted', className: 'bg-amber-500/10 text-amber-600' },
+  acked: { label: 'Noted', className: 'bg-warning/10 text-warning' },
   resolved: { label: 'Resolved', className: 'bg-muted text-muted-foreground' },
 }
 
@@ -89,7 +89,7 @@ export function OpsAlertsPanel({
         <h2 className="type-title-lg text-foreground flex items-center gap-2">
           <Siren className="h-4 w-4 text-destructive" /> Ops alerts
           {initial.environment === 'preview' && (
-            <span className="text-xs font-semibold tracking-wide px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-600">
+            <span className="text-xs font-semibold tracking-wide px-1.5 py-0.5 rounded bg-warning/10 text-warning">
               STAGING
             </span>
           )}

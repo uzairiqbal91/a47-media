@@ -311,8 +311,8 @@ export function BrandVoiceSection({ workspaceId, canEdit = true }: { workspaceId
             onClick={() => toggle(`clone:${clone.id}`, clone.sampleUrl)}
           />
           <div className="min-w-0 flex-1">
-            <p className="truncate font-sans text-[13px] font-medium text-foreground">{clone.name}</p>
-            <p className="font-sans text-[11px] text-muted-foreground">{rowNote}</p>
+            <p className="truncate font-sans type-label-sm text-foreground">{clone.name}</p>
+            <p className="font-sans type-micro text-muted-foreground">{rowNote}</p>
           </div>
           {selected ? (
             <span className="inline-flex items-center gap-1 font-sans text-xs font-semibold text-primary">
@@ -455,7 +455,7 @@ export function BrandVoiceSection({ workspaceId, canEdit = true }: { workspaceId
               if (list.length === 0) return null
               return (
                 <div key={owner} className="space-y-2">
-                  <p className="font-sans text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">{heading}</p>
+                  <p className="font-sans type-micro uppercase text-muted-foreground">{heading}</p>
                   {list.map((clone) => renderClone(clone, rowNote))}
                 </div>
               )
@@ -521,7 +521,7 @@ export function BrandVoiceSection({ workspaceId, canEdit = true }: { workspaceId
 
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="font-sans text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">Stock voices</p>
+                <p className="font-sans type-micro uppercase text-muted-foreground">Stock voices</p>
                 <div className="relative">
                   <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
                   <Input
@@ -554,8 +554,8 @@ export function BrandVoiceSection({ workspaceId, canEdit = true }: { workspaceId
                           onClick={() => toggle(`stock:${voice.slug}`, voice.public_url)}
                         />
                         <div className="min-w-0 flex-1">
-                          <p className="truncate font-sans text-[13px] font-medium text-foreground">{voice.voice_label}</p>
-                          <p className="truncate font-sans text-[11px] text-muted-foreground">
+                          <p className="truncate font-sans type-label-sm text-foreground">{voice.voice_label}</p>
+                          <p className="truncate font-sans type-micro text-muted-foreground">
                             {voice.provider === 'ilmu' ? 'Audio pieces only · ' : ''}{voice.description}
                           </p>
                         </div>

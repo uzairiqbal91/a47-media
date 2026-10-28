@@ -126,6 +126,7 @@ One record: `tokens/a47.tokens.json`. Values follow design system D1–D10 (Fish
 | `.type-body-lg` | Inter 400 · 17/26 |  |
 | `.type-body-md` | Inter 400 · 15/22 |  |
 | `.type-body-sm` | Inter 400 · 14/20 |  |
+| `.type-body-xs` | Inter 400 · 12/18 | Small paragraphs (12/18): multi-line text at 11 to 13 px, such as chat bubbles, Today reasons and brand notes. Fish, 26 Oct (ENG-1697). |
 | `.type-label-md` | Inter 500 · 14/20 |  |
 | `.type-label-sm` | Inter 500 · 13/16 |  |
 | `.type-nav-md` | Inter 500 · 16/20 · -0.002em |  |

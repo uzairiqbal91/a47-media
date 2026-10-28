@@ -467,7 +467,7 @@ function FactListControl({
             key={fact.id}
             className={[
               'rounded-md border px-3 py-2',
-              confirmed ? 'border-border bg-card' : 'border-amber-200 bg-amber-50',
+              confirmed ? 'border-border bg-card' : 'border-warning/30 bg-warning/[0.08]',
             ].join(' ')}
           >
             {isEditing ? (
@@ -564,7 +564,7 @@ function FactListControl({
                     Delete
                   </button>
                   {!confirmed && (
-                    <span className="font-sans text-xs text-amber-700">
+                    <span className="font-sans text-xs text-warning">
                       Not used until confirmed
                     </span>
                   )}

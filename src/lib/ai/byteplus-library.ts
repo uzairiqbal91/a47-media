@@ -2,7 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { Seedance2Reference } from '@/lib/ai/ai-video-providers'
 import { ownAiVideoStoragePath } from '@/lib/ai/upload-url-guard'
 import { AI_VIDEO_BUCKET, signStudioObjectUrls, VIDEO_SIGNED_TTL_SECONDS } from '@/lib/storage/studio-signed-playback'
-import { portraitCredentialsForAccount, type PortraitCredentials } from '@/lib/ai/byteplus-accounts'
+import { portraitAccountsWithKeys, portraitCredentialsForAccount, type PortraitCredentials } from '@/lib/ai/byteplus-accounts'
 import {
   arkAssetAlreadyGone,
   createAigcAssetGroup,
@@ -372,6 +372,27 @@ async function portraitHeldByOpenJob(
 }
 
 /**
+ * ENG-1690: delete one portrait on `firstAccount`, then on every other account with portrait
+ * keys. Deleting on the wrong account answers NotFound, so NotFound everywhere means it is
+ * already gone. False on any other error, so the caller keeps it for a later try.
+ */
+async function deletePortraitOnAnyAccount(assetId: string, firstAccount: number): Promise<boolean> {
+  const order = [firstAccount, ...portraitAccountsWithKeys().filter(index => index !== firstAccount)]
+  for (const index of order) {
+    const credentials = credentialsFor(index)
+    if (!credentials && index !== 0) continue
+    try {
+      if (credentials) await deleteArkAsset(assetId, credentials)
+      else await deleteArkAsset(assetId)
+      return true
+    } catch (err) {
+      if (!arkAssetAlreadyGone(err)) return false
+    }
+  }
+  return true
+}
+
+/**
  * ENG-1688: a request that stops before any video exists (BytePlus ran out of asset room
  * part way) deletes the portraits it created itself, so the failed attempt holds no asset.
  * Reused portraits are not passed in. The library row is removed first, and only while it
@@ -385,7 +406,6 @@ export async function discardCreatedPortraits(
   created: { id: string; assetId: string | null; updatedAt?: string }[],
   accountIndex = 0,
 ): Promise<void> {
-  const credentials = credentialsFor(accountIndex)
   for (const portrait of created) {
     if (!portrait.updatedAt) continue
     try {
@@ -399,11 +419,7 @@ export async function discardCreatedPortraits(
         .select('*')
         .maybeSingle()
       if (error || !removed || !portrait.assetId) continue
-      try {
-        if (credentials) await deleteArkAsset(portrait.assetId, credentials)
-        else await deleteArkAsset(portrait.assetId)
-      } catch (err) {
-        if (arkAssetAlreadyGone(err)) continue
+      if (!await deletePortraitOnAnyAccount(portrait.assetId, accountIndex)) {
         console.error('[byteplus-library] unused portrait release failed; keeping its row')
         await client.from('byteplus_library_assets' as never).insert(removed as never)
       }
@@ -712,7 +728,6 @@ export async function releaseVirtualPortraits(
   const record = options as Record<string, unknown>
   if (record.virtualPortraitRelease !== 'pending') return
   const account = carriedAccount(record, accountIndex)
-  const credentials = credentialsFor(account)
   const groupId = await virtualPortraitGroupId(client, publisherId, account)
   const ids = releasePortraitIds(record)
   let held = false
@@ -725,21 +740,22 @@ export async function releaseVirtualPortraits(
       .maybeSingle()
     if (error) throw new Error(error.message)
     const asset = data as { id: string; group_id: string } | null
-    if (!asset || asset.group_id !== groupId) continue
     if (await portraitHeldByOpenJob(client, publisherId, assetId, generationId)) {
       held = true
       continue
     }
-    try {
-      if (credentials) await deleteArkAsset(assetId, credentials)
-      else await deleteArkAsset(assetId)
-    } catch (err) {
-      if (!arkAssetAlreadyGone(err)) {
-        held = true
-        continue
-      }
+    // ENG-1690: a portrait in another account's group, or one whose row is already gone, is
+    // still deleted where it lives. Only a delete or NotFound everywhere lets the release finish.
+    const owner = asset && asset.group_id !== groupId
+      ? await accountForGroup(client, publisherId, asset.group_id)
+      : account
+    if (!await deletePortraitOnAnyAccount(assetId, owner)) {
+      held = true
+      continue
     }
-    await client.from('byteplus_library_assets' as never).delete().eq('id', asset.id).eq('publisher_id', publisherId)
+    if (asset) {
+      await client.from('byteplus_library_assets' as never).delete().eq('id', asset.id).eq('publisher_id', publisherId)
+    }
   }
   if (held) {
     await notePortraitReleaseTry(client, publisherId, generationId, record)
@@ -750,4 +766,58 @@ export async function releaseVirtualPortraits(
     .update({ options: { ...record, virtualPortraitRelease: 'done' } })
     .eq('id', generationId)
     .eq('publisher_id', publisherId)
+}
+
+/** A library row untouched this long that no open video uses is a leftover (ENG-1692). */
+export const ORPHAN_PORTRAIT_AGE_MS = 48 * 60 * 60 * 1000
+
+type OrphanCandidate = {
+  id: string
+  publisher_id: string
+  group_id: string
+  source_path: string
+  byteplus_asset_id: string | null
+  updated_at: string
+}
+
+/** An open video of this person names the asset, or still names the photo while it waits on the library. */
+async function libraryRowUsedByOpenJob(client: LibraryClient, row: OrphanCandidate): Promise<boolean> {
+  const { data, error } = await client
+    .from('ai_video_generations')
+    .select('id, options')
+    .eq('publisher_id', row.publisher_id)
+    .in('status', OPEN_GENERATION)
+    .limit(30)
+  if (error) throw new Error(error.message)
+  return (data ?? []).some(job => {
+    if (row.byteplus_asset_id && portraitAssetIds(job.options).includes(row.byteplus_asset_id)) return true
+    return JSON.stringify(job.options ?? {}).includes(row.source_path)
+  })
+}
+
+/**
+ * ENG-1692: delete portraits nothing has touched for 48 hours and no open video uses. They were
+ * left by a deleted video, a request that never went out, or an older release that skipped them.
+ * Oldest first. Each goes through discardCreatedPortraits, so a request that reuses the row in the
+ * meantime changes its stamp and keeps it, and a failed delete puts the row back.
+ */
+export async function sweepOrphanPortraits(client: LibraryClient, limit = 5, now = Date.now()): Promise<number> {
+  const { data, error } = await client
+    .from('byteplus_library_assets' as never)
+    .select('id, publisher_id, group_id, source_path, byteplus_asset_id, updated_at')
+    .lt('updated_at', new Date(now - ORPHAN_PORTRAIT_AGE_MS).toISOString())
+    .order('updated_at', { ascending: true })
+    .limit(limit * 4)
+  if (error) throw new Error(error.message)
+  let swept = 0
+  for (const row of (data ?? []) as OrphanCandidate[]) {
+    if (swept >= limit) break
+    if (await libraryRowUsedByOpenJob(client, row)) continue
+    const account = await accountForGroup(client, row.publisher_id, row.group_id)
+    await discardCreatedPortraits(client, row.publisher_id, [
+      { id: row.id, assetId: row.byteplus_asset_id, updatedAt: row.updated_at },
+    ], account)
+    swept += 1
+  }
+  return swept
 }

@@ -107,7 +107,7 @@ export function FeedbackTranscript({
   return (
     <section
       aria-label={title}
-      className={cn('rounded-card border border-primary/40 bg-card p-5 text-[0.9375rem]', className)}
+      className={cn('rounded-card border border-primary/40 bg-card p-5 type-body-md', className)}
     >
       <h2 className="text-base font-semibold text-foreground">{title}</h2>
       <div role="log" aria-live="polite" aria-busy={working} className="mt-3 space-y-4">

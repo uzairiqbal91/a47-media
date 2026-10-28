@@ -14,6 +14,7 @@ import { Stage } from './Stage'
 import { StudioTopBar } from './StudioTopBar'
 import { useStudio } from './useStudio'
 import { ui } from './theme'
+import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
 /**
@@ -203,12 +204,12 @@ export function StudioShell({ viewerId, isAdmin }: { viewerId: string; isAdmin: 
       <StudioTopBar view={view} onView={setView} overview={overview} onOpenSettings={() => setSettingsOpen(true)} />
       <div className="sm:hidden">
         <div className={cn(ui.segment, 'm-3')}>
-          <button type="button" onClick={() => setView('create')} className={cn('flex-1 py-2 text-center', view === 'create' ? ui.segmentOn : ui.segmentOff)}>
+          <Button type="button" kind="ghost" onClick={() => setView('create')} className={cn(view === 'create' ? ui.segmentOn : ui.segmentOff, 'flex-1 py-2')}>
             Create
-          </button>
-          <button type="button" onClick={() => setView('gallery')} className={cn('flex-1 py-2 text-center', view === 'gallery' ? ui.segmentOn : ui.segmentOff)}>
+          </Button>
+          <Button type="button" kind="ghost" onClick={() => setView('gallery')} className={cn(view === 'gallery' ? ui.segmentOn : ui.segmentOff, 'flex-1 py-2')}>
             Gallery
-          </button>
+          </Button>
         </div>
       </div>
       {view === 'create' ? (

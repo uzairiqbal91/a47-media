@@ -124,12 +124,12 @@ export function TodayUnreportedStories({
   return (
     <section className="mt-6 border-t border-border pt-5" aria-label="Breaking on your watch list">
       <div className="flex items-baseline justify-between gap-3">
-        <h2 className="text-[11px] font-bold uppercase tracking-[0.12em] text-muted-foreground">
+        <h2 className="type-micro uppercase text-muted-foreground">
           Breaking on your watch list
         </h2>
         {/* The TOTAL, not the number drawn. A count that shrinks when five are shown of twenty-four
             is a different claim from the one this section is making. */}
-        <span className="shrink-0 text-[11px] font-semibold tabular-nums text-muted-foreground">
+        <span className="shrink-0 type-micro tabular-nums text-muted-foreground">
           {stories.length}
         </span>
       </div>
@@ -147,9 +147,9 @@ export function TodayUnreportedStories({
         {shown.map((story, index) => (
           // The permalink is unique per post; the index guards the case where a vendor returns the
           // same url twice, which would otherwise give two rows one React key.
-          <li key={`${story.postUrl}-${index}`} className="text-[13px] leading-relaxed">
+          <li key={`${story.postUrl}-${index}`} className="type-body-xs">
             <p className="text-foreground">{story.title}</p>
-            <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11.5px] text-muted-foreground">
+            <p className="mt-0.5 flex flex-wrap items-center gap-x-2 type-micro text-muted-foreground">
               <span>{storyMeta(story, now)}</span>
               {story.postUrl && (
                 <a
@@ -176,14 +176,14 @@ export function TodayUnreportedStories({
             {/* Agreement is the reason this ranks where it does, so it is said rather than implied.
                 One account gets no line: "1 account posted this" reads as a shortfall. */}
             {story.accounts.length > 1 && (
-              <p className="mt-0.5 text-[11.5px] text-muted-foreground">
+              <p className="mt-0.5 type-micro text-muted-foreground">
                 {story.accounts.length} of your accounts have this
               </p>
             )}
             {/* ENG-643 — the press has it, but not a publication this newsroom reads, so it cannot
                 be made from here. Said, with the link, rather than left looking unreported. */}
             {story.reportedBy && (
-              <p className="mt-0.5 text-[11.5px] text-muted-foreground">
+              <p className="mt-0.5 type-micro text-muted-foreground">
                 Reported by{' '}
                 <a
                   href={story.reportedBy.url}

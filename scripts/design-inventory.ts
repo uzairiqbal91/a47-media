@@ -31,10 +31,12 @@
  * ── Status and owner ──
  * Every row starts as `TBC` unless a source says otherwise: a page that only redirects is `Deprecated`,
  * a Figma set named "retired" is `Deprecated`, a token the Figma theme table lists is `Approved (Figma)`,
- * a token the table marks retired is `Deprecated`, and Legacy scope is `Legacy`. Fish fills in the rest.
+ * a token the table marks retired is `Deprecated`, and Legacy scope is `Legacy`. The rest take the status
+ * of the first family in scripts/design-inventory/statuses.json that matches them. Fish confirms by
+ * family; until the file carries a `confirmed` date each one reads `<status> (proposed)`.
  *
  * Usage:
- *   npx --yes tsx scripts/design-inventory.ts                       # writes docs/design-system/Design-Inventory_v1_<date>.{md,json}
+ *   npx --yes tsx scripts/design-inventory.ts                       # writes docs/design-system/Design-Inventory_v2_<date>.{md,json}
  *   npx --yes tsx scripts/design-inventory.ts --out ~/A47/04_Design/design-system
  *   npx --yes tsx scripts/design-inventory.ts --json                # rows as JSON on stdout, writes nothing
  *   npm run design:inventory
@@ -71,12 +73,36 @@ export interface DuplicateGroup {
   examples: string[]
 }
 
+export interface StatusFamily {
+  id: string
+  label: string
+  status: string
+  replaces?: string
+  match: { type?: RowType; item?: string; path?: string; scope?: string; paths?: string[] }
+  reason: string
+}
+
+export interface StatusFamilies {
+  confirmed: string | null
+  families: StatusFamily[]
+}
+
+export interface FamilyCount {
+  id: string
+  label: string
+  status: string
+  rows: number
+  reason: string
+}
+
 export interface Inventory {
   generatedAt: string
   commit: string
   figmaCapturedAt: string
   totals: Record<string, number>
   duplicates: DuplicateGroup[]
+  families: FamilyCount[]
+  statusesConfirmed: string | null
   rows: Row[]
 }
 
@@ -87,6 +113,8 @@ const SRC = join(ROOT, 'src')
 const FIGMA_DIR = join(ROOT, 'scripts', 'design-inventory', 'figma')
 const ND_FILE_KEY = 'EqAXCLtFdZJ3NY6hgVVzaI'
 const TBC = 'TBC'
+/** Bump when the sheet's shape or meaning changes (v2: status families). */
+const SHEET_VERSION = 'v2'
 
 const PRIMARY_TOKEN_FILES = [
   'app/globals.css',
@@ -467,6 +495,37 @@ function readFigmaTokens(): { rows: FigmaTokenRow[]; aliases: Record<string, str
 
 // ───────────────────────────── build ─────────────────────────────
 
+/**
+ * Gives every `TBC` row the status of the first family that matches it, and counts each family.
+ * A row a source already decided (redirect, Legacy, Figma theme table) is left alone.
+ */
+export function applyStatusFamilies(rows: Row[], file: StatusFamilies): FamilyCount[] {
+  const tests = file.families.map((f) => {
+    const m = f.match
+    const re = (s?: string) => (s ? new RegExp(s) : null)
+    const item = re(m.item), path = re(m.path), scope = re(m.scope)
+    const paths = m.paths ? new Set(m.paths) : null
+    return (r: Row) =>
+      (!m.type || r.type === m.type) &&
+      (!item || item.test(r.item)) &&
+      (!path || path.test(r.path)) &&
+      (!scope || scope.test(r.scope)) &&
+      (!paths || paths.has(r.path))
+  })
+  const counts = new Map(file.families.map((f) => [f.id, 0]))
+  for (const r of rows) {
+    if (r.status !== TBC) continue
+    const i = tests.findIndex((t) => t(r))
+    if (i === -1) continue
+    const f = file.families[i]
+    r.status = file.confirmed ? f.status : `${f.status} (proposed)`
+    if (f.replaces && !r.replaces) r.replaces = f.replaces
+    r.meta = { ...r.meta, family: f.id }
+    counts.set(f.id, (counts.get(f.id) ?? 0) + 1)
+  }
+  return file.families.map((f) => ({ id: f.id, label: f.label, status: f.status, rows: counts.get(f.id) ?? 0, reason: f.reason }))
+}
+
 export function build(): Inventory {
   const files = listSrcFiles()
   const modules = readModules(files)
@@ -731,12 +790,15 @@ export function build(): Inventory {
     .filter((g) => g.count >= 4)
     .sort((a, b) => b.count - a.count)
 
+  const statusFile = JSON.parse(readFileSync(join(ROOT, 'scripts', 'design-inventory', 'statuses.json'), 'utf8')) as StatusFamilies
+  const families = applyStatusFamilies(rows, statusFile)
+
   const totals: Record<string, number> = {}
   for (const r of rows) totals[r.type] = (totals[r.type] ?? 0) + 1
   totals.rows = rows.length
   totals.TBC = rows.filter((r) => r.status === TBC).length
 
-  return { generatedAt: new Date().toISOString().slice(0, 10), commit: headCommit(), figmaCapturedAt: figmaTokens.capturedAt, totals, duplicates, rows }
+  return { generatedAt: new Date().toISOString().slice(0, 10), commit: headCommit(), figmaCapturedAt: figmaTokens.capturedAt, totals, duplicates, families, statusesConfirmed: statusFile.confirmed, rows }
 }
 
 // ───────────────────────────── markdown ─────────────────────────────
@@ -751,6 +813,25 @@ function table(rows: Row[], omitType = true): string {
     return `| ${cells.map((c) => cell(c.startsWith('src/') || c.startsWith('--') ? `\`${c}\`` : c)).join(' | ')} |`
   }
   return [`| ${head.join(' | ')} |`, `|${head.map(() => '---').join('|')}|`, ...rows.map(line)].join('\n')
+}
+
+function statusLine(inv: Inventory): string {
+  const proposed = inv.rows.filter((r) => r.status.endsWith('(proposed)')).length
+  if (inv.totals.TBC === 0 && proposed === 0) return `**Every row has a status** (families confirmed ${inv.statusesConfirmed}).`
+  const parts = []
+  if (proposed) parts.push(`**${proposed} rows carry a proposed status** for Fish to confirm by family`)
+  if (inv.totals.TBC) parts.push(`**${inv.totals.TBC} rows match no family and stay TBC**`)
+  return parts.join('; ') + '.'
+}
+
+function familySection(inv: Inventory): string[] {
+  const head = inv.statusesConfirmed ? `confirmed by Fish ${inv.statusesConfirmed}` : 'proposed, waiting on Fish'
+  const out = ['## Status families', '', `Rows no source decides take the status of the first family they match (\`scripts/design-inventory/statuses.json\`, ${head}). Change a family there and rerun; a single row that needs a different status gets a family of its own above the broad one.`, '']
+  out.push('| Family | Status | Rows | Why |')
+  out.push('|---|---|---|---|')
+  for (const f of inv.families) out.push(`| ${cell(f.label)} | ${f.status} | ${f.rows} | ${cell(f.reason)} |`)
+  out.push('')
+  return out
 }
 
 function coverNote(inv: Inventory): string {
@@ -768,12 +849,13 @@ function coverNote(inv: Inventory): string {
   const unreached = comp.filter((r) => r.scope === 'unreached').length
   const legacy = comp.filter((r) => r.scope === 'Legacy').length
   const lines: string[] = []
-  lines.push(`# Design inventory · v1 · ${inv.generatedAt}`)
+  lines.push(`# Design inventory · ${SHEET_VERSION} · ${inv.generatedAt}`)
   lines.push('')
   lines.push(`Generated by \`scripts/design-inventory.ts\` on \`staging\` \`${inv.commit}\` (Figma captures ${inv.figmaCapturedAt}). Phase 1 of the design-system cleanup plan. Nothing here is typed by hand: rerun the script after a merge and the numbers move.`)
   lines.push('')
-  lines.push(`**What it is:** ${inv.totals.screen} screens · ${inv.totals.component} component files · ${inv.totals.variant} variant axes · ${inv.totals.token} tokens · ${inv.totals['Figma file']} Figma files. **${inv.totals.TBC} rows wait on a status from Fish.** ${legacy} component files are only reached by Legacy routes and ${unreached} are reached by no route at all (dead, or used only from an API route or a template).`)
+  lines.push(`**What it is:** ${inv.totals.screen} screens · ${inv.totals.component} component files · ${inv.totals.variant} variant axes · ${inv.totals.token} tokens · ${inv.totals['Figma file']} Figma files. ${statusLine(inv)} ${legacy} component files are only reached by Legacy routes and ${unreached} are reached by no route at all (dead, or used only from an API route or a template).`)
   lines.push('')
+  lines.push(...familySection(inv))
   lines.push('## Six calls for Fish')
   lines.push('')
   lines.push('The five biggest duplicate families, each with the pick I recommend first, then the one decision still owed from the component-library research.')
@@ -794,7 +876,7 @@ function coverNote(inv: Inventory): string {
   lines.push('')
   lines.push('- **Theme scope** follows D10: Product (creator app) · Product (MC) (Mission Control staff pages, client view, studio) · Site (landing and site pages, MC demo) · Legacy (old newsroom and B2B, out of scope). A component takes the scope of every route that reaches it through imports; `unreached` means no page or layout imports it.')
   lines.push("- **Where it's used:** screens count literal links to the route in code; components count importing files and the routes that reach them; tokens count `var(--name)` uses (`· tailwind` when `tailwind.config.ts` reads it too).")
-  lines.push('- **Status** is `TBC` unless a source says otherwise: redirect-only pages are Deprecated, retired Figma sets are Deprecated, tokens on the Figma A47 / Theme table are Approved, Legacy scope is Legacy. Fish fills the rest; the JSON twin has the same rows for a script to read back.')
+  lines.push('- **Status** comes from a source where one exists: redirect-only pages are Deprecated, retired Figma sets are Deprecated, tokens on the Figma A47 / Theme table are Approved, Legacy scope is Legacy. Every other row takes its family\'s status from `scripts/design-inventory/statuses.json` (table above); `(proposed)` means Fish has not confirmed the families yet. The JSON twin has the same rows, each with `meta.family`.')
   lines.push('- **Replaces / replaced by** is filled where a source names it: a redirect target, a Figma alias, the plan’s Phase 3 fold for the Dialog / Card / Button families.')
   return lines.join('\n')
 }
@@ -803,13 +885,15 @@ export function renderMarkdown(inv: Inventory): string {
   const out: string[] = [coverNote(inv), '']
   out.push('## Totals')
   out.push('')
-  out.push('| Type | Rows | TBC |')
-  out.push('|---|---|---|')
+  const STATUSES = ['Approved', 'Experimental', 'Deprecated', 'Legacy', TBC]
+  const byStatus = (rs: Row[]) => STATUSES.map((st) => rs.filter((r) => r.status.split(' ')[0] === st).length).join(' | ')
+  out.push(`| Type | Rows | ${STATUSES.join(' | ')} |`)
+  out.push(`|---|---|${STATUSES.map(() => '---').join('|')}|`)
   for (const t of ['screen', 'component', 'variant', 'token', 'Figma file'] as RowType[]) {
     const rs = inv.rows.filter((r) => r.type === t)
-    out.push(`| ${t} | ${rs.length} | ${rs.filter((r) => r.status === TBC).length} |`)
+    out.push(`| ${t} | ${rs.length} | ${byStatus(rs)} |`)
   }
-  out.push(`| **all** | **${inv.totals.rows}** | **${inv.totals.TBC}** |`)
+  out.push(`| **all** | **${inv.totals.rows}** | ${byStatus(inv.rows)} |`)
   out.push('')
   const scopes = unique(inv.rows.map((r) => r.scope)).sort()
   out.push('| Theme scope | Screens | Components | Tokens |')
@@ -888,7 +972,7 @@ function main() {
   const outIdx = args.indexOf('--out')
   const outDir = outIdx !== -1 && args[outIdx + 1] ? resolve(args[outIdx + 1].replace(/^~/, process.env.HOME ?? '~')) : join(ROOT, 'docs', 'design-system')
   mkdirSync(outDir, { recursive: true })
-  const base = join(outDir, `Design-Inventory_v1_${inv.generatedAt}`)
+  const base = join(outDir, `Design-Inventory_${SHEET_VERSION}_${inv.generatedAt}`)
   writeFileSync(`${base}.md`, renderMarkdown(inv))
   writeFileSync(`${base}.json`, JSON.stringify(inv, null, 2) + '\n')
   const t = inv.totals

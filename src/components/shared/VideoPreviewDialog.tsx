@@ -25,9 +25,9 @@ import { GenerationStatePanel } from "@/components/shared/GenerationStatePanel";
 import {
   PreviewActionButton,
   PreviewDeleteControl,
-  PreviewDialogShell,
-  type PreviewDialogShellProps,
-} from "@/components/shared/PreviewDialogShell";
+} from "@/components/shared/PreviewControls";
+import { RecipeDialogFrame, type RecipeDialogFrameProps } from "@/components/creation/recipe-dialog";
+import { DialogDescription } from "@/components/ui/dialog";
 import { ProviderMark } from "@/components/shared/ProviderMark";
 import { PreviewDialog } from "@/components/creation/preview-dialog";
 import { RecipePrompt, RecipeSettings } from "@/components/creation/recipe-panel";
@@ -67,7 +67,7 @@ export type VideoPreviewDialogProps = {
   /** New Direction: opens the studio with this video's saved settings (ENG-1309). Omit where it can't be recreated. */
   onRecreate?: (item: VideoPreviewItem) => void;
   onPromoted?: (videoId: string) => void | Promise<void>;
-  onCloseAutoFocus?: PreviewDialogShellProps["onCloseAutoFocus"];
+  onCloseAutoFocus?: RecipeDialogFrameProps["onCloseAutoFocus"];
   canShowcase?: boolean;
   onPromoteToShowcase?: (item: VideoPreviewItem) => Promise<void>;
   /** New Direction: the prompt sits in the shared recipe box (copy in its corner) and settings read as chips (ENG-1064). */
@@ -891,12 +891,6 @@ export function VideoPreviewDialog({
               aria-hidden="true"
             />
           </button>
-          <DialogPrimitive.Close
-            aria-label="Close video preview"
-            className="hidden h-11 w-11 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:inline-flex"
-          >
-            <X className="h-5 w-5" aria-hidden="true" />
-          </DialogPrimitive.Close>
         </div>
       </div>
 
@@ -1215,16 +1209,15 @@ export function VideoPreviewDialog({
     );
   }
 
+  // `live`: the one fullscreen preview frame with a light panel (design system Phase 3, Dialog step two).
+  // The frame draws the close cross and the ← → steps.
   return (
-    <PreviewDialogShell
+    <RecipeDialogFrame
       open={open}
-      identityKey={item.key}
-      title={title}
-      mediaLabel="Video viewer"
-      detailsLabel="Video details"
-      media={media}
-      details={details}
       onOpenChange={onOpenChange}
+      media={media}
+      backdropSrc={item.posterUrl ?? null}
+      mediaLabel="Video viewer"
       onPrevious={onPrevious}
       onNext={onNext}
       previousLabel="Previous creation"
@@ -1236,6 +1229,16 @@ export function VideoPreviewDialog({
           cancelEditing();
         }
       }}
-    />
+      closeLabel="Close video preview"
+      panelTone="light"
+      panelLabel="Video details"
+    >
+      <div className="min-h-0 flex-1 overflow-y-auto p-5 font-sans lg:p-6">
+        {details}
+        <DialogDescription className="sr-only">
+          Prompt, settings and actions for this video.
+        </DialogDescription>
+      </div>
+    </RecipeDialogFrame>
   );
 }

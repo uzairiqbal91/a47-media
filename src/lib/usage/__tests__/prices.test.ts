@@ -120,8 +120,8 @@ describe('video — price list Oct 2026', () => {
 
   it('prices the other video models per second', () => {
     expect(videoUsageCents({ model: 'gemini-omni-flash', durationSec: 10, resolution: '720p' })).toBe(246)
-    expect(videoUsageCents({ model: 'wan3.0-t2v', durationSec: 5, resolution: '1080P' })).toBe(243)
-    expect(videoUsageCents({ model: 'wan3.0-r2v', durationSec: 5, resolution: '720P', inputVideoSec: 15 })).toBe(486)
+    expect(videoUsageCents({ model: 'wan3.0-t2v', durationSec: 5, resolution: '1080P' })).toBe(341)
+    expect(videoUsageCents({ model: 'wan3.0-r2v', durationSec: 5, resolution: '720P', inputVideoSec: 15 })).toBe(681)
     expect(videoUsageCents({ model: 'happyhorse-1.1-t2v', durationSec: 5, resolution: '720P' })).toBe(170)
     expect(videoUsageCents({ model: 'kling-3-0-turbo', durationSec: 5, resolution: '1080p' })).toBe(170)
     // MiniMax H3 Max: fal list $0.05 / $0.08 / $0.16 a second × 1.08 tax × 2.25 (ENG-1390).

@@ -214,7 +214,7 @@ export function CreatorOnboarding({ soundSceneEnabled = false, newDirection = fa
           )}
           <h1
             id="onboarding-title"
-            className="mt-8 !font-display text-[2.5rem] font-medium leading-[1.05] tracking-[-0.035em] text-foreground sm:text-5xl md:mt-3 md:!font-sans md:text-4xl md:font-medium"
+            className="mt-8 !font-heading text-[2.5rem] font-medium leading-[1.05] tracking-[-0.035em] text-foreground sm:text-5xl md:mt-3 md:!font-sans md:text-4xl md:font-medium"
           >
             {step === 1 ? 'What would you like to create?' : `Start with ${mode === 'voice' ? 'audio' : mode}`}
           </h1>

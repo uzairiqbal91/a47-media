@@ -162,7 +162,7 @@ export function JurisdictionPairPicker({
       </div>
 
       {nothingApproved && (
-        <p className="font-sans text-xs text-amber-700">
+        <p className="font-sans text-xs text-warning">
           No regulator rulebooks are approved yet, so this client cannot be marked regulated. A
           rulebook becomes selectable once it has been reviewed and approved.
         </p>
@@ -174,8 +174,8 @@ export function JurisdictionPairPicker({
         </p>
       )}
       {legacyValueNotice && storedValueUnselectable && (
-        <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2">
-          <p className="font-sans text-xs text-amber-800">
+        <div className="rounded-md border border-warning/30 bg-warning/[0.08] px-3 py-2">
+          <p className="font-sans text-xs text-warning">
             This client is currently set to <span className="font-medium">{value}</span>, which is
             not an approved rulebook. Its compliance checks cannot run until you pick a country and
             regulator above.

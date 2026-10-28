@@ -103,7 +103,7 @@ export function WiredFieldNotice({ fieldKey, marker, className }: WiredFieldNoti
     <p
       className={cn(
         'mt-1 flex items-start gap-1.5 text-xs',
-        inEffect ? 'text-muted-foreground' : 'text-amber-700 dark:text-amber-500',
+ inEffect ? 'text-muted-foreground': 'text-warning ',
         className,
       )}
       data-testid={`wired-field-notice-${fieldKey}`}

@@ -34,7 +34,7 @@ export function ReadingProgress() {
       <ol className="flex flex-wrap gap-x-6 gap-y-1 font-sans text-sm" aria-hidden="true">
         {READING_LINES.map((line, index) => (
           <li key={line} className={cn('flex items-center gap-1.5', index < step ? 'text-foreground' : index === step ? 'font-medium text-foreground' : 'text-muted-foreground')}>
-            {index < step && <Check className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />}
+            {index < step && <Check className="h-3.5 w-3.5 text-success" aria-hidden="true" />}
             {line}
           </li>
         ))}
@@ -131,7 +131,7 @@ function ReadingGroup({ title, count, tone, items, inSet, onToggle, testId }: {
   return (
     <section className="flex flex-col rounded-lg border border-border bg-card px-5 py-4" data-testid={testId}>
       <div className="flex items-baseline justify-between gap-3 pb-2">
-        <h2 className={cn('font-sans text-base font-semibold', tone === 'keep' ? 'text-emerald-700' : 'text-muted-foreground')}>{title}</h2>
+        <h2 className={cn('font-sans text-base font-semibold', tone === 'keep' ? 'text-success' : 'text-muted-foreground')}>{title}</h2>
         <span className="font-sans text-sm text-muted-foreground">{count}</span>
       </div>
       {items.map((item) => {
@@ -144,10 +144,10 @@ function ReadingGroup({ title, count, tone, items, inSet, onToggle, testId }: {
             onClick={() => onToggle(item.id)}
             className={cn(
               'flex items-start gap-3 rounded-md border-l-2 px-3 py-2.5 text-left font-sans text-sm leading-snug transition-colors',
-              on ? 'border-emerald-600 bg-emerald-50 text-foreground' : 'border-transparent text-muted-foreground hover:bg-muted/40',
+              on ? 'border-success bg-success/[0.08] text-foreground' : 'border-transparent text-muted-foreground hover:bg-muted/40',
             )}
           >
-            <span className={cn('mt-0.5 flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full border', on ? 'border-emerald-600 bg-emerald-600 text-white' : 'border-dashed border-border')} aria-hidden="true">
+            <span className={cn('mt-0.5 flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full border', on ? 'border-success bg-success text-white' : 'border-dashed border-border')} aria-hidden="true">
               {on && <Check className="h-3 w-3" />}
             </span>
             <span>

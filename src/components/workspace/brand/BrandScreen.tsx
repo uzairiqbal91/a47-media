@@ -19,6 +19,7 @@ import { BRAND_SECTION_META } from '@/lib/clients/brand-setup-copy'
 import type { BrandBookData } from '@/lib/clients/brand-book'
 import type { LensReviewGateState } from '@/lib/clients/lens-review-open-findings'
 import type { EditorialGuidelineVersion } from '@/types/database'
+import { WorkspacePage } from '../WorkspacePage'
 
 /**
  * ENG-481 — one focused Brand Setup screen: Voice, Rules, Identity or Styles (ENG-1332: Look and
@@ -70,7 +71,8 @@ export interface BrandScreenProps {
 export function BrandScreen({ screen, data, canEdit, currentUserDisplayName, reviewGate, canUseKnowledge = false, generator = null }: BrandScreenProps) {
   const meta = BRAND_SECTION_META[screen]
   return (
-    <div className="flex-1 space-y-5 p-4 lg:p-6" data-testid={`brand-screen-${screen}`}>
+    <WorkspacePage className="space-y-5">
+    <div className="space-y-5" data-testid={`brand-screen-${screen}`}>
       {screen === 'styles' ? (
         // ENG-1544 round 2 (Fish, 23 Oct): on Styles the back action sits on its own row and the
         // title under it, no lede; the two columns say what each kind is.
@@ -82,7 +84,7 @@ export function BrandScreen({ screen, data, canEdit, currentUserDisplayName, rev
             </Link>
           </Button>
           {/* ENG-1544 round 3 (Fish, 24 Oct): no "Used by" chips here; the in-use cards say it. */}
-          <h1 className="font-display text-3xl font-semibold text-foreground">{meta.title}</h1>
+          <h1 className="type-heading-sm text-foreground lg:type-heading-md">{meta.title}</h1>
         </div>
       ) : (
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -122,6 +124,7 @@ export function BrandScreen({ screen, data, canEdit, currentUserDisplayName, rev
       {screen === 'styles' && <StylesScreen data={data} canEdit={canEdit} generator={generator} />}
       {screen === 'knowledge' && <KnowledgeScreen workspaceId={data.workspaceId} canUse={canUseKnowledge} isStaff={canEdit} />}
     </div>
+    </WorkspacePage>
   )
 }
 
@@ -148,14 +151,14 @@ export function RailList({
 }) {
   return (
     <nav aria-label={heading} className="space-y-1">
-      <p className="px-3 pb-1 font-sans text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+      <p className="px-3 pb-1 font-sans type-micro uppercase text-muted-foreground">
         {heading}
       </p>
       {items.map((item) => (
         <a
           key={item.href}
           href={item.href}
-          className="block rounded-md px-3 py-1.5 font-sans text-[13px] text-foreground/80 hover:bg-accent hover:text-foreground"
+          className="block rounded-md px-3 py-1.5 font-sans type-label-sm text-foreground/80 hover:bg-accent hover:text-foreground"
         >
           {item.label}
         </a>
@@ -187,7 +190,7 @@ function RulesScreen({
           />
           <RulesReviewNotice state={data.rulesReview} className="text-xs" />
           {data.live && data.masterLens && !data.masterLens.isDefinitive && (
-            <p className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 font-sans text-xs text-amber-900">
+            <p className="rounded-md border border-warning/30 bg-warning/[0.08] px-3 py-2 font-sans text-xs text-warning">
               A voice draft is waiting for its review. These rules stay as they are, and limits
               agreed now go live with the draft.
             </p>
@@ -234,7 +237,7 @@ function RulesScreen({
       <details id="brand-claims" className="group scroll-mt-24 rounded-lg border border-border bg-card">
         <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 [&::-webkit-details-marker]:hidden">
           <span className="flex flex-col">
-            <span className="font-sans text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">Advanced</span>
+            <span className="font-sans type-micro uppercase text-muted-foreground">Advanced</span>
             <span className="text-lg font-semibold text-foreground">What we can say about ourselves</span>
           </span>
           <span className="font-sans text-xs text-muted-foreground">For regulated clients · <span className="font-semibold text-primary group-open:hidden">Open</span><span className="hidden font-semibold text-primary group-open:inline">Close</span></span>

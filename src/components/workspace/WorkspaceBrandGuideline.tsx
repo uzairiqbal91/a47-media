@@ -157,14 +157,14 @@ export function WorkspaceBrandGuideline({
         <div className="flex flex-wrap items-center gap-2">
           <Badge
             variant="outline"
-            className="gap-1 border-emerald-200 bg-emerald-50 text-emerald-700"
+            className="gap-1 border-success/30 bg-success/[0.08] text-success"
           >
             <CheckCircle className="h-3.5 w-3.5" aria-hidden="true" />
             Approved{version.approved_by_name ? ` by ${version.approved_by_name}` : ''}
             {version.approved_at ? ` · ${formatApprovedAt(version.approved_at)}` : ''}
           </Badge>
           {editsSinceApproval && (
-            <Badge variant="outline" className="gap-1 border-amber-200 bg-amber-50 text-amber-700">
+            <Badge variant="outline" className="gap-1 border-warning/30 bg-warning/[0.08] text-warning">
               <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
               {/* KTD4 — this badge has ALWAYS rendered for every viewer; only the language moves.
                   The editor above is staff-only, so the old "Edited since approval" told a client
@@ -175,9 +175,9 @@ export function WorkspaceBrandGuideline({
           )}
         </div>
       ) : (
-        <div className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2">
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
-          <p className="font-sans text-sm text-amber-800">
+        <div className="flex items-start gap-2 rounded-md border border-warning/30 bg-warning/[0.08] px-3 py-2">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+          <p className="font-sans text-sm text-warning">
             {/* KTD3 — same fork as the empty state below. The severe never-approved LAYOUT banner
                 stays staff-only (ENG-316); this in-block line explains the state to whoever is
                 looking, and only names an action for the person who has one. */}

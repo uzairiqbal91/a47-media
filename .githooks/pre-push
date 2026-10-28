@@ -1,0 +1,9 @@
+#!/bin/sh
+# Design drift ratchet (ENG-1585, design-system Phase 8). Runs before every push so a branch that adds
+# one-off design values (raw hex, text-[Npx], rounded-[N], unthemed portals, raw <button>…) is caught
+# here, since GitHub Actions cannot run for this org. Skip once with `git push --no-verify` and say why
+# in the PR.
+set -e
+cd "$(git rev-parse --show-toplevel)"
+echo "pre-push: npm run check:design (design drift ratchet)"
+npm run --silent check:design

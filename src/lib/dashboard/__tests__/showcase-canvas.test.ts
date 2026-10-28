@@ -47,6 +47,33 @@ describe('showcase canvas', () => {
     expect(graph.edges).toHaveLength(2)
   })
 
+  it('leaves an empty image slot wired to Seedance when the post has no reference image', () => {
+    const graph = buildShowcaseCanvasGraph({
+      prompt: 'An original five-member group on a stadium stage',
+      sheetUrl: null,
+      extraUrls: ['https://cdn.example/ignored.png'],
+      ratio: '9:16',
+      duration: 15,
+      generateAudio: true,
+    })
+    expect(parseGraphStateInput(graph).ok).toBe(true)
+    const uploads = graph.nodes.filter((node) => node.data.kind === 'uploadImage')
+    expect(uploads).toHaveLength(1)
+    expect(uploads[0].id).toBe('upload-sheet')
+    expect(uploads[0].data.label).toBe('Your character image')
+    expect(uploads[0].data.previewUrl ?? null).toBeNull()
+    expect(uploads[0].data.status).not.toBe('done')
+    const prompt = graph.nodes.find((node) => node.id === 'prompt-showcase')
+    expect(prompt?.data.text).toBe('An original five-member group on a stadium stage')
+    const video = graph.nodes.find((node) => node.id === 'video-showcase')
+    expect(video?.data.referenceSlotCount).toBe(1)
+    expect(video?.data.options).toMatchObject({ resolution: '480p', duration: 15, ratio: '9:16', generateAudio: true })
+    expect(graph.edges.map((edge) => [edge.source, edge.targetHandle])).toEqual([
+      ['prompt-showcase', 'text'],
+      ['upload-sheet', 'ref-1'],
+    ])
+  })
+
   it('refuses a sheet that is not our stored image', () => {
     expect(() => buildShowcaseCanvasGraph({
       prompt: 'scene',

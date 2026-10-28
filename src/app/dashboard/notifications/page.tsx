@@ -137,7 +137,7 @@ export default function NotificationsPage() {
       {/* Header */}
       <div className="flex items-start justify-between">
         <div>
-          <h1 className="text-3xl lg:text-4xl font-display font-bold text-foreground mb-1">
+          <h1 className="text-3xl lg:text-4xl font-heading font-bold text-foreground mb-1">
             Notifications
           </h1>
           <p className="text-sm text-muted-foreground">
@@ -198,7 +198,7 @@ export default function NotificationsPage() {
         /* Empty state */
         <div className="py-16 text-center">
           <Bell className="w-12 h-12 text-muted-foreground/40 mx-auto mb-3" />
-          <h3 className="text-lg font-display font-bold text-foreground mb-2">
+          <h3 className="text-lg font-heading font-bold text-foreground mb-2">
             {filter === 'unread' ? 'No unread notifications' : 'No notifications yet'}
           </h3>
           <p className="text-sm text-muted-foreground mb-6">

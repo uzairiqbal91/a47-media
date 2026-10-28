@@ -48,7 +48,7 @@ export function PieceSources({
     <div className="space-y-4" data-testid="piece-sources">
       {sources && (
         <div className="space-y-1.5">
-          <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+          <p className="type-micro uppercase text-muted-foreground">
             Sources{sources.length > 0 ? ` (${sources.length})` : ''}
           </p>
           {sources.length === 0 ? (
@@ -56,10 +56,10 @@ export function PieceSources({
           ) : (
             <ol className="space-y-2">
               {sources.map((source, index) => (
-                <li key={source.url} className="flex gap-2 text-[13px]">
-                  <span className="w-4 shrink-0 text-right text-[11px] tabular-nums text-muted-foreground">{index + 1}</span>
+                <li key={source.url} className="flex gap-2 type-label-sm">
+                  <span className="w-4 shrink-0 text-right type-micro tabular-nums text-muted-foreground">{index + 1}</span>
                   <span className="min-w-0">
-                    <span className="block text-[11px] text-muted-foreground">{source.name}</span>
+                    <span className="block type-micro text-muted-foreground">{source.name}</span>
                     <SourceLink url={source.url}>
                       <span className="break-words">{source.title || source.name}</span>
                     </SourceLink>
@@ -72,7 +72,7 @@ export function PieceSources({
       )}
       {slidePhotos && slidePhotos.length > 0 && (
         <div className="space-y-1.5">
-          <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Why each photo</p>
+          <p className="type-micro uppercase text-muted-foreground">Why each photo</p>
           <ul className="space-y-2.5">
             {slidePhotos.map((slide) => (
               <li key={slide.position} className="text-xs" data-testid={`slide-photo-${slide.position}`}>

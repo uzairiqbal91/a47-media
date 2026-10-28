@@ -311,7 +311,7 @@ export function UnifiedPostModal({
         <DialogContent kind="form">
           <div className="flex flex-col items-center py-6 gap-4">
             <CheckCircle className="w-12 h-12 text-emerald-500" />
-            <h3 className="font-display text-lg font-bold">Posted to {platformName}!</h3>
+            <h3 className="font-heading text-lg font-bold">Posted to {platformName}!</h3>
             {postUrl && (
               <a
                 href={postUrl}
@@ -338,7 +338,7 @@ export function UnifiedPostModal({
         <DialogContent kind="form">
           <div className="flex flex-col items-center py-6 gap-4">
             <AlertCircle className="w-12 h-12 text-destructive" />
-            <h3 className="font-display text-lg font-bold">{bookedOnToday ? 'Booked on Today' : 'Post failed'}</h3>
+            <h3 className="font-heading text-lg font-bold">{bookedOnToday ? 'Booked on Today' : 'Post failed'}</h3>
             <p className="text-sm text-muted-foreground text-center">{errorMessage}</p>
             <div className="flex gap-2">
               <Button variant="outline" onClick={() => onOpenChange(false)}>
@@ -387,7 +387,7 @@ export function UnifiedPostModal({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent kind="form">
         <DialogHeader>
-          <DialogTitle className="font-display text-xl font-bold flex items-center gap-2">
+          <DialogTitle className="font-heading text-xl font-bold flex items-center gap-2">
             <span>{PLATFORM_ICONS[platform]}</span>
             Post to {platformName}
           </DialogTitle>

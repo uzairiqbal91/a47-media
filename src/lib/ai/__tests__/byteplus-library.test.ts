@@ -9,9 +9,11 @@ import {
   isBytePlusAssetUri,
   prepareStaffSeedanceReferences,
   registerOwnedVirtualPortrait,
+  ORPHAN_PORTRAIT_AGE_MS,
   registrationDecision,
   releaseVirtualPortraits,
   settlePendingLibraryOptions,
+  sweepOrphanPortraits,
   type LibraryAssetRow,
 } from '@/lib/ai/byteplus-library'
 
@@ -718,5 +720,162 @@ describe('virtual portrait release bookkeeping (ENG-1688)', () => {
   it('carries nothing when no release is waiting', () => {
     expect(carriedPortraitRelease({ references: [{ url: 'asset://Asset-1' }] }, 1)).toEqual({})
     expect(carriedPortraitRelease({ virtualPortraitRelease: 'done', references: [{ url: 'asset://Asset-1' }] }, 1)).toEqual({})
+  })
+})
+
+/**
+ * Answers each table's queries in call order and records every write. Every chain step returns
+ * the builder; maybeSingle, single and await take the next queued answer for that table.
+ */
+function scriptedClient(queues: Record<string, Array<{ data?: unknown; error: unknown }>>) {
+  const writes: Array<{ table: string; verb: string; payload?: unknown; filters: Record<string, unknown> }> = []
+  const client = {
+    from(table: string) {
+      const queue = queues[table] ?? []
+      const take = () => queue.shift() ?? { data: null, error: null }
+      const filters: Record<string, unknown> = {}
+      const builder: Record<string, unknown> = {}
+      for (const name of ['select', 'in', 'neq', 'limit', 'order']) builder[name] = () => builder
+      builder.eq = (column: string, value: unknown) => { filters[column] = value; return builder }
+      builder.lt = (column: string, value: unknown) => { filters[`lt:${column}`] = value; return builder }
+      for (const verb of ['insert', 'update', 'delete']) {
+        builder[verb] = (payload?: unknown) => { writes.push({ table, verb, payload, filters }); return builder }
+      }
+      builder.maybeSingle = async () => take()
+      builder.single = async () => take()
+      builder.then = (onFulfilled: (value: unknown) => unknown, onRejected?: (reason: unknown) => unknown) =>
+        Promise.resolve(take()).then(onFulfilled, onRejected)
+      return builder
+    },
+  }
+  return { client, writes }
+}
+
+describe('releaseVirtualPortraits finds the portrait wherever it lives (ENG-1690)', () => {
+  const pair0 = { accessKey: 'ak-0', secretKey: 'sk-0' }
+  const pair1 = { accessKey: 'ak-1', secretKey: 'sk-1' }
+  const options = { virtualPortraitRelease: 'pending', references: [{ url: 'asset://Asset-1' }] }
+
+  afterEach(() => {
+    delete process.env.BYTEPLUS_ACCOUNT_AKS
+    delete process.env.BYTEPLUS_ACCOUNT_SKS
+    vi.mocked(deleteArkAsset).mockReset()
+    vi.mocked(deleteArkAsset).mockResolvedValue(undefined)
+    vi.mocked(arkAssetAlreadyGone).mockImplementation(() => false)
+  })
+
+  function release(queues: Record<string, Array<{ data?: unknown; error: unknown }>>) {
+    process.env.BYTEPLUS_ACCOUNT_AKS = 'ak-0,ak-1'
+    process.env.BYTEPLUS_ACCOUNT_SKS = 'sk-0,sk-1'
+    vi.mocked(deleteArkAsset).mockClear()
+    vi.mocked(arkAssetAlreadyGone).mockImplementation(err => err instanceof Error && err.message === 'NotFound')
+    return scriptedClient(queues)
+  }
+
+  it("deletes a portrait in the other account's group with that account's keys, then finishes", async () => {
+    const { client, writes } = release({
+      byteplus_library_people: [
+        { data: { group_id: 'group-0' }, error: null },
+        // The portrait's group belongs to position 1.
+        { data: { byted_token: `virtual:${USER}:1` }, error: null },
+      ],
+      byteplus_library_assets: [{ data: { id: 'row-1', group_id: 'group-1' }, error: null }],
+      ai_video_generations: [{ data: [], error: null }],
+    })
+    await releaseVirtualPortraits(client as never, USER, 'job-1', options, 0)
+    expect(vi.mocked(deleteArkAsset).mock.calls).toEqual([['Asset-1', pair1]])
+    expect(writes.map(write => `${write.table}.${write.verb}`)).toEqual([
+      'byteplus_library_assets.delete',
+      'ai_video_generations.update',
+    ])
+    expect(writes[1].payload).toMatchObject({ options: { virtualPortraitRelease: 'done' } })
+  })
+
+  it('finishes when a portrait with no row is NotFound on every account', async () => {
+    const { client, writes } = release({
+      byteplus_library_people: [{ data: { group_id: 'group-0' }, error: null }],
+      byteplus_library_assets: [{ data: null, error: null }],
+      ai_video_generations: [{ data: [], error: null }],
+    })
+    vi.mocked(deleteArkAsset).mockRejectedValue(new Error('NotFound'))
+    await releaseVirtualPortraits(client as never, USER, 'job-1', options, 0)
+    expect(vi.mocked(deleteArkAsset).mock.calls).toEqual([['Asset-1', pair0], ['Asset-1', pair1]])
+    expect(writes.map(write => `${write.table}.${write.verb}`)).toEqual(['ai_video_generations.update'])
+    expect(writes[0].payload).toMatchObject({ options: { virtualPortraitRelease: 'done' } })
+  })
+
+  it('keeps the release waiting when one account gives an error other than NotFound', async () => {
+    const { client, writes } = release({
+      byteplus_library_people: [{ data: { group_id: 'group-0' }, error: null }],
+      byteplus_library_assets: [{ data: null, error: null }],
+      ai_video_generations: [{ data: [], error: null }],
+    })
+    vi.mocked(deleteArkAsset).mockRejectedValueOnce(new Error('NotFound')).mockRejectedValueOnce(new Error('down'))
+    await releaseVirtualPortraits(client as never, USER, 'job-1', options, 0)
+    expect(writes.map(write => `${write.table}.${write.verb}`)).toEqual(['ai_video_generations.update'])
+    expect((writes[0].payload as { options: Record<string, unknown> }).options).toMatchObject({
+      virtualPortraitRelease: 'pending',
+      virtualPortraitReleaseTries: 1,
+    })
+  })
+})
+
+describe('sweepOrphanPortraits (ENG-1692)', () => {
+  const NOW = Date.parse('2026-10-26T12:00:00.000Z')
+  const OLD = '2026-10-20T10:00:00.000Z'
+
+  afterEach(() => {
+    delete process.env.BYTEPLUS_ACCOUNT_AKS
+    delete process.env.BYTEPLUS_ACCOUNT_SKS
+  })
+
+  it('deletes rows no open video uses and nothing touched for 48 hours, on their own account', async () => {
+    process.env.BYTEPLUS_ACCOUNT_AKS = 'ak-0,ak-1'
+    process.env.BYTEPLUS_ACCOUNT_SKS = 'sk-0,sk-1'
+    vi.mocked(deleteArkAsset).mockClear()
+    const unused = { id: 'row-1', publisher_id: USER, group_id: 'group-1', source_path: `${USER}/uploads/old.png`, byteplus_asset_id: 'Asset-1', updated_at: OLD }
+    const waiting = { id: 'row-2', publisher_id: USER, group_id: 'group-0', source_path: `${USER}/uploads/waiting.png`, byteplus_asset_id: null, updated_at: OLD }
+    const neverMade = { id: 'row-3', publisher_id: USER, group_id: 'group-0', source_path: `${USER}/uploads/never.png`, byteplus_asset_id: null, updated_at: OLD }
+    const { client, writes } = scriptedClient({
+      byteplus_library_assets: [
+        { data: [unused, waiting, neverMade], error: null },
+        { data: { id: 'row-1', updated_at: OLD }, error: null },
+        { data: { id: 'row-3', updated_at: OLD }, error: null },
+      ],
+      byteplus_library_people: [
+        { data: { byted_token: `virtual:${USER}:1` }, error: null },
+        { data: { byted_token: `virtual:${USER}` }, error: null },
+      ],
+      ai_video_generations: [
+        // row-1: no open video, then the discard's own open-video check.
+        { data: [], error: null },
+        { data: [], error: null },
+        // row-2: a queued video is still waiting on this photo to finish in the library.
+        { data: [{ id: 'job-9', options: { byteplusLibraryPending: true, references: [{ url: OWN('waiting.png') }] } }], error: null },
+        // row-3: no open video, then the discard's check is skipped because it has no asset.
+        { data: [], error: null },
+      ],
+    })
+    await expect(sweepOrphanPortraits(client as never, 5, NOW)).resolves.toBe(2)
+    expect(vi.mocked(deleteArkAsset).mock.calls).toEqual([['Asset-1', { accessKey: 'ak-1', secretKey: 'sk-1' }]])
+    const deletes = writes.filter(write => write.table === 'byteplus_library_assets' && write.verb === 'delete')
+    expect(deletes.map(write => write.filters)).toEqual([
+      { id: 'row-1', publisher_id: USER, updated_at: OLD },
+      { id: 'row-3', publisher_id: USER, updated_at: OLD },
+    ])
+  })
+
+  it('only looks at rows untouched for 48 hours', async () => {
+    const { client } = scriptedClient({ byteplus_library_assets: [{ data: [], error: null }] })
+    const seen: Record<string, unknown>[] = []
+    const from = client.from.bind(client)
+    client.from = (table: string) => {
+      const builder = from(table) as Record<string, (...args: unknown[]) => unknown>
+      const lt = builder.lt
+      builder.lt = (column: unknown, value: unknown) => { seen.push({ column, value }); return lt(column, value) }
+      return builder
+    }
+    await expect(sweepOrphanPortraits(client as never, 5, NOW)).resolves.toBe(0)
+    expect(seen).toEqual([{ column: 'updated_at', value: new Date(NOW - ORPHAN_PORTRAIT_AGE_MS).toISOString() }])
   })
 })

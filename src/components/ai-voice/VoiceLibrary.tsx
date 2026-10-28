@@ -476,7 +476,7 @@ export function VoiceLibrary({
       </p>
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 id="my-voices-heading" className="font-display text-lg font-medium text-foreground">My Voices</h2>
+          <h2 id="my-voices-heading" className="font-heading text-lg font-medium text-foreground">My Voices</h2>
           <p className="text-xs text-muted-foreground">Reusable voices created from your samples.</p>
         </div>
         <Button
@@ -680,7 +680,7 @@ export function VoiceLibrary({
       <Dialog open={Boolean(renameVoice)} onOpenChange={(open) => { if (!open) setRenameVoice(null) }}>
         <DialogContent kind="form" className="max-w-md [&>button]:h-11 [&>button]:w-11">
           <DialogHeader>
-            <DialogTitle className="font-display font-medium">Rename voice</DialogTitle>
+            <DialogTitle className="font-heading font-medium">Rename voice</DialogTitle>
             <DialogDescription>The display name changes; the voice itself is not recreated or charged again.</DialogDescription>
           </DialogHeader>
           <div className="space-y-2">
@@ -698,7 +698,7 @@ export function VoiceLibrary({
       <Dialog open={Boolean(deleteVoice)} onOpenChange={(open) => { if (!open) setDeleteVoice(null) }}>
         <DialogContent kind="form" className="max-w-md [&>button]:h-11 [&>button]:w-11">
           <DialogHeader>
-            <DialogTitle className="font-display font-medium">Delete {deleteVoice?.name}?</DialogTitle>
+            <DialogTitle className="font-heading font-medium">Delete {deleteVoice?.name}?</DialogTitle>
             <DialogDescription>
               This is permanent. Any workspace using this voice will unlink and fall back to its stock voice. Deletion does not refund the {formatUsageDollars(VOICE_CLONE_COST)} creation charge.
             </DialogDescription>

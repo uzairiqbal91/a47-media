@@ -9,7 +9,7 @@
 
 import { CreationCard } from './creation-card'
 import { CreationRow, StageList } from './creation-row'
-import { StageGrid } from './stage-header'
+import { StageGrid } from '@/components/patterns/StudioHeader'
 import { formatAudioTime } from './audio-player'
 import { useBlobDownload } from './use-blob-download'
 import type { CreationResultSort, CreationResultView } from './CreationResultsToolbar'

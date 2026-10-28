@@ -16,6 +16,7 @@ import { LensVersionHistoryList } from '@/components/clients/LensVersionHistoryL
 import { CUSTOM_INSTRUCTIONS_SCOPE_NOTE } from '@/lib/clients/brand-setup-copy'
 import { BillingAccountPanel } from '@/components/workspace/BillingAccountPanel'
 import { AllowlistPanel } from '@/components/workspace/AllowlistPanel'
+import { WorkspacePage, WorkspacePageTitle } from '@/components/workspace/WorkspacePage'
 
 const FORMAT_OPTIONS = [
   { value: 'carousel', label: 'Carousel' },
@@ -103,13 +104,11 @@ export default function WorkspaceConfigPage() {
   }
 
   return (
-    <div className="flex-1 flex flex-col p-6 md:p-8 max-w-2xl">
-      <h1 className="type-heading-sm text-foreground mb-1 lg:type-heading-md">
+    <WorkspacePage>
+      <WorkspacePageTitle description="Configure how the AI agent behaves for this workspace.">
         Agent Config
-      </h1>
-      <p className="font-sans text-sm text-muted-foreground mb-8">
-        Configure how the AI agent behaves for this workspace.
-      </p>
+      </WorkspacePageTitle>
+      <div className="max-w-2xl">
 
       {/* ENG-1144 — staff pick the client account that pays. Its route is staff-only. */}
       {isStaffViewer && <BillingAccountPanel workspaceId={workspace.id} />}
@@ -277,6 +276,7 @@ export default function WorkspaceConfigPage() {
           </section>
         </div>
       )}
-    </div>
+      </div>
+    </WorkspacePage>
   )
 }

@@ -686,9 +686,18 @@ async function stopSetBeforePaint(
 /** ENG-1545 — room left for the after-paint "did anything else change" look at one slide. */
 const UNASKED_CHECK_MS = 30_000
 
-const UNASKED_SYSTEM = [
+/**
+ * ENG-1740 — measured 28 Oct, 3 runs each, on the stored Before and After: words recoloured to read on
+ * a new page colour were listed 6 of 6 times before the third line and 0 of 6 after; the white plate
+ * our logo gets on a dark page was listed 3 of 3, then 0 of 3. A swapped photo, an added badge and a
+ * second logo were still listed 9 of 9. At 400 tokens about half the replies were cut short. The
+ * logo line goes only where a logo file was laid: without one, a painted logo is the painter's.
+ */
+const unaskedSystem = (logoLaid: boolean) => [
   'You compare two versions of one Instagram carousel slide: Before and After.',
   'The editor asked for one change. List the visible changes in After that the request did not ask for.',
+  'Words given a new colour so they still read clearly on a colour the request changed are part of the request: do not list them.',
+  ...(logoLaid ? ['The brand logo in its corner is laid on afterwards: ignore that logo and any plate or box behind it. A second logo anywhere else is a change.'] : []),
   'Ignore tiny rendering differences: noise, slight sharpness, compression, a few pixels of shift.',
   'Reply as JSON: {"unasked":["…"]}, at most 5 items of at most 80 characters, and an empty list when nothing else changed.',
 ].join('\n')
@@ -754,8 +763,8 @@ async function lookAtEdit(
 }
 
 /** Changes the edit made that no note asked for. */
-function unaskedChanges(before: Buffer, after: Buffer, change: string, tally: StylePaintCostTally): Promise<string[] | null> {
-  return lookAtEdit({ system: UNASKED_SYSTEM, key: 'unasked', tag: 'style-set.refine-check', maxTokens: 400 }, before, after, change, tally)
+function unaskedChanges(before: Buffer, after: Buffer, change: string, tally: StylePaintCostTally, logoLaid: boolean): Promise<string[] | null> {
+  return lookAtEdit({ system: unaskedSystem(logoLaid), key: 'unasked', tag: 'style-set.refine-check', maxTokens: 1500 }, before, after, change, tally)
 }
 
 /** ENG-1732 — words the edit left hard to read on their ground. Both pictures without the logo file. */
@@ -967,7 +976,7 @@ async function paintRefinedSlides(ctx: {
     const zones = spec.roles[index]?.zones.map((zone) => zone.box) ?? []
     const layout = checkPlannedBoxes(zones, plan.logoBox)
     const assetId = await storePaintedPng(service, round, slide.path, png)
-    const unasked = roomFor(UNASKED_CHECK_MS) ? await unaskedChanges(sourceBytes, png, change, tally) : null
+    const unasked = roomFor(UNASKED_CHECK_MS) ? await unaskedChanges(sourceBytes, png, change, tally, logo === 'laid') : null
     slides[index] = {
       ...slide,
       ready: true,

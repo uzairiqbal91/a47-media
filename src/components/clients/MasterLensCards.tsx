@@ -409,7 +409,7 @@ function SectionCard(props: SectionCardProps) {
             {props.section.label}
           </h4>
           {props.showDefinitiveBadge && (
-            <span className="inline-flex items-center gap-1 text-[10px] uppercase tracking-wide bg-primary/10 text-primary px-1.5 py-0.5 rounded">
+            <span className="inline-flex items-center gap-1 type-micro uppercase bg-primary/10 text-primary px-1.5 py-0.5 rounded">
               <CheckCircle2 className="w-3 h-3" /> Definitive
             </span>
           )}
@@ -580,9 +580,9 @@ function SectionEditor(props: SectionEditorProps) {
       />
 
       {inlineError && (
-        <div className="rounded-md border border-amber-500/30 bg-amber-500/5 p-2 flex items-start gap-2 text-xs">
-          <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
-          <p className="text-amber-700">{inlineError}</p>
+        <div className="rounded-md border border-warning/30 bg-warning/5 p-2 flex items-start gap-2 text-xs">
+          <AlertTriangle className="w-3.5 h-3.5 text-warning shrink-0 mt-0.5" />
+          <p className="text-warning">{inlineError}</p>
         </div>
       )}
 

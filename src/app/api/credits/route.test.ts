@@ -43,6 +43,7 @@ describe('GET /api/credits — ENG-1142 usage in cents', () => {
       extraCents: 1240,
       isStaff: false,
       emailVerified: false,
+      freeUsageBlock: null,
       balance: 1240,
     })
     // The service-role summary creates missing rows itself: no free-credit upsert any more.
@@ -78,5 +79,13 @@ describe('GET /api/credits — ENG-1142 usage in cents', () => {
 
     mocks.user = { id: 'user-1', email_confirmed_at: null }
     expect(await (await GET()).json()).toMatchObject({ emailVerified: false })
+  })
+
+  it('ENG-1417: passes on why the free-plan gate gives nothing', async () => {
+    mocks.rpc.mockResolvedValue({
+      data: [{ ...SUMMARY, plan: 'none', weekly_limit_cents: 0, free_usage_block: 'email_domain' }],
+      error: null,
+    })
+    expect(await (await GET()).json()).toMatchObject({ plan: 'none', freeUsageBlock: 'email_domain' })
   })
 })

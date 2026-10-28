@@ -56,7 +56,7 @@ export function PieceDecisionRow({
   if (!awaitingDecision) {
     if (detail.reviewStatus !== 'approved') return null
     return (
-      <p className="flex items-center gap-1.5 text-xs font-medium text-emerald-700 max-lg:hidden">
+      <p className="flex items-center gap-1.5 text-xs font-medium text-success max-lg:hidden">
         <CheckCircle2 aria-hidden className="h-3.5 w-3.5" />
         Approved
       </p>

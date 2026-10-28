@@ -101,8 +101,8 @@ describe('priceVideo', () => {
     expect(priceVideo({ provider: 'kling', model: 'kling-3-0', resolution: '1080p', outputSeconds: 10 })?.costUsd).toBeCloseTo(1.21 / 1.08, 6)
   })
 
-  it('prices Wan 3.0 with the existing per-second rate plus Alibaba tax', () => {
-    expect(priceVideo({ provider: 'dashscope', model: 'wan3.0-t2v', resolution: '720p', outputSeconds: 5 })?.costUsd).toBeCloseTo(0.54, 6)
+  it('prices Wan 3.0 Prime at its per-second list rate plus Alibaba tax', () => {
+    expect(priceVideo({ provider: 'dashscope', model: 'wan3.0-t2v', resolution: '720p', outputSeconds: 5 })?.costUsd).toBeCloseTo(0.756, 6)
   })
 
   it('prices a fal Seedance overflow with the overflow’s own rate', () => {

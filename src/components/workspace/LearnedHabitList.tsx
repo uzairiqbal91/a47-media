@@ -14,7 +14,7 @@ export interface LearnedHabitRow {
   in_prompt?: boolean
 }
 
-const BADGE_BASE = 'rounded-full px-2 py-0.5 font-sans text-[10px] font-medium'
+const BADGE_BASE = 'rounded-full px-2 py-0.5 font-sans type-micro'
 
 /**
  * Each source keeps its own chip. Colours are existing tokens.
@@ -177,7 +177,7 @@ function HabitGroup({
                 <time
                   dateTime={habit.created_at}
                   title={fullTime(habit.created_at)}
-                  className="font-sans text-[11px] text-muted-foreground"
+                  className="font-sans type-micro text-muted-foreground"
                 >
                   {relativeTime(habit.created_at)}
                 </time>

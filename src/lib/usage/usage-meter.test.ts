@@ -99,6 +99,57 @@ describe('usageMeterView', () => {
   })
 })
 
+describe('usageMeterView — ENG-1417 free-plan scenarios', () => {
+  const free: UsageSnapshot = { ...creator, plan: 'free', weeklyLimitCents: PLAN_WEEKLY_LIMIT_CENTS.free, usedCents: 40, extraCents: 0 }
+  const none: UsageSnapshot = { ...creator, plan: 'none', weeklyLimitCents: 0, usedCents: 0, extraCents: 0 }
+  const GOOGLE = 'Free usage needs Google sign-in. Sign in with Google, or choose a plan.'
+  const INBOX = 'This email already has free usage on another account. Sign in to that account, or choose a plan.'
+
+  it('1. a verified, trusted email gets the % bar', () => {
+    expect(usageMeterView({ ...free, emailVerified: true }, NOW)).toMatchObject({ kind: 'metered', percent: 40 })
+  })
+
+  it('2. an unverified email on a trusted domain is still asked to verify', () => {
+    expect(usageMeterView({ ...none, emailVerified: false }, NOW)).toEqual({
+      kind: 'verify', label: 'Verify your email to get free usage every week', extraLabel: null,
+    })
+  })
+
+  it('3. an unverified email on an untrusted domain is told about Google sign-in, not verifying', () => {
+    expect(usageMeterView({ ...none, emailVerified: false, freeUsageBlock: 'email_domain' }, NOW)).toEqual({
+      kind: 'free-blocked', label: GOOGLE, extraLabel: null,
+    })
+  })
+
+  it('4. a verified email on an untrusted domain is told about Google sign-in', () => {
+    const view = usageMeterView({ ...none, emailVerified: true, freeUsageBlock: 'email_domain', extraCents: 500 }, NOW)
+    expect(view).toEqual({ kind: 'free-blocked', label: GOOGLE, extraLabel: '$5.00 extra usage left' })
+    expect(usageMeterSentence(view)).toBe(`${GOOGLE}. $5.00 extra usage left.`)
+  })
+
+  it('5. a second account on an inbox that already has free usage is told so', () => {
+    expect(usageMeterView({ ...none, emailVerified: true, freeUsageBlock: 'inbox_taken' }, NOW)).toEqual({
+      kind: 'free-blocked', label: INBOX, extraLabel: null,
+    })
+  })
+
+  it('6. a paused or ended paid plan keeps "No active plan"', () => {
+    expect(usageMeterView({ ...none, emailVerified: true }, NOW)).toEqual({
+      kind: 'no-plan', label: 'No active plan — your plan is paused or ended', extraLabel: null,
+    })
+  })
+
+  it('7. staff stay "Staff — unlimited"', () => {
+    expect(usageMeterView({ ...none, isStaff: true, freeUsageBlock: 'email_domain' }, NOW)).toEqual({
+      kind: 'staff', label: 'Staff — unlimited',
+    })
+  })
+
+  it('8. a grandfathered account (any domain) gets the % bar', () => {
+    expect(usageMeterView({ ...free, emailVerified: true }, NOW)).toMatchObject({ kind: 'metered', label: '40% of this week used' })
+  })
+})
+
 describe('usageBannerLevel', () => {
   it('is quiet under 75%, warns from 75%, and is used up at 100%', () => {
     expect(usageBannerLevel({ ...creator, usedCents: 281 })).toBeNull() // 74.9%

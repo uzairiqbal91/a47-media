@@ -68,7 +68,7 @@ export const STATUS_MARKER_SPEC: Record<StatusMarker, PillSpec> = {
   INFERRED_NEEDS_VALIDATION: {
     label: 'Needs validation',
     icon: HelpCircle,
-    containerClasses: 'bg-amber-50 text-amber-700 border-amber-200',
+    containerClasses: 'bg-warning/[0.08] text-warning border-warning/30',
     tooltip:
       'AI inferred this with low confidence. Confirm with the client during the interview.',
   },
@@ -82,7 +82,7 @@ export const STATUS_MARKER_SPEC: Record<StatusMarker, PillSpec> = {
   NEEDS_INTERVIEW: {
     label: 'Needs interview',
     icon: MessagesSquare,
-    containerClasses: 'bg-amber-50 text-amber-700 border-amber-200',
+    containerClasses: 'bg-warning/[0.08] text-warning border-warning/30',
     tooltip:
       'This field needs an answer from the client. Use Generate operational questions to surface a probe.',
   },
@@ -96,13 +96,13 @@ export const STATUS_MARKER_SPEC: Record<StatusMarker, PillSpec> = {
   'confirmed by interview': {
     label: 'Confirmed (interview)',
     icon: CheckCircle,
-    containerClasses: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+    containerClasses: 'bg-success/[0.08] text-success border-success/30',
     tooltip: 'Confirmed by the client during the interview.',
   },
   'confirmed by AM': {
     label: 'Confirmed (AM)',
     icon: CheckCircle,
-    containerClasses: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+    containerClasses: 'bg-success/[0.08] text-success border-success/30',
     tooltip: 'Confirmed by the AM. Edit again to update.',
   },
 }

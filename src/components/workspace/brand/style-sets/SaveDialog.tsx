@@ -45,7 +45,7 @@ export function SaveDialog({
         {variation && (
           <>
             <DialogHeader>
-              <DialogTitle className="font-display text-2xl font-medium">Save {variation.name}</DialogTitle>
+              <DialogTitle className="font-heading text-2xl font-medium">Save {variation.name}</DialogTitle>
               <DialogDescription className="font-sans text-sm">Set {variation.letter} · {variation.fonts.heading} · {variation.fonts.body}</DialogDescription>
             </DialogHeader>
             <div className="flex gap-2">

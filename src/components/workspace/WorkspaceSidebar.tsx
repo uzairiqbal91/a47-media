@@ -39,9 +39,9 @@ interface WorkspaceSidebarProps {
 const SIDEBAR_STORAGE_KEY = 'a47-workspace-sidebar-collapsed'
 
 const STATUS_COLORS: Record<string, string> = {
-  active: 'bg-emerald-500',
+  active: 'bg-success',
   idle: 'bg-muted-foreground',
-  warning: 'bg-amber-500',
+  warning: 'bg-warning',
   error: 'bg-destructive',
 }
 
@@ -49,7 +49,7 @@ function ReviewCountBadge({ count, className }: { count: number; className?: str
   return (
     <span
       className={cn(
-        'flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full bg-amber-500 text-xs font-bold leading-none text-white',
+        'flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full bg-warning text-xs font-bold leading-none text-white',
         className,
       )}
     >

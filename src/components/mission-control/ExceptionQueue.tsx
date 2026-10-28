@@ -27,7 +27,7 @@ export const KIND_META: Record<
   content_review: {
     icon: Eye,
     label: 'Review',
-    className: 'text-amber-600',
+    className: 'text-warning',
   },
   failed_run: {
     icon: AlertTriangle,
@@ -65,7 +65,7 @@ export const KIND_META: Record<
   agent_cancel_pending: {
     icon: CircleStop,
     label: 'Cancel',
-    className: 'text-amber-600',
+    className: 'text-warning',
   },
   agent_partial_publish: {
     icon: AlertTriangle,

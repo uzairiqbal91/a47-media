@@ -35,7 +35,7 @@ export function ReviewChecksNotice({
   return (
     <div
       data-testid="review-checks-notice"
-      className="rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 space-y-2 font-sans text-sm text-foreground"
+      className="rounded-lg border border-warning/40 bg-warning/5 p-3 space-y-2 font-sans text-sm text-foreground"
     >
       {approvedAutomatically && (
         <p data-testid="auto-approved-notice">

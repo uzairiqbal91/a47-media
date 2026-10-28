@@ -25,6 +25,7 @@
 
 import { createContext, useContext, useState, type ReactNode } from 'react'
 import { cn } from '@/lib/utils'
+import { PanelShell } from '@/components/patterns/PanelShell'
 import { StageMesh } from './stage-mesh'
 
 const StageOverlayContext = createContext<HTMLElement | null>(null)
@@ -59,15 +60,9 @@ export function StudioShell({ panel, stage, panelLabel, stageLabel, className, r
         responsive ? 'flex h-full min-h-0 w-full flex-col lg:flex-row' : 'hidden h-full min-h-0 w-full lg:flex',
         className,
       )}>
-        <section
-          aria-label={panelLabel}
-          className={cn(
-            'flex shrink-0 flex-col gap-6 overflow-y-auto bg-card p-6',
-            responsive ? 'max-h-[70vh] w-full lg:h-full lg:max-h-none lg:w-[432px]' : 'w-[432px]',
-          )}
-        >
+        <PanelShell label={panelLabel} responsive={responsive}>
           {panel}
-        </section>
+        </PanelShell>
         <section aria-label={stageLabel} className="stage-surface relative flex min-h-[28rem] min-w-0 flex-1 flex-col overflow-hidden px-4 pt-8 lg:min-h-0">
           <StageMesh />
           {stage}

@@ -318,7 +318,7 @@ function RunView({
   if (run.findings.length === 0) {
     return (
       <p className="px-4 py-6 font-sans text-sm text-foreground">
-        <Check className="mr-2 inline h-4 w-4 text-emerald-600" aria-hidden="true" />
+        <Check className="mr-2 inline h-4 w-4 text-success" aria-hidden="true" />
         The review found nothing to flag.
       </p>
     )
@@ -456,7 +456,7 @@ function FindingCard({
         <dl className="mt-3 space-y-2">
           {finding.evidence.map((ev, i) => (
             <div key={i} className="rounded-sm border border-border bg-muted/40 px-3 py-2">
-              <dt className="font-sans text-[11px] uppercase tracking-wide text-muted-foreground">
+              <dt className="font-sans type-micro uppercase text-muted-foreground">
                 {SOURCE_LABEL[ev.source] ?? ev.source}
                 {i === 0 && finding.proposedRewrite ? ' · this is the passage that changes' : ''}
                 {/* ENG-469 — a secondary passage this card ALSO rewrites. Said on the evidence
@@ -477,7 +477,7 @@ function FindingCard({
               </dt>
               <dd className="mt-1 font-serif text-sm text-foreground">&ldquo;{ev.quote}&rdquo;</dd>
               {i > 0 && ev.rewrite && finding.proposedRewrite ? (
-                <dd className="mt-2 border-t border-border pt-2 font-serif text-sm text-emerald-700">
+                <dd className="mt-2 border-t border-border pt-2 font-serif text-sm text-success">
                   &rarr; &ldquo;{ev.rewrite}&rdquo;
                 </dd>
               ) : null}
@@ -487,8 +487,8 @@ function FindingCard({
       ) : null}
 
       {finding.proposedRewrite ? (
-        <div className="mt-3 rounded-sm border border-emerald-200 bg-emerald-50/60 px-3 py-2">
-          <p className="font-sans text-[11px] uppercase tracking-wide text-emerald-800">
+        <div className="mt-3 rounded-sm border border-success/30 bg-success/[0.08] px-3 py-2">
+          <p className="font-sans type-micro uppercase text-success">
             Suggested replacement
           </p>
           <p className="mt-1 font-serif text-sm text-foreground">
@@ -575,7 +575,7 @@ function OutcomeBadge({ outcome }: { outcome: 'accepted' | 'accepted_edited' | '
     )
   }
   return (
-    <span className="shrink-0 rounded-sm border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-sans text-xs text-emerald-800">
+    <span className="shrink-0 rounded-sm border border-success/30 bg-success/[0.08] px-2 py-0.5 font-sans text-xs text-success">
       {outcome === 'accepted_edited' ? 'Accepted, your wording' : 'Accepted'}
     </span>
   )

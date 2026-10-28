@@ -110,9 +110,14 @@ export function useReframeJob({
   finishedRef.current = onFinished;
   const failedRef = useRef(onFailed);
   failedRef.current = onFailed;
+  // A newer quote, a reset, or a start drops an older quote response so it can't set the price.
+  const quoteEpoch = useRef(0);
+  // One start at a time. A second click while the request is open must not send another charge.
+  const confirming = useRef(false);
 
   const getQuote = async (choice: ReframeRequestChoice) => {
     if (!source) return;
+    const ticket = ++quoteEpoch.current;
     setError(null);
     setErrorCode(null);
     setPhase({ kind: "quoting" });
@@ -123,6 +128,7 @@ export function useReframeJob({
         body: body(source, choice),
       });
       const json = await readJson(res);
+      if (ticket !== quoteEpoch.current) return;
       if (!res.ok) {
         setPhase({ kind: "idle" });
         setError(typeof json.error === "string" ? json.error : "Could not get a price.");
@@ -131,13 +137,16 @@ export function useReframeJob({
       }
       setPhase({ kind: "quoted", quote: { ...(json as unknown as ReframeQuote), choice } });
     } catch {
+      if (ticket !== quoteEpoch.current) return;
       setPhase({ kind: "idle" });
       setError("Could not get a price.");
     }
   };
 
   const confirm = async (quote: ReframeQuote, prompt: string) => {
-    if (!source) return;
+    if (!source || confirming.current) return;
+    confirming.current = true;
+    quoteEpoch.current += 1;
     setError(null);
     setPhase({ kind: "starting", quote });
     const choice = { ...quote.choice, prompt: quote.mode === "ai_fill" ? prompt : quote.choice.prompt };
@@ -185,10 +194,13 @@ export function useReframeJob({
       // its id and polls; it gives up only if the server never learns of it.
       setPhase({ kind: "quoted", quote });
       setError("Could not start the reframe.");
+    } finally {
+      confirming.current = false;
     }
   };
 
   const reset = useCallback(() => {
+    quoteEpoch.current += 1;
     setPhase({ kind: "idle" });
     setError(null);
     setErrorCode(null);

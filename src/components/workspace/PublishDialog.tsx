@@ -280,7 +280,7 @@ export function PublishDialog({
         <DialogContent className="theme-creator theme-a47 sm:max-w-[560px]">
           <DialogHeader>
             <DialogTitle className="text-lg">Publish</DialogTitle>
-            <DialogDescription className="text-[13px]">
+            <DialogDescription className="type-label-sm">
               Only destinations supported by this output&apos;s format are shown. Social posts use
               the accounts connected for this client.
             </DialogDescription>
@@ -293,9 +293,9 @@ export function PublishDialog({
           ) : (
             <>
               <div className="space-y-2 mt-2">
-                <Label className="text-[13px] font-medium">Post now</Label>
+                <Label className="type-label-sm">Post now</Label>
                 {storySizeNote && (
-                  <p role="note" className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                  <p role="note" className="rounded-md border border-warning/30 bg-warning/[0.08] px-3 py-2 text-xs text-warning">
                     {storySizeNote}
                   </p>
                 )}
@@ -333,10 +333,10 @@ export function PublishDialog({
 
               {(detail?.publishOptions ?? []).some((option) => option.platform === 'wordpress') && (
                 <div className="space-y-2 mt-2 pt-3 border-t border-border">
-                  <Label className="text-[13px] font-medium">WordPress</Label>
+                  <Label className="type-label-sm">WordPress</Label>
                   {wpResult ? (
-                    <div className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg border border-emerald-200 bg-emerald-50 text-[13px]">
-                      <span className="text-emerald-700 font-medium">
+                    <div className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg border border-success/30 bg-success/[0.08] type-label-sm">
+                      <span className="text-success font-medium">
                         {wpResult.status === 'publish' ? 'Published live' : 'Draft created'}
                       </span>
                       {wpResult.url && (
@@ -354,7 +354,7 @@ export function PublishDialog({
                     <button
                       onClick={() => void handleWordPressPublish()}
                       disabled={wpPublishing}
-                      className="w-full flex items-center gap-2 px-3 py-2.5 rounded-lg border border-border hover:border-[#21759B]/50 text-[13px] font-medium transition-colors disabled:opacity-60"
+                      className="w-full flex items-center gap-2 px-3 py-2.5 rounded-lg border border-border hover:border-[#21759B]/50 type-label-sm transition-colors disabled:opacity-60"
                     >
                       {wpPublishing ? (
                         <Loader2 className="h-4 w-4 animate-spin text-[#21759B]" />
@@ -374,19 +374,19 @@ export function PublishDialog({
               destination buttons above; this only records something posted outside the Workbench. */}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-3">
             {!isMarkedPublished && (
-              <p className="text-[11.5px] text-muted-foreground">
+              <p className="type-micro text-muted-foreground">
                 To post, pick a destination above.
               </p>
             )}
             <div className="ml-auto flex gap-2">
-              <Button variant="outline" onClick={() => handleOpenChange(false)} className="text-[13px]">
+              <Button variant="outline" onClick={() => handleOpenChange(false)} className="type-label-sm">
                 Cancel
               </Button>
               <Button
                 variant="outline"
                 onClick={() => setInternalAction(isMarkedPublished ? 'unpublish' : 'publish')}
                 disabled={submitting || loading || !detail}
-                className="text-[13px]"
+                className="type-label-sm"
               >
                 {submitting && <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />}
                 {isMarkedPublished ? 'Undo Published Mark' : 'Mark as posted elsewhere (doesn’t post)'}

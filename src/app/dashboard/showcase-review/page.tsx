@@ -100,6 +100,8 @@ export default async function ShowcaseReviewPage({
                 {queue.map((row) => {
                   const sources = showcaseReferenceUrls(row.reference_image_url, row.settings ?? {})
                   const sheetReady = row.owned_poster_path.startsWith('https://')
+                  // ENG-1247: rejected posts stay closed. No sheet and no reference stills opens an empty image slot.
+                  const showStudio = row.status !== 'rejected' && (sheetReady || sources.length === 0)
                   const isHeld = row.status === 'held'
                   const isFinalizing = row.status === 'finalizing'
                   // ENG-1454: an active post only carries an error once ops was alerted that it is stuck.
@@ -281,11 +283,11 @@ export default async function ShowcaseReviewPage({
                             }
                           />
 
-                          {sheetReady ? (
+                          {showStudio ? (
                             <form action={openShowcaseCanvas} className="inline-flex">
                               <input type="hidden" name="id" value={row.id} />
                               <button className="rounded-full bg-muted px-4 py-2 text-sm text-muted-foreground hover:text-foreground transition-colors cursor-pointer" type="submit">
-                                Open in Power Studio
+                                {sheetReady ? 'Open in Power Studio' : 'Open in Power Studio — add your own image'}
                               </button>
                             </form>
                           ) : null}

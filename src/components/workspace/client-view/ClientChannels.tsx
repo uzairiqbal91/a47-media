@@ -204,7 +204,7 @@ function LiveChannelCard({ entry, onReconnect }: { entry: ChannelEntry; onReconn
             <AlertTriangle className="size-3.5" aria-hidden /> Signed out
           </span>
         ) : (
-          <span className="inline-flex h-6 items-center gap-1.5 whitespace-nowrap rounded-full border border-emerald-800/25 bg-emerald-50 px-2.5 text-xs font-medium text-emerald-800">
+          <span className="inline-flex h-6 items-center gap-1.5 whitespace-nowrap rounded-full border border-success/25 bg-success/[0.08] px-2.5 text-xs font-medium text-success">
             <CheckCircle2 className="size-3.5" aria-hidden /> Connected
           </span>
         )}
@@ -214,7 +214,7 @@ function LiveChannelCard({ entry, onReconnect }: { entry: ChannelEntry; onReconn
           variant={signedOut ? 'default' : 'ghost'}
           onClick={onReconnect}
           aria-label={`Reconnect ${entry.platform.name}`}
-          className={cn('h-11 rounded-control text-[0.9375rem]', !signedOut && 'px-3')}
+          className={cn('h-11 rounded-control type-body-md', !signedOut && 'px-3')}
         >
           {signedOut ? <RotateCw aria-hidden /> : null}
           Reconnect
@@ -319,7 +319,7 @@ function ConnectChannelDialog({
                 <PlatformIcon id={platform.id} className="size-6" />
                 Connect {platform.name}
               </DialogTitle>
-              <DialogDescription className="pt-2 text-[0.9375rem] leading-relaxed text-muted-foreground">
+              <DialogDescription className="pt-2 type-body-md text-muted-foreground">
                 You&apos;ll sign in to {platform.name} on the next screen. It opens through our posting
                 partner, so you may see their name there. A47 never sees your password.
                 {postizWaiting ? ' After you authorize, come back here and finish the connection.' : ''}
@@ -342,14 +342,14 @@ function ConnectChannelDialog({
                 variant="ghost"
                 onClick={() => onOpenChange(false)}
                 disabled={starting}
-                className="h-11 rounded-control text-[0.9375rem]"
+                className="h-11 rounded-control type-body-md"
               >
                 Cancel
               </Button>
               <Button
                 onClick={() => void (postizWaiting ? finishPostiz() : start())}
                 disabled={starting}
-                className="h-11 rounded-control text-[0.9375rem]"
+                className="h-11 rounded-control type-body-md"
               >
                 {starting ? <Loader2 className="animate-spin" aria-hidden /> : null}
                 {postizWaiting ? `Finish ${platform.name}` : `Continue to ${platform.name}`}

@@ -66,7 +66,7 @@ function StateBadge({ input }: { input: StandingWriterInput }) {
     // ENG-481 round 2 — amber, like `awaiting_first_use`: a draft waiting for its review is the
     // designed state after every live voice edit, not a failure. Red here would cry wolf daily.
     return (
-      <span className="inline-flex items-center gap-1.5 rounded-sm border border-amber-200 bg-amber-50 px-2 py-0.5 font-sans text-xs text-amber-700">
+      <span className="inline-flex items-center gap-1.5 rounded-sm border border-warning/30 bg-warning/[0.08] px-2 py-0.5 font-sans text-xs text-warning">
         <Clock className="h-3.5 w-3.5" aria-hidden="true" />
         Held for review
       </span>
@@ -74,7 +74,7 @@ function StateBadge({ input }: { input: StandingWriterInput }) {
   }
   if (input.state === 'awaiting_first_use') {
     return (
-      <span className="inline-flex items-center gap-1.5 rounded-sm border border-amber-200 bg-amber-50 px-2 py-0.5 font-sans text-xs text-amber-700">
+      <span className="inline-flex items-center gap-1.5 rounded-sm border border-warning/30 bg-warning/[0.08] px-2 py-0.5 font-sans text-xs text-warning">
         <Clock className="h-3.5 w-3.5" aria-hidden="true" />
         Not used yet
       </span>
@@ -98,7 +98,7 @@ function StateBadge({ input }: { input: StandingWriterInput }) {
   }
   return (
     <span className="inline-flex items-center gap-1.5 font-sans text-xs text-muted-foreground">
-      <span className="h-2 w-2 rounded-full bg-emerald-500" aria-hidden="true" />
+      <span className="h-2 w-2 rounded-full bg-success" aria-hidden="true" />
       Live
     </span>
   )
@@ -122,7 +122,7 @@ function InputRow({ input }: { input: StandingWriterInput }) {
         <p
           className={[
             'font-sans text-xs',
-            loud ? 'text-destructive' : 'text-amber-700',
+            loud ? 'text-destructive' : 'text-warning',
           ].join(' ')}
         >
           {input.stateReason}

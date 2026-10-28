@@ -18,6 +18,7 @@ import { AutomationCard } from '@/components/automations/AutomationCard'
 import { WorkspaceAutomationCreateDialog } from '@/components/automations/WorkspaceAutomationCreateDialog'
 import { useWorkspace } from '@/components/workspace/WorkspaceProvider'
 import { Loader2, AlertCircle, CheckCircle, X, RefreshCw, Info, Plus, Trash2 } from 'lucide-react'
+import { WorkspacePage, WorkspacePageTitle } from '@/components/workspace/WorkspacePage'
 
 const MAX_AUTOMATIONS = 10
 
@@ -188,33 +189,32 @@ export default function WorkspaceAutomationsPage() {
   }
 
   if (loading) {
-  return (
-      <div className="max-w-5xl mx-auto">
+    return (
+      <WorkspacePage>
         <div className="flex items-center justify-center h-64">
           <Loader2 className="w-8 h-8 animate-spin text-primary" />
         </div>
-      </div>
+      </WorkspacePage>
     )
   }
 
   return (
-    <div className="max-w-5xl mx-auto">
-      <div className="flex items-center justify-between mb-8">
-        <div>
-          <h1 className="type-heading-sm text-foreground mb-1 lg:type-heading-md">Automations</h1>
-          <p className="text-sm text-muted-foreground">
-            Set up automatic content generation workflows
-          </p>
-        </div>
-        <Button
-          disabled={automations.length >= MAX_AUTOMATIONS}
-          className="gap-2"
-          onClick={openCreate}
-        >
-          <Plus className="w-4 h-4" />
-          Create Automation
-        </Button>
-      </div>
+    <WorkspacePage>
+      <WorkspacePageTitle
+        description="Set up automatic content generation workflows"
+        actions={
+          <Button
+            disabled={automations.length >= MAX_AUTOMATIONS}
+            className="gap-2"
+            onClick={openCreate}
+          >
+            <Plus className="w-4 h-4" />
+            Create Automation
+          </Button>
+        }
+      >
+        Automations
+      </WorkspacePageTitle>
 
       {successMessage && (
         <div className="mb-6 p-4 rounded-lg border border-primary/20 bg-primary/5 text-primary">
@@ -347,6 +347,6 @@ export default function WorkspaceAutomationsPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </div>
+    </WorkspacePage>
   )
 }

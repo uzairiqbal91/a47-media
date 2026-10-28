@@ -3,7 +3,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { Check, Loader2, RotateCcw, ShieldX, Sparkles, X } from 'lucide-react'
 
-import { PreviewDialogShell } from '@/components/shared/PreviewDialogShell'
+import { RecipeDialogFrame } from '@/components/creation/recipe-dialog'
+import { DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import type {
@@ -218,24 +219,25 @@ export function SeedreamTargetedEditDialog({
   const targetSummary = coordinateSummary(visibleSelection)
 
   return (
-    <PreviewDialogShell
+    // The one fullscreen frame (design system Phase 3, Dialog step two) with a light panel; the title and
+    // description are read by assistive tech only, as before.
+    <RecipeDialogFrame
       open={open}
-      identityKey={sourceUrl}
-      title={title}
-      mediaLabel="Image editor"
-      detailsLabel="Edit instructions"
-      accessibleTitleOnly
       onOpenChange={onOpenChange}
+      mediaLabel="Image editor"
+      closeLabel="Close image editor"
+      panelTone="light"
+      panelLabel="Edit instructions"
       media={(
         visibleJob?.status === 'ready' && visibleJob.resultUrl ? (
           <div className="grid h-full min-h-0 w-full gap-3 p-3 md:grid-cols-2 lg:p-5">
             <figure className="flex min-h-0 flex-col gap-2">
-              <figcaption className="text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">Original · unchanged</figcaption>
+              <figcaption className="text-xs font-semibold uppercase tracking-[0.14em] text-stage-muted">Original · unchanged</figcaption>
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img src={sourceUrl} alt={sourceAlt} className="min-h-0 flex-1 rounded-[18px] border border-border bg-black object-contain" />
             </figure>
             <figure className="flex min-h-0 flex-col gap-2">
-              <figcaption className="text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">Edited result</figcaption>
+              <figcaption className="text-xs font-semibold uppercase tracking-[0.14em] text-stage-muted">Edited result</figcaption>
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img src={visibleJob.resultUrl} alt={`Edited result for ${sourceAlt}`} className="min-h-0 flex-1 rounded-[18px] border border-border bg-black object-contain" />
             </figure>
@@ -253,7 +255,11 @@ export function SeedreamTargetedEditDialog({
           </div>
         )
       )}
-      details={(
+    >
+      <div className="min-h-0 flex-1 overflow-y-auto p-5 lg:p-6">
+        <DialogTitle className="sr-only">{title}</DialogTitle>
+        <DialogDescription className="sr-only">Choose an area of the image, describe the change and confirm the cost.</DialogDescription>
+        {(
         visibleJob && copy ? (
           <div className="space-y-5">
             <div className={`rounded-[14px] border p-4 text-sm leading-6 ${statusToneClass(copy.tone)}`}>
@@ -344,7 +350,8 @@ export function SeedreamTargetedEditDialog({
             </div>
           </div>
         )
-      )}
-    />
+        )}
+      </div>
+    </RecipeDialogFrame>
   )
 }

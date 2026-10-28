@@ -163,7 +163,7 @@
     }
   },
   "type": {
-    "$description": "The 15 Figma text styles plus type-micro (D6), written as `.type-*` classes. Fraunces styles are page titles only (D5). Colours stay separate utilities.",
+    "$description": "The 15 Figma text styles plus type-micro (D6) and type-body-xs (26 Oct), written as `.type-*` classes. Fraunces styles are page titles only (D5). Colours stay separate utilities.",
     "$type": "typography",
     "display-lg": { "$value": { "fontFamily": "{base.font.heading}", "fontWeight": 400, "fontSize": "3.25rem", "lineHeight": "3.625rem", "letterSpacing": "-0.015em" } },
     "heading-lg": { "$value": { "fontFamily": "{base.font.heading}", "fontWeight": 400, "fontSize": "2.5rem", "lineHeight": "2.875rem", "letterSpacing": "-0.01em" } },
@@ -174,6 +174,7 @@
     "body-lg": { "$value": { "fontFamily": "{base.font.body}", "fontWeight": 400, "fontSize": "1.0625rem", "lineHeight": "1.625rem", "letterSpacing": "0" } },
     "body-md": { "$value": { "fontFamily": "{base.font.body}", "fontWeight": 400, "fontSize": "0.9375rem", "lineHeight": "1.375rem", "letterSpacing": "0" } },
     "body-sm": { "$value": { "fontFamily": "{base.font.body}", "fontWeight": 400, "fontSize": "0.875rem", "lineHeight": "1.25rem", "letterSpacing": "0" } },
+    "body-xs": { "$value": { "fontFamily": "{base.font.body}", "fontWeight": 400, "fontSize": "0.75rem", "lineHeight": "1.125rem", "letterSpacing": "0" }, "$description": "Small paragraphs (12/18): multi-line text at 11 to 13 px, such as chat bubbles, Today reasons and brand notes. Fish, 26 Oct (ENG-1697)." },
     "label-md": { "$value": { "fontFamily": "{base.font.body}", "fontWeight": 500, "fontSize": "0.875rem", "lineHeight": "1.25rem", "letterSpacing": "0" } },
     "label-sm": { "$value": { "fontFamily": "{base.font.body}", "fontWeight": 500, "fontSize": "0.8125rem", "lineHeight": "1rem", "letterSpacing": "0" } },
     "nav-md": { "$value": { "fontFamily": "{base.font.body}", "fontWeight": 500, "fontSize": "1rem", "lineHeight": "1.25rem", "letterSpacing": "-0.002em" } },

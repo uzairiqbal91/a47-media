@@ -74,7 +74,7 @@ export function TodayVideoHuntNote({
                             type="button"
                             disabled={busy !== null || used !== null}
                             onClick={() => void use(clip.candidateId)}
-                            className="ml-1.5 min-h-[32px] rounded-md border border-border bg-card px-2 text-[11.5px] font-semibold disabled:opacity-50"
+                            className="ml-1.5 min-h-[32px] rounded-md border border-border bg-card px-2 type-micro disabled:opacity-50"
                           >
                             {busy === clip.candidateId ? 'Starting…' : 'Use this for the reel'}
                           </button>
@@ -85,7 +85,7 @@ export function TodayVideoHuntNote({
               })}
             </ul>
           )}
-          {error && <p role="alert" className="mt-1.5 rounded-md border border-red-500/30 bg-red-500/5 p-2 text-[11.5px] text-destructive">{error}</p>}
+          {error && <p role="alert" className="mt-1.5 rounded-md border border-destructive/30 bg-destructive/5 p-2 type-micro text-destructive">{error}</p>}
         </>
       )}
     </div>

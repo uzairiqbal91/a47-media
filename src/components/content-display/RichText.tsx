@@ -33,8 +33,8 @@ import { linkifyCitations } from '@/lib/content/citation-links'
 export const RICH_TEXT_CLASSES = [
   'text-foreground leading-relaxed',
   '[&_p]:my-3 first:[&_p]:mt-0 last:[&_p]:mb-0',
-  '[&_h1]:text-xl [&_h1]:font-display [&_h1]:font-semibold [&_h1]:mt-6 [&_h1]:mb-2 first:[&_h1]:mt-0',
-  '[&_h2]:text-lg [&_h2]:font-display [&_h2]:font-semibold [&_h2]:mt-6 [&_h2]:mb-2 first:[&_h2]:mt-0',
+  '[&_h1]:text-xl [&_h1]:font-heading [&_h1]:font-semibold [&_h1]:mt-6 [&_h1]:mb-2 first:[&_h1]:mt-0',
+  '[&_h2]:text-lg [&_h2]:font-heading [&_h2]:font-semibold [&_h2]:mt-6 [&_h2]:mb-2 first:[&_h2]:mt-0',
   '[&_h3]:text-base [&_h3]:font-semibold [&_h3]:mt-4 [&_h3]:mb-1.5 first:[&_h3]:mt-0',
   '[&_h4]:text-sm [&_h4]:font-semibold [&_h4]:mt-4 [&_h4]:mb-1.5',
   '[&_ul]:my-3 [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:my-3 [&_ol]:list-decimal [&_ol]:pl-5',
