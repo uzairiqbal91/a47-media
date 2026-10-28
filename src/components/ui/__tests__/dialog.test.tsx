@@ -17,7 +17,7 @@ const sites: Array<[string, string, string]> = [
   ['Instagram / LinkedIn / X / YouTube post modals', 'theme-creator sm:max-w-lg', 'sm:max-w-lg'],
   ['PublishModal', 'theme-creator sm:max-w-2xl', 'sm:max-w-2xl'],
   ['VoiceLibrary rename / delete', 'theme-creator max-w-md [&>button]:h-11 [&>button]:w-11', 'max-w-md [&>button]:h-11 [&>button]:w-11'],
-  ['ProductHeroIntake / UgcAdIntake', 'theme-creator theme-a47 max-h-[90vh] overflow-y-auto sm:max-w-lg', 'theme-a47 max-h-[90vh] overflow-y-auto sm:max-w-lg'],
+  ['ProductHeroIntake', 'theme-creator theme-a47 max-h-[90vh] overflow-y-auto sm:max-w-lg', 'theme-a47 max-h-[90vh] overflow-y-auto sm:max-w-lg'],
   ['GrowingTextarea expand', 'theme-creator flex h-[100dvh] max-h-[100dvh] w-full max-w-none flex-col gap-4 sm:h-auto sm:max-h-[85vh] sm:max-w-3xl', 'flex h-[100dvh] max-h-[100dvh] w-full max-w-none flex-col gap-4 sm:h-auto sm:max-h-[85vh] sm:max-w-3xl'],
 ]
 

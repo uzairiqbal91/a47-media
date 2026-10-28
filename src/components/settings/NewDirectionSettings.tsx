@@ -3,7 +3,7 @@
 /**
  * A47 New Direction · Settings as a light page in the app shell (Figma S1–S7, Fish 26 Sep).
  * Goes to: src/components/settings/NewDirectionSettings.tsx
- * Rendered by SettingsRouteContent for /dashboard/settings when the flag is on.
+ * Rendered by SettingsRouteContent for /dashboard/settings.
  *
  * Same sections and URL contract as SettingsForm (`?tab=profile|security|credits|usage`, `billing` →
  * credits), plus Preferences (new) and API & MCP (`?tab=api`, ApiKeysTab, Fish 30 Sep). Left: Settings nav (aria-current); phone: a scrolling row. Right: the
@@ -53,7 +53,7 @@ export function NewDirectionSettingsPage({ user, publisher, hasPassword, preferr
   const choose = (value: Section) => router.replace(`/dashboard/settings?tab=${value}`, { scroll: false })
 
   return (
-    <div className="theme-creator theme-a47 min-h-full bg-background">
+    <div className="theme-creator min-h-full bg-background">
       <div className="mx-auto flex w-full max-w-6xl flex-col gap-8 px-2 py-6 lg:px-6 lg:py-10">
         <h1 className="type-display-lg text-foreground">Settings</h1>
         <div className="grid gap-8 lg:grid-cols-[14rem_minmax(0,1fr)] lg:gap-12">

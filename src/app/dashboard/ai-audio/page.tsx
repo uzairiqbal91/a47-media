@@ -23,7 +23,6 @@ import {
   LEGACY_VOICE_CLONE_BUCKET,
   PRIVATE_VOICE_CLONE_BUCKET,
 } from '@/lib/ai/voice-clone-storage'
-import { isCreatorNewDirectionEnabled } from '@/lib/dashboard/creator-new-direction'
 
 export const metadata = {
   title: 'Audio Studio | A47 Media Workbench',
@@ -193,13 +192,9 @@ export default async function AiAudioPage({ searchParams }: { searchParams?: Pro
     : await loadSavedRecreation(supabase, user, mode, query?.recreate)
   const galleryPromise = loadAudioStudioGallery(supabase, user.id, feature, musicEnabled)
 
-  // Creator New Direction: same wrapper and phone mode nav as the Image studio page (batch 1).
-  const newDirection = isCreatorNewDirectionEnabled()
   return (
-    <div className={newDirection
-      ? 'theme-creator theme-a47 flex h-full min-h-0 flex-col'
-      : 'lg:flex lg:h-full lg:min-h-0 lg:flex-col'}>
-      {newDirection ? <div className="bg-card lg:hidden"><CreationModeNav /></div> : <CreationModeNav />}
+    <div className="theme-creator flex h-full min-h-0 flex-col">
+      <div className="bg-card lg:hidden"><CreationModeNav /></div>
       {recreationError && <p role="alert" className="p-4 text-sm text-destructive">{recreationError}</p>}
       <AudioStudio
         feature={feature}
@@ -208,7 +203,7 @@ export default async function AiAudioPage({ searchParams }: { searchParams?: Pro
         voiceover={{ stockVoices: stockVoicesForControls(), initialClones: [], initialGenerations: [] }}
         soundScene={{ initialGenerations: [] }}
         music={{ enabled: musicEnabled, initialGenerations: [] }}
-        {...(newDirection ? { newDirection } : {})}
+        newDirection
       />
     </div>
   )

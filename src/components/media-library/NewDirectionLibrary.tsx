@@ -3,7 +3,7 @@
 /**
  * A47 New Direction · Library (Figma L12 list 103:2240, L12b grid 103:2515) + Library row (98:1373). Batch 2.
  * Goes to: src/components/media-library/NewDirectionLibrary.tsx
- * Wired by: MediaLibrary with `newDirection` (read from the flag by src/app/dashboard/library/page.tsx).
+ * Wired by: MediaLibrary (src/app/dashboard/library/page.tsx).
  *   MediaLibrary keeps every behaviour: fetch URLs, debounce, cursor paging, favourites, delete, create-with.
  *
  * The page is the charcoal stage (Sidebar Active = Library, CreatorNewDirectionFrame gives it bleed):
@@ -261,7 +261,7 @@ export function NewDirectionLibraryView(props: NewDirectionLibraryViewProps) {
   }, [])
 
   return (
-    <div className="theme-creator theme-a47 stage-surface relative flex min-h-full flex-col gap-8 overflow-hidden px-6 pb-12 pt-12 lg:px-8">
+    <div className="theme-creator stage-surface relative flex min-h-full flex-col gap-8 overflow-hidden px-6 pb-12 pt-12 lg:px-8">
       <StageMesh />
       <header className="relative flex flex-col gap-3">
         <h1 className="type-display-lg text-stage-foreground">Library</h1>

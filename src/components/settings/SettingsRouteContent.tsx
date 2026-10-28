@@ -1,15 +1,8 @@
-import { SettingsDialog } from './SettingsDialog'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { redirect } from 'next/navigation'
-import { isCreatorNewDirectionEnabled } from '@/lib/dashboard/creator-new-direction'
 import { NewDirectionSettingsPage } from './NewDirectionSettings'
 
-interface SettingsRouteContentProps {
-  closeMode: 'back' | 'dashboard'
-}
-
-export async function SettingsRouteContent({ closeMode }: SettingsRouteContentProps) {
-  const newDirection = isCreatorNewDirectionEnabled()
+export async function SettingsRouteContent() {
   const supabase = await createClient()
 
   const {
@@ -46,9 +39,6 @@ export async function SettingsRouteContent({ closeMode }: SettingsRouteContentPr
     })
   }
 
-  if (newDirection) {
-    return <NewDirectionSettingsPage user={user} publisher={publisher} hasPassword={passwordStatus}
-      preferredMode={(publisher as { preferred_creation_mode?: string | null }).preferred_creation_mode ?? null} />
-  }
-  return <SettingsDialog user={user} publisher={publisher} hasPassword={passwordStatus} closeMode={closeMode} />
+  return <NewDirectionSettingsPage user={user} publisher={publisher} hasPassword={passwordStatus}
+    preferredMode={(publisher as { preferred_creation_mode?: string | null }).preferred_creation_mode ?? null} />
 }

@@ -129,7 +129,7 @@ export default function ResetPasswordPage() {
 
       {/* Error banner */}
       {error && (
-        <div role={ui.nd ? 'alert' : undefined} className={ui.errorBoxReset}>
+        <div role="alert" className={ui.errorBoxReset}>
           <div className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-destructive">
             <svg className="h-3 w-3 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
@@ -160,7 +160,6 @@ export default function ResetPasswordPage() {
               type="button"
               onClick={() => setShowPassword(!showPassword)}
               className={ui.toggle}
-              tabIndex={ui.nd ? undefined : -1}
               aria-label={showPassword ? 'Hide password' : 'Show password'}
             >
               {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
@@ -190,7 +189,6 @@ export default function ResetPasswordPage() {
               type="button"
               onClick={() => setShowConfirmPassword(!showConfirmPassword)}
               className={ui.toggle}
-              tabIndex={ui.nd ? undefined : -1}
               aria-label={showConfirmPassword ? 'Hide password' : 'Show password'}
             >
               {showConfirmPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}

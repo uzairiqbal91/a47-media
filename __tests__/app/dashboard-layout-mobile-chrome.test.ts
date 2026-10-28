@@ -19,24 +19,33 @@ const source = readFileSync(
   resolve(process.cwd(), 'src/app/dashboard/layout.tsx'),
   'utf8'
 )
+// ENG-1716: the dashboard shell is the A47 frame (AppShell); the old DashboardNav shell is gone.
+const frame = readFileSync(
+  resolve(process.cwd(), 'src/components/dashboard/CreatorNewDirectionFrame.tsx'),
+  'utf8'
+)
+const appShell = readFileSync(
+  resolve(process.cwd(), 'src/components/shell/app-shell.tsx'),
+  'utf8'
+)
 
 describe('dashboard layout — mobile chrome wiring', () => {
   it('mounts every credit consumer inside the shared credit provider', () => {
     const providerOpenAt = source.indexOf('<CreditBalanceProvider')
-    const navAt = source.indexOf('<DashboardNav')
+    const frameAt = source.indexOf('<CreatorNewDirectionFrame')
     const providerCloseAt = source.indexOf('</CreditBalanceProvider>')
 
     expect(providerOpenAt).toBeGreaterThan(-1)
-    expect(navAt).toBeGreaterThan(providerOpenAt)
-    expect(providerCloseAt).toBeGreaterThan(navAt)
+    expect(frameAt).toBeGreaterThan(providerOpenAt)
+    expect(providerCloseAt).toBeGreaterThan(frameAt)
   })
 
   it('mounts the tab bar outside the flex row that holds <main>', () => {
-    const flexRowEnd = source.indexOf('</div>', source.indexOf('<main'))
-    const tabBarAt = source.indexOf('<MobileTabBar')
+    const shellCloseAt = frame.indexOf('</AppShell>')
+    const tabBarAt = frame.indexOf('<MobileTabBar')
 
-    expect(tabBarAt).toBeGreaterThan(-1)
-    expect(tabBarAt).toBeGreaterThan(flexRowEnd)
+    expect(shellCloseAt).toBeGreaterThan(-1)
+    expect(tabBarAt).toBeGreaterThan(shellCloseAt)
   })
 
   it('mounts the shared toaster rather than a hand-configured one', () => {
@@ -46,23 +55,9 @@ describe('dashboard layout — mobile chrome wiring', () => {
     expect(source).not.toMatch(/<Toaster/)
   })
 
-
   it('reserves the tab bar height in the scroll region', () => {
-    expect(source).toMatch(/<main[^>]*mobile-nav-clearance/)
-  })
-
-  it('matches the desktop content inset to the expanded sidebar width', () => {
-    // #1115 interleaved `--dashboard-sidebar-width` tokens (read by the fixed creator
-    // bar) between the two paddings, so each pair is asserted on the same element.
-    const column = source.match(/className="([^"]*lg:pl-48[^"]*)"/)?.[1] ?? ''
-    for (const token of [
-      'lg:pl-48',
-      'lg:[--dashboard-sidebar-width:12rem]',
-      'lg:peer-data-[collapsed=true]:pl-20',
-      'lg:peer-data-[collapsed=true]:[--dashboard-sidebar-width:5rem]',
-    ]) {
-      expect(column.split(/\s+/)).toContain(token)
-    }
+    expect(appShell).toMatch(/mobileNavClearance && 'mobile-nav-clearance'/)
+    expect(appShell).toMatch(/mobileNavClearance = true/)
   })
 })
 

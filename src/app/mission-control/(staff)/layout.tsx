@@ -60,8 +60,8 @@ export default async function MissionControlLayout({
   return (
     // ENG-1486: the A47 look on the staff shell. `theme-creator theme-a47` resolves every semantic
     // token to the New Direction values (the same subtree form the client view uses), and
-    // `fraunces.variable` defines --font-fraunces here because the root layout only loads it behind
-    // CREATOR_NEW_DIRECTION_ENABLED. Layout is unchanged.
+    // `fraunces.variable` defines --font-fraunces here too (the root layout sets it on <html> as well
+    // since ENG-1716). Layout is unchanged.
     <div className={cn('theme-creator theme-a47 h-dvh w-full overflow-hidden bg-background text-foreground', fraunces.variable)}>
       {/* The creator app shell (one sidebar, PR #1890) with Mission Control's rows under the nav:
           `MissionControlFrame`. The header and the usage banner sit in the shell's banner slot. */}

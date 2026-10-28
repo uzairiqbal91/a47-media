@@ -114,7 +114,7 @@ export function CreatorOnboarding({ soundSceneEnabled = false, newDirection = fa
       </button>
     )
     return (
-      <main className="theme-creator theme-a47 flex min-h-screen flex-col bg-background">
+      <main className="theme-creator flex min-h-screen flex-col bg-background">
         <header className="flex items-center justify-between px-6 py-6 lg:px-12">
           <Image src="/brand/a47-media-horizontal-two-tone.svg" alt="A47 Media" width={132} height={28} priority />
           {skipButton}

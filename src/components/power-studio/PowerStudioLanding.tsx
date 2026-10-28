@@ -106,8 +106,7 @@ const RESIGN_BATCH = 40
 
 export function PowerStudioLanding({
   initialProjects,
-  newDirection = false,
-}: { initialProjects?: ProjectListItem[]; newDirection?: boolean } = {}) {
+}: { initialProjects?: ProjectListItem[] } = {}) {
   const router = useRouter()
   const [projects, setProjects] = useState<ProjectListItem[] | null>(initialProjects ?? null)
   const [error, setError] = useState<string | null>(null)
@@ -308,8 +307,8 @@ export function PowerStudioLanding({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {/* With New Direction on, the sidebar lists Video / Image / Audio / Power, so desktop drops this row. */}
-      <div className={cn('flex items-center gap-2 border-b border-border bg-background px-4 py-3', newDirection && 'lg:hidden')}>
+      {/* The sidebar lists Video / Image / Audio / Power, so desktop drops this row. */}
+      <div className="flex items-center gap-2 border-b border-border bg-background px-4 py-3 lg:hidden">
         <nav aria-label="Creation mode" className="min-w-0 overflow-x-auto">
           <ul className="flex min-w-max items-center gap-2">
             {MODES.map(mode => {

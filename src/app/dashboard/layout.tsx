@@ -4,17 +4,11 @@ import { headers } from 'next/headers'
 import { after } from 'next/server'
 import { AppToaster } from '@/components/shell/AppToaster'
 import { AnalyticsIdentity } from '@/components/analytics/AnalyticsIdentity'
-import { DashboardNav } from '@/components/dashboard/DashboardNav'
-import { MobileTabBar } from '@/components/dashboard/MobileTabBar'
-import { DashboardHeader } from '@/components/dashboard/DashboardHeader'
-import { DashboardRouteGuard } from '@/components/dashboard/DashboardRouteGuard'
 import { CreditBalanceProvider } from '@/components/credits/CreditBalanceProvider'
 import { CreditBalanceErrorBoundary } from '@/components/credits/CreditBalanceErrorBoundary'
-import { UsageBanner } from '@/components/usage/UsageBanner'
 import { getCreditsWithAutoInit } from '@/lib/workspace/init-credits'
 import { formatPublisherDisplayName } from '@/lib/clients/publisher-display-name'
 import { getMcCapabilities } from '@/lib/workspace/mc-capabilities'
-import { isCreatorNewDirectionEnabled } from '@/lib/dashboard/creator-new-direction'
 import { CreatorNewDirectionFrame } from '@/components/dashboard/CreatorNewDirectionFrame'
 import { recordSignupEvent, signupEventRow } from '@/lib/auth/signup-event'
 
@@ -99,44 +93,6 @@ export default async function DashboardLayout({
   const avatarUrl = publisherResult.data.avatar_url && publisherResult.data.updated_at
     ? `${publisherResult.data.avatar_url}${publisherResult.data.avatar_url.includes('?') ? '&' : '?'}v=${new Date(publisherResult.data.updated_at).getTime()}`
     : publisherResult.data.avatar_url
-
-  const shell = (
-    <div className="theme-creator flex h-screen w-full overflow-hidden bg-background">
-      <CreditBalanceErrorBoundary>
-        <CreditBalanceProvider userId={user.id} initialUsage={creditUsage}>
-          <DashboardNav user={user} avatarUrl={avatarUrl} publisherName={publisherName} isStaff={isStaff} isExternal={isExternal} />
-
-          <div className="flex h-screen flex-1 flex-col overflow-hidden transition-[padding] duration-200 lg:pl-48 lg:[--dashboard-sidebar-width:12rem] lg:peer-data-[collapsed=true]:pl-20 lg:peer-data-[collapsed=true]:[--dashboard-sidebar-width:5rem]">
-            <DashboardHeader user={user} avatarUrl={avatarUrl} publisherName={publisherName} isStaff={isStaff} />
-            {/* ENG-1142 (b): the 75% / 100% weekly usage banner. */}
-            <UsageBanner />
-
-            {/* `mobile-nav-clearance` reserves the bottom tab bar + the home indicator
-                below `lg` (globals.css). Necessary but not sufficient: a child that
-                pins its own viewport-height box has to clear the bar itself — padding
-                here cannot move that box's bottom edge. */}
-            <main className="flex-1 overflow-y-auto px-3 py-4 mobile-nav-clearance sm:px-4 lg:px-6 lg:py-5">
-              {children}
-            </main>
-          </div>
-
-          {modal}
-        </CreditBalanceProvider>
-      </CreditBalanceErrorBoundary>
-
-      {/* Everything below is `fixed` and therefore OUTSIDE the `flex h-screen` row
-          above — a static or sticky sibling of `<main>` becomes a horizontal flex
-          item and eats a whole column (mobile-sidebar-blank-column-flex-layout). */}
-      <MobileTabBar isStaff={isStaff} isExternal={isExternal} />
-
-      <AnalyticsIdentity userId={user.id} isStaff={isStaff} />
-      <DashboardRouteGuard isUnlocked={isUnlocked} />
-
-      <AppToaster />
-    </div>
-  )
-
-  if (!isCreatorNewDirectionEnabled()) return shell
 
   return (
     <>

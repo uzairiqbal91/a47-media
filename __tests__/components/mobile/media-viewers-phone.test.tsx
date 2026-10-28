@@ -56,7 +56,7 @@ describe('R11 — every remaining viewer closes through a control with an access
         onPrefill={vi.fn()}
       />
     )
-    expect(screen.getByRole('button', { name: 'Close video viewer' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Close video preview' })).toBeInTheDocument()
   })
 
   it('the image viewer', () => {
@@ -73,7 +73,7 @@ describe('R11 — every remaining viewer closes through a control with an access
         onEditReady={vi.fn().mockResolvedValue(undefined)}
       />
     )
-    expect(screen.getByRole('button', { name: 'Close image viewer' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Close image preview' })).toBeInTheDocument()
   })
 
   it('hides split into layers on the image preview and keeps edit image', () => {

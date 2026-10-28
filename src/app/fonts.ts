@@ -23,7 +23,7 @@ export const inter = Inter({
   variable: '--font-inter',
 })
 
-/** Headings for Creator New Direction (`theme-a47`). Loaded on `<html>` only when that flag is on. */
+/** Headings for the A47 look (`theme-a47`). Loaded on `<html>` (root layout). */
 export const fraunces = Fraunces({
   subsets: ['latin'],
   axes: ['opsz'],
