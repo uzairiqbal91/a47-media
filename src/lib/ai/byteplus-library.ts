@@ -337,20 +337,26 @@ export async function registerOwnedVirtualPortrait(
   if (!stamped) {
     // Another request reused the row while BytePlus was checking the file. The asset is shared
     // now: save it without a stamp of ours, so a later discard by this request leaves it alone.
+    // ENG-1689: a move to the other account may have rewritten the row meanwhile. Then it is not
+    // ours to fill, and the video's own release deletes this asset on whichever account has it.
     const { error: sharedError } = await client
       .from('byteplus_library_assets' as never)
       .update({ byteplus_asset_id: assetId, status } as never)
       .eq('id', insertedRow.id)
       .eq('publisher_id', publisherId)
+      .eq('group_id', personRow.groupId)
+      .is('byteplus_asset_id', null)
     if (sharedError) throw new Error(sharedError.message)
     return { id: insertedRow.id, status, reused: false, rejected: status === 'failed', assetId }
   }
   return { id: insertedRow.id, status, reused: false, rejected: status === 'failed', assetId, updatedAt }
 }
 
+export const PARKED_PREFIX = 'parked:'
+
 /** Library path for an old asset kept for an open video. Never an upload path, so never reused. */
 function parkedPortraitPath(assetId: string, sourcePath: string): string {
-  return `parked:${assetId}:${sourcePath}`
+  return `${PARKED_PREFIX}${assetId}:${sourcePath}`
 }
 
 /** A portrait some other open video already points at must stay. */
@@ -539,7 +545,10 @@ export function portraitAssetIds(options: unknown): string[] {
 }
 
 function ownedPreviewPath(publisherId: string, value: unknown): string | null {
-  return typeof value === 'string' && value.startsWith(`${publisherId}/`) ? value : null
+  if (typeof value !== 'string') return null
+  // ENG-1689: a parked row keeps the photo path after `parked:<asset id>:`.
+  const path = value.replace(/^parked:[^:]*:/, '')
+  return path.startsWith(`${publisherId}/`) ? path : null
 }
 
 /**
@@ -674,10 +683,18 @@ export function carriedPortraitRelease(options: unknown, accountIndex: number | 
   if (record.virtualPortraitRelease !== 'pending') return {}
   const ids = releasePortraitIds(record)
   if (ids.length === 0) return {}
+  // ENG-1689: the retry bookkeeping goes along too, so the 48-hour give-up and the 30-minute
+  // wait keep counting from the original job's tries.
+  const timers = Object.fromEntries(
+    ['virtualPortraitReleaseTries', 'virtualPortraitReleaseFirstTriedAt', 'virtualPortraitReleaseTriedAt']
+      .filter(key => record[key] !== undefined)
+      .map(key => [key, record[key]]),
+  )
   return {
     virtualPortraitRelease: 'pending',
     virtualPortraitAssets: ids,
     virtualPortraitAccount: carriedAccount(record, accountIndex ?? 0),
+    ...timers,
   }
 }
 

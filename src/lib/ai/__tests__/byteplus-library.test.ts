@@ -14,6 +14,7 @@ import {
   releaseVirtualPortraits,
   settlePendingLibraryOptions,
   sweepOrphanPortraits,
+  withPortraitReferencePreviews,
   type LibraryAssetRow,
 } from '@/lib/ai/byteplus-library'
 
@@ -298,7 +299,7 @@ describe('releaseVirtualPortraits', () => {
         const take = () => queue.shift() ?? { data: null, error: null }
         const builder: Record<string, unknown> = {}
         const passthrough = () => builder
-        for (const name of ['select', 'eq', 'in', 'insert', 'update', 'delete']) builder[name] = passthrough
+        for (const name of ['select', 'eq', 'is', 'in', 'insert', 'update', 'delete']) builder[name] = passthrough
         builder.maybeSingle = async () => take()
         builder.single = async () => take()
         builder.then = (onFulfilled: (value: unknown) => unknown, onRejected?: (reason: unknown) => unknown) =>
@@ -487,6 +488,10 @@ describe('registerOwnedVirtualPortrait reuse and regroup (ENG-1688)', () => {
           if (write) write.eqs[column] = value
           return builder
         }
+        builder.is = (column: string, value: unknown) => {
+          if (write) write.eqs[`is:${column}`] = value
+          return builder
+        }
         for (const name of ['insert', 'update']) {
           builder[name] = (payload: unknown) => {
             writes.push(`${table}.${name}`)
@@ -592,6 +597,8 @@ describe('registerOwnedVirtualPortrait reuse and regroup (ENG-1688)', () => {
     expect(writes[1].eqs).toMatchObject({ id: 'row-1', updated_at: insertStamp })
     // The asset is still saved on the row, without touching the reuser's stamp.
     expect(writes[2].payload).toEqual({ byteplus_asset_id: 'Asset-new', status: 'active' })
+    // ENG-1689: only while the row is still in this group and holds no asset yet.
+    expect(writes[2].eqs).toMatchObject({ id: 'row-1', group_id: 'group-1', 'is:byteplus_asset_id': null })
     expect(saved.updatedAt).toBeUndefined()
     expect(saved).toMatchObject({ id: 'row-1', reused: false, assetId: 'Asset-new' })
   })
@@ -717,6 +724,25 @@ describe('virtual portrait release bookkeeping (ENG-1688)', () => {
     expect((updates[0] as { options: Record<string, unknown> }).options).toMatchObject({ virtualPortraitRelease: 'done' })
   })
 
+  it('carries the retry bookkeeping so the fallback keeps the 48-hour and 30-minute clocks (ENG-1689)', () => {
+    const firstTry = '2026-10-27T00:00:00.000Z'
+    const lastTry = '2026-10-27T06:00:00.000Z'
+    expect(carriedPortraitRelease({
+      virtualPortraitRelease: 'pending',
+      virtualPortraitReleaseTries: 4,
+      virtualPortraitReleaseFirstTriedAt: firstTry,
+      virtualPortraitReleaseTriedAt: lastTry,
+      references: [{ url: 'asset://Asset-1' }],
+    }, 0)).toEqual({
+      virtualPortraitRelease: 'pending',
+      virtualPortraitAssets: ['Asset-1'],
+      virtualPortraitAccount: 0,
+      virtualPortraitReleaseTries: 4,
+      virtualPortraitReleaseFirstTriedAt: firstTry,
+      virtualPortraitReleaseTriedAt: lastTry,
+    })
+  })
+
   it('carries nothing when no release is waiting', () => {
     expect(carriedPortraitRelease({ references: [{ url: 'asset://Asset-1' }] }, 1)).toEqual({})
     expect(carriedPortraitRelease({ virtualPortraitRelease: 'done', references: [{ url: 'asset://Asset-1' }] }, 1)).toEqual({})
@@ -804,6 +830,24 @@ describe('releaseVirtualPortraits finds the portrait wherever it lives (ENG-1690
     expect(writes[0].payload).toMatchObject({ options: { virtualPortraitRelease: 'done' } })
   })
 
+  it('deletes a parked row and its asset, then finishes (ENG-1689)', async () => {
+    const { client, writes } = release({
+      byteplus_library_people: [{ data: { group_id: 'group-0' }, error: null }],
+      // The row was parked by a later upload: its source_path is parked:Asset-1:<path>.
+      byteplus_library_assets: [{ data: { id: 'row-parked', group_id: 'group-0' }, error: null }],
+      ai_video_generations: [{ data: [], error: null }],
+    })
+    await releaseVirtualPortraits(client as never, USER, 'job-1', options, 0)
+    expect(vi.mocked(deleteArkAsset).mock.calls).toEqual([['Asset-1', pair0]])
+    expect(writes.map(write => `${write.table}.${write.verb}`)).toEqual([
+      'byteplus_library_assets.delete',
+      'ai_video_generations.update',
+    ])
+    // The row is looked up by asset id, so its parked path does not hide it.
+    expect(writes[0].filters).toMatchObject({ id: 'row-parked', publisher_id: USER })
+    expect(writes[1].payload).toMatchObject({ options: { virtualPortraitRelease: 'done' } })
+  })
+
   it('keeps the release waiting when one account gives an error other than NotFound', async () => {
     const { client, writes } = release({
       byteplus_library_people: [{ data: { group_id: 'group-0' }, error: null }],
@@ -877,5 +921,37 @@ describe('sweepOrphanPortraits (ENG-1692)', () => {
     }
     await expect(sweepOrphanPortraits(client as never, 5, NOW)).resolves.toBe(0)
     expect(seen).toEqual([{ column: 'updated_at', value: new Date(NOW - ORPHAN_PORTRAIT_AGE_MS).toISOString() }])
+  })
+})
+
+describe('withPortraitReferencePreviews (ENG-1689)', () => {
+  it("signs the original photo when the portrait's library row is parked", async () => {
+    const signed: string[][] = []
+    const service = {
+      from: () => {
+        const builder: Record<string, unknown> = {}
+        builder.select = () => builder
+        builder.in = () => builder
+        builder.then = (onFulfilled: (value: unknown) => unknown) => Promise.resolve({
+          data: [{ publisher_id: USER, byteplus_asset_id: 'Asset-1', source_path: `parked:Asset-1:${USER}/uploads/face.png` }],
+          error: null,
+        }).then(onFulfilled)
+        return builder
+      },
+      storage: {
+        from: () => ({
+          createSignedUrls: async (paths: string[]) => {
+            signed.push(paths)
+            return { data: paths.map(path => ({ path, signedUrl: `https://signed/${path}`, error: null })), error: null }
+          },
+        }),
+      },
+    }
+    const [row] = await withPortraitReferencePreviews(service as never, [
+      { publisher_id: USER, options: { references: [{ url: 'asset://Asset-1' }] } },
+    ])
+    expect(signed).toEqual([[`${USER}/uploads/face.png`]])
+    expect((row.options as { references: Array<{ previewUrl?: string }> }).references[0].previewUrl)
+      .toBe(`https://signed/${USER}/uploads/face.png`)
   })
 })

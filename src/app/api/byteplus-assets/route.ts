@@ -4,7 +4,7 @@ import type { Database } from '@/types/database'
 import { requireStudioStaff } from '@/lib/studio/auth'
 import { ownAiVideoStoragePath } from '@/lib/ai/upload-url-guard'
 import { BytePlusArkError, getArkAssetStatus } from '@/lib/ai/byteplus-openapi'
-import { registerOwnedVirtualPortrait, virtualPortraitToken } from '@/lib/ai/byteplus-library'
+import { PARKED_PREFIX, registerOwnedVirtualPortrait, virtualPortraitToken } from '@/lib/ai/byteplus-library'
 import { studioPublicObjectUrl, studioSignedResponseUrl, VIDEO_SIGNED_TTL_SECONDS } from '@/lib/storage/studio-signed-playback'
 
 export const maxDuration = 30
@@ -43,9 +43,10 @@ async function listedAssets(service: SupabaseClient<Database>, publisherId: stri
         status = asset.status
       }
       if (status !== asset.status) {
+        // ENG-1689: status only. updated_at is the stamp a discard and the orphan sweep match on.
         await service
           .from('byteplus_library_assets' as never)
-          .update({ status, updated_at: new Date().toISOString() } as never)
+          .update({ status } as never)
           .eq('id', asset.id)
           .eq('publisher_id', publisherId)
       }
@@ -82,6 +83,8 @@ export async function GET() {
       .select('id, person_id, source_path, asset_type, status, created_at, byteplus_asset_id')
       .eq('publisher_id', actor.user.id)
       .in('person_id', personIds)
+      // ENG-1689: a parked row only waits for its video's release. It is not a library photo.
+      .not('source_path', 'like', `${PARKED_PREFIX}%`)
       .order('created_at', { ascending: false })
   if (peopleResult.error || assetsResult.error) {
     console.error('[byteplus-assets] list failed:', peopleResult.error?.message, assetsResult.error?.message)
