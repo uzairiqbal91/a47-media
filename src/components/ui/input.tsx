@@ -21,8 +21,8 @@ import { cn } from "@/lib/utils"
  * used them renders the same classes (`__tests__/input.test.ts` checks this).
  *
  * Error state (Figma State=Error): set `aria-invalid` and the border turns status/destructive. Tie the
- * message to the field with `aria-describedby`. TBC against Figma: focus is drawn as a text/primary
- * border with no ring; the code keeps the rust ring until Fish signs the change.
+ * message to the field with `aria-describedby`. Focus matches Figma: a 1px `border-primary` plus a
+ * 1px `ring` (Figma accent/brand border + focus/ring spread), checked 27 Oct (ENG-1715).
  */
 const inputBaseClass =
   "flex h-9 min-h-[44px] w-full rounded-sm border border-input bg-transparent px-3 py-1 text-base transition-colors file:border-0 file:bg-transparent file:text-sm file:font-medium file:text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:border-primary focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 md:text-sm"
