@@ -22,6 +22,8 @@ import { syncGenerationFeedRow } from '@/lib/agent/media-bridge'
 import { assertUrlSafeToFetch } from '@/lib/net/safe-fetch'
 import { downloadAndUploadVideo } from '@/lib/storage/upload-video'
 import { recordVideoGenerationCost } from '@/lib/costs/video-cost'
+import { adoptProviderCallback } from '@/lib/ai/settle-indeterminate-submits'
+import { submitIndeterminateMarker } from '@/lib/ai/submit-indeterminate'
 
 const ROW_COLUMNS = 'id, publisher_id, credit_cost, external_task_id, client_workspace_id, status, provider'
 
@@ -33,6 +35,8 @@ const PROCESSING_WAIT_MS = 30_000
 /** A live copy may take the full download budget. Don't start a second one over it. */
 const COPY_WAIT_MS = 3 * 60_000
 const POLL_BATCH = 10
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 const KNOWN_STATUSES = new Set(['queued', 'in_progress', 'completed', 'failed', 'nsfw', 'canceled'])
 const FAILURE_STATUSES = new Set(['failed', 'nsfw', 'canceled'])
@@ -182,14 +186,27 @@ async function claimDownloading(client: SupabaseClient, row: CustomerVideoRow): 
   return !!data
 }
 
-async function loadRow(client: SupabaseClient, jobId: string): Promise<{ row: CustomerVideoRow | null; error: boolean }> {
+async function loadRow(client: SupabaseClient, jobId: string): Promise<{ row: (CustomerVideoRow & { options?: unknown }) | null; error: boolean }> {
   const { data, error } = await client
     .from('ai_video_generations')
-    .select(ROW_COLUMNS)
+    .select(`${ROW_COLUMNS}, options`)
     .eq('id', jobId)
     .maybeSingle()
   if (error) return { row: null, error: true }
-  return { row: data as CustomerVideoRow | null, error: false }
+  return { row: data as (CustomerVideoRow & { options?: unknown }) | null, error: false }
+}
+
+/**
+ * The request a callback names: the documented envelope's `request_id`, or a job-set's own `id`
+ * (the shape Studio's receiver also reads, ENG-836). Null for anything else.
+ */
+async function callbackRequestId(req: NextRequest): Promise<string | null> {
+  const body: unknown = await req.json().catch(() => undefined)
+  if (!body || typeof body !== 'object') return null
+  const o = body as { request_id?: unknown; id?: unknown; jobs?: unknown }
+  if (typeof o.request_id === 'string' && UUID.test(o.request_id)) return o.request_id
+  if (typeof o.id === 'string' && UUID.test(o.id) && Array.isArray(o.jobs)) return o.id
+  return null
 }
 
 export async function handleHiggsfieldCustomerCallback(req: NextRequest): Promise<NextResponse> {
@@ -209,14 +226,24 @@ export async function handleHiggsfieldCustomerCallback(req: NextRequest): Promis
   if (!row || row.provider !== 'higgsfield') return ignored()
   if (row.status === 'downloading') return NextResponse.json({ received: true })
   if (row.status !== 'processing') return ignored()
-  if (!row.external_task_id) return callAgain('Request id not saved yet')
+  // ENG-1386: a submit that got no answer never saved its request id. Only Higgsfield holds this
+  // signed address, so the callback's request is ours once Higgsfield's status endpoint knows it.
+  const unanswered = !row.external_task_id && submitIndeterminateMarker(row.options)?.provider === 'higgsfield'
+  const requestId = row.external_task_id ?? (unanswered ? await callbackRequestId(req) : null)
+  if (!requestId) return callAgain('Request id not saved yet')
 
   let status: HiggsfieldStatusResult
   try {
-    status = await getGenerationStatus(row.external_task_id, WEBHOOK_STATUS_TIMEOUT_MS)
+    status = await getGenerationStatus(requestId, WEBHOOK_STATUS_TIMEOUT_MS)
   } catch (error) {
     console.error('[higgsfield-customer] status lookup failed', { jobId, error: error instanceof Error ? error.message : error })
     return callAgain('Status lookup failed')
+  }
+  if (!row.external_task_id) {
+    if (!KNOWN_STATUSES.has(status.status)) return callAgain('Status lookup failed')
+    if (!(await adoptProviderCallback(service, row.id, 'higgsfield', requestId))) return callAgain('Could not adopt the job')
+    console.log('[higgsfield-customer] adopted request for a submit that got no answer', { jobId, requestId })
+    row.external_task_id = requestId
   }
 
   const kind = classify(status)

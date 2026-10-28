@@ -47,6 +47,7 @@ interface Row {
   updated_at: string
   video_url?: string
   error_message?: string
+  options?: unknown
 }
 
 function db(rows: Row[], readError: { message: string } | null = null) {
@@ -259,6 +260,59 @@ describe('customer Higgsfield callback', () => {
     expect(store.rows[0].status).toBe('processing')
     expect(mocks.refundVideoCredits).not.toHaveBeenCalled()
     expect(mocks.drainPendingJobs).not.toHaveBeenCalled()
+  })
+})
+
+describe('customer Higgsfield callback for a submit that got no answer (ENG-1386)', () => {
+  const REQUEST = '22222222-2222-4222-8222-222222222222'
+  const marker = (provider: string) => ({ submitIndeterminate: { provider, at: new Date().toISOString(), accountIndex: null, reason: 'timeout' } })
+  const postBody = (body: Record<string, unknown>) => new NextRequest(
+    `https://app.example/api/webhook/higgsfield?job=${JOB}&token=${tokenFor(JOB)}&kind=video`,
+    { method: 'POST', body: JSON.stringify(body) },
+  )
+
+  it('adopts the request the callback names once Higgsfield knows it, then finishes the clip', async () => {
+    const store = db([row({ external_task_id: null, options: { duration: 5, ...marker('higgsfield') } })])
+    mocks.createServiceClient.mockResolvedValue(store.client)
+    mocks.getGenerationStatus.mockResolvedValue({ status: 'completed', outputUrls: ['https://cdn.higgsfield.test/out.mp4'], error: null })
+    const res = await handleHiggsfieldCustomerCallback(postBody({ request_id: REQUEST, status: 'completed' }))
+    await settled()
+    expect(res.status).toBe(200)
+    expect(mocks.getGenerationStatus).toHaveBeenCalledWith(REQUEST, expect.any(Number))
+    expect(store.updates[0]).toMatchObject({ id: JOB, external_task_id: REQUEST, options: { duration: 5 } })
+    expect(store.updates[0].options).not.toHaveProperty('submitIndeterminate')
+    expect(store.rows[0].status).toBe('completed')
+    expect(mocks.refundVideoCredits).not.toHaveBeenCalled()
+  })
+
+  it('reads a job-set callback by its own id', async () => {
+    const store = db([row({ external_task_id: null, options: marker('higgsfield') })])
+    mocks.createServiceClient.mockResolvedValue(store.client)
+    mocks.getGenerationStatus.mockResolvedValue({ status: 'in_progress', outputUrls: [], error: null })
+    const res = await handleHiggsfieldCustomerCallback(postBody({ id: REQUEST, type: 'video', jobs: [] }))
+    expect(res.status).toBe(200)
+    expect(store.rows[0].external_task_id).toBe(REQUEST)
+  })
+
+  it('adopts nothing when Higgsfield does not know the request, and refunds nothing', async () => {
+    const store = db([row({ external_task_id: null, options: marker('higgsfield') })])
+    mocks.createServiceClient.mockResolvedValue(store.client)
+    mocks.getGenerationStatus.mockRejectedValue(new Error('not found'))
+    const res = await handleHiggsfieldCustomerCallback(postBody({ request_id: REQUEST, status: 'completed' }))
+    expect(res.status).toBe(503)
+    expect(store.updates).toEqual([])
+    expect(mocks.refundVideoCredits).not.toHaveBeenCalled()
+  })
+
+  it('still waits for the id on a row that is not flagged, or flagged for another provider', async () => {
+    for (const options of [{}, marker('fal')]) {
+      const store = db([row({ external_task_id: null, options })])
+      mocks.createServiceClient.mockResolvedValue(store.client)
+      const res = await handleHiggsfieldCustomerCallback(postBody({ request_id: REQUEST, status: 'completed' }))
+      expect(res.status).toBe(503)
+      expect(store.updates).toEqual([])
+    }
+    expect(mocks.getGenerationStatus).not.toHaveBeenCalled()
   })
 })
 

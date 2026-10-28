@@ -1,4 +1,4 @@
-import { createHash, createPublicKey, verify } from 'crypto'
+import { createHash, createHmac, createPublicKey, timingSafeEqual, verify } from 'crypto'
 import type { JsonWebKey as CryptoJsonWebKey } from 'crypto'
 import sharp from 'sharp'
 import { foldNegativeIntoPrompt } from '@/lib/ai/seedance-prompt-kit'
@@ -476,6 +476,33 @@ export async function verifyFalWebhook(rawBody: string, headers: Headers): Promi
       return false
     }
   })
+}
+
+function falRowToken(rowId: string): string | null {
+  const key = (process.env.FAL_KEY ?? '').trim()
+  return key ? createHmac('sha256', key).update(`fal-webhook-row:${rowId}`).digest('hex') : null
+}
+
+/**
+ * ENG-1386 — the webhook address for one row, so a callback can claim a row whose submit got no
+ * answer. FAL's signature covers the body, not the address, so the row id carries its own HMAC:
+ * without it any FAL account could aim a signed callback at our row.
+ */
+export function falCallbackUrlForRow(webhookUrl: string | undefined, rowId: string): string | undefined {
+  const token = falRowToken(rowId)
+  if (!webhookUrl || !token) return webhookUrl
+  const url = new URL(webhookUrl)
+  url.searchParams.set('row', rowId)
+  url.searchParams.set('token', token)
+  return url.toString()
+}
+
+export function falRowTokenValid(rowId: string, token: string): boolean {
+  const expected = falRowToken(rowId)
+  if (!expected) return false
+  const left = Buffer.from(token)
+  const right = Buffer.from(expected)
+  return left.length === right.length && timingSafeEqual(left, right)
 }
 
 export function parseFalWebhook(payload: FalWebhookPayload): { taskId: string; state: KlingTaskState } | null {

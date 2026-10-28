@@ -21,7 +21,7 @@ import { contentBlockedMessage, isModelReadyForSubmission, isSeedance2, isValidM
 import { submitWanJob, storeWanTaskUnlessCancelled, buildWanInput, buildWanOptions } from '@/lib/ai/dashscope-video-provider'
 import type { WanModel } from '@/lib/ai/dashscope-video-provider'
 import { submitKlingJob, classifyKlingFailure, klingSubmitOptionsFromStored, type KlingModelId } from '@/lib/ai/kling-video-provider'
-import { FalKlingApiError, falKlingEndpointFromStored, getKlingTransport, submitFalKlingJob, type FalKlingEndpointId } from '@/lib/ai/fal-kling-video-provider'
+import { FalKlingApiError, falCallbackUrlForRow, falKlingEndpointFromStored, getKlingTransport, submitFalKlingJob, type FalKlingEndpointId } from '@/lib/ai/fal-kling-video-provider'
 import { minimaxH3OptionsFromStored, resolveMinimaxH3Endpoint, submitFalMinimaxH3Job } from '@/lib/ai/fal-minimax-h3-video'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { callbackUrlForRow, isIndeterminateSubmitError, isSubmitIndeterminate, markSubmitIndeterminate } from '@/lib/ai/submit-indeterminate'
@@ -958,7 +958,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
         const klingOptions = klingSubmitOptionsFromStored(opts, { externalTaskId: row.id })
         const siteUrl = process.env.NEXT_PUBLIC_SITE_URL
           || (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '')
-        const falWebhookUrl = siteUrl ? `${siteUrl}/api/webhook/fal-kling-video` : undefined
+        const falWebhookUrl = falCallbackUrlForRow(siteUrl ? `${siteUrl}/api/webhook/fal-kling-video` : undefined, row.id)
         const taskId = isMinimaxRow
           ? await submitFalMinimaxH3Job({
               endpointId: resolveMinimaxH3Endpoint(row.model, minimaxH3OptionsFromStored(opts).references),

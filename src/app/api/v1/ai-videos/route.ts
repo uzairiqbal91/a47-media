@@ -19,7 +19,7 @@ import { callbackUrlForRow, isIndeterminateSubmitError, isSubmitIndeterminate, m
 import { accountForSeedanceJob, getAccountCount, getAccountCounts, getKeyForAccount, pickFillFirstAccount, portraitAccountCandidates } from '@/lib/ai/byteplus-accounts'
 import { getFalH3MaxConcurrent, getProviderConcurrencyCap, isFalH3Model } from '@/lib/ai/provider-concurrency'
 import { submitKlingJob, classifyKlingFailure, klingSubmitOptionsFromStored, type KlingModelId } from '@/lib/ai/kling-video-provider'
-import { FalKlingApiError, attachKlingExecutionMetadata, inspectFalMotionVideoDuration, submitFalKlingJob, useFalForNewKlingJobs, validateFalKlingImageAspectRatios } from '@/lib/ai/fal-kling-video-provider'
+import { FalKlingApiError, attachKlingExecutionMetadata, falCallbackUrlForRow, inspectFalMotionVideoDuration, submitFalKlingJob, useFalForNewKlingJobs, validateFalKlingImageAspectRatios } from '@/lib/ai/fal-kling-video-provider'
 import { attachMinimaxH3ExecutionMetadata, minimaxH3OptionsFromStored, resolveMinimaxH3Endpoint, submitFalMinimaxH3Job } from '@/lib/ai/fal-minimax-h3-video'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 import { reportBrokenVideoAccount, reportProviderQuotaExhausted } from '@/lib/ops/report-provider-quota'
@@ -1518,7 +1518,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
                 prompt: prompt.trim(),
                 options: klingOptions,
                 negativePrompt: negativePromptStr,
-                webhookUrl: falCallbackUrl,
+                webhookUrl: falCallbackUrlForRow(falCallbackUrl, rowId),
               })
             : await submitKlingJob(modelConfig.modelId as KlingModelId, prompt.trim(), klingOptions, negativePromptStr)
           await serviceClient
@@ -1582,7 +1582,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
             prompt: prompt.trim(),
             options: h3Options,
             negativePrompt: negativePromptStr,
-            webhookUrl: falCallbackUrl,
+            webhookUrl: falCallbackUrlForRow(falCallbackUrl, rowId),
           })
           await serviceClient
             .from('ai_video_generations')

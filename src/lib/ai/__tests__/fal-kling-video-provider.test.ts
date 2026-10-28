@@ -5,7 +5,9 @@ import {
   buildFalKlingInput,
   cancelFalKlingJob,
   classifyFalFailure,
+  falCallbackUrlForRow,
   falKlingEndpointFromStored,
+  falRowTokenValid,
   parseIsoMediaDuration,
   parseFalWebhook,
   pollFalKlingJob,
@@ -284,6 +286,30 @@ describe('FAL queue lifecycle', () => {
     )))
     await expect(pollFalKlingJob('fal-ai/kling-video/v3/standard/text-to-video', 'request-1'))
       .resolves.toMatchObject({ status: 'failed', failureClass: 'retryable', errorMessage: 'Too many requests' })
+  })
+})
+
+describe('FAL webhook address per row (ENG-1386)', () => {
+  const ROW = '123e4567-e89b-12d3-a456-426614174000'
+  const BASE = 'https://app.example/api/webhook/fal-kling-video'
+
+  it('adds the row and a token only the FAL key can sign', () => {
+    process.env.FAL_KEY = 'key-a'
+    const url = new URL(falCallbackUrlForRow(BASE, ROW)!)
+    expect(url.origin + url.pathname).toBe(BASE)
+    expect(url.searchParams.get('row')).toBe(ROW)
+    const token = url.searchParams.get('token')!
+    expect(falRowTokenValid(ROW, token)).toBe(true)
+    expect(falRowTokenValid('00000000-0000-4000-8000-000000000000', token)).toBe(false)
+    expect(falRowTokenValid(ROW, 'short')).toBe(false)
+    process.env.FAL_KEY = 'key-b'
+    expect(falRowTokenValid(ROW, token)).toBe(false)
+  })
+
+  it('keeps the plain address when there is no address or no key to sign with', () => {
+    expect(falCallbackUrlForRow(undefined, ROW)).toBeUndefined()
+    expect(falCallbackUrlForRow(BASE, ROW)).toBe(BASE)
+    expect(falRowTokenValid(ROW, 'anything')).toBe(false)
   })
 })
 

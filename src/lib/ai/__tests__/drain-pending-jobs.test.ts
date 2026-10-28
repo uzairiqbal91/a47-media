@@ -109,6 +109,7 @@ import { getKeyForAccount, pickFillFirstAccount } from '@/lib/ai/byteplus-accoun
 import { KlingApiError, KLING_OVER_LIMIT_MESSAGE } from '@/lib/ai/kling-video-provider'
 import { HiggsfieldError } from '@/lib/studio/higgsfield-client'
 import { SubmitOutcomeUnknownError } from '@/lib/ai/submit-indeterminate'
+import { FalKlingApiError } from '@/lib/ai/fal-kling-video-provider'
 import { registerDetectedFacePortraits, retrySeedanceReferencesAsPortraits, uploadScannedPortraits } from '@/lib/ai/seedance-face-portrait'
 
 interface Scenario {
@@ -964,6 +965,26 @@ describe('drainPendingJobs — Kling failure handling', () => {
     expect(submitFalSeedanceFace).toHaveBeenCalledOnce()
     expect(updates.some(update => update.payload.provider === 'fal' && update.payload.external_task_id === 'fal-task-1')).toBe(true)
     expect(refundVideoCredits).not.toHaveBeenCalled()
+  })
+
+  it('holds a fal face job whose submit got no answer instead of refunding it (ENG-1386)', async () => {
+    submitHiggsfieldSeedanceFace.mockRejectedValueOnce(new HiggsfieldError('Model is disabled', 503, 'unavailable'))
+    submitFalSeedanceFace.mockRejectedValueOnce(new FalKlingApiError('FAL Seedance submit outcome indeterminate: timeout', 'indeterminate'))
+    const row = {
+      ...seedanceRow('fal-maybe'),
+      provider: 'higgsfield',
+      credit_cost: 13,
+      options: faceOptions,
+    }
+    const { client, updates } = makeClient({ pending: [row], runningSeedance: fullSeedance() })
+    const result = await drainPendingJobs(client)
+    expect(result.submitted).toBe(0)
+    expect(refundVideoCredits).not.toHaveBeenCalled()
+    expect(updates.some(update => update.payload.status === 'failed')).toBe(false)
+    expect(updates.some(update => {
+      const options = update.payload.options as { submitIndeterminate?: { provider?: string } } | undefined
+      return update.payload.status === 'processing' && options?.submitIndeterminate?.provider === 'fal'
+    })).toBe(true)
   })
 
   it('does not refund or resend when Higgsfield may already have accepted the job', async () => {

@@ -12,7 +12,7 @@ vi.mock('@/lib/credits/refund-video-credits', () => ({ refundVideoCredits: refun
 vi.mock('@/lib/ops/report-ops-alert', () => ({ reportOpsAlert: alertSpy }))
 vi.mock('@/lib/agent/media-bridge', () => ({ syncGenerationFeedRow: vi.fn(async () => undefined) }))
 
-import { adoptCallbackTask, settleIndeterminateSubmits, ALERT_AFTER_MS, NO_JOB_AFTER_MS } from '@/lib/ai/settle-indeterminate-submits'
+import { adoptCallbackTask, adoptProviderCallback, settleIndeterminateSubmits, ALERT_AFTER_MS, NO_JOB_AFTER_MS } from '@/lib/ai/settle-indeterminate-submits'
 import { AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
 
 const PUBLISHER = '11111111-2222-3333-4444-555555555555'
@@ -300,5 +300,57 @@ describe('adoptCallbackTask', () => {
     expect(await adoptCallbackTask(rowClient({ ...flaggedRow(), external_task_id: 'cgt-0' }).client, 'row-1', { id: 'cgt-1' })).toBe(false)
     expect(await adoptCallbackTask(rowClient({ ...flaggedRow(), status: 'cancelled' }).client, 'row-1', { id: 'cgt-1' })).toBe(false)
     expect(await adoptCallbackTask(rowClient(null).client, 'row-1', { id: 'cgt-1' })).toBe(false)
+  })
+
+  it('never claims a FAL or Higgsfield row from a BytePlus callback', async () => {
+    expect(await adoptCallbackTask(rowClient({ ...flagged('row-1', 2, 'fal'), status: 'processing', external_task_id: null }).client, 'row-1', { id: 'cgt-1' })).toBe(false)
+  })
+})
+
+describe('adoptProviderCallback (ENG-1386)', () => {
+  function rowClient(row: Record<string, unknown> | null) {
+    const updates: Array<Record<string, unknown>> = []
+    const client = {
+      from: () => ({
+        select: () => {
+          const read = { eq: () => read, maybeSingle: async () => ({ data: row, error: null }) }
+          return read
+        },
+        update: (patch: Record<string, unknown>) => {
+          updates.push(patch)
+          const chain: Record<string, unknown> = {}
+          chain.eq = () => chain
+          chain.is = () => chain
+          chain.select = () => chain
+          chain.maybeSingle = async () => ({ data: { id: 'row-1' }, error: null })
+          return chain
+        },
+      }),
+    }
+    return { client: client as never, updates }
+  }
+  const flaggedRow = (provider: string) => ({ ...flagged('row-1', 2, provider), status: 'processing', external_task_id: null })
+
+  it.each(['fal', 'higgsfield'] as const)('claims the request for a %s row flagged for that provider', async (provider) => {
+    const { client, updates } = rowClient(flaggedRow(provider))
+    expect(await adoptProviderCallback(client, 'row-1', provider, 'req-1')).toBe(true)
+    expect(updates[0]).toMatchObject({ external_task_id: 'req-1', options: { ratio: '16:9' } })
+    expect(updates[0].options).not.toHaveProperty('submitIndeterminate')
+    expect(updates[0]).not.toHaveProperty('account_index')
+  })
+
+  it('claims a row whose 30-minute alert already went out', async () => {
+    const row = flaggedRow('fal')
+    ;(row.options.submitIndeterminate as Record<string, unknown>).alertedAt = new Date(NOW).toISOString()
+    expect(await adoptProviderCallback(rowClient(row).client, 'row-1', 'fal', 'req-1')).toBe(true)
+  })
+
+  it('ignores another provider, an unflagged row, a row with a task, a settled row, or no row', async () => {
+    expect(await adoptProviderCallback(rowClient(flaggedRow('byteplus')).client, 'row-1', 'fal', 'req-1')).toBe(false)
+    expect(await adoptProviderCallback(rowClient({ ...flaggedRow('fal'), provider: 'higgsfield' }).client, 'row-1', 'fal', 'req-1')).toBe(false)
+    expect(await adoptProviderCallback(rowClient({ ...flaggedRow('fal'), options: {} }).client, 'row-1', 'fal', 'req-1')).toBe(false)
+    expect(await adoptProviderCallback(rowClient({ ...flaggedRow('fal'), external_task_id: 'req-0' }).client, 'row-1', 'fal', 'req-1')).toBe(false)
+    expect(await adoptProviderCallback(rowClient({ ...flaggedRow('fal'), status: 'failed' }).client, 'row-1', 'fal', 'req-1')).toBe(false)
+    expect(await adoptProviderCallback(rowClient(null).client, 'row-1', 'fal', 'req-1')).toBe(false)
   })
 })
