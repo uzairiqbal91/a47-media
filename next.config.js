@@ -164,7 +164,8 @@ const nextConfig = {
     // is read back.
     '/api/content-feed/**': OCR_RUNTIME_FILES,
     '/api/internal/agent-effects/**': OCR_RUNTIME_FILES,
-    '/.well-known/workflow/**': [FFMPEG_BINARY, ...OCR_RUNTIME_FILES],
+    // ENG-1760 — style rounds find the example's closest faces (font finder) inside a Workflow step.
+    '/.well-known/workflow/**': [FFMPEG_BINARY, ...OCR_RUNTIME_FILES, './public/fonts/catalog-static/**'],
   },
   /**
    * Drop the package binary from every route. Without this, the 78MB file is a candidate for every

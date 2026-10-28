@@ -124,10 +124,9 @@ describe('the A to E axis', () => {
     const closest = describeLook('A', 'bold red blocks', 'quiet navy')
     const own = describeLook('E', 'bold red blocks', 'quiet navy')
     expect(closest).toContain('bold red blocks')
-    expect(closest).toContain("brand's colours")
+    expect(closest).toContain('own colours')
     expect(own).toContain('quiet navy')
-    expect(own.toLowerCase()).toContain('layout')
-    expect(own.toLowerCase()).toContain('only')
+    expect(own.toLowerCase()).toContain('usual layout')
   })
 
   it('opens exactly five letters A–E, holds 53¢ per set, and settles vendor cost × 2.25', () => {
@@ -146,8 +145,8 @@ describe('the A to E axis', () => {
     }))
     expect(plans.map((plan) => plan.letter)).toEqual(['A', 'B', 'C', 'D', 'E'])
     expect(plans.map((plan) => plan.greyReference)).toEqual([false, false, true, true, true])
-    expect(plans[0]?.description).toContain("brand's colours")
-    expect(plans[4]?.description.toLowerCase()).toContain('layout')
+    expect(plans[0]?.description).toContain('own colours')
+    expect(plans[4]?.description.toLowerCase()).toContain('usual layout')
     for (const plan of plans) {
       expect(plan.lines.every((line) => APPROVED.includes(line))).toBe(true)
       expect(plan.lines.join(' ')).not.toContain('Download the A47 app now')
@@ -203,6 +202,38 @@ describe('previews do not write news', () => {
     // With no part read as the headline, the biggest block of text is the headline.
     const unnamed = layout[0]!.parts.map((part) => (part.role === 'headline' ? { ...part, role: 'body' } : part))
     expect(cover(unnamed).y).toBeGreaterThan(0.6)
+  })
+
+  it('spreads the five sets from the example to the brand: colours, type and layout (ENG-1760)', () => {
+    const exampleLayout = [{ position: 1, slideClass: 'cover' as const, parts: [{ role: 'headline', box: { x: 0.08, y: 0.7, width: 0.8, height: 0.2 } }] }]
+    const brandLayout = [{ position: 1, slideClass: 'cover' as const, parts: [{ role: 'headline', box: { x: 0.08, y: 0.12, width: 0.7, height: 0.16 } }] }]
+    const plans = STYLE_LETTERS.map((letter) => buildVariationPlan({
+      letter,
+      approvedLines: APPROVED,
+      referenceMood: 'soft grey gradient',
+      brand,
+      layout: exampleLayout,
+      brandLayout,
+      exampleFonts: { headingCatalogId: '7e3c1a2b-1111-4aaa-8bbb-000000000001', bodyCatalogId: '7e3c1a2b-1111-4aaa-8bbb-000000000002' },
+      exampleBackgrounds: ['#e8e8e8'],
+      exampleColours: { text: '#111111', accent: '#ff5a1f' },
+    }))
+    const [a, b, c, d, e] = plans.map((plan) => plan.spec)
+    // Colours: the example's at A, its colours with the brand's highlight at B, the brand's at D and E.
+    expect(a!.palette).toEqual({ background: '#e8e8e8', foreground: '#111111', accent: '#ff5a1f' })
+    expect(b!.palette).toMatchObject({ background: '#e8e8e8', accent: brand.palette.accent })
+    expect(d!.palette).toEqual(brand.palette)
+    expect(e!.palette).toEqual(brand.palette)
+    // Type: close to the example's at A and B, the brand's from C.
+    expect([a, b, c, d, e].map((spec) => spec!.fonts.headingCatalogId)).toEqual(['7e3c1a2b-1111-4aaa-8bbb-000000000001', '7e3c1a2b-1111-4aaa-8bbb-000000000001', brand.headingCatalogId, brand.headingCatalogId, brand.headingCatalogId])
+    // Layout: the example's at A to C, the brand's usual one at D and E.
+    expect([a, b, c, d, e].map((spec) => spec!.roles[0]!.zones[0]!.box.y > 0.5)).toEqual([true, true, true, false, false])
+  })
+
+  it('without a found face or a brand layout, falls back to the brand\'s type and a plain layout', () => {
+    const plan = (letter: 'A' | 'E') => buildVariationPlan({ letter, approvedLines: APPROVED, referenceMood: 'x', brand, layout: [{ position: 1, slideClass: 'cover' as const, parts: [{ role: 'headline', box: { x: 0.08, y: 0.7, width: 0.8, height: 0.2 } }] }] }).spec
+    expect(plan('A').fonts.headingCatalogId).toBe(brand.headingCatalogId)
+    expect(plan('E').roles[0]!.zones[0]!.box.y).toBeLessThan(0.5)
   })
 
   it('drops a planner reply that repeats the approved sentence', () => {

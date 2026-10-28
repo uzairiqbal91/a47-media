@@ -108,6 +108,16 @@ export const styleLeaveOutItemSchema = styleReadingItemSchema.extend({
   why: z.string(),
 })
 
+/** Where the parts of one read slide sit (roles and boxes, never words or colours). */
+const readingLayoutSlideSchema = z.object({
+  position: z.number(),
+  slideClass: z.enum(['cover', 'content', 'closing']),
+  parts: z.array(z.object({ role: z.string(), box: boxSchema })),
+})
+
+/** ENG-1760 — the sets set in the example's type (`letterRecipe` in style-generation-plan.ts). */
+const EXAMPLE_TYPE_LETTERS = new Set(['A', 'B'])
+
 export const styleGenerationInputsSchema = z.object({
   version: z.literal(1),
   /** ENG-1550 — `trends`: each set paints a trend-library format in the brand's look; no reading step. */
@@ -151,11 +161,7 @@ export const styleGenerationInputsSchema = z.object({
     lines: z.array(z.string()),
     photos: z.array(z.string()),
   }).nullable(),
-  layout: z.array(z.object({
-    position: z.number(),
-    slideClass: z.enum(['cover', 'content', 'closing']),
-    parts: z.array(z.object({ role: z.string(), box: boxSchema })),
-  })).default([]),
+  layout: z.array(readingLayoutSlideSchema).default([]),
   reading: z.object({
     keep: z.array(styleReadingItemSchema),
     leaveOut: z.array(styleLeaveOutItemSchema),
@@ -176,6 +182,21 @@ export const styleGenerationInputsSchema = z.object({
   exampleBackgrounds: z.array(z.string()).optional(),
   /** The example's look in words (`describeExample`), for the planner and the painter. */
   exampleLook: z.string().optional(),
+  /** ENG-1760 — whether each example page is one flat colour: a photo page has no one colour for A and B to wear. */
+  exampleSolid: z.array(z.boolean()).optional(),
+  /** ENG-1760 — measured on the example's cover: its words' colour and its highlight. A and B wear them. */
+  exampleColours: z.object({ text: z.string().nullable(), accent: z.string().nullable() }).optional(),
+  /** ENG-1760 — the catalog faces closest to the example's type (font finder). A and B are set in them. */
+  exampleFonts: z.object({
+    heading: z.object({ catalogId: z.string(), family: z.string() }).nullable(),
+    body: z.object({ catalogId: z.string(), family: z.string() }).nullable(),
+  }).optional(),
+  /** ENG-1760 — the brand's usual layout (its chosen style, read like the example). D and E keep it. */
+  brandLayout: z.array(readingLayoutSlideSchema).optional(),
+  /** ENG-1760 — that style's slides, blanked and greyed, shown to D and E as their layout. */
+  brandRefPaths: z.array(z.string()).optional(),
+  /** ENG-1760 — that layout in words ("Cover: headline, photo."), as the example's reading gives A–C. */
+  brandKeep: z.array(z.string()).optional(),
   error: z.string().nullable().optional(),
 })
 export type StyleGenerationInputs = z.infer<typeof styleGenerationInputsSchema>
@@ -439,9 +460,10 @@ export function styleGenerationView(input: {
       version: row.version,
       name: state?.name || AXIS_NAME[letter],
       description: state?.description || '',
+      // ENG-1760 — A and B are set in the faces closest to the example's type, when they were found.
       fonts: {
-        heading: inputs.brand?.headingFont || '',
-        body: inputs.brand?.bodyFont || '',
+        heading: (EXAMPLE_TYPE_LETTERS.has(letter) ? inputs.exampleFonts?.heading?.family : null) || inputs.brand?.headingFont || '',
+        body: (EXAMPLE_TYPE_LETTERS.has(letter) ? inputs.exampleFonts?.body?.family : null) || inputs.brand?.bodyFont || '',
       },
       palette: {
         background: palette?.background || inputs.brand?.palette.background || '#111111',

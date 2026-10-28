@@ -45,6 +45,7 @@ import {
   describeExample,
   describeLook,
   logoAreaRepaintHint,
+  letterRecipe,
   paintColours,
   readableRepaintHint,
   parseRefinePlan,
@@ -98,6 +99,7 @@ import {
 } from '@/lib/brand/style-trend-library'
 import type { WorkspaceChargeResult } from '@/lib/usage/workspace-billing'
 import { loadRoundFonts } from '@/lib/brand/style-round-fonts'
+import { brandLayoutOf, exampleColoursOf, exampleFontsOf } from '@/lib/brand/style-round-sources'
 import { analyseReferenceSlide, type ReferenceSlideAnalysis } from '@/lib/content/eval/carousel-reference-analysis'
 import { checkGraphicWords } from '@/lib/content/graphic-word-check'
 import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
@@ -470,9 +472,11 @@ export async function prepareVariationPlans(service: SupabaseClient, job: StyleG
   const maskedByPath: Record<string, string> = {}
   const exampleBackgrounds: string[] = []
   const exampleSolid: boolean[] = []
+  let exampleCover: Buffer | null = null
   for (const [index, slide] of (painting.reference?.slides ?? []).entries()) {
     const bytes = await downloadBytes(service, slide.path)
     if (!bytes) continue
+    if (index === 0) exampleCover = bytes
     const page = await measureExamplePage(bytes)
     exampleBackgrounds.push(page.background)
     exampleSolid.push(page.solid)
@@ -488,6 +492,22 @@ export async function prepareVariationPlans(service: SupabaseClient, job: StyleG
   }
   const exampleLook = describeExample({ backgrounds: exampleBackgrounds, solid: exampleSolid })
   const referenceMood = exampleBackgrounds.length > 0 ? exampleLook : painting.layout?.[0] ? 'the example\'s arrangement' : 'the example'
+  // ENG-1760 — the full spread: the example's colours and nearest faces for A and B, the brand's
+  // usual layout for D and E. Each is best effort: without it those sets stay on the brand's.
+  const exampleCoverLayout = painting.layout?.find((slide) => slide.slideClass === 'cover') ?? painting.layout?.[0]
+  const sources = painting.mode === 'trends' || !exampleCover ? null : await Promise.all([
+    exampleColoursOf(exampleCover, exampleCoverLayout).catch(() => null),
+    exampleFontsOf(service, { png: exampleCover, workspaceId: round.workspaceId, brandKitId: round.brandKitId, attribution }).catch(() => null),
+    brandLayoutOf(service, {
+      workspaceId: round.workspaceId,
+      brandKitId: round.brandKitId,
+      roundId: round.id,
+      exampleAssetIds: (painting.reference?.slides ?? []).map((slide) => slide.assetId).filter((id): id is string => Boolean(id)),
+      brandColours: painting.brand!.colours,
+      onCost: (usd) => { costs.push(usd) },
+    }).catch(() => null),
+  ])
+  const [exampleColours, exampleFonts, brandLayout] = sources ?? [null, null, null]
   const plans = painting.mode === 'trends' ? STYLE_LETTERS.map((letter) => {
     // ENG-1550 — the format is the plan: its layout, its name, the brand's whole look.
     const format = trendFormatForLetter(painting.trends?.formatIds, letter)
@@ -526,6 +546,11 @@ export async function prepareVariationPlans(service: SupabaseClient, job: StyleG
       brand: painting.brand!,
       layout: painting.layout ?? [],
       modelReply: reply,
+      brandLayout: brandLayout?.layout,
+      exampleFonts: exampleFonts ? { headingCatalogId: exampleFonts.heading?.catalogId ?? null, bodyCatalogId: exampleFonts.body?.catalogId ?? null } : null,
+      exampleBackgrounds,
+      exampleSolid,
+      exampleColours,
     })
   }))
   for (const plan of plans) {
@@ -558,7 +583,11 @@ export async function prepareVariationPlans(service: SupabaseClient, job: StyleG
     greyByPath,
     maskedByPath,
     exampleBackgrounds,
+    exampleSolid,
     exampleLook,
+    ...(exampleColours ? { exampleColours } : {}),
+    ...(exampleFonts ? { exampleFonts } : {}),
+    ...(brandLayout ? { brandLayout: brandLayout.layout, brandRefPaths: brandLayout.refPaths, brandKeep: brandLayout.keep } : {}),
   })
   return { ok: true }
   } catch (error) {
@@ -1107,14 +1136,22 @@ export async function paintOneVariation(service: SupabaseClient, job: StyleGener
         const url = await signPath(service, path)
         if (url) trendPhotos.push(url)
       }
+      // ENG-1760 — where this set takes its colours, type and layout from.
+      const recipe = letterRecipe(lookLetter)
+      const brandLaidOut = !trend && recipe.layout === 'brand' && (round.inputs.brandRefPaths?.length ?? 0) > 0
       const referenceUrls: string[] = []
-      for (const slide of trend ? [] : layoutRefs) {
+      for (const path of brandLaidOut ? round.inputs.brandRefPaths! : []) {
+        const url = await signPath(service, path)
+        if (url) referenceUrls.push(url)
+      }
+      for (const slide of trend || brandLaidOut ? [] : layoutRefs) {
         // The blanked copy when there is one; rounds prepared before ENG-1569 only have the raw example.
         const path = grey ? round.inputs.greyByPath?.[slide.path] : (round.inputs.maskedByPath?.[slide.path] ?? slide.path)
         if (!path) continue
         const url = await signPath(service, path)
         if (url) referenceUrls.push(url)
       }
+      const exampleType = recipe.fonts === 'example' ? round.inputs.exampleFonts : null
       const photo = story.photos[0] ? await signPath(service, story.photos[0]) : null
       let coverUrl: string | null = null
       const slides = paintState.slides.map((slide) => ({ ...slide }))
@@ -1162,12 +1199,13 @@ export async function paintOneVariation(service: SupabaseClient, job: StyleGener
                 'In the wireframe, grey boxes with a cross mark where the story\'s photos go: put the photos you are given there, sharp. Never paint the cross, the grey, or the bars.',
                 'Use only the photos you are given. When there are more photo boxes than photos, fill the others with a different crop of a given photo or a solid brand colour. Never invent a news photo.',
               ]
+            : brandLaidOut ? (round.inputs.brandKeep ?? [])
             : plan.lines.length ? (round.inputs.reading?.keep.filter((item) => item.checked).map((item) => item.text) ?? []) : [],
           referenceMood: trend ? 'a plain grey wireframe' : round.inputs.exampleLook ?? 'the example\'s arrangement',
           brandLook: brand.lookInWords,
           palette: brand.palette,
-          colours: paintColours({ letter: lookLetter, role: slide.role, exampleBackgrounds: round.inputs.exampleBackgrounds ?? [], brand }),
-          fonts: { heading: brand.headingFont, body: brand.bodyFont },
+          colours: paintColours({ letter: lookLetter, role: slide.role, exampleBackgrounds: round.inputs.exampleBackgrounds ?? [], exampleSolid: round.inputs.exampleSolid, exampleColours: round.inputs.exampleColours, brand }),
+          fonts: { heading: exampleType?.heading?.family ?? brand.headingFont, body: exampleType?.body?.family ?? brand.bodyFont },
           logoBox: plan.logoBox,
           sameSeries: index > 0,
           greyReference: grey,
