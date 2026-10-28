@@ -99,6 +99,9 @@ const DELEGATED: Record<string, string> = {
   'api/w/[workspaceId]/brand-kit/reel-style-rounds/route.ts': 'src/lib/brand/style-generation-access.ts',
   'api/w/[workspaceId]/brand-kit/reel-style-rounds/[roundId]/variations/[letter]/adopt/route.ts': 'src/lib/brand/style-generation-access.ts',
   'api/clients/[workspaceId]/learning/rules/[id]/approve/route.ts': 'src/lib/learning/rule-route.ts',
+  // ENG-137 — approve/reject call the existing review handlers (external reviewers allowed).
+  // Reschedule is not a review: forbidIfExternal runs on that action before the slot moves.
+  'api/mission-control/batch/route.ts': 'src/lib/mission-control/batch-actions.ts',
   'api/clients/[workspaceId]/learning/rules/[id]/dismiss/route.ts': 'src/lib/learning/rule-route.ts',
   'api/clients/[workspaceId]/learning/rules/[id]/revert/route.ts': 'src/lib/learning/rule-route.ts',
 }

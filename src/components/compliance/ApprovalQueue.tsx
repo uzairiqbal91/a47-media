@@ -8,6 +8,7 @@
  */
 
 import { useCallback, useEffect, useState } from 'react';
+import { QueueBatchBar, SelectAllCheckbox, useQueueBatch } from '@/components/mission-control/queue-batch';
 
 interface AdvisoryFlag {
   ruleId: string;
@@ -57,6 +58,15 @@ export function ApprovalQueue({ workspaceId }: { workspaceId: string }) {
     void load();
   }, [load]);
 
+  const batch = useQueueBatch(
+    pieces.map((piece) => ({
+      id: piece.id,
+      label: piece.preview || 'Approval',
+      kind: 'compliance_approval' as const,
+      expectedVersion: piece.version,
+    })),
+  );
+
   async function act(piece: QueuePiece, kind: 'approve' | 'reject', reason?: string) {
     setBusyId(piece.id);
     setError(null);
@@ -82,16 +92,28 @@ export function ApprovalQueue({ workspaceId }: { workspaceId: string }) {
 
   if (loading) return <p className="text-sm text-neutral-500">Loading approval queue…</p>;
 
-  const ownCount = pieces.filter((p) => p.isOwnPiece).length
+  const shown = pieces.filter((piece) => batch.isOpen(piece.id));
+  const ownCount = shown.filter((p) => p.isOwnPiece).length;
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between">
-        <h2 className="font-heading text-xl text-neutral-900">Approval queue</h2>
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          {shown.length > 0 && (
+            <SelectAllCheckbox
+              checked={batch.allSelected}
+              indeterminate={batch.someSelected}
+              onChange={batch.selectAll}
+            />
+          )}
+          <h2 className="font-heading text-xl text-neutral-900">Approval queue</h2>
+        </div>
         <button onClick={() => void load()} className="text-sm text-neutral-500 hover:text-neutral-900">
           Refresh
         </button>
       </div>
+
+      <QueueBatchBar batch={batch} />
 
       {error && (
         <div className="rounded-md border border-primary/40 bg-primary/5 px-3 py-2 text-sm text-primary">
@@ -108,16 +130,16 @@ export function ApprovalQueue({ workspaceId }: { workspaceId: string }) {
           which is exactly what it is not. */}
       {ownCount > 0 && (
         <div className="mb-4 rounded-md border border-warning/30 bg-warning/[0.08] p-3 text-sm text-warning">
-          {ownCount === pieces.length ? (
+          {ownCount === shown.length ? (
             <>
               <strong>None of these can be approved by you.</strong> An approver may not clear a piece
               they wrote or last edited — that separation is the point of the approval. This workspace
-              needs a second approver before {pieces.length === 1 ? 'this piece' : 'any of these'} can
+              needs a second approver before {shown.length === 1 ? 'this piece' : 'any of these'} can
               publish.
             </>
           ) : (
             <>
-              {ownCount} of these {pieces.length} {ownCount === 1 ? 'is' : 'are'} yours, so{' '}
+              {ownCount} of these {shown.length} {ownCount === 1 ? 'is' : 'are'} yours, so{' '}
               {ownCount === 1 ? 'it needs' : 'they need'} another approver — you may not clear a piece
               you wrote or last edited.
             </>
@@ -125,21 +147,33 @@ export function ApprovalQueue({ workspaceId }: { workspaceId: string }) {
         </div>
       )}
 
-      {pieces.length === 0 ? (
+      {shown.length === 0 ? (
         <p className="text-sm text-neutral-500">Nothing awaiting approval.</p>
       ) : (
         <ul className="space-y-3">
-          {pieces.map((piece) => {
+          {shown.map((piece) => {
             const advisory = piece.advisoryReport;
             const flagCount = advisory?.flags?.length ?? 0;
             return (
               <li key={piece.id} className="rounded-md border border-neutral-200 p-4">
                 <div className="flex items-start justify-between gap-4">
-                  <div className="min-w-0">
+                  <label className="mt-1 flex shrink-0">
+                    <input
+                      type="checkbox"
+                      checked={batch.selected.has(piece.id)}
+                      onChange={(event) => batch.toggle(piece.id, event.target.checked)}
+                      aria-label={`Select ${piece.preview || 'approval'}`}
+                      className="h-4 w-4 accent-primary"
+                    />
+                  </label>
+                  <div className="min-w-0 flex-1">
                     <p className="truncate text-sm text-neutral-900">{piece.preview || '(no preview)'}</p>
                     <p className="mt-1 text-xs text-neutral-500">
                       by {piece.creatorName} · {piece.language.toUpperCase()} · v{piece.version}
                     </p>
+                    {batch.reasonFor(piece.id) && (
+                      <p className="mt-1 text-xs text-destructive">{batch.reasonFor(piece.id)}</p>
+                    )}
                     {advisory && (
                       <div className="mt-2 flex flex-wrap items-center gap-1.5">
                         <AdvisoryBadge status={advisory.status} />

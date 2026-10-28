@@ -3,6 +3,7 @@
 import Link from 'next/link'
 import { AlertTriangle, Bot, CircleStop, Eye, RadioTower, ShieldCheck, Wrench, ArrowRight, BellOff } from 'lucide-react'
 import type { ExceptionKind, WorkspaceException } from '@/lib/mission-control/exceptions'
+import { QueueBatchBar, SelectAllCheckbox, useQueueBatch } from '@/components/mission-control/queue-batch'
 
 /**
  * What needs a human, across every client, oldest and most urgent first.
@@ -93,6 +94,14 @@ export function ExceptionQueue({
    */
   total: number
 }) {
+  const batch = useQueueBatch(
+    exceptions.map((exception) => ({
+      id: exception.id,
+      label: `${exception.workspaceName}: ${exception.title}`,
+    })),
+  )
+  const shown = exceptions.filter((exception) => batch.isOpen(exception.id))
+
   if (exceptions.length === 0) {
     return (
       <section className="rounded-lg border border-editorial-rule bg-card p-6">
@@ -109,23 +118,47 @@ export function ExceptionQueue({
 
   return (
     <section className="rounded-lg border border-editorial-rule bg-card">
-      <div className="flex items-baseline justify-between px-6 py-4 border-b border-editorial-rule">
-        <h2 className="type-title-lg text-foreground">Needs you</h2>
+      <div className="flex items-center justify-between gap-3 px-6 py-4 border-b border-editorial-rule">
+        <div className="flex items-center gap-3">
+          {shown.length > 0 && (
+            <SelectAllCheckbox
+              checked={batch.allSelected}
+              indeterminate={batch.someSelected}
+              onChange={batch.selectAll}
+            />
+          )}
+          <h2 className="type-title-lg text-foreground">Needs you</h2>
+        </div>
         <span className="font-sans text-sm text-muted-foreground tabular-nums">
           {/* Never report the capped length as the total — that reads as "you are done". */}
           {total > exceptions.length
             ? `showing the ${exceptions.length} oldest of ${total}`
-            : `${exceptions.length} across ${new Set(exceptions.map((e) => e.workspaceId)).size} client${
-                new Set(exceptions.map((e) => e.workspaceId)).size === 1 ? '' : 's'
+            : `${shown.length} across ${new Set(shown.map((e) => e.workspaceId)).size} client${
+                new Set(shown.map((e) => e.workspaceId)).size === 1 ? '' : 's'
               }`}
         </span>
       </div>
 
-      <ul>
-        {exceptions.map((exception) => (
-          <ExceptionRow key={exception.id} exception={exception} />
-        ))}
-      </ul>
+      <QueueBatchBar batch={batch} />
+
+      {shown.length === 0 ? (
+        <p className="px-6 py-4 font-sans text-sm text-muted-foreground">
+          No approvals pending, no content waiting on review, no failed runs. Every client is
+          moving on its own.
+        </p>
+      ) : (
+        <ul>
+          {shown.map((exception) => (
+            <ExceptionRow
+              key={exception.id}
+              exception={exception}
+              selected={batch.selected.has(exception.id)}
+              onSelectedChange={(on) => batch.toggle(exception.id, on)}
+              failureReason={batch.reasonFor(exception.id)}
+            />
+          ))}
+        </ul>
+      )}
     </section>
   )
 }
@@ -144,49 +177,71 @@ export function ExceptionRow({
   exception,
   showClientName = true,
   className,
+  selected = false,
+  onSelectedChange,
+  failureReason = null,
 }: {
   exception: WorkspaceException
   showClientName?: boolean
   className?: string
+  selected?: boolean
+  onSelectedChange?: (on: boolean) => void
+  failureReason?: string | null
 }) {
   const meta = KIND_META[exception.kind]
   const Icon = meta.icon
 
   return (
     <li className={`border-b border-editorial-rule last:border-b-0 ${className ?? ''}`}>
-      <Link
-        href={exception.href}
-        className="group flex items-center gap-4 px-6 py-4 hover:bg-muted/40 transition-colors"
-      >
-        <Icon className={`h-4 w-4 shrink-0 ${meta.className}`} aria-hidden />
+      <div className="flex items-stretch">
+        {onSelectedChange && (
+          <label className="flex items-center pl-4">
+            <input
+              type="checkbox"
+              checked={selected}
+              onChange={(event) => onSelectedChange(event.target.checked)}
+              aria-label={`Select ${exception.workspaceName}: ${exception.title}`}
+              className="h-4 w-4 accent-primary"
+            />
+          </label>
+        )}
+        <Link
+          href={exception.href}
+          className="group flex min-w-0 flex-1 items-center gap-4 px-6 py-4 hover:bg-muted/40 transition-colors"
+        >
+          <Icon className={`h-4 w-4 shrink-0 ${meta.className}`} aria-hidden />
 
-        <div className="min-w-0 flex-1">
-          <div className="flex items-baseline gap-2">
-            {showClientName && (
-              <span className="font-sans text-sm font-medium text-foreground truncate">
-                {exception.workspaceName}
+          <div className="min-w-0 flex-1">
+            <div className="flex items-baseline gap-2">
+              {showClientName && (
+                <span className="font-sans text-sm font-medium text-foreground truncate">
+                  {exception.workspaceName}
+                </span>
+              )}
+              <span
+                className={
+                  showClientName
+                    ? 'font-sans text-xs text-muted-foreground'
+                    : 'font-sans text-sm font-medium text-foreground truncate'
+                }
+              >
+                {exception.title}
               </span>
+            </div>
+            <p className="font-sans text-xs text-muted-foreground truncate mt-0.5">
+              {exception.detail}
+            </p>
+            {failureReason && (
+              <p className="mt-1 font-sans text-xs text-destructive">{failureReason}</p>
             )}
-            <span
-              className={
-                showClientName
-                  ? 'font-sans text-xs text-muted-foreground'
-                  : 'font-sans text-sm font-medium text-foreground truncate'
-              }
-            >
-              {exception.title}
-            </span>
           </div>
-          <p className="font-sans text-xs text-muted-foreground truncate mt-0.5">
-            {exception.detail}
-          </p>
-        </div>
 
-        <ArrowRight
-          className="h-4 w-4 shrink-0 text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity"
-          aria-hidden
-        />
-      </Link>
+          <ArrowRight
+            className="h-4 w-4 shrink-0 text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity"
+            aria-hidden
+          />
+        </Link>
+      </div>
     </li>
   )
 }

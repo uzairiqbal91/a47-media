@@ -397,6 +397,8 @@ export const PLAN_EVENT_TYPES = [
   'replacement_proposed',
   /** ENG-1712 — a person looked at a piece held at its slot for a check and said it can post. */
   'hold_released',
+  /** ENG-137 — an operator moved this item's slot from the queue. */
+  'rescheduled',
 ] as const
 export type KnownPlanEventType = (typeof PLAN_EVENT_TYPES)[number]
 export type PlanEventType = KnownPlanEventType | (string & {})
