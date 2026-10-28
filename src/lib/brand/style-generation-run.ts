@@ -96,6 +96,7 @@ import {
   trendWireframeSvg,
 } from '@/lib/brand/style-trend-library'
 import type { WorkspaceChargeResult } from '@/lib/usage/workspace-billing'
+import { loadRoundFonts } from '@/lib/brand/style-round-fonts'
 import { analyseReferenceSlide, type ReferenceSlideAnalysis } from '@/lib/content/eval/carousel-reference-analysis'
 import { checkGraphicWords } from '@/lib/content/graphic-word-check'
 import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
@@ -210,22 +211,13 @@ async function loadBrand(service: SupabaseClient, round: StyleGenerationRow): Pr
     .filter((part): part is string => typeof part === 'string' && part.trim().length > 0)
     .join(' ')
     .slice(0, 400)
-  const { data: catalog, error: catalogError } = await service
-    .from('system_font_catalog')
-    .select('id, family_name')
-    .limit(30)
-  if (catalogError) throw new Error(`style generations: could not read fonts: ${catalogError.message}`)
-  const faces = (catalog ?? []) as Array<{ id: string; family_name: string }>
-  if (faces.length < 1) throw new StyleRoundRefusal('This brand has no fonts yet, so a set cannot be planned.', 400)
-  const { data: selections } = await service
-    .from('brand_kit_font_selections')
-    .select('role, system_font_id')
-    .eq('brand_kit_id', round.brandKitId)
-    .eq('client_workspace_id', round.workspaceId)
-  const chosen = new Map(((selections ?? []) as Array<{ role: string; system_font_id: string | null }>).map((row) => [row.role, row.system_font_id]))
-  const face = (id: string | null | undefined) => faces.find((row) => row.id === id) ?? faces[0]!
-  const heading = face(chosen.get('heading'))
-  const body = face(chosen.get('body')) ?? faces[Math.min(1, faces.length - 1)]!
+  const fonts = await loadRoundFonts(service, {
+    brandKitId: round.brandKitId,
+    workspaceId: round.workspaceId,
+    typography: typeof identity.typography === 'string' ? identity.typography : null,
+  })
+  if (!fonts) throw new StyleRoundRefusal('This brand has no fonts yet, so a set cannot be planned.', 400)
+  const { heading, body } = fonts
   const { data: logo } = await service
     .from('brand_kit_assets')
     .select('storage_path')
