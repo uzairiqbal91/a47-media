@@ -98,6 +98,8 @@ export interface PreviewDialogProps {
   onCloseAutoFocus?: ComponentPropsWithoutRef<typeof DialogContent>['onCloseAutoFocus']
   previousLabel?: string
   nextLabel?: string
+  /** "Close", or "Close image preview". */
+  closeLabel?: string
 }
 
 /** Text and red for Delete on the dark panel (see the header note). */
@@ -140,6 +142,7 @@ export function PreviewDialog(props: PreviewDialogProps) {
     onCloseAutoFocus,
     previousLabel,
     nextLabel,
+    closeLabel,
   } = props
 
   const showCount = typeof index === 'number' && typeof total === 'number' && total > 1
@@ -154,6 +157,7 @@ export function PreviewDialog(props: PreviewDialogProps) {
       onNext={onNext}
       previousLabel={previousLabel}
       nextLabel={nextLabel}
+      closeLabel={closeLabel}
       onEscapeKeyDown={onEscapeKeyDown}
       initialFocus={initialFocus}
       onCloseAutoFocus={onCloseAutoFocus}

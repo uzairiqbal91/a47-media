@@ -172,6 +172,9 @@ export function ImageLightbox({
         total={images.length}
         onPrevious={index > 0 ? () => setIndex(index - 1) : undefined}
         onNext={index < images.length - 1 ? () => setIndex(index + 1) : undefined}
+        previousLabel="Previous creation"
+        nextLabel="Next creation"
+        closeLabel="Close image preview"
         prompt={image.prompt}
         settings={[
           { label: 'Model', value: image.model || '—' },
