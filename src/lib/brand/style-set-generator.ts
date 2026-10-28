@@ -207,6 +207,8 @@ export interface StartRoundInput {
   kind: StyleGenerationKind
   mode: StyleRoundMode
   source: { referenceSetId?: string; files?: File[]; instagramPostUrl?: string; trendFormatIds?: string[] }
+  /** ENG-1766 — no "What we read" stop: the Start click is the go-ahead and the sets paint straight away. */
+  paintAfterReading?: boolean
 }
 
 // ─── The trend library (ENG-1550 engine, ENG-1565 screens) ───

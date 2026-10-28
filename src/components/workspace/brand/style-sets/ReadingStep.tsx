@@ -58,7 +58,8 @@ interface ReadingStepProps {
 }
 
 export function ReadingStep(props: ReadingStepProps) {
-  if (!props.round.reading) return <ReadingProgress />
+  // ENG-1766 — an approved reading (one that approved itself, or a Paint already pressed) has no form.
+  if (!props.round.reading || props.round.approved) return <ReadingProgress />
   // Mounted only once the reading exists, so the rows start from what was read.
   return <ReadingForm {...props} reading={props.round.reading} />
 }

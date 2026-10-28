@@ -169,6 +169,7 @@ export async function openStyleRound(
       roundsLeftThisWeek: Math.max(0, quote.roundsLeftThisWeek - 1),
     },
     runOnA47: body.runOnA47 === true,
+    ...(body.mode !== 'trends' && body.paintAfterReading ? { paintAfterReading: true } : {}),
     error: null,
   }
   const round = await insertStyleGeneration(service, {

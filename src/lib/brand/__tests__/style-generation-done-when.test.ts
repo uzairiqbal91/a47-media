@@ -134,10 +134,11 @@ import {
   paintOneVariation,
   prepareVariationPlans,
   stopRound,
+  readingRecorded,
 } from '@/lib/brand/style-generation-run'
 import { instagramLinkForms, openStyleRound } from '@/lib/brand/style-generation-start'
 import { POST as startRound } from '@/app/api/w/[workspaceId]/brand-kit/style-generations/route'
-import { approveStyleReadingBodySchema, type StyleGenerationInputs } from '@/lib/brand/style-generation-contract'
+import { approveStyleReadingBodySchema, startStyleGenerationBodySchema, type StyleGenerationInputs } from '@/lib/brand/style-generation-contract'
 
 const WS = '11111111-1111-4111-8111-111111111111'
 const KIT = '22222222-2222-4222-8222-222222222222'
@@ -687,5 +688,67 @@ describe('Phase 1 review fixes (ENG-1569)', () => {
     listStyleVariations.mockResolvedValue([variationRow('ready', 'settled')])
     const active = await activeStyleGeneration(fakeClient() as never, WS)
     expect(active).toMatchObject({ id: ROUND, stage: 'done', readyCount: 1 })
+  })
+})
+
+describe('paint straight after reading (ENG-1766)', () => {
+  const quote = {
+    usageCents: 265,
+    minutes: 3,
+    roundsLeftThisWeek: 2,
+    resetsAt: '2026-10-27T00:00:00.000Z',
+    blocked: null,
+    billing: { paidBy: 'a47', billingPublisherId: null, a47Reason: 'no_billing_account' },
+  }
+  const post = (extra: Record<string, unknown>) => startRound(
+    new NextRequest('http://local.test', {
+      method: 'POST',
+      body: JSON.stringify({ kind: 'image_carousel', mode: 'make_it_mine', source: { referenceSetId: REF }, ...extra }),
+    }),
+    { params: Promise.resolve({ workspaceId: WS }) },
+  )
+
+  it('keeps the go-ahead on the round; without it, the round stops on the reading as before', async () => {
+    quoteStyleRound.mockResolvedValue(quote)
+    enqueueWorkflowRun.mockResolvedValue({ started: true, runId: 'run-1' })
+    expect((await post({ paintAfterReading: true })).status).toBe(201)
+    expect(insertStyleGeneration.mock.calls.at(-1)![1].inputs).toMatchObject({ paintAfterReading: true, approved: false, stage: 'reading' })
+    expect((await post({})).status).toBe(201)
+    expect(insertStyleGeneration.mock.calls.at(-1)![1].inputs).not.toHaveProperty('paintAfterReading')
+  })
+
+  it('a trends round never carries it: there is no reading to approve', () => {
+    const trends = startStyleGenerationBodySchema.parse({ kind: 'image_carousel', mode: 'trends', source: {}, paintAfterReading: true })
+    expect(trends).not.toHaveProperty('paintAfterReading')
+    const example = startStyleGenerationBodySchema.parse({ kind: 'image_carousel', mode: 'make_it_mine', source: { referenceSetId: REF }, paintAfterReading: true })
+    expect(example).toMatchObject({ paintAfterReading: true })
+  })
+
+  describe('what a finished reading writes', () => {
+    const fresh = (): StyleGenerationInputs => ({ ...awaitingInputs(), stage: 'reading', reading: null, layout: [] })
+    const read = () => ({
+      reference: awaitingInputs().reference!,
+      brand: awaitingInputs().brand!,
+      story: awaitingInputs().story,
+      reading: {
+        keep: [{ id: 'keep:1', text: 'Cover: headline at the bottom.', checked: true }],
+        leaveOut: [{ id: 'leave:words', text: 'The example\'s words', why: 'example words', checked: true }],
+        layout: [],
+      },
+      readingCostUsd: 0.01,
+    })
+
+    it('with the go-ahead: approved as read, default ticks kept, and no stop', () => {
+      const recorded = readingRecorded({ ...fresh(), paintAfterReading: true }, read())
+      expect(recorded.skipReading).toBe(true)
+      expect(recorded.inputs).toMatchObject({ approved: true, stage: 'reading', reading: { keep: [{ checked: true }], leaveOut: [{ checked: true }] } })
+    })
+
+    it('without it: stops for the person, unapproved, exactly as before', () => {
+      const recorded = readingRecorded(fresh(), read())
+      expect(recorded.skipReading).toBe(false)
+      expect(recorded.inputs).toMatchObject({ approved: false, stage: 'reading' })
+      expect(recorded.inputs).not.toHaveProperty('paintAfterReading')
+    })
   })
 })

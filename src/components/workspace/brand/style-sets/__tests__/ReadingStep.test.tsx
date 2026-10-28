@@ -36,6 +36,12 @@ function round(): StyleRound {
 }
 
 describe('ReadingStep leave-out', () => {
+  it('shows no Paint form for a reading that approved itself (ENG-1766)', () => {
+    render(<ReadingStep round={{ ...round(), stage: 'reading', approved: true }} busy={false} onBack={() => {}} onApprove={() => {}} />)
+    expect(screen.getByTestId('style-set-reading-wait')).toBeInTheDocument()
+    expect(screen.queryByTestId('reading-paint')).toBeNull()
+  })
+
   it('shows the example words as one row, with the pieces behind Show them', () => {
     render(<ReadingStep round={round()} busy={false} onBack={() => {}} onApprove={() => {}} />)
     const out = screen.getByTestId('reading-leave-out')

@@ -352,6 +352,38 @@ async function readTrendRound(service: SupabaseClient, round: StyleGenerationRow
   }
 }
 
+/**
+ * What a finished reading writes. ENG-1766 — a round started with the go-ahead (`paintAfterReading`)
+ * is approved as read, with its default ticks, and does not stop for it.
+ */
+export function readingRecorded(
+  inputs: StyleGenerationInputs,
+  read: {
+    reference: NonNullable<StyleGenerationInputs['reference']>
+    brand: NonNullable<StyleGenerationInputs['brand']>
+    story: StyleGenerationInputs['story']
+    reading: ReturnType<typeof readingFromReference>
+    readingCostUsd: number
+  },
+): { inputs: StyleGenerationInputs; skipReading: boolean } {
+  const approvedAsRead = inputs.paintAfterReading === true
+  return {
+    inputs: {
+      ...inputs,
+      stage: 'reading',
+      ...(approvedAsRead ? { approved: true } : {}),
+      reference: read.reference,
+      brand: read.brand,
+      story: read.story,
+      layout: read.reading.layout,
+      reading: { keep: read.reading.keep, leaveOut: read.reading.leaveOut },
+      readingCostUsd: read.readingCostUsd,
+      error: null,
+    },
+    skipReading: approvedAsRead,
+  }
+}
+
 export async function readReferenceRound(service: SupabaseClient, job: StyleGenerationJob): Promise<{ continue: boolean; skipReading?: boolean }> {
   const round = await loadRound(service, job)
   if (!(await authorised(service, round, job))) {
@@ -399,20 +431,15 @@ export async function readReferenceRound(service: SupabaseClient, job: StyleGene
     }
     if (analysed.length === 0) throw new StyleRoundRefusal('The example\'s pictures could not be read.', 404)
     if (!story) throw new StyleRoundRefusal(NO_COPY, 400)
-    const reading = readingFromReference({ slides: analysed, brandColours: brand.colours })
-    const inputs: StyleGenerationInputs = {
-      ...round.inputs,
-      stage: 'reading',
+    const read = readingRecorded(round.inputs, {
       reference,
       brand,
       story,
-      layout: reading.layout,
-      reading: { keep: reading.keep, leaveOut: reading.leaveOut },
+      reading: readingFromReference({ slides: analysed, brandColours: brand.colours }),
       readingCostUsd: readingCost,
-      error: null,
-    }
-    await writeRound(service, round, inputs)
-    return { continue: true }
+    })
+    await writeRound(service, round, read.inputs)
+    return read.skipReading ? { continue: true, skipReading: true } : { continue: true }
   } catch (error) {
     const known = refusal(error)
     await failRound(service, round, known?.message ?? 'The example could not be read.')

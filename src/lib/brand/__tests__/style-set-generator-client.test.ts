@@ -57,6 +57,16 @@ describe('style set api provider (ENG-1543 contract)', () => {
     expect(result).toEqual(round('reading'))
   })
 
+  it('sends the go-ahead to paint straight after reading only when asked (ENG-1766)', async () => {
+    replies.push(() => json({ id: ROUND_ID }, 201), () => json(round('reading')), () => json({ id: ROUND_ID }, 201), () => json(round('reading')))
+    const provider = createApiProvider(WS)
+    const source = { instagramPostUrl: 'https://www.instagram.com/p/DbC7ch4DAmp/' }
+    await provider.startRound({ kind: 'image_carousel', mode: 'make_it_mine', source, paintAfterReading: true })
+    await provider.startRound({ kind: 'image_carousel', mode: 'make_it_mine', source })
+    expect(JSON.parse(String(calls[0].init?.body))).toMatchObject({ paintAfterReading: true })
+    expect(JSON.parse(String(calls[2].init?.body))).not.toHaveProperty('paintAfterReading')
+  })
+
   it('refuses a PDF before uploading anything', async () => {
     const files = [new File(['%PDF'], 'deck.pdf', { type: 'application/pdf' })]
     await expect(createApiProvider(WS).startRound({ kind: 'image_carousel', mode: 'make_it_mine', source: { files } }))

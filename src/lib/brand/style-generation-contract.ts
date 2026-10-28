@@ -35,6 +35,8 @@ export const startFromExampleBodySchema = z.object({
   source: styleGenerationSourceSchema,
   /** Staff only, and only when the client's usage is used up. Passed through to the existing hold. */
   runOnA47: z.boolean().optional(),
+  /** ENG-1766 — no "What we read" stop: the reading is approved as read and the sets paint straight away. */
+  paintAfterReading: z.boolean().optional(),
 })
 export type StartFromExampleBody = z.infer<typeof startFromExampleBodySchema>
 
@@ -134,6 +136,8 @@ export const styleGenerationInputsSchema = z.object({
   stage: z.enum(STYLE_STAGES),
   /** Set when the person approves the reading. The painter starts only after this. */
   approved: z.boolean().default(false),
+  /** ENG-1766 — the Start click was the go-ahead: the reading approves itself with its default ticks. */
+  paintAfterReading: z.boolean().optional(),
   source: z.object({
     referenceSetId: z.string().nullable().optional(),
     assetIds: z.array(z.string()).optional(),

@@ -63,7 +63,7 @@ export function createApiProvider(workspaceId: string): StyleSetProvider {
       const source = files.length > 0
         ? { assetIds: await uploadExamples(workspaceId, files) }
         : { referenceSetId: input.source.referenceSetId, instagramPostUrl: input.source.instagramPostUrl }
-      const res = await postJson(base, { kind: input.kind, mode: input.mode, source })
+      const res = await postJson(base, { kind: input.kind, mode: input.mode, source, ...(input.paintAfterReading ? { paintAfterReading: true } : {}) })
       const { id } = await readJson<{ id: string }>(res, 'The round could not be started.')
       return readRound(id)
     },
