@@ -122,3 +122,29 @@ describe('style set api provider (ENG-1543 contract)', () => {
     expect(calls[0].url).toBe(BASE)
   })
 })
+
+describe('refineVariation (ENG-1562)', () => {
+  it('reads the round again when the first read after a started version fails, so the page can poll it', async () => {
+    vi.useFakeTimers()
+    replies.push(
+      () => json({ letter: 'C', version: 2, status: 'queued' }, 202),
+      () => json({ error: 'busy' }, 500),
+      () => json(round('painting')),
+    )
+    const provider = createApiProvider(WS)
+    const pending = provider.refineVariation(ROUND_ID, 'C', { fromVersion: 1, notes: [{ slide: 1, zone: 'photo', text: 'Rain.' }] })
+    await vi.advanceTimersByTimeAsync(1500)
+    await expect(pending).resolves.toMatchObject({ id: ROUND_ID, stage: 'painting' })
+    expect(calls.map((call) => call.url)).toEqual([`${BASE}/${ROUND_ID}/variations/C/refine`, `${BASE}/${ROUND_ID}`, `${BASE}/${ROUND_ID}`])
+  })
+
+  it('says the version started when the page still cannot read it back', async () => {
+    vi.useFakeTimers()
+    replies.push(() => json({ letter: 'C', version: 2, status: 'queued' }, 202), () => json({ error: 'busy' }, 500), () => json({ error: 'busy' }, 500))
+    const provider = createApiProvider(WS)
+    const pending = provider.refineVariation(ROUND_ID, 'C', { fromVersion: 1, notes: [{ slide: 1, zone: 'photo', text: 'Rain.' }] })
+    const settled = expect(pending).rejects.toThrow('The new version started, but this page could not refresh. Reload to see it.')
+    await vi.advanceTimersByTimeAsync(1500)
+    await settled
+  })
+})

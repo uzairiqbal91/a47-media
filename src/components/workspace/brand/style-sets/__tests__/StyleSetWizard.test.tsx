@@ -74,6 +74,9 @@ function stubProvider(round: StyleRound, over: Partial<StyleSetProvider> = {}): 
     adoptVariation: vi.fn(async () => ({ referenceSetId: 'set' })),
     activeRound: vi.fn(async () => null),
     cancelRound: vi.fn(async () => undefined),
+    refineVariation: vi.fn(async () => round),
+    restoreVariation: vi.fn(async () => round),
+    readVariationVersion: vi.fn(async () => round.variations[0]),
     ...over,
   }
 }

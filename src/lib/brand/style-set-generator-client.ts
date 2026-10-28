@@ -91,6 +91,31 @@ export function createApiProvider(workspaceId: string): StyleSetProvider {
       }).catch(() => null)
       return { referenceSetId, tagsSaved: Boolean(tagged?.ok) }
     },
+    async refineVariation(roundId, letter, input) {
+      const res = await postJson(`${base}/${roundId}/variations/${letter}/refine`, input)
+      await readJson(res, 'The new version could not start.')
+      // It has started (and holds its charge): one slow read must not leave the page thinking it hasn't.
+      try {
+        return await readRound(roundId)
+      } catch {
+        await new Promise((resolve) => setTimeout(resolve, 1500))
+        return readRound(roundId).catch(() => {
+          throw new Error('The new version started, but this page could not refresh. Reload to see it.')
+        })
+      }
+    },
+    async restoreVariation(roundId, letter, version) {
+      const res = await postJson(`${base}/${roundId}/variations/${letter}/restore`, { version })
+      await readJson(res, 'That version could not be restored.')
+      return readRound(roundId)
+    },
+    async readVariationVersion(roundId, letter, version) {
+      const params = new URLSearchParams({ letter, version: String(version) })
+      const round = await readJson<StyleRound>(await fetch(`${base}/${roundId}?${params.toString()}`), 'That version could not be read.')
+      const variation = round.variations.find((item) => item.letter === letter)
+      if (!variation) throw new Error('That version could not be read.')
+      return variation
+    },
     async cancelRound(roundId) {
       await readJson(await fetch(`${base}/${roundId}/cancel`, { method: 'POST' }), 'The round could not be stopped.')
     },

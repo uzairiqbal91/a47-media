@@ -15,6 +15,7 @@ import { StepStrip, type StyleSetStep } from './StepStrip'
 import { StartStep } from './StartStep'
 import { ReadingStep } from './ReadingStep'
 import { CustomiseStep } from './CustomiseStep'
+import type { RefineActions } from './RefineDeck'
 import { SaveDialog } from './SaveDialog'
 
 /**
@@ -150,6 +151,25 @@ export function StyleSetWizard({
     }
   }
 
+  // ENG-1562 — refine and restore answer with the round read back; a poll keeps it current while the new version paints.
+  const refineActions = useMemo<RefineActions | undefined>(() => {
+    if (!roundId) return undefined
+    return {
+      async refine(variation, input) {
+        const next = await provider.refineVariation(roundId, variation.letter, input)
+        setRound(next)
+        return next
+      },
+      async restore(variation, version) {
+        const next = await provider.restoreVariation(roundId, variation.letter, version)
+        setRound(next)
+        toast.success(`V${version} is in use. Pick saves V${version}.`)
+        return next
+      },
+      readVersion: (variation, version) => provider.readVariationVersion(roundId, variation.letter, version),
+    }
+  }, [provider, roundId])
+
   function backToStart() {
     setRound(null)
     setRoundId(null)
@@ -221,7 +241,7 @@ export function StyleSetWizard({
         <div className="mx-auto w-full max-w-[1060px] rounded-lg border border-border bg-card p-6 font-sans text-sm text-muted-foreground" role="status">Loading the round…</div>
       )}
       {!stopped && step === 3 && round && (
-        <CustomiseStep round={round} busyLetters={retrying} onRetry={(letter) => void retry(letter)} onPick={setPicked} />
+        <CustomiseStep round={round} busyLetters={retrying} onRetry={(letter) => void retry(letter)} onPick={setPicked} refine={refineActions} />
       )}
       <SaveDialog variation={picked} currentStyleName={currentStyleName} busy={busy} onClose={() => setPicked(null)} onSave={(input) => void save(input)} />
     </div>

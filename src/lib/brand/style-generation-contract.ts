@@ -278,6 +278,8 @@ export interface StyleGenerationVersionView {
   isCurrent: boolean
   /** The notes this version was made from. Empty for version 1 and for a plain retry. */
   notes: StyleRefineNote[]
+  /** ENG-1562 — the version those notes were pinned on. Null for version 1 and for a plain retry. */
+  fromVersion: number | null
   /** The AI's one line on what this version changed. Null until it has painted, and for plain versions. */
   whatChanged: string | null
   /** Changes no note asked for, from the after-paint check. */
@@ -387,6 +389,7 @@ function versionView(row: VariationRowForView, latest: number, current: number):
     isLatest: row.version === latest,
     isCurrent: row.version === current,
     notes: row.spec?.refine?.notes ?? [],
+    fromVersion: row.spec?.refine?.fromVersion ?? null,
     whatChanged: state?.status === 'ready' ? (state.refine?.whatChanged ?? null) : null,
     unaskedChanges: (state?.slides ?? []).flatMap((slide) => slide.checks?.unasked ?? []),
     hardToRead: (state?.slides ?? []).flatMap((slide) => slide.checks?.hardToRead ?? []),
