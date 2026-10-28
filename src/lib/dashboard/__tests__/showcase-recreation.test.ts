@@ -5,6 +5,7 @@ const {
   submitSeedance2Job,
   submitSeedance25DraftFinal,
   pollSeedanceJob,
+  listSeedanceTasks,
   downloadAndUploadVideo,
   uploadImageToStorage,
   uploadVideoToStorage,
@@ -24,6 +25,7 @@ const {
   submitSeedance2Job: vi.fn(),
   submitSeedance25DraftFinal: vi.fn(),
   pollSeedanceJob: vi.fn(),
+  listSeedanceTasks: vi.fn(),
   downloadAndUploadVideo: vi.fn(),
   uploadImageToStorage: vi.fn(),
   uploadVideoToStorage: vi.fn(),
@@ -50,6 +52,8 @@ vi.mock('@/lib/ai/ai-video-providers', async () => {
     submitSeedance2Job,
     submitSeedance25DraftFinal,
     pollSeedanceJob,
+    listSeedanceTasks,
+    defaultSeedanceApiKey: () => 'default-key',
     isAllowedVideoUrl: (url: string) => url.startsWith('https://'),
   }
 })
@@ -77,8 +81,14 @@ vi.mock('@/lib/dashboard/showcase-logo-exec', async () => {
 
 import { advanceShowcaseRecreations, hasShowcaseRecreationWork, referencePhotoType } from '../showcase-recreation'
 import { VIDEO_TOO_LARGE_REASON } from '@/lib/storage/upload-video'
+import { SubmitOutcomeUnknownError } from '@/lib/ai/submit-indeterminate'
 
 type Row = Record<string, unknown>
+
+/** `settings->submitUnknown->>at` reads a nested value, as PostgREST does. */
+function field(row: Row, col: string): unknown {
+  return col.split(/->>?/).reduce<unknown>((value, key) => (value && typeof value === 'object' ? (value as Row)[key] : undefined), row)
+}
 
 function client(rows: Row[]) {
   const rpc = vi.fn().mockResolvedValue({ error: null })
@@ -94,11 +104,11 @@ function client(rows: Row[]) {
         select() { return api },
         insert(data: Row) { return Promise.resolve({ data, error: null }) },
         update(next: Row) { op = 'update'; patch = next; return api },
-        eq(col: string, value: unknown) { filters.push((row) => row[col] === value); return api },
-        in(col: string, values: unknown[]) { filters.push((row) => values.includes(row[col])); return api },
-        is(col: string, value: null) { filters.push((row) => row[col] == value); return api },
+        eq(col: string, value: unknown) { filters.push((row) => field(row, col) === value); return api },
+        in(col: string, values: unknown[]) { filters.push((row) => values.includes(field(row, col))); return api },
+        is(col: string, value: null) { filters.push((row) => field(row, col) == value); return api },
         not(col: string, operator: string, value: unknown) {
-          if (operator === 'is') filters.push((row) => row[col] != value)
+          if (operator === 'is') filters.push((row) => field(row, col) != value)
           return api
         },
         or(expr: string) {
@@ -408,12 +418,19 @@ describe('showcase recreation', () => {
     expect(textOnly.byteplus_task_id).toBeTruthy()
   })
 
-  it('marks a thrown submit as failed', async () => {
-    submitSeedance2Job.mockRejectedValueOnce(new Error('Seedance timed out'))
-    const thrown = row({ id: 'row-2', owned_poster_path: 'https://cdn.example/our-still.png' })
-    await advanceShowcaseRecreations(client([thrown]) as never)
+  it('marks a submit BytePlus refused as failed', async () => {
+    submitSeedance2Job.mockRejectedValueOnce(new Error('Seedance 2.0 submit failed: 400 {"error":{"code":"InvalidParameter"}}'))
+    const thrown = row({
+      id: 'row-2',
+      owned_poster_path: 'https://cdn.example/our-still.png',
+      settings: { aspectRatio: '9:16', creditCost: 120, usageChargeRef: 'dd:abc' },
+    })
+    const db = client([thrown])
+    await advanceShowcaseRecreations(db as never)
     expect(thrown.status).toBe('failed')
     expect(submitSeedance2Job).toHaveBeenCalledTimes(1)
+    expect(db.rpc).toHaveBeenCalledTimes(1)
+    expect(db.rpc).toHaveBeenCalledWith('refund_credits', expect.objectContaining({ p_amount: 120, p_usage_ref: 'dd:abc' }))
   })
 
   it('leaves the row generating when the poll cannot be reached', async () => {
@@ -589,6 +606,176 @@ describe('showcase recreation', () => {
     expect(stored.byteplus_task_id).toBeNull()
     expect(stored.draft_task_id).toBe('draft-task-1')
     expect((stored.settings as { rerunFinal?: boolean }).rerunFinal).toBe(false)
+  })
+
+  describe('a submit BytePlus never answers (ENG-1385)', () => {
+    const noAnswer = () => new SubmitOutcomeUnknownError('byteplus', new Error('The operation was aborted due to timeout'))
+    const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()
+    const charged = { aspectRatio: '9:16', prefillDuration: 9, generateAudio: true, creditCost: 120, usageChargeRef: 'dd:abc' }
+    const heldRow = (minutes: number, overrides: Row = {}) => row({
+      owned_poster_path: 'https://cdn.example/our-still.png',
+      settings: { ...charged, submitUnknown: { at: minutesAgo(minutes), phase: 'generating', reason: 'timeout' } },
+      ...overrides,
+    })
+    const task = (id: string, at: string, offsetMs: number, safetyIdentifier: string | null = 'user-1') => ({
+      id,
+      model: 'seedance',
+      status: 'running',
+      createdAtMs: Date.parse(at) + offsetMs,
+      safetyIdentifier,
+    })
+    const heldAt = (stored: Row) => (stored.settings as { submitUnknown: { at: string } }).submitUnknown.at
+
+    beforeEach(() => {
+      listSeedanceTasks.mockResolvedValue({ tasks: [], complete: true })
+    })
+
+    it('holds the draft without failing, refunding or sending it again', async () => {
+      submitSeedance2Job.mockRejectedValueOnce(noAnswer())
+      const stored = row({ owned_poster_path: 'https://cdn.example/our-still.png', settings: charged })
+      const db = client([stored])
+
+      const result = await advanceShowcaseRecreations(db as never)
+      expect(result.failed).toBe(0)
+      expect(stored.status).toBe('generating')
+      expect(stored.byteplus_task_id).toBeNull()
+      expect(stored.owned_prompt).toEqual(expect.any(String))
+      expect(stored.settings).toEqual(expect.objectContaining({
+        madeDuration: expect.any(Number),
+        submitUnknown: { at: expect.any(String), phase: 'generating', reason: expect.stringContaining('timeout') },
+      }))
+
+      // Well past the 6-minute claim, but still inside the 10 minutes BytePlus gets to list the task.
+      stored.generation_claimed_at = minutesAgo(7)
+      await advanceShowcaseRecreations(db as never)
+      expect(submitSeedance2Job).toHaveBeenCalledTimes(1)
+      expect(listSeedanceTasks).toHaveBeenCalledWith('default-key', expect.any(String), expect.any(Number))
+      expect(stored.status).toBe('generating')
+      expect(db.rpc).not.toHaveBeenCalled()
+      expect(reportOpsAlert).not.toHaveBeenCalled()
+    })
+
+    it('holds a 1080p finish and looks it up on the account that made the draft', async () => {
+      submitSeedance25DraftFinal.mockRejectedValueOnce(noAnswer())
+      const stored = row({
+        status: 'finalizing',
+        draft_task_id: 'draft-1',
+        settings: { ...charged, draftAccount: { taskId: 'draft-1', index: 2 } },
+      })
+      const db = client([stored])
+      await advanceShowcaseRecreations(db as never)
+      expect(stored.status).toBe('finalizing')
+      expect((stored.settings as { submitUnknown?: { phase: string } }).submitUnknown?.phase).toBe('finalizing')
+
+      await advanceShowcaseRecreations(db as never)
+      expect(submitSeedance25DraftFinal).toHaveBeenCalledTimes(1)
+      expect(listSeedanceTasks).toHaveBeenCalledWith('key-2', expect.any(String), expect.any(Number))
+      expect(db.rpc).not.toHaveBeenCalled()
+    })
+
+    it('holds the virtual-portrait retry when that submit gets no answer', async () => {
+      submitSeedance2Job
+        .mockRejectedValueOnce(new Error('Seedance 2.0 submit failed: 400 {"error":{"code":"InputImageSensitiveContentDetected.PrivacyInformation"}}'))
+        .mockRejectedValueOnce(noAnswer())
+      registerOwnedVirtualPortrait.mockResolvedValue({ id: 'lib-1', status: 'active', reused: false, rejected: false })
+      settlePendingLibraryOptions.mockResolvedValue({
+        state: 'ready',
+        options: { references: [{ type: 'image', role: 'reference_image', url: 'asset://Asset-1' }] },
+      })
+      const stored = row({
+        owned_poster_path: 'https://cdn.example/storage/v1/object/public/ai-generated-images/showcase/row-1.png',
+        settings: charged,
+      })
+      const db = Object.assign(client([stored]), {
+        storage: {
+          from: () => ({
+            download: async () => ({ data: new Blob([Uint8Array.from([1, 2, 3])]), error: null }),
+            upload: async () => ({ error: null }),
+            createSignedUrl: async () => ({ data: { signedUrl: 'https://cdn.example/signed-sheet.png' }, error: null }),
+          }),
+        },
+      })
+      await advanceShowcaseRecreations(db as never)
+      expect(stored.status).toBe('generating')
+      expect((stored.settings as { submitUnknown?: unknown }).submitUnknown).toBeTruthy()
+      expect(db.rpc).not.toHaveBeenCalled()
+    })
+
+    it('adopts the one task BytePlus made, and the normal poll finishes it', async () => {
+      const stored = heldRow(3)
+      listSeedanceTasks.mockResolvedValue({ tasks: [task('task-ours', heldAt(stored), 20_000)], complete: true })
+      pollSeedanceJob.mockResolvedValue({ status: 'processing' })
+      const db = client([stored])
+
+      await advanceShowcaseRecreations(db as never)
+      expect(stored.byteplus_task_id).toBe('task-ours')
+      expect(stored.draft_task_id).toBe('task-ours')
+      expect((stored.settings as { submitUnknown?: unknown }).submitUnknown).toBeUndefined()
+
+      await advanceShowcaseRecreations(db as never)
+      expect(pollSeedanceJob).toHaveBeenCalledWith('task-ours', undefined)
+      expect(submitSeedance2Job).not.toHaveBeenCalled()
+      expect(db.rpc).not.toHaveBeenCalled()
+    })
+
+    it('fails and refunds once when BytePlus lists no task after 10 minutes', async () => {
+      const stored = heldRow(11)
+      const other = row({ id: 'row-other', status: 'preview', byteplus_task_id: 'task-other', draft_task_id: 'task-other' })
+      listSeedanceTasks.mockResolvedValue({ tasks: [task('task-other', heldAt(stored), 10_000)], complete: true })
+      const db = client([stored, other])
+
+      await advanceShowcaseRecreations(db as never)
+      expect(stored.status).toBe('failed')
+      expect(String(stored.generation_error)).toContain('never made')
+      expect(db.rpc).toHaveBeenCalledTimes(1)
+      expect(db.rpc).toHaveBeenCalledWith('refund_credits', expect.objectContaining({ p_amount: 120, p_usage_ref: 'dd:abc' }))
+
+      await advanceShowcaseRecreations(db as never)
+      expect(db.rpc).toHaveBeenCalledTimes(1)
+      expect(submitSeedance2Job).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['two tasks could be ours', (at: string) => [task('task-a', at, 5_000), task('task-b', at, 9_000)], true],
+      ['a task in the window has no staff id', (at: string) => [task('task-a', at, 5_000, null)], true],
+      ['the list was cut short', () => [], false],
+    ])('keeps waiting when %s', async (_label, tasks, complete) => {
+      const stored = heldRow(11)
+      listSeedanceTasks.mockResolvedValue({ tasks: tasks(heldAt(stored)), complete })
+      const db = client([stored])
+      await advanceShowcaseRecreations(db as never)
+      expect(stored.status).toBe('generating')
+      expect(stored.byteplus_task_id).toBeNull()
+      expect(db.rpc).not.toHaveBeenCalled()
+      expect(reportOpsAlert).not.toHaveBeenCalled()
+    })
+
+    it('keeps waiting when another post from the same person was held at the same time', async () => {
+      const stored = heldRow(11)
+      const twin = heldRow(11, { id: 'row-twin' })
+      const db = client([stored, twin])
+      await advanceShowcaseRecreations(db as never)
+      expect(stored.status).toBe('generating')
+      expect(twin.status).toBe('generating')
+      expect(db.rpc).not.toHaveBeenCalled()
+    })
+
+    it('alerts ops once after 30 minutes undecided, and still refunds nothing', async () => {
+      const stored = heldRow(31)
+      listSeedanceTasks.mockRejectedValue(new Error('Seedance task list failed: 503'))
+      const db = client([stored])
+
+      await advanceShowcaseRecreations(db as never)
+      await advanceShowcaseRecreations(db as never)
+      expect(reportOpsAlert).toHaveBeenCalledTimes(1)
+      expect(reportOpsAlert).toHaveBeenCalledWith(db, expect.objectContaining({
+        kind: 'showcase_submit_unknown',
+        dedupeKey: `row-1:${heldAt(stored)}`,
+      }))
+      expect(String(stored.generation_error)).toContain('Ops was alerted')
+      expect(stored.status).toBe('generating')
+      expect(db.rpc).not.toHaveBeenCalled()
+    })
   })
 
   describe('a rejected 1080p (ENG-1521)', () => {

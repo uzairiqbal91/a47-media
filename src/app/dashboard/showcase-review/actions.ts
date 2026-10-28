@@ -44,10 +44,15 @@ export async function decideShowcasePost(formData: FormData) {
     await publishHeldShowcasePost(id, actorId, typeof title === 'string' ? title : undefined)
   } else if (decision === 'retry-final') {
     const service = await createServiceClient()
+    // ENG-1385: a deliberate resend clears the hold on a submit BytePlus never answered.
+    const { data: current } = await service.from('showcase_intake').select('settings').eq('id', id).maybeSingle()
+    const settings = current?.settings ? { ...(current.settings as ShowcaseDraft['settings']) } : null
+    if (settings) delete settings.submitUnknown
     await service
       .from('showcase_intake')
       .update({
         status: 'finalizing',
+        ...(settings ? { settings } : {}),
         byteplus_task_id: null,
         final_video_url: null,
         generation_error: null,
@@ -190,6 +195,8 @@ export async function retryShowcaseGenerationAction(formData: FormData) {
     rerunFinal: plan.restartDraft,
   }
   if (plan.restartDraft) delete settings.draftAccount
+  // ENG-1385: a staff Run Again is the deliberate resend of a submit BytePlus never answered.
+  delete settings.submitUnknown
 
   const { error: updateError } = await service
     .from('showcase_intake')
