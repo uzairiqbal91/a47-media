@@ -60,6 +60,9 @@ const REPORT = {
   wallets: {
     fal: { ok: false, provider: 'fal', reason: 'missing_key', detail: 'FAL_BILLING_KEY and FAL_KEY are unset' },
     openrouter: { ok: true, provider: 'openrouter', remaining: 42.5, dailyBurn: null, lastTopup: null, source: 'x' },
+    apify: { ok: true, provider: 'apify', remaining: 70, dailyBurn: null, lastTopup: 100, source: 'x' },
+    monid: { ok: true, provider: 'monid', remaining: 18.25, dailyBurn: null, lastTopup: null, source: 'x' },
+    topaz: { ok: true, provider: 'topaz', remaining: 31.4, dailyBurn: null, lastTopup: 50, source: 'x' },
   },
   limits: [{ vendor: 'byteplus', dailyUsd: 1, monthlyUsd: null }],
 }
@@ -93,6 +96,47 @@ describe('/mission-control/spend (ENG-1242)', () => {
     expect(screen.getByTestId('daily-chart')).toBeInTheDocument()
     expect(screen.queryByText('Spend per person')).not.toBeInTheDocument()
     expect(screen.queryByText('Alert limits')).not.toBeInTheDocument()
+  })
+
+  it('shows money left for all five vendors, with Apify as use against its monthly cap (ENG-1745)', async () => {
+    mocks.user.value = { id: 'ken', email: 'ken@a47.ae', email_confirmed_at: confirmed }
+    await renderPage()
+
+    expect(screen.getByTestId('wallet-fal')).toHaveTextContent("Couldn't read: FAL_BILLING_KEY and FAL_KEY are unset")
+    expect(screen.getByTestId('wallet-openrouter')).toHaveTextContent('$42.50')
+    expect(screen.getByTestId('wallet-apify')).toHaveTextContent('$30.00 used of $100.00 monthly cap')
+    expect(screen.getByTestId('wallet-apify')).not.toHaveTextContent('Over the monthly cap')
+    expect(screen.getByTestId('wallet-monid')).toHaveTextContent('$18.25')
+    expect(screen.getByTestId('wallet-topaz')).toHaveTextContent('$31.40')
+  })
+
+  it('shows Apify over its cap as a warning, never a negative balance', async () => {
+    mocks.user.value = { id: 'ken', email: 'ken@a47.ae', email_confirmed_at: confirmed }
+    mocks.loadSpendReport.mockResolvedValue({
+      ...REPORT,
+      wallets: { ...REPORT.wallets, apify: { ok: true, provider: 'apify', remaining: -131.88, dailyBurn: null, lastTopup: 100, source: 'x' } },
+    })
+    await renderPage()
+
+    const apify = screen.getByTestId('wallet-apify')
+    expect(apify).toHaveTextContent('$231.88 used of $100.00 monthly cap')
+    expect(apify).toHaveTextContent('Over the monthly cap by $131.88: Instagram/TikTok reads may fail until the cap is raised')
+    expect(apify).not.toHaveTextContent('-')
+  })
+
+  it('shows why Apify could not be read while the other four still show', async () => {
+    mocks.user.value = { id: 'ken', email: 'ken@a47.ae', email_confirmed_at: confirmed }
+    mocks.loadSpendReport.mockResolvedValue({
+      ...REPORT,
+      wallets: { ...REPORT.wallets, apify: { ok: false, provider: 'apify', reason: 'missing_key', detail: 'APIFY_TOKEN is unset' } },
+    })
+    await renderPage()
+
+    expect(screen.getByTestId('wallet-apify')).toHaveTextContent("Couldn't read: APIFY_TOKEN is unset")
+    expect(screen.getByTestId('wallet-fal')).toBeInTheDocument()
+    expect(screen.getByTestId('wallet-openrouter')).toHaveTextContent('$42.50')
+    expect(screen.getByTestId('wallet-monid')).toHaveTextContent('$18.25')
+    expect(screen.getByTestId('wallet-topaz')).toHaveTextContent('$31.40')
   })
 
   it('opens for Andre and passes the chosen window through', async () => {
