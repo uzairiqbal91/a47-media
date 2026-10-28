@@ -102,6 +102,10 @@
       "schedule": "47 4 * * *"
     },
     {
+      "path": "/api/cron/byteplus-orphan-portraits",
+      "schedule": "23 * * * *"
+    },
+    {
       "path": "/api/cron/compliance-audit-anchor",
       "schedule": "0 * * * *"
     },
