@@ -101,6 +101,8 @@ type VisionContentPart =
   // `url` is a public URL (YouTube → google-ai-studio only) or a base64 data URL
   // (data:video/mp4;base64,... → google-vertex or google-ai-studio). Probe-verified split.
   | { type: 'video_url'; video_url: { url: string } }
+  // ENG-1551 — a PDF read by the model itself (text and page pictures), base64 data URL.
+  | { type: 'file'; file: { filename: string; file_data: string } }
 
 interface OpenRouterVisionMessage {
   role: 'system' | 'user' | 'assistant'
@@ -1462,6 +1464,44 @@ export async function callOpenRouterVisionWithFinishReason(
   }
 
   return callOpenRouterBaseDetailed(payload, timeout, 'Vision API', maxRetries, options.tag, options.attribution)
+}
+
+/**
+ * ENG-1551 — a PDF read natively by the model: its text AND what its pages show (colour swatches,
+ * type specimens), which text extraction alone misses. OpenRouter's `file-parser` plugin with the
+ * `native` engine hands the file to models that read PDFs themselves (Gemini); it is not converted
+ * to text first. One attempt by default: the file is the whole payload, and a retry resends it.
+ */
+export async function callOpenRouterPdf(
+  systemPrompt: string,
+  pdf: { base64: string; filename: string },
+  userText: string,
+  // A model that reads PDFs itself is required: the default vision model does not.
+  options: OpenRouterVisionOptions & { model: string },
+): Promise<OpenRouterCompletion> {
+  const { temperature = 0, maxTokens = 4096, model, timeout = 120_000, provider, responseFormat, maxRetries = 1, reasoning } = options
+  const messages: OpenRouterVisionMessage[] = [
+    { role: 'system', content: systemPrompt },
+    {
+      role: 'user',
+      content: [
+        { type: 'text' as const, text: userText },
+        { type: 'file' as const, file: { filename: pdf.filename, file_data: `data:application/pdf;base64,${pdf.base64}` } },
+      ],
+    },
+  ]
+  const payload = {
+    model,
+    messages,
+    temperature,
+    max_tokens: maxTokens,
+    stream: false,
+    plugins: [{ id: 'file-parser', pdf: { engine: 'native' } }],
+    ...(provider && { provider }),
+    ...(responseFormat && { response_format: responseFormat }),
+    ...(reasoning && { reasoning }),
+  }
+  return callOpenRouterBaseDetailed(payload, timeout, 'PDF API', maxRetries, options.tag, options.attribution)
 }
 
 /**

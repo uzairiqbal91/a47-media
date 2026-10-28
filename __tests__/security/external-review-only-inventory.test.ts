@@ -88,6 +88,9 @@ const DELEGATED: Record<string, string> = {
   'api/w/[workspaceId]/knowledge/brief/facts/[factId]/route.ts': 'src/lib/knowledge/shelf-access.ts',
   'api/w/[workspaceId]/knowledge/suggestions/route.ts': 'src/lib/knowledge/shelf-access.ts',
   'api/w/[workspaceId]/knowledge/suggestions/[suggestionId]/route.ts': 'src/lib/knowledge/shelf-access.ts',
+  // ENG-1551 — staff-only brand book readings. The gate (forbidIfExternal, then isStaffActor) is shared.
+  'api/w/[workspaceId]/brand-kit/brand-book/route.ts': 'src/lib/brand/brand-book-access.ts',
+  'api/w/[workspaceId]/brand-kit/brand-book/[readingId]/values/[valueId]/route.ts': 'src/lib/brand/brand-book-access.ts',
   // ENG-1543 — staff-only style rounds. The gate (forbidIfExternal, then isStaffActor) is shared.
   'api/w/[workspaceId]/brand-kit/style-generations/route.ts': 'src/lib/brand/style-generation-access.ts',
   'api/w/[workspaceId]/brand-kit/style-generations/[generationId]/approve/route.ts': 'src/lib/brand/style-generation-access.ts',
