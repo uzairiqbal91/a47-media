@@ -132,6 +132,8 @@ const nextConfig = {
    */
   outputFileTracingIncludes: {
     '/api/**': [FFMPEG_BINARY],
+    // ENG-1552 — the font finder reads its static specimen faces from disk (no import traces them).
+    '/api/w/*/brand-kit/fonts/suggestions': ['./public/fonts/catalog-static/**'],
     // This route does not import the package. Importing it traced the rest of the repo into the
     // function. The include adds only the binary.
     '/api/internal/showcase-logo': [SHOWCASE_FFMPEG_BINARY],
