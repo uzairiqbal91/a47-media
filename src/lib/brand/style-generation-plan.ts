@@ -257,8 +257,13 @@ const DEFAULT_ZONES: BrandStyleSpec['roles'] = [
 function zonesFromLayout(layout: ReadingSlide[]): BrandStyleSpec['roles'] {
   const cover = layout.find((slide) => slide.slideClass === 'cover') ?? layout[0]
   const end = layout.find((slide) => slide.slideClass === 'closing') ?? layout[layout.length - 1]
+  // ENG-1760 — the slide's headline, else its biggest block of text: the first text part read can be
+  // a byline (Fish's example: a small "Name · @handle" line on top, the headline at the bottom, and
+  // every set put its headline where the byline was).
   const textBox = (slide: ReadingSlide | undefined, fallback: CarouselNormalizedBox) => {
-    const part = slide?.parts.find((candidate) => TEXT_ROLES.has(candidate.role))
+    const texts = slide?.parts.filter((candidate) => TEXT_ROLES.has(candidate.role)) ?? []
+    const part = texts.find((candidate) => candidate.role === 'headline')
+      ?? [...texts].sort((a, b) => b.box.width * b.box.height - a.box.width * a.box.height)[0]
     return fitZone(part?.box ?? fallback)
   }
   return [

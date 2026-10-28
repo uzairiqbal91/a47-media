@@ -187,6 +187,24 @@ describe('previews do not write news', () => {
     expect(() => guardPreviewCopy(['Download the A47 app now'], APPROVED)).toThrow(/approved piece/)
   })
 
+  it('puts the cover headline where the example\'s headline is, not on its byline (ENG-1760)', () => {
+    // Fish's example (28 Oct): avatar and a small "Name · @handle" line on top, the headline at the bottom.
+    const layout = [{
+      position: 1,
+      slideClass: 'cover' as const,
+      parts: [
+        { role: 'media', box: { x: 0.0824, y: 0.0681, width: 0.075, height: 0.06 } },
+        { role: 'body', box: { x: 0.1796, y: 0.0719, width: 0.4852, height: 0.0519 } },
+        { role: 'headline', box: { x: 0.0824, y: 0.7089, width: 0.8176, height: 0.2074 } },
+      ],
+    }]
+    const cover = (parts: typeof layout[0]['parts']) => buildVariationPlan({ letter: 'A', approvedLines: APPROVED, referenceMood: 'soft grey', brand, layout: [{ ...layout[0]!, parts }] }).spec.roles[0]!.zones[0]!.box
+    expect(cover(layout[0]!.parts).y).toBeGreaterThan(0.6)
+    // With no part read as the headline, the biggest block of text is the headline.
+    const unnamed = layout[0]!.parts.map((part) => (part.role === 'headline' ? { ...part, role: 'body' } : part))
+    expect(cover(unnamed).y).toBeGreaterThan(0.6)
+  })
+
   it('drops a planner reply that repeats the approved sentence', () => {
     const plan = buildVariationPlan({
       letter: 'E',
