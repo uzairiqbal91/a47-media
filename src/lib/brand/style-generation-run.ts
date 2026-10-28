@@ -12,6 +12,7 @@ import { isAllowedImageHost } from '@/lib/ai/ai-image-models'
 import { callOpenRouter, callOpenRouterVisionWithFinishReason, GEMINI_FLASH_LATEST_MODEL, GEMINI_FLASH_MODEL, parseAIResponse } from '@/lib/ai/openrouter'
 import type { CostAttribution } from '@/lib/ai/usage-meter'
 import { staffStillAuthorised } from '@/lib/brand/style-generation-access'
+import { linesStillHardToRead } from '@/lib/brand/text-contrast'
 import {
   classifyStylePaintFailure,
   createStylePaintCostTally,
@@ -694,8 +695,8 @@ const unaskedSystem = (logoLaid: boolean) => [
   'Reply as JSON: {"unasked":["…"]}, at most 5 items of at most 80 characters, and an empty list when nothing else changed.',
 ].join('\n')
 
-/** ENG-1732 — room left for the after-paint "can every word still be read" look at one slide. */
-const READABLE_CHECK_MS = 30_000
+/** ENG-1732 — room left for the after-paint "can every word still be read" look at one slide, and (ENG-1754) finding a flagged line to measure it. */
+const READABLE_CHECK_MS = 50_000
 
 /**
  * ENG-1732 — measured 27 Oct on the production navy-page refine, a synthetic low-contrast page and
@@ -759,9 +760,16 @@ function unaskedChanges(before: Buffer, after: Buffer, change: string, tally: St
   return lookAtEdit({ system: unaskedSystem(logoLaid), key: 'unasked', tag: 'style-set.refine-check', maxTokens: 1500 }, before, after, change, tally)
 }
 
-/** ENG-1732 — words the edit left hard to read on their ground. Both pictures without the logo file. */
-function wordsHardToRead(before: Buffer, after: Buffer, change: string, tally: StylePaintCostTally): Promise<string[] | null> {
-  return lookAtEdit({ system: READABLE_SYSTEM, key: 'hardToRead', tag: 'style-set.refine-readable', maxTokens: 1500 }, before, after, change, tally)
+/**
+ * ENG-1732 — words the edit left hard to read on their ground. Both pictures without the logo file.
+ * ENG-1754 — a flagged line whose words measure readable in pixels is dropped (the look alone
+ * flagged readable lines on 10 of 22 readable test slides, and none after the measure).
+ */
+async function wordsHardToRead(before: Buffer, after: Buffer, change: string, tally: StylePaintCostTally): Promise<string[] | null> {
+  const flagged = await lookAtEdit({ system: READABLE_SYSTEM, key: 'hardToRead', tag: 'style-set.refine-readable', maxTokens: 1500 }, before, after, change, tally)
+  if (!flagged || flagged.length === 0) return flagged
+  const call = tally.side()
+  return linesStillHardToRead(after, flagged, { attribution: call.attribution, onAnswered: call.require })
 }
 
 /**

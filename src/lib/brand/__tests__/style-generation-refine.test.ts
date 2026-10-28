@@ -243,10 +243,14 @@ beforeEach(() => {
   looksSay({ unasked: () => [], hardToRead: () => [] })
 })
 
-/** The after-paint looks: the unasked-change look and the readability look (ENG-1732), each costing 0.001. */
-function looksSay(say: { unasked: () => unknown; hardToRead: () => unknown }) {
+/**
+ * The after-paint looks, each costing 0.001: the unasked-change look, the readability look
+ * (ENG-1732) and finding its flagged lines to measure them (ENG-1754; no boxes unless given).
+ */
+function looksSay(say: { unasked: () => unknown; hardToRead: () => unknown; boxes?: () => unknown }) {
   callOpenRouterVisionWithFinishReason.mockImplementation(async (system: string, _i: unknown, _u: string, opts: { attribution?: { onCost?: (usd: number) => void } }) => {
     opts.attribution?.onCost?.(0.001)
+    if (system.includes('You find lines of words')) return { content: JSON.stringify({ boxes: say.boxes?.() ?? [] }), finishReason: 'stop' }
     const readable = system.includes('can still be read')
     const reply = readable ? say.hardToRead() : say.unasked()
     if (reply instanceof Error) throw reply
@@ -390,6 +394,26 @@ describe('paintOneVariation on a version from notes (ENG-1545)', () => {
     const saved = savePaintState.mock.calls.map((call) => call[3]).filter((state) => state.status === 'painting').at(-1)
     expect(saved.slides[1].checks).toMatchObject({ words: 'pass', hardToRead: [] })
     expect(result.value?.costUsd).toBeGreaterThan(0.08)
+  })
+
+  it('clears a flagged line whose words measure readable on their ground, with no repaint (ENG-1754)', async () => {
+    const plain = editedPng
+    // Light blue words on a navy page, about 4.6:1: the production line the look flagged on 28 Oct.
+    const bars = Array.from({ length: 6 }, (_, n) => `<rect x="${20 + n * 60}" y="200" width="40" height="60" fill="#5b94ca"/>`).join('')
+    editedPng = await sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="400" height="500"><rect width="400" height="500" fill="#05255a"/>${bars}</svg>`)).png().toBuffer()
+    try {
+      listStyleVariations.mockResolvedValue([row(1, painted(1)), refineRow()])
+      plannerSays({ slides: [{ slide: 1, change: null }, { slide: 2, change: 'Make the page background deep navy' }], whatChanged: 'Navy page.' })
+      looksSay({ unasked: () => [], hardToRead: () => ['The deal closes in May'], boxes: () => [{ text: 'The deal closes in May', box_2d: [380, 30, 540, 970] }] })
+      const result = chargeRunsThePaint()
+      await paintOneVariation(service() as never, job, 'A')
+      expect(generateGraphicImage).toHaveBeenCalledTimes(1)
+      const saved = savePaintState.mock.calls.map((call) => call[3]).filter((state) => state.status === 'painting').at(-1)
+      expect(saved.slides[1].checks.hardToRead).toEqual([])
+      expect(result.value?.outcome).toBe('painted')
+    } finally {
+      editedPng = plain
+    }
   })
 
   it('keeps the first paint and flags the words when the readability repaint reads no better (ENG-1732)', async () => {
