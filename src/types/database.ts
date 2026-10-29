@@ -1489,6 +1489,69 @@ export type Database = {
         }
         Relationships: []
       }
+      portfolio_pieces: {
+        Row: {
+          created_at: string
+          created_by: string | null
+          description: string
+          duration_seconds: number | null
+          height: number
+          id: string
+          is_star: boolean
+          is_visible: boolean
+          kind: string
+          loop_path: string | null
+          media_path: string
+          position: number
+          poster_path: string
+          slug: string
+          title: string
+          updated_at: string
+          width: number
+          work_type: string
+        }
+        Insert: {
+          created_at?: string
+          created_by?: string | null
+          description?: string
+          duration_seconds?: number | null
+          height: number
+          id?: string
+          is_star?: boolean
+          is_visible?: boolean
+          kind: string
+          loop_path?: string | null
+          media_path: string
+          position?: number
+          poster_path: string
+          slug: string
+          title: string
+          updated_at?: string
+          width: number
+          work_type?: string
+        }
+        Update: {
+          created_at?: string
+          created_by?: string | null
+          description?: string
+          duration_seconds?: number | null
+          height?: number
+          id?: string
+          is_star?: boolean
+          is_visible?: boolean
+          kind?: string
+          loop_path?: string | null
+          media_path?: string
+          position?: number
+          poster_path?: string
+          slug?: string
+          title?: string
+          updated_at?: string
+          width?: number
+          work_type?: string
+        }
+        Relationships: []
+      }
       agent_approval_requests: {
         Row: {
           account_id: string | null
@@ -7262,6 +7325,14 @@ export type Database = {
       }
     }
     Functions: {
+      portfolio_pieces_reorder: {
+        Args: { p_ids: string[] }
+        Returns: number
+      }
+      portfolio_pieces_set_star: {
+        Args: { p_id: string | null }
+        Returns: undefined
+      }
       create_audio_scene_generation: {
         Args: {
           p_generation_id: string

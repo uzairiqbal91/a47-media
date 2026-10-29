@@ -13,6 +13,7 @@ export const FOOTER_COLUMNS: { heading: string; links: { label: string; href: st
     heading: 'Company',
     links: [
       { label: 'About us', href: '/about-us' },
+      { label: 'Showcase', href: '/showcase' },
       { label: 'Contact', href: '/contact' },
     ],
   },

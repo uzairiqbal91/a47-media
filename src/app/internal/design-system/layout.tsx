@@ -2,7 +2,7 @@ import type { Metadata } from 'next'
 import { fraunces } from '@/app/fonts'
 import { cn } from '@/lib/utils'
 import { workbenchTitle } from '@/lib/workspace/workbench-title'
-import { requireStaffPage } from './staff-gate'
+import { requireStaffPage } from '../staff-gate'
 
 // Staff only and never indexed. The sitemap lists its routes by hand (src/app/sitemap.ts), so this page
 // is not in it; robots.ts disallows /internal as well.

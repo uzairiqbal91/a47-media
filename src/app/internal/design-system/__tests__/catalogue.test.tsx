@@ -104,13 +104,13 @@ describe('staff gate', () => {
   })
 
   it('sends signed-out visitors to log in and back', async () => {
-    const { requireStaffPage } = await import('../staff-gate')
+    const { requireStaffPage } = await import('../../staff-gate')
     getUser.mockResolvedValue({ data: { user: null } })
     await expect(requireStaffPage('/internal/design-system')).rejects.toThrow('REDIRECT /auth/login?next=%2Finternal%2Fdesign-system')
   })
 
   it('sends signed-in non-staff to the dashboard', async () => {
-    const { requireStaffPage } = await import('../staff-gate')
+    const { requireStaffPage } = await import('../../staff-gate')
     getUser.mockResolvedValue({ data: { user: { id: 'u1' } } })
     rpc.mockResolvedValue({ data: false, error: null })
     await expect(requireStaffPage('/internal/design-system')).rejects.toThrow('REDIRECT /dashboard')
@@ -118,14 +118,14 @@ describe('staff gate', () => {
   })
 
   it('fails closed when the staff check errors', async () => {
-    const { requireStaffPage } = await import('../staff-gate')
+    const { requireStaffPage } = await import('../../staff-gate')
     getUser.mockResolvedValue({ data: { user: { id: 'u1' } } })
     rpc.mockResolvedValue({ data: null, error: { message: 'boom' } })
     await expect(requireStaffPage('/internal/design-system')).rejects.toThrow('Unable to verify')
   })
 
   it('lets staff through', async () => {
-    const { requireStaffPage } = await import('../staff-gate')
+    const { requireStaffPage } = await import('../../staff-gate')
     getUser.mockResolvedValue({ data: { user: { id: 'u1' } } })
     rpc.mockResolvedValue({ data: true, error: null })
     await expect(requireStaffPage('/internal/design-system')).resolves.toBeUndefined()

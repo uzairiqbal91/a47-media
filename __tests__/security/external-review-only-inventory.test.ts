@@ -143,6 +143,8 @@ const SERVER_ACTIONS_EXEMPT: Record<string, string> = {
   'mission-control/(staff)/spend/actions.ts': 'owner-only spend limits (isOwner on every call)',
   // ENG-1412 — observe-only tags and play links; canOpenAbuseWatch is rechecked on every call.
   'mission-control/abuse-watch/actions.ts': 'Abuse watch reviewers only (canOpenAbuseWatch on every call); tags block nothing',
+  // ENG-1783 — the showcase's staff list: requireStudioStaff on every call, and an external user is never staff.
+  'internal/portfolio/actions.ts': 'staff only (requireStudioStaff on every call): edit, hide, reorder and star showcase pieces',
 }
 
 const MUTATING_EXPORT =
