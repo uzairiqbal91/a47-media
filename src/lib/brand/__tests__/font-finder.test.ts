@@ -95,6 +95,17 @@ describe('combineRankings', () => {
     expect(combineRankings([[a!, b!, c!], [b!, c!, a!]]).map((m) => [m.face.family, m.closeness])).toEqual([['B', 'closest'], ['A', 'similar'], ['C', 'loose']])
     expect(combineRankings([])).toEqual([])
   })
+
+  it('ENG-1778: puts the newest sample\'s kind of type first when a brand mixes styles (A47 News, 29 Oct)', () => {
+    const face = (family: string, category: string): SheetFace => ({ ...fake(family), category })
+    const [fraunces, newsreader, oswald, bebas, anton] = [face('Fraunces', 'serif'), face('Newsreader', 'serif'), face('Oswald', 'condensed_sans'), face('Bebas Neue', 'condensed_sans'), face('Anton', 'condensed_sans')]
+    // Newest post: a serif headline. Two older posts: condensed capitals.
+    const matches = combineRankings([[fraunces!, oswald!, newsreader!], [oswald!, bebas!, anton!], [bebas!, oswald!, anton!]])
+    // Scored on the serif sample only: Fraunces was its first pick. Oswald, second there, follows the serifs.
+    expect(matches.map((m) => [m.face.family, m.confidence, m.closeness])).toEqual([['Fraunces', 1, 'closest'], ['Newsreader', 0.33, 'loose'], ['Oswald', 0.67, 'similar']])
+    // One style throughout: the order is the plain score, as before.
+    expect(combineRankings([[oswald!, bebas!, anton!], [bebas!, oswald!, anton!]]).map((m) => m.face.family)).toEqual(['Bebas Neue', 'Oswald', 'Anton'])
+  })
 })
 
 describe('sheetWords', () => {
@@ -147,5 +158,24 @@ describe('uploaded faces on the sheet', () => {
     }
     const faces = await loadSheetFaces(service as never, { workspaceId: 'ws', brandKitId: 'kit', role: 'heading' })
     expect(faces.filter((f) => f.kind === 'upload').map((f) => f.fontId)).toEqual(['up-static'])
+  })
+
+  it('ENG-1778: never offers a capitals-only face for body text', async () => {
+    const catalog = [
+      { id: 'bebas', family_key: 'bebasneue', family_name: 'Bebas Neue', category: 'condensed_sans', font_weight: 400 },
+      { id: 'oswald', family_key: 'oswald', family_name: 'Oswald', category: 'condensed_sans', font_weight: 400 },
+    ]
+    const service = {
+      from: (table: string) => {
+        const chain: Record<string, unknown> = {}
+        for (const op of ['select', 'eq', 'order', 'limit']) chain[op] = () => chain
+        chain.then = (resolve: (value: unknown) => void) => resolve({ data: table === 'system_font_catalog' ? catalog : [], error: null })
+        return chain
+      },
+      storage: { from: () => ({ download: async () => ({ data: null }) }) },
+    }
+    const ids = async (role: 'heading' | 'body') => (await loadSheetFaces(service as never, { workspaceId: 'ws', brandKitId: 'kit', role })).map((f) => f.fontId)
+    expect(await ids('heading')).toEqual(['bebas', 'oswald'])
+    expect(await ids('body')).toEqual(['oswald'])
   })
 })
