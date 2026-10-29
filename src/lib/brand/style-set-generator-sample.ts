@@ -472,6 +472,12 @@ export function createSampleProvider(
       const stored = store.read()
       return stored ? sampleActiveSummary(stored, clock.now()) : null
     },
+    async startInfo() {
+      return {
+        quote: { usageCents: styleRoundHoldCents(), minutes: STYLE_ROUND_MINUTES, roundsLeftThisWeek: STYLE_ROUNDS_PER_BRAND_PER_WEEK, resetsAt: new Date(clock.now() + 7 * 86_400_000).toISOString() },
+        blocked: null,
+      }
+    },
     async listTrends() {
       return sampleTrendLibrary()
     },

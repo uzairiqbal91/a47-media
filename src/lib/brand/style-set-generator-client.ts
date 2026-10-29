@@ -11,6 +11,7 @@
  * starts from their asset ids.
  */
 import type { StyleVariationLetter } from '@/lib/brand/style-generations'
+import type { StyleRoundStartInfo } from '@/lib/brand/style-generation-contract'
 import type { ActiveRoundSummary, StartRoundInput, StyleRound, StyleSetProvider, StyleSetProviderKind, TrendLibrary } from '@/lib/brand/style-set-generator'
 import { RoundAlreadyRunningError } from '@/lib/brand/style-set-generator'
 import { createSampleProvider } from '@/lib/brand/style-set-generator-sample'
@@ -133,6 +134,9 @@ export function createApiProvider(workspaceId: string): StyleSetProvider {
       if (res.status === 404) return null
       const json = await readJson<{ active: ActiveRoundSummary | null }>(res, 'The round could not be read.')
       return json.active
+    },
+    async startInfo() {
+      return readJson<StyleRoundStartInfo>(await fetch(`${base}/start-info`), 'The price could not be read.')
     },
   }
 }

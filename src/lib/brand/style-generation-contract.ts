@@ -264,6 +264,14 @@ export interface StyleGenerationQuote {
   roundsLeftThisWeek: number
 }
 
+/** ENG-1782 — GET `start-info`: what the Start button shows before anything starts or is charged. */
+export interface StyleRoundStartInfo {
+  /** `roundsLeftThisWeek` counts this round as not started yet. */
+  quote: StyleGenerationQuote & { resetsAt: string }
+  /** Why a round cannot start now (the week's rounds are used up), else null. */
+  blocked: string | null
+}
+
 export interface StyleGenerationSlideView {
   role: 'cover' | 'middle' | 'end'
   label: string

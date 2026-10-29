@@ -73,6 +73,7 @@ function stubProvider(round: StyleRound, over: Partial<StyleSetProvider> = {}): 
     retryVariation: vi.fn(async () => round),
     adoptVariation: vi.fn(async () => ({ referenceSetId: 'set' })),
     activeRound: vi.fn(async () => null),
+    startInfo: vi.fn(async () => ({ quote: { usageCents: 265, minutes: 3, roundsLeftThisWeek: 3, resetsAt: '2026-11-04T15:00:00.000Z' }, blocked: null })),
     cancelRound: vi.fn(async () => undefined),
     listTrends: vi.fn(async () => ({ formats: [], suggested: { formatIds: [], why: {} } })),
     refineVariation: vi.fn(async () => round),
