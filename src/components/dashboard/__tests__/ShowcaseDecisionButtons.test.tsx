@@ -12,7 +12,7 @@ import { ShowcaseDecisionButtons } from '../ShowcaseDecisionButtons'
 
 describe('ShowcaseDecisionButtons', () => {
   beforeEach(() => {
-    decideShowcasePost.mockReset().mockResolvedValue(undefined)
+    decideShowcasePost.mockReset().mockResolvedValue({ ok: true })
     refresh.mockReset()
   })
 
@@ -50,6 +50,16 @@ describe('ShowcaseDecisionButtons', () => {
       expect(formData.get('decision')).toBe('rejected')
       await waitFor(() => expect(refresh).toHaveBeenCalled())
     })
+  })
+
+  it('shows why a decision was refused, and leaves the page as it is (ENG-1792)', async () => {
+    decideShowcasePost.mockResolvedValueOnce({ ok: false, error: 'Still checking whether BytePlus made this video. Try again in 7 min.' })
+    render(<ShowcaseDecisionButtons id="post-3" status="preview" runnable />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reject' }))
+
+    expect((await screen.findByRole('alert')).textContent).toBe('Still checking whether BytePlus made this video. Try again in 7 min.')
+    expect(refresh).not.toHaveBeenCalled()
   })
 
   it('rejects a held post without the 1080p warning', async () => {

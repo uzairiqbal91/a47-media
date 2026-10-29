@@ -19,16 +19,22 @@ export function ShowcaseDecisionButtons({ id, status, runnable }: Props) {
   const router = useRouter()
   const [isPending, startTransition] = useTransition()
   const [actionType, setActionType] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
 
   const handleAction = (decision: 'approve' | 'approve-final' | 'publish' | 'rejected' | 'retry-final') => {
     setActionType(decision)
+    setError(null)
     startTransition(async () => {
       try {
         const form = document.getElementById(`decision-form-${id}`) as HTMLFormElement | null
         const formData = new FormData(form || undefined)
         formData.set('id', id)
         formData.set('decision', decision)
-        await decideShowcasePost(formData)
+        const result = await decideShowcasePost(formData)
+        if (!result.ok) {
+          setError(result.error)
+          return
+        }
         router.refresh()
       } catch (err) {
         console.error('Action error', err)
@@ -60,6 +66,7 @@ export function ShowcaseDecisionButtons({ id, status, runnable }: Props) {
           {isPending && actionType === 'rejected' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
           <span>Reject</span>
         </PlainButton>
+        {error ? <p role="alert" className="w-full text-xs text-destructive">{error}</p> : null}
       </div>
     )
   }
@@ -121,6 +128,7 @@ export function ShowcaseDecisionButtons({ id, status, runnable }: Props) {
           <span>Reject</span>
         </PlainButton>
       ) : null}
+      {error ? <p role="alert" className="w-full text-xs text-destructive">{error}</p> : null}
     </div>
   )
 }

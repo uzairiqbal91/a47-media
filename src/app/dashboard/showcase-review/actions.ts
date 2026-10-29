@@ -27,7 +27,13 @@ async function reviewerId(): Promise<string> {
   return actor.id
 }
 
-export async function decideShowcasePost(formData: FormData) {
+/**
+ * ENG-1792: an expected refusal is returned, not thrown. A production build replaces a thrown
+ * server-action message with a generic one, so staff would never see why.
+ */
+export type ShowcaseActionResult = { ok: true } | { ok: false; error: string }
+
+export async function decideShowcasePost(formData: FormData): Promise<ShowcaseActionResult> {
   const actorId = await reviewerId()
   const id = formData.get('id')
   const decision = formData.get('decision')
@@ -54,9 +60,9 @@ export async function decideShowcasePost(formData: FormData) {
       const waitMinutes = heldSubmitWaitMinutes(hold)
       const vendor = showcaseHoldVendor(hold)
       if (waitMinutes > 0) {
-        throw new Error(`Still checking whether ${vendor} made this video. Try again in ${waitMinutes} min.`)
+        return { ok: false, error: `Still checking whether ${vendor} made this video. Try again in ${waitMinutes} min.` }
       }
-      throw new Error(`This post is still held. Use Run Again, or refund it if ${vendor} made nothing.`)
+      return { ok: false, error: `This post is still held. Use Run Again, or refund it if ${vendor} made nothing.` }
     }
     await service
       .from('showcase_intake')
@@ -96,6 +102,7 @@ export async function decideShowcasePost(formData: FormData) {
   revalidatePath('/dashboard/showcase-review')
   revalidatePath('/dashboard/showcase-review/approved')
   revalidatePath('/dashboard')
+  return { ok: true }
 }
 
 export async function unpublishToQueueAction(formData: FormData) {
@@ -151,7 +158,7 @@ export async function takeDownShowcasePost(formData: FormData) {
   revalidatePath('/dashboard/showcase-review/approved')
 }
 
-export async function retryShowcaseGenerationAction(formData: FormData) {
+export async function retryShowcaseGenerationAction(formData: FormData): Promise<ShowcaseActionResult> {
   const actorId = await reviewerId()
   const id = formData.get('id')
   const title = formData.get('title')
@@ -178,7 +185,7 @@ export async function retryShowcaseGenerationAction(formData: FormData) {
   const { heldSubmitWaitMinutes, showcaseHoldVendor } = await import('@/lib/dashboard/showcase-recreation')
   const waitMinutes = heldSubmitWaitMinutes(hold)
   if (waitMinutes > 0) {
-    throw new Error(`Still checking whether ${showcaseHoldVendor(hold)} made this video. Try again in ${waitMinutes} min.`)
+    return { ok: false, error: `Still checking whether ${showcaseHoldVendor(hold)} made this video. Try again in ${waitMinutes} min.` }
   }
   const plan = showcaseRerunPlan({
     modelKey: row.model_key,
@@ -199,7 +206,7 @@ export async function retryShowcaseGenerationAction(formData: FormData) {
     })
     if (deductErr) {
       if (deductErr.message?.includes('Insufficient credits')) {
-        throw new Error(`Insufficient credits. You need ${cost} credits to re-run this generation.`)
+        return { ok: false, error: `Insufficient credits. You need ${cost} credits to re-run this generation.` }
       }
       throw new Error(`Credit deduction failed: ${deductErr.message}`)
     }
@@ -247,7 +254,7 @@ export async function retryShowcaseGenerationAction(formData: FormData) {
       })
       if (refundError) console.error('[showcase-review] rerun refund failed', refundError.message)
     }
-    if (holdMoved) throw new Error('This post changed while you were re-running it. Refresh and try again.')
+    if (holdMoved) return { ok: false, error: 'This post changed while you were re-running it. Refresh and try again.' }
     throw new Error(`Failed to reset showcase post: ${updateError?.message}`)
   }
 
@@ -261,6 +268,7 @@ export async function retryShowcaseGenerationAction(formData: FormData) {
   revalidatePath('/dashboard')
   revalidatePath('/dashboard/showcase-review')
   revalidatePath('/dashboard/showcase-review/approved')
+  return { ok: true }
 }
 
 export async function tickShowcaseQueueAction(): Promise<{ ok: boolean; active: boolean; error?: string }> {
@@ -478,7 +486,7 @@ export async function openShowcaseCanvas(formData: FormData) {
 }
 
 /** ENG-1780: staff checked BytePlus and it never made this held video. Refunds its charge once. */
-export async function refundHeldShowcaseAction(formData: FormData) {
+export async function refundHeldShowcaseAction(formData: FormData): Promise<ShowcaseActionResult> {
   await reviewerId()
   const id = formData.get('id')
   const heldAt = formData.get('heldAt')
@@ -488,7 +496,8 @@ export async function refundHeldShowcaseAction(formData: FormData) {
   const service = await createServiceClient()
   const { refundHeldShowcaseSubmit } = await import('@/lib/dashboard/showcase-recreation')
   const outcome = await refundHeldShowcaseSubmit(service, id, heldAt)
-  if (outcome === 'too-early') throw new Error('Still checking whether BytePlus made this video. Try again in a few minutes.')
-  if (outcome === 'not-held') throw new Error('This post is no longer waiting on BytePlus. Refresh to see what happened.')
+  if (outcome === 'too-early') return { ok: false, error: 'Still checking whether BytePlus made this video. Try again in a few minutes.' }
+  if (outcome === 'not-held') return { ok: false, error: 'This post is no longer waiting on BytePlus. Refresh to see what happened.' }
   revalidatePath('/dashboard/showcase-review')
+  return { ok: true }
 }

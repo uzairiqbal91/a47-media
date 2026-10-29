@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   /** Rows the reset matches; 0 = the hold moved on before Run Again wrote. */
   resetMatches: 1,
   rpcs: [] as Array<{ fn: string; args: Record<string, unknown> }>,
+  deductError: null as { message: string } | null,
   advanceShowcaseRecreations: vi.fn(),
   refundHeldShowcaseSubmit: vi.fn(),
 }))
@@ -15,7 +16,7 @@ function service() {
   return {
     rpc: vi.fn(async (fn: string, args: Record<string, unknown>) => {
       mocks.rpcs.push({ fn, args })
-      return { error: null }
+      return { error: fn === 'deduct_credits' ? mocks.deductError : null }
     }),
     from() {
       const filters: Record<string, unknown> = {}
@@ -78,6 +79,7 @@ describe('a held showcase submit (ENG-1385)', () => {
     mocks.updateFilters = []
     mocks.rpcs = []
     mocks.resetMatches = 1
+    mocks.deductError = null
     mocks.advanceShowcaseRecreations.mockReset()
     mocks.refundHeldShowcaseSubmit.mockReset()
   })
@@ -90,7 +92,7 @@ describe('a held showcase submit (ENG-1385)', () => {
       draft_task_id: null,
       settings: { aspectRatio: '9:16', prefillDuration: 9, submitUnknown: hold },
     }
-    await retryShowcaseGenerationAction(form({ id: 'row-1' }))
+    await expect(retryShowcaseGenerationAction(form({ id: 'row-1' }))).resolves.toEqual({ ok: true })
     const reset = mocks.updates.at(-1)
     expect(reset).toEqual(expect.objectContaining({ status: 'generating', byteplus_task_id: null }))
     expect(reset?.settings).toEqual(expect.objectContaining({ aspectRatio: '9:16' }))
@@ -100,7 +102,7 @@ describe('a held showcase submit (ENG-1385)', () => {
 
   it('a 1080p retry does not clear a live hold or send the post again', async () => {
     mocks.row = { settings: { aspectRatio: '16:9', submitUnknown: { ...hold, phase: 'finalizing' } } }
-    await expect(decideShowcasePost(form({ id: 'row-1', decision: 'retry-final' }))).rejects.toThrow(/still held/)
+    await expect(decideShowcasePost(form({ id: 'row-1', decision: 'retry-final' }))).resolves.toEqual({ ok: false, error: expect.stringMatching(/still held/) })
     expect(mocks.updates).toEqual([])
     expect(mocks.advanceShowcaseRecreations).not.toHaveBeenCalled()
     expect(mocks.rpcs).toEqual([])
@@ -113,7 +115,7 @@ describe('a held showcase submit (ENG-1385)', () => {
         submitUnknown: { ...hold, phase: 'finalizing', at: new Date(Date.now() - 3 * 60_000).toISOString() },
       },
     }
-    await expect(decideShowcasePost(form({ id: 'row-1', decision: 'retry-final' }))).rejects.toThrow(/Try again in 7 min/)
+    await expect(decideShowcasePost(form({ id: 'row-1', decision: 'retry-final' }))).resolves.toEqual({ ok: false, error: expect.stringMatching(/Try again in 7 min/) })
     expect(mocks.updates).toEqual([])
     expect(mocks.rpcs).toEqual([])
   })
@@ -135,7 +137,7 @@ describe('a held showcase submit (ENG-1385)', () => {
 
     it('waits while BytePlus may still list the task, and charges nothing', async () => {
       mocks.row = heldPost(new Date(Date.now() - 3 * 60_000).toISOString())
-      await expect(retryShowcaseGenerationAction(form({ id: 'row-1' }))).rejects.toThrow(/Try again in 7 min/)
+      await expect(retryShowcaseGenerationAction(form({ id: 'row-1' }))).resolves.toEqual({ ok: false, error: expect.stringMatching(/Try again in 7 min/) })
       expect(mocks.rpcs).toEqual([])
       expect(mocks.updates).toEqual([])
     })
@@ -154,7 +156,7 @@ describe('a held showcase submit (ENG-1385)', () => {
     it('gives the new charge back when the worker settled the hold first', async () => {
       mocks.row = heldPost(hold.at)
       mocks.resetMatches = 0
-      await expect(retryShowcaseGenerationAction(form({ id: 'row-1' }))).rejects.toThrow(/changed while you were re-running/)
+      await expect(retryShowcaseGenerationAction(form({ id: 'row-1' }))).resolves.toEqual({ ok: false, error: expect.stringMatching(/changed while you were re-running/) })
       const deduct = mocks.rpcs.find(call => call.fn === 'deduct_credits')
       const refund = mocks.rpcs.find(call => call.fn === 'refund_credits')
       expect(refund?.args).toEqual(expect.objectContaining({
@@ -164,6 +166,17 @@ describe('a held showcase submit (ENG-1385)', () => {
       expect(mocks.rpcs.some(call => call.args.p_usage_ref === 'dd:old')).toBe(false)
     })
 
+    it('says when there are not enough credits, and resets nothing', async () => {
+      mocks.row = heldPost(hold.at)
+      mocks.deductError = { message: 'Insufficient credits' }
+      await expect(retryShowcaseGenerationAction(form({ id: 'row-1' }))).resolves.toEqual({
+        ok: false,
+        error: expect.stringMatching(/Insufficient credits\. You need \d+ credits/),
+      })
+      expect(mocks.updates).toEqual([])
+      expect(mocks.advanceShowcaseRecreations).not.toHaveBeenCalled()
+    })
+
     it.each([
       ['refunded', null],
       ['too-early', /Still checking/],
@@ -171,8 +184,8 @@ describe('a held showcase submit (ENG-1385)', () => {
     ])('"BytePlus made nothing" reports %s', async (outcome, error) => {
       mocks.refundHeldShowcaseSubmit.mockResolvedValueOnce(outcome)
       const run = refundHeldShowcaseAction(form({ id: 'row-1', heldAt: hold.at }))
-      if (error) await expect(run).rejects.toThrow(error)
-      else await expect(run).resolves.toBeUndefined()
+      // ENG-1792: a refusal is returned, so a production build doesn't hide its message.
+      await expect(run).resolves.toEqual(error ? { ok: false, error: expect.stringMatching(error) } : { ok: true })
       expect(mocks.refundHeldShowcaseSubmit).toHaveBeenCalledWith(expect.anything(), 'row-1', hold.at)
     })
   })

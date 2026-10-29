@@ -10,8 +10,9 @@ import { loadStaffCompletedGenerations } from '@/lib/dashboard/showcase-manual-p
 import { ShowcaseReviewTabsContainer } from '@/components/dashboard/ShowcaseReviewTabsContainer'
 import { ShowcaseDecisionButtons } from '@/components/dashboard/ShowcaseDecisionButtons'
 import { ShowcaseRunAgainDialog } from '@/components/dashboard/ShowcaseRunAgainDialog'
+import { ShowcaseHeldRefundButton } from '@/components/dashboard/ShowcaseHeldRefundButton'
 import { ShowcaseStableVideo } from '@/components/dashboard/ShowcaseStableVideo'
-import { openShowcaseCanvas, refundHeldShowcaseAction } from './actions'
+import { openShowcaseCanvas } from './actions'
 
 function reviewLength(row: StaffShowcaseRow): string {
   const source = row.settings.duration
@@ -294,13 +295,7 @@ export default async function ShowcaseReviewPage({
                           />
 
                           {hold?.alertedAt && holdVendor === 'BytePlus' && (row.status === 'generating' || row.status === 'finalizing') ? (
-                            <form action={refundHeldShowcaseAction} className="inline-flex">
-                              <input type="hidden" name="id" value={row.id} />
-                              <input type="hidden" name="heldAt" value={hold.at} />
-                              <button className="rounded-full bg-muted px-4 py-2 text-sm text-muted-foreground hover:text-foreground transition-colors cursor-pointer" type="submit">
-                                BytePlus made nothing — refund
-                              </button>
-                            </form>
+                            <ShowcaseHeldRefundButton id={row.id} heldAt={hold.at} />
                           ) : null}
 
                           {showStudio ? (
