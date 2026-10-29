@@ -18,18 +18,23 @@ import { STYLE_ROUND_MINUTES, styleRoundUsageLabel } from '@/lib/brand/style-set
  * text-heavy carousel gave 30 grey rows that all said the same thing (Fish, 28 Oct). They show as one
  * "The example's words" row that flips all of them, with the pieces behind "Show them". Colours carry
  * a swatch. The ids sent on Paint are unchanged.
+ *
+ * ENG-1767 — new rounds no longer stop here: they read and paint in one go, and Customise shows the
+ * progress card over the five sets. This form stays only for a round started before that, still
+ * waiting on its Paint click.
  */
 
 const READING_LINES = ['Reading your example', 'Learning its patterns', 'Matching them to your brand', 'Planning five sets']
 
-export function ReadingProgress() {
+/** `paintsNext`: the five sets start painting straight after (ENG-1767), so the wait is not "free". */
+export function ReadingProgress({ paintsNext = false, className }: { paintsNext?: boolean; className?: string }) {
   const [step, setStep] = useState(0)
   useEffect(() => {
     const timer = setInterval(() => setStep((s) => Math.min(s + 1, READING_LINES.length - 1)), 1400)
     return () => clearInterval(timer)
   }, [])
   return (
-    <div className="mx-auto flex w-full max-w-[880px] flex-col gap-5 rounded-lg border border-border bg-card p-8" role="status" aria-live="polite" data-testid="style-set-reading-wait">
+    <div className={cn('mx-auto flex w-full max-w-[880px] flex-col gap-5 rounded-lg border border-border bg-card p-8', className)} role="status" aria-live="polite" data-testid="style-set-reading-wait">
       <div className="flex items-center gap-3">
         <Loader2 className="h-5 w-5 animate-spin text-primary" aria-hidden="true" />
         <span className="font-sans text-lg font-semibold text-foreground">{READING_LINES[step]}…</span>
@@ -45,7 +50,7 @@ export function ReadingProgress() {
           </li>
         ))}
       </ol>
-      <p className="font-sans text-sm text-muted-foreground">This takes a moment and is not charged.</p>
+      <p className="font-sans text-sm text-muted-foreground">{paintsNext ? 'The five sets start painting as soon as this is done.' : 'This takes a moment and is not charged.'}</p>
     </div>
   )
 }
@@ -59,7 +64,7 @@ interface ReadingStepProps {
 
 export function ReadingStep(props: ReadingStepProps) {
   // ENG-1766 — an approved reading (one that approved itself, or a Paint already pressed) has no form.
-  if (!props.round.reading || props.round.approved) return <ReadingProgress />
+  if (!props.round.reading || props.round.approved) return <ReadingProgress paintsNext={props.round.approved === true} />
   // Mounted only once the reading exists, so the rows start from what was read.
   return <ReadingForm {...props} reading={props.round.reading} />
 }

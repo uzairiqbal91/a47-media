@@ -1,7 +1,8 @@
 /**
- * ENG-1544 — the wizard reads its step from the round: Start with no round, What we read while a
- * round awaits approval, Customise once painting, Save as a dialog over it. Round 2 (23 Oct):
- * Carousel or Reel first, then one row to paste a link or upload; Keep / Don't want rows; named sets.
+ * ENG-1544 — the wizard reads its step from the round: Start with no round, Customise for any round,
+ * Save as a dialog over it. Round 2 (23 Oct): Carousel or Reel first, then one row to paste a link or
+ * upload; named sets. ENG-1767: Start shows the price and reads and paints in one go; only a round
+ * from before, still waiting on its Paint click, shows the old reading form.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
@@ -96,26 +97,41 @@ describe('StyleSetWizard', () => {
     expect(screen.getByTestId('start-continue')).toBeDisabled()
   })
 
-  it('reads the example after a link, then paints on the priced button', async () => {
+  it('shows the price before Start, then reads and paints with no stop in between', async () => {
     const { provider, advance } = sampleProvider()
+    const startRound = vi.spyOn(provider, 'startRound')
     render(<StyleSetWizard workspaceId={WS} providerKind="sample" initialRoundId={null} currentStyleName={null} providerOverride={provider} />)
+    expect(screen.getByTestId('style-set-steps')).not.toHaveTextContent('What we read')
     fireEvent.click(screen.getByTestId('start-carousel'))
     fireEvent.change(screen.getByLabelText('Instagram post link'), { target: { value: 'https://instagram.com/p/abc' } })
+    await waitFor(() => expect(screen.getByTestId('start-price')).toHaveTextContent(`${styleRoundUsageLabel()} · about 3 min · 3 of 3 rounds left this week`))
+    expect(screen.getByText('Charged when painting starts. A set that fails is refunded.')).toBeInTheDocument()
     fireEvent.click(screen.getByTestId('start-continue'))
-    await waitFor(() => expect(screen.getByTestId('style-set-reading-wait')).toBeInTheDocument())
-    // The reading lands a moment later; the page polls the round and moves on by itself.
-    advance(3)
-    await waitFor(() => expect(screen.getByTestId('style-set-reading')).toBeInTheDocument(), { timeout: 4000 })
-    expect(screen.getByTestId('reading-keep')).toHaveTextContent('6 of 6')
-    expect(screen.getByTestId('reading-leave-out')).toHaveTextContent('6 of 6')
-    // Flip one kept row off and one left-out row back in: the counts follow.
-    fireEvent.click(within(screen.getByTestId('reading-keep')).getAllByRole('button')[0])
-    expect(screen.getByTestId('reading-keep')).toHaveTextContent('5 of 6')
-    const paint = screen.getByTestId('reading-paint')
-    expect(paint).toHaveTextContent(styleRoundUsageLabel())
-    fireEvent.click(paint)
     await waitFor(() => expect(screen.getByTestId('style-set-customise')).toBeInTheDocument())
+    expect(startRound).toHaveBeenCalledWith(expect.objectContaining({ paintAfterReading: true }))
+    // Reading: the card sits over the five sets, and says painting comes next.
+    expect(screen.getByTestId('style-set-reading-wait')).toHaveTextContent('The five sets start painting as soon as this is done.')
+    expect(screen.queryByTestId('style-set-reading')).not.toBeInTheDocument()
+    // The reading lands and painting starts by itself; What we kept is there, closed.
+    advance(3)
+    await waitFor(() => expect(screen.queryByTestId('style-set-reading-wait')).not.toBeInTheDocument(), { timeout: 4000 })
+    expect(screen.queryByTestId('reading-paint')).not.toBeInTheDocument()
     expect(screen.getByText('0 of 5 ready')).toBeInTheDocument()
+    expect(screen.getByTestId('what-we-kept-toggle')).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(screen.getByTestId('what-we-kept-toggle'))
+    expect(screen.getByTestId('what-we-kept')).toHaveTextContent('Kept in every set')
+  })
+
+  it('turns Start off and says why when the week\'s rounds are used up', async () => {
+    const provider = stubProvider(apiRound(), {
+      startInfo: vi.fn(async () => ({ quote: { usageCents: 265, minutes: 3, roundsLeftThisWeek: 0, resetsAt: '2026-11-04T15:00:00.000Z' }, blocked: 'This brand has used its 3 rounds this week. They come back on Wednesday.' })),
+    })
+    render(<StyleSetWizard workspaceId={WS} providerKind="api" initialRoundId={null} currentStyleName={null} providerOverride={provider} />)
+    fireEvent.click(screen.getByTestId('start-carousel'))
+    fireEvent.change(screen.getByLabelText('Instagram post link'), { target: { value: 'https://instagram.com/p/abc' } })
+    await waitFor(() => expect(screen.getByTestId('start-blocked')).toHaveTextContent('used its 3 rounds this week'))
+    expect(screen.getByTestId('start-continue')).toBeDisabled()
+    expect(screen.queryByTestId('start-price')).not.toBeInTheDocument()
   })
 
   it('reopens a painting round on Customise, offers Try again on the failed set and Save as a dialog', async () => {
@@ -167,6 +183,7 @@ describe('StyleSetWizard', () => {
     render(<StyleSetWizard workspaceId={WS} providerKind="api" initialRoundId={null} currentStyleName={null} providerOverride={provider} />)
     fireEvent.click(screen.getByTestId('start-carousel'))
     fireEvent.change(screen.getByLabelText('Instagram post link'), { target: { value: 'https://instagram.com/p/abc' } })
+    await waitFor(() => expect(screen.getByTestId('start-continue')).toBeEnabled())
     fireEvent.click(screen.getByTestId('start-continue'))
     await waitFor(() => expect(screen.getByTestId('style-set-reading')).toBeInTheDocument())
     expect(provider.readRound).toHaveBeenCalledWith(ROUND_ID)
@@ -179,6 +196,7 @@ describe('StyleSetWizard', () => {
     render(<StyleSetWizard workspaceId={WS} providerKind="api" initialRoundId={null} currentStyleName={null} providerOverride={provider} />)
     fireEvent.click(screen.getByTestId('start-carousel'))
     fireEvent.change(screen.getByLabelText('Instagram post link'), { target: { value: 'https://instagram.com/p/abc' } })
+    await waitFor(() => expect(screen.getByTestId('start-continue')).toBeEnabled())
     fireEvent.click(screen.getByTestId('start-continue'))
     await waitFor(() => expect(replace).toHaveBeenCalledWith(null, '', expect.stringContaining('round=')))
     replace.mockRestore()

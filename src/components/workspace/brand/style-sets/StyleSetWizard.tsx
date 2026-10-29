@@ -24,8 +24,11 @@ import { REEL_ROUND_PARAM, createReelRoundProvider, isReelRoundWorking, readyLoo
 
 /**
  * ENG-1544 — Brand Setup › Styles › New style set, as its own page with a step strip (Fish's pick
- * A, 23 Oct). The step is read from the round: no round is Start; a round that is reading or
- * awaiting approval is What we read; painting or done is Customise; Save is a dialog over it.
+ * A, 23 Oct). The step is read from the round: no round is Start; any round is Customise; Save is a
+ * dialog over it. ENG-1767 (Fish's pick A, 29 Oct): no "What we read" step. Start reads the example
+ * and paints in one go (`paintAfterReading`), and Customise shows the reading card over the five sets
+ * until painting begins. A round started before that, still waiting on its Paint click, keeps the old
+ * reading form.
  *
  * The round id lives in the URL (`?round=`), so the Styles tile's "Open" and a reload land on the
  * same round. The page polls the provider while the round runs: every 5 s against the API, as the
@@ -187,6 +190,7 @@ export function StyleSetWizard({
   }
 
   const loadTrends = useCallback(() => provider.listTrends(), [provider])
+  const loadStartInfo = useCallback(() => provider.startInfo(), [provider])
   const loadReelInfo = useCallback(() => reelProvider.startInfo(), [reelProvider])
 
   // ENG-1562 — refine and restore answer with the round read back; a poll keeps it current while the new version paints.
@@ -260,7 +264,7 @@ export function StyleSetWizard({
     setLoadError(null)
   }
 
-  // Back from What we read: a round waiting on the person is stopped, so it doesn't hold the brand's
+  // Back from an old round's reading form: a round waiting on the person is stopped, so it doesn't hold the brand's
   // one running slot; one still reading carries on, and the Styles tile brings the person back.
   async function backFromReading() {
     if (!roundId || !round) return backToStart()
@@ -282,10 +286,11 @@ export function StyleSetWizard({
 
   // A round that stopped before any set was ready has nothing to pick from: say why, offer a new one.
   const stopped = round !== null && round.status === 'failed' && readyCount(round) === 0
-  // ENG-1565 — a trends round has nothing to read: it goes straight to Customise.
-  const pictureStep: StyleSetStep = !roundId ? 1 : !round ? 2 : round.mode !== 'trends' && (round.stage === 'reading' || round.stage === 'awaiting_approval') ? 2 : 3
-  // ENG-1563 — a reel round: making the looks is step 2, comparing them step 3.
-  const step: StyleSetStep = reelId ? (!reelRound || reelRunning ? 2 : 3) : pictureStep
+  // ENG-1767 — a round goes straight to Customise, reading included. Only a round from before, still
+  // waiting on its Paint click, shows the old reading form there.
+  const waitingOnPaint = round !== null && round.mode !== 'trends' && round.stage === 'awaiting_approval' && !round.approved
+  // ENG-1563 — a reel round: making the looks and comparing them are both Customise.
+  const step: StyleSetStep = roundId || reelId ? 2 : 1
   const reelStopped = reelRound !== null && reelRound.status === 'failed' && readyLooks(reelRound) === 0
 
   return (
@@ -314,6 +319,7 @@ export function StyleSetWizard({
           reelHref={`${stylesHref}${LEARN_REELS_HASH}`}
           busy={busy}
           onContinue={(input) => void start(input)}
+          loadStartInfo={loadStartInfo}
           loadTrends={loadTrends}
           reel={{ loadInfo: loadReelInfo, onStart: (links) => void startReel(links), onOpenRound: openReel }}
         />
@@ -343,13 +349,13 @@ export function StyleSetWizard({
           </div>
         </div>
       )}
-      {!stopped && step === 2 && round && (
+      {!stopped && !reelId && round && waitingOnPaint && (
         <ReadingStep round={round} busy={busy} onBack={() => void backFromReading()} onApprove={(picks) => void approve(picks)} />
       )}
       {step === 2 && !reelId && !round && !loadError && (
         <div className="mx-auto w-full max-w-[1060px] rounded-lg border border-border bg-card p-6 font-sans text-sm text-muted-foreground" role="status">Loading the round…</div>
       )}
-      {!stopped && step === 3 && round && (
+      {!stopped && !reelId && round && !waitingOnPaint && (
         <CustomiseStep round={round} busyLetters={retrying} onRetry={(letter) => void retry(letter)} onPick={setPicked} refine={refineActions} />
       )}
       <SaveDialog variation={picked} currentStyleName={currentStyleName} busy={busy} onClose={() => setPicked(null)} onSave={(input) => void save(input)} />

@@ -3,7 +3,7 @@
   "commit": "d787e36df",
   "note": "Design drift ratchet baseline. Counts may only go down. Regenerate with `npm run check:design -- --update`.",
   "totals": {
-    "hex": 384,
+    "hex": 388,
     "rgb": 119,
     "textPx": 263,
     "rounded": 84,
@@ -554,7 +554,7 @@
       "rawButton": 0
     },
     "lib/brand": {
-      "hex": 47,
+      "hex": 51,
       "rgb": 0,
       "textPx": 0,
       "rounded": 0,

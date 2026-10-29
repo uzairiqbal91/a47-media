@@ -1,12 +1,14 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { Loader2 } from 'lucide-react'
+import { Check, ChevronDown, Loader2 } from 'lucide-react'
+import { PlainButton } from '@/components/ui/plain-button'
 import { cn } from '@/lib/utils'
 import type { StyleVariationLetter } from '@/lib/brand/style-generations'
-import type { StyleRound, StyleRoundVariation } from '@/lib/brand/style-set-generator'
+import type { StyleRound, StyleRoundReadingItem, StyleRoundVariation } from '@/lib/brand/style-set-generator'
 import { failedSetLine, isChargeUnderReview, paintingVersion, readyCount, slideLogoWarning, slideReadabilityWarning, slideWordWarning, styleRoundEtaLabel } from '@/lib/brand/style-set-generator'
 import { RefineDeck, type DraftNote, type RefineActions } from './RefineDeck'
+import { ReadingProgress } from './ReadingStep'
 
 /**
  * ENG-1544 step 3 — Customise, round 2 (Fish, 23 Oct): five named sets in a row, no letters and no
@@ -17,6 +19,11 @@ import { RefineDeck, type DraftNote, type RefineActions } from './RefineDeck'
  *
  * ENG-1562 — with `refine`, the open set takes notes and versions (Fish's pick A, `RefineDeck`); Pick
  * saves the version in use and waits while a new one paints.
+ *
+ * ENG-1767 (Fish's pick A, 29 Oct) — Start goes straight here. While the example is read, the reading
+ * card sits over the five placeholders; once painting starts they fill in as before. Under the covers,
+ * a collapsed "What we kept from your example" shows what the sets carry and leave out, read only:
+ * changes after painting are notes on a set.
  */
 export function CustomiseStep({
   round,
@@ -45,6 +52,7 @@ export function CustomiseStep({
   // A set still on its first paint (or a plain retry) shows its slides filling in, not the notes deck.
   const refining = Boolean(refine && chosen?.versions?.some((item) => item.status === 'ready'))
   const chosenPainting = chosen ? paintingVersion(chosen.versions ?? []) : null
+  const reading = round.mode !== 'trends' && round.stage === 'reading'
 
   return (
     <div className="mx-auto flex w-full max-w-[1060px] flex-col gap-5" data-testid="style-set-customise">
@@ -58,6 +66,8 @@ export function CustomiseStep({
         <span className="font-sans text-sm font-medium text-foreground">{total > 0 ? `${ready} of ${total} ready` : 'Getting your 5 sets ready'}</span>
         {round.stage === 'painting' && round.eta && <span className="font-sans text-sm text-muted-foreground">{styleRoundEtaLabel(round.eta.secondsLeft)} · you can leave this page</span>}
       </div>
+
+      {reading && <ReadingProgress paintsNext={round.approved === true} className="max-w-none p-6" />}
 
       <div role="radiogroup" aria-label="Sets" className="grid grid-cols-5 gap-4">
         {total === 0 && Array.from({ length: 5 }, (_, n) => (
@@ -117,6 +127,8 @@ export function CustomiseStep({
         })}
       </div>
 
+      {round.mode !== 'trends' && round.reading && <WhatWeKept reading={round.reading} />}
+
       {chosen ? (
         <section className="flex flex-col gap-4 rounded-lg border border-border bg-card p-6" data-testid="customise-deck">
           <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
@@ -171,12 +183,77 @@ export function CustomiseStep({
           )}
           {round.story && <p className="font-sans text-sm text-muted-foreground">Every set shows the same recent story, {round.story.title}, so you judge the set, not one cover.</p>}
         </section>
-      ) : (
+      ) : !reading && (
         <section className="flex items-center gap-2 rounded-lg border border-border bg-card p-6 font-sans text-sm text-muted-foreground" role="status">
           <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
           The first set opens here as soon as it is painted.
         </section>
       )}
+    </div>
+  )
+}
+
+const WORDS_PREFIX = 'leave:words:'
+const COLOUR_PREFIX = 'leave:colour:'
+
+/**
+ * ENG-1767 — what the reading kept and left out, read only. A kept row is `checked` on `keep`; a
+ * left-out row is `checked` on `leaveOut`. The example's words come as one row, as on the old form.
+ */
+function WhatWeKept({ reading }: { reading: NonNullable<StyleRound['reading']> }) {
+  const [open, setOpen] = useState(false)
+  const kept = reading.keep.filter((item) => item.checked)
+  const out = reading.leaveOut.filter((item) => item.checked)
+  const words = out.filter((item) => item.id.startsWith(WORDS_PREFIX))
+  const rest = out.filter((item) => !item.id.startsWith(WORDS_PREFIX))
+  const outCount = rest.length + (words.length > 0 ? 1 : 0)
+  if (kept.length === 0 && outCount === 0) return null
+
+  return (
+    <section className="rounded-lg border border-border bg-card" data-testid="what-we-kept">
+      <PlainButton
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+        className="flex w-full items-center gap-3 px-5 py-3.5 text-left font-sans text-sm"
+        data-testid="what-we-kept-toggle"
+      >
+        <span className="font-semibold text-foreground">What we kept from your example</span>
+        <span className="text-muted-foreground">{kept.length} kept · {outCount} left out</span>
+        <span className="flex-1" />
+        <ChevronDown className={cn('h-4 w-4 text-muted-foreground transition-transform', open && 'rotate-180')} aria-hidden="true" />
+      </PlainButton>
+      {open && (
+        <div className="grid gap-5 border-t border-border px-5 py-4 md:grid-cols-2">
+          <KeptList title="Kept in every set" tone="keep" items={kept} />
+          <KeptList title="Left out" tone="drop" items={rest} wordsCount={words.length} />
+          <p className="font-sans text-sm text-muted-foreground md:col-span-2">To change something, open a set and add a note.</p>
+        </div>
+      )}
+    </section>
+  )
+}
+
+function KeptList({ title, tone, items, wordsCount = 0 }: { title: string; tone: 'keep' | 'drop'; items: StyleRoundReadingItem[]; wordsCount?: number }) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <h3 className={cn('font-sans text-sm font-semibold', tone === 'keep' ? 'text-success' : 'text-muted-foreground')}>{title}</h3>
+      <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
+        {wordsCount > 0 && (
+          <li className="font-sans text-sm leading-snug text-muted-foreground">
+            The example’s words ({wordsCount} {wordsCount === 1 ? 'piece' : 'pieces'} of text) · The previews use an approved piece instead.
+          </li>
+        )}
+        {items.map((item) => (
+          <li key={item.id} className={cn('flex items-start gap-2 font-sans text-sm leading-snug', tone === 'keep' ? 'text-foreground' : 'text-muted-foreground')}>
+            {tone === 'keep' && <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-success" aria-hidden="true" />}
+            {item.id.startsWith(COLOUR_PREFIX) && <span className="mt-0.5 inline-block h-3.5 w-3.5 shrink-0 rounded-sm border border-border" style={{ backgroundColor: item.text }} aria-hidden="true" />}
+            <span>
+              {item.text}
+              {item.why && <span className="text-muted-foreground"> · {item.why}</span>}
+            </span>
+          </li>
+        ))}
+      </ul>
     </div>
   )
 }
