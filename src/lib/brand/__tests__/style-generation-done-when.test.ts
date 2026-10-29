@@ -140,7 +140,7 @@ import {
 import { instagramLinkForms, openStyleRound, REEL_ROUND_RUNNING, styleRoundStartInfo } from '@/lib/brand/style-generation-start'
 import { POST as startRound } from '@/app/api/w/[workspaceId]/brand-kit/style-generations/route'
 import { GET as readStartInfo } from '@/app/api/w/[workspaceId]/brand-kit/style-generations/start-info/route'
-import { approveStyleReadingBodySchema, startStyleGenerationBodySchema, type StyleGenerationInputs } from '@/lib/brand/style-generation-contract'
+import { approveStyleReadingBodySchema, startStyleGenerationBodySchema, styleGenerationView, type StyleGenerationInputs } from '@/lib/brand/style-generation-contract'
 
 const WS = '11111111-1111-4111-8111-111111111111'
 const KIT = '22222222-2222-4222-8222-222222222222'
@@ -771,6 +771,12 @@ describe('paint straight after reading (ENG-1766)', () => {
       const recorded = readingRecorded({ ...fresh(), paintAfterReading: true }, read())
       expect(recorded.skipReading).toBe(true)
       expect(recorded.inputs).toMatchObject({ approved: true, stage: 'reading', reading: { keep: [{ checked: true }], leaveOut: [{ checked: true }] } })
+    })
+
+    it('ENG-1767: while it reads, a round with the go-ahead shows as approved; one without does not', () => {
+      const view = (inputs: StyleGenerationInputs) => styleGenerationView({ id: 'round-1', status: 'running', inputs, variations: [], sign: () => null })
+      expect(view({ ...fresh(), paintAfterReading: true }).approved).toBe(true)
+      expect(view(fresh()).approved).toBe(false)
     })
 
     it('without it: stops for the person, unapproved, exactly as before', () => {
