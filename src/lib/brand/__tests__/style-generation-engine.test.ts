@@ -16,6 +16,7 @@ import { STYLE_ROUND_MINUTES } from '@/lib/usage/style-set-billing'
 import { checkLogoArea, fitPaintedToCarousel, greyReferencePng, layLogoOnPaintedSlide } from '@/lib/brand/style-generation-logo'
 import {
   approvedPreviewFromPiece,
+  pickPreviewStory,
   assignPreviewCopy,
   buildVariationPlan,
   carouselPaintSize,
@@ -350,6 +351,17 @@ describe('previews do not write news', () => {
       photos: ['ws/real.jpg'],
     })
     expect(approvedPreviewFromPiece({ id: 'empty', content: {} })).toBeNull()
+  })
+
+  it('ENG-1777: previews on the newest piece with a photo, else the newest with words', () => {
+    const noPhoto = { id: 'newest', carousel_copy: { slides: [{ content: { headline: 'Cybertruck demo' } }] } }
+    const withPhoto = { id: 'older', carousel_copy: { slides: [{ content: { headline: 'Kenya sells a stake' }, image_url: 'ws/real.jpg' }] } }
+    expect(pickPreviewStory([noPhoto, withPhoto])).toMatchObject({ contentOutputId: 'older', photos: ['ws/real.jpg'] })
+    expect(pickPreviewStory([{ id: 'empty', content: {} }, noPhoto])).toMatchObject({ contentOutputId: 'newest', photos: [] })
+    expect(pickPreviewStory([{ id: 'empty', content: {} }])).toBeNull()
+    const outside = { id: 'outside', carousel_copy: { slides: [{ content: { headline: 'Rates hold' }, image_url: 'https://news.example/photo.jpg' }] } }
+    expect(pickPreviewStory([noPhoto, outside, withPhoto], (photo) => !photo.startsWith('https://'))).toMatchObject({ contentOutputId: 'older' })
+    expect(pickPreviewStory([outside], (photo) => !photo.startsWith('https://'))).toMatchObject({ contentOutputId: 'outside', photos: [] })
   })
 })
 

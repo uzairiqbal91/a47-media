@@ -47,6 +47,7 @@ import {
   logoAreaRepaintHint,
   letterRecipe,
   paintColours,
+  pickPreviewStory,
   readableRepaintHint,
   parseRefinePlan,
   readingFromReference,
@@ -283,11 +284,8 @@ async function loadStory(service: SupabaseClient, workspaceId: string): Promise<
     .order('reviewed_at', { ascending: false, nullsFirst: false })
     .limit(8)
   if (error) throw new Error(`style generations: could not read an approved piece: ${error.message}`)
-  for (const row of (data ?? []) as Array<Parameters<typeof approvedPreviewFromPiece>[0]>) {
-    const preview = approvedPreviewFromPiece(row)
-    if (preview) return { contentOutputId: row.id, ...preview }
-  }
-  return null
+  // A link outside the hosts the painter may fetch is no photo: signPath would drop it.
+  return pickPreviewStory((data ?? []) as Array<Parameters<typeof approvedPreviewFromPiece>[0]>, (photo) => !/^https?:\/\//i.test(photo) || isAllowedImageHost(photo))
 }
 
 async function loadReference(service: SupabaseClient, round: StyleGenerationRow): Promise<{ name: string; origin: string; slides: Array<{ assetId: string; path: string }> }> {
@@ -1254,7 +1252,9 @@ export async function paintOneVariation(service: SupabaseClient, job: StyleGener
             ? [
                 trend.paintNote,
                 'In the wireframe, grey boxes with a cross mark where the story\'s photos go: put the photos you are given there, sharp. Never paint the cross, the grey, or the bars.',
-                'Use only the photos you are given. When there are more photo boxes than photos, fill the others with a different crop of a given photo or a solid brand colour. Never invent a news photo.',
+                trendPhotos.length
+                  ? 'Use only the photos you are given. When there are more photo boxes than photos, fill the others with a different crop of a given photo or a solid brand colour. Never invent a news photo.'
+                  : 'You are given no photos: fill every photo box with a solid brand colour. Never invent a news photo.',
               ]
             : brandLaidOut ? (round.inputs.brandKeep ?? [])
             : plan.lines.length ? (round.inputs.reading?.keep.filter((item) => item.checked).map((item) => item.text) ?? []) : [],
@@ -1266,6 +1266,7 @@ export async function paintOneVariation(service: SupabaseClient, job: StyleGener
           logoBox: plan.logoBox,
           sameSeries: index > 0,
           greyReference: grey,
+          hasPhoto: trend ? trendPhotos.length > 0 : Boolean(photo),
         })
         // This slide's own calls. Its figure is stored with it so a re-run that skips it still counts it.
         const tally = createStylePaintCostTally(round.workspaceId)

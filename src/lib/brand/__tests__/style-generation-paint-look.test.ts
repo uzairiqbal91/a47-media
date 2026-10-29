@@ -7,7 +7,7 @@ import sharp from 'sharp'
 import { describe, expect, it } from 'vitest'
 
 import { blankExamplePng, measureExamplePage, placeholderShade } from '@/lib/brand/style-generation-logo'
-import { brandColourFor, describeExample, paintColours, slidePaintPrompt, toneOf } from '@/lib/brand/style-generation-plan'
+import { brandColourFor, describeExample, NO_PHOTO_NOTE, paintColours, slidePaintPrompt, toneOf } from '@/lib/brand/style-generation-plan'
 import { DEFAULT_CAROUSEL_LOGO_BOX } from '@/lib/content/carousel-safe-areas'
 
 const brand = {
@@ -95,6 +95,19 @@ describe('the example\'s colours, worn by the brand', () => {
     expect(prompt).toContain('plain bars')
     expect(prompt).toContain('Never blur a photo')
     expect(prompt).toContain('no box, no frame')
+  })
+
+  it('ENG-1777: a story with no photo tells the painter to use a colour block, never a made-up photo', () => {
+    const base = { letter: 'A' as const, plannedLine: 'Gold hits a record', layoutNotes: [], referenceMood: 'x', brandLook: 'y', palette: brand.palette, logoBox: DEFAULT_CAROUSEL_LOGO_BOX, greyReference: false }
+    for (const sameSeries of [false, true]) {
+      const prompt = slidePaintPrompt({ ...base, sameSeries, hasPhoto: false })
+      expect(prompt).toContain(NO_PHOTO_NOTE)
+      expect(prompt).not.toContain("story's photo")
+    }
+    expect(slidePaintPrompt({ ...base, sameSeries: false, greyReference: true, hasPhoto: false })).toContain(NO_PHOTO_NOTE)
+    const withPhoto = slidePaintPrompt({ ...base, sameSeries: true, hasPhoto: true })
+    expect(withPhoto).not.toContain(NO_PHOTO_NOTE)
+    expect(withPhoto).toContain("Keep the story's photo sharp")
   })
 })
 
