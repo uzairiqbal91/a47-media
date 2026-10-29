@@ -23,6 +23,7 @@ function selectModel(name: RegExp) {
 describe('VideoGeneratorForm model transitions', () => {
   // The panel has no Text / Image / Reference toggle: the photo slot is the switch (V01).
   it('clears an incompatible I2V upload when the photo is removed and the run becomes T2V', async () => {
+    // Wan 3.0 shows its photo on the Frames tab as "First frame" since ENG-1743.
     render(
       <VideoGeneratorForm
         onSubmit={vi.fn()}
@@ -41,11 +42,11 @@ describe('VideoGeneratorForm model transitions', () => {
       />,
     )
 
-    expect(await screen.findByRole('img', { name: 'source.png' })).toHaveAttribute('src', 'https://example.test/source.png')
+    expect(await screen.findByRole('img', { name: 'First frame' })).toHaveAttribute('src', 'https://example.test/source.png')
 
-    fireEvent.click(screen.getByRole('button', { name: 'Remove photo' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Remove first frame' }))
 
-    await waitFor(() => expect(screen.queryByRole('img', { name: 'source.png' })).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByRole('img', { name: 'First frame' })).not.toBeInTheDocument())
     expect(screen.queryByText('Source image')).not.toBeInTheDocument()
   })
 
@@ -89,12 +90,12 @@ describe('VideoGeneratorForm model transitions', () => {
       />,
     )
 
-    expect(await screen.findByRole('img', { name: 'source.png' })).toBeInTheDocument()
+    expect(await screen.findByRole('img', { name: 'First frame' })).toBeInTheDocument()
     expect(screen.getByRole('slider', { name: 'Duration' })).toHaveValue('10')
 
-    fireEvent.click(screen.getByRole('button', { name: 'Remove photo' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Remove first frame' }))
 
-    await waitFor(() => expect(screen.queryByRole('img', { name: 'source.png' })).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByRole('img', { name: 'First frame' })).not.toBeInTheDocument())
     expect(screen.getByRole('slider', { name: 'Duration' })).toHaveValue('10')
     expect(screen.getByRole('button', { name: '1080P' })).toHaveClass('border-primary')
   })
