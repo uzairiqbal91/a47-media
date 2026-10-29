@@ -1093,8 +1093,8 @@ export async function submitPublish(prepared: PreparedPublish): Promise<PublishH
     // error that is HTTP 401/403 or whose message contains the CONTIGUOUS string "token expired" /
     // "token revoked" / "reconnect". `matchesAuthPattern` carries each platform's own wording — and
     // almost none of it satisfies the strict test ("token has expired" does not contain "token
-    // expired"). The loose table is used HERE, where the scope is right, gated on
-    // `extractPfmError(error) !== null` so a media-prep failure cannot disconnect anything.
+    // expired"). The loose table is used HERE, where the scope is right, gated on a real provider
+    // error (`providerError`: Post for Me's, or Postiz's) so a media-prep failure cannot disconnect anything.
     const isAuthFailure =
       isTokenExpiredError(error) ||
       isPostizTokenError(error) ||
