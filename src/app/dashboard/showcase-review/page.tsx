@@ -5,12 +5,13 @@ import { createClient } from '@/lib/supabase/server'
 import { canOpenShowcaseReview } from '@/lib/dashboard/showcase-reviewers'
 import { loadStaffShowcaseQueue, type StaffShowcaseRow } from '@/lib/dashboard/showcase-intake-store'
 import { showcaseCardResolution, showcaseCreateDuration, showcaseReferenceUrls } from '@/lib/dashboard/showcase-intake'
+import { heldSubmitWaitMinutes, showcaseHoldVendor } from '@/lib/dashboard/showcase-recreation'
 import { loadStaffCompletedGenerations } from '@/lib/dashboard/showcase-manual-promote'
 import { ShowcaseReviewTabsContainer } from '@/components/dashboard/ShowcaseReviewTabsContainer'
 import { ShowcaseDecisionButtons } from '@/components/dashboard/ShowcaseDecisionButtons'
 import { ShowcaseRunAgainDialog } from '@/components/dashboard/ShowcaseRunAgainDialog'
 import { ShowcaseStableVideo } from '@/components/dashboard/ShowcaseStableVideo'
-import { openShowcaseCanvas } from './actions'
+import { openShowcaseCanvas, refundHeldShowcaseAction } from './actions'
 
 function reviewLength(row: StaffShowcaseRow): string {
   const source = row.settings.duration
@@ -106,6 +107,9 @@ export default async function ShowcaseReviewPage({
                   const isFinalizing = row.status === 'finalizing'
                   // ENG-1454: an active post only carries an error once ops was alerted that it is stuck.
                   const isStuck = (row.status === 'generating' || isFinalizing) && Boolean(row.generation_error)
+                  const hold = row.settings?.submitUnknown
+                  const waitMinutes = heldSubmitWaitMinutes(hold)
+                  const holdVendor = showcaseHoldVendor(hold)
 
                   return (
                     <li key={row.id} className="grid gap-4 rounded-2xl border border-border bg-card p-4 md:grid-cols-[280px_1fr]">
@@ -225,7 +229,7 @@ export default async function ShowcaseReviewPage({
                           <p className="mt-3 text-sm text-destructive">{row.generation_error}</p>
                         ) : null}
 
-                        {row.status === 'generating' && !isStuck ? (
+                        {row.status === 'generating' && !isStuck && waitMinutes === 0 ? (
                           <p className="mt-3 text-sm text-muted-foreground">
                             Making our still, then the preview draft. This card is not on Home yet.
                           </p>
@@ -237,7 +241,13 @@ export default async function ShowcaseReviewPage({
                           </p>
                         ) : null}
 
-                        {row.status === 'finalizing' && !isStuck ? (
+                        {waitMinutes > 0 ? (
+                          <p className="mt-3 text-sm text-muted-foreground">
+                            Still checking whether {holdVendor} made this video. Try Run Again in {waitMinutes} min.
+                          </p>
+                        ) : null}
+
+                        {row.status === 'finalizing' && !isStuck && waitMinutes === 0 ? (
                           <p className="mt-3 text-sm text-muted-foreground flex items-center gap-1.5">
                             <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
                             Rendering 1080p HD video. Once complete, you will review the unburned video here before publishing.
@@ -282,6 +292,16 @@ export default async function ShowcaseReviewPage({
                                 : 'rounded-full bg-muted px-4 py-2 text-sm font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer'
                             }
                           />
+
+                          {hold?.alertedAt && holdVendor === 'BytePlus' && (row.status === 'generating' || row.status === 'finalizing') ? (
+                            <form action={refundHeldShowcaseAction} className="inline-flex">
+                              <input type="hidden" name="id" value={row.id} />
+                              <input type="hidden" name="heldAt" value={hold.at} />
+                              <button className="rounded-full bg-muted px-4 py-2 text-sm text-muted-foreground hover:text-foreground transition-colors cursor-pointer" type="submit">
+                                BytePlus made nothing — refund
+                              </button>
+                            </form>
+                          ) : null}
 
                           {showStudio ? (
                             <form action={openShowcaseCanvas} className="inline-flex">

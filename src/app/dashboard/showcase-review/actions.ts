@@ -44,10 +44,20 @@ export async function decideShowcasePost(formData: FormData) {
     await publishHeldShowcasePost(id, actorId, typeof title === 'string' ? title : undefined)
   } else if (decision === 'retry-final') {
     const service = await createServiceClient()
-    // ENG-1385: a deliberate resend clears the hold on a submit BytePlus never answered.
     const { data: current } = await service.from('showcase_intake').select('settings').eq('id', id).maybeSingle()
     const settings = current?.settings ? { ...(current.settings as ShowcaseDraft['settings']) } : null
-    if (settings) delete settings.submitUnknown
+    const hold = settings?.submitUnknown
+    if (hold) {
+      // ENG-1780: this path used to delete the hold and resend on the same charge, with no wait
+      // and no match on the hold. That drops the worker's lookup and can pay the vendor twice.
+      const { heldSubmitWaitMinutes, showcaseHoldVendor } = await import('@/lib/dashboard/showcase-recreation')
+      const waitMinutes = heldSubmitWaitMinutes(hold)
+      const vendor = showcaseHoldVendor(hold)
+      if (waitMinutes > 0) {
+        throw new Error(`Still checking whether ${vendor} made this video. Try again in ${waitMinutes} min.`)
+      }
+      throw new Error(`This post is still held. Use Run Again, or refund it if ${vendor} made nothing.`)
+    }
     await service
       .from('showcase_intake')
       .update({
@@ -162,6 +172,14 @@ export async function retryShowcaseGenerationAction(formData: FormData) {
   if (rowError || !row) throw new Error('Showcase post not found')
 
   const currentSettings = ((row.settings || {}) as ShowcaseDraft['settings'])
+  // ENG-1780: for its first minutes BytePlus may still list the task, and the worker then adopts
+  // or refunds it on its own. A resend now could pay twice for one video.
+  const hold = currentSettings.submitUnknown
+  const { heldSubmitWaitMinutes, showcaseHoldVendor } = await import('@/lib/dashboard/showcase-recreation')
+  const waitMinutes = heldSubmitWaitMinutes(hold)
+  if (waitMinutes > 0) {
+    throw new Error(`Still checking whether ${showcaseHoldVendor(hold)} made this video. Try again in ${waitMinutes} min.`)
+  }
   const plan = showcaseRerunPlan({
     modelKey: row.model_key,
     settings: currentSettings,
@@ -196,9 +214,10 @@ export async function retryShowcaseGenerationAction(formData: FormData) {
   }
   if (plan.restartDraft) delete settings.draftAccount
   // ENG-1385: a staff Run Again is the deliberate resend of a submit BytePlus never answered.
+  // Its charge stays: BytePlus may have made it. "BytePlus made nothing" refunds it instead.
   delete settings.submitUnknown
 
-  const { error: updateError } = await service
+  let reset = service
     .from('showcase_intake')
     .update({
       status: plan.restartDraft ? 'generating' : 'finalizing',
@@ -213,8 +232,12 @@ export async function retryShowcaseGenerationAction(formData: FormData) {
       ...(typeof prompt === 'string' && prompt.trim() ? { prompt: prompt.trim(), owned_prompt: prompt.trim() } : {}),
     })
     .eq('id', id)
+  // ENG-1780: replace only the hold that was read. The worker may have just adopted or refunded it.
+  if (hold) reset = reset.is('byteplus_task_id', null).eq('settings->submitUnknown->>at', hold.at)
+  const { data: resetRows, error: updateError } = await reset.select('id')
+  const holdMoved = !updateError && Boolean(hold) && (resetRows ?? []).length === 0
 
-  if (updateError) {
+  if (updateError || holdMoved) {
     if (cost > 0) {
       const { error: refundError } = await service.rpc('refund_credits', {
         p_publisher_id: actorId,
@@ -224,7 +247,8 @@ export async function retryShowcaseGenerationAction(formData: FormData) {
       })
       if (refundError) console.error('[showcase-review] rerun refund failed', refundError.message)
     }
-    throw new Error(`Failed to reset showcase post: ${updateError.message}`)
+    if (holdMoved) throw new Error('This post changed while you were re-running it. Refresh and try again.')
+    throw new Error(`Failed to reset showcase post: ${updateError?.message}`)
   }
 
   try {
@@ -451,4 +475,20 @@ export async function openShowcaseCanvas(formData: FormData) {
   if (insertError || !project) throw new Error('Unable to open Power Studio')
   revalidatePath('/dashboard/power-studio')
   redirect(`/dashboard/power-studio/${project.id}`)
+}
+
+/** ENG-1780: staff checked BytePlus and it never made this held video. Refunds its charge once. */
+export async function refundHeldShowcaseAction(formData: FormData) {
+  await reviewerId()
+  const id = formData.get('id')
+  const heldAt = formData.get('heldAt')
+  if (typeof id !== 'string' || !id || typeof heldAt !== 'string' || !heldAt) {
+    throw new Error('Invalid showcase post')
+  }
+  const service = await createServiceClient()
+  const { refundHeldShowcaseSubmit } = await import('@/lib/dashboard/showcase-recreation')
+  const outcome = await refundHeldShowcaseSubmit(service, id, heldAt)
+  if (outcome === 'too-early') throw new Error('Still checking whether BytePlus made this video. Try again in a few minutes.')
+  if (outcome === 'not-held') throw new Error('This post is no longer waiting on BytePlus. Refresh to see what happened.')
+  revalidatePath('/dashboard/showcase-review')
 }
