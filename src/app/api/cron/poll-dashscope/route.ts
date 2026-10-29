@@ -121,11 +121,12 @@ export async function GET(request: NextRequest) {
               await reconcileWan3Completion(client, row, result.inputVideoDuration, result.outputVideoDuration)
               completed++
             } else if (completionResult.retryable) {
-              // Reset to processing for next poll
+              // Reset to processing for next poll — only our own claim (ENG-1781)
               await client
                 .from('ai_video_generations')
                 .update({ status: 'processing' })
                 .eq('id', row.id)
+                .eq('status', 'downloading')
               stillRunning++
             }
           } else if (result.status === 'failed' || result.status === 'cancelled') {

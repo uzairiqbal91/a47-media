@@ -45,6 +45,29 @@ export async function hasHiggsfieldCopyInFlight(client: SupabaseClient): Promise
   )
 }
 
+/**
+ * ENG-1781: providers whose `downloading` claim only covers the quick completion write. Google
+ * and Higgsfield have their own recovery for `downloading` rows, so they are left out.
+ */
+export const STUCK_DOWNLOADING_PROVIDERS = ['byteplus', 'kling', 'dashscope', 'fal'] as const
+/** Every video function stops within 300s, so a claim older than this was abandoned. */
+export const STUCK_DOWNLOADING_MS = 5 * 60 * 1000
+
+/** A `downloading` claim nobody finished. The queue cron hands it back to the poll crons. */
+export async function hasStuckDownloadingJobs(client: SupabaseClient, now: number = Date.now()): Promise<boolean> {
+  return probeExists(
+    'stuck-downloading',
+    client
+      .from('ai_video_generations')
+      .select('id')
+      .in('provider', [...STUCK_DOWNLOADING_PROVIDERS])
+      .eq('status', 'downloading')
+      .not('external_task_id', 'is', null)
+      .lt('updated_at', new Date(now - STUCK_DOWNLOADING_MS).toISOString())
+      .limit(1),
+  )
+}
+
 /** Processing rows with a provider task id — the poll crons' active set. */
 export async function hasProviderProcessingPolls(
   client: SupabaseClient,
