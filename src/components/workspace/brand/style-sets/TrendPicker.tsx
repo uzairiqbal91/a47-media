@@ -6,7 +6,8 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { cn } from '@/lib/utils'
 import type { TrendFormatView, TrendLibrary } from '@/lib/brand/style-set-generator'
-import { TREND_PICKS_PER_ROUND, fillTrendPicks, styleRoundUsageLabel } from '@/lib/brand/style-set-generator'
+import { STYLE_ROUND_MINUTES, TREND_PICKS_PER_ROUND, fillTrendPicks, styleRoundUsageLabel, styleRoundsLeftLabel } from '@/lib/brand/style-set-generator'
+import type { StyleRoundStartInfo } from '@/lib/brand/style-generation-contract'
 
 /**
  * ENG-1565 — Start › Carousel › "Trending formats" (Fish's pick A, 28 Oct; style sets canvas, row
@@ -14,14 +15,20 @@ import { TREND_PICKS_PER_ROUND, fillTrendPicks, styleRoundUsageLabel } from '@/l
  * picked; "Suggest 5 for me" fills the rest the way the engine does, with its reason on each card
  * it added. "See all 3 slides" opens a format. The bar says how many the round adds and carries the
  * price, because a trends round has no reading step: Paint starts and charges it.
+ *
+ * ENG-1791 — the bar reads the same `startInfo` as the example path: price, minutes and rounds left,
+ * and Paint stays greyed out with the reason while the brand has no round left this week.
  */
 export function TrendPicker({
   loadTrends,
   busy,
+  info,
   onPaint,
 }: {
   loadTrends: () => Promise<TrendLibrary>
   busy: boolean
+  /** `null` until it is read; Paint waits for it, as on the example path. */
+  info: StyleRoundStartInfo | null
   onPaint: (formatIds: string[]) => void
 }) {
   const [library, setLibrary] = useState<TrendLibrary | null>(null)
@@ -152,12 +159,23 @@ export function TrendPicker({
           ))}
         </span>
         <span className="type-label-md font-semibold text-foreground">{picked.length} of {TREND_PICKS_PER_ROUND} picked</span>
-        <span className="type-body-sm text-muted-foreground" data-testid="trend-fill">
-          {toAdd > 0 ? `We add ${toAdd} that suit your brand.` : 'Ready to paint.'}
-        </span>
+        {!info?.blocked && (
+          <span className="type-body-sm text-muted-foreground" data-testid="trend-fill">
+            {toAdd > 0 ? `We add ${toAdd} that suit your brand.` : 'Ready to paint.'}
+          </span>
+        )}
         <span className="flex-1" />
-        <span className="type-caption text-muted-foreground">{styleRoundUsageLabel()}</span>
-        <Button kind="primary" onClick={() => onPaint(picked)} disabled={busy} data-testid="trend-paint">
+        {info?.blocked ? (
+          <span className="type-caption text-muted-foreground" data-testid="trend-blocked">{info.blocked}</span>
+        ) : info ? (
+          <span className="flex flex-col gap-0.5">
+            <span className="type-caption text-muted-foreground" data-testid="trend-price">
+              {styleRoundUsageLabel(info.quote.usageCents)} · about {info.quote.minutes || STYLE_ROUND_MINUTES} min · {styleRoundsLeftLabel(info.quote.roundsLeftThisWeek)}
+            </span>
+            <span className="type-caption text-muted-foreground">Charged when you press Paint. A set that fails is refunded.</span>
+          </span>
+        ) : null}
+        <Button kind="primary" onClick={() => onPaint(picked)} disabled={busy || !info || Boolean(info.blocked)} data-testid="trend-paint">
           {busy && <Loader2 className="animate-spin" aria-hidden="true" />}
           Paint {TREND_PICKS_PER_ROUND} sets
         </Button>

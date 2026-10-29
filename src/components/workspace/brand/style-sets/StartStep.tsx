@@ -176,11 +176,15 @@ export function StartStep({
           <h3 className="font-sans text-base font-semibold text-foreground">Show us a carousel you like</h3>
           )}
           {source === 'trends' && loadTrends ? (
+            <>
             <TrendPicker
               loadTrends={loadTrends}
               busy={busy}
+              info={info}
               onPaint={(trendFormatIds) => onContinue({ kind: 'image_carousel', mode: 'trends', source: { trendFormatIds } })}
             />
+            {infoError && <span className="type-body-sm text-destructive" role="alert">{infoError}</span>}
+            </>
           ) : (
           <>
           {files.length === 0 ? (

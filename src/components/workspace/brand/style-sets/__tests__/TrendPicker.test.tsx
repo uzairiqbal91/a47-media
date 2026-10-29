@@ -15,16 +15,20 @@ import { CustomiseStep } from '../CustomiseStep'
 import { StyleSetWizard } from '../StyleSetWizard'
 import { createSampleProvider, sampleTrendLibrary, type SampleStore, type StoredSampleRound } from '@/lib/brand/style-set-generator-sample'
 import { styleRoundUsageLabel, type StyleRound } from '@/lib/brand/style-set-generator'
-import { styleGenerationActive, type StyleGenerationView } from '@/lib/brand/style-generation-contract'
+import { styleGenerationActive, type StyleGenerationView, type StyleRoundStartInfo } from '@/lib/brand/style-generation-contract'
 
 const load = () => Promise.resolve(sampleTrendLibrary())
 const card = (id: string) => screen.getByTestId(`trend-card-${id}`)
 const pickButton = (id: string) => within(card(id)).getAllByRole('button')[0]
+const info = (roundsLeftThisWeek: number, blocked: string | null = null): StyleRoundStartInfo => ({
+  quote: { usageCents: 265, minutes: 3, roundsLeftThisWeek, resetsAt: '2026-11-02T00:00:00.000Z' },
+  blocked,
+})
 
 describe('TrendPicker', () => {
   it('ticks up to five in order, refuses a sixth, and renumbers on untick', async () => {
     const onPaint = vi.fn()
-    render(<TrendPicker loadTrends={load} busy={false} onPaint={onPaint} />)
+    render(<TrendPicker loadTrends={load} busy={false} info={info(2)} onPaint={onPaint} />)
     await screen.findByTestId('trend-picker')
     expect(screen.getAllByTestId(/^trend-card-/)).toHaveLength(9)
     expect(screen.queryByTestId('trend-card-framed-reel')).not.toBeInTheDocument()
@@ -46,14 +50,14 @@ describe('TrendPicker', () => {
     expect(screen.getByTestId('trend-bar')).toHaveTextContent('4 of 5 picked')
 
     expect(screen.getByTestId('trend-paint')).toHaveTextContent('Paint 5 sets')
-    expect(screen.getByTestId('trend-bar')).toHaveTextContent(styleRoundUsageLabel())
+    expect(screen.getByTestId('trend-price')).toHaveTextContent(`${styleRoundUsageLabel(265)} · about 3 min · 2 of 3 rounds left this week`)
     fireEvent.click(screen.getByTestId('trend-paint'))
     expect(onPaint).toHaveBeenCalledWith(['quote-card', 'text-note', 'photo-dump', 'before-after'])
   })
 
   it('suggests five with the engine\'s reasons, and opens a format with all its slides', async () => {
     const onPaint = vi.fn()
-    render(<TrendPicker loadTrends={load} busy={false} onPaint={onPaint} />)
+    render(<TrendPicker loadTrends={load} busy={false} info={info(2)} onPaint={onPaint} />)
     await screen.findByTestId('trend-picker')
     fireEvent.click(screen.getByTestId('trend-suggest'))
     expect(screen.getByTestId('trend-bar')).toHaveTextContent('5 of 5 picked')
@@ -66,6 +70,23 @@ describe('TrendPicker', () => {
     expect(within(dialog).getAllByRole('img')).toHaveLength(3)
     fireEvent.click(within(dialog).getByTestId('trend-dialog-pick'))
     expect(screen.getByTestId('trend-bar')).toHaveTextContent('4 of 5 picked')
+  })
+
+  it('ENG-1791: greys Paint out with the reason when the brand has no round left, and while the price is unread', async () => {
+    const onPaint = vi.fn()
+    const blocked = 'This brand has already made 3 style rounds this week.'
+    const { rerender } = render(<TrendPicker loadTrends={load} busy={false} info={null} onPaint={onPaint} />)
+    await screen.findByTestId('trend-picker')
+    expect(screen.getByTestId('trend-paint')).toBeDisabled()
+    expect(screen.queryByTestId('trend-price')).not.toBeInTheDocument()
+
+    rerender(<TrendPicker loadTrends={load} busy={false} info={info(0, blocked)} onPaint={onPaint} />)
+    expect(screen.getByTestId('trend-paint')).toBeDisabled()
+    expect(screen.getByTestId('trend-blocked')).toHaveTextContent(blocked)
+    expect(screen.queryByTestId('trend-fill')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('trend-price')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('trend-paint'))
+    expect(onPaint).not.toHaveBeenCalled()
   })
 })
 
@@ -81,6 +102,7 @@ describe('StyleSetWizard with trending formats', () => {
     fireEvent.click(screen.getByTestId('start-from-trends'))
     await screen.findByTestId('trend-picker')
     fireEvent.click(pickButton('numbered-explainer'))
+    await waitFor(() => expect(screen.getByTestId('trend-paint')).toBeEnabled())
     fireEvent.click(screen.getByTestId('trend-paint'))
     await waitFor(() => expect(screen.getByTestId('style-set-customise')).toBeInTheDocument())
     expect(start).toHaveBeenCalledWith({ kind: 'image_carousel', mode: 'trends', source: { trendFormatIds: ['numbered-explainer'] } })
