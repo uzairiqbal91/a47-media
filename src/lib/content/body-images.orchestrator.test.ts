@@ -151,7 +151,8 @@ describe('generateBodyImages orchestrator (beta)', () => {
 
     expect(result).toEqual({ updated: true, bodyImageCount: 2 })
     // Two images uploaded, keyed by their chunk index (1 and 2); hero (chunk 0) is untouched here.
-    expect(uploads).toEqual(['RUN1/body-1.png', 'RUN1/body-2.png'])
+    // The uploads run in parallel, so they can finish in either order (ENG-1768).
+    expect([...uploads].sort()).toEqual(['RUN1/body-1.png', 'RUN1/body-2.png'])
 
     const body = getUpdated() as { content: { body: string } }
     const md = body.content.body
