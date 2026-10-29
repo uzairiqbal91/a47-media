@@ -212,7 +212,7 @@ export function ShowcaseGallery({ pieces, start }: { pieces: PortfolioPieceView[
     <>
       <section className="sc-hall" aria-labelledby="sc-title">
         <div className="wrap sc-hall-head">
-          <h1 id="sc-title" className="eyebrow">A47 Showcase · {pieces.length} pieces</h1>
+          <h1 id="sc-title" className="eyebrow">A47 Showcase</h1>
           <p className="sc-hint">Drag or use the arrows to walk the wall</p>
         </div>
 
@@ -262,14 +262,14 @@ export function ShowcaseGallery({ pieces, start }: { pieces: PortfolioPieceView[
         </div>
 
         <div className="wrap sc-plaque" aria-live="polite">
-          <p className="eyebrow">{[`${current + 1} of ${pieces.length}`, piece.workType].filter(Boolean).join(' · ')}</p>
+          {piece.workType && <p className="eyebrow">{piece.workType}</p>}
           <h2>{piece.title}</h2>
           {piece.description && <p className="sc-desc">{piece.description}</p>}
           <div className="sc-actions">
             <button type="button" className="pill" onClick={() => openPiece(current)}>
               {piece.kind === 'video' ? '▶ Watch with sound' : 'View full size'}
             </button>
-            <a className="pill ghost" href="#every-piece">All {pieces.length} pieces</a>
+            <a className="pill ghost" href="#every-piece">See every piece</a>
             {!reducedMotion && pieces.some((p) => p.loopUrl) && (
               <button type="button" className="sc-pause" aria-pressed={paused} onClick={() => setPaused((v) => !v)}>
                 {paused ? 'Play the wall' : 'Pause the wall'}

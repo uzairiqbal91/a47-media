@@ -119,7 +119,8 @@ export function longSideFilter(max: number, hdr: HdrSource | null): string {
   return [scale, ...toneMapSteps(hdr)].join(',')
 }
 
-async function processVideo(client: Service, id: string, workDir: string, source: string): Promise<ProcessedPiece> {
+/** Convert the video at `source` (in `workDir`) into the piece's three files under `pieces/{id}/`. */
+export async function processVideo(client: Service, id: string, workDir: string, source: string): Promise<ProcessedPiece> {
   const container = sniffVideo(await readHead(source))
   if (!container) throw new PieceRefused('That isn’t a video the showcase can read. Use MP4, MOV or WebM.')
   const probed = await probeMedia(source)

@@ -1489,6 +1489,12 @@ export type Database = {
         }
         Relationships: []
       }
+      portfolio_suite_sync_skips: {
+        Row: { attempts: number; intake_id: string; last_error: string; last_tried_at: string; video_url: string }
+        Insert: { attempts?: number; intake_id: string; last_error?: string; last_tried_at?: string; video_url: string }
+        Update: { attempts?: number; intake_id?: string; last_error?: string; last_tried_at?: string; video_url?: string }
+        Relationships: []
+      }
       portfolio_pieces: {
         Row: {
           created_at: string
@@ -1505,6 +1511,8 @@ export type Database = {
           position: number
           poster_path: string
           slug: string
+          source_intake_id: string | null
+          source_video_url: string | null
           title: string
           updated_at: string
           width: number
@@ -1525,6 +1533,8 @@ export type Database = {
           position?: number
           poster_path: string
           slug: string
+          source_intake_id?: string | null
+          source_video_url?: string | null
           title: string
           updated_at?: string
           width: number
@@ -1545,6 +1555,8 @@ export type Database = {
           position?: number
           poster_path?: string
           slug?: string
+          source_intake_id?: string | null
+          source_video_url?: string | null
           title?: string
           updated_at?: string
           width?: number

@@ -3,26 +3,32 @@
  * at, turns the rest in towards the visitor, and turns a drag back into the same place.
  */
 import { describe, expect, it } from 'vitest'
-import { cardBoxes, focusAlong, focusAt, nearestCard, placeCard, wallSize } from '../wall-geometry'
+import { cardBoxes, focusAlong, focusAt, nearestCard, placeCard, wallShape, wallSize } from '../wall-geometry'
 
 const size = wallSize(1440)
 const WIDE = 16 / 9
 const TALL = 9 / 16
 
 describe('cardBoxes', () => {
-  it('keeps each piece’s shape and gives every piece about the same area of wall', () => {
+  it('hangs every piece at the same height: a reel at 9:16, a wide film cropped to 4:5', () => {
     const [reel, film, square] = cardBoxes([TALL, WIDE, 1], size)
-    expect(reel.height).toBe(size.bandHeight)
+    for (const box of [reel, film, square]) expect(box.height).toBe(size.bandHeight)
     expect(reel.width / reel.height).toBeCloseTo(TALL, 2)
-    expect(film.width / film.height).toBeCloseTo(WIDE, 2)
-    expect(film.height).toBeLessThan(reel.height)
-    for (const box of [film, square]) expect((box.width * box.height) / (reel.width * reel.height)).toBeCloseTo(1, 1)
+    expect(film.width / film.height).toBeCloseTo(4 / 5, 2)
+    expect(square.width).toBe(film.width)
   })
 
-  it('caps a very wide piece at the widest a card may be, and keeps its shape by shortening it', () => {
-    const [banner] = cardBoxes([8], size)
-    expect(banner.width).toBe(size.maxWidth)
-    expect(banner.height).toBeLessThan(size.bandHeight)
+  it('keeps a portrait picture between the two shapes at its own shape', () => {
+    expect(wallShape(2 / 3)).toBeCloseTo(2 / 3, 5)
+    expect(wallShape(0.3)).toBeCloseTo(9 / 16, 5)
+    expect(wallShape(NaN)).toBeCloseTo(9 / 16, 5)
+  })
+
+  it('on a phone crops a card narrower rather than make it shorter', () => {
+    const phone = wallSize(320)
+    const [film] = cardBoxes([WIDE], phone)
+    expect(film.height).toBe(phone.bandHeight)
+    expect(film.width).toBeLessThanOrEqual(phone.maxWidth)
   })
 
   it('lays cards edge to edge with the gap between them', () => {

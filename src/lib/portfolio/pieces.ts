@@ -40,7 +40,13 @@ export interface PortfolioPieceRow {
   is_visible: boolean
   is_star: boolean
   created_at: string
+  /** The Creative Suite showcase video this piece was copied from, and the exact file (ENG-1783 round 2). */
+  source_intake_id?: string | null
+  source_video_url?: string | null
 }
+
+/** A Creative Suite copy's standing on Showcase review; null for a staff upload. */
+export type SuiteStatus = 'approved' | 'not_approved' | 'unknown' | null
 
 /** What the page and the staff list need: file paths turned into links. */
 export interface PortfolioPieceView {
@@ -58,6 +64,8 @@ export interface PortfolioPieceView {
   durationSeconds: number | null
   isVisible: boolean
   isStar: boolean
+  /** Copied from the Creative Suite showcase (null: a staff upload). Shown only while 'approved'. */
+  suiteStatus: SuiteStatus
 }
 
 export function portfolioFileUrl(path: string): string {
@@ -66,7 +74,7 @@ export function portfolioFileUrl(path: string): string {
   return `${base}/storage/v1/object/public/${PORTFOLIO_BUCKET}/${encoded}`
 }
 
-export function toPieceView(row: PortfolioPieceRow): PortfolioPieceView {
+export function toPieceView(row: PortfolioPieceRow, suiteStatus: SuiteStatus = null): PortfolioPieceView {
   const duration = row.duration_seconds === null ? null : Number(row.duration_seconds)
   return {
     id: row.id,
@@ -83,6 +91,7 @@ export function toPieceView(row: PortfolioPieceRow): PortfolioPieceView {
     durationSeconds: duration !== null && Number.isFinite(duration) ? duration : null,
     isVisible: row.is_visible,
     isStar: row.is_star,
+    suiteStatus,
   }
 }
 

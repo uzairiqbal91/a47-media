@@ -5,9 +5,16 @@
     },
     "src/app/api/portfolio/uploads/finalize/route.ts": {
       "memory": 3009
+    },
+    "src/app/api/cron/portfolio-suite-sync/route.ts": {
+      "memory": 3009
     }
   },
   "crons": [
+    {
+      "path": "/api/cron/portfolio-suite-sync",
+      "schedule": "*/15 * * * *"
+    },
     {
       "path": "/api/cron/reap-stranded-tasks",
       "schedule": "*/5 * * * *"

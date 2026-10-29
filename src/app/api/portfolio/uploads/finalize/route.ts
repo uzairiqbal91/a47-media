@@ -10,9 +10,9 @@
 import { revalidatePath } from 'next/cache'
 import { NextRequest, NextResponse } from 'next/server'
 import { parseIncomingPiecePath, PieceRefused, processIncomingPiece, removeIncomingPiece } from '@/lib/portfolio/media'
-import { PORTFOLIO_LIMITS, slugify } from '@/lib/portfolio/pieces'
+import { PORTFOLIO_LIMITS } from '@/lib/portfolio/pieces'
+import { insertPortfolioPiece } from '@/lib/portfolio/store'
 import { requireStudioStaff } from '@/lib/studio/auth'
-import { isUniqueViolation } from '@/lib/supabase/pg-errors'
 
 // A five-minute 1080p film converts well inside this.
 export const maxDuration = 800
@@ -47,8 +47,7 @@ export async function POST(req: NextRequest) {
 
   try {
     const piece = await processIncomingPiece(service, { id: incoming.id, incomingPath: incoming.path, kind: incoming.kind })
-    const { count } = await service.from('portfolio_pieces').select('id', { count: 'exact', head: true })
-    const row = {
+    const saved = await insertPortfolioPiece(service, {
       id: incoming.id,
       title,
       description,
@@ -60,19 +59,9 @@ export async function POST(req: NextRequest) {
       width: piece.width,
       height: piece.height,
       duration_seconds: piece.durationSeconds,
-      position: count ?? 0,
       created_by: actor.user.id,
-    }
-    // A taken name gets the upload's first characters, so two pieces called "Launch" both get a link.
-    let { error: insertError } = await service.from('portfolio_pieces').insert({ ...row, slug: slugify(title) })
-    if (isUniqueViolation(insertError)) {
-      if ((await findSaved()).data) return done(200)
-      ;({ error: insertError } = await service.from('portfolio_pieces').insert({ ...row, slug: `${slugify(title)}-${incoming.id.slice(0, 6)}` }))
-    }
-    if (insertError) {
-      if (isUniqueViolation(insertError) && (await findSaved()).data) return done(200)
-      throw new Error(insertError.message)
-    }
+    })
+    if (saved === 'exists') return done(200)
     return done(201)
   } catch (err) {
     // A finalize that already won took the upload away mid-read: its piece is the answer.

@@ -1,7 +1,8 @@
 /**
  * ENG-1783 — where each piece sits on the showcase's curved wall. The homepage hero's move (the
- * visitor stands inside a curved wall, the pieces at the edges turn in towards them) with one
- * difference: pieces keep their own shape, so a wide film takes more of the arc than a reel.
+ * visitor stands inside a curved wall, the pieces at the edges turn in towards them). Every piece
+ * hangs at the same height (Andre, 29 Oct): a reel at 9:16, anything wider cropped to 4:5 from the
+ * middle. The grid and the screening room show the whole picture.
  *
  * Pure, so it can be tested and drawn on the server the same as in the browser.
  */
@@ -9,7 +10,7 @@
 export interface WallSize {
   /** The band's height: a tall piece is this tall, a wide one may be shorter. */
   bandHeight: number
-  /** The widest a single piece may be, so one film never fills the whole screen. */
+  /** The widest a card may be: a phone crops a 4:5 card narrower rather than make it shorter. */
   maxWidth: number
   gap: number
   radius: number
@@ -36,33 +37,31 @@ export interface CardPlacement {
 
 export function wallSize(viewportWidth: number): WallSize {
   const narrow = viewportWidth < 760
-  const bandHeight = narrow ? Math.min(440, Math.round(viewportWidth * 1.05)) : Math.round(Math.min(460, Math.max(280, viewportWidth * 0.27)))
+  const bandHeight = narrow ? Math.min(440, Math.round(viewportWidth * 1.0)) : Math.round(Math.min(460, Math.max(280, viewportWidth * 0.27)))
   return {
     bandHeight,
-    maxWidth: narrow ? Math.round(viewportWidth * 0.82) : Math.round(Math.min(bandHeight * (16 / 9), viewportWidth * 0.46)),
+    maxWidth: narrow ? Math.round(viewportWidth * 0.82) : Math.round(viewportWidth * 0.46),
     gap: narrow ? 14 : 22,
     radius: Math.round(bandHeight * (narrow ? 2.1 : 2.5)),
     maxAngle: narrow ? 0.85 : 1.05,
   }
 }
 
-/** A reel fills the band; every other shape gets the same area of wall, as a curator hangs a mixed room. */
-const REEL = 9 / 16
+/** The narrowest and widest shapes a card takes on the wall. */
+export const WALL_SHAPES = { reel: 9 / 16, wide: 4 / 5 } as const
 
-/**
- * Each card's size from its own shape, and its centre along the unrolled wall. Equal area, so a wide
- * film beside a reel is wider but shorter, never so much bigger that the piece in the middle looks small.
- */
+/** The shape a piece is shown at on the wall: its own, kept between a reel and 4:5. */
+export function wallShape(ratio: number): number {
+  const r = Number.isFinite(ratio) && ratio > 0 ? ratio : WALL_SHAPES.reel
+  return Math.min(Math.max(r, WALL_SHAPES.reel), WALL_SHAPES.wide)
+}
+
+/** Each card's size (every card the band's height) and its centre along the unrolled wall. */
 export function cardBoxes(ratios: number[], size: WallSize): CardBox[] {
   let edge = 0
   return ratios.map((ratio, i) => {
-    const r = Number.isFinite(ratio) && ratio > 0 ? ratio : REEL
-    let height = Math.min(size.bandHeight, size.bandHeight * Math.sqrt(REEL / r))
-    let width = height * r
-    if (width > size.maxWidth) {
-      width = size.maxWidth
-      height = width / r
-    }
+    const height = size.bandHeight
+    const width = Math.min(height * wallShape(ratio), size.maxWidth)
     const along = edge + (i === 0 ? 0 : size.gap) + width / 2
     edge = along + width / 2
     return { width: Math.round(width), height: Math.round(height), along }

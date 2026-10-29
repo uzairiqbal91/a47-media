@@ -70,7 +70,6 @@ export function ScreeningRoom({
       {piece && index !== null && (
         <div className="sc-room-inner">
           <div className="sc-room-bar">
-            <span className="sc-count"><b>{String(index + 1).padStart(2, '0')}</b> / {String(pieces.length).padStart(2, '0')}</span>
             <button type="button" className="sc-close" onClick={close} aria-label="Close and go back to the wall">✕</button>
           </div>
 

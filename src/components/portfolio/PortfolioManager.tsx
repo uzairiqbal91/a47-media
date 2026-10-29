@@ -195,6 +195,7 @@ export function PortfolioManager({ pieces }: { pieces: PortfolioPieceView[] }) {
         <div className="grid gap-1">
           <h1 className="type-heading-md">Showcase pieces</h1>
           <p className="type-body-md text-muted-foreground">What visitors see on a47media.com/showcase, in this order. Changes show there straight away.</p>
+          <p className="type-body-sm text-muted-foreground">Videos approved on Showcase review join the end of this list by themselves within 15 minutes. Move or hide them like any piece.</p>
         </div>
         <a href="/showcase" target="_blank" rel="noopener noreferrer" className="type-label-md underline underline-offset-4">Open the showcase ↗</a>
       </header>
@@ -217,7 +218,15 @@ export function PortfolioManager({ pieces }: { pieces: PortfolioPieceView[] }) {
                     {piece.isStar && <span className="mr-1 text-primary" aria-label="Star piece">★</span>}
                     {piece.title}
                   </p>
-                  <p className="type-body-sm truncate text-muted-foreground">{[pieceLabel(piece) || (piece.kind === 'image' ? 'Picture' : 'Video'), piece.isVisible ? null : 'Hidden'].filter(Boolean).join(' · ')}</p>
+                  <p className="type-body-sm truncate text-muted-foreground">
+                    {[
+                      pieceLabel(piece) || (piece.kind === 'image' ? 'Picture' : 'Video'),
+                      piece.suiteStatus === null ? null : 'From the Creative Suite showcase',
+                      piece.suiteStatus === 'not_approved' ? 'No longer approved on Showcase review, so not on the page' : null,
+                      piece.suiteStatus === 'unknown' ? 'Showcase review couldn’t be checked just now, so not on the page' : null,
+                      piece.isVisible ? null : 'Hidden',
+                    ].filter(Boolean).join(' · ')}
+                  </p>
                 </div>
                 <div className="flex items-center gap-1">
                   <Button kind="icon-ghost" aria-label={`Move ${piece.title} up`} disabled={pending || i === 0} onClick={() => move(i, -1)}>↑</Button>
