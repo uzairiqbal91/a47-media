@@ -46,13 +46,19 @@ export function wallSize(viewportWidth: number): WallSize {
   }
 }
 
-/** Each card's size from its own shape, and its centre along the unrolled wall. */
+/** A reel fills the band; every other shape gets the same area of wall, as a curator hangs a mixed room. */
+const REEL = 9 / 16
+
+/**
+ * Each card's size from its own shape, and its centre along the unrolled wall. Equal area, so a wide
+ * film beside a reel is wider but shorter, never so much bigger that the piece in the middle looks small.
+ */
 export function cardBoxes(ratios: number[], size: WallSize): CardBox[] {
   let edge = 0
   return ratios.map((ratio, i) => {
-    const r = Number.isFinite(ratio) && ratio > 0 ? ratio : 9 / 16
-    let width = size.bandHeight * r
-    let height = size.bandHeight
+    const r = Number.isFinite(ratio) && ratio > 0 ? ratio : REEL
+    let height = Math.min(size.bandHeight, size.bandHeight * Math.sqrt(REEL / r))
+    let width = height * r
     if (width > size.maxWidth) {
       width = size.maxWidth
       height = width / r

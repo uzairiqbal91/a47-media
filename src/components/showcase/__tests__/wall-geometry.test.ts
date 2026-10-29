@@ -10,16 +10,17 @@ const WIDE = 16 / 9
 const TALL = 9 / 16
 
 describe('cardBoxes', () => {
-  it('keeps each piece’s shape: a reel is band-tall, a film is as wide as allowed', () => {
-    const [reel, film] = cardBoxes([TALL, WIDE], size)
+  it('keeps each piece’s shape and gives every piece about the same area of wall', () => {
+    const [reel, film, square] = cardBoxes([TALL, WIDE, 1], size)
     expect(reel.height).toBe(size.bandHeight)
     expect(reel.width / reel.height).toBeCloseTo(TALL, 2)
-    expect(film.width).toBeLessThanOrEqual(size.maxWidth)
     expect(film.width / film.height).toBeCloseTo(WIDE, 2)
+    expect(film.height).toBeLessThan(reel.height)
+    for (const box of [film, square]) expect((box.width * box.height) / (reel.width * reel.height)).toBeCloseTo(1, 1)
   })
 
   it('caps a very wide piece at the widest a card may be, and keeps its shape by shortening it', () => {
-    const [banner] = cardBoxes([4], size)
+    const [banner] = cardBoxes([8], size)
     expect(banner.width).toBe(size.maxWidth)
     expect(banner.height).toBeLessThan(size.bandHeight)
   })
