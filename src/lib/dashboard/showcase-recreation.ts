@@ -30,7 +30,7 @@ import { showcaseStorageTarget } from '@/lib/dashboard/showcase-playback'
 import { repairSupabaseObjectUrl } from '@/lib/storage/parseSupabaseVideoUrl'
 import { showcaseLogoChoice } from '@/lib/dashboard/showcase-logo'
 import { isGenjutsuModel } from '@/lib/ai/genjutsu-rules'
-import { submitGeneration, getGenerationStatus, type HiggsfieldStatusResult } from '@/lib/studio/higgsfield-client'
+import { submitGeneration, getGenerationStatus, isAmbiguousSubmitFailure, type HiggsfieldStatusResult } from '@/lib/studio/higgsfield-client'
 import { studioUrlForVendorFetch } from '@/lib/storage/studio-signed-playback'
 import { getKeyForAccount } from '@/lib/ai/byteplus-accounts'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
@@ -368,7 +368,16 @@ async function submitFinal(service: SupabaseClient, row: WorkRow): Promise<void>
       ...(row.prompt && row.prompt.trim() && row.prompt.trim() !== '.' ? { prompt: row.prompt.trim() } : {}),
     }
 
-    const submitted = await submitGeneration(AI_VIDEO_MODELS[modelKey].modelId, body, undefined, { allowMissingPrompt: true })
+    // ENG-1779: a send Higgsfield may have received is held for a person, never refunded.
+    const sentAt = new Date().toISOString()
+    let submitted: Awaited<ReturnType<typeof submitGeneration>>
+    try {
+      submitted = await submitGeneration(AI_VIDEO_MODELS[modelKey].modelId, body, undefined, { allowMissingPrompt: true })
+    } catch (error) {
+      if (!isAmbiguousSubmitFailure(error)) throw error
+      await holdUnknownSubmit(service, row, { at: sentAt, phase: 'finalizing', reason: clip(error), provider: 'higgsfield' })
+      return
+    }
     const { data, error } = await service
       .from('showcase_intake')
       .update({ byteplus_task_id: submitted.requestId, generation_claimed_at: null, generation_error: null })
@@ -436,12 +445,13 @@ async function holdUnknownSubmit(
   }
   if (!error) return
   // Without the hold the post can be claimed and sent again, so a person hears about it now.
+  const vendor = hold.provider === 'higgsfield' ? 'Higgsfield' : 'BytePlus'
   await reportOpsAlert(service, {
     kind: 'showcase_submit_unknown',
     dedupeKey: `${row.id}:${hold.at}`,
-    message: `Showcase post "${row.title}": BytePlus didn't answer a submit and the hold could not be saved. `
-      + 'It may be sent again. Check BytePlus before the next run.',
-    context: { showcaseId: row.id, phase: hold.phase, submittedAt: hold.at, reason: hold.reason, saveError: error.message },
+    message: `Showcase post "${row.title}": ${vendor} didn't answer a submit and the hold could not be saved. `
+      + `It may be sent again. Check ${vendor} before the next run.`,
+    context: { showcaseId: row.id, phase: hold.phase, submittedAt: hold.at, reason: hold.reason, provider: vendor, saveError: error.message },
   })
 }
 
@@ -510,10 +520,14 @@ async function findUnknownTask(
  * One run for a held submit. The task BytePlus made is adopted and the normal poll finishes it.
  * No task from NO_JOB_AFTER_MS on means BytePlus never made one: fail and refund once. Anything
  * else waits; after UNKNOWN_ALERT_MS one ops alert hands it to a person, and nothing is refunded.
+ * A Higgsfield hold (ENG-1779) has no task list to read, so it only ever waits for that alert.
  */
 async function settleUnknownSubmit(service: SupabaseClient, row: WorkRow, hold: SubmitUnknown): Promise<Outcome> {
   const waitedMs = Date.now() - Date.parse(hold.at)
-  const found = waitedMs < SUBMIT_LOOKUP_HORIZON_MS ? await findUnknownTask(service, row, hold) : 'unclear'
+  const vendor = hold.provider === 'higgsfield' ? 'Higgsfield' : 'BytePlus'
+  const found = hold.provider !== 'higgsfield' && waitedMs < SUBMIT_LOOKUP_HORIZON_MS
+    ? await findUnknownTask(service, row, hold)
+    : 'unclear'
 
   if (typeof found === 'object') {
     const { data } = await service
@@ -559,17 +573,17 @@ async function settleUnknownSubmit(service: SupabaseClient, row: WorkRow, hold: 
   const alert = await reportOpsAlert(service, {
     kind: 'showcase_submit_unknown',
     dedupeKey: `${row.id}:${hold.at}`,
-    message: `Showcase post "${row.title}": BytePlus didn't answer its ${hold.phase === 'finalizing' ? '1080p' : 'draft'} submit at ${hold.at}, `
-      + 'and its task list cannot confirm it. It is held, not refunded. Check BytePlus, then use Run Again or reject the post.',
-    context: { showcaseId: row.id, phase: hold.phase, submittedAt: hold.at, reason: hold.reason, staffId: row.reviewed_by },
+    message: `Showcase post "${row.title}": ${vendor} didn't answer its ${hold.phase === 'finalizing' ? '1080p' : 'draft'} submit at ${hold.at}, `
+      + `and we cannot confirm it automatically. It is held, not refunded. Check ${vendor}, then use Run Again or reject the post.`,
+    context: { showcaseId: row.id, phase: hold.phase, submittedAt: hold.at, reason: hold.reason, staffId: row.reviewed_by, provider: vendor },
   })
   if (alert.outcome === 'dropped') return 'waiting'
   await service
     .from('showcase_intake')
     .update({
       settings: { ...row.settings, submitUnknown: { ...hold, alertedAt: new Date().toISOString() } },
-      generation_error: "BytePlus didn't answer this submit and we couldn't confirm it automatically. "
-        + 'Ops was alerted; nothing was refunded. Check BytePlus, then Run Again or reject.',
+      generation_error: `${vendor} didn't answer this submit and we couldn't confirm it automatically. `
+        + `Ops was alerted; nothing was refunded. Check ${vendor}, then Run Again or reject.`,
     })
     .eq('id', row.id)
     .eq('status', hold.phase)

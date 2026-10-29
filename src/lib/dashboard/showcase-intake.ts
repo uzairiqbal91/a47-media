@@ -75,7 +75,7 @@ export type ShowcaseDraft = {
      * A Seedance submit BytePlus never answered (ENG-1385), stamped when it was sent. The post is
      * never claimed again; the video cron looks the task up. Run Again clears it.
      */
-    submitUnknown?: { at: string; phase: 'generating' | 'finalizing'; reason: string; alertedAt?: string }
+    submitUnknown?: { at: string; phase: 'generating' | 'finalizing'; reason: string; alertedAt?: string; provider?: 'byteplus' | 'higgsfield' }
     /** Seconds actually sent for the Seedance draft. Absent on rows made before ENG-1296. */
     madeDuration?: number
     /** Run Again paid for a new draft and the 1080p finish of that draft. */

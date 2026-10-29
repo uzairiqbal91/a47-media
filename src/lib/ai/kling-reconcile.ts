@@ -16,7 +16,7 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
+import { calculateVideoCreditCost, isSeedance2 } from '@/lib/ai/ai-video-models'
 import { computeKlingReconcileRefund } from '@/lib/ai/kling-video-provider'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 
@@ -37,6 +37,9 @@ export async function reconcileKlingCompletion(
       .eq('id', row.id)
     if (durErr) console.warn('[kling-reconcile] duration_sec write failed for row', row.id, ':', durErr.message)
   }
+  // ENG-1779: a Seedance face overflow on fal finishes through the fal poll too. Its price was
+  // the flat quote the person confirmed, so it is never re-priced at Kling rates.
+  if (isSeedance2(model)) return
 
   const { refund, reconciledCost } = computeKlingReconcileRefund(
     row.credit_cost,

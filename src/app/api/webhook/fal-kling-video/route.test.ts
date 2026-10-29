@@ -81,6 +81,15 @@ describe('FAL webhook claims a row whose submit got no answer (ENG-1386)', () =>
     expect(mocks.state.lookups.at(-1)).toMatchObject({ external_task_id: REQUEST, provider: 'fal' })
   })
 
+  it('claims a Seedance face overflow the same way, polled under its own endpoint (ENG-1779)', async () => {
+    const seedance = 'bytedance/seedance-2.5/reference-to-video'
+    mocks.state.row = flaggedRow({ options: { ...flaggedRow().options, falEndpointId: seedance } })
+    const res = await POST(callback(falCallbackUrlForRow(BASE, ROW)!))
+    expect(res.status).toBe(200)
+    expect(mocks.readFalQueuePhase).toHaveBeenCalledWith(REQUEST, seedance)
+    expect(mocks.adoptProviderCallback).toHaveBeenCalledWith(expect.anything(), ROW, 'fal', REQUEST)
+  })
+
   it('refuses a missing or forged token, or a token for another row', async () => {
     const other = new URL(falCallbackUrlForRow(BASE, '00000000-0000-4000-8000-000000000000')!)
     const urls = [

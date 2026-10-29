@@ -43,7 +43,12 @@ export type FalLumaEndpointId = 'luma/agent/ray/v3.2/reframe'
 /** ENG-1495 — background removal. Polled under `fal-ai/birefnet` (first two path segments). */
 export type FalBirefnetEndpointId = 'fal-ai/birefnet/v2' | 'fal-ai/birefnet/v2/video'
 
-export type FalEndpointId = FalKlingEndpointId | FalMinimaxEndpointId | FalLumaEndpointId | FalBirefnetEndpointId
+/** ENG-1779 — Seedance face overflow. Stored on the row so the poll and the callback can read it. */
+export type FalSeedanceEndpointId =
+  | 'bytedance/seedance-2.0/reference-to-video'
+  | 'bytedance/seedance-2.5/reference-to-video'
+
+export type FalEndpointId = FalKlingEndpointId | FalMinimaxEndpointId | FalLumaEndpointId | FalBirefnetEndpointId | FalSeedanceEndpointId
 
 const FAL_ENDPOINTS = new Set<FalEndpointId>([
   'minimax/h3-max/text-to-video',
@@ -64,6 +69,8 @@ const FAL_ENDPOINTS = new Set<FalEndpointId>([
   'fal-ai/kling-video/o3/4k/reference-to-video',
   'fal-ai/kling-video/v3/standard/motion-control',
   'fal-ai/kling-video/v3/pro/motion-control',
+  'bytedance/seedance-2.0/reference-to-video',
+  'bytedance/seedance-2.5/reference-to-video',
 ])
 
 export type FalFailureClass = 'retryable' | 'moderation' | 'config' | 'indeterminate'

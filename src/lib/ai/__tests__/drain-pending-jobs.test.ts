@@ -52,7 +52,10 @@ vi.mock('@/lib/ai/higgsfield-seedance-video', () => ({
   higgsfieldCustomerCallbackUrl: (jobId: string) =>
     `https://app.test/api/webhook/higgsfield?job=${jobId}&token=abc&kind=video`,
 }))
-vi.mock('@/lib/ai/fal-seedance-video', () => ({ submitFalSeedanceFace }))
+vi.mock('@/lib/ai/fal-seedance-video', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/ai/fal-seedance-video')>()),
+  submitFalSeedanceFace,
+}))
 vi.mock('@/lib/ai/fal-kling-video-provider', async (importOriginal) => {
   const real = await importOriginal<typeof import('@/lib/ai/fal-kling-video-provider')>()
   return { ...real, submitFalKlingJob }
@@ -965,6 +968,38 @@ describe('drainPendingJobs — Kling failure handling', () => {
     expect(submitFalSeedanceFace).toHaveBeenCalledOnce()
     expect(updates.some(update => update.payload.provider === 'fal' && update.payload.external_task_id === 'fal-task-1')).toBe(true)
     expect(refundVideoCredits).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['moved from Higgsfield', 'higgsfield'],
+    ['that started on fal', 'fal'],
+  ])('stores the fal endpoint and sends the row callback for a face job %s (ENG-1779)', async (_label, provider) => {
+    if (provider === 'higgsfield') {
+      submitHiggsfieldSeedanceFace.mockRejectedValueOnce(new HiggsfieldError('Model is disabled', 503, 'unavailable'))
+    }
+    const previous = { site: process.env.NEXT_PUBLIC_SITE_URL, key: process.env.FAL_KEY }
+    process.env.NEXT_PUBLIC_SITE_URL = 'https://app.test'
+    process.env.FAL_KEY = 'fal-test-key'
+    try {
+      const row = { ...seedanceRow('fal-endpoint'), provider, credit_cost: 13, options: faceOptions }
+      const { client, updates } = makeClient({ pending: [row], runningSeedance: fullSeedance() })
+      await drainPendingJobs(client)
+
+      const stored = updates.findIndex(update =>
+        (update.payload.options as { falEndpointId?: string } | undefined)?.falEndpointId === 'bytedance/seedance-2.0/reference-to-video')
+      expect(stored).toBeGreaterThanOrEqual(0)
+      expect(updates[stored].payload.provider).toBe('fal')
+      expect(updates[stored].payload.options).toMatchObject({ transport: 'fal', references: faceOptions.references })
+      expect(submitFalSeedanceFace).toHaveBeenCalledOnce()
+      const webhookUrl = (submitFalSeedanceFace.mock.calls[0][0] as { webhookUrl?: string }).webhookUrl
+      expect(webhookUrl).toContain('https://app.test/api/webhook/fal-kling-video')
+      expect(webhookUrl).toContain('row=fal-endpoint')
+    } finally {
+      for (const [key, value] of [['NEXT_PUBLIC_SITE_URL', previous.site], ['FAL_KEY', previous.key]] as const) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+    }
   })
 
   it('holds a fal face job whose submit got no answer instead of refunding it (ENG-1386)', async () => {

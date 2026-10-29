@@ -43,7 +43,10 @@ const {
 }))
 
 vi.mock('@/lib/ai/gpt-image', () => ({ generateGptImage }))
-vi.mock('@/lib/studio/higgsfield-client', () => ({ submitGeneration, getGenerationStatus }))
+vi.mock('@/lib/studio/higgsfield-client', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/studio/higgsfield-client')>('@/lib/studio/higgsfield-client')
+  return { HiggsfieldError: actual.HiggsfieldError, isAmbiguousSubmitFailure: actual.isAmbiguousSubmitFailure, submitGeneration, getGenerationStatus }
+})
 vi.mock('@/lib/storage/studio-signed-playback', () => ({ studioUrlForVendorFetch }))
 vi.mock('@/lib/ai/ai-video-providers', async () => {
   const actual = await vi.importActual<typeof import('@/lib/ai/ai-video-providers')>('@/lib/ai/ai-video-providers')
@@ -82,6 +85,7 @@ vi.mock('@/lib/dashboard/showcase-logo-exec', async () => {
 import { advanceShowcaseRecreations, hasShowcaseRecreationWork, referencePhotoType } from '../showcase-recreation'
 import { VIDEO_TOO_LARGE_REASON } from '@/lib/storage/upload-video'
 import { SubmitOutcomeUnknownError } from '@/lib/ai/submit-indeterminate'
+import { HiggsfieldError } from '@/lib/studio/higgsfield-client'
 
 type Row = Record<string, unknown>
 
@@ -123,6 +127,8 @@ function client(rows: Row[]) {
         order(col: string) { sortKey = col; return api },
         limit(count: number) { limitN = count; return api },
         maybeSingle() {
+          const holdSaveFailed = op === 'update' && Boolean((patch.settings as Row | undefined)?.submitUnknown) && rows.some((row) => row.failHoldSave)
+          if (holdSaveFailed) return Promise.resolve({ data: null, error: { message: 'db down' } })
           const result = run()
           return Promise.resolve({ data: result.data[0] ?? null, error: null })
         },
@@ -775,6 +781,91 @@ describe('showcase recreation', () => {
       expect(String(stored.generation_error)).toContain('Ops was alerted')
       expect(stored.status).toBe('generating')
       expect(db.rpc).not.toHaveBeenCalled()
+    })
+
+    describe('a Genjutsu 1080p Higgsfield never answers (ENG-1779)', () => {
+      const genjutsuFinal = (overrides: Row = {}) => row({
+        status: 'finalizing',
+        model_key: 'genjutsu-motion-transfer',
+        preview_video_url: 'https://cdn.example/draft.mp4',
+        settings: { ...charged, sourceVideoUrl: 'https://cdn.example/source.mp4' },
+        ...overrides,
+      })
+
+      it.each([
+        ['a dropped connection', new HiggsfieldError('socket hang up', 0, 'network')],
+        ['an unreadable answer', new HiggsfieldError('bad json', 200, 'unreadable')],
+        ['a 502', new HiggsfieldError('bad gateway', 502, 'server')],
+        ['a 408', new HiggsfieldError('timeout', 408, 'server')],
+      ])('holds the post on %s, without failing or refunding', async (_label, error) => {
+        submitGeneration.mockRejectedValueOnce(error)
+        const stored = genjutsuFinal()
+        const db = client([stored])
+
+        const result = await advanceShowcaseRecreations(db as never)
+        expect(result.failed).toBe(0)
+        expect(stored.status).toBe('finalizing')
+        expect(stored.byteplus_task_id).toBeNull()
+        expect((stored.settings as { submitUnknown?: unknown }).submitUnknown).toEqual({
+          at: expect.any(String), phase: 'finalizing', reason: expect.any(String), provider: 'higgsfield',
+        })
+        expect(db.rpc).not.toHaveBeenCalled()
+      })
+
+      it('names Higgsfield when the hold itself cannot be saved, and does not refund', async () => {
+        submitGeneration.mockRejectedValueOnce(new HiggsfieldError('socket hang up', 0, 'network'))
+        const stored = genjutsuFinal({ failHoldSave: true })
+        const db = client([stored])
+
+        await advanceShowcaseRecreations(db as never)
+        expect(stored.status).toBe('finalizing')
+        expect((stored.settings as { submitUnknown?: unknown }).submitUnknown).toBeUndefined()
+        expect(reportOpsAlert).toHaveBeenCalledWith(db, expect.objectContaining({
+          message: expect.stringContaining('Higgsfield'),
+        }))
+        expect(String(reportOpsAlert.mock.calls[0]?.[1]?.message)).not.toContain('BytePlus')
+        expect(db.rpc).not.toHaveBeenCalled()
+      })
+
+      it('still fails and refunds a refusal Higgsfield actually returned', async () => {
+        submitGeneration.mockRejectedValueOnce(new HiggsfieldError('bad input', 422, 'validation'))
+        const stored = genjutsuFinal()
+        const db = client([stored])
+
+        await advanceShowcaseRecreations(db as never)
+        expect(stored.status).toBe('failed')
+        expect(db.rpc).toHaveBeenCalledWith('refund_credits', expect.objectContaining({ p_amount: 120, p_usage_ref: 'dd:abc' }))
+      })
+
+      it('never reads the BytePlus task list, and alerts ops once after 30 minutes naming Higgsfield', async () => {
+        const stored = genjutsuFinal({
+          settings: {
+            ...charged,
+            sourceVideoUrl: 'https://cdn.example/source.mp4',
+            submitUnknown: { at: minutesAgo(11), phase: 'finalizing', reason: 'network', provider: 'higgsfield' },
+          },
+        })
+        const db = client([stored])
+
+        // Past the 10 minutes after which an empty BytePlus list would refund.
+        await advanceShowcaseRecreations(db as never)
+        expect(listSeedanceTasks).not.toHaveBeenCalled()
+        expect(stored.status).toBe('finalizing')
+        expect(reportOpsAlert).not.toHaveBeenCalled()
+
+        ;(stored.settings as { submitUnknown: { at: string } }).submitUnknown.at = minutesAgo(31)
+        await advanceShowcaseRecreations(db as never)
+        await advanceShowcaseRecreations(db as never)
+        expect(listSeedanceTasks).not.toHaveBeenCalled()
+        expect(reportOpsAlert).toHaveBeenCalledTimes(1)
+        expect(reportOpsAlert).toHaveBeenCalledWith(db, expect.objectContaining({
+          kind: 'showcase_submit_unknown',
+          message: expect.stringContaining('Higgsfield'),
+        }))
+        expect(String(stored.generation_error)).toContain('Higgsfield')
+        expect(submitGeneration).not.toHaveBeenCalled()
+        expect(db.rpc).not.toHaveBeenCalled()
+      })
     })
   })
 
