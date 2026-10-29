@@ -75,17 +75,22 @@ describe('shellNavItems', () => {
     ])
   })
 
-  it('inserts Showcase after Library only for named reviewers', () => {
+  it('inserts Showcase after Library only for named reviewers, and Website showcase after it for staff', () => {
     expect(shellNavItems(false, true, true).map((item) => item.label)).toEqual([
       'Home',
       ...TOOL_LABELS,
       'Library',
       'Showcase',
+      'Website showcase',
       'Mission Control',
     ])
     expect(shellNavItems(false, true, true).find((item) => item.label === 'Showcase')).toMatchObject({
       href: '/dashboard/showcase-review',
     })
+    expect(shellNavItems(false, true, true).find((item) => item.label === 'Website showcase')).toMatchObject({
+      href: '/internal/portfolio',
+    })
+    // A named reviewer who is not staff reviews the Suite showcase but cannot open the staff page.
     expect(shellNavItems(false, false, true).map((item) => item.label)).toEqual([
       'Home',
       ...TOOL_LABELS,
@@ -99,9 +104,11 @@ describe('shellNavItems', () => {
       'Explore',
       'Library',
       'Showcase',
+      'Website showcase',
       'Mission Control',
     ])
     expect(shellNavItems(false, true).some((item) => item.label === 'Showcase')).toBe(false)
+    expect(shellNavItems(false, true).some((item) => item.label === 'Website showcase')).toBe(false)
   })
 })
 
@@ -212,7 +219,9 @@ describe('Sidebar', () => {
     expect(screen.getByRole('link', { name: 'Showcase' })).toHaveAttribute('href', '/dashboard/showcase-review')
     const names = navLinkNames()
     expect(names[names.indexOf('Library') + 1]).toBe('Showcase')
-    expect(names[names.indexOf('Showcase') + 1]).toBe('Mission Control')
+    expect(names[names.indexOf('Showcase') + 1]).toBe('Website showcase')
+    expect(screen.getByRole('link', { name: 'Website showcase' })).toHaveAttribute('href', '/internal/portfolio')
+    expect(names[names.indexOf('Website showcase') + 1]).toBe('Mission Control')
 
     rerender(<Sidebar usage={WEEK} isStaff />)
     expect(screen.queryByRole('link', { name: 'Showcase' })).not.toBeInTheDocument()

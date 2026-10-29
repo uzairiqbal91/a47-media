@@ -102,6 +102,7 @@ export async function decideShowcasePost(formData: FormData): Promise<ShowcaseAc
   revalidatePath('/dashboard/showcase-review')
   revalidatePath('/dashboard/showcase-review/approved')
   revalidatePath('/dashboard')
+  revalidatePath('/showcase') // ENG-1783: a47media.com/showcase shows approved Suite videos only
   return { ok: true }
 }
 
@@ -133,6 +134,7 @@ export async function unpublishToQueueAction(formData: FormData) {
   revalidatePath('/dashboard')
   revalidatePath('/dashboard/showcase-review')
   revalidatePath('/dashboard/showcase-review/approved')
+  revalidatePath('/showcase') // ENG-1783: a47media.com/showcase shows approved Suite videos only
 }
 
 export async function takeDownShowcasePost(formData: FormData) {
@@ -156,6 +158,7 @@ export async function takeDownShowcasePost(formData: FormData) {
   revalidatePath('/dashboard')
   revalidatePath('/dashboard/showcase-review')
   revalidatePath('/dashboard/showcase-review/approved')
+  revalidatePath('/showcase') // ENG-1783: a47media.com/showcase shows approved Suite videos only
 }
 
 export async function retryShowcaseGenerationAction(formData: FormData): Promise<ShowcaseActionResult> {
@@ -268,6 +271,8 @@ export async function retryShowcaseGenerationAction(formData: FormData): Promise
   revalidatePath('/dashboard')
   revalidatePath('/dashboard/showcase-review')
   revalidatePath('/dashboard/showcase-review/approved')
+  // ENG-1783: Run Again on an approved post takes it out of `published`, so it leaves /showcase.
+  revalidatePath('/showcase')
   return { ok: true }
 }
 

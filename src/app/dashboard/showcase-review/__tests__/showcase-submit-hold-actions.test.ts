@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   deductError: null as { message: string } | null,
   advanceShowcaseRecreations: vi.fn(),
   refundHeldShowcaseSubmit: vi.fn(),
+  revalidatePath: vi.fn(),
 }))
 
 function service() {
@@ -44,7 +45,7 @@ function service() {
   }
 }
 
-vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
+vi.mock('next/cache', () => ({ revalidatePath: mocks.revalidatePath }))
 vi.mock('next/navigation', () => ({ redirect: vi.fn() }))
 vi.mock('@/lib/supabase/server', () => ({
   createClient: vi.fn(async () => ({
@@ -63,7 +64,7 @@ vi.mock('@/lib/dashboard/showcase-recreation', async () => {
   }
 })
 
-import { decideShowcasePost, refundHeldShowcaseAction, retryShowcaseGenerationAction } from '../actions'
+import { decideShowcasePost, refundHeldShowcaseAction, retryShowcaseGenerationAction, takeDownShowcasePost, unpublishToQueueAction } from '../actions'
 
 const hold = { at: '2026-10-28T07:00:00.000Z', phase: 'generating', reason: 'timeout' }
 
@@ -82,6 +83,7 @@ describe('a held showcase submit (ENG-1385)', () => {
     mocks.deductError = null
     mocks.advanceShowcaseRecreations.mockReset()
     mocks.refundHeldShowcaseSubmit.mockReset()
+    mocks.revalidatePath.mockReset()
   })
 
   it('Run Again clears the hold, so the new run is sent once', async () => {
@@ -188,5 +190,45 @@ describe('a held showcase submit (ENG-1385)', () => {
       await expect(run).resolves.toEqual(error ? { ok: false, error: expect.stringMatching(error) } : { ok: true })
       expect(mocks.refundHeldShowcaseSubmit).toHaveBeenCalledWith(expect.anything(), 'row-1', hold.at)
     })
+  })
+})
+
+describe('a47media.com/showcase follows the Suite showcase (ENG-1783)', () => {
+  beforeEach(() => {
+    mocks.updates = []
+    mocks.updateFilters = []
+    mocks.rpcs = []
+    mocks.resetMatches = 1
+    mocks.deductError = null
+    mocks.row = null
+    mocks.revalidatePath.mockReset()
+    mocks.advanceShowcaseRecreations.mockReset()
+  })
+
+  it.each([
+    ['unpublishing to the queue', () => unpublishToQueueAction(form({ id: 'row-1' }))],
+    ['taking a post down', () => takeDownShowcasePost(form({ id: 'row-1' }))],
+    ['a decision', () => decideShowcasePost(form({ id: 'row-1', decision: 'retry-final' }))],
+  ])('refreshes /showcase after %s', async (_label, run) => {
+    await run()
+    expect(mocks.revalidatePath).toHaveBeenCalledWith('/showcase')
+  })
+
+  it('refreshes /showcase when Run Again takes an approved post out of published', async () => {
+    mocks.row = { id: 'row-1', model_key: 'seedance-2-5', reviewed_by: 'staff-1', draft_task_id: null, settings: { aspectRatio: '9:16', prefillDuration: 9 } }
+    await expect(retryShowcaseGenerationAction(form({ id: 'row-1' }))).resolves.toEqual({ ok: true })
+    expect(mocks.revalidatePath).toHaveBeenCalledWith('/showcase')
+  })
+
+  it('leaves /showcase alone when Run Again is refused', async () => {
+    mocks.row = {
+      id: 'row-1',
+      model_key: 'seedance-2-5',
+      reviewed_by: 'staff-1',
+      draft_task_id: null,
+      settings: { submitUnknown: { ...hold, at: new Date().toISOString() } },
+    }
+    await expect(retryShowcaseGenerationAction(form({ id: 'row-1' }))).resolves.toEqual(expect.objectContaining({ ok: false }))
+    expect(mocks.revalidatePath).not.toHaveBeenCalled()
   })
 })
