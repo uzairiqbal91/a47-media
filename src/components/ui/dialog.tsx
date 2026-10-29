@@ -180,7 +180,39 @@ const DialogDescription = React.forwardRef<
 })
 DialogDescription.displayName = DialogPrimitive.Description.displayName
 
+/**
+ * A DialogContent card drawn in place, for the staff catalogue (`/internal/design-system`, ENG-1715).
+ * Same classes and the same Title / Description / Footer layout as `<DialogContent kind>`, with the
+ * fixed centring swapped for normal flow. Not a dialog: no portal, overlay, focus trap or close button.
+ * Use the real `DialogContent` on screens.
+ */
+function DialogLayoutPreview({
+  kind,
+  className,
+  children,
+}: {
+  kind?: DialogKind
+  className?: string
+  children: React.ReactNode
+}) {
+  return (
+    // A closed, non-modal root gives Title and Description the Radix context they need; nothing opens.
+    <Dialog open={false} modal={false}>
+      <div
+        className={cn(
+          dialogContentClassName({ kind }),
+          "static z-auto translate-x-0 translate-y-0 duration-0",
+          className
+        )}
+      >
+        <DialogKindContext.Provider value={kind}>{children}</DialogKindContext.Provider>
+      </div>
+    </Dialog>
+  )
+}
+
 export {
+  DialogLayoutPreview,
   dialogContentClassName,
   dialogContentKindVariants,
   Dialog,

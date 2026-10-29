@@ -40,6 +40,8 @@ interface VideoReferenceUploaderProps {
   presentation?: 'chips' | 'grid'
   /** Count limits of the selected model (ENG-1193). Defaults to Seedance 2.0's, which Auto keeps. */
   limits?: SeedanceReferenceLimits
+  /** Extra picture rules of the selected model; returns the message to show, if any. */
+  validateImageFile?: (file: File) => Promise<string | undefined>
 }
 
 export const REFERENCE_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp']
@@ -264,9 +266,11 @@ export function VideoReferenceUploader({
   formatHint = 'IMG: jpg/png/webp (≤10MB) · VID: mp4/mov (≤50MB) · AUD: wav/mp3 (≤15MB)',
   presentation = 'chips',
   limits = SEEDANCE_20_LIMITS,
+  validateImageFile,
 }: VideoReferenceUploaderProps) {
   const maxTotal = limits.maxTotal
   const maxCounts = { image: limits.maxImages, video: limits.maxVideos, audio: limits.maxAudio }
+  const acceptedTypes = limits.maxAudio > 0 ? ACCEPTED_TYPES : [...REFERENCE_IMAGE_TYPES, ...VIDEO_TYPES].join(',')
   const inputRef = useRef<HTMLInputElement>(null)
   const busy = useRef(false)
   const mounted = useRef(true)
@@ -296,12 +300,17 @@ export function VideoReferenceUploader({
           const type = fileCategory(file)
           if (!type) throw new Error(`Unsupported file type: ${file.name}`)
           const current = [...references, ...newReferences]
+          if (maxCounts[type] === 0) throw new Error(`This model does not take ${type} files`)
           if (current.filter(ref => ref.type === type).length >= maxCounts[type]) {
             throw new Error(`Maximum ${maxCounts[type]} ${type} files allowed`)
           }
           if (file.size > MAX_BYTES[type]) throw new Error(`${file.name} exceeds ${MAX_BYTES[type] / (1024 * 1024)}MB limit`)
           if (type === 'audio' && requireVisualCompanionForAudio && !current.some(ref => ref.type !== 'audio')) {
             throw new Error('Audio requires at least one image or video reference')
+          }
+          if (type === 'image' && validateImageFile) {
+            const imageError = await validateImageFile(file)
+            if (imageError) throw new Error(imageError)
           }
           const metadata = type === 'video' ? await inspectVideo(file) : undefined
           const validationError = metadata && validateVideoMetadata?.(metadata)
@@ -349,7 +358,7 @@ export function VideoReferenceUploader({
   }
 
   const fileInput = (
-    <input ref={inputRef} type="file" aria-label="Upload references" accept={ACCEPTED_TYPES} className="hidden" multiple disabled={locked}
+    <input ref={inputRef} type="file" aria-label="Upload references" accept={acceptedTypes} className="hidden" multiple disabled={locked}
       onChange={event => {
         const files = Array.from(event.target.files ?? [])
         event.target.value = ''

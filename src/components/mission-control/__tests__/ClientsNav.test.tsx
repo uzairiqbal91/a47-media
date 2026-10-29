@@ -20,10 +20,11 @@ function renderNav(props: Partial<React.ComponentProps<typeof ClientsNav>> = {})
 }
 
 describe('ClientsNav (ENG-1486)', () => {
-  it('lists Studio, every client and Add client for staff, with the active client marked', () => {
+  it('lists Dashboard, Studio, every client and Add client for staff, with the active client marked', () => {
     renderNav()
-    // No Mission Control row: the product switcher and the logo go to the launchpad (Fish, 22 Oct).
-    expect(screen.queryByRole('link', { name: 'Mission Control' })).toBeNull()
+    // Dashboard is the way back to the launchpad from inside a client (Fish, 28 Oct).
+    expect(screen.getByRole('link', { name: 'Dashboard' })).toHaveAttribute('href', '/mission-control')
+    expect(screen.getByRole('link', { name: 'Dashboard' })).not.toHaveAttribute('aria-current')
     expect(screen.getByRole('link', { name: 'Studio' })).toHaveAttribute('href', '/mission-control/studio')
     expect(screen.getByRole('link', { name: 'Pandan Lane' })).toHaveAttribute('aria-current', 'page')
     expect(screen.getByRole('link', { name: 'Orum' })).not.toHaveAttribute('aria-current')
@@ -37,8 +38,22 @@ describe('ClientsNav (ENG-1486)', () => {
     expect(screen.queryByLabelText('0 awaiting review')).toBeNull()
   })
 
-  it('hides Studio and Add client for external users', () => {
+  it('marks Dashboard current on the launchpad and its staff pages, not in Studio', () => {
+    for (const path of ['/mission-control', '/mission-control/costs']) {
+      pathname = path
+      const { unmount } = renderNav()
+      expect(screen.getByRole('link', { name: 'Dashboard' })).toHaveAttribute('aria-current', 'page')
+      unmount()
+    }
+    pathname = '/mission-control/studio'
+    renderNav()
+    expect(screen.getByRole('link', { name: 'Dashboard' })).not.toHaveAttribute('aria-current')
+    pathname = '/w/w1/library'
+  })
+
+  it('hides Studio and Add client for external users, and keeps Dashboard', () => {
     renderNav({ isExternal: true })
+    expect(screen.getByRole('link', { name: 'Dashboard' })).toHaveAttribute('href', '/mission-control')
     expect(screen.queryByRole('link', { name: 'Studio' })).toBeNull()
     expect(screen.queryByRole('link', { name: 'Add client' })).toBeNull()
     expect(screen.getByRole('link', { name: 'Pandan Lane' })).toBeInTheDocument()

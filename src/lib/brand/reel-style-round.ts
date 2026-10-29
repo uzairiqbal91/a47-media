@@ -760,8 +760,13 @@ const STALE_AFTER_MS: Record<ReelRoundInputs['stage'], number> = {
 }
 
 /** A running round whose job died blocks the brand: it is closed before a new round is refused. True when it was. */
+/** A running reel round that stopped moving: the next start releases it. */
+export function reelRoundIsStale(round: ReelRoundRow, now: number): boolean {
+  return now - Date.parse(round.updatedAt) > STALE_AFTER_MS[round.inputs.stage]
+}
+
 export async function releaseStaleReelRound(service: Service, round: ReelRoundRow, now: number): Promise<boolean> {
-  if (!(now - Date.parse(round.updatedAt) > STALE_AFTER_MS[round.inputs.stage])) return false
+  if (!reelRoundIsStale(round, now)) return false
   await stopReelRound(service, { generationId: round.id, workspaceId: round.workspaceId, actorUserId: round.createdBy ?? '' })
   const after = await readReelRound(service, round.workspaceId, round.id)
   return after?.status !== 'running'

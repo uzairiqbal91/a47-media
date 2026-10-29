@@ -52,7 +52,10 @@ vi.mock('@/lib/ai/higgsfield-seedance-video', () => ({
   higgsfieldCustomerCallbackUrl: (jobId: string) =>
     `https://app.test/api/webhook/higgsfield?job=${jobId}&token=abc&kind=video`,
 }))
-vi.mock('@/lib/ai/fal-seedance-video', () => ({ submitFalSeedanceFace }))
+vi.mock('@/lib/ai/fal-seedance-video', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/ai/fal-seedance-video')>()),
+  submitFalSeedanceFace,
+}))
 vi.mock('@/lib/ai/fal-kling-video-provider', async (importOriginal) => {
   const real = await importOriginal<typeof import('@/lib/ai/fal-kling-video-provider')>()
   return { ...real, submitFalKlingJob }
@@ -109,6 +112,7 @@ import { getKeyForAccount, pickFillFirstAccount } from '@/lib/ai/byteplus-accoun
 import { KlingApiError, KLING_OVER_LIMIT_MESSAGE } from '@/lib/ai/kling-video-provider'
 import { HiggsfieldError } from '@/lib/studio/higgsfield-client'
 import { SubmitOutcomeUnknownError } from '@/lib/ai/submit-indeterminate'
+import { FalKlingApiError } from '@/lib/ai/fal-kling-video-provider'
 import { registerDetectedFacePortraits, retrySeedanceReferencesAsPortraits, uploadScannedPortraits } from '@/lib/ai/seedance-face-portrait'
 
 interface Scenario {
@@ -964,6 +968,58 @@ describe('drainPendingJobs — Kling failure handling', () => {
     expect(submitFalSeedanceFace).toHaveBeenCalledOnce()
     expect(updates.some(update => update.payload.provider === 'fal' && update.payload.external_task_id === 'fal-task-1')).toBe(true)
     expect(refundVideoCredits).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['moved from Higgsfield', 'higgsfield'],
+    ['that started on fal', 'fal'],
+  ])('stores the fal endpoint and sends the row callback for a face job %s (ENG-1779)', async (_label, provider) => {
+    if (provider === 'higgsfield') {
+      submitHiggsfieldSeedanceFace.mockRejectedValueOnce(new HiggsfieldError('Model is disabled', 503, 'unavailable'))
+    }
+    const previous = { site: process.env.NEXT_PUBLIC_SITE_URL, key: process.env.FAL_KEY }
+    process.env.NEXT_PUBLIC_SITE_URL = 'https://app.test'
+    process.env.FAL_KEY = 'fal-test-key'
+    try {
+      const row = { ...seedanceRow('fal-endpoint'), provider, credit_cost: 13, options: faceOptions }
+      const { client, updates } = makeClient({ pending: [row], runningSeedance: fullSeedance() })
+      await drainPendingJobs(client)
+
+      const stored = updates.findIndex(update =>
+        (update.payload.options as { falEndpointId?: string } | undefined)?.falEndpointId === 'bytedance/seedance-2.0/reference-to-video')
+      expect(stored).toBeGreaterThanOrEqual(0)
+      expect(updates[stored].payload.provider).toBe('fal')
+      expect(updates[stored].payload.options).toMatchObject({ transport: 'fal', references: faceOptions.references })
+      expect(submitFalSeedanceFace).toHaveBeenCalledOnce()
+      const webhookUrl = (submitFalSeedanceFace.mock.calls[0][0] as { webhookUrl?: string }).webhookUrl
+      expect(webhookUrl).toContain('https://app.test/api/webhook/fal-kling-video')
+      expect(webhookUrl).toContain('row=fal-endpoint')
+    } finally {
+      for (const [key, value] of [['NEXT_PUBLIC_SITE_URL', previous.site], ['FAL_KEY', previous.key]] as const) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+    }
+  })
+
+  it('holds a fal face job whose submit got no answer instead of refunding it (ENG-1386)', async () => {
+    submitHiggsfieldSeedanceFace.mockRejectedValueOnce(new HiggsfieldError('Model is disabled', 503, 'unavailable'))
+    submitFalSeedanceFace.mockRejectedValueOnce(new FalKlingApiError('FAL Seedance submit outcome indeterminate: timeout', 'indeterminate'))
+    const row = {
+      ...seedanceRow('fal-maybe'),
+      provider: 'higgsfield',
+      credit_cost: 13,
+      options: faceOptions,
+    }
+    const { client, updates } = makeClient({ pending: [row], runningSeedance: fullSeedance() })
+    const result = await drainPendingJobs(client)
+    expect(result.submitted).toBe(0)
+    expect(refundVideoCredits).not.toHaveBeenCalled()
+    expect(updates.some(update => update.payload.status === 'failed')).toBe(false)
+    expect(updates.some(update => {
+      const options = update.payload.options as { submitIndeterminate?: { provider?: string } } | undefined
+      return update.payload.status === 'processing' && options?.submitIndeterminate?.provider === 'fal'
+    })).toBe(true)
   })
 
   it('does not refund or resend when Higgsfield may already have accepted the job', async () => {

@@ -264,6 +264,14 @@ export interface StyleGenerationQuote {
   roundsLeftThisWeek: number
 }
 
+/** ENG-1782 — GET `start-info`: what the Start button shows before anything starts or is charged. */
+export interface StyleRoundStartInfo {
+  /** `roundsLeftThisWeek` counts this round as not started yet. */
+  quote: StyleGenerationQuote & { resetsAt: string }
+  /** Why a round cannot start now (the week's rounds are used up), else null. */
+  blocked: string | null
+}
+
 export interface StyleGenerationSlideView {
   role: 'cover' | 'middle' | 'end'
   label: string
@@ -322,7 +330,11 @@ export interface StyleGenerationView {
   kind: 'image_carousel'
   /** ENG-1550 — `trends` has no reading step to show. */
   mode: StyleGenerationInputs['mode']
-  /** True once the reading is approved, while the job may still be waking. */
+  /**
+   * True once the reading is approved, while the job may still be waking. ENG-1767 — a round started
+   * with the go-ahead (`paintAfterReading`) counts as approved while it reads, so the screen says the
+   * sets paint next rather than "not charged".
+   */
   approved: boolean
   error: string | null
   reference: { name: string; origin: string; slides: Array<{ assetId: string; url: string | null }> } | null
@@ -499,7 +511,7 @@ export function styleGenerationView(input: {
     stage: inputs.stage,
     kind: 'image_carousel',
     mode: inputs.mode,
-    approved: inputs.approved === true,
+    approved: inputs.approved === true || inputs.paintAfterReading === true,
     error: inputs.error ?? null,
     reference: inputs.reference
       ? {

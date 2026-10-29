@@ -711,6 +711,7 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
             setPreviewId(null)
           }}
           onRecreate={() => handleRecreate(previewVideo.id)}
+          onOpenVideo={setPreviewId}
           onPromoted={async (videoId) => {
             const res = await fetch(`/api/v1/ai-videos/${videoId}`)
             if (!res.ok) return

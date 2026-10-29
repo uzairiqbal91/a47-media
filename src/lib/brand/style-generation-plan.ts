@@ -536,6 +536,9 @@ export function describeExample(input: { backgrounds: string[]; solid: boolean[]
   ].filter(Boolean).join(', ')
 }
 
+/** ENG-1777 — a story without a photo: previews must never look like news pictures that do not exist. */
+export const NO_PHOTO_NOTE = 'This story has no photo. Never paint a photo, a realistic scene, a person, a vehicle or any news picture. Where the layout has a picture, use a flat block of one of the colours above.'
+
 export function slidePaintPrompt(input: {
   letter: StyleLetter
   plannedLine: string
@@ -549,8 +552,11 @@ export function slidePaintPrompt(input: {
   logoBox: CarouselNormalizedBox
   sameSeries: boolean
   greyReference: boolean
+  /** ENG-1777 — false when the story has no photo to give: the painter must not invent one. */
+  hasPhoto?: boolean
 }): string {
   const size = carouselPaintSize()
+  const hasPhoto = input.hasPhoto !== false
   const zone = resolveInstagramCarouselSafeZone({ enforcement: 'hard' })
   const look = describeLook(input.letter, input.referenceMood, input.brandLook)
   const notes = input.layoutNotes.filter(Boolean).slice(0, 8).join(' ')
@@ -566,10 +572,11 @@ export function slidePaintPrompt(input: {
     input.fonts?.heading ? `Type: headlines in the style of ${input.fonts.heading}${input.fonts.body ? `, other words in the style of ${input.fonts.body}` : ''}.` : '',
     input.greyReference
       ? 'The reference image is greyscale. Its words are replaced by plain bars that show where text sits. Use it for layout only, not for its colours or content. Do not draw bars: put the slide\'s own words where the bars are.'
-      : `In the reference, plain bars show where its words sit and its pictures are blurred. Use it for layout and proportions${exampleColours ? ' and its feel' : ' only. Do not copy its colours'}, and do not draw bars: put the slide's own words where the bars are. Where its pictures are blurred, place the story's photo there, sharp and in focus. Never blur a photo.`,
+      : `In the reference, plain bars show where its words sit and its pictures are blurred. Use it for layout and proportions${exampleColours ? ' and its feel' : ' only. Do not copy its colours'}, and do not draw bars: put the slide's own words where the bars are. ${hasPhoto ? "Where its pictures are blurred, place the story's photo there, sharp and in focus. Never blur a photo." : 'Where its pictures are blurred, use a flat block of one of the colours above.'}`,
     input.sameSeries
-      ? "Match the cover you are shown. This slide is the same series: same type, same margins, same colour blocks. Keep the story's photo sharp — never copy a blur."
+      ? `Match the cover you are shown. This slide is the same series: same type, same margins, same colour blocks.${hasPhoto ? " Keep the story's photo sharp — never copy a blur." : ''}`
       : 'This is the cover.',
+    hasPhoto ? '' : NO_PHOTO_NOTE,
     notes ? `Layout to keep: ${notes}` : '',
     `The only words on the slide are: "${input.plannedLine}". Paint those words exactly. Paint no other words, labels, captions, or calls to action.`,
     formatInstagramSafeZonePrompt(zone),
@@ -774,6 +781,22 @@ export function approvedPreviewFromPiece(piece: PieceShape): { title: string; li
   if (heroUrl && !generated.has(heroUrl) && !photos.includes(heroUrl)) photos.push(heroUrl)
   if (lines.length === 0) return null
   return { title: lines[0]!, lines, photos }
+}
+
+/**
+ * ENG-1777 — the piece a round previews on: the newest one with a photo the painter can be given,
+ * else the newest with a sentence to reuse (rows arrive newest first). Only usable photos are kept.
+ */
+export function pickPreviewStory(rows: PieceShape[], usable: (photo: string) => boolean = () => true): { contentOutputId: string; title: string; lines: string[]; photos: string[] } | null {
+  let fallback: ReturnType<typeof pickPreviewStory> = null
+  for (const row of rows) {
+    const preview = approvedPreviewFromPiece(row)
+    if (!preview) continue
+    const story = { contentOutputId: row.id, ...preview, photos: preview.photos.filter(usable) }
+    if (story.photos.length > 0) return story
+    fallback = fallback ?? story
+  }
+  return fallback
 }
 
 /** How a round splits a shared cost (reading, planning) across the five sets, then adds the set's own. */

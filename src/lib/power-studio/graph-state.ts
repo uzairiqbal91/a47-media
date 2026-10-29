@@ -15,8 +15,10 @@ import {
 import {
   createPowerNodeData,
   DEFAULT_REFERENCE_SLOT_COUNT,
+  MAX_FINAL_TAKES,
   MAX_OUTPUT_RUNS,
   newOutputRunId,
+  type PowerFinalTake,
   type PowerNodeData,
   type PowerNodeKind,
   type PowerNodeOptionValue,
@@ -83,6 +85,12 @@ const nodeDataSchema = z.object({
   referenceSlotCount: z.number().int().min(0).max(20).optional(),
   durationSec: z.number().finite().min(0).max(600).nullable().optional().default(null),
   promptHistory: z.array(z.string().max(8000)).max(20).optional(),
+  // A bad entry drops the list, never the block: the canvas looks the 1080p up again.
+  finalTakes: z
+    .array(z.object({ previewId: z.string().min(1).max(80), finalId: z.string().min(1).max(80) }))
+    .max(MAX_FINAL_TAKES)
+    .optional()
+    .catch(undefined),
 })
 
 const persistedNodeSchema = z.object({
@@ -299,7 +307,21 @@ function normalizeNodeData(kind: PowerNodeKind, raw: Partial<PowerNodeData> | un
       typeof raw?.durationSec === 'number' && Number.isFinite(raw.durationSec) && raw.durationSec > 0
         ? Math.min(600, raw.durationSec)
         : null,
+    ...normalizeFinalTakes(raw?.finalTakes),
   }
+}
+
+function normalizeFinalTakes(raw: unknown): Pick<PowerNodeData, 'finalTakes'> {
+  if (!Array.isArray(raw)) return {}
+  const finalTakes = raw
+    .filter(
+      (take): take is PowerFinalTake =>
+        typeof take?.previewId === 'string' && take.previewId.trim() !== '' &&
+        typeof take?.finalId === 'string' && take.finalId.trim() !== '',
+    )
+    .map(take => ({ previewId: take.previewId.trim().slice(0, 80), finalId: take.finalId.trim().slice(0, 80) }))
+    .slice(0, MAX_FINAL_TAKES)
+  return finalTakes.length > 0 ? { finalTakes } : {}
 }
 
 function normalizeOutputRuns(raw: Partial<PowerNodeData> | undefined): {

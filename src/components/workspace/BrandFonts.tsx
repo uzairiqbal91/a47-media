@@ -40,6 +40,8 @@ export function BrandFonts({
   canEdit = true,
   learned,
   bookFonts,
+  reloadKey = 0,
+  onPickerSaved,
   children,
 }: {
   workspaceId: string
@@ -47,6 +49,10 @@ export function BrandFonts({
   learned?: string | null
   /** ENG-1566 — the brand book's fonts, offered in the picker under their role. */
   bookFonts?: BookFont[]
+  /** ENG-1566 — bumped when a brand book font was applied, so the list reloads. */
+  reloadKey?: number
+  /** ENG-1566 — after the picker saved: the brand book suggestion reloads (the picker may have used its font). */
+  onPickerSaved?: () => void
   /** ENG-1566 — the brand book's suggestion, under the fonts. */
   children?: React.ReactNode
 }) {
@@ -72,7 +78,7 @@ export function BrandFonts({
     setCatalog(payload.catalog ?? [])
     setSelections(Object.fromEntries((payload.selections ?? []).map((selection: FontSelection) => [selection.role, selection])))
   }, [workspaceId])
-  useEffect(() => { void refresh() }, [refresh])
+  useEffect(() => { void refresh() }, [refresh, reloadKey])
 
   const catalogByRole = useMemo(() => Object.fromEntries(FONT_ROLES.map((role) => {
     const byFamily = new Map<string, CatalogFont>()
@@ -156,7 +162,7 @@ export function BrandFonts({
           workspaceId={workspaceId}
           open={picking}
           onOpenChange={setPicking}
-          onSaved={() => void refresh()}
+          onSaved={() => { void refresh(); onPickerSaved?.() }}
           onFullList={(refused) => { if (refused) setFinderRefused(true); setPicking(false); setEditing(true) }}
           bookFonts={bookFonts}
         />

@@ -1,40 +1,30 @@
-import { assertLiveVendorCallsAllowed } from '@/lib/ops/preview-vendor-safety'
+import { submitFalQueueInput, type FalSeedanceEndpointId } from '@/lib/ai/fal-kling-video-provider'
 
-const FAL_QUEUE_BASE = 'https://queue.fal.run'
-
-function falKey(): string {
-  const key = process.env.FAL_KEY
-  if (!key) throw new Error('FAL_KEY is not configured')
-  return key
+/** The fal endpoint a Seedance face overflow job is sent to (and later polled under). */
+export function falSeedanceFaceEndpoint(model: string): FalSeedanceEndpointId {
+  return model === 'seedance-2-5'
+    ? 'bytedance/seedance-2.5/reference-to-video'
+    : 'bytedance/seedance-2.0/reference-to-video'
 }
 
-/** Overflow only. A face job goes here when the 10 BytePlus Seedance slots are full. */
+/**
+ * Overflow only. A face job goes here when the 10 BytePlus Seedance slots are full. A send that
+ * may have reached fal throws an `indeterminate` FalKlingApiError; the caller holds the charge.
+ * ENG-1779: `webhookUrl` lets fal's callback claim a row whose submit got no answer.
+ */
 export async function submitFalSeedanceFace(args: {
   model: string
   prompt: string
   imageUrl: string
   duration: number
   resolution: string
+  webhookUrl?: string
 }): Promise<string> {
-  assertLiveVendorCallsAllowed('fal')
-  const endpoint = args.model === 'seedance-2-5'
-    ? 'bytedance/seedance-2.5/reference-to-video'
-    : 'bytedance/seedance-2.0/reference-to-video'
-  const response = await fetch(`${FAL_QUEUE_BASE}/${endpoint}`, {
-    method: 'POST',
-    headers: { Authorization: `Key ${falKey()}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      prompt: args.prompt,
-      image_urls: [args.imageUrl],
-      duration: String(args.duration),
-      resolution: args.resolution.toLowerCase(),
-      generate_audio: true,
-    }),
-    signal: AbortSignal.timeout(30_000),
-  })
-  const payload = await response.json().catch(() => null) as { request_id?: string } | null
-  if (!response.ok || !payload?.request_id) {
-    throw new Error(`FAL Seedance submit failed: HTTP ${response.status}`)
-  }
-  return payload.request_id
+  return submitFalQueueInput(falSeedanceFaceEndpoint(args.model), {
+    prompt: args.prompt,
+    image_urls: [args.imageUrl],
+    duration: String(args.duration),
+    resolution: args.resolution.toLowerCase(),
+    generate_audio: true,
+  }, args.webhookUrl)
 }

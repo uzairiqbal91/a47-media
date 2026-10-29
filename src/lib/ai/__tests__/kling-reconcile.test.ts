@@ -51,6 +51,14 @@ describe('reconcileKlingCompletion', () => {
     refundVideoCredits.mockImplementation(async () => true)
   })
 
+  it('never re-prices a Seedance face overflow that finished on fal (ENG-1779)', async () => {
+    const updates: Update[] = []
+    await reconcileKlingCompletion(makeClient(updates), { ...ROW, credit_cost: 1258 }, 'seedance-2-5', '720p', 5)
+
+    expect(refundVideoCredits).not.toHaveBeenCalled()
+    expect(updates.map(update => update.payload)).toEqual([{ duration_sec: 5 }])
+  })
+
   it('refunds the delta and lowers credit_cost when a 30 s hold produced 8s of output', async () => {
     const updates: Update[] = []
     // 918 cents held (video-orientation cap); 8s of 720p output bills 245.

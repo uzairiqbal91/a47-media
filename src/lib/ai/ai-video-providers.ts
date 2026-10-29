@@ -82,6 +82,11 @@ export function isAllowedClientVideoDownloadUrl(url: string): boolean {
 
 const ARK_BASE = 'https://ark.ap-southeast.bytepluses.com/api/v3'
 
+/** The key a Seedance call with no override uses. */
+export function defaultSeedanceApiKey(): string | undefined {
+  return process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
+}
+
 export interface SeedanceOptions {
   ratio: string           // '16:9', '9:16', '1:1', '4:3', '3:4', 'adaptive'
   duration: number        // 4–12 integer seconds
@@ -283,7 +288,7 @@ export async function submitSeedance2Job(
   apiKeyOverride?: string
 ): Promise<string> {
   assertLiveVendorCallsAllowed('byteplus')
-  const apiKey = apiKeyOverride || process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
+  const apiKey = apiKeyOverride || defaultSeedanceApiKey()
   if (!apiKey) throw new Error('BYTEPLUS_MODELARK_API_KEY / BYTEPLUS_API_KEY not configured')
 
   const references = await Promise.all((options.references ?? []).map(async (ref) => ({
@@ -372,7 +377,7 @@ export async function submitSeedance25DraftFinal(
   runtime: { callbackUrl?: string; safetyIdentifier?: string },
   apiKeyOverride?: string,
 ): Promise<string> {
-  const apiKey = apiKeyOverride || process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
+  const apiKey = apiKeyOverride || defaultSeedanceApiKey()
   if (!apiKey) throw new Error('BYTEPLUS_MODELARK_API_KEY / BYTEPLUS_API_KEY not configured')
   if (!draftTaskId) throw new Error('Seedance 2.5 draft promotion requires the preview task id')
 
@@ -505,7 +510,7 @@ export async function submitSeedanceJob(
   apiKeyOverride?: string
 ): Promise<string> {
   assertLiveVendorCallsAllowed('byteplus')
-  const apiKey = apiKeyOverride || process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
+  const apiKey = apiKeyOverride || defaultSeedanceApiKey()
   if (!apiKey) throw new Error('BYTEPLUS_MODELARK_API_KEY / BYTEPLUS_API_KEY not configured')
 
   // Build content array — images before text (BytePlus convention)
@@ -589,7 +594,7 @@ export async function pollSeedanceJob(taskId: string, apiKeyOverride?: string): 
   totalTokens?: number
   durationSec?: number
 }> {
-  const apiKey = apiKeyOverride || process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
+  const apiKey = apiKeyOverride || defaultSeedanceApiKey()
   if (!apiKey) throw new Error('BYTEPLUS_MODELARK_API_KEY / BYTEPLUS_API_KEY not configured')
 
   const res = await fetch(`${ARK_BASE}/contents/generations/tasks/${encodeURIComponent(taskId)}`, {
@@ -644,7 +649,7 @@ export async function cancelQueuedSeedanceJob(
   }
   const queued = polled.status === 'pending' || polled.status === 'queued' || polled.status === 'submitted'
   if (!queued) return 'running'
-  const apiKey = apiKeyOverride || process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
+  const apiKey = apiKeyOverride || defaultSeedanceApiKey()
   if (!apiKey) return 'unknown'
   const res = await fetch(`${ARK_BASE}/contents/generations/tasks/${encodeURIComponent(taskId)}`, {
     method: 'DELETE',

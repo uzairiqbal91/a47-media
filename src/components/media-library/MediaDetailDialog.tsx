@@ -8,7 +8,7 @@ import { NewDirectionAudioPreview, NewDirectionImagePreview } from './NewDirecti
 import { canRecreateLibraryItem } from '@/lib/dashboard/saved-recreation'
 
 type Metadata = Pick<MediaLibraryItem, 'title' | 'isFavorite'>
-type Props = { open: boolean; item: MediaLibraryItem | null; items: MediaLibraryItem[]; onOpenChange: (open: boolean) => void; onOpenItem?: (item: MediaLibraryItem) => void; onUpdate: (item: MediaLibraryItem, update: Partial<Metadata>) => Promise<void>; onDelete: (item: MediaLibraryItem) => Promise<void>; onCancelVideo?: (item: MediaLibraryItem) => Promise<void>; onCreate: (item: MediaLibraryItem, mode?: MediaLibraryItem['type']) => void; onRecreate?: (item: MediaLibraryItem) => void; onPromoted?: (videoId: string) => void | Promise<void> }
+type Props = { open: boolean; item: MediaLibraryItem | null; items: MediaLibraryItem[]; onOpenChange: (open: boolean) => void; onOpenItem?: (item: MediaLibraryItem) => void; onUpdate: (item: MediaLibraryItem, update: Partial<Metadata>) => Promise<void>; onDelete: (item: MediaLibraryItem) => Promise<void>; onCancelVideo?: (item: MediaLibraryItem) => Promise<void>; onCreate: (item: MediaLibraryItem, mode?: MediaLibraryItem['type']) => void; onRecreate?: (item: MediaLibraryItem) => void; onPromoted?: (videoId: string) => void | Promise<void>; onOpenVideo?: (videoId: string) => void }
 
 export function MediaDetailDialog(props: Props) {
   const item = props.item
@@ -41,6 +41,7 @@ export function MediaDetailDialog(props: Props) {
       onPrefill={(item) => props.onCreate(item, 'video')}
       onRecreate={props.onRecreate && canRecreateLibraryItem(item) ? props.onRecreate : undefined}
       onPromoted={props.onPromoted}
+      onOpenVideo={props.onOpenVideo}
       onCloseAutoFocus={(event) => {
         const origin = document.querySelector<HTMLButtonElement>(`[data-media-key="${focusReturnKeyRef.current}"]`)
         if (origin) { event.preventDefault(); origin.focus() }
@@ -49,4 +50,3 @@ export function MediaDetailDialog(props: Props) {
   }
   return null
 }
-

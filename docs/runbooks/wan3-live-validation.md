@@ -168,7 +168,27 @@ provider-client change was needed beyond the wire-model read above.
 
 - **480P.** Verified working; omitted because our credit rate is resolution-only and integer, so
   480P would bill identically to 720P at 1 cr/s — pricing a draft tier as a delivery tier.
-- `last_frame`, `reference_audio`, `file` (document-to-video), `link` (webpage-to-video).
+- `reference_audio`, `file` (document-to-video), `link` (webpage-to-video).
+
+**Start and last frame (ENG-1743).** `wan3.0-i2v` takes an optional `lastFrameUrl`, stored on the
+row like Kling's and sent as `media: [first_frame, last_frame]`. Verified live 2026-10-28 on
+`wan3.0-video-prime`:
+
+- A last frame alone fails with `InvalidParameter: last_frame must be accompanied by first_frame`,
+  so the server refuses it before billing ("Last frame requires a first frame") and the Frames tab
+  locks the Last frame card until a start frame is added.
+- A last frame of another shape is accepted: the output follows the start frame's shape and the
+  last frame is centre-cropped to fit (task `1a3c35e0-6b51-4235-a662-87b124626129`). The Frames tab
+  shows a crop note; nothing is blocked.
+- `first_frame` cannot ride with any reference type ("first_frame cannot be combined with other
+  media types except last_frame"), which is why Frames and References are separate tabs.
+
+**No custom soundtrack (ENG-1743).** Prime accepts `input.audio_url` without an error and then
+ignores it: every video carries Wan's own generated sound (text, start frame, and start + last
+frame all checked with a two-tone test file; the tones were under 6% of each output's sound).
+`driving_audio` is not a Wan 3.0 media type. So Wan 3.0 T2V/I2V declare no `supportsAudio`, the
+panel offers no soundtrack, and Auto sends a soundtrack to Seedance 2.5 as an audio reference
+(a lone soundtrack asks for a picture). Live check tasks are on ENG-1743.
 
 `reference_video` is admitted with one product upload (the provider allows up to five). The API
 reserves against the full 15-second input cap, then reconciles once to DashScope's successful-task

@@ -21,7 +21,7 @@ import { contentBlockedMessage, isModelReadyForSubmission, isSeedance2, isValidM
 import { submitWanJob, storeWanTaskUnlessCancelled, buildWanInput, buildWanOptions } from '@/lib/ai/dashscope-video-provider'
 import type { WanModel } from '@/lib/ai/dashscope-video-provider'
 import { submitKlingJob, classifyKlingFailure, klingSubmitOptionsFromStored, type KlingModelId } from '@/lib/ai/kling-video-provider'
-import { FalKlingApiError, falKlingEndpointFromStored, getKlingTransport, submitFalKlingJob, type FalKlingEndpointId } from '@/lib/ai/fal-kling-video-provider'
+import { FalKlingApiError, falCallbackUrlForRow, falKlingEndpointFromStored, getKlingTransport, submitFalKlingJob, type FalKlingEndpointId } from '@/lib/ai/fal-kling-video-provider'
 import { minimaxH3OptionsFromStored, resolveMinimaxH3Endpoint, submitFalMinimaxH3Job } from '@/lib/ai/fal-minimax-h3-video'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { callbackUrlForRow, isIndeterminateSubmitError, isSubmitIndeterminate, markSubmitIndeterminate } from '@/lib/ai/submit-indeterminate'
@@ -33,7 +33,7 @@ import { ASSET_POOL_GAVE_UP_MESSAGE, assetPoolWaitExpired, registerDetectedFaceP
 import { isFaceBlockError } from '@/lib/story-studio/model-routing'
 import { countActiveByProvider, countActiveFalLanes, falAdmissionLane, getFalH3MaxConcurrent, getFalKlingMaxConcurrent, getProviderConcurrencyCap } from '@/lib/ai/provider-concurrency'
 import { countByteplusSeedanceSlots, countHiggsfieldActive, HIGGSFIELD_SHARED_SLOTS, overflowCreditReturn, seedanceFaceVendor, staffFaceJobsFirst, storedByteplusCreditCost } from '@/lib/ai/seedance-face-route'
-import { submitFalSeedanceFace } from '@/lib/ai/fal-seedance-video'
+import { falSeedanceFaceEndpoint, submitFalSeedanceFace } from '@/lib/ai/fal-seedance-video'
 import { higgsfieldCustomerCallbackUrl, submitHiggsfieldSeedanceFace } from '@/lib/ai/higgsfield-seedance-video'
 import { ownAiVideoStoragePath } from '@/lib/ai/upload-url-guard'
 import { HiggsfieldError, isAmbiguousSubmitFailure } from '@/lib/studio/higgsfield-client'
@@ -118,6 +118,34 @@ async function fetchableReferenceUrl(client: SupabaseClient, publisherId: string
     throw new Error('Could not prepare the reference image for the overflow vendor.')
   }
   return data.signedUrl
+}
+
+/**
+ * ENG-1779: sends a Seedance face row to fal. The endpoint and fal transport are stored first so
+ * the poll, the callback and a cancel can read the request, and fal gets the row's signed callback
+ * so a submit that got no answer can be claimed. A failed store throws before anything is sent.
+ */
+async function sendSeedanceFaceToFal(
+  client: SupabaseClient,
+  row: { id: string; model: string; prompt: string },
+  options: Record<string, unknown>,
+  args: { imageUrl: string; duration: number; resolution: string },
+): Promise<string> {
+  const { data: stored, error } = await client
+    .from('ai_video_generations')
+    .update({ provider: 'fal', options: { ...options, transport: 'fal', falEndpointId: falSeedanceFaceEndpoint(row.model) } })
+    .eq('id', row.id)
+    .eq('status', 'processing')
+    .select('id')
+    .maybeSingle()
+  if (error || !stored) throw new Error(`Could not save the fal endpoint for ${row.id}`)
+  const siteUrl = process.env.NEXT_PUBLIC_SITE_URL
+  return submitFalSeedanceFace({
+    model: row.model,
+    prompt: row.prompt,
+    ...args,
+    webhookUrl: falCallbackUrlForRow(siteUrl ? `${siteUrl}/api/webhook/fal-kling-video` : undefined, row.id),
+  })
 }
 
 export async function drainPendingJobs(client: SupabaseClient): Promise<DrainResult> {
@@ -841,7 +869,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
           }
           try {
             if (!faceArgs.imageUrl) throw new Error(`Seedance fal row ${row.id} has no image url`)
-            const taskId = await submitFalSeedanceFace(faceArgs)
+            const taskId = await sendSeedanceFaceToFal(client, row, opts, faceArgs)
             await client.from('ai_video_generations').update({ provider: 'fal', external_task_id: taskId }).eq('id', row.id)
             remaining.set('fal-kling', falRoom - 1)
             result.submitted++
@@ -888,9 +916,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
       try {
         if (!storedImageUrl) throw new Error(`Seedance fal row ${row.id} has no image url`)
         const imageUrl = await fetchableReferenceUrl(client, row.publisher_id, storedImageUrl)
-        const taskId = await submitFalSeedanceFace({
-          model: row.model,
-          prompt: row.prompt,
+        const taskId = await sendSeedanceFaceToFal(client, row, opts, {
           imageUrl,
           duration: typeof opts.duration === 'number' ? opts.duration : 5,
           resolution: typeof opts.resolution === 'string' ? opts.resolution : '720p',
@@ -958,7 +984,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
         const klingOptions = klingSubmitOptionsFromStored(opts, { externalTaskId: row.id })
         const siteUrl = process.env.NEXT_PUBLIC_SITE_URL
           || (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '')
-        const falWebhookUrl = siteUrl ? `${siteUrl}/api/webhook/fal-kling-video` : undefined
+        const falWebhookUrl = falCallbackUrlForRow(siteUrl ? `${siteUrl}/api/webhook/fal-kling-video` : undefined, row.id)
         const taskId = isMinimaxRow
           ? await submitFalMinimaxH3Job({
               endpointId: resolveMinimaxH3Endpoint(row.model, minimaxH3OptionsFromStored(opts).references),

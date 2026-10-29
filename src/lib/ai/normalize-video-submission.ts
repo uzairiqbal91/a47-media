@@ -431,11 +431,20 @@ export function normalizeVideoSubmission(
     const wanOptions: WanOptions = { duration, resolution, watermark: false, prompt_extend: typeof options.promptExtend === 'boolean' ? options.promptExtend : false }
     if (!modelConfig.requiresImage) wanOptions.ratio = ['16:9', '4:3', '1:1', '3:4', '9:16'].includes(options.ratio as string) ? options.ratio as string : '16:9'
     const imgUrl = resolveModelImageUrl(options)
-    providerOptions = { ...wanOptions, ...(imgUrl && { imgUrl }), ...(Array.isArray(options.media) && { media: options.media }) }
+    // ENG-1743: Wan 3.0 Prime rejects a last frame without a first frame.
+    const lastFrameUrl = stringOption(options, 'lastFrameUrl')
+    if (lastFrameUrl && !imgUrl) return invalid('invalid_media', 'Last frame requires a first frame')
+    const supportsFirstLast = 'supportsFirstLastFrame' in modelConfig && modelConfig.supportsFirstLastFrame === true
+    if (lastFrameUrl && !supportsFirstLast) return invalid('invalid_media', 'This model does not support first + last frame')
+    providerOptions = {
+      ...wanOptions, ...(imgUrl && { imgUrl }), ...(lastFrameUrl && { lastFrameUrl }),
+      ...(Array.isArray(options.media) && { media: options.media }),
+    }
     const supportsAudio = 'supportsAudio' in modelConfig && modelConfig.supportsAudio === true
     const audioUrl = stringOption(options, 'audioUrl')
     if (audioUrl && supportsAudio) providerOptions.audioUrl = audioUrl
     if (imgUrl) referencedUploads.push({ url: imgUrl, type: 'image' })
+    if (lastFrameUrl) referencedUploads.push({ url: lastFrameUrl, type: 'image' })
     if (Array.isArray(options.media)) {
       for (const medium of options.media) {
         if (medium && typeof medium === 'object' && typeof (medium as Record<string, unknown>).url === 'string') {

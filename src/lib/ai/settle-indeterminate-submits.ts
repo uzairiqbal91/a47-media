@@ -25,6 +25,8 @@ import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
  *     normal poller finishes it. From NO_JOB_AFTER_MS on, an empty window means BytePlus never
  *     made it: fail once and refund once. Anything else waits.
  *   - Gemini: nothing to ask (one synchronous call, no job id). Alert at once; a person decides.
+ *   - FAL and Higgsfield: no way to look a request up without its id. Their callback adopts the
+ *     row (`adoptProviderCallback`, ENG-1386); a row no callback claims is alerted like any other.
  *   - Still undecided at ALERT_AFTER_MS: one ops alert per provider per hour, no refund.
  * Nothing here resends a job or refunds a row a provider might still deliver.
  */
@@ -146,8 +148,21 @@ async function adopt(client: SupabaseClient, row: FlaggedRow, task: Pick<Seedanc
     .is('external_task_id', null)
     .select('id')
     .maybeSingle()
-  if (data) console.log(`[settle-indeterminate] ${row.id} adopted BytePlus task ${task.id}`)
+  if (data) console.log(`[settle-indeterminate] ${row.id} adopted ${row.provider} task ${task.id}`)
   return Boolean(data)
+}
+
+async function loadAdoptable(client: SupabaseClient, rowId: string): Promise<{ row: FlaggedRow; marker: SubmitIndeterminateMarker } | null> {
+  const { data, error } = await client
+    .from('ai_video_generations')
+    .select(`${COLUMNS}, status, external_task_id`)
+    .eq('id', rowId)
+    .maybeSingle()
+  if (error || !data) return null
+  const row = data as FlaggedRow & { status: string; external_task_id: string | null }
+  if (row.status !== 'processing' || row.external_task_id) return null
+  const marker = submitIndeterminateMarker(row.options)
+  return marker ? { row, marker } : null
 }
 
 /**
@@ -160,20 +175,30 @@ export async function adoptCallbackTask(
   rowId: string,
   task: { id: string; model?: string; safetyIdentifier?: string },
 ): Promise<boolean> {
-  const { data, error } = await client
-    .from('ai_video_generations')
-    .select(`${COLUMNS}, status, external_task_id`)
-    .eq('id', rowId)
-    .maybeSingle()
-  if (error || !data) return false
-  const row = data as FlaggedRow & { status: string; external_task_id: string | null }
-  if (row.status !== 'processing' || row.external_task_id) return false
-  const marker = submitIndeterminateMarker(row.options)
-  if (marker?.provider !== 'byteplus') return false
+  const found = await loadAdoptable(client, rowId)
+  if (found?.marker.provider !== 'byteplus') return false
+  const { row, marker } = found
   const modelId = providerModelId(row.model)
   if (task.model && modelId && task.model !== modelId) return false
   if (task.safetyIdentifier && task.safetyIdentifier !== safetyIdentifierFor(row.publisher_id)) return false
   return adopt(client, row, task, marker.accountIndex ?? row.account_index)
+}
+
+/**
+ * ENG-1386 — a FAL or Higgsfield callback whose address names this row carries the request id our
+ * submit never received. The caller has already proved the address is ours (a token only we can
+ * sign) and that the provider knows the request. Claims it only for a row still flagged for that
+ * provider, on that provider, with no task id. Returns whether the row was adopted.
+ */
+export async function adoptProviderCallback(
+  client: SupabaseClient,
+  rowId: string,
+  provider: 'fal' | 'higgsfield',
+  requestId: string,
+): Promise<boolean> {
+  const found = await loadAdoptable(client, rowId)
+  if (!found || found.marker.provider !== provider || found.row.provider !== provider) return false
+  return adopt(client, found.row, { id: requestId }, null)
 }
 
 /** BytePlus has no task for this row: fail it once and refund it once. */

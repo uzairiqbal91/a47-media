@@ -2,7 +2,15 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
 import { MAX_REFERENCE_IMAGE_SIZE, STORAGE_BUCKET } from '@/lib/ai/ai-image-models'
 import { generateGptImage } from '@/lib/ai/gpt-image'
-import { isAllowedVideoUrl, pollSeedanceJob, submitSeedance25DraftFinal, submitSeedance2Job } from '@/lib/ai/ai-video-providers'
+import {
+  defaultSeedanceApiKey,
+  isAllowedVideoUrl,
+  listSeedanceTasks,
+  pollSeedanceJob,
+  submitSeedance25DraftFinal,
+  submitSeedance2Job,
+} from '@/lib/ai/ai-video-providers'
+import { isIndeterminateSubmitError, SUBMIT_LOOKUP_HORIZON_MS } from '@/lib/ai/submit-indeterminate'
 import { uploadImageToStorage } from '@/lib/ai/image-storage'
 import { registerOwnedVirtualPortrait, settlePendingLibraryOptions } from '@/lib/ai/byteplus-library'
 import { safeFetch } from '@/lib/net/safe-fetch'
@@ -22,7 +30,7 @@ import { showcaseStorageTarget } from '@/lib/dashboard/showcase-playback'
 import { repairSupabaseObjectUrl } from '@/lib/storage/parseSupabaseVideoUrl'
 import { showcaseLogoChoice } from '@/lib/dashboard/showcase-logo'
 import { isGenjutsuModel } from '@/lib/ai/genjutsu-rules'
-import { submitGeneration, getGenerationStatus, type HiggsfieldStatusResult } from '@/lib/studio/higgsfield-client'
+import { submitGeneration, getGenerationStatus, isAmbiguousSubmitFailure, type HiggsfieldStatusResult } from '@/lib/studio/higgsfield-client'
 import { studioUrlForVendorFetch } from '@/lib/storage/studio-signed-playback'
 import { getKeyForAccount } from '@/lib/ai/byteplus-accounts'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
@@ -36,6 +44,13 @@ const STUCK_MS = 2 * 60 * 60 * 1000
 const BATCH = 25
 /** Stop starting new posts after this much of the run. The rest go next minute. */
 const RUN_BUDGET_MS = 150_000
+/** BytePlus lists a task as soon as the POST lands. An empty window this long after the send means it never made one. */
+const NO_JOB_AFTER_MS = 10 * 60_000
+/** A submit still unconfirmed this long after the send goes to a person. */
+const UNKNOWN_ALERT_MS = 30 * 60_000
+/** The task is created after the send starts (clock skew aside) and before the last of 4 attempts of 60 s gives up. */
+const WINDOW_BEFORE_MS = 60_000
+const WINDOW_AFTER_MS = 5 * 60_000
 
 type WorkStatus = 'generating' | 'finalizing' | 'held'
 
@@ -65,6 +80,8 @@ type WorkRow = {
 const WORK_COLUMNS = 'id, status, prompt, title, settings, reference_image_url, review_video_url, owned_poster_path, owned_prompt, byteplus_task_id, draft_task_id, preview_video_url, final_video_url, owned_video_url, reviewed_by, generation_claimed_at, logo_corner, logo_width_ratio, logo_margin_px, model_key'
 
 type Outcome = 'published' | 'failed' | 'preview' | 'held' | 'waiting'
+
+type SubmitUnknown = NonNullable<WorkRow['settings']['submitUnknown']>
 
 export type ShowcaseAdvance = { published: number; failed: number; preview: number; held: number }
 
@@ -279,16 +296,27 @@ async function portraitAssetUrl(service: SupabaseClient, row: WorkRow, uploadUrl
 async function submitDraft(service: SupabaseClient, row: WorkRow, posterUrl: string | null): Promise<void> {
   const prompt = showcaseVideoPrompt(row.prompt, posterUrl !== null, row.settings.referenceElementNames)
   const duration = showcaseCreateDuration(row.settings)
-  const taskId = await submitSeedance2Job(SEEDANCE_MODEL_ID, prompt, {
-    ratio: seedanceRatio(row),
-    duration,
-    resolution: '480p',
-    draft: true,
-    generate_audio: row.settings.generateAudio !== false,
-    watermark: false,
-    references: posterUrl ? [{ type: 'image', role: 'reference_image', url: posterUrl }] : [],
-    safetyIdentifier: row.reviewed_by ?? undefined,
-  })
+  const sentAt = new Date().toISOString()
+  let taskId: string
+  try {
+    taskId = await submitSeedance2Job(SEEDANCE_MODEL_ID, prompt, {
+      ratio: seedanceRatio(row),
+      duration,
+      resolution: '480p',
+      draft: true,
+      generate_audio: row.settings.generateAudio !== false,
+      watermark: false,
+      references: posterUrl ? [{ type: 'image', role: 'reference_image', url: posterUrl }] : [],
+      safetyIdentifier: row.reviewed_by ?? undefined,
+    })
+  } catch (error) {
+    if (!isIndeterminateSubmitError(error)) throw error
+    await holdUnknownSubmit(service, row, { at: sentAt, phase: 'generating', reason: clip(error) }, {
+      owned_prompt: prompt,
+      settings: { ...row.settings, madeDuration: duration },
+    })
+    return
+  }
   const settings = { ...row.settings, madeDuration: duration }
   row.settings = settings
   const { data, error } = await service
@@ -340,7 +368,16 @@ async function submitFinal(service: SupabaseClient, row: WorkRow): Promise<void>
       ...(row.prompt && row.prompt.trim() && row.prompt.trim() !== '.' ? { prompt: row.prompt.trim() } : {}),
     }
 
-    const submitted = await submitGeneration(AI_VIDEO_MODELS[modelKey].modelId, body, undefined, { allowMissingPrompt: true })
+    // ENG-1779: a send Higgsfield may have received is held for a person, never refunded.
+    const sentAt = new Date().toISOString()
+    let submitted: Awaited<ReturnType<typeof submitGeneration>>
+    try {
+      submitted = await submitGeneration(AI_VIDEO_MODELS[modelKey].modelId, body, undefined, { allowMissingPrompt: true })
+    } catch (error) {
+      if (!isAmbiguousSubmitFailure(error)) throw error
+      await holdUnknownSubmit(service, row, { at: sentAt, phase: 'finalizing', reason: clip(error), provider: 'higgsfield' })
+      return
+    }
     const { data, error } = await service
       .from('showcase_intake')
       .update({ byteplus_task_id: submitted.requestId, generation_claimed_at: null, generation_error: null })
@@ -354,9 +391,17 @@ async function submitFinal(service: SupabaseClient, row: WorkRow): Promise<void>
   }
 
   if (!row.draft_task_id) throw new Error('This preview has no Seedance draft')
-  const taskId = await submitSeedance25DraftFinal(SEEDANCE_MODEL_ID, row.draft_task_id, {
-    safetyIdentifier: row.reviewed_by ?? undefined,
-  }, draftApiKey(row))
+  const sentAt = new Date().toISOString()
+  let taskId: string
+  try {
+    taskId = await submitSeedance25DraftFinal(SEEDANCE_MODEL_ID, row.draft_task_id, {
+      safetyIdentifier: row.reviewed_by ?? undefined,
+    }, draftApiKey(row))
+  } catch (error) {
+    if (!isIndeterminateSubmitError(error)) throw error
+    await holdUnknownSubmit(service, row, { at: sentAt, phase: 'finalizing', reason: clip(error) })
+    return
+  }
   const { data, error } = await service
     .from('showcase_intake')
     .update({ byteplus_task_id: taskId, generation_claimed_at: null, generation_error: null })
@@ -366,6 +411,185 @@ async function submitFinal(service: SupabaseClient, row: WorkRow): Promise<void>
     .select('id')
     .maybeSingle()
   if (error || !data) throw new Error('Unable to save the 1080p job')
+}
+
+function withoutHold(settings: WorkRow['settings']): WorkRow['settings'] {
+  const next = { ...settings }
+  delete next.submitUnknown
+  return next
+}
+
+/**
+ * BytePlus got the submit but never answered (ENG-1385), so it may still make and bill the video.
+ * The post keeps its charge and is never claimed again; `settleUnknownSubmit` looks the task up.
+ */
+async function holdUnknownSubmit(
+  service: SupabaseClient,
+  row: WorkRow,
+  hold: SubmitUnknown,
+  patch: { owned_prompt?: string; settings?: WorkRow['settings'] } = {},
+): Promise<void> {
+  const settings = { ...(patch.settings ?? row.settings), submitUnknown: hold }
+  const { data, error } = await service
+    .from('showcase_intake')
+    .update({ ...patch, settings, generation_claimed_at: null })
+    .eq('id', row.id)
+    .eq('status', hold.phase)
+    .is('byteplus_task_id', null)
+    .select('id')
+    .maybeSingle()
+  if (data) {
+    row.settings = settings
+    console.warn(`[showcase-recreation] ${row.id} submit got no answer; held, not refunded:`, hold.reason)
+    return
+  }
+  if (!error) return
+  // Without the hold the post can be claimed and sent again, so a person hears about it now.
+  const vendor = hold.provider === 'higgsfield' ? 'Higgsfield' : 'BytePlus'
+  await reportOpsAlert(service, {
+    kind: 'showcase_submit_unknown',
+    dedupeKey: `${row.id}:${hold.at}`,
+    message: `Showcase post "${row.title}": ${vendor} didn't answer a submit and the hold could not be saved. `
+      + `It may be sent again. Check ${vendor} before the next run.`,
+    context: { showcaseId: row.id, phase: hold.phase, submittedAt: hold.at, reason: hold.reason, provider: vendor, saveError: error.message },
+  })
+}
+
+/**
+ * The task a held submit made, read from the BytePlus task list as ENG-1335 does for AI Videos.
+ * Ours ran on the same account and model, carries the staff id, was created in the submit window
+ * and is on no other post. `none` only when the whole window was read and nothing in it is ours.
+ */
+async function findUnknownTask(
+  service: SupabaseClient,
+  row: WorkRow,
+  hold: SubmitUnknown,
+): Promise<{ taskId: string } | 'none' | 'unclear'> {
+  const staff = row.reviewed_by
+  const apiKey = (hold.phase === 'finalizing' ? draftApiKey(row) : undefined) ?? defaultSeedanceApiKey()
+  if (!staff || !apiKey) return 'unclear'
+  const atMs = Date.parse(hold.at)
+  let listing: Awaited<ReturnType<typeof listSeedanceTasks>>
+  try {
+    listing = await listSeedanceTasks(apiKey, SEEDANCE_MODEL_ID, atMs - WINDOW_BEFORE_MS)
+  } catch (err) {
+    console.error(`[showcase-recreation] ${row.id} task list failed:`, clip(err))
+    return 'unclear'
+  }
+  const inWindow = listing.tasks.filter((task) => task.createdAtMs <= atMs + WINDOW_AFTER_MS)
+  // AI Videos tags the same person without dashes. Such a task, or an untagged one, can't be ruled out.
+  const otherTag = staff.replace(/-/g, '')
+  if (inWindow.some((task) => !task.safetyIdentifier || (otherTag !== staff && task.safetyIdentifier === otherTag))) return 'unclear'
+  const mine = inWindow.filter((task) => task.safetyIdentifier === staff)
+
+  const { data: others, error: othersError } = await service
+    .from('showcase_intake')
+    .select('id, settings')
+    .in('status', [...ACTIVE])
+    .eq('reviewed_by', staff)
+    .not('settings->submitUnknown', 'is', null)
+  if (othersError) return 'unclear'
+  const overlapping = ((others ?? []) as Array<Pick<WorkRow, 'id' | 'settings'>>).some((other) => {
+    const otherAt = other.settings?.submitUnknown?.at
+    return other.id !== row.id && typeof otherAt === 'string'
+      && Math.abs(Date.parse(otherAt) - atMs) < WINDOW_BEFORE_MS + WINDOW_AFTER_MS
+  })
+  if (overlapping) return 'unclear'
+
+  let free = mine
+  if (mine.length > 0) {
+    const ids = mine.map((task) => task.id).join(',')
+    const { data: taken, error: takenError } = await service
+      .from('showcase_intake')
+      .select('byteplus_task_id, draft_task_id')
+      .or(`byteplus_task_id.in.(${ids}),draft_task_id.in.(${ids})`)
+    if (takenError) return 'unclear'
+    const held = new Set<unknown>()
+    for (const entry of (taken ?? []) as Array<Pick<WorkRow, 'byteplus_task_id' | 'draft_task_id'>>) {
+      held.add(entry.byteplus_task_id)
+      held.add(entry.draft_task_id)
+    }
+    free = mine.filter((task) => !held.has(task.id))
+  }
+  if (free.length === 1) return { taskId: free[0].id }
+  if (free.length === 0 && listing.complete) return 'none'
+  return 'unclear'
+}
+
+/**
+ * One run for a held submit. The task BytePlus made is adopted and the normal poll finishes it.
+ * No task from NO_JOB_AFTER_MS on means BytePlus never made one: fail and refund once. Anything
+ * else waits; after UNKNOWN_ALERT_MS one ops alert hands it to a person, and nothing is refunded.
+ * A Higgsfield hold (ENG-1779) has no task list to read, so it only ever waits for that alert.
+ */
+async function settleUnknownSubmit(service: SupabaseClient, row: WorkRow, hold: SubmitUnknown): Promise<Outcome> {
+  const waitedMs = Date.now() - Date.parse(hold.at)
+  const vendor = hold.provider === 'higgsfield' ? 'Higgsfield' : 'BytePlus'
+  const found = hold.provider !== 'higgsfield' && waitedMs < SUBMIT_LOOKUP_HORIZON_MS
+    ? await findUnknownTask(service, row, hold)
+    : 'unclear'
+
+  if (typeof found === 'object') {
+    const { data } = await service
+      .from('showcase_intake')
+      .update({
+        byteplus_task_id: found.taskId,
+        ...(hold.phase === 'generating' ? { draft_task_id: found.taskId } : {}),
+        settings: withoutHold(row.settings),
+        generation_claimed_at: null,
+        generation_error: null,
+      })
+      .eq('id', row.id)
+      .eq('status', hold.phase)
+      .is('byteplus_task_id', null)
+      .eq('settings->submitUnknown->>at', hold.at)
+      .select('id')
+      .maybeSingle()
+    if (data) console.log(`[showcase-recreation] ${row.id} adopted BytePlus task ${found.taskId}`)
+    return 'waiting'
+  }
+
+  if (found === 'none' && waitedMs >= NO_JOB_AFTER_MS) {
+    const { data } = await service
+      .from('showcase_intake')
+      .update({
+        status: 'failed',
+        generation_error: 'BytePlus never made this video. It was refunded; use Run Again to try again.',
+        settings: withoutHold(row.settings),
+        generation_claimed_at: null,
+      })
+      .eq('id', row.id)
+      .eq('status', hold.phase)
+      .is('byteplus_task_id', null)
+      .eq('settings->submitUnknown->>at', hold.at)
+      .select('id')
+      .maybeSingle()
+    if (!data) return 'waiting'
+    await refundShowcaseCharge(service, row)
+    return 'failed'
+  }
+
+  if (hold.alertedAt || waitedMs < UNKNOWN_ALERT_MS) return 'waiting'
+  const alert = await reportOpsAlert(service, {
+    kind: 'showcase_submit_unknown',
+    dedupeKey: `${row.id}:${hold.at}`,
+    message: `Showcase post "${row.title}": ${vendor} didn't answer its ${hold.phase === 'finalizing' ? '1080p' : 'draft'} submit at ${hold.at}, `
+      + `and we cannot confirm it automatically. It is held, not refunded. Check ${vendor}, then use Run Again or reject the post.`,
+    context: { showcaseId: row.id, phase: hold.phase, submittedAt: hold.at, reason: hold.reason, staffId: row.reviewed_by, provider: vendor },
+  })
+  if (alert.outcome === 'dropped') return 'waiting'
+  await service
+    .from('showcase_intake')
+    .update({
+      settings: { ...row.settings, submitUnknown: { ...hold, alertedAt: new Date().toISOString() } },
+      generation_error: `${vendor} didn't answer this submit and we couldn't confirm it automatically. `
+        + `Ops was alerted; nothing was refunded. Check ${vendor}, then Run Again or reject.`,
+    })
+    .eq('id', row.id)
+    .eq('status', hold.phase)
+    .is('byteplus_task_id', null)
+    .eq('settings->submitUnknown->>at', hold.at)
+  return 'waiting'
 }
 
 function currentTaskWait(row: WorkRow): NonNullable<WorkRow['settings']['taskWait']> | null {
@@ -604,6 +828,7 @@ async function claimRow(service: SupabaseClient, id: string, status: 'generating
     .eq('id', id)
     .eq('status', status)
     .is('byteplus_task_id', null)
+    .is('settings->submitUnknown', null)
     .or(`generation_claimed_at.is.null,generation_claimed_at.lt."${staleBefore}"`)
     .select('id')
     .maybeSingle()
@@ -619,8 +844,8 @@ function add(a: ShowcaseAdvance, b: ShowcaseAdvance): ShowcaseAdvance {
  * Every active post per run, oldest first, so one post stuck on its vendor never holds up the
  * ones behind it (ENG-1454). Posts already handed to ops go last. The 480p draft stays off Home.
  * A finished 1080p file is held off Home. The logo burn that publishes it runs on its own schedule
- * in `GET /api/internal/showcase-logo` (ENG-1520), never here. A thrown submit is marked failed
- * and is not sent again.
+ * in `GET /api/internal/showcase-logo` (ENG-1520), never here. A submit BytePlus refused is marked
+ * failed and is not sent again; one it never answered is held and looked up (ENG-1385).
  */
 export async function advanceShowcaseRecreations(service: SupabaseClient): Promise<ShowcaseAdvance> {
   const started = Date.now()
@@ -635,7 +860,8 @@ export async function advanceShowcaseRecreations(service: SupabaseClient): Promi
     throw new Error('Unable to read showcase recreation')
   }
   const rows = (data ?? []) as WorkRow[]
-  const queue = [...rows.filter((row) => !currentTaskWait(row)?.alertedAt), ...rows.filter((row) => currentTaskWait(row)?.alertedAt)]
+  const handedOff = (row: WorkRow) => Boolean(currentTaskWait(row)?.alertedAt || row.settings?.submitUnknown?.alertedAt)
+  const queue = [...rows.filter((row) => !handedOff(row)), ...rows.filter(handedOff)]
   let total = IDLE
   for (const row of queue) {
     if (Date.now() - started > RUN_BUDGET_MS) return total
@@ -650,6 +876,8 @@ export async function advanceShowcaseRecreations(service: SupabaseClient): Promi
 
 async function advanceRow(service: SupabaseClient, row: WorkRow): Promise<ShowcaseAdvance> {
   if (row.byteplus_task_id) return tally(await finishJob(service, row))
+  const hold = row.settings?.submitUnknown
+  if (hold) return tally(await settleUnknownSubmit(service, row, hold))
 
   const claimed = await claimRow(service, row.id, row.status === 'finalizing' ? 'finalizing' : 'generating')
   if (!claimed) return IDLE

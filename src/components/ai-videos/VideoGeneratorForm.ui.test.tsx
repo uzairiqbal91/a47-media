@@ -327,9 +327,10 @@ describe('VideoGeneratorForm settings hierarchy', () => {
       } }}
     />)
 
-    await user.click(await screen.findByRole('button', { name: /^Generate/ }))
+    expect(await screen.findByRole('img', { name: 'cat.png' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /^Generate/ }))
 
-    await waitFor(() => expect(screen.queryByRole('img', { name: 'Image 1' })).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByRole('img', { name: 'cat.png' })).not.toBeInTheDocument())
   })
 
   it('uses the Wan R2V prompt example', async () => {
@@ -342,7 +343,7 @@ describe('VideoGeneratorForm settings hierarchy', () => {
     expect(await screen.findByPlaceholderText('Image 1, the orange cat, walks through a rainy neon street. Slow tracking shot.')).toBeInTheDocument()
   })
 
-  it('keeps hidden Wan 3.0 R2V on its legacy reference branch', async () => {
+  it('keeps a Wan 3.0 picture reference on the References tab and submits it as reference media', async () => {
     const user = userEvent.setup()
     const onSubmit = vi.fn().mockResolvedValue(submitAccepted())
     render(<VideoGeneratorForm onSubmit={onSubmit} isSubmitting={false} availableSlots={2}
@@ -351,7 +352,8 @@ describe('VideoGeneratorForm settings hierarchy', () => {
       } }}
     />)
 
-    expect(await screen.findByRole('img', { name: 'Image 1' })).toHaveAttribute('src', 'https://storage.test/legacy.png')
+    expect(await screen.findByRole('radio', { name: 'References' })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByRole('img', { name: 'legacy.png' })).toHaveAttribute('src', 'https://storage.test/legacy.png')
     expect(screen.queryByRole('region', { name: 'Wan reference to video inputs' })).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: /^Generate/ }))
 
@@ -532,101 +534,116 @@ describe('VideoGeneratorForm Fish picture slot', () => {
     expect(onSubmit.mock.calls[0]?.[0]?.options.references).toBeUndefined()
   })
 
-  it('hides Text / Image / Reference on Wan and HappyHorse and animates one photo', async () => {
+  // ENG-1743: Wan 3.0 uses the same Frames | References tabs as Seedance.
+  it('shows Frames | References on Wan 3.0, animates one start frame, and keeps HappyHorse on the photo slot', async () => {
     const user = userEvent.setup()
     const onSubmit = renderNew({
       model: 'wan3.0-i2v',
       options: { imgUrl: 'https://storage.test/street.jpg' },
     })
 
-    expect(await screen.findByRole('img', { name: 'street.jpg' })).toBeInTheDocument()
+    expect(await screen.findByRole('img', { name: 'First frame' })).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: 'Frames' })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByText('A last frame needs a start frame.', { exact: false })).toBeInTheDocument()
+    // The rows Seedance keeps stay on Wan too, so the panel does not jump when a frame is added.
+    expect(screen.getByText('Follows the start frame')).toBeInTheDocument()
+    expect(screen.getByText('From picture')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /Advanced settings/ }))
+    expect(screen.getByText('1 video with a start frame')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Add a photo' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Add a video' })).not.toBeInTheDocument()
     expect(screen.queryByRole('group', { name: 'Generation mode' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Text' })).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: /^Generate/ }))
     expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
       model: 'wan3.0-i2v',
       options: expect.objectContaining({ imgUrl: 'https://storage.test/street.jpg' }),
     }))
+    expect(onSubmit.mock.calls[0]?.[0]?.options.lastFrameUrl).toBeUndefined()
 
     cleanup()
     renderNew({ model: 'happyhorse-1.1-t2v' })
     expect(await screen.findByRole('button', { name: 'Choose video model' })).toHaveTextContent('HappyHorse 1.1')
     expect(screen.getByRole('button', { name: 'Add a photo' })).toBeInTheDocument()
-    expect(screen.queryByRole('group', { name: 'Generation mode' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('radio', { name: 'Frames' })).not.toBeInTheDocument()
   })
 
-  it('returns Wan to a prompt video when the photo is removed', async () => {
+  it('sends Wan 3.0 start and last frames, and clears and locks the last frame without a start frame', async () => {
     const user = userEvent.setup()
     const onSubmit = renderNew({
       model: 'wan3.0-i2v',
-      options: { imgUrl: 'https://storage.test/street.jpg' },
+      options: { imgUrl: 'https://storage.test/start.jpg', lastFrameUrl: 'https://storage.test/end.jpg' },
     })
 
-    await user.click(await screen.findByRole('button', { name: 'Remove photo' }))
+    expect(await screen.findByRole('img', { name: 'Last frame' })).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: /^Generate/ }))
-
-    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ model: 'wan3.0-t2v' }))
-    expect(onSubmit.mock.calls[0]?.[0]?.options.imgUrl).toBeUndefined()
-  })
-
-  // ENG-1729: Fish's panel has no mode switch, so "Add a video" is the way into Wan 3.0 Reference.
-  function stubReferenceClip(durationSec: number) {
-    vi.stubGlobal('fetch', vi.fn(async (url: string) => url === '/api/v1/ai-videos/upload-video'
-      ? new Response(JSON.stringify({ signedUrl: 'https://storage.test/signed', publicUrl: 'https://storage.test/clip.mp4' }))
-      : new Response('')))
-    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => 'blob:clip', revokeObjectURL: () => {} }))
-    const createElement = document.createElement.bind(document)
-    vi.spyOn(document, 'createElement').mockImplementation((tagName, options) => {
-      const element = createElement(tagName, options)
-      if (tagName === 'video') {
-        Object.defineProperties(element, {
-          duration: { get: () => durationSec },
-          src: { set: () => queueMicrotask(() => element.dispatchEvent(new Event('loadedmetadata'))) },
-        })
-      }
-      return element
-    })
-  }
-
-  it('adds a reference video to Wan 3.0 and keeps the photo as a reference image', async () => {
-    stubReferenceClip(6)
-    const user = userEvent.setup()
-    const onSubmit = renderNew({
+    expect(onSubmit).toHaveBeenLastCalledWith(expect.objectContaining({
       model: 'wan3.0-i2v',
-      options: { imgUrl: 'https://storage.test/street.jpg' },
-    })
-
-    expect(await screen.findByRole('button', { name: 'Add a video' })).toBeInTheDocument()
-    await user.upload(screen.getByLabelText('Video file'), new File(['clip'], 'clip.mp4', { type: 'video/mp4' }))
-
-    expect(await screen.findByRole('button', { name: /Remove video \(6\.0s\)/ })).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: /^Generate/ }))
-    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
-      model: 'wan3.0-r2v',
-      options: expect.objectContaining({
-        media: [
-          { type: 'image', url: 'https://storage.test/street.jpg', name: 'ref_1.jpg' },
-          { type: 'video', url: 'https://storage.test/clip.mp4', name: 'reference.mp4', durationSec: 6 },
-        ],
-      }),
+      options: expect.objectContaining({ imgUrl: 'https://storage.test/start.jpg', lastFrameUrl: 'https://storage.test/end.jpg' }),
     }))
-    vi.restoreAllMocks()
-    vi.unstubAllGlobals()
+
+    cleanup()
+    const emptied = renderNew({
+      model: 'wan3.0-i2v',
+      options: { imgUrl: 'https://storage.test/start.jpg', lastFrameUrl: 'https://storage.test/end.jpg' },
+    })
+    await user.click(await screen.findByRole('button', { name: 'Remove first frame' }))
+    expect(screen.queryByRole('img', { name: 'Last frame' })).not.toBeInTheDocument()
+    expect(screen.getByText('Add a start frame first')).toBeInTheDocument()
+    expect(screen.getByLabelText('Upload last frame')).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: /^Generate/ }))
+    expect(emptied).toHaveBeenCalledWith(expect.objectContaining({ model: 'wan3.0-t2v' }))
+    expect(emptied.mock.calls[0]?.[0]?.options.imgUrl).toBeUndefined()
+    expect(emptied.mock.calls[0]?.[0]?.options.lastFrameUrl).toBeUndefined()
   })
 
-  it('returns Wan 3.0 to a prompt video when the only reference video is removed', async () => {
-    stubReferenceClip(4)
+  it('keeps a Wan 3.0 reference retry on the References grid and stays there when it is emptied', async () => {
     const user = userEvent.setup()
-    const onSubmit = renderNew({ model: 'wan3.0-t2v' })
+    const onSubmit = renderNew({
+      model: 'wan3.0-r2v',
+      options: { media: [
+        { type: 'image', url: 'https://storage.test/street.jpg', name: 'ref_1.jpg' },
+        { type: 'video', url: 'https://storage.test/clip.mp4', name: 'reference.mp4', durationSec: 6 },
+      ] },
+    })
 
-    await user.upload(await screen.findByLabelText('Video file'), new File(['clip'], 'clip.mp4', { type: 'video/mp4' }))
-    await user.click(await screen.findByRole('button', { name: /Remove video/ }))
+    expect(await screen.findByRole('radio', { name: 'References' })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByText('2 of 5')).toBeInTheDocument()
+    expect(screen.getByText('Use @Image 1 or @Video 1 in the prompt to point at a file.')).toBeInTheDocument()
+    expect(screen.queryByText(/Reference images/)).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /^Generate/ }))
+    expect(onSubmit).toHaveBeenLastCalledWith(expect.objectContaining({
+      model: 'wan3.0-r2v',
+      options: expect.objectContaining({ media: [
+        { type: 'image', url: 'https://storage.test/street.jpg', name: 'ref_1.jpg' },
+        { type: 'video', url: 'https://storage.test/clip.mp4', name: 'reference.mp4', durationSec: 6 },
+      ] }),
+    }))
 
-    expect(await screen.findByRole('button', { name: 'Add a photo' })).toBeInTheDocument()
+    cleanup()
+    const emptied = renderNew({
+      model: 'wan3.0-r2v',
+      options: { media: [{ type: 'video', url: 'https://storage.test/clip.mp4', name: 'reference.mp4', durationSec: 6 }] },
+    })
+    await user.click(await screen.findByRole('button', { name: 'Remove clip.mp4' }))
+    expect(screen.getByRole('radio', { name: 'References' })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByText('0 of 5')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /^Generate/ }))
+    expect(emptied).toHaveBeenCalledWith(expect.objectContaining({ model: 'wan3.0-t2v' }))
+    expect(emptied.mock.calls[0]?.[0]?.options.media).toBeUndefined()
+  })
+
+  it('offers no soundtrack on Wan 3.0 and drops one saved on an older video', async () => {
+    const user = userEvent.setup()
+    const onSubmit = renderNew({
+      model: 'wan3.0-t2v',
+      options: { audioUrl: 'https://storage.test/song.mp3' },
+    })
+
+    expect(await screen.findByRole('radio', { name: 'Frames' })).toBeInTheDocument()
+    expect(screen.queryByText('Custom soundtrack')).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: /^Generate/ }))
     expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ model: 'wan3.0-t2v' }))
-    vi.restoreAllMocks()
-    vi.unstubAllGlobals()
+    expect(onSubmit.mock.calls[0]?.[0]?.options.audioUrl).toBeUndefined()
   })
 
   it('sends a Kling Turbo start photo and does not send one from the old form', async () => {

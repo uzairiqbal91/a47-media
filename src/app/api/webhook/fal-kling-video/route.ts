@@ -1,14 +1,54 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
-import { parseFalWebhook, verifyFalWebhook, type FalWebhookPayload } from '@/lib/ai/fal-kling-video-provider'
+import type { SupabaseClient } from '@supabase/supabase-js'
+import {
+  falKlingEndpointFromStored,
+  falRowTokenValid,
+  parseFalWebhook,
+  readFalQueuePhase,
+  verifyFalWebhook,
+  type FalEndpointId,
+  type FalWebhookPayload,
+} from '@/lib/ai/fal-kling-video-provider'
 import { contentBlockedMessage } from '@/lib/ai/ai-video-models'
 import { reconcileKlingCompletion, resolutionFromOptions } from '@/lib/ai/kling-reconcile'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { handleVideoCompletion } from '@/lib/storage/handle-video-completion'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
 import { syncGenerationFeedRow } from '@/lib/agent/media-bridge'
+import { adoptProviderCallback } from '@/lib/ai/settle-indeterminate-submits'
+import { isSubmitIndeterminate } from '@/lib/ai/submit-indeterminate'
 
 export const maxDuration = 30
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/**
+ * ENG-1386 — a submit that got no answer left the row flagged with no request id. Claims the
+ * callback's request for it only when FAL's status endpoint, asked with our own key on the row's
+ * endpoint, knows that request. `retry` asks FAL to call again; anything else carries on.
+ */
+async function claimUnansweredSubmit(client: SupabaseClient, rowId: string, requestId: string): Promise<'retry' | 'done'> {
+  const { data: row } = await client
+    .from('ai_video_generations')
+    .select('status, external_task_id, options')
+    .eq('id', rowId)
+    .maybeSingle()
+  if (!row || row.status !== 'processing' || row.external_task_id || !isSubmitIndeterminate(row.options)) return 'done'
+  let endpoint: FalEndpointId
+  try {
+    endpoint = falKlingEndpointFromStored(row.options as Record<string, unknown>)
+  } catch {
+    return 'done'
+  }
+  const phase = await readFalQueuePhase(requestId, endpoint).catch(() => 'unknown' as const)
+  if (phase === 'unknown') return 'retry'
+  if (phase === 'missing') return 'done'
+  if (await adoptProviderCallback(client, rowId, 'fal', requestId)) {
+    console.log('[fal-kling-webhook] Adopted request for a submit that got no answer:', { rowId, requestId })
+  }
+  return 'done'
+}
 
 export async function POST(req: NextRequest) {
   const rawBody = await req.text()
@@ -31,6 +71,17 @@ export async function POST(req: NextRequest) {
   if (!parsed) return NextResponse.json({ error: 'Unrecognised callback shape' }, { status: 400 })
 
   const serviceClient = await createServiceClient()
+  const rowParam = req.nextUrl.searchParams.get('row')
+  const rowToken = req.nextUrl.searchParams.get('token')
+  if (
+    rowParam && rowToken && UUID.test(rowParam)
+    && falRowTokenValid(rowParam, rowToken)
+    && req.headers.get('x-fal-webhook-request-id') === parsed.taskId
+    && await claimUnansweredSubmit(serviceClient, rowParam, parsed.taskId) === 'retry'
+  ) {
+    return NextResponse.json({ error: 'Could not confirm the request with FAL' }, { status: 503 })
+  }
+
   const { data: row } = await serviceClient
     .from('ai_video_generations')
     .select('id, publisher_id, status, credit_cost, client_workspace_id, model, options')

@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { Button } from '@/components/ui/button'
+import { cn } from '@/lib/utils'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { toast } from 'sonner'
@@ -29,7 +30,8 @@ import { STYLE_SET_TOPIC_TAGS } from '@/lib/brand/style-set-tags'
 import { styleSetGeneratorHref } from '@/lib/brand/style-set-generator'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
-import type { BrandColorOverrides } from '@/lib/brand/brand-color-overrides'
+import type { BrandColorOverrides, BrandColorRole } from '@/lib/brand/brand-color-overrides'
+import { AppliedBookColours, BrandBookRow, ColoursSuggestion, FontsSuggestion, LogoRules, bookFontsOf, bookHexesOf, useBrandBook } from './brand/BrandBookSuggestions'
 
 /**
  * Brand Sources — the operator-facing trigger for brand-image ingestion.
@@ -314,6 +316,9 @@ export function BrandSources({
   const [openSetId, setOpenSetId] = useState<string | null>(null)
   // ENG-1560 — the tags of each set, shared by the Styles board (null outside it).
   const boardTags = useStyleSetTags()
+  // ENG-1566 — the brand book reading (staff only), shown as suggestions on the Identity tiles.
+  const brandBook = useBrandBook(workspaceId, view === 'identity' && canEdit)
+  const [fontsReload, setFontsReload] = useState(0)
   // A link ending in #sources (Identity's "References ›") opens the library straight away.
   useEffect(() => {
     if (view === 'styles' && canEdit && typeof window !== 'undefined' && window.location.hash === '#sources') setLibraryOpen(true)
@@ -1585,7 +1590,12 @@ export function BrandSources({
   if (view === 'identity') {
     const pictureColours = (identity?.palette ?? []).filter((c) => HEX_COLOUR.test(c)).slice(0, 8)
     const siteColours = (identity?.website_signal?.colors ?? []).filter((c) => HEX_COLOUR.test(c) && !pictureColours.some((p) => p.toLowerCase() === c.toLowerCase())).slice(0, 6)
-    const handSet = Object.values(colorOverrides ?? {}).filter((v) => typeof v === 'string' && v.length > 0).length
+    // ENG-1566 — a brand book colour lands in the same overrides; it is shown as the book's, not as "set by hand".
+    const bookApplied = (brandBook.view?.values ?? []).flatMap((value) => value.colour?.appliedAs && value.colour.hex ? [value.colour.appliedAs] : [])
+    // By slot, not by hex: `colorOverrides` comes with the page, so right after a book colour is
+    // accepted it still holds the old hand-set value for that slot until a reload.
+    const handSet = Object.entries(colorOverrides ?? {})
+      .filter(([role, v]) => typeof v === 'string' && v.length > 0 && !bookApplied.includes(role as BrandColorRole)).length
     const words = identity
       ? ([
           ['Mood', identity.mood],
@@ -1594,8 +1604,13 @@ export function BrandSources({
           ['Subjects', identity.subjects?.slice(0, 8).join(', ')],
         ] as const).filter(([, value]) => Boolean(value))
       : []
+    // ENG-1566 — while the book's colours are on offer, today's colours it does not name are ringed.
+    const bookOffered = (brandBook.view?.values ?? []).some((value) => value.kind === 'colour' && value.decision.state === 'open')
+    const bookHexes = bookOffered ? bookHexesOf(brandBook.view) : new Set<string>()
+    const notInBook = bookHexes.size > 0 ? [...pictureColours, ...siteColours].filter((c) => !bookHexes.has(c.toUpperCase())).length : 0
     return (
       <div className="grid gap-4 lg:grid-cols-2" data-testid="identity-tiles">
+        <BrandBookRow workspaceId={workspaceId} book={brandBook} />
         <BrandTile
           title="Logo"
           testId="logo-tile"
@@ -1606,10 +1621,12 @@ export function BrandSources({
             </TileAction>
           ) : undefined}
         >
-          <div className="grid h-28 place-items-center overflow-hidden rounded-md border border-dashed border-border bg-[linear-gradient(45deg,#eee_25%,transparent_25%),linear-gradient(-45deg,#eee_25%,transparent_25%),linear-gradient(45deg,transparent_75%,#eee_75%),linear-gradient(-45deg,transparent_75%,#eee_75%)] bg-[length:16px_16px] bg-[position:0_0,0_8px,8px_-8px,-8px_0px] p-3">
+          {/* ENG-1566 — flex, and the picture capped at the box: in a grid cell `h-full` follows the
+              picture's own height, so a tall logo overflowed the 112 px box and was cut off. */}
+          <div className="flex h-28 items-center justify-center overflow-hidden rounded-md border border-dashed border-border bg-[linear-gradient(45deg,#eee_25%,transparent_25%),linear-gradient(-45deg,#eee_25%,transparent_25%),linear-gradient(45deg,transparent_75%,#eee_75%),linear-gradient(-45deg,transparent_75%,#eee_75%)] bg-[length:16px_16px] bg-[position:0_0,0_8px,8px_-8px,-8px_0px] p-3">
             {primaryLogo ? (
               // eslint-disable-next-line @next/next/no-img-element
-              <img src={primaryLogo.url} alt="Logo" className="h-full w-full object-contain" />
+              <img src={primaryLogo.url} alt="Logo" className="max-h-full max-w-full object-contain" data-testid="logo-image" />
             ) : (
               <span className="font-sans text-xs text-muted-foreground">Transparent PNG or WebP works best.</span>
             )}
@@ -1621,23 +1638,38 @@ export function BrandSources({
             hidden
             onChange={(event) => uploadPrimaryLogo(event.target.files?.[0] ?? null)}
           />
+          <LogoRules book={brandBook} />
         </BrandTile>
 
-        <BrandFonts workspaceId={workspaceId} canEdit={canEdit} learned={identity?.typography || null} />
+        <BrandFonts workspaceId={workspaceId} canEdit={canEdit} learned={identity?.typography || null} bookFonts={bookFontsOf(brandBook.view)} reloadKey={fontsReload} onPickerSaved={() => void brandBook.reload()}>
+          <FontsSuggestion book={brandBook} onApplied={() => setFontsReload((n) => n + 1)} />
+        </BrandFonts>
 
         <BrandTile
           title="Colours"
           className="lg:col-span-2"
           testId="colours-tile"
-          note={pictureColours.length + siteColours.length > 0
+          note={bookApplied.length > 0
+            ? 'The brand book’s colours come first.'
+            : pictureColours.length + siteColours.length > 0
             ? `Learned from ${[pictureColours.length ? 'their pictures' : '', siteColours.length ? 'their website' : ''].filter(Boolean).join(' and ')}.`
             : 'Nothing learned yet. Add a source and the colours are read from it.'}
         >
+          <ColoursSuggestion book={brandBook} />
+          <AppliedBookColours book={brandBook} />
+          {bookApplied.length > 0 && pictureColours.length + siteColours.length > 0 && (
+            <span className="font-sans text-xs font-semibold text-muted-foreground">Learned from {[pictureColours.length ? 'their pictures' : '', siteColours.length ? 'their website' : ''].filter(Boolean).join(' and ')}</span>
+          )}
+          {notInBook > 0 && (
+            <span className="flex items-center gap-2 font-sans text-xs font-semibold text-muted-foreground" data-testid="colours-not-in-book">
+              Now <span className="rounded-pill bg-primary/10 px-2 py-0.5 text-primary">{notInBook} not in the book</span>
+            </span>
+          )}
           {pictureColours.length + siteColours.length > 0 && (
             <div className="flex flex-wrap gap-3">
               {[...pictureColours.map((c) => ({ c, from: 'pictures' })), ...siteColours.map((c) => ({ c, from: 'website' }))].map(({ c, from }) => (
                 <div key={`${from}:${c}`} className="flex w-16 flex-col gap-1">
-                  <span className="h-11 rounded-md border border-border" style={{ backgroundColor: c }} aria-label={`${c}, from their ${from}`} />
+                  <span className={cn('h-11 rounded-md border border-border', bookHexes.size > 0 && !bookHexes.has(c.toUpperCase()) && 'ring-2 ring-primary ring-offset-2')} style={{ backgroundColor: c }} aria-label={`${c}, from their ${from}`} />
                   <span className="font-mono type-micro uppercase text-muted-foreground">{c}</span>
                 </div>
               ))}

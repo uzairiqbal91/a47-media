@@ -42,6 +42,7 @@ import { videoLengthLabel } from "@/lib/ai/video-length";
 import { categorizeVideoError } from "@/lib/ai/video-error-categories";
 import type { MediaLibraryItem } from "@/lib/media-library/types";
 import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
 import { createClient } from "@/lib/supabase/client";
 import { parseSupabaseVideoUrl } from "@/lib/storage/parseSupabaseVideoUrl";
 import { canOpenShowcaseReview, canReviewShowcase } from "@/lib/dashboard/showcase-reviewers";
@@ -69,6 +70,8 @@ export type VideoPreviewDialogProps = {
   /** New Direction: opens the studio with this video's saved settings (ENG-1309). Omit where it can't be recreated. */
   onRecreate?: (item: VideoPreviewItem) => void;
   onPromoted?: (videoId: string) => void | Promise<void>;
+  /** Opens another video in this preview, e.g. the 1080p just started (ENG-1453). Omit where it can't. */
+  onOpenVideo?: (videoId: string) => void;
   onCloseAutoFocus?: RecipeDialogFrameProps["onCloseAutoFocus"];
   canShowcase?: boolean;
   onPromoteToShowcase?: (item: VideoPreviewItem) => Promise<void>;
@@ -344,6 +347,7 @@ export function VideoPreviewDialog({
   onPrefill,
   onRecreate,
   onPromoted,
+  onOpenVideo,
   onCloseAutoFocus,
   canShowcase: canShowcaseProp,
   onPromoteToShowcase,
@@ -371,6 +375,8 @@ export function VideoPreviewDialog({
   const [cancelling, setCancelling] = useState(false);
   const [prefilling, setPrefilling] = useState(false);
   const [promoting, setPromoting] = useState(false);
+  // ENG-1453 — the 1080p started from this preview, so the person sees it began and can open it.
+  const [started1080, setStarted1080] = useState<{ sourceId: string; finalId: string; ready: boolean; message: string } | null>(null);
   const [elapsed, setElapsed] = useState("");
   const [canShowcaseUser, setCanShowcaseUser] = useState(Boolean(canShowcaseProp));
   const [showcaseState, setShowcaseState] = useState<"idle" | "promoting" | "success">("idle");
@@ -566,19 +572,53 @@ export function VideoPreviewDialog({
     setActionError(null)
     try {
       const res = await fetch(`/api/v1/ai-videos/${item.id}/promote`, { method: 'POST' })
-      const body = await res.json().catch(() => ({})) as { error?: string; id?: string; already?: boolean }
+      const body = await res.json().catch(() => ({})) as { error?: string; id?: string; already?: boolean; status?: string }
       if (!res.ok) {
         setActionError(body.error || 'Could not start the 1080p video.')
         return
       }
-      if (body.already) setActionError('This take is already being made at 1080p.')
-      if (typeof body.id === 'string') await onPromoted?.(body.id)
+      if (typeof body.id === 'string') {
+        setStarted1080({
+          sourceId: item.id,
+          finalId: body.id,
+          ready: body.already === true && body.status === 'completed',
+          message: !body.already
+            ? 'Making your 1080p. It will be in your Library in about a minute.'
+            : body.status === 'completed'
+              ? 'This take already has a 1080p.'
+              : 'This take is already being made at 1080p.',
+        })
+        await onPromoted?.(body.id)
+      }
     } catch {
       setActionError('Could not start the 1080p video.')
     } finally {
       setPromoting(false)
     }
   }
+
+  const shown1080 = started1080?.sourceId === item.id ? started1080 : null
+  const promoteLabel = promoting
+    ? "Starting 1080p…"
+    : shown1080
+      ? shown1080.ready ? "1080p ready" : "1080p started"
+      : `Make this 1080p · ${formatUsageDollars(promoteCredits)}`
+  const started1080Notice = (tone: "live" | "stage") => shown1080 ? (
+    <div role="status" className="mt-1 text-center">
+      <p className={cn("text-xs font-medium", tone === "stage" ? "type-caption text-stage-foreground" : "text-primary")}>
+        {shown1080.message}
+      </p>
+      {onOpenVideo && (tone === "stage" ? (
+        <Button type="button" kind="link" className="mt-1" onClick={() => onOpenVideo(shown1080.finalId)}>
+          Open the 1080p
+        </Button>
+      ) : (
+        <Button type="button" variant="link" size="sm" className="h-auto px-0" onClick={() => onOpenVideo(shown1080.finalId)}>
+          Open the 1080p
+        </Button>
+      ))}
+    </div>
+  ) : null
 
   const promoteToShowcase = async () => {
     if (showcaseState === "promoting") return;
@@ -788,13 +828,14 @@ export function VideoPreviewDialog({
         <div className={cn(item.mediaUrl && "mt-2")}>
           <PreviewActionButton
             action={{
-              label: promoting ? "Starting 1080p…" : `Make this 1080p · ${formatUsageDollars(promoteCredits)}`,
+              label: promoteLabel,
               icon: WandSparkles,
               onSelect: () => void promote(),
-              disabled: promoting,
+              disabled: promoting || Boolean(shown1080),
             }}
             variant="default"
           />
+          {started1080Notice("live")}
           <p className="mt-1 text-center text-[10px] text-muted-foreground">
             Same take, higher quality. The preview stays.
           </p>
@@ -1073,10 +1114,10 @@ export function VideoPreviewDialog({
         : []),
       ...(canPromote
         ? [{
-            label: promoting ? "Starting 1080p…" : `Make this 1080p · ${formatUsageDollars(promoteCredits)}`,
+            label: promoteLabel,
             icon: WandSparkles,
             onSelect: () => void promote(),
-            disabled: promoting,
+            disabled: promoting || Boolean(shown1080),
           }]
         : []),
       ...(completed
@@ -1184,6 +1225,7 @@ export function VideoPreviewDialog({
             )}
             {canPromote && (
               <div className="-mt-3 text-center">
+                {started1080Notice("stage")}
                 <p className="type-caption text-stage-muted">
                   Same take, higher quality. The preview stays.
                 </p>

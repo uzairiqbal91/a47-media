@@ -138,6 +138,23 @@ describe('BrandSources management (U6)', () => {
     expect(await screen.findByText(/2 colours were set by hand earlier and still apply/)).toBeInTheDocument()
   })
 
+  it('ENG-1566 — a slot the brand book filled is not "set by hand", before the page reloads', async () => {
+    const book = {
+      status: 'ready', readingId: 'r1', error: null, updatedAt: '2026-10-29T00:00:00Z',
+      document: { knowledgeItemId: 'k1', title: 'Book.pdf', pageCount: 2, fileUrl: null },
+      values: [{
+        id: 'c0', kind: 'colour', page: 1, reliability: 'read', decision: { state: 'accepted', at: '2026-10-29T00:00:00Z' },
+        colour: { name: 'Coral', hex: '#D35152', rgb: null, cmyk: null, pantone: null, role: 'primary', read: 'printed', appliedAs: 'primary' },
+      }],
+    }
+    global.fetch = vi.fn(async (url: string | URL | Request) => String(url).includes('/brand-kit/brand-book')
+      ? new Response(JSON.stringify(book), { status: 200 })
+      : new Response(JSON.stringify({ assets: [], runs: [], visualIdentity: { palette: ['#112233'] } }), { status: 200 })) as unknown as typeof fetch
+    // The page still carries the old hand-set primary: the book's Coral replaced it a moment ago.
+    render(<BrandSources workspaceId={WS} view="identity" colorOverrides={{ primary: '#df5216', text: '#171717' }} />)
+    expect(await screen.findByText(/1 colour was set by hand earlier and still applies/)).toBeInTheDocument()
+  })
+
   it('uploads the primary logo unchanged and labels it as a logo asset', async () => {
     let uploadedForm: FormData | null = null
     global.fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {

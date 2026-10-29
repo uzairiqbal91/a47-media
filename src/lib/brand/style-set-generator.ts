@@ -10,6 +10,7 @@
  * Staff only (ENG-1544): the page refuses anyone who is not staff, and the Styles tile shows the
  * entry only to staff while the flag is on.
  */
+import type { StyleRoundStartInfo } from '@/lib/brand/style-generation-contract'
 import type { StyleChargeStatus, StyleGenerationKind, StyleGenerationStatus, StyleVariationLetter } from '@/lib/brand/style-generations'
 import { STYLE_ROUNDS_PER_BRAND_PER_WEEK, formatUsageDollars, styleRoundHoldCents } from '@/lib/usage/prices'
 
@@ -259,6 +260,8 @@ export interface StyleSetProvider {
    */
   adoptVariation(roundId: string, letter: StyleVariationLetter, input: { name: string; useNow: boolean; tags?: string[]; videoCover?: boolean }): Promise<{ referenceSetId: string; tagsSaved?: boolean }>
   activeRound(): Promise<ActiveRoundSummary | null>
+  /** ENG-1782 — the price, minutes and rounds left for the Start button, before anything is charged. */
+  startInfo(): Promise<StyleRoundStartInfo>
   /** Stops a round still on the reading step. Nothing has been charged by then. */
   cancelRound(roundId: string): Promise<void>
   /** ENG-1550 — the trend library and five formats suggested for this brand. */

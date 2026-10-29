@@ -55,8 +55,9 @@ export const AUTO_VIDEO_CAPABILITIES = {
   // between upload enumeration and provider materialization. Auto must never retype an input.
   'happyhorse-1.1-r2v': { operations: imageReferences, creativePriority: 80 },
   // Wan 2.7 is hidden (ENG-654). Hidden entries have no Auto policy; 3.0 owns the Wan slots.
-  'wan3.0-t2v': { operations: { create: [], attach_audio: ['audio_track'] }, creativePriority: 90 },
-  'wan3.0-i2v': { operations: { animate_image: ['source_image'], attach_audio: ['source_image', 'audio_track'] }, creativePriority: 100 },
+  // No attach_audio: Wan 3.0 Prime ignores a custom soundtrack (ENG-1743).
+  'wan3.0-t2v': { operations: { create: [] }, creativePriority: 90 },
+  'wan3.0-i2v': { operations: { animate_image: ['source_image'] }, creativePriority: 100 },
   'wan3.0-r2v': { operations: imageReferences, creativePriority: 110 },
   'kling-3-0': { operations: { create: [] }, creativePriority: 120 },
   'kling-3-0-turbo': { operations: { create: [] }, creativePriority: 130 },
@@ -256,6 +257,8 @@ export function autoVideoBlockedMixMessage(references: readonly { type: string }
   const videos = references.filter(ref => ref.type === 'video').length
   const audios = references.filter(ref => ref.type === 'audio').length
   if (audios >= 2 && images === 0 && videos === 0) return `${audios} audio files cannot be used together.`
+  // No visible model takes a soundtrack alone, and Seedance needs a picture or video beside audio (ENG-1743).
+  if (audios === 1 && images === 0 && videos === 0) return 'To use your own audio, add a picture too. Seedance 2.5 will use the sound as a guide.'
   if (videos >= 3) return `${videos} videos cannot be used together.`
   if (images > 0 && videos > 0 && audios > 0) return 'A picture, a video, and audio cannot be used together.'
   return null
@@ -267,7 +270,6 @@ function lockedAutoVideoOperation(inputs: AutoVideoInputs): AutoVideoOperation {
   const audios = inputs.references.filter(ref => ref.type === 'audio').length
   if (images === 0 && videos === 0 && audios === 0) return 'create'
   if (videos === 0 && images > 0) return 'reference_guided'
-  if (images === 0 && videos === 0 && audios === 1) return 'attach_audio'
   if (images === 0 && audios === 0 && videos === 1) return 'edit_video'
   if (images === 1 && videos === 1 && audios === 0) return 'motion_transfer'
   throw new Error(NO_VIDEO_MAPPING)

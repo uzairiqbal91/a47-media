@@ -1,10 +1,13 @@
 import { Check } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
-export const STYLE_SET_STEPS = ['Start', 'What we read', 'Customise', 'Save'] as const
-export type StyleSetStep = 1 | 2 | 3 | 4
+export const STYLE_SET_STEPS = ['Start', 'Customise', 'Save'] as const
+export type StyleSetStep = 1 | 2 | 3
 
-/** ENG-1544 — the four steps under the page title. The current one is underlined in ink. */
+/**
+ * ENG-1544 — the steps under the page title. The current one is underlined in ink. ENG-1767: three,
+ * not four: "What we read" is gone, the Start click reads the example and paints straight away.
+ */
 export function StepStrip({ current }: { current: StyleSetStep }) {
   return (
     <ol aria-label="Steps" className="flex flex-wrap items-center border-b border-border" data-testid="style-set-steps">

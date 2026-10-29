@@ -1,4 +1,4 @@
-import { createHash, createPublicKey, verify } from 'crypto'
+import { createHash, createHmac, createPublicKey, timingSafeEqual, verify } from 'crypto'
 import type { JsonWebKey as CryptoJsonWebKey } from 'crypto'
 import sharp from 'sharp'
 import { foldNegativeIntoPrompt } from '@/lib/ai/seedance-prompt-kit'
@@ -43,7 +43,12 @@ export type FalLumaEndpointId = 'luma/agent/ray/v3.2/reframe'
 /** ENG-1495 — background removal. Polled under `fal-ai/birefnet` (first two path segments). */
 export type FalBirefnetEndpointId = 'fal-ai/birefnet/v2' | 'fal-ai/birefnet/v2/video'
 
-export type FalEndpointId = FalKlingEndpointId | FalMinimaxEndpointId | FalLumaEndpointId | FalBirefnetEndpointId
+/** ENG-1779 — Seedance face overflow. Stored on the row so the poll and the callback can read it. */
+export type FalSeedanceEndpointId =
+  | 'bytedance/seedance-2.0/reference-to-video'
+  | 'bytedance/seedance-2.5/reference-to-video'
+
+export type FalEndpointId = FalKlingEndpointId | FalMinimaxEndpointId | FalLumaEndpointId | FalBirefnetEndpointId | FalSeedanceEndpointId
 
 const FAL_ENDPOINTS = new Set<FalEndpointId>([
   'minimax/h3-max/text-to-video',
@@ -64,6 +69,8 @@ const FAL_ENDPOINTS = new Set<FalEndpointId>([
   'fal-ai/kling-video/o3/4k/reference-to-video',
   'fal-ai/kling-video/v3/standard/motion-control',
   'fal-ai/kling-video/v3/pro/motion-control',
+  'bytedance/seedance-2.0/reference-to-video',
+  'bytedance/seedance-2.5/reference-to-video',
 ])
 
 export type FalFailureClass = 'retryable' | 'moderation' | 'config' | 'indeterminate'
@@ -476,6 +483,33 @@ export async function verifyFalWebhook(rawBody: string, headers: Headers): Promi
       return false
     }
   })
+}
+
+function falRowToken(rowId: string): string | null {
+  const key = (process.env.FAL_KEY ?? '').trim()
+  return key ? createHmac('sha256', key).update(`fal-webhook-row:${rowId}`).digest('hex') : null
+}
+
+/**
+ * ENG-1386 — the webhook address for one row, so a callback can claim a row whose submit got no
+ * answer. FAL's signature covers the body, not the address, so the row id carries its own HMAC:
+ * without it any FAL account could aim a signed callback at our row.
+ */
+export function falCallbackUrlForRow(webhookUrl: string | undefined, rowId: string): string | undefined {
+  const token = falRowToken(rowId)
+  if (!webhookUrl || !token) return webhookUrl
+  const url = new URL(webhookUrl)
+  url.searchParams.set('row', rowId)
+  url.searchParams.set('token', token)
+  return url.toString()
+}
+
+export function falRowTokenValid(rowId: string, token: string): boolean {
+  const expected = falRowToken(rowId)
+  if (!expected) return false
+  const left = Buffer.from(token)
+  const right = Buffer.from(expected)
+  return left.length === right.length && timingSafeEqual(left, right)
 }
 
 export function parseFalWebhook(payload: FalWebhookPayload): { taskId: string; state: KlingTaskState } | null {

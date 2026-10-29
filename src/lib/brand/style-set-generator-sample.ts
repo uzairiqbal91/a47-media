@@ -370,8 +370,10 @@ export function sampleRoundView(stored: StoredSampleRound, now: number): StyleRo
   const sinceStart = (now - stored.startedAt) / 1000
   const variations: StyleRoundVariation[] = STYLE_VARIATION_LETTERS.map((letter) => sampleVariation(letter, stored, now))
   const allSettled = variations.every((variation) => variation.versions?.[0]?.status === 'ready' || variation.versions?.[0]?.status === 'failed') && !refinePainting(stored, now)
+  // ENG-1767 — a round started with `paintAfterReading` is approved for when the reading lands: it reads
+  // until then and never stops at awaiting_approval.
   const stage: StyleRound['stage'] =
-    stored.approvedAt === null ? (sinceStart >= READING_SECONDS ? 'awaiting_approval' : 'reading') : allSettled ? 'done' : 'painting'
+    stored.approvedAt === null ? (sinceStart >= READING_SECONDS ? 'awaiting_approval' : 'reading') : now < stored.approvedAt ? 'reading' : allSettled ? 'done' : 'painting'
   const eta = stage === 'painting' ? secondsUntilDone(stored, now) : null
   return {
     id: stored.id,
@@ -436,8 +438,9 @@ export function createSampleProvider(
         id,
         mode: input.mode,
         startedAt: clock.now(),
-        // ENG-1565 — a trends round has nothing to read: it paints from the start.
-        approvedAt: input.mode === 'trends' ? clock.now() : null,
+        // ENG-1565 — a trends round has nothing to read: it paints from the start. ENG-1767 — with
+        // `paintAfterReading`, painting starts as soon as the reading is done.
+        approvedAt: input.mode === 'trends' ? clock.now() : input.paintAfterReading ? clock.now() + READING_SECONDS * 1000 : null,
         keep: null,
         leaveOut: null,
         retriedAt: {},
@@ -471,6 +474,12 @@ export function createSampleProvider(
     async activeRound() {
       const stored = store.read()
       return stored ? sampleActiveSummary(stored, clock.now()) : null
+    },
+    async startInfo() {
+      return {
+        quote: { usageCents: styleRoundHoldCents(), minutes: STYLE_ROUND_MINUTES, roundsLeftThisWeek: STYLE_ROUNDS_PER_BRAND_PER_WEEK, resetsAt: new Date(clock.now() + 7 * 86_400_000).toISOString() },
+        blocked: null,
+      }
     },
     async listTrends() {
       return sampleTrendLibrary()

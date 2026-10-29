@@ -47,6 +47,23 @@ describe('power-studio graph_state helpers', () => {
     ])
   })
 
+  // ENG-1453 — a block remembers which take is a 1080p, so its header says so after reopening.
+  it('keeps the 1080p of a Seedance take across save and reopen', () => {
+    const starterVideo = DEFAULT_GRAPH_STATE.nodes.find(node => node.type === 'videoGen')!
+    const saved = (finalTakes: unknown) => ({
+      ...DEFAULT_GRAPH_STATE,
+      nodes: [{ ...starterVideo, data: { ...starterVideo.data, finalTakes } }],
+      edges: [],
+    })
+    const reopened = deserializeGraphState(serializeGraphState(deserializeGraphState(saved([{ previewId: 'draft-1', finalId: 'hd-1' }])).nodes, []))
+    expect(reopened.nodes[0]?.data.finalTakes).toEqual([{ previewId: 'draft-1', finalId: 'hd-1' }])
+    // A bad list is dropped; the block itself still loads.
+    const bad = deserializeGraphState(saved([{ previewId: '', finalId: 'x' }]))
+    expect(bad.nodes.map(node => node.id)).toEqual([starterVideo.id])
+    expect(bad.nodes[0]?.data.finalTakes).toBeUndefined()
+    expect(serializeGraphState(deserializeGraphState(DEFAULT_GRAPH_STATE).nodes, []).nodes[2]?.data).not.toHaveProperty('finalTakes')
+  })
+
   it('falls back to default when payload is invalid', () => {
     const { nodes } = deserializeGraphState({ version: 99, nodes: 'nope' })
     expect(nodes).toHaveLength(3)

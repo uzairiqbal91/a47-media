@@ -305,6 +305,22 @@ export function MediaLibrary({
       console.error('[media-library] could not load the new video', reason)
     }
   }
+  // ENG-1453 — "Open the 1080p" in the preview. A view the new row left out (see above) still opens it.
+  const openVideo = async (videoId: string) => {
+    const key = `video:${videoId}`
+    if (items.some(item => item.key === key)) return setOpenKey(key)
+    try {
+      const response = await fetch(`/api/v1/ai-videos/${encodeURIComponent(videoId)}`)
+      if (!response.ok) return
+      const row = await response.json() as Record<string, unknown>
+      if (typeof row.id !== 'string') return
+      const item = normalizeVideo(row, null)
+      setItems(current => current.some(entry => entry.key === item.key) ? current : [item, ...current])
+      setOpenKey(item.key)
+    } catch (reason) {
+      console.error('[media-library] could not open the new video', reason)
+    }
+  }
   const openItem = items.find(item => item.key === openKey) ?? null
   const closeDetail = (open: boolean) => {
     if (open) return
@@ -316,7 +332,7 @@ export function MediaLibrary({
   }
   const filtered = Boolean(requestFilters.query || requestFilters.favorite || requestFilters.type !== 'all' || (requestFilters.social && requestFilters.social !== 'all'))
 
-  return <NewDirectionLibraryView
+return <NewDirectionLibraryView
     filters={filters} onFiltersChange={changeFilters} view={view} onViewChange={setView}
     state={state} error={error} loadMoreError={loadMoreError} loadingMore={loadingMore}
     items={items} hasMore={Boolean(nextCursor)} filtered={filtered}
@@ -324,6 +340,6 @@ export function MediaLibrary({
     onStartCreating={() => router.push('/dashboard/create')}
     previewOpen={Boolean(openItem)} openKey={openKey} liveMessage={liveMessage} announce={announce}
     onFavorite={toggleFavorite} onOpen={(item) => setOpenKey(item.key)}
-    dialog={<MediaDetailDialog open={Boolean(openItem)} item={openItem} items={items} onOpenChange={closeDetail} onOpenItem={(item) => setOpenKey(item.key)} onUpdate={updateMetadata} onDelete={deleteItem} onCancelVideo={cancelVideo} onCreate={createWith} onRecreate={recreate} onPromoted={promoted} />}
+    dialog={<MediaDetailDialog open={Boolean(openItem)} item={openItem} items={items} onOpenChange={closeDetail} onOpenItem={(item) => setOpenKey(item.key)} onUpdate={updateMetadata} onDelete={deleteItem} onCancelVideo={cancelVideo} onCreate={createWith} onRecreate={recreate} onPromoted={promoted} onOpenVideo={(id) => void openVideo(id)} />}
   />
 }

@@ -81,6 +81,7 @@ vi.mock('@/lib/brand/style-generation-store', async (orig) => {
 vi.mock('@/lib/brand/reel-style-round', () => ({
   findRunningReelRound: vi.fn(async () => null),
   releaseStaleReelRound: vi.fn(async () => true),
+  reelRoundIsStale: vi.fn((round: { updatedAt: string }, now: number) => now - Date.parse(round.updatedAt) > 600_000),
 }))
 vi.mock('@/lib/brand/style-generation-charge', async (orig) => {
   const actual = await orig<typeof import('@/lib/brand/style-generation-charge')>()
@@ -136,9 +137,10 @@ import {
   stopRound,
   readingRecorded,
 } from '@/lib/brand/style-generation-run'
-import { instagramLinkForms, openStyleRound } from '@/lib/brand/style-generation-start'
+import { instagramLinkForms, openStyleRound, REEL_ROUND_RUNNING, styleRoundStartInfo } from '@/lib/brand/style-generation-start'
 import { POST as startRound } from '@/app/api/w/[workspaceId]/brand-kit/style-generations/route'
-import { approveStyleReadingBodySchema, startStyleGenerationBodySchema, type StyleGenerationInputs } from '@/lib/brand/style-generation-contract'
+import { GET as readStartInfo } from '@/app/api/w/[workspaceId]/brand-kit/style-generations/start-info/route'
+import { approveStyleReadingBodySchema, startStyleGenerationBodySchema, styleGenerationView, type StyleGenerationInputs } from '@/lib/brand/style-generation-contract'
 
 const WS = '11111111-1111-4111-8111-111111111111'
 const KIT = '22222222-2222-4222-8222-222222222222'
@@ -327,6 +329,33 @@ describe('start refusals', () => {
       expect(refusal?.message).toContain('Wednesday 14 October at 15:00 UTC')
     }
     expect(insertStyleGeneration).not.toHaveBeenCalled()
+  })
+
+  it('ENG-1782: start-info gives the price and rounds left before Start, and the reason at the cap', async () => {
+    const params = { params: Promise.resolve({ workspaceId: WS }) }
+    const request = new NextRequest(`https://stg.a47media.com/api/w/${WS}/brand-kit/style-generations/start-info`)
+    quoteStyleRound.mockResolvedValue({ usageCents: 265, minutes: 3, roundsLeftThisWeek: 2, resetsAt: '2026-11-04T15:00:00.000Z', blocked: null, billing: { paidBy: 'a47' } })
+    const open = await readStartInfo(request, params)
+    expect(open.status).toBe(200)
+    expect(await open.json()).toEqual({ quote: { usageCents: 265, minutes: 3, roundsLeftThisWeek: 2, resetsAt: '2026-11-04T15:00:00.000Z' }, blocked: null })
+    expect(quoteStyleRound).toHaveBeenCalledWith(expect.anything(), { workspaceId: WS, actorUserId: ACTOR, now: expect.any(Number) })
+    expect(insertStyleGeneration).not.toHaveBeenCalled()
+
+    quoteStyleRound.mockResolvedValue({ usageCents: 265, minutes: 3, roundsLeftThisWeek: 0, resetsAt: '2026-11-04T15:00:00.000Z', blocked: { message: 'This brand has already made 3 style rounds this week.', resetsAt: '2026-11-04T15:00:00.000Z' }, billing: { paidBy: 'a47' } })
+    expect(await (await readStartInfo(request, params)).json()).toMatchObject({ quote: { roundsLeftThisWeek: 0 }, blocked: 'This brand has already made 3 style rounds this week.' })
+
+    isStaffActor.mockResolvedValue(false)
+    expect((await readStartInfo(request, params)).status).toBe(403)
+  })
+
+  it('ENG-1782: start-info says so while a reel round runs, and ignores one that stopped moving', async () => {
+    const { findRunningReelRound } = await import('@/lib/brand/reel-style-round')
+    quoteStyleRound.mockResolvedValue({ usageCents: 265, minutes: 3, roundsLeftThisWeek: 2, resetsAt: '2026-11-04T15:00:00.000Z', blocked: null, billing: { paidBy: 'a47' } })
+    const now = Date.parse('2026-10-29T08:00:00.000Z')
+    vi.mocked(findRunningReelRound).mockResolvedValueOnce({ id: ROUND, updatedAt: '2026-10-29T07:59:00.000Z' } as never)
+    expect((await styleRoundStartInfo(fakeClient() as never, WS, ACTOR, now)).blocked).toBe(REEL_ROUND_RUNNING)
+    vi.mocked(findRunningReelRound).mockResolvedValueOnce({ id: ROUND, updatedAt: '2026-10-29T06:00:00.000Z' } as never)
+    expect((await styleRoundStartInfo(fakeClient() as never, WS, ACTOR, now)).blocked).toBeNull()
   })
 
   it('returns 503 when the job does not start, marks the round failed, and does not charge', async () => {
@@ -742,6 +771,12 @@ describe('paint straight after reading (ENG-1766)', () => {
       const recorded = readingRecorded({ ...fresh(), paintAfterReading: true }, read())
       expect(recorded.skipReading).toBe(true)
       expect(recorded.inputs).toMatchObject({ approved: true, stage: 'reading', reading: { keep: [{ checked: true }], leaveOut: [{ checked: true }] } })
+    })
+
+    it('ENG-1767: while it reads, a round with the go-ahead shows as approved; one without does not', () => {
+      const view = (inputs: StyleGenerationInputs) => styleGenerationView({ id: 'round-1', status: 'running', inputs, variations: [], sign: () => null })
+      expect(view({ ...fresh(), paintAfterReading: true }).approved).toBe(true)
+      expect(view(fresh()).approved).toBe(false)
     })
 
     it('without it: stops for the person, unapproved, exactly as before', () => {

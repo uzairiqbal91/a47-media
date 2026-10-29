@@ -64,6 +64,7 @@ vi.mock('@/lib/ops/report-ops-alert', () => ({ reportOpsAlert: vi.fn() }))
 
 import type { ChargedPaintResult } from '@/lib/brand/style-generation-charge'
 import { styleGenerationView, type StyleGenerationInputs, type VariationRowForView } from '@/lib/brand/style-generation-contract'
+import { NO_PHOTO_NOTE } from '@/lib/brand/style-generation-plan'
 import { paintOneVariation } from '@/lib/brand/style-generation-run'
 
 
@@ -179,6 +180,17 @@ describe('paintOneVariation on a trends round (ENG-1550)', () => {
     expect(calls[1]!.referenceImageUrls[1]).toBe('https://example.supabase.co/trend/A/1.png')
     expect(calls[2]!.referenceImageUrls[1]).toBe('https://example.supabase.co/trend/A/1.png')
     expect(calls[3]!.referenceImageUrls).toEqual(['https://example.supabase.co/set/A/v1/0.png', 'https://example.supabase.co/trend/A/2.png'])
+  })
+
+  it('ENG-1777: a story with no photo gets colour blocks, never a made-up photo', async () => {
+    readStyleGeneration.mockResolvedValue({ id: ROUND, workspaceId: WS, brandKitId: KIT, status: 'running', createdBy: ACTOR, workflowRunId: 'run-1', updatedAt: '2026-10-27T00:00:00.000Z',
+      inputs: { ...inputs(), story: { ...inputs().story!, photos: [] } } })
+    listStyleVariations.mockResolvedValue([variation('A')])
+    await paintOneVariation(service() as never, job, 'A')
+    const cover = generateGraphicImage.mock.calls[0]![0] as { referenceImageUrls: string[]; prompt: string }
+    expect(cover.referenceImageUrls).toEqual(['https://example.supabase.co/trend/A/0.png'])
+    expect(cover.prompt).toContain('You are given no photos: fill every photo box with a solid brand colour.')
+    expect(cover.prompt).toContain(NO_PHOTO_NOTE)
   })
 
   it('fails before any paint (hold returned) when a wireframe cannot be read', async () => {

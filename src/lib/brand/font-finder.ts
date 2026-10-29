@@ -244,14 +244,25 @@ export async function rankFaces(crop: Buffer, sheet: { png: Buffer; order: Sheet
 /**
  * How consistently each face ranked across the samples: 3 points for first, 2 for second, 1 for
  * third, over 3 per sample. A face first on every sample scores 1.
+ *
+ * ENG-1778 — rankings arrive newest sample first, and the screen shows that sample. A brand can mix
+ * styles (A47 News: a serif headline on its newest post, condensed capitals on two older ones), so
+ * faces of the newest sample's kind (serif, sans, condensed) come first, scored on the samples of
+ * that kind only; faces from the other samples follow, scored on all of them.
  */
 export function combineRankings(rankings: SheetFace[][]): FontMatch[] {
   if (rankings.length === 0) return []
-  const points = new Map<SheetFace, number>()
-  for (const ranked of rankings) ranked.forEach((face, index) => points.set(face, (points.get(face) ?? 0) + (3 - index)))
-  return [...points.entries()]
-    .map(([face, score]) => ({ face, confidence: Number((score / (3 * rankings.length)).toFixed(2)) }))
-    .sort((a, b) => b.confidence - a.confidence || a.face.family.localeCompare(b.face.family))
+  const kind = rankings[0]?.[0]?.category
+  const scored = (samples: SheetFace[][]) => {
+    const points = new Map<SheetFace, number>()
+    for (const ranked of samples) ranked.forEach((face, index) => points.set(face, (points.get(face) ?? 0) + (3 - index)))
+    return [...points.entries()]
+      .map(([face, score]) => ({ face, confidence: Number((score / (3 * samples.length)).toFixed(2)) }))
+      .sort((a, b) => Number(b.face.category === kind) - Number(a.face.category === kind) || b.confidence - a.confidence || a.face.family.localeCompare(b.face.family))
+  }
+  const lead = scored(rankings.filter((ranked) => ranked[0]?.category === kind))
+  const rest = scored(rankings).filter((match) => !lead.some((led) => led.face === match.face))
+  return [...lead, ...rest]
     .slice(0, 3)
     .map((match) => ({ ...match, closeness: match.confidence >= 0.82 ? 'closest' : match.confidence >= 0.65 ? 'similar' : 'loose' }))
 }
@@ -273,6 +284,9 @@ export function isStaticSfnt(bytes: Buffer): boolean {
 }
 
 type CatalogRow = { id: string; family_key: string; family_name: string; category: string; font_weight: number }
+
+/** ENG-1778 — catalog faces with capitals only: never offered for body text. */
+export const CAPITALS_ONLY_FAMILIES = new Set(['Bebas Neue'])
 type Manifest = Record<string, { family: string; category: string; weights: number[] }>
 
 /**
@@ -297,6 +311,7 @@ export async function loadSheetFaces(service: SupabaseClient, input: { workspace
   for (const [familyKey, rows] of byFamily) {
     const files = manifest[familyKey]
     if (!files?.weights.length) continue
+    if (input.role === 'body' && CAPITALS_ONLY_FAMILIES.has(rows[0]!.family_name)) continue
     const fileWeight = files.weights.reduce((best, w) => (Math.abs(w - weight) < Math.abs(best - weight) ? w : best)) as 400 | 700
     const row = rows.reduce((best, r) => (Math.abs(r.font_weight - weight) < Math.abs(best.font_weight - weight) ? r : best))
     faces.push({ fontId: row.id, kind: 'catalog', family: row.family_name, category: row.category, weight: fileWeight, data: await readFile(path.join(CATALOG_STATIC_DIR, `${familyKey}-${fileWeight}.ttf`)) })

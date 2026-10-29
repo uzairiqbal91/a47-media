@@ -698,6 +698,10 @@ export const AI_VIDEO_MODELS = {
   //
   // Visible as of ENG-633. `hidden` remains the only exposure lever: a compile-time
   // literal with no env or DB switch. Re-hiding costs a code change and a redeploy.
+  //
+  // No custom soundtrack (ENG-1743): Prime accepts `audio_url` and ignores it, keeping its own
+  // generated sound; `driving_audio` is not a Wan 3.0 type; `reference_audio` cannot ride with a
+  // frame. Verified live 2026-10-28 on T2V and I2V.
   'wan3.0-t2v': {
     label: 'Wan 3.0 T2V',
     provider: 'dashscope' as const,
@@ -707,9 +711,6 @@ export const AI_VIDEO_MODELS = {
     maxNegativePromptChars: 500,
     requiresImage: false as const,
     requiresReferences: false as const,
-    supportsAudio: true,
-    audioMinDuration: 2,
-    audioMaxDuration: 30,
     options: {
       ratio: {
         label: 'Aspect Ratio',
@@ -758,9 +759,9 @@ export const AI_VIDEO_MODELS = {
     maxNegativePromptChars: 500,
     requiresImage: true as const,
     requiresReferences: false as const,
-    supportsAudio: true,
-    audioMinDuration: 3,
-    audioMaxDuration: 30,
+    // Optional last frame, always with a start frame: Prime rejects last_frame alone. A last frame
+    // of another shape is centre-cropped to the start frame's (ENG-1743 live checks).
+    supportsFirstLastFrame: true,
     options: {
       // No ratio — DashScope derives from input image dimensions
       duration: {
@@ -1839,6 +1840,12 @@ export function seedance25MeasuredClipHold(
 }
 
 export const WAN3_REFERENCE_VIDEO_HOLD_SECONDS = 15
+
+/** Wan 3.0 References tab: up to 5 references, one of them a 1–15 s clip, no audio (ENG-1743). */
+export const WAN3_REFERENCE_LIMITS: SeedanceReferenceLimits = {
+  minVideoSec: 1, maxVideoSec: WAN3_REFERENCE_VIDEO_HOLD_SECONDS, maxTotalVideoSec: WAN3_REFERENCE_VIDEO_HOLD_SECONDS,
+  maxImages: 5, maxVideos: 1, maxAudio: 0, maxTotal: 5,
+}
 
 /**
  * ENG-1142: the usage HOLD for one video, in US cents (vendor cost incl. tax × 2.25, rounded up).

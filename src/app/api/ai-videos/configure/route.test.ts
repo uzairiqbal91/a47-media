@@ -243,9 +243,13 @@ describe('POST /api/ai-videos/configure', () => {
   it('rejects unavailable or incompatible complete reference sets before the router', async () => {
     mocks.accounts.mockReturnValue(0)
     for (const key of ['DASHSCOPE_API_KEY', 'GEMINI_API_KEY']) vi.stubEnv(key, '')
-    const response = await POST(request({ ...body, references: [ref('audio')] }))
+    const response = await POST(request({ ...body, references: [ref('video')] }))
     expect(response.status).toBe(400)
     expect(await response.json()).toHaveProperty('error', expect.stringMatching(/manual|references/i))
+    // ENG-1743: a lone soundtrack names the fix instead of the generic refusal.
+    const audioOnly = await POST(request({ ...body, references: [ref('audio')] }))
+    expect(audioOnly.status).toBe(400)
+    expect(await audioOnly.json()).toHaveProperty('error', expect.stringMatching(/add a picture too/))
     expect(mocks.vision).not.toHaveBeenCalled()
   })
 

@@ -117,7 +117,7 @@ describe('POST /api/ai-videos model media validation', () => {
     { name: 'HappyHorse R2V media', body: { model: 'happyhorse-1.1-r2v', options: { media: [{ type: 'image', url: 'https://projectref.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/%2e%2e/%2e%2e/victim/x.png' }] } } },
     { name: 'Wan I2V image', body: { model: 'wan3.0-i2v', options: { imgUrl: 'https://projectref.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/%2e%2e/%2e%2e/victim/x.png' } } },
     { name: 'Wan R2V media', body: { model: 'wan3.0-r2v', options: { media: [{ type: 'image', url: 'https://projectref.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/%2e%2e/%2e%2e/victim/x.png' }] } } },
-    { name: 'Wan audio', body: { model: 'wan3.0-t2v', options: { audioUrl: 'https://projectref.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/%2e%2e/%2e%2e/victim/x.mp3' } } },
+    { name: 'Wan last frame', body: { model: 'wan3.0-i2v', options: { imgUrl: 'https://projectref.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/start.png', lastFrameUrl: 'https://projectref.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/%2e%2e/%2e%2e/victim/x.png' } } },
   ])('rejects traversal-shaped $name URLs before creating the service client', async ({ body }) => {
     const response = await POST(request(body))
 

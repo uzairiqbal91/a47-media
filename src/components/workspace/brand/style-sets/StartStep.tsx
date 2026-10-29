@@ -6,6 +6,8 @@ import { Film, LayoutGrid, Loader2, Upload } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import type { StartRoundInput, TrendLibrary } from '@/lib/brand/style-set-generator'
+import { STYLE_ROUND_MINUTES, styleRoundUsageLabel, styleRoundsLeftLabel } from '@/lib/brand/style-set-generator'
+import type { StyleRoundStartInfo } from '@/lib/brand/style-generation-contract'
 import { TrendPicker } from './TrendPicker'
 import { ReelStart } from './ReelStart'
 import type { ReelRoundStartInfo } from '@/lib/brand/reel-style-round-contract'
@@ -14,8 +16,13 @@ import type { ReelRoundStartInfo } from '@/lib/brand/reel-style-round-contract'
  * ENG-1544 step 1 — Start, round 2 (Fish, 23 Oct, after testing the preview): one question on the
  * screen. Carousel or Reel, nothing else. Picking Carousel reveals one row: paste a link (the main
  * field) or upload files (secondary). Reel goes to today's "Learn a look" on Styles until the reel
- * generator lands in Phase 3. No price here: it shows once, on the Paint button, before anything
- * is charged. The "Use as is" switch is gone; saving an example as-is stays in Sources & pictures.
+ * generator lands in Phase 3. The "Use as is" switch is gone; saving an example as-is stays in
+ * Sources & pictures.
+ *
+ * ENG-1767 — no "What we read" stop (Fish's pick A, 29 Oct): "Read and paint 5 sets" reads the
+ * example and paints straight away, so the click is the go-ahead to charge. The price, the time and
+ * the rounds left sit beside it before the click, as on Reel and Trends (`startInfo`, ENG-1782); the
+ * button is off, with the reason, when the week's rounds are used up or another round is running.
  *
  * ENG-1565 — with the trend library, Carousel asks "Start from": an example (as above) or trending
  * formats (`TrendPicker`, Fish's pick A, 28 Oct). A trends round has no reading, so its Paint button
@@ -27,6 +34,7 @@ export function StartStep({
   reelHref,
   busy,
   onContinue,
+  loadStartInfo,
   loadTrends,
   reel,
 }: {
@@ -34,6 +42,8 @@ export function StartStep({
   reelHref: string
   busy: boolean
   onContinue: (input: StartRoundInput) => void
+  /** ENG-1767 — the price and rounds left before Start (ENG-1782). */
+  loadStartInfo: () => Promise<StyleRoundStartInfo>
   /** ENG-1565 — the trend library. Left out, Carousel starts from an example only. */
   loadTrends?: () => Promise<TrendLibrary>
   /** ENG-1563 — the reel generator. Left out, Reel goes to Learn a look on Styles as before. */
@@ -45,6 +55,8 @@ export function StartStep({
   const [files, setFiles] = useState<File[]>([])
   const fileInput = useRef<HTMLInputElement>(null)
   const linkInput = useRef<HTMLInputElement>(null)
+  const [info, setInfo] = useState<StyleRoundStartInfo | null>(null)
+  const [infoError, setInfoError] = useState<string | null>(null)
 
   const previews = useMemo(
     () => files.map((file) => ({ name: file.name, url: file.type.startsWith('image/') && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' ? URL.createObjectURL(file) : null })),
@@ -52,8 +64,20 @@ export function StartStep({
   )
   useEffect(() => () => { previews.forEach((p) => { if (p.url && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(p.url) }) }, [previews])
   useEffect(() => { if (format === 'carousel' && source === 'example') linkInput.current?.focus() }, [format, source])
+  // Read once Carousel is picked; the price never changes while the page is open.
+  const wantsInfo = format === 'carousel'
+  useEffect(() => {
+    if (!wantsInfo) return
+    let live = true
+    loadStartInfo()
+      .then((next) => { if (live) { setInfo(next); setInfoError(null) } })
+      .catch((error) => { if (live) setInfoError(error instanceof Error ? error.message : 'The price could not be read.') })
+    return () => { live = false }
+  }, [wantsInfo, loadStartInfo])
 
   const ready = link.trim().length > 0 || files.length > 0
+  // No paid click without the price on screen first.
+  const canStart = ready && !busy && info !== null && !info.blocked
 
   function addFiles(list: FileList | null) {
     if (!list) return
@@ -64,11 +88,12 @@ export function StartStep({
   }
 
   function submit() {
-    if (!ready || busy) return
+    if (!canStart) return
     onContinue({
       kind: 'image_carousel',
       mode: 'make_it_mine',
       source: files.length > 0 ? { files } : { instagramPostUrl: link.trim() },
+      paintAfterReading: true,
     })
   }
 
@@ -200,17 +225,21 @@ export function StartStep({
               </div>
             </div>
           )}
-          <div className="flex items-center justify-end border-t border-border pt-4">
-            <button
-              type="button"
-              onClick={submit}
-              disabled={!ready || busy}
-              className="inline-flex h-11 items-center gap-2 rounded-md bg-primary px-5 font-sans text-sm font-semibold text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
-              data-testid="start-continue"
-            >
-              {busy && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
-              Read my example
-            </button>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2.5 border-t border-border pt-4">
+            <Button kind="primary" onClick={submit} disabled={!canStart} data-testid="start-continue">
+              {busy && <Loader2 className="animate-spin" aria-hidden="true" />}
+              Read and paint 5 sets
+            </Button>
+            {info && !info.blocked && (
+              <div className="flex flex-col gap-0.5">
+                <span className="type-body-sm text-muted-foreground" data-testid="start-price">
+                  {styleRoundUsageLabel(info.quote.usageCents)} · about {info.quote.minutes || STYLE_ROUND_MINUTES} min · {styleRoundsLeftLabel(info.quote.roundsLeftThisWeek)}
+                </span>
+                <span className="type-caption text-muted-foreground">Charged when painting starts. A set that fails is refunded.</span>
+              </div>
+            )}
+            {info?.blocked && <span className="type-body-sm text-muted-foreground" data-testid="start-blocked">{info.blocked}</span>}
+            {infoError && <span className="type-body-sm text-destructive" role="alert">{infoError}</span>}
           </div>
           </>
           )}

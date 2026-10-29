@@ -346,8 +346,9 @@ describe('normalizeVideoSubmission', () => {
   })
 
   it.each([
-    ['wan3.0-t2v', { audioUrl: OWN('audio.mp3') }, { audioUrl: OWN('audio.mp3') }],
+    ['wan3.0-t2v', { ratio: '9:16' }, { ratio: '9:16' }],
     ['wan3.0-i2v', { imgUrl: OWN('frame.png') }, { imgUrl: OWN('frame.png') }],
+    ['wan3.0-i2v', { imgUrl: OWN('start.png'), lastFrameUrl: OWN('end.png') }, { imgUrl: OWN('start.png'), lastFrameUrl: OWN('end.png') }],
     ['wan3.0-r2v', { media: [{ type: 'reference_image', url: OWN('reference.png'), name: 'reference.png' }] }, { media: [{ type: 'reference_image', url: OWN('reference.png'), name: 'reference.png' }] }],
     ['gemini-omni-flash', { firstFrameUrl: OWN('first.png'), referenceUrls: [OWN('reference.png')] }, { firstFrameUrl: OWN('first.png'), referenceUrls: [OWN('reference.png')] }],
     ['kling-3-0', {}, { generateAudio: false }],
@@ -356,6 +357,35 @@ describe('normalizeVideoSubmission', () => {
   ] as const)('normalizes %s provider options', (model, options, expectedOptions) => {
     const result = normalize({ prompt: 'A scene', model, options })
     expect(result).toMatchObject({ ok: true, value: { providerOptions: expect.objectContaining(expectedOptions) } })
+  })
+
+  // ENG-1743: Prime ignores a custom soundtrack, so Wan 3.0 never carries one.
+  it.each([
+    ['wan3.0-t2v', {}],
+    ['wan3.0-i2v', { imgUrl: OWN('frame.png') }],
+  ] as const)('drops a custom soundtrack on %s', (model, media) => {
+    const result = normalize({ prompt: 'A scene', model, options: { ...media, audioUrl: OWN('audio.mp3') } })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.value.providerOptions).not.toHaveProperty('audioUrl')
+    expect(result.value.referencedUploads).not.toContainEqual(expect.objectContaining({ type: 'audio' }))
+  })
+
+  it('checks a Wan 3.0 last frame as an upload of the caller', () => {
+    const result = normalize({ prompt: 'A scene', model: 'wan3.0-i2v', options: { imgUrl: OWN('start.png'), lastFrameUrl: OWN('end.png') } })
+    expect(result).toMatchObject({ ok: true, value: { referencedUploads: [
+      { url: OWN('start.png'), type: 'image' },
+      { url: OWN('end.png'), type: 'image' },
+    ] } })
+  })
+
+  it.each([
+    ['wan3.0-i2v', { lastFrameUrl: OWN('end.png') }, 'An image is required for Image-to-Video'],
+    ['wan3.0-t2v', { lastFrameUrl: OWN('end.png') }, 'Last frame requires a first frame'],
+    ['wan3.0-r2v', { media: [{ type: 'image', url: OWN('a.png'), name: 'a.png' }], lastFrameUrl: OWN('end.png') }, 'Last frame requires a first frame'],
+    ['happyhorse-1.1-i2v', { imgUrl: OWN('start.png'), lastFrameUrl: OWN('end.png') }, 'This model does not support first + last frame'],
+  ] as const)('rejects a last frame %s cannot send', (model, options, message) => {
+    expect(normalize({ prompt: 'A scene', model, options })).toEqual({ ok: false, code: 'invalid_media', message })
   })
 
   it('refuses hidden models before media or pricing work', () => {

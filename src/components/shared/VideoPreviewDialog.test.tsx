@@ -481,6 +481,37 @@ describe("VideoPreviewDialog interactions", () => {
     expect(screen.queryByRole("button", { name: /Make this 1080p/ })).not.toBeInTheDocument();
   });
 
+  // ENG-1453 — the person sees the 1080p started, can open it, and is not invited to press again.
+  it.each(["live", "new-direction"] as const)("says the 1080p started on a %s preview and opens it", async (appearance) => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ id: "final-1", status: "pending" }), { status: 202 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const onPromoted = vi.fn();
+    const onOpenVideo = vi.fn();
+    renderDialog({
+      appearance,
+      onPromoted,
+      onOpenVideo,
+      item: {
+        ...completedVideo,
+        model: "seedance-2-5",
+        seedanceDraftRole: "preview",
+        createdAt: new Date().toISOString(),
+        durationSeconds: 5,
+        videoOptions: { resolution: "480p", duration: 5, ratio: "9:16" },
+      },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Make this 1080p/ }));
+
+    expect(await screen.findByText("Making your 1080p. It will be in your Library in about a minute.")).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(`/api/v1/ai-videos/${completedVideo.id}/promote`, { method: "POST" });
+    expect(onPromoted).toHaveBeenCalledWith("final-1");
+    expect(screen.getByRole("button", { name: "1080p started" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Open the 1080p" }));
+    expect(onOpenVideo).toHaveBeenCalledWith("final-1");
+    vi.unstubAllGlobals();
+  });
+
   it("renders uploaded video and uploaded images under references for motion transfer / genjutsu", () => {
     const genjutsuVideo: VideoPreviewItem = {
       ...completedVideo,

@@ -72,6 +72,11 @@ import {
   NODE_OUTPUT_KIND,
   POWER_NODE_KIND_LABEL,
   prependOutputRun,
+  blockHoldsTake,
+  takeInUseHas1080p,
+  takeInUseIs1080p,
+  withFinalTake,
+  type PowerFinalTake,
   referenceHandleId,
   REMOVE_BG_MEDIA_HANDLE,
   removeBgKindFor,
@@ -105,6 +110,7 @@ import {
   resolveVideoRunRequest,
   runVideoGeneration,
   pollVideoGenerationIds,
+  peekVideoGenerationIds,
   bridgeSeedanceImageReferences,
   copyBoardClipsForReference,
   swapReferenceClipUrls,
@@ -388,7 +394,9 @@ function optionChips(data: PowerNodeData, editing: boolean, ratio: string | null
   if (editing) parts.push('Edit · clip length')
   else if (data.options.duration === -1) parts.push(CLIP_LENGTH_LABEL)
   else if (typeof data.options.duration === 'number') parts.push(`${data.options.duration}s`)
-  if (typeof data.options.resolution === 'string') parts.push(data.options.resolution)
+  // ENG-1453 — a 480p block showing its 1080p says so; the option stays 480p for the next Run.
+  if (takeInUseIs1080p(data)) parts.push('1080p')
+  else if (typeof data.options.resolution === 'string') parts.push(data.options.resolution)
   if (typeof data.options.quality === 'string') parts.push(String(data.options.quality))
   if (typeof data.options.size === 'string' && data.kind !== 'imageGen') parts.push(String(data.options.size))
   if (ratio) parts.push(ratio)
@@ -498,9 +506,11 @@ function takesForNode(data: PowerNodeData): CanvasTake[] {
 function GenerationWait({
   kind,
   startedAt,
+  making1080 = false,
 }: {
   kind: 'image' | 'video'
   startedAt: string | null
+  making1080?: boolean
 }) {
   const [now, setNow] = useState(() => Date.now())
   const longRun = isLongRunning(startedAt, now)
@@ -519,7 +529,9 @@ function GenerationWait({
       <p className="text-xs text-stage-muted">
         {longRun
           ? "Still going. It's here and in Library when it's done."
-          : 'Running... you can keep working'}
+          : making1080
+            ? 'Making 1080p… you can keep working'
+            : 'Running... you can keep working'}
       </p>
     </div>
   )
@@ -1187,14 +1199,18 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
       : data.status === 'done'
         ? 'Run again'
         : 'Run Model'
+  const pendingJobId = data.pendingGenerationIds?.[0] ?? ''
+  // ENG-1453 — the job being watched is this take's 1080p, from the canvas or anywhere else.
+  const making1080 = runBusy && Boolean(pendingJobId) && (data.finalTakes ?? []).some(take => take.finalId === pendingJobId)
   const statusText = data.uploadError
     ? "Couldn't upload"
     : data.runProblem === 'lost'
       ? 'Lost track'
       : missingPrompt
         ? 'Needs a prompt'
-        : STATUS_LABEL[data.status]
-  const pendingJobId = data.pendingGenerationIds?.[0] ?? ''
+        : making1080
+          ? 'Making 1080p…'
+          : STATUS_LABEL[data.status]
   useEffect(() => {
     if (!runBusy || data.runStartedAt || data.kind !== 'videoGen' || !pendingJobId) return
     let cancel = false
@@ -1452,7 +1468,7 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
             </p>
           </div>
         ) : showRunModel && runBusy && mediaKind ? (
-          <GenerationWait kind={mediaKind} startedAt={data.runStartedAt} />
+          <GenerationWait kind={mediaKind} startedAt={data.runStartedAt} making1080={making1080} />
         ) : mediaKind ? (
           <MediaWell
             kind={mediaKind}
@@ -1503,14 +1519,15 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
             <PlainButton
               type="button"
               disabled
-              aria-label="Running"
+              aria-label={making1080 ? 'Making 1080p' : 'Running'}
               className="nodrag nopan flex w-full items-center justify-between rounded-control bg-primary px-3 py-2 text-sm font-medium text-primary-foreground"
             >
               <span className="inline-flex items-center gap-1.5">
                 <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
-                Running...
+                {making1080 ? 'Making 1080p…' : 'Running...'}
               </span>
-              {creditEstimate ? <span>{creditEstimate.label}</span> : null}
+              {/* The estimate is for the next 480p Run, not the 1080p being made. */}
+              {creditEstimate && !making1080 ? <span>{creditEstimate.label}</span> : null}
             </PlainButton>
           </div>
         ) : showRunModel ? (
@@ -3320,6 +3337,77 @@ export function PowerStudioCanvas({
     setSelectedId(null)
   }
 
+  /**
+   * ENG-1453 — put a take's 1080p on its block, wherever the 1080p was started. A finished one
+   * becomes the newest take; one still being made is watched like a Run. The 480p stays as the
+   * earlier take, and the block's own resolution stays 480p, so Run again makes a new draft.
+   */
+  const attachFinalTake = useCallback(async (nodeId: string, take: PowerFinalTake) => {
+    const peeked = await peekVideoGenerationIds([take.finalId]).catch(() => null)
+    setNodes(prev =>
+      prev.map(node => {
+        if (node.id !== nodeId) return node
+        const finalTakes = withFinalTake(node.data.finalTakes, take)
+        // A Run started meanwhile, or the 1080p is already a take here: only remember the pair.
+        if (node.data.status === 'running' || blockHoldsTake(node.data, take.finalId)) {
+          return { ...node, data: { ...node.data, finalTakes } }
+        }
+        if (peeked?.state === 'completed') {
+          const { runs, activeRunId } = prependOutputRun(node.data.outputRuns ?? [], peeked.versions)
+          return {
+            ...node,
+            data: {
+              ...node.data,
+              finalTakes,
+              status: 'done',
+              previewUrl: peeked.versions[0]?.url ?? node.data.previewUrl,
+              generationId: peeked.versions[0]?.generationId ?? take.finalId,
+              outputVersions: peeked.versions,
+              outputRuns: runs,
+              activeOutputRunId: activeRunId,
+              runProblem: null,
+            },
+          }
+        }
+        if (peeked?.state === 'pending') {
+          // runStartedAt is read from the job, so the wait screen counts from when it really started.
+          return {
+            ...node,
+            data: { ...node.data, finalTakes, status: 'running', pendingGenerationIds: [take.finalId], runStartedAt: null, runProblem: null },
+          }
+        }
+        return node
+      }),
+    )
+  }, [])
+
+  // ENG-1453 — ask once per take whether it has a 1080p made outside this canvas (Library, AI Videos).
+  const finalLookupSeenRef = useRef(new Set<string>())
+  useEffect(() => {
+    for (const node of nodes) {
+      const { data } = node
+      if (data.kind !== 'videoGen' || data.modelId !== 'seedance-2-5' || data.status !== 'done') continue
+      if (data.options.resolution !== '480p' || !data.generationId || takeInUseHas1080p(data)) continue
+      const takeId = data.generationId
+      if (finalLookupSeenRef.current.has(takeId)) continue
+      finalLookupSeenRef.current.add(takeId)
+      const nodeId = node.id
+      void (async () => {
+        try {
+          const res = await fetch(`/api/v1/ai-videos/${encodeURIComponent(takeId)}/promote`)
+          if (!res.ok) return
+          const body = (await res.json().catch(() => null)) as { previewId?: unknown; final?: { id?: unknown } | null } | null
+          const previewId = typeof body?.previewId === 'string' ? body.previewId : null
+          const finalId = typeof body?.final?.id === 'string' ? body.final.id : null
+          if (!previewId || !finalId) return
+          await attachFinalTake(nodeId, { previewId, finalId })
+        } catch {
+          // The block keeps its 480p and the convert button; pressing it finds the 1080p too.
+        }
+      })()
+    }
+  }, [attachFinalTake, nodes])
+
   async function promoteSelectedTo1080p() {
     if (!selected || promoting1080) return
     const generationId = selected.data.generationId
@@ -3332,6 +3420,7 @@ export function PowerStudioCanvas({
         id?: string
         required?: number
         already?: boolean
+        status?: string
       } | null
       if (res.status === 402) {
         noteCreditShortfall(selected, body?.required)
@@ -3341,18 +3430,29 @@ export function PowerStudioCanvas({
         toast.error(body?.error || 'Could not start the 1080p video.')
         return
       }
-      if (body?.already) toast.message('This take is already being made at 1080p.')
       const nextId = typeof body?.id === 'string' ? body.id : null
+      if (!nextId) return
+      const take = { previewId: generationId, finalId: nextId }
+      if (body?.already) {
+        // Nothing was charged. Show the 1080p that already exists instead of only saying so.
+        toast.message(body.status === 'completed' ? 'This take already has a 1080p.' : 'This take is already being made at 1080p.')
+        const run = selected.data.outputRuns.find(item => item.versions.some(version => version.generationId === nextId))
+        if (run) {
+          patchNode(selected.id, {
+            ...selectOutputRunPatch(selected.data.outputRuns, run.id),
+            finalTakes: withFinalTake(selected.data.finalTakes, take),
+          })
+        } else {
+          await attachFinalTake(selected.id, take)
+        }
+        return
+      }
       patchNode(selected.id, {
-        options: { ...selected.data.options, convertedTo1080: true },
-        ...(nextId && !body?.already
-          ? {
-              status: 'running' as const,
-              pendingGenerationIds: [nextId],
-              runStartedAt: new Date().toISOString(),
-              runProblem: null,
-            }
-          : {}),
+        finalTakes: withFinalTake(selected.data.finalTakes, take),
+        status: 'running',
+        pendingGenerationIds: [nextId],
+        runStartedAt: new Date().toISOString(),
+        runProblem: null,
       })
     } catch {
       toast.error('Could not start the 1080p video.')
@@ -3403,7 +3503,6 @@ export function PowerStudioCanvas({
         status: 'running',
         runStartedAt: new Date().toISOString(),
         runProblem: null,
-        options: { ...target.data.options, convertedTo1080: false },
       })
       const result = await runImageGeneration(resolved.request)
       if (!result.ok) {
@@ -3454,7 +3553,6 @@ export function PowerStudioCanvas({
         status: 'running',
         runStartedAt: new Date().toISOString(),
         runProblem: null,
-        options: { ...target.data.options, convertedTo1080: false },
       })
 
       try {
@@ -3628,7 +3726,8 @@ export function PowerStudioCanvas({
             pendingGenerationIds: [],
             runStartedAt: null,
           })
-          toast.success(versions.length > 1 ? `${versions.length} videos ready` : 'Video ready', {
+          const made1080 = (node.data.finalTakes ?? []).some(take => pending.includes(take.finalId))
+          toast.success(made1080 ? '1080p ready' : versions.length > 1 ? `${versions.length} videos ready` : 'Video ready', {
             description: 'This take is in Library too.',
             action: { label: 'View in Library', onClick: () => window.location.assign('/dashboard/library') },
           })
@@ -4387,7 +4486,7 @@ export function PowerStudioCanvas({
                     selected.data.modelId === 'seedance-2-5' &&
                     selected.data.status === 'done' &&
                     selected.data.options.resolution === '480p' &&
-                    selected.data.options.convertedTo1080 !== true &&
+                    !takeInUseHas1080p(selected.data) &&
                     Boolean(selected.data.generationId)
                   if (!draftDone) return null
                   const wired = edges.some(edge => {

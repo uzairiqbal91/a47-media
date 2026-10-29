@@ -7,10 +7,10 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { normaliseSetName, createReferenceSet, loadReferenceSet, type ReferenceSet } from '@/lib/brand/reference-sets'
 import { REEL_REFUSAL, savePostLinkAsSet } from '@/lib/brand/instagram-post-set'
 import { canonicalInstagramPostUrl, isInstagramReelUrl } from '@/lib/ingest/social-post-media'
-import type { StartFromExampleBody, StartStyleGenerationBody, StyleGenerationInputs } from '@/lib/brand/style-generation-contract'
+import type { StartFromExampleBody, StartStyleGenerationBody, StyleGenerationInputs, StyleRoundStartInfo } from '@/lib/brand/style-generation-contract'
 import { roundTrendFormats } from '@/lib/brand/style-trend-library'
 import { suggestTrendFormatsForBrand } from '@/lib/brand/style-trend-suggest'
-import { findRunningReelRound, releaseStaleReelRound } from '@/lib/brand/reel-style-round'
+import { findRunningReelRound, reelRoundIsStale, releaseStaleReelRound } from '@/lib/brand/reel-style-round'
 import { ALREADY_RUNNING, StyleRoundRefusal, alreadyRunning, releaseStaleRound } from '@/lib/brand/style-generation-run'
 import { findRunningStyleGeneration, insertStyleGeneration } from '@/lib/brand/style-generation-store'
 import { quoteStyleRound } from '@/lib/usage/style-set-billing'
@@ -112,6 +112,24 @@ export async function saveExampleAsIs(
   })
   return { referenceSetId: set.id, created: true }
 }
+
+/**
+ * ENG-1782 — the price and rounds left before Start. Only reads: no round, no hold. A running reel
+ * round blocks too (one round of either kind per brand); the screen shows a running picture round itself.
+ */
+export async function styleRoundStartInfo(service: SupabaseClient, workspaceId: string, actorUserId: string, now: number = Date.now()): Promise<StyleRoundStartInfo> {
+  const [quote, reel] = await Promise.all([
+    quoteStyleRound(service, { workspaceId, actorUserId, now }),
+    findRunningReelRound(service, workspaceId),
+  ])
+  const reelRunning = reel && !reelRoundIsStale(reel, now)
+  return {
+    quote: { usageCents: quote.usageCents, minutes: quote.minutes, roundsLeftThisWeek: quote.roundsLeftThisWeek, resetsAt: quote.resetsAt },
+    blocked: quote.blocked?.message ?? (reelRunning ? REEL_ROUND_RUNNING : null),
+  }
+}
+
+export const REEL_ROUND_RUNNING = 'A reel style round is running for this brand. Start this one when it finishes.'
 
 export async function openStyleRound(
   service: SupabaseClient,

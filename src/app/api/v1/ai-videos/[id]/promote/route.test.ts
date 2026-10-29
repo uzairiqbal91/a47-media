@@ -11,6 +11,8 @@ const USER_ID = 'user-1'
 const { state } = vi.hoisted(() => ({
   state: {
     parent: {} as Record<string, unknown>,
+    // The live 1080p of the parent, as the "already made" lookup sees it.
+    final: null as Record<string, unknown> | null,
     inserts: [] as Array<{ table: string; payload: Record<string, unknown> }>,
     // ENG-1351: work handed to `after()`, collected so a test can wait for it.
     afterWork: [] as Promise<unknown>[],
@@ -43,7 +45,7 @@ vi.mock('@/lib/supabase/server', () => ({
           state.inserts.push({ table, payload })
           return chain
         },
-        maybeSingle: async () => ({ data: selectingFinal ? null : state.parent, error: null }),
+        maybeSingle: async () => ({ data: selectingFinal ? state.final : state.parent, error: null }),
         single: async () => ({ data: inserting ? { id: `${table}-new`, status: 'pending' } : null, error: null }),
       }
       return chain
@@ -54,7 +56,7 @@ vi.mock('@/lib/supabase/server', () => ({
 vi.mock('@/lib/workspace/mc-capability-gates', () => ({ forbidIfExternal: async () => null }))
 vi.mock('@/lib/ai/drain-pending-jobs', () => ({ drainPendingJobs: vi.fn(async () => undefined) }))
 
-import { POST } from './route'
+import { GET, POST } from './route'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
 
 function preview(over: Record<string, unknown> = {}) {
@@ -89,6 +91,7 @@ describe('POST /api/v1/ai-videos/[id]/promote', () => {
   beforeEach(() => {
     state.inserts = []
     state.afterWork = []
+    state.final = null
     vi.mocked(drainPendingJobs).mockClear()
   })
 
@@ -119,5 +122,51 @@ describe('POST /api/v1/ai-videos/[id]/promote', () => {
     const { res, final } = await promote()
     expect(res.status).toBe(202)
     expect(final).toMatchObject({ account_index: 0 })
+  })
+})
+
+// ENG-1453: Power Studio asks which 1080p belongs to a take, wherever the 1080p was started.
+describe('GET /api/v1/ai-videos/[id]/promote', () => {
+  beforeEach(() => {
+    state.inserts = []
+    state.final = null
+  })
+
+  async function lookup(id = 'preview-1') {
+    const res = await GET(new Request(`http://localhost/api/v1/ai-videos/${id}/promote`), { params: Promise.resolve({ id }) })
+    return { status: res.status, body: await res.json() }
+  }
+
+  it('answers a preview with its live 1080p', async () => {
+    state.parent = preview()
+    state.final = { id: 'final-1', status: 'processing' }
+    expect(await lookup()).toEqual({ status: 200, body: { previewId: 'preview-1', final: { id: 'final-1', status: 'processing' } } })
+  })
+
+  it('answers a preview with no 1080p with none', async () => {
+    state.parent = preview()
+    expect(await lookup()).toEqual({ status: 200, body: { previewId: 'preview-1', final: null } })
+  })
+
+  it('answers a 1080p with itself and its preview', async () => {
+    state.parent = { id: 'final-1', model: 'seedance-2-5', status: 'completed', seedance_draft_role: 'final', parent_video_id: 'preview-1' }
+    expect(await lookup('final-1')).toEqual({ status: 200, body: { previewId: 'preview-1', final: { id: 'final-1', status: 'completed' } } })
+  })
+
+  it('answers any other video with none', async () => {
+    state.parent = { id: 'video-1', model: 'kling-3', status: 'completed', seedance_draft_role: null, parent_video_id: null }
+    expect(await lookup('video-1')).toEqual({ status: 200, body: { previewId: null, final: null } })
+  })
+
+  it("answers someone else's video as not found", async () => {
+    // The row is read with publisher_id = the caller, so another person's id finds nothing.
+    state.parent = null as unknown as Record<string, unknown>
+    expect((await lookup('theirs-1')).status).toBe(404)
+  })
+
+  it('starts no new 1080p', async () => {
+    state.parent = preview()
+    await lookup()
+    expect(state.inserts).toEqual([])
   })
 })
