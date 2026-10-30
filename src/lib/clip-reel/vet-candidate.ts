@@ -26,7 +26,7 @@ import { isApifyQuotaError, reportApifyQuotaExhausted } from '@/lib/ops/apify-qu
 import { deleteVideoFromStorage, type StorageProvider } from '@/lib/storage/upload-video'
 
 import { candidateCostRows, claimCandidate, getHunt, updateCandidate, type CandidateStatus, type VideoCandidateRow } from './candidate-store'
-import { CLEAN_COPY_SLOT_BUDGET_MS, REPOST_SKIPPED_REASON, cleanCopyNote, creditedHandles, isRepost, planAroundClutter, wantsCleanCopy, type CleanPlan, type CopyHuntReport } from './clean-copy'
+import { CLEAN_COPY_SLOT_BUDGET_MS, REPOST_FALLBACK_NOTE, REPOST_SKIPPED_REASON, cleanCopyNote, creditedHandles, isRepost, planAroundClutter, wantsCleanCopy, type CleanPlan, type CopyHuntReport } from './clean-copy'
 import { findAndWatchCleanCopy } from './clean-copy-watch'
 import { probeMedia } from './compose-seventy-thirty'
 import { PREPARE_BUDGET_MS, apifyRef, downloadFailureSentence, keepSource, recordComposeCost } from './prepare-reel'
@@ -95,12 +95,13 @@ async function vetCandidateInScope(
   }
   /** ENG-1503 — the clip's still, once the watch has run (null before it, or when none could be made). */
   let thumbnail: Promise<string | null> = Promise.resolve(null)
-  const finish = async (status: 'unfit' | 'failed' | 'skipped', reason: string): Promise<VetOutcome> => {
+  const finish = async (status: 'unfit' | 'failed' | 'skipped', reason: string, analysis?: Record<string, unknown>): Promise<VetOutcome> => {
     // A download nobody will use is not kept.
     await dropKept(kept)
     await updateCandidate(service, candidate.id, {
       status,
       reason,
+      ...(analysis ? { analysis } : {}),
       thumbnail_url: await thumbnail,
       cost_refs: candidateCostRows(costRefs),
       source_storage_path: null,
@@ -319,9 +320,15 @@ async function vetCandidateInScope(
     }
     if (huntReport) analysis = { ...analysis, copy_hunt: huntReport }
     // ENG-1617 (Andre, 24 Oct) — a repost (another page's logo or watermark on it, or a caption crediting
-    // someone else) whose clean original was not found is not used at all: no reposting the reposter.
-    if (!copyAdopted && isRepost(clutter, window, acquired.caption ?? candidate.caption ?? '', candidate.account)) {
-      return await finish('unfit', REPOST_SKIPPED_REASON)
+    // someone else) whose clean original was not found is not used: no reposting the reposter.
+    // ENG-1794 (Andre, 30 Oct: it cost 4 of 18 client mornings) — unless nothing else fits that morning:
+    // it is kept as the fallback (`analysis.repost`), which the choice uses only then (`advanceVideoHunt`).
+    // A newsroom's own clip is not a repost. What the hunt searched stays on the row either way.
+    const postCaption = acquired.caption ?? candidate.caption ?? ''
+    const fallback = !copyAdopted && isRepost(clutter, window, postCaption, candidate.account, watched.analysis.poster_kind)
+    if (fallback) {
+      if (plan.kind === 'drop') return await finish('unfit', REPOST_SKIPPED_REASON, analysis)
+      analysis = { ...analysis, repost: { note: REPOST_FALLBACK_NOTE, credited: creditedHandles(postCaption, candidate.account, { markedOnly: true }) } }
     }
     // Whether or not a copy was looked for (no money left, no time, none found), the plan holds.
     if (plan.kind === 'drop') return await finish('unfit', plan.reason)
@@ -354,8 +361,11 @@ async function vetCandidateInScope(
     if (!kept && plan.kind !== 'clean') {
       return await finish('skipped', keepLater
         ? 'This video is too large to store, so its clutter cannot be cropped or cut off; it is not used.'
-        : 'This video could not be stored, so its clutter cannot be cropped or cut off; it is not used.')
+        : 'This video could not be stored, so its clutter cannot be cropped or cut off; it is not used.', analysis)
     }
+    // ENG-1794 (review) — a fallback is made only from its own kept file: downloaded again, it would be
+    // watched again and lose whom it credits and why it was used.
+    if (fallback && !kept) return await finish('unfit', REPOST_SKIPPED_REASON, analysis)
 
     const written = await updateCandidate(service, candidate.id, {
       status,

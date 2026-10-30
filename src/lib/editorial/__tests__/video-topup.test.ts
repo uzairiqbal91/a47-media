@@ -143,6 +143,13 @@ describe('topUpHunt', () => {
     expect(await topUpHunt(svc, 'plan-1', fits as never, NOW, { search })).toMatchObject({ added: 2 })
   })
 
+  it('ENG-1794 — a repost kept as the fallback leaves room: it is not one of the morning\'s own videos', async () => {
+    search.mockResolvedValueOnce({ videos: ['1', '2', '3', '4', '5', '6', '7'].map((id) => video(id)), searches: [] })
+    const repost = { story_point: 's', repost: { note: 'n', credited: [] } }
+    const seen = [{ status: 'fit', post_url: 'a' }, { status: 'fit', post_url: 'b', analysis: repost }, { status: 'fit', post_url: 'c', analysis: repost }]
+    expect(await topUpHunt(svc, 'plan-1', seen as never, NOW, { search })).toMatchObject({ added: 4 })
+  })
+
   it('a never-repost list that cannot be read means no top-up at all (the tier is still marked searched)', async () => {
     m.neverRepost = new Error('db down')
     expect(await topUpHunt(svc, 'plan-1', [], NOW, { search })).toMatchObject({ added: 0, note: expect.stringMatching(/never-repost/) })

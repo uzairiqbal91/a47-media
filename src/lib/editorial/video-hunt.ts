@@ -49,6 +49,7 @@ import {
   type VideoCandidateRow,
   type VideoHuntRow,
 } from '@/lib/clip-reel/candidate-store'
+import { REPOST_SKIPPED_REASON, countsAsOwnFit, isRepostFallback } from '@/lib/clip-reel/clean-copy'
 import { UNKNOWN_CALL_ESTIMATE_USD, VIDEO_DAILY_CAP_USD, videoSpendForDay } from '@/lib/clip-reel/video-budget'
 import type { StorageProvider } from '@/lib/storage/upload-video'
 import { backgroundWorkGate } from '@/lib/usage/workspace-billing'
@@ -245,7 +246,8 @@ async function advanceVideoHuntInScope(service: SupabaseClient, planId: string, 
   // ENG-1172 — fewer than the day's videos fit: search the next tier (X, then wider) while there is
   // time, then come back here. A search held by another slot is waited for (or retaken when its
   // lease ran out, inside `topUpHunt`).
-  const fits = seen.filter((c) => c.status === 'fit' || c.status === 'chosen').length
+  // ENG-1794 — a repost kept as the fallback does not stop the search for videos of the brand's own.
+  const fits = seen.filter(countsAsOwnFit).length
   const timeLeft = new Date(hunt.deadline_at).getTime() - now.getTime()
   if ((hunt.stage === 'watching' || hunt.stage === 'searching') && fits < hunt.brief.max && nextTopUpTier(hunt) && timeLeft >= TOP_UP_MIN_TIME_LEFT_MS) {
     const slotRoom = deps.slotDeadlineMs == null ? Infinity : deps.slotDeadlineMs - Date.now()
@@ -314,9 +316,19 @@ async function advanceVideoHuntInScope(service: SupabaseClient, planId: string, 
   // ENG-1198 — clips kept to open one of today's carousels (Andre, 9 Oct: only as that carousel's first slide).
   let pairs: Array<{ candidateId: string; itemId: string }> = []
   if (!chosenIds) {
-    const answer = fit.length === 0
+    // ENG-1794 (Andre, 30 Oct) — a repost whose original was not found is the fallback: offered only when
+    // the choice took none of the brand's own (a carousel pair is not a reel), never mixed with them.
+    const own = fit.filter((c) => !isRepostFallback(c.analysis))
+    const reposts = fit.filter((c) => isRepostFallback(c.analysis))
+    const pieces = fit.length === 0 ? [] : await livePieces(service, planId)
+    let answer = own.length === 0
       ? { picks: [], passed: [], pairs: [] }
-      : await chooseWatchedVideos(service, claimed, fit, await livePieces(service, planId), deps.callModel)
+      : await chooseWatchedVideos(service, claimed, own, pieces, deps.callModel)
+    if (answer.picks.length === 0 && reposts.length > 0) {
+      const fallback = await chooseWatchedVideos(service, claimed, reposts, pieces, deps.callModel)
+      // A repost never opens a carousel: only the first answer's pairs stand.
+      answer = { picks: fallback.picks, passed: [...answer.passed, ...fallback.passed], pairs: answer.pairs }
+    }
     pairs = answer.pairs
     for (const p of answer.picks) choices.set(p.id, p)
     passedByChoice = new Map(answer.passed.map((p) => [p.id, p.reason]))
@@ -357,7 +369,7 @@ async function advanceVideoHuntInScope(service: SupabaseClient, planId: string, 
   // the reel from the hunt's own download and clutter plan; the editorial-reels sweep deletes them
   // once the day is over (`sweepSpareClipFiles`).
   const keptSpares = new Set(reelIds === null ? [] : candidates
-    .filter((c) => (c.status === 'fit' || c.status === 'chosen') && c.source_storage_path
+    .filter((c) => countsAsOwnFit(c) && c.source_storage_path
       && !chosen.some((x) => x.id === c.id) && !inMontage.some((x) => x.id === c.id) && !paired.some((p) => p.candidateId === c.id))
     .sort((a, b) => (b.fit?.score ?? 0) - (a.fit?.score ?? 0))
     .slice(0, SPARE_FILES_KEPT)
@@ -370,6 +382,14 @@ async function advanceVideoHuntInScope(service: SupabaseClient, planId: string, 
     // ENG-1198 — kept (its file too) to open a carousel; never posted on its own.
     if (paired.some((p) => p.candidateId === c.id)) {
       if (c.status !== 'chosen') await updateCandidate(service, c.id, { status: 'chosen', reason: PAIRED_REASON })
+      continue
+    }
+    // ENG-1794 — a fallback repost not made today is not used, as before (ENG-1617): unfit, its file freed.
+    if ((c.status === 'fit' || c.status === 'chosen') && isRepostFallback(c.analysis)) {
+      c.status = 'unfit'
+      c.reason = REPOST_SKIPPED_REASON
+      await updateCandidate(service, c.id, { status: 'unfit', reason: c.reason, source_storage_path: null, source_storage_provider: null, source_video_url: null })
+      await deleteKeptSource(service, c)
       continue
     }
     if (c.status === 'fit' || c.status === 'chosen') {

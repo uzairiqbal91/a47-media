@@ -57,6 +57,7 @@ vi.mock('@/lib/ai/openrouter-cost-ledger', () => ({ recordOpenRouterCost: async 
 vi.mock('@/lib/storage/upload-video', () => ({ deleteVideoFromStorage: vi.fn(async () => undefined) }))
 
 import { currentCostAttribution } from '@/lib/ai/cost-attribution-context'
+import { REPOST_FALLBACK_NOTE, REPOST_SKIPPED_REASON } from '@/lib/clip-reel/clean-copy'
 import { HUNT_CONTENDERS, NOTHING_FOUND_NOTE, NO_FIT_NOTE, NOT_CHOSEN_REASON, OUT_OF_TIME_REASON, advanceVideoHunt, startVideoHunt } from '../video-hunt'
 
 const NOW = new Date('2026-10-09T05:00:00.000Z')
@@ -248,6 +249,71 @@ describe('advanceVideoHunt', () => {
     // No reel will settle the plan, so the hunt announces the card itself.
     expect(m.notify).toHaveBeenCalledTimes(1)
     expect(m.dispatchReels).not.toHaveBeenCalled()
+  })
+
+  describe('ENG-1794 — a repost with no clean original is the morning\'s fallback (Andre, 30 Oct)', () => {
+    const repost = (id: string) => candidate(id, 'fit', { analysis: { story_point: `story ${id}`, repost: { note: REPOST_FALLBACK_NOTE, credited: [] } } })
+
+    it('another video fits: the repost is not used (as before), and its download is deleted', async () => {
+      m.candidates = [candidate('a', 'fit'), repost('r')]
+      const callModel = answer(JSON.stringify({ picks: [{ id: 'c1', headline: 'A', bucket: 'local_flavor', reason: 'r' }], passed: [] }))
+      expect(await advanceVideoHunt(service as never, 'plan-1', NOW, { callModel: callModel as never })).toBe('done')
+      expect(m.updateCandidate).toHaveBeenCalledWith(expect.anything(), 'r', expect.objectContaining({ status: 'unfit', reason: REPOST_SKIPPED_REASON, source_storage_path: null }))
+      expect(m.recordChoice).toHaveBeenCalledWith(expect.anything(), 'plan-1', ['a'])
+      // The choice is never even shown the repost.
+      const prompt = JSON.stringify(callModel.mock.calls[0] as unknown[])
+      expect(prompt).toContain('@acct_a')
+      expect(prompt).not.toContain('@acct_r')
+    })
+
+    it('review: the choice takes none of the brand\'s own: the reposts are offered next, on their own', async () => {
+      m.candidates = [candidate('a', 'fit'), repost('r')]
+      const callModel = vi.fn()
+        .mockResolvedValueOnce({ content: JSON.stringify({ picks: [], passed: [{ id: 'c1', reason: 'A repeat of yesterday.' }] }), finishReason: 'stop', model: 'm', usage: null, costUsd: 0.001, requestId: 'gen-1' })
+        .mockResolvedValueOnce({ content: JSON.stringify({ picks: [{ id: 'c1', headline: 'R', bucket: 'local_flavor', reason: 'r' }], passed: [] }), finishReason: 'stop', model: 'm', usage: null, costUsd: 0.001, requestId: 'gen-2' })
+      expect(await advanceVideoHunt(service as never, 'plan-1', NOW, { callModel: callModel as never })).toBe('done')
+      expect(callModel).toHaveBeenCalledTimes(2)
+      const second = JSON.stringify(callModel.mock.calls[1] as unknown[])
+      expect(second).toContain('@acct_r')
+      expect(second).not.toContain('@acct_a')
+      expect(m.recordChoice).toHaveBeenCalledWith(expect.anything(), 'plan-1', ['r'])
+      // The brand's own clip keeps the choice's reason.
+      expect(m.updateCandidate).toHaveBeenCalledWith(expect.anything(), 'a', expect.objectContaining({ status: 'not_chosen', reason: 'A repeat of yesterday.' }))
+    })
+
+    it('review: reposts the fallback choice passes on are not used (unfit), so a later morning never pays to watch them again', async () => {
+      m.candidates = [repost('r1'), repost('r2')]
+      const callModel = answer(JSON.stringify({ picks: [{ id: 'c1', headline: 'R', bucket: 'local_flavor', reason: 'r' }], passed: [] }))
+      await advanceVideoHunt(service as never, 'plan-1', NOW, { callModel: callModel as never })
+      const chosenId = (m.recordChoice.mock.calls[0][2] as string[])[0]
+      const other = chosenId === 'r1' ? 'r2' : 'r1'
+      expect(m.updateCandidate).toHaveBeenCalledWith(expect.anything(), other, expect.objectContaining({ status: 'unfit', reason: REPOST_SKIPPED_REASON, source_storage_path: null }))
+    })
+
+    it('nothing else fits: the repost is chosen and made, credited', async () => {
+      m.candidates = [repost('r'), candidate('b', 'unfit')]
+      const callModel = answer(JSON.stringify({ picks: [{ id: 'c1', headline: 'R', bucket: 'local_flavor', reason: 'r' }], passed: [] }))
+      expect(await advanceVideoHunt(service as never, 'plan-1', NOW, { callModel: callModel as never })).toBe('done')
+      expect(m.recordChoice).toHaveBeenCalledWith(expect.anything(), 'plan-1', ['r'])
+      expect(m.updateCandidate).not.toHaveBeenCalledWith(expect.anything(), 'r', expect.objectContaining({ status: 'unfit' }))
+      expect(m.insertReels).toHaveBeenCalledWith(expect.anything(), [expect.objectContaining({ candidateId: 'r', account: '@acct_r' })])
+    })
+
+    it('a fallback repost does not stop the search for videos of the brand\'s own', async () => {
+      m.hunt = { ...HUNT, tiers_done: [] }
+      m.candidates = [repost('r1'), repost('r2'), repost('r3')]
+      m.topUp.mockResolvedValueOnce({ kind: 'searched', tier: 'x', added: 2 })
+      expect(await advanceVideoHunt(service as never, 'plan-1', NOW, { searchHere: true })).toBe('searching')
+      expect(m.topUp).toHaveBeenCalledTimes(1)
+    })
+
+    it('review: a repost a recorded choice already took (a slot that took over) stays chosen', async () => {
+      m.hunt = { ...HUNT, chosen_candidate_ids: ['r'] }
+      m.candidates = [candidate('a', 'fit'), repost('r')]
+      expect(await advanceVideoHunt(service as never, 'plan-1', NOW)).toBe('done')
+      expect(m.updateCandidate).not.toHaveBeenCalledWith(expect.anything(), 'r', expect.objectContaining({ status: 'unfit' }))
+      expect(m.updateCandidate).toHaveBeenCalledWith(expect.anything(), 'r', { status: 'chosen' })
+    })
   })
 
   it('ENG-1503 — only the two best fitting spares keep their downloads; the rest are deleted', async () => {

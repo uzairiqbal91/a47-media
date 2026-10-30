@@ -146,6 +146,12 @@ describe('writeReelCopy', () => {
     expect(out.costRefs).toHaveLength(1)
   })
 
+  it('ENG-1794 — a repost used as the morning\'s fallback credits the page, then the creator its caption names', async () => {
+    const call = vi.fn(async () => reply({ headline: 'A delivery rider stopping to help a stranded driver in Dubai.', summary: 'A rider pulls over on Sheikh Zayed Road to push a broken-down car.' }))
+    const out = await writeReelCopy({ ...params(call), facts: { ...FACTS, creditedBy: [{ account: 'realgtmofx', platform: 'instagram' as const }] } })
+    expect(out.caption).toBe('A rider pulls over on Sheikh Zayed Road to push a broken-down car.\n\n🎥 @lovindubai on Instagram\n🎥 @realgtmofx on Instagram')
+  })
+
   it('the platform\'s name is allowed; the watcher\'s own summary is NOT evidence', async () => {
     const call = vi.fn()
       .mockResolvedValueOnce(reply({ headline: 'Video going viral on Instagram shows a rider helping in Dubai.', summary: 'A rider helps.' }))
