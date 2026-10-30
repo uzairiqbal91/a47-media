@@ -62,7 +62,7 @@
 .site-r5 .sc-grid li { break-inside: avoid; margin-bottom: 20px; }
 .site-r5 .sc-tile { display: grid; gap: 6px; width: 100%; padding: 0; border: 0; background: none; color: inherit; text-align: left; cursor: pointer; transition: transform .12s var(--ease-out); }
 .site-r5 .sc-tile:active { transform: scale(.985); }
-.site-r5 .sc-tile-media { position: relative; display: block; width: 100%; max-width: 100%; overflow: hidden; background: var(--color-site-fill-dark, #2a2a2a); }
+.site-r5 .sc-tile-media { position: relative; display: block; width: 100%; max-width: 100%; overflow: hidden; background: var(--color-site-fill-dark); }
 .site-r5 .sc-tile-media .sc-media { transition: transform .5s var(--ease-out); }
 .site-r5 .sc-play {
   position: absolute; left: 10px; bottom: 10px; width: 32px; height: 32px; display: grid; place-items: center;
@@ -117,12 +117,12 @@
 .site-r5 .sc-room-media { display: grid; place-items: center; min-height: 0; height: 100%; }
 /* Sized from the piece's own shape and the screen's height (less the bar, the strip and the gaps),
    so a reel never runs below the screen and a wide film never past its column. */
-.site-r5 .sc-room-media :is(video, img) { display: block; background: #000; }
+.site-r5 .sc-room-media :is(video, img) { display: block; background: var(--color-black); }
 .site-r5 .sc-room-media video { width: min(100%, calc((100dvh - 260px) * var(--ar, 1.78))); height: auto; }
 .site-r5 .sc-room-media img { max-width: 100%; max-height: calc(100dvh - 260px); width: auto; height: auto; }
 .site-r5 .sc-strip { list-style: none; margin: 0; padding: 4px 4px 2px; display: flex; gap: 8px; align-items: flex-end; overflow-x: auto; scrollbar-width: thin; }
 .site-r5 .sc-strip li { flex: none; }
-.site-r5 .sc-strip button { position: relative; display: block; height: 64px; padding: 0; border: 0; background: var(--color-site-fill-dark, #2a2a2a); opacity: .5; cursor: pointer; transition: opacity .15s ease; }
+.site-r5 .sc-strip button { position: relative; display: block; height: 64px; padding: 0; border: 0; background: var(--color-site-fill-dark); opacity: .5; cursor: pointer; transition: opacity .15s ease; }
 .site-r5 .sc-strip button[aria-current="true"] { opacity: 1; box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent); }
 @media (hover: hover) and (pointer: fine) { .site-r5 .sc-strip button:hover { opacity: .85; } }
 /* A phone: one column that scrolls, the piece first. Its width comes from its shape, so a reel is

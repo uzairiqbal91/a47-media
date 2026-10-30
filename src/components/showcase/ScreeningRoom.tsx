@@ -2,6 +2,7 @@
 
 import Image from 'next/image'
 import { useEffect, useRef } from 'react'
+import { PlainButton } from '@/components/ui/plain-button'
 import { pieceLabel, type PortfolioPieceView } from '@/lib/portfolio/pieces'
 
 /**
@@ -70,7 +71,7 @@ export function ScreeningRoom({
       {piece && index !== null && (
         <div className="sc-room-inner">
           <div className="sc-room-bar">
-            <button type="button" className="sc-close" onClick={close} aria-label="Close and go back to the wall">✕</button>
+            <PlainButton type="button" className="sc-close" onClick={close} aria-label="Close and go back to the wall">✕</PlainButton>
           </div>
 
           <div className="sc-room-body">
@@ -79,8 +80,8 @@ export function ScreeningRoom({
               <h2 id="sc-room-title">{piece.title}</h2>
               {piece.description && <p className="sc-desc">{piece.description}</p>}
               <div className="sc-room-steps">
-                <button type="button" className="pill ghost sm" onClick={() => step(-1)} disabled={index === 0}>‹ Previous</button>
-                <button type="button" className="pill ghost sm" onClick={() => step(1)} disabled={index === pieces.length - 1}>Next ›</button>
+                <PlainButton type="button" className="pill ghost sm" onClick={() => step(-1)} disabled={index === 0}>‹ Previous</PlainButton>
+                <PlainButton type="button" className="pill ghost sm" onClick={() => step(1)} disabled={index === pieces.length - 1}>Next ›</PlainButton>
               </div>
             </div>
             <div className="sc-room-media">
@@ -97,7 +98,7 @@ export function ScreeningRoom({
           <ol ref={stripRef} className="sc-strip" aria-label="All pieces">
             {pieces.map((p, i) => (
               <li key={p.id}>
-                <button
+                <PlainButton
                   type="button"
                   aria-current={i === index ? 'true' : undefined}
                   aria-label={p.title}
@@ -105,7 +106,7 @@ export function ScreeningRoom({
                   style={{ aspectRatio: `${p.width} / ${p.height}` }}
                 >
                   <Image src={p.posterUrl} alt="" fill sizes="160px" className="sc-media" />
-                </button>
+                </PlainButton>
               </li>
             ))}
           </ol>
