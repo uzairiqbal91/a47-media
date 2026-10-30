@@ -679,6 +679,54 @@ describe('free plan needs a trusted identity (ENG-1362, 20261016_01/_02, 2026102
     }
   })
 
+  const reason = (id: string) => call<string | null>('SELECT free_plan_block_reason($1)', [id])
+
+  it('ENG-1781: the inbox check follows email changes and deleted accounts (free_plan_inboxes)', async () => {
+    const first = await seedSignup(`moved${run}@gmail.com`)
+    const copy = await seedSignup(`m.oved${run}@gmail.com`, { legacyAlias: true })
+    expect(await reason(copy)).toBe('inbox_taken')
+    await asAdmin((db) => db.query('UPDATE auth.users SET email = $2 WHERE id = $1', [first, `elsewhere${run}@gmail.com`]))
+    expect(await reason(copy)).toBeNull()
+
+    const gone = await seedSignup(`gone${run}@gmail.com`)
+    const after = await seedSignup(`g.one${run}@gmail.com`, { legacyAlias: true })
+    expect(await reason(after)).toBe('inbox_taken')
+    await asAdmin((db) => db.query('DELETE FROM auth.users WHERE id = $1', [gone]))
+    expect(await reason(after)).toBeNull()
+  })
+
+  it('ENG-1781: usage_summary reads a current free or paid week without locking or writing', async () => {
+    const free = await seedSignup(`fastread${run}@gmail.com`)
+    await plan(free)
+    const xid = await asAdmin(async (db) => {
+      await db.query('BEGIN')
+      try {
+        const { rows } = await db.query<{ plan: string }>('SELECT plan FROM usage_summary($1)', [free])
+        expect(rows[0].plan).toBe('free')
+        // Any row lock (FOR UPDATE) or write would have assigned a transaction id.
+        return (await db.query('SELECT pg_current_xact_id_if_assigned() AS xid')).rows[0].xid
+      } finally {
+        await db.query('ROLLBACK')
+      }
+    })
+    expect(xid).toBeNull()
+  })
+
+  it('ENG-1781: usage_summary still lifts none to free once the email is confirmed', async () => {
+    const pending = await seedSignup(`promote${run}@gmail.com`, { confirmed: false })
+    expect(await call<string>('SELECT plan FROM usage_summary($1)', [pending])).toBe('none')
+    await asAdmin((db) => db.query('UPDATE auth.users SET email_confirmed_at = now() WHERE id = $1', [pending]))
+    expect(await call<string>('SELECT plan FROM usage_summary($1)', [pending])).toBe('free')
+  })
+
+  it('ENG-1781: free_plan_inboxes is readable by no API role', async () => {
+    const id = await seedSignup(`lookup${run}@gmail.com`)
+    for (const role of ['anon', 'authenticated', 'service_role'] as const) {
+      await expect(asRole(role, id, (db) => db.query('SELECT * FROM public.free_plan_inboxes')), role)
+        .rejects.toMatchObject({ code: '42501' })
+    }
+  })
+
   it('keeps the eligibility check and the allowlist out of reach of browsers and users', async () => {
     const id = await seedSignup(`curious${run}@gmail.com`)
     for (const role of ['anon', 'authenticated'] as const) {
