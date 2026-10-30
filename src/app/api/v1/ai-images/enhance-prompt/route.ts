@@ -9,6 +9,7 @@ import { previewVendorsMustMock } from '@/lib/ops/preview-vendor-safety'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 import { isOwnAiImageReferenceUrl } from '@/lib/ai/upload-url-guard'
 import { studioUrlForVendorFetch } from '@/lib/storage/studio-signed-playback'
+import { enforceEnhanceRateLimit } from '@/lib/ai/enhance-rate-limit'
 
 export const maxDuration = 60
 
@@ -120,6 +121,10 @@ export async function POST(request: NextRequest) {
   if (previewVendorsMustMock()) {
     return NextResponse.json({ enhancedPrompt: prompt.trim() })
   }
+
+  // ENG-1781: image enhance is free to the user, so cap how often one account can call the model.
+  const rateLimited = await enforceEnhanceRateLimit(user.id, 'image')
+  if (rateLimited) return rateLimited
 
   try {
     // Run vision pre-pass and topic classifier in parallel

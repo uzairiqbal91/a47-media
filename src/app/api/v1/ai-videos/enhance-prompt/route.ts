@@ -21,6 +21,7 @@ import { measureAiCost, type MeasuredCost } from '@/lib/usage/cost-scope'
 import { formatUsageDollars } from '@/lib/usage/prices'
 import { settleExactCost } from '@/lib/usage/settle-exact-cost'
 import { dedupeUsageRef } from '@/lib/usage/usage-ref'
+import { enforceEnhanceRateLimit } from '@/lib/ai/enhance-rate-limit'
 
 export const maxDuration = 60
 
@@ -164,6 +165,10 @@ export async function POST(request: NextRequest) {
   if (previewVendorsMustMock()) {
     return NextResponse.json({ enhancedPrompt: rawPrompt.slice(0, charLimit) })
   }
+
+  // ENG-1781: checked before the hold, so a limited call takes no credits and calls no model.
+  const rateLimited = await enforceEnhanceRateLimit(user.id, 'video')
+  if (rateLimited) return rateLimited
 
   const serviceClient = await createServiceClient()
   const dedupeId = crypto.randomUUID()

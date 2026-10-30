@@ -7348,6 +7348,10 @@ export type Database = {
         Args: { p_id: string | null }
         Returns: undefined
       }
+      rate_limit_hit: {
+        Args: { p_key: string; p_window_seconds: number; p_max: number }
+        Returns: Json
+      }
       create_audio_scene_generation: {
         Args: {
           p_generation_id: string
