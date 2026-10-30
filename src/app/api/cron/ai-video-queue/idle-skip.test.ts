@@ -2,12 +2,13 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { NextRequest } from 'next/server'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-const { createServiceClient, drainPendingJobs, submitGoogleFallbackJobs, recoverStuckGoogleJobs, pollHiggsfieldCustomerVideos, advanceHiggsfieldPublisherJobs, hasShowcaseRecreationWork, advanceShowcaseRecreations, settleIndeterminateSubmits } =
+const { createServiceClient, drainPendingJobs, submitGoogleFallbackJobs, recoverStuckGoogleJobs, recoverStuckDownloadingJobs, pollHiggsfieldCustomerVideos, advanceHiggsfieldPublisherJobs, hasShowcaseRecreationWork, advanceShowcaseRecreations, settleIndeterminateSubmits } =
   vi.hoisted(() => ({
     createServiceClient: vi.fn(),
     drainPendingJobs: vi.fn(),
     submitGoogleFallbackJobs: vi.fn(),
     recoverStuckGoogleJobs: vi.fn(),
+    recoverStuckDownloadingJobs: vi.fn(async () => ({ recovered: 0 })),
     pollHiggsfieldCustomerVideos: vi.fn(async () => ({ checked: 0, completed: 0, failed: 0 })),
     advanceHiggsfieldPublisherJobs: vi.fn(async () => ({ polled: 0, completed: 0, failed: 0 })),
     hasShowcaseRecreationWork: vi.fn(async () => false),
@@ -21,6 +22,7 @@ vi.mock('@/lib/ai/drain-pending-jobs', () => ({
   recoverStuckGoogleJobs,
 }))
 vi.mock('@/lib/ai/submit-google-fallback', () => ({ submitGoogleFallbackJobs }))
+vi.mock('@/lib/ai/recover-stuck-downloading', () => ({ recoverStuckDownloadingJobs }))
 vi.mock('@/lib/ai/higgsfield-customer-settle', () => ({ pollHiggsfieldCustomerVideos }))
 vi.mock('@/lib/ai/power-studio-seedance-higgsfield', () => ({
   advanceHiggsfieldPublisherJobs,
@@ -54,6 +56,7 @@ function emptyClient() {
       b.is = chain
       b.or = chain
       b.gte = chain
+      b.lt = chain
       b.limit = (n: number) => {
         selects.push(`${columns}:${n}`)
         return Promise.resolve({ data: [], error: null })
@@ -98,6 +101,7 @@ describe('GET ai-video-queue idle skip (ENG-624)', () => {
     expect(pollHiggsfieldCustomerVideos).not.toHaveBeenCalled()
     expect(advanceShowcaseRecreations).not.toHaveBeenCalled()
     expect(settleIndeterminateSubmits).not.toHaveBeenCalled()
+    expect(recoverStuckDownloadingJobs).not.toHaveBeenCalled()
     expect(selects.every((s) => s.startsWith('id:1'))).toBe(true)
   })
 
@@ -132,6 +136,7 @@ describe('GET ai-video-queue idle skip (ENG-624)', () => {
         b.is = chain
         b.or = (filter: string) => { flaggedProbe = filter.includes('submitIndeterminate'); return b }
         b.gte = chain
+        b.lt = chain
         b.limit = () => Promise.resolve({ data: flaggedProbe ? [{ id: 'gen-1' }] : [], error: null })
         return b
       },
@@ -158,6 +163,7 @@ describe('GET ai-video-queue idle skip (ENG-624)', () => {
         b.is = chain
         b.or = (filter: string) => { flaggedProbe = filter.includes('submitIndeterminate'); return b }
         b.gte = chain
+        b.lt = chain
         b.limit = () => Promise.resolve({ data: flaggedProbe ? [{ id: 'gen-1' }] : [], error: null })
         return b
       },
@@ -173,6 +179,34 @@ describe('GET ai-video-queue idle skip (ENG-624)', () => {
     expect(settleIndeterminateSubmits).toHaveBeenCalledTimes(1)
   })
 
+  it('hands back a stuck downloading row even when nothing else is queued (ENG-1781)', async () => {
+    const client = {
+      from: () => {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const b: any = {}
+        let downloadingProbe = false
+        const chain = () => b
+        b.select = chain
+        b.eq = (col: string, value: unknown) => { if (col === 'status' && value === 'downloading') downloadingProbe = true; return b }
+        b.in = chain
+        b.not = chain
+        b.is = chain
+        b.or = chain
+        b.gte = chain
+        b.lt = chain
+        b.limit = () => Promise.resolve({ data: downloadingProbe ? [{ id: 'gen-1' }] : [], error: null })
+        return b
+      },
+    }
+    createServiceClient.mockResolvedValue(client)
+    recoverStuckDownloadingJobs.mockResolvedValueOnce({ recovered: 1 })
+
+    const res = await GET(req())
+    await expect(res.json()).resolves.toMatchObject({ skipped_idle: false, downloadingRecovered: 1 })
+    expect(recoverStuckDownloadingJobs).toHaveBeenCalledTimes(1)
+    expect(drainPendingJobs).not.toHaveBeenCalled()
+  })
+
   it('runs the drain when a pending row exists', async () => {
     const client = {
       from: () => {
@@ -186,6 +220,7 @@ describe('GET ai-video-queue idle skip (ENG-624)', () => {
         b.is = chain
         b.or = chain
         b.gte = chain
+        b.lt = chain
         b.limit = () => Promise.resolve({ data: [{ id: 'gen-1' }], error: null })
         return b
       },

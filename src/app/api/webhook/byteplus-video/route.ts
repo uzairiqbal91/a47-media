@@ -196,6 +196,7 @@ export async function POST(req: NextRequest) {
         .from('ai_video_generations')
         .update({ status: 'processing' })
         .eq('id', row.id)
+        .eq('status', 'downloading')
     } else {
       console.error('[byteplus-webhook] Completion failed (non-retryable):', { rowId: row.id, reason: result.reason })
     }

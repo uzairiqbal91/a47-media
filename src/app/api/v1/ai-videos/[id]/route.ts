@@ -325,11 +325,12 @@ export async function GET(
         }
 
         if (completionResult.retryable) {
-          // Reset to processing so next poll can retry
+          // Reset to processing so next poll can retry — only our own claim (ENG-1781)
           await serviceClient
             .from('ai_video_generations')
             .update({ status: 'processing' })
             .eq('id', row.id)
+            .eq('status', 'downloading')
         }
         return NextResponse.json({ ...row, status: completionResult.retryable ? row.status : 'failed' })
       }

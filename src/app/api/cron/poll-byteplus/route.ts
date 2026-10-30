@@ -11,6 +11,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
+import type { SupabaseClient } from '@supabase/supabase-js'
 import { createServiceClient } from '@/lib/supabase/server'
 import { pollSeedanceJob } from '@/lib/ai/ai-video-providers'
 import { getKeyForAccount } from '@/lib/ai/byteplus-accounts'
@@ -24,6 +25,15 @@ import { reconcileSeedance25Completion } from '@/lib/ai/seedance-2-5-reconcile'
 import { hasProviderProcessingPolls, hasUsageSettlementWork } from '@/lib/ai/video-generation-idle'
 
 export const maxDuration = 120
+
+/** Undo our own processing → downloading claim. A row that completed meanwhile is left alone. */
+async function revertDownloadClaim(client: SupabaseClient, id: string): Promise<void> {
+  await client
+    .from('ai_video_generations')
+    .update({ status: 'processing' })
+    .eq('id', id)
+    .eq('status', 'downloading')
+}
 
 export async function GET(request: NextRequest) {
   const cronSecret = process.env.CRON_SECRET
@@ -66,6 +76,7 @@ export async function GET(request: NextRequest) {
 
   let completed = 0, failed = 0, pending = 0, requeued = 0
   for (const row of rows ?? []) {
+    let claimedDownload = false
     try {
       const apiKey = getKeyForAccount((row.account_index as number | null) ?? null)
       const result = await pollSeedanceJob(row.external_task_id as string, apiKey)
@@ -76,12 +87,19 @@ export async function GET(request: NextRequest) {
           .from('ai_video_generations').update({ status: 'downloading' })
           .eq('id', row.id).eq('status', 'processing').select('id').maybeSingle()
         if (!claimed) { pending++; continue }
+        claimedDownload = true
         const completion = await handleVideoCompletion(client, row, result.videoUrl, 'poll', result.durationSec)
         if (completion.success) {
           if (row.model === 'seedance-2-5') await reconcileSeedance25Completion(client, row, result.totalTokens)
           else await reconcileSeedanceCompletion(client, row, result.completionTokens)
+          completed++
+        } else if (completion.retryable) {
+          // ENG-1781: hand the row back so the next tick retries it, as poll-kling does.
+          await revertDownloadClaim(client, row.id as string)
+          pending++
+        } else {
+          failed++ // handleVideoCompletion already finalized the row
         }
-        completed++
       } else if (result.status === 'failed') {
         const errMsg = result.errorMessage || 'Generation failed'
         // Read as an edit: resend once as an edit at the clip's length, charge kept (ENG-1331).
@@ -110,6 +128,11 @@ export async function GET(request: NextRequest) {
       }
     } catch (err) {
       console.error('[poll-byteplus] poll error for', row.id, err instanceof Error ? err.message : err)
+      if (claimedDownload) {
+        // The queue cron's stuck-downloading sweep is the backstop if this hand-back fails too.
+        await revertDownloadClaim(client, row.id as string)
+          .catch(e => console.error('[poll-byteplus] could not hand back', row.id, e instanceof Error ? e.message : e))
+      }
       pending++
     }
   }
