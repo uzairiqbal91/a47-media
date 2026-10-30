@@ -671,10 +671,11 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
     }
   }
 
-  serviceClient = await createServiceClient()
+  const client = await createServiceClient()
+  serviceClient = client
   if (model === 'happyhorse-1.1-r2v') {
     try {
-      const verified = await verifyHappyHorseR2VImages(serviceClient, publisherId, safeOptions.media)
+      const verified = await verifyHappyHorseR2VImages(client, publisherId, safeOptions.media)
       if (!verified.ok) {
         return NextResponse.json({ error: 'A HappyHorse reference image failed storage validation' }, { status: 400 })
       }
@@ -684,7 +685,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   }
   if (autoEnvelope) {
     try {
-      const verified = await verifyAutoVideoUploads(serviceClient, publisherId, autoEnvelope.autoInputs.references)
+      const verified = await verifyAutoVideoUploads(client, publisherId, autoEnvelope.autoInputs.references)
       if (!verified.ok) return autoPlanStale()
     } catch { return autoPlanStale() }
   }
@@ -692,7 +693,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   // External Mission Control users cannot generate. After storage checks so a stale
   // upload is refused before the allowlist lookup, and before any credit charge.
   {
-    const capabilityDenial = await forbidIfLimited(serviceClient, publisherId)
+    const capabilityDenial = await forbidIfLimited(client, publisherId)
     if (capabilityDenial) return capabilityDenial
   }
 
@@ -704,12 +705,12 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   }
   const idempotencyKey = parsedKey
   if (idempotencyKey) {
-    const replay = replayFromLookup(await lookupMediaIdempotency(serviceClient, 'video', publisherId, idempotencyKey))
+    const replay = replayFromLookup(await lookupMediaIdempotency(client, 'video', publisherId, idempotencyKey))
     if (replay) return NextResponse.json({ ids: replay.ids, status: replay.status }, { status: 202 })
   }
 
   // Clean up stale jobs
-  await cleanupStaleJobs(publisherId, serviceClient)
+  await cleanupStaleJobs(publisherId, client)
 
   // Extract and clamp quantity (model-aware max)
   const maxQuantityForModel = (modelConfig.options as Record<string, { max?: number }>).quantity?.max ?? 2
@@ -723,7 +724,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   // Provider-scoped active count (ENG-205 KTD1). fal is split again: MiniMax H3
   // does not consume Kling's ceiling (ENG-1135).
   const falH3Lane = executionProvider === 'fal' && isFalH3Model(model)
-  let providerActiveQuery = serviceClient
+  let providerActiveQuery = client
     .from('ai_video_generations')
     .select('*', { count: 'exact', head: true })
     .eq('provider', executionProvider)
@@ -735,12 +736,12 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   }
 
   const [{ count: activeCount }, { count: recentCount }, { count: providerActiveCount }] = await Promise.all([
-    serviceClient
+    client
       .from('ai_video_generations')
       .select('*', { count: 'exact', head: true })
       .eq('publisher_id', publisherId)
       .in('status', ['pending', 'processing', 'downloading']),
-    serviceClient
+    client
       .from('ai_video_generations')
       .select('*', { count: 'exact', head: true })
       .eq('publisher_id', publisherId)
@@ -907,24 +908,24 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
       let prepared: Awaited<ReturnType<typeof prepareStaffSeedanceReferences>> = { references, pending: false, rejected: null }
       let registered: Awaited<ReturnType<typeof registerDetectedFacePortraits>> = { rejected: null, scans: [] }
       try {
-        const scanned = await registerDetectedFacePortraits(serviceClient, publisherId, references, undefined, false)
+        const scanned = await registerDetectedFacePortraits(client, publisherId, references, undefined, false)
         registered = scanned
         const hasFace = scanned.scans.some(scan => scan.verdict === 'portrait')
-        const claimed = hasFace ? await claimSeedanceFaceSlot(serviceClient, publisherId, quantity) : null
+        const claimed = hasFace ? await claimSeedanceFaceSlot(client, publisherId, quantity) : null
         if (hasFace && !claimed) {
           return NextResponse.json({ error: 'Could not check the video line. Try again.' }, { status: 503 })
         }
         if (claimed?.claimId) {
           const claimId = claimed.claimId
-          releaseFaceClaim = () => releaseSeedanceFaceClaim(serviceClient, claimId)
+          releaseFaceClaim = () => releaseSeedanceFaceClaim(client, claimId)
         }
         let overflowVendor: 'higgsfield' | 'fal' | null = claimed?.vendor === 'higgsfield' || claimed?.vendor === 'fal'
           ? claimed.vendor
           : null
         let assetPoolFull = false
         if (!overflowVendor && hasFace) {
-          const existingAccount = await existingPortraitAccount(serviceClient, publisherId, references)
-          const portraitCounts = await getAccountCounts(serviceClient)
+          const existingAccount = await existingPortraitAccount(client, publisherId, references)
+          const portraitCounts = await getAccountCounts(client)
           const accountIndex = accountForSeedanceJob({
             counts: portraitCounts,
             hasPortrait: true,
@@ -934,7 +935,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
           if (accountIndex === null) {
             deferPortraitUpload = true
           } else {
-            const uploaded = await uploadScannedPortraits(serviceClient, publisherId, references, scanned.scans, accountIndex)
+            const uploaded = await uploadScannedPortraits(client, publisherId, references, scanned.scans, accountIndex)
             if (uploaded.rejected) {
               return NextResponse.json({ error: uploaded.rejected }, { status: 400 })
             }
@@ -942,7 +943,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
               // ENG-1688: BytePlus has no asset room for the portrait. That is "BytePlus is full"
               // too, so it takes the same overflow offer; the confirmed press lands here again.
               assetPoolFull = true
-              overflowVendor = await overflowVendorWhenByteplusFull(serviceClient)
+              overflowVendor = await overflowVendorWhenByteplusFull(client)
               if (!overflowVendor) {
                 return NextResponse.json({ error: 'Could not check the video line. Try again.' }, { status: 503 })
               }
@@ -951,11 +952,11 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
               if (release) await release()
             } else {
               pinnedPortraitAccount = accountIndex
-              prepared = await prepareStaffSeedanceReferences(serviceClient, publisherId, references, accountIndex)
+              prepared = await prepareStaffSeedanceReferences(client, publisherId, references, accountIndex)
             }
           }
         } else if (!hasFace) {
-          prepared = await prepareStaffSeedanceReferences(serviceClient, publisherId, references)
+          prepared = await prepareStaffSeedanceReferences(client, publisherId, references)
         }
         if (overflowVendor) {
           // ENG-1334: the overflow floor stays on the cap hold; only BytePlus bills the measured clip.
@@ -1010,8 +1011,8 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   const description = `${modelLabel} video — ${quantity > 1 ? `${quantity}× ` : ''}${duration}s @ ${resolution} — ${totalCost} cents of usage`
   const claimed = await coordinateMediaRequestClaim({
     key: idempotencyKey,
-    lookup: () => lookupMediaIdempotency(serviceClient, 'video', publisherId, idempotencyKey ?? ''),
-    claim: () => claimMediaGenerationRequest(serviceClient, {
+    lookup: () => lookupMediaIdempotency(client, 'video', publisherId, idempotencyKey ?? ''),
+    claim: () => claimMediaGenerationRequest(client, {
       publisherId,
       kind: 'video',
       prompt: prompt.trim(),
@@ -1059,7 +1060,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   // fall through to a free render. Inspect { error } explicitly. A throw from the client
   // itself is different: the charge may have landed, so the catch leaves this claim.
   openClaim.deducting = true
-  const { error: deductErr } = await serviceClient.rpc('deduct_credits', {
+  const { error: deductErr } = await client.rpc('deduct_credits', {
     p_publisher_id: publisherId,
     p_amount: totalCost,
     p_description: description,
@@ -1067,7 +1068,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   })
   openClaim.deducting = false
   if (deductErr) {
-    await releaseMediaRequestClaim(serviceClient, publisherId, mediaRequest.id)
+    await releaseMediaRequestClaim(client, publisherId, mediaRequest.id)
     openClaim.requestId = ''
     if (deductErr.message?.includes(INSUFFICIENT_CREDITS_ERROR)) {
       return NextResponse.json(
@@ -1247,14 +1248,14 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
     // This runs after deduct_credits and before a generation row exists. A config
     // rejection here used to return 500 and keep the charge plus the idempotency key.
     const message = (err instanceof Error ? err.message : 'This video could not start.').slice(0, 200)
-    const { error: refundErrResult } = await serviceClient.rpc('refund_credits', {
+    const { error: refundErrResult } = await client.rpc('refund_credits', {
       p_publisher_id: publisherId,
       p_amount: totalCost,
       p_description: `AI Video refund — did not start — ${totalCost} cents of usage`,
       p_media_request_id: mediaRequest.id,
     })
     if (refundErrResult) console.error('[ai-videos] pre-insert refund failed:', refundErrResult.message)
-    await releaseMediaRequestClaim(serviceClient, publisherId, mediaRequest.id)
+    await releaseMediaRequestClaim(client, publisherId, mediaRequest.id)
     openClaim.requestId = ''
     return NextResponse.json({ error: message }, { status: 400 })
   }
@@ -1293,14 +1294,14 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
     }),
   }))
 
-  const { data: insertedRows, error: insertError } = await serviceClient
+  const { data: insertedRows, error: insertError } = await client
     .from('ai_video_generations')
     .insert(rows)
     .select('id')
 
   if (insertError || !insertedRows) {
     try { // rpc-trycatch-ok: best-effort refund — { error } logged below; try guards a network throw
-      const { error: refundErrResult } = await serviceClient.rpc('refund_credits', {
+      const { error: refundErrResult } = await client.rpc('refund_credits', {
         p_publisher_id: publisherId,
         p_amount: totalCost,
         p_description: `AI Video refund — batch insert failed — ${totalCost} cents of usage`,
@@ -1308,7 +1309,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
       })
       if (refundErrResult) {
         console.error('[ai-videos] batch refund failed:', refundErrResult)
-        await reportRefundFailure(serviceClient, {
+        await reportRefundFailure(client, {
           dedupeKey: crypto.randomUUID(), // batch insert failed — no row ids exist
           message: `AI Video batch refund of ${totalCost} cents after insert failure FAILED`,
           context: { rpc: 'refund_credits', publisherId: publisherId, amount: totalCost, error: refundErrResult.message },
@@ -1316,13 +1317,13 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
       }
     } catch (refundErr) {
       console.error('[ai-videos] batch refund threw:', refundErr)
-      await reportRefundFailure(serviceClient, {
+      await reportRefundFailure(client, {
         dedupeKey: crypto.randomUUID(),
         message: `AI Video batch refund of ${totalCost} cents after insert failure THREW`,
         context: { rpc: 'refund_credits', publisherId: publisherId, amount: totalCost, error: refundErr instanceof Error ? refundErr.message : String(refundErr) },
       })
     }
-    await releaseMediaRequestClaim(serviceClient, publisherId, mediaRequest.id)
+    await releaseMediaRequestClaim(client, publisherId, mediaRequest.id)
     openClaim.requestId = ''
     return NextResponse.json({ error: 'Failed to create job' }, { status: 500 })
   }
@@ -1331,7 +1332,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
 
   // Best-effort: set parent_video_id
   if (validatedParentVideoId) {
-    await serviceClient
+    await client
       .from('ai_video_generations')
       .update({ parent_video_id: validatedParentVideoId } as Record<string, unknown>)
       .in('id', rowIds)
@@ -1340,8 +1341,8 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
 
   if (previewVendorsMustMock()) {
     await Promise.all(rowIds.map(async (rowId) => {
-      const uploaded = await uploadVideoToStorage(previewMp4Buffer(), publisherId, rowId, serviceClient)
-      const { error: completeErr } = await serviceClient
+      const uploaded = await uploadVideoToStorage(previewMp4Buffer(), publisherId, rowId, client)
+      const { error: completeErr } = await client
         .from('ai_video_generations')
         .update({
           status: 'completed',
@@ -1364,7 +1365,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
 
   // Submit to provider
   if (executionProvider === 'higgsfield' && higgsfieldJob) {
-    await submitPowerStudioHiggsfieldJobs(serviceClient, {
+    await submitPowerStudioHiggsfieldJobs(client, {
       rowIds,
       publisherId,
       perVideoCost,
@@ -1381,16 +1382,16 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
     const parsed = normalizeGenjutsuInput(model, submission.providerOptions, prompt.trim())
     if (!parsed.ok) {
       await Promise.all(rowIds.map(async (rowId) => {
-        await serviceClient
+        await client
           .from('ai_video_generations')
           .update({ status: 'failed', error_message: parsed.message })
           .eq('id', rowId)
           .eq('status', 'pending')
-        await refundVideoCredits(serviceClient, rowId, publisherId, perVideoCost, parsed.message)
+        await refundVideoCredits(client, rowId, publisherId, perVideoCost, parsed.message)
       }))
       return NextResponse.json({ ids: rowIds, status: 'failed' }, { status: 202 })
     }
-    await submitGenjutsuJobs(serviceClient, {
+    await submitGenjutsuJobs(client, {
       modelId: model,
       rowIds,
       publisherId,
@@ -1410,7 +1411,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
     }
 
     // BytePlus: multi-account key rotation
-    const accountCounts = await getAccountCounts(serviceClient)
+    const accountCounts = await getAccountCounts(client)
     const assignments = rowIds.map((rowId) => {
       const accountIndex = pinnedPortraitAccount !== null
         ? pickFillFirstAccount(accountCounts, { only: [pinnedPortraitAccount] })
@@ -1452,7 +1453,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
               apiKey,
             )
           }
-          await serviceClient
+          await client
             .from('ai_video_generations')
             .update({ status: 'processing', external_task_id: taskId, account_index: accountIndex, processing_started_at: new Date().toISOString() })
             .eq('id', rowId)
@@ -1461,7 +1462,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
           const errDetail = err instanceof Error ? err.message : 'Unknown error'
           if (isIndeterminateSubmitError(err)) {
             // BytePlus may have the job: keep the charge, never resend, let the settle step decide (ENG-1335).
-            await markSubmitIndeterminate(serviceClient, rowId, { provider: 'byteplus', accountIndex, reason: errDetail })
+            await markSubmitIndeterminate(client, rowId, { provider: 'byteplus', accountIndex, reason: errDetail })
             return
           }
           if (
@@ -1470,9 +1471,9 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
             && (errDetail.includes('PrivacyInformation') || errDetail.includes('InputImageSensitiveContentDetected'))
           ) {
             try {
-              const recovered = await retrySeedanceReferencesAsPortraits(serviceClient, publisherId, providerOpts, accountIndex)
+              const recovered = await retrySeedanceReferencesAsPortraits(client, publisherId, providerOpts, accountIndex)
               if (recovered.ok) {
-                await serviceClient
+                await client
                   .from('ai_video_generations')
                   .update({ status: 'pending', account_index: accountIndex, error_message: null, options: recovered.options })
                   .eq('id', rowId)
@@ -1482,7 +1483,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
               if (recovered.quotaFull) {
                 // ENG-1688: BytePlus has no asset room. The row waits for the queue, which makes the
                 // portrait again once there is room; the charge stays held, nothing is refunded.
-                await serviceClient
+                await client
                   .from('ai_video_generations')
                   .update({
                     status: 'pending',
@@ -1499,7 +1500,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
               console.error('[ai-videos] virtual portrait retry failed:', recoverErr)
             }
           }
-          await reportBrokenVideoAccount(serviceClient, errDetail)
+          await reportBrokenVideoAccount(client, errDetail)
           // Parse BytePlus error codes into user-friendly messages
           let errMsg = `Failed to submit: ${errDetail}`.slice(0, 200)
           if (errDetail.includes('InvalidParameter') && errDetail.includes('pixel count')) {
@@ -1510,11 +1511,11 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
           } else if (errDetail.includes('resource download failed')) {
             errMsg = 'Failed to download reference file. The URL may have expired — please re-upload and try again.'
           }
-          await serviceClient
+          await client
             .from('ai_video_generations')
             .update({ status: 'failed', error_message: errMsg })
             .eq('id', rowId)
-          await refundVideoCredits(serviceClient, rowId, publisherId, perVideoCost, errMsg)
+          await refundVideoCredits(client, rowId, publisherId, perVideoCost, errMsg)
         }
       })
     )
@@ -1552,7 +1553,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
                 webhookUrl: falCallbackUrlForRow(falCallbackUrl, rowId),
               })
             : await submitKlingJob(modelConfig.modelId as KlingModelId, prompt.trim(), klingOptions, negativePromptStr)
-          await serviceClient
+          await client
             .from('ai_video_generations')
             .update({ status: 'processing', external_task_id: taskId, processing_started_at: new Date().toISOString() })
             .eq('id', rowId)
@@ -1561,7 +1562,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
           const message = err instanceof Error ? err.message : 'Unknown error'
           if (err instanceof FalKlingApiError && err.failureClass === 'indeterminate') {
             // fal may have the job: keep the charge, never resend, let the settle step decide (ENG-1335).
-            await markSubmitIndeterminate(serviceClient, rowId, { provider: 'fal', accountIndex: null, reason: message })
+            await markSubmitIndeterminate(client, rowId, { provider: 'fal', accountIndex: null, reason: message })
             return
           }
           const failureClass = err instanceof FalKlingApiError ? err.failureClass : classifyKlingFailure({
@@ -1571,10 +1572,10 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
           })
 
           if (err instanceof FalKlingApiError && err.httpStatus === 402) {
-            await reportProviderQuotaExhausted(serviceClient, 'fal', message)
+            await reportProviderQuotaExhausted(client, 'fal', message)
           }
 
-          await reportBrokenVideoAccount(serviceClient, message)
+          await reportBrokenVideoAccount(client, message)
 
           if (failureClass === 'retryable') {
             // Transient (rate limit / concurrency / 5xx): leave the row pending with the
@@ -1586,11 +1587,11 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
           const errMsg = failureClass === 'moderation'
             ? contentBlockedMessage(model, message)
             : `Failed to submit: ${message}`.slice(0, 200)
-          await serviceClient
+          await client
             .from('ai_video_generations')
             .update({ status: 'failed', error_message: errMsg })
             .eq('id', rowId)
-          await refundVideoCredits(serviceClient, rowId, publisherId, perVideoCost, errMsg)
+          await refundVideoCredits(client, rowId, publisherId, perVideoCost, errMsg)
         }
       })
     )
@@ -1615,7 +1616,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
             negativePrompt: negativePromptStr,
             webhookUrl: falCallbackUrlForRow(falCallbackUrl, rowId),
           })
-          await serviceClient
+          await client
             .from('ai_video_generations')
             .update({ status: 'processing', external_task_id: taskId, processing_started_at: new Date().toISOString() })
             .eq('id', rowId)
@@ -1626,11 +1627,11 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
           if (failureClass === 'indeterminate') {
             // The POST may have reached fal. Keep the charge held and flag the row for
             // reconciliation: never retry (duplicate render) and never refund (free render).
-            await markSubmitIndeterminate(serviceClient, rowId, { provider: 'fal', accountIndex: null, reason: message })
+            await markSubmitIndeterminate(client, rowId, { provider: 'fal', accountIndex: null, reason: message })
             return
           }
           if (err instanceof FalKlingApiError && err.httpStatus === 402) {
-            await reportProviderQuotaExhausted(serviceClient, 'fal', message)
+            await reportProviderQuotaExhausted(client, 'fal', message)
           }
           if (failureClass === 'retryable') {
             console.warn('[ai-videos] MiniMax transient submit failure, leaving row queued:', rowId)
@@ -1639,11 +1640,11 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
           const errMsg = failureClass === 'moderation'
             ? contentBlockedMessage(model, message)
             : `Failed to submit: ${message}`.slice(0, 200)
-          await serviceClient
+          await client
             .from('ai_video_generations')
             .update({ status: 'failed', error_message: errMsg })
             .eq('id', rowId)
-          await refundVideoCredits(serviceClient, rowId, publisherId, perVideoCost, errMsg)
+          await refundVideoCredits(client, rowId, publisherId, perVideoCost, errMsg)
         }
       })
     )
@@ -1668,7 +1669,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
             ratio: (providerOpts as { ratio: string }).ratio,
             publisherId: publisherId,
             rowId,
-            serviceClient,
+            serviceClient: client,
             firstFrameUrl: geminiFirstFrame,
             referenceUrls: geminiReferenceUrls,
             editVideoUrl: geminiEditVideo,
@@ -1685,7 +1686,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
           // whole synchronous lifetime, so a concurrent user-cancel (which flips it to 'cancelled' +
           // full-refunds) makes this claim 0 rows — we must NOT resurrect it (a free, already-refunded
           // video). Record the FULL cap here; the reconcile refund below lowers it only if it applies.
-          const { data: claimed, error: completeErr } = await serviceClient
+          const { data: claimed, error: completeErr } = await client
             .from('ai_video_generations')
             .update({
               status: 'completed',
@@ -1712,18 +1713,18 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
           if (!claimed) {
             // Row was cancelled/deleted mid-generation (already refunded). Don't resurrect it;
             // best-effort delete the now-orphaned reuploaded object.
-            await deleteVideoFromStorage(result.storagePath, result.storageProvider, serviceClient)
+            await deleteVideoFromStorage(result.storagePath, result.storageProvider, client)
               .catch(err => console.error('[ai-videos] Gemini orphan cleanup failed for row', rowId, ':', err))
             return
           }
-          recordVideoGenerationCost(serviceClient, rowId, { outputSeconds: result.outputSeconds })
+          recordVideoGenerationCost(client, rowId, { outputSeconds: result.outputSeconds })
           // Row claimed + completed. NOW reconcile-refund down to the real output length, and lower
           // the recorded credit_cost only when the refund actually applied — a failed refund must
           // leave credit_cost at the cap the wallet still holds (never a silent over-charge).
           if (refund > 0) {
-            const applied = await refundVideoCredits(serviceClient, rowId, publisherId, refund, `reconciled to ${reconciledCost}-cent output`)
+            const applied = await refundVideoCredits(client, rowId, publisherId, refund, `reconciled to ${reconciledCost}-cent output`)
             if (applied) {
-              const { error: costErr } = await serviceClient
+              const { error: costErr } = await client
                 .from('ai_video_generations')
                 .update({ credit_cost: reconciledCost })
                 .eq('id', rowId)
@@ -1735,18 +1736,18 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
           const errMsg = `Failed to generate: ${err instanceof Error ? err.message : 'Unknown error'}`.slice(0, 200)
           if (isIndeterminateSubmitError(err)) {
             // Google may have made and billed it: no refund; ops decide (ENG-1335). Same CAS as below.
-            await markSubmitIndeterminate(serviceClient, rowId, { provider: 'google', accountIndex: null, reason: errMsg, fromStatuses: ['pending'] })
+            await markSubmitIndeterminate(client, rowId, { provider: 'google', accountIndex: null, reason: errMsg, fromStatuses: ['pending'] })
             return
           }
           // Same CAS guard: a mid-flight cancel (row → 'cancelled') must not be clobbered to 'failed'.
-          const { error: failErr } = await serviceClient
+          const { error: failErr } = await client
             .from('ai_video_generations')
             .update({ status: 'failed', error_message: errMsg })
             .eq('id', rowId)
             .eq('status', 'pending')
           if (failErr) console.error('[ai-videos] Gemini failure write failed for row', rowId, ':', failErr)
           // Idempotent per row (refund_credits one-shot), so a no-op if a concurrent cancel already refunded.
-          await refundVideoCredits(serviceClient, rowId, publisherId, perVideoCost, errMsg)
+          await refundVideoCredits(client, rowId, publisherId, perVideoCost, errMsg)
         }
       })
     )
@@ -1757,7 +1758,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
         // Claim the row before sending it, as the drain does: the queue cron reads `pending`
         // rows too, and without this claim both could submit the same row (ENG-1533). The stamp
         // also gives the stale sweeps this attempt's start.
-        const { data: claimed } = await serviceClient
+        const { data: claimed } = await client
           .from('ai_video_generations')
           .update({ status: 'processing', processing_started_at: new Date().toISOString() })
           .eq('id', rowId)
@@ -1776,7 +1777,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
           const taskId = await submitWanJob(model as WanModel, wanInput, wanOpts)
           // The claim above already moved the row to processing. Matching `pending` here
           // would miss, then cancel the task we just created (ENG-1619 + ENG-1533).
-          const stored = await storeWanTaskUnlessCancelled(serviceClient, rowId, taskId, 'processing')
+          const stored = await storeWanTaskUnlessCancelled(client, rowId, taskId, 'processing')
           if (stored === 'missed') return
         } catch (err) {
           console.error('[ai-videos] DashScope submission error for row', rowId, ':', err)
@@ -1789,7 +1790,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
           }
           // The row was claimed to processing before the send. A `pending` filter would
           // match nothing, so a real DashScope refusal would keep the charge (ENG-1533).
-          const { data: failed } = await serviceClient
+          const { data: failed } = await client
             .from('ai_video_generations')
             .update({ status: 'failed', error_message: userMsg })
             .eq('id', rowId)
@@ -1797,7 +1798,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
             .is('external_task_id', null)
             .select('id')
             .maybeSingle()
-          if (failed) await refundVideoCredits(serviceClient, rowId, publisherId, perVideoCost, userMsg)
+          if (failed) await refundVideoCredits(client, rowId, publisherId, perVideoCost, userMsg)
         }
       })
     )
@@ -1814,7 +1815,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
         await releaseUnwrittenMediaClaim(client, {
           publisherId,
           claim: openClaim,
-          refund: () => client.rpc('refund_credits', {
+          refund: async () => client.rpc('refund_credits', {
             p_publisher_id: publisherId,
             p_amount: amount,
             p_description: `AI Video refund — submit stopped before the video was saved — ${amount} cents of usage`,
