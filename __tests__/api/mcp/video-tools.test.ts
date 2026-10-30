@@ -19,7 +19,7 @@ import {
 } from '@/lib/ai/fal-minimax-h3-video'
 import { normalizeVideoSubmission } from '@/lib/ai/normalize-video-submission'
 import { calculateSeedance25ReservationCredits } from '@/lib/ai/seedance-2-5-pricing'
-import { coordinateVideoIdempotency } from '@/lib/ai/video-idempotency'
+import { coordinateMediaRequestClaim } from '@/lib/ai/media-request-claim'
 import { PHOTO_BOTH_FRAMES, PHOTO_BOTH_SOURCES, PHOTO_WAITING, mintChatPhotoToken, saveChatPhotoFromHost } from '@/lib/mcp/chat-photo'
 import { REFERENCE_ONE_PICTURE, REFERENCE_OUT_OF_RANGE } from '@/lib/mcp/reference-images'
 import { estimateVideoCost, startVideo } from '@/lib/mcp/start-media'
@@ -585,22 +585,22 @@ describe('references by library id', () => {
 
 describe('idempotent video start', () => {
   it('replays an existing generation without inserting again', async () => {
-    const insert = vi.fn()
-    const result = await coordinateVideoIdempotency({
+    const claim = vi.fn()
+    const result = await coordinateMediaRequestClaim({
       key: 'retry-key-1',
       lookup: async () => ({ requestId: 'req-1', generations: [{ id: VIDEO_ID, status: 'pending' }] }),
-      insert,
+      claim,
     })
     expect(result).toEqual({ kind: 'replay', ids: [VIDEO_ID], status: 'pending' })
-    expect(insert).not.toHaveBeenCalled()
+    expect(claim).not.toHaveBeenCalled()
   })
 
   it('inserts once when no key is sent and does not look up a previous row', async () => {
     const lookup = vi.fn()
-    const result = await coordinateVideoIdempotency({
+    const result = await coordinateMediaRequestClaim({
       key: null,
       lookup,
-      insert: async () => ({ row: { id: 'req-2' }, error: null }),
+      claim: async () => ({ outcome: 'claimed' as const, requestId: 'req-2' }),
     })
     expect(lookup).not.toHaveBeenCalled()
     expect(result).toEqual({ kind: 'inserted', row: { id: 'req-2' } })
@@ -616,15 +616,15 @@ describe('idempotent video start', () => {
       chain = next.then(() => undefined, () => undefined)
       return next
     }
-    const start = () => coordinateVideoIdempotency({
+    const start = () => coordinateMediaRequestClaim({
       key: 'retry-key-1',
       lookup: () => lock(async () => (
         request ? { requestId: request.id, generations: generations.map((row) => ({ ...row })) } : null
       )),
-      insert: () => lock(async () => {
-        if (request) return { row: null, error: { code: '23505', message: 'duplicate key' } }
+      claim: () => lock(async () => {
+        if (request) return { outcome: 'duplicate' as const }
         request = { id: 'req-1' }
-        return { row: request, error: null }
+        return { outcome: 'claimed' as const, requestId: request.id }
       }),
       sleep: async () => {
         if (request && generations.length === 0) generations = [{ id: VIDEO_ID, status: 'pending' }]
@@ -643,6 +643,31 @@ describe('idempotent video start', () => {
       result.kind === 'replay' ? result.ids : result.kind === 'inserted' ? [VIDEO_ID] : []
     ))
     expect(ids).toEqual([VIDEO_ID, VIDEO_ID])
+  })
+
+  it('is busy when the key is claimed but its generations never appear', async () => {
+    const result = await coordinateMediaRequestClaim({
+      key: 'retry-key-1',
+      lookup: async () => ({ requestId: 'req-1', generations: [] }),
+      claim: async () => ({ outcome: 'duplicate' as const }),
+      sleep: async () => {},
+    })
+    expect(result).toEqual({ kind: 'busy' })
+  })
+
+  it('passes the database cap decision through without a request row', async () => {
+    const active = await coordinateMediaRequestClaim({
+      key: null,
+      lookup: vi.fn(),
+      claim: async () => ({ outcome: 'active_cap' as const, active: 2 }),
+    })
+    const hourly = await coordinateMediaRequestClaim({
+      key: 'retry-key-2',
+      lookup: async () => null,
+      claim: async () => ({ outcome: 'hourly_cap' as const, recent: 50 }),
+    })
+    expect(active).toEqual({ kind: 'active_cap', active: 2 })
+    expect(hourly).toEqual({ kind: 'hourly_cap', recent: 50 })
   })
 })
 

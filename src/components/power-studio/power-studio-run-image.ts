@@ -29,6 +29,7 @@ import {
   resolveCharacterLockSpec,
 } from '@/lib/studio/character-lock'
 import type { Edge } from '@xyflow/react'
+import { newSubmitKey, postGenerationSubmit } from '@/lib/media/submit-generation'
 import { isCharacterLockData, isScaleChartData } from './power-studio-catalog'
 import { SCALE_CHART_PERSON_HANDLE, SCALE_CHART_PRODUCT_HANDLE } from './power-studio-scale-chart'
 import {
@@ -280,23 +281,19 @@ async function postImageGeneration(
   fetchImpl: typeof fetch,
 ): Promise<RunImageGenerationResult> {
   try {
-    const res = await fetchImpl('/api/v1/ai-images', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        prompt: request.prompt,
-        model: request.model,
-        quality: request.quality,
-        gpt_size: request.gpt_size,
-        size: request.size,
-        count: request.count,
-        watermark: false,
-        client_source: 'power-studio',
-        reference_image_urls: request.reference_image_urls.length
-          ? request.reference_image_urls
-          : undefined,
-      }),
-    })
+    const res = await postGenerationSubmit('/api/v1/ai-images', {
+      prompt: request.prompt,
+      model: request.model,
+      quality: request.quality,
+      gpt_size: request.gpt_size,
+      size: request.size,
+      count: request.count,
+      watermark: false,
+      client_source: 'power-studio',
+      reference_image_urls: request.reference_image_urls.length
+        ? request.reference_image_urls
+        : undefined,
+    }, newSubmitKey(), { fetchImpl })
 
     const body = (await res.json().catch(() => ({}))) as {
       error?: string
@@ -319,6 +316,10 @@ async function postImageGeneration(
       image.status === 'completed' && image.image_url ? [{ url: image.image_url, generationId: image.id }] : [],
     )
     if (!images.length) {
+      // A retried submit whose first try is still making the picture (ENG-1781): not a failure.
+      if (first.status === 'processing') {
+        return { ok: false, message: 'This image is still being made. It will appear in your library.' }
+      }
       return { ok: false, message: first.error_message || 'Image generation failed' }
     }
 

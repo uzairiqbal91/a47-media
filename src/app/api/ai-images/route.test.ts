@@ -12,6 +12,8 @@ const mocks = vi.hoisted(() => {
   mediaRequestQuery.insert = vi.fn(() => mediaRequestQuery)
   mediaRequestQuery.select = vi.fn(() => mediaRequestQuery)
   mediaRequestQuery.single = vi.fn(async () => ({ data: { id: 'media-request-1' }, error: null }))
+  mediaRequestQuery.update = vi.fn(() => mediaRequestQuery)
+  mediaRequestQuery.eq = vi.fn(() => mediaRequestQuery)
 
   const generationQuery: Record<string, ReturnType<typeof vi.fn>> = {}
   generationQuery.select = vi.fn(() => generationQuery)
@@ -44,7 +46,12 @@ const mocks = vi.hoisted(() => {
     from: vi.fn((table: string) => table === 'media_generation_requests'
       ? mediaRequestQuery
       : generationQuery),
-    rpc: vi.fn<(...args: unknown[]) => Promise<{ error: { message: string } | null }>>(async () => ({ error: null })),
+    // ENG-1781 — the cap + key claim; every other RPC answers plain success.
+    rpc: vi.fn<(...args: unknown[]) => Promise<{ data?: unknown; error: { message: string } | null }>>(async (name) => (
+      name === 'claim_media_generation_request'
+        ? { data: { outcome: 'claimed', request_id: 'media-request-1' }, error: null }
+        : { error: null }
+    )),
     storage: {
       from: vi.fn(() => ({
         createSignedUrls: vi.fn(async (paths: string[]) => ({
@@ -218,9 +225,11 @@ describe('POST /api/ai-images Auto plan enforcement', () => {
     expect(mocks.generateSingleImage).not.toHaveBeenCalled()
     expect(mocks.callGeminiImageGen).not.toHaveBeenCalled()
     expect(mocks.routeAutoImagePlan).not.toHaveBeenCalled()
-    expect(mocks.mediaRequestQuery.insert).toHaveBeenCalledWith(expect.objectContaining({
-      prompt: 'A detailed landscape poster',
-      settings: {
+    expect(mocks.serviceClient.rpc).toHaveBeenCalledWith('claim_media_generation_request', expect.objectContaining({
+      p_kind: 'image',
+      p_prompt: 'A detailed landscape poster',
+      p_slots: 1,
+      p_settings: {
         model: 'gpt-image-2.5-flare',
         size: '16:9',
         quality: 'high',

@@ -2,6 +2,7 @@ import { AUDIO_SCENE_MAX_PROMPT_CHARS } from '@/lib/ai/audio-scene-model'
 import type { AutoImagePlan } from '@/lib/ai/ai-image-auto-plan'
 import { MAX_PROMPT_LENGTH } from '@/lib/ai/ai-image-models'
 import { AI_VIDEO_MODELS, getDefaultOptions } from '@/lib/ai/ai-video-models'
+import { newSubmitKey, postGenerationSubmit } from '@/lib/media/submit-generation'
 
 export const HOME_LIBRARY_HREF = '/dashboard/library'
 export const HOME_VIDEO_MODEL = 'seedance-2-5' as const
@@ -55,20 +56,16 @@ export async function generateHomeImage(rawPrompt: string): Promise<HomeGenerate
   const configured = await configure.json().catch(() => null) as { plan?: AutoImagePlan } | null
   if (!configured?.plan) throw new HomeGenerateError('Could not configure this image.')
 
-  const generate = await fetch('/api/v1/ai-images', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      prompt,
-      size: configured.plan.size,
-      count: 1,
-      watermark: false,
-      model: configured.plan.model,
-      quality: configured.plan.quality,
-      gpt_size: configured.plan.aspectRatio,
-      autoPlan: configured.plan,
-    }),
-  })
+  const generate = await postGenerationSubmit('/api/v1/ai-images', {
+    prompt,
+    size: configured.plan.size,
+    count: 1,
+    watermark: false,
+    model: configured.plan.model,
+    quality: configured.plan.quality,
+    gpt_size: configured.plan.aspectRatio,
+    autoPlan: configured.plan,
+  }, newSubmitKey())
   if (!generate.ok) throw new HomeGenerateError(await readError(generate, 'Could not generate this image.'))
   const generated = await generate.json().catch(() => null) as { images?: Array<{ id?: unknown }> } | null
   const id = generated?.images?.find(image => typeof image.id === 'string')?.id
@@ -86,11 +83,7 @@ export async function generateHomeImage(rawPrompt: string): Promise<HomeGenerate
 export async function generateHomeVideo(rawPrompt: string): Promise<HomeGenerateSuccess> {
   const prompt = trimmedPrompt(rawPrompt, AI_VIDEO_MODELS[HOME_VIDEO_MODEL].maxPromptChars)
   const options = getDefaultOptions(HOME_VIDEO_MODEL)
-  const generate = await fetch('/api/v1/ai-videos', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ prompt, model: HOME_VIDEO_MODEL, options }),
-  })
+  const generate = await postGenerationSubmit('/api/v1/ai-videos', { prompt, model: HOME_VIDEO_MODEL, options }, newSubmitKey())
   if (!generate.ok) throw new HomeGenerateError(await readError(generate, 'Could not generate this video.'))
   const generated = await generate.json().catch(() => null) as { ids?: unknown; id?: unknown } | null
   const id = Array.isArray(generated?.ids) && typeof generated.ids[0] === 'string'

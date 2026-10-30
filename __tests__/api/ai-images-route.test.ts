@@ -90,6 +90,10 @@ function serviceFor(state: MockState) {
   return {
     rpc(fn: string, args: Record<string, unknown>) {
       state.rpcCalls.push({ fn, args })
+      if (fn === 'claim_media_generation_request') {
+        state.mediaRequests.push({ ...args, id: 'media-request-1' })
+        return Promise.resolve({ data: { outcome: 'claimed', request_id: 'media-request-1' }, error: null })
+      }
       return Promise.resolve({ error: null })
     },
     from(table: string) {

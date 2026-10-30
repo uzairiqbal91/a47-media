@@ -14,6 +14,7 @@ import { VideoPreviewDialog, type VideoPreviewItem } from '@/components/shared/V
 import { StudioShell } from '@/components/shell/studio-shell'
 import { normalizeVideo } from '@/lib/media-library/normalize'
 import { submitAccepted, submitRefused, type SubmitResult } from '@/lib/dashboard/submit-result'
+import { newSubmitKey, postGenerationSubmit } from '@/lib/media/submit-generation'
 import { consumeCreationPrefill, importCreationReference, importInspirationReference, requestAnimateMotionPrompt, sanitizeVideoCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import type { OnboardingDraft } from '@/lib/onboarding/creator-onboarding'
 import { DEFAULT_VIDEO_MODEL_ID, type AiVideoGeneration } from '@/lib/ai/ai-video-models'
@@ -371,11 +372,8 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
       let payload: unknown = envelope.mode === 'manual' && meta?.parentVideoId
         ? { ...envelope.body, parentVideoId: meta.parentVideoId }
         : envelope.body
-      const postVideo = () => fetch('/api/v1/ai-videos', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      })
+      const submitKey = newSubmitKey()
+      const postVideo = () => postGenerationSubmit('/api/v1/ai-videos', payload as Record<string, unknown>, submitKey)
       let res = await postVideo()
       let refusedQuote: { error?: string } | null = null
       if (res.status === 409) {

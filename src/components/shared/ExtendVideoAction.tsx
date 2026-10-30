@@ -5,6 +5,7 @@ import { FastForward } from "lucide-react";
 import { PreviewActionButton } from "@/components/shared/PreviewControls";
 import { UsageCostHint } from "@/components/usage/UsageCostHint";
 import { overflowConfirmCopy } from "@/lib/ai/seedance-face-route";
+import { newSubmitKey, postGenerationSubmit } from "@/lib/media/submit-generation";
 import { EXTEND_LENGTHS, type ExtendLength } from "@/lib/power-studio/extend-graph";
 import {
   EXTEND_DIRECTIONS,
@@ -77,11 +78,8 @@ export function ExtendVideoAction({ item, onStarted, tone = "live" }: Props) {
         clipUrl: source.url,
         clipSeconds: source.durationSec,
       });
-      const post = () => fetch("/api/v1/ai-videos", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
+      const submitKey = newSubmitKey();
+      const post = () => postGenerationSubmit("/api/v1/ai-videos", body, submitKey);
       let res = await post();
       if (res.status === 409) {
         const quote = await readJson(res.clone());

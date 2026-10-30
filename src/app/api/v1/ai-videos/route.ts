@@ -29,10 +29,17 @@ import { mergeAiVideoMetadata, type AiVideoMetadataRow } from '@/lib/ai/ai-video
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 import { normalizeVideoSubmission } from '@/lib/ai/normalize-video-submission'
 import {
-  coordinateVideoIdempotency,
-  lookupVideoIdempotency,
-  releaseVideoIdempotencyClaim,
-} from '@/lib/ai/video-idempotency'
+  ALREADY_STARTING_CODE,
+  INVALID_IDEMPOTENCY_KEY_MESSAGE,
+  claimMediaGenerationRequest,
+  coordinateMediaRequestClaim,
+  lookupMediaIdempotency,
+  parseIdempotencyKey,
+  releaseMediaRequestClaim,
+  releaseUnwrittenMediaClaim,
+  replayFromLookup,
+  type OpenMediaClaim,
+} from '@/lib/ai/media-request-claim'
 import { autoVideoInputsSchema, autoVideoPlanSchema } from '@/lib/ai/ai-video-auto-contracts'
 import { getAutoVideoModelAvailability, submissionDraftFromAutoPlan } from '@/lib/ai/ai-video-auto-plan'
 import { verifyAutoVideoUploads, verifyHappyHorseR2VImages } from '@/lib/ai/ai-video-auto-media'
@@ -83,6 +90,24 @@ function autoPlanStale() {
     code: 'AUTO_PLAN_STALE',
     error: 'Video configuration changed. Configure it again.',
   }, { status: 409 })
+}
+
+function videoActiveCapResponse(activeCount: number, quantity: number, maxConcurrent: number) {
+  return NextResponse.json(
+    {
+      error: activeCount >= maxConcurrent
+        ? `You already have ${activeCount} video${activeCount !== 1 ? 's' : ''} generating. Please wait for one to finish.`
+        : `You have ${activeCount} active and requested ${quantity}. Maximum ${maxConcurrent} concurrent videos allowed.`,
+    },
+    { status: 429 }
+  )
+}
+
+function videoHourlyCapResponse(maxHourly: number) {
+  return NextResponse.json(
+    { error: `You've hit the hourly limit (${maxHourly} videos). Please wait before generating more.` },
+    { status: 429 }
+  )
 }
 
 function parseIntEnv(name: string, fallback: number): number {
@@ -261,6 +286,9 @@ export async function POST(req: NextRequest) {
 /** Shared by the cookie route and Bearer `/api/v1`. `publisherId` is the human who is charged. */
 export async function runPublisherVideoPost(req: NextRequest, publisherId: string) {
   let releaseFaceClaim: (() => Promise<void>) | null = null
+  const openClaim: OpenMediaClaim = { requestId: '', charged: false, rowsWritten: false, deducting: false }
+  let claimAmount = 0
+  let serviceClient: Awaited<ReturnType<typeof createServiceClient>> | null = null
   try { // rpc-trycatch-ok: handler-wide error boundary; the deduct_credits inside checks { error }
 
   let body: unknown
@@ -643,7 +671,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
     }
   }
 
-  const serviceClient = await createServiceClient()
+  serviceClient = await createServiceClient()
   if (model === 'happyhorse-1.1-r2v') {
     try {
       const verified = await verifyHappyHorseR2VImages(serviceClient, publisherId, safeOptions.media)
@@ -666,6 +694,18 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   {
     const capabilityDenial = await forbidIfLimited(serviceClient, publisherId)
     if (capabilityDenial) return capabilityDenial
+  }
+
+  // A retry of a submit that already started replays it here, before the caps below would count
+  // its own videos against it. The claim further down covers a retry that races the first call.
+  const parsedKey = parseIdempotencyKey(raw.idempotencyKey)
+  if (parsedKey === 'invalid') {
+    return NextResponse.json({ error: INVALID_IDEMPOTENCY_KEY_MESSAGE }, { status: 400 })
+  }
+  const idempotencyKey = parsedKey
+  if (idempotencyKey) {
+    const replay = replayFromLookup(await lookupMediaIdempotency(serviceClient, 'video', publisherId, idempotencyKey))
+    if (replay) return NextResponse.json({ ids: replay.ids, status: replay.status }, { status: 202 })
   }
 
   // Clean up stale jobs
@@ -715,23 +755,10 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
     )
   }
 
-  if (activeCount + quantity > maxConcurrent) {
-    return NextResponse.json(
-      {
-        error: activeCount >= maxConcurrent
-          ? `You already have ${activeCount} video${activeCount !== 1 ? 's' : ''} generating. Please wait for one to finish.`
-          : `You have ${activeCount} active and requested ${quantity}. Maximum ${maxConcurrent} concurrent videos allowed.`,
-      },
-      { status: 429 }
-    )
-  }
-
-  if (recentCount + quantity > maxHourly) {
-    return NextResponse.json(
-      { error: `You've hit the hourly limit (${maxHourly} videos). Please wait before generating more.` },
-      { status: 429 }
-    )
-  }
+  // A cheap early refusal. The binding check is claim_media_generation_request below, which
+  // counts and claims atomically so parallel submits cannot both pass.
+  if (activeCount + quantity > maxConcurrent) return videoActiveCapResponse(activeCount, quantity, maxConcurrent)
+  if (recentCount + quantity > maxHourly) return videoHourlyCapResponse(maxHourly)
 
   // Provider concurrent limit — queueing providers only (BytePlus and Kling; DashScope
   // still submits direct, Google is synchronous). Kling's over-limit behaviour is the reason
@@ -981,67 +1008,67 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   // returns the existing generation and never reaches deduct_credits.
   const modelLabel = AI_VIDEO_MODELS[model].label
   const description = `${modelLabel} video — ${quantity > 1 ? `${quantity}× ` : ''}${duration}s @ ${resolution} — ${totalCost} cents of usage`
-  const idempotencyKey = typeof raw.idempotencyKey === 'string' && /^[A-Za-z0-9_.:-]{8,200}$/.test(raw.idempotencyKey.trim())
-    ? raw.idempotencyKey.trim()
-    : null
-  if (typeof raw.idempotencyKey === 'string' && raw.idempotencyKey.trim() && !idempotencyKey) {
-    return NextResponse.json({ error: 'Idempotency key must be 8 to 200 letters, numbers, or . _ : -' }, { status: 400 })
-  }
-  const claimed = await coordinateVideoIdempotency({
+  const claimed = await coordinateMediaRequestClaim({
     key: idempotencyKey,
-    lookup: () => lookupVideoIdempotency(serviceClient, publisherId, idempotencyKey ?? ''),
-    insert: async () => {
-      const { data, error } = await serviceClient
-        .from('media_generation_requests')
-        .insert({
-          publisher_id: publisherId,
-          kind: 'video',
-          prompt: prompt.trim(),
-          negative_prompt: negativePromptStr?.trim() || null,
-          ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}),
-          settings: {
-            model,
-            modelLabel,
-            provider,
-            duration,
-            resolution,
-            quantity,
-            ...(autoEnvelope && {
-              routingMode: 'auto',
-              routerPolicyVersion: autoEnvelope.autoPlan.policyVersion,
-              routerSource: autoEnvelope.autoPlan.source,
-              routerOperation: autoEnvelope.autoPlan.operation,
-              routerReasonCode: autoEnvelope.autoPlan.reasonCode,
-            }),
-          },
-        })
-        .select('id')
-        .single()
-      if (error || !data) console.error('[ai-videos] Request record creation failed:', error)
-      return { row: data, error }
-    },
+    lookup: () => lookupMediaIdempotency(serviceClient, 'video', publisherId, idempotencyKey ?? ''),
+    claim: () => claimMediaGenerationRequest(serviceClient, {
+      publisherId,
+      kind: 'video',
+      prompt: prompt.trim(),
+      negativePrompt: negativePromptStr?.trim() || null,
+      idempotencyKey,
+      slots: quantity,
+      maxActive: maxConcurrent,
+      maxHourly,
+      settings: {
+        model,
+        modelLabel,
+        provider,
+        duration,
+        resolution,
+        quantity,
+        ...(autoEnvelope && {
+          routingMode: 'auto',
+          routerPolicyVersion: autoEnvelope.autoPlan.policyVersion,
+          routerSource: autoEnvelope.autoPlan.source,
+          routerOperation: autoEnvelope.autoPlan.operation,
+          routerReasonCode: autoEnvelope.autoPlan.reasonCode,
+        }),
+      },
+    }),
   })
   if (claimed.kind === 'replay') {
     return NextResponse.json({ ids: claimed.ids, status: claimed.status }, { status: 202 })
   }
   if (claimed.kind === 'busy') {
-    return NextResponse.json({ error: 'A video with this key is already starting. Try again.' }, { status: 409 })
+    return NextResponse.json(
+      { error: 'This video is already starting.', code: ALREADY_STARTING_CODE },
+      { status: 409 },
+    )
   }
+  if (claimed.kind === 'active_cap') return videoActiveCapResponse(claimed.active, quantity, maxConcurrent)
+  if (claimed.kind === 'hourly_cap') return videoHourlyCapResponse(maxHourly)
   if (claimed.kind !== 'inserted') {
     return NextResponse.json({ error: 'Failed to prepare video generation' }, { status: 500 })
   }
   const mediaRequest = claimed.row
+  openClaim.requestId = mediaRequest.id
+  claimAmount = totalCost
   // supabase-js .rpc() resolves with { error } on a Postgres RAISE EXCEPTION — it does NOT
   // throw — so a try/catch here would be dead code and let an insufficient-credits deduct
-  // fall through to a free render. Inspect { error } explicitly.
+  // fall through to a free render. Inspect { error } explicitly. A throw from the client
+  // itself is different: the charge may have landed, so the catch leaves this claim.
+  openClaim.deducting = true
   const { error: deductErr } = await serviceClient.rpc('deduct_credits', {
     p_publisher_id: publisherId,
     p_amount: totalCost,
     p_description: description,
     p_media_request_id: mediaRequest.id,
   })
+  openClaim.deducting = false
   if (deductErr) {
-    if (idempotencyKey) await releaseVideoIdempotencyClaim(serviceClient, publisherId, mediaRequest.id)
+    await releaseMediaRequestClaim(serviceClient, publisherId, mediaRequest.id)
+    openClaim.requestId = ''
     if (deductErr.message?.includes(INSUFFICIENT_CREDITS_ERROR)) {
       return NextResponse.json(
         { error: 'Insufficient credits', required: totalCost },
@@ -1051,6 +1078,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
     console.error('[ai-videos] credit deduction failed:', deductErr.message)
     return NextResponse.json({ error: 'Credit deduction failed' }, { status: 500 })
   }
+  openClaim.charged = true
 
   // Build provider-specific options for DB storage
   let providerOpts: Record<string, unknown>
@@ -1226,7 +1254,8 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
       p_media_request_id: mediaRequest.id,
     })
     if (refundErrResult) console.error('[ai-videos] pre-insert refund failed:', refundErrResult.message)
-    if (idempotencyKey) await releaseVideoIdempotencyClaim(serviceClient, publisherId, mediaRequest.id)
+    await releaseMediaRequestClaim(serviceClient, publisherId, mediaRequest.id)
+    openClaim.requestId = ''
     return NextResponse.json({ error: message }, { status: 400 })
   }
   // ENG-1334: the hold taken, kept because settlement rewrites credit_cost to the final charge.
@@ -1293,9 +1322,11 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
         context: { rpc: 'refund_credits', publisherId: publisherId, amount: totalCost, error: refundErr instanceof Error ? refundErr.message : String(refundErr) },
       })
     }
-    if (idempotencyKey) await releaseVideoIdempotencyClaim(serviceClient, publisherId, mediaRequest.id)
+    await releaseMediaRequestClaim(serviceClient, publisherId, mediaRequest.id)
+    openClaim.requestId = ''
     return NextResponse.json({ error: 'Failed to create job' }, { status: 500 })
   }
+  openClaim.rowsWritten = true
   const rowIds = insertedRows.map(r => r.id)
 
   // Best-effort: set parent_video_id
@@ -1775,6 +1806,35 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   return NextResponse.json({ ids: rowIds, status: 'processing' }, { status: 202 })
   } catch (err: unknown) {
     console.error('[ai-videos] Unhandled POST error:', err instanceof Error ? err.stack : err)
+    const client = serviceClient
+    if (client && openClaim.requestId) {
+      const amount = claimAmount
+      const requestId = openClaim.requestId
+      try {
+        await releaseUnwrittenMediaClaim(client, {
+          publisherId,
+          claim: openClaim,
+          refund: () => client.rpc('refund_credits', {
+            p_publisher_id: publisherId,
+            p_amount: amount,
+            p_description: `AI Video refund — submit stopped before the video was saved — ${amount} cents of usage`,
+            p_media_request_id: requestId,
+          }),
+          onRefundProblem: (problem) => reportRefundFailure(client, {
+            dedupeKey: requestId,
+            message: `AI Video refund of ${amount} cents after a thrown submit FAILED`,
+            context: {
+              rpc: 'refund_credits',
+              publisherId,
+              amount,
+              error: problem instanceof Error ? problem.message : String(problem),
+            },
+          }),
+        })
+      } catch (releaseErr) {
+        console.error('[ai-videos] claim release failed:', releaseErr)
+      }
+    }
     return NextResponse.json({ error: err instanceof Error ? err.message : 'Internal server error' }, { status: 500 })
   } finally {
     if (releaseFaceClaim) {

@@ -35,6 +35,7 @@ import {
 } from './power-studio-graph'
 import { resolvePromptForNode, type PowerStudioImageNode } from './power-studio-run-image'
 import { overflowConfirmCopy } from '@/lib/ai/seedance-face-route'
+import { newSubmitKey, postGenerationSubmit } from '@/lib/media/submit-generation'
 
 export type PowerStudioVideoNode = PowerStudioImageNode
 
@@ -1140,11 +1141,8 @@ export async function runVideoGeneration(
       client_source: 'power-studio',
       ...(request.draftPreview ? { draftPreview: true } : {}),
     }
-    let res = await fetchImpl('/api/v1/ai-videos', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(requestBody),
-    })
+    const submitKey = newSubmitKey()
+    let res = await postGenerationSubmit('/api/v1/ai-videos', requestBody, submitKey, { fetchImpl })
     if (res.status === 409 && typeof window !== 'undefined') {
       const quote = await res.clone().json().catch(() => null) as {
         needsOverflowConfirm?: boolean
@@ -1158,11 +1156,7 @@ export async function runVideoGeneration(
         && window.confirm(overflowConfirmCopy(quote.credits, quote.vendor))
       ) {
         requestBody = { ...requestBody, confirmOverflowCredits: quote.credits }
-        res = await fetchImpl('/api/v1/ai-videos', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(requestBody),
-        })
+        res = await postGenerationSubmit('/api/v1/ai-videos', requestBody, submitKey, { fetchImpl })
       }
     }
 

@@ -98,6 +98,7 @@ export type ImageStart = {
   photo?: McpOpenAiFile
   photoToken?: string
   referenceChoice?: number
+  idempotencyKey?: string
 }
 
 const CHAT_PHOTO_PLAN_ID = '00000000-0000-4000-8000-000000000000'
@@ -467,6 +468,7 @@ export async function startImage(
     if (!resolved.ok) return startText(resolved.message, true)
     request.body.reference_image_urls = resolved.urls
   }
+  if (input.idempotencyKey) request.body.idempotencyKey = input.idempotencyKey
   const started = await runPublisherImagePost(requestFor(request.body), publisherId)
   const { status, body } = await readResponse(started)
   if (status >= 400) return startText(errorText(body) ?? 'The image did not start.', true)

@@ -30,6 +30,7 @@ import type { CreationResultSort, CreationResultView } from '@/components/creati
 import { NewDirectionImageStage } from './NewDirectionImageStage'
 import { StudioShell } from '@/components/shell/studio-shell'
 import { submitAccepted, submitRefused, type SubmitResult } from '@/lib/dashboard/submit-result'
+import { isAlreadyStarting, newSubmitKey, postGenerationSubmit } from '@/lib/media/submit-generation'
 import { animateImageToVideoPrefill, consumeCreationPrefill, importCreationReference, importInspirationReference, saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import type { OnboardingDraft } from '@/lib/onboarding/creator-onboarding'
 import { categorizeImageError } from '@/lib/ai/image-error-categories'
@@ -48,7 +49,7 @@ interface Props {
 
 interface ImageGenerationResult {
   id: string
-  status: 'completed' | 'failed'
+  status: 'completed' | 'failed' | 'processing'
   image_url?: string
   error_message?: string
 }
@@ -340,22 +341,19 @@ export function AiImageStudio({ initialImages = [], galleryPromise, initialDraft
     setImages(prev => [...placeholders, ...prev])
 
     try {
-      const res = await fetch('/api/v1/ai-images', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          prompt: opts.prompt,
-          size: submittedAutoPlan?.size ?? opts.size,
-          count: opts.count,
-          negative_prompt: opts.negative_prompt || undefined,
-          watermark: opts.watermark,
-          reference_image_urls: opts.reference_image_urls?.length ? opts.reference_image_urls : undefined,
-          ...modelOpts,
-          ...(submittedAutoPlan ? { autoPlan: submittedAutoPlan } : {}),
-        }),
-      })
+      const res = await postGenerationSubmit('/api/v1/ai-images', {
+        prompt: opts.prompt,
+        size: submittedAutoPlan?.size ?? opts.size,
+        count: opts.count,
+        negative_prompt: opts.negative_prompt || undefined,
+        watermark: opts.watermark,
+        reference_image_urls: opts.reference_image_urls?.length ? opts.reference_image_urls : undefined,
+        ...modelOpts,
+        ...(submittedAutoPlan ? { autoPlan: submittedAutoPlan } : {}),
+      }, newSubmitKey())
 
-      if (res.status === 409) {
+      // A 409 "already starting" outlived the retries: shown below as it is, not as a stale plan.
+      if (res.status === 409 && !(await isAlreadyStarting(res))) {
         const data = await res.json().catch(() => ({ error: 'Image configuration is stale. Configure again.' }))
         removePlaceholders()
         setAutoPlan(null)
@@ -377,7 +375,8 @@ export function AiImageStudio({ initialImages = [], galleryPromise, initialDraft
       const generationData = await res.json() as { images?: ImageGenerationResult[] }
       const generationResults = generationData.images ?? []
       const generationFailure = failedGenerationResult(generationResults)
-      if (generationResults.length === placeholders.length) {
+      // A replayed submit can answer while its first try is still making the pictures.
+      if (generationResults.length === placeholders.length && !generationResults.some(result => result.status === 'processing')) {
         const generationIds = new Set(generationResults.map(result => result.id))
         const completed = generationResults.flatMap((result, index) => {
           if (result.status !== 'completed') return []
