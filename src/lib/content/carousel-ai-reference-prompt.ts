@@ -303,9 +303,16 @@ function colorEnforcement(source: BrandColorSource | undefined): {
   return { confidence: null, enforcement: 'visual_only' }
 }
 
-function fontEnforcement(provenance: CarouselFontProvenance | undefined): CarouselAiGuidanceEnforcement {
+function fontEnforcement(
+  provenance: CarouselFontProvenance | undefined,
+  referenceLed = false,
+): CarouselAiGuidanceEnforcement {
   if (!provenance) return 'visual_only'
   if (provenance.selectionSource === 'manual') return 'hard'
+  // ENG-1796 — a font picked in the finder is saved as `detector` with the finder's own score, but
+  // the brand chose it, so it is the brand's own font. An operator's attached reference still
+  // outranks it, as it did before.
+  if (provenance.chosen && !referenceLed) return 'hard'
   if (provenance.source === 'workspace_upload' && provenance.exact) return 'hard'
   if (provenance.selectionSource === 'fallback' || provenance.selectionSource === 'bundled_fallback') {
     return 'visual_only'
@@ -317,6 +324,7 @@ function fontGuidance(params: {
   family: string
   weight?: number
   provenance?: CarouselFontProvenance
+  referenceLed?: boolean
 }): CarouselAiGuidanceValue<CarouselAiFontGuidance> {
   return {
     value: {
@@ -331,7 +339,7 @@ function fontGuidance(params: {
       ? `${params.provenance.source}:${params.provenance.selectionSource}`
       : 'theme_fallback',
     confidence: boundedConfidence(params.provenance?.confidence),
-    enforcement: fontEnforcement(params.provenance),
+    enforcement: fontEnforcement(params.provenance, params.referenceLed),
   }
 }
 
@@ -603,11 +611,13 @@ export function buildCarouselAiGuidanceContract(params: {
             family: input.theme.headingFontResolvedName ?? input.theme.headingFont,
             weight: input.theme.headingFontWeight,
             provenance: input.theme.fontProvenance?.heading,
+            referenceLed: input.referenceLed,
           }),
       body: fontGuidance({
         family: input.theme.bodyFont,
         weight: input.theme.bodyFontWeight,
         provenance: input.theme.fontProvenance?.body,
+        referenceLed: input.referenceLed,
       }),
       ...(input.theme.accentFont
         ? {
@@ -615,6 +625,7 @@ export function buildCarouselAiGuidanceContract(params: {
               family: input.theme.accentFont,
               weight: input.theme.accentFontWeight,
               provenance: input.theme.fontProvenance?.accent,
+              referenceLed: input.referenceLed,
             }),
           }
         : {}),
@@ -737,9 +748,9 @@ export const NO_CONTENT_PICTURE_RULE = noContentPictureRule()
  *
  * Painted slides drifted in font, size, case and colour (Aurum, 25–27 Sep: "headings are different
  * fonts", "shade of brown keeps changing") because each slide is painted alone from a different set
- * slide. Only what the BRAND SET BY HAND is imposed exactly: a manually chosen or exactly uploaded
- * font, a manually set colour (the same `fontEnforcement` / `colorEnforcement` the structured
- * guidance uses — `hard`). A guessed font or a house-default colour is never named: the painter is
+ * slide. Only what the BRAND SET BY HAND is imposed exactly: a font it saved (chosen by hand, from
+ * its brand book or in the font finder) or uploaded exactly, a manually set colour (the same
+ * `fontEnforcement` / `colorEnforcement` the structured guidance uses — `hard`). A guessed font or a house-default colour is never named: the painter is
  * told to use the style set's own type and palette. The palette is read from the whole set, not one
  * slide, and where the set changes its background from slide to slide the deck may too. With an
  * operator's attached reference in play nothing of the theme is named at all.

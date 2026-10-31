@@ -546,8 +546,9 @@ describe('/api/social/post — the gate is not readable from the request body (s
 
     expect(src).toMatch(/matchesAuthPattern\(platform,/)
     // …and gated on a real provider error, so media-prep noise cannot disconnect anything.
+    // `providerError` is the Post for Me error, or the Postiz error when that vendor answered.
     expect(src).toMatch(/extractPfmError\(error\)/)
-    expect(src).toMatch(/pfmError !== null && matchesAuthPattern/)
+    expect(src).toMatch(/providerError !== null && matchesAuthPattern/)
   })
 
   it('runs the free gates before the paid judge, and refuses before the compliance chokepoint', () => {

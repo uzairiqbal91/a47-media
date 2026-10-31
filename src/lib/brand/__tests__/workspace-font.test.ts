@@ -26,6 +26,7 @@ describe('chooseWorkspaceFontRow', () => {
 })
 
 type FontFixtureRow = {
+  id?: string
   family_name: string
   family_key: string
   storage_path: string
@@ -36,7 +37,7 @@ type FontFixtureRow = {
   validation_metadata?: { role?: string }
 }
 
-function fontClient(catalogRows: FontFixtureRow[]) {
+function fontClient(catalogRows: FontFixtureRow[], selection: Record<string, unknown> | null = null) {
   const from = vi.fn((table: string) => {
     const filters = new Map<string, unknown>()
     const inFilters = new Map<string, unknown[]>()
@@ -51,7 +52,10 @@ function fontClient(catalogRows: FontFixtureRow[]) {
     query.eq = vi.fn((key: string, value: unknown) => { filters.set(key, value); return query })
     query.in = vi.fn((key: string, values: unknown[]) => { inFilters.set(key, values); return query })
     query.order = vi.fn(async () => ({ data: filtered(), error: null }))
-    query.maybeSingle = vi.fn(async () => ({ data: null, error: null }))
+    query.maybeSingle = vi.fn(async () => ({
+      data: table === 'brand_kit_font_selections' ? selection : table === 'system_font_catalog' ? filtered()[0] ?? null : null,
+      error: null,
+    }))
     query.then = (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) =>
       Promise.resolve({ data: filtered(), error: null }).then(resolve, reject)
     return query
@@ -87,6 +91,18 @@ describe('loadWorkspaceFont automatic system catalogue resolution', () => {
     })
     expect(font?.fallbackReason).toBeUndefined()
     expect(font?.dataUrl).toMatch(/^data:font\/ttf;base64,/)
+  })
+
+  it('ENG-1796: a font picked in the finder is the brand\'s chosen font; a detected guess is not', async () => {
+    const fraunces = { id: 'cat-fraunces', family_name: 'Fraunces', family_key: 'fraunces', storage_path: '_catalog/fraunces-800.ttf', mime_type: 'font/ttf', font_weight: 800, status: 'active' }
+    const picked = await loadWorkspaceFont(
+      fontClient([...catalog, fraunces], { system_font_id: 'cat-fraunces', uploaded_font_id: null, selection_source: 'detector', match_confidence: 0.33 }) as never,
+      'workspace-1', 'heading', 'Saira SemiCondensed', 800,
+    )
+    expect(picked).toMatchObject({ family: 'Fraunces', selectionSource: 'detector', confidence: 0.33, chosen: true })
+
+    const guessed = await loadWorkspaceFont(fontClient(catalog) as never, 'workspace-1', 'heading', 'Saira SemiCondensed', 800)
+    expect(guessed?.chosen).toBeUndefined()
   })
 
   it('uses the category family when detection only produced a generic stack', async () => {

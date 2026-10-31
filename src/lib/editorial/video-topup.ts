@@ -34,6 +34,7 @@ import {
   type VideoCandidateRow,
   type VideoHuntRow,
 } from '@/lib/clip-reel/candidate-store'
+import { countsAsOwnFit } from '@/lib/clip-reel/clean-copy'
 import { dispatchCandidateVets } from '@/lib/clip-reel/reel-dispatch'
 import { UNKNOWN_CALL_ESTIMATE_USD, VIDEO_DAILY_CAP_USD, videoSpendForDay } from '@/lib/clip-reel/video-budget'
 import { searchTopicVideos, type FoundVideo, type SearchPlatform } from '@/lib/ingest/video-search'
@@ -154,7 +155,8 @@ export async function topUpHunt(
   brief = { ...brief, searchQueries: queries }
 
   // The cap, before the searches, then again for the contenders they would add.
-  const fits = seen.filter((c) => c.status === 'fit' || c.status === 'chosen').length
+  // ENG-1794 — a repost kept as the fallback is not one of the morning's own: room is searched for.
+  const fits = seen.filter(countsAsOwnFit).length
   const spent = (await videoSpendForDay(service, hunt.client_workspace_id, hunt.plan_date, now)).totalUsd
   const searchCost = queries.length * step.platforms.reduce((sum, p) => sum + SEARCH_ESTIMATE_USD[p], 0)
   if (spent + searchCost + CONTENDER_ESTIMATE_USD > VIDEO_DAILY_CAP_USD) return done(0, 'the daily video budget is used up')

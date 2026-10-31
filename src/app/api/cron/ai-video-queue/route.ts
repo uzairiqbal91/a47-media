@@ -15,7 +15,8 @@ import { drainPendingJobs, recoverStuckGoogleJobs } from '@/lib/ai/drain-pending
 import { submitGoogleFallbackJobs } from '@/lib/ai/submit-google-fallback'
 import { pollHiggsfieldCustomerVideos } from '@/lib/ai/higgsfield-customer-settle'
 import { advanceHiggsfieldPublisherJobs, hasHiggsfieldPublisherWork } from '@/lib/ai/power-studio-seedance-higgsfield'
-import { hasGoogleNonterminalJobs, hasHiggsfieldCopyInFlight, hasPendingUnsubmittedJobs, hasProviderProcessingPolls, hasSubmitIndeterminateWork } from '@/lib/ai/video-generation-idle'
+import { hasGoogleNonterminalJobs, hasHiggsfieldCopyInFlight, hasPendingUnsubmittedJobs, hasProviderProcessingPolls, hasStuckDownloadingJobs, hasSubmitIndeterminateWork } from '@/lib/ai/video-generation-idle'
+import { recoverStuckDownloadingJobs } from '@/lib/ai/recover-stuck-downloading'
 import { settleIndeterminateSubmits } from '@/lib/ai/settle-indeterminate-submits'
 import { advanceShowcaseRecreations, hasShowcaseRecreationWork } from '@/lib/dashboard/showcase-recreation'
 
@@ -43,7 +44,8 @@ export async function GET(request: NextRequest) {
     || (await hasHiggsfieldCopyInFlight(client))
   const showcaseDue = await hasShowcaseRecreationWork(client)
   const hasIndeterminate = await hasSubmitIndeterminateWork(client)
-  if (!hasPending && !hasGoogle && !hasPublisherHiggsfield && !hasCustomerHiggsfield && !showcaseDue && !hasIndeterminate) {
+  const hasStuckDownloading = await hasStuckDownloadingJobs(client)
+  if (!hasPending && !hasGoogle && !hasPublisherHiggsfield && !hasCustomerHiggsfield && !showcaseDue && !hasIndeterminate && !hasStuckDownloading) {
     console.log('[ai-video-queue] skipped_idle')
     return NextResponse.json({
       success: true,
@@ -54,6 +56,7 @@ export async function GET(request: NextRequest) {
       googleFallbackRendered: 0,
       googleFallbackFailed: 0,
       googleRecovered: 0,
+      downloadingRecovered: 0,
       higgsfieldPolled: 0,
       higgsfieldChecked: 0,
       higgsfieldCompleted: 0,
@@ -84,6 +87,11 @@ export async function GET(request: NextRequest) {
     ? await recoverStuckGoogleJobs(client)
     : { recovered: 0 }
 
+  // ENG-1781: a BytePlus/Kling/DashScope/fal row whose completion was cut off goes back to the poll crons.
+  const downloadingRecovery = hasStuckDownloading
+    ? await recoverStuckDownloadingJobs(client)
+    : { recovered: 0 }
+
   const publisherHiggsfield = hasPublisherHiggsfield
     ? await advanceHiggsfieldPublisherJobs(client)
     : { polled: 0, completed: 0, failed: 0 }
@@ -110,6 +118,7 @@ export async function GET(request: NextRequest) {
     ...result,
     ...googleFallback,
     ...googleRecovery,
+    downloadingRecovered: downloadingRecovery.recovered,
     publisherHiggsfield,
     customerHiggsfield,
     showcase,
@@ -123,6 +132,7 @@ export async function GET(request: NextRequest) {
     googleFallbackRendered: googleFallback.rendered,
     googleFallbackFailed: googleFallback.failed,
     googleRecovered: googleRecovery.recovered,
+    downloadingRecovered: downloadingRecovery.recovered,
     higgsfieldPolled: publisherHiggsfield.polled,
     higgsfieldChecked: customerHiggsfield.checked,
     higgsfieldCompleted: publisherHiggsfield.completed + customerHiggsfield.completed,

@@ -65,6 +65,18 @@ import { measureAiCost } from '@/lib/usage/cost-scope'
 /** ENG-1609 — `ai_call_usage.tag` on a Dashboard image generation. */
 const AI_IMAGE_USAGE_TAG = 'dashboard.ai-image'
 import { settleExactCost } from '@/lib/usage/settle-exact-cost'
+import {
+  ALREADY_STARTING_CODE,
+  INVALID_IDEMPOTENCY_KEY_MESSAGE,
+  claimMediaGenerationRequest,
+  coordinateMediaRequestClaim,
+  lookupMediaIdempotency,
+  parseIdempotencyKey,
+  releaseMediaRequestClaim,
+  releaseUnwrittenMediaClaim,
+  type OpenMediaClaim,
+} from '@/lib/ai/media-request-claim'
+import { replayImageSubmit } from '@/lib/ai/ai-image-replay'
 
 const AutoImagePlanSchema = z.object({
   version: z.literal(1),
@@ -144,7 +156,12 @@ export async function POST(request: NextRequest) {
 }
 
 /** Shared by the cookie route and Bearer `/api/v1`. `publisherId` is the human who is charged. */
-export async function runPublisherImagePost(request: NextRequest, publisherId: string) {
+export async function runPublisherImagePost(request: NextRequest, publisherId: string): Promise<NextResponse> {
+  // Visible to the handler-wide catch: a throw after the claim and before picture rows must
+  // refund a charge that landed and clear the key. MCP start_image uses this function.
+  const openClaim: OpenMediaClaim = { requestId: '', charged: false, rowsWritten: false, deducting: false }
+  let claimAmount = 0
+  let serviceClient: Awaited<ReturnType<typeof createServiceClient>> | null = null
   try { // rpc-trycatch-ok: handler-wide error boundary; the deduct_credits inside checks { error }
 
     const body = await request.json()
@@ -336,22 +353,15 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
       }
     }
 
-    // Service role, filtered by the charged publisher. Bearer calls have no cookie session.
-    const serviceClient = await createServiceClient()
-    const MAX_USER_CONCURRENT = parseInt(process.env.MAX_USER_CONCURRENT_IMAGES || '4')
-
-    const concurrencyResult = await serviceClient
-      .from('ai_image_generations')
-      .select('*', { count: 'exact', head: true })
-      .eq('publisher_id', publisherId)
-      .in('status', ['pending', 'processing'])
-
-    const activeCount = concurrencyResult.count ?? 0
-    if (activeCount + batchCount > MAX_USER_CONCURRENT) {
-      return NextResponse.json({
-        error: `You already have ${activeCount} images being generated. Please wait for them to finish before submitting more.`,
-      }, { status: 429 })
+    const idempotencyKey = parseIdempotencyKey(body.idempotencyKey)
+    if (idempotencyKey === 'invalid') {
+      return NextResponse.json({ error: INVALID_IDEMPOTENCY_KEY_MESSAGE }, { status: 400 })
     }
+
+    // Service role, filtered by the charged publisher. Bearer calls have no cookie session.
+    const client = await createServiceClient()
+    serviceClient = client
+    const MAX_USER_CONCURRENT = parseInt(process.env.MAX_USER_CONCURRENT_IMAGES || '4')
 
     // ENG-1142: take usage (US cents) before generation, atomically. Fixed-price models are charged
     // their price. GPT images (Flare) HOLD a ceiling here and each settles down to its exact
@@ -364,43 +374,70 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
       : isGemini
         ? model === 'nano-banana-flash' ? NANO_BANANA_FLASH_MODEL : NANO_BANANA_PRO_MODEL
         : isPro ? SEEDREAM_PRO_MODEL : SEEDREAM_MODEL
-    const { data: mediaRequest, error: mediaRequestError } = await serviceClient
-      .from('media_generation_requests')
-      .insert({
-        publisher_id: publisherId,
+    // ENG-1781 — the cap and the idempotency key are claimed atomically in the database before
+    // any usage is taken. A retry with the same key gets the first request's pictures, uncharged.
+    const claimed = await coordinateMediaRequestClaim({
+      key: idempotencyKey,
+      lookup: () => lookupMediaIdempotency(client, 'image', publisherId, idempotencyKey ?? ''),
+      claim: () => claimMediaGenerationRequest(client, {
+        publisherId,
         kind: 'image',
         prompt: prompt.trim(),
-        negative_prompt: negative_prompt?.trim() || null,
+        negativePrompt: negative_prompt?.trim() || null,
+        idempotencyKey,
+        slots: batchCount,
+        maxActive: MAX_USER_CONCURRENT,
         settings: {
           model: imageModel,
           size: effectiveSize,
           quality: isGpt ? quality : null,
           imageCount: batchCount,
         },
-      })
-      .select('id')
-      .single()
-
-    if (mediaRequestError || !mediaRequest) {
-      console.error('[AI Images] Request record creation failed:', mediaRequestError)
+      }),
+    })
+    if (claimed.kind === 'replay') {
+      const images = await replayImageSubmit(client, publisherId, claimed.ids)
+      if (!images) return NextResponse.json({ error: 'Failed to read image generation' }, { status: 500 })
+      return NextResponse.json({ images, replayed: true })
+    }
+    if (claimed.kind === 'busy') {
+      return NextResponse.json(
+        { error: 'This image is already starting.', code: ALREADY_STARTING_CODE },
+        { status: 409 },
+      )
+    }
+    if (claimed.kind === 'active_cap') {
+      return NextResponse.json({
+        error: `You already have ${claimed.active} images being generated. Please wait for them to finish before submitting more.`,
+      }, { status: 429 })
+    }
+    if (claimed.kind !== 'inserted') {
       return NextResponse.json({ error: 'Failed to prepare image generation' }, { status: 500 })
     }
+    const mediaRequest = claimed.row
+    openClaim.requestId = mediaRequest.id
+    claimAmount = creditCost
 
-    const { error: deductError } = await serviceClient.rpc('deduct_credits', {
+    openClaim.deducting = true
+    const { error: deductError } = await client.rpc('deduct_credits', {
       p_publisher_id: publisherId,
       p_amount: creditCost,
       p_description: `AI Image generation: ${batchCount} image(s)`,
       p_related_id: null,
       p_media_request_id: mediaRequest.id,
     })
+    openClaim.deducting = false
 
     if (deductError) {
       console.error('[AI Images] Credit deduction failed:', deductError)
+      await releaseMediaRequestClaim(client, publisherId, mediaRequest.id)
+      openClaim.requestId = ''
       return NextResponse.json(
         { error: `Not enough usage left. ${batchCount} image(s) need ${formatUsageDollars(creditCost)}.` },
         { status: 402 }
       )
     }
+    openClaim.charged = true
 
     // Insert pending rows
     const pendingRows = Array.from({ length: batchCount }, () => ({
@@ -416,7 +453,7 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
       source: generationSource,
     }))
 
-    const { data: insertedRows, error: insertError } = await serviceClient
+    const { data: insertedRows, error: insertError } = await client
       .from('ai_image_generations')
       .insert(pendingRows)
       .select()
@@ -425,7 +462,7 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
       console.error('[AI Images] Insert error:', insertError?.code, insertError?.message)
       // Give the usage back since we couldn't create the records
       try { // rpc-trycatch-ok: best-effort refund — { error } logged below; try guards a network throw
-        const { error: refundError } = await serviceClient.rpc('refund_credits', {
+        const { error: refundError } = await client.rpc('refund_credits', {
           p_publisher_id: publisherId,
           p_amount: creditCost,
           p_description: `AI Image refund: failed to create records`,
@@ -435,7 +472,7 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
         })
         if (refundError) {
           console.error('[AI Images] Refund after insert failure failed:', refundError)
-          await reportRefundFailure(serviceClient, {
+          await reportRefundFailure(client, {
             dedupeKey: crypto.randomUUID(), // no rows exist — each incident is its own alert
             message: `AI Images refund of ${creditCost} cents after insert failure FAILED`,
             context: { rpc: 'refund_credits', publisherId: publisherId, amount: creditCost, error: refundError.message },
@@ -443,14 +480,17 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
         }
       } catch (err) {
         console.error('[AI Images] Refund after insert failure threw:', err)
-        await reportRefundFailure(serviceClient, {
+        await reportRefundFailure(client, {
           dedupeKey: crypto.randomUUID(),
           message: `AI Images refund of ${creditCost} cents after insert failure THREW`,
           context: { rpc: 'refund_credits', publisherId: publisherId, amount: creditCost, error: err instanceof Error ? err.message : String(err) },
         })
       }
+      await releaseMediaRequestClaim(client, publisherId, mediaRequest.id)
+      openClaim.requestId = ''
       return NextResponse.json({ error: 'Failed to create image records' }, { status: 500 })
     }
+    openClaim.rowsWritten = true
 
     // Download and inline the references ONCE for the whole batch. Every row in a batch is the
     // same prompt against the same references, so doing this inside the per-row map re-fetched the
@@ -489,13 +529,13 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
     const cancelledPicture = async (id: string) => {
       // Only a row that READS cancelled: a write that matched no row may also be one that already
       // landed as `completed` (its reply lost) — a delivered picture is never refunded.
-      const { data: current } = await serviceClient
+      const { data: current } = await client
         .from('ai_image_generations')
         .select('status')
         .eq('id', id)
         .maybeSingle()
       if ((current as { status?: string } | null)?.status === 'cancelled') {
-        await refundImageCredits(serviceClient, id, publisherId, creditsPerImage, 'cancelled')
+        await refundImageCredits(client, id, publisherId, creditsPerImage, 'cancelled')
       }
       return { id, status: 'cancelled' as const }
     }
@@ -504,7 +544,7 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
         try {
           // Update to processing — ENG-1644: only a picture still pending. One cancelled before it
           // started is never made (a paid call nobody gets), and is refunded.
-          const { data: started, error: startError } = await serviceClient
+          const { data: started, error: startError } = await client
             .from('ai_image_generations')
             .update({ status: 'processing' })
             .eq('id', row.id)
@@ -522,7 +562,7 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
           if (previewMock) {
             storagePath = `${publisherId}/${row.id}.png`
             permanentUrl = await uploadImageToStorage(
-              previewPngBuffer(), 'image/png', storagePath, serviceClient, STORAGE_BUCKET,
+              previewPngBuffer(), 'image/png', storagePath, client, STORAGE_BUCKET,
             )
           } else if (usesAspectRatio) {
             // GPT/Gemini path: shared base64 references → generate → upload.
@@ -560,7 +600,7 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
             const ext = contentType.includes('png') ? 'png' : 'jpg'
             storagePath = `${publisherId}/${row.id}.${ext}`
             permanentUrl = await uploadImageToStorage(
-              buffer, contentType, storagePath, serviceClient, STORAGE_BUCKET,
+              buffer, contentType, storagePath, client, STORAGE_BUCKET,
             )
           } else {
             // Seedream path: CDN URL → download → reupload
@@ -574,10 +614,10 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
               { tag: AI_IMAGE_USAGE_TAG, attribution: { publisherId } },
             )
             storagePath = `${publisherId}/${row.id}.png`
-            permanentUrl = await downloadAndReupload(tempUrl, storagePath, serviceClient, STORAGE_BUCKET)
+            permanentUrl = await downloadAndReupload(tempUrl, storagePath, client, STORAGE_BUCKET)
           }
 
-          const { data: completedRow, error: completeError } = await serviceClient
+          const { data: completedRow, error: completeError } = await client
             .from('ai_image_generations')
             .update({ status: 'completed', image_url: permanentUrl, storage_path: storagePath })
             .eq('id', row.id)
@@ -592,7 +632,7 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
 
           // Never throws; a failed settle keeps the hold and raises a staff alert.
           if (settlesExactCost && measured) {
-            await settleExactCost(serviceClient, {
+            await settleExactCost(client, {
               publisherId,
               dedupeKey: row.id,
               holdCents: creditsPerImage,
@@ -608,7 +648,7 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
               id: row.id,
               status: 'completed' as const,
               image_url: await studioSignedResponseUrl(
-                serviceClient,
+                client,
                 STORAGE_BUCKET,
                 storagePath,
                 IMAGE_SIGNED_TTL_SECONDS,
@@ -622,7 +662,7 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
           const errorMessage = err instanceof Error ? err.message : 'Unknown error'
           console.error(`[AI Images] Generation failed for ${row.id}:`, errorMessage)
 
-          const { data: failedRow, error: failedError } = await serviceClient
+          const { data: failedRow, error: failedError } = await client
             .from('ai_image_generations')
             .update({ status: 'failed', error_message: errorMessage })
             .eq('id', row.id)
@@ -635,7 +675,7 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
             // (only its reply was lost) is refunded with the batch below; a cancelled one through its
             // own refund; one still in flight (or unreadable) is left to the stranded-row sweep,
             // which refunds it once — counting it here as well would refund it twice.
-            const { data: current } = await serviceClient
+            const { data: current } = await client
               .from('ai_image_generations')
               .select('status')
               .eq('id', row.id)
@@ -660,7 +700,7 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
     if (failedCount > 0) {
       const failedCredits = failedCount * creditsPerImage
       try { // rpc-trycatch-ok: best-effort refund — { error } logged below; try guards a network throw
-        const { error: refundError } = await serviceClient.rpc('refund_credits', {
+        const { error: refundError } = await client.rpc('refund_credits', {
           p_publisher_id: publisherId,
           p_amount: failedCredits,
           p_description: `AI Image refund: ${failedCount} image(s) failed`,
@@ -670,7 +710,7 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
         })
         if (refundError) {
           console.error('[AI Images] Refund for failed images failed:', refundError)
-          await reportRefundFailure(serviceClient, {
+          await reportRefundFailure(client, {
             dedupeKey: insertedRows[0].id, // the batch's first row id — stable per request
             message: `AI Images refund of ${failedCredits} cents for failed images FAILED`,
             context: { rpc: 'refund_credits', publisherId: publisherId, amount: failedCredits, error: refundError.message },
@@ -678,7 +718,7 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
         }
       } catch (err) {
         console.error('[AI Images] Refund for failed images threw:', err)
-        await reportRefundFailure(serviceClient, {
+        await reportRefundFailure(client, {
           dedupeKey: insertedRows[0].id,
           message: `AI Images refund of ${failedCredits} cents for failed images THREW`,
           context: { rpc: 'refund_credits', publisherId: publisherId, amount: failedCredits, error: err instanceof Error ? err.message : String(err) },
@@ -702,6 +742,37 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
     })
   } catch (error) {
     console.error('[AI Images] Error:', error)
+    const client = serviceClient
+    if (client && openClaim.requestId) {
+      const amount = claimAmount
+      const requestId = openClaim.requestId
+      try {
+        await releaseUnwrittenMediaClaim(client, {
+          publisherId,
+          claim: openClaim,
+          refund: async () => client.rpc('refund_credits', {
+            p_publisher_id: publisherId,
+            p_amount: amount,
+            p_description: 'AI Image refund: submit stopped before pictures were saved',
+            p_related_id: null,
+            p_video_gen_id: null,
+            p_media_request_id: requestId,
+          }),
+          onRefundProblem: (problem) => reportRefundFailure(client, {
+            dedupeKey: requestId,
+            message: `AI Images refund of ${amount} cents after a thrown submit FAILED`,
+            context: {
+              rpc: 'refund_credits',
+              publisherId,
+              amount,
+              error: problem instanceof Error ? problem.message : String(problem),
+            },
+          }),
+        })
+      } catch (releaseErr) {
+        console.error('[AI Images] claim release failed:', releaseErr)
+      }
+    }
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
 }

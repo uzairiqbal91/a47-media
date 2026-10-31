@@ -193,12 +193,41 @@ export function wantsCleanCopy(clutter: readonly ClutterItem[], window: { startS
 export const REPOST_SKIPPED_REASON = 'A repost, and its clean original could not be found, so it is not used.'
 
 /**
+ * ENG-1794 (Andre, 30 Oct) — the card's line for a morning reel made from a repost: no other video
+ * fit the brand that morning, so the repost was used, credited.
+ */
+export const REPOST_FALLBACK_NOTE = 'A repost: its clean original could not be found. It was used because no other video fit the brand this morning.'
+
+/** ENG-1794 — a repost kept as the morning's fallback (`analysis.repost`): used only when nothing else fits. PURE. */
+export function isRepostFallback(analysis: unknown): boolean {
+  return Boolean(analysis && typeof analysis === 'object' && (analysis as { repost?: unknown }).repost)
+}
+
+/**
+ * ENG-1794 — a fit the morning counts as one of its own videos: a repost kept as the fallback is not
+ * (review: the top-up search and the choice must agree on it). PURE.
+ */
+export function countsAsOwnFit(c: { status: string; analysis?: unknown }): boolean {
+  return (c.status === 'fit' || c.status === 'chosen') && !isRepostFallback(c.analysis)
+}
+
+/** ENG-1794 — the creators a fallback repost's caption names, credited after the page it came from. PURE. */
+export function repostCreditedHandles(analysis: unknown): string[] {
+  const repost = analysis && typeof analysis === 'object' ? (analysis as { repost?: { credited?: unknown } }).repost : undefined
+  return Array.isArray(repost?.credited) ? repost.credited.filter((h): h is string => typeof h === 'string' && h.trim().length > 0).slice(0, 2) : []
+}
+
+/**
  * ENG-1617 (Andre, 24 Oct: "it should not even have been selected") — whether a clip is someone else's
  * video reposted: another page's logo or a platform watermark in its window, or a caption crediting
  * another account with a marker ("via @x"). Captions alone, or a tag alone, do not make it one (a
- * creator captions their own, and tags places and friends). PURE.
+ * creator captions their own, and tags places and friends).
+ * ENG-1794 (Andre, 30 Oct) — a newsroom's own clip is an original, even with its own or an agency's
+ * logo on it: 2 of the 4 client mornings lost to this rule (25–30 Oct) were Free Malaysia Today's and
+ * Khaleej Times'. PURE.
  */
-export function isRepost(clutter: readonly ClutterItem[], window: { startSeconds: number; endSeconds: number }, caption: string, poster: string): boolean {
+export function isRepost(clutter: readonly ClutterItem[], window: { startSeconds: number; endSeconds: number }, caption: string, poster: string, posterKind?: string | null): boolean {
+  if (posterKind === 'newsroom') return false
   const marked = clutter.some((c) => COUNTED_CLUTTER.has(c.kind)
     && (c.to_seconds ?? Infinity) > window.startSeconds + 0.2 && (c.from_seconds ?? 0) < window.endSeconds - 0.2)
   return marked || creditedHandles(caption, poster, { markedOnly: true }).length > 0

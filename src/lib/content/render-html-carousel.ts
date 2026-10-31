@@ -492,6 +492,7 @@ function workspaceProvenance(font: WorkspaceResolvedFont): CarouselFontProvenanc
     source: font.source, selectionSource: font.selectionSource, confidence: font.confidence,
     exact: font.exact, fallbackReason: font.fallbackReason,
     variable: font.variable,
+    ...(font.chosen ? { chosen: true } : {}),
   }
 }
 

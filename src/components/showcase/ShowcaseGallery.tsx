@@ -2,6 +2,7 @@
 
 import Image from 'next/image'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { PlainButton } from '@/components/ui/plain-button'
 import { pieceLabel, type PortfolioPieceView } from '@/lib/portfolio/pieces'
 import { cardBoxes, focusAlong, focusAt, placeCard, wallSize } from './wall-geometry'
 import { ScreeningRoom } from './ScreeningRoom'
@@ -257,8 +258,8 @@ export function ShowcaseGallery({ pieces, start }: { pieces: PortfolioPieceView[
               </div>
             )
           })}
-          <button type="button" className="sc-arrow prev" aria-label="Previous piece" disabled={current === 0} onClick={() => goTo(target.current - 1)}>‹</button>
-          <button type="button" className="sc-arrow next" aria-label="Next piece" disabled={current === pieces.length - 1} onClick={() => goTo(target.current + 1)}>›</button>
+          <PlainButton type="button" className="sc-arrow prev" aria-label="Previous piece" disabled={current === 0} onClick={() => goTo(target.current - 1)}>‹</PlainButton>
+          <PlainButton type="button" className="sc-arrow next" aria-label="Next piece" disabled={current === pieces.length - 1} onClick={() => goTo(target.current + 1)}>›</PlainButton>
         </div>
 
         <div className="wrap sc-plaque" aria-live="polite">
@@ -266,14 +267,14 @@ export function ShowcaseGallery({ pieces, start }: { pieces: PortfolioPieceView[
           <h2>{piece.title}</h2>
           {piece.description && <p className="sc-desc">{piece.description}</p>}
           <div className="sc-actions">
-            <button type="button" className="pill" onClick={() => openPiece(current)}>
+            <PlainButton type="button" className="pill" onClick={() => openPiece(current)}>
               {piece.kind === 'video' ? '▶ Watch with sound' : 'View full size'}
-            </button>
+            </PlainButton>
             <a className="pill ghost" href="#every-piece">See every piece</a>
             {!reducedMotion && pieces.some((p) => p.loopUrl) && (
-              <button type="button" className="sc-pause" aria-pressed={paused} onClick={() => setPaused((v) => !v)}>
+              <PlainButton type="button" className="sc-pause" aria-pressed={paused} onClick={() => setPaused((v) => !v)}>
                 {paused ? 'Play the wall' : 'Pause the wall'}
-              </button>
+              </PlainButton>
             )}
           </div>
         </div>
@@ -289,14 +290,14 @@ export function ShowcaseGallery({ pieces, start }: { pieces: PortfolioPieceView[
           <ul className="sc-grid">
             {pieces.map((p, i) => (
               <li key={p.id}>
-                <button type="button" className="sc-tile" onClick={() => openPiece(i)} aria-label={`Watch ${p.title}`}>
+                <PlainButton type="button" className="sc-tile" onClick={() => openPiece(i)} aria-label={`Watch ${p.title}`}>
                   <span className="sc-tile-media" style={{ aspectRatio: `${p.width} / ${p.height}` }}>
                     <Image src={p.posterUrl} alt="" fill sizes="(max-width: 760px) 50vw, 33vw" className="sc-media" />
                     {p.kind === 'video' && <span className="sc-play" aria-hidden="true">▶</span>}
                   </span>
                   <span className="sc-tile-title">{p.title}</span>
                   {pieceLabel(p) && <span className="sc-tile-meta">{pieceLabel(p)}</span>}
-                </button>
+                </PlainButton>
               </li>
             ))}
           </ul>

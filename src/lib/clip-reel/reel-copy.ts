@@ -112,6 +112,8 @@ export interface ReelClipFacts {
   showsTitle?: boolean
   /** ENG-1176 — a montage's other creators, credited after the lead. */
   alsoBy?: ReadonlyArray<{ account: string; platform: ReelPlatform }>
+  /** ENG-1794 — the creators a repost's caption names (the morning's fallback), credited after the page. */
+  creditedBy?: ReadonlyArray<{ account: string; platform: ReelPlatform }>
 }
 
 export interface ReelBrandVoice {
@@ -355,7 +357,7 @@ export async function writeReelCopy(params: WriteReelCopyParams): Promise<ReelCo
   /** ENG-1625 — the first context line that passed, for a headline whose own answer had none. */
   let keptContext: string | null = null
   const result = (headline: string | null, summary: string, guard: ReelCopyGuardResult | null, attemptsMade: number, failure?: string, context: string | null = keptContext): ReelCopyResult => {
-    const caption = reelCaption(summary, facts.account, facts.platform, facts.alsoBy)
+    const caption = reelCaption(summary, facts.account, facts.platform, [...(facts.alsoBy ?? []), ...(facts.creditedBy ?? [])])
     if (facts.showsTitle) return { headline: null, context: null, summary, caption, guard, costRefs, attempts: attemptsMade, error: REEL_HEADLINE_NOTES.ownHeadline }
     // No headline on the video: no line under it either.
     const line = headline && context && usableContextLine(context, headline, evidence, params.brand.brandName)

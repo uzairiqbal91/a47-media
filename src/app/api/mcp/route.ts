@@ -134,7 +134,7 @@ const handler = createMcpHandler(
       'start_image',
       {
         title: 'Start an image',
-        description: `${MCP_IMAGE_PRICE_LINE}. A prompt alone makes the usual image. Optional references are library image ids, never a URL. ${CHAT_PHOTO_GUIDE} Offer 2 or 3 choices only when the ask is ambiguous or a named option costs notably more. The call waits until the file is ready. ${ITEM_VIEW_LINE} ${IMAGE_REPLY_GUIDE}`,
+        description: `${MCP_IMAGE_PRICE_LINE}. A prompt alone makes the usual image. Optional references are library image ids, never a URL. ${CHAT_PHOTO_GUIDE} Offer 2 or 3 choices only when the ask is ambiguous or a named option costs notably more. The call waits until the file is ready. Pass the same idempotencyKey on retry. ${ITEM_VIEW_LINE} ${IMAGE_REPLY_GUIDE}`,
         inputSchema: z.object({
           prompt: z.string().trim().min(1).max(4000),
           model: z.string().trim().min(1).max(40).optional(),
@@ -145,16 +145,17 @@ const handler = createMcpHandler(
           photo: mcpOpenAiFileSchema.optional(),
           photoToken: z.string().trim().min(20).max(4000).optional(),
           referenceChoice: z.number().int().min(1).max(GALLERY_PAGE_MAX).optional(),
+          idempotencyKey: z.string().trim().min(8).max(200).regex(/^[A-Za-z0-9_.:-]+$/).optional(),
         }),
         annotations: { readOnlyHint: false },
         _meta: FILE_ITEM_UI,
       },
-      async ({ prompt, model, shape, quality, count, references, photo, photoToken, referenceChoice }, ctx) => {
+      async ({ prompt, model, shape, quality, count, references, photo, photoToken, referenceChoice, idempotencyKey }, ctx) => {
         const actor = actorFromAuth(ctx.http?.authInfo)
         if (!actor) return serverError()
         if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
         if (await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
-        return readMedia(startImage(actor.publisherId, { prompt, model, shape, quality, count, references, photo, photoToken, referenceChoice }), ctx)
+        return readMedia(startImage(actor.publisherId, { prompt, model, shape, quality, count, references, photo, photoToken, referenceChoice, idempotencyKey }), ctx)
       },
     )
 

@@ -59,7 +59,8 @@ describe('AiVideoStudio results controls', () => {
     vi.stubGlobal('fetch', fetch)
     render(<AiVideoStudio initialVideos={[]} maxConcurrent={2} />)
     await userEvent.click(screen.getByRole('button', { name: 'Submit test video' }))
-    expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ prompt: 'A newsroom at night', model: 'seedance-2-0', options: {} })
+    // ENG-1781 — every submit carries its own idempotency key.
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ prompt: 'A newsroom at night', model: 'seedance-2-0', options: {}, idempotencyKey: expect.any(String) })
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(reason, { description }))
     await waitFor(() => expect(screen.queryAllByLabelText(/^Generating /)).toHaveLength(0))
   })
@@ -130,14 +131,19 @@ describe('AiVideoStudio results controls', () => {
 
   it('shows actionable feedback when the video submission cannot reach the server', async () => {
     const user = userEvent.setup()
-    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')))
+    const fetch = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'))
+    vi.stubGlobal('fetch', fetch)
 
     render(<AiVideoStudio initialVideos={[]} maxConcurrent={2} />)
     await user.click(screen.getByRole('button', { name: 'Submit test video' }))
 
+    // ENG-1781 — a dropped connection is retried twice with the same key before it is reported.
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
       'Could not reach the video service.',
       { description: 'Check your connection and try again.' },
-    ))
+    ), { timeout: 4_000 })
+    const keys = fetch.mock.calls.map(call => JSON.parse(call[1].body).idempotencyKey)
+    expect(keys).toHaveLength(3)
+    expect(new Set(keys).size).toBe(1)
   })
 })

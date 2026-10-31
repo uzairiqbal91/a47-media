@@ -36,7 +36,7 @@ vi.mock('../reel-watch', async (orig) => ({ ...(await orig<typeof import('../ree
 vi.mock('@/lib/storage/upload-video', () => ({ deleteVideoFromStorage: m.remove, uploadVideoToStorage: vi.fn() }))
 vi.mock('../clip-thumbnail', () => ({ storeClipThumbnail: m.thumb }))
 
-import { REPOST_SKIPPED_REASON } from '../clean-copy'
+import { REPOST_FALLBACK_NOTE, REPOST_SKIPPED_REASON } from '../clean-copy'
 import { NOT_JUDGED_REASON, vetCandidate } from '../vet-candidate'
 import { currentCostAttribution } from '@/lib/ai/cost-attribution-context'
 
@@ -219,9 +219,11 @@ describe('vetCandidate', () => {
       expect(patch.analysis).toMatchObject({ clutter: captions })
     })
 
-    it('ENG-1617 — captions beside another outlet\'s logo: a repost, and with no clean original it is not used (Andre, 24 Oct)', async () => {
+    it('ENG-1617 — captions beside another outlet\'s logo mid-frame: a repost that cannot be cleaned, not used; ENG-1794 — what the hunt searched stays on the row', async () => {
       m.watch.mockResolvedValueOnce(fitWith([{ kind: 'captions', top: 0.8, bottom: 0.9, from_seconds: null, to_seconds: null }, { ...bar, top: 0.45, bottom: 0.55 }]))
       expect(await vetCandidate(service, 'cand-1')).toMatchObject({ status: 'unfit', reason: REPOST_SKIPPED_REASON })
+      expect(lastWrite()[2]).toMatchObject({ status: 'unfit', reason: REPOST_SKIPPED_REASON, analysis: { copy_hunt: { checked: [] } } })
+      expect(lastWrite()[2].analysis).not.toHaveProperty('repost')
     })
 
     it('a clean clip is not searched for', async () => {
@@ -230,31 +232,74 @@ describe('vetCandidate', () => {
       expect(m.findCopy).not.toHaveBeenCalled()
     })
 
-    it('ENG-1617 — no clean original of a repost: not used, even where its logo bar could be cropped off (Andre, 24 Oct: no reposting the reposter)', async () => {
+    // ENG-1794 (Andre, 30 Oct: the skip cost 4 of 18 client mornings) — a repost with no clean original is
+    // kept as the morning's fallback: a fit marked `repost`, its clean-up planned, used only when nothing
+    // else fits (`advanceVideoHunt`).
+    const fallback = (credited: string[] = []) => ({ repost: { note: REPOST_FALLBACK_NOTE, credited } })
+
+    it('ENG-1794 — no clean original of a repost whose logo bar can be cropped off: kept as the fallback, its download kept', async () => {
       m.watch.mockResolvedValueOnce(fitWith([bar]))
-      expect(await vetCandidate(service, 'cand-1')).toMatchObject({ status: 'unfit', reason: REPOST_SKIPPED_REASON })
+      expect(await vetCandidate(service, 'cand-1')).toMatchObject({ status: 'fit' })
       expect(m.findCopy).toHaveBeenCalledTimes(1)
+      const patch = lastWrite()[2]
+      expect(patch).toMatchObject({ status: 'fit', source_storage_path: 'o/src.mp4', analysis: { ...fallback(), clean_plan: { kind: 'crop' }, copy_hunt: { checked: [] } } })
     })
 
-    it('ENG-1617 — a caption crediting another creator ("via @x") is a repost: its original is looked for even on a clean-looking clip', async () => {
+    it('ENG-1617 — a caption crediting another creator ("via @x") is a repost: its original is looked for even on a clean-looking clip; ENG-1794 — the fallback credits that creator', async () => {
       m.claim.mockResolvedValueOnce({ ...CANDIDATE, caption: 'Stunned 🤯 via @georgebxckley #lovindubai' })
       m.acquire.mockResolvedValueOnce({ ok: true, path: '/tmp/x.mp4', bytes: 1000, caption: 'Stunned 🤯 via @georgebxckley #lovindubai', runId: 'run-1', costUsd: 0.003 })
       m.watch.mockResolvedValueOnce(fitWith([]))
-      expect(await vetCandidate(service, 'cand-1')).toMatchObject({ status: 'unfit', reason: REPOST_SKIPPED_REASON })
+      expect(await vetCandidate(service, 'cand-1')).toMatchObject({ status: 'fit' })
       expect(m.findCopy).toHaveBeenCalledTimes(1)
+      expect(lastWrite()[2].analysis).toMatchObject(fallback(['@georgebxckley']))
     })
 
-    it('review: a copy whose own plan is a drop is NOT adopted (and the repost is then not used)', async () => {
+    it('review: a fallback whose download could not be kept is not used (made from a fresh download it would lose its credit and its note)', async () => {
+      m.claim.mockResolvedValueOnce({ ...CANDIDATE, caption: 'Stunned 🤯 via @georgebxckley #lovindubai' })
+      m.acquire.mockResolvedValueOnce({ ok: true, path: '/tmp/x.mp4', bytes: 1000, caption: 'Stunned 🤯 via @georgebxckley #lovindubai', runId: 'run-1', costUsd: 0.003 })
+      m.keep.mockResolvedValueOnce({ kept: null, why: 'upload_failed' })
+      m.watch.mockResolvedValueOnce(fitWith([]))
+      expect(await vetCandidate(service, 'cand-1')).toMatchObject({ status: 'unfit', reason: REPOST_SKIPPED_REASON })
+      expect(lastWrite()[2]).toMatchObject({ analysis: { copy_hunt: { checked: [] } } })
+    })
+
+    it('review: a clip whose clutter cannot be cut off for want of a stored file keeps what the hunt searched', async () => {
+      m.keep.mockResolvedValueOnce({ kept: null, why: 'upload_failed' })
+      m.watch.mockResolvedValueOnce(fitWith([bar]))
+      expect(await vetCandidate(service, 'cand-1')).toMatchObject({ status: 'skipped' })
+      expect(lastWrite()[2]).toMatchObject({ status: 'skipped', analysis: { copy_hunt: { checked: [] } } })
+    })
+
+    it('ENG-1794 — a newsroom\'s own clip is not a repost: used as an original (its logo still blurred or cropped), no fallback mark', async () => {
+      m.watch.mockResolvedValueOnce(fitWith([bar], { poster_kind: 'newsroom' }))
+      expect(await vetCandidate(service, 'cand-1')).toMatchObject({ status: 'fit' })
+      // Its cleanest copy is still looked for first.
+      expect(m.findCopy).toHaveBeenCalledTimes(1)
+      const patch = lastWrite()[2]
+      expect(patch.analysis).toMatchObject({ poster_kind: 'newsroom', clean_plan: { kind: 'crop' } })
+      expect(patch.analysis).not.toHaveProperty('repost')
+    })
+
+    it('ENG-1794 — an aggregator\'s clip is still a repost', async () => {
+      m.watch.mockResolvedValueOnce(fitWith([bar], { poster_kind: 'aggregator' }))
+      expect(await vetCandidate(service, 'cand-1')).toMatchObject({ status: 'fit' })
+      expect(lastWrite()[2].analysis).toMatchObject(fallback())
+    })
+
+    it('review: a copy whose own plan is a drop is NOT adopted (the repost is then the fallback)', async () => {
       m.watch.mockResolvedValueOnce(fitWith([bar])).mockResolvedValueOnce({ ...WATCH_OK, analysis: { story_point: 'copy', keepClear: [], clutter: [{ kind: 'outlet_logo', top: 0.4, bottom: 0.6, from_seconds: null, to_seconds: null }] } })
       m.findCopy.mockResolvedValueOnce({ postUrl: 'https://x.com/clean/status/1111111111111111111', account: '@clean', path: '/tmp/copy.mp4', bytes: 5, caption: 'copy', creditAccount: '@creator', creditPostUrl: 'u', creditPlatform: 'x' })
-      expect(await vetCandidate(service, 'cand-1')).toMatchObject({ status: 'unfit', reason: REPOST_SKIPPED_REASON })
+      expect(await vetCandidate(service, 'cand-1')).toMatchObject({ status: 'fit' })
+      expect(lastWrite()[2].analysis).toMatchObject(fallback())
+      expect(lastWrite()[2].analysis).not.toHaveProperty('clean_copy')
     })
 
-    it('review: no budget left: no copy search, and the repost is not used', async () => {
+    it('review: no budget left: no copy search, and the repost is the fallback', async () => {
       m.spend.mockResolvedValueOnce({ totalUsd: 0, fromLedgerUsd: 0, reportedUsd: 0, unknownCalls: 0 }).mockResolvedValueOnce({ totalUsd: 2.5, fromLedgerUsd: 2.5, reportedUsd: 0, unknownCalls: 0 })
       m.watch.mockResolvedValueOnce(fitWith([bar]))
-      expect(await vetCandidate(service, 'cand-1')).toMatchObject({ status: 'unfit', reason: REPOST_SKIPPED_REASON })
+      expect(await vetCandidate(service, 'cand-1')).toMatchObject({ status: 'fit' })
       expect(m.findCopy).not.toHaveBeenCalled()
+      expect(lastWrite()[2].analysis).toMatchObject(fallback())
     })
 
     it('a clean copy replaces it: its own download and trim, credited to the ORIGINAL creator', async () => {
@@ -322,13 +367,15 @@ describe('vetCandidate', () => {
       expect(m.remove.mock.invocationCallOrder[0]).toBeGreaterThan(m.update.mock.invocationCallOrder[pointedAtCopy])
     })
 
-    it('review: a clean copy that cannot be kept at all is NOT adopted, and the repost is not used (its kept file freed)', async () => {
+    it('review: a clean copy that cannot be kept at all is NOT adopted; the repost is the fallback, its own kept file kept', async () => {
       largeCopy()
       m.keep.mockResolvedValueOnce({ kept: { source_storage_path: 'o/src.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/src.mp4' }, cut: null, path: '/tmp/x.mp4' })
         .mockResolvedValueOnce({ kept: null, why: 'too_large' })
-      expect(await vetCandidate(service, 'cand-1')).toMatchObject({ status: 'unfit', reason: REPOST_SKIPPED_REASON })
-      expect(lastWrite()[2].analysis ?? {}).not.toHaveProperty('credit')
-      expect(m.remove).toHaveBeenCalledWith('o/src.mp4', 'supabase', service)
+      expect(await vetCandidate(service, 'cand-1')).toMatchObject({ status: 'fit' })
+      const patch = lastWrite()[2]
+      expect(patch).toMatchObject({ source_storage_path: 'o/src.mp4', analysis: { repost: { note: REPOST_FALLBACK_NOTE }, copy_hunt: { not_used: { reason: 'its file could not be stored' } } } })
+      expect(patch.analysis).not.toHaveProperty('credit')
+      expect(m.remove).not.toHaveBeenCalledWith('o/src.mp4', 'supabase', service)
     })
   })
 })

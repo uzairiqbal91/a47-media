@@ -190,6 +190,8 @@ export interface CarouselFontProvenance {
   exact: boolean
   fallbackReason?: string
   variable?: boolean
+  /** ENG-1796 — a font the brand saved for this role, never a guess; the painter is told to use it. */
+  chosen?: boolean
 }
 
 export interface CarouselRenderSlide {

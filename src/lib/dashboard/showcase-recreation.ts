@@ -511,9 +511,81 @@ async function findUnknownTask(
     }
     free = mine.filter((task) => !held.has(task.id))
   }
-  if (free.length === 1) return { taskId: free[0].id }
+  if (free.length === 1) {
+    // ENG-1780: a post of the same person mid-submit has a listed task it hasn't saved yet.
+    // Its claim is cleared once the task id is saved or the post is held; a stale claim is not.
+    const { data: sending, error: sendingError } = await service
+      .from('showcase_intake')
+      .select('id')
+      .in('status', [...ACTIVE])
+      .eq('reviewed_by', staff)
+      .neq('id', row.id)
+      .is('byteplus_task_id', null)
+      .gt('generation_claimed_at', new Date(Date.now() - CLAIM_MS).toISOString())
+      .limit(1)
+    if (sendingError || (sending ?? []).length > 0) return 'unclear'
+    return { taskId: free[0].id }
+  }
   if (free.length === 0 && listing.complete) return 'none'
   return 'unclear'
+}
+
+/**
+ * Ends a held submit as failed and refunds its charge once. Only one caller can win: the write
+ * matches this exact hold, so the worker and a staff refund never both refund it.
+ */
+async function failHeldSubmit(service: SupabaseClient, row: WorkRow, hold: SubmitUnknown, message: string): Promise<boolean> {
+  const { data } = await service
+    .from('showcase_intake')
+    .update({
+      status: 'failed',
+      generation_error: message,
+      settings: withoutHold(row.settings),
+      generation_claimed_at: null,
+    })
+    .eq('id', row.id)
+    .eq('status', hold.phase)
+    .is('byteplus_task_id', null)
+    .eq('settings->submitUnknown->>at', hold.at)
+    .select('id')
+    .maybeSingle()
+  if (!data) return false
+  await refundShowcaseCharge(service, row)
+  return true
+}
+
+/**
+ * ENG-1780: a person checked BytePlus and confirmed it never made this held video. Only once the
+ * automatic lookup has had NO_JOB_AFTER_MS to adopt or refund it itself.
+ */
+export async function refundHeldShowcaseSubmit(
+  service: SupabaseClient,
+  id: string,
+  heldAt: string,
+): Promise<'refunded' | 'too-early' | 'not-held'> {
+  const { data: row } = await service.from('showcase_intake').select(WORK_COLUMNS).eq('id', id).maybeSingle()
+  const hold = (row as WorkRow | null)?.settings?.submitUnknown
+  if (!row || !hold || hold.at !== heldAt) return 'not-held'
+  // Higgsfield has no task list. Refunding here would give the charge back while Higgsfield may have billed the 1080p.
+  if (showcaseHoldVendor(hold) === 'Higgsfield') return 'not-held'
+  const waitedMs = Date.now() - Date.parse(hold.at)
+  if (!Number.isFinite(waitedMs) || waitedMs < NO_JOB_AFTER_MS) return 'too-early'
+  const failed = await failHeldSubmit(service, row as WorkRow, hold,
+    'Staff confirmed BytePlus never made this video. It was refunded; use Run Again to try again.')
+  return failed ? 'refunded' : 'not-held'
+}
+
+/** Minutes until a held submit may be refunded or resent by a person (0 once it may). A clock we cannot read keeps waiting. */
+export function heldSubmitWaitMinutes(hold: { at: string } | undefined): number {
+  if (!hold) return 0
+  const remainingMs = Date.parse(hold.at) + NO_JOB_AFTER_MS - Date.now()
+  if (!Number.isFinite(remainingMs)) return Math.ceil(NO_JOB_AFTER_MS / 60_000)
+  return Math.max(0, Math.ceil(remainingMs / 60_000))
+}
+
+/** BytePlus is the default. A Genjutsu 1080p hold names Higgsfield. */
+export function showcaseHoldVendor(hold: { provider?: string } | null | undefined): 'BytePlus' | 'Higgsfield' {
+  return hold?.provider === 'higgsfield' ? 'Higgsfield' : 'BytePlus'
 }
 
 /**
@@ -550,23 +622,8 @@ async function settleUnknownSubmit(service: SupabaseClient, row: WorkRow, hold: 
   }
 
   if (found === 'none' && waitedMs >= NO_JOB_AFTER_MS) {
-    const { data } = await service
-      .from('showcase_intake')
-      .update({
-        status: 'failed',
-        generation_error: 'BytePlus never made this video. It was refunded; use Run Again to try again.',
-        settings: withoutHold(row.settings),
-        generation_claimed_at: null,
-      })
-      .eq('id', row.id)
-      .eq('status', hold.phase)
-      .is('byteplus_task_id', null)
-      .eq('settings->submitUnknown->>at', hold.at)
-      .select('id')
-      .maybeSingle()
-    if (!data) return 'waiting'
-    await refundShowcaseCharge(service, row)
-    return 'failed'
+    const failed = await failHeldSubmit(service, row, hold, 'BytePlus never made this video. It was refunded; use Run Again to try again.')
+    return failed ? 'failed' : 'waiting'
   }
 
   if (hold.alertedAt || waitedMs < UNKNOWN_ALERT_MS) return 'waiting'

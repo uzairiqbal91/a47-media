@@ -863,6 +863,15 @@ describe("an attachment strips the brand palette's AUTHORITY, not just its image
     expect(guidance.colors.background.enforcement).toBe('visual_only')
     expect(guidance.colors.background.source).toBe('attached_style_reference')
   })
+
+  it('ENG-1796: a font picked in the finder is hard on its own, and gives way to an attachment', () => {
+    const picked = { family: 'Archivo', file: 'a.ttf', weight: 500, style: 'normal', source: 'system_catalog', selectionSource: 'detector', confidence: 0.33, exact: false, chosen: true }
+    const theme = { ...baseInput.theme, fontProvenance: { body: picked } }
+    const own = buildCarouselAiGuidanceContract({ input: { ...baseInput, theme } as never, slide })
+    expect(own.fonts.body.enforcement).toBe('hard')
+    const attached = buildCarouselAiGuidanceContract({ input: { ...baseInput, referenceLed: true, theme } as never, slide })
+    expect(attached.fonts.body.enforcement).toBe('visual_only')
+  })
 })
 
 describe('ENG-803 — a stamped logo is not painted: the painter leaves its corner clear', () => {
@@ -1029,6 +1038,23 @@ describe('ENG-889 — deck constants: one type, case and palette on every slide'
     }))
     expect(manual.heading).toEqual({ family: 'Fraunces', weight: 800, case: 'uppercase' })
     expect(formatCarouselDeckConstants(manual)).toContain('- Headline typeface: Fraunces, weight 800 (the brand\'s own font — use it exactly), set in ALL CAPS.')
+  })
+
+  it('ENG-1796: fonts the brand picked in the font finder are named, despite the finder\'s low score', () => {
+    const picked = buildCarouselDeckConstants(input({
+      theme: {
+        brandName: 'A47', background: '#111111', foreground: '#ffffff', accent: '#ff5a1f', headingFont: 'Fraunces', bodyFont: 'Archivo',
+        fontProvenance: {
+          heading: { family: 'Fraunces', file: 'f.ttf', weight: 800, style: 'normal', source: 'system_catalog', selectionSource: 'detector', confidence: 0.33, exact: false, chosen: true },
+          body: { family: 'Archivo', file: 'a.ttf', weight: 500, style: 'normal', source: 'system_catalog', selectionSource: 'detector', confidence: 0.33, exact: false, chosen: true },
+        },
+      },
+    }))
+    expect(picked.heading).toEqual({ family: 'Fraunces', weight: 800, case: 'uppercase' })
+    expect(picked.body).toEqual({ family: 'Archivo' })
+    const block = formatCarouselDeckConstants(picked)
+    expect(block).toContain('- Headline typeface: Fraunces, weight 800 (the brand\'s own font — use it exactly)')
+    expect(block).toContain('- Body typeface: Archivo (the brand\'s own font — use it exactly)')
   })
 
   it('is byte-identical on every slide\'s raw prompt', () => {

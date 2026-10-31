@@ -76,6 +76,7 @@ describe('home generate APIs', () => {
       prompt: 'A night train through rain',
       model: HOME_VIDEO_MODEL,
       options: getDefaultOptions(HOME_VIDEO_MODEL),
+      idempotencyKey: expect.any(String),
     })
     expect(getDefaultOptions(HOME_VIDEO_MODEL)).toMatchObject({
       duration: 5,

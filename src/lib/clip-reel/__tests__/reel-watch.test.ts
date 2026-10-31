@@ -47,6 +47,11 @@ describe('the prompt and the schema agree', () => {
     expect(reelWatchReplySchema.parse({ ...REEL_WATCH_EXAMPLE, own_logo_corners: 'top_right' }).own_logo_corners).toEqual([])
     const { own_logo_corners: _omit, ...withoutCorners } = REEL_WATCH_EXAMPLE
     expect(reelWatchReplySchema.parse(withoutCorners).own_logo_corners).toEqual([])
+    // ENG-1794 — who posted it: a value it does not know, or none, is "unknown".
+    expect(reelWatchReplySchema.parse({ ...REEL_WATCH_EXAMPLE, poster_kind: 'newsroom' }).poster_kind).toBe('newsroom')
+    expect(reelWatchReplySchema.parse({ ...REEL_WATCH_EXAMPLE, poster_kind: 'tv channel' }).poster_kind).toBe('unknown')
+    const { poster_kind: _kind, ...withoutKind } = REEL_WATCH_EXAMPLE
+    expect(reelWatchReplySchema.parse(withoutKind).poster_kind).toBe('unknown')
   })
 
   it('review P1: "no payoff" (null) stays null — it is never read as a payoff at 0 s', () => {
@@ -210,6 +215,13 @@ describe('watchReel — one call, charged to the client, retried once', () => {
     expect(out.window.trimChecked).toBe(true)
     expect(out.analysis?.keepClear).toHaveLength(2)
     expect(out.analysis?.language).toBe('English')
+    expect(out.analysis?.poster_kind).toBe('creator')
+  })
+
+  it('ENG-1794 — a poster the watch cannot place is left off the reading', async () => {
+    const out = await watchReel(params(vi.fn(async () => reply({ ...WATCHED, poster_kind: 'unknown' }))))
+    expect(out.analysis).not.toBeNull()
+    expect(out.analysis).not.toHaveProperty('poster_kind')
   })
 
   it('a failed call is retried once (Phase 0: 1 of 30 transport failures)', async () => {

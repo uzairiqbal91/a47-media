@@ -29,6 +29,8 @@ export interface WorkspaceResolvedFont {
   exact: boolean
   fallbackReason?: string
   variable: boolean
+  /** ENG-1796 — the brand saved this font for the role (by hand, from its brand book, or picked in the finder). */
+  chosen?: boolean
 }
 
 export interface WorkspaceFontResolutionOptions {
@@ -141,7 +143,7 @@ export async function loadWorkspaceFont(
       const face = await closestFamilyFace(client, 'brand_kit_fonts', data as unknown as StoredFontRow, requestedWeight, workspaceId)
       const downloaded = await downloadFont(client, face, {
         source: 'workspace_upload', selectionSource: selected.selection_source ?? 'manual',
-        confidence: selected.match_confidence ?? null, exact: face.family_key === key,
+        confidence: selected.match_confidence ?? null, exact: face.family_key === key, chosen: true,
         ...(face.family_key === key ? {} : { fallbackReason: 'manual_family_override' }),
       }, requestedWeight)
       if (downloaded) return downloaded
@@ -154,7 +156,7 @@ export async function loadWorkspaceFont(
       const face = await closestFamilyFace(client, 'system_font_catalog', data as unknown as StoredFontRow, requestedWeight)
       const downloaded = await downloadFont(client, face, {
         source: 'system_catalog', selectionSource: selected.selection_source ?? 'manual',
-        confidence: selected.match_confidence ?? null, exact: face.family_key === key,
+        confidence: selected.match_confidence ?? null, exact: face.family_key === key, chosen: true,
         ...(face.family_key === key ? {} : { fallbackReason: 'manual_family_override' }),
       }, requestedWeight)
       if (downloaded) return downloaded

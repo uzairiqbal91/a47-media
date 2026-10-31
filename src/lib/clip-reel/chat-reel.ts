@@ -385,7 +385,7 @@ async function watchClip(ctx: WatchContext, candidate: ChatCandidate, story: str
   // ENG-1617 (Andre, 24 Oct) — a searched repost (another page's logo or watermark on it, or a caption
   // crediting someone else) whose clean original was not found or kept is not used: no reposting the
   // reposter. A clip the operator pasted is still used, cleaned up as before.
-  if (!operatorChose && !ctx.personPicked && !candidate.long && !ctx.keepWhole && isRepost(clutter, watched.window, file.caption ?? '', account)) {
+  if (!operatorChose && !ctx.personPicked && !candidate.long && !ctx.keepWhole && isRepost(clutter, watched.window, file.caption ?? '', account, watched.analysis.poster_kind)) {
     reasons.push(`${account}: ${REPOST_SKIPPED_REASON}`)
     return null
   }

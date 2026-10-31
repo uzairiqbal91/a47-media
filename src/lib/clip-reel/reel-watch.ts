@@ -230,6 +230,8 @@ export const reelWatchReplySchema = z.object({
   own_logo_corners: z.array(z.unknown()).catch([])
     .transform((a) => [...new Set(a.filter((v): v is OwnLogoCorner => (OWN_LOGO_CORNERS as readonly unknown[]).includes(v)))])
     .default([]),
+  /** ENG-1794 — what the account that posted it is: a newsroom's own clip is never treated as a repost. */
+  poster_kind: z.enum(['newsroom', 'aggregator', 'creator', 'unknown']).catch('unknown').default('unknown'),
 })
 export type ReelWatchReply = z.infer<typeof reelWatchReplySchema>
 
@@ -288,6 +290,7 @@ export const REEL_WATCH_EXAMPLE = {
   shows_title: true,
   keep_clear: [{ top: 0.08, bottom: 0.2, kind: 'text' }, { top: 0.3, bottom: 0.62, kind: 'face' }],
   own_logo_corners: ['top_right'],
+  poster_kind: 'creator',
   clutter: [],
   subtitles: [],
   own_text: [{ top: 0.08, bottom: 0.2, from_seconds: 12.5, to_seconds: 16 }, { top: 0.74, bottom: 0.82, from_seconds: 20, to_seconds: 26 }],
@@ -327,6 +330,11 @@ export const REEL_WATCH_SYSTEM = [
   '- own_logo_corners: the corners where a creator\'s, person\'s or company\'s own logo or watermark sits during your window,',
   '  any of "top_left", "top_right", "bottom_left", "bottom_right"; empty if there is none. Our logo will avoid them.',
   '  Never a news outlet\'s, media page\'s or aggregator\'s logo: that is clutter, even when they posted the video.',
+  '- poster_kind: what the account that posted it is. "newsroom": a news organisation that reports the news itself (a newspaper,',
+  '  a TV or radio news channel, a wire agency, a news website: Khaleej Times, The National, Free Malaysia Today, Reuters, Bernama),',
+  '  on any of its own pages or channels, whoever filmed the footage. "aggregator": a media page that mostly reposts other people\'s',
+  '  videos (Love in Dubai, Vocket, Oh Bulan, a meme or viral page). "creator": a person or creator, or a company or brand that is',
+  '  NOT a news organisation, posting its own video. "unknown" when you cannot tell. Judge the account by its handle and name.',
   '- subtitles: subtitles burned into the video — the SPOKEN words written on screen as they are said. For each: the',
   '  band of the frame (top and bottom as fractions of the height) and when they show (from_seconds / to_seconds; null =',
   '  the whole video). Empty when there are none. Subtitles are NOT clutter: never list them under clutter.',
@@ -509,7 +517,7 @@ export interface ReelCostRef {
   recorded: boolean
 }
 
-export type ReelWatchAnalysis = Omit<ReelWatchReply, 'start_seconds' | 'end_seconds' | 'reason' | 'keep_clear' | 'own_logo_corners' | 'clutter' | 'subtitles' | 'own_text'> & {
+export type ReelWatchAnalysis = Omit<ReelWatchReply, 'start_seconds' | 'end_seconds' | 'reason' | 'keep_clear' | 'own_logo_corners' | 'clutter' | 'subtitles' | 'own_text' | 'poster_kind'> & {
   /** ENG-1173 — absent on analyses stored before 9 Oct; read it as "not checked". */
   clutter?: ClutterItem[]
   /** ENG-1294 — absent on analyses stored before 14 Oct (their subtitles, if any, are "captions" clutter). */
@@ -521,6 +529,8 @@ export type ReelWatchAnalysis = Omit<ReelWatchReply, 'start_seconds' | 'end_seco
   ownLogoCorners?: OwnLogoCorner[]
   /** ENG-1317 — the sentences and scene changes around the window (absent before 14 Oct, or unheard). */
   breaks?: StoredBreaks
+  /** ENG-1794 — absent when the watch could not tell (and on analyses stored before 30 Oct). */
+  poster_kind?: Exclude<ReelWatchReply['poster_kind'], 'unknown'>
 }
 
 export interface ReelWatchResult {
@@ -742,6 +752,7 @@ export async function watchReel(params: WatchReelParams): Promise<ReelWatchResul
         clutter: reply.clutter,
         subtitles: reply.subtitles,
         ownText: reply.own_text,
+        ...(reply.poster_kind !== 'unknown' ? { poster_kind: reply.poster_kind } : {}),
       },
       costRefs,
       attempts,

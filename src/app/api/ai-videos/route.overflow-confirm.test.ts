@@ -127,6 +127,9 @@ function clientFor(vendor: 'byteplus' | 'higgsfield' | 'fal' | 'error') {
         }
       }
       if (fn === 'deduct_credits') return { data: 80, error: null }
+      if (fn === 'claim_media_generation_request') {
+        return { data: { outcome: 'claimed', request_id: 'request-1' }, error: null }
+      }
       return { data: null, error: null }
     },
   }
@@ -194,6 +197,7 @@ describe('POST /api/ai-videos Seedance overflow confirm', () => {
     expect(deduct?.args.p_amount).toBe(184)
     expect(rpcs.map(call => call.fn).filter(fn => fn !== 'is_staff')).toEqual([
       'claim_seedance_face_slot',
+      'claim_media_generation_request',
       'deduct_credits',
       'release_seedance_face_claim',
     ])

@@ -34,7 +34,12 @@ const { state, mockCreateServiceClient } = vi.hoisted(() => {
       claimLost: false,
       storeLost: false,
       updateFilters: [] as Array<{ patch: Record<string, unknown>; filters: Array<[string, unknown]> }>,
-      rpc: vi.fn(async () => ({ error: null })),
+      rpc: vi.fn(async (name: string, args?: Record<string, unknown>): Promise<{ data?: unknown; error: null }> => {
+        if (name !== 'claim_media_generation_request') return { error: null }
+        // ENG-1781 — the request row is written by the cap + key claim RPC.
+        state.mediaRequests.push({ prompt: args?.p_prompt, settings: args?.p_settings, id: 'media-request-1' })
+        return { data: { outcome: 'claimed', request_id: 'media-request-1' }, error: null }
+      }),
     },
     mockCreateServiceClient: vi.fn(),
   }

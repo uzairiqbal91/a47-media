@@ -40,7 +40,7 @@ import { acquireSocialVideo, classifyReelSourceUrl } from '@/lib/ingest/social-p
 import type { KeepClearBand, ReelTemplateId } from './brand-reel-layout'
 import { ComposeError, FFMPEG_TIMEOUT_MS, extractClipFrame, probeMedia } from './compose-seventy-thirty'
 import { getCandidate, updateCandidate } from './candidate-store'
-import { cropClip, planPatches, shiftBands, withoutPatched, type CleanPlan, type ClutterPatch } from './clean-copy'
+import { cropClip, planPatches, repostCreditedHandles, shiftBands, withoutPatched, type CleanPlan, type ClutterPatch } from './clean-copy'
 import { createClipReelContentOutput, updateClipReelContentOutput } from './create-reel-output'
 import { loadReelBranding } from './reel-brand'
 import { BUILT_IN_NAMES, resolveReelStyle, type ResolvedReelStyle } from './reel-style-store'
@@ -927,6 +927,9 @@ async function prepareReelInScope(
           onScreenText: [analysis?.on_screen_text ?? '', ...(montage?.members ?? []).map((m) => m.analysis?.on_screen_text ?? '')].filter(Boolean).join('\n---\n'),
           englishTranslation: [analysis?.english_translation ?? '', ...(montage?.members ?? []).map((m) => m.analysis?.english_translation ?? '')].filter(Boolean).join('\n---\n'),
           ...(montage ? { alsoBy: montage.members.map((m) => ({ account: m.source.account.replace(/^@+/, ''), platform: m.source.platform })) } : {}),
+          // ENG-1794 — a repost used as the morning's fallback also credits the creator its caption names.
+          creditedBy: [{ analysis, platform: source.platform }, ...(montage?.members ?? []).map((m) => ({ analysis: m.analysis, platform: m.source.platform }))]
+            .flatMap((clip) => repostCreditedHandles(clip.analysis).map((handle) => ({ account: handle.replace(/^@+/, ''), platform: clip.platform }))),
           storyPoint: analysis?.story_point ?? '',
           language: analysis?.language ?? 'unknown',
           hasOwnHeadline: analysis?.has_own_headline ?? false,

@@ -15,7 +15,7 @@ vi.mock('../compose-seventy-thirty', async (orig) => ({
 vi.mock('sharp', () => ({ default: () => ({ resize: () => ({ jpeg: () => ({ toBuffer: async () => Buffer.from('jpg') }) }) }) }))
 vi.mock('@/lib/ai/openrouter-cost-ledger', () => ({ recordOpenRouterCost: async () => ({ recorded: true }) }))
 
-import { type CopyHuntReport, CLEAN_COPY_MIN_SHORT_SIDE, creditedHandles, frameRelation, isRepost, postedAtOfUrl, spreadTimes, COPY_SEARCH_HOURS, MAX_COPIES_COMPARED, cleanClipFilter, cleanCopyNote, copySearchQuery, findCleanCopy, pickCleanCopy, planAroundClutter, planPatches, rankCopies, shiftBands, wantsCleanCopy, withoutPatched } from '../clean-copy'
+import { type CopyHuntReport, CLEAN_COPY_MIN_SHORT_SIDE, REPOST_FALLBACK_NOTE, creditedHandles, frameRelation, isRepost, isRepostFallback, repostCreditedHandles, postedAtOfUrl, spreadTimes, COPY_SEARCH_HOURS, MAX_COPIES_COMPARED, cleanClipFilter, cleanCopyNote, copySearchQuery, findCleanCopy, pickCleanCopy, planAroundClutter, planPatches, rankCopies, shiftBands, wantsCleanCopy, withoutPatched } from '../clean-copy'
 
 const WINDOW = { startSeconds: 2, endSeconds: 30 }
 // A wide bar of another outlet's branding across the bottom (ENG-1442: captions no longer count).
@@ -346,6 +346,24 @@ describe('ENG-1617 — the way Andre found the originals by hand (24 Oct)', () =
     expect(isRepost([at('outlet_logo')], window, 'cap', '@x')).toBe(true)
     expect(isRepost([at('captions')], window, 'my own day out', '@x')).toBe(false)
     expect(isRepost([], window, 'via @georgebxckley', '@lovindubai')).toBe(true)
+  })
+
+  it('ENG-1794 — a newsroom\'s own clip is never a repost, even with an outlet logo or a credit; an aggregator\'s or an unknown poster\'s still is', () => {
+    const at = (kind: string) => ({ kind, top: 0.8, bottom: 0.9, left: 0, right: 1, from_seconds: null, to_seconds: null }) as never
+    const window = { startSeconds: 0, endSeconds: 20 }
+    expect(isRepost([at('outlet_logo')], window, 'MCA walks out', '@FreeMalaysiaToday', 'newsroom')).toBe(false)
+    expect(isRepost([], window, 'via @reuters', '@khaleejtimes', 'newsroom')).toBe(false)
+    expect(isRepost([at('outlet_logo')], window, 'cap', '@vocket', 'aggregator')).toBe(true)
+    expect(isRepost([at('outlet_logo')], window, 'cap', '@vocket', null)).toBe(true)
+  })
+
+  it('ENG-1794 — the fallback mark and the creators it credits are read safely off any analysis', () => {
+    expect(isRepostFallback({ repost: { note: REPOST_FALLBACK_NOTE, credited: [] } })).toBe(true)
+    expect(isRepostFallback({ story_point: 's' })).toBe(false)
+    expect(isRepostFallback(null)).toBe(false)
+    expect(repostCreditedHandles({ repost: { credited: ['@realgtmofx', '', 7, '@b', '@c'] } })).toEqual(['@realgtmofx', '@b'])
+    expect(repostCreditedHandles({ repost: { credited: 'x' } })).toEqual([])
+    expect(repostCreditedHandles(undefined)).toEqual([])
   })
 
   const original = { postUrl: 'https://www.tiktok.com/@lovindubai/video/7698369917657238802', account: '@lovindubai', platform: 'tiktok' as const, postedAt: '2026-10-20T03:00:00.000Z', path: '/tmp/o.mp4', durationSeconds: 29, caption: 'Stunned 🤯 via @georgebxckley #lovindubai', storyPoint: 'Nine falcons seated in a plane cabin', width: 576, height: 1024 }

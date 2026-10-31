@@ -58,6 +58,7 @@ function client(showcase: Row[], indeterminate = true) {
         },
         or: (expr: string) => { flagged = expr.includes('submitIndeterminate'); return api },
         gte: () => api,
+        lt: () => api,
         order: () => api,
         limit: () => api,
         maybeSingle: () => Promise.resolve({ data: run()[0] ?? null, error: null }),

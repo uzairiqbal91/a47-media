@@ -70,7 +70,11 @@ export function ShowcaseRunAgainDialog({
         formData.set('title', title)
         formData.set('prompt', prompt)
         formData.set('resolution', resolution)
-        await retryShowcaseGenerationAction(formData)
+        const result = await retryShowcaseGenerationAction(formData)
+        if (!result.ok) {
+          setError(result.error)
+          return
+        }
         await refreshCredits()
         setOpen(false)
         router.refresh()

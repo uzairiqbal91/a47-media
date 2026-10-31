@@ -321,7 +321,7 @@ async function loadTodayReels(client: SupabaseClient, items: readonly DailyPlanI
   if (ids.length === 0) return undefined
   const { data, error } = await client
     .from('editorial_reels')
-    .select('id, plan_item_id, client_workspace_id, status, error, video_url, cover_url, headline, context_line, layout, caption, headline_note, account, platform, source_post_url, source_seconds, window_start, window_end, edit, edit_error, version, template, style_id, kit_ref, montage_clips, cover_note, candidate_id, source_note:analysis->clean_copy->>note')
+    .select('id, plan_item_id, client_workspace_id, status, error, video_url, cover_url, headline, context_line, layout, caption, headline_note, account, platform, source_post_url, source_seconds, window_start, window_end, edit, edit_error, version, template, style_id, kit_ref, montage_clips, cover_note, candidate_id, source_note:analysis->clean_copy->>note, repost_note:analysis->repost->>note')
     .in('plan_item_id', ids)
   if (error) {
     console.error('[today-view] editorial_reels read failed', { error: error.message })
@@ -369,7 +369,8 @@ async function loadTodayReels(client: SupabaseClient, items: readonly DailyPlanI
           ? { ref: `builtin:${row.template}`, name: BUILT_IN_NAMES[row.template as keyof typeof BUILT_IN_NAMES] }
           : null,
       coverNote: (row.cover_note as string | null) ?? null,
-      sourceNote: (row.source_note as string | null) ?? null,
+      // ENG-1794 — or why a repost was used (nothing else fit that morning).
+      sourceNote: (row.source_note as string | null) ?? (row.repost_note as string | null) ?? null,
       candidateId: (row.candidate_id as string | null) ?? null,
       alsoFrom: Array.isArray(row.montage_clips)
         ? (row.montage_clips as Array<{ account: string; platform: 'instagram' | 'tiktok' | 'x' | 'youtube'; post_url: string }>).slice(1).map((c) => ({ account: c.account, platform: c.platform, postUrl: c.post_url }))

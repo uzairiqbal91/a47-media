@@ -2442,6 +2442,7 @@ export type Database = {
       }
       media_generation_requests: {
         Row: {
+          claimed_slots: number
           created_at: string
           id: string
           idempotency_key: string | null
@@ -2452,6 +2453,7 @@ export type Database = {
           settings: Json
         }
         Insert: {
+          claimed_slots?: number
           created_at?: string
           id?: string
           idempotency_key?: string | null
@@ -2462,6 +2464,7 @@ export type Database = {
           settings?: Json
         }
         Update: {
+          claimed_slots?: number
           created_at?: string
           id?: string
           idempotency_key?: string | null
@@ -7345,6 +7348,10 @@ export type Database = {
         Args: { p_id: string | null }
         Returns: undefined
       }
+      rate_limit_hit: {
+        Args: { p_key: string; p_window_seconds: number; p_max: number }
+        Returns: Json
+      }
       create_audio_scene_generation: {
         Args: {
           p_generation_id: string
@@ -7712,6 +7719,20 @@ export type Database = {
           display_name: string | null
           is_staff: boolean
         }[]
+      }
+      claim_media_generation_request: {
+        Args: {
+          p_idempotency_key?: string
+          p_kind: string
+          p_max_active: number
+          p_max_hourly?: number
+          p_negative_prompt: string | null
+          p_prompt: string
+          p_publisher_id: string
+          p_settings: Json
+          p_slots: number
+        }
+        Returns: Json
       }
       deduct_credits: {
         Args: {

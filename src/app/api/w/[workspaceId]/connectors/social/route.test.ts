@@ -12,12 +12,14 @@ const OTHER_WORKSPACE_ID = '44444444-4444-4444-8444-444444444444'
 const mocks = vi.hoisted(() => ({
   createClient: vi.fn(),
   createServiceClient: vi.fn(),
-  disconnectAccount: vi.fn(),
+  disconnectProviderAccount: vi.fn(),
 }))
 
 vi.mock('@/lib/supabase/server', () => ({ createClient: mocks.createClient }))
 vi.mock('@/lib/supabase/service', () => ({ createServiceClient: mocks.createServiceClient }))
-vi.mock('@/lib/social/postforme-client', () => ({ disconnectAccount: mocks.disconnectAccount }))
+vi.mock('@/lib/social/disconnect-provider-account', () => ({
+  disconnectProviderAccount: mocks.disconnectProviderAccount,
+}))
 
 import { GET, DELETE } from './route'
 
@@ -109,7 +111,7 @@ describe('workspace social connectors — external user on a workspace they are 
     ))!
 
     expect(res.status).toBe(403)
-    expect(mocks.disconnectAccount).not.toHaveBeenCalled()
+    expect(mocks.disconnectProviderAccount).not.toHaveBeenCalled()
     expect(service.update).not.toHaveBeenCalled()
   })
 })
@@ -128,7 +130,7 @@ describe('workspace social connectors — allowlisted external on their own clie
   it('DELETE lets them disconnect on their own client', async () => {
     const service = externalServiceClient({ allowlisted: true })
     mocks.createServiceClient.mockResolvedValue(service)
-    mocks.disconnectAccount.mockResolvedValue(undefined)
+    mocks.disconnectProviderAccount.mockResolvedValue(undefined)
 
     const res = (await DELETE(
       new NextRequest(`http://localhost/api/w/${WORKSPACE_ID}/connectors/social`, {
@@ -139,7 +141,7 @@ describe('workspace social connectors — allowlisted external on their own clie
     ))!
 
     expect(res.status).toBe(200)
-    expect(mocks.disconnectAccount).toHaveBeenCalledWith('pfm-1')
+    expect(mocks.disconnectProviderAccount).toHaveBeenCalledWith('pfm-1')
     expect(service.update).toHaveBeenCalled()
   })
 })

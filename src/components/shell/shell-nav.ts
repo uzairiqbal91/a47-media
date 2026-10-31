@@ -8,7 +8,7 @@
  * so /mission-control and its children highlight and /w/* does not (that extra match is mobile-tab-only).
  */
 
-import { Clapperboard, Compass, Image as ImageIcon, Music, SquarePlay, Workflow, type LucideIcon } from 'lucide-react'
+import { Clapperboard, Compass, GalleryHorizontalEnd, Image as ImageIcon, Music, SquarePlay, Workflow, type LucideIcon } from 'lucide-react'
 import { navItemsForRole } from '@/lib/dashboard/nav-items'
 import { SHOWCASE_REVIEW_HREF } from '@/lib/dashboard/showcase-reviewers'
 import { isCreateRoute, isDashboardRouteActive } from '@/lib/dashboard/routes'
@@ -25,11 +25,14 @@ export type ShellNavEntry = {
   icon: LucideIcon
 }
 
+/** The staff page behind a47media.com/showcase (ENG-1783): add, edit, hide, reorder and star its pieces. */
+export const WEBSITE_SHOWCASE_HREF = '/internal/portfolio'
+
 /** TBC: Explore's route. The thin-Explore call is open (README open question 1); off by default. */
 export const EXPLORE_HREF = '/dashboard/explore'
 
 /**
- * Home, Video, Image, Audio, Power, (Explore), Library, Showcase for the named reviewers, and Mission Control for staff or
+ * Home, Video, Image, Audio, Power, (Explore), Library, Showcase for the named reviewers, Website showcase for staff, and Mission Control for staff or
  * an allowlisted external. Fish, 23 Oct: no Create row; the four studios are rows of their own, the same size as Home
  * and Library (navItemsForRole's Create entry is replaced here; the phone tab bar keeps it).
  */
@@ -47,6 +50,8 @@ export function shellNavItems(
   if (showcaseReview) {
     const libraryIndex = items.findIndex((item) => item.href === '/dashboard/library')
     items.splice(libraryIndex + 1, 0, { label: 'Showcase', href: SHOWCASE_REVIEW_HREF, icon: Clapperboard })
+    // Staff only, right after Showcase review (Andre, 29 Oct, ENG-1783); the page checks staff itself too.
+    if (flags.isStaff) items.splice(libraryIndex + 2, 0, { label: 'Website showcase', href: WEBSITE_SHOWCASE_HREF, icon: GalleryHorizontalEnd })
   }
   if (!explore) return items
   const afterTools = items.findIndex((item) => item.href === SHELL_TOOLS[SHELL_TOOLS.length - 1].href) + 1

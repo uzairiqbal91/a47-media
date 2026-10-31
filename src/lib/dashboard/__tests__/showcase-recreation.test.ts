@@ -82,7 +82,7 @@ vi.mock('@/lib/dashboard/showcase-logo-exec', async () => {
   return { ...actual, burnShowcaseLogo, extractShowcaseFrame }
 })
 
-import { advanceShowcaseRecreations, hasShowcaseRecreationWork, referencePhotoType } from '../showcase-recreation'
+import { advanceShowcaseRecreations, hasShowcaseRecreationWork, referencePhotoType, refundHeldShowcaseSubmit } from '../showcase-recreation'
 import { VIDEO_TOO_LARGE_REASON } from '@/lib/storage/upload-video'
 import { SubmitOutcomeUnknownError } from '@/lib/ai/submit-indeterminate'
 import { HiggsfieldError } from '@/lib/studio/higgsfield-client'
@@ -109,6 +109,8 @@ function client(rows: Row[]) {
         insert(data: Row) { return Promise.resolve({ data, error: null }) },
         update(next: Row) { op = 'update'; patch = next; return api },
         eq(col: string, value: unknown) { filters.push((row) => field(row, col) === value); return api },
+        neq(col: string, value: unknown) { filters.push((row) => field(row, col) !== value); return api },
+        gt(col: string, value: string) { filters.push((row) => field(row, col) != null && String(field(row, col)) > value); return api },
         in(col: string, values: unknown[]) { filters.push((row) => values.includes(field(row, col))); return api },
         is(col: string, value: null) { filters.push((row) => field(row, col) == value); return api },
         not(col: string, operator: string, value: unknown) {
@@ -722,6 +724,84 @@ describe('showcase recreation', () => {
       expect(pollSeedanceJob).toHaveBeenCalledWith('task-ours', undefined)
       expect(submitSeedance2Job).not.toHaveBeenCalled()
       expect(db.rpc).not.toHaveBeenCalled()
+    })
+
+    it('does not adopt a task that may belong to a post of the same person still sending (ENG-1780)', async () => {
+      const stored = heldRow(3)
+      const sending = row({
+        id: 'row-sending',
+        status: 'finalizing',
+        draft_task_id: 'draft-9',
+        generation_claimed_at: new Date().toISOString(),
+      })
+      listSeedanceTasks.mockResolvedValue({ tasks: [task('task-theirs', heldAt(stored), 20_000)], complete: true })
+      const db = client([stored, sending])
+
+      await advanceShowcaseRecreations(db as never)
+      expect(stored.byteplus_task_id).toBeNull()
+      expect(stored.draft_task_id).toBeNull()
+      expect((stored.settings as { submitUnknown?: unknown }).submitUnknown).toBeTruthy()
+      expect(db.rpc).not.toHaveBeenCalled()
+    })
+
+    it('still adopts its task when the other post only has a stale claim left (ENG-1780)', async () => {
+      const stored = heldRow(3)
+      // Held long ago and already with ops (so it stays as it is this run), with a claim left behind.
+      const stale = row({
+        id: 'row-stale',
+        generation_claimed_at: minutesAgo(30),
+        settings: { ...charged, submitUnknown: { at: minutesAgo(8 * 24 * 60), phase: 'generating', reason: 'timeout', alertedAt: minutesAgo(60) } },
+      })
+      listSeedanceTasks.mockResolvedValue({ tasks: [task('task-ours', heldAt(stored), 20_000)], complete: true })
+      const db = client([stored, stale])
+
+      await advanceShowcaseRecreations(db as never)
+      expect(stored.byteplus_task_id).toBe('task-ours')
+    })
+
+    describe('staff confirm BytePlus made nothing (ENG-1780)', () => {
+      it('refunds the held charge once, however often it is pressed', async () => {
+        const stored = heldRow(45)
+        const at = heldAt(stored)
+        const db = client([stored])
+        await expect(refundHeldShowcaseSubmit(db as never, 'row-1', at)).resolves.toBe('refunded')
+        expect(stored.status).toBe('failed')
+        expect(String(stored.generation_error)).toContain('Staff confirmed')
+        expect(db.rpc).toHaveBeenCalledTimes(1)
+        expect(db.rpc).toHaveBeenCalledWith('refund_credits', expect.objectContaining({ p_amount: 120, p_usage_ref: 'dd:abc' }))
+
+        await expect(refundHeldShowcaseSubmit(db as never, 'row-1', at)).resolves.toBe('not-held')
+        expect(db.rpc).toHaveBeenCalledTimes(1)
+      })
+
+      it('waits while the worker may still adopt or refund it', async () => {
+        const stored = heldRow(4)
+        const db = client([stored])
+        await expect(refundHeldShowcaseSubmit(db as never, 'row-1', heldAt(stored))).resolves.toBe('too-early')
+        expect(stored.status).toBe('generating')
+        expect(db.rpc).not.toHaveBeenCalled()
+      })
+
+      it('refunds nothing for a hold that was replaced', async () => {
+        const stored = heldRow(45)
+        const db = client([stored])
+        await expect(refundHeldShowcaseSubmit(db as never, 'row-1', minutesAgo(90))).resolves.toBe('not-held')
+        expect(db.rpc).not.toHaveBeenCalled()
+      })
+
+      it('does not refund a Higgsfield hold, which has no task list to confirm', async () => {
+        const stored = heldRow(45, {
+          status: 'finalizing',
+          settings: {
+            ...charged,
+            submitUnknown: { at: minutesAgo(45), phase: 'finalizing', reason: 'network', provider: 'higgsfield', alertedAt: minutesAgo(10) },
+          },
+        })
+        const db = client([stored])
+        await expect(refundHeldShowcaseSubmit(db as never, 'row-1', heldAt(stored))).resolves.toBe('not-held')
+        expect(stored.status).toBe('finalizing')
+        expect(db.rpc).not.toHaveBeenCalled()
+      })
     })
 
     it('fails and refunds once when BytePlus lists no task after 10 minutes', async () => {
