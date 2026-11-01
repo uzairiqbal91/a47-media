@@ -506,7 +506,8 @@ export const PIECE_CENTS: Record<'text' | 'graphic' | 'carousel' | 'audio' | 'vi
   /** The script; the video and voiceover rates come on top. */
   video: 55,
 }
-export const CAROUSEL_SLIDE_CENTS = 16
+/** ENG-1808 (Andre, 1 Nov) — 23¢, from 16¢: measured costs (ENG-1141) put 7- and 10-slide carousels at 1.8×; 23¢ reaches 2.25× at every size. */
+export const CAROUSEL_SLIDE_CENTS = 23
 /**
  * ENG-1182 — a reel made in chat (search, watch, choose, make), priced like a video piece: Andre's
  * written OK, 9 Oct. The tool is offered only where CHAT_REELS_ENABLED is on. Refunded in full when

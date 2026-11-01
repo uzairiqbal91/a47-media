@@ -97,7 +97,7 @@ describe('pieces are charged at the price list', () => {
   it('prices each format', () => {
     expect(pieceUsageCents({ modality: 'text' })).toBe(54)
     expect(pieceUsageCents({ modality: 'image' })).toBe(68)
-    expect(pieceUsageCents({ modality: 'carousel', slides: 5 })).toBe(65 + 5 * 16)
+    expect(pieceUsageCents({ modality: 'carousel', slides: 5 })).toBe(65 + 5 * 23)
     // 55 + 2,000 characters of voiceover at 2.1¢ per 1,000 × 2.25 = 55 + 10.
     expect(pieceUsageCents({ modality: 'audio', voiceoverCharacters: 2000 })).toBe(55 + 10)
     expect(pieceModality('graphic')).toBe('image')
@@ -113,7 +113,7 @@ describe('pieces are charged at the price list', () => {
     await chargeFinishedPiece(db as never, input)
     await chargeFinishedPiece(db as never, input)
 
-    expect(db.deducts).toEqual([expect.objectContaining({ publisherId: 'client-1', amount: 145 })])
+    expect(db.deducts).toEqual([expect.objectContaining({ publisherId: 'client-1', amount: 180 })])
   })
 
   it('an audio piece adds the voiceover the vendor ledger recorded', async () => {

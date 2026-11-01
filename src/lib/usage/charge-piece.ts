@@ -5,7 +5,7 @@
  *
  *   text post or article   54 cents
  *   graphic                68 cents
- *   carousel               65 cents + 16 cents a slide
+ *   carousel               65 cents + 23 cents a slide (ENG-1808)
  *   audio piece            55 cents + the voiceover rate (2.1¢ per 1,000 characters × 2.25)
  *
  * Charged once per run (`piece:<runId>`), at the pipeline's `finalize` step: the work is done, so a

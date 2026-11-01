@@ -758,9 +758,9 @@ describe('pieces a day, and the posting times that follow (ENG-645)', () => {
     const pieces = screen.getByLabelText('Pieces a day') as HTMLSelectElement
     expect(pieces).toHaveValue(String(ROUTINE_DEFAULTS.max_pieces))
     expect(pieces.options).toHaveLength(MAX_PIECES_PER_DAY)
-    // ENG-1142: the default routine scans x and reddit: 3 × 161¢ + 2 × 10¢ = $5.03.
-    expect(within(pieces).getByRole('option', { name: '3 — about $5.03 of usage a day' })).toBeInTheDocument()
-    expect(within(pieces).getByRole('option', { name: `${MAX_PIECES_PER_DAY} — about $${((MAX_PIECES_PER_DAY * 161 + 20) / 100).toFixed(2)} of usage a day` })).toBeInTheDocument()
+    // ENG-1142: the default routine scans x and reddit: 3 × 203¢ + 2 × 10¢ = $6.29 (ENG-1808: 23¢ a slide).
+    expect(within(pieces).getByRole('option', { name: '3 — about $6.29 of usage a day' })).toBeInTheDocument()
+    expect(within(pieces).getByRole('option', { name: `${MAX_PIECES_PER_DAY} — about $${((MAX_PIECES_PER_DAY * 203 + 20) / 100).toFixed(2)} of usage a day` })).toBeInTheDocument()
     expect(pieces).toHaveAccessibleDescription(/of your usage, not the workspace/)
 
     const weekend = screen.getByLabelText('Pieces on Saturday and Sunday') as HTMLSelectElement
