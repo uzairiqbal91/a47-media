@@ -48,7 +48,7 @@ describe('page data', () => {
   it('labels seven sample ads with distinct files', () => {
     expect(SAMPLE_ADS).toHaveLength(7)
     expect(new Set(SAMPLE_ADS.map((a) => a.src)).size).toBe(7)
-    for (const ad of SAMPLE_ADS) expect(ad.src).toMatch(/^\/ads\/\d{2}-[a-z-]+\.mp4$/)
+    for (const ad of SAMPLE_ADS) expect(ad.src).toMatch(/^\/sample-reels\/\d{2}-[a-z-]+\.mp4$/)
   })
   it('gives every number a source link', () => {
     for (const s of STATS) expect(s.href).toMatch(/^https:\/\//)

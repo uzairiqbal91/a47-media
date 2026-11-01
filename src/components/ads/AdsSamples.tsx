@@ -9,7 +9,7 @@ import type { SampleAd } from './ads-content'
 export function AdsSamples({ ads, compact = false }: { ads: SampleAd[]; compact?: boolean }) {
   const [soundOn, setSoundOn] = useState<string | null>(null)
   return (
-    <ul className={`ads-samples${compact ? ' compact' : ''}`}>
+    <ul className={`ats-samples${compact ? ' compact' : ''}`}>
       {ads.map((ad) => (
         <SampleCard key={ad.slug} ad={ad} compact={compact} sound={soundOn === ad.slug} onSound={(on) => setSoundOn(on ? ad.slug : null)} />
       ))}
@@ -43,8 +43,8 @@ function SampleCard({ ad, compact, sound, onSound }: { ad: SampleAd; compact: bo
   }, [sound])
 
   return (
-    <li className="ads-card">
-      <div className="ads-phone">
+    <li className="ats-card">
+      <div className="ats-phone">
         <video
           ref={ref}
           src={ad.src}
@@ -57,7 +57,7 @@ function SampleCard({ ad, compact, sound, onSound }: { ad: SampleAd; compact: bo
           aria-label={`Example ad for ${ad.brand}, a made-up ${ad.category.toLowerCase()} brand: “${ad.hook}”`}
         />
         <PlainButton
-          className="ads-sound"
+          className="ats-sound"
           aria-pressed={sound}
           aria-label={sound ? `Mute the ${ad.brand} ad` : `Play the ${ad.brand} ad with sound`}
           onClick={() => onSound(!sound)}
@@ -65,11 +65,11 @@ function SampleCard({ ad, compact, sound, onSound }: { ad: SampleAd; compact: bo
           {sound ? 'Sound on' : 'Sound off'}
         </PlainButton>
       </div>
-      <p className="ads-tag">Example brand</p>
+      <p className="ats-tag">Example brand</p>
       {!compact && (
-        <div className="ads-card-text">
-          <p className="ads-format">{ad.format}</p>
-          <p className="ads-meta">{ad.brand} · {ad.category}</p>
+        <div className="ats-card-text">
+          <p className="ats-format">{ad.format}</p>
+          <p className="ats-meta">{ad.brand} · {ad.category}</p>
         </div>
       )}
     </li>

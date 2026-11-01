@@ -16,13 +16,13 @@ export type SampleAd = {
 
 // Made-up brands. The page labels every one "Example brand" so nobody mistakes them for clients.
 export const SAMPLE_ADS: SampleAd[] = [
-  { slug: 'presenter', src: '/ads/01-presenter-lumendew.mp4', poster: '/ads/01-presenter-lumendew.jpg', format: 'Presenter testimonial', category: 'Skincare', brand: 'Lumen Dew', hook: 'I stopped buying five serums after this one.' },
-  { slug: 'motion', src: '/ads/02-motion-fizzwell.mp4', poster: '/ads/02-motion-fizzwell.jpg', format: 'Product motion', category: 'Food & drink', brand: 'Fizzwell', hook: '3pm slump? Not today.' },
-  { slug: 'versus', src: '/ads/03-vs-kalm.mp4', poster: '/ads/03-vs-kalm.jpg', format: 'Us vs them', category: 'Supplements', brand: 'Kalm', hook: 'Your old routine: six chalky capsules.' },
-  { slug: 'problem', src: '/ads/04-problem-pawse.mp4', poster: '/ads/04-problem-pawse.jpg', format: 'Problem → solution', category: 'Pet', brand: 'Pawse', hook: 'Storm nights used to look like this.' },
-  { slug: 'before-after', src: '/ads/05-beforeafter-scrubpal.mp4', poster: '/ads/05-beforeafter-scrubpal.jpg', format: 'Before / after', category: 'Home & kitchen', brand: 'ScrubPal', hook: 'Grout: gross to clean in 10 seconds.' },
-  { slug: 'app', src: '/ads/06-app-budgetbird.mp4', poster: '/ads/06-app-budgetbird.jpg', format: 'App screen', category: 'Mobile app', brand: 'Budgetbird', hook: 'I found $312 I was wasting every month.' },
-  { slug: 'unboxing', src: '/ads/07-unboxing-northfold.mp4', poster: '/ads/07-unboxing-northfold.jpg', format: 'Unboxing', category: 'Accessories', brand: 'Northfold', hook: 'The last wallet you’ll buy.' },
+  { slug: 'presenter', src: '/sample-reels/01-presenter-lumendew.mp4', poster: '/sample-reels/01-presenter-lumendew.jpg', format: 'Presenter testimonial', category: 'Skincare', brand: 'Lumen Dew', hook: 'I stopped buying five serums after this one.' },
+  { slug: 'motion', src: '/sample-reels/02-motion-fizzwell.mp4', poster: '/sample-reels/02-motion-fizzwell.jpg', format: 'Product motion', category: 'Food & drink', brand: 'Fizzwell', hook: '3pm slump? Not today.' },
+  { slug: 'versus', src: '/sample-reels/03-vs-kalm.mp4', poster: '/sample-reels/03-vs-kalm.jpg', format: 'Us vs them', category: 'Supplements', brand: 'Kalm', hook: 'Your old routine: six chalky capsules.' },
+  { slug: 'problem', src: '/sample-reels/04-problem-pawse.mp4', poster: '/sample-reels/04-problem-pawse.jpg', format: 'Problem → solution', category: 'Pet', brand: 'Pawse', hook: 'Storm nights used to look like this.' },
+  { slug: 'before-after', src: '/sample-reels/05-beforeafter-scrubpal.mp4', poster: '/sample-reels/05-beforeafter-scrubpal.jpg', format: 'Before / after', category: 'Home & kitchen', brand: 'ScrubPal', hook: 'Grout: gross to clean in 10 seconds.' },
+  { slug: 'app', src: '/sample-reels/06-app-budgetbird.mp4', poster: '/sample-reels/06-app-budgetbird.jpg', format: 'App screen', category: 'Mobile app', brand: 'Budgetbird', hook: 'I found $312 I was wasting every month.' },
+  { slug: 'unboxing', src: '/sample-reels/07-unboxing-northfold.mp4', poster: '/sample-reels/07-unboxing-northfold.jpg', format: 'Unboxing', category: 'Accessories', brand: 'Northfold', hook: 'The last wallet you’ll buy.' },
 ]
 
 export type Stat = { figure: string; line: string; source: string; href: string }
