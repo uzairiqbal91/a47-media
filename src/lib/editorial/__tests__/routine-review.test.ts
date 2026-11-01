@@ -268,13 +268,13 @@ describe('one posting time per piece (ENG-645)', () => {
 
 describe('what a day costs (ENG-645)', () => {
   it('prices a day from the price list in usage cents: a six-slide carousel a piece and one trend scan per platform (ENG-1142)', () => {
-    // A carousel piece is 65¢ + 16¢ a slide (161¢ at six slides); a trend scan 10¢.
-    expect(dailyCreditEstimate(3, ['x', 'reddit'])).toBe(3 * 161 + 2 * 10)
-    expect(dailyCreditEstimate(10, ['x', 'reddit'])).toBe(10 * 161 + 2 * 10)
-    expect(dailyCreditEstimate(1, [])).toBe(161)
+    // A carousel piece is 65¢ + 23¢ a slide (203¢ at six slides, ENG-1808); a trend scan 10¢.
+    expect(dailyCreditEstimate(3, ['x', 'reddit'])).toBe(3 * 203 + 2 * 10)
+    expect(dailyCreditEstimate(10, ['x', 'reddit'])).toBe(10 * 203 + 2 * 10)
+    expect(dailyCreditEstimate(1, [])).toBe(203)
     expect(dailyCreditEstimate(0, ['x'])).toBe(10)
     // ENG-1369 (Andre, 20 Oct: no price change) — Instagram and TikTok are inside the morning's price.
-    expect(dailyCreditEstimate(3, ['x', 'reddit', 'instagram', 'tiktok'])).toBe(3 * 161 + 2 * 10)
+    expect(dailyCreditEstimate(3, ['x', 'reddit', 'instagram', 'tiktok'])).toBe(3 * 203 + 2 * 10)
   })
 })
 
