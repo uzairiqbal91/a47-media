@@ -80,6 +80,51 @@ describe('a source cue now means what it says', () => {
   })
 })
 
+describe('ENG-1820 — a request to make something from what the video SAYS reads it', () => {
+  it('Amna\'s prod message (2 Nov) — a podcast quote in a carousel "in the same style" — is a source now', () => {
+    const msg = `${YT} \n\nWatch this podcast for me and find a moment that is noteworthy or engaging to a viewer. Use that quote in a carousel in the same style as the chosen carousel format.`
+    expect(classifyPastedUrl(YT, msg)).toBe('unresolved')
+  })
+
+  it.each([
+    'make me a carousel from this',
+    'turn this into a post',
+    'pick 5 quotes from this interview',
+    'write a caption for this episode',
+  ])('"%s" + a YouTube link reads the video', (prose) => {
+    expect(classifyPastedUrl(YT, `${prose} ${YT}`)).toBe('unresolved')
+  })
+
+  it('a STRONG reference cue still wins: the link is a look to copy, not a source', () => {
+    expect(classifyPastedUrl(YT, `recreate this carousel style ${YT}`)).toBe('reference_routed')
+    expect(classifyPastedUrl(YT, `use this as a template for a carousel ${YT}`)).toBe('reference_routed')
+    // Review of #2222: the forms that point at the link are strong too.
+    expect(classifyPastedUrl(YT, `make a carousel like this ${YT}`)).toBe('reference_routed')
+    expect(classifyPastedUrl(YT, `make an infographic in this style ${YT}`)).toBe('reference_routed')
+    expect(classifyPastedUrl(YT, `make me slides in the same style as this ${YT}`)).toBe('reference_routed')
+    expect(classifyPastedUrl(YT, `copy the caption style of this video ${YT}`)).toBe('reference_routed')
+  })
+
+  it('only YouTube, and only one link: reels, TikToks, Instagram posts and two-link messages keep D9', () => {
+    expect(classifyPastedUrl(REEL, `make a carousel from this reel ${REEL}`)).toBe('reference_routed')
+    expect(classifyPastedUrl(TIKTOK, `write a caption for this ${TIKTOK}`)).toBe('reference_routed')
+    const post = 'https://www.instagram.com/p/DAbc123/'
+    expect(classifyPastedUrl(post, `make a carousel about our Q3 results ${post}`)).toBe('reference_routed')
+    const two = `write a carousel from ${NEWS} in the same style as ${YT}`
+    expect(classifyPastedUrl(YT, two)).toBe('reference_routed')
+  })
+
+  it('no content or production words: D9 is untouched', () => {
+    expect(classifyPastedUrl(TIKTOK, `make one in the same style ${TIKTOK}`)).toBe('reference_routed')
+    expect(classifyPastedUrl(YT, `what do you think of this? ${YT}`)).toBe('reference_routed')
+  })
+
+  it('a reel made FROM the clip is not blocked — make_reel is not a drafting tool', async () => {
+    const { DRAFTING_TOOLS } = await import('@/lib/agent/url-drafting-gate')
+    expect(DRAFTING_TOOLS.has('make_reel')).toBe(false)
+  })
+})
+
 describe('a video host with no reader keeps the old short-circuit', () => {
   it('Vimeo is a reference even when the operator asks to write about it', () => {
     expect(classifyPastedUrl(VIMEO, `write about this ${VIMEO}`)).toBe('reference_routed')

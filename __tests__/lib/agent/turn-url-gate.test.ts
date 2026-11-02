@@ -89,11 +89,20 @@ describe('U6 — what the loop detects in the operator message', () => {
     expect(state.urls[0].state).not.toBe('asked')
   })
 
-  it('a YouTube URL is reference-routed and does not block drafting', async () => {
-    const state = createTurnUrlState('watch https://www.youtube.com/watch?v=abc123 and write a script')
+  it('a bare YouTube URL is reference-routed and does not block drafting (D9)', async () => {
+    const state = createTurnUrlState('what do you think of https://www.youtube.com/watch?v=abc123')
     expect(state.urls[0].state).toBe('reference_routed')
     const result = await draft(state)
     expect(result.error).not.toMatch(/not resolved/)
+  })
+
+  // ENG-1820 — a script written FROM a video needs the video as its source (workspace-context says
+  // so too); until it is read, drafting is held, exactly like an unread news link.
+  it('a YouTube URL with "write a script" is a source and holds drafting until it is read', async () => {
+    const state = createTurnUrlState('watch https://www.youtube.com/watch?v=abc123 and write a script')
+    expect(state.urls[0].state).toBe('unresolved')
+    const result = await draft(state)
+    expect(result.success).toBe(false)
   })
 
   it('classification is per URL, not per message', () => {
