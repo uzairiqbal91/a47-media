@@ -175,7 +175,7 @@ import {
 } from '@/lib/content/carousel-photo-desk'
 import { runPhotoDeskSearch, type PhotoDeskSearchAgain } from '@/lib/content/carousel-photo-desk-search'
 import { slidePhotoRequestsFor } from '@/lib/content/carousel-slide-photo-request'
-import { carouselSetHasPhotoSpot, photoWindowSizes } from '@/lib/content/carousel-photo-spots'
+import { carouselSetHasPhotoSpot, isUsablePhotoSpace, photoWindowSizes } from '@/lib/content/carousel-photo-spots'
 import { readRoutedPhotoSpots } from '@/lib/content/carousel-photo-window-render'
 import { resolveSourceImageUrls, type ResolvedSourceImage } from '@/lib/content/source-image'
 import { fetchUsableSourcePhoto } from '@/lib/content/source-photo-validation'
@@ -3505,6 +3505,11 @@ export interface HtmlFallbackSlideResult {
    * the readable minimum: drawn at it, never cut by a fallback, and the slide goes to a reviewer.
    */
   copyShortening?: CarouselCopyShortening[]
+  /**
+   * ENG-1819 — the slide's photo was NOT drawn: its style's picture box is a strip (under the photo
+   * desk's minimum side), so the words took the page instead. The photo is neither shown nor credited.
+   */
+  photoDropped?: true
 }
 
 /**
@@ -3588,17 +3593,27 @@ export async function composeHtmlFallbackSlide(params: {
   // layout, so the room for a picture is the slide's archetype's (`mediaMode`); keying on the
   // reference alone drew the archetype's small boxes at the foot of an empty page. The same rule the
   // photo pool uses to decide which slides take a picture.
+  // ENG-1819 (Aurum, 31 Oct, Big Caring slide 3) — a style whose picture box is a strip (0.7 × 0.02 of
+  // the slide) drew its photo as a 29 px sliver at the foot, with the words tiny in that layout's boxes
+  // around a bare page. ENG-984 sends such a slide to this template; the template never measured the
+  // box. A picture box too small for a photo (the desk's own rule) is no picture box: the words take
+  // the page, as on a slide with no picture.
+  const mediaBox = referenceLayout?.mediaBox
+  const photoDropped = Boolean(background && mediaBox
+    && !isUsablePhotoSpace(mediaBox, { width: context.input.width, height: context.input.height }))
   let composeParams: ComposeSatoriSlideParams
-  if (!background && referenceSlideHasPictureBox(styleProfile, slide)) {
+  if ((!background || photoDropped) && referenceSlideHasPictureBox(styleProfile, slide)) {
     const page = textOnlyPageSlots(copySlots.headline, copySlots.body, context.input.height)
     composeParams = {
       // No eyebrow: with no eyebrow slot the compositor sets it a fixed step above the headline BOX,
       // which a bottom-aligned headline does not fill — it would float far above its headline
       // (review of PR 1489). The eyebrow is a section label; the headline and body carry the story.
-      slide: { headline: slide.headline, body: slide.body, highlightPhrase: slide.highlightPhrase },
+      slide: { headline: slide.headline, body: slide.body, highlightPhrase: slide.highlightPhrase, secondaryBody: slide.secondaryBody },
       archetype: { ...copySlots.archetype, gradientOpacity: 0 },
       headlineSlot: page.headline,
       bodySlot: page.body,
+      // ENG-1819 — the second text block (a slide's short list) under the page's body, never dropped.
+      ...(copySlots.secondaryBody ? { secondaryBodySlot: pageSecondarySlot(copySlots.secondaryBody, slide.secondaryBody) } : {}),
       theme: slideTheme,
       width: context.input.width,
       height: context.input.height,
@@ -3617,10 +3632,13 @@ export async function composeHtmlFallbackSlide(params: {
         body: slide.body,
         highlightPhrase: slide.highlightPhrase,
         eyebrow: slide.eyebrow,
+        secondaryBody: slide.secondaryBody,
       },
       archetype: copySlots.archetype,
       headlineSlot: copySlots.headline,
       bodySlot: copySlots.body,
+      // ENG-1819 — the second text block's own slot, as the main loop draws it.
+      secondaryBodySlot: copySlots.secondaryBody,
       theme: slideTheme,
       width: context.input.width,
       height: context.input.height,
@@ -3698,7 +3716,8 @@ export async function composeHtmlFallbackSlide(params: {
     planned: writerCopy(storedSlide?.source_content),
     deadlineAt: params.deadlineAt,
   })
-  if (!fit) return composeSatoriCarouselSlide(composeParams)
+  const dropped = photoDropped ? { photoDropped: true as const } : {}
+  if (!fit) return { ...(await composeSatoriCarouselSlide(composeParams)), ...dropped }
   const composed = await composeSatoriCarouselSlide({
     ...composeParams,
     slide: { ...composeParams.slide, ...fit.copy },
@@ -3706,6 +3725,7 @@ export async function composeHtmlFallbackSlide(params: {
   })
   return {
     ...composed,
+    ...dropped,
     ...(Object.keys(fit.fallback).length > 0 ? { copyFitFallback: fit.fallback, drawnCopy: fit.copy } : {}),
     ...(fit.operatorKeptOverBox ? { copyShortening: ['operator_words_kept_over_box' as const] } : {}),
   }
@@ -3891,6 +3911,15 @@ export function coverHeadlineInEmptyPanel(
  * picture: headline in the upper half, body below it, the brand's families, weights and colours kept,
  * sizes raised to a page's worth, but never past what the box holds at the slot's full line count.
  */
+/**
+ * ENG-1819 — the second text block on a text-only page: the style's own slot, moved to the band under
+ * the page's body (the compositor moves it clear of the body's ink), with a line per row.
+ */
+function pageSecondarySlot(slot: CarouselTextSlotContract, text: string | undefined): CarouselTextSlotContract {
+  const rows = (text ?? '').split(/\n+/).filter((row) => row.trim()).length
+  return { ...slot, box: { x: 0.08, y: 0.7, width: 0.84, height: 0.16 }, maxLines: Math.max(slot.maxLines, rows) }
+}
+
 export function textOnlyPageSlots(
   headline: CarouselTextSlotContract,
   body: CarouselTextSlotContract,

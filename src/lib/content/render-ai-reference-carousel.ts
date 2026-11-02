@@ -1666,13 +1666,17 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         })
       }
       models.add('html')
+      // ENG-1819 — the style's picture box was a strip: the words took the page and the photo is not on
+      // the slide, so the row never says it was placed (nor credits it).
+      const placedCodes = [rescue.causeCode, ...(rescue.reasonCodes ?? [])]
       slideMetadata[index] = {
         position: slide.position,
         status: 'needs_review',
         reason_codes: Array.from(new Set([
           'html_fallback',
-          rescue.causeCode,
-          ...(rescue.reasonCodes ?? []),
+          ...(fallback.photoDropped
+            ? [...placedCodes.filter((code) => code !== PHOTO_WINDOW_CODES.inTemplate), 'photo_space_too_small']
+            : placedCodes),
           // ENG-1731 review — the template fitted the words (or kept the operator's over their box).
           ...(fallback.copyFitFallback ? [COPY_FIT_FALLBACK_USED_CODE] : []),
           ...(fallback.copyShortening ?? []),
@@ -1685,7 +1689,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         // template render?" is answerable from the row.
         fell_back_from: rescue.fellBackFrom,
         reference_manifest: sanitizeCarouselReferenceManifest(manifest),
-        content_asset: contentAssetRecord(slide),
+        content_asset: fallback.photoDropped ? { ...contentAssetRecord(slide), rendered: false } : contentAssetRecord(slide),
         ...(rescue.guidance ? { guidance_contract: rescue.guidance } : {}),
         ...(rescue.typographyResolution ? { typography_resolution: rescue.typographyResolution } : {}),
         reference_mode: referenceMode,

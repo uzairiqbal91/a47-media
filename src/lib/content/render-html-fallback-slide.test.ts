@@ -401,3 +401,73 @@ describe('composeHtmlFallbackSlide — the template cover fills its panel and is
     }
   })
 })
+
+/**
+ * ENG-1819 (Aurum, 31 Oct, Big Caring 7026a708 slide 3) — the style's picture box was a strip
+ * (0.707 × 0.02 of the slide): the template drew the photo as a sliver at the foot, the words tiny in
+ * that layout's boxes, and left the slide's short list out.
+ */
+describe('composeHtmlFallbackSlide — a strip picture box and the second text block (ENG-1819)', () => {
+  const PHOTO = `data:image/png;base64,${Buffer.from('photo').toString('base64')}`
+  const slot = (y: number, presence = 'required') => ({
+    box: { x: 0.1, y, width: 0.8, height: 0.08 }, align: 'left', maxLines: 3, maxWords: 20, minLines: 1, minWords: 1,
+    overflow: 'fit', presence, targetLines: 2, verticalAlign: 'top',
+  })
+  const setWith = (mediaBox: { x: number; y: number; width: number; height: number }) => ({
+    ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+    referenceKind: 'multi_seed_set',
+    referenceCount: 1,
+    referenceSequence: [{
+      position: 1,
+      slideClass: 'cover',
+      archetypeId: 'cover_news_headline',
+      layout: {
+        source: 'reconciled_component_analysis',
+        confidence: 0.9,
+        mediaBox,
+        headlineSlot: slot(0.16),
+        bodySlot: slot(0.79, 'optional'),
+        secondaryBodySlot: slot(0.6, 'optional'),
+        warnings: [],
+        overlayTreatments: [],
+      },
+    }],
+  })
+  const ctx = (mediaBox: { x: number; y: number; width: number; height: number }) =>
+    ({ input: { ...context().input, height: 1440, styleProfile: setWith(mediaBox) } }) as never
+  const slide = {
+    position: 1, kind: 'cover', headline: 'Medical distribution',
+    body: 'YMS distributes medical goods, specialising in geriatric care.',
+    secondaryBody: 'Geriatric care\nMedical devices\nHome-care equipment',
+    resolvedImageUrl: PHOTO,
+    asset: { assetType: 'real_photo', reasonCode: 'web_search_relevant_image' },
+  } as unknown as CarouselRenderSlide
+
+  it('a strip picture box drops the photo: the words take the page, and the list is drawn under the body', async () => {
+    composeMock.mockReset()
+    composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+    const result = await composeHtmlFallbackSlide({ context: ctx({ x: 0.15, y: 0.979, width: 0.707, height: 0.02 }), slide })
+    const call = composeMock.mock.calls[0][0]
+
+    expect(result.photoDropped).toBe(true)
+    expect(call.background).toBeUndefined()
+    expect(call.referenceLayout?.mediaBox).toBeUndefined()
+    expect(call.headlineSlot.box).toMatchObject({ x: 0.08, y: 0.16, width: 0.84 })
+    expect(call.slide.secondaryBody).toBe('Geriatric care\nMedical devices\nHome-care equipment')
+    expect(call.secondaryBodySlot.box).toMatchObject({ y: 0.7 })
+    expect(call.secondaryBodySlot.maxLines).toBeGreaterThanOrEqual(3)
+  })
+
+  it('a picture box big enough keeps the photo in it, and the list in the style\'s own slot', async () => {
+    composeMock.mockReset()
+    composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+    const result = await composeHtmlFallbackSlide({ context: ctx({ x: 0, y: 0.5, width: 1, height: 0.4 }), slide })
+    const call = composeMock.mock.calls[0][0]
+
+    expect(result.photoDropped).toBeUndefined()
+    expect(call.background).toEqual(Buffer.from('photo'))
+    expect(call.referenceLayout?.mediaBox).toMatchObject({ y: 0.5, height: 0.4 })
+    expect(call.slide.secondaryBody).toBe('Geriatric care\nMedical devices\nHome-care equipment')
+    expect(call.secondaryBodySlot?.box).toMatchObject({ y: 0.6 })
+  })
+})
