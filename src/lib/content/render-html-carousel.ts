@@ -1,3 +1,4 @@
+import { videoStillsForDeck, type VideoStill } from '@/lib/content/source-video-stills'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import {
   composeSatoriCarouselSlide,
@@ -1357,6 +1358,8 @@ export function selectContentReferenceUrls(params: {
  * the same rule as under a share, so GPT has 120 s there.
  */
 const CONTENT_ASSET_LADDER_BUDGET_MS = 150_000
+/** ENG-1820 (4/4) — what the video stills leave of a 300 s render for the pictures and the painter. */
+const VIDEO_STILLS_RESERVE_MS = 160_000
 /**
  * ENG-722 — the least a content picture is worth starting with: one real attempt, the same 45 s the
  * ladder reserves for a named fallback rung. Seedream Lite with a masked reference measured 25.7 s;
@@ -2023,6 +2026,7 @@ export async function loadHtmlCarouselContext(
   })
     .finally(() => { sourcePhotosEndedAt = Date.now() })
   earlySourceImages.catch(() => {})
+
   // The operator's chat attachment has to reach the SAME two levers here that it reaches on the
   // graphic paths — `paletteDirective` and `referenceImageUrls`, both consumed below when the AI
   // slide prompt is built. Omitting it made the reference-led rule silently inert for carousels:
@@ -2152,6 +2156,22 @@ export async function loadHtmlCarouselContext(
   // ENG-761 — "illustrations only": no photo is tried (cited, web-found or the operator's), the
   // matcher and the web photo search are skipped, every story slide takes a generated picture.
   const illustrationsOnly = photoPolicy === 'illustrations_only'
+  // ENG-1820 (4/4) — a deck made from a pasted YouTube video gets stills from that video, taken at the
+  // moments its exact quotes were said. Started as soon as an illustrations-only ask is ruled out (so
+  // such a deck never pays for one), hard-stopped so the painter keeps its window; an export only
+  // reads what an earlier render stored.
+  const videoStillsStartedAt = Date.now()
+  const videoStills = expectedWorkspaceId && !illustrationsOnly
+    ? videoStillsForDeck({
+        sources: normalizeSources(news.sources),
+        count: storedSlides.length,
+        runId,
+        workspaceId: expectedWorkspaceId,
+        serviceClient,
+        deadline: Math.min(options.deadlineAt ?? videoStillsStartedAt + 300_000, videoStillsStartedAt + 300_000) - VIDEO_STILLS_RESERVE_MS,
+        storedOnly: options.assetResolution === 'stored_only',
+      }).catch(() => [] as VideoStill[])
+    : Promise.resolve([] as VideoStill[])
   const pinnedPhotoRows = workspaceId
     ? (await Promise.all([...photoRequests].map(async ([position, request]) => {
         // ENG-1500 — the slide's own earlier photo, for its new words: placed again as it was.
@@ -2638,8 +2658,15 @@ export async function loadHtmlCarouselContext(
   const keptPhotoKeys = new Set((options.keptPhotoUrls ?? []).map((url) => photoUrlKey(url) ?? url))
   const notKept = (candidate: CarouselImageCandidate) => !isOperatorPhotoCandidate(candidate)
     || (!keptPhotoKeys.has(photoUrlKey(candidate.imageUrl) ?? candidate.imageUrl) && !keptPhotoKeys.has(candidate.sourceUrl))
+  // ENG-1820 (4/4) — the video's stills compete with the cited photos: the matcher places one only
+  // where it fits its slide (subject gate, scores, duplicate groups), never forced like an attachment.
+  const videoStillRows = await videoStills
   const verifiedCandidates: CarouselImageCandidate[] = illustrationsOnly ? [] : [
     ...operatorCandidates,
+    ...videoStillRows
+      .map((candidate, index) => ({ ...candidate, id: `video-still-${index + 1}` }))
+      // ENG-921 — searching again, a still the last search turned down for the slide is left out too.
+      .filter((candidate) => !excludedPages.has(candidate.sourceUrl)),
     ...(outsidePhotosOff ? [] : verifiedRealImageRows)
       .map((candidate, index) => ({ ...candidate, id: `verified-source-image-${index + 1}` }))
       // ENG-921 — searching again, a cited photo the last search turned down for the slide is left out.

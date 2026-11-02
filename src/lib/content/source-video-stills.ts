@@ -1,0 +1,281 @@
+/**
+ * ENG-1820 (4/4) — still frames from the YouTube video a carousel was made from.
+ *
+ * Aurum, 2 Nov: "pick up images directly from the podcast" got AI stock art and text-only slides,
+ * because the photo desk can only search the web and a niche podcast has nothing there. The video
+ * itself has the speaker's face and the studio in every second. When the deck's research source is a
+ * pasted YouTube video, a short section is cut at the moments its exact quotes were said (part 2 put
+ * their timestamps in the source) and ONE frame is read from each section's file where Apify holds it
+ * — no local download and no re-encode (review of #2226: six 4K conversions at once would starve the
+ * render). Near-identical frames (a static podcast shot) are dropped. The rest are stored for good
+ * beside the slides and join the cited photos the matcher chooses from, so each must still fit its
+ * slide to be placed. A later render of the same run reuses them and pays nothing again.
+ *
+ * Bounded by a hard deadline (whatever is done by then is used), claimed so two renders at once do not
+ * both pay, and never throws: any failure is fewer stills, and the photo desk works as before.
+ */
+import { execFile } from 'node:child_process'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
+import type { SupabaseClient } from '@supabase/supabase-js'
+
+import type { Source } from '@/lib/content/sources'
+import { VERBATIM_QUOTES_LABEL, VIDEO_SUMMARY_LABEL } from '@/lib/ingest/youtube-quote-bank-format'
+
+const execFileAsync = promisify(execFile)
+
+/** The most stills one deck takes (each is a paid section run, ~6.5¢ at 4K). */
+export const MAX_VIDEO_STILLS = 4
+/** Where the stills live: public beside the deck's own slide PNGs, so a later render can reuse them. */
+const STILLS_BUCKET = 'A47'
+const stillsFolder = (runId: string) => `Graphic/${runId}/video-stills`
+const CLAIM_FILE = 'claim.json'
+/** Written when an attempt has finished, whatever it got: the run never pays for stills twice. */
+const DONE_FILE = 'done.json'
+/** A claim older than this with nothing stored is a render that died: the next one may try again. */
+const CLAIM_STALE_MS = 10 * 60_000
+/** Each section: a few seconds from the quote's start (the section adds its own 8 s margins). */
+const STILL_WINDOW_SECONDS = 4
+/** Two frames this alike (of 64 bits) are the same shot. */
+const SAME_SHOT_BITS = 6
+
+export interface VideoStill {
+  imageUrl: string
+  /** The video at that moment — the credit's link. */
+  sourceUrl: string
+  /** "Still from <channel> (YouTube)". */
+  sourceName: string
+  /**
+   * The words the matcher's right-person check reads (it otherwise wants a page that names the face):
+   * the video's title, its channel and the speakers its exact quotes name (review of #2226).
+   */
+  pageText: string
+}
+
+/** The speakers the source's exact-quote section names: `[45:22] Gary Ting: "…"`. PURE. */
+export function quotedSpeakers(excerpt: string): string[] {
+  const names = [...excerpt.matchAll(/\[(?:\d{1,2}:)?\d{1,2}:\d{2}\] ([^:"\[\]]{2,60}): "/g)].map((m) => m[1].trim())
+  return [...new Set(names.filter((n) => n !== '(speaker not named)'))]
+}
+
+const YOUTUBE_HOST = /^(?:www\.|m\.)?(?:youtube\.com|youtu\.be)$/i
+
+function youtubeId(url: string): string | null {
+  try {
+    const u = new URL(url)
+    if (!YOUTUBE_HOST.test(u.hostname)) return null
+    if (/youtu\.be$/i.test(u.hostname)) return u.pathname.slice(1).split('/')[0] || null
+    if (u.pathname === '/watch') return u.searchParams.get('v')
+    const m = /^\/(?:shorts|live|embed)\/([\w-]{6,})/.exec(u.pathname)
+    return m ? m[1] : null
+  } catch {
+    return null
+  }
+}
+
+/** The deck's pasted YouTube video, when its research source is one (`source_class: video`). PURE. */
+export function youtubeVideoSource(sources: readonly Source[]): { url: string; id: string; channel: string | null; title: string | null; excerpt: string } | null {
+  for (const s of sources) {
+    if (s.source_class !== 'video') continue
+    const id = youtubeId(s.final_url ?? s.url) ?? youtubeId(s.url)
+    if (!id) continue
+    return { url: `https://www.youtube.com/watch?v=${id}`, id, channel: s.source_name?.trim() || null, title: s.title?.trim() || null, excerpt: s.excerpt ?? '' }
+  }
+  return null
+}
+
+const STAMP = /\[(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\]/g
+const seconds = (m: RegExpMatchArray) => (Number(m[1] ?? 0) * 3600) + Number(m[2]) * 60 + Number(m[3])
+
+/**
+ * The moments to take stills at: the exact quotes' times first (part 2's bank), then the summary's
+ * timestamps, spread evenly to `count` and in the order said. Never two within 20 s. PURE.
+ */
+export function stillTimes(excerpt: string, count: number): number[] {
+  if (count <= 0) return []
+  const summaryAt = excerpt.indexOf(VIDEO_SUMMARY_LABEL)
+  const bankAt = excerpt.indexOf(VERBATIM_QUOTES_LABEL)
+  const bankText = bankAt < 0 ? '' : excerpt.slice(bankAt, summaryAt > bankAt ? summaryAt : undefined)
+  const restText = bankAt < 0 ? excerpt : summaryAt > bankAt ? excerpt.slice(summaryAt) : ''
+  const distinct = (list: number[]) => list.filter((t, i) => list.findIndex((u) => Math.abs(u - t) < 20) === i)
+  const quotes = distinct([...bankText.matchAll(STAMP)].map(seconds))
+  const summary = distinct([...restText.matchAll(STAMP)].map(seconds)).filter((t) => !quotes.some((q) => Math.abs(q - t) < 20))
+  const spread = (list: number[], n: number) => (list.length <= n ? list : Array.from({ length: n }, (_, i) => list[Math.round((i * (list.length - 1)) / Math.max(1, n - 1))]))
+  const picked = quotes.length >= count ? spread(quotes, count) : [...quotes, ...spread(summary, count - quotes.length)]
+  return [...new Set(picked)].sort((a, b) => a - b)
+}
+
+/**
+ * Where in a section's file its frame is read: two seconds in, the moment just before the quote. The
+ * copy is 4K AV1 and a seek decodes from the keyframe at 0, so a late frame costs seconds of 4K decode
+ * on one core per still (review of #2226); the speaker is on screen either side of their line. PURE.
+ */
+export function offsetInSection(at: number): number {
+  return Math.min(2, Math.max(0.5, at + 0.5))
+}
+
+/** A stored still's path → the moment it shows, from its file name `still-<seconds>.jpg`. PURE. */
+function storedSeconds(name: string): number | null {
+  const m = /^still-(\d+)\.jpg$/.exec(name)
+  return m ? Number(m[1]) : null
+}
+
+/** Bits that differ between two 64-character difference hashes ("0"/"1"). PURE. */
+export function hashDistance(a: string, b: string): number {
+  let bits = Math.abs(a.length - b.length)
+  for (let i = 0; i < Math.min(a.length, b.length); i++) if (a[i] !== b[i]) bits++
+  return bits
+}
+
+export interface StillDeps {
+  /** Run one section; its file's address where the vendor holds it. */
+  runSection: typeof import('@/lib/ingest/youtube-moment').runYouTubeSection
+  /** One JPEG frame `atSeconds` into the section file at `fileUrl` (fetched with the token; no re-encode). */
+  grabFrame: (fileUrl: string, atSeconds: number) => Promise<Buffer | null>
+  /** A 64-bit difference hash of the frame, for dropping repeats of one shot. */
+  frameHash: (jpeg: Buffer) => Promise<string>
+}
+
+/** The section files' host, read with the account's bearer token like every other reader of them. */
+const APIFY_FILE_HOSTS = ['api.apify.com'] as const
+const MAX_SECTION_BYTES = 80 * 1024 * 1024
+
+async function defaultDeps(): Promise<StillDeps> {
+  const [{ runYouTubeSection }, { ffmpegBinaryPath }, { downloadBoundedVideo }, sharp] = await Promise.all([
+    import('@/lib/ingest/youtube-moment'),
+    import('@/lib/clip-reel/compose-seventy-thirty'),
+    import('@/lib/net/download-bounded-video'),
+    import('sharp').then((m) => m.default),
+  ])
+  // One frame grab at a time: each decodes a little 4K AV1 on a one-core function.
+  let queue: Promise<unknown> = Promise.resolve()
+  const oneAtATime = <T>(task: () => Promise<T>): Promise<T> => {
+    const run = queue.then(task, task)
+    queue = run.catch(() => null)
+    return run
+  }
+  return {
+    runSection: runYouTubeSection,
+    grabFrame: async (fileUrl, atSeconds) => {
+      const binary = ffmpegBinaryPath()
+      if (!binary) return null
+      const dir = await mkdtemp(join(tmpdir(), 'video-still-'))
+      try {
+        // The record is read the way the reel path reads it: bounded, on Apify's host, with the token in
+        // a header (never on a command line), into a local file ffmpeg can seek without range requests.
+        const token = process.env.APIFY_TOKEN?.trim()
+        const section = join(dir, 'section.mp4')
+        const got = await downloadBoundedVideo(fileUrl, {
+          destPath: section,
+          maxBytes: MAX_SECTION_BYTES,
+          allowHostSuffixes: APIFY_FILE_HOSTS,
+          connectTimeIpCheck: true,
+          timeoutMs: 45_000,
+          ...(token ? { headers: { authorization: `Bearer ${token}` } } : {}),
+        })
+        if (!got.ok) return null
+        const out = join(dir, 'frame.jpg')
+        return await oneAtATime(async () => {
+          await execFileAsync(binary, [
+            '-hide_banner', '-nostdin', '-y', '-ss', atSeconds.toFixed(2), '-i', section, '-frames:v', '1',
+            '-vf', 'scale=1440:1440:force_original_aspect_ratio=decrease', '-q:v', '3', out,
+          ], { timeout: 30_000, maxBuffer: 8 * 1024 * 1024 })
+          return readFile(out)
+        })
+      } catch {
+        return null
+      } finally {
+        await rm(dir, { recursive: true, force: true }).catch(() => {})
+      }
+    },
+    frameHash: async (jpeg) => {
+      const px = await sharp(jpeg).greyscale().resize(9, 8, { fit: 'fill' }).raw().toBuffer()
+      let hash = ''
+      for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) hash += px[y * 9 + x] > px[y * 9 + x + 1] ? '1' : '0'
+      return hash
+    },
+  }
+}
+
+/**
+ * The stills for a deck made from a YouTube video: the stored ones when a render already took them,
+ * otherwise up to `count` new ones, all done by `deadline` (what is done by then is used). Never throws.
+ */
+export async function videoStillsForDeck(params: {
+  sources: readonly Source[]
+  count: number
+  runId: string
+  workspaceId: string
+  serviceClient: SupabaseClient
+  deadline: number
+  /** An export reads what is stored and never runs anything. */
+  storedOnly?: boolean
+  deps?: StillDeps
+  now?: () => number
+}): Promise<VideoStill[]> {
+  const now = params.now ?? Date.now
+  const video = youtubeVideoSource(params.sources)
+  if (!video || params.count <= 0) return []
+  const storage = params.serviceClient.storage.from(STILLS_BUCKET)
+  const folder = stillsFolder(params.runId)
+  const credit = `Still from ${video.channel ?? 'the video'} (YouTube)`
+  const pageText = [video.title, video.channel, ...quotedSpeakers(video.excerpt)].filter(Boolean).join(' — ')
+  const still = (path: string, at: number): VideoStill => ({
+    imageUrl: storage.getPublicUrl(path).data.publicUrl,
+    sourceUrl: `https://youtu.be/${video.id}?t=${Math.round(at)}`,
+    sourceName: credit,
+    pageText,
+  })
+  try {
+    const listed = await storage.list(folder).catch(() => ({ data: null }))
+    const files = listed.data ?? []
+    const stored = files
+      .map((f) => ({ name: f.name, at: storedSeconds(f.name) }))
+      .filter((f): f is { name: string; at: number } => f.at !== null)
+      .sort((a, b) => a.at - b.at)
+    if (stored.length > 0 || params.storedOnly) return stored.slice(0, MAX_VIDEO_STILLS).map((f) => still(`${folder}/${f.name}`, f.at))
+    // A finished attempt that got none is not paid for again on every render (review of #2226).
+    if (files.some((f) => f.name === DONE_FILE)) return []
+    // Another render of this run is taking them now: do not pay twice (review of #2226).
+    const claim = files.find((f) => f.name === CLAIM_FILE) as { created_at?: string; updated_at?: string } | undefined
+    const claimedAt = claim ? Date.parse(claim.updated_at ?? claim.created_at ?? '') : NaN
+    if (claim && !(now() - claimedAt > CLAIM_STALE_MS)) return []
+
+    const times = stillTimes(video.excerpt, Math.min(MAX_VIDEO_STILLS, params.count))
+    if (times.length === 0) return []
+    await storage.upload(`${folder}/${CLAIM_FILE}`, new Blob([JSON.stringify({ at: new Date(now()).toISOString() })], { type: 'application/json' }), { upsert: true }).catch(() => null)
+    const deps = params.deps ?? await defaultDeps()
+    const sink = { service: params.serviceClient, workspaceId: params.workspaceId, runId: params.runId }
+
+    const frames: Array<{ at: number; jpeg: Buffer }> = []
+    const work = Promise.all(times.map(async (at) => {
+      // Up to 150 s per run, as the reel path waits (ENG-1836): YouTube can take a minute to hand over a stream.
+      const run = await deps.runSection(video.url, { startSeconds: at, endSeconds: at + STILL_WINDOW_SECONDS }, { deadline: params.deadline, waitMs: 150_000, sink })
+      if (!run.ok || now() > params.deadline) return
+      const jpeg = await deps.grabFrame(run.fileUrl, offsetInSection(at))
+      if (jpeg) frames.push({ at, jpeg })
+    }))
+    // The hard stop: whatever is done by the deadline is used; a section still running is abandoned.
+    await Promise.race([work.catch(() => {}), new Promise((resolve) => setTimeout(resolve, Math.max(0, params.deadline - now())))])
+
+    const kept: Array<{ at: number; jpeg: Buffer; hash: string | null }> = []
+    for (const frame of [...frames].sort((a, b) => a.at - b.at)) {
+      const hash = await deps.frameHash(frame.jpeg).catch(() => null)
+      if (hash !== null && kept.some((k) => k.hash !== null && hashDistance(k.hash, hash) <= SAME_SHOT_BITS)) continue
+      kept.push({ ...frame, hash })
+    }
+    const uploaded = await Promise.all(kept.map(async ({ at, jpeg }) => {
+      const path = `${folder}/still-${Math.round(at)}.jpg`
+      const { error } = await storage.upload(path, jpeg, { contentType: 'image/jpeg', upsert: true })
+      return error ? null : still(path, at)
+    }))
+    const stills = uploaded.filter((s): s is VideoStill => s !== null)
+    await storage.upload(`${folder}/${DONE_FILE}`, new Blob([JSON.stringify({ stills: stills.length, tried: times.length })], { type: 'application/json' }), { upsert: true }).catch(() => null)
+    return stills
+  } catch (error) {
+    console.warn('[video-stills] skipped', { runId: params.runId, error: error instanceof Error ? error.message : String(error) })
+    return []
+  }
+}

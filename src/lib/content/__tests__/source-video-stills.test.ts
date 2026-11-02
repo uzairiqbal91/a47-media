@@ -1,0 +1,144 @@
+/**
+ * ENG-1820 (4/4) — stills from the YouTube video a carousel was made from: at the quotes' moments,
+ * one frame read from each section's file (no re-encode), repeats of one shot dropped, stored once per
+ * run, claimed against a second render, hard-stopped at the deadline, and never a failure of the deck.
+ */
+import { describe, expect, it, vi } from 'vitest'
+import type { SupabaseClient } from '@supabase/supabase-js'
+
+import { hashDistance, offsetInSection, quotedSpeakers, stillTimes, videoStillsForDeck, youtubeVideoSource, MAX_VIDEO_STILLS, type StillDeps } from '@/lib/content/source-video-stills'
+import { VERBATIM_QUOTES_LABEL, VIDEO_SUMMARY_LABEL } from '@/lib/ingest/youtube-quote-bank-format'
+import type { Source } from '@/lib/content/sources'
+
+const EXCERPT = `[Spoken on camera] ${VERBATIM_QUOTES_LABEL} [45:22] Gary Ting: "a" [12:05] Gary Ting: "b" [1:02:03] (speaker not named): "c" ${VIDEO_SUMMARY_LABEL} [00:00] Intro. [20:00] Prep. [30:10] Scrutiny. [50:00] Control.`
+const VIDEO: Source = { url: 'https://www.youtube.com/watch?v=EqhHiUJE8d0', source_class: 'video', source_name: 'Aurum Story', title: 'The Real Price of Going Public', excerpt: EXCERPT }
+const NEWS: Source = { url: 'https://www.reuters.com/x' }
+
+function fakeStorage(stored: Array<{ name: string; created_at?: string }> = []) {
+  const uploads: string[] = []
+  const bucket = {
+    list: vi.fn(async () => ({ data: stored, error: null })),
+    upload: vi.fn(async (path: string) => { uploads.push(path); return { error: null } }),
+    getPublicUrl: (path: string) => ({ data: { publicUrl: `https://cdn.example/A47/${path}` } }),
+  }
+  return { client: { storage: { from: vi.fn(() => bucket) } } as unknown as SupabaseClient, uploads }
+}
+
+// Hashes at least 16 bits apart from one another: every frame a different shot.
+const SHOTS = ['0'.repeat(64), '1'.repeat(64), '0'.repeat(32) + '1'.repeat(32), '01'.repeat(32), '0011'.repeat(16), '00001111'.repeat(8)]
+let shot = 0
+function deps(over: Partial<StillDeps> = {}): StillDeps {
+  return {
+    runSection: vi.fn(async () => ({ ok: true as const, fileUrl: 'https://api.apify.com/kv/s.mp4', runId: 'r', costUsd: 0.065 })),
+    grabFrame: vi.fn(async () => Buffer.from('jpg')),
+    // Every frame a different shot unless a test says otherwise.
+    frameHash: vi.fn(async () => SHOTS[shot++ % SHOTS.length]),
+    ...over,
+  }
+}
+const ok = (deadline = Date.now() + 120_000) => ({ runId: 'run-1', workspaceId: 'ws', deadline })
+
+describe('pure parts', () => {
+  it('finds the pasted YouTube video; a news page or a TikTok is not one', () => {
+    expect(youtubeVideoSource([NEWS, VIDEO])).toMatchObject({ id: 'EqhHiUJE8d0', channel: 'Aurum Story' })
+    expect(youtubeVideoSource([NEWS, { url: 'https://www.tiktok.com/@a/video/1', source_class: 'video' }])).toBeNull()
+  })
+
+  it('the exact quotes\' moments first, in order; topped up from the summary, spread, never two within 20 s', () => {
+    expect(stillTimes(EXCERPT, 3)).toEqual([725, 2722, 3723])
+    expect(stillTimes(EXCERPT, 4)).toEqual([0, 725, 2722, 3723])
+    expect(stillTimes('[Spoken on camera] no times', 3)).toEqual([])
+  })
+
+  it('the frame is read two seconds into its section (a cheap 4K decode), the moment before the quote', () => {
+    expect(offsetInSection(2722)).toBe(2)
+    expect(offsetInSection(0)).toBe(0.5)
+    expect(quotedSpeakers(EXCERPT)).toEqual(['Gary Ting'])
+    expect(hashDistance('1011', '0001')).toBe(2)
+  })
+})
+
+describe('videoStillsForDeck', () => {
+  it('runs a section per moment, reads one frame from its file, stores it, credits the channel and links the moment', async () => {
+    const { client, uploads } = fakeStorage()
+    const d = deps()
+    const stills = await videoStillsForDeck({ ...ok(), sources: [VIDEO], count: 3, serviceClient: client, deps: d })
+    expect(stills).toHaveLength(3)
+    expect(uploads[0]).toBe('Graphic/run-1/video-stills/claim.json')
+    expect(uploads.at(-1)).toBe('Graphic/run-1/video-stills/done.json')
+    expect(uploads.slice(1, -1).sort()).toEqual(['Graphic/run-1/video-stills/still-2722.jpg', 'Graphic/run-1/video-stills/still-3723.jpg', 'Graphic/run-1/video-stills/still-725.jpg'])
+    expect(stills.find((s) => s.sourceUrl.endsWith('t=2722'))).toEqual({
+      imageUrl: 'https://cdn.example/A47/Graphic/run-1/video-stills/still-2722.jpg',
+      sourceUrl: 'https://youtu.be/EqhHiUJE8d0?t=2722',
+      sourceName: 'Still from Aurum Story (YouTube)',
+      // The right-person check reads this: the title, the channel and the speakers the quotes name.
+      pageText: 'The Real Price of Going Public — Aurum Story — Gary Ting',
+    })
+    expect(d.grabFrame).toHaveBeenCalledWith('https://api.apify.com/kv/s.mp4', 2)
+    expect(d.runSection).toHaveBeenCalledWith(VIDEO.url, { startSeconds: 2722, endSeconds: 2726 }, expect.objectContaining({ sink: expect.objectContaining({ runId: 'run-1', workspaceId: 'ws' }) }))
+  })
+
+  it('repeats of one shot are dropped (a static podcast camera)', async () => {
+    const { client } = fakeStorage()
+    const same = deps({ frameHash: vi.fn(async () => '0101'.repeat(16)) })
+    expect(await videoStillsForDeck({ ...ok(), sources: [VIDEO], count: 3, serviceClient: client, deps: same })).toHaveLength(1)
+  })
+
+  it('a later render reuses what is stored; an export never runs; a fresh claim by another render pays nothing', async () => {
+    const d = deps()
+    const stored = fakeStorage([{ name: 'still-2722.jpg' }, { name: 'still-725.jpg' }, { name: 'claim.json' }])
+    expect((await videoStillsForDeck({ ...ok(), sources: [VIDEO], count: 3, serviceClient: stored.client, deps: d })).map((s) => s.sourceUrl))
+      .toEqual(['https://youtu.be/EqhHiUJE8d0?t=725', 'https://youtu.be/EqhHiUJE8d0?t=2722'])
+    expect(await videoStillsForDeck({ ...ok(), sources: [VIDEO], count: 3, serviceClient: fakeStorage().client, deps: d, storedOnly: true })).toEqual([])
+    const claimed = fakeStorage([{ name: 'claim.json', created_at: new Date().toISOString() }])
+    expect(await videoStillsForDeck({ ...ok(), sources: [VIDEO], count: 3, serviceClient: claimed.client, deps: d })).toEqual([])
+    expect(d.runSection).not.toHaveBeenCalled()
+    // A finished attempt that got nothing is never paid for again.
+    const done = fakeStorage([{ name: 'claim.json', created_at: new Date(Date.now() - 60 * 60_000).toISOString() }, { name: 'done.json' }])
+    expect(await videoStillsForDeck({ ...ok(), sources: [VIDEO], count: 3, serviceClient: done.client, deps: d })).toEqual([])
+    expect(d.runSection).not.toHaveBeenCalled()
+    // A claim from a render that died long ago (no done marker) does not block a retry.
+    const stale = fakeStorage([{ name: 'claim.json', created_at: new Date(Date.now() - 60 * 60_000).toISOString() }])
+    expect(await videoStillsForDeck({ ...ok(), sources: [VIDEO], count: 1, serviceClient: stale.client, deps: d })).toHaveLength(1)
+  })
+
+  it('the deadline is a hard stop: a section still running is abandoned and what is done is used', async () => {
+    const { client } = fakeStorage()
+    const slow = deps({
+      runSection: vi.fn()
+        .mockResolvedValueOnce({ ok: true, fileUrl: 'u1', runId: 'r', costUsd: 0.06 })
+        .mockImplementation(() => new Promise(() => {})) as never,
+    })
+    const t0 = Date.now()
+    const stills = await videoStillsForDeck({ ...ok(Date.now() + 200), sources: [VIDEO], count: 3, serviceClient: client, deps: slow })
+    expect(Date.now() - t0).toBeLessThan(2_000)
+    expect(stills).toHaveLength(1)
+  })
+
+  it('a failed section or frame is one still fewer; no video source is none; never throws; capped', async () => {
+    const d = deps({
+      runSection: vi.fn()
+        .mockResolvedValueOnce({ ok: false, code: 'vendor_error', reason: 'down' })
+        .mockResolvedValue({ ok: true, fileUrl: 'u', runId: 'r', costUsd: 0.06 }) as never,
+      grabFrame: vi.fn().mockResolvedValueOnce(null).mockResolvedValue(Buffer.from('j')) as never,
+    })
+    expect(await videoStillsForDeck({ ...ok(), sources: [VIDEO], count: 3, serviceClient: fakeStorage().client, deps: d })).toHaveLength(1)
+    expect(await videoStillsForDeck({ ...ok(), sources: [NEWS], count: 3, serviceClient: fakeStorage().client, deps: d })).toEqual([])
+    const boom = deps({ runSection: vi.fn(async () => { throw new Error('apify') }) as never })
+    expect(await videoStillsForDeck({ ...ok(), sources: [VIDEO], count: 3, serviceClient: fakeStorage().client, deps: boom })).toEqual([])
+    const many = `${VERBATIM_QUOTES_LABEL} ${Array.from({ length: 12 }, (_, i) => `[${i * 2 + 1}:00] X: "q"`).join(' ')}`
+    expect((await videoStillsForDeck({ ...ok(), sources: [{ ...VIDEO, excerpt: many }], count: 12, serviceClient: fakeStorage().client, deps: deps() })).length).toBe(MAX_VIDEO_STILLS)
+  })
+
+  it('is wired into the renderer: after the illustrations-only decision, into the MATCHED pool, not the forced operator one', async () => {
+    const { readFileSync } = await import('node:fs')
+    const source = readFileSync('src/lib/content/render-html-carousel.ts', 'utf8')
+    expect(source.indexOf('videoStillsForDeck({')).toBeGreaterThan(source.indexOf("const illustrationsOnly = photoPolicy === 'illustrations_only'"))
+    expect(source).toContain('const videoStills = expectedWorkspaceId && !illustrationsOnly')
+    const pool = source.slice(source.indexOf('const verifiedCandidates: CarouselImageCandidate[]'), source.indexOf('const verifiedCandidates: CarouselImageCandidate[]') + 900)
+    expect(pool).toContain('...videoStillRows')
+    expect(pool).toContain("id: `video-still-${index + 1}`")
+    expect(pool).toContain('.filter((candidate) => !excludedPages.has(candidate.sourceUrl))')
+    expect(source).not.toContain('...pinnedPhotoRows.map((entry) => entry.row), ...videoStillRows]')
+  })
+})
