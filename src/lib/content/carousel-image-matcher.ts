@@ -81,6 +81,21 @@ export interface CarouselImageAnalysis {
    * analyses predate it); the matcher always writes it.
    */
   unsafe?: boolean
+  /**
+   * ENG-1822 (staging 136dde9a, 3 Nov: a "BURSA MALAYSIA" sign lost its "M" to the crop; OCR cannot read
+   * 3D display lettering) — the box round the photo's main readable lettering in the scene (a sign, a
+   * banner, a screen's title), fractions of the image, so the crop keeps it whole. Absent: none, or unread.
+   */
+  textBox?: { x: number; y: number; width: number; height: number }
+}
+
+/** ENG-1822 — the scene's lettering box in fractions, or undefined when it is no box (outside, or a sliver). PURE. */
+export function sceneTextBox(raw: { left: number; top: number; right: number; bottom: number } | null | undefined): { x: number; y: number; width: number; height: number } | undefined {
+  if (!raw || ![raw.left, raw.top, raw.right, raw.bottom].every(Number.isFinite)) return undefined
+  const [x0, y0, x1, y1] = [raw.left, raw.top, raw.right, raw.bottom].map((v) => Math.min(1, Math.max(0, v / 1000)))
+  // Large lettering only (review): as tall as the OCR path's prominent words, never a sliver.
+  if (x1 - x0 < 0.03 || y1 - y0 < 0.035) return undefined
+  return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 }
 }
 
 /** ENG-763 — the gate reason a watermarked candidate carries; never relaxed by any photo policy. */
@@ -164,6 +179,9 @@ const responseSchema = z.object({
     embedded_text: z.string().max(200).default(''),
     // ENG-891 — defaulted like `watermarked`: an older reply shape keeps today's behaviour.
     unsafe: z.boolean().default(false),
+    // ENG-1822 — named edges in thousandths of the image, or null; never fatal (named, so no model's own
+    // coordinate order can swap the axes: review).
+    scene_text_box: z.object({ left: z.number(), top: z.number(), right: z.number(), bottom: z.number() }).nullish().catch(undefined),
     slide_scores: z.array(z.object({
       slide_position: z.number().int().positive(),
       semantic_relevance: z.number().min(0).max(1),
@@ -215,6 +233,10 @@ Return ONLY JSON matching the requested schema.
   scene do not count. embedded_text: that printed mark verbatim (e.g. "South China Morning Post"),
   empty when none.
 - unsafe: true when the frame shows graphic injury or violence, gore, a dead body, or nudity.
+- scene_text_box: {"left", "top", "right", "bottom"} in thousandths of the image (0–1000, left/right
+  across, top/bottom down), the box round ALL the words of the photo's ONE main piece of large lettering in
+  the scene — a building's sign, a banner, a screen's title — so a crop keeps it whole; null when the photo
+  shows no large lettering. Never a watermark, credit, ticker, placard in a crowd or small print.
 - Give low scores to generic topic imagery and unrelated people.
 - Never reward an image merely because its publisher article concerns the same broad story.
 - Keep rationales factual and concise.`
@@ -462,7 +484,9 @@ async function scoreCandidates(
     const raw = await fetchPhoto(candidate)
     if (!raw) return null
     try {
+      // Upright (EXIF applied), as it is composited: a box the model gives is read on the same frame (review).
       const jpeg = await sharp(raw)
+        .rotate()
         .resize(1280, 1280, { fit: 'inside', withoutEnlargement: true })
         .jpeg({ quality: 82 })
         .toBuffer()
@@ -489,7 +513,7 @@ ${JSON.stringify(attachedCandidates.map((candidate, candidate_index) => ({
 })))}
 
 Return:
-{"candidates":[{"candidate_index":0,"visual_summary":"...","subjects":[],"entities":[],"depicts_identifiable_people":false,"prominent_people":0,"text_density":0,"editorial_photo":true,"crop_suitability":0,"slide_scores":[{"slide_position":1,"semantic_relevance":0,"entity_match":0,"same_event":false,"place_mismatch":false,"contradicts_slide":false,${representativeFor ? '"representative":false,' : ''}${ownMaterial ? '"own_material":false,' : ''}"rationale":"..."}]}]}`
+{"candidates":[{"candidate_index":0,"visual_summary":"...","subjects":[],"entities":[],"depicts_identifiable_people":false,"prominent_people":0,"text_density":0,"editorial_photo":true,"crop_suitability":0,"scene_text_box":null,"slide_scores":[{"slide_position":1,"semantic_relevance":0,"entity_match":0,"same_event":false,"place_mismatch":false,"contradicts_slide":false,${representativeFor ? '"representative":false,' : ''}${ownMaterial ? '"own_material":false,' : ''}"rationale":"..."}]}]}`
 
   try {
     const completion = await callOpenRouterVisionWithFinishReason(
@@ -544,6 +568,10 @@ Return:
         watermarked: isWatermarked(row, candidate, ownAny),
         ...(row.embedded_text.trim() ? { embeddedText: row.embedded_text.trim() } : {}),
         ...(row.unsafe ? { unsafe: true } : {}),
+        // Review — a box across a frame of people (a press backdrop) would shrink their faces onto a blur.
+        ...(sceneTextBox(row.scene_text_box) && !((row.prominent_people ?? 0) > 0 && sceneTextBox(row.scene_text_box)!.width > 0.75)
+          ? { textBox: sceneTextBox(row.scene_text_box)! }
+          : {}),
       }
       analyses.push(analysis)
       for (const score of row.slide_scores) {

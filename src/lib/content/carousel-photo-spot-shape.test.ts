@@ -122,3 +122,21 @@ describe('ENG-1822 — the text-safe crop (Aurum "47 IPOs": a listing banner cut
     expect(fitted.edits).not.toContain('text_safe_crop')
   })
 })
+
+describe('ENG-1822 (staging 136dde9a) — the matcher\'s read of a photo\'s sign keeps it whole', () => {
+  it('a box in thousandths becomes fractions; outside, slivers and junk are no box', async () => {
+    const { sceneTextBox } = await import('@/lib/content/carousel-image-matcher')
+    expect(sceneTextBox({ left: 0, top: 120, right: 980, bottom: 560 })).toEqual({ x: 0, y: 0.12, width: 0.98, height: expect.closeTo(0.44, 5) })
+    expect(sceneTextBox(null)).toBeUndefined()
+    expect(sceneTextBox({ left: 10, top: 10, right: 20, bottom: 500 })).toBeUndefined()
+    // Small print is no sign.
+    expect(sceneTextBox({ left: 100, top: 900, right: 600, bottom: 920 })).toBeUndefined()
+    expect(sceneTextBox({ left: 0, top: 0, right: Number.NaN, bottom: 5 })).toBeUndefined()
+  })
+
+  it('a sign wider than the window shows the whole photo over its blur: no letter is cut', async () => {
+    const photo = await sharp({ create: { width: 1240, height: 782, channels: 3, background: { r: 30, g: 40, b: 120 } } }).png().toBuffer()
+    const fitted = await fitPhotoToWindow(photo, 671, 652, { protect: [{ x: 0, y: 0.12, width: 0.98, height: 0.44 }] })
+    expect(fitted.edits).toEqual(['text_safe_contain_on_blur'])
+  })
+})

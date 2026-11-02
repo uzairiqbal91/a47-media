@@ -1440,10 +1440,13 @@ async function renderAiReferenceCarouselForRunInScope(params: {
   const referenceTextMask = createReferenceTextMask(() => ocr?.worker ?? null)
   /** ENG-1822 — each approved photo's prominent text, read once by this render's OCR, kept whole by the crop. */
   const photoTexts = new Map<Buffer, Promise<NormalizedBox[]>>()
-  const photoTextOf = (photo: Buffer): Promise<NormalizedBox[]> => {
+  const photoTextOf = (photo: Buffer, candidateId?: string): Promise<NormalizedBox[]> => {
     let pending = photoTexts.get(photo)
     if (!pending) {
-      pending = readPhotoText(photo, ocr?.worker ?? null)
+      // ENG-1822 (staging 136dde9a) — the matcher's read of the scene's lettering first: OCR cannot read a
+      // 3D sign ("BURSA MALAYSIA" lost its "M"); OCR only where the matcher gave no box.
+      const seen = candidateId ? context.imageMatch?.analyses.find((analysis) => analysis.candidateId === candidateId)?.textBox : undefined
+      pending = seen ? Promise.resolve([seen]) : readPhotoText(photo, ocr?.worker ?? null)
       photoTexts.set(photo, pending)
     }
     return pending
@@ -2091,8 +2094,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         ? { photo: approvedPhoto, spots: photoPlan.spots }
         : null
       // ENG-1822 (review) — the photo's text is read now, while the slide paints, never at composite time.
-      if (windowPlan) void photoTextOf(windowPlan.photo)
-      if (spotPlan) void photoTextOf(spotPlan.photo)
+      if (windowPlan) void photoTextOf(windowPlan.photo, slide.asset?.candidateId)
+      if (spotPlan) void photoTextOf(spotPlan.photo, slide.asset?.candidateId)
       // ENG-1501 (staging, 21 Oct: the same woman at a desk on slides 1 and 2) — a GENERATED story picture
       // that repeated another slide's is dropped on its repeat repaint: the painter paints the slide's own
       // picture, told what not to show again. A real photo is never dropped (never repainted at all).
@@ -2482,8 +2485,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             if (!windowPlan) return null
             const check = await checkWindowOf(slidePaint, windowPlan.window, model)
             const treatment = await windowTreatmentOf(windowPlan.spots[0])
-            if (check.gate.usable) return compositeApprovedPhoto({ png: slidePaint.png, check, photo: windowPlan.photo, photoText: await photoTextOf(windowPlan.photo), spots: windowPlan.spots, treatment })
-            const hard = await hardCompositeApprovedPhoto({ png: slidePaint.png, check, photo: windowPlan.photo, photoText: await photoTextOf(windowPlan.photo), textBoxes: slidePaint.textBoxes, treatment, ocrUnavailable: slidePaint.geometry.status === 'unmeasured', ...(windowPlan.spots[0]?.shape ? { shape: windowPlan.spots[0].shape } : {}) })
+            if (check.gate.usable) return compositeApprovedPhoto({ png: slidePaint.png, check, photo: windowPlan.photo, photoText: await photoTextOf(windowPlan.photo, slide.asset?.candidateId), spots: windowPlan.spots, treatment })
+            const hard = await hardCompositeApprovedPhoto({ png: slidePaint.png, check, photo: windowPlan.photo, photoText: await photoTextOf(windowPlan.photo, slide.asset?.candidateId), textBoxes: slidePaint.textBoxes, treatment, ocrUnavailable: slidePaint.geometry.status === 'unmeasured', ...(windowPlan.spots[0]?.shape ? { shape: windowPlan.spots[0].shape } : {}) })
             return 'refused' in hard ? null : hard
           })()
           windowFinishes.set(slidePaint, pending)
@@ -2905,7 +2908,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             png: normalized.png,
             spots: spotPlan.spots,
             photo: spotPlan.photo,
-            photoText: await photoTextOf(spotPlan.photo),
+            photoText: await photoTextOf(spotPlan.photo, slide.asset?.candidateId),
             textBoxes: normalized.textBoxes,
             treatment: await windowTreatmentOf(spotPlan.spots[0]),
             cropPx: cropPxFor(result.model),
@@ -3038,7 +3041,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             }
             // The same composite the cover's DECK ANCHOR was, when this is the cover's first paint.
             windowFinish = heightRepaintKept
-              ? await compositeApprovedPhoto({ png: normalized.png, check: kept.check, photo: windowPlan.photo, photoText: await photoTextOf(windowPlan.photo), spots: windowPlan.spots, treatment })
+              ? await compositeApprovedPhoto({ png: normalized.png, check: kept.check, photo: windowPlan.photo, photoText: await photoTextOf(windowPlan.photo, slide.asset?.candidateId), spots: windowPlan.spots, treatment })
               : await windowFinishOf(normalized, result.model)
             outcome = heightRepaintKept ? 'window_height_repainted' : 'window'
             if (kept.reach?.short) {
@@ -3097,7 +3100,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
               painted = result
               wordCheck = repaint.words!.check
               wordChecked = normalized
-              windowFinish = await compositeApprovedPhoto({ png: normalized.png, check: repaint.check, photo: windowPlan.photo, photoText: await photoTextOf(windowPlan.photo), spots: windowPlan.spots, treatment })
+              windowFinish = await compositeApprovedPhoto({ png: normalized.png, check: repaint.check, photo: windowPlan.photo, photoText: await photoTextOf(windowPlan.photo, slide.asset?.candidateId), spots: windowPlan.spots, treatment })
               outcome = 'window_repainted'
               // Review, round 2 — this repaint's window can be short too: recorded, never repainted
               // again (one repaint per slide).
@@ -3123,7 +3126,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
                 png: base.normalized.png,
                 check: base.check,
                 photo: windowPlan.photo,
-                photoText: await photoTextOf(windowPlan.photo),
+                photoText: await photoTextOf(windowPlan.photo, slide.asset?.candidateId),
                 textBoxes: base.normalized.textBoxes,
                 treatment,
                 // No OCR, no word boxes: the paste could not be kept off the copy (review, 1 Oct).
