@@ -11,6 +11,7 @@ beforeEach(() => {
   mocks.select.mockReturnValue({ eq: mocks.eq })
   mocks.eq.mockReturnValue({ is: mocks.personal })
   mocks.personal.mockResolvedValue({ data: [{ platform: 'instagram', connected: true, connected_at: null, platform_username: 'creator' }], error: null })
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ reconnect: [] }) })))
 })
 
 describe('personal social connections', () => {
@@ -39,6 +40,28 @@ describe('personal social connections', () => {
     await act(async () => { await result.current.refresh() })
     expect(result.current.error).toBeNull()
     expect(result.current.isConnected('instagram')).toBe(true)
+  })
+
+  it('shows saved accounts before the provider health check finishes', async () => {
+    let release: ((value: unknown) => void) | undefined
+    vi.stubGlobal('fetch', vi.fn(() => new Promise(resolve => { release = resolve })))
+    const { result } = renderHook(() => useSocialConnections())
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.isConnected('instagram')).toBe(true)
+    expect(result.current.needsReconnect('youtube')).toBe(false)
+    await act(async () => { release?.({ ok: true, json: async () => ({ reconnect: ['youtube'] }) }) })
+    await waitFor(() => expect(result.current.needsReconnect('youtube')).toBe(true))
+    expect(result.current.loading).toBe(false)
+  })
+
+  it('marks a platform for reconnect when the provider list says that account is gone', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ reconnect: ['youtube'] }) })))
+    const { result } = renderHook(() => useSocialConnections())
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.isConnected('instagram')).toBe(true)
+    expect(result.current.needsReconnect('youtube')).toBe(true)
+    expect(result.current.needsReconnect('instagram')).toBe(false)
+    expect(JSON.stringify(result.current.connections)).not.toContain('postforme')
   })
 
   it('ignores an old observation when a newer refresh has disconnected the account', async () => {

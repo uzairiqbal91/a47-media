@@ -5,6 +5,7 @@ vi.mock('../creator-video-social', async importOriginal => ({ ...await importOri
 vi.mock('../post-helpers', async importOriginal => ({ ...await importOriginal<typeof import('../post-helpers')>(), notifyPublisher: notify }))
 vi.mock('@/lib/ops/report-ops-alert', () => ({ reportOpsAlert: alert }))
 import { creatorVideoSocialPermalink, handleCreatorVideoSocialWebhook, reconcileCreatorVideoSocialPosts } from '../creator-video-social-settlement'
+import { POST_VALIDATION_MESSAGE, YOUTUBE_DAILY_LIMIT_MESSAGE } from '../post-helpers'
 
 const attempt = '731e3250-4faf-4357-9b42-557513344a86'
 const sample = () => ({ generation_id: 'gen-1', publisher_id: 'owner', platform: 'instagram', attempt_id: attempt,
@@ -36,6 +37,38 @@ describe('creator video settlement', () => {
       ['publisher_id', 'owner'], ['client_workspace_id', null], ['postforme_account_id', 'account-1'],
     ]))
     expect(notify).toHaveBeenCalledTimes(1)
+  })
+  it('turns a long YouTube quota result into the daily limit sentence', async () => {
+    const quota = `Failed to start YouTube resumable upload session: 429 Too Many Requests. Quota exceeded for quota metric 'Video Uploads' and limit 'Video Uploads per day'. consumer project_number:823315471809. ${'shared bucket '.repeat(20)}`
+    const row = sample(); row.platform = 'youtube'
+    const { client, queries } = service(row)
+    expect(await handleCreatorVideoSocialWebhook(client, { post_id: 'pfm-1', social_account_id: 'account-1', success: false, error: quota })).toBe(true)
+    const sentence = YOUTUBE_DAILY_LIMIT_MESSAGE
+    expect(settle).toHaveBeenCalledWith(client, expect.objectContaining({ status: 'failed', errorMessage: sentence }))
+    expect(notify).toHaveBeenCalledWith(client, expect.objectContaining({ message: sentence }))
+    expect(JSON.stringify(settle.mock.calls)).not.toContain('823315471809')
+    expect(JSON.stringify(notify.mock.calls)).not.toContain('Post for Me API error')
+    expect(queries.find(query => query.table === 'social_connections')).toBeUndefined()
+  })
+  it('turns a missing account into a reconnect sentence without disconnecting the row', async () => {
+    const row = sample(); row.platform = 'youtube'
+    const { client, queries } = service(row)
+    await handleCreatorVideoSocialWebhook(client, { post_id: 'pfm-1', social_account_id: 'account-1', success: false, error: { message: 'Social account not found' } })
+    const sentence = 'This YouTube account is no longer connected. Reconnect it, then try again.'
+    expect(settle).toHaveBeenCalledWith(client, expect.objectContaining({ errorMessage: sentence }))
+    expect(notify).toHaveBeenCalledWith(client, expect.objectContaining({ message: sentence }))
+    expect(queries.find(query => query.table === 'social_connections')).toBeUndefined()
+  })
+  it('keeps a long unknown provider result generic', async () => {
+    const blob = `provider trace ${'detail '.repeat(80)}`
+    expect(blob.length).toBeGreaterThan(300)
+    const row = sample(); row.platform = 'youtube'
+    const { client } = service(row)
+    await handleCreatorVideoSocialWebhook(client, { post_id: 'pfm-1', social_account_id: 'account-1', success: false, error: blob })
+    const sentence = 'An unexpected error occurred. Please try again.'
+    expect(settle).toHaveBeenCalledWith(client, expect.objectContaining({ errorMessage: sentence }))
+    expect(notify).toHaveBeenCalledWith(client, expect.objectContaining({ message: sentence }))
+    expect(JSON.stringify(notify.mock.calls)).not.toContain('provider trace')
   })
   it('rejects another account or platform and never treats processed aggregate status as live', async () => {
     const { client } = service(sample())

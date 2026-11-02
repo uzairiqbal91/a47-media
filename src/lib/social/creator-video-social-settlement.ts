@@ -63,14 +63,15 @@ async function finish(service: SupabaseClient, row: PostRow, data: RecordValue, 
     if (completed && url && !row.url) await service.from(TABLE).update({ url }).eq('attempt_id', row.attempt_id).eq('status', 'completed').is('url', null).abortSignal(signal ?? AbortSignal.timeout(5000))
     return null
   }
-  const errorMessage = string(result.error) ?? string(record(result.error).message) ?? string(record(result.error).error) ?? 'The platform could not publish this video.'
+  const rawError = string(result.error) ?? string(record(result.error).message) ?? string(record(result.error).error) ?? 'The platform could not publish this video.'
+  const errorMessage = sanitizeErrorForUser(rawError, row.platform)
   const status = completed ? 'completed' : 'failed'
   const changed = await settleCreatorVideoSocialPost(service, {
     signal, attemptId: row.attempt_id, platform: row.platform, providerPostId: providerPostId ?? undefined, status,
     url: completed ? url : undefined, errorMessage: completed ? undefined : errorMessage,
   })
   if (!changed) return null
-  if (failed && matchesAuthPattern(row.platform, errorMessage) && row.payload.accountId) {
+  if (failed && matchesAuthPattern(row.platform, rawError) && row.payload.accountId) {
     // The operator may have connected a different account since this attempt began.
     await service.from('social_connections').update({ connected: false, connected_at: null })
       .eq('publisher_id', row.publisher_id).is('client_workspace_id', null).eq('platform', row.platform)
@@ -79,7 +80,7 @@ async function finish(service: SupabaseClient, row: PostRow, data: RecordValue, 
   await notifyPublisher(service, {
     signal, publisherId: row.publisher_id,
     title: completed ? `${NAMES[row.platform]} video published` : `${NAMES[row.platform]} posting failed`,
-    message: completed ? 'Your video is live. Open your library to view the post.' : sanitizeErrorForUser(errorMessage),
+    message: completed ? 'Your video is live. Open your library to view the post.' : errorMessage,
     previewData: { generationId: row.generation_id, ...(url ? { url } : {}) },
   })
   return status

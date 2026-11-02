@@ -6,12 +6,12 @@ import { CreatorVideoPostDialog } from './CreatorVideoPostDialog'
 import type { VideoPreviewItem } from './VideoPreviewDialog'
 
 const mocks = vi.hoisted(() => ({ push: vi.fn(), refresh: vi.fn(), copy: vi.fn(), toast: vi.fn(),
-  accounts: { connections: { instagram: { connected: true, platform_username: 'creator' }, tiktok: { connected: true, platform_username: 'creator' }, youtube: { connected: false, platform_username: null } }, loading: false, error: null as string | null },
+  accounts: { connections: { instagram: { connected: true, platform_username: 'creator' }, tiktok: { connected: true, platform_username: 'creator' }, youtube: { connected: false, platform_username: null as string | null } }, reconnect: {} as Record<string, boolean>, loading: false, error: null as string | null },
 }))
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: mocks.push }) }))
 vi.mock('sonner', () => ({ toast: { success: mocks.toast } }))
 vi.mock('@/lib/downloads', () => ({ downloadFile: vi.fn() }))
-vi.mock('@/hooks/use-social-connections', () => ({ useSocialConnections: () => ({ ...mocks.accounts, refresh: mocks.refresh, isConnected: (platform: string) => mocks.accounts.connections[platform as keyof typeof mocks.accounts.connections]?.connected ?? false }) }))
+vi.mock('@/hooks/use-social-connections', () => ({ useSocialConnections: () => ({ ...mocks.accounts, refresh: mocks.refresh, isConnected: (platform: string) => mocks.accounts.connections[platform as keyof typeof mocks.accounts.connections]?.connected ?? false, needsReconnect: (platform: string) => Boolean(mocks.accounts.reconnect[platform]) }) }))
 
 const item: VideoPreviewItem = { key: 'video:video-1', id: 'video-1', type: 'video', title: 'Ocean passage', createdAt: '2026-10-09T00:00:00Z', status: 'completed', refunded: false, isFavorite: false, mediaUrl: 'https://media.example/video.mp4', durationSeconds: 8, prompt: 'Ocean', model: 'seedance-2-0' }
 const draft = (): CreatorVideoSocialDraftInput => ({ ...defaultCreatorVideoSocialDraft(item.title), caption: 'A quiet moment #ocean', platforms: ['instagram', 'tiktok'] })
@@ -25,7 +25,9 @@ function metadata() {
 let fetchMock: ReturnType<typeof vi.fn>
 beforeEach(() => {
   mocks.push.mockReset(); mocks.refresh.mockReset(); mocks.toast.mockReset()
-  mocks.accounts.connections.instagram.connected = true; mocks.accounts.connections.tiktok.connected = true; mocks.accounts.loading = false; mocks.accounts.error = null
+  mocks.accounts.connections.instagram.connected = true; mocks.accounts.connections.tiktok.connected = true
+  mocks.accounts.connections.youtube.connected = false; mocks.accounts.connections.youtube.platform_username = null
+  mocks.accounts.reconnect = {}; mocks.accounts.loading = false; mocks.accounts.error = null
   window.history.replaceState({}, '', '/dashboard/library')
   fetchMock = vi.fn(() => response({ draft: draft(), posts: [], mediaUrl: item.mediaUrl, verticalUrl: null, coverUrl: null }))
   vi.stubGlobal('fetch', fetchMock)
@@ -219,6 +221,17 @@ describe('Creator video posting journey', () => {
     expect(screen.getByRole('button', { name: 'Close post' })).toHaveFocus()
     await user.keyboard('{Escape}')
     expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('offers Reconnect when a YouTube account we still mark connected is missing at the provider', async () => {
+    mocks.accounts.connections.youtube = { connected: true, platform_username: null }
+    mocks.accounts.reconnect.youtube = true
+    render(<CreatorVideoPostDialog open item={item} onOpenChange={vi.fn()} />)
+    await screen.findByLabelText('Caption')
+    expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument()
+    expect(screen.queryByText('Connected account')).not.toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'YouTube Shorts' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Connect' })).not.toBeInTheDocument()
   })
 
   it('allows an account observation error to reload without enabling publication', async () => {

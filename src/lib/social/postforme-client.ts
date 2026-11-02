@@ -172,23 +172,91 @@ export interface PaginatedResponse<T> {
   }
 }
 
+export type ProviderReadOptions = {
+  timeoutMs?: number
+  retry?: boolean
+}
+
 /** List connected social accounts, optionally scoped to one tenant/platform. */
 export async function listAccounts(filters?: {
   externalId?: string
   platform?: string
-}): Promise<SocialAccount[]> {
+}, options?: ProviderReadOptions): Promise<SocialAccount[]> {
   const params = new URLSearchParams()
   if (filters?.externalId) params.set('external_id', filters.externalId)
   if (filters?.platform) params.append('platform', filters.platform)
   params.set('limit', '100')
   const query = params.size > 0 ? `?${params.toString()}` : ''
-  const result = await request<PaginatedResponse<SocialAccount>>('GET', `/social-accounts${query}`)
+  const result = await request<PaginatedResponse<SocialAccount>>(
+    'GET',
+    `/social-accounts${query}`,
+    undefined,
+    options?.timeoutMs ?? 30_000,
+    options?.retry !== false,
+  )
   return result.data
 }
 
 /** Get a specific social account by ID. */
-export async function getAccount(accountId: string): Promise<SocialAccount> {
-  return request<SocialAccount>('GET', `/social-accounts/${accountId}`)
+export async function getAccount(accountId: string, options?: ProviderReadOptions): Promise<SocialAccount> {
+  return request<SocialAccount>(
+    'GET',
+    `/social-accounts/${accountId}`,
+    undefined,
+    options?.timeoutMs ?? 30_000,
+    options?.retry !== false,
+  )
+}
+
+type AccountPresence = Pick<SocialAccount, 'id' | 'status'>
+
+/**
+ * A stored connection should offer Reconnect when a Post for Me list or status
+ * says the account id is absent, or its status is not `connected`.
+ * `observation === null` means we did not see the provider (no key, or the read failed).
+ * An incomplete list must not treat a missing id as gone — pass `listComplete: false`.
+ */
+export function accountNeedsReconnect(
+  accountId: string | null | undefined,
+  observation: AccountPresence[] | AccountPresence | null,
+  options?: { listComplete?: boolean },
+): boolean {
+  if (observation === null) return false
+  const id = typeof accountId === 'string' ? accountId.trim() : ''
+  const rows = Array.isArray(observation) ? observation : [observation]
+  if (!id) return true
+  const match = rows.find(row => row?.id === id)
+  if (!match) return options?.listComplete === false ? false : true
+  const status = typeof match.status === 'string' ? match.status.trim().toLowerCase() : ''
+  return status !== '' && status !== 'connected'
+}
+
+/** Platforms whose stored account is missing from a provider list, or no longer connected. */
+export async function collectStalePlatforms(
+  rows: Array<{ platform: string; connected?: boolean | null; postforme_account_id?: string | null }>,
+  accounts: AccountPresence[],
+  lookup?: (accountId: string) => Promise<AccountPresence | null | undefined>,
+): Promise<string[]> {
+  const listComplete = accounts.length < 100
+  const stale: string[] = []
+  for (const row of rows) {
+    if (row.connected === false || !row.platform) continue
+    if (accountNeedsReconnect(row.postforme_account_id, accounts, { listComplete })) {
+      stale.push(row.platform)
+      continue
+    }
+    const id = typeof row.postforme_account_id === 'string' ? row.postforme_account_id.trim() : ''
+    if (!lookup || listComplete || !id || accounts.some(account => account.id === id)) continue
+    let observed: AccountPresence | null | undefined
+    try {
+      observed = await lookup(id)
+    } catch {
+      observed = undefined
+    }
+    if (observed === undefined) continue
+    if (observed === null || accountNeedsReconnect(id, observed)) stale.push(row.platform)
+  }
+  return stale
 }
 
 /** Disconnect a social account. */
