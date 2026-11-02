@@ -114,6 +114,19 @@ export interface AuthUrlResponse {
   platform: string
 }
 
+export type LinkedInConnectionType = 'personal' | 'organization'
+
+/**
+ * The live Quickstart project must send `organization`, even for a personal profile.
+ * Our own LinkedIn app has no company-page product, so Preview sets
+ * POSTFORME_LINKEDIN_CONNECTION=personal.
+ */
+export function linkedInConnectionType(): LinkedInConnectionType {
+  return process.env.POSTFORME_LINKEDIN_CONNECTION?.trim().toLowerCase() === 'personal'
+    ? 'personal'
+    : 'organization'
+}
+
 /**
  * Generate an OAuth URL for the user to connect a social account.
  *

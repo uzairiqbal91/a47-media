@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { getAuthUrl } from '@/lib/social/postforme-client'
+import { getAuthUrl, linkedInConnectionType } from '@/lib/social/postforme-client'
 import type { SocialPlatform } from '@/lib/social/post-helpers'
 import { getConnectUrl } from '@/lib/social/postiz-client'
 import { POSTIZ_SEEN_INTEGRATION_CAP, seenPostizIntegrationIds } from '@/lib/social/postiz-connect'
@@ -90,7 +90,7 @@ function pfmWorkspaceAuthParams(platform: string, workspaceId: string): Paramete
   if (platform === 'instagram') {
     authParams.platform_data = { instagram: { connection_type: 'instagram' } }
   } else if (platform === 'linkedin') {
-    authParams.platform_data = { linkedin: { connection_type: 'organization' } }
+    authParams.platform_data = { linkedin: { connection_type: linkedInConnectionType() } }
   }
   return authParams
 }
