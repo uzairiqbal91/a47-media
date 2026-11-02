@@ -1340,3 +1340,12 @@ export function describeLessonCheck(
     failureReason: typeof raw.failureReason === 'string' ? raw.failureReason : null,
   }
 }
+
+/**
+ * ENG-1821 — the lessons a feed card names: those the hold reads as still broken, against the
+ * workspace's CURRENT lessons (an undone lesson lifts it). Empty for every other record.
+ */
+export function brokenLessonsForCard(record: unknown, activeLessonIds: ReadonlySet<string> | null): string[] {
+  if (!lessonCheckHold(record, activeLessonIds).broken) return []
+  return [...new Set(activeLessonFindings(record, activeLessonIds).violations.map((v) => v.lesson))]
+}

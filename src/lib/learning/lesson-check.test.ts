@@ -28,6 +28,7 @@ vi.mock('./lessons', async (importOriginal) => ({
 import {
   applyLessonBans,
   applyLessonRewrite,
+  brokenLessonsForCard,
   describeLessonCheck,
   enforceLessonsOnCarouselCopy,
   judgeableLessons,
@@ -1199,5 +1200,42 @@ describe('ENG-976 — slides added in chat: their lesson record joins the piece\
   it('a piece with no record yet takes the added slide\'s', () => {
     const merged = mergedAddedSlidesLessonCheck(null, record({ status: 'repaired', rewritten: { caption: false, slides: [1] } }), { insertAfter: 4, count: 1 }, copy)
     expect(merged).toMatchObject({ status: 'repaired', rewritten: { caption: false, slides: [5] }, copyFingerprint: lessonCopyFingerprint(copy) })
+  })
+})
+
+describe('ENG-1821 — the lessons a feed card names', () => {
+  const repeat = { lessonId: 'l-repeat', lesson: 'Do not repeat the same fact across slides.', quote: null, kind: 'judged' as const }
+  const stage = { lessonId: 'l-stage', lesson: 'Say whether the IPO is done or a step.', quote: 'Gong Day', kind: 'judged' as const }
+  const record = (overrides: Partial<LessonCheckRecord>): LessonCheckRecord => ({
+    version: 1, status: 'flagged', checkedAt: '2026-11-02T06:22:00.000Z', lessonIds: ['l-repeat', 'l-stage'], bans: [],
+    initialViolations: [repeat, stage], violations: [repeat, stage], rewritten: null, notJudged: 0, failureReason: 'rewrite_refused',
+    copyFingerprint: 'x', judgedLessonIds: ['l-repeat', 'l-stage'], targetedRewrite: { lessonIds: ['l-repeat', 'l-stage'], outcome: 'not_fixed' },
+    ...overrides,
+  })
+
+  it('names every lesson still broken after the automatic fix', () => {
+    expect(brokenLessonsForCard(record({}), new Set(['l-repeat', 'l-stage']))).toEqual([repeat.lesson, stage.lesson])
+  })
+
+  it('drops a lesson undone since; nothing when all of them were', () => {
+    expect(brokenLessonsForCard(record({}), new Set(['l-stage']))).toEqual([stage.lesson])
+    expect(brokenLessonsForCard(record({}), new Set())).toEqual([])
+  })
+
+  it('names nothing for a piece that passed, was repaired, could not be checked, or was never checked', () => {
+    const active = new Set(['l-repeat', 'l-stage'])
+    expect(brokenLessonsForCard(record({ status: 'passed', violations: [] }), active)).toEqual([])
+    expect(brokenLessonsForCard(record({ status: 'repaired', violations: [] }), active)).toEqual([])
+    expect(brokenLessonsForCard(record({ status: 'unchecked', violations: [], failureReason: 'lesson_check_failed' }), active)).toEqual([])
+    expect(brokenLessonsForCard(null, active)).toEqual([])
+  })
+
+  it('counts every recorded violation when the lessons could not be read', () => {
+    expect(brokenLessonsForCard(record({}), null)).toEqual([repeat.lesson, stage.lesson])
+  })
+
+  it('names a lesson broken twice (copy and slides) once', () => {
+    const visual = { ...repeat, quote: 'Slides 2 and 3', kind: 'visual' as const }
+    expect(brokenLessonsForCard(record({ violations: [repeat, visual] }), null)).toEqual([repeat.lesson])
   })
 })

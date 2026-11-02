@@ -166,6 +166,12 @@ export interface FeedItem {
    */
   requirementsStatus?: string | null
   /**
+   * ENG-1821 — lessons from this client's own rejections that the piece still breaks after the
+   * automatic fix. Advisory: the piece is delivered (Andre, 2 Nov), and the card names the rule so
+   * the reviewer reads for it instead of finding it only after opening the piece.
+   */
+  brokenLessons?: string[]
+  /**
    * ENG-370 R6 — the standing-rules check was EXPECTED to judge this piece and never came back.
    *
    * Not a third badge. `awaitingGuidelineClearance` and `requirementsFlagged` above both say
@@ -352,6 +358,12 @@ function requirementsFlagTitle(status: string | null | undefined): string {
     : "This piece missed one of its confirmed writing rules and the automatic fix couldn't repair it without changing facts. Have a look before publishing."
 }
 
+/** ENG-1821 — names the first broken lesson; the review panel lists them all. */
+function brokenLessonsTitle(lessons: string[]): string {
+  const more = lessons.length - 1
+  return `This breaks your rule: "${lessons[0]}"${more > 0 ? ` (and ${more} more)` : ''}. We couldn't fix it automatically — read it before approving.`
+}
+
 function VersionChip({ version }: { version?: number }) {
   if (version == null) return null
   return (
@@ -411,6 +423,19 @@ function ItemFooterMeta({ item, className }: { item: FeedItem; className?: strin
           </span>
           <span className="lg:hidden type-micro text-muted-foreground">
             {requirementsFlagTitle(item.requirementsStatus)}
+          </span>
+        </span>
+      )}
+      {item.brokenLessons && item.brokenLessons.length > 0 && (
+        <span className="flex flex-col gap-0.5">
+          <span
+            className="flex-shrink-0 self-start rounded border border-warning/30 bg-warning/[0.08] px-1.5 py-0.5 text-warning"
+            title={brokenLessonsTitle(item.brokenLessons)}
+          >
+            Breaks a client rule
+          </span>
+          <span className="lg:hidden type-micro text-muted-foreground">
+            {brokenLessonsTitle(item.brokenLessons)}
           </span>
         </span>
       )}

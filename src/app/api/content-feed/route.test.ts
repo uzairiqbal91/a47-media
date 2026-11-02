@@ -112,6 +112,7 @@ function makeActorClient(fixtures: {
   contentOutputPosts?: unknown[]
   compliancePieces?: unknown[]
   complianceWorkspaceApprovers?: unknown[]
+  lessons?: unknown[]
   /** When set, the content_outputs / publishers queries resolve with this postgrest error. */
   contentOutputsError?: { message: string }
   publishersError?: { message: string }
@@ -133,7 +134,9 @@ function makeActorClient(fixtures: {
                   ? (fixtures.compliancePieces ?? [])
                   : table === 'compliance_workspace_approvers'
                     ? (fixtures.complianceWorkspaceApprovers ?? [])
-                    : []
+                    : table === 'workspace_learning_rules'
+                      ? (fixtures.lessons ?? [])
+                      : []
       const error =
         table === 'content_outputs'
           ? (fixtures.contentOutputsError ?? null)
@@ -1037,5 +1040,42 @@ describe('ENG-588 (1a) — slide, hero and version pictures go out signed', () =
     expect(item.thumbnailUrl).toBe(sig('A47', 'CarouselVariants/run-src/v-1/slide-2.png'))
     expect(sourceRead.in).toEqual([['id', [CAROUSEL]]])
     expect(sourceRead.eq).toContainEqual(['client_workspace_id', WS])
+  })
+})
+
+describe('GET /api/content-feed — a client rule still broken rides the card (ENG-1821)', () => {
+  const lessonRow = (id: string, text: string) => ({
+    id, rule_text: text, status: 'applied', targets: ['copy'], check_spec: { bans: [] }, hit_count: 1,
+    last_seen_at: '2026-11-02T00:00:00Z', evidence: [], rule_key: text.toLowerCase(), resolved_at: '2026-11-02T00:00:00Z',
+  })
+  const flagged = {
+    version: 1, status: 'flagged', lessonIds: ['l-on', 'l-undone'],
+    violations: [
+      { lessonId: 'l-on', lesson: 'Every story needs a clear Malaysia angle.', quote: null, kind: 'judged' },
+      { lessonId: 'l-undone', lesson: 'An undone lesson.', quote: null, kind: 'judged' },
+    ],
+  }
+
+  it('names the active lessons a flagged piece breaks, and selects the record to do it', async () => {
+    const { client, queries } = makeActorClient({
+      contentOutputs: [coItem({ lesson_check: flagged }), coItem({ id: 'co-2', lesson_check: { version: 1, status: 'passed', violations: [] } })],
+      lessons: [lessonRow('l-on', 'Every story needs a clear Malaysia angle.')],
+    })
+    authorize(client)
+    const body = await (await GET(req())).json()
+
+    expect(body.items.find((i: { id: string }) => i.id === 'co-1').brokenLessons).toEqual(['Every story needs a clear Malaysia angle.'])
+    expect(body.items.find((i: { id: string }) => i.id === 'co-2').brokenLessons).toEqual([])
+    expect(queries.find((q) => q.table === 'content_outputs')?.select).toMatch(/lesson_check/)
+    const lessonRead = queries.find((q) => q.table === 'workspace_learning_rules')
+    expect(lessonRead?.eq).toEqual(expect.arrayContaining([['client_workspace_id', WS], ['status', 'applied']]))
+  })
+
+  it('does not read the lessons when no piece on the page was checked', async () => {
+    const { client, queries } = makeActorClient({ contentOutputs: [coItem()] })
+    authorize(client)
+    const body = await (await GET(req())).json()
+    expect(body.items[0].brokenLessons).toEqual([])
+    expect(queries.some((q) => q.table === 'workspace_learning_rules')).toBe(false)
   })
 })
