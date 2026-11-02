@@ -19,7 +19,8 @@ function fakeStorage(stored: Array<{ name: string; created_at?: string }> = []) 
   const bucket = {
     list: vi.fn(async () => ({ data: stored, error: null })),
     upload: vi.fn(async (path: string) => { uploads.push(path); return { error: null } }),
-    getPublicUrl: (path: string) => ({ data: { publicUrl: `https://cdn.example/A47/${path}` } }),
+    // The bucket is private: only a signed URL reaches the matcher.
+    createSignedUrl: vi.fn(async (path: string) => ({ data: { signedUrl: `https://cdn.example/A47/${path}?token=t` }, error: null })),
   }
   return { client: { storage: { from: vi.fn(() => bucket) } } as unknown as SupabaseClient, uploads }
 }
@@ -68,7 +69,7 @@ describe('videoStillsForDeck', () => {
     expect(uploads.at(-1)).toBe('Graphic/run-1/video-stills/done.json')
     expect(uploads.slice(1, -1).sort()).toEqual(['Graphic/run-1/video-stills/still-2722.jpg', 'Graphic/run-1/video-stills/still-3723.jpg', 'Graphic/run-1/video-stills/still-725.jpg'])
     expect(stills.find((s) => s.sourceUrl.endsWith('t=2722'))).toEqual({
-      imageUrl: 'https://cdn.example/A47/Graphic/run-1/video-stills/still-2722.jpg',
+      imageUrl: 'https://cdn.example/A47/Graphic/run-1/video-stills/still-2722.jpg?token=t',
       sourceUrl: 'https://youtu.be/EqhHiUJE8d0?t=2722',
       sourceName: 'Still from Aurum Story (YouTube)',
       // The right-person check reads this: the title, the channel and the speakers the quotes name.

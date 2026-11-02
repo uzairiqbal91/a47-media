@@ -222,12 +222,15 @@ export async function videoStillsForDeck(params: {
   const folder = stillsFolder(params.runId)
   const credit = `Still from ${video.channel ?? 'the video'} (YouTube)`
   const pageText = [video.title, video.channel, ...quotedSpeakers(video.excerpt)].filter(Boolean).join(' — ')
-  const still = (path: string, at: number): VideoStill => ({
-    imageUrl: storage.getPublicUrl(path).data.publicUrl,
-    sourceUrl: `https://youtu.be/${video.id}?t=${Math.round(at)}`,
-    sourceName: credit,
-    pageText,
-  })
+  // The A47 bucket is PRIVATE (staging and prod): a public URL is "Bucket not found", so the matcher
+  // measured nothing and placed none (staging, 3 Nov). Signed for the hour the render needs, as the
+  // operator's own photos are.
+  const still = async (path: string, at: number): Promise<VideoStill | null> => {
+    const { data } = await storage.createSignedUrl(path, 3600).catch(() => ({ data: null }))
+    if (!data?.signedUrl) return null
+    return { imageUrl: data.signedUrl, sourceUrl: `https://youtu.be/${video.id}?t=${Math.round(at)}`, sourceName: credit, pageText }
+  }
+  const present = (list: Array<VideoStill | null>) => list.filter((s): s is VideoStill => s !== null)
   try {
     const listed = await storage.list(folder).catch(() => ({ data: null }))
     const files = listed.data ?? []
@@ -235,7 +238,7 @@ export async function videoStillsForDeck(params: {
       .map((f) => ({ name: f.name, at: storedSeconds(f.name) }))
       .filter((f): f is { name: string; at: number } => f.at !== null)
       .sort((a, b) => a.at - b.at)
-    if (stored.length > 0 || params.storedOnly) return stored.slice(0, MAX_VIDEO_STILLS).map((f) => still(`${folder}/${f.name}`, f.at))
+    if (stored.length > 0 || params.storedOnly) return present(await Promise.all(stored.slice(0, MAX_VIDEO_STILLS).map((f) => still(`${folder}/${f.name}`, f.at))))
     // A finished attempt that got none is not paid for again on every render (review of #2226).
     if (files.some((f) => f.name === DONE_FILE)) return []
     // Another render of this run is taking them now: do not pay twice (review of #2226).
@@ -271,7 +274,7 @@ export async function videoStillsForDeck(params: {
       const { error } = await storage.upload(path, jpeg, { contentType: 'image/jpeg', upsert: true })
       return error ? null : still(path, at)
     }))
-    const stills = uploaded.filter((s): s is VideoStill => s !== null)
+    const stills = present(uploaded)
     await storage.upload(`${folder}/${DONE_FILE}`, new Blob([JSON.stringify({ stills: stills.length, tried: times.length })], { type: 'application/json' }), { upsert: true }).catch(() => null)
     return stills
   } catch (error) {
