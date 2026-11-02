@@ -177,4 +177,15 @@ describe('the long-video hunt of a highlight reel', () => {
     expect(talkHighlightPage(template, [slot(100, [100, 112]), slot(102, [101, 112]), slot(500, [500, 512])], { headline: 'h', body: '' })).toBeNull()
     expect(talkHighlightPage(template, [slot(900, [900, 912]), slot(100, [100, 112]), slot(500, [500, 512])], { headline: 'h', body: '' })?.clip?.storagePath).toBe('p-100')
   })
+
+  it('ENG-1835 (staging 2e4cd083) — a trailer keeps its short cuts: 2.5–5 s moments are no repeats, only one landing on another\'s seconds is', async () => {
+    const { highlightShape } = await import('../highlight-reel')
+    const shape = highlightShape({ maxSeconds: 30, trailer: true })
+    const cut = (start: number, seconds: number) => ({ moment: moment(start), clip: { ...clip(start), window: span(1, 1 + seconds) }, at: span(start, start + seconds) })
+    const cuts = [cut(103, 2.5), cut(135, 4.5), cut(570, 5), cut(1075, 3.5), cut(2610, 3.5), cut(2735, 4.5)]
+    const page = talkHighlightPage(template, cuts, { headline: 'h', body: '' }, shape)
+    expect(page && [page.clip, ...page.moreClips]).toHaveLength(6)
+    // The same seconds twice are still one cut.
+    expect(talkHighlightPage(template, [...cuts, cut(103.5, 2.5)], { headline: 'h', body: '' }, shape)?.moreClips).toHaveLength(5)
+  })
 })

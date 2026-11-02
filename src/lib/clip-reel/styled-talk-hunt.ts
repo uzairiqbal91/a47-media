@@ -115,7 +115,10 @@ function neededOf(m: Pick<NonNullable<StyledRequest['moments']>, 'slides' | 'hig
  */
 export function talkHighlightPage(template: StyledPage, slides: readonly Slot[], words: { headline: string; body: string }, shape = highlightShape({ maxSeconds: 60 })): StyledPage | null {
   const ordered = slides.filter((slot) => slot.clip).sort((a, b) => a.moment.startSeconds - b.moment.startSeconds)
-  const clips = talkPages(template, ordered).flatMap((page) => (page.clip ? [page.clip] : []))
+  // ENG-1835 (staging 2e4cd083, 3 Nov: 6 trailer cuts of 2.5–5 s cut, 3 dropped as "the same moment
+  // again") — a trailer's cut is short on purpose: it is a repeat only when under half its own shortest.
+  const repeatUnder = shape.momentMin ? shape.momentMin / 2 : undefined
+  const clips = talkPages(template, ordered, repeatUnder).flatMap((page) => (page.clip ? [page.clip] : []))
   return clips.length >= shape.min ? highlightReelPage(template, clips, words, shape.max) : null
 }
 
@@ -127,7 +130,7 @@ export function plainReason(reason: string): string {
 }
 
 /** The slides' pages: the cover's moment first, then the others in the storyboard's story order (Andre, 16 Oct). PURE. */
-export function talkPages(template: StyledPage, slides: readonly Slot[]): StyledPage[] {
+export function talkPages(template: StyledPage, slides: readonly Slot[], repeatUnderSeconds: number = TALK_MOMENT_SECONDS.slide.min / 2): StyledPage[] {
   const made = slides.map((slot, i) => ({ slot, i })).filter(({ slot }) => slot.clip)
   const cover = made.find(({ i }) => i === 0) ?? made[0]
   const rest = made.filter((m) => m !== cover)
@@ -146,7 +149,7 @@ export function talkPages(template: StyledPage, slides: readonly Slot[]): Styled
     // ENG-1440 — too little of it is left once the seconds other slides show are taken out: it IS one
     // of those moments again. Dropped (it used to be kept whole, the same seconds on two slides); the
     // caller refuses a carousel left under its minimum, and the settle gives the page back.
-    if (to - from < TALK_MOMENT_SECONDS.slide.min / 2) return []
+    if (to - from < repeatUnderSeconds) return []
     shown.push({ startSeconds: from, endSeconds: to })
     const window = { startSeconds: slot.clip.window.startSeconds + (from - slot.at.startSeconds), endSeconds: slot.clip.window.endSeconds - (slot.at.endSeconds - to) }
     return [{ ...slot, clip: { ...slot.clip, window } }]
