@@ -25,6 +25,8 @@ import {
   REQUIREMENTS_FLAGGED_FILTER,
 } from '@/lib/content/article-requirements-flag'
 import { guidelineCheckNeverRan } from '@/lib/content/guideline-verdict'
+import { brokenLessonsForCard } from '@/lib/learning/lesson-check'
+import { loadActiveLessonIds } from '@/lib/learning/lessons'
 import { resolveFeedThumbnailUrl } from '@/lib/content/feed-image-status'
 import { videoCarouselOf, videoCarouselSourceRunIds } from '@/lib/clip-reel/video-carousel-source'
 import { loadContentLogsById, withFeedVersionPictures } from '@/lib/content/content-log'
@@ -56,6 +58,7 @@ interface FeedRow {
   guideline_verdict: string | null
   /** Absent (not null) in the pre-migration window — the fallback select does not name it. */
   article_requirements_status?: string | null
+  lesson_check: unknown
   reviewed_by: string | null
   reviewed_at: string | null
   rejection_reason: string | null
@@ -213,6 +216,7 @@ export async function GET(req: NextRequest) {
       status,
       review_status,
       guideline_verdict,${withRequirementsFlag ? '\n      article_requirements_status,' : ''}
+      lesson_check,
       reviewed_by,
       reviewed_at,
       rejection_reason,
@@ -375,6 +379,12 @@ export async function GET(req: NextRequest) {
 
   const hasMore = (items?.length ?? 0) > limit
   const feedItems = (items ?? []).slice(0, limit)
+
+  // ENG-1821 — read once per page, only when a piece on it was checked. Null (unreadable) counts
+  // every recorded violation, the same as the review panel.
+  const activeLessonIds = feedItems.some((item) => item.lesson_check)
+    ? await loadActiveLessonIds(actor.client, workspaceId)
+    : null
 
   // ENG-1498 — a piece someone only MARKED published must not read like one that went out: Asad's
   // 20 Oct post said "Published" and never reached Instagram. Checked per page (≤ 50 ids) for the
@@ -593,6 +603,9 @@ export async function GET(req: NextRequest) {
       // reads as unflagged everywhere.
       requirementsStatus: item.article_requirements_status ?? null,
       requirementsFlagged: isArticleRequirementsFlagged(item.article_requirements_status),
+      // ENG-1821 — a lesson from this client's rejections still broken after the automatic fix.
+      // Advisory like the flag above: the piece is delivered, the card says what to read for.
+      brokenLessons: brokenLessonsForCard(item.lesson_check, activeLessonIds),
       // ENG-370 R6 — silence means "passed" ONLY where a check was expected.
       //
       // The predicate is computed HERE rather than on the card because two of its three clauses are

@@ -668,6 +668,18 @@ function renderPackSections(pack: MorningPack, limits: PromptLimits): RenderedPr
     lines.push('')
   }
 
+  // ENG-1824 — what the client rejected pieces for, as far as it is about WHICH stories to make. In the
+  // user prompt: the system prompt is pinned to what A47 News runs.
+  if (pack.guardrails.topicLessons && pack.guardrails.topicLessons.length > 0) {
+    lines.push('## Lessons from this client\'s rejections (part of gate G0)')
+    lines.push(
+      'Reject under G0 any candidate these lessons rule out, with the lesson as the reason. A lesson '
+      + 'only about how to WRITE a piece is the writer\'s: it never rules a story out here.',
+    )
+    lines.push(wrapUserContent('client_lessons', pack.guardrails.topicLessons.map((lesson) => `- ${lesson}`).join('\n')))
+    lines.push('')
+  }
+
   lines.push(`## Candidate stories (${pack.candidates.length})`)
   lines.push(...sourceModeLines(pack))
   if (pack.candidates.length === 0) {

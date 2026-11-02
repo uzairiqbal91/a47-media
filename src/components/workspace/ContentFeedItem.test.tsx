@@ -79,6 +79,20 @@ describe('every badge explanation reaches a touchscreen (ENG-439 R14)', () => {
     expect((explanation!.textContent ?? '').trim().length, chip).toBeGreaterThan(20)
   })
 
+  it('a broken client rule names the rule on the card, in visible text and the tooltip (ENG-1821)', () => {
+    renderCard({ brokenLessons: ['Every story needs a clear Malaysia angle.', 'Do not repeat a fact.'] })
+    const badge = screen.getByText('Breaks a client rule')
+    expect(badge.getAttribute('title')).toMatch(/This breaks your rule: "Every story needs a clear Malaysia angle\." \(and 1 more\)\. We couldn.t fix it automatically/)
+    expect(badge.parentElement!.querySelector('.lg\\:hidden')!.textContent).toMatch(/Malaysia angle/)
+  })
+
+  it('no broken client rule, no badge (ENG-1821)', () => {
+    renderCard({ brokenLessons: [] })
+    expect(screen.queryByText('Breaks a client rule')).toBeNull()
+    renderCard({})
+    expect(screen.queryByText('Breaks a client rule')).toBeNull()
+  })
+
   it('the computed explanation follows the STATUS, rather than being one fixed string', () => {
     // This is the only badge whose words are computed (`requirementsFlagTitle`), so it is the one
     // that can drift. A `/\S/` assertion let the whole explanation be replaced with Lorem ipsum.

@@ -97,6 +97,8 @@ function webPhotoOnSlide(value: unknown, index: number): WebPhotoSlide | null {
 
   // Painted snapshot (`render-ai-reference-carousel`'s per-slide record).
   const content = record(slide.content_asset)
+  // ENG-1819 — the template left the photo off (its picture box was a strip): nothing to credit.
+  if (content.rendered === false) return null
   if (content.reason_code === WEB_SEARCH_REASON || hasCode(content.reason_codes, WEB_PHOTO_PLACED)) {
     const outlet = outletOf(stringOf(content.credit), stringOf(content.source_url))
     return { position, outlet: outlet || 'web', kind: 'photo' }

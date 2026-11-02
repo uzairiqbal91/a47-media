@@ -57,6 +57,7 @@ import {
   splitAnalysis,
   clipTranscript,
   detectTranscriptMode,
+  fitCondensedTranscript,
   formatDuration,
   MAX_YOUTUBE_SECONDS,
   TRANSCRIPT_MAX_CHARS,
@@ -379,6 +380,37 @@ describe('ENG-778 — long videos', () => {
     expect(data.breakdown).toContain('chalk') // the breakdown survived the cut
   })
 
+  // ENG-1831 — prod 2 Nov: a ~1-hour podcast came back as 2,400–4,300 tokens of timestamped passages
+  // seven times out of seven, the tail was cut at minute 22 or 42, and the chat said "cut off" every time.
+  it('an oversize CONDENSED transcript keeps every part of the video: passages are shortened, not the tail cut', async () => {
+    const passage = (m: number) =>
+      `[${String(m).padStart(2, '0')}:00] Gary Ting explains what a company goes through before listing, at minute ${m}. ` +
+      'He talks about auditors, lawyers and the finance team doing the work while the business keeps running. '.repeat(2)
+    const long = Array.from({ length: 60 }, (_, m) => passage(m)).join('\n')
+    expect(long.length).toBeGreaterThan(TRANSCRIPT_MAX_CHARS * 2)
+    videoMock.mockResolvedValueOnce(`## TRANSCRIPT\n${long}\n\n## BREAKDOWN\n**Hook:** a podcast.`)
+    const res = await executeAgentTool('watch_video', { url: OK_URL }, WS, USER, currentClient)
+    const data = res.data as { partial: boolean; transcript: string; transcript_mode: string; note: string }
+    expect(data.partial).toBe(false)
+    expect(data.transcript_mode).toBe('condensed')
+    expect(data.transcript.length).toBeLessThanOrEqual(TRANSCRIPT_MAX_CHARS)
+    expect(data.transcript.startsWith('[00:00]')).toBe(true)
+    expect(data.transcript).toContain('[45:00]') // the later part Amna asked about survives
+    expect(data.transcript).toContain('[59:00]') // and so does the last passage
+    expect(data.note).not.toMatch(/INCOMPLETE/)
+    expect(data.note).toMatch(/covers the WHOLE video/)
+  })
+
+  it('a condensed reply the MODEL stopped early stays partial and never claims to cover the whole video', async () => {
+    const long = Array.from({ length: 40 }, (_, m) => `[${String(m).padStart(2, '0')}:00] ${'Talk about listing. '.repeat(12)}`).join('\n')
+    videoMock.mockResolvedValueOnce({ content: `## TRANSCRIPT\n${long}`, finishReason: 'length', model: null, usage: null })
+    const res = await executeAgentTool('watch_video', { url: OK_URL }, WS, USER, currentClient)
+    const data = res.data as { partial: boolean; note: string }
+    expect(data.partial).toBe(true)
+    expect(data.note).toMatch(/^INCOMPLETE/)
+    expect(data.note).not.toMatch(/WHOLE video/)
+  })
+
   it('a YouTube video over the ceiling is refused BY NAME with no vendor call, and the charge is returned', async () => {
     infoMock.mockResolvedValueOnce({ durationSeconds: 4 * 3600 + 18 * 60 + 22, title: 'Lex #496' })
     const res = await executeAgentTool('watch_video', { url: OK_URL }, WS, USER, currentClient)
@@ -496,6 +528,36 @@ describe('ENG-778 — long videos', () => {
     expect(clipTranscript('short')).toEqual({ text: 'short', clipped: false })
     const cut = clipTranscript('First sentence. Second sentence. Third sentence that runs long.', 40)
     expect(cut).toEqual({ text: 'First sentence. Second sentence.', clipped: true })
+  })
+
+  it('fitCondensedTranscript: untouched when it fits, null when not a condensation, first and last kept when it must drop', () => {
+    expect(fitCondensedTranscript('[00:01] a [00:02] b [00:03] c')).toEqual({ text: '[00:01] a [00:02] b [00:03] c', shortened: false })
+    expect(fitCondensedTranscript('x'.repeat(200) + ' [00:01] a', 100)).toBeNull()
+    // 400 passages of ~120 chars into 2,000: too many to keep each readable, so they are thinned evenly.
+    const many = Array.from({ length: 400 }, (_, i) => `[${Math.floor(i / 60)}:${String(i % 60).padStart(2, '0')}:00] ${'word '.repeat(22)}`).join('\n')
+    const fit = fitCondensedTranscript(many, 2_000)!
+    expect(fit.shortened).toBe(true)
+    expect(fit.text.length).toBeLessThanOrEqual(2_000)
+    expect(fit.text.startsWith('[0:00:00]')).toBe(true)
+    expect(fit.text).toContain('[6:39:00]') // the last passage
+    for (const line of fit.text.split('\n')) expect(line).toMatch(/^\[\d+:\d{2}:\d{2}\] /)
+  })
+
+  it('fitCondensedTranscript: CJK keeps its words, mid-text timestamps are not passages, preamble kept, no half quotes', () => {
+    const cjk = Array.from({ length: 40 }, (_, i) => `[${String(i).padStart(2, '0')}:30] 主持人 说：${'上市之前公司要做很多准备工作'.repeat(28)}。`).join('\n')
+    const a = fitCondensedTranscript(cjk)!
+    expect(a.text.length).toBeGreaterThan(TRANSCRIPT_MAX_CHARS * 0.8) // not wiped down to the speaker labels
+    expect(a.text).toContain('[39:30]')
+
+    const mid = 'SPEAKERS: Host (Ali), Guest (Dr. Sara)\n' +
+      Array.from({ length: 30 }, (_, i) => `[${String(i).padStart(2, '0')}:00] ${'He explains the prospectus. '.repeat(12)}as he said at [00:05] earlier.`).join('\n')
+    const b = fitCondensedTranscript(mid)!
+    expect(b.text.startsWith('SPEAKERS')).toBe(true)
+    expect(b.text.trimEnd().split('\n').at(-1)).toMatch(/^\[29:00\]/) // the real last passage, not a 00:05 scrap
+
+    const quotes = Array.from({ length: 30 }, (_, i) => `[${String(i).padStart(2, '0')}:00] Gary says "${'we will not treat it like an ATM '.repeat(10)}" and more.`).join('\n')
+    const c = fitCondensedTranscript(quotes)!
+    for (const line of c.text.split('\n')) expect((line.match(/"/g) ?? []).length % 2).toBe(0)
   })
 })
 

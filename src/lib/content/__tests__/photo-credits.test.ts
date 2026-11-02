@@ -252,3 +252,13 @@ describe('ENG-1358 — "Some images are AI-generated." once, when a shipped slid
     expect(r.reason).toMatch(/AI-generated/)
   })
 })
+
+describe('ENG-1819 — a photo the template left off is not credited', () => {
+  it('credits the photo only on the slide that shows it', () => {
+    const photo = { asset_type: 'real_photo', reason_code: 'web_search_relevant_image', reason_codes: ['web_photo_placed'] }
+    expect(webPhotoCreditLines(carousel([
+      paintedSlide(1, { ...photo, source_url: 'https://www.thestar.com.my/a', credit: 'Photo: thestar.com.my' }),
+      paintedSlide(3, { ...photo, source_url: 'https://commons.wikimedia.org/b', credit: 'Photo: Adoscam / Wikimedia Commons, CC BY-SA 4.0', rendered: false }),
+    ]))).toEqual(['Photo: thestar.com.my'])
+  })
+})

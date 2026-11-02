@@ -275,6 +275,12 @@ export interface WatchVideoAnalysis {
    * because the model — which can see the whole video — is the one that decides.
    */
   transcriptMode: 'verbatim' | 'condensed'
+  /**
+   * ENG-1831 — true when a CONDENSED transcript overran what the chat can carry and was fitted by
+   * shortening every passage, instead of cutting the tail. It still runs from the first minute to
+   * the last, so it is not partial; the words inside each passage are cut short.
+   */
+  shortened?: boolean
 }
 
 /**
@@ -434,6 +440,91 @@ export function clipTranscript(transcript: string, maxChars = TRANSCRIPT_MAX_CHA
   return { text: head.slice(0, cut || maxChars).trim(), clipped: true }
 }
 
+/** ENG-1831 — the least a kept passage may shrink to: its marker plus a readable clause. */
+const MIN_PASSAGE_CHARS = 90
+
+/**
+ * ENG-1831 — a passage starts where a LINE starts with a timestamp (optionally after a bullet or
+ * bold). A timestamp mentioned mid-sentence ("as he said at [00:05]") is not a new passage.
+ */
+const PASSAGE_START = /^[ \t]*(?:[-*•][ \t]*)?(?:\*\*)?\[\d{1,2}:\d{2}(?::\d{2})?\]/gm
+
+/** Sentence ends, Latin and CJK. */
+const SENTENCE_END = /[.?!](?=\s)|[。！？]/g
+
+/**
+ * Cut one passage to `max` characters at a sentence end, else a word end, else hard at the room,
+ * and mark the cut. Never leaves a quotation opened and unclosed: a cut quote is dropped whole, so
+ * a shortened passage can never pass off half a quote as the speaker's complete words.
+ */
+function shortenPassage(passage: string, max: number): string {
+  if (passage.length <= max) return passage
+  const room = max - 2 // the " …" that names the cut
+  const head = passage.slice(0, room)
+  const markerEnd = passage.match(/^[^\]]*\]\s*/)?.[0].length ?? 0
+  const floor = markerEnd + (room - markerEnd) * 0.5
+  let sentenceEnd = -1
+  for (const m of head.matchAll(SENTENCE_END)) sentenceEnd = (m.index ?? 0) + 1
+  const wordEnd = head.lastIndexOf(' ')
+  // Scripts without spaces (Chinese, Japanese, Thai) must not fall back to the first space.
+  let cut = sentenceEnd > floor ? sentenceEnd : wordEnd > floor ? wordEnd : room
+  const kept = head.slice(0, cut)
+  const straight = (kept.match(/"/g) ?? []).length
+  const opened = kept.lastIndexOf('“') > kept.lastIndexOf('”') ? kept.lastIndexOf('“') : -1
+  const unclosed = straight % 2 === 1 ? kept.lastIndexOf('"') : opened
+  if (unclosed > markerEnd) cut = unclosed
+  return `${passage.slice(0, cut).trimEnd()} …`
+}
+
+/**
+ * ENG-1831 — fit a CONDENSED (timestamped) transcript under `maxChars` WITHOUT losing its ending.
+ *
+ * Measured on prod 2 Nov 2026: a ~1-hour podcast was watched seven times and the model wrote
+ * 2,400–4,300 output tokens every time, against a 1,000-word instruction. {@link clipTranscript}
+ * then kept the first 7,600 characters, so the passages stopped at minute 22 or 42 and the chat told
+ * the operator the transcript "was cut off" — every time. A condensation is a list of passages
+ * spread across the video, so the honest fit is to keep EVERY part of the video and shorten each
+ * passage: the longest passages are trimmed first (to one shared cap), and only when even that cap
+ * would leave less than {@link MIN_PASSAGE_CHARS} are passages dropped, evenly, always keeping the
+ * first and the last. Pure. Returns null when the text is not a condensation (fewer than three lines
+ * start with a timestamp), so the caller falls back to the plain cut.
+ */
+export function fitCondensedTranscript(
+  transcript: string,
+  maxChars = TRANSCRIPT_MAX_CHARS,
+): { text: string; shortened: boolean } | null {
+  if (transcript.length <= maxChars) return { text: transcript, shortened: false }
+  const starts = [...transcript.matchAll(PASSAGE_START)].map((m) => m.index ?? 0)
+  if (starts.length < 3) return null
+  // Text before the first timestamp (a speaker list, say) is kept as the first passage, never dropped.
+  const preamble = transcript.slice(0, starts[0]).trim()
+  let passages = [
+    ...(preamble ? [preamble] : []),
+    ...starts.map((start, i) => transcript.slice(start, starts[i + 1] ?? transcript.length).trim()),
+  ]
+  const sep = '\n'
+  // Drop passages evenly until each kept one can have at least MIN_PASSAGE_CHARS.
+  const fits = (n: number) => Math.floor((maxChars - (n - 1) * sep.length) / n) >= MIN_PASSAGE_CHARS
+  if (!fits(passages.length)) {
+    let keep = passages.length
+    while (keep > 2 && !fits(keep)) keep--
+    const step = (passages.length - 1) / (keep - 1)
+    passages = Array.from({ length: keep }, (_, i) => passages[Math.round(i * step)])
+  }
+  // One shared cap: the largest `cap` whose trimmed total fits (water-filling, by binary search).
+  const budget = maxChars - (passages.length - 1) * sep.length
+  const total = (cap: number) => passages.reduce((sum, p) => sum + Math.min(p.length, cap), 0)
+  let lo = MIN_PASSAGE_CHARS
+  let hi = Math.max(...passages.map((p) => p.length))
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2)
+    if (total(mid) <= budget) lo = mid
+    else hi = mid - 1
+  }
+  const text = passages.map((p) => shortenPassage(p, lo)).join(sep)
+  return { text: text.slice(0, maxChars), shortened: true }
+}
+
 function finishAnalysis(reply: WatchReply): WatchVideoAnalysis {
   const { raw, model, finishReason } = reply
   // `runWatch` already turned a non-string reply into a named refusal; this is the belt to that
@@ -454,7 +545,11 @@ function finishAnalysis(reply: WatchReply): WatchVideoAnalysis {
   let partialReason: WatchVideoAnalysis['partialReason']
   if (finishReason !== null && finishReason !== 'stop') partialReason = 'finish_reason'
   else if (!raw.includes(BREAKDOWN_SENTINEL)) partialReason = 'no_breakdown'
-  const clipped = clipTranscript(split.transcript)
+  const transcriptMode = detectTranscriptMode(split.transcript)
+  // ENG-1831 — a condensation that overran is fitted across the WHOLE video, not cut at the tail.
+  // Only a FINISHED answer: one the model stopped early is the opening of the video whatever we do.
+  const fitted = !partialReason && transcriptMode === 'condensed' ? fitCondensedTranscript(split.transcript) : null
+  const clipped = fitted ? { text: fitted.text, clipped: false } : clipTranscript(split.transcript)
   if (!partialReason && clipped.clipped) partialReason = 'oversize'
   if (partialReason) {
     console.warn(`[watch_video] ${model} answer is partial (${partialReason}, finish_reason=${finishReason}, ${raw.length} chars)`)
@@ -467,7 +562,8 @@ function finishAnalysis(reply: WatchReply): WatchVideoAnalysis {
     partial: partialReason !== undefined,
     ...(partialReason ? { partialReason } : {}),
     finishReason,
-    transcriptMode: detectTranscriptMode(split.transcript),
+    transcriptMode,
+    ...(fitted?.shortened ? { shortened: true } : {}),
   }
 }
 
