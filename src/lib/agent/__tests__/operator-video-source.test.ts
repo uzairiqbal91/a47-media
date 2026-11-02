@@ -415,3 +415,13 @@ describe('ENG-1820 — a YouTube read carries exact caption quotes, side by side
     expect(got.ok).toBe(true)
   })
 })
+
+describe('ENG-1820 — a dubbed video\'s other-language caption track is never quoted', () => {
+  it('Chinese caption quotes on an English-spoken keynote are dropped; English ones are kept', async () => {
+    watchMock.mockResolvedValueOnce({ ...WATCHED, analysis: { ...WATCHED.analysis, transcript: '[00:00] Big day everyone. Biggest day of the year.' }, sourceUrl: YT, platform: 'youtube' })
+    const zh = { startSeconds: 3927, quote: '更重要的是，它必须能懂你，并以你的个人情境为基础。', speaker: 'Tim Cook' }
+    const en = { startSeconds: 88, quote: 'Good morning. Welcome to Apple Park, it is great to have you here.', speaker: 'Tim Cook' }
+    const got = await createOperatorVideoReader({ serviceClient: client, workspaceId: WS, actorUserId: USER, idempotencyKey: KEY, buildQuoteBank: vi.fn(async () => ({ bank: [zh, en] })) }).read(YT)
+    expect(got.ok && got.video.quotes).toEqual([en])
+  })
+})

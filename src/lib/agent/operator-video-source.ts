@@ -47,6 +47,7 @@ import { watchVideoTarget } from './watch-video-run'
 import { downloadSlideParts, readCarouselSlides } from './carousel-slide-read'
 import type { OperatorVideoReader } from '@/lib/ai/read-operator-url'
 import { buildYouTubeQuoteBank } from '@/lib/ingest/youtube-quote-bank'
+import { quotesInSpokenLanguage } from '@/lib/ingest/youtube-quote-bank-format'
 
 /** ENG-1820 — the most the quote bank may take; the YouTube watch itself takes 60–130 s. */
 export const QUOTE_BANK_WAIT_MS = 120_000
@@ -197,7 +198,8 @@ export function createOperatorVideoReader(deps: OperatorVideoReaderDeps): Operat
           workspaceId: deps.workspaceId,
           actorUserId: deps.actorUserId,
         })
-        const quotes = quoteBank ? (await quoteBank).bank : []
+        // A dubbed video's captions can be another language's track: only the spoken one is quoted.
+        const quotes = quoteBank ? quotesInSpokenLanguage((await quoteBank).bank, result.analysis.transcript) : []
         return {
           ok: true,
           video: {

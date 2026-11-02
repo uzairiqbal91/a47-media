@@ -31,3 +31,31 @@ export function formatQuoteBank(bank: readonly BankQuote[]): string {
     .join(' ')
 }
 
+
+/** The writing system most of a text's letters are in. PURE. */
+export function dominantScript(text: string): 'latin' | 'cjk' | 'arabic' | 'other' | null {
+  const counts = { latin: 0, cjk: 0, arabic: 0, other: 0 }
+  for (const ch of text) {
+    if (/\p{Script=Latin}/u.test(ch)) counts.latin++
+    else if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(ch)) counts.cjk++
+    else if (/\p{Script=Arabic}/u.test(ch)) counts.arabic++
+    else if (/\p{L}/u.test(ch)) counts.other++
+  }
+  const [best, n] = Object.entries(counts).sort((a, b) => b[1] - a[1])[0] as [keyof typeof counts, number]
+  return n === 0 ? null : best
+}
+
+/**
+ * ENG-1820 — keep only the quotes in the language the video is SPOKEN in. Staging, 3 Nov: Apple's
+ * WWDC keynote carries dubbed caption tracks, the captions actor read the Chinese one, and an English
+ * carousel was handed Chinese "exact quotes". The watch transcript is the model's reading of the
+ * audio, so its writing system is the spoken one. Unknown either way keeps the bank. PURE.
+ */
+export function quotesInSpokenLanguage(bank: readonly BankQuote[], spokenTranscript: string): BankQuote[] {
+  const spoken = dominantScript(spokenTranscript)
+  if (!spoken) return [...bank]
+  return bank.filter((q) => {
+    const script = dominantScript(q.quote)
+    return !script || script === spoken
+  })
+}
