@@ -644,3 +644,20 @@ describe('morningResponseSchema', () => {
     expect(build('G7')).toBe(false)
   })
 })
+
+describe('ENG-1824 — the client\'s topic lessons reach the morning', () => {
+  const base = pack().guardrails
+  const malaysia = 'Every story needs a clear Malaysia or Bursa Malaysia angle.'
+
+  it('lists them, wrapped as client text, as reasons to reject under G0', () => {
+    const prompt = buildMorningUserPrompt(pack({ guardrails: { ...base, topicLessons: [malaysia] } }))
+    expect(prompt).toContain('## Lessons from this client\'s rejections (part of gate G0)')
+    expect(prompt).toMatch(/Reject under G0 any candidate these lessons rule out/)
+    expect(prompt).toMatch(new RegExp(`<client_lessons>[\\s\\S]*- ${malaysia.replace(/\./g, '\\.')}[\\s\\S]*</client_lessons>`))
+  })
+
+  it('a client with no topic lesson gets exactly the prompt it got before', () => {
+    expect(buildMorningUserPrompt(pack({ guardrails: { ...base, topicLessons: [] } }))).toBe(buildMorningUserPrompt(pack()))
+    expect(buildMorningUserPrompt(pack())).not.toContain('client_lessons')
+  })
+})

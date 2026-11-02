@@ -270,6 +270,12 @@ export interface MorningGuardrails {
    * morning picks angles that suit them. Background, never a source. Absent when there is no brief.
    */
   knowledge?: string | null
+  /**
+   * ENG-1824 — the client's active lessons (from their own rejections) that are about WHICH stories
+   * to make (`topic` target). Aurum, 31 Oct: the morning picked a Singapore-only story the client had
+   * a "Malaysia angle" lesson against, and approved it unattended. Absent or empty: none.
+   */
+  topicLessons?: string[]
 }
 
 /**

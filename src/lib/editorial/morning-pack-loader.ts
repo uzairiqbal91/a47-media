@@ -95,6 +95,7 @@ import { loadVideoCandidates } from './video-candidates'
 import { isWeekendInTz, maxPiecesForDay, resolveRoutineTimezone } from './time'
 import { MORNING_ONLY_SCAN_PLATFORMS, TREND_SCAN_CREDITS, chargedScanPlatforms, clipReelsEnabled, type ClearedFootageAccount, type PlanScanSummary } from './types'
 import type { CostAttribution } from '@/lib/ai/usage-meter'
+import { loadWorkspaceLessons } from '@/lib/learning/lessons'
 
 /**
  * ENG-532 (ENG-529 U2) — the reads behind the morning pack. The NODE half.
@@ -382,7 +383,7 @@ export async function assembleMorningPack(
   const startedAt = Date.now()
   const sinceIso = new Date(now.getTime() - CANDIDATE_WINDOW_HOURS * 3_600_000).toISOString()
 
-  const [feeds, articles, beat, guardrails, regulated, audience, brief] = await Promise.all([
+  const [feeds, articles, beat, guardrails, regulated, audience, brief, topicLessons] = await Promise.all([
     // Read alongside the articles rather than derived from them: `listFeedArticlesForWorkspace`
     // reads the same small table internally, but only returns the ARTICLES. The feed rows are what
     // carry `last_fetch_status`, and without them "nothing came back" cannot be told apart from
@@ -409,6 +410,7 @@ export async function assembleMorningPack(
     readBrandAudience(client, routine),
     // ENG-1527 — never throws: a failed read is no excerpt, never a failed morning.
     loadKnowledgeBrief(client, routine.client_workspace_id),
+    readTopicLessons(client, routine.client_workspace_id),
   ])
 
   /**
@@ -845,6 +847,7 @@ export async function assembleMorningPack(
       offLimits: expandOffLimits(routine.off_limits),
       regulated,
       knowledge: brief.ok && brief.body ? knowledgeBriefExcerpt(brief.body, MORNING_BRIEF_EXCERPT_CHARS) : null,
+      topicLessons,
     },
     scanSummaries: [
       ...scans.summaries,
@@ -1606,6 +1609,25 @@ async function readBrandAudience(
       inferBrandAudience({ lensPayload: null, guidelinePayload: null, timezone }),
     )
   }
+}
+
+/** ENG-1824 — at most this many topic lessons reach the morning, strongest first (the read's order). */
+export const MORNING_TOPIC_LESSONS_MAX = 8
+
+/**
+ * ENG-1824 — the client's active `topic` lessons, as the morning chooses by them. Never throws: a
+ * failed read plans without them (logged), exactly as before this existed.
+ */
+export async function readTopicLessons(client: SupabaseClient, workspaceId: string): Promise<string[]> {
+  const loaded = await loadWorkspaceLessons(client, workspaceId)
+  if (!loaded.ok) {
+    console.error('[morning-pack] lessons read failed; planning without topic lessons', { workspaceId, error: loaded.error })
+    return []
+  }
+  return loaded.lessons
+    .filter((lesson) => lesson.targets.includes('topic'))
+    .slice(0, MORNING_TOPIC_LESSONS_MAX)
+    .map((lesson) => lesson.text)
 }
 
 export async function readGuidelineGuardrails(
