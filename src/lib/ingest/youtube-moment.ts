@@ -218,9 +218,9 @@ export function sectionStartSeconds(window: Pick<YouTubeMoment, 'startSeconds'>)
 }
 
 /** "HH:MM:SS-HH:MM:SS" for the downloader, with the margin either side. PURE. */
-export function sectionTimeframe(moment: Pick<YouTubeMoment, 'startSeconds' | 'endSeconds'>): string {
+export function sectionTimeframe(moment: Pick<YouTubeMoment, 'startSeconds' | 'endSeconds'>, marginSeconds = SECTION_MARGIN_SECONDS): string {
   const hms = (s: number) => [Math.floor(s / 3600), Math.floor((s % 3600) / 60), Math.floor(s % 60)].map((n) => String(n).padStart(2, '0')).join(':')
-  return `${hms(sectionStartSeconds(moment))}-${hms(moment.endSeconds + SECTION_MARGIN_SECONDS)}`
+  return `${hms(Math.max(0, moment.startSeconds - marginSeconds))}-${hms(moment.endSeconds + marginSeconds)}`
 }
 
 /** Time each step needs before it starts (measured: a 36 s section ran 42 s; its file lands in ~5 s). */
@@ -721,6 +721,12 @@ export async function runYouTubeSection(url: string, window: Pick<YouTubeMoment,
   deadline: number
   /** How long one run is waited for (90 s; parts made side by side each download slower). */
   waitMs?: number
+  /**
+   * ENG-1820 — the margin either side of the window (8 s for a clip, whose edges are moved later). A
+   * still needs none: four 20 s 4K sections side by side were still downloading at 110 s (staging, 3
+   * Nov), so a still's section is cut with 1 s.
+   */
+  marginSeconds?: number
   sink?: CostSink
   deps?: Pick<Deps, 'runActor' | 'readDataset'>
 }): Promise<{ ok: true; fileUrl: string; runId: string; costUsd: number | null } | (YouTubeDownload & { ok: false })> {
@@ -734,7 +740,7 @@ export async function runYouTubeSection(url: string, window: Pick<YouTubeMoment,
   for (let attempt = 0; attempt < 2; attempt++) {
     if (left() < 40_000) { why = 'there was no time left to download it'; break }
     const run = await startWithChargeFloor((cap) => runActor(YOUTUBE_SECTION_ACTOR, {
-      url: `https://www.youtube.com/watch?v=${id}`, videoQuality: 'best', outputFormat: 'mp4', timeframe: sectionTimeframe(window),
+      url: `https://www.youtube.com/watch?v=${id}`, videoQuality: 'best', outputFormat: 'mp4', timeframe: sectionTimeframe(window, options.marginSeconds),
       proxyConfiguration: { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'US' },
     }, { timeoutSecs: Math.ceil((options.waitMs ?? 90_000) / 1000) + 10, waitMs: Math.min(options.waitMs ?? 90_000, left()), maxChargeUsd: cap, memoryMbytes: 1024, build: YOUTUBE_SECTION_BUILD }), YOUTUBE_SECTION_MAX_CHARGE_USD).catch(() => null)
     if (!run) { why = 'the download could not start'; continue }

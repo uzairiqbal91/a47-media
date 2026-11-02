@@ -52,7 +52,7 @@ describe('pure parts', () => {
   })
 
   it('the frame is read two seconds into its section (a cheap 4K decode), the moment before the quote', () => {
-    expect(offsetInSection(2722)).toBe(2)
+    expect(offsetInSection(2722)).toBe(1.5)
     expect(offsetInSection(0)).toBe(0.5)
     expect(quotedSpeakers(EXCERPT)).toEqual(['Gary Ting'])
     expect(hashDistance('1011', '0001')).toBe(2)
@@ -75,8 +75,8 @@ describe('videoStillsForDeck', () => {
       // The right-person check reads this: the title, the channel and the speakers the quotes name.
       pageText: 'The Real Price of Going Public — Aurum Story — Gary Ting',
     })
-    expect(d.grabFrame).toHaveBeenCalledWith('https://api.apify.com/kv/s.mp4', 2)
-    expect(d.runSection).toHaveBeenCalledWith(VIDEO.url, { startSeconds: 2722, endSeconds: 2726 }, expect.objectContaining({ sink: expect.objectContaining({ runId: 'run-1', workspaceId: 'ws' }) }))
+    expect(d.grabFrame).toHaveBeenCalledWith('https://api.apify.com/kv/s.mp4', 1.5)
+    expect(d.runSection).toHaveBeenCalledWith(VIDEO.url, { startSeconds: 2722, endSeconds: 2724 }, expect.objectContaining({ marginSeconds: 1, sink: expect.objectContaining({ runId: 'run-1', workspaceId: 'ws' }) }))
   })
 
   it('repeats of one shot are dropped (a static podcast camera)', async () => {

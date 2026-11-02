@@ -37,7 +37,9 @@ const DONE_FILE = 'done.json'
 /** A claim older than this with nothing stored is a render that died: the next one may try again. */
 const CLAIM_STALE_MS = 10 * 60_000
 /** Each section: a few seconds from the quote's start (the section adds its own 8 s margins). */
-const STILL_WINDOW_SECONDS = 4
+const STILL_WINDOW_SECONDS = 2
+/** A still's section has 1 s either side: a ~4 s file, not a clip's 20 s (staging, 3 Nov: aborted at 110 s). */
+const STILL_MARGIN_SECONDS = 1
 /** Two frames this alike (of 64 bits) are the same shot. */
 const SAME_SHOT_BITS = 6
 
@@ -113,7 +115,8 @@ export function stillTimes(excerpt: string, count: number): number[] {
  * on one core per still (review of #2226); the speaker is on screen either side of their line. PURE.
  */
 export function offsetInSection(at: number): number {
-  return Math.min(2, Math.max(0.5, at + 0.5))
+  // The section starts STILL_MARGIN_SECONDS before the quote (or at 0): half a second after that.
+  return Math.min(at, STILL_MARGIN_SECONDS) + 0.5
 }
 
 /** A stored still's path → the moment it shows, from its file name `still-<seconds>.jpg`. PURE. */
@@ -255,7 +258,7 @@ export async function videoStillsForDeck(params: {
     const frames: Array<{ at: number; jpeg: Buffer }> = []
     const work = Promise.all(times.map(async (at) => {
       // Up to 150 s per run, as the reel path waits (ENG-1836): YouTube can take a minute to hand over a stream.
-      const run = await deps.runSection(video.url, { startSeconds: at, endSeconds: at + STILL_WINDOW_SECONDS }, { deadline: params.deadline, waitMs: 150_000, sink })
+      const run = await deps.runSection(video.url, { startSeconds: at, endSeconds: at + STILL_WINDOW_SECONDS }, { deadline: params.deadline, waitMs: 150_000, marginSeconds: STILL_MARGIN_SECONDS, sink })
       if (!run.ok || now() > params.deadline) return
       const jpeg = await deps.grabFrame(run.fileUrl, offsetInSection(at))
       if (jpeg) frames.push({ at, jpeg })

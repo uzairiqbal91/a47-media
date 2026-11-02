@@ -403,3 +403,12 @@ describe('ENG-1834 — a window the operator named is the cut', () => {
     expect(call).toHaveBeenCalled()
   })
 })
+
+describe('ENG-1820 — a still\'s section is short', () => {
+  it('sectionTimeframe takes a margin (8 s by default, 1 s for a still)', async () => {
+    const { sectionTimeframe } = await import('../youtube-moment')
+    expect(sectionTimeframe({ startSeconds: 2722, endSeconds: 2724 })).toBe('00:45:14-00:45:32')
+    expect(sectionTimeframe({ startSeconds: 2722, endSeconds: 2724 }, 1)).toBe('00:45:21-00:45:25')
+    expect(sectionTimeframe({ startSeconds: 0, endSeconds: 2 }, 1)).toBe('00:00:00-00:00:03')
+  })
+})
