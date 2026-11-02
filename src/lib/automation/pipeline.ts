@@ -8,6 +8,7 @@
  * `runWorkspaceAgentTurn` (`src/lib/automation/agent-runner.ts`), not this article-selection pipeline.
  */
 
+import { carouselCopyTexts, quoteEvidence, quotesNotInEvidence, unquoteCarouselCopy } from '@/lib/content/quote-fidelity'
 import { APPROVAL_NOTES_HEADING } from '@/lib/learning/approval-notes'
 import { BRIEF_VERSION_LINE, KNOWLEDGE_BRIEF_HEADING, startsALine } from '@/lib/knowledge/brief-delivery'
 import { randomUUID } from 'node:crypto'
@@ -2065,6 +2066,9 @@ async function generateContentForRunInScope(
       : newsDeck
         ? `Write a ${slideCount}-slide Instagram news carousel from this article.`
         : `Write a ${slideCount}-slide Instagram carousel that tells this story from the article — one coherent story from the cover to the last slide.${originArc ? ` ${originArc}` : ''}`
+    // ENG-1820 — what a quoted span on the deck is checked against: the article and its sources'
+    // excerpts (a pasted video's only up to its summary), the evidence the claim gate judges too.
+    const carouselQuoteEvidence = quoteEvidence({ ...(news ?? {}), sources: normalizeSources(news?.sources) })
     const copyPrompt = `
 ${carouselTask}
 
@@ -2116,7 +2120,7 @@ ${selectedStyleRule}
 - When the cover promises a count of items ("5 tips", "three ways"), each item gets its own story slide whose headline starts with its number ("1. …", "2. …"), and the cover's count equals the numbered slides. If the article lists more items than the story slides hold, the cover says how many it shows ("8 of the 10 tips").
 ${storySlideWordsRule ? `${storySlideWordsRule}\n` : ''}- Never spend a slide or a sentence on what the sources do not say ("the report does not establish…", "the account provides no figures…", "<outlet> gives no dates…", "it remains unclear…", "not a forecast"), or on your own hedge about the numbers ("X is not quantified", "capacity is not actual output", "cannot establish", "read X alongside Y, not as Z"). Leave unknowns out: every slide states something the article says. The cover says what happened — never "…, but X is not known".
 - If the article covers less than the request asks (one trading partner instead of the total, one month, one company), tell the story the article DOES cover and name its real scope on the cover ("Saudi–UAE trade", never "UAE trade"). Say once, plainly, in the caption what the figures cover; never spend a slide on it. Never call the sources "supplied" or "provided".
-- Use quotation marks only for words someone in the article actually said.
+- Quotation marks mean "these are their exact words". Use them ONLY around words that the article or the storyboard quotes from a source, copied exactly — you may end a quote early, but never change, add or drop a word inside it — and name who said them on the same slide (e.g. — Gary Ting). From a video, only its verbatim quotes are quotable, never its summary. Never put a summary, a paraphrase or your own wording in quotation marks; write that as plain reported speech.
 - eyebrow is OPTIONAL and usually empty. Write one only when a short signpost genuinely helps the reader place the slide in the story — an explainer's "Myth two", a long deck's "The evidence" — and never as a routine. A short news deck may have none. 1-${CAROUSEL_EYEBROW_MAX_WORDS} words, ${eyebrowLanguageRule}. NEVER a fact: no numbers or digits (write "Myth two", not "Myth 2"), no names, dates or claims. Always an empty string on slide 1${endCard ? ` and on the brand end card (slide ${slideCount})` : ''}. Never the same eyebrow on two slides.
 - Every highlight_phrase must occur verbatim inside its headline and identify the new story's key entity, outcome, statistic, or action. Never choose filler and never reuse highlighted words from the style reference.
 - Follow every position's required, optional, and forbidden slots and word limits exactly.${layeredHardCapsRule}${coverHeadlineRule ? `\n${coverHeadlineRule}` : ''}
@@ -2177,6 +2181,23 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
           }
         }
         if (retry === 'unverified_sources_block') carouselSourcesRetried = true
+        // ENG-1820 — every span in quotation marks must be in the article word for word. Asked once
+        // more; a second miss loses its quotation marks (the words stay, as reported speech) rather
+        // than shipping as somebody's exact words. The operator's own copy is theirs to quote.
+        if (!operatorCopy) {
+          const invented = quotesNotInEvidence(carouselCopyTexts(value), carouselQuoteEvidence)
+          if (invented.length > 0) {
+            if (retry === null) {
+              return {
+                ok: false as const,
+                reason: 'invented_quote' as const,
+                error: new Error(`Carousel copy quoted words the article does not contain: ${invented.map((q) => `"${q.slice(0, 60)}"`).join(', ')}`),
+              }
+            }
+            console.warn(`[carousel-copy] run=${runId} ${invented.length} quote(s) still not in the article after the retry; quotation marks removed`)
+            return { ok: true as const, value: unquoteCarouselCopy(value, invented) }
+          }
+        }
         // ENG-974 — own copy split into a different number of slides than it lays out is asked once
         // more, before the deck is re-shaped to the writer's count below. Copy that states no count is
         // never pushed toward the style's.
@@ -2443,7 +2464,7 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
 
     // `figma_template_mode: false` marks this as a native carousel — display/editor components must
     // NOT assume template composition. The imagery lands in generated_image_urls at Step 5.
-    const carouselCopy = {
+    const carouselCopyDraft = {
       figma_template_mode: false,
       slides,
       // ENG-1303 — the story held to 80 words, never a list (Andre, 14 Oct). An exact-copy deck's
@@ -2478,6 +2499,11 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
           }
         : {}),
     }
+    // ENG-1820 — the fit and slop rewrites ran after the writer's check: what ships is checked once
+    // more, and a quote still not in the evidence loses its marks (no retry here). Own copy is theirs.
+    const carouselCopy = operatorCopy || exactDeck
+      ? carouselCopyDraft
+      : unquoteCarouselCopy(carouselCopyDraft, quotesNotInEvidence(carouselCopyTexts(carouselCopyDraft), carouselQuoteEvidence))
     nonCanonicalGeneratedPayload = carouselCopy
     const carouselStructure = {
       total_slides: slides.length,
