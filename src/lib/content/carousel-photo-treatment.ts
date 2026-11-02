@@ -134,7 +134,7 @@ export async function applyPhotoTreatment(photo: Buffer, treatment: CarouselPhot
   // ENG-891 — black and white: the photo's own luminance, nothing else changed.
   if (treatment.type === 'monochrome') return sharp(photo).rotate().greyscale().toColourspace('srgb').png().toBuffer()
   if (treatment.type !== 'duotone') return photo
-  const { data, info } = await sharp(photo).greyscale().removeAlpha().raw().toBuffer({ resolveWithObject: true })
+  const { data, info } = await sharp(photo).rotate().greyscale().removeAlpha().raw().toBuffer({ resolveWithObject: true })
   const shadow = parseHex(treatment.shadow)
   const highlight = parseHex(treatment.highlight)
   const out = Buffer.alloc(info.width * info.height * 3)

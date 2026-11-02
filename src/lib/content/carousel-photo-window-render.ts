@@ -64,6 +64,8 @@ import {
   type PhotoWindowKey,
   type PixelBox,
 } from '@/lib/content/carousel-photo-window'
+import type { CarouselOcrWorker } from '@/lib/content/eval/carousel-reference-analysis'
+import { readPhotoSpotShape, type PhotoSpotShape } from '@/lib/content/carousel-photo-spot-shape'
 import { fullBleedCompositePhoto, isFullBleedSpot } from '@/lib/content/carousel-photo-full-bleed'
 import { dataImagePayload } from '@/lib/content/data-image-payload'
 import type { CarouselImageAnalysis } from '@/lib/content/carousel-image-matcher'
@@ -520,7 +522,14 @@ export function withPixelReadPhotoSpots(
       // Review, round 3 — the pixels read ONE side (the spot's inner edge): their fade adds that side
       // to the analysis's, or confirms it. It never takes away a fade the analysis gave another side.
       const addsFade = Boolean(reading.fade && reading.fade !== spot.fade)
-      if (!ranOn && !addsFade) return spot
+      // ENG-1822 (Metrocon) — the shape the reference cuts its photo to: an oval, an arch, rounded corners.
+      const shape = spot.shape ?? readPhotoSpotShape(image, ranOn ? reading.box : spot.box)
+      const shaped = shape !== 'rect' && !spot.shape
+      if (shaped) {
+        changed = true
+        changes.push({ position: entry.position, spot: index, shape })
+      }
+      if (!ranOn && !addsFade) return shaped ? { ...spot, shape } : spot
       changed = true
       changes.push({
         position: entry.position,
@@ -535,6 +544,7 @@ export function withPixelReadPhotoSpots(
       return {
         ...spot,
         box: ranOn ? reading.box : spot.box,
+        ...(shape !== 'rect' ? { shape } : {}),
         overlayRoles,
         pixelReading: {
           analysedBox: spot.box,
@@ -653,7 +663,7 @@ export async function preparePhotoWindow(params: {
     : choosePhotoWindowKey(byDescription ? reference.palette : await pixelPalette(referenceBytes))
   const keySource = params.first?.keySource ?? (byDescription ? 'style_description' as const : 'reference_pixels' as const)
   const key = params.key ?? choice.key
-  const keyed = await prekeyReference(referenceBytes, plan.spots.map((spot) => spot.box), key)
+  const keyed = await prekeyReference(referenceBytes, plan.spots.map((spot) => ({ ...spot.box, ...(spot.shape ? { shape: spot.shape } : {}) })), key)
   const prekeyedUrl = `https://photo-window.invalid/slide-${params.slidePosition}-${key}.png`
   const style = styleEntry(params.manifest)
   const prepared: PreparedReference = {
@@ -781,6 +791,8 @@ export function photoWindowPromptRules(params: {
   const boxes = params.spots.map((spot) => providerWindowBox(spot.box, params.slide, params.cropPx))
   const block = buildPhotoWindowBlock({
     boxes,
+    // ENG-1822 — each window in the shape the reference cuts its photo to.
+    shapes: params.spots.map((spot) => spot.shape ?? 'rect'),
     canvas,
     key: params.key,
     prekeyed: params.prekeyed,
@@ -891,8 +903,11 @@ export async function checkPhotoWindow(params: {
   const { data, info } = await sharp(params.png).removeAlpha().raw().toBuffer({ resolveWithObject: true })
   const slide = { width: info.width, height: info.height }
   const requested = params.spots.map((spot) => slideWindowBox(providerWindowBox(spot.box, slide, params.cropPx), slide, params.offsetPx))
-  const det = detectPhotoWindows(data, info.width, info.height, params.key, requested)
-  return { key: params.key, prekeyed: params.prekeyed, requested, det, gate: photoWindowGate(det, { prekeyed: params.prekeyed }) }
+  // ENG-1822 — an oval or arch window fills less of its box than a rectangle: the solid-fill floor is its
+  // shape's, and it never runs on over panel rows.
+  const shapes = params.spots.map((spot) => spot.shape)
+  const det = detectPhotoWindows(data, info.width, info.height, params.key, requested, shapes)
+  return { key: params.key, prekeyed: params.prekeyed, requested, det, gate: photoWindowGate(det, { prekeyed: params.prekeyed, shapes }) }
 }
 
 /**
@@ -994,11 +1009,52 @@ export interface PhotoWindowFinish {
   record: Record<string, unknown>
 }
 
+/** ENG-1822 — a photo's word counts as prominent text when its letters are at least this share of the photo's height. */
+export const PHOTO_TEXT_MIN_HEIGHT_SHARE = 0.035
+const PHOTO_TEXT_MIN_CONFIDENCE = 60
+
+/**
+ * ENG-1822 (Aurum "47 IPOs", 2 Nov: the crop cut a listing banner's words) — the photo's ONE most
+ * prominent line of text (a banner, a sign, a screen's title), normalised to the photo as it stands
+ * upright, read by the render's OCR (no paid call) at 1,000 px. A line of two prominent words at least;
+ * two unrelated words at opposite edges (a logo and a ticker) are never one line (review). Small
+ * incidental text never steers the crop. Never throws: no OCR or a failed read is no text.
+ */
+export async function readPhotoText(photo: Buffer, ocr: CarouselOcrWorker | null): Promise<NormalizedBox[]> {
+  if (!ocr) return []
+  try {
+    const upright = await sharp(photo).rotate().resize({ width: 1000, height: 1000, fit: 'inside', withoutEnlargement: true }).png().toBuffer()
+    const { width = 0, height = 0 } = await sharp(upright).metadata()
+    if (!width || !height) return []
+    const result = await ocr.recognize(upright, {}, { blocks: true })
+    let best: { box: NormalizedBox; area: number } | null = null
+    for (const block of result.data.blocks ?? []) {
+      for (const paragraph of block.paragraphs) {
+        for (const line of paragraph.lines) {
+          const words = (line.words ?? []).filter((word) => word.confidence >= PHOTO_TEXT_MIN_CONFIDENCE
+            && word.text.replace(/[^\p{L}\p{N}]/gu, '').length >= 2
+            && (word.bbox.y1 - word.bbox.y0) / height >= PHOTO_TEXT_MIN_HEIGHT_SHARE)
+          if (words.length < 2) continue
+          const x0 = Math.min(...words.map((w) => w.bbox.x0)), x1 = Math.max(...words.map((w) => w.bbox.x1))
+          const y0 = Math.min(...words.map((w) => w.bbox.y0)), y1 = Math.max(...words.map((w) => w.bbox.y1))
+          const area = (x1 - x0) * (y1 - y0)
+          if (!best || area > best.area) best = { box: { x: x0 / width, y: y0 / height, width: (x1 - x0) / width, height: (y1 - y0) / height }, area }
+        }
+      }
+    }
+    return best ? [best.box] : []
+  } catch {
+    return []
+  }
+}
+
 /** Composite the approved photo into the detected window(s) of a paint that passed the gate. */
 export async function compositeApprovedPhoto(params: {
   png: Buffer
   check: PhotoWindowCheck
   photo: Buffer
+  /** ENG-1822 — the photo's prominent text (`readPhotoText`), kept whole by the crop. */
+  photoText?: NormalizedBox[]
   spots: CarouselPhotoSpot[]
   treatment: { treatment: CarouselPhotoTreatment | null; applied: boolean; reason?: string }
 }): Promise<PhotoWindowFinish> {
@@ -1010,6 +1066,7 @@ export async function compositeApprovedPhoto(params: {
     painted: data,
     det: params.check.det,
     photos: [treated],
+    ...(params.photoText?.length ? { photoText: [params.photoText] } : {}),
     fades: params.spots.map(photoSpotFades),
     // Review, round 3 — a scrim's extent is a share of the ANALYSED spot: drawn over that height in
     // the slide's pixels, never over a share of the taller window a run-on or the painter made.
@@ -1080,6 +1137,9 @@ export async function anchorWithoutPlacedPhoto(finish: PhotoWindowFinish): Promi
 export async function hardCompositeApprovedPhoto(params: {
   png: Buffer
   check: PhotoWindowCheck
+  /** ENG-1822 — the spot's shape, so the paste is cut to it (absent: a rectangle). */
+  shape?: PhotoSpotShape
+  photoText?: NormalizedBox[]
   photo: Buffer
   textBoxes: Array<{ x: number; y: number; width: number; height: number }>
   treatment: { treatment: CarouselPhotoTreatment | null; applied: boolean }
@@ -1101,6 +1161,8 @@ export async function hardCompositeApprovedPhoto(params: {
     photo: treated,
     key: params.check.key,
     textBoxes: params.textBoxes,
+    ...(params.shape ? { shape: params.shape } : {}),
+    ...(params.photoText?.length ? { photoText: params.photoText } : {}),
   })
   if ('refused' in result) return { refused: result.refused }
   return {
@@ -1190,6 +1252,7 @@ export async function compositePhotoIntoSpot(params: {
   cropPx: number
   offsetPx: number
   ocrUnavailable?: boolean
+  photoText?: NormalizedBox[]
 }): Promise<PhotoWindowFinish | { refused: string }> {
   // No word boxes: the paste could cover the copy unseen (the hard composite's own rule).
   if (params.ocrUnavailable) return { refused: 'ocr_unavailable' }
@@ -1213,6 +1276,7 @@ export async function compositePhotoIntoSpot(params: {
     key: 'magenta',
     textBoxes: params.textBoxes,
     unkeyed: true,
+    ...(params.photoText?.length ? { photoText: params.photoText } : {}),
   })
   if ('refused' in result) return { refused: result.refused }
   const trimmed = box.y0 !== requested.y0 || box.y1 !== requested.y1

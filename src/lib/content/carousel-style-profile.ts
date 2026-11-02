@@ -444,6 +444,11 @@ export const carouselReferenceLayoutSchema = z.object({
    */
   photoSpots: z.array(z.object({
     box: carouselNormalizedBoxSchema,
+    /**
+     * ENG-1822 — the shape the reference cuts its photo to, read from its pixels once per render
+     * (`readPhotoSpotShape`, in `withPixelReadPhotoSpots`). Absent = a rectangle. Never stored.
+     */
+    shape: z.enum(['rect', 'rounded', 'ellipse', 'arch']).optional(),
     overlayRoles: z.array(z.string().max(32)).max(8).default([]),
     fade: z.enum(['top', 'bottom']).optional(),
     /**
