@@ -12,7 +12,7 @@ import { describe, expect, it, vi } from 'vitest'
 vi.mock('@/lib/ops/report-ops-alert', () => ({ reportOpsAlert: vi.fn(async () => ({ outcome: 'created' })) }))
 
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
-import { chargeMinimumFrom, startWithChargeFloor, YOUTUBE_SECTION_MAX_CHARGE_USD, CHARGE_FLOOR_RETRY_MAX_USD, checkYouTubeCuttable, downloadSeconds, downloadYouTubeMoment, downloadYouTubeSection, spokenTrack, titleLanguage, linesToRead, momentPrompt, needsShrink, readMoment, readYouTubeTranscript, sectionRequests, sectionStartSeconds, sectionTimeframe, safeShrinkArgs, shrinkArgs, SOUND_ONLY_REASON, SOUND_ONLY_THEN_NOTHING_REASON, transcriptLines } from '../youtube-moment'
+import { SECTION_RUN_MAX_WAIT_MS, chargeMinimumFrom, startWithChargeFloor, YOUTUBE_SECTION_MAX_CHARGE_USD, CHARGE_FLOOR_RETRY_MAX_USD, checkYouTubeCuttable, downloadSeconds, downloadYouTubeMoment, downloadYouTubeSection, spokenTrack, titleLanguage, linesToRead, momentPrompt, needsShrink, readMoment, readYouTubeTranscript, sectionRequests, sectionStartSeconds, sectionTimeframe, safeShrinkArgs, shrinkArgs, SOUND_ONLY_REASON, SOUND_ONLY_THEN_NOTHING_REASON, transcriptLines } from '../youtube-moment'
 
 // The transcript actor's real shape (WWDC 2024, 13 Oct).
 const rows = [{ transcript: [
@@ -356,5 +356,20 @@ describe('ENG-1836 — the section actor\'s minimum charge never takes reels dow
     })
     expect(got.ok).toBe(true)
     expect(runActor.mock.calls.map((c) => (c[2] as { maxChargeUsd: number }).maxChargeUsd)).toEqual([YOUTUBE_SECTION_MAX_CHARGE_USD, 0.61])
+  })
+})
+
+describe('ENG-1836 — a slow section is waited for, inside the deadline', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'yt-wait-'))
+  it('waits up to 150 s when the deadline allows, never past the room it keeps for the download and shrink', async () => {
+    expect(SECTION_RUN_MAX_WAIT_MS).toBe(150_000)
+    const runActor = vi.fn(async () => ({ status: 'FAILED', datasetId: null, costUsd: 0, runId: 'r', indeterminate: false }))
+    await downloadYouTubeSection('https://www.youtube.com/watch?v=EqhHiUJE8d0', { startSeconds: 2722, endSeconds: 2742 }, { destPath: join(dir, 'w.mp4'), maxBytes: 1e8, deadline: Date.now() + 400_000, deps: { runActor: runActor as never } })
+    expect((runActor.mock.calls[0] as unknown[])[2]).toMatchObject({ waitMs: 150_000, timeoutSecs: 160 })
+    runActor.mockClear()
+    await downloadYouTubeSection('https://www.youtube.com/watch?v=EqhHiUJE8d0', { startSeconds: 2722, endSeconds: 2742 }, { destPath: join(dir, 'w2.mp4'), maxBytes: 1e8, deadline: Date.now() + 200_000, deps: { runActor: runActor as never } })
+    const waited = ((runActor.mock.calls[0] as unknown[])[2] as { waitMs: number }).waitMs
+    expect(waited).toBeLessThanOrEqual(200_000 - 70_000)
+    expect(waited).toBeGreaterThan(120_000)
   })
 })

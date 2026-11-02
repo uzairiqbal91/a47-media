@@ -62,6 +62,13 @@ const APIFY_FILE_HOSTS = ['api.apify.com'] as const
  * than the allowed minimum of $0.34" (Aurum, 3 Nov 00:04 MYT).
  */
 export const YOUTUBE_SECTION_MAX_CHARGE_USD = 0.5
+/**
+ * ENG-1836 — the most one section run is waited for. Staging, 2 Nov: two runs of a 4K podcast section
+ * were aborted at the old 90 s while still downloading (YouTube took 13–59 s just to hand over the
+ * stream), and 2 Nov's successful runs took 16–169 s. Still bounded by the caller's deadline, less the
+ * download and shrink it reserves after the run, so a slot never runs longer than before.
+ */
+export const SECTION_RUN_MAX_WAIT_MS = 150_000
 /** The highest floor a refused run is retried at without anyone deciding to (the next price change). */
 export const CHARGE_FLOOR_RETRY_MAX_USD = 1
 
@@ -472,7 +479,7 @@ export async function downloadYouTubeSection(url: string, window: Pick<YouTubeMo
     const run = await startWithChargeFloor((cap) => runActor(YOUTUBE_SECTION_ACTOR, {
       url: watchUrl, videoQuality: quality, outputFormat: asked.outputFormat, timeframe: sectionTimeframe(window),
       proxyConfiguration: { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'US' },
-    }, { timeoutSecs: 100, waitMs: Math.min(90_000, left() - DOWNLOAD_NEEDS_MS - SHRINK_NEEDS_MS), maxChargeUsd: cap, memoryMbytes: 1024, build: YOUTUBE_SECTION_BUILD }), YOUTUBE_SECTION_MAX_CHARGE_USD).catch((error: unknown) => {
+    }, { timeoutSecs: Math.ceil(SECTION_RUN_MAX_WAIT_MS / 1000) + 10, waitMs: Math.min(SECTION_RUN_MAX_WAIT_MS, left() - DOWNLOAD_NEEDS_MS - SHRINK_NEEDS_MS), maxChargeUsd: cap, memoryMbytes: 1024, build: YOUTUBE_SECTION_BUILD }), YOUTUBE_SECTION_MAX_CHARGE_USD).catch((error: unknown) => {
       why = `the download could not start (${error instanceof Error ? error.message.slice(0, 160) : 'unknown error'})`
       console.error('[youtube-moment] section run did not start', { url: watchUrl, quality, error: error instanceof Error ? error.message : String(error) })
       return null
