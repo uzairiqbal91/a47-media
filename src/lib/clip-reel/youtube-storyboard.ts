@@ -17,7 +17,7 @@ import { GEMINI_VIDEO_MODEL, callOpenRouterWithFinishReason, parseAIResponse } f
 import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
 import type { TranscriptLine } from '@/lib/ingest/youtube-moment'
 
-import { fitHighlights, highlightBudgetSeconds, highlightMomentMaxSeconds, HIGHLIGHT_EDGE_SECONDS, HIGHLIGHT_MOMENTS } from './highlight-reel'
+import { fitHighlights, highlightBudgetSeconds, highlightMomentMaxSeconds, highlightShape, HIGHLIGHT_EDGE_SECONDS, type HighlightAsk, type HighlightShape } from './highlight-reel'
 import type { ReelCostRef } from './reel-watch'
 import { enoughMoments } from './styled-moments'
 
@@ -141,6 +141,11 @@ export function readTalkMoments(raw: unknown, lines: readonly TranscriptLine[], 
   return { moments: [cover, ...kept], spares }
 }
 
+/** ENG-1835 — how far a moment may run on once placed: 2 s to finish a sentence, a trailer's cut 0.5 s. PURE. */
+export function talkEdgeSeconds(shape?: HighlightShape): number {
+  return shape?.edge ?? HIGHLIGHT_EDGE_SECONDS
+}
+
 /** ENG-1341 — the shortest moment a highlight reel keeps: long enough to land one line. */
 export const TALK_HIGHLIGHT_MIN_SECONDS = 3
 
@@ -150,12 +155,13 @@ export const TALK_HIGHLIGHT_MIN_SECONDS = 3
  * finish its sentence) kept in the order said,
  * then the spares (overlapping nothing kept), and the reel's words. PURE.
  */
-export function readTalkHighlights(raw: unknown, lines: readonly TranscriptLine[], limit: number): { moments: TalkMoment[]; spares: TalkMoment[]; words: { headline: string; body: string } } {
+export function readTalkHighlights(raw: unknown, lines: readonly TranscriptLine[], limit: number, shape: HighlightShape = highlightShape({ maxSeconds: limit })): { moments: TalkMoment[]; spares: TalkMoment[]; words: { headline: string; body: string } } {
   const reply = (raw ?? {}) as { headline?: unknown; body?: unknown; moments?: unknown; spares?: unknown }
-  const limits = { min: TALK_HIGHLIGHT_MIN_SECONDS, max: highlightMomentMaxSeconds(limit, HIGHLIGHT_EDGE_SECONDS) }
+  const edge = talkEdgeSeconds(shape)
+  const limits = { min: shape.momentMin ?? TALK_HIGHLIGHT_MIN_SECONDS, max: highlightMomentMaxSeconds(limit, edge, shape) }
   const ranked = listSchema.parse(reply.moments).map((item) => checkMoment(item, lines, limits)).filter((m): m is TalkMoment => Boolean(m))
-  // Each leaves room to finish its sentence once its part is placed (it may run on 2 s).
-  const moments = fitHighlights(ranked, limit, HIGHLIGHT_EDGE_SECONDS)
+  // Each leaves room to finish its sentence once its part is placed (it may run on 2 s; a trailer's cut 0.5 s).
+  const moments = fitHighlights(ranked, shape.cutsSeconds, edge, shape.max)
   // A spare stands in for any moment that fails: never longer than the shortest kept, so the reel still fits.
   const shortest = Math.min(...moments.map((k) => k.endSeconds - k.startSeconds))
   const spares: TalkMoment[] = []
@@ -218,11 +224,12 @@ export function finalSystem(slides: number): string {
 }
 
 /** ENG-1341 (Andre, 16 Oct) — a highlight reel: the strongest moments of the whole video, any topic, inside its limit. */
-export function highlightSystem(limit: number): string {
+export function highlightSystem(limit: number, shape: HighlightShape = highlightShape({ maxSeconds: limit })): string {
+  if (shape.momentMax) return trailerSystem(shape)
   const budget = highlightBudgetSeconds(limit, HIGHLIGHT_EDGE_SECONDS)
   return [
     'You are the editor of a news brand\'s Instagram highlight reel cut from ONE long video (a talk, an interview, a podcast, a keynote, an event). You read its transcript.',
-    `Pick the ${HIGHLIGHT_MOMENTS.max} strongest moments of the WHOLE video, on any topic: the lines people would share — a bold claim, a striking number, a confession, a reversal, the best answer, the biggest reaction. Also ${YOUTUBE_SPARE_MOMENTS} spare moments that could stand in for any of them.`,
+    `Pick the ${shape.max} strongest moments of the WHOLE video, on any topic: the lines people would share — a bold claim, a striking number, a confession, a reversal, the best answer, the biggest reaction. Also ${YOUTUBE_SPARE_MOMENTS} spare moments that could stand in for any of them.`,
     '',
     'Rules — each one is checked:',
     `1. Together the moments play in at most ${budget} seconds, so each is ${TALK_HIGHLIGHT_MIN_SECONDS}–${highlightMomentMaxSeconds(limit, HIGHLIGHT_EDGE_SECONDS)} seconds: one point, landed. List them STRONGEST FIRST: the reel keeps the strongest that fit and plays them in the order they are said.`,
@@ -232,6 +239,31 @@ export function highlightSystem(limit: number): string {
     '',
     'Write for the whole reel:',
     `- headline: at most ${HEADLINE_MAX} characters, what the video is and its strongest point;`,
+    `- body: at most ${BODY_MAX} characters, plain and factual, only what is said in the video. Never a number, name or claim that is not said.`,
+    'For each moment and spare: "shows", one short line of what it says. Write in the language the operator wrote in.',
+    '',
+    'Reply with JSON only: {"headline": "...", "body": "...", "moments": [{"start", "end", "quote", "shows"}], "spares": [{...}]}',
+  ].join('\n')
+}
+
+/**
+ * ENG-1835 — a trailer of ONE long video: 6–8 quick cuts that build hype, from across the whole episode,
+ * each a phrase that lands even cut short, played in the order said under music, then the end card.
+ */
+export function trailerSystem(shape: HighlightShape): string {
+  const budget = highlightBudgetSeconds(shape.cutsSeconds, talkEdgeSeconds(shape), shape)
+  return [
+    'You are the editor of a news brand\'s Instagram TRAILER (a teaser) for ONE long video (a podcast, an interview, a talk). You read its transcript.',
+    `Pick the ${shape.max} moments that build the most hype for the WHOLE episode: a bold claim, a striking number, a laugh, a reveal, a heated beat, a cliffhanger line. They are cut fast, one after another, under music. Also ${YOUTUBE_SPARE_MOMENTS} spare moments that could stand in for any of them.`,
+    '',
+    'Rules — each one is checked:',
+    `1. Each moment is ${shape.momentMin}–${shape.momentMax} seconds: one punchy phrase that makes sense on its own. Together they play in at most ${budget} seconds. List them STRONGEST FIRST: the trailer keeps the strongest that fit and plays them in the order they are said.`,
+    '2. Spread them across the video, from the first part to the last, a different part of it each. Never an intro, a sponsor read, small talk or applause.',
+    '3. A moment starts on its first word and ends just after its punch word. It may stop before its sentence ends when the phrase already lands ("…and that\'s when I lost everything").',
+    '4. "quote": the first words said in the moment, copied EXACTLY from the transcript (at least four words). Times are plain seconds from the start of the video, as in the transcript.',
+    '',
+    'Write for the whole trailer:',
+    `- headline: at most ${HEADLINE_MAX} characters, what the episode is and why to watch it;`,
     `- body: at most ${BODY_MAX} characters, plain and factual, only what is said in the video. Never a number, name or claim that is not said.`,
     'For each moment and spare: "shows", one short line of what it says. Write in the language the operator wrote in.',
     '',
@@ -251,8 +283,8 @@ export async function pickTalkMoments(params: {
   title?: string
   focus?: string
   avoid?: readonly string[]
-  /** ENG-1341 — a highlight reel of this many seconds at most: 3–5 moments, not `slides` slides. */
-  highlight?: { maxSeconds: number }
+  /** ENG-1341 — a highlight reel of this many seconds at most: 3–5 moments, not `slides` slides (ENG-1835: a trailer's 6–8). */
+  highlight?: HighlightAsk
   costRefs: ReelCostRef[]
   timeLeft: () => number
   call?: Call
@@ -286,11 +318,11 @@ export async function pickTalkMoments(params: {
       return reply ? readShortlist(reply, part) : []
     }))
     const picked = shortlists.flat()
-    if (picked.length < (highlight ? HIGHLIGHT_MOMENTS.min : enoughMoments(params.slides))) return { failed: `only ${picked.length} usable moments were found in its transcript` }
+    if (picked.length < (highlight ? highlightShape(highlight).min : enoughMoments(params.slides))) return { failed: `only ${picked.length} usable moments were found in its transcript` }
     reading = params.lines.filter((l) => picked.some((m) => l.end > m.startSeconds - 15 && l.start < m.endSeconds + 15))
   }
 
-  if (highlight) return pickHighlights(ask, context, params.lines, reading, parts.length > 1, highlight.maxSeconds, params.timeLeft)
+  if (highlight) return pickHighlights(ask, context, params.lines, reading, parts.length > 1, highlight.maxSeconds, params.timeLeft, highlightShape(highlight))
   const user = [
     context,
     `The video is ${Math.round(transcriptSeconds(params.lines))} seconds long. Cut it into ${params.slides} slides and ${YOUTUBE_SPARE_MOMENTS} spares.`,
@@ -321,10 +353,13 @@ async function pickHighlights(
   shortlisted: boolean,
   limit: number,
   timeLeft: () => number,
+  shape: HighlightShape = highlightShape({ maxSeconds: limit }),
 ): Promise<{ moments: TalkMoment[]; spares: TalkMoment[]; words: { headline: string; body: string } } | { failed: string }> {
+  const edge = talkEdgeSeconds(shape)
+  const what = shape.momentMax ? 'a trailer' : 'a highlight reel'
   const user = [
     context,
-    `The video is ${Math.round(transcriptSeconds(lines))} seconds long. Pick its ${HIGHLIGHT_MOMENTS.max} strongest moments for a highlight reel of at most ${highlightBudgetSeconds(limit, HIGHLIGHT_EDGE_SECONDS)} seconds, and ${YOUTUBE_SPARE_MOMENTS} spares.`,
+    `The video is ${Math.round(transcriptSeconds(lines))} seconds long. Pick its ${shape.max} strongest moments for ${what} of at most ${highlightBudgetSeconds(limit, edge, shape)} seconds, and ${YOUTUBE_SPARE_MOMENTS} spares.`,
     `The transcript${shortlisted ? ' (its strongest parts; the rest left out)' : ''}, each line starting with its time in seconds:`,
     asTranscript(reading),
   ].join('\n')
@@ -332,13 +367,13 @@ async function pickHighlights(
   let correction = ''
   for (let attempt = 0; attempt < 2; attempt += 1) {
     if (attempt > 0 && timeLeft() < 60_000) break
-    const reply = await ask(highlightSystem(limit), correction ? `${user}\n\n${correction}` : user, 4_000)
-    const got = reply ? readTalkHighlights(reply, lines, limit) : best
+    const reply = await ask(highlightSystem(limit, shape), correction ? `${user}\n\n${correction}` : user, 4_000)
+    const got = reply ? readTalkHighlights(reply, lines, limit, shape) : best
     if (got.moments.length > best.moments.length) best = got
-    if (best.moments.length >= HIGHLIGHT_MOMENTS.min) return best
-    correction = `Your previous answer gave only ${got.moments.length} usable moments. Give ${HIGHLIGHT_MOMENTS.max}, strongest first: each quote copied exactly from the transcript inside its own window, each ${TALK_HIGHLIGHT_MIN_SECONDS}–${highlightMomentMaxSeconds(limit, HIGHLIGHT_EDGE_SECONDS)} s, never overlapping.`
+    if (best.moments.length >= shape.min) return best
+    correction = `Your previous answer gave only ${got.moments.length} usable moments. Give ${shape.max}, strongest first: each quote copied exactly from the transcript inside its own window, each ${shape.momentMin ?? TALK_HIGHLIGHT_MIN_SECONDS}–${highlightMomentMaxSeconds(limit, edge, shape)} s, never overlapping.`
   }
-  return { failed: `its transcript could not be cut into ${HIGHLIGHT_MOMENTS.min} highlights (only ${best.moments.length} held)` }
+  return { failed: `its transcript could not be cut into ${shape.min} ${shape.momentMax ? 'trailer cuts' : 'highlights'} (only ${best.moments.length} held)` }
 }
 
 const wordKey = (w: string) => norm(w)

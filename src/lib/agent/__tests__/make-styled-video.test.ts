@@ -525,6 +525,15 @@ describe('ENG-1380 — a highlight reel of a pasted X, Instagram or TikTok video
     expect(m.charge).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ cents: 55 }))
   })
 
+  it('ENG-1835 — a pasted video plus "teaser … quick cuts" is a trailer: 8 cuts asked, 30 s with its end card, one reel\'s 55¢', async () => {
+    const out = await executeMakeStyledVideo({ story: 'Teaser of the clip', post_url: x }, SCOPE, chat(`make a teaser of this ${x}, fast paced, quick cuts of short clips that build hype`), 'key-1835-x', 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(out).toMatchObject({ success: true, data: { format: 'reel', heldCents: 55, note: expect.stringContaining('It is a trailer: 5–8 quick cuts of 2–5 seconds') } })
+    expect(lastStyled()).toMatchObject({ format: 'reel', pastedUrls: [x], moments: { url: x, slides: 8, highlight: { maxSeconds: 30, trailer: true } } })
+    // Their own length is the trailer's.
+    await executeMakeStyledVideo({ post_url: x }, SCOPE, chat(`a 45-second trailer of ${x}`), 'key-1835-x45', 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(lastStyled()).toMatchObject({ moments: { highlight: { maxSeconds: 45, trailer: true } } })
+  })
+
   it('ENG-1341 — a highlight reel is cut from the video\'s 3–5 strongest moments, inside the limit asked, for one reel\'s 55¢', async () => {
     const out = await executeMakeStyledVideo({ story: 'Highlights of the clip', post_url: x }, SCOPE, chat(`create a 30 secs max highlight reel of this video ${x}`), 'key-1341-x', 'conv-1', 'task-1', { dispatch: dispatch() })
     expect(out).toMatchObject({ success: true, data: { format: 'reel', heldCents: 55, note: expect.stringContaining('highlight reel: 3–5 of the video\'s strongest moments, joined in the order they happen, 30 seconds at most') } })

@@ -19,6 +19,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import type { SupabaseClient } from '@supabase/supabase-js'
+import sharp from 'sharp'
 
 import { loadApprovedEditorialGuideline, loadBrandIdentity } from '@/lib/brand/brand-identity'
 import { GUIDELINE_SLOT_MAX_CHARS, clampToBoundary } from '@/lib/brand/brand-brief'
@@ -34,6 +35,8 @@ import { STYLED_VIDEO_PAGE_CENTS } from '@/lib/usage/prices'
 
 import { refundChatReel, settleChatReelCharge } from './chat-reel-store'
 import { composeKitStill } from './compose-kit-page'
+import { TRAILER } from './highlight-reel'
+import { trailerMusic, trailerMusicBrief } from './trailer-sound'
 import { ffmpegBinaryPath } from './compose-seventy-thirty'
 import { renderKitVideoPage, type KitVideoClip } from './kit-video-page'
 import { reelContextLine } from './reel-limits'
@@ -195,7 +198,7 @@ export function clipsOfPage(pages: readonly StyledPage[], index: number): Styled
 function videoPageSeconds(ctx: MakeContext, index: number): number {
   const pages = ctx.request.plan.pages
   const page = pages[index]
-  return clipWindows(clipsOfPage(pages, index), page.role, ctx.kit, Boolean(page.useClipOfPage), ctx.request.moments?.highlight?.maxSeconds)
+  return clipWindows(clipsOfPage(pages, index), page.role, ctx.kit, Boolean(page.useClipOfPage), cutsSecondsOf(ctx.request))
     .reduce((sum, w) => sum + Math.max(0, w.endSeconds - w.startSeconds), 0)
 }
 
@@ -552,8 +555,14 @@ export async function makePage(ctx: MakeContext, index: number): Promise<StyledM
     return { index, kind: photo ? 'photo' : 'text', url, storagePath, storageProvider: 'supabase', warnings: [...notes, ...drawn.warnings], ...words }
   }
 
-  const windows = clipWindows(clipsOfPage(pages, index), page.role, kit, Boolean(page.useClipOfPage), request.moments?.highlight?.maxSeconds)
+  const windows = clipWindows(clipsOfPage(pages, index), page.role, kit, Boolean(page.useClipOfPage), cutsSecondsOf(request))
   if (!windows.length) throw new Error(`page ${index + 1} has no clip to show`)
+  // ENG-1835 — a trailer's music bed is asked for now, while its clips are read back (never past what
+  // the render can spare; none is a trailer with its effects and its own sound).
+  const isTrailer = Boolean(request.moments?.highlight?.trailer) && page.role === 'reel'
+  const music = isTrailer
+    ? trailerMusic({ brief: trailerMusicBrief({ headline: page.headline }, request.moments?.highlight?.maxSeconds ?? 30), seconds: request.moments?.highlight?.maxSeconds ?? 30, timeoutMs: Math.min(90_000, ctx.timeLeft() - 180_000), attribution: { workspaceId: row.client_workspace_id }, externalId: `${row.id}:${index}` })
+    : null
   const clips: KitVideoClip[] = []
   // ENG-1341 — a highlight reel of a short video is that one kept file, five times: read back once.
   const readBack = new Map<string, string>()
@@ -581,7 +590,10 @@ export async function makePage(ctx: MakeContext, index: number): Promise<StyledM
     })
   }
   const outPath = join(ctx.workDir, `${name}.mp4`)
+  const endCardPng = isTrailer ? await trailerEndCard(ctx, kitPage, canvas).catch(() => null) : null
+  const trailer = isTrailer ? { music: await music, endCardPng, endCardSeconds: TRAILER.endCardSeconds } : null
   const { seconds, warnings, drawn } = await renderKitVideoPage({
+    ...(trailer ? { trailer } : {}),
     page: kitPage,
     format: request.format,
     colours: ctx.colours,
@@ -624,6 +636,27 @@ export async function makePage(ctx: MakeContext, index: number): Promise<StyledM
   const poster = await posterFrame(outPath, ctx.workDir).catch(() => null)
   const posterUrl = poster ? await uploadStill(service, `${row.requested_by}/${name}-poster.jpg`, poster).catch(() => undefined) : undefined
   return { index, kind: 'video', url: uploaded.videoUrl, storagePath: uploaded.storagePath, storageProvider: uploaded.storageProvider, seconds, ...(posterUrl ? { posterUrl } : {}), warnings: [...notes, ...warnings], ...(text.context ? { contextShown: drawn?.contextDrawn === true } : {}), ...words }
+}
+
+/** ENG-1835 — the seconds a reel's clips share: a highlight reel's limit, less a trailer's end card. PURE. */
+export function cutsSecondsOf(request: Pick<StyledRequest, 'moments'>): number | undefined {
+  const highlight = request.moments?.highlight
+  if (!highlight) return undefined
+  return highlight.trailer ? Math.max(10, highlight.maxSeconds - TRAILER.endCardSeconds) : highlight.maxSeconds
+}
+
+/** ENG-1835 — the trailer's "Watch the full episode" card, in the style's own look, as a PNG. */
+async function trailerEndCard(ctx: MakeContext, kitPage: KitPage, canvas: { width: number; height: number }): Promise<Buffer> {
+  const drawn = await renderKitPage({
+    page: { ...kitPage, media: undefined, still: undefined },
+    format: ctx.request.format,
+    colours: ctx.colours,
+    text: { brandName: ctx.brandName, headline: 'Watch the full episode', highlight: 'full episode' },
+    logo: ctx.branding.logo?.png ?? null,
+    brandHeadingFont: ctx.branding.fontFamily,
+  })
+  const jpeg = await composeKitStill({ canvas, pagePng: drawn.png, mediaBox: drawn.mediaBox, photo: null })
+  return sharp(jpeg).png().toBuffer()
 }
 
 async function downloadPhoto(url: string): Promise<Buffer | null> {

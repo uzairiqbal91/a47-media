@@ -23,6 +23,7 @@ import { REEL_MAX_OUTPUT_BYTES } from './reel-geometry'
 import { buildSubtitleTrack, type SpokenWord } from './reel-subtitles'
 import type { RecipeColour, ReelStyleRecipe } from './reel-style-recipe'
 import type { VideoKit } from './video-kit'
+import { trailerCutTimes, trailerSoundSteps } from './trailer-sound'
 
 const execFileAsync = promisify(execFile)
 /** As reels: the sound fades over the last quarter second, so a cut never ends on a click. */
@@ -157,6 +158,11 @@ export interface KitVideoArgsParams {
   pagePath: string
   still?: { path: string; box: PixelBox } | null
   subtitles?: { listPath: string; y: number } | null
+  /**
+   * ENG-1835 — a trailer: a music bed (looped, or none), a whoosh on every cut, a riser and hit into its
+   * "Watch the full episode" card, which plays after the cuts for `seconds` (`trailer-sound.ts`).
+   */
+  trailer?: { musicPath: string | null; endCard: { path: string; seconds: number } | null } | null
   outPath: string
 }
 
@@ -210,16 +216,49 @@ export function buildKitVideoArgs(params: KitVideoArgsParams): string[] {
     layer = 'subbed'
     next += 1
   }
-  steps.push(`[${layer}]format=yuv420p,setsar=1[v]`)
+  const trailer = params.trailer ?? null
+  const card = trailer?.endCard ?? null
   const fadeAt = Math.max(0, total - AUDIO_FADE_SECONDS)
-  steps.push(`[ma]afade=t=out:st=${fadeAt.toFixed(3)}:d=${AUDIO_FADE_SECONDS}[a]`)
-  const ceiling = total > LONG_WINDOW_SECONDS ? BITRATE_CEILING.long : BITRATE_CEILING.normal
+  let length = total
+  if (card) {
+    // ENG-1835 — the end card plays after the cuts, full canvas.
+    inputs.push('-loop', '1', '-t', card.seconds.toFixed(3), '-i', card.path)
+    steps.push(`[${layer}]format=yuv420p,setsar=1[vmain]`)
+    steps.push(`[${next}:v]scale=${canvas.width}:${canvas.height}:force_original_aspect_ratio=increase,crop=${canvas.width}:${canvas.height},setsar=1,fps=${OUTPUT_FPS},format=yuv420p,trim=duration=${card.seconds.toFixed(3)},setpts=PTS-STARTPTS[tcard]`)
+    steps.push('[vmain][tcard]concat=n=2:v=1:a=0[v]')
+    next += 1
+    length = total + card.seconds
+  } else {
+    steps.push(`[${layer}]format=yuv420p,setsar=1[v]`)
+  }
+  if (trailer) {
+    let musicInput: number | null = null
+    if (trailer.musicPath) {
+      // Never looped (review: a 30 s bed restarting mid-trailer): the bed is asked for at the trailer's length.
+      inputs.push('-i', trailer.musicPath)
+      musicInput = next
+      next += 1
+    }
+    steps.push(`[ma]afade=t=out:st=${fadeAt.toFixed(3)}:d=${AUDIO_FADE_SECONDS}[tspeech]`)
+    steps.push(...trailerSoundSteps({
+      speech: '[tspeech]',
+      out: '[a]',
+      speechSeconds: total,
+      totalSeconds: length,
+      cuts: trailerCutTimes(segments.map((s) => s.endSeconds - s.startSeconds)),
+      musicInput,
+      endCard: Boolean(card),
+    }))
+  } else {
+    steps.push(`[ma]afade=t=out:st=${fadeAt.toFixed(3)}:d=${AUDIO_FADE_SECONDS}[a]`)
+  }
+  const ceiling = length > LONG_WINDOW_SECONDS ? BITRATE_CEILING.long : BITRATE_CEILING.normal
   return [
     '-hide_banner', '-nostdin', '-y',
     ...inputs,
     '-filter_complex', steps.join(';'),
     '-map', '[v]', '-map', '[a]',
-    '-t', total.toFixed(3),
+    '-t', length.toFixed(3),
     '-r', String(OUTPUT_FPS),
     '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21',
     '-maxrate', ceiling.max, '-bufsize', ceiling.buf,
@@ -336,6 +375,8 @@ export interface ComposeKitVideoParams {
   subtitles?: { words: readonly SpokenWord[]; sentenceEnds?: readonly number[]; kit: VideoKit['subtitles']; colours: ReelBrandColors } | null
   /** The page's word boxes (`renderKitPage().textBoxes`): subtitles never cover them. */
   textBoxes?: readonly PixelBox[]
+  /** ENG-1835 — a trailer: its music bed (or none), its end card and how long the card plays. */
+  trailer?: { music: Buffer | null; endCardPng: Buffer | null; endCardSeconds: number } | null
   outPath: string
   workDir: string
   timeoutMs?: number
@@ -384,16 +425,34 @@ export async function composeKitVideo(params: ComposeKitVideoParams): Promise<{ 
   const subtitles = params.subtitles
     ? await kitSubtitleTrack({ words: params.subtitles.words, sentenceEnds: params.subtitles.sentenceEnds, subtitles: params.subtitles.kit, colours: params.subtitles.colours, mediaBox: params.mediaBox, canvasHeight: params.canvas.height, textBoxes: params.textBoxes ?? [], clipBands: clipBandsOnTimeline(params.segments, params.mediaBox), durationSeconds: seconds, workDir: params.workDir })
     : null
-  const args = buildKitVideoArgs({ canvas: params.canvas, mediaBox: params.mediaBox, segments: params.segments, pagePath, still, subtitles, outPath: params.outPath })
+  let trailer: KitVideoArgsParams['trailer'] = null
+  if (params.trailer) {
+    const musicPath = params.trailer.music ? join(params.workDir, 'trailer-music.mp3') : null
+    if (musicPath && params.trailer.music) await writeFile(musicPath, params.trailer.music)
+    const cardPath = params.trailer.endCardPng ? join(params.workDir, 'trailer-card.png') : null
+    if (cardPath && params.trailer.endCardPng) await writeFile(cardPath, params.trailer.endCardPng)
+    trailer = { musicPath, endCard: cardPath ? { path: cardPath, seconds: params.trailer.endCardSeconds } : null }
+  }
   const timeout = params.timeoutMs ?? FFMPEG_TIMEOUT_MS
+  const startedAt = Date.now()
+  const run = (withTrailer: KitVideoArgsParams['trailer'], limit: number) => execFileAsync(ffmpeg, buildKitVideoArgs({ canvas: params.canvas, mediaBox: params.mediaBox, segments: params.segments, pagePath, still, subtitles, trailer: withTrailer, outPath: params.outPath }), { timeout: limit, killSignal: 'SIGKILL', maxBuffer: 16 * 1024 * 1024 })
   try {
-    await execFileAsync(ffmpeg, args, { timeout, killSignal: 'SIGKILL', maxBuffer: 16 * 1024 * 1024 })
+    await run(trailer, timeout)
   } catch (error) {
-    throw new ComposeError(composeFailureMessage(error as ExecError, timeout))
+    // ENG-1835 — a music file ffmpeg cannot read never costs the trailer: once more without the bed, in
+    // the time left (review). Any other failure is the video's own.
+    const left = timeout - (Date.now() - startedAt)
+    const musicFailed = Boolean(trailer?.musicPath) && /trailer-music/.test((error as ExecError).stderr ?? '')
+    if (!musicFailed || (error as ExecError).killed || left < 15_000) throw new ComposeError(composeFailureMessage(error as ExecError, timeout))
+    try {
+      await run({ ...trailer!, musicPath: null }, left)
+    } catch (again) {
+      throw new ComposeError(composeFailureMessage(again as ExecError, left))
+    }
   }
   const { size } = await stat(params.outPath)
   if (size > REEL_MAX_OUTPUT_BYTES) throw new ComposeError(`The video page is ${(size / 1e6).toFixed(1)} MB, over the ${(REEL_MAX_OUTPUT_BYTES / 1e6).toFixed(0)} MB limit.`)
-  return { seconds, bytes: size }
+  return { seconds: seconds + (trailer?.endCard?.seconds ?? 0), bytes: size }
 }
 
 /** A photo page (picture filling the media box under the page) or a text page, as a JPEG. */

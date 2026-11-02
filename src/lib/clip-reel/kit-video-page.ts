@@ -10,7 +10,7 @@
  */
 import type { ReelBrandColors } from './render-brand-reel-overlay'
 import type { SpokenWord } from './reel-subtitles'
-import { composeKitVideo, cropForBox, framingForBox, textBandsOnCanvas, type ClipTextBand, type KitClipSegment } from './compose-kit-page'
+import { composeKitVideo, cropForBox, framingForBox, textBandsOnCanvas, type ClipTextBand, type ComposeKitVideoParams, type KitClipSegment } from './compose-kit-page'
 import { pixelBox, renderKitPage, scrimDarknessAt, type KitPageText, type PixelBox, type RenderKitPageResult } from './render-kit-page'
 import { VIDEO_CANVAS, fullFrameKitPage, type KitPage, type VideoFormat, type VideoKit } from './video-kit'
 
@@ -70,6 +70,8 @@ export interface KitVideoPageParams {
   workDir: string
   /** The encode's time limit, read after the words are heard (the caller's clock has moved by then). */
   timeoutMs: () => number
+  /** ENG-1835 — a trailer's music bed, end card and card length (`composeKitVideo`). */
+  trailer?: ComposeKitVideoParams['trailer']
   /** How errors name this page ("page 2"). */
   label?: string
   /**
@@ -189,6 +191,7 @@ export async function renderKitVideoPage(params: KitVideoPageParams): Promise<{ 
     pagePng: drawn.png,
     mediaBox: drawn.mediaBox,
     segments,
+    ...(params.trailer ? { trailer: params.trailer } : {}),
     still: params.still && drawn.stillBox ? { image: params.still, box: drawn.stillBox } : null,
     subtitles: params.subtitles && words.length ? { words, kit: params.subtitles.kit, colours: params.subtitles.colours } : null,
     textBoxes: drawn.textBoxes,

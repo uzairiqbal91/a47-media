@@ -51,7 +51,7 @@ import { cleanEndsOf, storedBreaksOf } from './clip-edges'
 import { findCleanArea, wholeFrame, type CleanArea } from './styled-clean-area'
 import { clampWords, pickStoryMoments } from './styled-moments'
 import { huntTalk } from './styled-talk-hunt'
-import { highlightReelPage } from './highlight-reel'
+import { highlightReelPage, highlightShape } from './highlight-reel'
 import { sourceKindOf } from '@/lib/content/official-account'
 import { postAccount, postKeyOf } from '@/lib/content/own-post-source'
 export { sourceKindOf }
@@ -1454,7 +1454,7 @@ async function huntMoments(p: {
     videoPath: local.path, bytes: local.bytes, seconds, slides: moments.slides,
     account: base.account, ...(moments.postText ? { postText: moments.postText } : {}),
     ...(heard?.ok && heard.words.length ? { spoken: heard.words } : {}), costRefs, timeLeft,
-    ...(moments.highlight ? { highlight: { maxSeconds: moments.highlight.maxSeconds } } : {}),
+    ...(moments.highlight ? { highlight: { maxSeconds: moments.highlight.maxSeconds, ...(moments.highlight.trailer ? { trailer: true } : {}) } } : {}),
     // ENG-1664 — the slides' words written to the space this style gives them.
     space: await styleSpaceFor(service, row.client_workspace_id, request.format, request.styleRef),
   })
@@ -1482,7 +1482,7 @@ async function huntMoments(p: {
   // ENG-1341 — a highlight reel: its moments (in the order they happen) joined on its one page.
   if (moments.highlight) {
     // A reply with no words of its own: the post's words are the headline.
-    const page = highlightReelPage(template, picked.moments.map(clipOf), { headline: picked.words?.headline || clampWords(moments.postText ?? '', 60), body: picked.words?.body ?? '' })
+    const page = highlightReelPage(template, picked.moments.map(clipOf), { headline: picked.words?.headline || clampWords(moments.postText ?? '', 60), body: picked.words?.body ?? '' }, highlightShape(moments.highlight).max)
     await finishPlan(service, row, { ...request, plan: { ...request.plan, pages: [page] } }, costRefs, fresh, timeLeft)
     return
   }

@@ -145,8 +145,11 @@ export const styledPageSchema = z.object({
   clipMoment: z.string().default(''),
   kind: z.enum(['video', 'photo', 'text']).default('video'),
   clip: styledClipSchema.optional(),
-  /** A reel may join several clips: the first is `clip`, these follow it (a highlight reel's 5 moments: 4 more, ENG-1341). */
-  moreClips: z.array(styledClipSchema).max(4).default([]),
+  /**
+   * A reel may join several clips: the first is `clip`, these follow it (a highlight reel's 5 moments: 4
+   * more, ENG-1341; ENG-1835 — a trailer's 8 cuts: 7 more, `TRAILER.max - 1`).
+   */
+  moreClips: z.array(styledClipSchema).max(7).default([]),
   /** The cover shows this page's clip (1-based) rather than a clip of its own. */
   useClipOfPage: z.number().int().min(1).optional(),
   alternates: z.array(styledAlternateSchema).max(4).default([]),
@@ -287,7 +290,8 @@ export const styledRequestSchema = z.object({
      * joined in the order they happen, inside `maxSeconds` (the operator's limit, 60 s at most). The
      * moments are picked as a carousel's slides are (`slides` is the most kept); the plan has one page.
      */
-    highlight: z.object({ maxSeconds: z.number().int().min(10).max(60) }).optional(),
+    // ENG-1835 — `trailer`: 6–8 quick cuts, a music bed and sound effects, a "Watch the full episode" card.
+    highlight: z.object({ maxSeconds: z.number().int().min(10).max(60), trailer: z.literal(true).optional() }).optional(),
     /**
      * ENG-1326 (Andre, 15 Oct) — a LONG YouTube video (up to 3 hours): its transcript picked the
      * moments; each slide is its own downloaded part of the video. Spares stand in for any that fail.
