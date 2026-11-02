@@ -94,8 +94,8 @@ describe('PricingExplorer', () => {
 describe('footer', () => {
   it('adds Pricing to Company only when the page is on', () => {
     const company = (on: boolean) => footerColumns(on).find((c) => c.heading === 'Company')!.links.map((l) => l.href)
-    expect(company(true)).toEqual(['/about-us', '/showcase', '/contact', '/pricing'])
-    expect(company(false)).toEqual(['/about-us', '/showcase', '/contact'])
+    expect(company(true)).toEqual(['/about-us', '/showcase', '/contact', '/ads', '/pricing'])
+    expect(company(false)).toEqual(['/about-us', '/showcase', '/contact', '/ads'])
   })
 })
 

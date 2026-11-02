@@ -337,6 +337,7 @@ export function Landing({ showPricing = false }: { showPricing?: boolean } = {})
             <li><Link href="/about-us">About us</Link></li>
             <li><Link href="/showcase">Showcase</Link></li>
             <li><Link href="/contact">Contact</Link></li>
+            <li><Link href="/ads">For advertisers</Link></li>
             {showPricing && <li><Link href="/pricing">Pricing</Link></li>}
           </ul></div>
           <div className="col"><h3>Legal</h3><ul>
