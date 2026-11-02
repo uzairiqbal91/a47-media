@@ -372,6 +372,9 @@ export type CarouselCopyFitReason =
   // ENG-988 — the cover says more than the deck's other slides (`coverScopeGaps`). Judged per deck,
   // by the deck pass only: one slide's own copy cannot show it.
   | 'cover_overgeneralises'
+  // ENG-1822 (Metrocon, 2 Nov: a quote slide's body read "Gary Ting.") — the quote's attribution is a
+  // bare name, with no role: who is this, and why do their words matter?
+  | 'quote_attribution_bare_name'
 
 /**
  * ENG-760 — what the deterministic shortener did to a slide that would otherwise have been dropped.
@@ -872,7 +875,7 @@ export function formatCarouselGenerationCopyContracts(
     ...(contract.semanticPattern.some((element) => element.visualRole === 'headline' && element.contentKind === 'quotation')
       ? [contract.position === 1
           ? '- the reference sets this headline as a pull quote, but this is the COVER: write a normal headline, never in quotation marks'
-          : '- the reference HEADLINE is a QUOTATION: only when the article quotes someone on this beat, use their exact words inside “ ” and name the speaker in the body (or secondary_body), never inside the headline. When nobody in the article said it, write a normal headline — never put quotation marks around narration']
+          : '- the reference HEADLINE is a QUOTATION: only when the article quotes someone on this beat, use their exact words inside “ ” and name the speaker in the body (or secondary_body) as "— Name, role" (their role or organisation, from the article) or in a sentence saying who they are — never a bare name on its own, never inside the headline. When nobody in the article said it, write a normal headline — never put quotation marks around narration']
       : []),
     ...(contract.semanticPattern.length > 0
       ? [`- reference information pattern: ${contract.semanticPattern.map((element) =>
@@ -1276,6 +1279,7 @@ const CAROUSEL_MEANING_REASONS = new Set<CarouselCopyFitReason>([
   'story_underfilled',
   'ending_without_takeaway',
   'cover_overgeneralises',
+  'quote_attribution_bare_name',
 ])
 
 /**
@@ -1380,7 +1384,42 @@ function carouselMeaningReasons(
     reasons.push('story_underfilled')
   }
   if (endsOnFigure) reasons.push('ending_without_takeaway')
+  // ENG-1822 — a quote attributed by a lone name: "— Name, role" or a sentence saying who they are.
+  if (english && slide.position > 1 && isQuotationHeadline(headline) && !operatorBody && !operatorSecondary
+    && isBareNameAttribution(body) && (!secondary || isBareNameAttribution(secondary))) {
+    reasons.push('quote_attribution_bare_name')
+  }
   return reasons
+}
+
+/**
+ * Review — a word that says who the person IS ("Prime Minister Anwar Ibrahim", "Tesla CEO Elon Musk"):
+ * an attribution carrying one is not a bare name.
+ */
+const ROLE_WORDS = new Set([
+  'minister', 'ceo', 'cfo', 'coo', 'cto', 'president', 'chairman', 'chairwoman', 'chair', 'governor', 'spokesperson',
+  'spokesman', 'spokeswoman', 'founder', 'director', 'chief', 'head', 'secretary', 'senator', 'mayor', 'king', 'queen',
+  'prince', 'princess', 'sultan', 'premier', 'chancellor', 'ambassador', 'commissioner', 'general', 'coach', 'captain',
+  'manager', 'professor', 'prof', 'analyst', 'economist', 'officer', 'partner', 'executive', 'md', 'gm', 'vp',
+  'sri', 'datuk', 'dato', "dato'", 'tunku', 'tengku', 'raja', 'sheikh', 'sir', 'dame', 'lord',
+])
+
+/** Lower-case words a person's name may carry ("Ahmed bin Sulayem", "Ursula von der Leyen"). */
+const NAME_PARTICLES = new Set(['bin', 'binti', 'bint', 'al', 'el', 'de', 'da', 'del', 'della', 'der', 'den', 'di', 'du', 'la', 'le', 'van', 'von', 'y', 'ibn', 'abu'])
+
+/**
+ * ENG-1822 — is this attribution only a name ("Gary Ting.", "— Gary Ting")? One to four words, each a
+ * capitalised name word or a name particle, with no role, comma, number or verb. PURE.
+ */
+export function isBareNameAttribution(value: string): boolean {
+  const text = value.trim().replace(/^[—–\-~\s]+/u, '').replace(/[.\s]+$/u, '')
+  if (!text || /[,;:()\d]/u.test(text)) return false
+  const words = text.split(/\s+/u)
+  // One word is an outlet or a mononym ("Reuters"), never sure to be a person's bare name.
+  if (words.length < 2 || words.length > 4) return false
+  if (words.some((word) => ROLE_WORDS.has(word.toLowerCase().replace(/[.’']+$/u, '')))) return false
+  const named = words.filter((word) => /^\p{Lu}[\p{L}'’.-]*$/u.test(word))
+  return named.length > 0 && words.every((word) => /^\p{Lu}[\p{L}'’.-]*$/u.test(word) || NAME_PARTICLES.has(word.toLowerCase()))
 }
 
 const headlineTokens = (value: string): Set<string> =>
@@ -1513,6 +1552,9 @@ function carouselMeaningRewriteNotes(
   }
   if (reasons.includes('story_underfilled')) {
     notes.push(`- story_underfilled: this story slide says too little to stand on its own. Give it at least ${STORY_SLIDE_MIN_WORDS} words across headline and body, with the context a reader needs from the article (who, what, why it matters) — facts from the article only, no filler.`)
+  }
+  if (reasons.includes('quote_attribution_bare_name')) {
+    notes.push('- quote_attribution_bare_name: the quote is attributed by a name alone. Attribute it as "— Name, role", with the speaker\'s role or organisation exactly as the article gives it, or in one short sentence saying who they are. Add nothing the article does not say.')
   }
   if (reasons.includes('ending_without_takeaway')) {
     notes.push('- ending_without_takeaway: this is the final story slide and it ends on a bare figure. Keep its figures and END with one short sentence saying what they mean for the reader. The takeaway interprets facts the slide or the article summary already STATE. The claim gate checks the facts in the body but not an interpretation, so the takeaway may add no fact of its own: no name or number the slide and the article do not give, no forecast ("will…", "is expected to…"), no cause or impact ("squeezes margins", "hurts", "boosts") the article does not state, and no hedge ("remains to be seen").')

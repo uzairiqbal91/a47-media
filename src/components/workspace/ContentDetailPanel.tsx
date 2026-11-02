@@ -3681,6 +3681,10 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'Painted words cut off at the edge',
     detail: 'Some painted words run off the edge of the slide. Check nothing a reader needs is cut before approving.',
   },
+  painted_text_outside_shape: {
+    label: 'Painted words spill out of their box',
+    detail: 'Some painted words run outside the panel or shape they sit in. Check they are still easy to read before approving.',
+  },
   painted_person_without_source: {
     label: 'Photo-like person with no real photo behind it',
     detail: 'No real photo was supplied for this slide, yet it was painted as a photograph showing a person who could be taken for a real individual. Make sure it cannot pass for a real person or a real news photo before approving.',
@@ -3863,6 +3867,7 @@ const COPY_MEANING_NOTE_TEXT: Record<string, string> = {
   story_underfilled: 'This slide may say too little to stand on its own.',
   ending_without_takeaway: 'The story ends on a figure without saying what it means.',
   cover_overgeneralises: 'The cover may say more than the story (for example, every flight when only one route is affected).',
+  quote_attribution_bare_name: 'A quote is credited to a name only, without saying who the person is.',
 }
 
 export function copyPolicyNotes(policy: Record<string, unknown>): string[] {

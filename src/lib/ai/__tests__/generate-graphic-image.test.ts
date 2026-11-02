@@ -353,6 +353,34 @@ describe('a fallback rung gets a real share of the budget (ENG-616)', () => {
     expect(describeMock).toHaveBeenCalledTimes(2)
   })
 
+  it('ENG-1822 — maskReferenceText blurs only the positions asked for, after the description; a failing mask leaves the reference as it was', async () => {
+    seedreamMock.mockResolvedValue({ tempUrl: 'https://seedream.example/out.png' })
+    const mask = vi.fn(async (bytes: Buffer, mimeType: string) => ({ bytes, mimeType, masked: 3 }))
+    const result = await generateGraphicImage({
+      prompt: 'a doodle', model: 'seedream-pro',
+      referenceImageUrls: ['https://refs.example/a.png', 'https://refs.example/b.png'],
+      referenceLabels: ['style', 'style'],
+      describeStyleReferences: true,
+      maskReferenceText: { indexes: [0], mask, note: 'WORDS: blurred on purpose' },
+    })
+    expect(String(seedreamMock.mock.calls.at(-1)?.[0] ?? JSON.stringify(seedreamMock.mock.calls.at(-1)))).toContain('WORDS: blurred on purpose')
+    expect(mask).toHaveBeenCalledTimes(1)
+    expect(describeMock).toHaveBeenCalledTimes(2)
+    expect(result.referenceTrace.find((entry) => entry.index === 0)).toMatchObject({ textMasked: 3 })
+    expect(result.referenceTrace.find((entry) => entry.index === 1)?.textMasked).toBeUndefined()
+
+    const failing = vi.fn(async () => { throw new Error('ocr died') })
+    seedreamMock.mockClear()
+    const unmasked = await generateGraphicImage({
+      prompt: 'a doodle', model: 'seedream-pro',
+      referenceImageUrls: ['https://refs.example/a.png'], referenceLabels: ['style'],
+      maskReferenceText: { indexes: [0], mask: failing, note: 'WORDS: blurred on purpose' },
+    })
+    expect(unmasked.referenceTrace[0]).toMatchObject({ status: 'loaded', textMaskFailed: true })
+    // Nothing was blurred: the painter is not told it was.
+    expect(JSON.stringify(seedreamMock.mock.calls.at(-1))).not.toContain('WORDS: blurred on purpose')
+  })
+
   it('the reserve is whatever the budget leaves above the primary’s ceiling, clamped between the floor and one real attempt', async () => {
     // 200 s with GPT (180 s ceiling) and a named fallback: 20 s of room → the floor; the primary
     // keeps its whole ceiling rather than being cut to make a reserve the budget never held.

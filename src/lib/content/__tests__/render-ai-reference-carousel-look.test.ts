@@ -585,6 +585,90 @@ describe('ENG-889 — the vision judge reads the painted words; a mismatch buys 
     expect(optionsOf(mocks.generate.mock.calls[1])).toMatchObject({ model: 'seedream', fallbackModels: [] })
   })
 
+  describe('ENG-1822 — stray words and words outside their panel', () => {
+    type Masked = PaintOptions & { maskReferenceText?: { indexes: number[]; note?: string }; closingNote?: string }
+    const masked = (call: unknown[]) => optionsOf(call) as Masked
+
+    it('stray words (staging 5c140015): the repaint is handed its STYLE reference with the words blurred, and told so last', async () => {
+      deck(1)
+      mocks.words.mockResolvedValueOnce(mismatch({ unexpectedText: ['VIBE CODING YOUR PORTFOLIO'] })).mockResolvedValue(CLEAN)
+      const { slides } = await render()
+      expect(mocks.generate).toHaveBeenCalledTimes(2)
+      // The first paint goes as it always did.
+      expect(masked(mocks.generate.mock.calls[0]).maskReferenceText).toBeUndefined()
+      const repaint = masked(mocks.generate.mock.calls[1])
+      const styleAt = repaint.referenceImageUrls.indexOf(STYLE_URL)
+      expect(styleAt).toBeGreaterThanOrEqual(0)
+      expect(repaint.maskReferenceText?.indexes).toEqual([styleAt])
+      // Said only when a word was really blurred: the note rides with the mask, not the closing note.
+      expect(repaint.maskReferenceText?.note).toContain("WORDS: this slide's own STYLE reference has its words blurred out on purpose")
+      expect(repaint.closingNote ?? '').not.toContain('blurred out')
+      expect(slides[0]).toMatchObject({ word_check: { repaint: { kept: 'repaint' } } })
+    })
+
+    it('a slide\'s deck anchor is never blurred: its lettering is the deck\'s', async () => {
+      deck(2)
+      mocks.words.mockImplementation(async (_png: Buffer, params: { expected: string[] }) => (
+        params.expected.includes('Headline 2') && mocks.words.mock.calls.filter((call) => (call[1] as { expected: string[] }).expected.includes('Headline 2')).length === 1
+          ? mismatch({ unexpectedText: ['OLD POST TITLE'] })
+          : CLEAN
+      ))
+      await render({ deckAnchor: true })
+      const repaint = mocks.generate.mock.calls.map((call) => masked(call)).find((options) => options.maskReferenceText)
+      expect(repaint).toBeDefined()
+      const anchorAt = repaint!.referenceImageUrls.indexOf(ANCHOR_URL)
+      expect(anchorAt).toBeGreaterThanOrEqual(0)
+      expect(repaint!.maskReferenceText!.indexes).not.toContain(anchorAt)
+      expect(repaint!.maskReferenceText!.indexes.length).toBeGreaterThan(0)
+    })
+
+    it('stray words still there after the repaint buy one more (words only, never the simplified illustration), never a third', async () => {
+      deck(1)
+      mocks.words.mockResolvedValue(mismatch({ unexpectedText: ['VIBE CODING YOUR PORTFOLIO'] }))
+      const { slides } = await render()
+      expect(mocks.generate).toHaveBeenCalledTimes(3)
+      const second = masked(mocks.generate.mock.calls[2])
+      expect(second.usageTag).toBe(CAROUSEL_COPY_REPAINT_USAGE_TAG)
+      expect(second.maskReferenceText?.indexes.length).toBeGreaterThan(0)
+      expect(promptOf(mocks.generate.mock.calls[2])).toContain('Paint no words that are not in the VISIBLE COPY')
+      expect(slides[0]).toMatchObject({ word_check: { repaint: { kept: 'first', again: { status: 'painted', after: 'words' } } } })
+      expect(slides[0].reason_codes).toContain('painted_unexpected_text')
+    })
+
+    it('a misspelling alone buys the one repaint, as before: no blur, no second', async () => {
+      deck(1)
+      mocks.words.mockResolvedValue(mismatch({ misspelled: [HEADLINE] }))
+      await render()
+      expect(mocks.generate).toHaveBeenCalledTimes(2)
+      expect(masked(mocks.generate.mock.calls[1]).maskReferenceText).toBeUndefined()
+    })
+
+    it('Metrocon — words read right but spilling out of their panel buy the one repaint, told to keep that line inside', async () => {
+      deck(1)
+      mocks.words
+        .mockResolvedValueOnce({ ...CLEAN, outsideShape: [BODY] })
+        .mockResolvedValue(CLEAN)
+      const { slides } = await render()
+      expect(mocks.generate).toHaveBeenCalledTimes(2)
+      const prompt = promptOf(mocks.generate.mock.calls[1])
+      expect(prompt).toContain('LET ITS WORDS RUN OUT OF THEIR PANEL')
+      expect(prompt).toContain(`run outside the panel, box or shape it is set in: "${BODY}"`)
+      expect(prompt).not.toContain('Paint these lines exactly as written')
+      expect(slides[0]).toMatchObject({ word_check: { attempts: [{ outside_shape: [BODY] }, { verdict: 'match' }], repaint: { kept: 'repaint', for: ['outside_shape'] } } })
+      expect(slides[0].reason_codes).not.toContain('painted_text_outside_shape')
+    })
+
+    it('still spilling after its repaint: ships with a review note (never a block), the first paint standing', async () => {
+      deck(1)
+      mocks.words.mockResolvedValue({ ...CLEAN, outsideShape: [BODY] })
+      const { slides, completed } = await render()
+      expect(mocks.generate).toHaveBeenCalledTimes(2)
+      expect(slides[0].reason_codes).toContain('painted_text_outside_shape')
+      expect(slides[0].reason_codes).not.toContain('painted_text_mismatch')
+      expect(completed.qaSnapshot.reasonCodes).toContain('painted_text_outside_shape')
+    })
+  })
+
   it('a repaint that is still wrong ships flagged, by name, on the slide and the summary', async () => {
     deck(1)
     mocks.words.mockResolvedValue(mismatch({ misspelled: [HEADLINE] }))
@@ -661,7 +745,8 @@ describe('ENG-889 — the vision judge reads the painted words; a mismatch buys 
     mocks.words.mockReset()
     mocks.words.mockResolvedValue(mismatch({ unexpectedText: ['A47', 'Paramount'] }))
     const stray = await render()
-    expect(stray.slides[0]).toMatchObject({ word_check: { attempts: [{ verdict: 'mismatch', unexpected_text: ['Paramount'] }, { verdict: 'mismatch' }] } })
+    // ENG-1822 — stray words that survive the repaint buy one more, never a third.
+    expect(stray.slides[0]).toMatchObject({ word_check: { attempts: [{ verdict: 'mismatch', unexpected_text: ['Paramount'] }, { verdict: 'mismatch' }, { attempt: 'repaint_again', verdict: 'mismatch' }] } })
     expect(stray.slides[0].reason_codes).toEqual(expect.arrayContaining(['painted_text_mismatch', 'painted_unexpected_text']))
   })
 
@@ -699,12 +784,13 @@ describe('ENG-889 — the vision judge reads the painted words; a mismatch buys 
       word_check: { attempts: [{ verdict: 'mismatch', unexpected_text: ['$1,250.00'] }, { verdict: 'match' }], repaint: { kept: 'repaint' } },
     })
 
-    // Still there after the one repaint: the slide is flagged, which holds an unattended publish.
+    // Still there after the repaints (ENG-1822: stray words buy a second): the slide is flagged,
+    // which holds an unattended publish.
     mocks.generate.mockClear()
     mocks.recognize.mockReset()
     mocks.recognize.mockResolvedValue(reads(`$1,250.00 ${HEADLINE}`))
     const stuck = await render()
-    expect(mocks.generate).toHaveBeenCalledTimes(2)
+    expect(mocks.generate).toHaveBeenCalledTimes(3)
     expect(stuck.slides[0].reason_codes).toEqual(expect.arrayContaining(['painted_text_mismatch', 'painted_unexpected_text']))
     expect(stuck.completed.qaSnapshot.reasonCodes).toContain('painted_text_mismatch')
   })
@@ -722,7 +808,7 @@ describe('ENG-889 — the vision judge reads the painted words; a mismatch buys 
     mocks.words.mockReset()
     mocks.words.mockResolvedValue(mismatch({ unexpectedText: ['Dh5,785.00', 'VAT (5%)', 'Total'] }))
     const stray = await render()
-    expect(stray.slides[0]).toMatchObject({ word_check: { attempts: [{ verdict: 'mismatch', unexpected_text: ['VAT (5%)', 'Total'] }, { verdict: 'mismatch' }] } })
+    expect(stray.slides[0]).toMatchObject({ word_check: { attempts: [{ verdict: 'mismatch', unexpected_text: ['VAT (5%)', 'Total'] }, { verdict: 'mismatch' }, { attempt: 'repaint_again', verdict: 'mismatch' }] } })
   })
 
   it('the workspace logo wordmark, read once from the logo file, is the brand text too', async () => {

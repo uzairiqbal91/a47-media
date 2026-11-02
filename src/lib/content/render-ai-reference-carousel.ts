@@ -31,13 +31,17 @@ import {
   typefaceRepaintClosingNote,
   slidePictureSubject,
   paintedLogoArea,
+  spilledCopyLines,
+  STYLE_TEXT_BLURRED_CLOSING_NOTE,
 } from '@/lib/content/carousel-ai-reference-prompt'
+import { createReferenceTextMask } from '@/lib/content/carousel-reference-text-mask'
 import { FALLBACK_RUNG_RESERVE_MS } from '@/lib/ai/graphic-ladder-limits'
 import { checkGeneratedFigure } from '@/lib/content/generated-figure-check'
 import {
   checkGraphicWords,
   PAINTED_TEXT_CUT_AT_EDGE_CODE,
   PAINTED_TEXT_MISMATCH_CODE,
+  PAINTED_TEXT_OUTSIDE_SHAPE_CODE,
   WORD_CHECK_MIN_TIMEOUT_MS,
   WORD_CHECK_TIMEOUT_MS,
   WORD_CHECK_UNAVAILABLE_CODE,
@@ -731,6 +735,7 @@ const PAINTED_SLIDE_REVIEW_CODES = [
   PAINTED_TEXT_MISMATCH_CODE,
   WORD_CHECK_UNAVAILABLE_CODE,
   PAINTED_TEXT_CUT_AT_EDGE_CODE,
+  PAINTED_TEXT_OUTSIDE_SHAPE_CODE,
   STYLE_TEXT_ONLY_SLIDE_CODE,
   PAINTED_PERSON_WITHOUT_SOURCE_CODE,
   PAINTED_UNEXPECTED_TEXT_CODE,
@@ -750,7 +755,9 @@ const PAINTED_SLIDE_REVIEW_CODES = [
  * have: the painted-slide codes (bar the repeat codes it exists to clear) and words past the safe area.
  */
 const REPEAT_REPAINT_PROBLEM_CODES: ReadonlySet<string> = new Set([
-  ...PAINTED_SLIDE_REVIEW_CODES.filter((code) => code !== ARTWORK_REPEATS_COVER_SUBJECT_CODE && code !== ARTWORK_REPEATS_OTHER_SLIDE_CODE && code !== ARTWORK_OFF_COPY_CODE && code !== TYPEFACE_DIFFERS_FROM_COVER_CODE),
+  ...PAINTED_SLIDE_REVIEW_CODES.filter((code) => code !== ARTWORK_REPEATS_COVER_SUBJECT_CODE && code !== ARTWORK_REPEATS_OTHER_SLIDE_CODE && code !== ARTWORK_OFF_COPY_CODE && code !== TYPEFACE_DIFFERS_FROM_COVER_CODE
+    // ENG-1822 — a spill is a note: it never costs a repeat repaint the publish hold depends on.
+    && code !== PAINTED_TEXT_OUTSIDE_SHAPE_CODE),
   'text_outside_safe_area',
 ])
 
@@ -765,6 +772,7 @@ export function paintedWordCheckReasonCodes(check: GraphicWordCheck): string[] {
     ...(check.status === 'mismatch' ? [PAINTED_TEXT_MISMATCH_CODE] : []),
     ...(check.status === 'mismatch' && check.unexpectedText.length > 0 ? [PAINTED_UNEXPECTED_TEXT_CODE] : []),
     ...(check.cutAtEdge.length > 0 ? [PAINTED_TEXT_CUT_AT_EDGE_CODE] : []),
+    ...((check.outsideShape?.length ?? 0) > 0 ? [PAINTED_TEXT_OUTSIDE_SHAPE_CODE] : []),
   ]
 }
 
@@ -836,10 +844,14 @@ export function preferPaint(
   // covers, less any overshoot), never its height alone — a window shifted off its box is not a fit.
   if (incumbent.words.status === 'unavailable') return false
   if (candidate.windowUsable !== incumbent.windowUsable) return candidate.windowUsable
+  // ENG-1822 — after the window's fit, fewer lines spilling out of their panel wins.
+  const spills = (words: GraphicWordCheck) => (words.status === 'unavailable' ? 0 : words.outsideShape?.length ?? 0)
+  const fewerSpills = () => spills(candidate.words) < spills(incumbent.words)
   const [a, b] = [candidate.windowFit, incumbent.windowFit]
-  if (!candidate.windowUsable || !a || !b) return false
+  if (!candidate.windowUsable || !a || !b) return fewerSpills()
   if (a.short !== b.short) return !a.short
-  return a.score > b.score
+  if (a.score !== b.score) return a.score > b.score
+  return fewerSpills()
 }
 
 /** ENG-889 — the judge's verdict as the painted slide is held to it, and why it was changed if it was. */
@@ -872,11 +884,15 @@ export function settlePaintedWordCheck(
 ): SettledPaintedWordCheck {
   const ocrRepeated = params.ocrRepeated ?? []
   const ocrFails = params.ocrUnexpected.length > 0 || ocrRepeated.length > 0
-  const ocrMismatch = (cutAtEdge: string[]): SettledPaintedWordCheck => ({
-    check: { status: 'mismatch', misspelled: [], missing: [], unexpectedText: params.ocrUnexpected, cutAtEdge, ...(ocrRepeated.length ? { repeated: ocrRepeated } : {}) },
+  const ocrMismatch = (cutAtEdge: string[], outsideShape?: string[]): SettledPaintedWordCheck => ({
+    check: {
+      status: 'mismatch', misspelled: [], missing: [], unexpectedText: params.ocrUnexpected, cutAtEdge,
+      ...(outsideShape?.length ? { outsideShape } : {}),
+      ...(ocrRepeated.length ? { repeated: ocrRepeated } : {}),
+    },
   })
   if (check.status === 'unavailable') return ocrFails ? ocrMismatch([]) : { check }
-  if (check.status === 'match') return ocrFails ? ocrMismatch(check.cutAtEdge) : { check }
+  if (check.status === 'match') return ocrFails ? ocrMismatch(check.cutAtEdge, check.outsideShape) : { check }
   const repeated = Array.from(new Set([...(check.repeated ?? []), ...ocrRepeated]))
   const vocabulary = paintedCopyVocabulary(params.copyLines)
   const judged = check.unexpectedText.filter((text) => !isBrandText(text, params.brandTokens)
@@ -885,7 +901,7 @@ export function settlePaintedWordCheck(
   // ENG-1366 — a copy line painted twice (the judge's or OCR's) keeps the paint a mismatch.
   if (check.misspelled.length === 0 && check.missing.length === 0 && unexpectedText.length === 0 && repeated.length === 0) {
     return {
-      check: { status: 'match', cutAtEdge: check.cutAtEdge },
+      check: { status: 'match', cutAtEdge: check.cutAtEdge, ...(check.outsideShape?.length ? { outsideShape: check.outsideShape } : {}) },
       note: check.unexpectedText.length === 0
         ? 'named_nothing'
         : check.unexpectedText.every((text) => isBrandText(text, params.brandTokens)) ? 'only_brand_text' : 'only_copy_text',
@@ -904,10 +920,13 @@ export function settlePaintedWordCheck(
  */
 export function pastedWordCheck(pasted: GraphicWordCheck, paint: GraphicWordCheck | null): GraphicWordCheck {
   if (pasted.status === 'unavailable' || !paint || paint.status === 'unavailable') return pasted
-  return { ...pasted, cutAtEdge: paint.cutAtEdge }
+  // ENG-1822 — and whether a line spills out of its panel: the pasted photo is not the panel.
+  const read = { ...pasted, cutAtEdge: paint.cutAtEdge }
+  delete read.outsideShape
+  return paint.outsideShape?.length ? { ...read, outsideShape: paint.outsideShape } : read
 }
 
-function wordCheckAttemptRecord(attempt: 'first' | 'repaint' | 'repaint_simplified' | 'photo_window' | 'hard_composite' | 'full_bleed_composite', settled: SettledPaintedWordCheck): Record<string, unknown> {
+function wordCheckAttemptRecord(attempt: 'first' | 'repaint' | 'repaint_simplified' | 'repaint_again' | 'photo_window' | 'hard_composite' | 'full_bleed_composite', settled: SettledPaintedWordCheck): Record<string, unknown> {
   const { check } = settled
   return {
     attempt,
@@ -916,6 +935,7 @@ function wordCheckAttemptRecord(attempt: 'first' | 'repaint' | 'repaint_simplifi
       ? { misspelled: check.misspelled, missing: check.missing, unexpected_text: check.unexpectedText, ...(check.repeated?.length ? { repeated: check.repeated } : {}) }
       : {}),
     ...(check.status === 'unavailable' ? { reason: check.reason } : { cut_at_edge: check.cutAtEdge }),
+    ...(check.status !== 'unavailable' && check.outsideShape?.length ? { outside_shape: check.outsideShape } : {}),
     ...(settled.note ? { note: settled.note } : {}),
   }
 }
@@ -1414,6 +1434,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
     : context.referencePrewarm
   let setupStage = 'materialize_content_references'
   let ocr: LazyCarouselOcrSession | null = null
+  /** ENG-1822 — a stray-words repaint's own STYLE references, their words blurred by this render's OCR. */
+  const referenceTextMask = createReferenceTextMask(() => ocr?.worker ?? null)
   // ENG-1501 — the deck's repeat check: each painted slide's shipped pixels, the slides painted with a
   // picture of their own (the only ones it repaints), and, for a repeat repaint, what not to show again.
   const shippedSlidePngs = new Map<number, Buffer>()
@@ -2215,11 +2237,19 @@ async function renderAiReferenceCarouselForRunInScope(params: {
          * real-looking place: one photographed object, painted without the story picture. Never a window slide.
          */
         photographic?: true
+        /**
+         * ENG-1822 — the repaint of a paint that carried stray words: the slide's own STYLE/LAYOUT
+         * references go with their words blurred (never the deck anchor, whose lettering is the deck's).
+         */
+        maskStyleText?: true
       }) => {
         const window = options.window ?? windowPlan?.window ?? null
         const paintManifest = window
           ? withAnchor(window.manifest)
           : options.illustrated || options.photographic ? withoutContentReference(manifest) : manifest
+        const textMaskIndexes = options.maskStyleText && !window
+          ? paintManifest.entries.flatMap((entry, position) => (entry.role === 'layout' || (entry.role === 'style' && !entry.deckAnchor) ? [position] : []))
+          : []
         // ENG-891 — this paint's picture rules, on the model's own canvas: the PHOTO WINDOW block, the
         // photo spot's, or the slide's own (artwork). One source for the prompt AND for the closing
         // note said after the STYLE descriptions, so a rule that must not look photographic always has
@@ -2301,6 +2331,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         seedreamSize: CAROUSEL_SEEDREAM_SIZE,
         referenceImageUrls: paintManifest.entries.map((entry) => entry.url),
         referenceLabels: paintManifest.entries.map((entry) => entry.role),
+        ...(textMaskIndexes.length > 0 ? { maskReferenceText: { indexes: textMaskIndexes, mask: referenceTextMask, note: STYLE_TEXT_BLURRED_CLOSING_NOTE } } : {}),
         // Staging, 29 Sep — an artwork slide's rule, said again after the STYLE descriptions.
         ...(closingNote ? { closingNote } : {}),
         // ENG-527 — raw mode follows the reference faithfully, which is the point and also
@@ -2576,12 +2607,22 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           // repaint that fails or is refused leaves the first standing (never shopped to a model).
           // ENG-985 — a paint that reads as a photograph of people or signs buys the SAME one repaint,
           // as an illustration: a slide never gets two. Both failed: the one repaint carries both.
-          if (wordCheck.status === 'mismatch' || firstPhotoreal.length > 0 || firstUnreadPhotographic) {
+          // ENG-1822 — a line spilling out of its panel buys the same one repaint, told to keep it inside.
+          // Never on a cover the deck waits for as its anchor (review): a spill is a note there.
+          const firstSpill = index === 0 && anchorPlan.use ? [] : spilledCopyLines(wordCheck, expectedLines)
+          if (wordCheck.status === 'mismatch' || firstPhotoreal.length > 0 || firstUnreadPhotographic || firstSpill.length > 0) {
             const first = wordCheck
-            const corrections = first.status === 'mismatch' ? paintedCopyCorrections(first, expectedLines) : null
+            const corrections: CarouselPaintedCopyCorrections | null = first.status === 'mismatch'
+              ? paintedCopyCorrections(first, expectedLines)
+              : firstSpill.length > 0 ? { linesToPaint: [], removeExtraText: false, outsideShape: firstSpill } : null
             const correctWords = hasCopyCorrections(corrections)
             const illustrate = firstPhotoreal.length > 0 || firstUnreadPhotographic
-            const repaintFor = [...(correctWords ? ['words'] : []), ...(illustrate ? [firstPhotoreal.length > 0 ? 'photoreal' : 'picture_unread'] : [])]
+            // ENG-1822 — stray words: the repaint's own STYLE references go with their words blurred.
+            const strayText = first.status === 'mismatch' && first.unexpectedText.length > 0
+            const repaintFor = [
+              ...(correctWords ? [first.status === 'mismatch' ? 'words' : 'outside_shape'] : []),
+              ...(illustrate ? [firstPhotoreal.length > 0 ? 'photoreal' : 'picture_unread'] : []),
+            ]
             const leftMs = slideLeftMs()
             // The repaint is read before it can ship: its word check, and an illustrated one's picture check.
             const reserveMs = illustrate ? ILLUSTRATED_REPAINT_RESERVE_MS : FALLBACK_RUNG_RESERVE_MS + WORD_CHECK_MIN_TIMEOUT_MS
@@ -2627,7 +2668,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
                       : illustrate ? CAROUSEL_ILLUSTRATED_REPAINT_USAGE_TAG : CAROUSEL_COPY_REPAINT_USAGE_TAG,
                     ...(roundCorrections ? { copyCorrections: roundCorrections } : {}),
                     ...(photographed ? { photographic: true as const } : illustrate ? { illustrated: true as const } : {}),
-                    ...(round === 2 ? { simplifiedIllustration: true as const } : {}),
+                    ...(round === 2 && illustrate ? { simplifiedIllustration: true as const } : {}),
+                    ...(strayText ? { maskStyleText: true as const } : {}),
                   }), result)
                   const repaintNormalized = await normalizeSlide(repainted.bytes)
                   const [repaintCheck, firstRead] = repaintNormalized.verdict?.status === 'outside_safe_area'
@@ -2669,9 +2711,10 @@ async function renderAiReferenceCarouselForRunInScope(params: {
                         { words: repaintCheck!.check, windowUsable: await windowUsableOf(repaintNormalized, repainted.model) },
                         { words: first, windowUsable: await windowUsableOf(normalized, result.model) },
                       ))
+                  const attemptName = round === 1 ? 'repaint' : illustrate ? 'repaint_simplified' : 'repaint_again'
                   attempts.push(repaintCheck
-                    ? wordCheckAttemptRecord(round === 1 ? 'repaint' : 'repaint_simplified', repaintCheck)
-                    : { attempt: round === 1 ? 'repaint' : 'repaint_simplified', verdict: 'text_outside_safe_area' })
+                    ? wordCheckAttemptRecord(attemptName, repaintCheck)
+                    : { attempt: attemptName, verdict: 'text_outside_safe_area' })
                   const record: Record<string, unknown> = {
                     status: 'painted',
                     kept: repaintKept ? 'repaint' : 'first',
@@ -2764,6 +2807,17 @@ async function renderAiReferenceCarouselForRunInScope(params: {
                   ...(simplified.kept === 'repaint' ? { kept: 'repaint_simplified' } : {}),
                   simplified,
                 }
+              } else if (!illustrate && strayText && !windowPlan && !spotPlan && !(index === 0 && anchorPlan.use)
+                && firstRepaint.record.status === 'painted' && !firstRepaint.kept) {
+                // ENG-1822 (staging 5c140015) — the stray words survived the one copy repaint: one more,
+                // told the lines again, its STYLE words still blurred. Never a third.
+                const againLeftMs = slideLeftMs()
+                const told = hasCopyCorrections(firstRepaint.wordCorrections) ? firstRepaint.wordCorrections : corrections
+                const againCorrections = told ? { ...told, removeExtraText: true } : null
+                const again: Record<string, unknown> = againLeftMs < reserveMs
+                  ? { status: 'skipped', reason: 'no_time_left', left_ms: againLeftMs, reserve_ms: reserveMs, after: 'words' }
+                  : { ...(await repaintOnce(2, againCorrections)).record, after: 'words' }
+                repaintRecord = { ...repaintRecord, ...(again.kept === 'repaint' ? { kept: 'repaint_again' } : {}), again }
               }
             }
           }

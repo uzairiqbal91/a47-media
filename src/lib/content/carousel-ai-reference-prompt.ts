@@ -1065,11 +1065,14 @@ export interface CarouselPaintedCopyCorrections {
   removeExtraText: boolean
   /** ENG-1366 — lines the last paint set twice: each is painted once. */
   paintOnce?: string[]
+  /** ENG-1822 — copy lines the last paint let run out of the panel or shape they are set in. */
+  outsideShape?: string[]
 }
 
 /** Does a correction tell the repaint anything? PURE. */
 export function hasCopyCorrections(corrections: CarouselPaintedCopyCorrections | null | undefined): corrections is CarouselPaintedCopyCorrections {
-  return Boolean(corrections && (corrections.linesToPaint.length > 0 || corrections.removeExtraText || (corrections.paintOnce?.length ?? 0) > 0))
+  return Boolean(corrections && (corrections.linesToPaint.length > 0 || corrections.removeExtraText
+    || (corrections.paintOnce?.length ?? 0) > 0 || (corrections.outsideShape?.length ?? 0) > 0))
 }
 
 /**
@@ -1116,12 +1119,33 @@ export function paintedCopyCorrections(
     return exact.length ? exact : [flag.trim()]
   }).filter((line, index, all) => line && all.indexOf(line) === index)
   const unmatched = flagged.some((flag) => !expectedLines.some((line) => flagNamesLine(flag, line)))
+  const outsideShape = spilledCopyLines(check, expectedLines)
   return {
     linesToPaint: unmatched ? expectedLines : expectedLines.filter((line) => flagged.some((flag) => flagNamesLine(flag, line))),
     removeExtraText: check.unexpectedText.length > 0,
     ...(paintOnce.length ? { paintOnce } : {}),
+    ...(outsideShape.length ? { outsideShape } : {}),
   }
 }
+
+/**
+ * ENG-1822 — the copy lines a read paint let spill out of their panel (`outside_shape`), as the copy
+ * has them: never the judge's reading, which may be garbled. A flag that names no copy line is
+ * dropped (review: a stray label spilling is no reason to shrink the copy). PURE.
+ */
+export function spilledCopyLines(check: GraphicWordCheck, expectedLines: string[]): string[] {
+  if (check.status === 'unavailable') return []
+  const flags = (check.outsideShape ?? []).filter((flag) => copyWords(flag).length > 0)
+  // A flag naming no copy line is other text (a label, a logo) spilling: not the copy's to fix.
+  return expectedLines.filter((line) => flags.some((flag) => flagNamesLine(flag, line)))
+}
+
+/**
+ * ENG-1822 — said last on a repaint whose own STYLE/LAYOUT references were handed over with their
+ * words blurred (`maskReferenceText`): the blurs are not a look to copy, and the lines that were
+ * there were never this slide's copy.
+ */
+export const STYLE_TEXT_BLURRED_CLOSING_NOTE = 'WORDS: this slide\'s own STYLE reference has its words blurred out on purpose — they belong to another post and are never this slide\'s copy. Paint only this slide\'s VISIBLE COPY. Where a blurred patch sits, paint this slide\'s lines or nothing: never a blur, and never any other words.'
 
 /**
  * ENG-994 / ENG-996 — the painter fills the objects in its picture with text of its own: a phone reading
@@ -1134,8 +1158,9 @@ export const PROPS_CARRY_NO_TEXT_RULE = 'Every word, date and number in a LAYOUT
 
 function copyCorrectionRule(corrections: CarouselPaintedCopyCorrections | undefined): string {
   if (!hasCopyCorrections(corrections)) return ''
+  const wordsWrong = corrections.linesToPaint.length > 0 || corrections.removeExtraText || (corrections.paintOnce?.length ?? 0) > 0
   return [
-    '- REPAINT — THE LAST PAINT OF THIS SLIDE GOT ITS WORDS WRONG.',
+    wordsWrong ? '- REPAINT — THE LAST PAINT OF THIS SLIDE GOT ITS WORDS WRONG.' : '- REPAINT — THE LAST PAINT OF THIS SLIDE LET ITS WORDS RUN OUT OF THEIR PANEL.',
     corrections.linesToPaint.length
       ? ` Paint these lines exactly as written, letter for letter, and complete: ${corrections.linesToPaint.map((line) => `"${line}"`).join('; ')}.`
       : '',
@@ -1144,6 +1169,9 @@ function copyCorrectionRule(corrections: CarouselPaintedCopyCorrections | undefi
       : '',
     corrections.removeExtraText
       ? ` Paint no words that are not in the VISIBLE COPY: no logo, sign, placeholder word or stray lettering; leave a label with nothing to say out entirely. ${PROPS_CARRY_NO_TEXT_RULE}`
+      : '',
+    corrections.outsideShape?.length
+      ? ` The last paint let ${corrections.outsideShape.length === 1 ? 'this line' : 'these lines'} run outside the panel, box or shape ${corrections.outsideShape.length === 1 ? 'it is' : 'they are'} set in: ${corrections.outsideShape.map((line) => `"${line}"`).join('; ')}. Keep every line wholly inside its shape, with clear space to the shape's border: wrap it, set it smaller, or make the shape big enough to hold it.`
       : '',
     ' Set the type smaller rather than drop or abbreviate anything.',
   ].join('')
