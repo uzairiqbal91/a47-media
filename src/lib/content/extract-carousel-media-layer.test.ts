@@ -476,6 +476,25 @@ describe('ENG-1501 — which slides repeat a picture subject, every slide agains
     expect(await findRepeatedCarouselPictures(await deck([1, 2, 3]))).toEqual(expected)
   })
 
+  it('ENG-1822 — asked for lettering too: slides in another typeface family than slide 1, never slide 1, each once; larger thumbnails', async () => {
+    mocks.callOpenRouterVisionWithFinishReason.mockResolvedValueOnce(stop(JSON.stringify({ repeats: [], type_mismatch: [{ slide: 3, note: 'serif body' }, { slide: 1 }, { slide: 3 }, { slide: 9 }] })))
+    const got = await findRepeatedCarouselPictures(await deck([1, 2, 3]), { typeCheck: true })
+    expect(got).toMatchObject({ status: 'checked', typeMismatch: [{ position: 3, note: 'serif body' }] })
+    const [system, , shape] = mocks.callOpenRouterVisionWithFinishReason.mock.calls[0] as [string, unknown, string]
+    expect(system).toContain('look only at the LETTERING')
+    expect(shape).toContain('"type_mismatch"')
+    // Not asked: no lettering rule, no field, and an unexpected field is ignored.
+    mocks.callOpenRouterVisionWithFinishReason.mockResolvedValueOnce(stop(JSON.stringify({ repeats: [], type_mismatch: [{ slide: 2 }] })))
+    const plain = await findRepeatedCarouselPictures(await deck([1, 2]))
+    expect(plain).not.toHaveProperty('typeMismatch')
+    expect(mocks.callOpenRouterVisionWithFinishReason.mock.calls[1][0]).not.toContain('LETTERING')
+  })
+
+  it('ENG-1822 — a malformed lettering list never costs the picture verdict', async () => {
+    mocks.callOpenRouterVisionWithFinishReason.mockResolvedValueOnce(stop(JSON.stringify({ repeats: [{ slides: [1, 2], subject: 'coins' }], type_mismatch: 'nope' })))
+    expect(await findRepeatedCarouselPictures(await deck([1, 2]), { typeCheck: true })).toMatchObject({ status: 'checked', repeats: [{ positions: [1, 2], subject: 'coins' }] })
+  })
+
   it('a single slide has nothing to repeat: no call', async () => {
     expect(await findRepeatedCarouselPictures(await deck([1]))).toEqual({ status: 'checked', repeats: [], unrelated: [], pictures: [] })
     expect(mocks.callOpenRouterVisionWithFinishReason).not.toHaveBeenCalled()

@@ -86,6 +86,7 @@ import { DEFAULT_CAROUSEL_STYLE_PROFILE, type CarouselStyleProfile } from '@/lib
 import {
   ARTWORK_REPEATS_COVER_SUBJECT_CODE,
   ARTWORK_REPEATS_OTHER_SLIDE_CODE,
+  TYPEFACE_DIFFERS_FROM_COVER_CODE,
   ARTWORK_OFF_COPY_CODE,
   CAROUSEL_COPY_REPAINT_USAGE_TAG,
   PAINTED_ARTWORK_READS_AS_PHOTO_CODE,
@@ -1548,6 +1549,97 @@ describe('staging 29 Sep (item 16) — no two slides show the cover\'s picture s
     })
   })
 
+  describe('ENG-1822 (Aurum 47 IPOs a5845cc6, 2 Nov) — a newly flagged repeat gets its repaint; a slide in another typeface is repainted to the cover\'s', () => {
+    const callsFor = (headline: string) => mocks.generate.mock.calls.filter((call) => promptOf(call).includes(headline))
+    const noteOf = (call: unknown[]) => (optionsOf(call) as { closingNote?: string }).closingNote ?? ''
+    const clean = { status: 'checked' as const, repeats: [], unrelated: [], pictures: [] }
+
+    it('a slide first flagged by the check AFTER round 1 (never repainted) takes round 2 as its one repaint, and ships clean', async () => {
+      setup({ second: 'artwork', noAsk: true, moreArtwork: 2 })
+      mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.5 })
+      mocks.repeats
+        // Round 1: slides 2 and 3 share coins; slide 3 is repainted.
+        .mockResolvedValueOnce({ status: 'checked', repeats: [{ positions: [2, 3], subject: 'coins' }], unrelated: [], pictures: [{ position: 2, shows: 'coins' }, { position: 3, shows: 'coins' }] })
+        // After round 1: slide 4 — never repainted — now found repeating the cover's rising chart.
+        .mockResolvedValueOnce({ status: 'checked', repeats: [{ positions: [1, 4], subject: 'ascending columns' }], unrelated: [], pictures: [{ position: 1, shows: 'ascending columns' }, { position: 4, shows: 'ascending columns' }] })
+        .mockResolvedValueOnce(clean)
+      const { completed, slides } = await render({ deckAnchor: true })
+      expect(callsFor('Story point 4')).toHaveLength(2)
+      expect(slides[3].reason_codes ?? []).not.toContain(ARTWORK_REPEATS_COVER_SUBJECT_CODE)
+      expect(completed.renderMetadata.picture_repeats).toMatchObject({
+        repainted: [
+          { position: 3, status: 'kept' },
+          { position: 4, status: 'kept', round: 2 },
+        ],
+      })
+    })
+
+    it('the deck check reads the lettering too; a slide in another typeface family is repainted, told the anchor\'s typeface wins; its picture is untouched', async () => {
+      setup({ second: 'artwork', noAsk: true, moreArtwork: 1 })
+      mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.5 })
+      mocks.repeats
+        .mockResolvedValueOnce({ ...clean, typeMismatch: [{ position: 3, note: 'condensed serif body against the cover\'s sans' }] } as never)
+        .mockResolvedValueOnce(clean)
+      const { completed, slides } = await render({ deckAnchor: true })
+      expect(mocks.repeats.mock.calls[0][1]).toMatchObject({ typeCheck: true })
+      const [, repaint3] = callsFor('Story point 3')
+      expect(noteOf(repaint3)).toContain("TYPEFACE: this slide's first paint set its words in a different typeface family from the DECK ANCHOR (the check read: condensed serif body against the cover's sans)")
+      // Repainted for its lettering only: no picture-subject rule is added.
+      expect(noteOf(repaint3)).not.toContain('Draw this instead')
+      expect(slides[2].reason_codes ?? []).not.toContain(TYPEFACE_DIFFERS_FROM_COVER_CODE)
+      expect(completed.renderMetadata.picture_repeats).toMatchObject({ first: { type_mismatch: [{ position: 3 }] }, repainted: [{ position: 3, status: 'kept' }] })
+    })
+
+    it('still in another typeface after its repaints: ships with a review note, never a third repaint', async () => {
+      setup({ second: 'artwork', noAsk: true, moreArtwork: 1 })
+      mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.5 })
+      const still = { ...clean, typeMismatch: [{ position: 3 }] }
+      mocks.repeats.mockResolvedValueOnce(still as never).mockResolvedValueOnce(still as never).mockResolvedValueOnce(still as never)
+      const { completed, slides } = await render({ deckAnchor: true })
+      expect(callsFor('Story point 3')).toHaveLength(3)
+      expect(mocks.repeats).toHaveBeenCalledTimes(3)
+      expect(slides[2].reason_codes).toContain(TYPEFACE_DIFFERS_FROM_COVER_CODE)
+      expect(completed.qaSnapshot.reasonCodes).toContain(TYPEFACE_DIFFERS_FROM_COVER_CODE)
+    })
+
+    it('review — a deck whose inner slides show no picture still has its lettering checked and repaired', async () => {
+      setup({ second: 'artwork', noAsk: true, moreArtwork: 1 })
+      mocks.probeAt.mockResolvedValue({ status: 'none' })
+      mocks.repeats
+        .mockResolvedValueOnce({ ...clean, typeMismatch: [{ position: 3 }] } as never)
+        .mockResolvedValueOnce(clean)
+      const { completed } = await render({ deckAnchor: true })
+      expect(callsFor('Story point 3')).toHaveLength(2)
+      expect(noteOf(callsFor('Story point 3')[1])).toContain('TYPEFACE:')
+      expect(completed.renderMetadata.picture_repeats).toMatchObject({ repainted: [{ position: 3, status: 'kept' }] })
+    })
+
+    it('review — a slide painted without the deck anchor is never repainted to match "the DECK ANCHOR" it was never shown', async () => {
+      setup({ second: 'artwork', noAsk: true, moreArtwork: 1 })
+      mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.5 })
+      mocks.repeats.mockResolvedValue({ ...clean, typeMismatch: [{ position: 3 }] } as never)
+      const { slides } = await render({ deckAnchor: false })
+      expect(callsFor('Story point 3')).toHaveLength(1)
+      expect(slides[2].reason_codes ?? []).not.toContain(TYPEFACE_DIFFERS_FROM_COVER_CODE)
+    })
+
+    it('review — round 2 repaints a slide for its lettering alone after round 1 repainted its picture: told what it shows now, not round 1\'s rules', async () => {
+      setup({ second: 'artwork', noAsk: true, moreArtwork: 1 })
+      mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.5 })
+      mocks.repeats
+        .mockResolvedValueOnce({ status: 'checked', repeats: [{ positions: [2, 3], subject: 'coins' }], unrelated: [], pictures: [{ position: 2, shows: 'coins' }, { position: 3, shows: 'coins' }] })
+        .mockResolvedValueOnce({ ...clean, pictures: [{ position: 2, shows: 'coins' }, { position: 3, shows: 'a ship at a port' }], typeMismatch: [{ position: 3 }] } as never)
+        .mockResolvedValueOnce(clean)
+      await render({ deckAnchor: true })
+      const calls = callsFor('Story point 3')
+      expect(calls).toHaveLength(3)
+      expect(noteOf(calls[1])).toContain('already show coins')
+      expect(noteOf(calls[2])).toContain('TYPEFACE:')
+      expect(noteOf(calls[2])).toContain('Draw this instead: a ship at a port')
+      expect(noteOf(calls[2])).not.toContain('already show coins')
+    })
+  })
+
   it('ENG-1501 — a repeat check that breaks never fails the render: the slides ship as painted, and the record says why', async () => {
     setup({ second: 'artwork', noAsk: true })
     mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.5 })
@@ -1587,8 +1679,9 @@ describe('staging 29 Sep (item 16) — no two slides show the cover\'s picture s
       // Fix 6 — the last word agrees: no picture, never "this slide's picture is artwork".
       expect((optionsOf(secondCall()) as WithNote).closingNote).toBe(NO_PICTURE_CLOSING_NOTE)
       expect((optionsOf(secondCall()) as WithNote).closingNote).not.toContain('ARTWORK')
-      // Fix 12 — no picture to compare: the paid repeat check is skipped.
-      expect(mocks.repeats).not.toHaveBeenCalled()
+      // Fix 12 — no picture to compare. ENG-1822: the one deck check still runs, for the lettering.
+      expect(mocks.repeats).toHaveBeenCalledTimes(1)
+      expect(mocks.repeats.mock.calls[0][1]).toMatchObject({ typeCheck: true })
       expect(slides[1].picture_subject).toMatchObject({ style_picture: false })
     }
   })

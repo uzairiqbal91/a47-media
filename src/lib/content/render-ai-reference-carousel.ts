@@ -28,6 +28,7 @@ import {
   type CarouselPictureSubject,
   assignRepaintTargets,
   repeatRepaintClosingNote,
+  typefaceRepaintClosingNote,
   slidePictureSubject,
   paintedLogoArea,
 } from '@/lib/content/carousel-ai-reference-prompt'
@@ -276,6 +277,8 @@ export const ARTWORK_REPEATS_OTHER_SLIDE_CODE = 'artwork_repeats_other_slide'
  * do with its words, still so after its one repaint. A review note, not a hold.
  */
 export const ARTWORK_OFF_COPY_CODE = 'artwork_off_copy'
+/** ENG-1822 — a slide whose lettering is still another typeface family from the cover's after its repaint. */
+export const TYPEFACE_DIFFERS_FROM_COVER_CODE = 'typeface_differs_from_cover'
 /**
  * How long a slide's prompt waits for the cover's picture subject (or its own reference's probe) before
  * painting without it — review, round 3: not the paint's critical path (it was 12 s on every anchored
@@ -735,6 +738,7 @@ const PAINTED_SLIDE_REVIEW_CODES = [
   ARTWORK_REPEATS_COVER_SUBJECT_CODE,
   ARTWORK_REPEATS_OTHER_SLIDE_CODE,
   ARTWORK_OFF_COPY_CODE,
+  TYPEFACE_DIFFERS_FROM_COVER_CODE,
   PAINTED_PHOTOREAL_PEOPLE_OR_SIGNS_CODE,
   PAINTED_PHOTOREAL_TEXT_ONLY_CODE,
   PHOTO_STYLE_UNREAD_TEXT_ONLY_CODE,
@@ -746,7 +750,7 @@ const PAINTED_SLIDE_REVIEW_CODES = [
  * have: the painted-slide codes (bar the repeat codes it exists to clear) and words past the safe area.
  */
 const REPEAT_REPAINT_PROBLEM_CODES: ReadonlySet<string> = new Set([
-  ...PAINTED_SLIDE_REVIEW_CODES.filter((code) => code !== ARTWORK_REPEATS_COVER_SUBJECT_CODE && code !== ARTWORK_REPEATS_OTHER_SLIDE_CODE && code !== ARTWORK_OFF_COPY_CODE),
+  ...PAINTED_SLIDE_REVIEW_CODES.filter((code) => code !== ARTWORK_REPEATS_COVER_SUBJECT_CODE && code !== ARTWORK_REPEATS_OTHER_SLIDE_CODE && code !== ARTWORK_OFF_COPY_CODE && code !== TYPEFACE_DIFFERS_FROM_COVER_CODE),
   'text_outside_safe_area',
 ])
 
@@ -1421,7 +1425,15 @@ async function renderAiReferenceCarouselForRunInScope(params: {
   const photographicSlides = new Set<number>()
   /** ENG-1579 — the slides on their second repeat repaint, which ship under their own file name. */
   const secondRepaints = new Set<number>()
-  const repeatSuffix = (index: number) => (secondRepaints.has(index) ? '-repeat2' : repeatRepaints.has(index) ? '-repeat' : '')
+  /**
+   * ENG-1822 — slides painted whole by the model with no real photo composited in: a typeface repaint
+   * redraws only these (a photo slide's composite is its own path, and the cover is the anchor).
+   */
+  const typeRepaintable = new Set<number>()
+  /** ENG-1822 — per slide repainted for its lettering: what the check said about it. */
+  const typeRepaints = new Map<number, { note?: string }>()
+  // ENG-1822 — a repaint for lettering alone is a repaint too: its files never overwrite the first paint's.
+  const repeatSuffix = (index: number) => (secondRepaints.has(index) ? '-repeat2' : repeatRepaints.has(index) || typeRepaints.has(index) ? '-repeat' : '')
   let pictureRepeatsRecord: Record<string, unknown> | null = null
   try {
     // ENG-615 — the workspace brand mark for an HTML fallback, downloaded LAZILY: a render with no
@@ -1752,7 +1764,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       }
     }
     /** How many of slides 2..n were painted with the anchor in their references. */
-    let anchoredSlides = 0
+    /** The slides painted under the deck anchor, each counted once however often it is repainted. */
+    const anchoredSet = new Set<number>()
     /**
      * Staging, 29 Sep (item 16) — what the cover's picture shows (the style describer's subjects), read
      * once when the anchor goes up: before slides 2..n paint.
@@ -2054,7 +2067,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           : manifests[index]
       // ENG-889 — slides 2..n carry the painted cover as their DECK ANCHOR once there is one.
       const manifest = withAnchor(baseManifest)
-      if (manifest !== baseManifest && !repeatRepaints.has(index)) anchoredSlides += 1
+      if (manifest !== baseManifest) anchoredSet.add(index)
       // ENG-1358 (Andre, 20 Oct) — a slide with no real photo on it (the desk's artwork slide, STYLE's
       // picture kept with no CONTENT, or a generated story picture) is painted PHOTOGRAPHIC: a photo-style
       // picture of a thing, with no people, writing or places. Never a window or photo-spot slide (a
@@ -2094,6 +2107,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       }
       // ENG-1501 — the repeat check flags such a slide, or one carrying a generated story picture; one
       // painted under the anchor may be repainted.
+      // ENG-1822 — a slide may be repainted for its lettering only under the anchor it is told to match.
+      if (!windowPlan && !spotPlan && manifest !== baseManifest) typeRepaintable.add(index)
       if ((paintedOwnPicture && pictureSubject?.stylePicture !== false) || aiStoryPicture) {
         aiPictureSlides.add(index)
         // Repainted under the anchor, a story-picture slide paints its own picture and is told its subject.
@@ -2245,7 +2260,10 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           : lookNote
         // ENG-1579 — a repeat repaint is told, last, the subjects it must not draw.
         const repeatNote = pictureSubject && repeatRepaints.has(index) && !noPicture ? repeatRepaintClosingNote(pictureSubject) : undefined
-        const closingNote = [endingNote, repeatNote].filter(Boolean).join('\n\n') || undefined
+        // ENG-1822 — the last word on a slide repainted because its lettering left the deck's typeface.
+        const typeRepaint = typeRepaints.get(index)
+        const typeNote = typeRepaint ? typefaceRepaintClosingNote(typeRepaint.note) : undefined
+        const closingNote = [endingNote, repeatNote, typeNote].filter(Boolean).join('\n\n') || undefined
         return generateGraphicImage({
         // ENG-616 — built PER RUNG, not once for the primary: the prompt states the canvas
         // (ENG-711 — GPT paints its own shape with rows trimmed; Nano and Seedream paint the slide's exactly),
@@ -3455,7 +3473,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
      * standing holds an unattended publish for a person (`publish-headless`). Unread is no verdict.
      */
     const repaintRepeatedPictures = async (): Promise<void> => {
-      if (aiPictureSlides.size === 0) return
+      // ENG-1822 — a deck of text-only or STYLE-picture slides still gets its lettering checked.
+      if (aiPictureSlides.size === 0 && typeRepaintable.size === 0) return
       const positionOf = (index: number) => context.input.slides[index].position
       /** The slides whose repaint shipped in place of their first paint. */
       const kept = new Set<number>()
@@ -3468,7 +3487,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           .map(([index, png]) => ({ position: positionOf(index), png }))
         // ENG-1579 — a photographic slide's new subject is a thing (ENG-1358): the check suggests one.
         const thingsOnly = [...aiPictureSlides].some((index) => photographicSlides.has(index))
-        return findRepeatedCarouselPictures(shown, { timeoutMs, ...(thingsOnly ? { thingsOnly } : {}) })
+        return findRepeatedCarouselPictures(shown, { timeoutMs, typeCheck: true, ...(thingsOnly ? { thingsOnly } : {}) })
       }
       /** Per repeated slide, what the slides it repeats show; the keeper of each group is left out. */
       const repeatedSlides = (check: CarouselPictureRepeats) => {
@@ -3499,12 +3518,25 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           return index > 0 && aiPictureSlides.has(index) ? [[index, { ...(entry.picture ? { picture: entry.picture } : {}) }] as const] : []
         })
         : [])
+      /** ENG-1822 — the slides whose lettering is another typeface family from the cover's, by index. */
+      const typeMismatchSlides = (check: CarouselPictureRepeats) => new Map(check.status === 'checked'
+        ? (check.typeMismatch ?? []).flatMap((entry) => {
+          const index = context.input.slides.findIndex((slide) => slide.position === entry.position)
+          return index > 0 && typeRepaintable.has(index) && urls[index] && slideMetadata[index]?.model !== 'html'
+            ? [[index, { ...(entry.note ? { note: entry.note } : {}) }] as const]
+            : []
+        })
+        : [])
+      /** What a slide may be repainted for: its picture (its own painted one) or its lettering. */
+      const repaintable = (index: number, check: CarouselPictureRepeats) => index > 0
+        && ((ownPictureSlides.has(index) && (repeatedSlides(check).has(index) || offCopySlides(check).has(index))) || typeMismatchSlides(check).has(index))
       const first = await checkShipped()
       const firstRepeats = repeatedSlides(first)
       const firstOffCopy = offCopySlides(first)
+      const firstTypeMismatch = typeMismatchSlides(first)
       // The cover is the deck's anchor and is never repainted here; nor is a slide carrying a real photo.
-      const toRepaint = Array.from(new Set([...firstRepeats.keys(), ...firstOffCopy.keys()]))
-        .filter((index) => index > 0 && ownPictureSlides.has(index))
+      const toRepaint = Array.from(new Set([...firstRepeats.keys(), ...firstOffCopy.keys(), ...firstTypeMismatch.keys()]))
+        .filter((index) => repaintable(index, first))
         .sort((a, b) => a - b)
       const repaintBudgetMs = carouselAiSlideBudgetMs({ planBudgetMs: slidePlan?.budgetMs ?? 0, deadlineAt: params.deadlineAt })
       const repainted: Array<Record<string, unknown>> = []
@@ -3532,12 +3564,22 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           const targets = check.status === 'checked'
             ? assignRepaintTargets({ positions: indexes.map(positionOf), suggestions: check.instead ?? [], pictures: check.pictures })
             : new Map<number, string>()
+          const roundTypeMismatch = typeMismatchSlides(check)
           for (const index of indexes) {
+            if (roundTypeMismatch.has(index)) typeRepaints.set(index, roundTypeMismatch.get(index)!)
+            else typeRepaints.delete(index)
             // What every OTHER slide shows (as the check read it): a repaint lands on none of them.
             const otherPictures = check.status === 'checked' ? check.pictures.filter((picture) => picture.position !== positionOf(index)) : []
             const target = targets.get(positionOf(index))
             const siblingTargets = [...targets].filter(([position]) => position !== positionOf(index)).map(([, subject]) => subject)
-            repeatRepaints.set(index, {
+            // ENG-1822 — a slide repainted for its lettering alone keeps its picture: no new subject rule for
+            // it. One an earlier round repainted for its picture is told what it shows now, not that round's
+            // rules (its kept paint already followed them).
+            if (!roundRepeats.has(index) && !roundOffCopy.has(index) && repeatRepaints.has(index)) {
+              const shows = check.status === 'checked' ? check.pictures.find((picture) => picture.position === positionOf(index))?.shows : undefined
+              repeatRepaints.set(index, shows ? { target: shows } : {})
+            }
+            if (roundRepeats.has(index) || roundOffCopy.has(index)) repeatRepaints.set(index, {
               ...(roundRepeats.has(index) ? { avoid: roundRepeats.get(index) } : {}),
               ...(roundOffCopy.has(index) ? { offCopy: roundOffCopy.get(index) } : {}),
               ...(otherPictures.length > 0 ? { otherPictures } : {}),
@@ -3613,7 +3655,14 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         settleRound(final, 1)
         // ENG-1579 (production, 22 Oct: 2 of 3 repaints drew another slide's subject) — a kept repaint that
         // STILL repeats gets one more, told what the deck shows now (the other repaints included). Never a third.
-        const again = final.status === 'checked' ? [...repeatedSlides(final).keys()].filter((index) => kept.has(index)).sort((a, b) => a - b) : []
+        // ENG-1822 (Aurum 47 IPOs `a5845cc6`: the check after round 1 found slide 4 repeating the cover, a
+        // slide never repainted, and it shipped flagged) — a slide flagged for the FIRST time after round 1
+        // takes this round too, as its one repaint; and so does one whose lettering still left the deck's.
+        const again = final.status === 'checked'
+          ? [...new Set([...repeatedSlides(final).keys(), ...typeMismatchSlides(final).keys()])]
+            .filter((index) => repaintable(index, final) && !secondRepaints.has(index) && (kept.has(index) || !toRepaint.includes(index)))
+            .sort((a, b) => a - b)
+          : []
         if (again.length > 0) {
           const againLeftMs = carouselAiSlideBudgetMs({ planBudgetMs: slidePlan?.budgetMs ?? 0, deadlineAt: params.deadlineAt })
           if (againLeftMs < PICTURE_REPEAT_REPAINT_MIN_MS + PICTURE_REPEAT_CHECK_MIN_MS) {
@@ -3648,8 +3697,10 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         flag(index, repeats.some((repeat) => repeat.positions.includes(positionOf(0))) ? ARTWORK_REPEATS_COVER_SUBJECT_CODE : ARTWORK_REPEATS_OTHER_SLIDE_CODE, { picture_repeats: repeats })
       }
       for (const [index, offCopy] of finalOffCopy) flag(index, ARTWORK_OFF_COPY_CODE, { picture_off_copy: offCopy })
+      const finalTypeMismatch = verdict ? typeMismatchSlides(verdict) : unchanged(firstTypeMismatch)
+      for (const [index, mismatch] of finalTypeMismatch) flag(index, TYPEFACE_DIFFERS_FROM_COVER_CODE, { typeface_mismatch: mismatch })
       const checkRecord = (check: CarouselPictureRepeats) => check.status === 'checked'
-        ? { status: 'checked', repeats: check.repeats, ...(check.unrelated.length > 0 ? { unrelated: check.unrelated } : {}), ...(check.pictures.length > 0 ? { pictures: check.pictures } : {}) }
+        ? { status: 'checked', repeats: check.repeats, ...(check.unrelated.length > 0 ? { unrelated: check.unrelated } : {}), ...(check.pictures.length > 0 ? { pictures: check.pictures } : {}), ...(check.typeMismatch?.length ? { type_mismatch: check.typeMismatch } : {}) }
         : check
       pictureRepeatsRecord = {
         first: checkRecord(first),
@@ -3707,15 +3758,15 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       // A cover that came in after the wait still anchors the slides that started later.
       deckAnchor = {
         ...anchorRecord,
-        used: anchoredSlides > 0,
-        anchored_slides: anchoredSlides,
-        ...(anchoredSlides > 0 ? {} : { reason: coverAnchorMiss ?? (coverReady ? 'cover_not_painted' : 'cover_not_ready') }),
+        used: anchoredSet.size > 0,
+        anchored_slides: anchoredSet.size,
+        ...(anchoredSet.size > 0 ? {} : { reason: coverAnchorMiss ?? (coverReady ? 'cover_not_painted' : 'cover_not_ready') }),
         ...(deckAnchorSource ? { source: deckAnchorSource } : {}),
       }
     } else {
       await Promise.all(Array.from({ length: Math.min(CAROUSEL_AI_PAINT_CONCURRENCY, queue.length) }, () => paintWorker()))
       if (keptCoverUrl && anchorUrl) {
-        deckAnchor = { enabled: true, used: anchoredSlides > 0, anchored_slides: anchoredSlides, kept_cover: { variant_id: repaintSource!.anchorVariantId! } }
+        deckAnchor = { enabled: true, used: anchoredSet.size > 0, anchored_slides: anchoredSet.size, kept_cover: { variant_id: repaintSource!.anchorVariantId! } }
       }
     }
     // A review step never costs the render: a check that breaks leaves the slides as painted, and says so.

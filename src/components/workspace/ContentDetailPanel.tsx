@@ -3693,6 +3693,10 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'Picture repeats the cover\'s subject',
     detail: 'This slide was painted without a story picture, and its picture shows the same main subject as the cover (the same building, object or scene). Retry the slide for a picture of its own before approving.',
   },
+  typeface_differs_from_cover: {
+    label: 'Typeface differs from the cover',
+    detail: 'This slide\'s lettering is in a different typeface from the cover\'s, and repainting it did not fix that. Retry the slide before approving.',
+  },
   artwork_off_copy: {
     label: 'Picture unrelated to the words',
     detail: 'This slide\'s picture has nothing to do with its words, and repainting it once did not change that. Retry the slide, or approve knowingly.',

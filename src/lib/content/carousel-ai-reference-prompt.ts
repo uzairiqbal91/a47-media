@@ -1357,6 +1357,16 @@ export function pictureSubjectRule(subject: CarouselPictureSubject): string {
  * as documents, slide 7 as coins) — the subjects a repeat repaint must not draw, said LAST: the same list
  * mid-prompt lost to the STYLE description (as ENG-1366 found for end cards). Undefined with none.
  */
+/**
+ * ENG-1822 (Aurum 47 IPOs `a5845cc6`, 2 Nov: slide 3 in another typeface, "text style is inconsistent
+ * across slides") — the last word on a slide repainted because its lettering left the deck's typeface:
+ * with no brand font stored, each slide followed its own STYLE reference's face over the DECK ANCHOR.
+ */
+export function typefaceRepaintClosingNote(note?: string): string {
+  const said = note ? ` (the check read: ${note.replace(/\s+/g, ' ').trim().slice(0, 140)})` : ''
+  return `TYPEFACE: this slide's first paint set its words in a different typeface family from the DECK ANCHOR${said}. Set EVERY word on this slide in the DECK ANCHOR's typefaces: its headline face for the headline, its body face for the body, with the same serif or sans, width and character. This slide's STYLE reference gives layout and composition only — never its lettering where it differs from the anchor's. Keep this slide's words, picture and layout as they are.`
+}
+
 export function repeatRepaintClosingNote(subject: Pick<CarouselPictureSubject, 'avoid' | 'otherPictures' | 'target' | 'siblingTargets'>): string | undefined {
   // ENG-1579 (production 6ef34692, 23 Oct) — the other repaints' targets too: six repaints side by side,
   // each told only "not coins", all drew documents.
