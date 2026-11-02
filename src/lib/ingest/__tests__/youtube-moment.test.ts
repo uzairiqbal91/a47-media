@@ -12,7 +12,7 @@ import { describe, expect, it, vi } from 'vitest'
 vi.mock('@/lib/ops/report-ops-alert', () => ({ reportOpsAlert: vi.fn(async () => ({ outcome: 'created' })) }))
 
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
-import { checkYouTubeCuttable, downloadSeconds, downloadYouTubeMoment, downloadYouTubeSection, spokenTrack, titleLanguage, linesToRead, momentPrompt, needsShrink, readMoment, readYouTubeTranscript, sectionRequests, sectionStartSeconds, sectionTimeframe, safeShrinkArgs, shrinkArgs, SOUND_ONLY_REASON, SOUND_ONLY_THEN_NOTHING_REASON, transcriptLines } from '../youtube-moment'
+import { chargeMinimumFrom, startWithChargeFloor, YOUTUBE_SECTION_MAX_CHARGE_USD, CHARGE_FLOOR_RETRY_MAX_USD, checkYouTubeCuttable, downloadSeconds, downloadYouTubeMoment, downloadYouTubeSection, spokenTrack, titleLanguage, linesToRead, momentPrompt, needsShrink, readMoment, readYouTubeTranscript, sectionRequests, sectionStartSeconds, sectionTimeframe, safeShrinkArgs, shrinkArgs, SOUND_ONLY_REASON, SOUND_ONLY_THEN_NOTHING_REASON, transcriptLines } from '../youtube-moment'
 
 // The transcript actor's real shape (WWDC 2024, 13 Oct).
 const rows = [{ transcript: [
@@ -315,5 +315,46 @@ describe('ENG-1330 — can this YouTube video be cut into parts?', () => {
     const failed = async () => ({ ...run, status: 'FAILED' })
     expect(await checkYouTubeCuttable('https://www.youtube.com/watch?v=z6gH_v0buUc', { waitMs: 50_000, deps: { runActor: failed as never } })).toMatchObject({ cuttable: null })
     expect(await checkYouTubeCuttable('https://www.youtube.com/@channel', { waitMs: 50_000 })).toEqual({ cuttable: null })
+  })
+})
+
+describe('ENG-1836 — the section actor\'s minimum charge never takes reels down', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'yt-floor-'))
+  const refused = (min: string) => new Error(`Apify run failed to start: Maximum cost per run is less than the allowed minimum of $${min}.`)
+  const ok = { status: 'SUCCEEDED', datasetId: 's', costUsd: 0.065, runId: 'run-s', indeterminate: false }
+
+  it('the cap is above the minimum the actor set on 2 Nov ($0.34)', () => {
+    expect(YOUTUBE_SECTION_MAX_CHARGE_USD).toBeGreaterThan(0.34)
+    expect(chargeMinimumFrom(refused('0.34'))).toBe(0.34)
+    expect(chargeMinimumFrom(new Error('timed out'))).toBeNull()
+  })
+
+  it('a refusal for a minimum above the cap retries ONCE at that minimum', async () => {
+    const start = vi.fn().mockRejectedValueOnce(refused('0.72')).mockResolvedValueOnce('ran')
+    await expect(startWithChargeFloor(start, 0.5)).resolves.toBe('ran')
+    expect(start.mock.calls.map((c) => c[0])).toEqual([0.5, 0.72])
+  })
+
+  it('above the auto-retry ceiling, or any other error, throws as before', async () => {
+    const tooDear = vi.fn().mockRejectedValue(refused(String(CHARGE_FLOOR_RETRY_MAX_USD + 0.5)))
+    await expect(startWithChargeFloor(tooDear, 0.5)).rejects.toThrow(/allowed minimum/)
+    expect(tooDear).toHaveBeenCalledTimes(1)
+    const other = vi.fn().mockRejectedValue(new Error('proxy down'))
+    await expect(startWithChargeFloor(other, 0.5)).rejects.toThrow('proxy down')
+    expect(other).toHaveBeenCalledTimes(1)
+  })
+
+  it('a real section download asks with the new cap and survives a future minimum', async () => {
+    const runActor = vi.fn()
+      .mockRejectedValueOnce(refused('0.61'))
+      .mockResolvedValueOnce(ok)
+    const readDataset = vi.fn(async () => [{ downloadUrl: 'https://api.apify.com/v2/key-value-stores/k/records/s.mp4' }])
+    const download = vi.fn(async (_url: string, o: { destPath: string }) => { writeFileSync(o.destPath, 'x'); return { ok: true as const, bytes: 10, path: o.destPath } })
+    const got = await downloadYouTubeSection('https://www.youtube.com/watch?v=EqhHiUJE8d0', { startSeconds: 2722, endSeconds: 2742 }, {
+      destPath: join(dir, 'f.mp4'), maxBytes: 1e8, deadline: Date.now() + 300_000,
+      deps: { runActor: runActor as never, readDataset: readDataset as never, download: download as never, shrink: async () => ({ ok: true, bytes: 9 }), probe: async () => ({ width: 1920, height: 1080 }) },
+    })
+    expect(got.ok).toBe(true)
+    expect(runActor.mock.calls.map((c) => (c[2] as { maxChargeUsd: number }).maxChargeUsd)).toEqual([YOUTUBE_SECTION_MAX_CHARGE_USD, 0.61])
   })
 })

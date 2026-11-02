@@ -54,6 +54,41 @@ export const SECTION_MARGIN_SECONDS = 8
 const TRANSCRIPT_MAX_CHARS = 60_000
 const APIFY_FILE_HOSTS = ['api.apify.com'] as const
 
+/**
+ * ENG-1836 — the most one section run may be charged. A CEILING, not the price: the actor bills per
+ * started minute of the section (4K 6.5¢/min), so a 1–2 minute part still costs 6.5–13¢. It must stay
+ * above the actor's own `minimalMaxTotalChargeUsd`, which it raised from under 0.25 to 0.33–0.34 on
+ * 2 Nov 2026 16:15 UTC — and every long-YouTube reel then failed with "Maximum cost per run is less
+ * than the allowed minimum of $0.34" (Aurum, 3 Nov 00:04 MYT).
+ */
+export const YOUTUBE_SECTION_MAX_CHARGE_USD = 0.5
+/** The highest floor a refused run is retried at without anyone deciding to (the next price change). */
+export const CHARGE_FLOOR_RETRY_MAX_USD = 1
+
+/** "…less than the allowed minimum of $0.34" → 0.34; anything else → null. PURE. */
+export function chargeMinimumFrom(error: unknown): number | null {
+  const message = error instanceof Error ? error.message : String(error ?? '')
+  const m = /allowed minimum of \$\s*(\d+(?:\.\d+)?)/i.exec(message)
+  const floor = m ? Number(m[1]) : NaN
+  return Number.isFinite(floor) && floor > 0 ? floor : null
+}
+
+/**
+ * ENG-1836 — start a run at `cap`; if Apify refuses it because the actor's minimum is above `cap`, start
+ * it ONCE more at that minimum, when it is at most {@link CHARGE_FLOOR_RETRY_MAX_USD}. A refused start
+ * is never charged, so the retry cannot pay twice. Anything else throws as before.
+ */
+export async function startWithChargeFloor<T>(start: (cap: number) => Promise<T>, cap: number): Promise<T> {
+  try {
+    return await start(cap)
+  } catch (error) {
+    const floor = chargeMinimumFrom(error)
+    if (floor === null || floor <= cap || floor > CHARGE_FLOOR_RETRY_MAX_USD) throw error
+    console.warn(`[youtube-moment] the section actor's minimum charge is now $${floor} (cap $${cap}); retrying at it`)
+    return start(Math.ceil(floor * 100) / 100)
+  }
+}
+
 export interface TranscriptLine { start: number; end: number; text: string }
 export interface YouTubeMoment { startSeconds: number; endSeconds: number; quote: string }
 
@@ -433,10 +468,10 @@ export async function downloadYouTubeSection(url: string, window: Pick<YouTubeMo
     const asked = sectionRequests(soundOnlyAt === null ? null : attempt - soundOnlyAt)
     const quality = asked.videoQuality
     if (asked.outputFormat !== 'mp4') triedAnotherWay = true
-    const run = await runActor(YOUTUBE_SECTION_ACTOR, {
+    const run = await startWithChargeFloor((cap) => runActor(YOUTUBE_SECTION_ACTOR, {
       url: watchUrl, videoQuality: quality, outputFormat: asked.outputFormat, timeframe: sectionTimeframe(window),
       proxyConfiguration: { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'US' },
-    }, { timeoutSecs: 100, waitMs: Math.min(90_000, left() - DOWNLOAD_NEEDS_MS - SHRINK_NEEDS_MS), maxChargeUsd: 0.25, memoryMbytes: 1024, build: YOUTUBE_SECTION_BUILD }).catch((error: unknown) => {
+    }, { timeoutSecs: 100, waitMs: Math.min(90_000, left() - DOWNLOAD_NEEDS_MS - SHRINK_NEEDS_MS), maxChargeUsd: cap, memoryMbytes: 1024, build: YOUTUBE_SECTION_BUILD }), YOUTUBE_SECTION_MAX_CHARGE_USD).catch((error: unknown) => {
       why = `the download could not start (${error instanceof Error ? error.message.slice(0, 160) : 'unknown error'})`
       console.error('[youtube-moment] section run did not start', { url: watchUrl, quality, error: error instanceof Error ? error.message : String(error) })
       return null
@@ -612,10 +647,10 @@ export async function checkYouTubeCuttable(url: string, options: { waitMs: numbe
   const runActor = options.deps?.runActor ?? runActorBounded
   if (!isApifyConfigured() && !options.deps?.runActor) return { cuttable: null }
   // Three seconds a minute in: a part this small is ready within seconds of the video being found.
-  const run = await runActor(YOUTUBE_SECTION_ACTOR, {
+  const run = await startWithChargeFloor((cap) => runActor(YOUTUBE_SECTION_ACTOR, {
     url: `https://www.youtube.com/watch?v=${id}`, videoQuality: 'best', outputFormat: 'mp4', timeframe: '00:01:00-00:01:03',
     proxyConfiguration: { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'US' },
-  }, { timeoutSecs: Math.ceil(options.waitMs / 1000) + 10, waitMs: options.waitMs, maxChargeUsd: 0.25, memoryMbytes: 1024, build: YOUTUBE_SECTION_BUILD }).catch(() => null)
+  }, { timeoutSecs: Math.ceil(options.waitMs / 1000) + 10, waitMs: options.waitMs, maxChargeUsd: cap, memoryMbytes: 1024, build: YOUTUBE_SECTION_BUILD }), YOUTUBE_SECTION_MAX_CHARGE_USD).catch(() => null)
   if (!run) return { cuttable: null }
   await recordApifyCost(options.sink, run, YOUTUBE_PROBE_OPERATION)
   const paid = { runId: run.runId, costUsd: run.costUsd }
@@ -650,10 +685,10 @@ export async function runYouTubeSection(url: string, window: Pick<YouTubeMoment,
   let why = 'no copy came back'
   for (let attempt = 0; attempt < 2; attempt++) {
     if (left() < 40_000) { why = 'there was no time left to download it'; break }
-    const run = await runActor(YOUTUBE_SECTION_ACTOR, {
+    const run = await startWithChargeFloor((cap) => runActor(YOUTUBE_SECTION_ACTOR, {
       url: `https://www.youtube.com/watch?v=${id}`, videoQuality: 'best', outputFormat: 'mp4', timeframe: sectionTimeframe(window),
       proxyConfiguration: { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'US' },
-    }, { timeoutSecs: Math.ceil((options.waitMs ?? 90_000) / 1000) + 10, waitMs: Math.min(options.waitMs ?? 90_000, left()), maxChargeUsd: 0.25, memoryMbytes: 1024, build: YOUTUBE_SECTION_BUILD }).catch(() => null)
+    }, { timeoutSecs: Math.ceil((options.waitMs ?? 90_000) / 1000) + 10, waitMs: Math.min(options.waitMs ?? 90_000, left()), maxChargeUsd: cap, memoryMbytes: 1024, build: YOUTUBE_SECTION_BUILD }), YOUTUBE_SECTION_MAX_CHARGE_USD).catch(() => null)
     if (!run) { why = 'the download could not start'; continue }
     await recordApifyCost(options.sink, run, YOUTUBE_SECTION_OPERATION)
     // An unknown end is escalated, never retried blindly (critical invariants).
