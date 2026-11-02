@@ -357,7 +357,8 @@ type TranscriptRead = { ok: true; lines: TranscriptLine[] } | { ok: false; faile
  * ENG-1326 — a YouTube video's timed transcript, in its own language (staging, 15 Oct: a KiniTV talk
  * has only Malay auto-captions; asking for English got "language_not_available"). Never throws.
  */
-export async function readYouTubeTranscript(url: string, options: { waitMs: number; sink?: CostSink; deps?: Pick<Deps, 'runActor' | 'readDataset'> }): Promise<TranscriptRead> {
+export async function readYouTubeTranscript(url: string, options: { waitMs: number; sink?: CostSink; deps?: Pick<Deps, 'runActor' | 'readDataset'>; operation?: string }): Promise<TranscriptRead> {
+  const operation = options.operation ?? YOUTUBE_TRANSCRIPT_OPERATION
   const id = youtubeVideoId(url)
   if (!id) return { ok: false, failed: { ok: false, code: 'unavailable', reason: 'That is not a link to one YouTube video.' } }
   const runActor = options.deps?.runActor ?? runActorBounded
@@ -371,7 +372,7 @@ export async function readYouTubeTranscript(url: string, options: { waitMs: numb
       console.error('[youtube-moment] transcript run did not start', { url: watchUrl, error: error instanceof Error ? error.message : String(error) })
       return null
     })
-  if (run) await recordApifyCost(options.sink, run, YOUTUBE_TRANSCRIPT_OPERATION)
+  if (run) await recordApifyCost(options.sink, run, operation)
   if (run?.indeterminate) return { ok: false, failed: await escalate(options.sink, run, 'transcript') as YouTubeDownload & { ok: false } }
   if (!run?.datasetId || run.status !== 'SUCCEEDED') return { ok: false, failed: { ok: false, code: 'vendor_error', reason: 'Its transcript could not be read.' } }
   let items = await readDataset(run.datasetId).catch(() => [] as unknown[])
@@ -382,7 +383,7 @@ export async function readYouTubeTranscript(url: string, options: { waitMs: numb
   if (wanted && left() > 25_000) {
     const again = await runActor(YOUTUBE_TRANSCRIPT_ACTOR, { youtube_url: watchUrl, language: wanted }, { timeoutSecs: 70, waitMs: Math.min(YOUTUBE_TRANSCRIPT_WAIT_MS.max, left() - 5_000), maxChargeUsd: 0.02, memoryMbytes: 512 })
       .catch(() => null)
-    if (again) await recordApifyCost(options.sink, again, YOUTUBE_TRANSCRIPT_OPERATION)
+    if (again) await recordApifyCost(options.sink, again, operation)
     if (again?.datasetId && again.status === 'SUCCEEDED' && !again.indeterminate) {
       const read = await readDataset(again.datasetId).catch(() => [] as unknown[])
       if (transcriptLines(read).length >= 3) items = read

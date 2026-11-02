@@ -47,6 +47,7 @@
  * Plan: historical implementation record in Git (U1).
  */
 
+import { formatQuoteBank, VERBATIM_QUOTES_LABEL, VIDEO_SUMMARY_LABEL, type BankQuote } from '@/lib/ingest/youtube-quote-bank-format'
 import { createHash } from 'node:crypto'
 import {
   fetchSourcePage,
@@ -351,6 +352,12 @@ export interface OperatorVideoRead {
   postedAt?: string
   /** The canonical public URL of the video, as the platform reports it. Never a signed URL. */
   canonicalUrl: string
+  /**
+   * ENG-1820 — EXACT quotes from the video's own captions, each checked word for word. When present
+   * they lead the spoken text and the watch transcript is labelled as a summary, so the writer and
+   * the claim judge can tell words said from words paraphrased.
+   */
+  quotes?: BankQuote[]
 }
 
 export interface OperatorVideoReader {
@@ -492,11 +499,43 @@ export function labelledSpokenVideoText(
     maxChars - VIDEO_SPOKEN_LABEL.length - 1 - (captionPart ? VIDEO_CAPTION_LABEL.length + captionPart.length + 2 : 0)
   const captionRoom = Math.max(0, Math.floor(maxChars * CAPTION_EXCERPT_SHARE) - VIDEO_CAPTION_LABEL.length - 1)
   const captionPart = cleanCaption && captionRoom > 0 ? selectRelevantExcerpt(cleanCaption, subject, captionRoom) : ''
-  const spokenPart = selectRelevantExcerpt(cleanTranscript, subject, Math.max(0, spokenRoom(captionPart)))
+  const spokenPart = fitSpokenText(cleanTranscript, subject, Math.max(0, spokenRoom(captionPart)))
   return [
     captionPart ? `${VIDEO_CAPTION_LABEL} ${captionPart}` : '',
     `${VIDEO_SPOKEN_LABEL} ${spokenPart}`,
   ].filter(Boolean).join(' ')
+}
+
+/** ENG-1820 review — the two quote-bank labels removed from any text we did not write. */
+function withoutQuoteBankLabels(text: string): string {
+  return text.split(VERBATIM_QUOTES_LABEL).join(' ').split(VIDEO_SUMMARY_LABEL).join(' ').replace(/\s+/g, ' ').trim()
+}
+
+/** One `[45:22] Speaker: "…"` entry starts here. */
+const BANK_ENTRY_START = /\s(?=\[\d{1,2}:\d{2}(?::\d{2})?\] )/
+
+/**
+ * ENG-1820 review — the spoken text cut to `room`. A quote-bank text keeps its verbatim section
+ * HEAD-FIRST and whole quotes only (a window that started mid-bank lost the label and left half a
+ * quote), then gives the summary whatever is left. Any other text is windowed as before. PURE.
+ */
+function fitSpokenText(text: string, subject: string, room: number): string {
+  if (!text.startsWith(VERBATIM_QUOTES_LABEL)) return selectRelevantExcerpt(text, subject, room)
+  if (text.length <= room) return text
+  const summaryAt = text.indexOf(VIDEO_SUMMARY_LABEL)
+  const bank = (summaryAt < 0 ? text : text.slice(0, summaryAt)).trim()
+  const summary = summaryAt < 0 ? '' : text.slice(summaryAt + VIDEO_SUMMARY_LABEL.length).trim()
+  const entries = bank.slice(VERBATIM_QUOTES_LABEL.length).trim().split(BANK_ENTRY_START).map((e) => e.trim()).filter(Boolean)
+  let kept = VERBATIM_QUOTES_LABEL
+  for (const entry of entries) {
+    if (kept.length + 1 + entry.length > room) break
+    kept += ` ${entry}`
+  }
+  if (kept === VERBATIM_QUOTES_LABEL) return selectRelevantExcerpt(summary, subject, room)
+  const summaryRoom = room - kept.length - 1 - VIDEO_SUMMARY_LABEL.length - 1
+  return summary && summaryRoom >= 80
+    ? `${kept} ${VIDEO_SUMMARY_LABEL} ${selectRelevantExcerpt(summary, subject, summaryRoom)}`
+    : kept
 }
 
 /**
@@ -625,10 +664,21 @@ export async function readOperatorUrl(
     if (!watched.ok) {
       return { ok: false, url, finalUrl: url, reason: watched.reason, httpStatus: null }
     }
-    const spoken = collapseTranscript(watched.video.transcript)
-    const transcript = isSilentTranscript(spoken) ? '' : spoken
-    const caption = collapseTranscript(watched.video.caption ?? '')
-    const onScreenText = collapseTranscript(watched.video.onScreenText ?? '')
+    // ENG-1820 review — OUR quote and summary labels can only come from us: a poster's title or caption
+    // (or an uploaded caption track) that types one is stripped, or it could forge a "verbatim" section.
+    const spoken = withoutQuoteBankLabels(collapseTranscript(watched.video.transcript))
+    const watchedWords = isSilentTranscript(spoken) ? '' : spoken
+    // ENG-1820 — exact quotes first (they are what a carousel quotes), then the watch transcript,
+    // labelled for what it is. Without a bank the text is byte-for-byte what it was.
+    const quotes = watched.video.quotes ?? []
+    const transcript = quotes.length > 0
+      ? collapseTranscript([
+          `${VERBATIM_QUOTES_LABEL} ${withoutQuoteBankLabels(formatQuoteBank(quotes))}`,
+          watchedWords ? `${VIDEO_SUMMARY_LABEL} ${watchedWords}` : '',
+        ].filter(Boolean).join(' '))
+      : watchedWords
+    const caption = withoutQuoteBankLabels(collapseTranscript(watched.video.caption ?? ''))
+    const onScreenText = withoutQuoteBankLabels(collapseTranscript(watched.video.onScreenText ?? ''))
 
     // ── ENG-577: a SILENT video is still the poster's words, just typed rather than spoken ──
     //

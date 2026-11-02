@@ -382,3 +382,36 @@ describe('ENG-779 — a safety-blocked watch keeps its name through the source p
     expect(calls.map((c) => c.fn)).toEqual(['deduct_credits', 'refund_credits'])
   })
 })
+
+describe('ENG-1820 — a YouTube read carries exact caption quotes, side by side with the watch', () => {
+  const QUOTE = { startSeconds: 2722, quote: 'The founders cannot treat the company like his ATM machine.', speaker: 'Gary Ting' }
+
+  it('YouTube: the bank is built in parallel and rides on the read; nothing extra is charged', async () => {
+    watchMock.mockResolvedValueOnce({ ...WATCHED, sourceUrl: YT, platform: 'youtube' })
+    const buildQuoteBank = vi.fn(async () => ({ bank: [QUOTE] }))
+    const r = createOperatorVideoReader({ serviceClient: client, workspaceId: WS, actorUserId: USER, idempotencyKey: KEY, buildQuoteBank })
+    const got = await r.read(YT)
+    expect(got.ok && got.video.quotes).toEqual([QUOTE])
+    expect(buildQuoteBank).toHaveBeenCalledWith(YT, expect.objectContaining({ workspaceId: WS, actorUserId: USER }))
+    expect(calls.filter((c) => c.fn === 'deduct_credits')).toHaveLength(1)
+  })
+
+  it('an empty bank adds no field; a TikTok never builds one', async () => {
+    watchMock.mockResolvedValueOnce({ ...WATCHED, sourceUrl: YT, platform: 'youtube' })
+    const empty = vi.fn(async () => ({ bank: [], reason: 'no captions' }))
+    const yt = await createOperatorVideoReader({ serviceClient: client, workspaceId: WS, actorUserId: USER, idempotencyKey: KEY, buildQuoteBank: empty }).read(YT)
+    expect(yt.ok && 'quotes' in yt.video).toBe(false)
+
+    watchMock.mockResolvedValueOnce(WATCHED)
+    const never = vi.fn(async () => ({ bank: [QUOTE] }))
+    await createOperatorVideoReader({ serviceClient: client, workspaceId: WS, actorUserId: USER, idempotencyKey: `${KEY}-2`, buildQuoteBank: never }).read(TIKTOK)
+    expect(never).not.toHaveBeenCalled()
+  })
+
+  it('a bank that throws never fails the read', async () => {
+    watchMock.mockResolvedValueOnce({ ...WATCHED, sourceUrl: YT, platform: 'youtube' })
+    const boom = vi.fn(async () => { throw new Error('apify down') })
+    const got = await createOperatorVideoReader({ serviceClient: client, workspaceId: WS, actorUserId: USER, idempotencyKey: KEY, buildQuoteBank: boom }).read(YT)
+    expect(got.ok).toBe(true)
+  })
+})

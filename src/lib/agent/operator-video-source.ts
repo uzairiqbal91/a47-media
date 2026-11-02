@@ -46,6 +46,10 @@ import { chargeAgentTool } from '@/lib/usage/workspace-billing'
 import { watchVideoTarget } from './watch-video-run'
 import { downloadSlideParts, readCarouselSlides } from './carousel-slide-read'
 import type { OperatorVideoReader } from '@/lib/ai/read-operator-url'
+import { buildYouTubeQuoteBank } from '@/lib/ingest/youtube-quote-bank'
+
+/** ENG-1820 — the most the quote bank may take; the YouTube watch itself takes 60–130 s. */
+export const QUOTE_BANK_WAIT_MS = 120_000
 
 export interface OperatorVideoReaderDeps {
   serviceClient: SupabaseClient
@@ -72,6 +76,8 @@ export interface OperatorVideoReaderDeps {
    * declared ceiling always claimed.
    */
   turnUrls?: { watchVideoCalls?: number }
+  /** ENG-1820 — the exact-quote bank builder (a seam for tests). */
+  buildQuoteBank?: typeof buildYouTubeQuoteBank
   /** The per-TURN ceiling, shared with `watch_video`. */
   maxPerTurn?: number
 }
@@ -174,16 +180,29 @@ export function createOperatorVideoReader(deps: OperatorVideoReaderDeps): Operat
         return { ok: false, reason: 'fetch_failed' }
       }
 
+      // ENG-1820 — a YouTube video's EXACT quotes, from its own captions, read side by side with the
+      // watch. It never fails the read; it can outlast a fast watch by up to QUOTE_BANK_WAIT_MS.
+      const quoteBank = target.platform === 'youtube'
+        ? (deps.buildQuoteBank ?? buildYouTubeQuoteBank)(url, {
+            service: deps.serviceClient,
+            workspaceId: deps.workspaceId,
+            actorUserId: deps.actorUserId,
+            waitMs: QUOTE_BANK_WAIT_MS,
+          }).catch(() => ({ bank: [] }))
+        : null
+
       try {
         const result = await watchVideoTarget(target, {
           serviceClient: deps.serviceClient,
           workspaceId: deps.workspaceId,
           actorUserId: deps.actorUserId,
         })
+        const quotes = quoteBank ? (await quoteBank).bank : []
         return {
           ok: true,
           video: {
             transcript: result.analysis.transcript,
+            ...(quotes.length > 0 ? { quotes } : {}),
             // ENG-577 — carried so a SILENT video still has the poster's own words to cite. Verbatim
             // on-screen text only; the breakdown's style description is ours and is never a source.
             onScreenText: result.analysis.onScreenText,
