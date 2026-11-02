@@ -43,7 +43,7 @@ export function PreviewActionButton({
       variant={variant}
       disabled={action.disabled}
       onClick={action.onSelect}
-      className="min-h-11 min-w-0 w-full whitespace-normal rounded-[14px] px-4 text-center leading-tight"
+      className="min-h-11 min-w-0 w-full whitespace-normal rounded-control px-4 text-center leading-tight"
     >
       <Icon className="h-4 w-4" aria-hidden="true" />
       {action.label}
@@ -95,7 +95,7 @@ export function PreviewDeleteControl({
       {!onErrorChange && deleteError && (
         <p
           role="alert"
-          className="mb-5 rounded-[14px] border border-destructive/20 bg-destructive/5 p-3 text-sm text-destructive"
+          className="mb-5 rounded-control border border-destructive/20 bg-destructive/5 p-3 text-sm text-destructive"
         >
           {deleteError}
         </p>
@@ -109,7 +109,7 @@ export function PreviewDeleteControl({
               variant="ghost"
               disabled={deleting}
               onClick={() => setConfirmDelete(false)}
-              className="min-h-11 rounded-[14px]"
+              className="min-h-11 rounded-control"
               aria-label="Cancel delete"
             >
               Cancel
@@ -119,7 +119,7 @@ export function PreviewDeleteControl({
               variant="destructive"
               disabled={deleting}
               onClick={() => void deleteMedia()}
-              className="min-h-11 rounded-[14px]"
+              className="min-h-11 rounded-control"
               aria-label="Confirm delete"
             >
               {deleting ? "Deleting…" : "Delete"}
@@ -132,7 +132,7 @@ export function PreviewDeleteControl({
           variant="ghost"
           disabled={deleting}
           onClick={() => setConfirmDelete(true)}
-          className="min-h-11 w-full justify-center rounded-[14px] px-3 text-destructive hover:bg-destructive/5 hover:text-destructive"
+          className="min-h-11 w-full justify-center rounded-control px-3 text-destructive hover:bg-destructive/5 hover:text-destructive"
           aria-label={`Delete ${noun}`}
         >
           <Trash2 className="h-4 w-4" aria-hidden="true" />

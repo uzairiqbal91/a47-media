@@ -58,13 +58,13 @@ describe("ImagePreviewDialog", () => {
       screen.getByRole("complementary", { name: "Image details" }),
     ).toHaveClass("bg-card", "text-foreground");
     expect(screen.getByTestId("image-preview-media")).toHaveClass(
-      "rounded-[20px]",
+      "rounded-card",
     );
     expect(screen.getByRole("button", { name: "Primary action" })).toHaveClass(
-      "rounded-[14px]",
+      "rounded-control",
     );
     expect(screen.getByRole("button", { name: "First secondary" })).toHaveClass(
-      "rounded-[14px]",
+      "rounded-control",
     );
     expect(
       screen.getByRole("button", { name: "Previous creation" })).toBeDisabled();
@@ -98,7 +98,7 @@ describe("ImagePreviewDialog", () => {
       "src",
       "/provider-marks/byteplus.svg",
     );
-    expect(providerMark).toHaveClass("rounded-[10px]");
+    expect(providerMark).toHaveClass("rounded-control");
     expect(screen.getByRole("button", { name: "Delete image" })).toHaveClass(
       "justify-center",
     );

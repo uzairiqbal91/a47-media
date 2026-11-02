@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { getAuthUrl } from '@/lib/social/postforme-client'
+import { getAuthUrl, linkedInConnectionType } from '@/lib/social/postforme-client'
 import type { SocialPlatform } from '@/lib/social/post-helpers'
 import { getConnectUrl } from '@/lib/social/postiz-client'
 import { POSTIZ_SEEN_INTEGRATION_CAP, seenPostizIntegrationIds } from '@/lib/social/postiz-connect'
@@ -102,7 +102,7 @@ function pfmConnectParams(platform: string, externalId: string): Parameters<type
     params.platform_data = { instagram: { connection_type: 'instagram' } }
   }
   if (platform === 'linkedin') {
-    params.platform_data = { linkedin: { connection_type: 'organization' } }
+    params.platform_data = { linkedin: { connection_type: linkedInConnectionType() } }
   }
   return params
 }

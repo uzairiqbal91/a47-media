@@ -1,7 +1,6 @@
 "use client";
 
 import { useState, type ComponentPropsWithoutRef, type ReactNode } from "react";
-import * as DialogPrimitive from "@radix-ui/react-dialog";
 import type { LucideIcon } from "lucide-react";
 import { Ellipsis } from "lucide-react";
 import { RecipeDialogFrame } from "@/components/creation/recipe-dialog";
@@ -10,13 +9,14 @@ import {
   PreviewActionButton,
   PreviewDeleteControl,
 } from "@/components/shared/PreviewControls";
-import { DialogDescription } from "@/components/ui/dialog";
+import { DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { PlainButton } from "@/components/ui/plain-button";
 
 export type ImagePreviewAction = {
   label: string;
@@ -54,10 +54,10 @@ export type ImagePreviewDialogProps = {
   error?: string | null;
   onDelete: () => Promise<void>;
   onCloseAutoFocus?: ComponentPropsWithoutRef<
-    typeof DialogPrimitive.Content
+    typeof DialogContent
   >["onCloseAutoFocus"];
   onEscapeKeyDown?: ComponentPropsWithoutRef<
-    typeof DialogPrimitive.Content
+    typeof DialogContent
   >["onEscapeKeyDown"];
 };
 
@@ -86,7 +86,7 @@ export function ImagePreviewDialog({
   const imageMedia = (
     <div
       data-testid="image-preview-media"
-      className="relative flex h-full w-full max-w-4xl items-center justify-center overflow-hidden rounded-[20px]"
+      className="relative flex h-full w-full max-w-4xl items-center justify-center overflow-hidden rounded-card"
     >
       {image.src ? (
         // eslint-disable-next-line @next/next/no-img-element
@@ -106,15 +106,15 @@ export function ImagePreviewDialog({
         <div className="min-w-0 flex-1">
           {titleContent ? (
             <>
-              <DialogPrimitive.Title className="sr-only !font-sans">
+              <DialogTitle className="sr-only !font-sans">
                 {image.title}
-              </DialogPrimitive.Title>
+              </DialogTitle>
               {titleContent}
             </>
           ) : (
-            <DialogPrimitive.Title className="!font-sans text-2xl font-semibold tracking-[-0.02em]">
+            <DialogTitle className="!font-sans text-2xl font-semibold tracking-[-0.02em]">
               {image.title}
-            </DialogPrimitive.Title>
+            </DialogTitle>
           )}
           <div className="mt-1 text-sm text-muted-foreground">
             {new Date(image.createdAt).toLocaleDateString()}
@@ -142,7 +142,7 @@ export function ImagePreviewDialog({
               <dd className="mt-2 flex items-center gap-2 font-medium text-foreground">
                 <ProviderMark
                   provider={image.model.provider}
-                  className="rounded-[10px]"
+                  className="rounded-control"
                 />
                 <span>{image.model.label}</span>
               </dd>
@@ -176,7 +176,7 @@ export function ImagePreviewDialog({
                 key={url}
                 src={url}
                 alt={`Source reference ${index + 1}`}
-                className="h-10 w-10 rounded-[12px] border border-border object-cover"
+                className="h-10 w-10 rounded-control border border-border object-cover"
               />
             ))}
           </div>
@@ -185,7 +185,7 @@ export function ImagePreviewDialog({
       {(deleteError ?? error) && (
         <p
           role="alert"
-          className="mt-5 rounded-[14px] border border-destructive/20 bg-destructive/5 p-3 text-sm text-destructive"
+          className="mt-5 rounded-control border border-destructive/20 bg-destructive/5 p-3 text-sm text-destructive"
         >
           {deleteError ?? error}
         </p>
@@ -205,17 +205,17 @@ export function ImagePreviewDialog({
           {moreActions.length > 0 && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <button
+                <PlainButton
                   type="button"
                   aria-label="More actions"
                   className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-border text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <Ellipsis className="h-5 w-5" aria-hidden="true" />
-                </button>
+                </PlainButton>
               </DropdownMenuTrigger>
               <DropdownMenuContent
                 align="end"
-                className="theme-creator min-w-44 rounded-[14px]"
+                className="theme-creator min-w-44 rounded-control"
               >
                 {moreActions.map((action) => {
                   const Icon = action.icon;
@@ -224,7 +224,7 @@ export function ImagePreviewDialog({
                       key={action.label}
                       disabled={action.disabled}
                       onSelect={action.onSelect}
-                      className="min-h-11 rounded-[10px]"
+                      className="min-h-11 rounded-control"
                     >
                       <Icon className="h-4 w-4" aria-hidden="true" />
                       {action.label}

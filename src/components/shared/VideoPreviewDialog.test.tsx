@@ -128,7 +128,7 @@ describe("VideoPreviewDialog states", () => {
     expect(screen.getByText(/2026.*· Completed/)).toBeInTheDocument();
 
     const media = screen.getByTestId("video-preview-media");
-    expect(media).toHaveClass("rounded-[22px]", "overflow-hidden");
+    expect(media).toHaveClass("rounded-card", "overflow-hidden");
     const video = within(media).getByLabelText("Play Ocean passage");
     expect(video).toHaveAttribute("src", completedVideo.mediaUrl);
     expect(video).toHaveAttribute("poster", completedVideo.posterUrl);
@@ -172,9 +172,9 @@ describe("VideoPreviewDialog states", () => {
       "Copy prompt",
       "Delete",
     ]);
-    expect(actions[0]).toHaveClass("bg-primary", "rounded-[14px]");
-    expect(actions[1]).toHaveClass("rounded-[14px]");
-    expect(actions[2]).toHaveClass("rounded-[14px]");
+    expect(actions[0]).toHaveClass("bg-primary", "rounded-control");
+    expect(actions[1]).toHaveClass("rounded-control");
+    expect(actions[2]).toHaveClass("rounded-control");
     expect(screen.queryByText(/credits|refunded|charged/i)).not.toBeInTheDocument();
   });
 
@@ -190,7 +190,7 @@ describe("VideoPreviewDialog states", () => {
     });
 
     expect(screen.getByTestId("video-preview-media")).toHaveClass(
-      "rounded-[22px]",
+      "rounded-card",
       "overflow-hidden",
     );
     expect(screen.getByText("Generating")).toBeInTheDocument();

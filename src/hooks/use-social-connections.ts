@@ -13,15 +13,31 @@ interface SocialConnection {
   platform_username: string | null
 }
 
+async function loadStalePlatforms(): Promise<string[]> {
+  if (typeof fetch !== "function") return []
+  try {
+    const response = await fetch("/api/social/connections/health")
+    if (!response.ok) return []
+    const body: unknown = await response.json()
+    if (!body || typeof body !== "object" || !Array.isArray((body as { reconnect?: unknown }).reconnect)) return []
+    return (body as { reconnect: unknown[] }).reconnect.filter((platform): platform is string => typeof platform === "string")
+  } catch {
+    return []
+  }
+}
+
 export function useSocialConnections() {
   const [connections, setConnections] = useState<Record<string, SocialConnection>>({})
+  const [stalePlatforms, setStalePlatforms] = useState<Record<string, true>>({})
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const requestRef = useRef(0)
+  const listedRef = useRef(false)
 
   const refresh = useCallback(async () => {
     const request = ++requestRef.current
-    setLoading(true)
+    // A later refresh keeps the accounts on screen. The provider health check must not hide them.
+    if (!listedRef.current) setLoading(true)
     setError(null)
     try {
       const supabase = createClient()
@@ -29,7 +45,11 @@ export function useSocialConnections() {
         data: { user },
       } = await supabase.auth.getUser()
       if (!user) {
-        if (request === requestRef.current) setConnections({})
+        if (request === requestRef.current) {
+          setConnections({})
+          setStalePlatforms({})
+          listedRef.current = false
+        }
         return
       }
 
@@ -55,11 +75,18 @@ export function useSocialConnections() {
           {} as Record<string, SocialConnection>,
         )
         setConnections(map)
+        listedRef.current = true
+        setLoading(false)
       }
-
+      const stale = await loadStalePlatforms()
+      if (request === requestRef.current) {
+        setStalePlatforms(Object.fromEntries(stale.map(platform => [platform, true as const])))
+      }
     } catch {
       if (request === requestRef.current) {
         setConnections({})
+        setStalePlatforms({})
+        listedRef.current = false
         setError('Could not load connected accounts. Try again.')
       }
     } finally {
@@ -73,6 +100,7 @@ export function useSocialConnections() {
   }, [refresh])
 
   const isConnected = (platform: string) => connections[platform]?.connected ?? false
+  const needsReconnect = (platform: string) => Boolean(stalePlatforms[platform])
 
-  return { connections, isConnected, loading, error, refresh }
+  return { connections, isConnected, needsReconnect, loading, error, refresh }
 }

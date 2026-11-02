@@ -283,7 +283,7 @@ export async function settleCreatorVideoSocialPost(service: SupabaseClient, inpu
   const url = input.platform ? creatorSocialPostUrl(input.platform, input.url) : null
   const update = {
     status: input.status, url: input.status === 'completed' ? url : null,
-    error_message: input.status === 'failed' ? sanitizeErrorForUser(input.errorMessage ?? 'The destination could not publish this video.') : null,
+    error_message: input.status === 'failed' ? sanitizeErrorForUser(input.errorMessage ?? 'The destination could not publish this video.', input.platform) : null,
     ...(input.providerPostId ? { provider_post_id: input.providerPostId } : {}), updated_at: now,
   }
   let query = service.from('creator_video_social_posts').update(update)

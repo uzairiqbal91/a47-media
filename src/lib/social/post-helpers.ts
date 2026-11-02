@@ -11,18 +11,178 @@ export function getErrorMessage(err: unknown): string {
   return String(err)
 }
 
+const GENERIC_POST_ERROR = "An unexpected error occurred. Please try again."
+const POSTING_PLATFORM_LABELS: Record<string, string> = {
+  youtube: "YouTube",
+  instagram: "Instagram",
+  facebook: "Facebook",
+  tiktok: "TikTok",
+  x: "X",
+  linkedin: "LinkedIn",
+}
+
+function postingPlatformLabel(platform?: string | null): string | null {
+  if (!platform) return null
+  return POSTING_PLATFORM_LABELS[platform.toLowerCase()] ?? null
+}
+
+function withoutProviderPrefix(rawError: string): string {
+  return rawError.replace(/^Post for Me API error:\s*/i, "").trim()
+}
+
+function mentionsYouTube(rawError: string, platform?: string | null): boolean {
+  return platform?.toLowerCase() === "youtube" || /\byoutube\b/i.test(rawError)
+}
+
+/** YouTube's shared daily upload cap, including a 429 that names the platform. */
+function isYouTubeUploadLimit(rawError: string, platform?: string | null): boolean {
+  if (!mentionsYouTube(rawError, platform)) return false
+  const text = rawError.toLowerCase()
+  return /\b429\b/.test(rawError) || text.includes("too many requests") || text.includes("video uploads per day")
+}
+
+const PACIFIC_QUOTA_ZONE = "America/Los_Angeles"
+const QUOTA_LEAD = "YouTube's daily upload limit was reached."
+
+/** Stored sentence. The sheet rewrites the reset into the viewer's local time. */
+export const YOUTUBE_DAILY_LIMIT_MESSAGE = `${QUOTA_LEAD} It resets at midnight Pacific Time.`
+
+export const POST_VALIDATION_MESSAGE = "Check the caption and video, then try again."
+
+/**
+ * The provider said this login is gone: not found, revoked, or disconnected.
+ * A bare "Invalid Request" is not enough. Post for Me uses that for caption and media checks too.
+ */
+export function providerSaysAccountMissing(rawError: string, status?: number): boolean {
+  if (status === 404) return true
+  const text = withoutProviderPrefix(rawError).toLowerCase()
+  if (text.includes("account not found") || text.includes("social account not found")) return true
+  if (/\bnot found\b/.test(text) && (text.includes("account") || text.includes("social"))) return true
+  if (text.trim() === "not found") return true
+  if (/\brevoked\b/.test(text) && /\b(account|token|access)\b/.test(text)) return true
+  if (/\baccount\b/.test(text) && /\b(removed|deleted)\b/.test(text)) return true
+  return text.includes("disconnected") && text.includes("account")
+}
+
+/** Caption, media, or other Invalid Request that does not say the account is gone. */
+function isPostValidationError(rawError: string): boolean {
+  if (providerSaysAccountMissing(rawError)) return false
+  const text = withoutProviderPrefix(rawError).toLowerCase()
+  if (text.includes("invalid request")) return true
+  const namesField = /\b(caption|media|thumbnail|title)\b/.test(text)
+  const namesProblem = /\b(invalid|required|missing|too long|exceeds|exceed|unsupported|empty|validation)\b/.test(text)
+  return namesField && namesProblem
+}
+
+function containsProjectNumber(rawError: string): boolean {
+  return /project_number\s*:?\s*\d+/i.test(rawError)
+}
+
+/**
+ * Plain sentence for a creator posting failure we can name.
+ * Runs before the length cutoff so a long provider body can still be classified.
+ * Returns null when the text should stay on the generic sanitizer path.
+ */
+export function creatorPostingErrorForUser(rawError: string, platform?: string | null): string | null {
+  if (isYouTubeUploadLimit(rawError, platform)) return YOUTUBE_DAILY_LIMIT_MESSAGE
+  const label = postingPlatformLabel(platform)
+  if (label && providerSaysAccountMissing(rawError)) {
+    return `This ${label} account is no longer connected. Reconnect it, then try again.`
+  }
+  if (isPostValidationError(rawError)) return POST_VALIDATION_MESSAGE
+  return null
+}
+
+function pacificParts(instant: Date): { year: number; month: number; day: number; hour: number; minute: number; second: number } {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: PACIFIC_QUOTA_ZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(instant)
+  const read = (type: Intl.DateTimeFormatPartTypes) => {
+    const value = Number.parseInt(parts.find((part) => part.type === type)?.value ?? "0", 10)
+    return Number.isFinite(value) ? value : 0
+  }
+  return {
+    year: read("year"),
+    month: read("month"),
+    day: read("day"),
+    hour: read("hour") % 24,
+    minute: read("minute"),
+    second: read("second"),
+  }
+}
+
+function pacificOffsetMs(instant: Date): number {
+  const parts = pacificParts(instant)
+  const asUtc = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second)
+  return asUtc - Math.floor(instant.getTime() / 1000) * 1000
+}
+
+/** Midnight on a Pacific calendar date. The second offset pass follows a daylight-saving change. */
+function pacificMidnight(year: number, month: number, day: number): Date {
+  const asUtc = Date.UTC(year, month - 1, day, 0, 0, 0)
+  const firstOffset = pacificOffsetMs(new Date(asUtc))
+  const firstGuess = asUtc - firstOffset
+  const secondOffset = pacificOffsetMs(new Date(firstGuess))
+  return new Date(secondOffset === firstOffset ? firstGuess : asUtc - secondOffset)
+}
+
+/** The next YouTube upload reset: midnight in America/Los_Angeles, including daylight saving. */
+export function nextYouTubeQuotaReset(now: Date): Date {
+  const today = pacificParts(now)
+  const tonight = pacificMidnight(today.year, today.month, today.day)
+  if (tonight.getTime() > now.getTime()) return tonight
+  const nextDay = pacificParts(new Date(tonight.getTime() + 36 * 60 * 60 * 1000))
+  return pacificMidnight(nextDay.year, nextDay.month, nextDay.day)
+}
+
+/**
+ * Quota copy for the person looking at the sheet. Other sentences stay as stored.
+ * Pass the viewer's IANA zone. Without one, the Pacific sentence stays so a server
+ * render never invents a local hour.
+ */
+export function postingErrorForViewer(message: string | null | undefined, now = new Date(), timeZone?: string | null): string | null {
+  if (!message) return null
+  if (!message.startsWith(QUOTA_LEAD)) return message
+  if (!timeZone) return YOUTUBE_DAILY_LIMIT_MESSAGE
+  let when: string
+  try {
+    when = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      weekday: "short",
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      timeZoneName: "short",
+    }).format(nextYouTubeQuotaReset(now))
+  } catch {
+    return YOUTUBE_DAILY_LIMIT_MESSAGE
+  }
+  return `${QUOTA_LEAD} Try again after ${when}.`
+}
+
 /**
  * Sanitize an error message for storage in the database / display to users.
  * Strips internal API paths, token fragments, and excessive detail.
  * Raw errors should be logged server-side only.
  */
-export function sanitizeErrorForUser(rawError: string): string {
-  // If it looks like a raw JSON blob or API path, return generic message
-  if (rawError.startsWith("{") || rawError.startsWith("https://") || rawError.length > 300) {
-    return "An unexpected error occurred. Please try again."
+export function sanitizeErrorForUser(rawError: string, platform?: string | null): string {
+  const classified = creatorPostingErrorForUser(rawError, platform)
+  if (classified) return classified
+  const visible = withoutProviderPrefix(rawError)
+  if (containsProjectNumber(rawError) || visible.startsWith("{") || visible.startsWith("https://") || visible.length > 300) {
+    return GENERIC_POST_ERROR
   }
   // Strip potential token fragments (anything that looks like a long hex/base64 string)
-  const sanitized = rawError.replace(/[A-Za-z0-9_-]{40,}/g, "[REDACTED]")
+  const sanitized = visible.replace(/[A-Za-z0-9_-]{40,}/g, "[REDACTED]")
+  if (!sanitized || containsProjectNumber(sanitized)) return GENERIC_POST_ERROR
   return sanitized.length > 200 ? sanitized.slice(0, 200) + "..." : sanitized
 }
 

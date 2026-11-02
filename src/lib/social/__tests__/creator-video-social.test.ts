@@ -9,6 +9,8 @@ import {
   settleCreatorVideoSocialPost, type CreatorVideoSource, type ClaimedCreatorVideoPost,
 } from '../creator-video-social'
 import { defaultCreatorVideoSocialDraft } from '../creator-video-contract'
+import { POST_VALIDATION_MESSAGE, YOUTUBE_DAILY_LIMIT_MESSAGE, sanitizeErrorForUser } from '../post-helpers'
+import { accountNeedsReconnect, collectStalePlatforms } from '../postforme-client'
 
 const owner = '03404dfe-8092-4620-9c09-e025a3d00892'
 const id = 'c390cf29-fb2d-4f20-b7a3-e7db79dd1de4'
@@ -131,10 +133,86 @@ describe('claim and provider submission', () => {
     await submitCreatorVideoSocialPosts(client, [claimed()])
     expect(create).not.toHaveBeenCalled(); expect(queries[0].update).toMatchObject({ status: 'failed' })
   })
+  it('stores the YouTube limit sentence and never the project number', async () => {
+    const quota = `Post for Me API error: Failed to start YouTube resumable upload session: 429 Too Many Requests. Quota exceeded for quota metric 'Video Uploads' and limit 'Video Uploads per day'. consumer project_number:823315471809. ${'shared bucket '.repeat(20)}`
+    expect(quota.length).toBeGreaterThan(300)
+    create.mockRejectedValue(Object.assign(new Error(quota), { pfmError: { status: 429, message: quota, isAuthError: false } }))
+    const { client, queries } = mockService({ creator_video_social_posts: [{ id: 'row' }] })
+    await submitCreatorVideoSocialPosts(client, [{ ...claimed(), platform: 'youtube' }])
+    expect(queries[0].update).toMatchObject({ status: 'failed', error_message: YOUTUBE_DAILY_LIMIT_MESSAGE })
+    expect(JSON.stringify(queries[0].update)).not.toContain('823315471809')
+    expect(JSON.stringify(queries[0].update)).not.toContain('Post for Me API error')
+    expect(queries.some(query => query.table === 'social_connections')).toBe(false)
+  })
+  it('stores a reconnect sentence when the account is gone and does not disconnect a live row', async () => {
+    create.mockRejectedValue(Object.assign(new Error('Post for Me API error: Social account not found'), { pfmError: { status: 404, message: 'Social account not found', isAuthError: false } }))
+    const { client, queries } = mockService({ creator_video_social_posts: [{ id: 'row' }] })
+    await submitCreatorVideoSocialPosts(client, [{ ...claimed(), platform: 'youtube' }])
+    expect(queries[0].update).toMatchObject({ error_message: 'This YouTube account is no longer connected. Reconnect it, then try again.' })
+    expect(queries.some(query => query.table === 'social_connections')).toBe(false)
+  })
+  it('stores a validation sentence for an invalid request about the caption', async () => {
+    create.mockRejectedValue(Object.assign(new Error('Post for Me API error: Invalid Request: caption is too long'), { pfmError: { status: 400, message: 'Invalid Request: caption is too long', isAuthError: false } }))
+    const { client, queries } = mockService({ creator_video_social_posts: [{ id: 'row' }] })
+    await submitCreatorVideoSocialPosts(client, [{ ...claimed(), platform: 'youtube' }])
+    expect(queries[0].update).toMatchObject({ error_message: POST_VALIDATION_MESSAGE })
+    expect(queries.some(query => query.table === 'social_connections')).toBe(false)
+  })
+  it('keeps a long unknown posting failure generic', async () => {
+    const blob = `provider trace ${'detail '.repeat(80)}`
+    expect(blob.length).toBeGreaterThan(300)
+    create.mockRejectedValue(Object.assign(new Error(blob), { pfmError: { status: 400, message: blob, isAuthError: false } }))
+    const { client, queries } = mockService({ creator_video_social_posts: [{ id: 'row' }] })
+    await submitCreatorVideoSocialPosts(client, [claimed()])
+    expect(queries[0].update).toMatchObject({ error_message: 'An unexpected error occurred. Please try again.' })
+    expect(JSON.stringify(queries[0].update)).not.toContain('provider trace')
+  })
   it('settles only the current uploading attempt and rejects external permalink hosts', async () => {
     const { client, queries } = mockService({ creator_video_social_posts: [{ id: 'row' }] })
     await settleCreatorVideoSocialPost(client, { attemptId: 'old-attempt', platform: 'instagram', status: 'completed', url: 'https://instagram.com.evil.test/video' })
     expect(queries[0].update).toMatchObject({ status: 'completed', url: null })
     expect(queries[0].filters).toEqual([['attempt_id', 'old-attempt'], ['status', 'uploading']])
+  })
+})
+describe('creator posting error copy', () => {
+  const quota = `Failed to start YouTube resumable upload session: 429 Too Many Requests. Quota exceeded for quota metric 'Video Uploads' and limit 'Video Uploads per day'. consumer project_number:823315471809. ${'shared bucket '.repeat(20)}`
+  it('maps a long YouTube quota failure to the daily limit sentence', () => {
+    expect(quota.length).toBeGreaterThan(300)
+    const sentence = sanitizeErrorForUser(`Post for Me API error: ${quota}`, 'youtube')
+    expect(sentence).toBe(YOUTUBE_DAILY_LIMIT_MESSAGE)
+    expect(sentence).not.toContain('3 pm')
+    expect(sentence).not.toContain('823315471809')
+    expect(sentence).not.toContain('Post for Me API error')
+  })
+  it('maps a removed account to a reconnect sentence for that platform', () => {
+    expect(sanitizeErrorForUser('Post for Me API error: Invalid Request', 'youtube')).toBe(POST_VALIDATION_MESSAGE)
+    expect(sanitizeErrorForUser('Social account not found', 'instagram')).toBe('This Instagram account is no longer connected. Reconnect it, then try again.')
+    for (const [platform, label] of [['facebook', 'Facebook'], ['tiktok', 'TikTok'], ['x', 'X'], ['linkedin', 'LinkedIn']] as const) {
+      expect(sanitizeErrorForUser('disconnected account', platform)).toBe(`This ${label} account is no longer connected. Reconnect it, then try again.`)
+    }
+    expect(sanitizeErrorForUser('429 Too Many Requests', 'instagram')).toBe('429 Too Many Requests')
+  })
+  it('keeps a long unknown blob generic', () => {
+    const blob = `provider trace ${'detail '.repeat(80)}`
+    expect(blob.length).toBeGreaterThan(300)
+    expect(sanitizeErrorForUser(blob, 'youtube')).toBe('An unexpected error occurred. Please try again.')
+    expect(sanitizeErrorForUser(`{${'raw '.repeat(20)}`, 'youtube')).toBe('An unexpected error occurred. Please try again.')
+  })
+})
+describe('provider account presence', () => {
+  const row = { platform: 'youtube', connected: true, postforme_account_id: 'spc_missing' }
+  it('asks for reconnect when the account id is absent or the status is not connected', async () => {
+    expect(accountNeedsReconnect('spc_missing', [{ id: 'spc_other', status: 'connected' }])).toBe(true)
+    expect(accountNeedsReconnect('spc_live', [{ id: 'spc_live', status: 'disconnected' }])).toBe(true)
+    expect(accountNeedsReconnect('spc_live', { id: 'spc_live', status: 'revoked' })).toBe(true)
+    expect(accountNeedsReconnect('spc_live', [{ id: 'spc_live', status: 'connected' }])).toBe(false)
+    expect(accountNeedsReconnect('spc_live', null)).toBe(false)
+    expect(accountNeedsReconnect(null, [{ id: 'spc_other', status: 'connected' }])).toBe(true)
+    const full = Array.from({ length: 100 }, (_, index) => ({ id: `spc_${index}`, status: 'connected' }))
+    expect(await collectStalePlatforms([row], full)).toEqual([])
+    expect(await collectStalePlatforms([row], full, async () => null)).toEqual(['youtube'])
+    expect(await collectStalePlatforms([row], full, async () => ({ id: 'spc_missing', status: 'connected' }))).toEqual([])
+    expect(await collectStalePlatforms([row], [{ id: 'spc_other', status: 'connected' }])).toEqual(['youtube'])
+    expect(await collectStalePlatforms([{ ...row, connected: false }], [])).toEqual([])
   })
 })

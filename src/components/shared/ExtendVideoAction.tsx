@@ -17,6 +17,7 @@ import {
 } from "@/lib/power-studio/video-extend";
 import { formatUsageDollars } from "@/lib/usage/prices";
 import { cn } from "@/lib/utils";
+import { PlainButton } from "@/components/ui/plain-button";
 
 type ExtendableVideo = {
   id: string;
@@ -130,37 +131,37 @@ export function ExtendVideoAction({ item, onStarted, tone = "live" }: Props) {
         <div className="mt-2 space-y-3 rounded-2xl border border-border/60 p-3">
           <div role="radiogroup" aria-label="Direction" className="grid grid-cols-2 gap-2">
             {EXTEND_DIRECTIONS.map(option => (
-              <button
+              <PlainButton
                 key={option.value}
                 type="button"
                 role="radio"
                 aria-checked={direction === option.value}
                 onClick={() => setDirection(option.value)}
                 className={cn(
-                  "min-h-11 rounded-[14px] border px-3 py-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  "min-h-11 rounded-control border px-3 py-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   direction === option.value ? "border-primary" : "border-border",
                 )}
               >
                 <span className={cn("block text-sm font-medium", direction === option.value && "text-primary")}>{option.label}</span>
                 <span className={cn("block text-xs", muted)}>{option.hint}</span>
-              </button>
+              </PlainButton>
             ))}
           </div>
           <div role="radiogroup" aria-label="New seconds" className="grid grid-cols-2 gap-2">
             {EXTEND_LENGTHS.map(length => (
-              <button
+              <PlainButton
                 key={length}
                 type="button"
                 role="radio"
                 aria-checked={seconds === length}
                 onClick={() => setSeconds(length)}
                 className={cn(
-                  "min-h-11 rounded-[14px] border text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  "min-h-11 rounded-control border text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   seconds === length ? "border-primary text-primary" : "border-border",
                 )}
               >
                 +{length}s
-              </button>
+              </PlainButton>
             ))}
           </div>
           <label className="block">
@@ -172,7 +173,7 @@ export function ExtendVideoAction({ item, onStarted, tone = "live" }: Props) {
               placeholder={chosen.defaultPrompt}
               onChange={event => setPrompt(event.target.value)}
               className={cn(
-                "mt-1 w-full rounded-[14px] border px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                "mt-1 w-full rounded-control border px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 tone === "stage"
                   ? "border-stage-foreground/15 bg-stage-foreground/[0.06] text-stage-foreground placeholder:text-stage-muted"
                   : "border-input bg-background text-foreground",
@@ -188,7 +189,7 @@ export function ExtendVideoAction({ item, onStarted, tone = "live" }: Props) {
             }}
             variant="default"
           />
-          <p className={cn("text-center text-[10px]", muted)}>
+          <p className={cn("text-center type-micro", muted)}>
             You get the new seconds as their own video. The original stays.
           </p>
           {cents != null && <UsageCostHint cents={cents} className={cn("text-center", muted)} />}
