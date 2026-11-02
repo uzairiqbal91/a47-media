@@ -268,10 +268,58 @@ export const morningPickSchema = z.object({
 })
 export type MorningPick = z.infer<typeof morningPickSchema>
 
+export const REJECTION_GATES = ['G0', 'G1', 'G2', 'G3', 'G4', 'G5', 'G6', 'score'] as const
+export type RejectionGate = (typeof REJECTION_GATES)[number]
+
+/**
+ * ENG-1827 — read a REJECTED story's gate label the model wrote off the list.
+ *
+ * Measured on prod: 10 of 70 mornings in 14 days paid a second full model call because one or more
+ * rejected stories carried a gate that was not on the list, and the whole answer was thrown away
+ * for it. A rejected story is informational (nothing is made from it), so its label is repaired:
+ * any mention of `score` wins ("passed G0-G6, low score" → score), then a list code anywhere in the
+ * text ("G4/G5" → G4, the FIRST failed gate, as the prompt asks; "Gate 4" → G4), then a bare digit;
+ * anything else becomes `null`. The card
+ * then shows no chip and only the model's own sentence. Picks and backups are untouched.
+ */
+export function repairRejectionGate(value: unknown): RejectionGate | null {
+  if (typeof value === 'number') return Number.isInteger(value) && value >= 0 && value <= 6 ? (`G${value}` as RejectionGate) : null
+  if (typeof value !== 'string') return null
+  const text = value.trim()
+  if ((REJECTION_GATES as readonly string[]).includes(text)) return text as RejectionGate
+  // "passed G0-G6, low score" is a SCORE rejection: a range of passed gates is not the failed one.
+  if (/\bscore\b/i.test(text)) return 'score'
+  const code = /\b(?:G|gate)\s*-?\s*([0-6])(?!\d)/i.exec(text) ?? /^([0-6])$/.exec(text)
+  return code ? (`G${code[1]}` as RejectionGate) : null
+}
+
+/**
+ * ENG-1827 — repair every rejected entry's gate in a parsed answer, BEFORE the schema sees it.
+ * Returns the answer to validate and one line per repair (the raw value is what we never saw).
+ */
+export function repairRejectedGates(parsed: Record<string, unknown>): { answer: Record<string, unknown>; repairs: string[] } {
+  if (!Array.isArray(parsed.rejected)) return { answer: parsed, repairs: [] }
+  const repairs: string[] = []
+  const rejected = parsed.rejected.map((entry, index) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return entry
+    const raw = (entry as Record<string, unknown>).gate
+    if (typeof raw === 'string' && (REJECTION_GATES as readonly string[]).includes(raw)) return entry
+    const gate = repairRejectionGate(raw)
+    // Stray spaces around a valid code are not worth a line on the row.
+    if (typeof raw === 'string' && gate === raw.trim()) return { ...entry, gate }
+    repairs.push(`rejected.${index}.gate ${JSON.stringify(raw ?? null)?.slice(0, 40)} → ${gate ?? 'none'}`)
+    return { ...entry, gate }
+  })
+  return { answer: { ...parsed, rejected }, repairs }
+}
+
 export const morningRejectionSchema = z.object({
   candidate_id: z.string().min(1).max(40),
-  /** The FIRST gate that failed, or `score` when it passed every gate and missed the bar. */
-  gate: z.enum(['G0', 'G1', 'G2', 'G3', 'G4', 'G5', 'G6', 'score']),
+  /**
+   * The FIRST gate that failed, or `score` when it passed every gate and missed the bar. `null` only
+   * after {@link repairRejectedGates} could not read the model's label (ENG-1827).
+   */
+  gate: z.enum(REJECTION_GATES).nullable(),
   reason: z.string().min(1).max(1000),
 })
 

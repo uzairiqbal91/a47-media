@@ -16,6 +16,8 @@ import {
   TRIMMED_SUMMARY_CHARS,
   buildMorningUserPrompt,
   morningResponseSchema,
+  repairRejectionGate,
+  repairRejectedGates,
   morningSystemPrompt,
   renderMorningUserPrompt,
   renderUnderBudget,
@@ -642,6 +644,39 @@ describe('morningResponseSchema', () => {
     expect(build('G4')).toBe(true)
     expect(build('score')).toBe(true)
     expect(build('G7')).toBe(false)
+  })
+
+  it('ENG-1827: repairs a rejected story\'s off-list gate instead of throwing the answer away', () => {
+    expect(repairRejectionGate('G4')).toBe('G4')
+    expect(repairRejectionGate('G4/G5')).toBe('G4') // the FIRST gate, as the prompt asks
+    expect(repairRejectionGate(' g2 ')).toBe('G2')
+    expect(repairRejectionGate('Gate G3 (freshness)')).toBe('G3')
+    expect(repairRejectionGate('Score')).toBe('score')
+    expect(repairRejectionGate('5')).toBe('G5')
+    expect(repairRejectionGate(6)).toBe('G6')
+    expect(repairRejectionGate('passed G0-G6, low score')).toBe('score') // review: a passed range is not the failed gate
+    expect(repairRejectionGate('G1–G6 passed; score')).toBe('score')
+    expect(repairRejectionGate('Gate 4')).toBe('G4')
+    expect(repairRejectionGate('G10')).toBeNull()
+    expect(repairRejectionGate('G7')).toBeNull()
+    expect(repairRejectionGate('brand')).toBeNull()
+    expect(repairRejectionGate(undefined)).toBeNull()
+
+    const { answer, repairs } = repairRejectedGates({
+      thin_day: true,
+      picks: [],
+      backups: [],
+      rejected: [
+        { candidate_id: 'c1', gate: 'G2', reason: 'x' },
+        { candidate_id: 'c2', gate: 'G4/G5', reason: 'y' },
+        { candidate_id: 'c3', gate: 'brand', reason: 'z' },
+      ],
+      parked: [],
+    })
+    expect(repairs).toEqual(['rejected.1.gate "G4/G5" → G4', 'rejected.2.gate "brand" → none'])
+    const parsed = morningResponseSchema.safeParse(answer)
+    expect(parsed.success).toBe(true)
+    expect(parsed.data?.rejected.map((r) => r.gate)).toEqual(['G2', 'G4', null])
   })
 })
 
