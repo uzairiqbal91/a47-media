@@ -2,6 +2,7 @@
 
 import { AlertCircle, CircleOff, Loader2, WalletCards } from 'lucide-react'
 import { formatUsageDollars } from '@/lib/usage/prices'
+import { PlainButton } from '@/components/ui/plain-button'
 
 export type GenerationStatus = 'loading' | 'processing' | 'failed' | 'cancelled' | 'ready' | 'low-credit'
 
@@ -45,7 +46,7 @@ interface Props extends GenerationStateInput {
 export function GenerationStatePanel({ errorMessage, required, onRetry, retryLabel = 'Retry', onCancel, onAdjust, tone = 'light', ...input }: Props) {
   const stage = tone === 'stage'
   const c = stage
-    ? { box: 'bg-stage-card', title: 'text-stage-foreground', muted: 'text-stage-muted', failed: 'text-[#F97066]', button: 'rounded-control bg-stage-foreground/[0.08] text-stage-foreground focus-visible:ring-stage-accent' }
+    ? { box: 'bg-stage-card', title: 'text-stage-foreground', muted: 'text-stage-muted', failed: 'text-stage-destructive', button: 'rounded-control bg-stage-foreground/[0.08] text-stage-foreground focus-visible:ring-stage-accent' }
     : { box: 'border border-border bg-card', title: 'text-foreground', muted: 'text-muted-foreground', failed: 'text-destructive', button: 'rounded-sm border border-border text-foreground focus-visible:ring-ring' }
   const state = stateFor(input)
   const isLoading = state.title === 'Loading' || state.action === 'cancel'
@@ -55,8 +56,8 @@ export function GenerationStatePanel({ errorMessage, required, onRetry, retryLab
     <Icon className={`h-7 w-7 ${isLoading ? `animate-spin ${c.muted}` : input.status === 'failed' ? c.failed : c.muted}`} aria-hidden="true" />
     <div><p className={`text-sm font-medium ${c.title}`}>{state.title}</p><p className={`mt-1 max-w-md text-sm ${c.muted}`}>{message}</p>
       {input.status === 'low-credit' && required != null && <p className={`mt-1 text-xs ${c.muted}`}>Needs {formatUsageDollars(required)}</p>}</div>
-    {state.action === 'retry' && onRetry && <button type="button" onClick={onRetry} className={`min-h-11 px-4 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 ${c.button}`}>{retryLabel}</button>}
-    {state.action === 'cancel' && onCancel && <button type="button" onClick={onCancel} className={`min-h-11 px-4 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 ${c.button}`}>Cancel</button>}
-    {state.action === 'credits' && <div className="flex flex-wrap justify-center gap-2"><a href="/dashboard/settings?tab=credits" className={`min-h-11 px-4 py-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 ${c.button}`}>Add usage</a>{onAdjust && <button type="button" onClick={onAdjust} className={`min-h-11 px-4 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 ${c.button}`}>Adjust generation</button>}</div>}
+    {state.action === 'retry' && onRetry && <PlainButton type="button" onClick={onRetry} className={`min-h-11 px-4 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 ${c.button}`}>{retryLabel}</PlainButton>}
+    {state.action === 'cancel' && onCancel && <PlainButton type="button" onClick={onCancel} className={`min-h-11 px-4 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 ${c.button}`}>Cancel</PlainButton>}
+    {state.action === 'credits' && <div className="flex flex-wrap justify-center gap-2"><a href="/dashboard/settings?tab=credits" className={`min-h-11 px-4 py-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 ${c.button}`}>Add usage</a>{onAdjust && <PlainButton type="button" onClick={onAdjust} className={`min-h-11 px-4 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 ${c.button}`}>Adjust generation</PlainButton>}</div>}
   </div>
 }

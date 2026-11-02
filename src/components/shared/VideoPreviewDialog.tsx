@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import * as DialogPrimitive from "@radix-ui/react-dialog";
 import {
   AudioLines,
   Copy,
@@ -27,7 +26,7 @@ import {
   PreviewDeleteControl,
 } from "@/components/shared/PreviewControls";
 import { RecipeDialogFrame, type RecipeDialogFrameProps } from "@/components/creation/recipe-dialog";
-import { DialogDescription } from "@/components/ui/dialog";
+import { DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { ProviderMark } from "@/components/shared/ProviderMark";
 import { PreviewDialog } from "@/components/creation/preview-dialog";
 import { RecipePrompt, RecipeSettings } from "@/components/creation/recipe-panel";
@@ -49,6 +48,7 @@ import { canOpenShowcaseReview, canReviewShowcase } from "@/lib/dashboard/showca
 import { promoteToShowcaseAction } from "@/app/dashboard/showcase-review/actions";
 import { CreatorVideoPostDialog } from "@/components/shared/CreatorVideoPostDialog";
 import { isCreatorSocialPostingEnabled } from "@/lib/social/creator-video-contract";
+import { PlainButton } from "@/components/ui/plain-button";
 
 export type VideoPreviewItem = Omit<MediaLibraryItem, "type"> & {
   type: "video";
@@ -272,7 +272,7 @@ function ReferencePreview({ reference, tone = "light" }: { reference: VideoRefer
     <span
       role="img"
       aria-label={reference.label}
-      className={stage ? "flex h-14 w-14 items-center justify-center rounded-control bg-stage-foreground/[0.06] text-stage-muted" : "flex h-14 w-14 items-center justify-center rounded-[12px] border border-border bg-muted text-muted-foreground"}
+      className={stage ? "flex h-14 w-14 items-center justify-center rounded-control bg-stage-foreground/[0.06] text-stage-muted" : "flex h-14 w-14 items-center justify-center rounded-control border border-border bg-muted text-muted-foreground"}
     >
       {reference.kind === "audio" ? (
         <AudioLines className="h-5 w-5" aria-hidden="true" />
@@ -286,7 +286,7 @@ function ReferencePreview({ reference, tone = "light" }: { reference: VideoRefer
     return (
       <div className="flex w-16 flex-col items-center gap-1 text-center">
         {fallback}
-        <span className={stage ? "type-caption line-clamp-2 leading-tight text-stage-muted" : "line-clamp-2 text-[10px] leading-tight text-muted-foreground"}>
+        <span className={stage ? "type-caption line-clamp-2 leading-tight text-stage-muted" : "line-clamp-2 type-micro leading-tight text-muted-foreground"}>
           {reference.label}
         </span>
       </div>
@@ -308,7 +308,7 @@ function ReferencePreview({ reference, tone = "light" }: { reference: VideoRefer
           loading="lazy"
           decoding="async"
           onError={() => setUnavailable(true)}
-          className={stage ? "h-14 w-14 rounded-control object-cover" : "h-14 w-14 rounded-[12px] border border-border object-cover"}
+          className={stage ? "h-14 w-14 rounded-control object-cover" : "h-14 w-14 rounded-control border border-border object-cover"}
         />
       ) : reference.kind === "video" && !unavailable ? (
         <video
@@ -323,12 +323,12 @@ function ReferencePreview({ reference, tone = "light" }: { reference: VideoRefer
             } catch {}
           }}
           onError={() => setUnavailable(true)}
-          className={stage ? "h-14 w-14 rounded-control object-cover" : "h-14 w-14 rounded-[12px] border border-border object-cover"}
+          className={stage ? "h-14 w-14 rounded-control object-cover" : "h-14 w-14 rounded-control border border-border object-cover"}
         />
       ) : (
         fallback
       )}
-      <span className={stage ? "type-caption line-clamp-2 leading-tight text-stage-muted" : "line-clamp-2 text-[10px] leading-tight text-muted-foreground"}>
+      <span className={stage ? "type-caption line-clamp-2 leading-tight text-stage-muted" : "line-clamp-2 type-micro leading-tight text-muted-foreground"}>
         {reference.label}
       </span>
     </a>
@@ -685,9 +685,9 @@ export function VideoPreviewDialog({
 
   const titleContent = editing ? (
     <div>
-      <DialogPrimitive.Title className="sr-only !font-sans">
+      <DialogTitle className="sr-only !font-sans">
         {title}
-      </DialogPrimitive.Title>
+      </DialogTitle>
       <label className="sr-only" htmlFor="video-preview-title">
         Creation title
       </label>
@@ -708,7 +708,7 @@ export function VideoPreviewDialog({
             cancelEditing();
           }
         }}
-        className="min-h-11 w-full rounded-[14px] border border-input bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="min-h-11 w-full rounded-control border border-input bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       />
       {titleError && (
         <p className="mt-2 text-sm text-destructive">{titleError}</p>
@@ -716,10 +716,10 @@ export function VideoPreviewDialog({
     </div>
   ) : (
     <div className="flex min-w-0 items-center gap-1">
-      <DialogPrimitive.Title className="min-w-0 truncate !font-sans text-2xl font-semibold tracking-[-0.02em]">
+      <DialogTitle className="min-w-0 truncate !font-sans text-2xl font-semibold tracking-[-0.02em]">
         {title}
-      </DialogPrimitive.Title>
-      <button
+      </DialogTitle>
+      <PlainButton
         type="button"
         aria-label="Rename creation"
         onClick={() => {
@@ -729,14 +729,14 @@ export function VideoPreviewDialog({
         className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <Pencil className="h-4 w-4" aria-hidden="true" />
-      </button>
+      </PlainButton>
     </div>
   );
 
   const media = (
     <div
       data-testid="video-preview-media"
-      className="relative flex aspect-video max-h-full w-full max-w-5xl items-center justify-center overflow-hidden rounded-[22px] bg-black"
+      className="relative flex aspect-video max-h-full w-full max-w-5xl items-center justify-center overflow-hidden rounded-card bg-black"
     >
       {completed && item.mediaUrl ? (
         <video
@@ -836,7 +836,7 @@ export function VideoPreviewDialog({
             variant="default"
           />
           {started1080Notice("live")}
-          <p className="mt-1 text-center text-[10px] text-muted-foreground">
+          <p className="mt-1 text-center type-micro text-muted-foreground">
             Same take, higher quality. The preview stays.
           </p>
           <UsageCostHint cents={promoteCredits} className="mt-1 text-center" />
@@ -913,7 +913,7 @@ export function VideoPreviewDialog({
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-1">
-          <button
+          <PlainButton
             type="button"
             aria-label={`Favourite ${title}`}
             aria-pressed={favorite}
@@ -927,7 +927,7 @@ export function VideoPreviewDialog({
               className={cn("h-5 w-5", favorite && "fill-current")}
               aria-hidden="true"
             />
-          </button>
+          </PlainButton>
         </div>
       </div>
 
@@ -977,7 +977,7 @@ export function VideoPreviewDialog({
                   {modelProvider && (
                     <ProviderMark
                       provider={modelProvider}
-                      className="rounded-[10px]"
+                      className="rounded-control"
                     />
                   )}
                   <span>{modelLabel}</span>
@@ -1035,7 +1035,7 @@ export function VideoPreviewDialog({
       {actionError && (
         <p
           role="alert"
-          className="mt-5 rounded-[14px] border border-destructive/20 bg-destructive/5 p-3 text-sm text-destructive"
+          className="mt-5 rounded-control border border-destructive/20 bg-destructive/5 p-3 text-sm text-destructive"
         >
           {actionError}
         </p>
@@ -1168,7 +1168,7 @@ export function VideoPreviewDialog({
           }}
           className="type-body-md h-10 w-full rounded-control bg-stage-foreground/[0.06] px-3 text-stage-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stage-accent"
         />
-        {titleError && <p className="type-body-sm mt-2 text-[#F97066]">{titleError}</p>}
+        {titleError && <p className="type-body-sm mt-2 text-stage-destructive">{titleError}</p>}
       </div>
     ) : undefined;
 

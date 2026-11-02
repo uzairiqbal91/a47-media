@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef } from 'react'
 import { Spinner } from '@/components/ui/spinner'
+import { PlainButton } from '@/components/ui/plain-button'
 
 interface FloatingProcessingIndicatorProps {
   /** Number of items currently processing */
@@ -66,13 +67,13 @@ export function FloatingProcessingIndicator({
   }
 
   return (
-    <button
+    <PlainButton
       type="button"
       onClick={scrollToTop}
       className="absolute top-16 right-4 z-[25] flex items-center gap-2 rounded-full bg-card border border-border shadow-lg px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted transition-colors"
     >
       <Spinner className="h-3 w-3" />
       {processingCount} generating...
-    </button>
+    </PlainButton>
   )
 }
