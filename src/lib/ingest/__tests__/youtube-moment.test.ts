@@ -373,3 +373,33 @@ describe('ENG-1836 — a slow section is waited for, inside the deadline', () =>
     expect(waited).toBeGreaterThan(120_000)
   })
 })
+
+describe('ENG-1834 — a window the operator named is the cut', () => {
+  it('reads "45:21 to 45:41", "45:21–45:41", "1:02:03-1:02:30"; refuses a window too short or too long', async () => {
+    const { explicitWindow, momentInWindow, cutMarker, cutWindowIn } = await import('../youtube-moment')
+    expect(explicitWindow('the part from 45:21 to 45:41')).toEqual({ startSeconds: 2721, endSeconds: 2741 })
+    expect(explicitWindow('1:02:03-1:02:30')).toEqual({ startSeconds: 3723, endSeconds: 3750 })
+    expect(explicitWindow('from 10:00 to 11:30')).toBeNull() // 90 s: over the 60 s cap
+    expect(explicitWindow('the best moment')).toBeNull()
+    expect(cutMarker({ startSeconds: 2721, endSeconds: 2741 })).toBe('[cut 45:21–45:41]')
+    expect(cutMarker({ startSeconds: 3723, endSeconds: 3750 })).toBe('[cut 1:02:03–1:02:30]')
+    expect(cutWindowIn('Gary Ting on the ATM [cut 45:21–45:41]')).toEqual({ startSeconds: 2721, endSeconds: 2741 })
+    // A story's own clock range is never a cut (review of #2230).
+    expect(cutWindowIn('Bursa halted trading from 9:30 to 9:45')).toBeNull()
+    const lines = [{ start: 2715, end: 2722, text: 'so founders' }, { start: 2722, end: 2730, text: 'cannot treat the company like his atm machine' }, { start: 2760, end: 2765, text: 'later' }]
+    expect(momentInWindow(lines, { startSeconds: 2721, endSeconds: 2741 })).toEqual({ startSeconds: 2721, endSeconds: 2741, quote: 'so founders cannot treat the company like his atm machine' })
+    expect(momentInWindow(lines, { startSeconds: 2790, endSeconds: 2810 })).toBeNull() // past the end
+  })
+
+  it('downloadYouTubeMoment: a cut marker skips the model pick; a clock range in a story does not', async () => {
+    const runActor = vi.fn(async () => ({ status: 'SUCCEEDED', datasetId: 't', costUsd: 0.005, runId: 'r', indeterminate: false }))
+    const readDataset = vi.fn(async () => [{ transcript: [
+      { start: 2700, end: 2710, duration: 10, text: 'one' }, { start: 2720, end: 2730, duration: 10, text: 'founders cannot treat the company like his atm machine' }, { start: 2740, end: 2750, duration: 10, text: 'two' }, { start: 2760, end: 2770, duration: 10, text: 'three' },
+    ] }])
+    const call = vi.fn(async () => ({ content: '{}', finishReason: 'stop', model: 'm', usage: null }))
+    await downloadYouTubeMoment('https://www.youtube.com/watch?v=EqhHiUJE8d0', 'Gary Ting on the ATM [cut 45:21–45:41]', { destPath: '/tmp/x.mp4', maxBytes: 1e8, waitMs: 300_000, deps: { runActor: runActor as never, readDataset: readDataset as never, call: call as never } })
+    expect(call).not.toHaveBeenCalled()
+    await downloadYouTubeMoment('https://www.youtube.com/watch?v=EqhHiUJE8d0', 'trading halted from 45:21 to 45:41', { destPath: '/tmp/y.mp4', maxBytes: 1e8, waitMs: 300_000, deps: { runActor: runActor as never, readDataset: readDataset as never, call: call as never } })
+    expect(call).toHaveBeenCalled()
+  })
+})

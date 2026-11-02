@@ -21,7 +21,8 @@ import { styledVideoCents } from '@/lib/usage/prices'
 import { chargeAgentTool, refundWorkspaceCharge } from '@/lib/usage/workspace-billing'
 import { longVideosEnabled } from '@/lib/ingest/youtube-clips'
 
-import { chooseTurnLink, ignoredLinksSentence, madeUpLinks, pastedVideoLinks, postKey, readTurnMessage, unusedTurnLinks, type ToolResult } from './make-reel-tool'
+import { askWhichVideo, chooseTurnLink, earlierLinkSettled, ignoredLinksSentence, latestEarlierVideoLink, madeUpLinks, pastedVideoLinks, postKey, readTurnMessage, unusedTurnLinks, type ToolResult } from './make-reel-tool'
+import { cutMarker, cutWindowIn, explicitWindow } from '@/lib/ingest/youtube-moment'
 
 export const STYLED_PLANNING_NOTE = 'The video is being planned: researching each story with dated sources, writing every page and finding a clip for each, '
   + 'in the brand\'s video style. In a few minutes the PLAN appears in this chat for the operator to check — they can swap a clip or change '
@@ -361,6 +362,13 @@ export async function executeMakeStyledVideo(
     stories = []
     brief = ''
   }
+  // ENG-1834 — a window the operator named ("45:21 to 45:41") rides on the moment's words, so it is the
+  // cut (`explicitWindow` in the downloader); the story's own words may have lost it (`storyTopic`).
+  // Read from the OPERATOR's own words only (review of #2230: a story's clock range is not a cut).
+  const namedWindow = pastedTalk && turn ? explicitWindow(turn.message.replace(/https?:\/\/\S+/g, ' ')) : null
+  const findVideoAsked = findVideo && namedWindow && !cutWindowIn(findVideo)
+    ? `${findVideo.slice(0, 280)} ${cutMarker(namedWindow)}`
+    : findVideo
   // ENG-1341 (Andre, 16 Oct) — "a 60 secs max highlight reel of this video": its 3–5 strongest moments, on
   // any topic, joined in the order they happen inside the limit their words give (60 s at most), cut as a
   // one-video carousel's slides are, for the price of any chat reel (one video page). The video is the
@@ -389,6 +397,18 @@ export async function executeMakeStyledVideo(
   if (!pastedUrls.length && !findVideo && slides === null && [...stories, brief].some((s) => s && storyOnlyDescribesTheirVideo(s))) {
     return { success: false, error: 'Nothing was started or charged: the story only describes the operator\'s video, not a news story, and no video link came with this call. If they pasted the video\'s link earlier in this chat, call make_reel again with that link in post_url; otherwise ask them to paste it. Never send a description of their video as the story.' }
   }
+  // ENG-1834 — a reel with no video link in this call, while the operator pasted one EARLIER in this
+  // chat: asked which (that video, or a search), never silently researched as news (production, 2 Nov:
+  // twice, Aurum's podcast follow-up "go with the cut you propose" failed in news research). Once they
+  // were asked about that very link, the model's choice stands (no link = they chose a search).
+  // Asked ONCE per pasted link, and only for a link no video of this chat has used (review of #2230: a
+  // "search" answer, or a later reel about another story, must never be asked the same question again).
+  if (format === 'reel' && !pastedUrls.length && !findVideo && slides === null && turn) {
+    const earlier = await latestEarlierVideoLink(service, { conversationId, before: turn.createdAt, youtubeVideos: longVideosEnabled() })
+    if (earlier && !(await earlierLinkSettled(service, { conversationId, url: earlier.url, since: earlier.pastedAt }))) {
+      return { success: false, data: { needsOperatorChoice: true }, error: askWhichVideo(earlier.url) }
+    }
+  }
   if (!stories.length && !brief && !pastedUrls.length && !findVideo && !slidesFind) {
     return { success: false, error: 'Say what the video is about: a story, several stories, or a brief such as "the top 5 tech stories this week".' }
   }
@@ -416,7 +436,7 @@ export async function executeMakeStyledVideo(
     ...(brief && !stories.length ? { brief, storyCount } : {}),
     pastedUrls,
     ...(storyLink ? { storyLink } : {}),
-    ...(findVideo ? { findVideo } : {}),
+    ...(findVideoAsked ? { findVideo: findVideoAsked } : {}),
     ...(slides !== null ? { moments: { url: pastedUrls[0] ?? '', slides, subtitles: [], ...(momentsFocus ? { focus: momentsFocus } : {}), ...(slidesFind ? { find: slidesFind } : {}) } } : {}),
     // Their own words guide the pick ("the best bits about the budget"); none, the strongest of the whole video.
     ...(highlight ? { moments: { url: pastedUrls[0] ?? '', slides: HIGHLIGHT_MOMENTS.max, subtitles: [], highlight: { maxSeconds: highlightLimitSeconds(message) }, ...(highlightFocus ? { focus: highlightFocus } : {}), ...(highlightFind ? { find: highlightFind } : {}) } } : {}),

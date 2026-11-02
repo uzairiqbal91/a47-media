@@ -563,6 +563,43 @@ export async function downloadYouTubeSection(url: string, window: Pick<YouTubeMo
  * (`readMoment`); null when none holds. Recorded in the ledger. Never throws. Shared by long YouTube
  * and (ENG-1382, `highlight`) long X videos.
  */
+/**
+ * ENG-1834 — the window the operator named outright ("the part from 45:21 to 45:41", "1:02:03–1:02:30"),
+ * read from THEIR words: 3–60 s, else null. PURE. Never read from a story: "trading halted from 9:30 to
+ * 10:15" is a clock range (review of #2230). The chat tool carries an operator's window to the
+ * downloader as a {@link cutMarker}, which no news story contains.
+ */
+export function explicitWindow(text: string): Pick<YouTubeMoment, 'startSeconds' | 'endSeconds'> | null {
+  const t = String.raw`(\d{1,2}(?::\d{2}){1,2})`
+  const m = new RegExp(String.raw`${t}\s*(?:–|—|-|to|until|till)\s*${t}`, 'i').exec(text)
+  if (!m) return null
+  const secs = (s: string) => s.split(':').map(Number).reduce((acc, n) => acc * 60 + n, 0)
+  const startSeconds = secs(m[1])
+  const endSeconds = secs(m[2])
+  const length = endSeconds - startSeconds
+  return length >= 3 && length <= 60 ? { startSeconds, endSeconds } : null
+}
+
+const hms = (n: number) => (n >= 3600 ? `${Math.floor(n / 3600)}:${String(Math.floor((n % 3600) / 60)).padStart(2, '0')}` : `${Math.floor(n / 60)}`) + `:${String(n % 60).padStart(2, '0')}`
+/** ENG-1834 — an operator's window, as the chat tool writes it onto the moment's words. PURE. */
+export function cutMarker(window: Pick<YouTubeMoment, 'startSeconds' | 'endSeconds'>): string {
+  return `[cut ${hms(window.startSeconds)}–${hms(window.endSeconds)}]`
+}
+/** ENG-1834 — the operator's window the chat tool put on these words, or null. PURE. */
+export function cutWindowIn(story: string): Pick<YouTubeMoment, 'startSeconds' | 'endSeconds'> | null {
+  const m = /\[cut ([^\]]+)\]/.exec(story)
+  return m ? explicitWindow(m[1]) : null
+}
+
+/** ENG-1834 — a named window as a moment, when it is inside the video: its words are the captions in it. PURE. */
+export function momentInWindow(lines: readonly TranscriptLine[], window: Pick<YouTubeMoment, 'startSeconds' | 'endSeconds'>): YouTubeMoment | null {
+  const last = lines.at(-1)
+  if (!last || window.endSeconds > last.end + 5) return null
+  const said = lines.filter((l) => l.end > window.startSeconds && l.start < window.endSeconds).map((l) => l.text).join(' ').replace(/\s+/g, ' ').trim()
+  if (!said) return null
+  return { startSeconds: window.startSeconds, endSeconds: window.endSeconds, quote: said.split(' ').slice(0, 40).join(' ') }
+}
+
 export async function pickMoment(lines: readonly TranscriptLine[], story: string, options: {
   timeoutMs: number
   sink?: CostSink
@@ -612,7 +649,10 @@ export async function downloadYouTubeMoment(url: string, story: string, options:
   const { lines } = transcript
 
   // 2. The moment, from a small model; checked against the transcript.
-  const moment = await pickMoment(lines, story, { timeoutMs: left() - SECTION_NEEDS_MS, sink: options.sink, call: options.deps?.call })
+  // ENG-1834 — a window the operator named is the cut; only an unnamed one is picked by the model.
+  const named = cutWindowIn(story)
+  const moment = (named ? momentInWindow(lines, named) : null)
+    ?? await pickMoment(lines, story, { timeoutMs: left() - SECTION_NEEDS_MS, sink: options.sink, call: options.deps?.call })
   if (!moment) return { ok: false, code: 'unavailable', reason: 'Its transcript never tells this story.' }
 
   // 3. Only that part.

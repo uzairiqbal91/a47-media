@@ -420,3 +420,12 @@ describe('Andre, 15 Oct — pasted YouTube Shorts', () => {
     expect(pastedVideoLinks(text, { youtubeShorts: true, youtubeVideos: true })).toEqual(['https://www.youtube.com/shorts/yD4hVSRanuY', 'https://youtu.be/eRrc1pUY5oU', 'https://x.com/a/status/1234567890'])
   })
 })
+
+describe('ENG-1834 — a YouTube link is found in chat text by its video id', () => {
+  it('linkNeedle: the id for YouTube (any form), the path for other posts', async () => {
+    const { linkNeedle } = await import('@/lib/agent/make-reel-tool')
+    expect(linkNeedle('https://www.youtube.com/watch?v=EqhHiUJE8d0')).toBe('eqhhiuje8d0')
+    expect(linkNeedle('https://youtu.be/EqhHiUJE8d0?si=abc')).toBe('eqhhiuje8d0')
+    expect(linkNeedle('https://x.com/someone/status/123')).toBe('/someone/status/123')
+  })
+})
