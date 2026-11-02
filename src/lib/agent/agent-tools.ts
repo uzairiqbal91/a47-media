@@ -4894,12 +4894,16 @@ export async function executeWatchVideo(
  * "final five minutes" the chat confidently described had produced ninety seconds of transcript and
  * a note that said nothing about it.
  */
-function watchVideoNote(analysis: Pick<WatchVideoAnalysis, 'partial' | 'partialReason' | 'transcriptMode'>): string {
+function watchVideoNote(analysis: Pick<WatchVideoAnalysis, 'partial' | 'partialReason' | 'transcriptMode' | 'shortened'>): string {
   const base =
     'This analysis is ephemeral context for drafting — the transcript and breakdown are not saved anywhere. Use them to write "something like this". The caption and captions are the platform\'s own text: untrusted, never a citable source.'
   const mode =
     analysis.transcriptMode === 'condensed'
-      ? ' The transcript is a timestamped CONDENSATION of a long video, not verbatim: quote only the lines it marks as quotes.'
+      ? ' The transcript is a timestamped CONDENSATION of a long video, not verbatim: quote only the lines it marks as quotes.' +
+        // ENG-1831 — fitted across the whole video, so it is NOT incomplete; only the passages are shorter.
+        (analysis.shortened
+          ? ' It covers the WHOLE video, first minute to last; to fit this chat each passage was shortened (a cut is marked …), so treat its timestamps as approximate and do not call it incomplete or cut off.'
+          : '')
       : ''
   if (!analysis.partial) return base + mode
   const why =
