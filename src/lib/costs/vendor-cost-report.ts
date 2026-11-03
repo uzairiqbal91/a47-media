@@ -16,6 +16,10 @@ import { CAROUSEL_FORMATS } from '@/lib/wizard/format-config'
  * `chat.preference-distill` (habit learning from chats; it names its workspace), the shared feed's
  * `classify.article-topics` and `embed.feed-articles` (no workspace at all), and the learning that
  * runs after a rejection (`learning.propose-rule`, `learning.lesson-rewrite*`), not inside a piece.
+ *
+ * ENG-1806 — one exception: a reel's vendor calls are made before its run exists (the run is written
+ * with its content output at the end), so a row with no run that the reel lists in
+ * `editorial_reels.cost_refs` counts toward that reel's piece (`video`).
  */
 
 /** The windows the report offers, in days. */
