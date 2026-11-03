@@ -13,7 +13,7 @@ import type { ReelStyleStatus } from './reel-style-store'
 import { videoKitSchema, type VideoFormat, type VideoKit } from './video-kit'
 import { DEFAULT_VIDEO_PRESET, VIDEO_PRESET_NAMES, presetIdOf, presetRef, videoPreset, type VideoPresetId } from './video-kit-presets'
 
-export const VIDEO_KIT_ORIGINS = ['preset', 'learned', 'template_image', 'chat_reference', 'generated'] as const
+export const VIDEO_KIT_ORIGINS = ['preset', 'learned', 'template_image', 'chat_reference', 'generated', 'template'] as const
 export type VideoKitOrigin = (typeof VIDEO_KIT_ORIGINS)[number]
 
 export interface VideoKitRow {
@@ -247,8 +247,8 @@ export async function deleteVideoKit(service: SupabaseClient, workspaceId: strin
   return data ? { ok: true } : { ok: false, status: 404, error: 'That style is not in this brand.' }
 }
 
-/** The brand's saved styles are at the cap (or could not be counted): the refusal, else null. */
-async function kitsFull(service: SupabaseClient, workspaceId: string): Promise<KitChange | null> {
+/** The brand's saved styles are at the cap (or could not be counted): the refusal, else null. ENG-1854: shared with the template gallery. */
+export async function kitsFull(service: SupabaseClient, workspaceId: string): Promise<KitChange | null> {
   const { count, error } = await service.from('brand_reel_styles').select('id', { count: 'exact', head: true })
     .eq('client_workspace_id', workspaceId).not('kit', 'is', null).neq('origin', 'preset').or(SAVED_OR_NOT_CHAT)
   if (error) return { ok: false, status: 503, error: 'Your video styles could not be read. Try again.' }

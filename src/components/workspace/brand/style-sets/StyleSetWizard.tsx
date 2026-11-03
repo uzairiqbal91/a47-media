@@ -322,6 +322,7 @@ export function StyleSetWizard({
           loadStartInfo={loadStartInfo}
           loadTrends={loadTrends}
           reel={{ loadInfo: loadReelInfo, onStart: (links) => void startReel(links), onOpenRound: openReel }}
+          templates={providerKind === 'api' ? { workspaceId } : undefined}
         />
       )}
       {reelId && !loadError && !reelRound && (
