@@ -520,21 +520,24 @@ describe('ENG-1841 — one place or thing on one slide, not two different photos
     expect(bySlide(assign())).toEqual({ 1: 'exterior', 2: 'exterior-2', 3: 'bull-entrance', 4: 'sign' })
   })
 
-  it('suspects only photos with no recognizable person that share a named entity; a person, or a shared generic subject, is never shown', () => {
+  it('shows every placed photo with no recognizable person, once two are placed — whatever they are named (staging 825a4f86: "Bursa Malaysia" and "Exchange Square", one building)', () => {
     const suspects = suspectedSceneRepeats({
       assignments: [
-        { slidePosition: 1, candidateId: 'exterior' }, { slidePosition: 2, candidateId: 'exterior-2' },
-        { slidePosition: 3, candidateId: 'ceo' }, { slidePosition: 4, candidateId: 'ceo-2' }, { slidePosition: 5, candidateId: 'port' },
-        { slidePosition: 6, candidateId: 'port-2' },
+        { slidePosition: 1, candidateId: 'exterior' }, { slidePosition: 3, candidateId: 'exterior-2' },
+        { slidePosition: 2, candidateId: 'ceo' }, { slidePosition: 4, candidateId: 'port' },
       ],
       analyses: [
-        analysis('exterior', { entities: bursa }), analysis('exterior-2', { entities: ['exchange square'] }),
-        analysis('ceo', { entities: ['Datuk Fad'], depictsIdentifiablePeople: true }), analysis('ceo-2', { entities: ['Datuk Fad'], depictsIdentifiablePeople: true }),
+        analysis('exterior', { entities: ['Bursa Malaysia'] }), analysis('exterior-2', { entities: ['Exchange Square'] }),
+        analysis('ceo', { entities: ['Datuk Fad'], depictsIdentifiablePeople: true }),
         analysis('port', { subjects: ['container port'] }),
-        analysis('port-2', { subjects: ['container port'] }),
       ],
     })
-    expect(suspects.map((group) => group.map((a) => a.candidateId))).toEqual([['exterior', 'exterior-2']])
+    expect(suspects.map((group) => group.map((a) => `${a.slidePosition}:${a.candidateId}`))).toEqual([['1:exterior', '3:exterior-2', '4:port']])
+    // One person-free photo (the other a person) is no pair: no call.
+    expect(suspectedSceneRepeats({
+      assignments: [{ slidePosition: 1, candidateId: 'exterior' }, { slidePosition: 2, candidateId: 'ceo' }],
+      analyses: [analysis('exterior'), analysis('ceo', { depictsIdentifiablePeople: true })],
+    })).toEqual([])
   })
 
   it('a scene group is used once, with every copy of its photos; the next slide takes its next-best photo', () => {

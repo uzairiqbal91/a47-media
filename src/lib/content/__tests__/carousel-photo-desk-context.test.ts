@@ -500,9 +500,9 @@ describe('ENG-891 — the photo desk in the context load', () => {
     // As placed first: the cover's building, the trading floor on 2, the building's second photo on 3.
     mocks.findRepeatedCarouselPictures.mockResolvedValue({ status: 'checked', repeats: [{ positions: [1, 3], subject: 'the same building exterior' }], unrelated: [], pictures: [] })
     const context = await loadHtmlCarouselContext('run-1', fakeClient({ photoPolicy: 'real_photos' }), undefined, { contentAssetModel: 'gpt-image-2.5-flare', photoDesk: true })
-    // Only the two building photos were shown to the check (the trading floor shares no name).
+    // Every placed photo with no person in it is shown to the check, the trading floor's too.
     expect(mocks.findRepeatedCarouselPictures).toHaveBeenCalledTimes(1)
-    expect(mocks.findRepeatedCarouselPictures.mock.calls[0][0].map((photo: { position: number }) => photo.position)).toEqual([1, 3])
+    expect(mocks.findRepeatedCarouselPictures.mock.calls[0][0].map((photo: { position: number }) => photo.position)).toEqual([1, 2, 3])
     expect(mocks.findRepeatedCarouselPictures.mock.calls[0][1]).toMatchObject({ maxRetries: 0 })
     const [cover, second, third] = context!.input.slides
     expect(cover.asset.photoDesk).toMatchObject({ outcome: 'placed', candidate_id: 'verified-source-image-1' })
@@ -518,7 +518,7 @@ describe('ENG-891 — the photo desk in the context load', () => {
     for (const [call] of mocks.generateGraphicImage.mock.calls) expect(JSON.stringify(call)).not.toContain('exterior-2.jpg')
   })
 
-  it('ENG-1841 — photos that share no name make no scene check', async () => {
+  it('ENG-1841 — a deck with one placed photo makes no scene check', async () => {
     await loadHtmlCarouselContext('run-1', fakeClient({ photoPolicy: 'real_photos' }), undefined, { contentAssetModel: 'gpt-image-2.5-flare', photoDesk: true })
     expect(mocks.findRepeatedCarouselPictures).not.toHaveBeenCalled()
   })

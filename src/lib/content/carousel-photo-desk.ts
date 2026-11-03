@@ -831,44 +831,27 @@ export function mergeSameScene(groups: Map<string, string>, sameScene: string[][
 }
 
 /**
- * A photo's NAMES for what it shows (its entities: "Bursa Malaysia", "Exchange Square"), lower case,
- * words only. Not its subjects: generic nouns ("building", "skyline", "car") would make most decks
- * suspects and put a ~20 s call on them (review).
- */
-function sceneKeys(analysis: CarouselImageAnalysis): string[] {
-  return analysis.entities
-    .map((name) => name.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim())
-    .filter(Boolean)
-}
-
-/**
- * The placed photos that MAY show one scene twice, so only those are shown to the check: no
- * recognizable person in the frame (a person on two slides is the subject penalty's to judge, and a
- * named-person slide needs that person), and a named entity in common with another such photo. Groups of two
- * or more, each in slide order; empty for most decks, which then make no call.
+ * The placed photos the check is shown: every one with no recognizable person in the frame (a person on
+ * two slides is the subject penalty's to judge, and a named-person slide needs that person), once two or
+ * more of them are placed. One group, in slide order; empty when fewer than two, which then make no call.
+ *
+ * Not only the photos that share a name (the first version): staging 825a4f86 (3 Nov) put the Bursa
+ * building on slides 2 and 3 again, its two photos named "Bursa Malaysia" and "Exchange Square" — one
+ * place, two names — so slide 3 was never shown. Production, 27 Oct–3 Nov: 26 of 84 painted carousels
+ * placed two or more photos, so the check (~25 s, ~2¢) runs on about a third of painted decks.
  */
 export function suspectedSceneRepeats<A extends { slidePosition: number; candidateId: string }>(params: {
   assignments: A[]
   analyses: CarouselImageAnalysis[]
 }): A[][] {
   const analysisById = new Map(params.analyses.map((analysis) => [analysis.candidateId, analysis]))
-  const rows = params.assignments
-    .map((assignment) => ({ assignment, analysis: analysisById.get(assignment.candidateId) }))
-    .filter((row): row is { assignment: A; analysis: CarouselImageAnalysis } =>
-      row.analysis !== undefined && !row.analysis.depictsIdentifiablePeople)
-    .map((row) => ({ assignment: row.assignment, keys: new Set(sceneKeys(row.analysis)) }))
-  const parent = rows.map((_, index) => index)
-  const find = (index: number): number => (parent[index] === index ? index : (parent[index] = find(parent[index])))
-  for (let a = 0; a < rows.length; a++) {
-    for (let b = a + 1; b < rows.length; b++) {
-      if ([...rows[a].keys].some((key) => rows[b].keys.has(key))) parent[find(b)] = find(a)
-    }
-  }
-  const components = new Map<number, A[]>()
-  rows.forEach((row, index) => components.set(find(index), [...(components.get(find(index)) ?? []), row.assignment]))
-  return [...components.values()]
-    .filter((group) => group.length >= 2)
-    .map((group) => [...group].sort((a, b) => a.slidePosition - b.slidePosition))
+  const personFree = params.assignments
+    .filter((assignment) => {
+      const analysis = analysisById.get(assignment.candidateId)
+      return analysis !== undefined && !analysis.depictsIdentifiablePeople
+    })
+    .sort((a, b) => a.slidePosition - b.slidePosition)
+  return personFree.length >= 2 ? [personFree] : []
 }
 
 /**
