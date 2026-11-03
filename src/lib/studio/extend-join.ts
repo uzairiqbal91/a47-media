@@ -155,6 +155,8 @@ export function buildJoinArgs(
     '-filter_complex', graph,
     '-map', '[v]',
     ...(withAudio ? ['-map', '[a]', '-c:a', 'aac', '-b:a', '160k', '-ar', '48000'] : ['-an']),
+    // Said out loud: the concat filter drops the frame rate on ffmpeg 7 (Linux ffmpeg-static, i.e. production), which then encodes at its 25 fps default (ENG-1861).
+    '-r', String(plan.fps),
     '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p',
     '-movflags', '+faststart', '-f', 'mp4', paths.outPath,
   ]

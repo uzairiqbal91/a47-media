@@ -81,6 +81,12 @@ describe('buildJoinArgs', () => {
     expect(args.at(-1)).toBe('/w/joined.mp4')
   })
 
+  it('encodes at the joined frame rate, not ffmpeg 7\'s 25 fps default after concat (ENG-1861)', () => {
+    const args = buildJoinArgs(plan(), paths)
+    expect(args[args.indexOf('-r') + 1]).toBe('24')
+    expect(args.indexOf('-r')).toBeLessThan(args.indexOf('/w/joined.mp4'))
+  })
+
   it('pads silence for the side with no sound, as long as that side', () => {
     const graph = graphOf(buildJoinArgs(plan({ partAudio: false }), paths))
     expect(graph).toContain('[0:a:0]aresample=48000')

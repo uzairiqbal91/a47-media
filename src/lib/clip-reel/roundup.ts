@@ -217,6 +217,8 @@ export async function makeChatRoundup(
       '-hide_banner', '-nostdin', '-y', ...inputs,
       '-filter_complex', roundupFilter(local, branding.colors.groundHex, cuts.map((cut) => cut.start)),
       '-map', '[v]', '-map', '[a]',
+      // Said out loud: the concat filter drops the frame rate on ffmpeg 7 (Linux ffmpeg-static, i.e. production), which then encodes at its 25 fps default (ENG-1861).
+      '-r', '30',
       '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', out,
     ]
     await withRenderSlot(Math.max(0, timeLeft() - RENDER_NEEDS_MS), () => {

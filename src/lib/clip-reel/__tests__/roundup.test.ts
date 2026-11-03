@@ -92,6 +92,8 @@ describe('makeChatRoundup', () => {
       // Placed clear of the stories' headlines.
       expect((subs.track.mock.calls[0] as unknown[])[0]).toMatchObject({ avoid: { boxes: [{ y: 420 }, { y: 420 }] } })
       expect(run).toHaveBeenCalledTimes(2)
+      // ENG-1861: the render says its frame rate; after concat, ffmpeg 7 would otherwise encode at 25 fps.
+      expect(((run.mock.calls[0] as unknown as [string[]])[0]).join(' ')).toContain('-r 30 -c:v libx264')
       expect(((run.mock.calls[1] as unknown as [string[]])[0]).join(' ')).toContain('-f concat -safe 0 -i /tmp/subs.ffconcat')
       const ready = (m.update.mock.calls as unknown as Array<[unknown, string, Record<string, unknown>]>).find((c) => c[2].status === 'ready')!
       expect(JSON.stringify(ready[2].cost_refs)).toContain('reel-1:roundup-subtitles')

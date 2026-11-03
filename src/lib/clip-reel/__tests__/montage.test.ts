@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest'
 
-import { montageCanvas, montageClutter, montageFilter, montageKeepClear, montageLogoCorners, placeOnCanvas, planMontageCuts } from '../montage'
+import { joinMontageArgs, montageCanvas, montageClutter, montageFilter, montageKeepClear, montageLogoCorners, placeOnCanvas, planMontageCuts } from '../montage'
 
 const clip = (start: number, end: number, sentenceEnds: number[] = []) => ({ window: { startSeconds: start, endSeconds: end }, sentenceEnds })
 const portrait = { width: 1080, height: 1920, crop: null }
@@ -98,6 +98,17 @@ describe('ENG-1200 — every clip\'s clutter on the montage (for the cover clean
     // Clip 2 runs 10–20: the logo was cropped off; the watermark shows after its cut; its caption at 12–14 s is 12–14 on the joined timeline.
     expect(items).toHaveLength(2)
     expect(items[1]).toMatchObject({ kind: 'captions', from_seconds: 12, to_seconds: 14 })
+  })
+})
+
+describe('joinMontageArgs', () => {
+  const onDisk = { window: { startSeconds: 0, endSeconds: 10 }, sentenceEnds: [], keepClear: [], ownLogoCorners: [] }
+  it('reads each cut only, and encodes at the cuts\' 30 fps, not ffmpeg 7\'s 25 fps default after concat (ENG-1861)', () => {
+    const args = joinMontageArgs([{ ...portrait, ...onDisk, path: '/w/a.mp4' }, { ...landscape, ...onDisk, path: '/w/b.mp4' }], [{ start: 1, end: 5 }, { start: 0, end: 3 }], { width: 1080, height: 1920 }, '/w/out.mp4')
+    expect(args.join(' ')).toContain('-ss 1.000 -t 4.000 -i /w/a.mp4 -ss 0.000 -t 3.000 -i /w/b.mp4')
+    expect(args[args.indexOf('-filter_complex') + 1].match(/fps=30,/g)).toHaveLength(2)
+    expect(args[args.indexOf('-r') + 1]).toBe('30')
+    expect(args.at(-1)).toBe('/w/out.mp4')
   })
 })
 

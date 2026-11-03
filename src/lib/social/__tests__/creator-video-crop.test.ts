@@ -60,7 +60,9 @@ describe('creator private vertical crop', () => {
     await run(binary!, ['-hide_banner', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=12', '-f', 'lavfi', '-i', 'sine=frequency=440', '-t', '1', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', original])
     const input = orientation === 'phone-rotation' ? join(dir, 'rotated.mp4') : original
     if (orientation === 'phone-rotation') {
-      await run(binary!, ['-hide_banner', '-y', '-i', original, '-c', 'copy', '-metadata:s:v:0', 'rotate=90', input])
+      // `-metadata rotate=` is ignored by ffmpeg 7 (the Linux ffmpeg-static build CI and production run);
+      // `-display_rotation` writes the display matrix a real phone video carries, on 6 and 7 (ENG-1861).
+      await run(binary!, ['-hide_banner', '-y', '-display_rotation:v:0', '90', '-i', original, '-c', 'copy', input])
       expect(Math.abs((await probeMedia(input, binary)).rotationDegrees!)).toBe(90)
     }
     const originalBytes = await readFile(input)
