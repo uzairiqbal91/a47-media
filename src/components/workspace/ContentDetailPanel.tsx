@@ -94,6 +94,7 @@ import { currentSignedLinks, keepSignedLinks } from '@/lib/storage/keep-signed-l
 import { useSignedLinkRefresh } from '@/hooks/use-signed-link-refresh'
 import { PieceStyleBlock, styleSwitchVersions } from './PieceStyleBlock'
 import { renderInFlight } from '@/lib/content/render-in-flight'
+import { CarouselFixSlides } from './CarouselFixSlides'
 
 // The Tiptap/ProseMirror editor stack (~167KB gzip) is only reachable behind the Edit toggle, so
 // code-split it out of the workspace bundle — it loads on first edit, not on every panel open.
@@ -448,7 +449,8 @@ interface WritingRuleViolationLine {
 
 /**
  * Inline content viewer — renders one piece wholesale inside the workspace feed (no navigation away).
- * Carousels render per-slide with a "Regenerate" control (optionally with feedback on what to fix).
+ * Carousels render per-slide with a "Render again" control (layered decks); painted decks are fixed in
+ * the "Fix slides" panel (ENG-1849).
  */
 export function ContentDetailPanel({
   contentOutputId,
@@ -1469,8 +1471,6 @@ function CarouselDetail({
   const [items, setItems] = useState(initial)
   const [renderingAll, setRenderingAll] = useState(false)
   const [retryingSlide, setRetryingSlide] = useState<number | null>(null)
-  const [openIdx, setOpenIdx] = useState<number | null>(null)
-  const [feedback, setFeedback] = useState('')
   const [qa, setQa] = useState(qaSnapshot)
   // ENG-684 — Layered is no longer an operator render choice. Canva export reconstructs the
   // selected AI variant, so offering the method only produced empty leftover siblings.
@@ -1761,16 +1761,13 @@ function CarouselDetail({
   const canvasAspect = variantCanvasAspect(variants.find((variant) => variant.isSelected)?.renderMetadata)
   const selectedVariant = variants.find((variant) => variant.id === selectedDownloadVariantId)
 
-  async function retrySlide(position: number, retryFeedback?: string) {
+  async function retrySlide(position: number) {
     setRetryingSlide(position)
     try {
       const res = await fetch(`/api/content-feed/${contentId}/regenerate-slide`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          slideIndex: position - 1,
-          feedback: retryFeedback?.trim() || undefined,
-        }),
+        body: JSON.stringify({ slideIndex: position - 1 }),
       })
       const data = keepSignedLinks(await res.json().catch(() => ({})))
       if (res.ok && Array.isArray(data.imageUrls)) {
@@ -1778,9 +1775,7 @@ function CarouselDetail({
         if (data.qaSnapshot && typeof data.qaSnapshot === 'object') {
           setQa(data.qaSnapshot as CarouselQaSnapshot | CarouselQaSummary)
         }
-        setOpenIdx(null)
-        setFeedback('')
-        toast.success(`Slide ${position} refreshed`)
+        toast.success('Carousel drawn again')
       } else {
         toast.error(data.error || `Slide ${position} could not be refreshed`)
       }
@@ -1790,6 +1785,24 @@ function CarouselDetail({
       setRetryingSlide(null)
     }
   }
+
+  // ENG-1849 — the "Fix slides" panel: the words it starts from are read again after each round.
+  const [copySlides, setCopySlides] = useState(slides)
+  useEffect(() => setCopySlides(slides), [slides])
+  const [openFixSlides, setOpenFixSlides] = useState(false)
+  useEffect(() => {
+    if (window.location.hash === '#fix-slides') setOpenFixSlides(true)
+  }, [])
+  const refreshForSlideFix = useCallback(async () => {
+    const response = await fetch(`/api/content-feed/${contentId}/detail`, { cache: 'no-store' })
+    if (!response.ok) return
+    const refreshed = keepSignedLinks(await response.json().catch(() => null)) as ContentDetail | null
+    if (!refreshed || !Array.isArray(refreshed.renderVariants)) return
+    setVariants(refreshed.renderVariants)
+    const selected = refreshed.renderVariants.find((variant) => variant.isSelected)
+    if (selected) setItems((prev) => prev.map((it, index) => ({ ...it, image: selected.imageUrls[index] || it.image })))
+    setCopySlides((refreshed.carouselCopy?.slides as DetailSlide[] | undefined) ?? [])
+  }, [contentId])
 
   const refreshVariantsAfterTargetedEdit = useCallback(async () => {
     const response = await fetch(`/api/content-feed/${contentId}/detail`, { cache: 'no-store' })
@@ -1946,6 +1959,22 @@ function CarouselDetail({
         <CarouselStyleContractNotice contract={styleContract} />
       )}
       <CarouselQaDetails qa={qa} slides={slides} retryingSlide={retryingSlide} onRetrySlide={readOnly ? undefined : retrySlide} />
+      {!readOnly && !previewVariantId && variants.find((variant) => variant.isSelected)?.method === 'ai_reference' && (
+        <CarouselFixSlides
+          key={openFixSlides ? 'opened' : 'closed'}
+          contentId={contentId}
+          slides={items.map((item, index) => ({
+            position: index + 1,
+            headline: String(copySlides[index]?.content?.headline ?? ''),
+            body: String(copySlides[index]?.content?.body ?? ''),
+            image: item.image || null,
+          }))}
+          selectedRenderMetadata={variants.find((variant) => variant.isSelected)?.renderMetadata ?? null}
+          selectedVariantId={variants.find((variant) => variant.isSelected)?.id ?? null}
+          onRefresh={refreshForSlideFix}
+          defaultOpen={openFixSlides}
+        />
+      )}
       {!readOnly && (
       <>
       {/* Desktop only: on a phone the per-slide edit controls sit on the attempt card under
@@ -2019,13 +2048,13 @@ function CarouselDetail({
                 variant="outline"
                 className="h-7 px-2.5 type-micro"
                 disabled={retryingSlide !== null}
-                onClick={() => {
-                  setOpenIdx(openIdx === i ? null : i)
-                  setFeedback('')
-                }}
+                // ENG-1849 — no note box: the layered render draws the whole deck again from the same
+                // words, so a note about this slide was never used. Said plainly on the button.
+                title="Draws the whole carousel again from the same words. To change words, ask in chat."
+                onClick={() => void retrySlide(i + 1)}
               >
                 <RefreshCw className="mr-1 h-3 w-3" />
-                Regenerate
+                Render again
               </Button>}
             </div>
           </div>
@@ -2040,35 +2069,6 @@ function CarouselDetail({
             />
           )}
 
-          {openIdx === i && (
-            <div className="space-y-2 rounded-lg border border-border bg-muted/40 p-2.5">
-              <GrowingTextarea
-                value={feedback}
-                onChange={(event) => setFeedback(event.target.value)}
-                placeholder="Optional: what should change about this slide?"
-                minRows={2}
-                maxRows={10}
-                expandLabel="Edit slide feedback"
-                wrapperClassName="w-full"
-                maxLength={500}
-                className="w-full rounded-md border border-border bg-background p-2 type-label-sm focus:outline-none focus:ring-1 focus:ring-primary"
-              />
-              <div className="flex justify-end gap-2">
-                <Button size="sm" variant="ghost" className="h-7 type-micro" onClick={() => setOpenIdx(null)}>
-                  Cancel
-                </Button>
-                <Button
-                  size="sm"
-                  className="h-7 type-micro"
-                  disabled={retryingSlide !== null}
-                  onClick={() => retrySlide(i + 1, feedback)}
-                >
-                  {retryingSlide === i + 1 ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : null}
-                  Regenerate slide
-                </Button>
-              </div>
-            </div>
-          )}
           </div>
         ))}
           </div>

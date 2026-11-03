@@ -1112,9 +1112,9 @@ export function keptSlidePhotoUrls(source: Pick<RepaintSource, 'positions' | 'sl
  * ENG-453 — the photos the slides being REDONE showed: a redo asked for a different picture never
  * places one of them again (nor a copy of one), whatever else the desk finds.
  */
-export function redoneSlidePhotoUrls(source: Pick<RepaintSource, 'keptFrom' | 'imageUrls' | 'slides' | 'photoUrls'>): string[] {
+export function redoneSlidePhotoUrls(source: Pick<RepaintSource, 'keptFrom' | 'imageUrls' | 'slides' | 'photoUrls'>, only?: readonly number[]): string[] {
   const kept = new Set(source.keptFrom.filter((position): position is number => position !== null))
-  return sourceSlidePhotoUrls(source, (position) => position <= source.imageUrls.length && !kept.has(position))
+  return sourceSlidePhotoUrls(source, (position) => position <= source.imageUrls.length && !kept.has(position) && (!only || only.includes(position)))
 }
 
 /**
@@ -1244,7 +1244,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
      */
     added?: { carouselCopy: Record<string, unknown>; keptFrom: ReadonlyArray<number | null> }
     /** ENG-453 — a redo asked for a different picture: the photos the redone slides showed are not placed again. */
-    avoidRedonePhotos?: boolean
+    /** ENG-1849 — or only these redone slides' photos (a "Fix slides" round: the others keep theirs). */
+    avoidRedonePhotos?: boolean | readonly number[]
     /**
      * ENG-453 — redone slides that were ARTWORK on a "no illustrations" deck (the operator chose it, or
      * no one was there to ask): they are painted as artwork again, never turned text-only by a redo.
@@ -1279,7 +1280,9 @@ async function renderAiReferenceCarouselForRunInScope(params: {
   const repaintTakenPhotos = repaintSource
     ? Array.from(new Set([
         ...keptSlidePhotoUrls(repaintSource),
-        ...(params.repaint?.avoidRedonePhotos ? redoneSlidePhotoUrls(repaintSource) : []),
+        ...(params.repaint?.avoidRedonePhotos
+          ? redoneSlidePhotoUrls(repaintSource, Array.isArray(params.repaint.avoidRedonePhotos) ? params.repaint.avoidRedonePhotos : undefined)
+          : []),
       ]))
     : undefined
   const context = await loadHtmlCarouselContext(
@@ -4088,7 +4091,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           positions: [...repaintSource.positions].sort((a, b) => a - b),
           artwork: params.repaint?.artwork === true,
           ...(params.repaint?.added ? { kept_from: repaintSource.keptFrom } : {}),
-          ...(params.repaint?.avoidRedonePhotos ? { different_picture: true } : {}),
+          ...(params.repaint?.avoidRedonePhotos && (!Array.isArray(params.repaint.avoidRedonePhotos) || params.repaint.avoidRedonePhotos.length > 0) ? { different_picture: true } : {}),
+          ...(Array.isArray(params.repaint?.avoidRedonePhotos) ? { different_picture_positions: [...params.repaint.avoidRedonePhotos] } : {}),
         },
       } : {}),
       style_reference_asset_ids: context.styleReferenceAssetIds,

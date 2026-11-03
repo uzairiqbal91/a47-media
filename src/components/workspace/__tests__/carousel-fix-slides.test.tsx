@@ -1,0 +1,117 @@
+/**
+ * ENG-1849 — the "Fix slides" panel: several slides' words and pictures, one press, one repaint.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { fireEvent, render, waitFor } from '@testing-library/react'
+
+import { CarouselFixSlides, slideFixes } from '../CarouselFixSlides'
+
+const SLIDES = [1, 2, 3, 4].map((position) => ({ position, headline: `Headline ${position}`, body: `Body ${position}.`, image: null }))
+const HOLD = { slide_change_claim: { owner: 'fix-slides:1', expires_at: new Date(Date.now() + 5 * 60_000).toISOString() } }
+
+let fetchMock: ReturnType<typeof vi.fn>
+beforeEach(() => {
+  fetchMock = vi.fn(async () => ({ ok: true, status: 202, json: async () => ({ painting: true, round: 'fix-slides:r1', slides: [2, 3] }) }))
+  vi.stubGlobal('fetch', fetchMock)
+})
+afterEach(() => vi.unstubAllGlobals())
+
+function panel(over: Partial<Parameters<typeof CarouselFixSlides>[0]> = {}) {
+  return <CarouselFixSlides contentId="piece-1" slides={SLIDES} selectedRenderMetadata={{}} selectedVariantId="v1" onRefresh={async () => undefined} defaultOpen {...over} />
+}
+const make = (view: ReturnType<typeof render>) => view.getByRole('button', { name: 'Paint these slides again' }) as HTMLButtonElement
+const headline = (view: ReturnType<typeof render>, slide: number) => view.getByLabelText('Headline', { selector: `#fix-piece-1-${slide}-headline` }) as HTMLTextAreaElement
+
+describe('slideFixes — only what differs from the slide as it is', () => {
+  it('a changed headline, a body typed back to the same, a new picture', () => {
+    expect(slideFixes(SLIDES, { 2: { headline: 'New', body: 'Body 2.' }, 3: { newPicture: true }, 4: { headline: 'Headline 4 ' } }))
+      .toEqual([{ slide: 2, headline: 'New' }, { slide: 3, newPicture: true }])
+  })
+})
+
+describe('ENG-1849 — the "Fix slides" panel', () => {
+  it('every slide starts with its own words; nothing changed = nothing to send', () => {
+    const view = render(panel())
+    expect(headline(view, 2).value).toBe('Headline 2')
+    expect(view.getByTestId('fix-slides-summary').textContent).toBe('Nothing changed yet.')
+    expect(make(view).disabled).toBe(true)
+  })
+
+  it('new words on slide 2 and a new picture on slide 3: ONE request with only those', async () => {
+    const view = render(panel())
+    fireEvent.change(headline(view, 2), { target: { value: 'Prices rose again' } })
+    fireEvent.click(view.getAllByLabelText('Paint a new picture for this slide')[2])
+    expect(view.getByTestId('fix-slides-summary').textContent).toBe('2 slides to fix: slides 2 and 3.')
+    fireEvent.click(make(view))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/content-feed/piece-1/fix-slides')
+    expect(JSON.parse((fetchMock.mock.calls[0][1] as { body: string }).body)).toEqual({ fixes: [{ slide: 2, headline: 'Prices rose again' }, { slide: 3, newPicture: true }] })
+  })
+
+  it('more than three slides cannot be sent in one round', () => {
+    const view = render(panel())
+    for (const slide of [1, 2, 3, 4]) fireEvent.change(headline(view, slide), { target: { value: `New ${slide}` } })
+    expect(view.getByText(/Up to 3 slides at a time/)).toBeTruthy()
+    expect(make(view).disabled).toBe(true)
+  })
+
+  it('a refusal before painting is shown and the words stay to fix', async () => {
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 422, json: async () => ({ error: 'Nothing was painted. The slide\'s new headline is 9 words; this slide holds at most 6. Shorten it and try again.' }) })
+    const view = render(panel())
+    fireEvent.change(headline(view, 2), { target: { value: 'one two three four five six seven eight nine' } })
+    fireEvent.click(make(view))
+    expect((await view.findByRole('alert')).textContent).toMatch(/holds at most 6/)
+    expect(headline(view, 2).value).toBe('one two three four five six seven eight nine')
+  })
+
+  it('while painting, more fixes can be written but not sent; once made, the sent words clear and the new ones stay', async () => {
+    const view = render(panel())
+    fireEvent.change(headline(view, 2), { target: { value: 'Prices rose again' } })
+    fireEvent.click(make(view))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    // The render is held: painting.
+    view.rerender(panel({ selectedRenderMetadata: HOLD }))
+    expect(view.getByTestId('fix-slides-painting')).toBeTruthy()
+    expect(headline(view, 2).value).toBe('Prices rose again')
+    fireEvent.change(headline(view, 4), { target: { value: 'Written meanwhile' } })
+    expect(view.getByTestId('fix-slides-summary').textContent).toBe('1 slide to fix: slide 4.')
+    expect(view.getByTestId('fix-slides-wait')).toBeTruthy()
+    expect(make(view).disabled).toBe(true)
+    // Made: a new render is selected and slide 2 carries its new words.
+    const made = SLIDES.map((slide) => slide.position === 2 ? { ...slide, headline: 'Prices rose again' } : slide)
+    // Another render selected meanwhile (not this round's repaint) is not "made".
+    view.rerender(panel({ selectedVariantId: 'v9', selectedRenderMetadata: {} }))
+    expect(headline(view, 2).value).toBe('Prices rose again')
+    view.rerender(panel({ slides: made, selectedVariantId: 'v2', selectedRenderMetadata: { repaint_of: { variant_id: 'v1', positions: [2] } } }))
+    expect(view.queryByTestId('fix-slides-painting')).toBeNull()
+    expect(view.getByTestId('fix-slides-summary').textContent).toBe('1 slide to fix: slide 4.')
+    expect(headline(view, 4).value).toBe('Written meanwhile')
+    expect(make(view).disabled).toBe(false)
+  })
+
+  it('a paint that failed brings its words back with the reason', async () => {
+    const view = render(panel())
+    fireEvent.change(headline(view, 3), { target: { value: 'Try this' } })
+    fireEvent.click(make(view))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    // Another round's failure is not this one's.
+    view.rerender(panel({ selectedRenderMetadata: { slide_fix_result: { status: 'failed', round: 'fix-slides:other', slides: [3], message: 'Not mine.', at: new Date().toISOString() } } }))
+    expect(view.queryByText('Not mine.')).toBeNull()
+    view.rerender(panel({ selectedRenderMetadata: { slide_fix_result: { status: 'failed', round: 'fix-slides:r1', slides: [3], message: 'Slide 3 could not be painted. Nothing was changed: the carousel you had is still selected.', at: new Date().toISOString() } } }))
+    expect((await view.findByRole('alert')).textContent).toMatch(/Slide 3 could not be painted/)
+    expect(view.getByTestId('fix-slides-summary').textContent).toBe('1 slide to fix: slide 3.')
+    expect(make(view).disabled).toBe(false)
+  })
+
+  it('an emptied headline or body cannot be sent: words can be changed, not removed', () => {
+    const view = render(panel())
+    fireEvent.change(view.getByLabelText('Words under it', { selector: '#fix-piece-1-2-body' }), { target: { value: '  ' } })
+    expect(view.getByText(/can be changed, not left empty/)).toBeTruthy()
+    expect(make(view).disabled).toBe(true)
+  })
+
+  it('an old failure from before this round is not shown', () => {
+    const view = render(panel({ selectedRenderMetadata: { slide_fix_result: { status: 'failed', slides: [3], message: 'Old failure.', at: '2026-10-01T00:00:00.000Z' } } }))
+    expect(view.queryByText('Old failure.')).toBeNull()
+  })
+})

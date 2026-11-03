@@ -2154,8 +2154,16 @@ export async function loadHtmlCarouselContext(
     fromOverride: Boolean(options.carouselCopyOverride),
     repaintOnly: options.repaintOnly ? new Set(options.repaintOnly) : undefined,
   })
+  // ENG-1849 (review) — a "Fix slides" round can keep one slide's own photo (`keep_photo`) while it
+  // repaints others: that keeps a photo, it asks for none, so it neither flips the deck's photo policy
+  // nor makes the other repainted slides a photo ask; only its own slide goes to the desk. A repaint of
+  // the kept slide alone (chat's one-slide rewrite) is unchanged.
+  const keptPhotoOnly = photoRequests.size > 0
+    && [...photoRequests.values()].every((request) => request.kind === 'keep_photo')
+    && (options.repaintOnly ?? []).some((position) => !photoRequests.has(position))
+  const askingPhotoRequests = keptPhotoOnly ? 0 : photoRequests.size
   // ENG-1162 — a later search-again / own-photo ask outranks a stored illustrations-only intent.
-  photoPolicy = photoPolicyAfterLatestAsk(photoPolicy, photoRequests.size)
+  photoPolicy = photoPolicyAfterLatestAsk(photoPolicy, askingPhotoRequests)
   // ENG-761 — "illustrations only": no photo is tried (cited, web-found or the operator's), the
   // matcher and the web photo search are skipped, every story slide takes a generated picture.
   const illustrationsOnly = photoPolicy === 'illustrations_only'
@@ -2207,7 +2215,7 @@ export async function loadHtmlCarouselContext(
     readOwnCopyArticle(news)?.draft || formatIntent?.operatorCopy,
   )
   // A photo asked for in chat makes the slides it is for a photo ask, whatever the deck's own policy.
-  const chatPhotoAskCount = operatorPhotoRows.length + photoRequests.size
+  const chatPhotoAskCount = operatorPhotoRows.length + askingPhotoRequests
   const baseTheme = resolveCarouselTheme(brand)
   // ─── An attachment silences the saved LOOK, but not the saved SKELETON ───
   //
@@ -2691,7 +2699,7 @@ export async function loadHtmlCarouselContext(
       })
     : undefined
   const deskPositions = new Set(deskWindows
-    ? pictureSlideDrafts.filter((slide) => photoAsk || deskWindows.get(slide.position)?.photoSpot).map((slide) => slide.position)
+    ? pictureSlideDrafts.filter((slide) => photoAsk || (keptPhotoOnly && photoRequests.has(slide.position)) || deskWindows.get(slide.position)?.photoSpot).map((slide) => slide.position)
     : [])
   const photoDeskOn = deskPositions.size > 0
   /**

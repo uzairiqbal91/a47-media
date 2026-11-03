@@ -700,6 +700,15 @@ export function TodayPickCard({
                 {item.execution_status === 'held' ? 'Open the piece' : 'See the piece'}
               </a>
             )}
+            {/* ENG-1849 — the carousel's "Fix slides" panel, opened: several slides in one repaint. */}
+            {item.content_output_id && item.format === 'carousel' && !item.published_url && item.execution_status !== 'published' && (
+              <a
+                href={`${workspaceLibraryPieceHref(workspaceId, item.content_output_id)}#fix-slides`}
+                className="inline-flex min-h-[44px] items-center type-caption underline underline-offset-2"
+              >
+                Fix slides
+              </a>
+            )}
             {/* ENG-1712 — the piece is made and only waits for a person to look; this is their yes. */}
             {onReleaseHeld && isReleasableHold(item) && (
               <button
