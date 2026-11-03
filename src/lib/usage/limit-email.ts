@@ -58,13 +58,14 @@ export function buildWeeklyLimitEmail(input: { resetsAt: string; extraCents: num
   return { subject: "You've used this week's usage", text }
 }
 
-async function emailFor(service: SupabaseClient, publisherId: string): Promise<string | null> {
+/** The owner's address; `undefined` when the lookup itself failed (retryable), `null` when they have none. */
+async function emailFor(service: SupabaseClient, publisherId: string): Promise<string | null | undefined> {
   try {
     const { data, error } = await service.auth.admin.getUserById(publisherId)
-    if (error) return null
+    if (error) return undefined
     return data.user?.email ?? null
   } catch {
-    return null
+    return undefined
   }
 }
 
@@ -73,11 +74,12 @@ async function sendClaimed(service: SupabaseClient, row: ClaimedLimitEmail): Pro
   const message = buildWeeklyLimitEmail({ resetsAt: row.resets_at, extraCents: row.extra_cents })
   const result = to
     ? await sendTransactionalEmail({ to, ...message, tag: 'weekly-limit-reached' })
-    : { sent: false, reason: 'no-recipient' }
+    : { sent: false, reason: to === null ? 'no-recipient' : 'lookup-failed' }
   if (result.sent) return true
   if (result.reason === 'no-recipient') return false // Nobody to email — keep the claim; retrying cannot help.
-  try {
-    await service.rpc('release_usage_limit_email', { p_publisher_id: row.publisher_id, p_period_start: row.period_start })
+  try { // rpc-trycatch-ok: { error } checked below; the try guards a network throw
+    const { error } = await service.rpc('release_usage_limit_email', { p_publisher_id: row.publisher_id, p_period_start: row.period_start })
+    if (error) console.error('[usage-limit-email] release failed:', error.message)
   } catch (error) {
     console.error('[usage-limit-email] release failed:', error instanceof Error ? error.message : String(error))
   }
@@ -103,7 +105,7 @@ export async function notifyWeeklyLimitReached(
   options: { publisherId?: string; limit?: number } = {},
 ): Promise<number> {
   if (!process.env.RESEND_API_KEY) return 0
-  try {
+  try { // rpc-trycatch-ok: { error } checked below; the try keeps the sweep from ever throwing
     const { data, error } = await service.rpc('claim_usage_limit_emails', {
       p_publisher_id: options.publisherId ?? null,
       p_limit: options.limit ?? 50,

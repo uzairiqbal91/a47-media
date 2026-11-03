@@ -20,7 +20,7 @@ const ROW = {
  * A stand-in for the claim RPC with the SQL's one property that matters here: a window is
  * claimed once, and a release makes it claimable again.
  */
-function fakeService(opts: { rows?: typeof ROW[]; email?: string | null; claimError?: boolean } = {}) {
+function fakeService(opts: { rows?: typeof ROW[]; email?: string | null; claimError?: boolean; releaseError?: boolean; lookupError?: boolean } = {}) {
   const claimed = new Set<string>()
   const rpc = vi.fn(async (name: string, args: Record<string, unknown>) => {
     if (name === 'claim_usage_limit_emails') {
@@ -32,12 +32,15 @@ function fakeService(opts: { rows?: typeof ROW[]; email?: string | null; claimEr
       return { data: due, error: null }
     }
     if (name === 'release_usage_limit_email') {
+      if (opts.releaseError) return { data: null, error: { message: 'release boom' } }
       claimed.delete(`${args.p_publisher_id}:${args.p_period_start}`)
       return { data: true, error: null }
     }
     throw new Error(`unexpected rpc ${name}`)
   })
-  const getUserById = vi.fn(async () => ({ data: { user: opts.email === null ? null : { email: opts.email ?? 'owner@example.com' } }, error: null }))
+  const getUserById = vi.fn(async () => opts.lookupError
+    ? { data: { user: null }, error: { message: 'auth blip' } }
+    : { data: { user: opts.email === null ? null : { email: opts.email ?? 'owner@example.com' } }, error: null })
   return { client: { rpc, auth: { admin: { getUserById } } } as unknown as SupabaseClient, rpc, getUserById }
 }
 
@@ -87,6 +90,25 @@ describe('notifyWeeklyLimitReached — once per weekly window', () => {
     expect(await notifyWeeklyLimitReached(client, {})).toBe(0)
     expect(rpc).toHaveBeenCalledWith('release_usage_limit_email', { p_publisher_id: 'user-1', p_period_start: ROW.period_start })
     expect(await notifyWeeklyLimitReached(client, {})).toBe(1)
+  })
+
+  it('reports a release the database refused, instead of passing it off as released', async () => {
+    const { client } = fakeService({ releaseError: true })
+    send.mockResolvedValueOnce({ sent: false, reason: 'provider-error' })
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      expect(await notifyWeeklyLimitReached(client, {})).toBe(0)
+      expect(log).toHaveBeenCalledWith('[usage-limit-email] release failed:', 'release boom')
+    } finally {
+      log.mockRestore()
+    }
+  })
+
+  it('releases the claim when the address lookup fails, so a passing auth blip does not lose the week', async () => {
+    const { client, rpc } = fakeService({ lookupError: true })
+    expect(await notifyWeeklyLimitReached(client, {})).toBe(0)
+    expect(send).not.toHaveBeenCalled()
+    expect(rpc).toHaveBeenCalledWith('release_usage_limit_email', { p_publisher_id: 'user-1', p_period_start: ROW.period_start })
   })
 
   it('keeps the claim when there is nobody to email (retrying cannot help)', async () => {

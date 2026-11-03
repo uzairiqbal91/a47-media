@@ -60,7 +60,7 @@ async function recordSignal(failureSignature: string | undefined, workspaceId: s
  * own words when that fails). An unanswered check reads as staff: a rephrase is harmless either way.
  */
 async function reviewerIsStaffOrUnknown(client: SupabaseClient, userId: string): Promise<boolean> {
-  try {
+  try { // rpc-trycatch-ok: { error } checked below; an unanswered check reads as staff
     const { data, error } = await client.rpc('is_staff', { uid: userId })
     return error ? true : data === true
   } catch {

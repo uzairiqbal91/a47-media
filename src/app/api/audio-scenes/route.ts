@@ -100,7 +100,7 @@ export async function runPublisherAudioScenePost(
       invalidRequest()
     }
     let accepted: { data: unknown; error: { message?: string; code?: string } | null }
-    try {
+    try { // rpc-trycatch-ok: { error } checked below; the try maps a network throw to 503 (outcome unknown)
       accepted = await service.rpc('create_audio_scene_generation', {
         p_generation_id: input.generationId, p_publisher_id: publisherId, p_media_request_id: input.generationId,
         p_source_mode: input.sourceMode, p_prompt: rendered, p_prompt_parts: input.promptParts,

@@ -281,7 +281,7 @@ export async function POST(req: NextRequest) {
     })
   } catch (error) {
     console.error('[power-studio] prompt-chat model failed:', error)
-    try {
+    try { // rpc-trycatch-ok: best-effort refund — { error } logged below; try guards a network throw
       const { error: refundError } = await serviceClient.rpc('refund_credits', {
         p_publisher_id: user.id,
         p_amount: creditCost,

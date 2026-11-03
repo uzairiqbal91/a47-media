@@ -58,7 +58,7 @@ export async function handleV1StudioGet<T>(
     return staffDenied()
   }
 
-  try {
+  try { // rpc-trycatch-ok: handler-wide error boundary; the is_staff inside checks { error }
     const supabase = await createServiceClient()
     const { data: isStaff, error: staffError } = await supabase.rpc('is_staff', { uid: actorId })
     if (staffError) {

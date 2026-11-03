@@ -746,7 +746,7 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
     if (client && openClaim.requestId) {
       const amount = claimAmount
       const requestId = openClaim.requestId
-      try {
+      try { // rpc-trycatch-ok: releaseUnwrittenMediaClaim checks the refund's { error }; the try guards a throw
         await releaseUnwrittenMediaClaim(client, {
           publisherId,
           claim: openClaim,

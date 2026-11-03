@@ -21,7 +21,7 @@ export async function getCreditsWithAutoInit(
    *  "verify your email" from "no active plan". Omitted = unknown. */
   options: { emailVerified?: boolean } = {},
 ): Promise<UsageSnapshot | null> {
-  try {
+  try { // rpc-trycatch-ok: { error } checked below; the try also guards createServiceClient()
     const serviceClient = await createServiceClient()
     const { data, error } = await serviceClient.rpc('usage_summary', { p_publisher_id: userId })
     if (error) {

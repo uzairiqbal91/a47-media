@@ -112,6 +112,24 @@ function findTryBlocks(src) {
   return blocks
 }
 
+/**
+ * The block's own body: every nested `try { … }` body is cut out, because each nested try is
+ * judged on its own. Without this, an `.rpc()` inside an inner (already checked or annotated) try
+ * also flags every enclosing try, and the only way out is a handler-wide `rpc-trycatch-ok` that
+ * would exempt any `.rpc()` added to that handler later. A nested try's `catch` clause stays in:
+ * an `.rpc()` there really is wrapped by this try.
+ */
+function ownBody(src, block, blocks) {
+  let out = ''
+  let at = block.bodyStart
+  for (const inner of blocks) {
+    if (inner.start < at || inner.bodyEnd >= block.bodyEnd) continue
+    out += src.slice(at, inner.start)
+    at = inner.bodyEnd + 1
+  }
+  return out + src.slice(at, block.bodyEnd)
+}
+
 function lineOf(src, index) {
   return src.slice(0, index).split('\n').length
 }
@@ -123,11 +141,12 @@ for (const file of files) {
   const src = readFileSync(file, 'utf8')
   if (!src.includes('.rpc(')) continue
   const rel = file.replace(process.cwd() + '/', '')
-  for (const b of findTryBlocks(src)) {
+  const blocks = findTryBlocks(src)
+  for (const b of blocks) {
     if (!b.followedByCatch) continue
-    const body = src.slice(b.bodyStart, b.bodyEnd)
+    const body = ownBody(src, b, blocks)
     if (!/\.rpc\s*\(/.test(body)) continue
-    // Escape hatch: allow-comment on the try line or anywhere in the block.
+    // Escape hatch: allow-comment on the try line or anywhere in the block's own body.
     const tryLineEnd = src.indexOf('\n', b.start)
     const tryLine = src.slice(b.start, tryLineEnd === -1 ? undefined : tryLineEnd)
     if (tryLine.includes(ALLOW) || body.includes(ALLOW)) continue

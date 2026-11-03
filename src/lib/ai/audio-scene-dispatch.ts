@@ -9,7 +9,7 @@ export async function dispatchAudioSceneGeneration(
 ): Promise<{ started: boolean; bound: boolean | null; runId?: string }> {
   const enqueued = await enqueueWorkflowRun(workflow, { generationId }, { label: '[audio-scene]', context: { generationId } })
   if (!enqueued.started) return { started: false, bound: null }
-  try {
+  try { // rpc-trycatch-ok: { error } checked below; an unbound run still has to win claim_audio_scene_generation, so a re-dispatch cannot run twice
     const { data, error } = await client.rpc('bind_audio_scene_workflow_run', { p_generation_id: generationId, p_workflow_run_id: enqueued.runId })
     if (error) throw new Error('binding')
     return { started: true, bound: data === true || (Array.isArray(data) && data[0] === true), runId: enqueued.runId }
