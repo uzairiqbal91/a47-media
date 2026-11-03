@@ -16,7 +16,9 @@ async function main() {
   ensureVideoKitFonts()
   const res = JSON.parse(readFileSync(readPath, 'utf8'))
   if (!res.ok) throw new Error(res.error)
-  const kit = kitFromTemplateRead(res.read)
+  const read = kitFromTemplateRead(res.read)
+  // ENG-1853 — try another landscape fit: WIDE_FIT=crop_follow|boxed_blur|boxed_page|headline_card
+  const kit = process.env.WIDE_FIT ? { ...read, wideFit: process.env.WIDE_FIT as typeof read.wideFit } : read
   if (kitOut) writeFileSync(kitOut, JSON.stringify(kit, null, 1))
   const probe = await probeMedia(clipPath)
   const width = probe.width ?? 1080

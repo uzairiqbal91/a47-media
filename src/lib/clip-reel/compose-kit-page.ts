@@ -16,6 +16,8 @@ import sharp from 'sharp'
 
 import { blurGroundSteps } from './blur-ground'
 import { BITRATE_CEILING, LONG_WINDOW_SECONDS } from './compose-brand-reel'
+import { piecewiseExpression } from '@/lib/video-reframe/reframe-shape'
+
 import { ComposeError, FFMPEG_TIMEOUT_MS, OUTPUT_FPS, ffmpegBinaryPath, redactUrls } from './compose-seventy-thirty'
 import type { ReelBrandColors } from './render-brand-reel-overlay'
 import type { PixelBox } from './render-kit-page'
@@ -81,6 +83,11 @@ export interface KitClipSegment {
   inner?: PixelBox
   /** ENG-1852 — drawn in black and white (the page's media box asks for it). */
   mono?: boolean
+  /**
+   * ENG-1853 — the crop's top-left moving with the subject: keys in seconds from the segment's start
+   * and source pixels; the crop keeps its size. Two or more keys; used only when the crop fills the box.
+   */
+  follow?: Array<{ t: number; x: number; y: number }>
 }
 
 /** A row of a clip's own words, and (ENG-1338) the seconds it shows for when known. */
@@ -128,7 +135,7 @@ export function framingForBox(
  * One clip's picture filter, from its input to `[v<i>]`: blurred patches, then the crop, then either
  * filling the box or fitted over a blurred copy of itself. PURE.
  */
-export function segmentVideoFilter(s: Pick<KitClipSegment, 'crop' | 'fit' | 'patches' | 'inner' | 'mono'>, i: number, box: { width: number; height: number }): string[] {
+export function segmentVideoFilter(s: Pick<KitClipSegment, 'crop' | 'fit' | 'patches' | 'inner' | 'mono' | 'follow'>, i: number, box: { width: number; height: number }): string[] {
   const steps: string[] = []
   let from = `[${i}:v]`
   for (const [k, p] of (s.patches ?? []).entries()) {
@@ -142,7 +149,15 @@ export function segmentVideoFilter(s: Pick<KitClipSegment, 'crop' | 'fit' | 'pat
   const c = s.crop
   const tail = `${s.mono ? 'hue=s=0,' : ''}setsar=1,fps=${OUTPUT_FPS},format=yuv420p,setpts=PTS-STARTPTS[v${i}]`
   if (s.fit !== 'blur' && !s.inner) {
-    steps.push(`${from}crop=${c.width}:${c.height}:${c.x}:${c.y},scale=${box.width}:${box.height}:flags=lanczos,${tail}`)
+    // ENG-1853 — a crop that follows the subject glides between its keys (commas escaped for the graph).
+    // An axis the subject does not move along stays a plain number.
+    const axis = (key: 'x' | 'y') => {
+      const keys = (s.follow ?? []).map((k) => ({ t: k.t, v: k[key] }))
+      return keys.length > 1 && keys.some((k) => k.v !== keys[0].v) ? piecewiseExpression(keys).replace(/,/g, '\\,') : String(c[key])
+    }
+    const x = axis('x')
+    const y = axis('y')
+    steps.push(`${from}crop=${c.width}:${c.height}:${x}:${y},scale=${box.width}:${box.height}:flags=lanczos,${tail}`)
     return steps
   }
   // The ground: the same picture filling the box, blurred and dimmed a little, then the picture whole on

@@ -45,6 +45,37 @@ export interface KitVideoClip {
    * subtitles stay off them; ENG-1338 — with `from`/`to` (this file's seconds), only while they show.
    */
   textBands?: ClipTextBand[]
+  /**
+   * ENG-1853 — where the main subject is through the clip (this file's seconds; fractions of the
+   * frame), smoothed. A crop that fills its box follows it. Absent: the still crop around `focus`.
+   */
+  track?: Array<{ t: number; x: number; y: number }>
+  /** The clip's full frame size (source pixels), for `track`'s fractions. Absent: the clean area's far edges. */
+  frame?: { width: number; height: number }
+}
+
+/**
+ * ENG-1853 — the moving crop's keys for a clip that follows its subject: the crop keeps its size and
+ * slides inside the clean area, timed from the segment's start. Null when it does not move. PURE.
+ */
+export function followKeys(clip: Pick<KitVideoClip, 'track' | 'clean' | 'startSeconds' | 'endSeconds'>, crop: { width: number; height: number }, frame: { width: number; height: number }): Array<{ t: number; x: number; y: number }> | null {
+  const track = [...(clip.track ?? [])].sort((a, b) => a.t - b.t)
+  if (track.length < 2) return null
+  // The subject where the clip starts and ends (between its looks, or the nearest one), then every
+  // look in between: a short slice of a long, sparsely looked-at clip still glides, never jumps.
+  const at = (t: number) => {
+    const after = track.findIndex((p) => p.t >= t)
+    if (after <= 0) return after === 0 ? track[0] : track[track.length - 1]
+    const [a, b] = [track[after - 1], track[after]]
+    const k = (t - a.t) / Math.max(0.001, b.t - a.t)
+    return { t, x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k }
+  }
+  const points = [{ ...at(clip.startSeconds), t: clip.startSeconds }, ...track.filter((p) => p.t > clip.startSeconds && p.t < clip.endSeconds), { ...at(clip.endSeconds), t: clip.endSeconds }]
+  const keys = points.map((p) => {
+    const box = cropForBox(clip.clean, { x: p.x * frame.width, y: p.y * frame.height }, crop)
+    return { t: Math.round((p.t - clip.startSeconds) * 1000) / 1000, x: box.x, y: box.y }
+  })
+  return keys.some((k) => k.x !== keys[0].x || k.y !== keys[0].y) ? keys : null
 }
 
 export interface KitVideoPageParams {
@@ -180,7 +211,10 @@ export async function renderKitVideoPage(params: KitVideoPageParams): Promise<{ 
   let offset = 0
   for (const [i, clip] of params.clips.entries()) {
     const framing = ownWordsFraming(clip, page, params.format, mediaBox, clear)
+    const frame = clip.frame ?? { width: clip.clean.x + clip.clean.width, height: clip.clean.y + clip.clean.height }
+    const follow = framing.fit === 'fill' && !framing.inner ? followKeys(clip, framing.crop, frame) : null
     segments.push({
+      ...(follow ? { follow } : {}),
       path: clip.path, startSeconds: clip.startSeconds, endSeconds: clip.endSeconds, ...framing, hasAudio: clip.hasAudio,
       ...(clip.textBands?.length ? { textBands: clip.textBands } : {}),
       ...(page.media?.treatment === 'black_and_white' ? { mono: true } : {}),

@@ -21,6 +21,7 @@ import {
   type KitPage,
   type KitTextContent,
   type KitTextSlot,
+  type KitWideFit,
   type ReelScreenPageKey,
   type VideoKit,
 } from './video-kit'
@@ -31,8 +32,6 @@ type ReadText = ReelScreen['text'][number]
 const H = VIDEO_CANVAS.reel.height
 const W = VIDEO_CANVAS.reel.width
 const FULL: Box = { x: 0, y: 0, width: 1, height: 1 }
-/** A wide clip boxed full width: 16:9 of a 9:16 canvas, centred. */
-const WIDE_BOX: Box = { x: 0, y: round3((1 - (9 / 16) * (9 / 16)) / 2), width: 1, height: round3((9 / 16) * (9 / 16)) }
 
 function round3(n: number): number {
   return Math.round(n * 1000) / 1000
@@ -147,6 +146,13 @@ export function pageFromScreen(screen: ReelScreen): KitPage {
   }
 }
 
+const WIDE_FIT_FROM_READ: Partial<Record<ReelTemplateRead['wideFit']['fit'], KitWideFit>> = {
+  crop_follow_subject: 'crop_follow',
+  boxed_blur: 'boxed_blur',
+  boxed_page: 'boxed_page',
+  headline_card: 'headline_card',
+}
+
 const PAGE_FOR: Partial<Record<ReelScreen['kind'], ReelScreenPageKey>> = {
   title: 'reel_title',
   name_card: 'reel_name_card',
@@ -202,10 +208,8 @@ export function kitFromTemplateRead(read: ReelTemplateRead): VideoKit {
     pages.reel_end = madeEndCard()
     madeByUs.push('reel_end')
   }
-  // Wide footage boxed (not cropped) in the example: a wide page with the clip full width, the main page's words kept.
-  if (read.wideFit.fit === 'boxed_blur' || read.wideFit.fit === 'boxed_page' || read.wideFit.fit === 'headline_card') {
-    pages.reel_wide = { ...reel, background: { kind: 'solid', colours: ['ground'] }, media: { box: WIDE_BOX, radiusPx: 0 } }
-  }
+  // ENG-1853 — how the example fitted landscape footage; a centre crop (or not knowing) is today's way.
+  const wideFit = WIDE_FIT_FROM_READ[read.wideFit.fit]
 
   const opening = read.pace.opening
   const nameCardSeconds = opening.filter((o) => o.kind === 'name_card').reduce((sum, o) => sum + o.seconds, 0)
@@ -215,6 +219,7 @@ export function kitFromTemplateRead(read: ReelTemplateRead): VideoKit {
     version: 1 as const,
     format: 'reel' as const,
     pages,
+    ...(wideFit ? { wideFit } : {}),
     subtitles: {
       show: true,
       style: 'lines' as const,

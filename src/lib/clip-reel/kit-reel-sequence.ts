@@ -21,7 +21,8 @@ import { renderKitVideoPage, type KitVideoClip, type KitVideoPageParams } from '
 import type { ReelBrandColors } from './render-brand-reel-overlay'
 import { renderKitPage } from './render-kit-page'
 import type { SpokenWord } from './reel-subtitles'
-import { VIDEO_CANVAS, reelPageForClip, type KitPage, type VideoKit } from './video-kit'
+import { trackClipSubject } from './clip-subject-track'
+import { VIDEO_CANVAS, WIDE_CLIP_MIN_ASPECT, reelPageForClip, type KitPage, type KitTextSlot, type VideoKit } from './video-kit'
 
 const execFileAsync = promisify(execFile)
 
@@ -116,6 +117,96 @@ export interface KitReelSequenceParams extends Omit<KitVideoPageParams, 'page' |
   subtitleColours: ReelBrandColors
   /** Photos shown after the footage (or as the whole reel), each for its seconds, on the photo page. */
   photos?: ReadonlyArray<{ image: Buffer; seconds: number }>
+  /** ENG-1853 — finds the subject for a template that crops landscape footage to follow it (a test passes its own). */
+  trackSubject?: (clip: KitVideoClip) => Promise<Array<{ t: number; x: number; y: number }> | null>
+  /** Whose cost the subject look is (recorded on the usage meter). */
+  publisherId?: string
+}
+
+/** A 16:9 clip boxed full width, centred in the 9:16 frame. */
+const WIDE_BOX = { x: 0, y: 0.342, width: 1, height: 0.316 }
+
+const isWide = (shape: { width: number; height: number } | null | undefined) => Boolean(shape && shape.height > 0 && shape.width / shape.height >= WIDE_CLIP_MIN_ASPECT)
+/** The clip's clean area lies inside the reel's footage shape: its subject's fractions mean that frame (review: a 720p cut among 1080p ones). */
+const fitsFrame = (clip: KitVideoClip, shape: { width: number; height: number } | null) => Boolean(shape && clip.clean.x + clip.clean.width <= shape.width + 1 && clip.clean.y + clip.clean.height <= shape.height + 1)
+/** A clip showing its own words (subtitles, a banner, a headline card): cropping would cut them. */
+const hasOwnWords = (clip: KitVideoClip) => Boolean(clip.ownSubtitles || clip.textBands?.length)
+
+/** The main page with the clip boxed full width on the page colour. PURE. */
+export function boxedPage(main: KitPage): KitPage {
+  return { ...main, background: { kind: 'solid', colours: ['ground'] }, media: { ...(main.media ?? { radiusPx: 0 }), box: WIDE_BOX }, scrims: [] }
+}
+
+/**
+ * The clip boxed under a headline card: the page colour, the template's headline (from its title
+ * screen, else a plain one) above a full-width 16:9 clip, the main page's logo kept. PURE.
+ */
+export function headlineCardPage(kit: VideoKit): KitPage {
+  const main = kit.pages.reel as KitPage
+  const fromTitle = kit.pages.reel_title?.texts.find((t) => t.content === 'headline')
+  const headline: KitTextSlot = {
+    ...(fromTitle ?? {
+      content: 'headline', align: 'left', family: 'condensed_sans', weight: 900, sizePx: 96, lineHeight: 1.05,
+      letterSpacingEm: 0, case: 'upper', italic: false, skewDeg: 0, prefix: 'none', maxLines: 3,
+    } as KitTextSlot),
+    box: { x: 0.06, y: 0.17, width: 0.88, height: 0.16 },
+    verticalAlign: 'bottom',
+    colour: 'ink',
+    shadow: false,
+  }
+  return {
+    background: { kind: 'solid', colours: ['ground'] },
+    media: { box: { x: 0, y: 0.36, width: 1, height: 0.316 }, radiusPx: 0 },
+    scrims: [],
+    rules: [],
+    ...(main.logo ? { logo: main.logo } : {}),
+    texts: [headline, ...main.texts.filter((t) => t.content === 'handle' || t.content === 'source_credit')],
+  }
+}
+
+/**
+ * ENG-1853 — the page and clips for footage under a template's `wideFit`. Upright footage, or a
+ * template without one, keeps today's page (its wide page when it has one) and clips. A clip with
+ * its own words is boxed, never cropped (Google AutoFlip's rule: cropping would cut the words).
+ */
+export async function fitWideFootage(
+  kit: VideoKit,
+  clips: readonly KitVideoClip[],
+  shape: { width: number; height: number } | null,
+  track: (clip: KitVideoClip) => Promise<Array<{ t: number; x: number; y: number }> | null>,
+): Promise<{ page: KitPage; clips: KitVideoClip[] }> {
+  if (!kit.wideFit || !isWide(shape)) return { page: reelPageForClip(kit, shape), clips: [...clips] }
+  const main = kit.pages.reel as KitPage
+  const boxed = (clip: KitVideoClip): KitVideoClip => ({ ...clip, content: clip.clean })
+  // A clip with its own words is shown whole in every fit: a box of another shape would crop them.
+  const keepWords = (clip: KitVideoClip) => (hasOwnWords(clip) ? boxed(clip) : clip)
+  switch (kit.wideFit) {
+    case 'boxed_blur':
+      return { page: main, clips: clips.map(boxed) }
+    case 'boxed_page':
+      return { page: kit.pages.reel_wide ?? boxedPage(main), clips: clips.map(keepWords) }
+    case 'headline_card':
+      return { page: headlineCardPage(kit), clips: clips.map(keepWords) }
+    case 'crop_follow': {
+      // Each source is looked at once, over all the time the reel uses from it (review: a reel of
+      // eight cuts from one file looked at it eight times).
+      const tracks = new Map<string, Promise<Array<{ t: number; x: number; y: number }> | null>>()
+      for (const clip of clips) {
+        if (hasOwnWords(clip) || !fitsFrame(clip, shape)) continue
+        const from = Math.min(...clips.filter((c) => c.path === clip.path).map((c) => c.startSeconds))
+        const to = Math.max(...clips.filter((c) => c.path === clip.path).map((c) => c.endSeconds))
+        if (!tracks.has(clip.path)) tracks.set(clip.path, track({ ...clip, startSeconds: from, endSeconds: to }).catch(() => null))
+      }
+      const out: KitVideoClip[] = []
+      for (const clip of clips) {
+        if (hasOwnWords(clip)) { out.push(boxed(clip)); continue }
+        const path = tracks.has(clip.path) ? await tracks.get(clip.path)! : null
+        // The track is in fractions of the whole frame: the footage's shape is that frame.
+        out.push(path && shape ? { ...clip, frame: shape, track: path } : clip)
+      }
+      return { page: main, clips: out }
+    }
+  }
 }
 
 export interface KitReelSequenceResult {
@@ -177,10 +268,12 @@ export function sectionWordsFor(words: readonly SpokenWord[], sectionClips: read
 
 /** Draw the template's screens over the footage and join them into one reel at `outPath`. */
 export async function renderKitReelSequence(params: KitReelSequenceParams): Promise<KitReelSequenceResult> {
+  await mkdir(params.workDir, { recursive: true })
+  const fitted = await fitWideFootage(params.kit, params.clips, params.clipShape, params.trackSubject ?? ((clip) => trackClipSubject(clip, { publisherId: params.publisherId, deadlineMs: Math.min(60_000, Math.max(10_000, Math.round(params.timeoutMs() / 6))) })))
   const photoClips: KitVideoClip[] = []
   for (const [i, photo] of (params.photos ?? []).entries()) photoClips.push(await stillClip(photo.image, photo.seconds, join(params.workDir, `photo-${i}`)))
-  const video = params.clips.reduce((sum, c) => sum + (c.endSeconds - c.startSeconds), 0)
-  const clips = [...params.clips, ...photoClips]
+  const video = fitted.clips.reduce((sum, c) => sum + (c.endSeconds - c.startSeconds), 0)
+  const clips = [...fitted.clips, ...photoClips]
   const footage = clips.reduce((sum, c) => sum + (c.endSeconds - c.startSeconds), 0)
   if (!clips.length) throw new ComposeError('A reel needs a clip or a photo to show.')
   let at = video
@@ -198,7 +291,7 @@ export async function renderKitReelSequence(params: KitReelSequenceParams): Prom
   clipEdges.push(round3(edge))
   const planned = splitAtPhotos(planReelSections(params.kit, footage, { hasSpeaker: Boolean(params.text.speakerName?.trim()) }), photoRanges, Boolean(params.kit.pages.reel_photo))
   const sections = fitSectionsToClips(planned, clipEdges)
-  const mainPage = reelPageForClip(params.kit, params.clipShape)
+  const mainPage = fitted.page
   const pageOf = (s: ReelSectionPage): KitPage => (s === 'reel' ? mainPage : params.kit.pages[s] ?? mainPage)
   const subtitlesFor = (from: number, to: number, sectionClips: readonly KitVideoClip[]): KitVideoPageParams['subtitles'] => {
     if (!params.words?.length) return null

@@ -182,6 +182,8 @@ export const videoKitSchema = z.object({
     reel_two_up: kitPageSchema.optional(),
     reel_end: kitPageSchema.optional(),
   }),
+  /** ENG-1853 — how landscape footage fits (`KIT_WIDE_FITS`). Absent: as every style before templates. */
+  wideFit: z.enum(['crop_follow', 'boxed_blur', 'boxed_page', 'headline_card']).optional(),
   /**
    * ENG-1852 — how a template's screens follow each other (seconds). Absent: one page for the whole
    * reel, as every style before templates.
@@ -208,7 +210,7 @@ export const videoKitSchema = z.object({
   if (kit.format === 'carousel' && !kit.pages.inside) ctx.addIssue({ code: 'custom', message: 'a carousel kit needs an inside page' })
   if (kit.format === 'reel' && !kit.pages.reel) ctx.addIssue({ code: 'custom', message: 'a reel kit needs a reel page' })
   // A page measured on the other format's canvas would be drawn squashed.
-  if (kit.format === 'carousel' && (REEL_PAGE_KEYS.some((key) => kit.pages[key]) || kit.sequence)) ctx.addIssue({ code: 'custom', message: 'a carousel kit has no reel page' })
+  if (kit.format === 'carousel' && (REEL_PAGE_KEYS.some((key) => kit.pages[key]) || kit.sequence || kit.wideFit)) ctx.addIssue({ code: 'custom', message: 'a carousel kit has no reel page' })
   if (kit.format === 'reel' && (kit.pages.cover || kit.pages.inside || kit.pages.photo || kit.pages.end)) ctx.addIssue({ code: 'custom', message: 'a reel kit has only reel pages' })
   if (kit.pacing.minSeconds > kit.pacing.maxSeconds) ctx.addIssue({ code: 'custom', message: 'minSeconds must not exceed maxSeconds' })
 })
@@ -216,6 +218,14 @@ export type VideoKit = z.infer<typeof videoKitSchema>
 
 /** ENG-1852 — the reel template's screens besides the main page. */
 export type ReelScreenPageKey = 'reel_title' | 'reel_name_card' | 'reel_photo' | 'reel_two_up' | 'reel_end'
+
+/**
+ * ENG-1853 — how a template fits footage shot landscape into the tall reel: cropped to follow the
+ * main subject, boxed whole over a blurred copy of itself, boxed on the page colour, or under a
+ * headline card. A clip with its own words burned in is always boxed, never cropped.
+ */
+export const KIT_WIDE_FITS = ['crop_follow', 'boxed_blur', 'boxed_page', 'headline_card'] as const
+export type KitWideFit = (typeof KIT_WIDE_FITS)[number]
 
 /** ENG-1548 — footage at least this much wider than tall is drawn on a style's wide reel page. */
 export const WIDE_CLIP_MIN_ASPECT = 1.2
