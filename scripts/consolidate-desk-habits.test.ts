@@ -25,6 +25,7 @@ interface PrefRow {
   reinforced_count: number
   last_reinforced_at: string | null
   removed_at: string | null
+  review_status?: 'pending' | 'kept' | 'removed'
 }
 
 interface RunRow {
@@ -406,5 +407,52 @@ describe('desk habit cleanup', () => {
     expect(report.merged.length).toBe(copies - 1)
     expect(memory.preferences.filter((row) => row.removed_at == null)).toHaveLength(1)
     expect(memory.removalWrites).toBe(2)
+  })
+
+  it('keeps a pending habit and an already kept habit when explicit habits fill the cap', async () => {
+    const memory: Memory = {
+      preferences: [],
+      runs: [],
+      desks: [{ id: DESK }],
+      removalWrites: 0,
+    }
+    for (let index = 0; index < 9; index += 1) {
+      memory.preferences.push(preference({
+        id: `explicit-${index}`,
+        rule_text: `Explicit rule ${index}.`,
+        source: 'explicit',
+        review_status: 'kept',
+      }))
+    }
+    memory.preferences.push(preference({
+      id: 'learned',
+      rule_text: 'Open with the client name.',
+      signature: 'client_name',
+      review_status: 'pending',
+    }))
+    memory.preferences.push(preference({
+      id: 'saved',
+      rule_text: 'Keep captions short.',
+      review_status: 'kept',
+      reinforced_count: 3,
+    }))
+    memory.preferences.push(preference({
+      id: 'legacy',
+      rule_text: 'Mention the office dog.',
+    }))
+    const report = await consolidateDeskHabits(memoryClient(memory), {
+      workspaceId: DESK,
+      kind: 'dream',
+      dryRun: false,
+      added: [{ rule_text: 'Open with the client name.', signature: 'client_name' }],
+    })
+    expect(report.added.map((row) => row.id)).toEqual(['learned'])
+    expect(report.dropped.map((row) => row.id)).toEqual(['legacy'])
+    const learned = memory.preferences.find((row) => row.id === 'learned')
+    expect(learned?.removed_at).toBeNull()
+    expect(learned?.review_status).toBe('pending')
+    expect(memory.preferences.find((row) => row.id === 'saved')?.removed_at).toBeNull()
+    expect(memory.preferences.find((row) => row.id === 'legacy')?.review_status).toBe('removed')
+    expect(memory.preferences.filter((row) => row.source === 'explicit').every((row) => row.removed_at == null)).toBe(true)
   })
 })

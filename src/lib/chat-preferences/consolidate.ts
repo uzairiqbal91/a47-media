@@ -3,11 +3,12 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { generateEmbeddings } from '@/lib/ai/embeddings'
 import { readPreferenceRunDiff, type RunDiffDrop, type RunDiffHabit, type RunDiffMerge } from './review'
 import { applyUnansweredHabitReview, preferenceSchemaGap } from './store'
-import type { ChatPreferenceSource } from './types'
+import type { ChatPreferenceSource, HabitReviewStatus } from './types'
 
 /**
  * Shared limits for the nightly tidy-up and the one-time cleanup script.
- * Explicit habits are not counted against `targetLines`.
+ * `targetLines` matches `PROMPT_LIMIT`. Who that ceiling prunes is only
+ * `habitsTheCapMayPrune`.
  */
 export const DESK_HABIT_CONSOLIDATION = {
   /** Same ceiling as `PROMPT_LIMIT` in store.ts. */
@@ -18,8 +19,15 @@ export const DESK_HABIT_CONSOLIDATION = {
   deskBatchSize: 10,
 } as const
 
-/** Same ceiling as `PROMPT_LIMIT` in store.ts. Explicit habits are not counted out. */
+/** Same ceiling as `PROMPT_LIMIT` in store.ts. */
 export const DESK_HABIT_CAP = DESK_HABIT_CONSOLIDATION.targetLines
+
+/**
+ * Review rows the line cap must not prune.
+ * Pending stays until Keep, Remove, or the 24h sort. Kept stays: a person
+ * chose it, or that sort already did. Duplicates are merged before this.
+ */
+const CAP_PROTECTED_REVIEW: ReadonlySet<HabitReviewStatus> = new Set(['pending', 'kept'])
 
 /** Cosine bar copied from research-cache reuse. High on purpose. */
 export const SEMANTIC_MIN_SIMILARITY = 0.95
@@ -68,6 +76,8 @@ export interface ConsolidationHabit {
   created_at: string
   reinforced_count: number
   last_reinforced_at: string | null
+  /** Absent on rows loaded before the review columns existed. Those are already decided. */
+  review_status?: HabitReviewStatus
 }
 
 export interface ConsolidationChange {
@@ -391,6 +401,33 @@ function clusterHabits(
   return { survivors, merged }
 }
 
+/**
+ * The only cap rule.
+ * Explicit habits always stay, and each one uses a slot in `DESK_HABIT_CAP`,
+ * so a desk full of them has no room left for a learned habit that has no review yet.
+ * Pending and kept reviews stay and do not use a slot, so a new learn is not
+ * dropped in the same run, and a habit already kept is not dropped to make room.
+ * Anything else fills the slots that explicit habits left. The rest are pruned.
+ */
+export function habitsTheCapMayPrune(survivors: ConsolidationHabit[]): {
+  keep: ConsolidationHabit[]
+  prune: ConsolidationHabit[]
+} {
+  const explicit: ConsolidationHabit[] = []
+  const protectedReview: ConsolidationHabit[] = []
+  const capped: ConsolidationHabit[] = []
+  for (const habit of survivors) {
+    if (habit.source === 'explicit') explicit.push(habit)
+    else if (habit.review_status && CAP_PROTECTED_REVIEW.has(habit.review_status)) protectedReview.push(habit)
+    else capped.push(habit)
+  }
+  const slots = Math.max(0, DESK_HABIT_CAP - explicit.length)
+  return {
+    keep: [...explicit, ...protectedReview, ...capped.slice(0, slots)].sort(compareHabitRank),
+    prune: capped.slice(slots),
+  }
+}
+
 export function planDeskHabitConsolidation(
   habits: ConsolidationHabit[],
   options?: {
@@ -399,12 +436,7 @@ export function planDeskHabitConsolidation(
   },
 ): ConsolidationPlan {
   const { survivors, merged } = clusterHabits(habits, options?.embeddings)
-  const explicit = survivors.filter((habit) => habit.source === 'explicit')
-  const rest = survivors.filter((habit) => habit.source !== 'explicit')
-  const slots = Math.max(0, DESK_HABIT_CAP - explicit.length)
-  const keptRest = rest.slice(0, slots)
-  const pruned = rest.slice(slots)
-  const kept = [...explicit, ...keptRest].sort(compareHabitRank)
+  const { keep: kept, prune: pruned } = habitsTheCapMayPrune(survivors)
   const keptIds = new Set(kept.map((habit) => habit.id))
   const dropped: ConsolidationDrop[] = pruned.map((habit) => ({
     reason: habit.reinforced_count <= 1 ? 'one_off' : 'cap',
@@ -455,6 +487,17 @@ export function semanticCandidateIds(
   return picked.map((habit) => habit.id)
 }
 
+function parseLoadedReviewStatus(value: unknown): HabitReviewStatus | null {
+  switch (value) {
+    case 'pending':
+    case 'kept':
+    case 'removed':
+      return value
+    default:
+      return null
+  }
+}
+
 function parseSource(value: unknown): ChatPreferenceSource {
   switch (value) {
     case 'explicit':
@@ -501,6 +544,7 @@ async function loadActiveHabits(
       for (const row of rows) {
         const ruleText = typeof row.rule_text === 'string' ? row.rule_text.trim() : ''
         if (!ruleText || !row.id) continue
+        const reviewStatus = parseLoadedReviewStatus(row.review_status)
         habits.push({
           id: String(row.id),
           rule_text: ruleText,
@@ -511,6 +555,7 @@ async function loadActiveHabits(
             typeof row.reinforced_count === 'number' ? row.reinforced_count : 1,
           last_reinforced_at:
             typeof row.last_reinforced_at === 'string' ? row.last_reinforced_at : null,
+          ...(reviewStatus ? { review_status: reviewStatus } : {}),
         })
       }
       if (rows.length < PAGE) break
@@ -520,7 +565,7 @@ async function loadActiveHabits(
   }
 
   const fullColumns =
-    'id, rule_text, signature, source, created_at, reinforced_count, last_reinforced_at'
+    'id, rule_text, signature, source, created_at, reinforced_count, last_reinforced_at, review_status'
   const basicColumns = 'id, rule_text, signature, source, created_at'
   const attempts: Array<{ columns: string; hideRemoved: boolean; reinforced: boolean }> = [
     { columns: fullColumns, hideRemoved: true, reinforced: true },
@@ -536,7 +581,8 @@ async function loadActiveHabits(
     const missingPiece =
       preferenceSchemaGap(result.error, 'reinforced_count') ||
       preferenceSchemaGap(result.error, 'last_reinforced_at') ||
-      preferenceSchemaGap(result.error, 'removed_at')
+      preferenceSchemaGap(result.error, 'removed_at') ||
+      preferenceSchemaGap(result.error, 'review_status')
     if (!missingPiece) throw result.error
   }
   throw lastError ?? new Error('Could not load desk habits')
