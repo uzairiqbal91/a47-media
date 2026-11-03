@@ -169,8 +169,9 @@ ALTER TABLE public.ai_video_generations
 ALTER TABLE public.ai_video_generations
   VALIDATE CONSTRAINT ai_video_generations_model_check;
 
-UPDATE storage.buckets
-   SET allowed_mime_types = array_append(allowed_mime_types, 'video/webm')
- WHERE id = 'ai_videos' AND NOT ('video/webm' = ANY (allowed_mime_types));
+-- The `ai_videos` bucket's `video/webm` allowance moved to
+-- supabase/infrastructure/20261022_ai_videos_bucket_allows_webm.sql (ENG-1864): the real-Postgres
+-- replay has no storage.buckets, so a bucket write here failed fresh-replay. Already applied on
+-- staging and production with this file on 24 Oct.
 
 COMMIT;
