@@ -17,6 +17,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { CarouselRenderInput, CarouselRenderSlide } from '@/lib/content/carousel-render-contract'
 
 const mocks = vi.hoisted(() => ({
+  coverReadable: vi.fn(async (..._args: unknown[]): Promise<{ status: 'checked'; looked: string[]; hardToRead: string[]; unmeasured: string[] } | { status: 'unavailable'; reason: string }> => ({ status: 'checked', looked: [], hardToRead: [], unmeasured: [] })),
   repeats: vi.fn(async (..._args: unknown[]) => ({ status: 'checked' as const, repeats: [] as Array<{ positions: number[]; subject?: string }>, unrelated: [] as Array<{ position: number; picture?: string }>, pictures: [] as Array<{ position: number; shows: string }> })),
   describe: vi.fn(async (..._args: unknown[]) => ({ summary: '', palette: [] as string[], typography: '', composition: '', treatment: '', excludedSubjects: [] as string[] })),
   loadContext: vi.fn(),
@@ -76,6 +77,11 @@ vi.mock('@/lib/content/eval/carousel-ocr-worker', () => ({
 vi.mock('@/lib/net/safe-fetch', async (original) => ({
   ...(await original<typeof import('@/lib/net/safe-fetch')>()),
   downloadImageAsBase64: (...args: unknown[]) => mocks.download(...args),
+}))
+// ENG-1804 — the cover's readability look: no model call in this file.
+vi.mock('@/lib/content/carousel-cover-readability', async (original) => ({
+  ...(await original<typeof import('@/lib/content/carousel-cover-readability')>()),
+  coverWordsHardToRead: (...args: unknown[]) => mocks.coverReadable(...args),
 }))
 vi.mock('@/lib/content/extract-carousel-media-layer', async (original) => ({
   ...(await original<typeof import('@/lib/content/extract-carousel-media-layer')>()),

@@ -3701,6 +3701,10 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'Typeface differs from the cover',
     detail: 'This slide\'s lettering is in a different typeface from the cover\'s, and repainting it did not fix that. Retry the slide before approving.',
   },
+  cover_words_hard_to_read: {
+    label: 'Cover words hard to read',
+    detail: 'Some of the cover\'s words sit on a part of the picture almost the same colour as the letters (a dark headline over a dark part of the photo), and they measured too faint to read on a phone. Retry the cover, or approve knowingly.',
+  },
   artwork_off_copy: {
     label: 'Picture unrelated to the words',
     detail: 'This slide\'s picture has nothing to do with its words, and repainting it once did not change that. Retry the slide, or approve knowingly.',

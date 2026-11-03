@@ -17,6 +17,7 @@ const serviceStorage = vi.hoisted(() => ({ download: vi.fn(), from: vi.fn() }))
 vi.mock('@/lib/supabase/service', () => ({ createServiceClient: async () => ({ storage: { from: serviceStorage.from } }) }))
 
 const mocks = vi.hoisted(() => ({
+  coverReadable: vi.fn(async (..._args: unknown[]): Promise<{ status: 'checked'; looked: string[]; hardToRead: string[]; unmeasured: string[] } | { status: 'unavailable'; reason: string }> => ({ status: 'checked', looked: [], hardToRead: [], unmeasured: [] })),
   repeats: vi.fn(async (..._args: unknown[]): Promise<{ status: 'checked'; repeats: Array<{ positions: number[]; subject?: string }>; unrelated: Array<{ position: number; picture?: string }>; pictures: Array<{ position: number; shows: string }> } | { status: 'unavailable'; reason: string }> => ({ status: 'checked', repeats: [], unrelated: [], pictures: [] })),
   describe: vi.fn(async (..._args: unknown[]) => ({ summary: '', palette: [] as string[], typography: '', composition: '', treatment: '', excludedSubjects: [] as string[] })),
   loadContext: vi.fn(),
@@ -57,6 +58,11 @@ vi.mock('@/lib/net/safe-fetch', async (original) => ({
   ...(await original<typeof import('@/lib/net/safe-fetch')>()),
   downloadImageAsBase64: (...args: unknown[]) => mocks.download(...args),
 }))
+// ENG-1804 — the cover's readability look: no model call in this file.
+vi.mock('@/lib/content/carousel-cover-readability', async (original) => ({
+  ...(await original<typeof import('@/lib/content/carousel-cover-readability')>()),
+  coverWordsHardToRead: (...args: unknown[]) => mocks.coverReadable(...args),
+}))
 vi.mock('@/lib/content/extract-carousel-media-layer', async (original) => ({
   ...(await original<typeof import('@/lib/content/extract-carousel-media-layer')>()),
   probeCarouselSlideMediaAt: (...args: unknown[]) => mocks.probeAt(...args),
@@ -96,6 +102,7 @@ import {
   renderAiReferenceCarouselForRun,
 } from '@/lib/content/render-ai-reference-carousel'
 import { PHOTO_DESK_NO_PHOTO_ARTWORK } from '@/lib/content/carousel-photo-desk'
+import { COVER_WORDS_HARD_TO_READ_CODE } from '@/lib/content/carousel-cover-readability'
 import { PHOTO_DESK_ARTWORK_CLOSING_NOTE, PHOTO_DESK_PHOTOGRAPHIC_CLOSING_NOTE, PHOTO_DESK_PHOTOGRAPHIC_RULE } from '@/lib/content/carousel-photo-window'
 import { NO_PICTURE_CLOSING_NOTE } from '@/lib/content/carousel-ai-reference-prompt'
 import { photoWindowFit, withPixelReadPhotoSpots } from '@/lib/content/carousel-photo-window-render'
@@ -1309,6 +1316,30 @@ describe('staging 29 Sep (item 16) — no two slides show the cover\'s picture s
     expect(completed.qaSnapshot.reasonCodes).not.toContain(ARTWORK_REPEATS_COVER_SUBJECT_CODE)
   })
 
+  it('ENG-1804 — cover words too close to what is behind them are flagged on the cover and the summary (a publish hold); a clean look flags nothing', async () => {
+    setup({ second: 'artwork', noAsk: true })
+    mocks.coverReadable.mockResolvedValueOnce({ status: 'checked', looked: ['drives face', 'Blue Line', 'over the crowd'], hardToRead: ['drives face'], unmeasured: ['over the crowd'] })
+    const { completed, slides, uploaded } = await render({ deckAnchor: true })
+    expect(mocks.coverReadable).toHaveBeenCalledTimes(1)
+    // The cover's shipped pixels are what is looked at.
+    expect(Buffer.isBuffer(mocks.coverReadable.mock.calls[0][0])).toBe(true)
+    expect(slides[0].reason_codes).toContain(COVER_WORDS_HARD_TO_READ_CODE)
+    expect(slides[0].cover_readability).toEqual({ status: 'checked', hard_to_read: ['drives face'], unmeasured: ['over the crowd'], cleared: ['Blue Line'] })
+    expect(slides[1].reason_codes).not.toContain(COVER_WORDS_HARD_TO_READ_CODE)
+    expect(completed.qaSnapshot.reasonCodes).toContain(COVER_WORDS_HARD_TO_READ_CODE)
+
+    // The cover's own shipped file is what was looked at.
+    expect(mocks.coverReadable.mock.calls[0][0]).toEqual(uploaded(0))
+
+    vi.clearAllMocks()
+    setup({ second: 'artwork', noAsk: true })
+    mocks.coverReadable.mockResolvedValueOnce({ status: 'unavailable', reason: 'timeout' })
+    const unread = await render({ deckAnchor: true })
+    // An unread look is no verdict: recorded, nothing flagged.
+    expect(unread.slides[0].reason_codes).not.toContain(COVER_WORDS_HARD_TO_READ_CODE)
+    expect(unread.slides[0].cover_readability).toEqual({ status: 'unavailable', reason: 'timeout' })
+  })
+
   it('ENG-1501 — a repeat that survives its repaint is flagged on the slide and the summary, which holds an unattended publish', async () => {
     setup({ second: 'artwork', noAsk: true })
     mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.5 })
@@ -2204,6 +2235,8 @@ describe('ENG-917 — "no illustrations" slides with no photo: unattended artwor
     // Only slide 2 was painted: no paint of the cover, and no new deck anchor uploaded.
     expect(mocks.generate.mock.calls.every((call) => promptOf(call).includes('Built for riders'))).toBe(true)
     expect(storage.storageApi.upload.mock.calls.some((call) => String(call[0]).endsWith('/slide-1.png'))).toBe(false)
+    // ENG-1804 — the kept cover is not looked at again: its record stays as it was.
+    expect(mocks.coverReadable).not.toHaveBeenCalled()
     expect(storage.storageApi.upload.mock.calls.some((call) => String(call[0]).includes('deck-anchor'))).toBe(false)
     // ENG-976 / ENG-453 — the source deck's own stored anchor (never the shipped cover) anchors the repainted slide.
     for (const call of mocks.generate.mock.calls) {

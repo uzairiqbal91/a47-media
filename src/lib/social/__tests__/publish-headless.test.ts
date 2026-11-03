@@ -444,6 +444,7 @@ describe('every gate refuses with its own code', () => {
     // ENG-1501 — two slides still show the same picture after the deck's repeat repaint.
     ['artwork_repeats_cover_subject', 'painted_picture_repeated', 'Two slides show the same picture'],
     ['artwork_repeats_other_slide', 'painted_picture_repeated', 'Two slides show the same picture'],
+    ['cover_words_hard_to_read', 'cover_words_hard_to_read', 'Some words on the cover are hard to read'],
   ])('ENG-889 / ENG-1005 — a routine publish of a carousel carrying %s is held for a human as %s', async (code, held, sentence) => {
     vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
       ...CAROUSEL_OUTPUT,

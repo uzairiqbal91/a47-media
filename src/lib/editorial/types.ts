@@ -481,6 +481,8 @@ export const HELD_REASONS = {
   paintedPictureUnchecked: 'painted_picture_unchecked',
   /** ENG-1501 — two slides show the same picture, still so after the repeat repaint. */
   paintedPictureRepeated: 'painted_picture_repeated',
+  /** ENG-1804 — words on a painted cover sit on a ground too close to their own colour. */
+  coverWordsHardToRead: 'cover_words_hard_to_read',
   /**
    * ENG-893. The client's own copy (their storytelling / opinion draft) makes a claim no source
    * supports. It is kept, and flagged on the slide; the routine never approves or publishes it on its
@@ -560,6 +562,7 @@ export const PUBLISH_REVIEW_HOLDS = [
   HELD_REASONS.paintedWordsCut,
   HELD_REASONS.paintedPictureUnchecked,
   HELD_REASONS.paintedPictureRepeated,
+  HELD_REASONS.coverWordsHardToRead,
   HELD_REASONS.inventedNumbers,
   HELD_REASONS.lessonReview,
 ] as const

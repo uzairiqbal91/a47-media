@@ -217,6 +217,7 @@ import {
   type CarouselTypographyMode,
 } from '@/lib/content/carousel-typography-mode'
 import { withCostAttribution } from '@/lib/ai/cost-attribution-context'
+import { COVER_READABILITY_MIN_MS, COVER_READABILITY_TIMEOUT_MS, COVER_WORDS_HARD_TO_READ_CODE, coverWordsHardToRead } from '@/lib/content/carousel-cover-readability'
 import { runCostAttribution } from '@/lib/costs/attribution'
 
 export const WIDTH = CAROUSEL_RENDER_WIDTH
@@ -750,6 +751,7 @@ const PAINTED_SLIDE_REVIEW_CODES = [
   PAINTED_PHOTOREAL_TEXT_ONLY_CODE,
   PHOTO_STYLE_UNREAD_TEXT_ONLY_CODE,
   PAINTED_PICTURE_UNCHECKED_CODE,
+  COVER_WORDS_HARD_TO_READ_CODE,
 ]
 
 /**
@@ -759,7 +761,9 @@ const PAINTED_SLIDE_REVIEW_CODES = [
 const REPEAT_REPAINT_PROBLEM_CODES: ReadonlySet<string> = new Set([
   ...PAINTED_SLIDE_REVIEW_CODES.filter((code) => code !== ARTWORK_REPEATS_COVER_SUBJECT_CODE && code !== ARTWORK_REPEATS_OTHER_SLIDE_CODE && code !== ARTWORK_OFF_COPY_CODE && code !== TYPEFACE_DIFFERS_FROM_COVER_CODE
     // ENG-1822 — a spill is a note: it never costs a repeat repaint the publish hold depends on.
-    && code !== PAINTED_TEXT_OUTSIDE_SHAPE_CODE),
+    && code !== PAINTED_TEXT_OUTSIDE_SHAPE_CODE
+    // ENG-1804 — written after the repeat check, on the cover only: never a repeat repaint's problem.
+    && code !== COVER_WORDS_HARD_TO_READ_CODE),
   'text_outside_safe_area',
 ])
 
@@ -3547,6 +3551,33 @@ async function renderAiReferenceCarouselForRunInScope(params: {
      * The repaint ships only when it painted (not the template) and is checked again; a repeat still
      * standing holds an unattended publish for a person (`publish-headless`). Unread is no verdict.
      */
+    const checkCoverReadability = async (): Promise<void> => {
+      // A repaint that keeps the cover keeps its record as it was: only a cover painted now is looked at.
+      if (repaintIndexes && !repaintIndexes.includes(0)) return
+      const png = shippedSlidePngs.get(0)
+      const record = slideMetadata[0]
+      if (!png || !urls[0] || !record || record.model === 'html') return
+      const timeoutMs = carouselAiSlideBudgetMs({ planBudgetMs: COVER_READABILITY_TIMEOUT_MS, deadlineAt: params.deadlineAt })
+      const readability = timeoutMs < COVER_READABILITY_MIN_MS
+        ? { status: 'unavailable' as const, reason: 'no time left before the deadline' }
+        : await coverWordsHardToRead(png, { timeoutMs, attribution: paintAttribution })
+      const codes = Array.isArray(record.reason_codes) ? record.reason_codes as string[] : []
+      const hard = readability.status === 'checked' && readability.hardToRead.length > 0
+      slideMetadata[0] = {
+        ...record,
+        ...(hard ? { reason_codes: Array.from(new Set([...codes, COVER_WORDS_HARD_TO_READ_CODE])) } : {}),
+        cover_readability: readability.status === 'checked'
+          ? {
+              status: 'checked',
+              hard_to_read: readability.hardToRead,
+              ...(readability.unmeasured.length > 0 ? { unmeasured: readability.unmeasured } : {}),
+              ...(readability.looked.some((line) => !readability.hardToRead.includes(line) && !readability.unmeasured.includes(line))
+                ? { cleared: readability.looked.filter((line) => !readability.hardToRead.includes(line) && !readability.unmeasured.includes(line)) }
+                : {}),
+            }
+          : readability,
+      }
+    }
     const repaintRepeatedPictures = async (): Promise<void> => {
       // ENG-1822 — a deck of text-only or STYLE-picture slides still gets its lettering checked.
       if (aiPictureSlides.size === 0 && typeRepaintable.size === 0) return
@@ -3849,6 +3880,12 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       const message = error instanceof Error ? error.message.slice(0, 200) : String(error)
       console.warn('[ai-reference-carousel] picture repeat check failed', { runId: params.runId, error: message })
       pictureRepeatsRecord = { ...(pictureRepeatsRecord ?? {}), error: message }
+    })
+    // ENG-1804 — the cover as it ships, looked at for words too close in colour to what is behind
+    // them (the navy headline over a dark road sign in the photo). Words the pixels do not clear are
+    // flagged and hold an unattended publish. The template's cover sets its own colours: not looked at.
+    await checkCoverReadability().catch((error: unknown) => {
+      console.warn('[ai-reference-carousel] cover readability check failed', { runId: params.runId, error: error instanceof Error ? error.message.slice(0, 200) : String(error) })
     })
     paintingMs = Date.now() - paintingStartedAt
     await paintProgress.close()
