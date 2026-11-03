@@ -54,7 +54,7 @@ import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
 import { addCostAttribution, withCostAttribution } from '@/lib/ai/cost-attribution-context'
 import { REEL_MAX_SOURCE_SECONDS, REEL_MAX_WINDOW_SECONDS, REEL_MIN_SECONDS, REEL_MIN_SOURCE_SECONDS, burnedInWordRows, hasOwnSubtitles, ownTextShowing, showsBurnedInWords, watchReel, type ClutterItem, type ReelCostRef, type ReelWatchResult, type TimedRows } from './reel-watch'
 import { cleanByStored, storedBreaksOf } from './clip-edges'
-import { STORY_GONE_REASON, claimReel, costRefRows, reelLedgerLink, updateReel, type EditorialReelRow, type MontageClipRecord, type ReelCreditPlatform, type ReelSourcePlatform } from './reel-store'
+import { STORY_GONE_REASON, claimReel, costRefRows, reelEditParts, reelLedgerLink, updateReel, type EditorialReelRow, type MontageClipRecord, type ReelCreditPlatform, type ReelSourcePlatform } from './reel-store'
 import { renderBrandReel } from './render-brand-reel'
 import { withRenderSlot } from './render-gate'
 import { KEPT_SOURCE_SAFE_BYTES, SHRINK_MAX_MS, planKeptCopy, rebaseOntoCut, shrinkForKeeping, shrinkLimitMs, shrinkNeedsMs, smallerCopyFrame, type KeepResult, type KeptCut, type KeptSource } from './keep-source'
@@ -367,13 +367,15 @@ async function loadItemContext(service: SupabaseClient, reel: EditorialReelRow):
     }
   }
   const kit = await morningKitFor(service, reel, edit, matchedSetId)
-  const wanted = kit ? null : edit?.kind === 'style'
-    ? edit.ref
+  // ENG-1846 — a style switch may come with other changes in one edit.
+  const styleRef = reelEditParts(edit).style
+  const wanted = kit ? null : styleRef !== undefined
+    ? styleRef
     : edit ? reel.style_id ?? (reel.template ? `builtin:${reel.template}` : null) : null
   const resolved = await resolveReelStyle(service, reel.client_workspace_id, (workspace as { brand_kit_id?: string | null } | null)?.brand_kit_id ?? null, wanted)
   // ENG-1288 review — a switch to a ready-made video style with the video styles off is refused, never
   // quietly made in the old look.
-  const style = !kit && edit?.kind === 'style' && presetIdOf(edit.ref) ? { ...resolved, wantedMissing: true } : resolved
+  const style = !kit && styleRef !== undefined && presetIdOf(styleRef) ? { ...resolved, wantedMissing: true } : resolved
   const template = style.template
   return {
     ownerUserId: owner,
@@ -420,6 +422,8 @@ async function prepareReelInScope(
    */
   const rescue = !reel.content_output_id && reel.edit?.kind === 'swap' ? reel.edit : null
   const swap = edit?.kind === 'swap' ? edit : rescue
+  /** ENG-1846 — what the reviewer changed (one part, or several made in this one render). */
+  const asked = reelEditParts(edit)
   /**
    * ENG-1503 — the watched candidate this make reuses: the reel's own on a first make, or the day's clip
    * a reviewer picked (`swap.candidate_id`), whose kept file, window and clutter plan the hunt already
@@ -541,7 +545,7 @@ async function prepareReelInScope(
     const context = await loadItemContext(service, reel)
     ownerUserId = context.ownerUserId
     // ENG-1175 — a switch to a style that is gone since it was asked for is refused, not made in another look.
-    if (edit?.kind === 'style' && (context.kit ?? context.style).wantedMissing) return finish('failed', 'That style is no longer available. The previous video is kept.')
+    if (asked.style !== undefined && (context.kit ?? context.style).wantedMissing) return finish('failed', 'That style is no longer available. The previous video is kept.')
     if (context.storyGone) return finish('skipped', STORY_GONE_REASON)
     // A change to a story already made or posted would swap the video under a piece on its way out.
     if ((edit || rescue) && !context.storyOpen) return finish('failed', 'This video has already gone out, so it can no longer be changed.')
@@ -580,11 +584,11 @@ async function prepareReelInScope(
       if (!kept) return finish('failed', 'The original clip could not be read back. Try again, or swap in the clip again.')
       source = { path: kept.path, bytes: kept.bytes, caption: reel.source_caption, seedTranscript: null, account: reel.account, platform: reel.platform, postUrl: reel.source_post_url }
       analysis = reel.analysis as ReelWatchResult['analysis']
-      const start = edit.kind === 'trim' ? edit.start : reel.window_start ?? 0
-      const end = edit.kind === 'trim' ? edit.end : reel.window_end ?? Math.min(reel.source_seconds ?? 30, 30)
-      window = { startSeconds: start, endSeconds: end, reason: edit.kind === 'trim' ? 'Set by the reviewer.' : reel.window_reason ?? '', trimChecked: true, adjustments: edit.kind === 'trim' ? ['set by the reviewer'] : reel.trim_adjustments ?? [] }
-      headline = edit.kind === 'headline' ? edit.headline : reel.headline
-      contextLine = edit.kind === 'context' ? edit.context.trim() || null : reel.context_line ?? null
+      const start = asked.trim ? asked.trim.start : reel.window_start ?? 0
+      const end = asked.trim ? asked.trim.end : reel.window_end ?? Math.min(reel.source_seconds ?? 30, 30)
+      window = { startSeconds: start, endSeconds: end, reason: asked.trim ? 'Set by the reviewer.' : reel.window_reason ?? '', trimChecked: true, adjustments: asked.trim ? ['set by the reviewer'] : reel.trim_adjustments ?? [] }
+      headline = asked.headline !== undefined ? asked.headline : reel.headline
+      contextLine = asked.context !== undefined ? asked.context.trim() || null : reel.context_line ?? null
       caption = reel.caption ?? ''
     } else if (swap?.storage_path) {
       // ENG-569 — a file the reviewer uploaded (a post Instagram would not let us download). No paid
@@ -946,7 +950,7 @@ async function prepareReelInScope(
       headlineError = copy.error
     } else if (window.endSeconds > probed.durationSeconds + 0.5 || window.startSeconds < 0 || window.endSeconds <= window.startSeconds) {
       return finish('failed', 'That trim is outside the clip.')
-    } else if (edit?.kind === 'trim' && montageClipsLeftOut(reel.montage_clips, window) > 0) {
+    } else if (asked.trim && montageClipsLeftOut(reel.montage_clips, window) > 0) {
       // ENG-1176 — every creator in the caption must still be in the video.
       return finish('failed', 'That trim cuts out a whole clip whose creator is credited. Trim less, or use a different video. The previous video is kept.')
     }
@@ -955,7 +959,7 @@ async function prepareReelInScope(
     // watched window, 15–60 s, its edges on clean breaks). Only a window past 60 s (an old row) is held
     // to it, at its last clean break. A reviewer's own trim and a montage are made as they are.
     const montaged = Boolean(montage) || (!swap && (reel.montage_clips ?? []).length > 1)
-    if (!montaged && edit?.kind !== 'trim' && window.endSeconds - window.startSeconds > REEL_MAX_WINDOW_SECONDS) {
+    if (!montaged && !asked.trim && window.endSeconds - window.startSeconds > REEL_MAX_WINDOW_SECONDS) {
       const limit = window.startSeconds + REEL_MAX_WINDOW_SECONDS
       const sentenceEnds = (analysis?.sentence_end_seconds ?? []).filter((t) => t > window.startSeconds + REEL_MIN_SECONDS && t <= limit)
       const breaks = storedBreaksOf(analysis)
@@ -1124,13 +1128,13 @@ async function prepareReelInScope(
     // A reviewer's headline (or a style switch that loses it) that cannot be placed is refused.
     // ENG-1633 review — a switch to a video style that keeps the headline off the clip's own words goes
     // through with the note, as a first make in that style would; a reviewer's own headline is refused.
-    if ((edit?.kind === 'headline' || (edit?.kind === 'style' && rendered.headlineLeftOut !== 'own_words')) && rendered.headlineLeftOut) {
+    if ((asked.headline !== undefined || (asked.style !== undefined && rendered.headlineLeftOut !== 'own_words')) && rendered.headlineLeftOut) {
       return finish('failed', `${headlineNote(rendered.headlineLeftOut)} The previous video is kept.`)
     }
     // ENG-1625 — the line went on the video: under a template's headline, or in a video style's headline space.
     const contextShown = 'contextShown' in rendered ? rendered.contextShown === true : Boolean(rendered.headlineFit?.context)
     // A reviewer's context line that does not go on the video is refused, never silently dropped.
-    if (edit?.kind === 'context' && contextLine && !contextShown) {
+    if (asked.context !== undefined && contextLine && !contextShown) {
       // ENG-1633 review — no headline went on (the clip's own words): a shorter line would not help.
       if (rendered.headlineLeftOut) return finish('failed', `${headlineNote(rendered.headlineLeftOut)} The line goes under it, so it is not added. The previous video is kept.`)
       return finish('failed', context.kit
@@ -1138,7 +1142,7 @@ async function prepareReelInScope(
         : 'That line does not fit under the headline on this video. Try a shorter one. The previous video is kept.')
     }
     // ENG-1288 review — a style draws a too-long headline whole, over its space: a reviewer's is refused.
-    if ((edit?.kind === 'headline' || edit?.kind === 'style') && 'headlineOverflow' in rendered && rendered.headlineOverflow) {
+    if ((asked.headline !== undefined || asked.style !== undefined) && 'headlineOverflow' in rendered && rendered.headlineOverflow) {
       return finish('failed', 'That headline is too long for this style\'s headline space. Try a shorter one. The previous video is kept.')
     }
 

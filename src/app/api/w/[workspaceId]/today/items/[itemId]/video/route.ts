@@ -20,6 +20,7 @@ import { assertCanGenerate, assertCanReview } from '@/lib/workspace/mc-capabilit
  * POST /api/w/[workspaceId]/today/items/[itemId]/video — ENG-1039. A person reviews the FINISHED
  * morning video: approve it (the only way it can post), take the approval back, or ask for a new
  * headline, a new trim or a different clip (a link, an uploaded file, or ENG-1503 one of the day's watched clips).
+ * ENG-1846 — or several of headline, line, trim and style at once, made in one re-render.
  *
  * Approving is a review, so a review-only (external) person may do it. A change re-renders the video
  * and spends money, so it is refused to them, like every other generation.
@@ -39,6 +40,14 @@ const bodySchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('trim'), start: z.number(), end: z.number() }),
   // ENG-1175 — re-make the video in another of the brand's styles.
   z.object({ action: z.literal('style'), ref: z.string().max(80) }),
+  // ENG-1846 — several of the above at once, made in one re-render: only the parts that changed.
+  z.object({
+    action: z.literal('changes'),
+    headline: z.string().max(400).optional(),
+    context: z.string().max(400).optional(),
+    trim: z.object({ start: z.number(), end: z.number() }).optional(),
+    style: z.string().max(80).optional(),
+  }),
   z.object({
     action: z.literal('swap'),
     /** The original post — always: it is the provenance and, usually, the credit. */
@@ -85,14 +94,20 @@ export async function POST(request: NextRequest, { params }: Params) {
       await withdrawVideoApproval(service, { workspaceId, itemId, actorUserId: user.id })
       return NextResponse.json({ approved: false })
     }
-    if (body.action === 'style') {
-      // Only one of THIS brand's styles: a built-in, or a learned one a person confirmed, or (ENG-1288)
-      // one of its reel video styles.
-      const ok = builtInTemplateOf(body.ref) !== null
-        || (morningVideoKitsEnabled() && await isReelKitRef(actor.client, workspaceId, body.ref))
-        || (z.string().uuid().safeParse(body.ref).success && (await getReelStyle(actor.client, workspaceId, body.ref).catch(() => null))?.status === 'confirmed')
+    // Only one of THIS brand's styles: a built-in, or a learned one a person confirmed, or (ENG-1288)
+    // one of its reel video styles.
+    const styleRef = body.action === 'style' ? body.ref : body.action === 'changes' ? body.style : undefined
+    if (styleRef !== undefined) {
+      const ok = builtInTemplateOf(styleRef) !== null
+        || (morningVideoKitsEnabled() && await isReelKitRef(actor.client, workspaceId, styleRef))
+        || (z.string().uuid().safeParse(styleRef).success && (await getReelStyle(actor.client, workspaceId, styleRef).catch(() => null))?.status === 'confirmed')
       if (!ok) return NextResponse.json({ error: 'That is not one of your reel styles.', code: 'bad_change' }, { status: 422 })
-      const result = await requestVideoChange(service, { workspaceId, itemId, actorUserId: user.id, change: { kind: 'style', ref: body.ref }, now })
+    }
+    if (body.action === 'style' || body.action === 'changes') {
+      const change = body.action === 'style'
+        ? { kind: 'style' as const, ref: body.ref }
+        : { kind: 'changes' as const, headline: body.headline, context: body.context, trim: body.trim, style: body.style }
+      const result = await requestVideoChange(service, { workspaceId, itemId, actorUserId: user.id, change, now })
       await dispatchReelPrep([result.reelId]).catch(() => undefined)
       return NextResponse.json({ changing: true, approvalWithdrawn: result.approvalWithdrawn }, { status: 202 })
     }

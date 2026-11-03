@@ -16,7 +16,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { clipPickProblem } from '@/lib/clip-reel/candidate-store'
-import { getReelForItem, type EditorialReelRow, type ReelEdit } from '@/lib/clip-reel/reel-store'
+import { getReelForItem, reelEditParts, type EditorialReelRow, type ReelEdit } from '@/lib/clip-reel/reel-store'
 import { sanitizeReelHeadline } from '@/lib/clip-reel/render-brand-reel-overlay'
 import { contextCanFitUnderHeadline } from '@/lib/clip-reel/render-kit-page'
 import { fullFrameKitPage, reelPages } from '@/lib/clip-reel/video-kit'
@@ -218,9 +218,45 @@ export type VideoChange =
   | { kind: 'clip'; candidateId: string }
   /** ENG-1175 — the route has checked the style is the brand's own (built-in, or learned and confirmed). */
   | { kind: 'style'; ref: string }
+  /**
+   * ENG-1846 — any of headline, line, trim and style at once, made in one re-render. Only the parts the
+   * reviewer changed are sent; the route has checked a style is the brand's own.
+   */
+  | { kind: 'changes'; headline?: string; context?: string; trim?: { start: number; end: number }; style?: string }
+
+type SingleChange = Exclude<VideoChange, { kind: 'clip' } | { kind: 'changes' }>
+type ChangesChange = Extract<VideoChange, { kind: 'changes' }>
+
+/** ENG-1846 — the parts of a several-at-once change, each as its own change, in the order the card shows them. */
+export function changeParts(change: ChangesChange): SingleChange[] {
+  return [
+    ...(change.headline !== undefined ? [{ kind: 'headline' as const, headline: change.headline }] : []),
+    ...(change.context !== undefined ? [{ kind: 'context' as const, context: change.context }] : []),
+    ...(change.trim ? [{ kind: 'trim' as const, start: change.trim.start, end: change.trim.end }] : []),
+    ...(change.style !== undefined ? [{ kind: 'style' as const, ref: change.style }] : []),
+  ]
+}
+
+type ProblemReel = Pick<EditorialReelRow, 'source_seconds' | 'headline' | 'window_start' | 'window_end'> & Partial<Pick<EditorialReelRow, 'style_id' | 'template' | 'source_video_url' | 'kit_ref' | 'context_line' | 'headline_note'>>
+
+/**
+ * ENG-1846 — every part checked, the line against the headline it will sit under (the NEW one when the
+ * headline changes too). Null when all of it is fine.
+ */
+export function videoChangesProblem(change: ChangesChange, reel: ProblemReel): string | null {
+  const parts = changeParts(change)
+  if (parts.length === 0) return 'Change something first.'
+  const newHeadline = change.headline !== undefined ? change.headline.trim() : null
+  for (const part of parts) {
+    const against = part.kind === 'context' && newHeadline ? { ...reel, headline: newHeadline, headline_note: null } : reel
+    const problem = videoChangeProblem(part, against)
+    if (problem) return problem
+  }
+  return null
+}
 
 /** The change, checked against the kept facts of the reel. Null when it is fine. */
-export function videoChangeProblem(change: Exclude<VideoChange, { kind: 'clip' }>, reel: Pick<EditorialReelRow, 'source_seconds' | 'headline' | 'window_start' | 'window_end'> & Partial<Pick<EditorialReelRow, 'style_id' | 'template' | 'source_video_url' | 'kit_ref' | 'context_line' | 'headline_note'>>): string | null {
+export function videoChangeProblem(change: SingleChange, reel: ProblemReel): string | null {
   if (change.kind === 'style') {
     const current = reel.kit_ref ?? reel.style_id ?? (reel.template ? `builtin:${reel.template}` : null)
     if (change.ref === current) return 'The video is already in that style.'
@@ -309,7 +345,10 @@ export async function requestVideoChange(
   const { reel } = loaded
   // ENG-1503 — a picked clip is a swap to the link and credit its row names.
   const picked = params.change.kind === 'clip' ? await swapForCandidate(service, loaded, params.change.candidateId) : null
-  const change: Exclude<VideoChange, { kind: 'clip' }> = picked ?? (params.change as Exclude<VideoChange, { kind: 'clip' }>)
+  const asked: Exclude<VideoChange, { kind: 'clip' }> = picked ?? (params.change as Exclude<VideoChange, { kind: 'clip' }>)
+  // ENG-1846 — several changes with only one part in them are that one change (its own checks and messages).
+  const several = asked.kind === 'changes' ? changeParts(asked) : null
+  const change: Exclude<VideoChange, { kind: 'clip' }> = several && several.length === 1 ? several[0] : asked
   // ENG-1148 — a video that FAILED (its download refused, our reader out of budget) can be rescued
   // with a different clip — an uploaded file or another link. Nothing else can change a failed video.
   const rescue = reel.status === 'failed' && !reel.content_output_id && change.kind === 'swap'
@@ -317,14 +356,17 @@ export async function requestVideoChange(
     throw new VideoReviewRefusedError('not_ready', 'Wait for the video to finish before changing it.')
   }
   if (reel.edit) throw new VideoReviewRefusedError('change_waiting', 'A change is already being made.')
-  const problem = videoChangeProblem(change, reel)
+  const problem = change.kind === 'changes' ? videoChangesProblem(change, reel) : videoChangeProblem(change, reel)
   if (problem) throw new VideoReviewRefusedError('bad_change', problem)
   // ENG-1625 review — a video style whose headline space plainly has no room for the line: refused here,
-  // before the approval is taken back or a render is paid for.
-  if (change.kind === 'context' && reel.kit_ref && reel.headline && sanitizeReelHeadline(change.context)) {
+  // before the approval is taken back or a render is paid for. ENG-1846 — against the NEW headline when
+  // it changes too; skipped when the style changes too (the new style's space is checked by the render).
+  const askedLine = change.kind === 'context' ? change.context : change.kind === 'changes' && change.style === undefined ? change.context : undefined
+  const lineHeadline = change.kind === 'changes' && change.headline !== undefined ? change.headline.trim() : reel.headline
+  if (askedLine !== undefined && reel.kit_ref && lineHeadline && sanitizeReelHeadline(askedLine)) {
     const kit = await resolveVideoKit(service, reel.client_workspace_id, 'reel', reel.kit_ref).catch(() => null)
-    const headline = reel.headline
-    const line = sanitizeReelHeadline(change.context)
+    const headline = lineHeadline
+    const line = sanitizeReelHeadline(askedLine)
     // ENG-1548 — a style with a wide page: the line must fit whichever page the clip is drawn on.
     if (kit && reelPages(kit.kit).some((page) => !contextCanFitUnderHeadline(fullFrameKitPage(page), 'reel', headline, line))) {
       throw new VideoReviewRefusedError('bad_change', 'This video\'s style has no room under its headline for that line. Try a shorter line or a shorter headline.')
@@ -340,7 +382,16 @@ export async function requestVideoChange(
         ? { kind: 'trim', start: Math.round(change.start * 10) / 10, end: Math.round(change.end * 10) / 10, ...requested }
         : change.kind === 'style'
           ? { kind: 'style', ref: change.ref, ...requested }
-          : {
+          : change.kind === 'changes'
+            ? {
+              kind: 'changes',
+              ...(change.headline !== undefined ? { headline: change.headline.trim() } : {}),
+              ...(change.context !== undefined ? { context: sanitizeReelHeadline(change.context) } : {}),
+              ...(change.trim ? { trim: { start: Math.round(change.trim.start * 10) / 10, end: Math.round(change.trim.end * 10) / 10 } } : {}),
+              ...(change.style !== undefined ? { style: change.style } : {}),
+              ...requested,
+            }
+            : {
             kind: 'swap',
             url: change.url.trim(),
             ...(change.storagePath ? { storage_path: change.storagePath } : {}),
@@ -382,7 +433,7 @@ export async function requestVideoChange(
     eventType: 'video_change_requested',
     actorKind: 'human',
     actorUserId: params.actorUserId,
-    payload: { kind: edit.kind, approval_withdrawn: approvalWithdrawn },
+    payload: { kind: edit.kind, ...(edit.kind === 'changes' ? { parts: Object.keys(reelEditParts(edit)) } : {}), approval_withdrawn: approvalWithdrawn },
   })
   return { reelId: reel.id, approvalWithdrawn }
 }

@@ -86,14 +86,124 @@ describe('ENG-1625 — the line under the headline', () => {
         slot="13:45" editable onAction={onAction} />,
     )
     expect(view.getByTestId('video-context-line').textContent).toContain('Line under it (not on the video): He pushed the car for ten minutes.')
-    fireEvent.click(view.getByRole('button', { name: 'Edit line under headline' }))
+    fireEvent.click(view.getByRole('button', { name: 'Edit video' }))
     fireEvent.change(view.getByLabelText('Line under the headline'), { target: { value: 'He says nobody else stopped.' } })
     fireEvent.click(view.getByRole('button', { name: 'Make the video again' }))
-    await waitFor(() => expect(onAction).toHaveBeenCalledWith({ action: 'context', context: 'He says nobody else stopped.' }))
+    await waitFor(() => expect(onAction).toHaveBeenCalledWith({ action: 'changes', context: 'He says nobody else stopped.' }))
   })
 
-  it('a card with no headline offers no line', () => {
+  it('a card with no headline offers no line until a headline is written', () => {
     const view = render(card({ ...REEL, headline: null } as unknown as typeof REEL))
-    expect(view.queryByRole('button', { name: /line under headline/ })).toBeNull()
+    fireEvent.click(view.getByRole('button', { name: 'Edit video' }))
+    expect(view.queryByLabelText('Line under the headline')).toBeNull()
+    fireEvent.change(view.getByLabelText('Headline'), { target: { value: 'A rider stops.' } })
+    expect(view.getByLabelText('Line under the headline')).toBeTruthy()
+  })
+})
+
+describe('ENG-1846 — one "Edit video" panel, one remake (Amna, 3 Nov)', () => {
+  const reel = { ...REEL, contextLine: 'Old line.', contextOnVideo: true } as typeof REEL
+  const make = (view: ReturnType<typeof render>) => view.getByRole('button', { name: 'Make the video again' }) as HTMLButtonElement
+
+  it('the four separate edit buttons are one "Edit video" button, beside "Use a different video"', () => {
+    const view = render(card(reel))
+    for (const gone of ['Edit headline', 'Edit line under headline', 'Change trim', 'Change style']) {
+      expect(view.queryByRole('button', { name: gone })).toBeNull()
+    }
+    expect(view.getByRole('button', { name: 'Edit video' })).toBeTruthy()
+    expect(view.getByRole('button', { name: 'Use a different video' })).toBeTruthy()
+  })
+
+  it('the panel starts with the video\'s own words; nothing changed = nothing to send', () => {
+    const view = render(card(reel))
+    fireEvent.click(view.getByRole('button', { name: 'Edit video' }))
+    expect((view.getByLabelText('Headline') as HTMLTextAreaElement).value).toBe(REEL.headline)
+    expect((view.getByLabelText('Line under the headline') as HTMLTextAreaElement).value).toBe('Old line.')
+    expect(view.getByTestId('edit-video-summary').textContent).toBe('Nothing changed yet.')
+    expect(make(view).disabled).toBe(true)
+  })
+
+  it('headline AND line in one go: one request, with only what changed', async () => {
+    const onAction = vi.fn(async () => ({ ok: true }))
+    const view = render(<TodayVideoReview workspaceId="ws" reel={reel} plannedAt={new Date().toISOString()} approvedAt={null} slot="13:45" editable onAction={onAction} />)
+    fireEvent.click(view.getByRole('button', { name: 'Edit video' }))
+    fireEvent.change(view.getByLabelText('Headline'), { target: { value: 'Shoppers packed the souk.' } })
+    fireEvent.change(view.getByLabelText('Line under the headline'), { target: { value: 'Sellers charged a 3% markup.' } })
+    expect(view.getByTestId('edit-video-summary').textContent).toBe('2 changes: headline and line under the headline.')
+    fireEvent.click(make(view))
+    await waitFor(() => expect(onAction).toHaveBeenCalledTimes(1))
+    expect(onAction).toHaveBeenCalledWith({ action: 'changes', headline: 'Shoppers packed the souk.', context: 'Sellers charged a 3% markup.' })
+  })
+
+  it('an emptied headline cannot be sent', () => {
+    const view = render(card(reel))
+    fireEvent.click(view.getByRole('button', { name: 'Edit video' }))
+    fireEvent.change(view.getByLabelText('Headline'), { target: { value: '   ' } })
+    expect(view.getByTestId('edit-video-summary').textContent).toMatch(/Write a headline/)
+    expect(make(view).disabled).toBe(true)
+  })
+
+  it('while a remake runs, the next edits can be written but not sent; once it is ready, they can be', () => {
+    const view = render(card({ ...reel, status: 'queued', changing: 'changes' } as unknown as typeof REEL))
+    expect(view.getByTestId('video-changing').textContent).toMatch(/Making the video with your changes/)
+    expect((view.getByRole('button', { name: 'Use a different video' }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(view.getByRole('button', { name: 'Edit video' }))
+    fireEvent.change(view.getByLabelText('Headline'), { target: { value: 'The next headline.' } })
+    expect(view.getByTestId('edit-video-wait')).toBeTruthy()
+    expect(make(view).disabled).toBe(true)
+    // The remake finishes (a new version): the lined-up edit is still there and can be sent.
+    view.rerender(card({ ...reel, version: 2 }))
+    expect((view.getByLabelText('Headline') as HTMLTextAreaElement).value).toBe('The next headline.')
+    expect(view.queryByTestId('edit-video-wait')).toBeNull()
+    expect(make(view).disabled).toBe(false)
+  })
+
+  it('what was sent is cleared once it is made; anything written since is kept', async () => {
+    const onAction = vi.fn(async () => ({ ok: true }))
+    const props = { workspaceId: 'ws', plannedAt: new Date().toISOString(), approvedAt: null, slot: '13:45', editable: true, onAction }
+    const view = render(<TodayVideoReview {...props} reel={reel} />)
+    fireEvent.click(view.getByRole('button', { name: 'Edit video' }))
+    fireEvent.change(view.getByLabelText('Headline'), { target: { value: 'Sent headline.' } })
+    fireEvent.click(make(view))
+    await waitFor(() => expect(onAction).toHaveBeenCalledTimes(1))
+    // Being made: the sent headline is not "waiting".
+    view.rerender(<TodayVideoReview {...props} reel={{ ...reel, status: 'queued', changing: 'headline' } as unknown as typeof REEL} />)
+    expect(view.getByRole('button', { name: 'Edit video' })).toBeTruthy()
+    fireEvent.click(view.getByRole('button', { name: 'Edit video' }))
+    fireEvent.change(view.getByLabelText('Line under the headline'), { target: { value: 'A line written meanwhile.' } })
+    expect(view.getByTestId('edit-video-summary').textContent).toBe('1 change: line under the headline.')
+    // Made: the headline is now the video's own; the line written meanwhile is still waiting.
+    view.rerender(<TodayVideoReview {...props} reel={{ ...reel, version: 2, headline: 'Sent headline.' }} />)
+    expect((view.getByLabelText('Headline') as HTMLTextAreaElement).value).toBe('Sent headline.')
+    expect(view.getByTestId('edit-video-summary').textContent).toBe('1 change: line under the headline.')
+  })
+
+  it('a remake that was refused brings the edits back, ready to fix and send again', async () => {
+    const onAction = vi.fn(async () => ({ ok: true }))
+    const props = { workspaceId: 'ws', plannedAt: new Date().toISOString(), approvedAt: null, slot: '13:45', editable: true, onAction }
+    const view = render(<TodayVideoReview {...props} reel={reel} />)
+    fireEvent.click(view.getByRole('button', { name: 'Edit video' }))
+    fireEvent.change(view.getByLabelText('Line under the headline'), { target: { value: 'A line far too long for this style.' } })
+    fireEvent.click(make(view))
+    await waitFor(() => expect(onAction).toHaveBeenCalledTimes(1))
+    view.rerender(<TodayVideoReview {...props} reel={{ ...reel, changeError: 'That line does not fit under the headline. Try a shorter one. The previous video is kept.' } as unknown as typeof REEL} />)
+    expect(view.getByRole('button', { name: 'Edit video (1 waiting)' })).toBeTruthy()
+    fireEvent.click(view.getByRole('button', { name: 'Edit video (1 waiting)' }))
+    expect((view.getByLabelText('Line under the headline') as HTMLTextAreaElement).value).toBe('A line far too long for this style.')
+  })
+
+  it('a headline left off the video (its own words) offers no line, even with an old line stored', () => {
+    const view = render(card({ ...reel, headlineOnVideo: false, headlineNote: 'No headline: the video shows its own words.' } as unknown as typeof REEL))
+    fireEvent.click(view.getByRole('button', { name: 'Edit video' }))
+    expect(view.queryByLabelText('Line under the headline')).toBeNull()
+  })
+
+  it('Cancel throws the edits away', () => {
+    const view = render(card(reel))
+    fireEvent.click(view.getByRole('button', { name: 'Edit video' }))
+    fireEvent.change(view.getByLabelText('Headline'), { target: { value: 'Not this.' } })
+    fireEvent.click(view.getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(view.getByRole('button', { name: 'Edit video' }))
+    expect((view.getByLabelText('Headline') as HTMLTextAreaElement).value).toBe(REEL.headline)
   })
 })

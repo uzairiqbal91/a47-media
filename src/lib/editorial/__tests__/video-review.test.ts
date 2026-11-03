@@ -11,7 +11,7 @@ vi.mock('@/lib/clip-reel/video-kit-store', async () => {
 })
 
 import { HELD_REASONS } from '../types'
-import { VideoReviewRefusedError, approveFinishedVideo, requestVideoChange, videoChangeProblem, withdrawVideoApproval } from '../video-review'
+import { VideoReviewRefusedError, approveFinishedVideo, requestVideoChange, videoChangeProblem, videoChangesProblem, withdrawVideoApproval } from '../video-review'
 import { FakeSupabase, fakeClient } from './fake-supabase'
 
 const WS = 'ws-1'
@@ -265,5 +265,61 @@ describe('ENG-1503 — the reviewer picks one of the clips the day\'s hunt watch
     withCandidates(candidate({ id: 'cand-1' }))
     await expect(pick('cand-missing')).rejects.toMatchObject({ code: 'bad_change' })
     await expect(pick('cand-1')).rejects.toMatchObject({ code: 'bad_change', message: 'The video already uses that clip.' })
+  })
+})
+
+describe('ENG-1846 — several changes at once, made in one re-render (Amna)', () => {
+  const change = (over: Record<string, unknown>) => ({ kind: 'changes' as const, ...over })
+
+  it('queues ONE edit with the headline and the line together, and records which parts', async () => {
+    seed({ item: { video_approved_at: NOW.toISOString(), video_approved_by: USER } })
+    const out = await requestVideoChange(fakeClient(db), { workspaceId: WS, itemId: 'item-1', actorUserId: USER, change: change({ headline: '  Shoppers packed the souk.  ', context: 'Sellers charged a 3% markup.' }), now: NOW })
+    expect(out).toEqual({ reelId: 'reel-1', approvalWithdrawn: true })
+    expect(db.row('editorial_reels', 'reel-1')).toMatchObject({
+      status: 'queued',
+      edit: { kind: 'changes', headline: 'Shoppers packed the souk.', context: 'Sellers charged a 3% markup.', requested_by: USER },
+    })
+    expect(db.rows('daily_plan_events').find((e) => e.event_type === 'video_change_requested')?.payload).toMatchObject({ kind: 'changes', parts: ['headline', 'context'] })
+  })
+
+  it('carries all four parts, the trim rounded as a single trim is', async () => {
+    seed({ reel: { template: 'headline_top', source_video_url: 'https://cdn/src.mp4' } })
+    await requestVideoChange(fakeClient(db), { workspaceId: WS, itemId: 'item-1', actorUserId: USER, change: change({ headline: 'New.', context: 'A line.', trim: { start: 5.04, end: 25.06 }, style: 'builtin:brand_frame' }), now: NOW })
+    expect(db.row('editorial_reels', 'reel-1')!.edit).toMatchObject({ kind: 'changes', headline: 'New.', context: 'A line.', trim: { start: 5, end: 25.1 }, style: 'builtin:brand_frame' })
+  })
+
+  it('a batch with one part in it is stored as that one change', async () => {
+    await requestVideoChange(fakeClient(db), { workspaceId: WS, itemId: 'item-1', actorUserId: USER, change: change({ trim: { start: 5, end: 25 } }), now: NOW })
+    expect(db.row('editorial_reels', 'reel-1')!.edit).toMatchObject({ kind: 'trim', start: 5, end: 25 })
+  })
+
+  it('one bad part refuses the whole batch before the approval is taken back; an empty batch is refused', async () => {
+    seed({ item: { video_approved_at: NOW.toISOString(), video_approved_by: USER } })
+    await expect(requestVideoChange(fakeClient(db), { workspaceId: WS, itemId: 'item-1', actorUserId: USER, change: change({ headline: 'Fine.', trim: { start: 0, end: 1 } }), now: NOW }))
+      .rejects.toMatchObject({ code: 'bad_change' })
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ video_approved_by: USER })
+    expect(db.row('editorial_reels', 'reel-1')).toMatchObject({ status: 'ready', edit: null })
+    await expect(requestVideoChange(fakeClient(db), { workspaceId: WS, itemId: 'item-1', actorUserId: USER, change: change({}), now: NOW }))
+      .rejects.toMatchObject({ code: 'bad_change', message: 'Change something first.' })
+  })
+
+  it('the line is checked against the NEW headline when both change', () => {
+    const reel = { source_seconds: 60, headline: 'Old.', headline_note: 'The headline did not fit.', window_start: 10, window_end: 34, context_line: null }
+    // On its own, a line under a headline that is not on the video is refused…
+    expect(videoChangeProblem({ kind: 'context', context: 'A line.' }, reel)).toMatch(/no headline on it/)
+    // …but with a new headline written at the same time, it goes under that one.
+    expect(videoChangesProblem({ kind: 'changes', headline: 'A new headline.', context: 'A line.' }, reel)).toBeNull()
+  })
+
+  it('the style-space check for the line uses the new headline too', async () => {
+    seed({ reel: { kit_ref: 'preset:evolving_reel', headline: 'Short.' } })
+    await expect(requestVideoChange(fakeClient(db), { workspaceId: WS, itemId: 'item-1', actorUserId: USER, change: change({ headline: 'Ben Affleck says AI will never write a good film, and explains why in a long talk', context: 'He spoke at a festival in Toronto.' }), now: NOW }))
+      .rejects.toMatchObject({ code: 'bad_change', message: expect.stringMatching(/no room under its headline/) })
+  })
+
+  it('refuses a batch while another change is being made', async () => {
+    seed({ reel: { edit: { kind: 'headline', headline: 'x' } } })
+    await expect(requestVideoChange(fakeClient(db), { workspaceId: WS, itemId: 'item-1', actorUserId: USER, change: change({ headline: 'A.', context: 'B.' }), now: NOW }))
+      .rejects.toMatchObject({ code: 'change_waiting' })
   })
 })

@@ -7,6 +7,7 @@ import { VIDEO_PRESET_NAMES, presetIdOf } from '@/lib/clip-reel/video-kit-preset
 import { signAiVideoUrls, signedOr } from '@/lib/storage/sign-ai-video-urls'
 import { WATCHED_CLIP_STATUSES, clipPickProblem } from '@/lib/clip-reel/candidate-store'
 import { VIDEO_CAROUSEL_MAX_SLIDES } from '@/lib/clip-reel/video-carousel-source'
+import { reelEditParts, type ReelEdit } from '@/lib/clip-reel/reel-store'
 import type {
   DailyPlanEventRow,
   DailyPlanItemRow,
@@ -241,7 +242,9 @@ export interface TodayReel {
   windowStart: number | null
   windowEnd: number | null
   /** A change is waiting or being made; the video shown is the previous one. */
-  changing: 'headline' | 'context' | 'trim' | 'swap' | 'style' | null
+  changing: 'headline' | 'context' | 'trim' | 'swap' | 'style' | 'changes' | null
+  /** ENG-1846 — with `changing: 'changes'`, which parts are being made together. */
+  changingParts?: Array<'headline' | 'context' | 'trim' | 'style'>
   changeError: string | null
   version: number
   /** ENG-1175 — the style it was made in (`builtin:<template>` or a learned style's id) and its name. */
@@ -339,6 +342,7 @@ async function loadTodayReels(client: SupabaseClient, items: readonly DailyPlanI
   const reels: Record<string, TodayReel> = {}
   for (const row of rows) {
     const edit = row.edit as { kind?: TodayReel['changing'] } | null
+    const changingParts = edit?.kind === 'changes' ? (Object.keys(reelEditParts(row.edit as ReelEdit)) as NonNullable<TodayReel['changingParts']>) : undefined
     reels[row.plan_item_id as string] = {
       id: row.id as string,
       status: row.status as TodayReel['status'],
@@ -359,6 +363,7 @@ async function loadTodayReels(client: SupabaseClient, items: readonly DailyPlanI
       windowStart: (row.window_start as number | null) ?? null,
       windowEnd: (row.window_end as number | null) ?? null,
       changing: edit?.kind ?? null,
+      ...(changingParts ? { changingParts } : {}),
       changeError: (row.edit_error as string | null) ?? null,
       version: (row.version as number | null) ?? 1,
       style: typeof row.kit_ref === 'string'

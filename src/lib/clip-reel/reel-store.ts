@@ -135,6 +135,31 @@ export type ReelEdit =
   | { kind: 'swap'; url: string; storage_path?: string; account?: string; /** ENG-1503 — one of the day's watched clips. */ candidate_id?: string; requested_by: string; requested_at: string }
   /** ENG-1175 — re-make the finished video in another of the brand's styles (`builtin:<template>` or a learned style's id). */
   | { kind: 'style'; ref: string; requested_by: string; requested_at: string }
+  /**
+   * ENG-1846 — several of the small changes at once, made in ONE re-render (Amna: "edit all elements in
+   * one go"). Only the parts the reviewer changed are present; at least two are (one is stored as its own kind).
+   */
+  | { kind: 'changes'; headline?: string; context?: string; trim?: { start: number; end: number }; style?: string; requested_by: string; requested_at: string }
+
+/** ENG-1846 — the small changes an edit asks for, whichever shape it was stored in. A swap has none. */
+export type ReelEditParts = { headline?: string; context?: string; trim?: { start: number; end: number }; style?: string }
+
+export function reelEditParts(edit: ReelEdit | null | undefined): ReelEditParts {
+  if (!edit) return {}
+  switch (edit.kind) {
+    case 'headline': return { headline: edit.headline }
+    case 'context': return { context: edit.context }
+    case 'trim': return { trim: { start: edit.start, end: edit.end } }
+    case 'style': return { style: edit.ref }
+    case 'changes': return {
+      ...(edit.headline !== undefined ? { headline: edit.headline } : {}),
+      ...(edit.context !== undefined ? { context: edit.context } : {}),
+      ...(edit.trim ? { trim: edit.trim } : {}),
+      ...(edit.style !== undefined ? { style: edit.style } : {}),
+    }
+    default: return {}
+  }
+}
 
 export const REEL_COLUMNS = `
   id, plan_item_id, plan_id, client_workspace_id, plan_date, status, source_post_url, platform, account,
