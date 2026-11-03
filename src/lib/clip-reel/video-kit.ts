@@ -52,6 +52,11 @@ export const KIT_TEXT_CONTENT = [
   'cta_title', // the end card's title
   'cta_body', // the end card's line
   'static', // fixed words from the reference ("SWIPE FOR MORE"), in `text`
+  // ENG-1852 — reel templates
+  'handle', // the brand's @handle
+  'source_credit', // where the footage is from ("Video: Reuters")
+  'speaker_name', // the person on screen, for a name card
+  'speaker_role', // their role ("Founder of Rostra")
 ] as const
 export type KitTextContent = (typeof KIT_TEXT_CONTENT)[number]
 
@@ -91,6 +96,8 @@ export const kitMediaBoxSchema = z.object({
   box: carouselNormalizedBoxSchema,
   radiusPx: z.number().min(0).max(80).default(0),
   border: kitColourSchema.optional(),
+  /** ENG-1852 — the footage or photo drawn in black and white (a template's archive-photo page). Absent: colour. */
+  treatment: z.enum(['colour', 'black_and_white']).optional(),
 })
 
 export const kitBackgroundSchema = z.object({
@@ -128,9 +135,16 @@ export const kitPageSchema = z.object({
 export type KitPage = z.infer<typeof kitPageSchema>
 
 export const KIT_PAGE_ROLES = ['cover', 'inside', 'photo', 'end', 'reel'] as const
+/** Every page a reel kit may hold (ENG-1548 wide page, ENG-1852 template screens). */
+export const REEL_PAGE_KEYS = ['reel', 'reel_wide', 'reel_title', 'reel_name_card', 'reel_photo', 'reel_two_up', 'reel_end'] as const
 export type KitPageRole = (typeof KIT_PAGE_ROLES)[number]
 
 export const kitSubtitlesSchema = z.object({
+  /**
+   * ENG-1852 — where a template's subtitles sit (canvas fractions), learned from its example reel.
+   * Absent: placed automatically on the footage, clear of the page's words (every older style).
+   */
+  position: carouselNormalizedBoxSchema.optional(),
   /** On by default when anyone speaks (Andre, 13 Oct); a person can switch it off per style or per video. */
   show: z.boolean().default(true),
   style: z.enum(['lines', 'word_highlight']).default('lines'),
@@ -157,7 +171,33 @@ export const videoKitSchema = z.object({
      * full-screen style does not crop the clip's own titles away. Absent: the reel page for every clip.
      */
     reel_wide: kitPageSchema.optional(),
+    /**
+     * ENG-1852 — a reel TEMPLATE's other screens, each drawn over (or instead of) the footage for
+     * part of the reel: the opening title, a name card for the person speaking, a photo page, two
+     * clips at once, and the closing end card. Absent: that screen is not part of the template.
+     */
+    reel_title: kitPageSchema.optional(),
+    reel_name_card: kitPageSchema.optional(),
+    reel_photo: kitPageSchema.optional(),
+    reel_two_up: kitPageSchema.optional(),
+    reel_end: kitPageSchema.optional(),
   }),
+  /**
+   * ENG-1852 — how a template's screens follow each other (seconds). Absent: one page for the whole
+   * reel, as every style before templates.
+   */
+  sequence: z.object({
+    /** The opening title over the footage; 0 = no title screen. */
+    titleSeconds: z.number().min(0).max(8),
+    /** The name card after the title, when the reel knows who is speaking; 0 = none. */
+    nameCardSeconds: z.number().min(0).max(8).default(0),
+    /** The closing end card; 0 = none. */
+    endCardSeconds: z.number().min(0).max(6),
+    /** Subtitles over the title and name card too. Off: the words start on the main page (the example's openers had none). */
+    openerSubtitles: z.boolean().default(false),
+    /** Screens we built because the example reel never showed them: shown to staff as "made by us". */
+    madeByUs: z.array(z.enum(['reel_title', 'reel_name_card', 'reel_photo', 'reel_two_up', 'reel_end'])).max(5).default([]),
+  }).optional(),
   subtitles: kitSubtitlesSchema.default(kitSubtitlesSchema.parse({})),
   pacing: z.object({
     /** Seconds a video page (or the reel) runs: copied from the reference, inside Instagram's limits. */
@@ -168,11 +208,14 @@ export const videoKitSchema = z.object({
   if (kit.format === 'carousel' && !kit.pages.inside) ctx.addIssue({ code: 'custom', message: 'a carousel kit needs an inside page' })
   if (kit.format === 'reel' && !kit.pages.reel) ctx.addIssue({ code: 'custom', message: 'a reel kit needs a reel page' })
   // A page measured on the other format's canvas would be drawn squashed.
-  if (kit.format === 'carousel' && (kit.pages.reel || kit.pages.reel_wide)) ctx.addIssue({ code: 'custom', message: 'a carousel kit has no reel page' })
+  if (kit.format === 'carousel' && (REEL_PAGE_KEYS.some((key) => kit.pages[key]) || kit.sequence)) ctx.addIssue({ code: 'custom', message: 'a carousel kit has no reel page' })
   if (kit.format === 'reel' && (kit.pages.cover || kit.pages.inside || kit.pages.photo || kit.pages.end)) ctx.addIssue({ code: 'custom', message: 'a reel kit has only reel pages' })
   if (kit.pacing.minSeconds > kit.pacing.maxSeconds) ctx.addIssue({ code: 'custom', message: 'minSeconds must not exceed maxSeconds' })
 })
 export type VideoKit = z.infer<typeof videoKitSchema>
+
+/** ENG-1852 — the reel template's screens besides the main page. */
+export type ReelScreenPageKey = 'reel_title' | 'reel_name_card' | 'reel_photo' | 'reel_two_up' | 'reel_end'
 
 /** ENG-1548 — footage at least this much wider than tall is drawn on a style's wide reel page. */
 export const WIDE_CLIP_MIN_ASPECT = 1.2

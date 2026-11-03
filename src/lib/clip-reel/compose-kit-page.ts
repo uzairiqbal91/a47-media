@@ -79,6 +79,8 @@ export interface KitClipSegment {
    * Absent: the whole box.
    */
   inner?: PixelBox
+  /** ENG-1852 — drawn in black and white (the page's media box asks for it). */
+  mono?: boolean
 }
 
 /** A row of a clip's own words, and (ENG-1338) the seconds it shows for when known. */
@@ -126,7 +128,7 @@ export function framingForBox(
  * One clip's picture filter, from its input to `[v<i>]`: blurred patches, then the crop, then either
  * filling the box or fitted over a blurred copy of itself. PURE.
  */
-export function segmentVideoFilter(s: Pick<KitClipSegment, 'crop' | 'fit' | 'patches' | 'inner'>, i: number, box: { width: number; height: number }): string[] {
+export function segmentVideoFilter(s: Pick<KitClipSegment, 'crop' | 'fit' | 'patches' | 'inner' | 'mono'>, i: number, box: { width: number; height: number }): string[] {
   const steps: string[] = []
   let from = `[${i}:v]`
   for (const [k, p] of (s.patches ?? []).entries()) {
@@ -138,7 +140,7 @@ export function segmentVideoFilter(s: Pick<KitClipSegment, 'crop' | 'fit' | 'pat
     from = `[s${i}p${k}]`
   }
   const c = s.crop
-  const tail = `setsar=1,fps=${OUTPUT_FPS},format=yuv420p,setpts=PTS-STARTPTS[v${i}]`
+  const tail = `${s.mono ? 'hue=s=0,' : ''}setsar=1,fps=${OUTPUT_FPS},format=yuv420p,setpts=PTS-STARTPTS[v${i}]`
   if (s.fit !== 'blur' && !s.inner) {
     steps.push(`${from}crop=${c.width}:${c.height}:${c.x}:${c.y},scale=${box.width}:${box.height}:flags=lanczos,${tail}`)
     return steps
@@ -381,8 +383,19 @@ export function clipBandsOnTimeline(segments: readonly KitClipSegment[], mediaBo
  * footage), the page's own words, and the clip's own (a name banner: Andre, 15 Oct). The reel subtitle band search also keeps them inside the safe
  * zone (clear of Instagram's caption and buttons). PURE.
  */
-export function kitSubtitleAvoid(mediaBox: PixelBox, canvasHeight: number, textBoxes: readonly PixelBox[], clipBands: ReadonlyArray<{ top: number; bottom: number }> = []): { boxes: PixelBox[]; bands: Array<{ top: number; bottom: number }> } {
+export function kitSubtitleAvoid(
+  mediaBox: PixelBox,
+  canvasHeight: number,
+  textBoxes: readonly PixelBox[],
+  clipBands: ReadonlyArray<{ top: number; bottom: number }> = [],
+  /**
+   * ENG-1852 — a template's learned subtitle spot (canvas pixels). The band search climbs from the
+   * bottom of the safe area, so closing everything below the spot's foot lands the words on it.
+   */
+  preferBottom?: number,
+): { boxes: PixelBox[]; bands: Array<{ top: number; bottom: number }> } {
   const bands: Array<{ top: number; bottom: number }> = [...clipBands]
+  if (preferBottom !== undefined && preferBottom < canvasHeight) bands.push({ top: Math.round(preferBottom), bottom: canvasHeight })
   if (mediaBox.y > 0) bands.push({ top: 0, bottom: mediaBox.y })
   if (mediaBox.y + mediaBox.height < canvasHeight) bands.push({ top: mediaBox.y + mediaBox.height, bottom: canvasHeight })
   return { boxes: [...textBoxes], bands }
@@ -394,6 +407,9 @@ export function kitSubtitleAvoid(mediaBox: PixelBox, canvasHeight: number, textB
  * highlight role and case, at the kit's own size and words per cue (ENG-1280). Null when there is
  * nothing to say, subtitles are off, or no clear band exists.
  */
+/** How far below the example's words a cue band may reach (its padding). */
+const SUBTITLE_SPOT_SLACK_PX = 24
+
 export async function kitSubtitleTrack(params: {
   words: readonly SpokenWord[]
   sentenceEnds?: readonly number[]
@@ -408,13 +424,16 @@ export async function kitSubtitleTrack(params: {
   workDir: string
 }): Promise<{ listPath: string; y: number } | null> {
   if (!params.subtitles.show || !params.words.length) return null
-  const build = (clipBands: readonly ClipTextBand[]) => buildSubtitleTrack({
+  // A learned spot, with room for a cue's padding below the words the example showed.
+  const spot = params.subtitles.position
+  const preferBottom = spot ? (spot.y + spot.height) * params.canvasHeight + SUBTITLE_SPOT_SLACK_PX : undefined
+  const build = (clipBands: readonly ClipTextBand[], prefer: number | undefined = preferBottom) => buildSubtitleTrack({
     words: params.words,
     sentenceEnds: params.sentenceEnds,
     recipe: kitSubtitleRecipe(params.subtitles),
     colors: params.colours,
     avoid: {
-      ...kitSubtitleAvoid(params.mediaBox, params.canvasHeight, params.textBoxes, clipBands.filter((b) => b.from == null && b.to == null)),
+      ...kitSubtitleAvoid(params.mediaBox, params.canvasHeight, params.textBoxes, clipBands.filter((b) => b.from == null && b.to == null), prefer),
       // ENG-1338 — words shown for a while (a headline card): ours move off them only while they show.
       timed: clipBands.flatMap((b) => (b.from == null && b.to == null ? [] : [{ top: b.top, bottom: b.bottom, from: b.from ?? 0, to: b.to ?? Number.POSITIVE_INFINITY }])),
     },
@@ -424,9 +443,11 @@ export async function kitSubtitleTrack(params: {
     metrics: { fontPx: params.subtitles.sizePx, maxCueWords: params.subtitles.wordsPerCue },
   })
   let track = await build(params.clipBands ?? [])
+  // The learned spot is taken (a clip's own banner sits there): placed as before rather than lost.
+  if (!track.listPath && preferBottom !== undefined) track = await build(params.clipBands ?? [], undefined)
   // ENG-1338 review — the clip's own words left no band for ours (a full-frame text card): ours are
   // placed as before rather than lost, still clear of the page's words.
-  if (!track.listPath && params.clipBands?.length) track = await build([])
+  if (!track.listPath && params.clipBands?.length) track = await build([], undefined)
   return track.listPath ? { listPath: track.listPath, y: track.y } : null
 }
 

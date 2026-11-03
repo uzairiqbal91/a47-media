@@ -180,7 +180,11 @@ export async function renderKitVideoPage(params: KitVideoPageParams): Promise<{ 
   let offset = 0
   for (const [i, clip] of params.clips.entries()) {
     const framing = ownWordsFraming(clip, page, params.format, mediaBox, clear)
-    segments.push({ path: clip.path, startSeconds: clip.startSeconds, endSeconds: clip.endSeconds, ...framing, hasAudio: clip.hasAudio, ...(clip.textBands?.length ? { textBands: clip.textBands } : {}) })
+    segments.push({
+      path: clip.path, startSeconds: clip.startSeconds, endSeconds: clip.endSeconds, ...framing, hasAudio: clip.hasAudio,
+      ...(clip.textBands?.length ? { textBands: clip.textBands } : {}),
+      ...(page.media?.treatment === 'black_and_white' ? { mono: true } : {}),
+    })
     const heard = params.subtitles && !clip.ownSubtitles && !clip.sung ? await params.subtitles.wordsFor(clip, i) : null
     // No speech, or none heard in time: this clip simply has no subtitles.
     if (heard) words.push(...heard.map((w) => ({ ...w, start: w.start + offset, end: w.end + offset })))
