@@ -479,6 +479,13 @@ function MadeVideo({ pieceId, reviewStatus, content, canReview, onApproved, onCh
   const [editing, setEditing] = useState<Set<number>>(() => new Set())
   const pages = content.pages ?? []
   const changing = content.plan_status === 'remaking'
+  // ENG-1848 review — "I've checked this" is for the video on screen: a remake starting, or a new video
+  // arriving, takes the tick away (the card no longer swaps to the plan card, which used to reset it).
+  const videoKey = `${content.plan_status ?? ''}|${pages.map((page) => page.url ?? page.posterUrl ?? '').join('|')}`
+  useEffect(() => { setChecked(false) }, [videoKey])
+  // ENG-1848 review — what was sent with the change being made, and each page's words before it: a page
+  // the remake changed is done even when the style shortened the words; one put back is kept to fix.
+  const sentRef = useRef<{ drafts: Record<number, PageDraft>; before: Record<number, { headline: string; body: string }> } | null>(null)
   const flagged = Boolean(content.own_post_source) || pages.some((p) => p.flags?.sensitive || p.flags?.fan_upload || p.flags?.promo || p.flags?.graphics || p.flags?.off_limits)
   const awaiting = reviewStatus === 'pending_review' && !changing
   // A video waiting for review, or approved but not yet posted, can still change (and is checked again).
@@ -520,10 +527,16 @@ function MadeVideo({ pieceId, reviewStatus, content, canReview, onApproved, onCh
   // from the words again and come back to fix. Changes written during the remake stay.
   useEffect(() => {
     if (!plan || plan.readWhile !== 'made' || content.plan_status !== 'made') return
+    const sent = sentRef.current
+    sentRef.current = null
     setDrafts((now) => {
       const kept = Object.fromEntries(Object.entries(now).filter(([i, draft]) => {
         const page = plan.pages[Number(i)]
-        return page ? draftChanges(draft, page) : false
+        if (!page) return false
+        const before = sent?.drafts[Number(i)] === draft ? sent.before[Number(i)] : undefined
+        // Sent and untouched since: kept only if the page still has the words it had (the change was put back).
+        if (before) return (page.headline ?? '') === before.headline && (page.body ?? '') === before.body
+        return draftChanges(draft, page)
       }))
       return Object.keys(kept).length === Object.keys(now).length ? now : kept
     })
@@ -555,12 +568,20 @@ function MadeVideo({ pieceId, reviewStatus, content, canReview, onApproved, onCh
   }
 
   async function makeAgain() {
+    const before = Object.fromEntries(changedPages.map((index) => {
+      const page = planPages.find((p) => p.index === index)
+      return [index, { headline: page?.headline ?? '', body: page?.body ?? '' }]
+    }))
+    const sending = drafts
     const sent = await post({
       action: 'made_changes',
       pages: changedPages.map((index) => ({ index, headline: drafts[index].headline, body: drafts[index].body })),
       ...(subtitlesChanged ? { removeSubtitles: true } : {}),
     })
-    if (sent) setEditing(new Set())
+    if (sent) {
+      sentRef.current = { drafts: sending, before }
+      setEditing(new Set())
+    }
   }
 
   function discard() {

@@ -3,7 +3,7 @@
  * needs the person's "I've checked this" tick.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
@@ -275,6 +275,39 @@ describe('ENG-1848 — several changes to a finished video, made in one remake',
     view.rerender(card('made', vi.fn(), ['Your change could not be made.']))
     await waitFor(() => expect(screen.getByTestId('made-changes-summary').textContent).toBe('2 changes: page 1 and subtitles.'))
     expect(screen.getByText('Your change could not be made.')).toBeTruthy()
+  })
+  it('review — a headline the style shortened counts as made: no change is left waiting', async () => {
+    const state = server()
+    const view = render(card('made'))
+    await editPage(1, 'A headline far too long for the style, which the maker shortens to fit')
+    fireEvent.click(screen.getByRole('button', { name: 'Make the video again' }))
+    await waitFor(() => expect(state.posts).toHaveLength(1))
+    view.rerender(card('remaking'))
+    // Made, with the words the maker fitted to the style's space (not what was typed).
+    state.plan = { ...state.plan, stage: 'made', pages: state.plan.pages.map((p) => (p.index === 0 ? { ...p, headline: 'A headline far too long' } : p)) }
+    const reads = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.length
+    view.rerender(card('made'))
+    // The card reads the made plan again, then settles.
+    await waitFor(() => expect((globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(reads))
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
+    expect(screen.queryByTestId('made-changes-summary')).toBeNull()
+    expect((screen.getByRole('button', { name: 'Approve video' }) as HTMLButtonElement)).toBeTruthy()
+  })
+
+  it('review — "I\'ve checked this" is for the video on screen: a remake takes the tick away', async () => {
+    const state = server()
+    const view = render(card('made'))
+    const tick = await screen.findByRole('checkbox', { name: /I've checked this/ })
+    fireEvent.click(tick)
+    expect((tick as HTMLInputElement).checked).toBe(true)
+    await editPage(1, 'Sharper')
+    fireEvent.click(screen.getByRole('button', { name: 'Make the video again' }))
+    await waitFor(() => expect(state.posts).toHaveLength(1))
+    view.rerender(card('remaking'))
+    state.plan = { ...state.plan, stage: 'made' }
+    view.rerender(card('made'))
+    await waitFor(() => expect(screen.queryByTestId('made-changes-summary')).toBeNull())
+    expect((screen.getByRole('checkbox', { name: /I've checked this/ }) as HTMLInputElement).checked).toBe(false)
   })
 })
 
