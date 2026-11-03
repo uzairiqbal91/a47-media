@@ -7,6 +7,7 @@ import {
   planDeskHabitConsolidation,
   type ConsolidationHabit,
 } from './consolidate'
+import { habitReviewStatusAt } from './review'
 
 function habit(overrides: Partial<ConsolidationHabit> & Pick<ConsolidationHabit, 'id' | 'rule_text'>): ConsolidationHabit {
   return {
@@ -241,5 +242,119 @@ describe('planDeskHabitConsolidation', () => {
       added: [{ rule_text: fresh.rule_text, signature: fresh.signature }],
     })
     expect(survived.added.map((row) => row.id)).toEqual(['fresh'])
+  })
+
+  it('keeps a newly learned pending habit when explicit habits already fill the cap', () => {
+    const explicit = Array.from({ length: 9 }, (_, index) =>
+      habit({
+        id: `explicit-${index}`,
+        rule_text: `Explicit rule ${index}.`,
+        source: 'explicit',
+        review_status: 'kept',
+        created_at: `2026-10-${String(index + 1).padStart(2, '0')}T00:00:00.000Z`,
+      }),
+    )
+    const learned = habit({
+      id: 'learned',
+      rule_text: 'Open with the client name.',
+      signature: 'client_name',
+      review_status: 'pending',
+      created_at: '2026-11-03T05:00:00.000Z',
+    })
+    const plan = planDeskHabitConsolidation([...explicit, learned], {
+      added: [{ rule_text: learned.rule_text, signature: learned.signature }],
+    })
+    expect(plan.dropped).toEqual([])
+    expect(plan.kept.map((row) => row.id)).toContain('learned')
+    expect(plan.kept.filter((row) => row.source === 'explicit')).toHaveLength(9)
+    expect(plan.added.map((row) => row.id)).toEqual(['learned'])
+    expect(plan.merged).toEqual([])
+  })
+
+  it('still merges a pending duplicate, and keeps the habit after the 24h sort marks it kept', () => {
+    const learnedAt = '2026-10-27T00:00:00.000Z'
+    const beforeWindow = '2026-10-27T23:59:59.999Z'
+    const afterWindow = '2026-10-28T00:00:00.000Z'
+    expect(habitReviewStatusAt({ status: 'pending', learnedAt, now: beforeWindow })).toBe('pending')
+    expect(habitReviewStatusAt({ status: 'pending', learnedAt, now: afterWindow })).toBe('kept')
+    expect(habitReviewStatusAt({ status: 'kept', learnedAt, now: afterWindow })).toBe('kept')
+
+    const explicit = habit({
+      id: 'told',
+      rule_text: 'Default to a LinkedIn carousel.',
+      source: 'explicit',
+      review_status: 'kept',
+    })
+    const duplicate = habit({
+      id: 'learned-copy',
+      rule_text: 'Default to a LinkedIn carousel.',
+      review_status: 'pending',
+      created_at: learnedAt,
+    })
+    const merged = planDeskHabitConsolidation([explicit, duplicate])
+    expect(merged.merged.map((row) => row.dropped.id)).toEqual(['learned-copy'])
+    expect(merged.dropped).toEqual([])
+
+    const fullDesk = Array.from({ length: 9 }, (_, index) =>
+      habit({
+        id: `explicit-${index}`,
+        rule_text: `Explicit rule ${index}.`,
+        source: 'explicit',
+        review_status: 'kept',
+      }),
+    )
+    const decided = habit({
+      id: 'learned',
+      rule_text: 'Open with the client name.',
+      review_status: habitReviewStatusAt({ status: 'pending', learnedAt, now: afterWindow }),
+      created_at: learnedAt,
+    })
+    const afterSort = planDeskHabitConsolidation([...fullDesk, decided])
+    expect(afterSort.dropped).toEqual([])
+    expect(afterSort.kept.map((row) => row.id)).toContain('learned')
+
+    const legacy = habit({
+      id: 'legacy',
+      rule_text: 'Mention the office dog.',
+      created_at: learnedAt,
+    })
+    const stillCapped = planDeskHabitConsolidation([...fullDesk, legacy])
+    expect(stillCapped.dropped).toEqual([
+      expect.objectContaining({ id: 'legacy', reason: 'one_off' }),
+    ])
+  })
+
+  it('does not drop an already kept habit to make room for a pending one', () => {
+    const explicit = Array.from({ length: 9 }, (_, index) =>
+      habit({
+        id: `explicit-${index}`,
+        rule_text: `Explicit rule ${index}.`,
+        source: 'explicit',
+        review_status: 'kept',
+      }),
+    )
+    const saved = habit({
+      id: 'saved',
+      rule_text: 'Keep captions short.',
+      review_status: 'kept',
+      reinforced_count: 4,
+      created_at: '2026-10-01T00:00:00.000Z',
+    })
+    const pending = habit({
+      id: 'fresh',
+      rule_text: 'Use British spelling.',
+      review_status: 'pending',
+      created_at: '2026-11-03T05:00:00.000Z',
+    })
+    const plan = planDeskHabitConsolidation([...explicit, saved, pending])
+    expect(plan.dropped).toEqual([])
+    expect(plan.kept.map((row) => row.id).sort()).toEqual(
+      [...explicit.map((row) => row.id), 'fresh', 'saved'].sort(),
+    )
+    expect(habitReviewStatusAt({
+      status: 'kept',
+      learnedAt: saved.created_at,
+      now: '2026-11-03T05:00:00.000Z',
+    })).toBe('kept')
   })
 })
