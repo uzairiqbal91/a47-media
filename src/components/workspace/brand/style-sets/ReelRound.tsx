@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
 import type { ReelLookView, ReelRoundView } from '@/lib/brand/reel-style-round-contract'
-import { REEL_LOOK_MAX_VERSION, REEL_SAMPLE_SECONDS } from '@/lib/brand/reel-style-round-contract'
+import { REEL_LOOK_LETTERS, REEL_LOOK_MAX_VERSION, REEL_SAMPLE_SECONDS } from '@/lib/brand/reel-style-round-contract'
 
 const clock = (s: number) => `0:${String(s).padStart(2, '0')}`
 import { readyLooks } from '@/lib/brand/reel-round-client'
@@ -53,7 +53,8 @@ const still = (look: ReelLookView, role: 'opening' | 'middle' | 'end') => look.s
 
 function ReelMaking({ round }: { round: ReelRoundView }) {
   const ready = readyLooks(round)
-  const total = Math.max(1, round.looks.length)
+  // Before the looks exist (still watching the example) the round will make all three (review: it said 1).
+  const total = Math.max(REEL_LOOK_LETTERS.length, round.looks.length)
   const read = round.examples.filter((example) => !example.error).length
   const steps: Array<{ label: string; state: 'done' | 'now' | 'next' }> = [
     { label: round.stage === 'reading' ? 'Watching your example reel' : read ? 'Watched your example reel' : 'Could not read the example', state: round.stage === 'reading' ? 'now' : 'done' },
