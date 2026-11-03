@@ -134,6 +134,8 @@ The Next.js application owns request validation, generation records, billing, pr
 
 Provider media must pass the repository’s network allowlists, content-security policy, storage, and reconciliation rules. Do not treat a successful HTTP status as proof of a successful provider job when the provider contract includes body-level status codes.
 
+Reel templates (the screens, layout, pace and landscape fit every reel of a brand follows, and how they are made from one example reel) are described in [reel-templates.md](reel-templates.md).
+
 ## Runtime assets
 
 Production prompts and templates are colocated with their owners:
