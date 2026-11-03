@@ -854,6 +854,11 @@ describe('after confirmation, each piece shows what happened to it', () => {
       'href',
       `/w/${WORKSPACE_ID}/library?piece=e700c5cf-8206-41d2-a9d9-0115250eb581`,
     )
+    // ENG-1849 — a made carousel opens straight at its "Fix slides" panel.
+    expect(screen.getByRole('link', { name: 'Fix slides' })).toHaveAttribute(
+      'href',
+      `/w/${WORKSPACE_ID}/library?piece=e700c5cf-8206-41d2-a9d9-0115250eb581#fix-slides`,
+    )
   })
 
   it('links a published piece and offers no Drop', async () => {
@@ -872,6 +877,8 @@ describe('after confirmation, each piece shows what happened to it', () => {
     )
     // Drop stays available UNTIL published. A control here would offer to un-publish something.
     expect(screen.queryByRole('button', { name: 'Drop this one' })).toBeNull()
+    // ENG-1849 — a posted carousel can no longer be fixed.
+    expect(screen.queryByRole('link', { name: 'Fix slides' })).toBeNull()
   })
 
   it('offers Drop right up to publication, and calls the drop route', async () => {
