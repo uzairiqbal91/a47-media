@@ -131,7 +131,9 @@ export function StyledVideoReview({
   onPlanChanged: () => void
   onRequestReject?: (id: string) => void
 }) {
-  const made = content.plan_status === 'made'
+  // ENG-1848 — while a change to the finished video is made, the video stays on the card (the previous
+  // one until the new one is ready), so changes written meanwhile are kept. A picked clip is checked on the plan.
+  const made = content.plan_status === 'made' || content.plan_status === 'remaking'
   return made
     ? <MadeVideo pieceId={pieceId} reviewStatus={reviewStatus} content={content} canReview={canReview} onApproved={onApproved} onChanged={onPlanChanged} onRequestReject={onRequestReject} />
     : <PlanCard pieceId={pieceId} content={content} canReview={canReview} onDecided={onPlanChanged} />
@@ -388,33 +390,58 @@ function PlanRow({ page, pages, editable, ownPostSource, storyCount, send }: {
 
 // ── The finished video ──────────────────────────────────────────────────────────────────────────
 
-/** A finished page's changes: its words, or one of its alternate clips. Only that page is made again. */
-function MadePageTools({ page, busy, change }: { page: PlanPage; busy: boolean; change: (body: Record<string, unknown>) => Promise<boolean> }) {
-  const [editing, setEditing] = useState(false)
+/** ENG-1848 — a page's words as written in the card; absent = not touched (the page's own words show). */
+type PageDraft = { headline: string; body: string }
+
+/** `page 1, page 3 and subtitles`. PURE. */
+export function changeList(parts: readonly string[]): string {
+  return parts.length <= 1 ? parts.join('') : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`
+}
+
+/** A page's words differ from what it says now. PURE. */
+function draftChanges(draft: PageDraft | undefined, page: Pick<PlanPage, 'headline' | 'body'>): boolean {
+  return Boolean(draft) && (draft!.headline.trim() !== page.headline.trim() || draft!.body.trim() !== page.body.trim())
+}
+
+/**
+ * A finished page's tools. Its words are a draft (ENG-1848): every page's changes go together in one
+ * remake from the card's single button. A clip swap is its own change (the clip is watched first).
+ */
+function MadePageTools({ page, draft, onDraft, editing, onEditing, canSwap, busy, swap }: {
+  page: PlanPage
+  draft: PageDraft | undefined
+  onDraft: (draft: PageDraft | undefined) => void
+  editing: boolean
+  onEditing: (open: boolean) => void
+  canSwap: boolean
+  busy: boolean
+  swap: (postUrl: string) => Promise<boolean>
+}) {
   const [swapOpen, setSwapOpen] = useState(false)
-  const [headline, setHeadline] = useState(page.headline)
-  const [body, setBody] = useState(page.body)
   // A finished photo page stays a photo page (its video charge was given back when it was made).
-  const canSwap = page.kind === 'video' && page.role !== 'end' && !page.useClipOfPage && page.alternates.length > 0
-  if (editing) {
-    return (
-      <div className="space-y-1.5 pt-1">
-        <input className="w-full rounded border px-2 py-1 text-xs font-semibold" value={headline} maxLength={140} onChange={(e) => setHeadline(e.target.value)} aria-label={`Headline of page ${page.index + 1}`} />
-        <textarea className="w-full rounded border px-2 py-1 type-micro" rows={3} value={body} maxLength={320} onChange={(e) => setBody(e.target.value)} aria-label={`Text of page ${page.index + 1}`} />
-        <div className="flex gap-1.5">
-          <Button size="sm" className="h-7 type-micro" disabled={busy} onClick={async () => { if (await change({ action: 'edit_made_page', index: page.index, headline, body })) setEditing(false) }}>Save and redraw</Button>
-          <Button size="sm" variant="ghost" className="h-7 type-micro" onClick={() => { setHeadline(page.headline); setBody(page.body); setEditing(false) }}>Cancel</Button>
-        </div>
-      </div>
-    )
-  }
+  const swappable = page.kind === 'video' && page.role !== 'end' && !page.useClipOfPage && page.alternates.length > 0
+  const changed = draftChanges(draft, page)
+  const words = draft ?? { headline: page.headline, body: page.body }
+  const n = page.index + 1
   return (
     <div className="space-y-1 pt-1">
-      <div className="flex flex-wrap gap-1.5">
-        <Button size="sm" variant="outline" className="h-7 type-micro" disabled={busy} onClick={() => setEditing(true)}>Edit words</Button>
-        {canSwap && <Button size="sm" variant="outline" className="h-7 type-micro" disabled={busy} onClick={() => setSwapOpen((v) => !v)}>{swapOpen ? 'Close' : `Swap clip (${page.alternates.length})`}</Button>}
-      </div>
-      {swapOpen && canSwap && (
+      {editing ? (
+        <div className="space-y-1.5">
+          <input className="w-full rounded border px-2 py-1 text-xs font-semibold" value={words.headline} maxLength={140} onChange={(e) => onDraft({ ...words, headline: e.target.value })} aria-label={`Headline of page ${n}`} />
+          <textarea className="w-full rounded border px-2 py-1 type-micro" rows={3} value={words.body} maxLength={320} onChange={(e) => onDraft({ ...words, body: e.target.value })} aria-label={`Text of page ${n}`} />
+          <div className="flex items-center gap-1.5">
+            <Button size="sm" variant="outline" className="h-7 type-micro" onClick={() => onEditing(false)}>Done</Button>
+            {changed && <Button size="sm" variant="ghost" className="h-7 type-micro" onClick={() => { onDraft(undefined); onEditing(false) }}>Undo</Button>}
+          </div>
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button size="sm" variant="outline" className="h-7 type-micro" disabled={busy} onClick={() => onEditing(true)}>Edit words</Button>
+          {changed && <span className="type-micro text-warning" data-testid={`page-${n}-changed`}>Changed, not made yet</span>}
+          {swappable && <Button size="sm" variant="outline" className="h-7 type-micro" disabled={busy || !canSwap} onClick={() => setSwapOpen((v) => !v)}>{swapOpen ? 'Close' : `Swap clip (${page.alternates.length})`}</Button>}
+        </div>
+      )}
+      {swapOpen && swappable && canSwap && (
         <ul className="divide-y rounded-lg border">
           {page.alternates.map((alt) => (
             <li key={alt.postUrl} className="flex items-center gap-2 p-2">
@@ -423,7 +450,7 @@ function MadePageTools({ page, busy, change }: { page: PlanPage; busy: boolean; 
                 {alt.caption && <p className="truncate text-muted-foreground">{alt.caption}</p>}
               </div>
               <a href={alt.postUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 text-muted-foreground underline underline-offset-2">Watch <ExternalLink className="h-3 w-3" /></a>
-              <Button size="sm" className="h-7 type-micro" disabled={busy} aria-label={`Use the clip from ${alt.account || 'this account'}`} onClick={async () => { if (await change({ action: 'swap_made_clip', index: page.index, postUrl: alt.postUrl })) setSwapOpen(false) }}>Use this clip</Button>
+              <Button size="sm" className="h-7 type-micro" disabled={busy} aria-label={`Use the clip from ${alt.account || 'this account'}`} onClick={async () => { if (await swap(alt.postUrl)) setSwapOpen(false) }}>Use this clip</Button>
             </li>
           ))}
         </ul>
@@ -438,44 +465,109 @@ function MadeVideo({ pieceId, reviewStatus, content, canReview, onApproved, onCh
   content: StyledContent
   canReview: boolean
   onApproved: () => void
-  /** A change was started: the piece is read again and the card shows it being made. */
+  /** A change was started or finished: the piece is read again. */
   onChanged: () => void
   onRequestReject?: (id: string) => void
 }) {
   const [checked, setChecked] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [plan, setPlan] = useState<Plan | null>(null)
+  // The plan, and the piece status it was read under (ENG-1848: only a plan read once the video is made
+  // again says which changes were made; one read during the remake already carries them).
+  const [plan, setPlan] = useState<(Plan & { readWhile?: string }) | null>(null)
+  const [drafts, setDrafts] = useState<Record<number, PageDraft>>({})
+  const [subtitlesOff, setSubtitlesOff] = useState(false)
+  const [editing, setEditing] = useState<Set<number>>(() => new Set())
   const pages = content.pages ?? []
+  const changing = content.plan_status === 'remaking'
   const flagged = Boolean(content.own_post_source) || pages.some((p) => p.flags?.sensitive || p.flags?.fan_upload || p.flags?.promo || p.flags?.graphics || p.flags?.off_limits)
-  const awaiting = reviewStatus === 'pending_review'
+  const awaiting = reviewStatus === 'pending_review' && !changing
   // A video waiting for review, or approved but not yet posted, can still change (and is checked again).
   const changeable = canReview && (reviewStatus === 'pending_review' || reviewStatus === 'approved')
+
+  const status = useRef(content.plan_status)
+  status.current = content.plan_status
+  /** `as`: the status to file the read under when the piece has not caught up yet (just after a change is sent). */
+  const loadPlan = useCallback(async (as?: string): Promise<(Plan & { readWhile?: string }) | null> => {
+    const readWhile = as ?? status.current
+    const data = await fetch(`/api/content-feed/${pieceId}/styled-plan`)
+      .then((res) => (res.ok ? res.json() as Promise<Plan> : null))
+      .catch(() => null)
+    const read = data ? { ...data, readWhile } : null
+    if (read) setPlan(read)
+    return read
+  }, [pieceId])
 
   useEffect(() => {
     // Read whenever the person can review: a posted video can no longer change, but its look can be saved.
     if (!canReview) return
-    let cancelled = false
-    fetch(`/api/content-feed/${pieceId}/styled-plan`)
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: Plan | null) => { if (!cancelled) setPlan(data) })
-      .catch(() => undefined)
-    return () => { cancelled = true }
-  }, [pieceId, canReview, reviewStatus])
+    void loadPlan()
+  }, [loadPlan, canReview, reviewStatus, content.plan_status])
 
-  async function change(body: Record<string, unknown>): Promise<boolean> {
+  // ENG-1848 — while the change is made, look every few seconds; once the row is the finished video
+  // again, the piece is read again (until it says so too) and the card shows the new video.
+  const onChangedRef = useRef(onChanged)
+  onChangedRef.current = onChanged
+  // (For anyone who sees the card, as the plan card looked while a change was made.)
+  useEffect(() => {
+    if (!changing) return
+    const timer = setInterval(() => {
+      void loadPlan().then((read) => { if (read && (read.stage === 'made' || read.stage === 'failed')) onChangedRef.current() })
+    }, 5_000)
+    return () => clearInterval(timer)
+  }, [changing, loadPlan])
+
+  // A change that was made is done: its drafts go. One that failed was put back, so its drafts differ
+  // from the words again and come back to fix. Changes written during the remake stay.
+  useEffect(() => {
+    if (!plan || plan.readWhile !== 'made' || content.plan_status !== 'made') return
+    setDrafts((now) => {
+      const kept = Object.fromEntries(Object.entries(now).filter(([i, draft]) => {
+        const page = plan.pages[Number(i)]
+        return page ? draftChanges(draft, page) : false
+      }))
+      return Object.keys(kept).length === Object.keys(now).length ? now : kept
+    })
+    if (!plan.subtitles) setSubtitlesOff(false)
+  }, [plan, content.plan_status])
+
+  const planPages = plan?.pages ?? []
+  const changedPages = planPages.filter((page) => draftChanges(drafts[page.index], page)).map((page) => page.index)
+  const hasSubtitledVideo = Boolean(plan?.subtitles) && pages.some((p) => p.kind === 'video')
+  const subtitlesChanged = subtitlesOff && hasSubtitledVideo
+  const parts = [...changedPages.map((i) => `page ${i + 1}`), ...(subtitlesChanged ? ['subtitles'] : [])]
+  const waiting = parts.length
+
+  async function post(body: Record<string, unknown>): Promise<boolean> {
     setBusy(true)
     try {
       const res = await fetch(`/api/content-feed/${pieceId}/styled-plan`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
       const json = await res.json().catch(() => ({}))
       if (!res.ok) { toast.error(json.error ?? 'That change could not be started.'); return false }
       toast.success(json.message ?? 'Making your change.')
+      // The plan now carries the change being made: what was sent no longer counts as waiting. Filed as
+      // read during the change, so its drafts are kept until the change is made (or put back, to fix).
+      await loadPlan('remaking')
       onChanged()
       return true
     } finally {
       setBusy(false)
     }
   }
-  const hasSubtitledVideo = Boolean(plan?.subtitles) && pages.some((p) => p.kind === 'video')
+
+  async function makeAgain() {
+    const sent = await post({
+      action: 'made_changes',
+      pages: changedPages.map((index) => ({ index, headline: drafts[index].headline, body: drafts[index].body })),
+      ...(subtitlesChanged ? { removeSubtitles: true } : {}),
+    })
+    if (sent) setEditing(new Set())
+  }
+
+  function discard() {
+    setDrafts({})
+    setSubtitlesOff(false)
+    setEditing(new Set())
+  }
 
   // V11 — keep the look this video copied from the operator's reference link (nothing is made again).
   async function saveLook() {
@@ -514,10 +606,18 @@ function MadeVideo({ pieceId, reviewStatus, content, canReview, onApproved, onCh
           )}
           {plan?.reference?.saved && <span className="type-micro text-muted-foreground">Look saved to your video styles</span>}
           {changeable && hasSubtitledVideo && (
-            <Button size="sm" variant="outline" className="h-7 type-micro" disabled={busy} onClick={() => void change({ action: 'remove_subtitles' })}>Remove subtitles</Button>
+            <Button size="sm" variant="outline" className="h-7 type-micro" aria-pressed={subtitlesOff} disabled={busy} onClick={() => setSubtitlesOff((v) => !v)}>
+              {subtitlesOff ? 'Keep subtitles' : 'Remove subtitles'}
+            </Button>
           )}
         </div>
       </div>
+      {changing && (
+        <p className="flex items-center gap-2 rounded-xl border border-sky-200 bg-sky-50 p-3 text-xs text-sky-950" data-testid="made-changing">
+          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          Making your change. The video below is the previous one until the new one is ready (a minute or two).
+        </p>
+      )}
       <div className={cn('grid gap-2', content.format === 'reel' ? 'grid-cols-1 justify-items-center' : 'grid-cols-2 sm:grid-cols-3')}>
         {pages.map((page, i) => (
           <figure key={i} className={cn('space-y-1', content.format === 'reel' && 'w-[280px]')}>
@@ -538,11 +638,53 @@ function MadeVideo({ pieceId, reviewStatus, content, canReview, onApproved, onCh
               )}
               {(page.credits ?? []).map((c) => <span key={`${c.name}-${c.platform}`} className="block text-muted-foreground">Video: {c.name} on {PLATFORM[c.platform] ?? c.platform}</span>)}
               <Flags sensitive={Boolean(page.flags?.sensitive)} fanUpload={Boolean(page.flags?.fan_upload)} promo={Boolean(page.flags?.promo)} graphics={Boolean(page.flags?.graphics)} offLimits={page.flags?.off_limits ?? null} />
-              {changeable && plan?.pages?.[i] && <MadePageTools page={plan.pages[i]} busy={busy} change={change} />}
+              {changeable && planPages[i] && (
+                <MadePageTools
+                  page={planPages[i]}
+                  draft={drafts[i]}
+                  onDraft={(draft) => setDrafts((now) => {
+                    const next = { ...now }
+                    if (draft) next[i] = draft
+                    else delete next[i]
+                    return next
+                  })}
+                  editing={editing.has(i)}
+                  onEditing={(open) => setEditing((now) => {
+                    const next = new Set(now)
+                    if (open) next.add(i)
+                    else next.delete(i)
+                    return next
+                  })}
+                  // A swap is its own change: not while one is being made, nor with other changes waiting.
+                  canSwap={!changing && waiting === 0}
+                  busy={busy}
+                  swap={(postUrl) => post({ action: 'swap_made_clip', index: i, postUrl })}
+                />
+              )}
             </figcaption>
           </figure>
         ))}
       </div>
+      {changeable && waiting > 0 && (
+        <div className="space-y-2 rounded-xl border p-3" data-testid="made-changes-bar">
+          <p className="text-xs" data-testid="made-changes-summary" aria-live="polite">
+            {`${waiting} ${waiting === 1 ? 'change' : 'changes'}: ${changeList(parts)}.`}
+          </p>
+          {changing && (
+            <p className="type-micro text-muted-foreground" data-testid="made-changes-wait">
+              The video is still being made. You can write your next changes now and make them once it is ready.
+            </p>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" disabled={busy || changing || waiting === 0} onClick={() => void makeAgain()}>
+              {busy && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}
+              Make the video again
+            </Button>
+            <Button size="sm" variant="outline" disabled={busy} onClick={discard}>Cancel</Button>
+          </div>
+          <p className="type-micro text-muted-foreground">Only the pages you changed are made again. You check the video again before it can post.</p>
+        </div>
+      )}
       {content.text && (
         <div className="rounded-xl border p-3">
           <p className="mb-1 type-micro uppercase text-muted-foreground">Caption</p>
@@ -558,9 +700,10 @@ function MadeVideo({ pieceId, reviewStatus, content, canReview, onApproved, onCh
         <div className="space-y-2 rounded-xl border p-3">
           <CheckedTick checked={checked} onChange={setChecked} flagged={flagged} />
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" disabled={!checked || busy} onClick={() => void approve()}>Approve video</Button>
+            <Button size="sm" disabled={!checked || busy || waiting > 0} onClick={() => void approve()}>Approve video</Button>
             {onRequestReject && <Button size="sm" variant="outline" disabled={busy} onClick={() => onRequestReject(pieceId)}>Reject</Button>}
           </div>
+          {waiting > 0 && <p className="type-micro text-muted-foreground">Make your changes, or cancel them, before approving.</p>}
         </div>
       )}
     </div>
