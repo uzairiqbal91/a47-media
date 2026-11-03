@@ -391,7 +391,7 @@ const INSTEAD_KIND = {
 
 export async function findRepeatedCarouselPictures(
   slides: Array<{ position: number; png: Buffer }>,
-  options: { timeoutMs?: number; thingsOnly?: boolean; typeCheck?: boolean } = {},
+  options: { timeoutMs?: number; thingsOnly?: boolean; typeCheck?: boolean; attribution?: CostAttribution; maxRetries?: number } = {},
 ): Promise<CarouselPictureRepeats> {
   if (slides.length < 2) return { status: 'checked', repeats: [], unrelated: [], pictures: [] }
   // ENG-1822 — typefaces are told apart on a slightly larger thumbnail than pictures need.
@@ -436,9 +436,10 @@ Return one compact JSON object only.`,
         maxTokens: PICTURE_REPEATS_MAX_TOKENS,
         reasoning: { effort: 'low', exclude: true },
         timeout: options.timeoutMs ?? 45_000,
-        maxRetries: 1,
+        maxRetries: options.maxRetries ?? 1,
         responseFormat: { type: 'json_object' },
         tag: 'carousel.picture-repeats',
+        ...(options.attribution ? { attribution: options.attribution } : {}),
       },
     )
     if (completion.finishReason !== 'stop') {

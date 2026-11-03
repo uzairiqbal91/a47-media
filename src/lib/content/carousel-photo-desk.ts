@@ -469,12 +469,23 @@ export type PhotoDeskRecord =
       /** Another candidate was the same photo (dHash) and was kept off the other slides. */
       duplicates?: string[]
       subject_repeat_penalty?: true
+      /** ENG-1841 — this slide's first photo showed what another slide's shows; this one replaced it. */
+      scene_repeat?: PhotoSceneRepeatNote
     }
   | {
       outcome: 'no_photo_passed'
       considered: number
       rejected: Array<{ candidate_id: string; source_url?: string; failed: PhotoDeskCheck[] }>
+      /** ENG-1841 — this slide's photo showed what another slide's shows, and no other photo passed. */
+      scene_repeat?: PhotoSceneRepeatNote
     }
+
+/** ENG-1841 — why a slide gave up the photo it was first given: it repeated slide `of`'s picture. */
+export interface PhotoSceneRepeatNote {
+  of: number
+  avoided: string
+  subject?: string
+}
 
 const ALL_CHECKS: PhotoDeskCheck[] = ['measured', 'size', 'sharpness', 'editorial_photo', 'watermark', 'unsafe', 'paid_stock', 'relevance', 'right_person']
 
@@ -677,10 +688,17 @@ export function assignWithPhotoDesk(params: {
   minScore: number
   /** Candidates the operator supplied: recorded, never refused. */
   isOperatorCandidate?: (candidate: CarouselImageCandidate) => boolean
+  /**
+   * ENG-1841 — candidate groups that show one place or thing from a similar view (two different
+   * photos of one building): each group is used once, like a near-duplicate photo.
+   */
+  sameScene?: string[][]
 }): {
   assignments: CarouselImageAssignment[]
   verdicts: PhotoDeskPairVerdict[]
   duplicates: Map<string, string>
+  /** ENG-1841 — the same-PHOTO groups alone (`duplicates` also joins the scene groups). */
+  samePhoto: Map<string, string>
   penalised: Map<number, string>
   records: Map<number, PhotoDeskRecord>
 } {
@@ -703,12 +721,13 @@ export function assignWithPhotoDesk(params: {
   })
   const verdictByPair = new Map(verdicts.map((verdict) => [`${verdict.slidePosition}:${verdict.candidateId}`, verdict]))
   const passing = params.eligible.filter((score) => verdictByPair.get(`${score.slidePosition}:${score.candidateId}`)?.pass)
-  const duplicates = duplicatePhotoGroups(params.candidates.map((candidate) => ({
+  const samePhoto = duplicatePhotoGroups(params.candidates.map((candidate) => ({
     id: candidate.id,
     dhash: params.measurements.get(candidate.id)?.dhash,
     imageUrl: candidate.imageUrl,
     sourceUrl: candidate.sourceUrl,
   })))
+  const duplicates = mergeSameScene(samePhoto, params.sameScene)
   const subjectOf = (candidateId: string) => photoSubjectKey(analysisById.get(candidateId))
   let assignments = assignCarouselImages(params.slides, params.candidates, passing, params.minScore, duplicates)
   const penalised = subjectRepeatPenalties({ assignments, subjectOf })
@@ -726,8 +745,9 @@ export function assignWithPhotoDesk(params: {
   const records = new Map<number, PhotoDeskRecord>()
   for (const assignment of assignments) {
     const candidate = candidateById.get(assignment.candidateId) ?? assignment.candidate
-    const twins = [...duplicates.entries()]
-      .filter(([id, canonical]) => id !== assignment.candidateId && canonical === (duplicates.get(assignment.candidateId) ?? assignment.candidateId))
+    // The same PHOTO only: a photo of the same scene is a different picture, not its copy.
+    const twins = [...samePhoto.entries()]
+      .filter(([id, canonical]) => id !== assignment.candidateId && canonical === (samePhoto.get(assignment.candidateId) ?? assignment.candidateId))
       .map(([id]) => id)
     records.set(assignment.slidePosition, placedPhotoRecord({
       assignment,
@@ -752,5 +772,180 @@ export function assignWithPhotoDesk(params: {
       rejected,
     })
   }
-  return { assignments, verdicts, duplicates, penalised, records }
+  return { assignments, verdicts, duplicates, samePhoto, penalised, records }
+}
+
+// ───────────────────────────── one scene, one slide (ENG-1841) ─────────────────────────────
+
+/**
+ * ENG-1841 (staging 7e722e6e, 3 Nov: the Bursa Malaysia building from almost the same angle on slides
+ * 1 and 2) — two different photos of one place or thing. The dHash groups only catch the SAME photo,
+ * and the subject penalty only steers a third slide off one subject — and "Bursa Malaysia" was the
+ * entity of all four photos (the building twice, its bull-statue entrance, a sign indoors), so a
+ * subject key cannot tell a repeat from a fair second picture of one topic. The deck check after
+ * painting could (`picture_repeats`: [1, 2]), but a real photo is never repainted. So the PHOTOS the
+ * desk placed are shown to that same check before anything is painted, and a group it calls one
+ * subject is used once.
+ */
+
+/** Below this much time to the render's deadline, the scene check is skipped (it takes ~20–25 s). */
+export const PHOTO_DESK_SCENE_CHECK_MIN_LEFT_MS = 150_000
+/** The scene check's own timeout. */
+export const PHOTO_DESK_SCENE_CHECK_TIMEOUT_MS = 45_000
+
+/** The repeat check's answer, as the desk reads it (`findRepeatedCarouselPictures`). */
+export type PhotoRepeatsVerdict =
+  | { status: 'checked'; repeats: Array<{ positions: number[]; subject?: string }> }
+  | { status: 'unavailable'; reason: string }
+
+export type FindPhotoRepeats = (photos: Array<{ position: number; png: Buffer }>) => Promise<PhotoRepeatsVerdict>
+
+/** The scene check's record: what it was shown, what it found, and the slides whose photo changed. */
+export type PhotoSceneCheckRecord =
+  | {
+      status: 'checked'
+      shown: number[]
+      repeats: Array<{ positions: number[]; subject?: string }>
+      /** Each repeat group's candidate ids: placed once from here on (references included). Empty when kept. */
+      groups: string[][]
+      /** Every slide whose photo changed with the re-run, in or out of a repeat group. */
+      moved: Array<{ position: number; from: string; to: string | null; scene_repeat?: PhotoSceneRepeatNote }>
+      /** The repeat was left: separating it would have left a slide that may not be artwork with no photo. */
+      kept?: 'no_other_photo'
+    }
+  | { status: 'unavailable'; shown: number[]; reason: string }
+  | { status: 'skipped'; shown: number[]; reason: 'no_time_left' }
+
+/** Each scene group joined into one assignment group (the first member's), with every copy of its members. */
+export function mergeSameScene(groups: Map<string, string>, sameScene: string[][] | undefined): Map<string, string> {
+  if (!sameScene?.length) return groups
+  const merged = new Map(groups)
+  for (const scene of sameScene) {
+    const roots = new Set(scene.map((id) => merged.get(id) ?? id))
+    if (roots.size < 2) continue
+    const root = merged.get(scene[0]) ?? scene[0]
+    for (const id of scene) if (!merged.has(id)) merged.set(id, root)
+    for (const [id, group] of merged) if (roots.has(group)) merged.set(id, root)
+  }
+  return merged
+}
+
+/**
+ * A photo's NAMES for what it shows (its entities: "Bursa Malaysia", "Exchange Square"), lower case,
+ * words only. Not its subjects: generic nouns ("building", "skyline", "car") would make most decks
+ * suspects and put a ~20 s call on them (review).
+ */
+function sceneKeys(analysis: CarouselImageAnalysis): string[] {
+  return analysis.entities
+    .map((name) => name.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim())
+    .filter(Boolean)
+}
+
+/**
+ * The placed photos that MAY show one scene twice, so only those are shown to the check: no
+ * recognizable person in the frame (a person on two slides is the subject penalty's to judge, and a
+ * named-person slide needs that person), and a named entity in common with another such photo. Groups of two
+ * or more, each in slide order; empty for most decks, which then make no call.
+ */
+export function suspectedSceneRepeats<A extends { slidePosition: number; candidateId: string }>(params: {
+  assignments: A[]
+  analyses: CarouselImageAnalysis[]
+}): A[][] {
+  const analysisById = new Map(params.analyses.map((analysis) => [analysis.candidateId, analysis]))
+  const rows = params.assignments
+    .map((assignment) => ({ assignment, analysis: analysisById.get(assignment.candidateId) }))
+    .filter((row): row is { assignment: A; analysis: CarouselImageAnalysis } =>
+      row.analysis !== undefined && !row.analysis.depictsIdentifiablePeople)
+    .map((row) => ({ assignment: row.assignment, keys: new Set(sceneKeys(row.analysis)) }))
+  const parent = rows.map((_, index) => index)
+  const find = (index: number): number => (parent[index] === index ? index : (parent[index] = find(parent[index])))
+  for (let a = 0; a < rows.length; a++) {
+    for (let b = a + 1; b < rows.length; b++) {
+      if ([...rows[a].keys].some((key) => rows[b].keys.has(key))) parent[find(b)] = find(a)
+    }
+  }
+  const components = new Map<number, A[]>()
+  rows.forEach((row, index) => components.set(find(index), [...(components.get(find(index)) ?? []), row.assignment]))
+  return [...components.values()]
+    .filter((group) => group.length >= 2)
+    .map((group) => [...group].sort((a, b) => a.slidePosition - b.slidePosition))
+}
+
+/**
+ * Show the placed photos that may repeat one scene to the repeat check; assign again with each group
+ * it finds used once (`reassign`, the desk's own assignment with `sameScene`). One check, never a
+ * second: a photo the re-run places instead is left to the deck check after painting. A check that
+ * cannot run, or finds nothing, leaves the assignment as it was. Never throws.
+ */
+export async function separateRepeatedScenes<T>(params: {
+  first: T
+  assignmentsOf: (result: T) => Array<{ slidePosition: number; candidateId: string }>
+  reassign: (sameScene: string[][]) => T
+  analyses: CarouselImageAnalysis[]
+  bytesOf: (candidateId: string) => Buffer | undefined
+  findRepeats: FindPhotoRepeats
+  /**
+   * A slide that may not go without a photo (a "no illustrations" deck's slide, which would be
+   * text-only, ENG-917): a separation that leaves one with none is not made — the repeat stays.
+   */
+  mustKeepPhoto?: (position: number) => boolean
+  /** Epoch ms the render must finish by: with too little left, the check is skipped. */
+  deadlineAt?: number
+  now?: () => number
+}): Promise<{ result: T; record?: PhotoSceneCheckRecord }> {
+  const placed = params.assignmentsOf(params.first)
+  const suspects = suspectedSceneRepeats({ assignments: placed, analyses: params.analyses })
+    .flat()
+    .filter((assignment) => params.bytesOf(assignment.candidateId) !== undefined)
+    .sort((a, b) => a.slidePosition - b.slidePosition)
+  if (suspects.length < 2) return { result: params.first }
+  const shown = suspects.map((assignment) => assignment.slidePosition)
+  const now = params.now ?? Date.now
+  if (params.deadlineAt !== undefined && params.deadlineAt - now() < PHOTO_DESK_SCENE_CHECK_MIN_LEFT_MS) {
+    return { result: params.first, record: { status: 'skipped', shown, reason: 'no_time_left' } }
+  }
+  let verdict: PhotoRepeatsVerdict
+  try {
+    verdict = await params.findRepeats(suspects.map((assignment) => ({
+      position: assignment.slidePosition,
+      png: params.bytesOf(assignment.candidateId)!,
+    })))
+  } catch (error) {
+    verdict = { status: 'unavailable', reason: error instanceof Error ? error.message.slice(0, 200) : String(error) }
+  }
+  if (verdict.status !== 'checked') return { result: params.first, record: { status: 'unavailable', shown, reason: verdict.reason } }
+  const candidateAt = new Map(suspects.map((assignment) => [assignment.slidePosition, assignment.candidateId]))
+  const repeats = verdict.repeats
+    .map((group) => ({ ...group, positions: [...new Set(group.positions.filter((position) => candidateAt.has(position)))].sort((a, b) => a - b) }))
+    .filter((group) => group.positions.length >= 2)
+  if (repeats.length === 0) return { result: params.first, record: { status: 'checked', shown, repeats: [], groups: [], moved: [] } }
+  const groups = repeats.map((group) => group.positions.map((position) => candidateAt.get(position)!))
+  const result = params.reassign(groups)
+  // Every placed slide, before and after: the re-run is the whole deck's best total, so it may move a
+  // slide OUTSIDE the repeat group too (its photo taken by a group slide that lost its own; review).
+  const before = new Map(placed.map((assignment) => [assignment.slidePosition, assignment.candidateId]))
+  const after = new Map(params.assignmentsOf(result).map((assignment) => [assignment.slidePosition, assignment.candidateId]))
+  const groupOfPosition = new Map(repeats.flatMap((group) => group.positions.map((position) => [position, group] as const)))
+  const moved = [...before].flatMap(([position, from]) => {
+    const to = after.get(position) ?? null
+    if (to === from) return []
+    const group = groupOfPosition.get(position)
+    // The repeat it avoided: the group slide whose photo is still on screen (where the re-run put it).
+    const photos = group ? new Set(group.positions.map((other) => candidateAt.get(other)!)) : undefined
+    const keptOn = group && photos
+      ? [...after].find(([other, candidateId]) => other !== position && photos.has(candidateId))?.[0]
+      : undefined
+    return [{
+      position,
+      from,
+      to,
+      ...(group && keptOn !== undefined && !(to !== null && photos?.has(to))
+        ? { scene_repeat: { of: keptOn, avoided: from, ...(group.subject ? { subject: group.subject } : {}) } }
+        : {}),
+    }]
+  })
+  if (moved.some((move) => move.to === null && params.mustKeepPhoto?.(move.position))) {
+    return { result: params.first, record: { status: 'checked', shown, repeats, groups: [], moved: [], kept: 'no_other_photo' } }
+  }
+  return { result, record: { status: 'checked', shown, repeats, groups, moved } }
 }

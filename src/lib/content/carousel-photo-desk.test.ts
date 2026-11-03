@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import sharp from 'sharp'
 
 import {
@@ -9,13 +9,18 @@ import {
   duplicatePhotoGroups,
   isPaidStockUrl,
   measureCandidatePhoto,
+  mergeSameScene,
+  PHOTO_DESK_SCENE_CHECK_MIN_LEFT_MS,
   PHOTO_DESK_DUPLICATE_HAMMING,
   PHOTO_DESK_MIN_SHARPNESS,
   photoDHash,
   photoFitsWindow,
   photoUrlKey,
   rightPersonCheck,
+  separateRepeatedScenes,
+  suspectedSceneRepeats,
   type CandidatePhotoMeasurement,
+  type FindPhotoRepeats,
 } from '@/lib/content/carousel-photo-desk'
 import type { CarouselImageAnalysis, CarouselImageCandidate, CarouselSlideImageScore } from '@/lib/content/carousel-image-matcher'
 import type { CarouselSubjectRequirement } from '@/lib/content/carousel-subject-requirement'
@@ -457,5 +462,176 @@ describe('ENG-983 — the same photo is used once in a deck', () => {
     expect(candidatesOfTakenPhotos({ groups, candidates, taken: ['operator-photo-1'], takenUrls: ['https://cdn.example/kept.jpg', undefined] }))
       .toEqual(new Set(['operator-photo-1', 'twin-of-operator', 'kept-elsewhere']))
     expect(candidatesOfTakenPhotos({ groups, candidates })).toEqual(new Set())
+  })
+})
+
+describe('ENG-1841 — one place or thing on one slide, not two different photos of it', () => {
+  const measurement = (dhash: string): CandidatePhotoMeasurement => ({
+    width: 1600, height: 1067, dhash, sharpness: 800, window: WINDOW, coverScale: 0.89,
+  })
+  const analysis = (candidateId: string, over: Partial<CarouselImageAnalysis> = {}): CarouselImageAnalysis => ({
+    candidateId, visualSummary: '', subjects: [], entities: [], depictsIdentifiablePeople: false,
+    textDensity: 0, editorialPhoto: true, cropSuitability: 0.8, watermarked: false, ...over,
+  })
+  const candidate = (id: string): CarouselImageCandidate => ({ id, imageUrl: `https://cdn.example/${id}.jpg`, sourceUrl: `https://news.example/${id}` })
+  const score = (slidePosition: number, candidateId: string, totalScore: number): CarouselSlideImageScore => ({
+    slidePosition, candidateId, semanticRelevance: totalScore, entityMatch: 0.3, sameEvent: false, totalScore, rationale: '', reasonCodes: [],
+  })
+  const generic = (position: number): CarouselSubjectRequirement => ({ position, kind: 'generic', protectedEntities: [], storyEntities: [], requiresExactEvent: false, reasonCodes: [] })
+  // Staging 7e722e6e (3 Nov), as the matcher read it: every photo's entity is "Bursa Malaysia".
+  const bursa = ['Bursa Malaysia', 'Exchange Square']
+  const analyses = [
+    analysis('exterior', { entities: bursa }),
+    analysis('exterior-2', { entities: bursa }),
+    analysis('bull-entrance', { entities: ['Bursa Malaysia'] }),
+    analysis('sign', { entities: ['Bursa Malaysia'] }),
+    analysis('trading-floor', { entities: ['Bursa Malaysia'] }),
+  ]
+  const candidates = analyses.map((row) => candidate(row.candidateId))
+  const hashes = ['0000000000000000', '00000000ffffffff', 'ffffffff00000000', 'ffffffffffffffff', '0f0f0f0f0f0f0f0f']
+  const measurements = new Map(candidates.map((c, i) => [c.id, measurement(hashes[i])]))
+  const assign = (sameScene?: string[][]) => assignWithPhotoDesk({
+    slides: [1, 2, 3, 4].map((position) => ({ position, headline: `s${position}` })),
+    candidates,
+    eligible: [
+      score(1, 'exterior', 0.8), score(2, 'exterior-2', 0.6), score(3, 'bull-entrance', 0.82), score(4, 'sign', 0.81),
+      score(2, 'trading-floor', 0.55),
+    ],
+    analyses,
+    measurements,
+    windowFor: () => WINDOW,
+    requirements: [1, 2, 3, 4].map(generic),
+    minScore: 0.5,
+    ...(sameScene ? { sameScene } : {}),
+  })
+  const bySlide = (result: ReturnType<typeof assign>) => Object.fromEntries(result.assignments.map((a) => [a.slidePosition, a.candidateId]))
+  const bytes = (id: string) => Buffer.from(id)
+  const run = (findRepeats: FindPhotoRepeats, more: { mustKeepPhoto?: (position: number) => boolean; deadlineAt?: number } = {}) => separateRepeatedScenes({
+    first: assign(),
+    assignmentsOf: (result) => result.assignments,
+    reassign: (sameScene) => assign(sameScene),
+    analyses,
+    bytesOf: bytes,
+    findRepeats,
+    ...more,
+  })
+
+  it('without the check, the deck carries the building on slides 1 and 2 (what staging shipped)', () => {
+    expect(bySlide(assign())).toEqual({ 1: 'exterior', 2: 'exterior-2', 3: 'bull-entrance', 4: 'sign' })
+  })
+
+  it('suspects only photos with no recognizable person that share a named entity; a person, or a shared generic subject, is never shown', () => {
+    const suspects = suspectedSceneRepeats({
+      assignments: [
+        { slidePosition: 1, candidateId: 'exterior' }, { slidePosition: 2, candidateId: 'exterior-2' },
+        { slidePosition: 3, candidateId: 'ceo' }, { slidePosition: 4, candidateId: 'ceo-2' }, { slidePosition: 5, candidateId: 'port' },
+        { slidePosition: 6, candidateId: 'port-2' },
+      ],
+      analyses: [
+        analysis('exterior', { entities: bursa }), analysis('exterior-2', { entities: ['exchange square'] }),
+        analysis('ceo', { entities: ['Datuk Fad'], depictsIdentifiablePeople: true }), analysis('ceo-2', { entities: ['Datuk Fad'], depictsIdentifiablePeople: true }),
+        analysis('port', { subjects: ['container port'] }),
+        analysis('port-2', { subjects: ['container port'] }),
+      ],
+    })
+    expect(suspects.map((group) => group.map((a) => a.candidateId))).toEqual([['exterior', 'exterior-2']])
+  })
+
+  it('a scene group is used once, with every copy of its photos; the next slide takes its next-best photo', () => {
+    const groups = new Map([['exterior', 'exterior'], ['exterior-copy', 'exterior'], ['exterior-2', 'exterior-2'], ['sign', 'sign']])
+    expect(mergeSameScene(groups, [['exterior', 'exterior-2']])).toEqual(new Map([
+      ['exterior', 'exterior'], ['exterior-copy', 'exterior'], ['exterior-2', 'exterior'], ['sign', 'sign'],
+    ]))
+    const result = assign([['exterior', 'exterior-2']])
+    expect(bySlide(result)).toEqual({ 1: 'exterior', 2: 'trading-floor', 3: 'bull-entrance', 4: 'sign' })
+    // A different photo of the scene is not filed as a copy of the photo.
+    expect(result.records.get(1)).not.toHaveProperty('duplicates')
+  })
+
+  it('the check is shown the suspected photos; a repeat it finds moves the later slide, recorded', async () => {
+    const findRepeats = vi.fn<FindPhotoRepeats>(async () => ({ status: 'checked', repeats: [{ positions: [1, 2], subject: 'the same building exterior' }] }))
+    const { result, record } = await run(findRepeats)
+    expect(findRepeats).toHaveBeenCalledTimes(1)
+    expect(findRepeats.mock.calls[0][0].map((photo) => photo.position)).toEqual([1, 2, 3, 4])
+    expect(bySlide(result)).toEqual({ 1: 'exterior', 2: 'trading-floor', 3: 'bull-entrance', 4: 'sign' })
+    expect(record).toEqual({
+      status: 'checked',
+      shown: [1, 2, 3, 4],
+      repeats: [{ positions: [1, 2], subject: 'the same building exterior' }],
+      groups: [['exterior', 'exterior-2']],
+      moved: [{ position: 2, from: 'exterior-2', to: 'trading-floor', scene_repeat: { of: 1, avoided: 'exterior-2', subject: 'the same building exterior' } }],
+    })
+  })
+
+  it('no repeat found, a check that cannot run, or a check that throws: the photos stay as placed', async () => {
+    for (const findRepeats of [
+      vi.fn<FindPhotoRepeats>(async () => ({ status: 'checked', repeats: [] })),
+      vi.fn<FindPhotoRepeats>(async () => ({ status: 'unavailable', reason: 'timeout' })),
+      vi.fn<FindPhotoRepeats>(async () => { throw new Error('boom') }),
+    ]) {
+      const { result, record } = await run(findRepeats)
+      expect(bySlide(result)).toEqual({ 1: 'exterior', 2: 'exterior-2', 3: 'bull-entrance', 4: 'sign' })
+      expect(record?.status).toMatch(/checked|unavailable/)
+    }
+  })
+
+  it('a deck with no suspected pair makes no call; nor does a render too near its deadline', async () => {
+    const findRepeats = vi.fn<FindPhotoRepeats>()
+    const lone = await separateRepeatedScenes({
+      first: assign(),
+      assignmentsOf: (result) => result.assignments.slice(0, 1),
+      reassign: () => { throw new Error('never') },
+      analyses, bytesOf: bytes, findRepeats,
+    })
+    expect(lone.record).toBeUndefined()
+    const late = await run(findRepeats, { deadlineAt: Date.now() + PHOTO_DESK_SCENE_CHECK_MIN_LEFT_MS - 1_000 })
+    expect(late.record).toEqual({ status: 'skipped', shown: [1, 2, 3, 4], reason: 'no_time_left' })
+    expect(findRepeats).not.toHaveBeenCalled()
+  })
+
+  it('on a "no illustrations" deck a slide is never left without a photo for it: the repeat stays', async () => {
+    const findRepeats = vi.fn<FindPhotoRepeats>(async () => ({ status: 'checked', repeats: [{ positions: [3, 4] }] }))
+    // Slides 3 and 4 have no other passing photo: separating them leaves one empty.
+    const { result, record } = await run(findRepeats, { mustKeepPhoto: () => true })
+    expect(bySlide(result)).toEqual({ 1: 'exterior', 2: 'exterior-2', 3: 'bull-entrance', 4: 'sign' })
+    expect(record).toMatchObject({ status: 'checked', groups: [], moved: [], kept: 'no_other_photo' })
+    // Where the slide may be artwork, it goes without the photo.
+    const free = await run(findRepeats)
+    expect(free.record).toMatchObject({ moved: [{ position: 4, from: 'sign', to: null, scene_repeat: { of: 3, avoided: 'sign' } }] })
+  })
+
+  it('review: a slide OUTSIDE the repeat that the re-run leaves without a photo also counts — kept on a "no illustrations" deck, recorded otherwise', async () => {
+    // A on 1 (0.9), B on 2 (0.8), C on 3 (0.7) and also fit for 2 (0.75): separating 1 and 2 hands C to
+    // slide 2 and leaves slide 3 with nothing.
+    const three = ['a', 'b', 'c'].map((id) => analysis(id, { entities: ['Exchange Square'] }))
+    const assignThree = (sameScene?: string[][]) => assignWithPhotoDesk({
+      slides: [1, 2, 3].map((position) => ({ position, headline: `s${position}` })),
+      candidates: ['a', 'b', 'c'].map(candidate),
+      eligible: [score(1, 'a', 0.9), score(2, 'b', 0.8), score(3, 'c', 0.7), score(2, 'c', 0.75)],
+      analyses: three,
+      measurements: new Map([['a', measurement(hashes[0])], ['b', measurement(hashes[1])], ['c', measurement(hashes[2])]]),
+      windowFor: () => WINDOW,
+      requirements: [1, 2, 3].map(generic),
+      minScore: 0.5,
+      ...(sameScene ? { sameScene } : {}),
+    })
+    const findRepeats = vi.fn<FindPhotoRepeats>(async () => ({ status: 'checked', repeats: [{ positions: [1, 2] }] }))
+    const go = (mustKeepPhoto?: (position: number) => boolean) => separateRepeatedScenes({
+      first: assignThree(), assignmentsOf: (result) => result.assignments, reassign: assignThree,
+      analyses: three, bytesOf: bytes, findRepeats, ...(mustKeepPhoto ? { mustKeepPhoto } : {}),
+    })
+    const kept = await go(() => true)
+    expect(bySlide(kept.result)).toEqual({ 1: 'a', 2: 'b', 3: 'c' })
+    expect(kept.record).toMatchObject({ kept: 'no_other_photo' })
+    const free = await go()
+    expect(bySlide(free.result)).toEqual({ 1: 'a', 2: 'c' })
+    expect(free.record).toMatchObject({
+      groups: [['a', 'b']],
+      moved: [
+        { position: 2, from: 'b', to: 'c', scene_repeat: { of: 1, avoided: 'b' } },
+        { position: 3, from: 'c', to: null },
+      ],
+    })
+    expect((free.record as { moved: Array<Record<string, unknown>> }).moved[1]).not.toHaveProperty('scene_repeat')
   })
 })
