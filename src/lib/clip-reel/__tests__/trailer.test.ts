@@ -6,7 +6,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import type { TranscriptLine } from '@/lib/ingest/youtube-moment'
-import { buildKitVideoArgs } from '../compose-kit-page'
+import { buildKitVideoArgs, buildTrailerSoundArgs, trailerFrameSegments } from '../compose-kit-page'
 import { asksForTrailer, fitHighlights, highlightLimitSeconds, highlightShape, TRAILER } from '../highlight-reel'
 import { cutsSecondsOf } from '../styled-video-maker'
 import { trailerCutTimes, trailerMusic, trailerSoundSteps } from '../trailer-sound'
@@ -75,14 +75,55 @@ describe('a trailer\'s sound', () => {
 
   it('the end card plays after the cuts, and the video runs the cuts plus the card', () => {
     const segments = [0, 10].map((t) => ({ path: '/c.mp4', startSeconds: t, endSeconds: t + 3, crop: { x: 0, y: 0, width: 640, height: 360 }, fit: 'cover', hasAudio: true }))
-    const args = buildKitVideoArgs({ canvas: { width: 1080, height: 1920 }, mediaBox: { x: 0, y: 420, width: 1080, height: 1080 }, segments: segments as never, pagePath: '/p.png', outPath: '/o.mp4', trailer: { musicPath: '/m.mp3', endCard: { path: '/card.png', seconds: 2.5 } } })
+    const args = buildKitVideoArgs({ canvas: { width: 1080, height: 1920 }, mediaBox: { x: 0, y: 420, width: 1080, height: 1080 }, segments: segments as never, pagePath: '/p.png', outPath: '/o.mp4', trailer: { soundPath: '/sound.wav', endCard: { path: '/card.png', seconds: 2.5 } } })
     const graph = args[args.indexOf('-filter_complex') + 1]
     expect(graph).toContain('[vmain][tcard]concat=n=2:v=1:a=0[v]')
     expect(args[args.indexOf('-t', args.indexOf('-map')) + 1]).toBe('8.500')
     expect(args).not.toContain('-stream_loop')
+    // Staging fix: the picture pass takes the finished sound; no clip sound, no lookahead filter in it.
+    expect(graph).toContain('[w0][w1]concat=n=2:v=1:a=0[mv]')
+    expect(graph).not.toMatch(/\[\d+:a\]aresample=44100,aformat/)
+    expect(graph).not.toContain('loudnorm')
+    expect(graph).toContain(`[${args.filter((a) => a === '-i').length - 1}:a]aresample=44100,apad=whole_dur=8.500,atrim=duration=8.500[a]`)
     // A plain reel is unchanged.
     const plain = buildKitVideoArgs({ canvas: { width: 1080, height: 1920 }, mediaBox: { x: 0, y: 420, width: 1080, height: 1080 }, segments: segments as never, pagePath: '/p.png', outPath: '/o.mp4' })
     expect(plain[plain.indexOf('-filter_complex') + 1]).not.toContain('sidechaincompress')
+  })
+
+  it('the sound is made in a pass of its own: sound only, the bed ducked, effects, −14 LUFS, cuts plus the card long', () => {
+    const segments = [0, 10].map((t, i) => ({ path: '/c.mp4', startSeconds: t, endSeconds: t + 3, crop: { x: 0, y: 0, width: 640, height: 360 }, fit: 'cover', hasAudio: i === 0 }))
+    const args = buildTrailerSoundArgs({ segments: segments as never, musicPath: '/m.mp3', endCardSeconds: 2.5, outPath: '/s.wav' })
+    const graph = args[args.indexOf('-filter_complex') + 1]
+    // Every clip is read for its sound only.
+    expect(args.filter((a) => a === '-vn')).toHaveLength(2)
+    expect(graph).not.toContain(':v]')
+    // The silent clip is silence in the join; the bed is the input after it.
+    expect(graph).toContain('[a0][a1]concat=n=2:v=0:a=1[ma]')
+    expect(graph).toContain('[2:a]aformat=sample_rates=44100')
+    expect(graph).toContain('[3:a]aresample=44100')
+    expect(graph).toContain('sidechaincompress=')
+    expect(graph).toContain('loudnorm=I=-14:TP=-1.5')
+    expect(graph).toContain('[triser]')
+    expect(args[args.indexOf('-t', args.indexOf('-map')) + 1]).toBe('8.500')
+    expect(args).toContain('pcm_s16le')
+    // No bed, no card: no music input, no riser.
+    const bare = buildTrailerSoundArgs({ segments: segments as never, musicPath: null, endCardSeconds: 0, outPath: '/s.wav' })
+    expect(bare).not.toContain('/m.mp3')
+    expect(bare[bare.indexOf('-filter_complex') + 1]).not.toContain('[triser]')
+  })
+
+  it('review: every cut is whole frames and held to its length in the picture, the sound pinned to stereo', () => {
+    const aligned = trailerFrameSegments([{ startSeconds: 7.91, endSeconds: 10.58 }, { startSeconds: 8, endSeconds: 8.001 }])
+    expect(aligned[0].endSeconds - aligned[0].startSeconds).toBeCloseTo(80 / 30, 9)
+    expect(aligned[1].endSeconds - aligned[1].startSeconds).toBeCloseTo(1 / 30, 9)
+    const segments = trailerFrameSegments([0, 10].map((t) => ({ path: '/c.mp4', startSeconds: t, endSeconds: t + 2.5, crop: { x: 0, y: 0, width: 640, height: 360 }, fit: 'cover', hasAudio: true })))
+    const args = buildKitVideoArgs({ canvas: { width: 1080, height: 1920 }, mediaBox: { x: 0, y: 420, width: 1080, height: 1080 }, segments: segments as never, pagePath: '/p.png', outPath: '/o.mp4', trailer: { soundPath: '/sound.wav', endCard: null } })
+    const graph = args[args.indexOf('-filter_complex') + 1]
+    expect(graph).toContain('[v1]tpad=stop_mode=clone:stop_duration=0.2,trim=duration=2.500,setpts=PTS-STARTPTS[w1]')
+    expect(graph).toContain('[w0][w1]concat=n=2:v=1:a=0[mv]')
+    const sound = buildTrailerSoundArgs({ segments: segments as never, musicPath: null, endCardSeconds: 0, outPath: '/s.wav' })
+    expect(sound[sound.indexOf('-filter_complex') + 1]).toMatch(/aformat=sample_fmts=s16:channel_layouts=stereo\[a\]$/)
+    expect(sound.slice(sound.indexOf('-ac'), sound.indexOf('-ac') + 2)).toEqual(['-ac', '2'])
   })
 
   it('the music never holds the trailer: a slow, failed or unconfigured call is no bed', async () => {

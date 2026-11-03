@@ -104,7 +104,8 @@ const ms = (seconds: number) => Math.max(0, Math.round(seconds * 1000))
 /**
  * The filter steps that turn the joined speech (`speech`) into the trailer's sound `out`: speech padded
  * to the end card, the bed ducked under it, whooshes on the cuts, the riser and hit on the card, the
- * whole brought to −14 LUFS. `musicInput` is the bed's ffmpeg input index (looped), or null. PURE.
+ * whole brought to −14 LUFS. `musicInput` is the bed's ffmpeg input index, or null. Run in a sound-only
+ * pass (`buildTrailerSoundArgs`): loudnorm reads ahead, which in the picture's pass costs ~1 GB. PURE.
  */
 export function trailerSoundSteps(params: {
   speech: string
@@ -143,6 +144,8 @@ export function trailerSoundSteps(params: {
     steps.push(`sine=f=52:d=${HIT_SECONDS}:r=44100,volume=0.9,afade=t=out:st=0.05:d=${(HIT_SECONDS - 0.05).toFixed(2)}:curve=exp,aformat=sample_rates=44100:channel_layouts=stereo,adelay=${hitAt}|${hitAt}[thit]`)
     mixed.push('[triser]', '[thit]')
   }
-  steps.push(`${mixed.join('')}amix=inputs=${mixed.length}:normalize=0:duration=first,atrim=duration=${total},loudnorm=I=-14:TP=-1.5:LRA=11,aresample=44100${params.out}`)
+  // The last link pinned to stereo (review: with no bed and 2+ cuts ffmpeg 6.0 could not pick a layout
+  // there and failed: a trailer without music never rendered).
+  steps.push(`${mixed.join('')}amix=inputs=${mixed.length}:normalize=0:duration=first,atrim=duration=${total},loudnorm=I=-14:TP=-1.5:LRA=11,aresample=44100,aformat=sample_fmts=s16:channel_layouts=stereo${params.out}`)
   return steps
 }
