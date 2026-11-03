@@ -11,6 +11,7 @@
  */
 
 import { searchKnowledge } from '@/lib/knowledge/knowledge-lookup'
+import { clearTakenBackOnApprove } from '@/lib/editorial/take-back-approval'
 import { withCostAttribution } from '@/lib/ai/cost-attribution-context'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { assertWorkspaceExecutionTask } from './execution-profile'
@@ -3003,6 +3004,16 @@ async function executeReviewContent(
 
   if (error) {
     return { success: false, error: 'Failed to update review status' }
+  }
+
+  // ENG-1862 — the operator approving a piece whose story's approval was taken back is their yes
+  // again, as Approve in the Library is. The approval has landed; a failure here is only logged.
+  if (action === 'approve') {
+    try {
+      await clearTakenBackOnApprove(serviceClient, { workspaceId: scoped.workspaceId, contentOutputId, actorUserId: userId, now: new Date() })
+    } catch (releaseError) {
+      console.error('[review_content] take-back release failed', { contentOutputId, error: releaseError instanceof Error ? releaseError.message : releaseError })
+    }
   }
 
   // ENG-892 — the rejection teaches the workspace in the workflow's NEXT step, after this one has

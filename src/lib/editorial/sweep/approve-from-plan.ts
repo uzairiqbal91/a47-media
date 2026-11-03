@@ -86,6 +86,8 @@ export type ApprovalSkipReason =
    * card), never the story decision, so the plan never stamps it.
    */
   | 'video_needs_person'
+  /** ENG-1862 — a person took this story's approval back: only a person approves it again. */
+  | 'approval_taken_back'
 
 export type ApprovalOutcome =
   | { stamped: true; decidedBy: string }
@@ -202,6 +204,14 @@ export async function stampApprovalFromPlan(
   if (await isRegulatedWorkspace(service, plan.client_workspace_id)) {
     await recordApproval(service, params, { stamped: false, reason: 'regulated' })
     return { stamped: false, reason: 'regulated' }
+  }
+
+  // ENG-1862 — read now, not from the item the caller loaded: a take-back lands while it is made.
+  if (await storyApprovalTakenBack(service, item.id)) {
+    // Surfaced for a person, as a failed check is: a draft nobody is asked about is never approved.
+    await service.from('content_outputs').update({ review_status: 'pending_review' }).eq('id', contentOutputId).eq('review_status', 'draft')
+    await recordApproval(service, params, { stamped: false, reason: 'approval_taken_back' })
+    return { stamped: false, reason: 'approval_taken_back' }
   }
 
   // One read for both refusals below. ENG-893 — the class is server-managed (the trigger refuses a
@@ -458,6 +468,13 @@ async function isStillPlanStampedApproval(
   if (!stamp) return false
   if (isLaterHumanApprove(params.reviewedAt, stamp.createdAt)) return false
   return true
+}
+
+/** ENG-1862 — did a person take this story's approval back (and not approve it again since)? */
+export async function storyApprovalTakenBack(service: SupabaseClient, itemId: string): Promise<boolean> {
+  const { data, error } = await service.from('daily_plan_items').select('approval_taken_back_at').eq('id', itemId).maybeSingle()
+  if (error) throw new Error(`daily_plan_items take-back read failed: ${error.message}`)
+  return Boolean((data as { approval_taken_back_at?: string | null } | null)?.approval_taken_back_at)
 }
 
 export async function withdrawApprovalFromPlan(

@@ -9,6 +9,7 @@ import { workspaceLibraryPieceHref } from '@/components/workspace/open-piece-par
 import {
   itemFootageSchema,
   isReleasableHold,
+  canTakeBackStory,
   itemMaterialSchema,
   TERMINAL_EXECUTION_STATUSES,
 } from '@/lib/editorial/types'
@@ -159,6 +160,7 @@ export function TodayPickCard({
   onSupplyFootage,
   onDropAfterConfirm,
   onReleaseHeld,
+  onTakeBack,
   onTrustOutlet,
   approvalLine = null,
   pieceRejected = false,
@@ -204,6 +206,8 @@ export function TodayPickCard({
   }) => Promise<{ ok: boolean; error?: string }>
   /** Post-confirmation Drop. Absent while the plan is still answerable. */
   onDropAfterConfirm?: () => void
+  /** ENG-1862 — "Take back approval": the story goes back to waiting for a person, nothing remade. */
+  onTakeBack?: () => void
   /** ENG-1712 — "Looks right — post it" on a story held for a person to look at. */
   onReleaseHeld?: () => void
   /** ENG-1070 — the owner's one-click answer to "can this website be trusted?". */
@@ -517,6 +521,7 @@ export function TodayPickCard({
           approvedAt={item.video_approved_at ?? null}
           slot={slot}
           editable={VIDEO_EDITABLE_STATUSES.has(item.execution_status)}
+          withdrawable={VIDEO_EDITABLE_STATUSES.has(item.execution_status) || item.execution_status === 'made'}
           clips={clips}
           onAction={onVideoAction}
         />
@@ -718,6 +723,18 @@ export function TodayPickCard({
                 className="flex min-h-[44px] w-full items-center justify-center rounded-lg bg-primary px-4 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50 sm:inline-flex sm:w-auto"
               >
                 Looks right — post it
+              </button>
+            )}
+            {/* ENG-1862 — approved by accident: back to waiting for a person, the piece kept. Quiet, like
+                the video card's own "Take back approval"; the red Drop below is the destructive one. */}
+            {onTakeBack && !pieceRejected && canTakeBackStory(item) && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={onTakeBack}
+                className="inline-flex min-h-[44px] items-center px-1 text-xs font-semibold text-muted-foreground underline underline-offset-2 disabled:opacity-50"
+              >
+                Take back approval
               </button>
             )}
             {item.published_url && (

@@ -57,7 +57,7 @@ interface Loaded {
   reel: EditorialReelRow
 }
 
-async function load(service: SupabaseClient, params: { workspaceId: string; itemId: string }): Promise<Loaded> {
+async function load(service: SupabaseClient, params: { workspaceId: string; itemId: string }, opts: { allowMade?: boolean } = {}): Promise<Loaded> {
   const { data: itemRow, error } = await service.from('daily_plan_items').select('*').eq('id', params.itemId).maybeSingle()
   if (error) throw new Error(`daily_plan_items read failed: ${error.message}`)
   const item = itemRow as DailyPlanItemRow | null
@@ -75,7 +75,9 @@ async function load(service: SupabaseClient, params: { workspaceId: string; item
   if (!isAnswerable(plan, new Date())) {
     throw new VideoReviewRefusedError('too_late', 'This day has passed, so its video can no longer be approved or changed.')
   }
-  if (plan.status === 'cancelled' || !OPEN_STATUSES.has(item.execution_status)) {
+  // ENG-1862 — a made video waiting for its slot may still have its approval taken back.
+  const open = OPEN_STATUSES.has(item.execution_status) || (opts.allowMade === true && item.execution_status === 'made')
+  if (plan.status === 'cancelled' || !open) {
     throw new VideoReviewRefusedError('too_late', 'This video can no longer be changed: it has already been made, posted or stopped.')
   }
   const reel = await getReelForItem(service, item.id)
@@ -103,7 +105,8 @@ export async function approveFinishedVideo(
   const at = params.now.toISOString()
   const { data: stamped, error: itemError } = await service
     .from('daily_plan_items')
-    .update({ video_approved_at: at, video_approved_by: params.actorUserId })
+    // ENG-1862 — a person's yes ends a take-back of this video.
+    .update({ video_approved_at: at, video_approved_by: params.actorUserId, approval_taken_back_at: null, approval_taken_back_by: null })
     .eq('id', item.id)
     .is('video_approved_at', null)
     .in('execution_status', OPEN_ITEM_STATUSES)
@@ -167,14 +170,19 @@ export async function approveFinishedVideo(
 }
 
 /** Take back an approval (the video stays; it just will not post). Also used before any change. */
-async function clearApproval(service: SupabaseClient, loaded: Loaded, workspaceId: string): Promise<boolean> {
+async function clearApproval(service: SupabaseClient, loaded: Loaded, workspaceId: string, opts: { requireRow?: boolean } = {}): Promise<boolean> {
   if (!loaded.item.video_approved_at) return false
-  const { error } = await service
+  const { data: cleared, error } = await service
     .from('daily_plan_items')
     .update({ video_approved_at: null, video_approved_by: null })
     .eq('id', loaded.item.id)
     .in('execution_status', OPEN_ITEM_STATUSES)
+    .select('id')
+    .maybeSingle()
   if (error) throw new Error(`video approval withdrawal failed: ${error.message}`)
+  // ENG-1862 review — the story moved on (made, or claimed for posting) since it was read: the piece
+  // is left approved and the person told, never "taken back" over a post that is going out.
+  if (!cleared && opts.requireRow) throw new VideoReviewRefusedError('too_late', 'This video moved on while you answered. Reload the card to see where it stands.')
   if (loaded.reel.content_output_id) {
     const { error: outputError } = await service
       .from('content_outputs')
@@ -191,8 +199,21 @@ export async function withdrawVideoApproval(
   service: SupabaseClient,
   params: { workspaceId: string; itemId: string; actorUserId: string },
 ): Promise<void> {
-  const loaded = await load(service, params)
-  if (!(await clearApproval(service, loaded, params.workspaceId))) {
+  const loaded = await load(service, params, { allowMade: true })
+  // ENG-1862 — made and waiting for its slot: held for a person first, over `made` only, so a take-back
+  // that loses the race with the publish claim says so rather than claiming a post was stopped.
+  if (loaded.item.execution_status === 'made') {
+    if (!loaded.item.video_approved_at) throw new VideoReviewRefusedError('not_approved', 'This video was not approved.')
+    const held = await transitionItemExecution(service, {
+      itemId: loaded.item.id,
+      from: ['made'],
+      to: 'held',
+      patch: { held_reason: HELD_REASONS.videoNotWatched },
+    })
+    if (!held) throw new VideoReviewRefusedError('too_late', 'This video is already going out, so its approval can no longer be taken back.')
+    loaded.item = held
+  }
+  if (!(await clearApproval(service, loaded, params.workspaceId, { requireRow: true }))) {
     throw new VideoReviewRefusedError('not_approved', 'This video was not approved.')
   }
   await recordEvent(service, {

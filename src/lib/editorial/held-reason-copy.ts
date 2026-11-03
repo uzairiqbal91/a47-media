@@ -181,6 +181,12 @@ export const HELD_REASON_COPY: Record<HeldReason, HeldReasonCopy> = {
     note: 'making it could not start, so it waits for our team',
     phrase: 'making them could not start, so they waited for our team',
   },
+  // ENG-1862 — answered by "Looks right — post it" on the same card, or Approve in the Library.
+  [HELD_REASONS.approvalTakenBack]: {
+    card: 'Its approval was taken back, so it waits for you. Look at it, then post it or drop it.',
+    note: 'its approval was taken back, so it waits for a person to approve it again',
+    phrase: 'their approval was taken back and nobody had approved them again',
+  },
 }
 
 /**

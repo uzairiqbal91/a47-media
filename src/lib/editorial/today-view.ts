@@ -71,6 +71,8 @@ export interface TodayViewPlan {
   videoHunt?: TodayVideoHunt
   /** ENG-1356 — items still on the schedule whose piece a person rejected: their slot drops them. */
   rejectedItemIds?: string[]
+  /** ENG-1862 — who took a story's approval back, by user id, for "Approval taken back by …". */
+  takenBackByNames?: Record<string, string>
 }
 
 /** ENG-1171 — the card's line about the morning's videos while, and after, they are watched. */
@@ -578,6 +580,7 @@ export async function loadTodayView(
   const confirmedByName = planWithItems?.plan.confirmed_by
     ? await resolvePublisherDisplayName(client, planWithItems.plan.confirmed_by)
     : null
+  const takenBackByNames = planWithItems ? await loadTakenBackByNames(client, planWithItems.items) : undefined
 
   return {
     routine,
@@ -585,7 +588,7 @@ export async function loadTodayView(
     historical: Boolean(requestedDate),
     fromFallback,
     today: planWithItems
-      ? { ...planWithItems, plan: withoutDismissedStories(planWithItems.plan, dismissals), events, ...(reels ? { reels } : {}), ...(videoHunt ? { videoHunt } : {}), ...(rejectedItemIds ? { rejectedItemIds } : {}) }
+      ? { ...planWithItems, plan: withoutDismissedStories(planWithItems.plan, dismissals), events, ...(reels ? { reels } : {}), ...(videoHunt ? { videoHunt } : {}), ...(rejectedItemIds ? { rejectedItemIds } : {}), ...(takenBackByNames ? { takenBackByNames } : {}) }
       : null,
     preview,
     confirmedByName,
@@ -763,4 +766,19 @@ async function resolveConfirmers(
 function kitName(ref: string, names: ReadonlyMap<string, string>): string {
   const preset = presetIdOf(ref)
   return preset ? VIDEO_PRESET_NAMES[preset] : names.get(ref) ?? 'A video style'
+}
+
+/** ENG-1862 — the names behind "Approval taken back by …". Usually none, at most a handful. */
+async function loadTakenBackByNames(
+  client: SupabaseClient,
+  items: readonly Pick<DailyPlanItemRow, 'approval_taken_back_by'>[],
+): Promise<Record<string, string> | undefined> {
+  const ids = [...new Set(items.map((item) => item.approval_taken_back_by).filter((id): id is string => Boolean(id)))]
+  if (ids.length === 0) return undefined
+  const names: Record<string, string> = {}
+  await Promise.all(ids.map(async (id) => {
+    const name = await resolvePublisherDisplayName(client, id).catch(() => null)
+    if (name) names[id] = name
+  }))
+  return names
 }

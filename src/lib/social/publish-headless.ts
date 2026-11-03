@@ -940,6 +940,30 @@ export async function preparePublish(
     )
   }
 
+  // ENG-1862 — the approval read above was taken before the claim judge (a model call, seconds long).
+  // A person may have taken the approval back meanwhile ("Take back approval", or a reject): read it
+  // again now that this call holds the slot, and give the slot up — nothing has been sent, so `failed`
+  // is the true state — rather than post a piece nobody now approves. A regulated piece is decided by
+  // the compliance chokepoint above, not this column.
+  // Only where the gate above asked for an approval (a workspace piece), and only a status the gate
+  // would now refuse: a piece already `published` on one channel still posts to another.
+  if (gatedWorkspaceId && !clearance.regulated) {
+    const { data: fresh } = await service.from('content_outputs').select('review_status').eq('id', contentOutputId).maybeSingle()
+    const nowStatus = (fresh as { review_status?: string | null } | null)?.review_status ?? null
+    if (nowStatus !== 'approved' && nowStatus !== 'published') {
+      await service
+        .from('content_output_posts')
+        .update({ status: 'failed', error_message: 'Its approval was taken back before it was sent, so nothing was posted.' })
+        .eq('content_output_id', contentOutputId)
+        .eq('platform', platform)
+        .eq('status', 'uploading')
+      return refuse('approval_gate', 'approval', APPROVAL_REQUIRED_MESSAGE, {
+        status: 400,
+        body: { error: APPROVAL_REQUIRED_MESSAGE },
+      })
+    }
+  }
+
   // Invalidate the PREVIOUS attempt's identifiers. `try_claim_post_upload` re-claims the existing
   // (content_output_id, platform) row on retry and does not clear these, so without this the
   // reconciliation cron would poll the prior attempt's Post for Me id and settle this row from the

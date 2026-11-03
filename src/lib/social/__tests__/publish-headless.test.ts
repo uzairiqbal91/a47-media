@@ -146,8 +146,9 @@ function makeClient(options: ClientOptions = {}) {
         return { id: 'post-row-1' }
       case 'compliance_workspace_config':
         return options.regulated ? { jurisdiction: 'UAE' } : null
+      // ENG-1862 — the approval is read again after the claim; an approved piece unless a test says.
       case 'content_outputs':
-        return options.contentOutput ?? null
+        return options.contentOutput === null ? null : { review_status: 'approved', ...(options.contentOutput ?? {}) }
       default:
         return null
     }
@@ -230,6 +231,27 @@ beforeEach(() => {
 // ─── The write ─────────────────────────────────────────────────────────────────────────────────
 
 describe('the row it writes', () => {
+  it('ENG-1862 — an approval taken back after the first read gives the claimed slot up, unsent', async () => {
+    // The first approval read is the piece handed in; the read after the claim finds it back in review
+    // ("Take back approval" landed while the claim judge ran). Nothing has been sent, so `failed`.
+    const { client, rpcCalls, updates } = makeClient({
+      connection: { postforme_account_id: 'acct-1' },
+      contentOutput: { review_status: 'pending_review' },
+    })
+
+    const prepared = await preparePublish(client as never, input())
+
+    expect(prepared.ok).toBe(false)
+    expect(rpcCalls.map((call) => call.name)).toEqual(['try_claim_post_upload'])
+    expect(updates).toContainEqual({ table: 'content_output_posts', payload: expect.objectContaining({ status: 'failed' }) })
+    if (!prepared.ok) expect(prepared.refusal.code).toBe('approval_gate')
+  })
+
+  it('ENG-1862 — a piece already published on one channel still posts to another past the re-read', async () => {
+    const { client } = makeClient({ connection: { postforme_account_id: 'acct-1' }, contentOutput: { review_status: 'published' } })
+    expect((await preparePublish(client as never, input())).ok).toBe(true)
+  })
+
   it('claims through try_claim_post_upload with uploading semantics and a non-null publisher', async () => {
     // THE REGRESSION. Pinned by RPC NAME and ARGUMENT, because the defect was an argument: the old
     // agent write sent `status: 'pending'` (rejected by the CHECK) with no `publisher_id` (NOT NULL)

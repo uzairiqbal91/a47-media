@@ -518,6 +518,12 @@ export function ContentDetailPanel({
     onReviewChanged?.(contentOutputId, 'approved')
   }
 
+  // ENG-1862 — "Take back approval": the piece waits for a decision again, here and on its feed card.
+  function handleTakenBack() {
+    setDetail((prev) => (prev ? { ...prev, reviewStatus: 'pending_review' } : prev))
+    onReviewChanged?.(contentOutputId, 'pending_review')
+  }
+
   // ENG-1271 — a style-matched video's plan was decided or its video made: read the piece again, and
   // tell the feed only what the server says now (a plan approved is still a draft, not "Approved").
   function refreshDetail() {
@@ -682,6 +688,7 @@ export function ContentDetailPanel({
             onEditDirtyChange={setEditDirty}
             onContentUpdated={(content) => setDetail((prev) => (prev ? { ...prev, content } : prev))}
             onApproved={handleApproved}
+            onTakenBack={viewOnly ? undefined : handleTakenBack}
             onRefresh={refreshDetail}
             onRequestReject={onRequestReject}
             onApproveBlockedReasonChange={setApproveBlockedReason}
@@ -715,6 +722,7 @@ function DetailBody({
   onEditDirtyChange,
   onContentUpdated,
   onApproved,
+  onTakenBack,
   onRequestReject,
   onApproveBlockedReasonChange,
   canReview = true,
@@ -727,6 +735,8 @@ function DetailBody({
   onEditDirtyChange: (dirty: boolean) => void
   onContentUpdated: (content: unknown) => void
   onApproved: () => void
+  /** ENG-1862 — "Take back approval" on an approved piece. */
+  onTakenBack?: () => void
   /** Read the piece again (a style-matched plan decided or its video made). */
   onRefresh?: () => void
   onRequestReject?: (id: string) => void
@@ -840,6 +850,7 @@ function DetailBody({
               workspaceId={workspaceId}
               onApproved={onApproved}
               onRequestReject={onRequestReject}
+              onTakenBack={onTakenBack}
             />
           ) : undefined
         }

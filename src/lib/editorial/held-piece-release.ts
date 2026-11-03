@@ -19,7 +19,7 @@ import type { DailyPlanItemRow } from '@/types/database'
 
 import { REOPENABLE_TODAY, localToday } from './outlet-trust'
 import { recordEvent, transitionItemExecution } from './plan-store'
-import { isReleasableHold } from './types'
+import { HELD_REASONS, isReleasableHold } from './types'
 
 export type HoldReleaseRefusal = 'not_found' | 'not_releasable' | 'too_late' | 'paused' | 'regulated' | 'changed' | 'slides_failed'
 
@@ -38,11 +38,11 @@ export async function releaseHeldPiece(
 ): Promise<{ slotAt: string | null; postsNow: boolean }> {
   const { data: itemRow, error } = await service
     .from('daily_plan_items')
-    .select('id, plan_id, headline, format, execution_status, held_reason, content_output_id, slot_at')
+    .select('id, plan_id, headline, format, execution_status, held_reason, content_output_id, slot_at, approval_taken_back_at, approval_taken_back_by')
     .eq('id', params.itemId)
     .maybeSingle()
   if (error) throw new Error(`daily_plan_items read failed: ${error.message}`)
-  const item = itemRow as Pick<DailyPlanItemRow, 'id' | 'plan_id' | 'headline' | 'format' | 'execution_status' | 'held_reason' | 'content_output_id' | 'slot_at'> | null
+  const item = itemRow as Pick<DailyPlanItemRow, 'id' | 'plan_id' | 'headline' | 'format' | 'execution_status' | 'held_reason' | 'content_output_id' | 'slot_at' | 'approval_taken_back_at' | 'approval_taken_back_by'> | null
   const { data: planRow, error: planError } = item
     ? await service.from('daily_plans').select('id, client_workspace_id, status, plan_date, timezone, routine_id').eq('id', item.plan_id).maybeSingle()
     : { data: null, error: null }
@@ -77,7 +77,11 @@ export async function releaseHeldPiece(
     .maybeSingle()
   if (pieceError) throw new Error(`content_outputs read failed: ${pieceError.message}`)
   const piece = pieceRow as { review_status: string | null; carousel_copy: unknown } | null
-  if (piece?.review_status !== 'approved') {
+  // ENG-1862 — a story whose approval a person took back waits with its piece back in review: this
+  // is that person's (or another's) yes, so a piece still waiting for review is approved here.
+  const takenBack = item.held_reason === HELD_REASONS.approvalTakenBack || Boolean(item.approval_taken_back_at)
+  const approvableFrom = takenBack ? ['approved', 'pending_review'] : ['approved']
+  if (!piece || !approvableFrom.includes(piece.review_status ?? '')) {
     throw new HoldReleaseRefusedError('changed', piece?.review_status === 'rejected'
       ? 'This piece was turned down, so it does not post.'
       : 'This piece changed after it was held. Open it and approve the new version there.')
@@ -89,32 +93,62 @@ export async function releaseHeldPiece(
     }
   }
 
-  // The story first, so a story dropped or answered meanwhile gets no person's approval.
-  const { data: released, error: releaseError } = await service
+  const at = params.now.toISOString()
+  const approvePiece = () => service
+    .from('content_outputs')
+    .update({ review_status: 'approved', reviewed_by: params.actorUserId, reviewed_at: at })
+    .eq('id', item.content_output_id!)
+    .eq('client_workspace_id', params.workspaceId)
+    .eq('review_status', piece.review_status!)
+    .select('id')
+    .maybeSingle()
+  const releaseStory = () => service
     .from('daily_plan_items')
-    .update({ execution_status: 'made', held_reason: null })
+    .update({ execution_status: 'made', held_reason: null, approval_taken_back_at: null, approval_taken_back_by: null })
     .eq('id', item.id)
     .eq('execution_status', 'held')
     .eq('held_reason', item.held_reason!)
     .select('id')
     .maybeSingle()
-  if (releaseError) throw new Error(`daily_plan_items release failed: ${releaseError.message}`)
-  if (!released) throw new HoldReleaseRefusedError('not_releasable', 'This story changed while you answered. Reload the card.')
+  const changed = () => new HoldReleaseRefusedError('changed', 'This piece changed after it was held. Open it and approve the new version there.')
+  const storyChanged = () => new HoldReleaseRefusedError('not_releasable', 'This story changed while you answered. Reload the card.')
 
-  const at = params.now.toISOString()
-  const { data: approved, error: approveError } = await service
-    .from('content_outputs')
-    .update({ review_status: 'approved', reviewed_by: params.actorUserId, reviewed_at: at })
-    .eq('id', item.content_output_id!)
-    .eq('client_workspace_id', params.workspaceId)
-    .eq('review_status', 'approved')
-    .select('id')
-    .maybeSingle()
-  if (approveError || !approved) {
-    // The piece changed between the read and this write: the story waits again, as it was.
-    await transitionItemExecution(service, { itemId: item.id, from: ['made'], to: 'held', patch: { held_reason: item.held_reason } })
+  if (piece.review_status !== 'approved') {
+    // ENG-1862 — the piece first here: a story released before its piece is approved could be claimed
+    // at a passed slot in between, and refused as a red failure. A story that moved meanwhile gets
+    // its piece put back as it was.
+    const { data: approved, error: approveError } = await approvePiece()
     if (approveError) throw new Error(`piece approval failed: ${approveError.message}`)
-    throw new HoldReleaseRefusedError('changed', 'This piece changed after it was held. Open it and approve the new version there.')
+    if (!approved) throw changed()
+    const { data: released, error: releaseError } = await releaseStory()
+    if (releaseError || !released) {
+      await service
+        .from('content_outputs')
+        .update({ review_status: piece.review_status, reviewed_by: null, reviewed_at: null })
+        .eq('id', item.content_output_id!)
+        .eq('review_status', 'approved')
+        .eq('reviewed_by', params.actorUserId)
+      if (releaseError) throw new Error(`daily_plan_items release failed: ${releaseError.message}`)
+      throw storyChanged()
+    }
+  } else {
+    // The story first, so a story dropped or answered meanwhile gets no person's approval.
+    const { data: released, error: releaseError } = await releaseStory()
+    if (releaseError) throw new Error(`daily_plan_items release failed: ${releaseError.message}`)
+    if (!released) throw storyChanged()
+
+    const { data: approved, error: approveError } = await approvePiece()
+    if (approveError || !approved) {
+      // The piece changed between the read and this write: the story waits again, as it was.
+      await transitionItemExecution(service, {
+        itemId: item.id,
+        from: ['made'],
+        to: 'held',
+        patch: { held_reason: item.held_reason, approval_taken_back_at: item.approval_taken_back_at, approval_taken_back_by: item.approval_taken_back_by },
+      })
+      if (approveError) throw new Error(`piece approval failed: ${approveError.message}`)
+      throw changed()
+    }
   }
   if (REOPENABLE_TODAY.has(plan.status)) {
     await service.from('daily_plans').update({ status: 'executing' }).eq('id', plan.id).in('status', [...REOPENABLE_TODAY])

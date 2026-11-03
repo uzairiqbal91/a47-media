@@ -104,6 +104,7 @@ export function TodayVideoReview({
   approvedAt,
   slot,
   editable,
+  withdrawable,
   clips = [],
   onAction,
 }: {
@@ -117,6 +118,8 @@ export function TodayVideoReview({
   slot: string | null
   /** False once the story is made, posted or stopped, or on a past day's card. */
   editable: boolean
+  /** ENG-1862 — "Take back approval" stays until the video starts posting (made counts), wider than editing. */
+  withdrawable?: boolean
   /** ENG-1503 — the clips today's hunt watched, offered first under "Use a different video". */
   clips?: TodayClip[]
   onAction: (body: VideoReviewAction) => Promise<{ ok: boolean; error?: string }>
@@ -700,7 +703,7 @@ export function TodayVideoReview({
           <p className="text-xs font-medium text-foreground">
             You approved this video.{slot ? ` It posts at ${slot}.` : ''}
           </p>
-          {editable && (
+          {(withdrawable ?? editable) && (
             <button
               type="button"
               disabled={busy}

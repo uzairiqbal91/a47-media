@@ -19,6 +19,7 @@ import {
   PASSED_OVER_CAVEAT,
   planDateHeading,
   pickApprovalLine,
+  takenBackLine,
   planDateShort,
   rejectionGateLabel,
   countThinRun,
@@ -856,13 +857,26 @@ export function TodayCard({
                     ? undefined
                     : (body) => post(`/api/w/${workspaceId}/today/items/${item.id}/video`, body)
                 }
-                approvalLine={pieceRejected ? null : pickApprovalLine(item, plan, view.confirmedByName)}
+                approvalLine={pieceRejected ? null : takenBackLine(item, plan?.timezone ?? routine.timezone, view.today?.takenBackByNames) ?? pickApprovalLine(item, plan, view.confirmedByName)}
                 pieceRejected={pieceRejected}
                 onDropAfterConfirm={() =>
                   void post(`/api/w/${workspaceId}/today/items/${item.id}/drop`).then((result) => {
                     if (!result.ok) setRefusal(result.error ?? null)
                   })
                 }
+                onTakeBack={view.historical ? undefined : () => {
+                  setBusyItemId(item.id)
+                  setRefusal(null)
+                  setNotice(null)
+                  void post(`/api/w/${workspaceId}/today/items/${item.id}/take-back`)
+                    .then((result) => {
+                      if (!result.ok) setRefusal(result.error ?? null)
+                      else setNotice(result.data?.mayStillPost
+                        ? 'Approval taken back, but it was already being posted by hand, so it may still go out.'
+                        : 'Approval taken back. It will not post until someone approves it again.')
+                    })
+                    .finally(() => setBusyItemId(null))
+                }}
                 onReleaseHeld={view.historical ? undefined : () => {
                   setBusyItemId(item.id)
                   setRefusal(null)

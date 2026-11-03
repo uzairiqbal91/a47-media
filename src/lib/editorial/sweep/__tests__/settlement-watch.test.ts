@@ -792,3 +792,30 @@ describe('ENG-991 — nothing new in the window holds the pick instead of failin
     expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ execution_status: 'made' })
   })
 })
+
+describe('ENG-1862 — a story whose approval was taken back while it was made', () => {
+  it('is held for a person as soon as it is made, never approved by the plan', async () => {
+    const db = buildDb({
+      plans: [confirmed()],
+      items: [making({ approval_taken_back_at: '2026-09-06T09:25:00.000Z', approval_taken_back_by: CLIENT })],
+      agentTasks: [task()],
+      runs: [run()],
+      contentOutputs: [carousel({ review_status: 'draft' })],
+    })
+
+    const summary = await runSettlementWatch(await buildContext(db))
+
+    expect(summary).toMatchObject({ making: 1, made: 0 })
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({
+      execution_status: 'held',
+      held_reason: HELD_REASONS.approvalTakenBack,
+      content_output_id: 'out-1',
+    })
+    // Surfaced for review, not approved behind the person's back.
+    expect(db.row('content_outputs', 'out-1')).toMatchObject({ review_status: 'pending_review' })
+    expect(eventsOfType(db, 'approved_from_plan')).toEqual([
+      expect.objectContaining({ payload: expect.objectContaining({ skip_reason: 'approval_taken_back' }) }),
+    ])
+    expect(notifications(db)).toHaveLength(0)
+  })
+})

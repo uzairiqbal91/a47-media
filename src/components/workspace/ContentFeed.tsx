@@ -815,6 +815,11 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
     setRejectingId(id)
   }, [])
 
+  // ENG-1862 — "Take back approval": the card waits for a decision again (the button showed its toast).
+  const handleTakenBack = useCallback((id: string) => {
+    applyReviewResult(id, 'pending_review', undefined, { stampsReviewedAt: false })
+  }, [applyReviewResult])
+
   const handleRetract = useCallback((id: string) => {
     setRetractingId(id)
   }, [])
@@ -1559,6 +1564,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
           onReject={actionable && canReview ? handleReject : undefined}
           onRetract={actionable && !isExternalUser && canReview ? handleRetract : undefined}
           onPublish={actionable && !isExternalUser && canReview ? handlePublish : undefined}
+          onTakenBack={actionable && canReview ? handleTakenBack : undefined}
           hasConnectedDestination={hasConnectedDestination}
           onOpen={setOpenId}
           isActioning={actioningId === item.id}
