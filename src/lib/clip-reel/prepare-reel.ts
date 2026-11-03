@@ -70,6 +70,7 @@ import { overVideoBudget, videoSpendForDay, VIDEO_DAILY_CAP_USD } from './video-
 import { renderKitVideoPage } from './kit-video-page'
 import { cleanFromBands, morningKitFor, morningReelCents, morningVideoKitsEnabled, ownTextRows } from './morning-kit'
 import { renderKitReelSequence } from './kit-reel-sequence'
+import { shiftLayoutParts, storedLayoutParts, type ReelLayoutPart } from './reel-layout-parts'
 import { isTemplateKit, reelPageForClip, videoKitSchema } from './video-kit'
 import { presetIdOf } from './video-kit-presets'
 import { resolveVideoKit, type ResolvedVideoKit } from './video-kit-store'
@@ -227,6 +228,8 @@ async function renderKitReel(kit: ResolvedVideoKit, params: {
   publisherId?: string
   /** ENG-1856 review — a template's subject looks, kept across a timed-out render's retry. */
   trackCache?: Map<string, Promise<Array<{ t: number; x: number; y: number }> | null>>
+  /** ENG-1858 — parts of the reel in another of the template's layouts. */
+  partLayouts?: readonly ReelLayoutPart[]
 }) {
   const words = params.spokenWords
   const end = params.startSeconds + params.durationSeconds
@@ -266,6 +269,7 @@ async function renderKitReel(kit: ResolvedVideoKit, params: {
       headlineOffClipWords: true,
       ...(params.publisherId ? { publisherId: params.publisherId } : {}),
       ...(params.trackCache ? { trackCache: params.trackCache } : {}),
+      ...(params.partLayouts?.length ? { partLayouts: params.partLayouts } : {}),
     })
     return {
       path: params.outPath,
@@ -634,6 +638,16 @@ async function prepareReelInScope(
     ownerUserId = context.ownerUserId
     // ENG-1175 — a switch to a style that is gone since it was asked for is refused, not made in another look.
     if (asked.style !== undefined && (context.kit ?? context.style).wantedMissing) return finish('failed', 'That style is no longer available. The previous video is kept.')
+    // ENG-1858 — parts drawn in another of the template's layouts: the reviewer's, else the ones the
+    // video already has (or a chat request's, on its first make). A new clip starts without them, and
+    // only a reel template draws them.
+    const inTemplate = Boolean(context.kit && isTemplateKit(context.kit.kit))
+    if (asked.layout?.length && !inTemplate) return finish('failed', 'Only a video in a reel template can change layout part way. The previous video is kept.')
+    // Review — a new trim without new parts moves the kept parts with the footage under them.
+    const keptParts = swap ? [] : storedLayoutParts(reel.layout_parts ?? reel.chat_request?.layout_parts)
+    const partLayouts = !inTemplate ? [] : asked.layout ?? (asked.trim
+      ? shiftLayoutParts(keptParts, (reel.window_start ?? 0) - asked.trim.start, asked.trim.end - asked.trim.start)
+      : keptParts)
     if (context.storyGone) return finish('skipped', STORY_GONE_REASON)
     // A change to a story already made or posted would swap the video under a piece on its way out.
     if ((edit || rescue) && !context.storyOpen) return finish('failed', 'This video has already gone out, so it can no longer be changed.')
@@ -1188,6 +1202,7 @@ async function prepareReelInScope(
             ...(montageSubtitled ? { wordsUnplaced: true } : {}),
             publisherId: context.ownerUserId,
             trackCache,
+            partLayouts,
             ownText: ownTextShowing(analysis, { startSeconds: window.startSeconds, endSeconds: window.startSeconds + renderSeconds }),
             // ENG-1337 — one clip's own subtitles (a joined montage's times are not its watch's) stay clear of the page's fade.
             // ENG-1442 — its captions burned in too (no longer cropped off), in the drawn file's frame and time.
@@ -1503,6 +1518,8 @@ async function prepareReelInScope(
       // ENG-1288 — a reel in a video style names its kit; the reel-look columns are left empty.
       // ENG-1856 — a chat reel drawn in a reel template records it, as a morning reel does.
       ...(chat && !context.kit ? {} : { kit_ref: context.kit?.ref ?? null }),
+      // ENG-1858 — the parts drawn in another layout, kept so a later change draws them again.
+      layout_parts: partLayouts,
       template: context.kit || context.style.styleId ? null : context.template,
       style_id: !context.kit && context.style.styleId && await styleStillExists(service, context.style.styleId) ? context.style.styleId : null,
       layout: rendered.layout

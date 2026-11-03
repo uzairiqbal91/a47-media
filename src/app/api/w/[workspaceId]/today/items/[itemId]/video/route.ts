@@ -5,6 +5,7 @@ import { dispatchReelPrep } from '@/lib/clip-reel/reel-dispatch'
 import { builtInTemplateOf } from '@/lib/clip-reel/reel-style-recipe'
 import { getReelStyle } from '@/lib/clip-reel/reel-style-store'
 import { isReelKitRef, morningVideoKitsEnabled } from '@/lib/clip-reel/morning-kit'
+import { reelLayoutPartsSchema } from '@/lib/clip-reel/reel-layout-parts'
 import { verifyUploadedClip } from '@/lib/clip-reel/uploaded-clip'
 import {
   VideoReviewRefusedError,
@@ -21,6 +22,7 @@ import { assertCanGenerate, assertCanReview } from '@/lib/workspace/mc-capabilit
  * morning video: approve it (the only way it can post), take the approval back, or ask for a new
  * headline, a new trim or a different clip (a link, an uploaded file, or ENG-1503 one of the day's watched clips).
  * ENG-1846 — or several of headline, line, trim and style at once, made in one re-render.
+ * ENG-1858 — or parts of the video in another of its reel template's layouts.
  *
  * Approving is a review, so a review-only (external) person may do it. A change re-renders the video
  * and spends money, so it is refused to them, like every other generation.
@@ -40,6 +42,8 @@ const bodySchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('trim'), start: z.number(), end: z.number() }),
   // ENG-1175 — re-make the video in another of the brand's styles.
   z.object({ action: z.literal('style'), ref: z.string().max(80) }),
+  // ENG-1858 — parts of the video in another of its reel template's layouts (the whole list).
+  z.object({ action: z.literal('layout'), parts: reelLayoutPartsSchema }),
   // ENG-1846 — several of the above at once, made in one re-render: only the parts that changed.
   z.object({
     action: z.literal('changes'),
@@ -47,6 +51,7 @@ const bodySchema = z.discriminatedUnion('action', [
     context: z.string().max(400).optional(),
     trim: z.object({ start: z.number(), end: z.number() }).optional(),
     style: z.string().max(80).optional(),
+    layout: reelLayoutPartsSchema.optional(),
   }),
   z.object({
     action: z.literal('swap'),
@@ -103,10 +108,12 @@ export async function POST(request: NextRequest, { params }: Params) {
         || (z.string().uuid().safeParse(styleRef).success && (await getReelStyle(actor.client, workspaceId, styleRef).catch(() => null))?.status === 'confirmed')
       if (!ok) return NextResponse.json({ error: 'That is not one of your reel styles.', code: 'bad_change' }, { status: 422 })
     }
-    if (body.action === 'style' || body.action === 'changes') {
+    if (body.action === 'style' || body.action === 'changes' || body.action === 'layout') {
       const change = body.action === 'style'
         ? { kind: 'style' as const, ref: body.ref }
-        : { kind: 'changes' as const, headline: body.headline, context: body.context, trim: body.trim, style: body.style }
+        : body.action === 'layout'
+          ? { kind: 'layout' as const, parts: body.parts }
+          : { kind: 'changes' as const, headline: body.headline, context: body.context, trim: body.trim, style: body.style, layout: body.layout }
       const result = await requestVideoChange(service, { workspaceId, itemId, actorUserId: user.id, change, now })
       await dispatchReelPrep([result.reelId]).catch(() => undefined)
       return NextResponse.json({ changing: true, approvalWithdrawn: result.approvalWithdrawn }, { status: 202 })

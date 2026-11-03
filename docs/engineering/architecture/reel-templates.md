@@ -39,8 +39,14 @@ It is used by every kind of reel when the brand's kit is a template (ENG-1856):
 | Trailers | the page path with their own music pass; the template's end card closes them |
 | Photo-only reels | `slideshow.ts` draws photos on the template's photo page |
 
+## A different layout for part of a reel
+
+A reviewer (the Today card's "Edit video" panel, "Layout part way") or the operator in chat (`make_reel`'s `layout_parts`) can show stretches of a template reel another way: `full` (the clip full screen), `framed` (on the page colour), `boxed` (full width) or `headline_card` (ENG-1858). The parts, their checks and the labels are in `reel-layout-parts.ts`; `applyPartLayouts` splits the main page at them and `partLayoutPage` draws each. Times are seconds of the finished reel; the title, name card and end card are never changed. The parts are kept on `editorial_reels.layout_parts`, so a later headline or trim change draws them again; a new clip starts without them, and a style that is not a template drops them. The tool registry keeps its own copy of the layout names (it may not import the reel library); a test holds the two together.
+
 ## Rules that must hold
 
+- A late part with under 5 s left stops as a timeout (so the reel is made again), never runs with no limit; a subject look is made once across a timed-out render's retry.
+- A style named in chat wins over the brand's default template; only a template of that name is used as a template.
 - One round per brand at a time, of either kind, and one render per brand at a time (ENG-1741). A note claims the round (ready → running, guarded on `updated_at`) before its edit is paid for, and gives it back if anything after that fails.
 - Each look is held and settled through `runChargedPaint`; a note's version is a redo (own hold, outside the weekly cap). Charges are counted over every version, and a look shown is its newest version that did not fail.
 - A model answer that did not finish (`finish_reason` other than `stop`) is never used; the reader also refuses a read whose timed screens cover less than 70% of the reel.

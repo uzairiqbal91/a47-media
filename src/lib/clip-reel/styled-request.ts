@@ -8,6 +8,7 @@
 import { z } from 'zod'
 
 import { STYLED_VIDEO_MAX_VIDEO_PAGES } from '@/lib/usage/prices'
+import { reelLayoutPartsSchema } from './reel-layout-parts'
 
 export const STYLED_FORMATS = ['reel', 'carousel'] as const
 /** A carousel's story pages (the cover and an end card come on top; Instagram holds 10 items). */
@@ -323,6 +324,8 @@ export const styledRequestSchema = z.object({
    * into a one-off style for this video. It is a style, never a clip or a story source.
    */
   referenceUrl: z.string().optional(),
+  /** ENG-1858 — parts of a reel in another of its template's layouts, asked for in chat. */
+  layoutParts: reelLayoutPartsSchema.optional(),
   /** The one-off style learned from it (a chat_reference row, waiting to be saved from the card). */
   referenceStyleId: z.string().optional(),
   /** Why the reference could not be learned: the video is drawn in the brand's style instead. */

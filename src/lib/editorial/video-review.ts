@@ -19,7 +19,8 @@ import { clipPickProblem } from '@/lib/clip-reel/candidate-store'
 import { getReelForItem, reelEditParts, type EditorialReelRow, type ReelEdit } from '@/lib/clip-reel/reel-store'
 import { sanitizeReelHeadline } from '@/lib/clip-reel/render-brand-reel-overlay'
 import { contextCanFitUnderHeadline } from '@/lib/clip-reel/render-kit-page'
-import { fullFrameKitPage, reelPages } from '@/lib/clip-reel/video-kit'
+import { fullFrameKitPage, isTemplateKit, reelPages } from '@/lib/clip-reel/video-kit'
+import { layoutPartsProblem, normaliseLayoutParts, sameLayoutParts, storedLayoutParts, type ReelLayoutPart } from '@/lib/clip-reel/reel-layout-parts'
 import { resolveVideoKit } from '@/lib/clip-reel/video-kit-store'
 import { REEL_CONTEXT_MAX_CHARS, REEL_HEADLINE_MAX_CHARS, REVIEW_TRIM_MAX_SECONDS, REVIEW_TRIM_MIN_SECONDS, handleFromPostUrl, isInstagramOrTikTokUrl } from '@/lib/clip-reel/reel-limits'
 import type { DailyPlanItemRow } from '@/types/database'
@@ -222,7 +223,9 @@ export type VideoChange =
    * ENG-1846 — any of headline, line, trim and style at once, made in one re-render. Only the parts the
    * reviewer changed are sent; the route has checked a style is the brand's own.
    */
-  | { kind: 'changes'; headline?: string; context?: string; trim?: { start: number; end: number }; style?: string }
+  | { kind: 'changes'; headline?: string; context?: string; trim?: { start: number; end: number }; style?: string; layout?: ReelLayoutPart[] }
+  /** ENG-1858 — parts of the video in another of its reel template's layouts (the whole list; empty = none). */
+  | { kind: 'layout'; parts: ReelLayoutPart[] }
 
 type SingleChange = Exclude<VideoChange, { kind: 'clip' } | { kind: 'changes' }>
 type ChangesChange = Extract<VideoChange, { kind: 'changes' }>
@@ -234,10 +237,11 @@ export function changeParts(change: ChangesChange): SingleChange[] {
     ...(change.context !== undefined ? [{ kind: 'context' as const, context: change.context }] : []),
     ...(change.trim ? [{ kind: 'trim' as const, start: change.trim.start, end: change.trim.end }] : []),
     ...(change.style !== undefined ? [{ kind: 'style' as const, ref: change.style }] : []),
+    ...(change.layout ? [{ kind: 'layout' as const, parts: change.layout }] : []),
   ]
 }
 
-type ProblemReel = Pick<EditorialReelRow, 'source_seconds' | 'headline' | 'window_start' | 'window_end'> & Partial<Pick<EditorialReelRow, 'style_id' | 'template' | 'source_video_url' | 'kit_ref' | 'context_line' | 'headline_note'>>
+type ProblemReel = Pick<EditorialReelRow, 'source_seconds' | 'headline' | 'window_start' | 'window_end'> & Partial<Pick<EditorialReelRow, 'style_id' | 'template' | 'source_video_url' | 'kit_ref' | 'context_line' | 'headline_note' | 'layout_parts'>>
 
 /**
  * ENG-1846 — every part checked, the line against the headline it will sit under (the NEW one when the
@@ -248,7 +252,17 @@ export function videoChangesProblem(change: ChangesChange, reel: ProblemReel): s
   if (parts.length === 0) return 'Change something first.'
   const newHeadline = change.headline !== undefined ? change.headline.trim() : null
   for (const part of parts) {
-    const against = part.kind === 'context' && newHeadline ? { ...reel, headline: newHeadline, headline_note: null } : reel
+    // ENG-1858 — the parts are checked against the video's length after its new trim.
+    const against = part.kind === 'context' && newHeadline
+      ? { ...reel, headline: newHeadline, headline_note: null }
+      : part.kind === 'layout'
+        ? {
+          ...reel,
+          ...(change.trim ? { window_start: change.trim.start, window_end: change.trim.end } : {}),
+          // With a style change too, the new style is checked as a template in `requestVideoChange`.
+          ...(change.style !== undefined ? { kit_ref: change.style, layout_parts: null } : {}),
+        }
+        : reel
     const problem = videoChangeProblem(part, against)
     if (problem) return problem
   }
@@ -257,6 +271,14 @@ export function videoChangesProblem(change: ChangesChange, reel: ProblemReel): s
 
 /** The change, checked against the kept facts of the reel. Null when it is fine. */
 export function videoChangeProblem(change: SingleChange, reel: ProblemReel): string | null {
+  if (change.kind === 'layout') {
+    if (!reel.kit_ref) return 'This video is not in a reel template, so its layout cannot change part way.'
+    const seconds = (reel.window_end ?? 0) - (reel.window_start ?? 0)
+    const problem = layoutPartsProblem(change.parts, seconds > 0 ? seconds : reel.source_seconds ?? 0)
+    if (problem) return problem
+    if (sameLayoutParts(change.parts, storedLayoutParts(reel.layout_parts))) return change.parts.length ? 'The video already has those layouts.' : 'The video already follows its template throughout.'
+    return null
+  }
   if (change.kind === 'style') {
     const current = reel.kit_ref ?? reel.style_id ?? (reel.template ? `builtin:${reel.template}` : null)
     if (change.ref === current) return 'The video is already in that style.'
@@ -373,6 +395,17 @@ export async function requestVideoChange(
     }
   }
 
+  // ENG-1858 — parts in another layout need a reel TEMPLATE (the new style's, when it changes too):
+  // refused here, before the approval is taken back or a render is paid for.
+  const askedLayout = change.kind === 'layout' ? change.parts : change.kind === 'changes' ? change.layout : undefined
+  if (askedLayout?.length) {
+    const ref = change.kind === 'changes' && change.style !== undefined ? change.style : reel.kit_ref
+    const kit = ref ? await resolveVideoKit(service, reel.client_workspace_id, 'reel', ref).catch(() => null) : null
+    if (!kit || kit.wantedMissing || kit.ref !== ref || !isTemplateKit(kit.kit)) {
+      throw new VideoReviewRefusedError('bad_change', 'Only a video in a reel template can change layout part way. Pick a template style first.')
+    }
+  }
+
   const requested = { requested_by: params.actorUserId, requested_at: params.now.toISOString() }
   const edit: ReelEdit = change.kind === 'headline'
     ? { kind: 'headline', headline: change.headline.trim(), ...requested }
@@ -382,6 +415,8 @@ export async function requestVideoChange(
         ? { kind: 'trim', start: Math.round(change.start * 10) / 10, end: Math.round(change.end * 10) / 10, ...requested }
         : change.kind === 'style'
           ? { kind: 'style', ref: change.ref, ...requested }
+          : change.kind === 'layout'
+            ? { kind: 'layout', parts: normaliseLayoutParts(change.parts), ...requested }
           : change.kind === 'changes'
             ? {
               kind: 'changes',
@@ -389,6 +424,7 @@ export async function requestVideoChange(
               ...(change.context !== undefined ? { context: sanitizeReelHeadline(change.context) } : {}),
               ...(change.trim ? { trim: { start: Math.round(change.trim.start * 10) / 10, end: Math.round(change.trim.end * 10) / 10 } } : {}),
               ...(change.style !== undefined ? { style: change.style } : {}),
+              ...(change.layout ? { layout: normaliseLayoutParts(change.layout) } : {}),
               ...requested,
             }
             : {

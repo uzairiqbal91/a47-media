@@ -12,6 +12,7 @@ import { styledVideoEnabled } from '@/lib/agent/styled-video-flag'
 import { INTERVIEW_TRANSCRIPT_PREFIX } from '@/lib/agent/clarifying-questions'
 import { dedupeUuidFromIdempotencyKey } from '@/lib/agent/durable/canonical-effect-args'
 import { insertChatReel, listChatReels } from '@/lib/clip-reel/chat-reel-store'
+import { layoutPartsArg } from '@/lib/clip-reel/reel-layout-parts'
 import { dispatchChatReel, dispatchSlideshow } from '@/lib/clip-reel/reel-dispatch'
 import { slidesFromCarousel } from '@/lib/clip-reel/slideshow-slides'
 import { classifyReelSourceUrl } from '@/lib/ingest/social-post-media'
@@ -119,7 +120,8 @@ export async function executeMakeReel(
       sourcePostUrl: postUrl ?? '',
       platform: target?.ok && (target.platform === 'instagram' || target.platform === 'tiktok' || target.platform === 'x') ? target.platform : 'x',
       account: '',
-      chatRequest: roundup ? { story: story || roundup.join(' | '), stories: roundup, postUrl: null, style } : { story: story || null, postUrl, style },
+      // ENG-1858 — a reel's parts in another layout (drawn only when it is made in a reel template).
+      chatRequest: roundup ? { story: story || roundup.join(' | '), stories: roundup, postUrl: null, style } : { story: story || null, postUrl, style, ...(layoutPartsArg(args.layout_parts).length ? { layout_parts: layoutPartsArg(args.layout_parts) } : {}) },
       chatCharge: metered.charge,
       chatStage: 'finding',
     })

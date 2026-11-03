@@ -22,13 +22,17 @@ import type { ReelBrandColors } from './render-brand-reel-overlay'
 import { renderKitPage } from './render-kit-page'
 import type { SpokenWord } from './reel-subtitles'
 import { trackClipSubject } from './clip-subject-track'
+import { REEL_LAYOUT_PARTS_MAX, REEL_PART_LAYOUTS, type ReelLayoutPart, type ReelPartLayout } from './reel-layout-parts'
 import { VIDEO_CANVAS, WIDE_CLIP_MIN_ASPECT, reelPageForClip, type KitPage, type KitTextSlot, type VideoKit } from './video-kit'
 
 const execFileAsync = promisify(execFile)
 
 export type ReelSectionPage = 'reel_title' | 'reel_name_card' | 'reel' | 'reel_photo' | 'reel_end'
+// ENG-1858 — the layouts the main video can switch to for part of a reel (`reel-layout-parts.ts`).
+export { REEL_PART_LAYOUTS, REEL_LAYOUT_PARTS_MAX, type ReelLayoutPart, type ReelPartLayout } from './reel-layout-parts'
 /** A screen's stretch of the finished reel, in seconds from its start. */
-export type ReelSection = { page: ReelSectionPage; from: number; to: number }
+
+export type ReelSection = { page: ReelSectionPage; from: number; to: number; layout?: ReelPartLayout }
 
 /** The main page always keeps at least this long: openers never eat a short clip. */
 export const MIN_MAIN_SECONDS = 2
@@ -86,6 +90,50 @@ export function splitAtPhotos(sections: readonly ReelSection[], photos: Readonly
   })
 }
 
+/**
+ * ENG-1858 — the main page's stretches inside a layout part take that layout; the openers, photos
+ * and end card never change. Parts are clamped to the reel and may not overlap (the later one wins). PURE.
+ */
+export function applyPartLayouts(sections: readonly ReelSection[], parts: readonly ReelLayoutPart[]): ReelSection[] {
+  const usable = parts.filter((p) => (REEL_PART_LAYOUTS as readonly string[]).includes(p.layout) && p.to - p.from > 0).slice(0, REEL_LAYOUT_PARTS_MAX)
+  if (!usable.length) return [...sections]
+  const layoutAt = (t: number) => [...usable].reverse().find((p) => t >= p.from && t < p.to)?.layout
+  return sections.flatMap((section) => {
+    if (section.page !== 'reel') return [section]
+    const cuts = [section.from, ...usable.flatMap((p) => [p.from, p.to]).filter((t) => t > section.from && t < section.to), section.to].sort((a, b) => a - b)
+    const out: ReelSection[] = []
+    for (let i = 0; i < cuts.length - 1; i += 1) {
+      const [from, to] = [cuts[i], cuts[i + 1]]
+      if (to - from < 0.001) continue
+      const layout = layoutAt((from + to) / 2)
+      const last = out[out.length - 1]
+      if (last && last.layout === layout) last.to = round3(to)
+      else out.push({ page: 'reel', from: round3(from), to: round3(to), ...(layout ? { layout } : {}) })
+    }
+    return out
+  })
+}
+
+/** The main page drawn in a part's layout. PURE. */
+export function partLayoutPage(kit: VideoKit, main: KitPage, layout: ReelPartLayout): KitPage {
+  // Full and framed start from the template's own main page, not one already refitted for landscape
+  // footage (a headline-card fit's headline would sit under the frame; review).
+  const own = kit.pages.reel ?? main
+  switch (layout) {
+    case 'full': return { ...own, media: { ...(own.media ?? { radiusPx: 0 }), box: { x: 0, y: 0, width: 1, height: 1 }, radiusPx: 0 } }
+    case 'framed': return {
+      ...own,
+      background: { kind: 'solid', colours: ['ground'] },
+      media: { ...(own.media ?? {}), box: { x: 0.06, y: 0.2, width: 0.88, height: 0.56 }, radiusPx: 24 },
+      scrims: [],
+      // Words styled to sit over footage (plain white or black) now sit on the page colour: in ink.
+      texts: own.texts.map((t) => (typeof t.colour === 'string' && /^#(ffffff|000000)$/i.test(t.colour) ? { ...t, colour: 'ink' } : t)),
+    }
+    case 'boxed': return boxedPage(main)
+    case 'headline_card': return headlineCardPage(kit)
+  }
+}
+
 /** The clips' part between `from` and `to` of their joined timeline. PURE. */
 export function clipsBetween(clips: readonly KitVideoClip[], from: number, to: number): KitVideoClip[] {
   const out: KitVideoClip[] = []
@@ -123,6 +171,8 @@ export interface KitReelSequenceParams extends Omit<KitVideoPageParams, 'page' |
   trackCache?: Map<string, Promise<Array<{ t: number; x: number; y: number }> | null>>
   /** Whose cost the subject look is (recorded on the usage meter). */
   publisherId?: string
+  /** ENG-1858 — parts of the reel (seconds of footage) drawn in another layout. */
+  partLayouts?: readonly ReelLayoutPart[]
 }
 
 /** A 16:9 clip boxed full width, centred in the 9:16 frame. */
@@ -322,9 +372,9 @@ export async function renderKitReelSequence(params: KitReelSequenceParams): Prom
   }
   clipEdges.push(round3(edge))
   const planned = splitAtPhotos(planReelSections(params.kit, footage, { hasSpeaker: Boolean(params.text.speakerName?.trim()) }), photoRanges, Boolean(params.kit.pages.reel_photo))
-  const sections = fitSectionsToClips(planned, clipEdges)
+  const sections = fitSectionsToClips(applyPartLayouts(planned, params.partLayouts ?? []), clipEdges)
   const mainPage = fitted.page
-  const pageOf = (s: ReelSectionPage): KitPage => (s === 'reel' ? mainPage : params.kit.pages[s] ?? mainPage)
+  const pageOf = (s: ReelSectionPage, layout?: ReelPartLayout): KitPage => (s === 'reel' ? (layout ? partLayoutPage(params.kit, mainPage, layout) : mainPage) : params.kit.pages[s] ?? mainPage)
   const subtitlesFor = (from: number, to: number, sectionClips: readonly KitVideoClip[]): KitVideoPageParams['subtitles'] => {
     if (!params.words?.length) return null
     const heard = wordsBetween(params.words, from, to)
@@ -344,7 +394,7 @@ export async function renderKitReelSequence(params: KitReelSequenceParams): Prom
   const hasHeadline = (page: KitPage) => page.texts.some((t) => t.content === 'headline')
   const headlineOn = (page: KitPage, warnings: readonly string[]) => hasHeadline(page) && Boolean(params.text.headline?.trim()) && !warnings.some((w) => w.startsWith('The headline is not drawn'))
 
-  if (sections.length === 1 && mainPage.media) {
+  if (sections.length === 1 && mainPage.media && !sections[0].layout) {
     const only = await renderKitVideoPage({ ...common, page: mainPage, clips, subtitles: subtitlesFor(0, footage, clips), outPath: params.outPath, label: 'reel page' })
     return { seconds: only.seconds, sections, warnings: only.warnings, contextShown: only.drawn.contextDrawn, headlineShown: headlineOn(mainPage, only.warnings) }
   }
@@ -361,7 +411,7 @@ export async function renderKitReelSequence(params: KitReelSequenceParams): Prom
     const out = join(partsDir, `part-${i}.mp4`)
     const sectionDir = join(partsDir, `work-${i}`)
     await mkdir(sectionDir, { recursive: true })
-    const page = pageOf(section.page)
+    const page = pageOf(section.page, section.layout)
     const length = section.to - section.from
     // The end card, and a title or name card drawn on a plain page (no footage box), are held still;
     // the footage's sound carries on under them (one sound pass below).

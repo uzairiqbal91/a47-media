@@ -633,6 +633,8 @@ export async function makePage(ctx: MakeContext, index: number): Promise<StyledM
       workDir: ctx.workDir,
       timeoutMs: () => Math.max(30_000, ctx.timeLeft() - AFTER_CUT_MS),
       headlineOffClipWords: true,
+      // ENG-1858 — the parts the operator asked to see in another layout.
+      ...(request.format === 'reel' && request.layoutParts?.length ? { partLayouts: request.layoutParts } : {}),
     })
     const uploaded = await uploadVideoToStorage(await readFile(outPath), row.requested_by, name, service, true)
     const poster = await posterFrame(outPath, ctx.workDir).catch(() => null)

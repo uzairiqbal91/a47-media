@@ -16,6 +16,7 @@ import { insertChatReel } from '@/lib/clip-reel/chat-reel-store'
 import { asksForTrailer, highlightLimitSeconds, HIGHLIGHT_MOMENTS, TRAILER } from '@/lib/clip-reel/highlight-reel'
 import { dispatchStyledVideo } from '@/lib/clip-reel/reel-dispatch'
 import { STYLED_MAX_STORIES, STYLED_MOMENT_SLIDES, heldVideoPages, type StyledRequest } from '@/lib/clip-reel/styled-request'
+import { layoutPartsArg } from '@/lib/clip-reel/reel-layout-parts'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { styledVideoCents } from '@/lib/usage/prices'
 import { chargeAgentTool, refundWorkspaceCharge } from '@/lib/usage/workspace-billing'
@@ -457,6 +458,8 @@ export async function executeMakeStyledVideo(
     subtitles: args.subtitles !== false,
     styleName: text(args.style) || null,
     ...(referenceUrl ? { referenceUrl } : {}),
+    // ENG-1858 — a reel's parts in another layout (drawn only when it is made in a reel template).
+    ...(format === 'reel' && layoutPartsArg(args.layout_parts).length ? { layoutParts: layoutPartsArg(args.layout_parts) } : {}),
     hold: { videoPages, cents },
     plan: { status: 'researching', pages: [], dropped: [] },
     made: [],

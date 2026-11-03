@@ -323,3 +323,26 @@ describe('ENG-1846 — several changes at once, made in one re-render (Amna)', (
       .rejects.toMatchObject({ code: 'change_waiting' })
   })
 })
+
+describe('ENG-1858 — part of the video in another layout', () => {
+  const reel = { source_seconds: 60, headline: 'h', window_start: 10, window_end: 34, kit_ref: '11111111-1111-4111-8111-111111111111', layout_parts: null }
+  it('takes parts inside the video, at least a second each, in one of the layouts', () => {
+    expect(videoChangeProblem({ kind: 'layout', parts: [{ from: 4, to: 9, layout: 'framed' }] }, reel)).toBeNull()
+    expect(videoChangeProblem({ kind: 'layout', parts: [{ from: 4, to: 4.5, layout: 'framed' }] }, reel)).toMatch(/at least 1 second/)
+    expect(videoChangeProblem({ kind: 'layout', parts: [{ from: 20, to: 30, layout: 'boxed' }] }, reel)).toMatch(/24 seconds long/)
+    expect(videoChangeProblem({ kind: 'layout', parts: [{ from: 9, to: 4, layout: 'full' }] }, reel)).toMatch(/end after it starts/)
+  })
+  it('refuses a video not in a template, and the layouts it already has', () => {
+    expect(videoChangeProblem({ kind: 'layout', parts: [{ from: 4, to: 9, layout: 'framed' }] }, { ...reel, kit_ref: null })).toMatch(/not in a reel template/)
+    expect(videoChangeProblem({ kind: 'layout', parts: [{ from: 4, to: 9, layout: 'framed' }] }, { ...reel, layout_parts: [{ from: 4, to: 9, layout: 'framed' }] })).toMatch(/already has those/)
+    expect(videoChangeProblem({ kind: 'layout', parts: [] }, reel)).toMatch(/follows its template throughout/)
+    expect(videoChangeProblem({ kind: 'layout', parts: [] }, { ...reel, layout_parts: [{ from: 4, to: 9, layout: 'framed' }] })).toBeNull()
+  })
+  it('with a style change too, the parts are checked against the new style, not the old look', () => {
+    expect(videoChangesProblem({ kind: 'changes', style: '22222222-2222-4222-8222-222222222222', layout: [{ from: 4, to: 9, layout: 'framed' }] }, { ...reel, kit_ref: null })).toBeNull()
+  })
+  it('with a new trim, the parts are checked against the new length', () => {
+    expect(videoChangesProblem({ kind: 'changes', trim: { start: 10, end: 50 }, layout: [{ from: 30, to: 38, layout: 'headline_card' }] }, reel)).toBeNull()
+    expect(videoChangesProblem({ kind: 'changes', headline: 'New one.', layout: [{ from: 30, to: 38, layout: 'headline_card' }] }, reel)).toMatch(/24 seconds long/)
+  })
+})
