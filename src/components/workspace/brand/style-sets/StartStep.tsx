@@ -155,7 +155,7 @@ export function StartStep({
       {format === 'reel' && templates && <TemplateGallery workspaceId={templates.workspaceId} />}
 
       {format === 'reel' && reel && (
-        <ReelStart loadInfo={reel.loadInfo} busy={busy} onStart={reel.onStart} onOpenRound={reel.onOpenRound} />
+        <ReelStart loadInfo={reel.loadInfo} busy={busy} onStart={reel.onStart} onOpenRound={reel.onOpenRound} pictureHref={reelHref} />
       )}
 
       {format === 'carousel' && (

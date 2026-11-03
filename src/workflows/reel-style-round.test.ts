@@ -19,7 +19,7 @@ beforeEach(() => {
   steps.render.mockResolvedValue(undefined)
 })
 
-it('renders the five looks one at a time, never two at once (ENG-1741)', async () => {
+it('renders the three looks one at a time, never two at once (ENG-1741, ENG-1855)', async () => {
   let running = 0
   let most = 0
   steps.render.mockImplementation(async () => {
@@ -29,7 +29,7 @@ it('renders the five looks one at a time, never two at once (ENG-1741)', async (
     running -= 1
   })
   expect(await reelStyleRoundWorkflow(input)).toEqual({ generationId: 'g1', status: 'done' })
-  expect(steps.render.mock.calls.map(([job]) => job.letter)).toEqual(['A', 'B', 'C', 'D', 'E'])
+  expect(steps.render.mock.calls.map(([job]) => job.letter)).toEqual(['A', 'B', 'C'])
   expect(most).toBe(1)
   expect(steps.finish).toHaveBeenCalledTimes(1)
   expect(steps.stop).not.toHaveBeenCalled()
@@ -40,7 +40,7 @@ it('keeps rendering the other looks after one fails, then stops the round', asyn
     if (letter === 'B') throw new Error('Step exceeded max retries')
   })
   expect(await reelStyleRoundWorkflow(input)).toEqual({ generationId: 'g1', status: 'done' })
-  expect(steps.render).toHaveBeenCalledTimes(5)
+  expect(steps.render).toHaveBeenCalledTimes(3)
   expect(steps.finish).not.toHaveBeenCalled()
   expect(steps.stop).toHaveBeenCalledTimes(1)
 })

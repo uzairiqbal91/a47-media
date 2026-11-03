@@ -2,43 +2,53 @@
  * ENG-1548 — the data contract the reel style generator screens read and write (ENG-1563).
  *
  * A reel round is a style round of kind `reel` in `brand_style_generations` / `brand_style_variations`
- * (ENG-1540), beside the picture rounds: one running round per brand of any kind, and the same three
- * rounds a week between them. Staff paste 2–6 example reels; the round reads them, plans five looks
- * A → E (A closest to the examples, E most the brand's own), and renders each as a real sample: an
- * 8-second reel on one of the brand's own kept clips, a 6-second sample of its wide version, and three
- * stills. A look saved from the round becomes a video style (`brand_reel_styles`, origin `generated`).
+ * (ENG-1540), beside the picture rounds: one running round per brand of any kind.
+ *
+ * ENG-1855 — staff paste ONE example reel. The reel reader (ENG-1851) reads its screens, timings and
+ * positions; the round makes three looks: A as close to the example as we can, B with landscape clips
+ * fitted the other way, C framed on the brand's page colour. Each is rendered as real samples (a
+ * template reel with its title, main page and end card on one of the brand's kept clips, or stock
+ * footage when it has none; a wide sample; three stills). A look can be fixed with a typed note, up to
+ * version 3. A look saved from the round joins the shared template gallery (ENG-1854) and becomes one of
+ * the brand's video styles.
  *
  * Each look is held and settled like a picture set: the hold, then the real cost × 2.25 (its share of
- * reading the examples and planning; the renders run on our own servers and cost nothing extra).
+ * reading the example; a note's version, the note's own edit). The renders run on our own servers.
  *
  * Routes (staff only, under `/api/w/[workspaceId]/brand-kit/reel-style-rounds`):
  *   GET  ``                                     → `ReelRoundStartInfo`
  *   POST ``                                     body `StartReelRoundBody` → 201 `ReelRoundStarted`
  *   GET  `/[roundId]`                           → `ReelRoundView` (poll while `status` is running)
- *   POST `/[roundId]/variations/[letter]/adopt` body `AdoptReelLookBody` → `{ styleId }`
+ *   POST `/[roundId]/variations/[letter]/adopt` body `AdoptReelLookBody` → `{ styleId, templateRef }`
+ *   POST `/[roundId]/variations/[letter]/note`  body `ReviseReelLookBody` → 202 (the round runs again)
  * Errors are `{ error }` with 400 / 403 / 404 / 409 (a round already running: `{ error, roundId }`) /
  * 429 (ten reel rounds this week, ENG-1759) / 503.
  */
 import { z } from 'zod'
 
-import { STYLE_LETTERS, STYLE_SET_STATUSES, type StyleLetter, type StyleSetStatus } from '@/lib/brand/style-generation-contract'
+import { STYLE_SET_STATUSES, type StyleLetter, type StyleSetStatus } from '@/lib/brand/style-generation-contract'
 
-// Pure on purpose: screens import this file. The reader's own limits (`video-kit-learn-links.ts`) are the same numbers.
-export const REEL_ROUND_LINKS_MIN = 2
-export const REEL_ROUND_LINKS_MAX = 6
+// Pure on purpose: screens import this file.
+// ENG-1855 — ONE example reel is the template (Andre, 3 Nov): never a blend of several.
+export const REEL_ROUND_LINKS_MIN = 1
+export const REEL_ROUND_LINKS_MAX = 1
+/** ENG-1855 — three samples: a faithful copy and two that each change one thing. */
+export const REEL_LOOK_LETTERS = ['A', 'B', 'C'] as const satisfies readonly StyleLetter[]
+/** A look can be fixed with a note twice: version 3 is the last. */
+export const REEL_LOOK_MAX_VERSION = 3
 
 export const REEL_ROUND_STAGES = ['reading', 'planning', 'rendering', 'done'] as const
 export type ReelRoundStage = (typeof REEL_ROUND_STAGES)[number]
 
 /** How long each sample runs. */
-export const REEL_SAMPLE_SECONDS = { tall: 8, wide: 6 } as const
+export const REEL_SAMPLE_SECONDS = { tall: 12, wide: 6 } as const
 
 const link = z.string().trim().url().max(500)
 
 export const startReelRoundBodySchema = z.object({
   kind: z.literal('reel'),
   /** Instagram, TikTok or X reel links (not YouTube). */
-  links: z.array(link).min(REEL_ROUND_LINKS_MIN, `Add at least ${REEL_ROUND_LINKS_MIN} example reels.`).max(REEL_ROUND_LINKS_MAX, `Use at most ${REEL_ROUND_LINKS_MAX} example reels.`),
+  links: z.array(link).min(REEL_ROUND_LINKS_MIN, 'Add the example reel\'s link.').max(REEL_ROUND_LINKS_MAX, 'Use one example reel: it is copied as the template.'),
   /** Staff only, and only when the client's usage is used up. As on a picture round. */
   runOnA47: z.boolean().optional(),
 })
@@ -49,7 +59,13 @@ export const adoptReelLookBodySchema = z.object({
   name: z.string().trim().min(1).max(60),
   /** Make it the brand's reel style now: the next morning reel and chat reels use it. */
   useNow: z.boolean().optional(),
+  /** ENG-1855 — the topics stories get this template for (the template also joins the shared gallery). */
+  tags: z.array(z.string().max(40)).max(8).optional(),
 })
+
+/** ENG-1855 — fix a look with a typed note ("move the headline higher"): a new version of it. */
+export const reviseReelLookBodySchema = z.object({ note: z.string().trim().min(3, 'Say what to change.').max(500) })
+export type ReviseReelLookBody = z.infer<typeof reviseReelLookBodySchema>
 export type AdoptReelLookBody = z.infer<typeof adoptReelLookBodySchema>
 
 const sampleClipSchema = z.object({
@@ -73,17 +89,22 @@ export const reelRoundInputsSchema = z.object({
   links: z.array(z.string()),
   /** Each example as read: an error says why it could not be used. */
   examples: z.array(z.object({ url: z.string(), error: z.string().optional() })),
-  /** The brand's clips the samples are rendered on, chosen when the round starts. */
+  /** The brand's clips the samples are rendered on, chosen when the round starts. Null: the stock clips (ENG-1855). */
   samples: z.object({
     tall: sampleClipSchema,
     wide: sampleClipSchema,
     /** The tall clip's own headline, or a plain placeholder. Never written for the sample. */
     headline: z.string(),
-  }),
+  }).nullable(),
   /** The look learned from the examples (a reel video kit), once read. Look A starts from it. */
   learned: z.unknown().nullable(),
-  /** The learned look in words, for the planner. */
+  /** The learned look in words, for the staff list ("What we learned"). */
   learnedNotes: z.array(z.string()).default([]),
+  /** ENG-1855 — what the reel reader read (`ReelTemplateRead`), kept for the template's record. */
+  read: z.unknown().nullable().optional(),
+  /** ENG-1855 — what the template must not copy, and the screens we built ourselves. */
+  leftOut: z.array(z.string()).default([]),
+  madeByUs: z.array(z.string()).default([]),
   quote: z.object({ usageCents: z.number(), minutes: z.number(), roundsLeftThisWeek: z.number() }),
   runOnA47: z.boolean().optional(),
   readCostUsd: z.number().min(0).default(0),
@@ -167,6 +188,11 @@ export interface ReelLookView {
   /** The video style it was saved as, once saved. */
   adoptedStyleId: string | null
   error: string | null
+  /** ENG-1855 — 1 for the first render; 2–3 after a note. The note that made this version. */
+  version: number
+  note: string | null
+  /** A newer version made from a note failed: this one is kept ("Version 2 could not be made… Version 1 is kept."). */
+  notice: string | null
 }
 
 /** GET `/[roundId]`. */
@@ -181,14 +207,20 @@ export interface ReelRoundView {
   /** Seconds left, roughly; null when done. */
   eta: { secondsLeft: number } | null
   looks: ReelLookView[]
+  /** ENG-1855 — "What we learned": the screens and timings read from the example. */
+  learned: string[]
+  /** Left out of the template on purpose, and screens we built ourselves. */
+  leftOut: string[]
+  madeByUs: string[]
+  /** The samples play on stock footage: the brand has no kept clip yet. */
+  onStock: boolean
 }
 
 export const REEL_LOOK_AXIS: Record<StyleLetter, string> = {
-  A: 'Closest to your examples',
-  B: 'Mostly your examples',
-  C: 'Halfway to your brand',
+  A: 'As close to the example as we can',
+  B: 'Landscape clips fitted the other way',
+  C: 'Framed on your page colour',
+  // Rounds before ENG-1855 had five looks.
   D: 'Mostly your brand',
   E: 'Most your brand',
 }
-
-export const REEL_LOOK_LETTERS = STYLE_LETTERS

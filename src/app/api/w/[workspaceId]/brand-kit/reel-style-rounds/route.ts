@@ -25,14 +25,14 @@ export async function GET(_request: NextRequest, { params }: Params) {
   }
 }
 
-/** ENG-1548 — start a reel round from 2–6 example reels. */
+/** ENG-1548 / ENG-1855 — start a reel round from ONE example reel. */
 export async function POST(request: NextRequest, { params }: Params) {
   const { workspaceId } = await params
   const auth = await authoriseStyleGeneration(workspaceId)
   if (!auth.ok) return auth.response
   const body = startReelRoundBodySchema.safeParse(await request.json().catch(() => null))
   if (!body.success) {
-    return NextResponse.json({ error: body.error.issues[0]?.message ?? 'Add 2 to 6 example reels.' }, { status: 400 })
+    return NextResponse.json({ error: body.error.issues[0]?.message ?? 'Add the example reel\'s link.' }, { status: 400 })
   }
   try {
     const opened = await openReelRound(auth.client, { workspaceId: auth.workspaceId, actorUserId: auth.actorUserId, body: body.data })

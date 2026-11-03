@@ -1,8 +1,7 @@
 /**
- * ENG-1563 — the reel generator in New style set (Fish's ENG-1557 pick A): Reel opens 2–6 link
- * rows checked as pasted, "Make 5 sample reels" starts the round, the looks fill in, then the row
- * of five with the open look (player, stills, safe zone, after-render warning), and Select Style
- * saves it as a reel style.
+ * ENG-1563 / ENG-1855 — the reel generator in New style set: Reel opens ONE link checked as pasted,
+ * "Make 3 samples" starts the round, the looks fill in, then the three looks with "What we learned",
+ * the open look (player, stills, safe zone, fix with a note), and Select Style saves it with tags.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
@@ -51,46 +50,50 @@ describe('reel generator', () => {
     await waitFor(() => expect(screen.getByTestId('reel-price')).toHaveTextContent('of usage · 9 of 10 rounds left this week'))
     expect(startButton).toBeDisabled()
 
-    fireEvent.change(screen.getByTestId('reel-link-1'), { target: { value: 'https://www.instagram.com/reel/DPx3kQ2gA1b/' } })
-    fireEvent.change(screen.getByTestId('reel-link-2'), { target: { value: 'https://youtube.com/shorts/8sHc2Lk1' } })
-    expect(screen.getByTestId('reel-link-problem-2')).toHaveTextContent('YouTube links can\'t be read. Use Instagram, TikTok or X.')
+    expect(screen.queryByTestId('reel-link-2')).not.toBeInTheDocument()
+    fireEvent.change(screen.getByTestId('reel-link-1'), { target: { value: 'https://youtube.com/shorts/8sHc2Lk1' } })
+    expect(screen.getByTestId('reel-link-problem-1')).toHaveTextContent('YouTube links can\'t be read. Use Instagram, TikTok or X.')
     expect(startButton).toBeDisabled()
 
-    fireEvent.click(screen.getByTestId('reel-add-link'))
-    fireEvent.change(screen.getByTestId('reel-link-3'), { target: { value: 'https://www.instagram.com/reel/DQ1a9Lmg7Zc/' } })
+    fireEvent.change(screen.getByTestId('reel-link-1'), { target: { value: 'https://www.instagram.com/reel/DPx3kQ2gA1b/' } })
     expect(startButton).toBeEnabled()
+    expect(startButton).toHaveTextContent('Make 3 samples')
     await act(async () => { fireEvent.click(startButton) })
-    expect(start).toHaveBeenCalledWith(['https://www.instagram.com/reel/DPx3kQ2gA1b/', 'https://www.instagram.com/reel/DQ1a9Lmg7Zc/'])
-    expect(await screen.findByTestId('reel-making')).toHaveTextContent('Reading your 2 reels')
+    expect(start).toHaveBeenCalledWith(['https://www.instagram.com/reel/DPx3kQ2gA1b/'])
+    expect(await screen.findByTestId('reel-making')).toHaveTextContent('Watching your example reel')
   })
 
-  it('compares the five looks, shows the safe zone, and saves one as a reel style', async () => {
+  it('compares the three looks with what we learned, fixes one with a note, and saves one as a reel style', async () => {
     const { advance } = setup()
     fireEvent.click(screen.getByTestId('start-reel'))
     await screen.findByTestId('reel-start-button')
     fireEvent.change(screen.getByTestId('reel-link-1'), { target: { value: 'https://www.instagram.com/reel/a/' } })
-    fireEvent.change(screen.getByTestId('reel-link-2'), { target: { value: 'https://www.tiktok.com/@a47/video/1' } })
     await waitFor(() => expect(screen.getByTestId('reel-start-button')).toBeEnabled())
     await act(async () => { fireEvent.click(screen.getByTestId('reel-start-button')) })
-    expect(await screen.findByTestId('reel-making')).toHaveTextContent('This reel is private, so it was skipped.')
+    expect(await screen.findByTestId('reel-making')).toBeInTheDocument()
 
     advance(30)
     const compare = await screen.findByTestId('reel-compare', {}, { timeout: 3000 })
-    for (const letter of ['A', 'B', 'C', 'D', 'E']) expect(within(compare).getByTestId(`reel-look-${letter}`)).toBeInTheDocument()
+    for (const letter of ['A', 'B', 'C']) expect(within(compare).getByTestId(`reel-look-${letter}`)).toBeInTheDocument()
+    expect(within(compare).queryByTestId('reel-look-D')).not.toBeInTheDocument()
+    expect(screen.getByTestId('reel-learned')).toHaveTextContent('Left out on purpose: Another outlet\'s sponsor logos.')
 
-    fireEvent.click(screen.getByTestId('reel-look-D'))
+    fireEvent.click(screen.getByTestId('reel-look-C'))
     const open = screen.getByTestId('reel-open-look')
-    expect(open).toHaveTextContent('Split Story')
-    expect(screen.getByTestId('reel-check-notes')).toHaveTextContent('Wide version: the logo sits on the clip.')
+    expect(open).toHaveTextContent('Framed Calendar')
+    fireEvent.change(within(open).getByLabelText('Fix with a note'), { target: { value: 'Move the headline higher' } })
+    await act(async () => { fireEvent.click(within(open).getByTestId('reel-note-send')) })
+    expect(await screen.findByTestId('reel-look-note')).toHaveTextContent('Version 2, fixed with: “Move the headline higher”')
     expect(screen.queryByTestId('reel-safe-overlay')).not.toBeInTheDocument()
     fireEvent.click(screen.getByTestId('reel-safe-zone'))
     expect(screen.getAllByTestId('reel-safe-overlay').length).toBeGreaterThan(0)
 
     fireEvent.click(screen.getByTestId('reel-select'))
     const dialog = await screen.findByTestId('reel-save-dialog')
-    expect(within(dialog).getByLabelText('Name')).toHaveValue('Split Story')
+    expect(within(dialog).getByLabelText('Name')).toHaveValue('Framed Calendar')
+    expect(dialog).toHaveTextContent('It also joins the template gallery, for every brand.')
     await act(async () => { fireEvent.click(within(dialog).getByTestId('reel-save-confirm')) })
-    expect(toast.success).toHaveBeenCalledWith('Split Story saved as the default for reels.')
+    expect(toast.success).toHaveBeenCalledWith('Framed Calendar saved as the default for reels.')
     expect(push).toHaveBeenCalledWith(`/w/${WS}/brand?screen=styles`)
   })
 
@@ -99,7 +102,7 @@ describe('reel generator', () => {
     const reelStore: SampleReelStore = { read: () => reel, write: (round) => { reel = round } }
     const reelProvider = createSampleReelProvider(reelStore, { now: () => 1_000_000 })
     // A round this brand already has running, e.g. one whose start answered but whose read failed.
-    const running = await reelProvider.start(['https://www.instagram.com/reel/a/', 'https://www.instagram.com/reel/b/'])
+    const running = await reelProvider.start(['https://www.instagram.com/reel/a/'])
     vi.spyOn(reelProvider, 'start').mockRejectedValue(new RoundAlreadyRunningError('A round is already running for this brand.', running.id))
     let picture: StoredSampleRound | null = null
     const pictureStore: SampleStore = { read: () => picture, write: (round) => { picture = round } }
@@ -115,11 +118,10 @@ describe('reel generator', () => {
     )
     fireEvent.click(screen.getByTestId('start-reel'))
     await screen.findByTestId('reel-start-button')
-    fireEvent.change(screen.getByTestId('reel-link-1'), { target: { value: 'https://www.instagram.com/reel/c/' } })
-    fireEvent.change(screen.getByTestId('reel-link-2'), { target: { value: 'instagram.com/reel/d' } })
+    fireEvent.change(screen.getByTestId('reel-link-1'), { target: { value: 'instagram.com/reel/d' } })
     await waitFor(() => expect(screen.getByTestId('reel-start-button')).toBeEnabled())
     await act(async () => { fireEvent.click(screen.getByTestId('reel-start-button')) })
-    expect(reelProvider.start).toHaveBeenCalledWith(['https://www.instagram.com/reel/c/', 'https://instagram.com/reel/d'])
+    expect(reelProvider.start).toHaveBeenCalledWith(['https://instagram.com/reel/d'])
     expect(await screen.findByTestId('reel-making')).toBeInTheDocument()
     expect(toast.error).not.toHaveBeenCalled()
   })
