@@ -69,9 +69,10 @@ import { handleFromPostUrl } from './reel-limits'
 import { overVideoBudget, videoSpendForDay, VIDEO_DAILY_CAP_USD } from './video-budget'
 import { renderKitVideoPage } from './kit-video-page'
 import { cleanFromBands, morningKitFor, morningReelCents, morningVideoKitsEnabled, ownTextRows } from './morning-kit'
-import { reelPageForClip } from './video-kit'
+import { renderKitReelSequence } from './kit-reel-sequence'
+import { isTemplateKit, reelPageForClip, videoKitSchema } from './video-kit'
 import { presetIdOf } from './video-kit-presets'
-import type { ResolvedVideoKit } from './video-kit-store'
+import { resolveVideoKit, type ResolvedVideoKit } from './video-kit-store'
 import { cachedSubtitleWords, joinedSubtitleSkipReason, ownSubtitleSpans, subtitleSkipReason, subtitleWordsCache, transcribeReelWindow, wordsOutside, type SpokenWord } from './reel-subtitles'
 
 /** ENG-1173 — seconds kept either side of the window when a clip is cropped (room for a trim change). */
@@ -222,34 +223,72 @@ async function renderKitReel(kit: ResolvedVideoKit, params: {
   wordsUnplaced?: boolean
   /** ENG-1338 — that clip's own words showing in the window (`ownTextShowing`: fractions of the height, this file's seconds). */
   ownText?: TimedRows
+  /** ENG-1856 — whose cost a template's subject look is (the reel's owner). */
+  publisherId?: string
+  /** ENG-1856 review — a template's subject looks, kept across a timed-out render's retry. */
+  trackCache?: Map<string, Promise<Array<{ t: number; x: number; y: number }> | null>>
 }) {
   const words = params.spokenWords
   const end = params.startSeconds + params.durationSeconds
   // Only what shows inside the window is cropped around (an end-screen banner elsewhere is not).
   const bands = params.clutter.filter((c) => (c.from_seconds == null || c.from_seconds < end) && (c.to_seconds == null || c.to_seconds > params.startSeconds))
   const subtitled = Boolean(kit.kit.subtitles.show && words?.length)
+  const clip = {
+    path: params.clipPath,
+    startSeconds: params.startSeconds,
+    endSeconds: params.startSeconds + params.durationSeconds,
+    hasAudio: true,
+    ...(params.ownSubtitles ? { ownSubtitles: true, ...(params.ownSubtitles.rows ? { ownSubtitleRows: params.ownSubtitles.rows.map((r) => ({ top: r.top * params.sourceHeight, bottom: r.bottom * params.sourceHeight })) } : {}) } : {}),
+    // ENG-1442 — its captions and own subtitles are never framed out of the box.
+    ...cleanFromBands(params.sourceWidth, params.sourceHeight, bands, params.keepClear ?? [], params.wordsUnplaced ? null : params.ownSubtitles ? params.ownSubtitles.rows : undefined),
+    // ENG-1338 — the clip's own words (a headline card, a name banner): our subtitles stay above them.
+    // Not on a montage: its keep-clear is every clip's, and one clip's banner would move them all.
+    ...(params.oneClip ? ownTextRows(params.sourceHeight, params.keepClear ?? [], params.ownText) : {}),
+  }
+  const colours = { accent: params.branding.colors.accentHex, ground: params.branding.colors.groundHex, ink: params.branding.colors.inkHex }
+  // ENG-1856 — a reel template: its title, main page and end card in sequence, its landscape fit.
+  if (isTemplateKit(kit.kit)) {
+    const made = await renderKitReelSequence({
+      kit: kit.kit,
+      format: 'reel',
+      colours,
+      text: { brandName: params.brandName, headline: params.headline, page: { index: 1, total: 1 }, ...(params.contextLine ? { context: params.contextLine } : {}) },
+      logo: params.branding.logo?.png ?? null,
+      brandHeadingFont: params.branding.fontFamily,
+      still: null,
+      clips: [clip],
+      clipShape: { width: params.sourceWidth, height: params.sourceHeight },
+      words: subtitled && words ? words : null,
+      subtitleColours: params.branding.colors,
+      outPath: params.outPath,
+      workDir: params.workDir,
+      timeoutMs: params.timeoutMs,
+      headlineOffClipWords: true,
+      ...(params.publisherId ? { publisherId: params.publisherId } : {}),
+      ...(params.trackCache ? { trackCache: params.trackCache } : {}),
+    })
+    return {
+      path: params.outPath,
+      durationSeconds: made.seconds,
+      // Review — a title card that drew the headline counts, though the main page left it off.
+      headlineLeftOut: !made.headlineShown && made.warnings.some((w) => w.includes('The headline is not drawn')) ? 'own_words' as const : null,
+      headlineOverflow: made.warnings.some((w) => w.includes('The headline is longer than its space')),
+      contextShown: made.contextShown,
+      subtitles: subtitled && words ? { cues: words.length, spans: wordSpans(words) } : null,
+      layout: null,
+    }
+  }
   const { seconds, warnings, drawn } = await renderKitVideoPage({
     // ENG-1548 — wide footage takes the style's wide page when it has one.
     page: reelPageForClip(kit.kit, { width: params.sourceWidth, height: params.sourceHeight }),
     format: 'reel',
-    colours: { accent: params.branding.colors.accentHex, ground: params.branding.colors.groundHex, ink: params.branding.colors.inkHex },
+    colours,
     text: { brandName: params.brandName, headline: params.headline, page: { index: 1, total: 1 }, ...(params.contextLine ? { context: params.contextLine } : {}) },
     logo: params.branding.logo?.png ?? null,
     brandHeadingFont: params.branding.fontFamily,
     // The style's top picture needs a checked story photo; a morning reel has none, so the clip fills the page.
     still: null,
-    clips: [{
-      path: params.clipPath,
-      startSeconds: params.startSeconds,
-      endSeconds: params.startSeconds + params.durationSeconds,
-      hasAudio: true,
-      ...(params.ownSubtitles ? { ownSubtitles: true, ...(params.ownSubtitles.rows ? { ownSubtitleRows: params.ownSubtitles.rows.map((r) => ({ top: r.top * params.sourceHeight, bottom: r.bottom * params.sourceHeight })) } : {}) } : {}),
-      // ENG-1442 — its captions and own subtitles are never framed out of the box.
-      ...cleanFromBands(params.sourceWidth, params.sourceHeight, bands, params.keepClear ?? [], params.wordsUnplaced ? null : params.ownSubtitles ? params.ownSubtitles.rows : undefined),
-      // ENG-1338 — the clip's own words (a headline card, a name banner): our subtitles stay above them.
-      // Not on a montage: its keep-clear is every clip's, and one clip's banner would move them all.
-      ...(params.oneClip ? ownTextRows(params.sourceHeight, params.keepClear ?? [], params.ownText) : {}),
-    }],
+    clips: [clip],
     subtitles: subtitled && words ? { kit: kit.kit.subtitles, colours: params.branding.colors, wordsFor: async () => words } : null,
     outPath: params.outPath,
     workDir: params.workDir,
@@ -323,6 +362,53 @@ interface ItemContext {
   storyOpen: boolean
 }
 
+/**
+ * ENG-1856 — the reel template a chat reel follows. A style the operator named wins: a template of
+ * that name is used, and any other named style (a learned or built-in look) keeps the reel look, never
+ * overridden by the brand's default template (review). With no style named, or a name that matches
+ * nothing, the brand's default is used when it is a template.
+ */
+async function chatTemplateKit(service: SupabaseClient, workspaceId: string, named: string | null, namedLook: string | null): Promise<ResolvedVideoKit | null> {
+  if (!morningVideoKitsEnabled()) return null
+  try {
+    const wanted = named ? await templateIdByName(service, workspaceId, named) : null
+    if (wanted) {
+      const resolved = await resolveVideoKit(service, workspaceId, 'reel', wanted)
+      if (!resolved.wantedMissing && resolved.ref === wanted && isTemplateKit(resolved.kit)) return resolved
+    }
+    if (namedLook) return null
+    const resolved = await resolveVideoKit(service, workspaceId, 'reel', null)
+    return isTemplateKit(resolved.kit) ? resolved : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * ENG-1856 review — the brand's reel TEMPLATE (a confirmed reel video style with a sequence or a
+ * landscape fit) a chat request names: an exact name first, then the longest name that matches, so a
+ * template "News" never takes "breaking news style" from a "Breaking News" one. Other kits never match.
+ */
+async function templateIdByName(service: SupabaseClient, workspaceId: string, name: string): Promise<string | null> {
+  const wanted = name.trim().toLowerCase().replace(/\s+(style|template)$/, '')
+  if (!wanted) return null
+  const { data } = await service.from('brand_reel_styles').select('id, name, kit').eq('client_workspace_id', workspaceId).eq('status', 'confirmed').not('kit', 'is', null)
+  return pickTemplateByName((data ?? []) as Array<{ id: string; name: string | null; kit: unknown }>, wanted)
+}
+
+/** The row a wanted name picks among a brand's styles: reel templates only, exact name first, then the longest match. PURE. */
+export function pickTemplateByName(rows: ReadonlyArray<{ id: string; name: string | null; kit: unknown }>, wanted: string): string | null {
+  const templates = rows.flatMap((row) => {
+    const kit = videoKitSchema.safeParse(row.kit)
+    const label = (row.name ?? '').trim().toLowerCase().replace(/\s+(style|template)$/, '')
+    return kit.success && kit.data.format === 'reel' && isTemplateKit(kit.data) && label ? [{ id: row.id, label }] : []
+  })
+  const exact = templates.find((t) => t.label === wanted)
+  if (exact) return exact.id
+  const partial = templates.filter((t) => t.label.includes(wanted) || wanted.includes(t.label)).sort((a, b) => b.label.length - a.label.length)
+  return partial[0]?.id ?? null
+}
+
 async function loadItemContext(service: SupabaseClient, reel: EditorialReelRow): Promise<ItemContext> {
   // ENG-1182 — a chat reel: the person who asked, the style they named (else the brand's default),
   // and no story card to be dropped or posted from under it.
@@ -337,7 +423,9 @@ async function loadItemContext(service: SupabaseClient, reel: EditorialReelRow):
       brandName: (workspace as { name?: string } | null)?.name ?? 'this brand',
       template: style.template,
       style,
-      kit: null,
+      // ENG-1856 — a chat reel follows the brand's reel TEMPLATE when it has one (a template named in
+      // chat, else its default unless another look was named); other brands keep the reel look above.
+      kit: await chatTemplateKit(service, reel.client_workspace_id, named, wanted),
       storyGone: false,
       storyOpen: true,
     }
@@ -1086,6 +1174,7 @@ async function prepareReelInScope(
     // ENG-1154 — one render at a time on this instance; every attempt's compute is recorded, a timed-
     // out one included (the cost of a killed render used to be lost with its throw).
     const composeKey = `${costKey}:reel-compose:${reel.version}:${reel.attempts}`
+    const trackCache = new Map<string, Promise<Array<{ t: number; x: number; y: number }> | null>>()
     const renderOnce = async (keySuffix: string) => {
       const startedAt = Date.now()
       // ENG-1463 review — judged on the FIRST render: one that had its full limit and still timed out
@@ -1097,6 +1186,8 @@ async function prepareReelInScope(
             ...renderParams, timeoutMs: () => renderLimitMs(renderSeconds, timeLeft()), brandName: context.brandName, clutter: renderClutter,
             oneClip: !montage && (reel.montage_clips ?? []).length <= 1,
             ...(montageSubtitled ? { wordsUnplaced: true } : {}),
+            publisherId: context.ownerUserId,
+            trackCache,
             ownText: ownTextShowing(analysis, { startSeconds: window.startSeconds, endSeconds: window.startSeconds + renderSeconds }),
             // ENG-1337 — one clip's own subtitles (a joined montage's times are not its watch's) stay clear of the page's fade.
             // ENG-1442 — its captions burned in too (no longer cropped off), in the drawn file's frame and time.
@@ -1410,7 +1501,8 @@ async function prepareReelInScope(
         : (headlineError ?? null),
       // A learned style's planner template is not its name: `template` names a BUILT-IN only.
       // ENG-1288 — a reel in a video style names its kit; the reel-look columns are left empty.
-      ...(chat ? {} : { kit_ref: context.kit?.ref ?? null }),
+      // ENG-1856 — a chat reel drawn in a reel template records it, as a morning reel does.
+      ...(chat && !context.kit ? {} : { kit_ref: context.kit?.ref ?? null }),
       template: context.kit || context.style.styleId ? null : context.template,
       style_id: !context.kit && context.style.styleId && await styleStillExists(service, context.style.styleId) ? context.style.styleId : null,
       layout: rendered.layout

@@ -227,6 +227,14 @@ export type ReelScreenPageKey = 'reel_title' | 'reel_name_card' | 'reel_photo' |
 export const KIT_WIDE_FITS = ['crop_follow', 'boxed_blur', 'boxed_page', 'headline_card'] as const
 export type KitWideFit = (typeof KIT_WIDE_FITS)[number]
 
+/**
+ * ENG-1856 — a reel TEMPLATE (ENG-1850): a reel kit with screens in sequence or a landscape fit. Its
+ * reels are drawn by the sequence renderer (`renderKitReelSequence`); every other kit as before. PURE.
+ */
+export function isTemplateKit(kit: VideoKit): boolean {
+  return kit.format === 'reel' && Boolean(kit.sequence || kit.wideFit)
+}
+
 /** ENG-1548 — footage at least this much wider than tall is drawn on a style's wide reel page. */
 export const WIDE_CLIP_MIN_ASPECT = 1.2
 

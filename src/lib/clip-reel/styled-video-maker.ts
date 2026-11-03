@@ -52,7 +52,8 @@ import { renderKitPage, type KitPageText } from './render-kit-page'
 import { pageReviewNotes, splitEvidenceHedges } from './reel-review-notes'
 import { readStyledRequest, videoPagesOf, type StyledClip, type StyledMadePage, type StyledPage, type StyledRequest } from './styled-request'
 import { closeDraftPiece, freePlanClips, pastedVideoIsTheSource, setDraftContent } from './styled-video-planner'
-import { VIDEO_CANVAS, kitPageFor, reelPageForClip, type KitPage, type VideoKit } from './video-kit'
+import { renderKitReelSequence } from './kit-reel-sequence'
+import { VIDEO_CANVAS, isTemplateKit, kitPageFor, reelPageForClip, type KitPage, type VideoKit } from './video-kit'
 import { ensureVideoKitFonts } from './video-kit-fonts'
 import { resolveVideoKit } from './video-kit-store'
 
@@ -590,8 +591,54 @@ export async function makePage(ctx: MakeContext, index: number): Promise<StyledM
     })
   }
   const outPath = join(ctx.workDir, `${name}.mp4`)
-  const endCardPng = isTrailer ? await trailerEndCard(ctx, kitPage, canvas).catch(() => null) : null
+  // ENG-1856 — a reel template's own end card closes its trailers (never the generic one).
+  const endCardPng = isTrailer ? await trailerEndCard(ctx, isTemplateKit(kit) && kit.pages.reel_end ? kit.pages.reel_end : kitPage, canvas, isTemplateKit(kit) && Boolean(kit.pages.reel_end)).catch(() => null) : null
   const trailer = isTrailer ? { music: await music, endCardPng, endCardSeconds: TRAILER.endCardSeconds } : null
+  // ENG-1856 — a chat reel or highlight reel in a reel TEMPLATE: its title, main page and end card in
+  // sequence, its landscape fit. The words are heard first (each clip's, joined) so the subtitles run
+  // across the screens. A trailer keeps its own sound pass (music bed) on the page path below.
+  if (isTemplateKit(kit) && page.role === 'reel' && !isTrailer) {
+    const heardWords: SpokenWord[] = []
+    if (request.subtitles && kit.subtitles.show) {
+      let offset = 0
+      for (const [i, clip] of clips.entries()) {
+        const length = clip.endSeconds - clip.startSeconds
+        if (!clip.ownSubtitles && !clip.sung && ctx.timeLeft() - 90_000 >= 10_000) {
+          const heard = await transcribeReelWindow(service, {
+            clipPath: clip.path, startSeconds: clip.startSeconds, durationSeconds: length, workDir: ctx.workDir,
+            workspaceId: row.client_workspace_id, ownerUserId: row.requested_by, planItemId: null,
+            externalId: `${row.id}:styled-subtitles:${index}:${i}`, forSubtitles: true, budgetMs: Math.min(45_000, ctx.timeLeft() - 90_000),
+          })
+          ctx.costRefs.push(...heard.costs)
+          if (heard.ok) heardWords.push(...heard.words.map((w) => ({ ...w, start: w.start + offset, end: w.end + offset })))
+        }
+        offset += length
+      }
+    }
+    const first = windows[0].clip
+    const made = await renderKitReelSequence({
+      kit,
+      format: request.format,
+      colours: ctx.colours,
+      text,
+      logo: ctx.branding.logo?.png ?? null,
+      brandHeadingFont: ctx.branding.fontFamily,
+      still,
+      clips,
+      clipShape: { width: first.width, height: first.height },
+      words: heardWords.length ? heardWords : null,
+      subtitleColours: ctx.branding.colors,
+      publisherId: row.requested_by,
+      outPath,
+      workDir: ctx.workDir,
+      timeoutMs: () => Math.max(30_000, ctx.timeLeft() - AFTER_CUT_MS),
+      headlineOffClipWords: true,
+    })
+    const uploaded = await uploadVideoToStorage(await readFile(outPath), row.requested_by, name, service, true)
+    const poster = await posterFrame(outPath, ctx.workDir).catch(() => null)
+    const posterUrl = poster ? await uploadStill(service, `${row.requested_by}/${name}-poster.jpg`, poster).catch(() => undefined) : undefined
+    return { index, kind: 'video', url: uploaded.videoUrl, storagePath: uploaded.storagePath, storageProvider: uploaded.storageProvider, seconds: made.seconds, ...(posterUrl ? { posterUrl } : {}), warnings: [...notes, ...made.warnings], ...(text.context ? { contextShown: made.contextShown } : {}), ...words }
+  }
   const { seconds, warnings, drawn } = await renderKitVideoPage({
     ...(trailer ? { trailer } : {}),
     page: kitPage,
@@ -645,13 +692,16 @@ export function cutsSecondsOf(request: Pick<StyledRequest, 'moments'>): number |
   return highlight.trailer ? Math.max(10, highlight.maxSeconds - TRAILER.endCardSeconds) : highlight.maxSeconds
 }
 
-/** ENG-1835 — the trailer's "Watch the full episode" card, in the style's own look, as a PNG. */
-async function trailerEndCard(ctx: MakeContext, kitPage: KitPage, canvas: { width: number; height: number }): Promise<Buffer> {
+/**
+ * ENG-1835 — the trailer's "Watch the full episode" card, in the style's own look, as a PNG.
+ * ENG-1856 — a reel template's own end card when it has one (its brand name and handle, as designed).
+ */
+async function trailerEndCard(ctx: MakeContext, kitPage: KitPage, canvas: { width: number; height: number }, templateEnd = false): Promise<Buffer> {
   const drawn = await renderKitPage({
     page: { ...kitPage, media: undefined, still: undefined },
     format: ctx.request.format,
     colours: ctx.colours,
-    text: { brandName: ctx.brandName, headline: 'Watch the full episode', highlight: 'full episode' },
+    text: templateEnd ? { brandName: ctx.brandName } : { brandName: ctx.brandName, headline: 'Watch the full episode', highlight: 'full episode' },
     logo: ctx.branding.logo?.png ?? null,
     brandHeadingFont: ctx.branding.fontFamily,
   })

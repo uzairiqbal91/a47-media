@@ -5,7 +5,8 @@ import { planReelSections } from '../kit-reel-sequence'
 import { REEL_TEMPLATE_PRESET_IDS, reelTemplatePreset, reelTemplatePresets } from '../reel-template-presets'
 import { previewKit, previewPath } from '../reel-template-preview'
 import { brandTemplateUse, getGalleryTemplate, listGalleryTemplates, parseTemplateRef, saveReelTemplate, useTemplateForBrand } from '../reel-template-store'
-import { videoKitSchema } from '../video-kit'
+import { isTemplateKit, videoKitSchema } from '../video-kit'
+import { videoPreset } from '../video-kit-presets'
 
 type Row = Record<string, unknown>
 /** A tiny stand-in for the service client: one table per name, eq/is/not filters, insert, update. */
@@ -120,5 +121,12 @@ describe('gallery previews', () => {
     expect(previewPath('ws1', kit, look)).toBe(previewPath('ws1', kit, look))
     expect(previewPath('ws1', kit, look)).not.toBe(previewPath('ws1', kit, { ...look, brandName: 'U' }))
     expect(previewPath('ws1', kit, look)).toMatch(/^reel-template-previews\/ws1\/[0-9a-f]{32}\.mp4$/)
+  })
+})
+
+describe('which kits are templates (ENG-1856)', () => {
+  it('every ready-made template is; every older look is not', () => {
+    for (const p of reelTemplatePresets()) expect(isTemplateKit(p.kit)).toBe(true)
+    for (const id of ['evolving_reel', 'a47_reel', 'cream_editorial'] as const) expect(isTemplateKit(videoPreset(id))).toBe(false)
   })
 })

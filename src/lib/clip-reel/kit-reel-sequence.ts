@@ -119,6 +119,8 @@ export interface KitReelSequenceParams extends Omit<KitVideoPageParams, 'page' |
   photos?: ReadonlyArray<{ image: Buffer; seconds: number }>
   /** ENG-1853 — finds the subject for a template that crops landscape footage to follow it (a test passes its own). */
   trackSubject?: (clip: KitVideoClip) => Promise<Array<{ t: number; x: number; y: number }> | null>
+  /** Subject looks already made for this reel (a timed-out render's retry does not pay for them twice). */
+  trackCache?: Map<string, Promise<Array<{ t: number; x: number; y: number }> | null>>
   /** Whose cost the subject look is (recorded on the usage meter). */
   publisherId?: string
 }
@@ -213,7 +215,14 @@ export interface KitReelSequenceResult {
   seconds: number
   sections: ReelSection[]
   warnings: string[]
+  /** The context line went on at least one screen (review of ENG-1856: a template reel's line was always refused). */
+  contextShown: boolean
+  /** The headline went on at least one screen (a title card that drew it counts, though the main page left it off). */
+  headlineShown: boolean
 }
+
+/** Less than this left for a part: stopped as a timeout (requeued), never run with no limit at all. */
+const MIN_PART_MS = 5_000
 
 /** A section edge this close to a clip's edge moves onto it: a slice under 0.2 s cannot be drawn. */
 const SNAP_TO_CLIP_SECONDS = 0.35
@@ -269,7 +278,30 @@ export function sectionWordsFor(words: readonly SpokenWord[], sectionClips: read
 /** Draw the template's screens over the footage and join them into one reel at `outPath`. */
 export async function renderKitReelSequence(params: KitReelSequenceParams): Promise<KitReelSequenceResult> {
   await mkdir(params.workDir, { recursive: true })
-  const fitted = await fitWideFootage(params.kit, params.clips, params.clipShape, params.trackSubject ?? ((clip) => trackClipSubject(clip, { publisherId: params.publisherId, deadlineMs: Math.min(60_000, Math.max(10_000, Math.round(params.timeoutMs() / 6))) })))
+  // Review of ENG-1856 — each part takes what is left of the render's time; a late part with almost
+  // none left stops as a timeout (so the reel is made again) instead of running with no limit.
+  const budget = (): number => {
+    const ms = params.timeoutMs()
+    if (!(ms >= MIN_PART_MS)) throw new ComposeError('The reel timed out: no time was left to draw its next part.')
+    return ms
+  }
+  // The subject look takes a sixth of the render's time (at most a minute), is skipped when too little
+  // is left, and is looked up once per clip across a timed-out render's retry (`trackCache`).
+  const look = (clip: KitVideoClip) => {
+    const left = params.timeoutMs()
+    // Review — as before, at least 10 s when there is room for it; skipped only when the render is nearly out of time.
+    return left < 3 * MIN_PART_MS ? Promise.resolve(null) : trackClipSubject(clip, { publisherId: params.publisherId, deadlineMs: Math.min(60_000, Math.max(10_000, Math.round(left / 6))) })
+  }
+  const tracker = params.trackSubject ?? look
+  const cached = params.trackCache
+  const fitted = await fitWideFootage(params.kit, params.clips, params.clipShape, cached
+    ? (clip) => {
+      const key = `${clip.path}|${clip.startSeconds}|${clip.endSeconds}`
+      const hit = cached.get(key) ?? tracker(clip)
+      cached.set(key, hit)
+      return hit
+    }
+    : tracker)
   const photoClips: KitVideoClip[] = []
   for (const [i, photo] of (params.photos ?? []).entries()) photoClips.push(await stillClip(photo.image, photo.seconds, join(params.workDir, `photo-${i}`)))
   const video = fitted.clips.reduce((sum, c) => sum + (c.endSeconds - c.startSeconds), 0)
@@ -306,13 +338,15 @@ export async function renderKitReelSequence(params: KitReelSequenceParams): Prom
     brandHeadingFont: params.brandHeadingFont,
     still: params.still,
     workDir: params.workDir,
-    timeoutMs: params.timeoutMs,
+    timeoutMs: budget,
     headlineOffClipWords: params.headlineOffClipWords,
   }
+  const hasHeadline = (page: KitPage) => page.texts.some((t) => t.content === 'headline')
+  const headlineOn = (page: KitPage, warnings: readonly string[]) => hasHeadline(page) && Boolean(params.text.headline?.trim()) && !warnings.some((w) => w.startsWith('The headline is not drawn'))
 
   if (sections.length === 1 && mainPage.media) {
     const only = await renderKitVideoPage({ ...common, page: mainPage, clips, subtitles: subtitlesFor(0, footage, clips), outPath: params.outPath, label: 'reel page' })
-    return { seconds: only.seconds, sections, warnings: only.warnings }
+    return { seconds: only.seconds, sections, warnings: only.warnings, contextShown: only.drawn.contextDrawn, headlineShown: headlineOn(mainPage, only.warnings) }
   }
 
   const ffmpeg = ffmpegBinaryPath()
@@ -321,6 +355,8 @@ export async function renderKitReelSequence(params: KitReelSequenceParams): Prom
   await mkdir(partsDir, { recursive: true })
   const parts: string[] = []
   const warnings: string[] = []
+  let contextShown = false
+  let headlineShown = false
   for (const [i, section] of sections.entries()) {
     const out = join(partsDir, `part-${i}.mp4`)
     const sectionDir = join(partsDir, `work-${i}`)
@@ -330,7 +366,10 @@ export async function renderKitReelSequence(params: KitReelSequenceParams): Prom
     // The end card, and a title or name card drawn on a plain page (no footage box), are held still;
     // the footage's sound carries on under them (one sound pass below).
     if (section.page === 'reel_end' || !page.media) {
-      await renderStillPart({ ffmpeg, page, params, seconds: length, out, workDir: sectionDir })
+      const still = await renderStillPart({ ffmpeg, page, params, seconds: length, out, workDir: sectionDir, budget })
+      warnings.push(...still.warnings.map((w) => `${SECTION_LABEL[section.page]}: ${w}`))
+      contextShown ||= still.contextDrawn
+      headlineShown ||= headlineOn(page, still.warnings)
     } else {
       const sectionClips = clipsBetween(clips, section.from, section.to)
       const subtitled = section.page === 'reel' || section.page === 'reel_photo' || params.kit.sequence?.openerSubtitles
@@ -344,6 +383,8 @@ export async function renderKitReelSequence(params: KitReelSequenceParams): Prom
         label: SECTION_LABEL[section.page],
       })
       warnings.push(...rendered.warnings.map((w) => `${SECTION_LABEL[section.page]}: ${w}`))
+      contextShown ||= rendered.drawn.contextDrawn
+      headlineShown ||= headlineOn(page, rendered.warnings)
     }
     parts.push(out)
   }
@@ -354,13 +395,14 @@ export async function renderKitReelSequence(params: KitReelSequenceParams): Prom
   const list = join(partsDir, 'parts.txt')
   await writeFile(list, parts.map((p) => `file '${p.replace(/'/g, "'\\''")}'`).join('\n'))
   const exec = (args: string[], limit: number) => execFileAsync(ffmpeg, args, { timeout: limit, killSignal: 'SIGKILL', maxBuffer: 16 * 1024 * 1024 })
-  const soundLimit = Math.max(20_000, Math.round(params.timeoutMs() / 4))
+  const soundLeft = budget()
+  const soundLimit = Math.min(soundLeft, Math.max(20_000, Math.round(soundLeft / 4)))
   try {
     await exec(buildSequenceSoundArgs(clips, footage, total, sound), soundLimit)
   } catch (error) {
     throw new ComposeError(composeFailureMessage(error as Error & { killed?: boolean; stderr?: string }, soundLimit))
   }
-  const limit = Math.max(30_000, params.timeoutMs())
+  const limit = budget()
   try {
     await exec([
       '-hide_banner', '-nostdin', '-y',
@@ -376,7 +418,7 @@ export async function renderKitReelSequence(params: KitReelSequenceParams): Prom
   } catch (error) {
     throw new ComposeError(composeFailureMessage(error as Error & { killed?: boolean; stderr?: string }, limit))
   }
-  return { seconds: total, sections, warnings }
+  return { seconds: total, sections, warnings, contextShown, headlineShown }
 }
 
 /**
@@ -425,7 +467,7 @@ async function stillClip(image: Buffer, seconds: number, base: string): Promise<
 }
 
 /** A page with no footage (the end card, a plain title card) drawn in the brand and held for `seconds`, encoded like the video pages. */
-async function renderStillPart(args: { ffmpeg: string; page: KitPage; params: KitReelSequenceParams; seconds: number; out: string; workDir: string }): Promise<void> {
+async function renderStillPart(args: { ffmpeg: string; page: KitPage; params: KitReelSequenceParams; seconds: number; out: string; workDir: string; budget: () => number }): Promise<{ warnings: string[]; contextDrawn: boolean }> {
   const { params } = args
   const canvas = VIDEO_CANVAS[params.format]
   const drawn = await renderKitPage({ page: args.page, format: params.format, colours: params.colours, text: params.text, logo: params.logo, brandHeadingFont: params.brandHeadingFont ?? undefined })
@@ -434,7 +476,8 @@ async function renderStillPart(args: { ffmpeg: string; page: KitPage; params: Ki
   const image = join(args.workDir, 'still-part.png')
   await writeFile(image, await sharp(still).png().toBuffer())
   const length = args.seconds.toFixed(3)
-  const limit = Math.max(15_000, Math.round(params.timeoutMs() / 4))
+  const left = args.budget()
+  const limit = Math.min(left, Math.max(15_000, Math.round(left / 4)))
   try {
     await execFileAsync(args.ffmpeg, [
       '-hide_banner', '-nostdin', '-y',
@@ -452,6 +495,7 @@ async function renderStillPart(args: { ffmpeg: string; page: KitPage; params: Ki
   } catch (error) {
     throw new ComposeError(composeFailureMessage(error as Error & { killed?: boolean; stderr?: string }, limit))
   }
+  return { warnings: drawn.warnings, contextDrawn: drawn.contextDrawn }
 }
 
 const round3 = (n: number) => Math.round(n * 1000) / 1000
