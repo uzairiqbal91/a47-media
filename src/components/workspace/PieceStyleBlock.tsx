@@ -61,7 +61,8 @@ type MenuSet =
   | { id: string; name: string; tags: string[]; isDefault: boolean; medium: 'carousel' | 'video' }
 
 interface StyleChoiceScreen {
-  choice: { setId: string; name: string; reason: string; source: string } | null
+  /** `canKeep` — the look was copied from an example in chat and is not saved yet (ENG-1893). */
+  choice: { setId: string; name: string; reason: string; source: string; canKeep?: boolean } | null
   sets: MenuSet[]
   switchesUsed: number
   switchCap: number
@@ -97,6 +98,7 @@ export function PieceStyleBlock({
 }) {
   const [screen, setScreen] = useState<StyleChoiceScreen | null>(null)
   const [switching, setSwitching] = useState<string | null>(null)
+  const [keeping, setKeeping] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   // The switch being painted: the one just started here, or one already painting when the piece
   // opened. Held until its version is seen to finish, so the gap between the POST and the panel's
@@ -200,6 +202,30 @@ export function PieceStyleBlock({
     }
   }
 
+  // ENG-1893 — "Save this look": the copied look joins the brand's style sets. Nothing is repainted.
+  async function keepLook() {
+    if (keeping) return
+    setKeeping(true)
+    try {
+      const res = await fetch(`/api/w/${workspaceId}/content/${pieceId}/style-choice`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ keep: true }),
+      })
+      const data = await res.json().catch(() => ({})) as Partial<StyleChoiceScreen> & { error?: string }
+      if (!res.ok || !data.choice) {
+        toast.error(data.error || "Couldn't save this look. Try again.")
+        return
+      }
+      setScreen((prev) => (prev ? { ...prev, ...data } as StyleChoiceScreen : prev))
+      toast.success(`Saved. ${data.choice.name} is in the brand's styles now.`)
+    } catch {
+      toast.error("Couldn't save this look. Try again.")
+    } finally {
+      setKeeping(false)
+    }
+  }
+
   const chipLabel = (
     <>
       <span className="shrink-0 text-muted-foreground">{painting ? 'Repainting in' : 'Using'}</span>
@@ -293,6 +319,15 @@ export function PieceStyleBlock({
           </span>
         )}
       </p>
+      {choice.canKeep && !painting && (
+        <div className="flex flex-wrap items-center justify-between gap-2" data-testid="piece-style-keep">
+          <span className="type-caption text-muted-foreground">Only this piece uses it. Save it to use it again.</span>
+          <Button type="button" size="sm" variant="outline" className="h-7 type-micro" disabled={keeping} onClick={() => void keepLook()}>
+            {keeping && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+            Save this look
+          </Button>
+        </div>
+      )}
       {notice && <p className="type-caption text-muted-foreground" role="status">{notice}</p>}
     </div>
   )

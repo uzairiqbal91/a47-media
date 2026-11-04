@@ -11,6 +11,8 @@ vi.mock('@/lib/agent/make-reel-tool', () => ({ readTurnMessage: vi.fn(async () =
 import type { BrandIdentity } from '@/lib/brand/brand-identity'
 import {
   CHAT_REFERENCE_REASON,
+  KEPT_CHAT_REFERENCE_REASON,
+  keepPieceLook,
   STYLE_SWITCH_FREE_CAP,
   STYLE_SWITCH_RENDERS,
   checkExampleStyleSet,
@@ -728,6 +730,34 @@ describe('ENG-1893 a look copied from an example in chat (a one-off set)', () =>
     expect(listed).not.toContain(COPIED)
     expect(listed).not.toContain(OTHER_COPIED)
     expect(listed).toEqual(expect.arrayContaining(['auto', SPORTS, SERIOUS, RED]))
+  })
+
+  it('"Save this look" keeps the piece\'s copied look: it becomes a brand set, and the block stops offering it', async () => {
+    const { client, tables } = copiedWorld()
+    expect((await loadStyleChoiceScreen(client, WS, PIECE)).choice).toMatchObject({ setId: COPIED, canKeep: true, reason: CHAT_REFERENCE_REASON })
+
+    await keepPieceLook(client, WS, PIECE)
+    const row = (id: string) => tables.brand_kit_reference_sets.find((set) => set.id === id) as { origin: string }
+    expect(row(COPIED).origin).toBe('instagram_post')
+    // Only the set this piece's choice names: another copied look stays hidden.
+    expect(row(OTHER_COPIED).origin).toBe('chat_reference')
+
+    // The view lists it now (migration 20261104_01 only hides chat_reference sets).
+    tables.brand_style_sets.push({ ...view({ id: COPIED, name: '@creator · example from chat', medium: 'carousel', kind: 'image_carousel', format: null, tags: [], isDefault: false, createdAt: '2026-11-04', status: null }), origin: 'instagram_post' })
+    const kept = await loadStyleChoiceScreen(client, WS, PIECE)
+    expect(kept.choice).toMatchObject({ setId: COPIED, source: 'chat_reference', canKeep: false, reason: KEPT_CHAT_REFERENCE_REASON })
+    expect(kept.sets.map((set) => set.id)).toContain(COPIED)
+
+    // Saving again is a no-op, not an error.
+    await expect(keepPieceLook(client, WS, PIECE)).resolves.toMatchObject({ choice: { setId: COPIED } })
+    expect(row(COPIED).origin).toBe('instagram_post')
+  })
+
+  it('"Save this look" refuses a piece that copied nothing, and keeps nothing', async () => {
+    const { client, tables } = pieceWorld()
+    expect((await loadStyleChoiceScreen(client, WS, PIECE)).choice?.canKeep).toBe(false)
+    await expect(keepPieceLook(client, WS, PIECE)).rejects.toMatchObject({ status: 409 })
+    expect(tables.brand_kit_reference_sets.every((set) => (set as { origin: string }).origin === 'generated')).toBe(true)
   })
 
   it('switching to one of the brand\'s sets leaves the copied look; a copied look is never a set to switch to', async () => {

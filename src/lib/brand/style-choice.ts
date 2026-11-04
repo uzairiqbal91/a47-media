@@ -12,7 +12,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { classifyStoryStyleTags } from '@/lib/ai/article-classifier'
 import { applyPieceStyleOverride, type BrandIdentity } from '@/lib/brand/brand-identity'
-import { ONE_OFF_SET_ORIGIN, deriveReferenceSetSelection, isUuid, loadReferenceSet, loadReferenceSetStyleProfile, loadUsableByAssetId } from '@/lib/brand/reference-sets'
+import { ONE_OFF_SET_ORIGIN, deriveReferenceSetSelection, isUuid, keepOneOffSet, loadReferenceSet, loadReferenceSetStyleProfile, loadUsableByAssetId } from '@/lib/brand/reference-sets'
 import { listBrandStyleSets, type BrandStyleSetSummary } from '@/lib/brand/style-generations'
 import { brandChosenSetId, withChosenCarouselDefault } from '@/lib/brand/style-set-gallery'
 import { styleTagsFromArticleTopics, suggestStyleSetTags } from '@/lib/brand/style-set-tags'
@@ -69,6 +69,8 @@ export interface StyleSetForMatch {
 
 /** ENG-1893 — what a piece made from a look copied in chat says about its style. */
 export const CHAT_REFERENCE_REASON = 'The look follows the example from chat, for this piece only.'
+/** ENG-1893 — the same look once "Save this look" kept it. */
+export const KEPT_CHAT_REFERENCE_REASON = 'The look follows the example from chat. It is saved in the brand\'s styles.'
 
 export class StyleChoiceError extends Error {
   constructor(message: string, readonly status: 400 | 404 | 409) {
@@ -531,7 +533,11 @@ export function recheckStyleChoice(raw: unknown, sets: readonly StyleSetForMatch
 }
 
 export interface StyleChoiceScreen {
-  choice: { setId: string; name: string; reason: string; source: StyleChoiceSource } | null
+  /**
+   * `canKeep` — ENG-1893: the piece copied an example from chat and that look is still hidden (a
+   * one-off set), so the block offers "Save this look".
+   */
+  choice: { setId: string; name: string; reason: string; source: StyleChoiceSource; canKeep: boolean } | null
   sets: Array<
     | { id: 'auto'; name: 'Auto (recommended)'; reason: string }
     | { id: string; name: string; tags: string[]; isDefault: boolean; medium: 'carousel' | 'video' }
@@ -579,17 +585,19 @@ export async function loadStyleChoiceScreen(
     && (metadataRecord(piece.metadata).ad_hoc_references as unknown[]).length > 0
   // ENG-1893 — the set IS the example here (its slides were copied from the link in chat).
   const copiedLook = checked?.source === 'chat_reference'
+  const canKeep = copiedLook && sets.some((set) => set.id === checked.setId && set.oneOff === true)
   return {
     choice: checked
       ? {
           setId: checked.setId,
           name: checked.name,
           reason: copiedLook
-            ? CHAT_REFERENCE_REASON
+            ? (canKeep ? CHAT_REFERENCE_REASON : KEPT_CHAT_REFERENCE_REASON)
             : followsExample
             ? `The look follows the example picture from chat, for this piece only. ${checked.name} only sets how much text fits on each slide.`
             : checked.reason,
           source: checked.source,
+          canKeep,
         }
       : null,
     sets: [
@@ -605,6 +613,29 @@ export async function loadStyleChoiceScreen(
     switchesUsed: used,
     switchCap: STYLE_SWITCH_FREE_CAP,
   }
+}
+
+/**
+ * ENG-1893 — "Save this look": the look a piece copied from an example in chat (a one-off set, hidden
+ * from the brand's lists) becomes one of the brand's carousel sets. Only the set this piece's own
+ * choice names is kept, read back from this workspace; a piece with no copied look is refused.
+ * Nothing is painted and nothing is charged.
+ */
+export async function keepPieceLook(
+  client: SupabaseClient,
+  workspaceId: string,
+  contentOutputId: string,
+): Promise<StyleChoiceScreen> {
+  if (!isUuid(workspaceId) || !isUuid(contentOutputId)) throw new StyleChoiceError('Piece not found', 404)
+  const piece = await loadPiece(client, workspaceId, contentOutputId)
+  const raw = readRawStyleChoice(piece.metadata)
+  const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as { source?: unknown }).source : null
+  const setId = rawChoiceSetId(piece.metadata)
+  const set = source === 'chat_reference' && setId ? await loadReferenceSet(client, workspaceId, setId) : null
+  if (!set) throw new StyleChoiceError('This piece did not copy a look from chat, so there is nothing to save.', 409)
+  // Saved already (here, or from Brand Setup): nothing to do.
+  if (set.origin === ONE_OFF_SET_ORIGIN) await keepOneOffSet(client, workspaceId, set, 'instagram_post')
+  return loadStyleChoiceScreen(client, workspaceId, contentOutputId)
 }
 
 async function loadPiece(

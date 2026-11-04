@@ -4648,7 +4648,8 @@ export async function executeReadImageUrl(
               style_set_id: look.setId,
               note: 'The operator gave this carousel as the LOOK to copy, so its slides were saved as a look for this one piece (it is not added to the brand\'s styles). '
                 + 'Pass style_example_set_id: the style_set_id above (no other id) to generate_full_pipeline, and pass no reference_images for it: '
-                + 'the carousel then copies the example\'s layout in the brand\'s colours, with real photos where they fit.',
+                + 'the carousel then copies the example\'s layout in the brand\'s colours, with real photos where they fit. '
+                + 'To use this look again later, the operator presses "Save this look" in the made piece\'s Style box (say so only if they ask to keep it).',
             }
           : look
           ? {

@@ -1,6 +1,7 @@
 import { NextResponse, after } from 'next/server'
 
 import {
+  keepPieceLook,
   loadStyleChoiceScreen,
   STYLE_SWITCH_RENDERS,
   StyleChoiceError,
@@ -26,6 +27,9 @@ import {
  *          a reason in the body is ignored. The set id is checked against this brand.
  *          Painting runs after the response (`renderQueuedStyleSwitch`). Painted image
  *          carousels only; one switch at a time per piece.
+ *   POST { keep: true }
+ *          ENG-1893 "Save this look": the look the piece copied from chat joins the brand's
+ *          style sets. Nothing is painted or charged. → the screen again.
  *
  * Staff only, after workspace access. An external reviewer is refused.
  */
@@ -79,13 +83,20 @@ export async function POST(request: Request, { params }: Params) {
   const { workspaceId, contentOutputId } = await params
   const auth = await authorise(workspaceId)
   if (!auth.ok) return auth.response
+  const body = await request.json().catch(() => null) as { setId?: unknown; reason?: unknown; keep?: unknown } | null
+  if (body?.keep === true) {
+    try {
+      return NextResponse.json(await keepPieceLook(auth.client, auth.workspaceId, contentOutputId))
+    } catch (error) {
+      return failure(error)
+    }
+  }
   if (!STYLE_SWITCH_RENDERS) {
     return NextResponse.json(
       { error: 'Switching the style set on a made piece is not ready yet: the new version would not be painted.' },
       { status: 409 },
     )
   }
-  const body = await request.json().catch(() => null) as { setId?: unknown; reason?: unknown } | null
   if (typeof body?.setId !== 'string') {
     return NextResponse.json({ error: 'setId must be "auto" or a style set id' }, { status: 400 })
   }
