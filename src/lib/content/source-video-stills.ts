@@ -9,7 +9,7 @@
  * — no local download and no re-encode (review of #2226: six 4K conversions at once would starve the
  * render). Near-identical frames (a static podcast shot) are dropped. The rest are stored for good
  * beside the slides and join the cited photos the matcher chooses from, so each must still fit its
- * slide to be placed. A later render of the same run reuses them and pays nothing again.
+ * slide to be placed. Each still leaves out the frame's edges, where a channel's logo sits (ENG-1874). A later render of the same run reuses them and pays nothing again.
  *
  * Bounded by a hard deadline (whatever is done by then is used), claimed so two renders at once do not
  * both pay, and never throws: any failure is fewer stills, and the photo desk works as before.
@@ -42,6 +42,19 @@ const STILL_WINDOW_SECONDS = 2
 const STILL_MARGIN_SECONDS = 1
 /** Two frames this alike (of 64 bits) are the same shot. */
 const SAME_SHOT_BITS = 6
+/**
+ * ENG-1874 — the share of each edge a still leaves out. A channel's logo sits in a corner of the frame
+ * (prod, 4 Nov: Aurum Story's "AS | DM" bug, top right, from x 85% and down to y 13%), and the photo
+ * desk refuses any frame that carries one, so all four stills of a podcast failed as "watermarked".
+ * The middle of a studio shot is the speakers; a slide shows a 3:4 window of it anyway.
+ */
+export const STILL_EDGE_TRIM = { x: 0.16, y: 0.15 } as const
+/** The ffmpeg filter for one still: the frame without its edges, at most 1440 px. PURE. */
+export function stillFrameFilter(trim: { x: number; y: number } = STILL_EDGE_TRIM): string {
+  const keepW = (1 - 2 * trim.x).toFixed(2)
+  const keepH = (1 - 2 * trim.y).toFixed(2)
+  return `crop=iw*${keepW}:ih*${keepH}:iw*${trim.x.toFixed(2)}:ih*${trim.y.toFixed(2)},scale=1440:1440:force_original_aspect_ratio=decrease`
+}
 
 export interface VideoStill {
   imageUrl: string
@@ -183,7 +196,7 @@ async function defaultDeps(): Promise<StillDeps> {
         return await oneAtATime(async () => {
           await execFileAsync(binary, [
             '-hide_banner', '-nostdin', '-y', '-ss', atSeconds.toFixed(2), '-i', section, '-frames:v', '1',
-            '-vf', 'scale=1440:1440:force_original_aspect_ratio=decrease', '-q:v', '3', out,
+            '-vf', stillFrameFilter(), '-q:v', '3', out,
           ], { timeout: 30_000, maxBuffer: 8 * 1024 * 1024 })
           return readFile(out)
         })
