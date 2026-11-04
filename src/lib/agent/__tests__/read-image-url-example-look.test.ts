@@ -130,13 +130,55 @@ describe('read_image_url — a carousel given as the look becomes a one-off styl
   })
 })
 
+describe('read_image_url — ENG-1910: a single-image post given as the look becomes a one-off style set too', () => {
+  const SINGLE = { kind: 'image', imageUrl: cdn(1), authorHandle: '@khaleejtimes', slides: [{ index: 1, kind: 'image', url: cdn(1) }] }
+
+  it('saves it from the slide already resolved and returns style_set_id, and keeps the picture for a piece that is not a carousel', async () => {
+    resolveMock.mockResolvedValueOnce(SINGLE)
+    visionMock.mockResolvedValueOnce('A news photo filling the top two thirds, headline below.')
+    readTurnMessage.mockResolvedValue({ message: `make a 5-slide carousel about Dubai's Christmas markets in the style of ${POST}`, createdAt: null, readFailed: false })
+    const client = makeClient()
+    const res = await executeReadImageUrl({ url: POST }, { workspaceId: WS, actorUserId: 'user-1' }, client, 'idem-s1', { agentTaskId: TASK })
+    expect(res.success).toBe(true)
+    const data = res.data as Record<string, unknown>
+    expect(data.style_set_id).toBe(SET)
+    expect(data.note).toMatch(/this picture as the LOOK[\s\S]*For a CAROUSEL, pass style_example_set_id[\s\S]*any other kind of piece, pass `path` as reference_images/)
+    // A look is for carousels only (checkExampleStyleSet): an image piece still takes the picture.
+    expect(typeof data.path).toBe('string')
+    expect(saveExampleLookFromPost).toHaveBeenCalledWith(client, { workspaceId: WS, postUrl: POST, media: SINGLE })
+  })
+
+  it('a single image read for what it shows (no style words) stays a plain read', async () => {
+    resolveMock.mockResolvedValueOnce(SINGLE)
+    visionMock.mockResolvedValueOnce('A news photo.')
+    readTurnMessage.mockResolvedValue({ message: `what is in this post? ${POST}`, createdAt: null, readFailed: false })
+    const res = await executeReadImageUrl({ url: POST }, { workspaceId: WS, actorUserId: 'user-1' }, makeClient(), 'idem-s2', { agentTaskId: TASK })
+    expect((res.data as Record<string, unknown>).style_set_id).toBeUndefined()
+    expect(saveExampleLookFromPost).not.toHaveBeenCalled()
+  })
+})
+
+describe('exampleLookForRead — never a video post, nor a post a set cannot be made from', () => {
+  it('a single Instagram video post given as the look is no look (a video is not a style)', async () => {
+    readTurnMessage.mockResolvedValue({ message: ASK, createdAt: null, readFailed: false })
+    const video = { kind: 'video', imageUrl: cdn(1), slides: [{ index: 1, kind: 'image', url: cdn(1) }] } as never
+    await expect(exampleLookForRead(makeClient(), { workspaceId: WS, url: POST, media: video, agentTaskId: TASK })).resolves.toBeNull()
+    expect(saveExampleLookFromPost).not.toHaveBeenCalled()
+  })
+
+  it('a Facebook or Threads photo is not read for style words at all', async () => {
+    const photo = { kind: 'image', imageUrl: cdn(1), slides: [{ index: 1, kind: 'image', url: cdn(1) }] } as never
+    await expect(exampleLookForRead(makeClient(), { workspaceId: WS, url: 'https://www.facebook.com/page/posts/123', media: photo, agentTaskId: TASK })).resolves.toBeNull()
+    expect(readTurnMessage).not.toHaveBeenCalled()
+  })
+})
+
 describe('exampleLookForRead — only the operator\'s own words make a link the look', () => {
   const media = CAROUSEL as never
-  it('needs a turn, a carousel and style words before the link', async () => {
+  it('needs a turn, a picture and style words before the link', async () => {
     readTurnMessage.mockResolvedValue({ message: ASK, createdAt: null, readFailed: false })
     await expect(exampleLookForRead(makeClient(), { workspaceId: WS, url: POST, media, agentTaskId: TASK })).resolves.toEqual({ setId: SET, name: '@creator · example from chat', created: true })
     await expect(exampleLookForRead(makeClient(), { workspaceId: WS, url: POST, media, agentTaskId: null })).resolves.toBeNull()
-    await expect(exampleLookForRead(makeClient(), { workspaceId: WS, url: POST, media: { ...CAROUSEL, slides: CAROUSEL.slides.slice(0, 1) } as never, agentTaskId: TASK })).resolves.toBeNull()
 
     readTurnMessage.mockResolvedValue({ message: '', createdAt: null, readFailed: true })
     await expect(exampleLookForRead(makeClient(), { workspaceId: WS, url: POST, media, agentTaskId: TASK })).resolves.toBeNull()

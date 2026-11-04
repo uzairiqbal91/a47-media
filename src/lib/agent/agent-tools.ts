@@ -170,6 +170,7 @@ import {
   resolveSocialPostMedia,
   isResolvableSocialPost,
   isFacebookHost,
+  canonicalInstagramPostUrl,
   socialVendorsConfigured,
   SOCIAL_READ_UNCONFIGURED,
   classifyWatchUrl,
@@ -4377,9 +4378,13 @@ async function downloadUploadedVideo(serviceClient: SupabaseClient, normalizedPa
 }
 
 /**
- * ENG-1893 — an Instagram CAROUSEL the operator's own words give as the look to copy ("in the style
+ * ENG-1893 — an Instagram post the operator's own words give as the look to copy ("in the style
  * of <link>", the same words `make_reel` reads) is saved as a one-off style set from the slides this
- * read already resolved: no second read of the post. Null when the words do not make it a look, the
+ * read already resolved: no second read of the post. ENG-1910 — a single-image post too: as a set it
+ * is measured like any set, so the painter is shown it cleaned (ENG-1903), where a one-off
+ * reference_images attachment went raw and most slides were refused. Never a video post (a video is
+ * not a style, `importInstagramPostAsSet`), nor a Facebook or Threads post (no set is made from one).
+ * This is the one gate; `saveExampleLookFromPost` still refuses a post with no picture. Null when the words do not make it a look, the
  * turn has no message, or saving fails; the read itself never fails on this (the cover path still
  * works as reference_images, as before).
  */
@@ -4388,7 +4393,7 @@ export async function exampleLookForRead(
   input: { workspaceId: string; url: string; media: SocialPostMedia; agentTaskId?: string | null },
 ): Promise<{ setId: string; name: string; created: boolean } | null> {
   try {
-    if (!input.agentTaskId || input.media.slides.length < 2) return null
+    if (!input.agentTaskId || input.media.kind === 'video' || !canonicalInstagramPostUrl(input.url)) return null
     const turn = await readTurnMessage(serviceClient, input.agentTaskId, input.workspaceId)
     if (!turn || turn.readFailed || !turn.message) return null
     const { referenceLink } = await import('@/lib/agent/make-styled-video')
@@ -4555,7 +4560,7 @@ export async function executeReadImageUrl(
   }
 
   // ENG-1893 — started now so the slides are saved while the vision model reads them. Never rejects.
-  const exampleLook = media && resolvedFrom && carouselSlides.length > 1
+  const exampleLook = media && resolvedFrom
     ? exampleLookForRead(serviceClient, { workspaceId: scoped.workspaceId, url, media, agentTaskId: context?.agentTaskId })
     : Promise.resolve(null)
 
@@ -4631,17 +4636,27 @@ export async function executeReadImageUrl(
               ...(carousel.unread_slides.length ? { unread_slides: carousel.unread_slides } : {}),
             }
           : {}),
-        // ENG-1893 (staging, 4 Nov) — with a saved look the cover's `path`/`url` are left out: the
-        // model passed the cover file's uuid as the look's id twice, and the carousel was refused.
+        // ENG-1893 (staging, 4 Nov) — with a saved carousel look the cover's `path`/`url` are left out:
+        // the model passed the cover file's uuid as the look's id twice, and the carousel was refused.
         // The look's slides are the set's own; the only id left to pass is `style_set_id`.
-        ...(look ? {} : { url: signedUrl, path: rehosted.path }),
+        // ENG-1910 — a single picture keeps its `path`: a look is for carousels only
+        // (`checkExampleStyleSet`), and an image or a video cover still takes the picture itself.
+        ...(look && carousel ? {} : { url: signedUrl, path: rehosted.path }),
         bytes: rehosted.bytes,
-        ...(look
+        ...(look && carousel
           ? {
               style_set_id: look.setId,
               note: 'The operator gave this carousel as the LOOK to copy, so its slides were saved as a look for this one piece (it is not added to the brand\'s styles). '
                 + 'Pass style_example_set_id: the style_set_id above (no other id) to generate_full_pipeline, and pass no reference_images for it: '
                 + 'the carousel then copies the example\'s layout in the brand\'s colours, with real photos where they fit.',
+            }
+          : look
+          ? {
+              style_set_id: look.setId,
+              note: 'The operator gave this picture as the LOOK to copy, so it was saved as a look for this one piece (it is not added to the brand\'s styles). '
+                + 'For a CAROUSEL, pass style_example_set_id: the style_set_id above (no other id) to generate_full_pipeline, and pass no reference_images for this picture: '
+                + 'the carousel then copies the picture\'s layout in the brand\'s colours, with real photos where they fit. '
+                + 'For any other kind of piece, pass `path` as reference_images instead (no style_example_set_id).',
             }
           : {
               note: 'The image is re-hosted in this workspace’s storage for ~24h. Pass `path` (or `url`) as reference_images to generate_full_pipeline to condition visuals on it, or ask the operator to save it to the brand kit to keep it.',
