@@ -185,8 +185,11 @@ export interface HedgedPaintControl {
   onProviderCall: () => void
 }
 
-const isRefusal = (error: unknown) => error instanceof GraphicModerationError
-  || (error as { name?: string } | null)?.name === 'GraphicModerationError'
+/** A provider refusal, by class or by name (an error that crossed a realm keeps only its name). */
+export function isGraphicRefusal(error: unknown): error is GraphicModerationError {
+  return error instanceof GraphicModerationError || (error as { name?: string } | null)?.name === 'GraphicModerationError'
+}
+const isRefusal = isGraphicRefusal
 
 /**
  * Paint one slide; if it is still painting after `hedgeAfterMs`, paint it a second time and keep

@@ -118,6 +118,7 @@ import {
   CAROUSEL_PAINT_HEDGE_STORY_PICTURE_AFTER_MS,
   CAROUSEL_PAINT_HEDGE_USAGE_TAG,
   createPaintSlots,
+  isGraphicRefusal,
   paintSlideWithHedge,
   slideCarriesStoryPicture,
   type PaintHedgeRecord,
@@ -316,6 +317,13 @@ export const PAINTED_UNEXPECTED_TEXT_CODE = 'painted_unexpected_text'
 export const CAROUSEL_PAINT_USAGE_TAG = 'carousel.paint'
 /** ENG-889 — `ai_call_usage.tag` on the one repaint after the painted-words check failed. */
 export const CAROUSEL_COPY_REPAINT_USAGE_TAG = 'carousel.copy-repaint'
+/**
+ * ENG-1910 — `ai_call_usage.tag` on the one repaint of a raw slide its first paint had refused by the
+ * provider's safety system: painted again with its STYLE reference's words blurred too.
+ */
+export const CAROUSEL_REFUSAL_REPAINT_USAGE_TAG = 'carousel.refusal-repaint'
+/** ENG-1910 — the reason code a slide carries when its refused first paint was painted again. */
+export const REFUSAL_REPAINTED_CODE = 'image_model_refused_repainted'
 /** ENG-891 — `ai_call_usage.tag` on a photo window's repaint (the other key). */
 export const PHOTO_WINDOW_REPAINT_USAGE_TAG = 'carousel.photo-window-repaint'
 /** ENG-891 (staging run 51373c39) — `ai_call_usage.tag` on the one repaint of a window that passed the gate short. */
@@ -2305,6 +2313,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       // What the ladder returned, if it did — so a failure AFTER the painting (OCR, upload) is
       // recorded against the model that painted, with the rungs before it (ENG-616).
       let painted: GraphicImageResult | null = null
+      /** ENG-1910 — the first paint was refused and painted again with STYLE's words blurred. */
+      let refusalRepainted = false
       // ENG-860 — whether a second paint of this slide started and which one the slide kept.
       let paintHedge: PaintHedgeRecord | null = null
       // ENG-806 — written onto whatever record this slide ended with, on every path out.
@@ -2376,7 +2386,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         const paintManifest = withBodyType(window
           ? withAnchor(window.manifest)
           : options.illustrated || options.photographic ? withoutContentReference(manifest) : manifest)
-        const textMaskIndexes = options.maskStyleText && !window
+        // ENG-1910 — once the slide's first paint was refused, every later paint of it blurs the words too.
+        const textMaskIndexes = (options.maskStyleText || refusalRepainted) && !window
           ? paintManifest.entries.flatMap((entry, position) => (entry.role === 'layout' || (entry.role === 'style' && !isDeckReference(entry)) ? [position] : []))
           : []
         // ENG-1903 / ENG-1904 — the slide's own STYLE references go to a raw painter with their pictures
@@ -2710,11 +2721,47 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           },
         })
         paintHedge = hedged.record
-        if (!hedged.ok) throw hedged.error
-        let { result, normalized } = hedged.kept
+        // ENG-1910 (staging, 5 Nov) — a raw slide refused by the provider's safety system is painted once
+        // more, after the race (so no hedge paint with the sharp references can refuse it again), by the
+        // model that refused, with its STYLE / LAYOUT references' words blurred as well as their pictures
+        // (ENG-1903): an example's own headline ("… West Bank in response to attack") stayed sharp and the
+        // slide shipped text-only. Never another vendor (ENG-615), never a pre-keyed window (its key must
+        // stay sharp), never twice; the word check keeps its floor. A repaint that fails for any other
+        // reason leaves the refusal as the slide's verdict.
+        const refusal = !hedged.ok && isGraphicRefusal(hedged.error) && hedged.error.model ? hedged.error : null
+        const repaintLeftMs = slideBudgetMs - (Date.now() - paintStartedAt) - WORD_CHECK_MIN_TIMEOUT_MS
+        const repaintable = refusal && referenceMode === 'raw' && !windowPlan && repaintLeftMs >= MIN_LADDER_RUNG_MS
+          && manifest.entries.some((entry) => (entry.role === 'style' || entry.role === 'layout') && !isDeckReference(entry))
+        let kept: { result: GraphicImageResult; normalized: NormalizedPaintedSlide; paintMs: number; normalizeMs: number }
+        if (hedged.ok) {
+          kept = hedged.kept
+        } else if (refusal && repaintable) {
+          refusalRepainted = true
+          const repaintStartedAt = Date.now()
+          let repainted: GraphicImageResult
+          try {
+            repainted = await paintOnce({ budgetMs: repaintLeftMs, model: refusal.model, fallbackModels: [], usageTag: CAROUSEL_REFUSAL_REPAINT_USAGE_TAG, maskStyleText: true })
+          } catch (repaintError) {
+            refusalRepainted = false
+            throw isGraphicRefusal(repaintError) ? repaintError : refusal
+          }
+          const normalizeStartedAt = Date.now()
+          // The rungs that failed on availability before the refusing one are still how this slide was
+          // painted (ENG-616); the refusal itself is in the reason code, not a fallback.
+          kept = {
+            result: { ...repainted, fellBackFrom: [...(refusal.fellBackFrom ?? []), ...repainted.fellBackFrom] },
+            normalized: await normalizeSlide(repainted.bytes),
+            paintMs: normalizeStartedAt - repaintStartedAt,
+            normalizeMs: 0,
+          }
+          kept.normalizeMs = Date.now() - normalizeStartedAt
+        } else {
+          throw hedged.error
+        }
+        let { result, normalized } = kept
         painted = result
-        timing.paint = hedged.kept.paintMs
-        timing.normalize = hedged.kept.normalizeMs
+        timing.paint = kept.paintMs
+        timing.normalize = kept.normalizeMs
         let wordCheck: GraphicWordCheck | null = null
         /** ENG-891 — the paint the word check last read; the window chain may replace it. */
         let wordChecked: NormalizedPaintedSlide | null = null
@@ -3036,7 +3083,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
               const shownPng = anchorFinish ? await anchorWithoutPlacedPhoto(anchorFinish).catch(() => undefined) : anchorPng
               anchorUrl = anchorPng && shownPng ? await uploadDeckAnchor(shownPng) : undefined
               if (anchorUrl && anchorPng) rememberCoverAnchor(anchorPng)
-              if (anchorUrl) deckAnchorSource = { position: slide.position, paint: repaintKept ? 'repaint' : hedged.keptAttempt, word_check: 'match' }
+              if (anchorUrl) deckAnchorSource = { position: slide.position, paint: repaintKept ? 'repaint' : hedged.ok ? hedged.keptAttempt : 'first', word_check: 'match' }
             }
             // The anchor exists: slides 2..n go now, not after the cover's own checks and upload.
             if (anchorUrl) settleCoverAnchor()
@@ -3595,6 +3642,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             // ENG-616 — painted by the availability fallback, not the requested model: never
             // silent. The QA surface reads reason codes, not `fell_back_from`.
             ...(result.fellBackFrom.length > 0 ? ['provider_fallback'] : []),
+            ...(refusalRepainted ? [REFUSAL_REPAINTED_CODE] : []),
             ...paintedTextReasonCodes(textGeometry),
             // ENG-889 — what the word check said of the paint that shipped (after its one repaint).
             ...(wordCheck ? paintedWordCheckReasonCodes(wordCheck) : []),
@@ -3640,9 +3688,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         // prompt shopped to another vendor — that invariant lives in `generateGraphicImage`; this
         // is a different renderer, not a second model.
         const message = error instanceof Error ? error.message : String(error)
-        const refused =
-          error instanceof GraphicModerationError
-          || (error as { name?: string } | null)?.name === 'GraphicModerationError'
+        const refused = isGraphicRefusal(error)
         // ENG-891 — a real photo with no window: the template places it, by design, not as a failure.
         const photoInTemplate = error instanceof PhotoPlacedInTemplate
         const causeCode = photoInTemplate ? PHOTO_WINDOW_CODES.inTemplate : refused ? 'image_model_refused' : 'ai_reference_render_failed'

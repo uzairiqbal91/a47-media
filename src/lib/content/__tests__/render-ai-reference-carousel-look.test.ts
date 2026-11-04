@@ -462,8 +462,9 @@ describe('ENG-889 — deck constants and the deck anchor', () => {
       return { composite: SLIDE_PNG, background: SLIDE_PNG }
     })
     const rendering = render()
-    // The cover's template rescue is still out; the other two are already painting.
-    await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledTimes(3))
+    // The cover's template rescue is still out (after its one words-blurred repaint, ENG-1910); the
+    // other two are already painting.
+    await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledTimes(4))
     expect(mocks.composeFallback).toHaveBeenCalledTimes(1)
     finishRescue()
     const { completed } = await rendering

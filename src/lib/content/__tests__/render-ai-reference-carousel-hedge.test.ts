@@ -222,7 +222,7 @@ describe('ENG-860 — the painted carousel hedges its slow slide', () => {
     expect(slides[1].paint_hedge).toEqual({ trigger: 'standard', after_ms: 40, started: false, winner: 'first' })
   })
 
-  it('a refusal before the threshold is the existing refusal: template rescue, no second paint, no other model', async () => {
+  it('a refusal before the threshold is the existing refusal: template rescue, no second paint, no other model (no STYLE reference to blur, ENG-1910)', async () => {
     deck(2)
     mocks.generate.mockImplementation(async (options: PaintOptions) => {
       options.onProviderCall?.(options.model)
