@@ -12,7 +12,7 @@ import sharp from 'sharp'
 
 import type { ReferenceSlideAnalysis } from '@/lib/content/eval/carousel-reference-analysis'
 
-import { VIDEO_CANVAS, kitPageSchema, videoKitSchema, type KitPage, type KitTextSlot, type VideoFormat, type VideoKit } from './video-kit'
+import { VIDEO_CANVAS, kitPageSchema, videoKitSchema, type KitColour, type KitPage, type KitTextSlot, type VideoFormat, type VideoKit } from './video-kit'
 import { videoPreset, type VideoPresetId } from './video-kit-presets'
 
 type Box = { x: number; y: number; width: number; height: number }
@@ -294,4 +294,50 @@ export function kitFromPicture(analysis: ReferenceSlideAnalysis, format: VideoFo
   const learned = kitFromPages({ format, ground, inside: [analysis] })
   if (!learned.ok) return learned
   return { ...learned, notes: [`Started from ${learned.base.replace(/_/g, ' ')}: the parts the picture does not show come from it.`] }
+}
+
+/** A fixed colour with a clear hue (not white, black or a grey/beige). PURE. */
+function colourful(hex: string): boolean {
+  const value = Number.parseInt(hex.slice(1), 16)
+  const r = value >> 16, g = (value >> 8) & 255, b = value & 255
+  return Math.max(r, g, b) - Math.min(r, g, b) > 64
+}
+
+/**
+ * ENG-1890 (Andre, 4 Nov) — a look copied from a reference pasted in chat keeps the example's layout,
+ * type and treatment, but is drawn in the BRAND's colours: every fixed colour of its pages becomes a
+ * brand role, resolved per video from the brand kit (`loadReelBranding`). The page colour is `ground`;
+ * words, rules and frames on the page are `ink`, or `accent` where the example's own was a clear hue;
+ * a highlight is `accent`. Words over the footage keep their white or black, which reads against the
+ * video, not the brand. PURE.
+ */
+export function inBrandColours(kit: VideoKit): VideoKit {
+  const role = (colour: KitColour, fallback: 'ink' | 'accent' = 'ink'): KitColour =>
+    typeof colour === 'string' && colour.startsWith('#') ? (colourful(colour) ? 'accent' : fallback) : colour
+  const pages = Object.fromEntries(Object.entries(kit.pages).map(([key, page]) => {
+    if (!page) return [key, page]
+    const video = page.media?.box ?? null
+    const texts = page.texts.map((slot) => ({
+      ...slot,
+      colour: video && overlaps(slot.box, video) ? slot.colour : role(slot.colour),
+      ...(slot.highlight ? { highlight: { ...slot.highlight, colour: role(slot.highlight.colour, 'accent') } } : {}),
+    }))
+    const next: KitPage = {
+      ...page,
+      background: { ...page.background, colours: page.background.colours.map(() => 'ground' as const) },
+      ...(page.media?.border ? { media: { ...page.media, border: role(page.media.border) } } : {}),
+      ...(page.still?.border ? { still: { ...page.still, border: role(page.still.border) } } : {}),
+      // A fade toward the page melts into the page colour; one toward black over footage stays.
+      scrims: page.scrims.map((scrim) => (typeof scrim.colour === 'string' && scrim.colour.startsWith('#') && luminance(scrim.colour) > 0.08 ? { ...scrim, colour: 'ground' as const } : scrim)),
+      rules: page.rules.map((rule) => ({ ...rule, colour: role(rule.colour, 'accent') })),
+      ...(page.logo?.backing ? { logo: { ...page.logo, backing: role(page.logo.backing, 'accent') } } : {}),
+      texts,
+    }
+    return [key, next]
+  })) as VideoKit['pages']
+  return {
+    ...kit,
+    pages,
+    subtitles: { ...kit.subtitles, highlight: role(kit.subtitles.highlight, 'accent') },
+  }
 }

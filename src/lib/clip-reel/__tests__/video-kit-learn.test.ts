@@ -5,7 +5,8 @@ import sharp from 'sharp'
 import { describe, expect, it } from 'vitest'
 
 import type { ReferenceSlideAnalysis } from '@/lib/content/eval/carousel-reference-analysis'
-import { formatOfPicture, groundColourOf, kitFromPages, kitFromPicture, textsClearOfVideo, withRoom } from '../video-kit-learn'
+import { formatOfPicture, groundColourOf, inBrandColours, kitFromPages, kitFromPicture, textsClearOfVideo, withRoom } from '../video-kit-learn'
+import { videoKitSchema } from '../video-kit'
 import { videoPreset } from '../video-kit-presets'
 
 const ev = { source: 'vision_classification' as const, confidence: 0.9 }
@@ -210,5 +211,34 @@ describe('words moved clear of the video box (textsClearOfVideo)', () => {
     expect(textsClearOfVideo([slot('headline', { x: 0.1, y: 0.05, width: 0.8, height: 0.05 }), slot('body', { x: 0.1, y: 0.5, width: 0.8, height: 0.1 })], { x: 0, y: 0.12, width: 1, height: 0.88 }, 1350, 'headline'))
       .toMatchObject([{ content: 'headline' }])
     expect(textsClearOfVideo([slot('headline', { x: 0.1, y: 0.5, width: 0.8, height: 0.1 })], full, 1350, 'headline')).toBeNull()
+  })
+})
+
+describe('inBrandColours (ENG-1890)', () => {
+  it('turns the example\'s fixed colours into brand roles, and keeps words over the footage as they are', () => {
+    const kit = videoKitSchema.parse({
+      version: 1, format: 'reel', pacing: { maxSeconds: 90, minSeconds: 10 },
+      subtitles: { colour: '#ffffff', highlight: '#f0c030' },
+      pages: { reel: {
+        background: { kind: 'solid', colours: ['#a79f8f'] },
+        media: { box: { x: 0, y: 0, width: 1, height: 0.56 }, radiusPx: 0 },
+        rules: [{ box: { x: 0.1, y: 0.6, width: 0.8, height: 0.002 }, colour: '#e63946' }],
+        texts: [
+          { box: { x: 0.1, y: 0.61, width: 0.78, height: 0.09 }, content: 'headline', family: 'serif', sizePx: 36, weight: 700, colour: '#111111', highlight: { colour: '#f0c030' } },
+          { box: { x: 0.1, y: 0.4, width: 0.8, height: 0.05 }, content: 'kicker', family: 'sans', sizePx: 30, weight: 600, colour: '#ffffff' },
+        ],
+      } },
+    })
+    const out = inBrandColours(kit)
+    const page = out.pages.reel!
+    expect(page.background.colours).toEqual(['ground'])
+    expect(page.texts[0].colour).toBe('ink')
+    expect(page.texts[0].highlight?.colour).toBe('accent')
+    // Over the footage: white reads against the video, so it stays.
+    expect(page.texts[1].colour).toBe('#ffffff')
+    expect(page.rules[0].colour).toBe('accent')
+    expect(out.subtitles.highlight).toBe('accent')
+    expect(out.subtitles.colour).toBe('#ffffff')
+    expect(videoKitSchema.safeParse(out).success).toBe(true)
   })
 })

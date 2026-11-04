@@ -133,6 +133,30 @@ export function resolveCarouselTheme(identity: BrandIdentity): CarouselRenderThe
   }, identity.colorOverrides)
 }
 
+/**
+ * ENG-1890 — the brand kit's own colours for a piece painted from an operator's example (Andre, 4 Nov:
+ * the example sets the layout, type and treatment; the colours stay the brand's). The palette is the
+ * kit's image palette (else its website colours) plus its resolved roles, manual corrections applied.
+ * Null when the kit has no colour of its own (every role the house default): the example's colours stay.
+ */
+export function referenceBrandColours(identity: BrandIdentity): {
+  palette: string[]
+  roles: Pick<CarouselRenderTheme, 'background' | 'surface' | 'foreground' | 'muted' | 'accent'>
+} | null {
+  const theme = resolveCarouselTheme(identity)
+  const manual = Object.keys(identity.colorOverrides ?? {}).length > 0
+  const own = manual || Object.values(theme.colorProvenance ?? {}).some((source) => source && source !== 'default')
+  if (!own) return null
+  const imagePalette = identity.palette.filter(validHex).map((color) => color.toLowerCase())
+  const kitPalette = imagePalette.length > 0 ? imagePalette : websiteSignalPalette(identity)
+  const palette = Array.from(new Set([theme.background, theme.foreground, theme.accent, ...kitPalette]
+    .map((color) => color.toLowerCase()))).slice(0, 8)
+  return {
+    palette,
+    roles: { background: theme.background, surface: theme.surface, foreground: theme.foreground, muted: theme.muted, accent: theme.accent },
+  }
+}
+
 /** Reapply manual roles after per-style colours so operator corrections remain authoritative. */
 export function applyManualColorOverrides(
   theme: CarouselRenderTheme,

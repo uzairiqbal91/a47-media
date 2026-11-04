@@ -132,7 +132,7 @@ import {
   type CarouselSlideKind,
   type PhotoStylePictureCheck,
 } from '@/lib/content/carousel-render-contract'
-import { applyManualColorOverrides, resolveCarouselTheme } from '@/lib/content/carousel-theme'
+import { applyManualColorOverrides, referenceBrandColours, resolveCarouselTheme } from '@/lib/content/carousel-theme'
 import {
   resolveCarouselReferenceEntry,
   resolveCarouselStyleProfile,
@@ -2217,6 +2217,11 @@ export async function loadHtmlCarouselContext(
   // A photo asked for in chat makes the slides it is for a photo ask, whatever the deck's own policy.
   const chatPhotoAskCount = operatorPhotoRows.length + askingPhotoRequests
   const baseTheme = resolveCarouselTheme(brand)
+  // ENG-1890 (Andre, 4 Nov) — an example the operator attached sets the LAYOUT, type and treatment of
+  // this piece; the COLOURS stay the brand's. The brand kit's own palette (not a style set's, not the
+  // house default the reference-led profile carries) is what the slides are painted in. A kit with
+  // no colours of its own keeps the example's, as before.
+  const referenceBrand = adHocReferences.length > 0 ? referenceBrandColours(identity) : null
   // ─── An attachment silences the saved LOOK, but not the saved SKELETON ───
   //
   // Replacing the reference IMAGES was not enough, because the brand's look reaches the render
@@ -2286,6 +2291,7 @@ export async function loadHtmlCarouselContext(
   const theme: CarouselRenderTheme = applyManualColorOverrides({
     ...baseTheme,
     ...(styleProfile.colors ?? {}),
+    ...(referenceBrand?.roles ?? {}),
     headingFontCategory: styleProfile.heading.family === 'serif'
       ? 'serif'
       : styleProfile.heading.family === 'condensed_sans'
@@ -2585,6 +2591,7 @@ export async function loadHtmlCarouselContext(
         theme,
         styleProfile,
         referenceLed: adHocReferences.length > 0,
+        ...(referenceBrand ? { referenceBrandPalette: referenceBrand.palette } : {}),
         ...lessonsField(await visualLessonsPromise),
         slides,
       },
@@ -3367,6 +3374,7 @@ export async function loadHtmlCarouselContext(
       theme,
       styleProfile: paintedStyleProfile,
       referenceLed: adHocReferences.length > 0,
+      ...(referenceBrand ? { referenceBrandPalette: referenceBrand.palette } : {}),
       ...lessonsField(await visualLessonsPromise),
       slides,
     },

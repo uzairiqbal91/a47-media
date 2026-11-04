@@ -319,7 +319,7 @@ describe('AI-reference carousel prompt', () => {
     expect(prompt).toContain('CONTENT IMAGE FIDELITY — HARD CONSTRAINT')
     expect(prompt).toContain('Do not mirror the person, change which hand is raised')
     expect(prompt).toContain('CONTENT always wins')
-    expect(CAROUSEL_AI_REFERENCE_PROMPT_VERSION).toBe('carousel-ai-reference-v10')
+    expect(CAROUSEL_AI_REFERENCE_PROMPT_VERSION).toBe('carousel-ai-reference-v11')
     expect(CAROUSEL_AI_GUIDANCE_CONTRACT_VERSION).toBe(6)
   })
 
@@ -836,6 +836,18 @@ describe("an attachment strips the brand palette's AUTHORITY, not just its image
     }
   })
 
+  it('ENG-1890 — a reference-led render with a brand kit palette makes the brand colours strong', () => {
+    const guidance = buildCarouselAiGuidanceContract({
+      input: { ...baseInput, referenceLed: true, referenceBrandPalette: ['#1b3b82'] } as never,
+      slide,
+    })
+    for (const role of ['background', 'foreground', 'accent'] as const) {
+      expect(guidance.colors[role].enforcement).toBe('strong')
+      expect(guidance.colors[role].source).toBe('brand_kit')
+    }
+    expect(guidance.colors.background.value).toBe(baseInput.theme.background)
+  })
+
   it('without an attachment a SELECTED-STYLE palette keeps its full authority', () => {
     // The control carries `colorProvenance`, so it exercises a colour that genuinely has authority.
     // A theme with no provenance is already `visual_only` on both branches, and asserting against
@@ -1079,6 +1091,29 @@ describe('ENG-889 — deck constants: one type, case and palette on every slide'
     expect(constants.brandColors).toEqual([])
     expect(constants.setPalette).toEqual([])
     expect(constants.body).toEqual({})
+  })
+
+  it('ENG-1890 — an attached example with a brand kit palette: the example sets the layout, the brand sets every colour', () => {
+    const palette = ['#1F242E', '#FAF8F5', '#1B3B82', '#FACC15']
+    const constants = buildCarouselDeckConstants(input({ referenceLed: true, referenceBrandPalette: palette }))
+    expect(constants.source).toBe('attached_reference')
+    expect(constants.brandPalette).toEqual({ colours: ['#1f242e', '#faf8f5', '#1b3b82', '#facc15'], background: '#111111', text: '#ffffff', accent: '#ff5a1f' })
+    expect(constants.backgroundAlternates).toBe(false)
+    const block = formatCarouselDeckConstants(constants)
+    expect(block).toContain("- Colours: the brand's own palette only (#1f242e, #faf8f5, #1b3b82, #facc15)")
+    expect(block).toContain('never its colours')
+    expect(block).not.toContain("the style set's own palette")
+    // Fonts still follow the example: nothing of the brand's type is imposed.
+    expect(constants.body).toEqual({})
+  })
+
+  it('ENG-1890 — the raw prompt drops "palette" from what STYLE controls when the brand palette leads', () => {
+    const deckConstants = buildCarouselDeckConstants(input({ referenceLed: true, referenceBrandPalette: ['#1b3b82'] }))
+    const prompt = buildCarouselAiRawReferencePrompt({ input: baseInput(), slide: baseSlide(), manifest: { version: 1, slidePosition: 3, entries: [] }, deckConstants })
+    expect(prompt).toContain('Its colours do not carry over: every colour comes from the DECK CONSTANTS brand palette.')
+    expect(prompt).not.toContain('composition, spacing, hierarchy, palette, shapes')
+    const plain = buildCarouselAiRawReferencePrompt({ input: baseInput(), slide: baseSlide(), manifest: { version: 1, slidePosition: 3, entries: [] }, deckConstants: buildCarouselDeckConstants(input({ referenceLed: true })) })
+    expect(plain).toContain('composition, spacing, hierarchy, palette, shapes')
   })
 
   it('without constants the raw prompt keeps its old palette line', () => {

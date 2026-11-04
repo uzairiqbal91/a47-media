@@ -238,6 +238,12 @@ export interface CarouselRenderInput {
    */
   referenceLed?: boolean
   /**
+   * ENG-1890 — with `referenceLed`: the brand kit's own palette (its roles are already on `theme`).
+   * The example sets the layout, type and treatment; these are the only colours the slides use.
+   * Absent when the kit has no colour of its own: the example's colours stay, as before.
+   */
+  referenceBrandPalette?: string[]
+  /**
    * ENG-892 — the client's visual corrections from rejected pieces (`targets ∋ visual`), the run's
    * pinned lessons re-read from the table. The whole-slide painter states them as CLIENT CORRECTIONS.
    */

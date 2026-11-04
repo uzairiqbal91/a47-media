@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { BrandIdentity } from '@/lib/brand/brand-identity'
-import { applyManualColorOverrides, resolveCarouselTheme } from '@/lib/content/carousel-theme'
+import { applyManualColorOverrides, referenceBrandColours, resolveCarouselTheme } from '@/lib/content/carousel-theme'
 
 function identity(overrides: Partial<BrandIdentity>): BrandIdentity {
   return {
@@ -182,5 +182,18 @@ describe('resolveCarouselTheme', () => {
 
     expect(theme.accent).toBe('#ff5500')
     expect(theme.colorProvenance).toMatchObject({ primary: 'manual', accent: 'manual' })
+  })
+})
+
+describe('referenceBrandColours (ENG-1890)', () => {
+  it('returns the kit palette with its resolved roles', () => {
+    const colours = referenceBrandColours({ name: 'Torchlight 10', palette: ['#1b3b82', '#faf8f5', '#1f242e', '#6b7280', '#facc15'], visualIdentity: { palette: [] }, colors: {} } as never)
+    expect(colours).not.toBeNull()
+    expect(colours!.palette).toEqual(expect.arrayContaining(['#1b3b82', '#faf8f5', '#1f242e', '#facc15']))
+    expect(colours!.roles).toMatchObject({ background: '#1f242e', foreground: '#faf8f5', accent: '#1b3b82' })
+  })
+
+  it('is null when the kit has no colour of its own', () => {
+    expect(referenceBrandColours({ name: 'Blank', palette: [], colors: {} } as never)).toBeNull()
   })
 })

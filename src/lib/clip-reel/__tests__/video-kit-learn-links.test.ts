@@ -89,6 +89,26 @@ describe('learning from example links', () => {
     expect(costRefs.map((c) => c.recorded)).toEqual([true, true, true])
   })
 
+  it('ENG-1890 — a look from a chat reference takes the brand\'s colours; a brand\'s own examples keep theirs', async () => {
+    const png = (await sharp({ create: { width: 108, height: 135, channels: 3, background: '#a79f8f' } }).png().toBuffer()).toString('base64')
+    const slides = [1, 2, 3].map((index) => ({ index, kind: 'image' as const, url: `https://cdn/x${index}.jpg` }))
+    const deps = {
+      resolvePost: (async () => ({ imageUrl: '', slides })) as never,
+      downloadImage: async () => ({ base64: png, mime: 'image/png' }),
+      analyse: (async ({ position }: { position: number }) => (position === 1 ? cover : position === 3 ? end : page(0.3))) as never,
+    }
+    const chat: Row = { id: 's1', client_workspace_id: 'ws', format: 'carousel', status: 'learning', origin: 'chat_reference', examples: [{ url: 'https://www.instagram.com/p/A/' }] }
+    expect(await learnVideoKitFromLinks(fake(chat) as never, 's1', 'u1', deps, 1)).toBe('ready')
+    const chatPages = (chat.kit as { pages: Record<string, { background: { colours: string[] } }> }).pages
+    for (const page of Object.values(chatPages)) expect(page.background.colours.every((colour) => colour === 'ground')).toBe(true)
+    expect(String(chat.description)).toContain("Colours are the brand's own")
+
+    const own: Row = { id: 's1', client_workspace_id: 'ws', format: 'carousel', status: 'learning', origin: 'learned', examples: [{ url: 'https://www.instagram.com/p/A/' }] }
+    expect(await learnVideoKitFromLinks(fake(own) as never, 's1', 'u1', deps, 1)).toBe('ready')
+    const ownInside = (own.kit as { pages: { inside: { background: { colours: string[] } } } }).pages.inside
+    expect(ownInside.background.colours[0]).toMatch(/^#/)
+  })
+
   it('fails plainly when fewer than 2 examples can be read', async () => {
     const row: Row = { id: 's1', client_workspace_id: 'ws', format: 'carousel', status: 'learning', examples: [{ url: 'https://www.instagram.com/p/A/' }, { url: 'https://www.instagram.com/p/B/' }] }
     expect(await learnVideoKitFromLinks(fake(row) as never, 's1', 'u1', { resolvePost: (async () => null) as never })).toBe('failed')

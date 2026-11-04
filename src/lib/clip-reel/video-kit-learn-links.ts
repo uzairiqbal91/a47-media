@@ -26,9 +26,9 @@ import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 
 import { ffmpegBinaryPath } from './compose-seventy-thirty'
 import type { CostSink } from './fetch-instagram-clip'
-import { VIDEO_CANVAS, type VideoFormat } from './video-kit'
+import { VIDEO_CANVAS, videoKitSchema, type VideoFormat } from './video-kit'
 import type { ReelCostRef } from './reel-watch'
-import { groundColourOf, kitFromPages, luminance } from './video-kit-learn'
+import { groundColourOf, inBrandColours, kitFromPages, luminance } from './video-kit-learn'
 
 const execFileAsync = promisify(execFile)
 
@@ -132,8 +132,8 @@ export async function learnVideoKitFromLinks(
   /** ENG-1281 — a chat reference's reads also go on its video's cost record. */
   costRefs?: ReelCostRef[],
 ): Promise<'ready' | 'failed'> {
-  const { data } = await service.from('brand_reel_styles').select('id, client_workspace_id, format, examples, status').eq('id', styleId).maybeSingle()
-  const row = data as { id: string; client_workspace_id: string; format: VideoFormat; examples: VideoStyleExample[]; status: string } | null
+  const { data } = await service.from('brand_reel_styles').select('id, client_workspace_id, format, examples, status, origin').eq('id', styleId).maybeSingle()
+  const row = data as { id: string; client_workspace_id: string; format: VideoFormat; examples: VideoStyleExample[]; status: string; origin?: string | null } | null
   if (!row || row.status !== 'learning') return 'failed'
   const sink = { service, workspaceId: row.client_workspace_id, actorUserId }
   const canvas = VIDEO_CANVAS[row.format]
@@ -164,10 +164,16 @@ export async function learnVideoKitFromLinks(
     end: good.find((g) => g.end)?.end ?? null,
   })
   if (!learned.ok) return fail(learned.reason)
+  // ENG-1890 — a reference pasted in chat lends its layout and type, never its colours: the look is
+  // drawn in the brand's own (a brand's own example reels are already in its colours, and stay as read).
+  const chatReference = row.origin === 'chat_reference'
+  const recoloured = chatReference ? videoKitSchema.safeParse(inBrandColours(learned.kit)) : null
+  const kit = recoloured?.success ? recoloured.data : learned.kit
+  const notes = recoloured?.success ? [...learned.notes, 'Colours are the brand\'s own; the layout and type come from the example.'] : learned.notes
   const { error } = await service.from('brand_reel_styles').update({
     status: 'ready',
-    kit: learned.kit,
-    description: learned.notes.join(' ').slice(0, 500),
+    kit,
+    description: notes.join(' ').slice(0, 500),
     examples,
     error: null,
     updated_at: new Date().toISOString(),
