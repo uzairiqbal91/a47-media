@@ -1,4 +1,4 @@
-import { videoStillsForDeck, type VideoStill } from '@/lib/content/source-video-stills'
+import { videoStillsForDeck, youtubeVideoSource, type VideoStill } from '@/lib/content/source-video-stills'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import {
   composeSatoriCarouselSlide,
@@ -2604,7 +2604,12 @@ export async function loadHtmlCarouselContext(
   const storySlideDrafts = slideDrafts.filter((slide) => slide.styleArchetypeRole !== 'close_cta')
   // ENG-762 (3) — only a slide whose layout has a picture box takes a picture: no photo from the
   // pool, no web search, no generated picture for a text card on plain background.
-  const allPictureSlideDrafts = storySlideDrafts.filter((slide) => referenceSlideHasPictureBox(styleProfile, slide))
+  // ENG-1893 — a deck painted from an operator's example AND made from a YouTube video: every story
+  // slide may take a picture. The reference-led profile is the house default, whose text slides have
+  // no picture box, so the video's own stills reached the cover alone while the painter drew AI art
+  // on every other slide from the example (staging, 4 Nov). The subject gate still decides each one.
+  const exampleFromVideo = adHocReferences.length > 0 && !illustrationsOnly && youtubeVideoSource(normalizeSources(news.sources)) !== null
+  const allPictureSlideDrafts = storySlideDrafts.filter((slide) => exampleFromVideo || referenceSlideHasPictureBox(styleProfile, slide))
   // ENG-917 (review round 1) — a repaint searches only the slides it paints that may still take a
   // photo: a kept slide is the earlier render's, and a slide chosen for artwork is artwork.
   const repaintOnly = options.repaintOnly ? new Set(options.repaintOnly) : undefined

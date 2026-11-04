@@ -756,6 +756,11 @@ describe("an attachment silences the brand's saved LOOK but keeps its skeleton",
     expect(swapped.slideArchetypes.map((a) => a.id)).not.toContain('brand-cover')
   })
 
+  it('ENG-1893 — an example-led deck made from a YouTube video lets every story slide take a picture (the video\'s stills)', () => {
+    expect(source).toMatch(/const exampleFromVideo = adHocReferences\.length > 0 && !illustrationsOnly && youtubeVideoSource\(normalizeSources\(news\.sources\)\) !== null/)
+    expect(source).toContain('storySlideDrafts.filter((slide) => exampleFromVideo || referenceSlideHasPictureBox(styleProfile, slide))')
+  })
+
   it('tells the prompt this render is reference-led, at both construction sites', () => {
     const set = source.split('referenceLed: adHocReferences.length > 0').length - 1
     expect(set).toBe(2)
