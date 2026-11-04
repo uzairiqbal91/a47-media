@@ -5,6 +5,7 @@ import {
   createContentEffectHandlers,
   resolveGenerationLensId,
   postGuidelineNotice,
+  referenceImageRefusal,
   resolveResearchPosture,
   settleFailedPipelineRun,
   type ContentEffectCapabilities,
@@ -1642,5 +1643,21 @@ describe('postGuidelineNotice', () => {
       { ...VIOLATED, repair: null },
     )
     expect(inserts[0].content as string).toMatch(/No correction was attempted/i)
+  })
+})
+
+describe('referenceImageRefusal (ENG-1890)', () => {
+  it('sends a pasted web link to read_image_url instead of asking for a re-attach', () => {
+    const message = referenceImageRefusal('https://www.instagram.com/p/DYFTKlRiccW/?img_index=1')
+    expect(message).toContain('was NOT generated')
+    expect(message).toContain('Do NOT retry this generation without reference_images')
+    expect(message).toContain('call read_image_url with that link first')
+    expect(message).not.toContain('attach the image again')
+  })
+
+  it('keeps the attach-again remedy for a path that is not this workspace\'s', () => {
+    const message = referenceImageRefusal('agent-chat-attachments/other-workspace/a.jpg')
+    expect(message).toContain('attach the image again')
+    expect(message).not.toContain('read_image_url')
   })
 })

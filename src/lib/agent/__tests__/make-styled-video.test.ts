@@ -188,6 +188,45 @@ describe('V11 — a reference link in the operator\'s message', () => {
     expect(m.charge).not.toHaveBeenCalled()
   })
 
+  function retryChat(message: string, opts: { reels?: Array<Record<string, unknown>>; pastedEarlier?: boolean }) {
+    return {
+      from: (table: string) => {
+        const chain: Record<string, unknown> = {}
+        const self = () => chain
+        for (const name of ['select', 'eq', 'gte', 'order', 'limit', 'like', 'lt', 'ilike']) chain[name] = self
+        chain.maybeSingle = async () => ({ data: table === 'agent_tasks' ? { message, created_at: '2026-11-04T10:27:19Z' } : null, error: null })
+        chain.insert = (row: Record<string, unknown>) => {
+          m.inserted.push(row)
+          return { select: () => ({ single: async () => ({ data: { ...row }, error: null }) }) }
+        }
+        chain.then = (resolve: (v: unknown) => unknown) => resolve({
+          data: table === 'editorial_reels' ? (opts.reels ?? [])
+            : table === 'agent_messages' && opts.pastedEarlier ? [{ content: `Make a reel in the style of ${REF}`, created_at: '2026-11-04T09:43:48Z' }]
+              : [],
+          error: null,
+        })
+        return chain
+      },
+    } as never
+  }
+
+  it('ENG-1890 — "try again, same style as before": the look an earlier video of this chat copied carries over', async () => {
+    const reels = [{ styled: { referenceUrl: REF } }]
+    const result = await executeMakeStyledVideo({ story: 'Kenn Ricci interview', reference_url: REF }, SCOPE, retryChat('Please try again. Same style reel as before.', { reels, pastedEarlier: true }), KEY, 'conv-1', 'task-1', { dispatch: vi.fn(async () => ({ started: [], failed: [] })) })
+    expect(result.success).toBe(true)
+    expect(m.inserted[0]).toMatchObject({ styled: { referenceUrl: REF } })
+    expect((result.data as { note: string }).note).toMatch(/copies the LOOK/)
+  })
+
+  it('ENG-1890 — a look link pasted earlier that no video of this chat copied is not used, and the agent is told so', async () => {
+    const result = await executeMakeStyledVideo({ story: 'Kenn Ricci interview', reference_url: REF }, SCOPE, retryChat('Please try again. Same style reel as before.', { reels: [], pastedEarlier: true }), KEY, 'conv-1', 'task-1', { dispatch: vi.fn(async () => ({ started: [], failed: [] })) })
+    expect(result.success).toBe(true)
+    expect((m.inserted[0].styled as { referenceUrl?: string }).referenceUrl).toBeUndefined()
+    const note = (result.data as { note: string }).note
+    expect(note).toMatch(/was NOT used/)
+    expect(note).not.toMatch(/copies the LOOK/)
+  })
+
   it('ignores a reference nobody pasted (never refuses it: the model retried that 15 times), and never uses it', async () => {
     const result = await executeMakeStyledVideo({ story: 'Artemis launch', reference_url: REF, style: 'A47 News' }, SCOPE, withMessage('A reel on Artemis, in the A47 News style'), KEY, 'conv-1', 'task-1', { dispatch: vi.fn(async () => ({ started: [], failed: [] })) })
     expect(result.success).toBe(true)

@@ -393,9 +393,22 @@ export async function loadStyleChoiceScreen(
   const autoReason = checked && (checked.source === 'match' || checked.source === 'tie' || checked.source === 'default' || checked.source === 'auto')
     ? checked.reason
     : 'Match the story\'s topic again.'
+  // ENG-1890 — a piece made from an example picture ("in the style of <Instagram link>", or an
+  // attached image) is painted reference-led: the example sets the look and the set only sets how
+  // much text a slide holds (`referenceLedStyleProfile`). Saying "the default was used" there told
+  // the operator their example had been ignored when it had not.
+  const followsExample = Array.isArray(metadataRecord(piece.metadata).ad_hoc_references)
+    && (metadataRecord(piece.metadata).ad_hoc_references as unknown[]).length > 0
   return {
     choice: checked
-      ? { setId: checked.setId, name: checked.name, reason: checked.reason, source: checked.source }
+      ? {
+          setId: checked.setId,
+          name: checked.name,
+          reason: followsExample
+            ? `The look follows the example picture from chat, for this piece only. ${checked.name} only sets how much text fits on each slide.`
+            : checked.reason,
+          source: checked.source,
+        }
       : null,
     sets: [
       { id: 'auto', name: 'Auto (recommended)', reason: autoReason },

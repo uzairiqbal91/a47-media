@@ -807,6 +807,30 @@ async function chargePieceAtFinalize(
   }
 }
 
+/**
+ * The refusal for a `reference_images` entry that is not this workspace's own upload. It names the
+ * entry and FORBIDS the silent retry without it (prod 2026-08-30: the model dropped the field,
+ * regenerated, and called the piece "in your style").
+ *
+ * ENG-1890 — a pasted public LINK ("in the style of https://instagram.com/p/…") gets its real
+ * remedy: read the link with read_image_url, which re-hosts it, and pass the `path` that returns.
+ * The old one-size message told the model to ask the operator to "attach it again", so a working
+ * link became a request for screenshots and no carousel.
+ */
+export function referenceImageRefusal(bad: string): string {
+  const head = `Reference image "${bad}" is not one of this workspace's own uploads, so the piece was NOT generated. `
+    + 'Do NOT retry this generation without reference_images, and do NOT tell the operator the piece matches their reference. '
+  if (/^https?:\/\//i.test(bad.trim())) {
+    return head
+      + 'It is a web link: call read_image_url with that link first (it re-hosts the image and, for an Instagram carousel, '
+      + 'reads every slide), then retry with the `path` it returns in reference_images. Only if read_image_url fails '
+      + 'should you tell the operator plainly and offer to try again or use an attached image.'
+  }
+  return head
+    + 'Use only a path from the attachment list in their message; '
+    + 'if none is listed, ask them to attach the image again — chat uploads are kept about 24 hours.'
+}
+
 function normalizeModality(args: Record<string, unknown>): string {
   return (stringArg(args, 'modality') || stringArg(args, 'format')).toLowerCase()
 }
@@ -1136,12 +1160,7 @@ async function prepareInputFromArgs(
       // So the message states the remedy (attach it again) and rules out the one thing the model
       // must not do. The local executor already named the path; only the durable path — the one
       // production actually takes — did not.
-      throw new Error(
-        `Reference image "${checked.bad}" is not one of this workspace's own uploads, so the piece was NOT generated. `
-        + 'Do NOT retry this generation without reference_images, and do NOT tell the operator the '
-        + 'piece matches their reference. Use only a path from the attachment list in their message; '
-        + 'if none is listed, ask them to attach the image again — chat uploads are kept about 24 hours.',
-      )
+      throw new Error(referenceImageRefusal(checked.bad))
     }
     // ENG-979 — the operator's logo is shown on the slides, never used to steer their look.
     adHocReferences = withoutOperatorLogo(checked.refs.map((reference) => `${reference.bucket}/${reference.path}`), operatorLogo)
