@@ -113,8 +113,25 @@ function webPhotoOnSlide(value: unknown, index: number): WebPhotoSlide | null {
 }
 
 /**
+ * ENG-1893 — the web-found photos a several-panel slide shows in its other panels (the painted
+ * record's `content_asset.extra_photos`, written only for photos the composite placed).
+ */
+function extraWebPhotosOnSlide(value: unknown, index: number): WebPhotoSlide[] {
+  const slide = record(value)
+  const position = typeof slide.position === 'number' ? slide.position : index + 1
+  if (slide.rendered === false || slide.status === 'failed') return []
+  const content = record(slide.content_asset)
+  if (content.rendered === false || !Array.isArray(content.extra_photos)) return []
+  return content.extra_photos.flatMap((entry) => {
+    const extra = record(entry)
+    if (extra.web_photo !== true) return []
+    return [{ position, outlet: outletOf(stringOf(extra.credit), stringOf(extra.source_url)) || 'web', kind: 'photo' as const }]
+  })
+}
+
+/**
  * One "Photo: outlet" line per distinct outlet among the web-found photos on the carousel that
- * ships, in slide order — and (ENG-891) one "Illustration based on a photo by/from …" line per
+ * ships, in slide order (ENG-1893: every panel's photo) — and (ENG-891) one "Illustration based on a photo by/from …" line per
  * distinct source of a slide the painter redrew from a web-found photo. Empty when the carousel used
  * no web-found photo (or is not a carousel).
  */
@@ -122,7 +139,7 @@ export function webPhotoCreditLines(carouselCopy: unknown): string[] {
   const snapshot = record(record(record(carouselCopy).render_metadata).qa_snapshot)
   const slides = Array.isArray(snapshot.slides) ? snapshot.slides : []
   const found = slides
-    .map(webPhotoOnSlide)
+    .flatMap((slide, index) => [webPhotoOnSlide(slide, index), ...extraWebPhotosOnSlide(slide, index)])
     .filter((slide): slide is WebPhotoSlide => slide !== null)
     .sort((a, b) => a.position - b.position)
   const seen = new Set<string>()

@@ -37,6 +37,7 @@ import {
   choosePhotoWindowKey,
   compositePhotoWindows,
   detectPhotoWindows,
+  hardCompositeLayer,
   hardCompositePhoto,
   otherPhotoWindowKey,
   PHOTO_DESK_ARTWORK_CLOSING_NOTE,
@@ -49,6 +50,7 @@ import {
   PHOTO_SPOT_OUTPUT_RULE,
   PHOTO_WINDOW_KEYS,
   PHOTO_WINDOW_OUTPUT_RULE,
+  PHOTO_WINDOWS_OUTPUT_RULE,
   PHOTOREAL_REPAINT_CLOSING_NOTE,
   PHOTOREAL_REPAINT_RULE,
   SIMPLIFIED_REPAINT_CLOSING_NOTE,
@@ -93,9 +95,13 @@ export type PhotoSlideMode = 'window' | 'template' | 'artwork' | 'standard'
 export interface PhotoSlidePlan {
   mode: PhotoSlideMode
   reason: string
-  /** Window slides: the reference's photo spots used as windows (largest first). */
+  /**
+   * Window slides: the reference's photo spots used as windows (largest first). ENG-1893 — every
+   * spot big enough to show a photo, each a window for a real photo (the slide's own further photos,
+   * else its main one again); a full-bleed first spot stays the only window.
+   */
   spots?: CarouselPhotoSpot[]
-  /** Window slides: the reference shows more photographs than this slide has photos for. */
+  /** Window slides: the reference shows photographs that are no window here (a strip): plain panels. */
   extraSpots?: boolean
   stylePosition?: number
   styleUrl?: string
@@ -194,6 +200,44 @@ export function approvedPhotoBytes(slide: Pick<CarouselRenderSlide, 'resolvedIma
   return payload ? Buffer.from(payload, 'base64') : null
 }
 
+/**
+ * ENG-1893 — the photo for each of `windows` windows: the main photo, then each further one, then
+ * round again (three panels, two photos: main, second, main — never one photo twice side by side
+ * when another can stand between). PURE.
+ */
+export function photosPerWindow<T>(photos: readonly T[], windows: number): T[] {
+  if (photos.length === 0) return []
+  return Array.from({ length: Math.max(1, windows) }, (_, index) => photos[index % photos.length])
+}
+
+/** ENG-1893 — one further photo for one window of a several-panel slide. */
+export interface WindowPhoto {
+  photo: Buffer
+  candidateId: string
+  sourceUrl: string
+  credit?: string
+  web?: true
+}
+
+/**
+ * ENG-1893 — the slide's further photos for its windows 2..n (`asset.extraPhotos`, their pixels in
+ * `extraResolvedImageUrls`), at most `windows - 1`. Only the ones whose pixels are here: a photo
+ * whose bytes are missing is left out, and the main photo repeats in its window.
+ */
+export function extraWindowPhotos(
+  slide: Pick<CarouselRenderSlide, 'asset' | 'extraResolvedImageUrls'>,
+  windows: number,
+): WindowPhoto[] {
+  if (slide.asset.assetType !== 'real_photo' || windows < 2) return []
+  const extras = slide.asset.extraPhotos ?? []
+  return extras.flatMap((extra, index) => {
+    const payload = dataImagePayload(slide.extraResolvedImageUrls?.[index]?.trim() ?? '')
+    return payload
+      ? [{ photo: Buffer.from(payload, 'base64'), candidateId: extra.candidateId, sourceUrl: extra.sourceUrl, ...(extra.credit ? { credit: extra.credit } : {}), ...(extra.web ? { web: true as const } : {}) }]
+      : []
+  }).slice(0, windows - 1)
+}
+
 function styleEntry(manifest: CarouselReferenceManifest) {
   return manifest.entries.find((entry) => entry.role === 'style' && !isDeckReference(entry))
 }
@@ -273,12 +317,16 @@ export function planPhotoSlides(params: {
     const shareAlike = isShareAlikePhoto(slide)
     const keepReal = asked || deskApproved
     const flags = keepReal ? { keepReal: true } : {}
+    // ENG-1893 — every usable spot is a window for a real photo (Andre, 4 Nov: each panel a real still;
+    // too few, the main photo again, never a painted panel). A full-bleed first spot keeps its own path
+    // (`fullBleedCompositeApprovedPhoto` places one photo under the copy): it stays the only window.
+    const windowsOf = (windowSpots: CarouselPhotoSpot[]) => (windowSpots.length > 1 && isFullBleedSpot(windowSpots[0].box) ? windowSpots.slice(0, 1) : windowSpots)
     const window = (windowSpots: CarouselPhotoSpot[], reason: string) => ({
       mode: 'window' as const,
       reason,
-      spots: windowSpots.slice(0, 1),
+      spots: windowsOf(windowSpots),
       // Review, round 1 — a strip left out is still a photograph STYLE shows: the painter keeps it plain.
-      extraSpots: windowSpots.length > 1 || referenceSpots.length > spots.length,
+      extraSpots: windowsOf(windowSpots).length < windowSpots.length || referenceSpots.length > spots.length,
       stylePosition: style!.position,
       styleUrl: style!.url,
       ...flags,
@@ -808,7 +856,7 @@ export function photoWindowPromptRules(params: {
       block,
       ...(params.short && target ? [photoWindowShortRule(params.short, target, params.typeSizes)] : []),
     ].join('\n'),
-    output: PHOTO_WINDOW_OUTPUT_RULE,
+    output: boxes.length > 1 ? PHOTO_WINDOWS_OUTPUT_RULE : PHOTO_WINDOW_OUTPUT_RULE,
     window: true,
   }
 }
@@ -1058,18 +1106,24 @@ export async function compositeApprovedPhoto(params: {
   photo: Buffer
   /** ENG-1822 — the photo's prominent text (`readPhotoText`), kept whole by the crop. */
   photoText?: NormalizedBox[]
+  /**
+   * ENG-1893 — the photos for windows 2..n, each with its own text. Fewer than the windows: they go
+   * round again from the main photo (`photosPerWindow`; none: the main photo in every window).
+   */
+  morePhotos?: Array<{ photo: Buffer; photoText?: NormalizedBox[] }>
   spots: CarouselPhotoSpot[]
   treatment: { treatment: CarouselPhotoTreatment | null; applied: boolean; reason?: string }
 }): Promise<PhotoWindowFinish> {
   const { data } = await sharp(params.png).removeAlpha().raw().toBuffer({ resolveWithObject: true })
-  const treated = params.treatment.applied && params.treatment.treatment
-    ? await applyPhotoTreatment(params.photo, params.treatment.treatment).catch(() => params.photo)
-    : params.photo
+  const all = photosPerWindow([{ photo: params.photo, photoText: params.photoText }, ...(params.morePhotos ?? [])], params.check.det.windows.length)
+  const treated = await Promise.all(all.map(({ photo }) => (params.treatment.applied && params.treatment.treatment
+    ? applyPhotoTreatment(photo, params.treatment.treatment).catch(() => photo)
+    : Promise.resolve(photo))))
   const composite = await compositePhotoWindows({
     painted: data,
     det: params.check.det,
-    photos: [treated],
-    ...(params.photoText?.length ? { photoText: [params.photoText] } : {}),
+    photos: treated,
+    ...(all.some((entry) => entry.photoText?.length) ? { photoText: all.map((entry) => entry.photoText) } : {}),
     fades: params.spots.map(photoSpotFades),
     // Review, round 3 — a scrim's extent is a share of the ANALYSED spot: drawn over that height in
     // the slide's pixels, never over a share of the taller window a run-on or the painter made.
@@ -1142,37 +1196,55 @@ export async function hardCompositeApprovedPhoto(params: {
   check: PhotoWindowCheck
   /** ENG-1822 — the spot's shape, so the paste is cut to it (absent: a rectangle). */
   shape?: PhotoSpotShape
+  /** ENG-1893 — each window's shape (absent: `shape` for the first, a rectangle for the rest). */
+  shapes?: Array<PhotoSpotShape | undefined>
   photoText?: NormalizedBox[]
   photo: Buffer
+  /** ENG-1893 — the photos for windows 2..n (`photosPerWindow`; none: the main photo in each). */
+  morePhotos?: Array<{ photo: Buffer; photoText?: NormalizedBox[] }>
   textBoxes: Array<{ x: number; y: number; width: number; height: number }>
   treatment: { treatment: CarouselPhotoTreatment | null; applied: boolean }
   /** OCR did not run on the paint: with no word boxes the paste could cover the copy unseen. */
   ocrUnavailable?: boolean
 }): Promise<PhotoWindowFinish | { refused: string }> {
   if (params.ocrUnavailable) return { refused: 'ocr_unavailable' }
-  const { data, info } = await sharp(params.png).removeAlpha().raw().toBuffer({ resolveWithObject: true })
-  const treated = params.treatment.applied && params.treatment.treatment
-    ? await applyPhotoTreatment(params.photo, params.treatment.treatment).catch(() => params.photo)
-    : params.photo
-  const box = params.check.requested[0]
-  if (!box) return { refused: 'empty_box' }
-  const result = await hardCompositePhoto({
-    painted: data,
-    width: info.width,
-    height: info.height,
-    box,
-    photo: treated,
-    key: params.check.key,
-    textBoxes: params.textBoxes,
-    ...(params.shape ? { shape: params.shape } : {}),
-    ...(params.photoText?.length ? { photoText: params.photoText } : {}),
-  })
-  if ('refused' in result) return { refused: result.refused }
+  const decoded = await sharp(params.png).removeAlpha().raw().toBuffer({ resolveWithObject: true })
+  const { info } = decoded
+  const boxes = params.check.requested
+  if (!boxes[0]) return { refused: 'empty_box' }
+  const all = photosPerWindow([{ photo: params.photo, photoText: params.photoText }, ...(params.morePhotos ?? [])], boxes.length)
+  const treat = (photo: Buffer) => (params.treatment.applied && params.treatment.treatment
+    ? applyPhotoTreatment(photo, params.treatment.treatment).catch(() => photo)
+    : Promise.resolve(photo))
+  // ENG-1893 — every window is pasted (a key window left unpasted would show its key), all in one
+  // composite; each paste's key check leaves out the other windows. Any one refused refuses all.
+  const layers: sharp.OverlayOptions[] = []
+  const edits: string[] = []
+  for (const [index, box] of boxes.entries()) {
+    const entry = all[index]
+    const shape = params.shapes?.[index] ?? (index === 0 ? params.shape : undefined)
+    const result = await hardCompositeLayer({
+      painted: decoded.data,
+      width: info.width,
+      height: info.height,
+      box,
+      photo: await treat(entry.photo),
+      key: params.check.key,
+      textBoxes: params.textBoxes,
+      ...(boxes.length > 1 ? { alsoPasted: boxes.filter((_, other) => other !== index) } : {}),
+      ...(shape ? { shape } : {}),
+      ...(entry.photoText?.length ? { photoText: entry.photoText } : {}),
+    })
+    if ('refused' in result) return { refused: result.refused }
+    layers.push(result.layer)
+    edits.push(...result.edits)
+  }
+  const png = await sharp(decoded.data, { raw: { width: info.width, height: info.height, channels: 3 } }).composite(layers).png().toBuffer()
   return {
-    png: result.png,
+    png,
     record: {
-      placed_boxes: [box],
-      edits: [...result.edits, ...(params.treatment.applied && params.treatment.treatment ? [`photo_treatment:${params.treatment.treatment.type}`] : [])],
+      placed_boxes: boxes,
+      edits: [...edits, ...(params.treatment.applied && params.treatment.treatment ? [`photo_treatment:${params.treatment.treatment.type}`] : [])],
     },
   }
 }
@@ -1256,40 +1328,66 @@ export async function compositePhotoIntoSpot(params: {
   offsetPx: number
   ocrUnavailable?: boolean
   photoText?: NormalizedBox[]
+  /** ENG-1893 — the photos for spots 2..n (`photosPerWindow`; none: the main photo in each). */
+  morePhotos?: Array<{ photo: Buffer; photoText?: NormalizedBox[] }>
 }): Promise<PhotoWindowFinish | { refused: string }> {
   // No word boxes: the paste could cover the copy unseen (the hard composite's own rule).
   if (params.ocrUnavailable) return { refused: 'ocr_unavailable' }
-  const spot = params.spots[0]
-  if (!spot) return { refused: 'empty_box' }
-  const { data, info } = await sharp(params.png).removeAlpha().raw().toBuffer({ resolveWithObject: true })
-  const slide = { width: info.width, height: info.height }
-  const requested = slideWindowBox(providerWindowBox(spot.box, slide, params.cropPx), slide, params.offsetPx)
-  const box = spotBoxClearOfCopy(requested, params.textBoxes, slide)
-  if (!box) return { refused: 'covers_copy' }
-  const treated = params.treatment.applied && params.treatment.treatment
-    ? await applyPhotoTreatment(params.photo, params.treatment.treatment).catch(() => params.photo)
-    : params.photo
-  const result = await hardCompositePhoto({
-    painted: data,
-    width: info.width,
-    height: info.height,
-    box,
-    photo: treated,
-    // Unkeyed: the key only names the colour the panel sample ignores; nothing is checked against it.
-    key: 'magenta',
-    textBoxes: params.textBoxes,
-    unkeyed: true,
-    ...(params.photoText?.length ? { photoText: params.photoText } : {}),
-  })
-  if ('refused' in result) return { refused: result.refused }
-  const trimmed = box.y0 !== requested.y0 || box.y1 !== requested.y1
+  if (!params.spots[0]) return { refused: 'empty_box' }
+  const decoded = await sharp(params.png).removeAlpha().raw().toBuffer({ resolveWithObject: true })
+  const slide = { width: decoded.info.width, height: decoded.info.height }
+  const all = photosPerWindow([{ photo: params.photo, photoText: params.photoText }, ...(params.morePhotos ?? [])], params.spots.length)
+  // ENG-1893 — every spot takes its photo, all in one composite. The first spot's paste decides as
+  // before; a further spot the copy leaves no room in stays the plain panel the painter left.
+  const layers: sharp.OverlayOptions[] = []
+  const placed: Array<PixelBox | null> = []
+  const requestedBoxes: PixelBox[] = []
+  const edits: string[] = []
+  const leftPlain: number[] = []
+  let trimmed = false
+  for (const [index, spot] of params.spots.entries()) {
+    const requested = slideWindowBox(providerWindowBox(spot.box, slide, params.cropPx), slide, params.offsetPx)
+    requestedBoxes.push(requested)
+    const box = spotBoxClearOfCopy(requested, params.textBoxes, slide)
+    const entry = all[index]
+    const treated = params.treatment.applied && params.treatment.treatment
+      ? await applyPhotoTreatment(entry.photo, params.treatment.treatment).catch(() => entry.photo)
+      : entry.photo
+    const result = box
+      ? await hardCompositeLayer({
+          painted: decoded.data,
+          width: slide.width,
+          height: slide.height,
+          box,
+          photo: treated,
+          // Unkeyed: the key only names the colour the panel sample ignores; nothing is checked against it.
+          key: 'magenta',
+          textBoxes: params.textBoxes,
+          unkeyed: true,
+          ...(entry.photoText?.length ? { photoText: entry.photoText } : {}),
+        })
+      : { refused: 'covers_copy' as const }
+    if ('refused' in result) {
+      if (index === 0) return { refused: result.refused }
+      leftPlain.push(index)
+      placed.push(null)
+      continue
+    }
+    if (box && (box.y0 !== requested.y0 || box.y1 !== requested.y1)) trimmed = true
+    layers.push(result.layer)
+    placed.push(box)
+    edits.push(...result.edits)
+  }
+  const png = await sharp(decoded.data, { raw: { width: slide.width, height: slide.height, channels: 3 } }).composite(layers).png().toBuffer()
   return {
-    png: result.png,
+    png,
     record: {
-      placed_boxes: [box],
-      requested_box: requested,
+      placed_boxes: placed,
+      requested_box: requestedBoxes[0],
+      ...(requestedBoxes.length > 1 ? { requested_boxes: requestedBoxes } : {}),
+      ...(leftPlain.length ? { spots_left_plain: leftPlain } : {}),
       ...(trimmed ? { trimmed_for_copy: true } : {}),
-      edits: [...result.edits, ...(params.treatment.applied && params.treatment.treatment ? [`photo_treatment:${params.treatment.treatment.type}`] : [])],
+      edits: [...edits, ...(params.treatment.applied && params.treatment.treatment ? [`photo_treatment:${params.treatment.treatment.type}`] : [])],
     },
   }
 }

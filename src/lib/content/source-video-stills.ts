@@ -5,9 +5,11 @@
  * because the photo desk can only search the web and a niche podcast has nothing there. The video
  * itself has the speaker's face and the studio in every second. When the deck's research source is a
  * pasted YouTube video, a short section is cut at the moments its exact quotes were said (part 2 put
- * their timestamps in the source) and ONE frame is read from each section's file where Apify holds it
- * — no local download and no re-encode (review of #2226: six 4K conversions at once would starve the
- * render). Near-identical frames (a static podcast shot) are dropped. The rest are stored for good
+ * their timestamps in the source) and a few frames a second apart are read from each section's file
+ * where Apify holds it, in one decode pass — no re-encode (review of #2226: six 4K conversions at once
+ * would starve the render). ENG-1893 — a slide with three photo panels shows three different stills,
+ * so each paid section gives up to {@link FRAMES_PER_SECTION} frames for no extra vendor call.
+ * Near-identical frames (a static podcast shot) are dropped. The rest are stored for good
  * beside the slides and join the cited photos the matcher chooses from, so each must still fit its
  * slide to be placed. Each still leaves out the frame's edges, where a channel's logo sits (ENG-1874). A later render of the same run reuses them and pays nothing again.
  *
@@ -26,8 +28,22 @@ import { VERBATIM_QUOTES_LABEL, VIDEO_SUMMARY_LABEL } from '@/lib/ingest/youtube
 
 const execFileAsync = promisify(execFile)
 
-/** The most stills one deck takes (each is a paid section run, ~6.5¢ at 4K). */
+/** The most paid sections one deck takes for its stills (each a section run, ~6.5¢ at 4K). */
 export const MAX_VIDEO_STILLS = 4
+/**
+ * ENG-1893 — frames read from each section's file, {@link FRAME_STEP_SECONDS} apart, in one decode
+ * pass of the file already downloaded: more distinct stills for no further vendor call.
+ */
+export const FRAMES_PER_SECTION = 3
+/** Seconds between the frames read from one section (its file runs ~4 s). */
+export const FRAME_STEP_SECONDS = 1
+/**
+ * ENG-1893 — the most stills one deck returns to the photo desk: twice the sections, not all
+ * 12 frames. Every still is a candidate the matcher reads and the assignment's bitmask counts
+ * (`assignCarouselImages`, under 31 bits with the cited, web and operator photos), so the extra
+ * frames are taken round by round (every section's first frame, then its second…) up to this.
+ */
+export const MAX_VIDEO_STILL_CANDIDATES = 8
 /** Where the stills live: public beside the deck's own slide PNGs, so a later render can reuse them. */
 const STILLS_BUCKET = 'A47'
 const stillsFolder = (runId: string) => `Graphic/${runId}/video-stills`
@@ -132,6 +148,20 @@ export function offsetInSection(at: number): number {
   return Math.min(at, STILL_MARGIN_SECONDS) + 0.5
 }
 
+/**
+ * ENG-1893 — every frame read from a section: the first at {@link offsetInSection}, then one each
+ * {@link FRAME_STEP_SECONDS} after, all inside the section's file (it ends STILL_WINDOW_SECONDS +
+ * STILL_MARGIN_SECONDS after the quote). Each with the moment of the video it shows. PURE.
+ */
+export function framesInSection(at: number): Array<{ offset: number; moment: number }> {
+  const start = at - Math.min(at, STILL_MARGIN_SECONDS)
+  const length = Math.min(at, STILL_MARGIN_SECONDS) + STILL_WINDOW_SECONDS + STILL_MARGIN_SECONDS
+  const first = offsetInSection(at)
+  return Array.from({ length: FRAMES_PER_SECTION }, (_, k) => first + k * FRAME_STEP_SECONDS)
+    .filter((offset) => offset < length)
+    .map((offset) => ({ offset, moment: start + offset }))
+}
+
 /** A stored still's path → the moment it shows, from its file name `still-<seconds>.jpg`. PURE. */
 function storedSeconds(name: string): number | null {
   const m = /^still-(\d+)\.jpg$/.exec(name)
@@ -148,8 +178,12 @@ export function hashDistance(a: string, b: string): number {
 export interface StillDeps {
   /** Run one section; its file's address where the vendor holds it. */
   runSection: typeof import('@/lib/ingest/youtube-moment').runYouTubeSection
-  /** One JPEG frame `atSeconds` into the section file at `fileUrl` (fetched with the token; no re-encode). */
-  grabFrame: (fileUrl: string, atSeconds: number) => Promise<Buffer | null>
+  /**
+   * JPEG frames at each of `offsets` (seconds, ascending, evenly spaced) into the section file at
+   * `fileUrl`: fetched once with the token, read in one decode pass, no re-encode. A frame that could
+   * not be read is null in its place.
+   */
+  grabFrames: (fileUrl: string, offsets: number[]) => Promise<Array<Buffer | null>>
   /** A 64-bit difference hash of the frame, for dropping repeats of one shot. */
   frameHash: (jpeg: Buffer) => Promise<string>
 }
@@ -174,9 +208,10 @@ async function defaultDeps(): Promise<StillDeps> {
   }
   return {
     runSection: runYouTubeSection,
-    grabFrame: async (fileUrl, atSeconds) => {
+    grabFrames: async (fileUrl, offsets) => {
+      const none = offsets.map(() => null)
       const binary = ffmpegBinaryPath()
-      if (!binary) return null
+      if (!binary || offsets.length === 0) return none
       const dir = await mkdtemp(join(tmpdir(), 'video-still-'))
       try {
         // The record is read the way the reel path reads it: bounded, on Apify's host, with the token in
@@ -191,17 +226,18 @@ async function defaultDeps(): Promise<StillDeps> {
           timeoutMs: 45_000,
           ...(token ? { headers: { authorization: `Bearer ${token}` } } : {}),
         })
-        if (!got.ok) return null
-        const out = join(dir, 'frame.jpg')
+        if (!got.ok) return none
+        // ENG-1893 — one decode pass from the first offset: `fps` takes one frame each step after it.
+        const step = offsets.length > 1 ? offsets[1] - offsets[0] : 1
         return await oneAtATime(async () => {
           await execFileAsync(binary, [
-            '-hide_banner', '-nostdin', '-y', '-ss', atSeconds.toFixed(2), '-i', section, '-frames:v', '1',
-            '-vf', stillFrameFilter(), '-q:v', '3', out,
-          ], { timeout: 30_000, maxBuffer: 8 * 1024 * 1024 })
-          return readFile(out)
+            '-hide_banner', '-nostdin', '-y', '-ss', offsets[0].toFixed(2), '-i', section, '-frames:v', String(offsets.length),
+            '-vf', `fps=1/${step},${stillFrameFilter()}`, '-q:v', '3', join(dir, 'frame-%d.jpg'),
+          ], { timeout: 45_000, maxBuffer: 8 * 1024 * 1024 })
+          return Promise.all(offsets.map((_, k) => readFile(join(dir, `frame-${k + 1}.jpg`)).catch(() => null)))
         })
       } catch {
-        return null
+        return none
       } finally {
         await rm(dir, { recursive: true, force: true }).catch(() => {})
       }
@@ -254,7 +290,8 @@ export async function videoStillsForDeck(params: {
       .map((f) => ({ name: f.name, at: storedSeconds(f.name) }))
       .filter((f): f is { name: string; at: number } => f.at !== null)
       .sort((a, b) => a.at - b.at)
-    if (stored.length > 0 || params.storedOnly) return present(await Promise.all(stored.slice(0, MAX_VIDEO_STILLS).map((f) => still(`${folder}/${f.name}`, f.at))))
+    // ENG-1893 — a run stored up to MAX_VIDEO_STILL_CANDIDATES (several frames per section); older ones fewer.
+    if (stored.length > 0 || params.storedOnly) return present(await Promise.all(stored.slice(0, MAX_VIDEO_STILL_CANDIDATES).map((f) => still(`${folder}/${f.name}`, f.at))))
     // A finished attempt that got none is not paid for again on every render (review of #2226).
     if (files.some((f) => f.name === DONE_FILE)) return []
     // Another render of this run is taking them now: do not pay twice (review of #2226).
@@ -268,27 +305,37 @@ export async function videoStillsForDeck(params: {
     const deps = params.deps ?? await defaultDeps()
     const sink = { service: params.serviceClient, workspaceId: params.workspaceId, runId: params.runId }
 
-    const frames: Array<{ at: number; jpeg: Buffer }> = []
+    /** `at`: the moment of the video the frame shows; `round`: its place in its section (0 = first). */
+    const frames: Array<{ at: number; round: number; jpeg: Buffer }> = []
     const work = Promise.all(times.map(async (at) => {
       // Up to 150 s per run, as the reel path waits (ENG-1836): YouTube can take a minute to hand over a stream.
       const run = await deps.runSection(video.url, { startSeconds: at, endSeconds: at + STILL_WINDOW_SECONDS }, { deadline: params.deadline, waitMs: 150_000, marginSeconds: STILL_MARGIN_SECONDS, sink })
       if (!run.ok || now() > params.deadline) return
-      const jpeg = await deps.grabFrame(run.fileUrl, offsetInSection(at))
-      if (jpeg) frames.push({ at, jpeg })
+      const wanted = framesInSection(at)
+      const jpegs = await deps.grabFrames(run.fileUrl, wanted.map((frame) => frame.offset))
+      wanted.forEach((frame, round) => {
+        const jpeg = jpegs[round]
+        if (jpeg) frames.push({ at: frame.moment, round, jpeg })
+      })
     }))
     // The hard stop: whatever is done by the deadline is used; a section still running is abandoned.
     await Promise.race([work.catch(() => {}), new Promise((resolve) => setTimeout(resolve, Math.max(0, params.deadline - now())))])
 
+    // Every section's first frame before any second one, so the cap keeps each moment; then repeats
+    // of one shot (within a section or across) are dropped.
     const kept: Array<{ at: number; jpeg: Buffer; hash: string | null }> = []
-    for (const frame of [...frames].sort((a, b) => a.at - b.at)) {
+    for (const frame of [...frames].sort((a, b) => a.round - b.round || a.at - b.at)) {
+      if (kept.length >= MAX_VIDEO_STILL_CANDIDATES) break
       const hash = await deps.frameHash(frame.jpeg).catch(() => null)
       if (hash !== null && kept.some((k) => k.hash !== null && hashDistance(k.hash, hash) <= SAME_SHOT_BITS)) continue
-      kept.push({ ...frame, hash })
+      kept.push({ at: frame.at, jpeg: frame.jpeg, hash })
     }
+    kept.sort((a, b) => a.at - b.at)
     const uploaded = await Promise.all(kept.map(async ({ at, jpeg }) => {
-      const path = `${folder}/still-${Math.round(at)}.jpg`
+      // Whole seconds: a section's frames are a second apart, so each has its own name.
+      const path = `${folder}/still-${Math.floor(at)}.jpg`
       const { error } = await storage.upload(path, jpeg, { contentType: 'image/jpeg', upsert: true })
-      return error ? null : still(path, at)
+      return error ? null : still(path, Math.floor(at))
     }))
     const stills = present(uploaded)
     await storage.upload(`${folder}/${DONE_FILE}`, new Blob([JSON.stringify({ stills: stills.length, tried: times.length })], { type: 'application/json' }), { upsert: true }).catch(() => null)

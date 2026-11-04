@@ -179,6 +179,9 @@ import { detectReferenceFaces } from '@/lib/ai/mask-reference-faces'
 import { isFullBleedSpot } from '@/lib/content/carousel-photo-full-bleed'
 import {
   approvedPhotoBytes,
+  extraWindowPhotos,
+  photosPerWindow,
+  type WindowPhoto,
   checkPhotoWindow,
   anchorWithoutPlacedPhoto,
   compositeApprovedPhoto,
@@ -960,6 +963,31 @@ function slidePositionsWith(slides: Array<Record<string, unknown> | undefined>, 
     : [])
 }
 
+/**
+ * ENG-1893 — which photo each window of a several-window slide shows (`photosPerWindow`: the main
+ * photo, each further one, then round again). Empty for one window.
+ */
+function windowPhotosRecord(windows: number, slide: CarouselRenderSlide, more: readonly WindowPhoto[]): Record<string, unknown> {
+  if (windows < 2) return {}
+  return { window_photos: photosPerWindow([slide.asset?.candidateId ?? 'main', ...more.map((extra) => extra.candidateId)], windows) }
+}
+
+/**
+ * ENG-1893 — the further photos a several-window slide shipped, on its `content_asset`: the caption
+ * credits a web-found one (`webPhotoCreditLines`) and the review panel names each.
+ */
+function extraPhotosRecord(placed: readonly WindowPhoto[]): Record<string, unknown> {
+  if (placed.length === 0) return {}
+  return {
+    extra_photos: placed.map((extra) => ({
+      candidate_id: extra.candidateId,
+      source_url: extra.sourceUrl,
+      ...(extra.credit ? { credit: extra.credit } : {}),
+      ...(extra.web ? { web_photo: true } : {}),
+    })),
+  }
+}
+
 function contentAssetRecord(slide: CarouselRenderSlide): Record<string, unknown> {
   return {
     asset_type: slide.asset?.assetType,
@@ -1125,10 +1153,14 @@ function sourceSlidePhotoUrls(
 ): string[] {
   const fromDesk = source.slides.flatMap((slide) => {
     if (!on(slide.position)) return []
-    const desk = slide.photo_desk as { outcome?: unknown; image_url?: unknown } | undefined
+    const desk = slide.photo_desk as { outcome?: unknown; image_url?: unknown; extra_photos?: unknown } | undefined
     // A slide an earlier repaint kept carries its photo's address itself (`kept_photo_url`).
     const kept = typeof slide.kept_photo_url === 'string' ? [slide.kept_photo_url] : []
-    return [...kept, ...(desk?.outcome === 'placed' && typeof desk.image_url === 'string' ? [desk.image_url] : [])]
+    // ENG-1893 — and its further panel photos.
+    const extras = desk?.outcome === 'placed' && Array.isArray(desk.extra_photos)
+      ? desk.extra_photos.flatMap((extra) => (typeof (extra as { image_url?: unknown })?.image_url === 'string' ? [(extra as { image_url: string }).image_url] : []))
+      : []
+    return [...kept, ...(desk?.outcome === 'placed' && typeof desk.image_url === 'string' ? [desk.image_url] : []), ...extras]
   })
   // A real photo placed off the desk (a non-desk picture slide, a structured deck) has no desk record.
   const fromAssignments = (source.photoUrls ?? [])
@@ -2147,7 +2179,10 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           }
         }
       }
-      const windowPlan = firstWindow && approvedPhoto && photoPlan?.spots?.length ? { window: firstWindow, photo: approvedPhoto, spots: photoPlan.spots } : null
+      // ENG-1893 — a slide with several windows takes its further photos in windows 2..n (the main
+      // photo repeats in any left over: the compositor's last photo repeats).
+      const morePhotos: WindowPhoto[] = approvedPhoto && photoPlan?.mode === 'window' ? extraWindowPhotos(slide, photoPlan.spots?.length ?? 0) : []
+      const windowPlan = firstWindow && approvedPhoto && photoPlan?.spots?.length ? { window: firstWindow, photo: approvedPhoto, spots: photoPlan.spots, more: morePhotos } : null
       // ENG-891 (staging run 51373c39) — the type sizes of the STYLE reference this window slide is painted
       // from: the prompt's TYPE SIZE line states them; the height repaint's line only refers to them.
       const windowTypeSizes = windowPlan ? referenceTypeSizes(context.input.styleProfile, photoPlan?.stylePosition) : undefined
@@ -2162,11 +2197,16 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       // (`spotPlan`). ENG-986 — every window photo stays real (`planPhotoSlides`): none is redrawn.
       const windowUnprepared = photoPlan?.mode === 'window' && !windowPlan
       const spotPlan = windowUnprepared && approvedPhoto && photoPlan?.spots?.length
-        ? { photo: approvedPhoto, spots: photoPlan.spots }
+        ? { photo: approvedPhoto, spots: photoPlan.spots, more: morePhotos }
         : null
       // ENG-1822 (review) — the photo's text is read now, while the slide paints, never at composite time.
       if (windowPlan) void photoTextOf(windowPlan.photo, slide.asset?.candidateId)
       if (spotPlan) void photoTextOf(spotPlan.photo, slide.asset?.candidateId)
+      if (windowPlan || spotPlan) for (const extra of morePhotos) void photoTextOf(extra.photo, extra.candidateId)
+      /** ENG-1893 — the further photos with their text, for the composite (cached reads). */
+      const morePhotosWithText = () => Promise.all(morePhotos.map(async (extra) => ({ photo: extra.photo, photoText: await photoTextOf(extra.photo, extra.candidateId) })))
+      /** ENG-1893 — the further photos the shipped composite placed (credits and the "Why each photo" panel). */
+      let placedExtraPhotos: WindowPhoto[] = []
       // ENG-1501 (staging, 21 Oct: the same woman at a desk on slides 1 and 2) — a GENERATED story picture
       // that repeated another slide's is dropped on its repeat repaint: the painter paints the slide's own
       // picture, told what not to show again. A real photo is never dropped (never repainted at all).
@@ -2602,8 +2642,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             if (!windowPlan) return null
             const check = await checkWindowOf(slidePaint, windowPlan.window, model)
             const treatment = await windowTreatmentOf(windowPlan.spots[0])
-            if (check.gate.usable) return compositeApprovedPhoto({ png: slidePaint.png, check, photo: windowPlan.photo, photoText: await photoTextOf(windowPlan.photo, slide.asset?.candidateId), spots: windowPlan.spots, treatment })
-            const hard = await hardCompositeApprovedPhoto({ png: slidePaint.png, check, photo: windowPlan.photo, photoText: await photoTextOf(windowPlan.photo, slide.asset?.candidateId), textBoxes: slidePaint.textBoxes, treatment, ocrUnavailable: slidePaint.geometry.status === 'unmeasured', ...(windowPlan.spots[0]?.shape ? { shape: windowPlan.spots[0].shape } : {}) })
+            if (check.gate.usable) return compositeApprovedPhoto({ png: slidePaint.png, check, photo: windowPlan.photo, photoText: await photoTextOf(windowPlan.photo, slide.asset?.candidateId), morePhotos: await morePhotosWithText(), spots: windowPlan.spots, treatment })
+            const hard = await hardCompositeApprovedPhoto({ png: slidePaint.png, check, photo: windowPlan.photo, photoText: await photoTextOf(windowPlan.photo, slide.asset?.candidateId), morePhotos: await morePhotosWithText(), textBoxes: slidePaint.textBoxes, treatment, ocrUnavailable: slidePaint.geometry.status === 'unmeasured', ...(windowPlan.spots[0]?.shape ? { shape: windowPlan.spots[0].shape } : {}), ...(windowPlan.spots.length > 1 ? { shapes: windowPlan.spots.map((spot) => spot.shape) } : {}) })
             return 'refused' in hard ? null : hard
           })()
           windowFinishes.set(slidePaint, pending)
@@ -3026,6 +3066,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             spots: spotPlan.spots,
             photo: spotPlan.photo,
             photoText: await photoTextOf(spotPlan.photo, slide.asset?.candidateId),
+            morePhotos: await morePhotosWithText(),
             textBoxes: normalized.textBoxes,
             treatment: await windowTreatmentOf(spotPlan.spots[0]),
             cropPx: cropPxFor(result.model),
@@ -3045,7 +3086,10 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           if (pasted.check.status !== 'mismatch') wordCheck = pastedWordCheck(pasted.check, wordCheck)
           wordChecked = normalized
           windowFinish = spotFinish
-          photoWindowRecord = { ...photoWindowRecord, outcome: 'spot_composite', ...spotFinish.record }
+          // A further spot the copy left no room in stays plain: its photo is not on the slide.
+          const leftPlain = new Set(Array.isArray(spotFinish.record.spots_left_plain) ? spotFinish.record.spots_left_plain as number[] : [])
+          placedExtraPhotos = spotPlan.more.filter((_, index) => !leftPlain.has(index + 1))
+          photoWindowRecord = { ...photoWindowRecord, outcome: 'spot_composite', ...spotFinish.record, ...windowPhotosRecord(spotPlan.spots.length, slide, spotPlan.more) }
         } else if (windowPlan && photoWindowRecord) {
           const chainStartedAt = Date.now()
           const treatment = await windowTreatmentOf(windowPlan.spots[0])
@@ -3069,6 +3113,12 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           const underCopyComposite = async (paint: NormalizedPaintedSlide, check: PhotoWindowCheck, model: string) => {
             if (underCopyTried.has(paint)) return null
             underCopyTried.add(paint)
+            // ENG-1893 — one photo under the copy over the FIRST spot would leave the other windows' key on
+            // the slide: a several-window slide keeps its (short) window composite instead.
+            if (windowPlan.spots.length > 1) {
+              attempts.push({ attempt: 'full_bleed_composite', refused: 'several_windows' })
+              return null
+            }
             const finish = await fullBleedCompositeApprovedPhoto({
               png: paint.png,
               check,
@@ -3158,7 +3208,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             }
             // The same composite the cover's DECK ANCHOR was, when this is the cover's first paint.
             windowFinish = heightRepaintKept
-              ? await compositeApprovedPhoto({ png: normalized.png, check: kept.check, photo: windowPlan.photo, photoText: await photoTextOf(windowPlan.photo, slide.asset?.candidateId), spots: windowPlan.spots, treatment })
+              ? await compositeApprovedPhoto({ png: normalized.png, check: kept.check, photo: windowPlan.photo, photoText: await photoTextOf(windowPlan.photo, slide.asset?.candidateId), morePhotos: await morePhotosWithText(), spots: windowPlan.spots, treatment })
               : await windowFinishOf(normalized, result.model)
             outcome = heightRepaintKept ? 'window_height_repainted' : 'window'
             if (kept.reach?.short) {
@@ -3217,7 +3267,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
               painted = result
               wordCheck = repaint.words!.check
               wordChecked = normalized
-              windowFinish = await compositeApprovedPhoto({ png: normalized.png, check: repaint.check, photo: windowPlan.photo, photoText: await photoTextOf(windowPlan.photo, slide.asset?.candidateId), spots: windowPlan.spots, treatment })
+              windowFinish = await compositeApprovedPhoto({ png: normalized.png, check: repaint.check, photo: windowPlan.photo, photoText: await photoTextOf(windowPlan.photo, slide.asset?.candidateId), morePhotos: await morePhotosWithText(), spots: windowPlan.spots, treatment })
               outcome = 'window_repainted'
               // Review, round 2 — this repaint's window can be short too: recorded, never repainted
               // again (one repaint per slide).
@@ -3244,11 +3294,13 @@ async function renderAiReferenceCarouselForRunInScope(params: {
                 check: base.check,
                 photo: windowPlan.photo,
                 photoText: await photoTextOf(windowPlan.photo, slide.asset?.candidateId),
+                morePhotos: await morePhotosWithText(),
                 textBoxes: base.normalized.textBoxes,
                 treatment,
                 // No OCR, no word boxes: the paste could not be kept off the copy (review, 1 Oct).
                 ocrUnavailable: base.normalized.geometry.status === 'unmeasured',
                 ...(windowPlan.spots[0]?.shape ? { shape: windowPlan.spots[0].shape } : {}),
+                ...(windowPlan.spots.length > 1 ? { shapes: windowPlan.spots.map((spot) => spot.shape) } : {}),
               })
               let pastedWords: SettledPaintedWordCheck | null = null
               if (!('refused' in hard)) {
@@ -3295,7 +3347,10 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             chain_ms: Date.now() - chainStartedAt,
             ...(windowShort ? { window_short: windowShort } : {}),
             ...(windowFinish?.record ?? {}),
+            ...(outcome === 'full_bleed_composite' ? {} : windowPhotosRecord(windowPlan.spots.length, slide, windowPlan.more)),
           }
+          // ENG-1893 — every window outcome but the full-bleed one (one photo under the copy) placed them all.
+          placedExtraPhotos = outcome === 'full_bleed_composite' ? [] : windowPlan.more
           // ENG-889 — the word check reads the paint that ships: a window repaint or the content
           // paint is read again (no further repaint; a mismatch is flagged for a human).
           if (normalized !== wordChecked && normalized.verdict?.status !== 'outside_safe_area') {
@@ -3564,7 +3619,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           fell_back_from: result.fellBackFrom,
           reference_manifest: sanitizeCarouselReferenceManifest(manifest),
           reference_trace: result.referenceTrace,
-          content_asset: contentAssetRecord(slide),
+          content_asset: { ...contentAssetRecord(slide), ...extraPhotosRecord(placedExtraPhotos) },
           ...(guidance ? { guidance_contract: guidance } : {}),
           ...(typographyResolution ? { typography_resolution: typographyResolution } : {}),
           reference_mode: referenceMode,

@@ -471,6 +471,11 @@ export type PhotoDeskRecord =
       subject_repeat_penalty?: true
       /** ENG-1841 — this slide's first photo showed what another slide's shows; this one replaced it. */
       scene_repeat?: PhotoSceneRepeatNote
+      /**
+       * ENG-1893 — the further photos picked for the slide's other panels (`pickExtraPanelPhotos`),
+       * each passed by the desk for this slide. A repaint keeps them off its other slides.
+       */
+      extra_photos?: Array<{ candidate_id: string; image_url?: string; source_url: string; outlet?: string }>
     }
   | {
       outcome: 'no_photo_passed'
@@ -773,6 +778,66 @@ export function assignWithPhotoDesk(params: {
     })
   }
   return { assignments, verdicts, duplicates, samePhoto, penalised, records }
+}
+
+// ───────────────────────────── one photo per panel (ENG-1893) ─────────────────────────────
+
+/**
+ * ENG-1893 (staging f4e91105, 4 Nov: a 3-panel example slide got ONE real still and two painted panels)
+ * — the further photos for each slide whose reference shows several photographs: `extraCount(position)`
+ * of them (its panels less the main photo's), from the photos the desk already checked and PASSED for
+ * that slide (`verdicts`), whose pair the subject gate let through (`gatePassed`; the matcher's gate and
+ * the photo policy's relaxation, as `eligible` holds it for the main photo). The video's stills come
+ * first, then the other photos, best score first. Never a copy of a photo already on the slide
+ * (`samePhoto`, dHash and address), never a photo or scene another slide shows (`deckGroups`, ENG-983 /
+ * ENG-1841), never the operator's own photo (it was placed where they put it). Slides are filled in
+ * position order; a photo one slide takes is off every other. Fewer passing photos than panels: the
+ * slide takes what there is, and the main photo repeats in the panels left (Andre, 4 Nov). PURE.
+ */
+export function pickExtraPanelPhotos(params: {
+  /** Every photo on the deck, one per slide (the operator's, the desk's, the others'). */
+  assignments: Array<Pick<CarouselImageAssignment, 'slidePosition' | 'candidateId'>>
+  /** How many further photos the slide at `position` can show (0 for one panel). */
+  extraCount: (position: number) => number
+  verdicts: PhotoDeskPairVerdict[]
+  /** The pairs the subject gate (and the photo policy) admitted, with the matcher's score. */
+  eligible: Array<Pick<CarouselSlideImageScore, 'slidePosition' | 'candidateId' | 'totalScore'>>
+  samePhoto: Map<string, string>
+  deckGroups: Map<string, string>
+  isStill: (candidateId: string) => boolean
+  /** Candidates no slide may take again (the operator's, a photo a repaint keeps). */
+  excluded?: ReadonlySet<string>
+}): Map<number, string[]> {
+  const photoOf = (id: string) => params.samePhoto.get(id) ?? id
+  const groupOf = (id: string) => params.deckGroups.get(id) ?? id
+  const admitted = new Map(params.eligible.map((score) => [`${score.slidePosition}:${score.candidateId}`, score.totalScore]))
+  const passed = params.verdicts.filter((verdict) => verdict.pass && admitted.has(`${verdict.slidePosition}:${verdict.candidateId}`))
+  /** Each slide's photo groups (its main photo, then what it took here). */
+  const groupsBySlide = new Map<number, Set<string>>()
+  for (const assignment of params.assignments) {
+    groupsBySlide.set(assignment.slidePosition, new Set([...(groupsBySlide.get(assignment.slidePosition) ?? []), groupOf(assignment.candidateId)]))
+  }
+  const onAnotherSlide = (position: number, id: string) => [...groupsBySlide].some(([other, groups]) => other !== position && groups.has(groupOf(id)))
+  const picks = new Map<number, string[]>()
+  for (const main of [...params.assignments].sort((a, b) => a.slidePosition - b.slidePosition)) {
+    const want = Math.max(0, params.extraCount(main.slidePosition))
+    if (want === 0) continue
+    const onSlide = new Set([photoOf(main.candidateId)])
+    const pool = passed
+      .filter((verdict) => verdict.slidePosition === main.slidePosition && verdict.candidateId !== main.candidateId)
+      .map((verdict) => ({ id: verdict.candidateId, score: admitted.get(`${verdict.slidePosition}:${verdict.candidateId}`) ?? 0 }))
+      .sort((a, b) => Number(params.isStill(b.id)) - Number(params.isStill(a.id)) || b.score - a.score || a.id.localeCompare(b.id))
+    const chosen: string[] = []
+    for (const { id } of pool) {
+      if (chosen.length >= want) break
+      if (params.excluded?.has(id) || onSlide.has(photoOf(id)) || onAnotherSlide(main.slidePosition, id)) continue
+      chosen.push(id)
+      onSlide.add(photoOf(id))
+      groupsBySlide.get(main.slidePosition)!.add(groupOf(id))
+    }
+    if (chosen.length > 0) picks.set(main.slidePosition, chosen)
+  }
+  return picks
 }
 
 // ───────────────────────────── one scene, one slide (ENG-1841) ─────────────────────────────

@@ -45,6 +45,11 @@ export interface CarouselSemanticAssignmentRecord {
   }>
   /** Why no verified photo runs here, when none does. */
   fallbackReason?: string
+  /**
+   * ENG-1893 — a several-panel slide's further photos (panels 2..n), in order. A reader that ignores
+   * this still places the slide's main photo, as before.
+   */
+  extraPhotos?: Array<{ imageUrl: string; sourceUrl: string; credit?: string; candidateId: string }>
 }
 
 export interface CarouselSemanticAssignmentManifest {
@@ -95,6 +100,20 @@ function parseContentReferencesSent(value: unknown): CarouselSemanticAssignmentR
   return rows.length ? rows : undefined
 }
 
+function parseExtraPhotos(value: unknown): CarouselSemanticAssignmentRecord['extraPhotos'] {
+  if (!Array.isArray(value)) return undefined
+  const rows = value.flatMap((entry) => {
+    const row = asRecord(entry)
+    const imageUrl = stringOrUndefined(row?.imageUrl)
+    const sourceUrl = stringOrUndefined(row?.sourceUrl)
+    const candidateId = stringOrUndefined(row?.candidateId)
+    if (!imageUrl || !sourceUrl || !candidateId) return []
+    const credit = stringOrUndefined(row?.credit)
+    return [{ imageUrl, sourceUrl, ...(credit ? { credit } : {}), candidateId }]
+  })
+  return rows.length ? rows : undefined
+}
+
 function parseAssignmentRow(row: unknown): CarouselSemanticAssignmentRecord | undefined {
   const entry = asRecord(row)
   const position = Number(entry?.position)
@@ -120,6 +139,7 @@ function parseAssignmentRow(row: unknown): CarouselSemanticAssignmentRecord | un
     gate: gate ? { passed: gate.passed === true, reasonCodes: stringArray(gate.reasonCodes) } : undefined,
     contentReferencesSent: parseContentReferencesSent(entry.contentReferencesSent),
     fallbackReason: stringOrUndefined(entry.fallbackReason),
+    ...(parseExtraPhotos(entry.extraPhotos) ? { extraPhotos: parseExtraPhotos(entry.extraPhotos) } : {}),
   }
 }
 
@@ -185,6 +205,8 @@ export interface ReplayedCarouselPhoto {
   reasonCode: CarouselSlideAssetDecision['reasonCode']
   reasonCodes: string[]
   subjectGate?: { kind: string; passed: boolean; reasonCodes: string[] }
+  /** ENG-1893 — the slide's further panel photos, when the render stored any. */
+  extraPhotos?: Array<{ imageUrl: string; sourceUrl: string; credit?: string; candidateId: string }>
 }
 
 /**
@@ -218,6 +240,7 @@ export function replayAssignedPhoto(params: {
             reasonCodes: record.gate.reasonCodes,
           }
         : undefined,
+      ...(record.extraPhotos?.length ? { extraPhotos: record.extraPhotos } : {}),
     }
   }
 

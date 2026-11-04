@@ -258,7 +258,7 @@ describe('ENG-891 — where a reference shows a photograph', () => {
       ],
     } as CarouselRenderInput
     const sizes = photoWindowSizes({ input, styleCount: 1 })
-    expect(sizes.get(1)).toEqual({ width: 1080, height: 1008, photoSpot: true })
-    expect(sizes.get(2)).toEqual({ width: 1080, height: 1008, photoSpot: true })
+    expect(sizes.get(1)).toEqual({ width: 1080, height: 1008, photoSpot: true, spotCount: 1 })
+    expect(sizes.get(2)).toEqual({ width: 1080, height: 1008, photoSpot: true, spotCount: 1 })
   })
 })

@@ -21,6 +21,7 @@ import {
   suspectedSceneRepeats,
   type CandidatePhotoMeasurement,
   type FindPhotoRepeats,
+  pickExtraPanelPhotos,
 } from '@/lib/content/carousel-photo-desk'
 import type { CarouselImageAnalysis, CarouselImageCandidate, CarouselSlideImageScore } from '@/lib/content/carousel-image-matcher'
 import type { CarouselSubjectRequirement } from '@/lib/content/carousel-subject-requirement'
@@ -636,5 +637,63 @@ describe('ENG-1841 — one place or thing on one slide, not two different photos
       ],
     })
     expect((free.record as { moved: Array<Record<string, unknown>> }).moved[1]).not.toHaveProperty('scene_repeat')
+  })
+})
+
+
+describe('ENG-1893 — a several-panel slide takes further photos the desk passed for it', () => {
+  const verdict = (slidePosition: number, candidateId: string, pass = true) => ({ slidePosition, candidateId, pass, failed: pass ? [] : ['size' as const], checks: {} })
+  const score = (slidePosition: number, candidateId: string, totalScore: number) => ({ slidePosition, candidateId, totalScore })
+  const base = {
+    assignments: [{ slidePosition: 1, candidateId: 'video-still-1' }, { slidePosition: 2, candidateId: 'web-1' }],
+    extraCount: (position: number) => (position === 1 ? 2 : 0),
+    samePhoto: new Map<string, string>(),
+    deckGroups: new Map<string, string>(),
+    isStill: (id: string) => id.startsWith('video-still-'),
+  }
+
+  it('three panels, three different stills: the stills first, best score first, then other passing photos', () => {
+    const picks = pickExtraPanelPhotos({
+      ...base,
+      verdicts: [verdict(1, 'video-still-1'), verdict(1, 'web-9'), verdict(1, 'video-still-2'), verdict(1, 'video-still-3')],
+      eligible: [score(1, 'video-still-1', 0.9), score(1, 'web-9', 0.95), score(1, 'video-still-2', 0.6), score(1, 'video-still-3', 0.7)],
+    })
+    expect(picks.get(1)).toEqual(['video-still-3', 'video-still-2'])
+    // A web photo takes a panel when the stills run out.
+    const fewer = pickExtraPanelPhotos({ ...base, verdicts: [verdict(1, 'video-still-2'), verdict(1, 'web-9')], eligible: [score(1, 'video-still-2', 0.6), score(1, 'web-9', 0.95)] })
+    expect(fewer.get(1)).toEqual(['video-still-2', 'web-9'])
+  })
+
+  it('never a copy of a photo on the slide, a photo or scene another slide shows, or one the desk or the subject gate refused', () => {
+    const picks = pickExtraPanelPhotos({
+      ...base,
+      verdicts: [
+        verdict(1, 'video-still-2'), // a near-duplicate (dHash) of the main still
+        verdict(1, 'video-still-3'), // the same scene as slide 2's photo (ENG-1841)
+        verdict(1, 'video-still-4', false), // refused by the desk for this slide
+        verdict(1, 'video-still-5'), // the subject gate never admitted this pair
+        verdict(2, 'video-still-6'), // passed for ANOTHER slide only
+        verdict(1, 'web-1'), // the photo slide 2 shows
+        verdict(1, 'video-still-7'),
+        verdict(1, 'operator-photo-1'),
+      ],
+      eligible: ['video-still-2', 'video-still-3', 'video-still-4', 'video-still-7', 'web-1', 'operator-photo-1'].map((id) => score(1, id, 0.8)).concat([score(2, 'video-still-6', 0.9)]),
+      samePhoto: new Map([['video-still-2', 'video-still-1']]),
+      deckGroups: new Map([['video-still-2', 'video-still-1'], ['video-still-3', 'web-1']]),
+      excluded: new Set(['operator-photo-1']),
+    })
+    expect(picks.get(1)).toEqual(['video-still-7'])
+  })
+
+  it('one passing photo only: no further photo (the main one repeats in every panel); a photo one slide takes is off the next', () => {
+    expect(pickExtraPanelPhotos({ ...base, verdicts: [verdict(1, 'video-still-1')], eligible: [score(1, 'video-still-1', 0.9)] }).size).toBe(0)
+    const both = pickExtraPanelPhotos({
+      ...base,
+      extraCount: () => 1,
+      verdicts: [verdict(1, 'video-still-3'), verdict(2, 'video-still-3'), verdict(2, 'video-still-4')],
+      eligible: [score(1, 'video-still-3', 0.7), score(2, 'video-still-3', 0.9), score(2, 'video-still-4', 0.5)],
+    })
+    expect(both.get(1)).toEqual(['video-still-3'])
+    expect(both.get(2)).toEqual(['video-still-4'])
   })
 })

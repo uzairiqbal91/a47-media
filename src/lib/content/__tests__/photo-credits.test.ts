@@ -262,3 +262,19 @@ describe('ENG-1819 — a photo the template left off is not credited', () => {
     ]))).toEqual(['Photo: thestar.com.my'])
   })
 })
+
+describe('ENG-1893 — every web photo a several-panel slide shows is credited', () => {
+  it('a web photo in a further panel gets its caption line; a video still in one gets none', () => {
+    const copy = { render_metadata: { qa_snapshot: { slides: [{
+      position: 1,
+      content_asset: {
+        asset_type: 'real_photo', reason_code: 'verified_source_relevant_image', credit: 'Still from Aurum Story (YouTube)', source_url: 'https://youtu.be/v?t=1',
+        extra_photos: [
+          { candidate_id: 'web-photo-2', source_url: 'https://www.thestar.com.my/news/1', credit: 'Photo: thestar.com.my', web_photo: true },
+          { candidate_id: 'video-still-2', source_url: 'https://youtu.be/v?t=2', credit: 'Still from Aurum Story (YouTube)' },
+        ],
+      },
+    }] } } }
+    expect(webPhotoCreditLines(copy)).toEqual(['Photo: thestar.com.my'])
+  })
+})

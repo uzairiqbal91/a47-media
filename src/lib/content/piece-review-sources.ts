@@ -66,6 +66,8 @@ export interface SlidePhotoReason {
   outcome: SlidePhotoOutcome
   /** Where the photo came from — on `photo` and `photo_redrawn`; absent for a photo supplied for the piece. */
   from?: { outlet: string; url?: string }
+  /** ENG-1893 — where the slide's further panel photos came from, in panel order (a several-panel slide). */
+  alsoFrom?: Array<{ outlet: string; url?: string }>
   /** Plain English: why this photo, or why no photo. */
   why: string
 }
@@ -277,6 +279,8 @@ interface SlideRecord {
   desk: Record<string, unknown>
   /** ENG-1358 — the slide ships a photo-style AI picture (`slideShipsAiPhotoStylePicture`). */
   aiPhotoStyle: boolean
+  /** ENG-1893 — where the further panel photos came from (painted snapshots only). */
+  extraPhotos: Array<{ outlet: string; url?: string }>
 }
 
 function readSlide(value: unknown, index: number): SlideRecord | null {
@@ -297,6 +301,7 @@ function readSlide(value: unknown, index: number): SlideRecord | null {
       rendered: asset.rendered !== false,
       desk: {},
       aiPhotoStyle: slideShipsAiPhotoStylePicture(value),
+      extraPhotos: [],
     }
   }
   // Painted snapshot (`render-ai-reference-carousel`).
@@ -317,6 +322,12 @@ function readSlide(value: unknown, index: number): SlideRecord | null {
       : undefined,
     desk: record(slide.photo_desk),
     aiPhotoStyle: slideShipsAiPhotoStylePicture(value),
+    // ENG-1893 — the further photos the composite placed in the slide's other panels.
+    extraPhotos: (Array.isArray(content.extra_photos) ? content.extra_photos : []).map((entry) => {
+      const extra = record(entry)
+      const url = httpUrl(extra.source_url)
+      return { outlet: outletOf(text(extra.credit), url, '') || 'web', ...(url ? { url } : {}) }
+    }),
   }
 }
 
@@ -451,7 +462,10 @@ export function slidePhotoReasons(
         position: slide.position,
         outcome: 'photo',
         ...(supplied ? {} : { from: { outlet: outletOf(slide.credit, url, text(slide.desk.outlet)) || 'web', ...(url ? { url } : {}) } }),
-        why: photoWhy(slide, gate),
+        ...(slide.extraPhotos.length ? { alsoFrom: slide.extraPhotos } : {}),
+        why: slide.extraPhotos.length
+          ? `${photoWhy(slide, gate)} ${slide.extraPhotos.length === 1 ? 'Its other panel shows a second photo' : `Its other ${slide.extraPhotos.length} panels show further photos`} that passed the same checks for this slide.`
+          : photoWhy(slide, gate),
       })
       return
     }

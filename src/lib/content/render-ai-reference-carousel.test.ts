@@ -1486,3 +1486,15 @@ describe('ENG-1379 — the slide that ships is read again when its paint read no
     expect(await remeasureShippedSlide({ png, ocr: null, contract, brandTokens: new Set(), copy, geometry: painted })).toBeNull()
   })
 })
+
+describe('ENG-1893 — a kept slide\'s further panel photos are kept off the repainted slides too', () => {
+  it('names the kept slide\'s extra photos with its main one', () => {
+    expect(keptSlidePhotoUrls({
+      positions: new Set([2]),
+      slides: [
+        { position: 1, photo_desk: { outcome: 'placed', image_url: 'https://cdn.example/still-1.jpg', extra_photos: [{ candidate_id: 'video-still-2', image_url: 'https://cdn.example/still-2.jpg', source_url: 'https://youtu.be/v?t=2' }] } },
+        { position: 2, photo_desk: { outcome: 'placed', image_url: 'https://cdn.example/repainted.jpg', extra_photos: [{ candidate_id: 'video-still-3', image_url: 'https://cdn.example/still-3.jpg', source_url: 'https://youtu.be/v?t=3' }] } },
+      ],
+    })).toEqual(['https://cdn.example/still-1.jpg', 'https://cdn.example/still-2.jpg'])
+  })
+})

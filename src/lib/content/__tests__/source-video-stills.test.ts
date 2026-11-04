@@ -6,7 +6,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-import { hashDistance, offsetInSection, quotedSpeakers, stillFrameFilter, stillTimes, videoStillsForDeck, youtubeVideoSource, MAX_VIDEO_STILLS, type StillDeps } from '@/lib/content/source-video-stills'
+import { framesInSection, hashDistance, offsetInSection, quotedSpeakers, stillFrameFilter, stillTimes, videoStillsForDeck, youtubeVideoSource, MAX_VIDEO_STILL_CANDIDATES, MAX_VIDEO_STILLS, type StillDeps } from '@/lib/content/source-video-stills'
 import { VERBATIM_QUOTES_LABEL, VIDEO_SUMMARY_LABEL } from '@/lib/ingest/youtube-quote-bank-format'
 import type { Source } from '@/lib/content/sources'
 
@@ -25,13 +25,17 @@ function fakeStorage(stored: Array<{ name: string; created_at?: string }> = []) 
   return { client: { storage: { from: vi.fn(() => bucket) } } as unknown as SupabaseClient, uploads }
 }
 
-// Hashes at least 16 bits apart from one another: every frame a different shot.
-const SHOTS = ['0'.repeat(64), '1'.repeat(64), '0'.repeat(32) + '1'.repeat(32), '01'.repeat(32), '0011'.repeat(16), '00001111'.repeat(8)]
+// Rows of a 64x64 Hadamard matrix: every two are 32 bits apart, so every frame is a different shot.
+const SHOTS = Array.from({ length: 64 }, (_, i) => Array.from({ length: 64 }, (_, j) => {
+  let bits = i & j, ones = 0
+  while (bits) { ones += bits & 1; bits >>= 1 }
+  return String(ones % 2)
+}).join(''))
 let shot = 0
 function deps(over: Partial<StillDeps> = {}): StillDeps {
   return {
     runSection: vi.fn(async () => ({ ok: true as const, fileUrl: 'https://api.apify.com/kv/s.mp4', runId: 'r', costUsd: 0.065 })),
-    grabFrame: vi.fn(async () => Buffer.from('jpg')),
+    grabFrames: vi.fn(async (_url: string, offsets: number[]) => offsets.map(() => Buffer.from('jpg'))),
     // Every frame a different shot unless a test says otherwise.
     frameHash: vi.fn(async () => SHOTS[shot++ % SHOTS.length]),
     ...over,
@@ -57,17 +61,27 @@ describe('pure parts', () => {
     expect(quotedSpeakers(EXCERPT)).toEqual(['Gary Ting'])
     expect(hashDistance('1011', '0001')).toBe(2)
   })
+
+  it('ENG-1893 — three frames a second apart from each section, all inside its ~4 s file', () => {
+    expect(framesInSection(2722)).toEqual([{ offset: 1.5, moment: 2722.5 }, { offset: 2.5, moment: 2723.5 }, { offset: 3.5, moment: 2724.5 }])
+    // A quote at 0 s: the section starts at 0 and runs 3 s.
+    expect(framesInSection(0)).toEqual([{ offset: 0.5, moment: 0.5 }, { offset: 1.5, moment: 1.5 }, { offset: 2.5, moment: 2.5 }])
+  })
 })
 
 describe('videoStillsForDeck', () => {
-  it('runs a section per moment, reads one frame from its file, stores it, credits the channel and links the moment', async () => {
+  it('runs a section per moment, reads its frames in one pass, stores them, credits the channel and links the moment', async () => {
     const { client, uploads } = fakeStorage()
     const d = deps()
     const stills = await videoStillsForDeck({ ...ok(), sources: [VIDEO], count: 3, serviceClient: client, deps: d })
-    expect(stills).toHaveLength(3)
+    // ENG-1893 — 3 paid sections, 3 frames each, capped at 8: every section's first frame is kept.
+    expect(d.runSection).toHaveBeenCalledTimes(3)
+    expect(stills).toHaveLength(MAX_VIDEO_STILL_CANDIDATES)
     expect(uploads[0]).toBe('Graphic/run-1/video-stills/claim.json')
     expect(uploads.at(-1)).toBe('Graphic/run-1/video-stills/done.json')
-    expect(uploads.slice(1, -1).sort()).toEqual(['Graphic/run-1/video-stills/still-2722.jpg', 'Graphic/run-1/video-stills/still-3723.jpg', 'Graphic/run-1/video-stills/still-725.jpg'])
+    const names = uploads.slice(1, -1).map((path) => path.replace('Graphic/run-1/video-stills/', ''))
+    expect(names).toEqual(expect.arrayContaining(['still-725.jpg', 'still-2722.jpg', 'still-3723.jpg', 'still-726.jpg', 'still-2723.jpg', 'still-3724.jpg']))
+    expect(new Set(names).size).toBe(names.length)
     expect(stills.find((s) => s.sourceUrl.endsWith('t=2722'))).toEqual({
       imageUrl: 'https://cdn.example/A47/Graphic/run-1/video-stills/still-2722.jpg?token=t',
       sourceUrl: 'https://youtu.be/EqhHiUJE8d0?t=2722',
@@ -75,14 +89,19 @@ describe('videoStillsForDeck', () => {
       // The right-person check reads this: the title, the channel and the speakers the quotes name.
       pageText: 'The Real Price of Going Public — Aurum Story — Gary Ting',
     })
-    expect(d.grabFrame).toHaveBeenCalledWith('https://api.apify.com/kv/s.mp4', 1.5)
+    expect(d.grabFrames).toHaveBeenCalledWith('https://api.apify.com/kv/s.mp4', [1.5, 2.5, 3.5])
     expect(d.runSection).toHaveBeenCalledWith(VIDEO.url, { startSeconds: 2722, endSeconds: 2724 }, expect.objectContaining({ marginSeconds: 1, sink: expect.objectContaining({ runId: 'run-1', workspaceId: 'ws' }) }))
   })
 
-  it('repeats of one shot are dropped (a static podcast camera)', async () => {
+  it('repeats of one shot are dropped (a static podcast camera), within a section and across', async () => {
     const { client } = fakeStorage()
     const same = deps({ frameHash: vi.fn(async () => '0101'.repeat(16)) })
     expect(await videoStillsForDeck({ ...ok(), sources: [VIDEO], count: 3, serviceClient: client, deps: same })).toHaveLength(1)
+    // ENG-1893 — two shots per section (its 1st and 3rd frames are the 2nd's camera): 2 stills a section.
+    let n = 0
+    const twoShots = deps({ frameHash: vi.fn(async () => SHOTS[[0, 1, 0, 2, 3, 2, 4, 5, 4][n++ % 9]]) })
+    const got = await videoStillsForDeck({ ...ok(), sources: [VIDEO], count: 3, serviceClient: fakeStorage().client, deps: twoShots })
+    expect(got).toHaveLength(6)
   })
 
   it('a later render reuses what is stored; an export never runs; a fresh claim by another render pays nothing', async () => {
@@ -90,6 +109,12 @@ describe('videoStillsForDeck', () => {
     const stored = fakeStorage([{ name: 'still-2722.jpg' }, { name: 'still-725.jpg' }, { name: 'claim.json' }])
     expect((await videoStillsForDeck({ ...ok(), sources: [VIDEO], count: 3, serviceClient: stored.client, deps: d })).map((s) => s.sourceUrl))
       .toEqual(['https://youtu.be/EqhHiUJE8d0?t=725', 'https://youtu.be/EqhHiUJE8d0?t=2722'])
+    // ENG-1893 — every frame stored (several per section) is read back, an export too, up to the cap.
+    const frames = ['still-725.jpg', 'still-726.jpg', 'still-727.jpg', 'still-2722.jpg', 'still-2723.jpg', 'done.json', 'claim.json'].map((name) => ({ name }))
+    const replayed = await videoStillsForDeck({ ...ok(), sources: [VIDEO], count: 3, serviceClient: fakeStorage(frames).client, deps: d, storedOnly: true })
+    expect(replayed.map((s) => s.sourceUrl.split('t=')[1])).toEqual(['725', '726', '727', '2722', '2723'])
+    const many = Array.from({ length: 12 }, (_, i) => ({ name: `still-${100 + i}.jpg` }))
+    expect(await videoStillsForDeck({ ...ok(), sources: [VIDEO], count: 3, serviceClient: fakeStorage(many).client, deps: d })).toHaveLength(MAX_VIDEO_STILL_CANDIDATES)
     expect(await videoStillsForDeck({ ...ok(), sources: [VIDEO], count: 3, serviceClient: fakeStorage().client, deps: d, storedOnly: true })).toEqual([])
     const claimed = fakeStorage([{ name: 'claim.json', created_at: new Date().toISOString() }])
     expect(await videoStillsForDeck({ ...ok(), sources: [VIDEO], count: 3, serviceClient: claimed.client, deps: d })).toEqual([])
@@ -100,7 +125,8 @@ describe('videoStillsForDeck', () => {
     expect(d.runSection).not.toHaveBeenCalled()
     // A claim from a render that died long ago (no done marker) does not block a retry.
     const stale = fakeStorage([{ name: 'claim.json', created_at: new Date(Date.now() - 60 * 60_000).toISOString() }])
-    expect(await videoStillsForDeck({ ...ok(), sources: [VIDEO], count: 1, serviceClient: stale.client, deps: d })).toHaveLength(1)
+    // One section, its three frames (ENG-1893).
+    expect(await videoStillsForDeck({ ...ok(), sources: [VIDEO], count: 1, serviceClient: stale.client, deps: d })).toHaveLength(3)
   })
 
   it('the deadline is a hard stop: a section still running is abandoned and what is done is used', async () => {
@@ -113,7 +139,8 @@ describe('videoStillsForDeck', () => {
     const t0 = Date.now()
     const stills = await videoStillsForDeck({ ...ok(Date.now() + 200), sources: [VIDEO], count: 3, serviceClient: client, deps: slow })
     expect(Date.now() - t0).toBeLessThan(2_000)
-    expect(stills).toHaveLength(1)
+    // The one section that finished, its three frames (ENG-1893).
+    expect(stills).toHaveLength(3)
   })
 
   it('a failed section or frame is one still fewer; no video source is none; never throws; capped', async () => {
@@ -121,14 +148,19 @@ describe('videoStillsForDeck', () => {
       runSection: vi.fn()
         .mockResolvedValueOnce({ ok: false, code: 'vendor_error', reason: 'down' })
         .mockResolvedValue({ ok: true, fileUrl: 'u', runId: 'r', costUsd: 0.06 }) as never,
-      grabFrame: vi.fn().mockResolvedValueOnce(null).mockResolvedValue(Buffer.from('j')) as never,
+      grabFrames: vi.fn()
+        .mockResolvedValueOnce([null, null, null])
+        .mockResolvedValue([Buffer.from('j'), null, null]) as never,
     })
     expect(await videoStillsForDeck({ ...ok(), sources: [VIDEO], count: 3, serviceClient: fakeStorage().client, deps: d })).toHaveLength(1)
     expect(await videoStillsForDeck({ ...ok(), sources: [NEWS], count: 3, serviceClient: fakeStorage().client, deps: d })).toEqual([])
     const boom = deps({ runSection: vi.fn(async () => { throw new Error('apify') }) as never })
     expect(await videoStillsForDeck({ ...ok(), sources: [VIDEO], count: 3, serviceClient: fakeStorage().client, deps: boom })).toEqual([])
     const many = `${VERBATIM_QUOTES_LABEL} ${Array.from({ length: 12 }, (_, i) => `[${i * 2 + 1}:00] X: "q"`).join(' ')}`
-    expect((await videoStillsForDeck({ ...ok(), sources: [{ ...VIDEO, excerpt: many }], count: 12, serviceClient: fakeStorage().client, deps: deps() })).length).toBe(MAX_VIDEO_STILLS)
+    const capped = deps()
+    expect((await videoStillsForDeck({ ...ok(), sources: [{ ...VIDEO, excerpt: many }], count: 12, serviceClient: fakeStorage().client, deps: capped })).length).toBe(MAX_VIDEO_STILL_CANDIDATES)
+    // The paid sections stay capped: more frames, never more vendor runs.
+    expect(capped.runSection).toHaveBeenCalledTimes(MAX_VIDEO_STILLS)
   })
 
   it('is wired into the renderer: after the illustrations-only decision, into the MATCHED pool, not the forced operator one', async () => {

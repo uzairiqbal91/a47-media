@@ -174,6 +174,7 @@ import {
   duplicatePhotoGroups,
   PHOTO_DESK_NO_PHOTO_ARTWORK,
   photoUrlKey,
+  pickExtraPanelPhotos,
   placedPhotoRecord,
   type CandidatePhotoMeasurement,
   type PhotoDeskRecord,
@@ -2536,6 +2537,8 @@ export async function loadHtmlCarouselContext(
         ? {
             ...slide,
             resolvedImageUrl: replayedOperatorRow?.imageUrl ?? replayed.imageUrl,
+            // ENG-1893 — the further panel photos the render stored, at their stored addresses.
+            ...(replayed.extraPhotos?.length ? { extraResolvedImageUrls: replayed.extraPhotos.map((extra) => extra.imageUrl) } : {}),
             asset: {
               assetType: 'real_photo' as const,
               reasonCode: replayed.reasonCode,
@@ -2545,6 +2548,7 @@ export async function loadHtmlCarouselContext(
               matchScore: replayed.matchScore,
               subjectGate: replayed.subjectGate,
               reasonCodes: replayed.reasonCodes,
+              ...(replayed.extraPhotos?.length ? { extraPhotos: replayed.extraPhotos } : {}),
             },
           }
         : slide
@@ -3034,7 +3038,7 @@ export async function loadHtmlCarouselContext(
       operatorSupplied: operator,
     })
   }
-  const realAssetsByPosition = new Map<number, Pick<CarouselRenderSlide, 'resolvedImageUrl' | 'asset'>>()
+  const realAssetsByPosition = new Map<number, Pick<CarouselRenderSlide, 'resolvedImageUrl' | 'asset' | 'extraResolvedImageUrls'>>()
   await Promise.all(assignments.map(async (assignment) => {
     const asset = await resolveRealAsset(
       assignment,
@@ -3046,6 +3050,78 @@ export async function loadHtmlCarouselContext(
   }))
   // ENG-917 — the operator chose artwork for these slides: a photo this search found does not undo it.
   for (const position of chosenArtwork) realAssetsByPosition.delete(position)
+  // ENG-1893 (staging f4e91105, 4 Nov: a 3-panel example slide got ONE still and two painted panels) —
+  // a desk slide whose reference shows several photographs takes a different real photo in each: from
+  // the photos the desk already passed for THAT slide (the subject gate's pairs, the video's stills
+  // first), never a copy of one on the slide or a photo or scene on another. The main photo stays its
+  // first panel; with too few, the painter repeats it in the rest (Andre, 4 Nov).
+  if (photoDesk && deskAssignment && deskWindows) {
+    const extraPicks = pickExtraPanelPhotos({
+      assignments: assignments.filter((assignment) => realAssetsByPosition.has(assignment.slidePosition)),
+      extraCount: (position) => (deskPositions.has(position) && realAssetsByPosition.get(position)?.asset.assetType === 'real_photo'
+        ? Math.max(0, (deskWindows.get(position)?.spotCount ?? 0) - 1)
+        : 0),
+      verdicts: deskAssignment.verdicts,
+      eligible: eligibleScoresForPhotoPolicy({
+        match: imageMatch,
+        slides: matchSlides,
+        candidates: realImageCandidates,
+        requirements: subjectRequirements,
+        policy: photoPolicy,
+      }),
+      samePhoto: photoGroups,
+      deckGroups: photoAndSceneGroups,
+      isStill: (candidateId) => candidateId.startsWith('video-still-'),
+      excluded: new Set([...takenPhotos, ...realImageCandidates.filter(isOperatorPhotoCandidate).map((candidate) => candidate.id)]),
+    })
+    await Promise.all([...extraPicks].map(async ([position, candidateIds]) => {
+      const placed = realAssetsByPosition.get(position)
+      if (!placed) return
+      const extras = (await Promise.all(candidateIds.map(async (candidateId) => {
+        const candidate = realImageCandidates.find((entry) => entry.id === candidateId)
+        const bytes = photoDesk.measured.get(candidateId)?.bytes
+        if (!candidate || !bytes) return null
+        // Auto-oriented as the main photo is (`resolveRealAsset`).
+        const png = await sharp(bytes).rotate().png().toBuffer().catch(() => null)
+        if (!png) return null
+        const web = isWebPhotoCandidate(candidate)
+        return {
+          url: `data:image/png;base64,${png.toString('base64')}`,
+          photo: {
+            imageUrl: candidate.imageUrl,
+            sourceUrl: candidate.sourceUrl,
+            ...((web ? webPhotoCreditLine(candidate) : candidate.sourceName) ? { credit: web ? webPhotoCreditLine(candidate) : candidate.sourceName! } : {}),
+            candidateId,
+            ...(web ? { web: true as const } : {}),
+          },
+          outlet: candidate.outlet,
+        }
+      }))).filter((extra): extra is NonNullable<typeof extra> => extra !== null)
+      if (extras.length === 0) return
+      const desk = placed.asset.photoDesk
+      realAssetsByPosition.set(position, {
+        ...placed,
+        extraResolvedImageUrls: extras.map((extra) => extra.url),
+        asset: {
+          ...placed.asset,
+          extraPhotos: extras.map((extra) => extra.photo),
+          ...(desk?.outcome === 'placed'
+            ? {
+                photoDesk: {
+                  ...desk,
+                  extra_photos: extras.map((extra) => ({
+                    candidate_id: extra.photo.candidateId,
+                    image_url: extra.photo.imageUrl,
+                    source_url: extra.photo.sourceUrl,
+                    ...(extra.outlet ? { outlet: extra.outlet } : {}),
+                  })),
+                },
+              }
+            : {}),
+        },
+      })
+    }))
+  }
 
   const photoSearch: CarouselPhotoSearchWindow = { startedAt: photoSearchStartedAt, endedAt: Date.now() }
   const uncoveredSlides = pictureSlideDrafts.filter((slide) => !realAssetsByPosition.has(slide.position))
@@ -3287,6 +3363,10 @@ export async function loadHtmlCarouselContext(
       outlet: candidate?.outlet,
       candidateId: slide.asset.candidateId,
       matchScore: slide.asset.matchScore,
+      // ENG-1893 — the slide's further panel photos, so a replay shows the same photos in its panels.
+      ...(slide.asset.assetType === 'real_photo' && slide.asset.extraPhotos?.length
+        ? { extraPhotos: slide.asset.extraPhotos.map((extra) => ({ imageUrl: extra.imageUrl, sourceUrl: extra.sourceUrl, ...(extra.credit ? { credit: extra.credit } : {}), candidateId: extra.candidateId })) }
+        : {}),
       gate: gate
         ? { passed: true, reasonCodes: gate.reasonCodes }
         : refusals.length

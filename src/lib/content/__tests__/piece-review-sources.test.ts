@@ -427,3 +427,26 @@ describe('ENG-1358 — a slide whose picture is a photo-style AI picture is labe
     expect(slidePhotoReasons(painted([textOnly]))[0].outcome).toBe('no_photo')
   })
 })
+
+describe('ENG-1893 — "Why each photo" names every photo a several-panel slide shows', () => {
+  it('the main photo, then each further panel\'s source', () => {
+    const copy = { render_metadata: { qa_snapshot: { slides: [{
+      position: 1,
+      photo_desk: { outcome: 'placed', candidate_id: 'video-still-1', source_url: 'https://youtu.be/v?t=1', checks_passed: [] },
+      content_asset: {
+        asset_type: 'real_photo', reason_code: 'verified_source_relevant_image', credit: 'Still from Aurum Story (YouTube)', source_url: 'https://youtu.be/v?t=1',
+        extra_photos: [
+          { candidate_id: 'video-still-2', source_url: 'https://youtu.be/v?t=2', credit: 'Still from Aurum Story (YouTube)' },
+          { candidate_id: 'web-photo-1', source_url: 'https://www.thestar.com.my/news/1', credit: 'Photo: thestar.com.my', web_photo: true },
+        ],
+      },
+    }] } } }
+    const [slide] = slidePhotoReasons(copy)
+    expect(slide.outcome).toBe('photo')
+    expect(slide.alsoFrom).toEqual([
+      { outlet: 'Still from Aurum Story (YouTube)', url: 'https://youtu.be/v?t=2' },
+      { outlet: 'thestar.com.my', url: 'https://www.thestar.com.my/news/1' },
+    ])
+    expect(slide.why).toContain('Its other 2 panels show further photos that passed the same checks for this slide.')
+  })
+})

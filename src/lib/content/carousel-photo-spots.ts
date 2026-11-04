@@ -213,13 +213,15 @@ export function isUsablePhotoSpace(box: NormalizedBox, slide: { width: number; h
  * spot of the reference the RAW painter routes that slide to (the same routing its manifest will
  * use), else the slide's measured picture box. Undefined for a slide with neither. `photoSpot` says
  * which: a slide whose reference shows a photograph needs a real one (Andre, 29 Sep), photo ask or not.
+ * ENG-1893 — `spotCount`: how many of its photo spots are big enough to show a photo (each a panel
+ * that takes its own real photo; 0 for a picture box).
  */
 export function photoWindowSizes(params: {
   input: CarouselRenderInput
   styleCount: number
-}): Map<number, { width: number; height: number; photoSpot: boolean }> {
+}): Map<number, { width: number; height: number; photoSpot: boolean; spotCount: number }> {
   const { input } = params
-  const sizes = new Map<number, { width: number; height: number; photoSpot: boolean }>()
+  const sizes = new Map<number, { width: number; height: number; photoSpot: boolean; spotCount: number }>()
   const manifests = params.styleCount > 0
     ? buildRawCarouselReferenceManifests({
         input,
@@ -247,6 +249,7 @@ export function photoWindowSizes(params: {
       width: Math.max(1, Math.round(box.width * input.width)),
       height: Math.max(1, Math.round(box.height * input.height)),
       photoSpot: spots.length > 0,
+      spotCount: spots.filter((candidate) => isUsablePhotoSpace(candidate.box, input)).length,
     })
   })
   return sizes
