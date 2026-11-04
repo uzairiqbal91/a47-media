@@ -37,6 +37,8 @@ function serviceClient(
       const chain = () => b
       b.select = chain
       b.eq = chain
+      // ENG-1893 (#2293) — the reference sets leave out one-off chat sets (`.neq('origin', 'chat_reference')`).
+      b.neq = chain
       b.in = chain
       b.order = chain
       const page = () =>
