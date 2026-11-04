@@ -48,6 +48,8 @@ export interface CarouselImageMatchSlide {
 
 export interface CarouselImageCandidate extends ResolvedSourceImage {
   id: string
+  /** ENG-1907 — a still from the operator's video: the speaker of the exact quote it was cut at. */
+  quotedSpeaker?: string
 }
 
 export interface CarouselImageAnalysis {
@@ -672,9 +674,11 @@ function gateAndAssign(
       score.reasonCodes.push(...gate.reasonCodes)
       continue
     }
+    const quotedSpeaker = candidates.find((candidate) => candidate.id === score.candidateId)?.quotedSpeaker
     const gate = evaluateCarouselSubjectGate({
       requirement,
       candidateId: score.candidateId,
+      ...(quotedSpeaker ? { quotedSpeaker } : {}),
       analysis: analysis
         ? {
             entities: analysis.entities,

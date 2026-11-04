@@ -83,6 +83,28 @@ export interface VideoStill {
    * the video's title, its channel and the speakers its exact quotes name (review of #2226).
    */
   pageText: string
+  /**
+   * ENG-1907 — the speaker of the exact quote this still was cut at (`[45:22] Gary Ting: "…"`), when
+   * the bank names one: the person on screen at that moment, for the right-person check.
+   */
+  quotedSpeaker?: string
+}
+
+/**
+ * ENG-1907 — who said the exact quote at `at` seconds, from the source's quote bank: a frame read up to 3 s
+ * into its section (`framesInSection`) still belongs to that quote. Undefined when no named quote is there. PURE.
+ */
+export function speakerAt(excerpt: string, at: number): string | undefined {
+  const bankAt = excerpt.indexOf(VERBATIM_QUOTES_LABEL)
+  if (bankAt < 0) return undefined
+  const summaryAt = excerpt.indexOf(VIDEO_SUMMARY_LABEL)
+  const bank = excerpt.slice(bankAt, summaryAt > bankAt ? summaryAt : undefined)
+  for (const m of bank.matchAll(/\[(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\] ([^:"\[\]]{2,60}): "/g)) {
+    const t = Number(m[1] ?? 0) * 3600 + Number(m[2]) * 60 + Number(m[3])
+    const name = m[4].trim()
+    if (at >= t - 1 && at <= t + 3 && name !== '(speaker not named)') return name
+  }
+  return undefined
 }
 
 /** The speakers the source's exact-quote section names: `[45:22] Gary Ting: "…"`. PURE. */
@@ -280,7 +302,8 @@ export async function videoStillsForDeck(params: {
   const still = async (path: string, at: number): Promise<VideoStill | null> => {
     const { data } = await storage.createSignedUrl(path, 3600).catch(() => ({ data: null }))
     if (!data?.signedUrl) return null
-    return { imageUrl: data.signedUrl, sourceUrl: `https://youtu.be/${video.id}?t=${Math.round(at)}`, sourceName: credit, pageText }
+    const quotedSpeaker = speakerAt(video.excerpt, at)
+    return { imageUrl: data.signedUrl, sourceUrl: `https://youtu.be/${video.id}?t=${Math.round(at)}`, sourceName: credit, pageText, ...(quotedSpeaker ? { quotedSpeaker } : {}) }
   }
   const present = (list: Array<VideoStill | null>) => list.filter((s): s is VideoStill => s !== null)
   try {

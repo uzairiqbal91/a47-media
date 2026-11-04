@@ -9,6 +9,7 @@ import {
   isTitleCaseCopy,
   PHOTO_CONTRADICTS_SLIDE,
   PHOTO_SHOWS_WRONG_PLACE,
+  QUOTED_SPEAKER_AT_THIS_MOMENT,
   UNNAMED_PERSON_IN_FRAME,
   type CarouselEntityKind,
   type CarouselSubjectRequirement,
@@ -984,5 +985,41 @@ describe('ENG-986 — a photo of the wrong place, the opposite story, or an extr
     })
     expect(result.passed).toBe(false)
     expect(result.reasonCodes).toEqual([PHOTO_CONTRADICTS_SLIDE])
+  })
+})
+
+describe('ENG-1907 — a still cut at the named person\'s own quote is them, when it shows one person', () => {
+  // Prod 05a16d57, 5 Nov: every still of Dennis Tan, each cut at his own quote, failed as
+  // "identity_evidence_unavailable" — the matcher saw a person but read no name off the frame.
+  const requirement = deriveCarouselSubjectRequirements({
+    articleTitle: 'Is the IPO Story Fact or Fluff?',
+    articleSummary: 'Dennis Tan, an independent market researcher, on prospectus checks.',
+    slides: [{ position: 2, headline: 'Tan says the company needs a recent record behind that story', body: 'Dennis Tan: "with a track record of the last 3 years."' }],
+    entityKinds: { [carouselEntityKey('Dennis Tan')]: 'person' },
+  })[0]
+  const gate = (quotedSpeaker: string | undefined, analysis: { entities: string[]; prominentPeople?: number }) => evaluateCarouselSubjectGate({
+    requirement,
+    candidateId: 'video-still-1',
+    ...(quotedSpeaker ? { quotedSpeaker } : {}),
+    analysis: { subjects: ['a man speaking into a microphone'], depictsIdentifiablePeople: true, ...analysis },
+    score: { entityMatch: 0.2, sameEvent: false },
+  })
+
+  it('names the slide as a named-person slide (the prod shape)', () => {
+    expect(requirement.kind).toBe('named_person')
+  })
+  it('one person on screen, cut at Dennis Tan\'s own quote, no name read: passes on its provenance', () => {
+    expect(gate('Dennis Tan', { entities: [], prominentPeople: 1 })).toMatchObject({ passed: true, reasonCodes: expect.arrayContaining([QUOTED_SPEAKER_AT_THIS_MOMENT]) })
+    // The name the matcher did read agrees: still the speaker.
+    expect(gate('Dennis Tan', { entities: ['Dennis Tan'], prominentPeople: 1 }).passed).toBe(true)
+  })
+  it('without the quote\'s speaker it fails closed, as before', () => {
+    expect(gate(undefined, { entities: [], prominentPeople: 1 })).toMatchObject({ passed: false, reasonCodes: ['identity_evidence_unavailable'] })
+  })
+  it('a two-shot, an unknown count, someone else\'s quote, or another name on the frame still fails', () => {
+    expect(gate('Dennis Tan', { entities: [], prominentPeople: 2 }).passed).toBe(false)
+    expect(gate('Dennis Tan', { entities: [] }).passed).toBe(false)
+    expect(gate('Gary Ting', { entities: [], prominentPeople: 1 }).passed).toBe(false)
+    expect(gate('Dennis Tan', { entities: ['Gary Ting'], prominentPeople: 1 }).passed).toBe(false)
   })
 })

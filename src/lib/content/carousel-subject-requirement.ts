@@ -806,9 +806,17 @@ export function entityNamesAlign(protectedEntity: string, detectedEntities: stri
  *
  * Fails CLOSED on missing evidence: no analysis means no assignment.
  */
+/** ENG-1907 — the gate's pass for a still cut at the named person's own quote. */
+export const QUOTED_SPEAKER_AT_THIS_MOMENT = 'quoted_speaker_at_this_moment'
+
 export function evaluateCarouselSubjectGate(input: {
   requirement: CarouselSubjectRequirement
   candidateId: string
+  /**
+   * ENG-1907 — the candidate is a still cut at this person's own exact quote in the operator's video:
+   * evidence of who is on screen, used only when the frame shows one person and names no one else.
+   */
+  quotedSpeaker?: string
   /** Undefined when the matcher produced no analysis for this candidate. */
   analysis?: {
     entities: string[]
@@ -871,6 +879,16 @@ export function evaluateCarouselSubjectGate(input: {
   // must not be illustrated with a stranger's face: "generic copy" is not permission to show an
   // unrelated human. Strictness scales with what the copy claims — see below.
   if (frameShowsPeople) {
+    // ENG-1907 (prod 05a16d57, 5 Nov: every still of Dennis Tan, each cut at his own quote, failed as
+    // "identity_evidence_unavailable" because no name was read off the frame) — a still cut at the named
+    // person's own exact quote, showing exactly ONE person, and no other name read off it, is them.
+    const speaker = input.quotedSpeaker
+    if (speaker
+      && input.analysis.prominentPeople === 1
+      && protectedPeople.some((entity) => entityNamesAlign(entity, [speaker]))
+      && detectedPeople.every((name) => entityNamesAlign(speaker, [name]))) {
+      return settle(true, QUOTED_SPEAKER_AT_THIS_MOMENT)
+    }
     const alignedPeople = protectedPeople.filter((entity) =>
       entityNamesAlign(entity, detectedPeople),
     )

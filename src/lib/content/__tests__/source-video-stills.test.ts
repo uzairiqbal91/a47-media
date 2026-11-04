@@ -6,7 +6,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-import { framesInSection, hashDistance, offsetInSection, quotedSpeakers, stillFrameFilter, stillTimes, videoStillsForDeck, youtubeVideoSource, MAX_VIDEO_STILL_CANDIDATES, MAX_VIDEO_STILLS, type StillDeps } from '@/lib/content/source-video-stills'
+import { framesInSection, hashDistance, offsetInSection, quotedSpeakers, speakerAt, stillFrameFilter, stillTimes, videoStillsForDeck, youtubeVideoSource, MAX_VIDEO_STILL_CANDIDATES, MAX_VIDEO_STILLS, type StillDeps } from '@/lib/content/source-video-stills'
 import { VERBATIM_QUOTES_LABEL, VIDEO_SUMMARY_LABEL } from '@/lib/ingest/youtube-quote-bank-format'
 import type { Source } from '@/lib/content/sources'
 
@@ -88,6 +88,8 @@ describe('videoStillsForDeck', () => {
       sourceName: 'Still from Aurum Story (YouTube)',
       // The right-person check reads this: the title, the channel and the speakers the quotes name.
       pageText: 'The Real Price of Going Public — Aurum Story — Gary Ting',
+      // ENG-1907 — cut at Gary Ting's own quote: the right-person check may take him as the one on screen.
+      quotedSpeaker: 'Gary Ting',
     })
     expect(d.grabFrames).toHaveBeenCalledWith('https://api.apify.com/kv/s.mp4', [1.5, 2.5, 3.5])
     expect(d.runSection).toHaveBeenCalledWith(VIDEO.url, { startSeconds: 2722, endSeconds: 2724 }, expect.objectContaining({ marginSeconds: 1, sink: expect.objectContaining({ runId: 'run-1', workspaceId: 'ws' }) }))
@@ -190,5 +192,19 @@ describe('ENG-1874 — a still leaves out the frame edges where a channel logo s
     // The speakers in the middle stay: at least two thirds of each side.
     expect(w).toBeGreaterThanOrEqual(0.66)
     expect(h).toBeGreaterThanOrEqual(0.66)
+  })
+})
+
+describe('ENG-1907 — each still knows whose quote it was cut at', () => {
+  const excerpt = `${VERBATIM_QUOTES_LABEL}\n[13:42] Dennis Tan: "We have to be as factual as possible."\n[20:51] Gary Ting: "That's it."\n[1:03:22] (speaker not named): "Thank you."\n${VIDEO_SUMMARY_LABEL}\n[25:00] A summary line.`
+  it('the bank\'s named speaker at that moment (within 2 s); none for an unnamed or summary-only moment', () => {
+    expect(speakerAt(excerpt, 13 * 60 + 42)).toBe('Dennis Tan')
+    expect(speakerAt(excerpt, 20 * 60 + 52)).toBe('Gary Ting')
+    // A frame read 3 s into the quote's section is still that quote's; 5 s in is not.
+    expect(speakerAt(excerpt, 13 * 60 + 45)).toBe('Dennis Tan')
+    expect(speakerAt(excerpt, 13 * 60 + 47)).toBeUndefined()
+    expect(speakerAt(excerpt, 3600 + 3 * 60 + 22)).toBeUndefined()
+    expect(speakerAt(excerpt, 25 * 60)).toBeUndefined()
+    expect(speakerAt('no bank here', 10)).toBeUndefined()
   })
 })
