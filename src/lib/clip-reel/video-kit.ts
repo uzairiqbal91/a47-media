@@ -269,6 +269,9 @@ export function kitPageFor(kit: VideoKit, role: KitPageRole): KitPage {
  * reel caller) the clip fills the page and the words, their shade and rules stay in place, so the
  * subtitles find the band below them inside the safe area. A carousel page folds as before.
  */
+/** ENG-1906 — how far below the old photo spot a kept shade fades out (a share of the page). */
+const SHADE_FADE_OUT = 0.12
+
 export function fullFrameKitPage(base: KitPage, options: { keepWords?: boolean } = {}): KitPage {
   const still = base.still
   if (!still) return { ...base, still: undefined }
@@ -278,11 +281,19 @@ export function fullFrameKitPage(base: KitPage, options: { keepWords?: boolean }
     && box.y >= still.box.y - 0.001 && box.y + box.height <= still.box.y + still.box.height + 0.001
     && box.y + box.height / 2 > still.box.y + still.box.height / 2
   const lower = <T extends { box: KitPage['texts'][number]['box'] }>(item: T): T => gap > 0 && atFootOfStill(item.box) ? { ...item, box: { ...item.box, y: Math.min(item.box.y + gap, 1 - item.box.height) } } : item
+  // ENG-1906 (staging, 5 Nov) — a shade that darkened toward the foot of the old photo spot now ends in
+  // the middle of the clip: it fades out below it instead of stopping on a hard edge.
+  const stillFoot = still.box.y + still.box.height
+  const fadeOuts = options.keepWords
+    ? base.scrims
+      .filter((scrim) => scrim.toward === 'bottom' && atFootOfStill(scrim.box) && Math.abs(scrim.box.y + scrim.box.height - stillFoot) < 0.01 && stillFoot < 1)
+      .map((scrim) => ({ ...scrim, toward: 'top' as const, box: { ...scrim.box, y: stillFoot, height: Math.min(SHADE_FADE_OUT, 1 - stillFoot) } }))
+    : []
   return {
     ...base,
     media: { ...still, box: { x: 0, y: 0, width: 1, height: 1 } },
     still: undefined,
-    scrims: base.scrims.map(lower),
+    scrims: [...base.scrims.map(lower), ...fadeOuts],
     rules: base.rules.map(lower),
     texts: base.texts.map(lower),
   }

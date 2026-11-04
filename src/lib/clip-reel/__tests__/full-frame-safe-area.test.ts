@@ -19,7 +19,13 @@ describe('fullFrameKitPage — a reel keeps its words where the style puts them'
     expect(page.still).toBeUndefined()
     expect(page.media?.box).toEqual({ x: 0, y: 0, width: 1, height: 1 })
     expect(page.texts).toEqual(a47.texts)
-    expect(page.scrims).toEqual(a47.scrims)
+    // The shade stays, and fades out below the old photo spot instead of stopping on a hard edge.
+    expect(page.scrims.slice(0, a47.scrims.length)).toEqual(a47.scrims)
+    const fade = page.scrims[a47.scrims.length]!
+    const stillFoot = a47.still!.box.y + a47.still!.box.height
+    expect(fade).toMatchObject({ toward: 'top', opacity: a47.scrims[0]!.opacity, colour: a47.scrims[0]!.colour })
+    expect(fade.box.y).toBeCloseTo(stillFoot, 6)
+    expect(fade.box.height).toBeGreaterThan(0)
     expect(page.rules).toEqual(a47.rules)
     expect(page.logo).toEqual(a47.logo)
     const headline = page.texts.find((text) => text.content === 'headline')!
