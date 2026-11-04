@@ -2374,7 +2374,25 @@ describe('ENG-917 — "no illustrations" slides with no photo: unattended artwor
       // Slide 3 is kept as it was.
       expect(result.imageUrls[2]).toBe(SLIDE_3)
       const completed = mocks.completeVariant.mock.calls.at(-1)![0] as { renderMetadata: Record<string, unknown> }
-      expect(completed.renderMetadata.deck_anchor).toMatchObject({ kept_cover: { variant_id: SOURCE_VARIANT }, body_type: { position: 3 } })
+      expect(completed.renderMetadata.deck_anchor).toMatchObject({ kept_cover: { variant_id: SOURCE_VARIANT }, body_type: { position: 3, sent_to: [2] } })
+    })
+
+    it('ENG-1908 — the painted slide\'s upload fails once with a 504: it is tried again and the painted slide ships', async () => {
+      setup({ second: 'artwork', secondCodes: ['no_real_photo_artwork_chosen'], moreArtwork: 1, coverNoBody: true })
+      const source = threeSlideSource()
+      // The first upload of slide 2's painted PNG hits a gateway timeout; the retry is stored.
+      let failed = false
+      source.storageApi.upload.mockImplementation(async (path: string) => {
+        if (!failed && /variant-w\/slide-2(-repeat)?\.png$/.test(path)) { failed = true; return { error: { message: 'HTTP 504 error' } } }
+        return { error: null }
+      })
+      const result = await repaintSlide2(source.client)
+      expect(result.ok).toBe(true)
+      const completed = mocks.completeVariant.mock.calls.at(-1)![0] as { renderMetadata: Record<string, unknown> & { slides: Array<Record<string, unknown>> } }
+      expect(completed.renderMetadata.slides[1].model).not.toBe('html')
+      expect(completed.renderMetadata.slides[1].reason_codes).not.toContain('ai_reference_render_failed')
+      const slide2Uploads = source.storageApi.upload.mock.calls.filter((call) => /variant-w\/slide-2(-repeat)?\.png$/.test(String(call[0])))
+      expect(slide2Uploads.length).toBeGreaterThanOrEqual(2)
     })
 
     it('a cover with body text is the body\'s anchor too: no BODY TYPE reference is added', async () => {

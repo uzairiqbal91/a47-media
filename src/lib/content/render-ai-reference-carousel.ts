@@ -139,6 +139,7 @@ import { brandLogoOverlay, type LogoBackingPlate } from '@/lib/content/carousel-
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import { storableContentReference } from '@/lib/storage/compact-picture'
 import { downloadStoredImageAsBase64 } from '@/lib/storage/stored-picture-fetch'
+import { uploadWithRetry } from '@/lib/storage/upload-retry'
 import { serializeCarouselSemanticAssignments } from '@/lib/content/carousel-semantic-assignment'
 import {
   NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE,
@@ -428,7 +429,7 @@ interface DeckAnchorRecord {
   /** ENG-891 — `photo_window`: a window cover's composite, placed by the window chain. */
   source?: { position: number; paint: 'first' | 'hedge' | 'repaint' | 'photo_window'; word_check: 'match' }
   /** ENG-1877 — the kept slide a repaint's slides copied their body lettering from (the kept cover has none). */
-  body_type?: { position: number }
+  body_type?: { position: number; /** ENG-1908 — the slides whose paint was sent it. */ sent_to?: number[] }
   /** ENG-976 / ENG-453 — a repaint's anchor: the stored deck anchor of this render (the one whose file it is). */
   kept_cover?: { variant_id: string }
 }
@@ -1079,7 +1080,7 @@ export async function materializeResolvedContentReferences(params: {
       // every 5 MB reader. It is stored at most 2880 on its long side, a JPEG when it is opaque.
       const stored = await storableContentReference(Buffer.from(payload, 'base64'))
       const path = `CarouselVariants/${params.runId}/${params.variantId}/references/slide-${index + 1}-content.${stored.extension}`
-      const { error } = await params.client.storage.from('A47').upload(path, stored.bytes, {
+      const { error } = await uploadWithRetry(params.client, 'A47', path, stored.bytes, {
         contentType: stored.mime,
         upsert: true,
       })
@@ -1794,7 +1795,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       })
       const fileStem = `slide-${index + 1}${repeatSuffix(index)}`
       const path = `CarouselVariants/${params.runId}/${variant.id}/${fileStem}.png`
-      const { error: uploadError } = await params.serviceClient.storage.from('A47').upload(path, fallback.composite, {
+      const { error: uploadError } = await uploadWithRetry(params.serviceClient, 'A47', path, fallback.composite, {
         contentType: 'image/png',
         upsert: true,
       })
@@ -1804,7 +1805,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       // The clean background beside the composite, so the editable export prefers it over the
       // flattened composite (which carries baked text).
       const bgPath = `CarouselVariants/${params.runId}/${variant.id}/${fileStem}-bg.png`
-      const { error: bgError } = await params.serviceClient.storage.from('A47').upload(bgPath, fallback.background, {
+      const { error: bgError } = await uploadWithRetry(params.serviceClient, 'A47', bgPath, fallback.background, {
         contentType: 'image/png',
         upsert: true,
       })
@@ -1875,6 +1876,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
     let anchorUrl: string | undefined
     /** ENG-1877 — a kept slide with body text, for a repaint whose kept cover has none. */
     let bodyType: { url: string; position: number } | undefined
+    /** ENG-1908 — the slides whose paint was actually sent the BODY TYPE reference (by position). */
+    const bodyTypeSent = new Set<number>()
     /** Which paint of the cover the anchor is; or why the cover is none. */
     let deckAnchorSource: DeckAnchorRecord['source']
     let coverAnchorMiss: string | undefined
@@ -2198,8 +2201,12 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       // ENG-1877 — a slide with body text, painted under a kept cover with none, copies the body face from
       // a kept slide. Only when it is sent: the model gets the first `MAX_REFERENCES` references, and a
       // label for a reference it never sees would be worse than none (review of #2276).
-      const withBodyType = (paint: CarouselReferenceManifest) => (
-        bodyType && slide.body?.trim() ? withBodyTypeReference(paint, bodyType.url, MAX_REFERENCES) : paint)
+      const withBodyType = (paint: CarouselReferenceManifest) => {
+        if (!bodyType || !slide.body?.trim()) return paint
+        const sent = withBodyTypeReference(paint, bodyType.url, MAX_REFERENCES)
+        if (sent.entries.some((entry) => entry.bodyType)) bodyTypeSent.add(slide.position)
+        return sent
+      }
       // ENG-916 — a window slide whose pre-keyed reference could not be prepared is painted in the
       // set's look with its photo spot left plain, and the untouched photo is pasted over the spot
       // (`spotPlan`). ENG-986 — every window photo stays real (`planPhotoSlides`): none is redrawn.
@@ -3423,7 +3430,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           // beside the row as evidence (never as the slide), and the template draws this one —
           // the compositor audits its own placement, so its words cannot leave the safe area.
           const paintedPath = `CarouselVariants/${params.runId}/${variant.id}/${fileStem}-painted.png`
-          const { error: paintedUploadError } = await params.serviceClient.storage.from('A47').upload(paintedPath, normalized.png, {
+          const { error: paintedUploadError } = await uploadWithRetry(params.serviceClient, 'A47', paintedPath, normalized.png, {
             contentType: 'image/png',
             upsert: true,
           })
@@ -3457,7 +3464,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             // for a human (publish-headless). Ship it flagged rather than fail the card.
             const path = `CarouselVariants/${params.runId}/${variant.id}/${fileStem}.png`
             const stampedFlagged = await stampLogo(normalized.png, manifest, normalized.wordBoxes, { cropPx: cropPxFor(result.model), offsetPx: normalized.geometry.crop_offset_px })
-            const { error: uploadError } = await params.serviceClient.storage.from('A47').upload(path, stampedFlagged.png, {
+            const { error: uploadError } = await uploadWithRetry(params.serviceClient, 'A47', path, stampedFlagged.png, {
               contentType: 'image/png',
               upsert: true,
             })
@@ -3501,7 +3508,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           // is dropped too), and the template's own hold keeps it from an unattended publish. The
           // painted slide is kept beside the row as evidence, never as the slide.
           const paintedPath = `CarouselVariants/${params.runId}/${variant.id}/${fileStem}-painted.png`
-          const { error: paintedUploadError } = await params.serviceClient.storage.from('A47').upload(paintedPath, normalized.png, {
+          const { error: paintedUploadError } = await uploadWithRetry(params.serviceClient, 'A47', paintedPath, normalized.png, {
             contentType: 'image/png',
             upsert: true,
           })
@@ -3545,7 +3552,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           // fails its word check is drawn with the template so the piece posts. A story slide keeps its
           // flag (and the routine hold). The painted end card is kept beside the row as evidence.
           const paintedPath = `CarouselVariants/${params.runId}/${variant.id}/${fileStem}-painted.png`
-          const { error: paintedUploadError } = await params.serviceClient.storage.from('A47').upload(paintedPath, normalized.png, {
+          const { error: paintedUploadError } = await uploadWithRetry(params.serviceClient, 'A47', paintedPath, normalized.png, {
             contentType: 'image/png',
             upsert: true,
           })
@@ -3620,7 +3627,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         const path = `CarouselVariants/${params.runId}/${variant.id}/${fileStem}.png`
         const stamped = await stampLogo(slidePng, manifest, normalized.wordBoxes, { cropPx: cropPxFor(result.model), offsetPx: normalized.geometry.crop_offset_px })
         const uploadStartedAt = Date.now()
-        const { error: uploadError } = await params.serviceClient.storage.from('A47').upload(path, stamped.png, {
+        const { error: uploadError } = await uploadWithRetry(params.serviceClient, 'A47', path, stamped.png, {
           contentType: 'image/png',
           upsert: true,
         })
@@ -4086,7 +4093,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
     } else {
       await Promise.all(Array.from({ length: Math.min(CAROUSEL_AI_PAINT_CONCURRENCY, queue.length) }, () => paintWorker()))
       if (keptCoverUrl && anchorUrl) {
-        deckAnchor = { enabled: true, used: anchoredSet.size > 0, anchored_slides: anchoredSet.size, kept_cover: { variant_id: repaintSource!.anchorVariantId! }, ...(bodyType ? { body_type: { position: bodyType.position } } : {}) }
+        deckAnchor = { enabled: true, used: anchoredSet.size > 0, anchored_slides: anchoredSet.size, kept_cover: { variant_id: repaintSource!.anchorVariantId! }, ...(bodyType ? { body_type: { position: bodyType.position, sent_to: [...bodyTypeSent].sort((a, b) => a - b) } } : {}) }
       }
     }
     // A review step never costs the render: a check that breaks leaves the slides as painted, and says so.
