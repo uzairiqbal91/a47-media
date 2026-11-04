@@ -6,6 +6,7 @@
 import sharp from 'sharp'
 
 import { brandLogoOverlay } from '@/lib/content/carousel-satori-compositor'
+import { pictureBlurSigma } from '@/lib/content/carousel-style-reference-clean'
 import { resolveInstagramCarouselSafeZone } from '@/lib/content/carousel-safe-areas'
 import type { CarouselNormalizedBox } from '@/lib/content/carousel-style-profile'
 import { safeLogoPlacement } from '@/lib/brand/logo-placement'
@@ -87,7 +88,7 @@ export async function blankExamplePng(
     const h = Math.min(height - top, Math.ceil(part.box.height * height) + 8)
     if (w < 2 || h < 2) continue
     if (blur) {
-      const blurred = await sharp(bytes).extract({ left, top, width: w, height: h }).blur(Math.max(24, Math.round(Math.min(w, h) / 12))).toBuffer()
+      const blurred = await sharp(bytes).extract({ left, top, width: w, height: h }).blur(pictureBlurSigma(w, h)).toBuffer()
       blurs.push({ input: blurred, left, top })
     } else {
       bars.push({ input: { create: { width: w, height: h, channels: 3, background: bar } }, left, top })

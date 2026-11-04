@@ -102,6 +102,8 @@ export interface GraphicImageResult {
     textMasked?: number
     /** ENG-1822 — the text mask failed; the reference travelled with its words, as before. */
     textMaskFailed?: true
+    /** ENG-1903 — how many pictures and marks of this reference were cleaned before it travelled. */
+    referenceCleaned?: number
     /** The describer was asked and could not answer; the image travelled undescribed, as before. */
     styleDescriptionFailed?: true
     /** A shared (prewarmed) preparation this call joined was dropped; this entry is its own attempt. */
@@ -177,9 +179,15 @@ export interface GenerateGraphicImageOptions {
    */
   maskReferenceText?: {
     indexes: number[]
-    mask: (bytes: Buffer, mimeType: string) => Promise<{ bytes: Buffer; mimeType: string; masked: number }>
+    /** `index` — the reference's position in `referenceImageUrls` (ENG-1903: one hook, several cleanings). */
+    mask: (bytes: Buffer, mimeType: string, index: number) => Promise<{ bytes: Buffer; mimeType: string; masked: number; cleaned?: number }>
     /** Said last in the prompt, and only when some reference really had words blurred. */
     note?: string
+    /**
+     * ENG-1903 — said after the STYLE descriptions and BEFORE the closing note (the slide's own last
+     * word), and only when some reference really was cleaned (`cleaned` > 0).
+     */
+    cleanedNote?: string
   }
   /**
    * ENG-808 — the render's references, already being prepared (`createReferencePrewarm`). A
@@ -585,9 +593,9 @@ async function inlineReferences(
     ? await Promise.all(prepared.map(async (reference, index) => {
       if (!reference.image || !maskText.indexes.includes(index)) return reference
       try {
-        const out = await maskText.mask(Buffer.from(reference.image.base64, 'base64'), reference.image.mimeType)
+        const out = await maskText.mask(Buffer.from(reference.image.base64, 'base64'), reference.image.mimeType, index)
         const capped = await capReferenceBytes(Buffer.from(out.bytes), out.mimeType)
-        return { ...reference, image: { base64: capped.buf.toString('base64'), mimeType: capped.mimeType }, trace: { ...reference.trace, textMasked: out.masked } }
+        return { ...reference, image: { base64: capped.buf.toString('base64'), mimeType: capped.mimeType }, trace: { ...reference.trace, textMasked: out.masked, ...(out.cleaned ? { referenceCleaned: out.cleaned } : {}) } }
       } catch {
         return { ...reference, trace: { ...reference.trace, textMaskFailed: true as const } }
       }
@@ -747,8 +755,10 @@ export async function generateGraphicImage(
     const described = styleDescriptions.length
       ? `${base}\n\n${styleDescriptions.join('\n\n')}`
       : base
+    const cleanedNote = opts.maskReferenceText?.cleanedNote?.trim()
+    const told = cleanedNote && referenceTrace.some((entry) => (entry.referenceCleaned ?? 0) > 0) ? `${described}\n\n${cleanedNote}` : described
     const closing = opts.closingNote?.trim()
-    const closed = closing ? `${described}\n\n${closing}` : described
+    const closed = closing ? `${told}\n\n${closing}` : told
     // ENG-1822 — the blurred-words note only when words were blurred (OCR may find none to blur).
     const maskNote = opts.maskReferenceText?.note?.trim()
     return maskNote && referenceTrace.some((entry) => (entry.textMasked ?? 0) > 0) ? `${closed}\n\n${maskNote}` : closed

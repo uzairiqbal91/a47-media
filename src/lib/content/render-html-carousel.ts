@@ -43,6 +43,7 @@ import {
   DEFAULT_CAROUSEL_STYLE_PROFILE,
   referenceLedStyleProfile,
 } from '@/lib/content/carousel-style-profile'
+import { paintedSampleAssetIds } from '@/lib/content/carousel-style-reference-clean'
 import { sanitizeAdHocReferencePaths } from '@/lib/workspace/workspace-references'
 import { loadWorkspaceFont, type WorkspaceResolvedFont } from '@/lib/brand/workspace-font'
 import { onContentEdited } from '@/lib/compliance/gate'
@@ -4143,6 +4144,8 @@ async function renderHtmlCarouselForRunInScope(
       let pending = referenceTreatmentByAssetId.get(assetId)
       if (!pending) {
         pending = (async () => {
+          // ENG-1904 — a saved set's painted sample: its photo's cast is the brand colour we painted, not a treatment.
+          if ((await paintedSampleAssetIds(serviceClient, [assetId])).has(assetId)) return null
           const [url] = await loadSelectedStyleReferenceUrls([assetId], serviceClient)
           if (!url) return null
           const downloaded = await downloadImageAsBase64(url).catch(() => null)

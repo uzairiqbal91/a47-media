@@ -206,6 +206,7 @@ import {
   planPhotoSlides,
   planStructuredPhotoSlides,
   preparePhotoWindow,
+  PREKEYED_WINDOW_URL_PREFIX,
   readPhotoText,
   type DescribedStyleReference,
   type PhotoSlidePlan,
@@ -215,6 +216,7 @@ import {
   type PhotoWindowShortPaint,
   type PreparedPhotoWindow,
 } from '@/lib/content/carousel-photo-window-render'
+import { cleanStyleReferencePng, paintedSampleAssetIds, STYLE_REFERENCE_CLEANED_CLOSING_NOTE, styleReferenceCleaning, type StyleReferenceCleaning } from '@/lib/content/carousel-style-reference-clean'
 import {
   DEFAULT_CAROUSEL_TYPOGRAPHY_MODE,
   type CarouselTypographyMode,
@@ -1450,6 +1452,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
   // `copy_fit_fallback_used` / `operator_words_kept_over_box`, as it does for the html loop's slides.
   const fallbackLayoutMetrics: Array<{ position: number; backgroundUrl: string } & Pick<HtmlFallbackSlideResult, 'copyFitFallback' | 'copyShortening'>> = [...keptLayoutMetrics]
   let manifests: CarouselReferenceManifest[] = []
+  /** ENG-1904 — STYLE URLs of a saved set's painted samples: their photo colour is ours, not a treatment. */
+  let paintedSampleStyleUrls = new Set<string>()
   const requestedModel = params.imageModel ?? (
     referenceMode === 'raw'
       ? DEFAULT_RAW_CAROUSEL_AI_IMAGE_MODEL
@@ -1550,6 +1554,10 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       client: params.serviceClient,
     })
     setupStage = 'build_reference_manifests'
+    // ENG-1904 — read beside the manifests, in raw mode (where a photo window can take a treatment).
+    const sampleAssetIdsPending = referenceMode === 'raw'
+      ? paintedSampleAssetIds(params.serviceClient, context.styleReferenceAssetIds).catch(() => new Set<string>())
+      : Promise.resolve(new Set<string>())
     manifests = await buildCarouselReferenceManifests({
       client: params.serviceClient,
       input: context.input,
@@ -1560,6 +1568,10 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       contentReferenceUrls,
       mode: referenceMode,
     })
+    const sampleAssetIds = await sampleAssetIdsPending
+    paintedSampleStyleUrls = new Set(manifests.flatMap((manifest) => manifest.entries
+      .filter((entry) => entry.role === 'style' && entry.sourceAssetId && sampleAssetIds.has(entry.sourceAssetId))
+      .map((entry) => entry.url)))
     // Staging, 29 Sep — the painted logo follows each slide's own STYLE reference: where it shows a
     // publisher's mark, at about that size; on no slide whose reference shows none; a small corner
     // mark when the set shows none at all. A stamped logo (the brand's own placement) is untouched.
@@ -2327,6 +2339,38 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         const textMaskIndexes = options.maskStyleText && !window
           ? paintManifest.entries.flatMap((entry, position) => (entry.role === 'layout' || (entry.role === 'style' && !isDeckReference(entry)) ? [position] : []))
           : []
+        // ENG-1903 / ENG-1904 — the slide's own STYLE references go to a raw painter with their pictures
+        // blurred and their publisher's mark filled (a pre-keyed window: the mark only). Done in the
+        // same hook as the words, after the reference is described and measured as it is.
+        const cleanings = new Map<number, StyleReferenceCleaning>()
+        if (referenceMode === 'raw') {
+          paintManifest.entries.forEach((entry, position) => {
+            if (entry.role !== 'style' || isDeckReference(entry) || entry.position === undefined) return
+            const layout = context.input.styleProfile?.referenceSequence.find((reference) => reference.position === entry.position)?.layout
+            const cleaning = styleReferenceCleaning(layout, { window: entry.url.startsWith(PREKEYED_WINDOW_URL_PREFIX) })
+            if (cleaning) cleanings.set(position, cleaning)
+          })
+        }
+        const maskIndexes = Array.from(new Set([...textMaskIndexes, ...cleanings.keys()]))
+        const maskReference = async (bytes: Buffer, mimeType: string, index: number) => {
+          const cleaning = cleanings.get(index)
+          // A cleaning that fails leaves the reference as it was, and the words blur still runs.
+          const cleaned = cleaning ? await cleanStyleReferencePng(bytes, cleaning).catch((error: unknown) => {
+            console.warn('[ai-reference-carousel] style reference not cleaned', { runId: params.runId, error: error instanceof Error ? error.message : String(error) })
+            return null
+          }) : null
+          const shown = cleaned && cleaned.cleaned > 0 ? { bytes: cleaned.bytes, mimeType: cleaned.mimeType } : { bytes, mimeType }
+          const count = cleaned?.cleaned ?? 0
+          if (!textMaskIndexes.includes(index)) return { ...shown, masked: 0, cleaned: count }
+          if (!count) return referenceTextMask(shown.bytes, shown.mimeType)
+          // A words blur that fails keeps the cleaning: the painter never gets the raw example back.
+          return referenceTextMask(shown.bytes, shown.mimeType)
+            .then((out) => ({ ...out, cleaned: count }))
+            .catch((error: unknown) => {
+              console.warn('[ai-reference-carousel] words blur failed; the cleaned reference goes', { runId: params.runId, error: error instanceof Error ? error.message : String(error) })
+              return { ...shown, masked: 0, cleaned: count }
+            })
+        }
         // ENG-891 — this paint's picture rules, on the model's own canvas: the PHOTO WINDOW block, the
         // photo spot's, or the slide's own (artwork). One source for the prompt AND for the closing
         // note said after the STYLE descriptions, so a rule that must not look photographic always has
@@ -2408,7 +2452,17 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         seedreamSize: CAROUSEL_SEEDREAM_SIZE,
         referenceImageUrls: paintManifest.entries.map((entry) => entry.url),
         referenceLabels: paintManifest.entries.map((entry) => entry.role),
-        ...(textMaskIndexes.length > 0 ? { maskReferenceText: { indexes: textMaskIndexes, mask: referenceTextMask, note: STYLE_TEXT_BLURRED_CLOSING_NOTE } } : {}),
+        // ENG-1903 — the cleaned note only when a reference really was cleaned, and before the slide's
+        // own last word. A pre-keyed window is told nothing more (its PHOTO WINDOW block says what the
+        // keyed area is).
+        ...(maskIndexes.length > 0 ? {
+          maskReferenceText: {
+            indexes: maskIndexes,
+            mask: maskReference,
+            note: STYLE_TEXT_BLURRED_CLOSING_NOTE,
+            ...(Array.from(cleanings.values()).some((cleaning) => !cleaning.window) ? { cleanedNote: STYLE_REFERENCE_CLEANED_CLOSING_NOTE } : {}),
+          },
+        } : {}),
         // Staging, 29 Sep — an artwork slide's rule, said again after the STYLE descriptions.
         ...(closingNote ? { closingNote } : {}),
         // ENG-527 — raw mode follows the reference faithfully, which is the point and also
@@ -2528,7 +2582,11 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       /** ENG-891 — the set's photo treatment for this window, worked out once for the slide. */
       let windowTreatment: ReturnType<typeof photoWindowTreatment> | null = null
       const windowTreatmentOf = (spot: CarouselPhotoSpot) => {
-        windowTreatment ??= photoWindowTreatment(photoPlan?.styleUrl ? photoReferences.get(photoPlan.styleUrl) : undefined, spot)
+        // ENG-1904 — a saved set's painted sample was painted in the brand's colours: its tint is not
+        // the example's treatment, so the story's own photo keeps its colours.
+        windowTreatment ??= photoPlan?.styleUrl && paintedSampleStyleUrls.has(photoPlan.styleUrl)
+          ? Promise.resolve({ treatment: null, applied: false, reason: 'painted_sample_not_a_treatment' })
+          : photoWindowTreatment(photoPlan?.styleUrl ? photoReferences.get(photoPlan.styleUrl) : undefined, spot)
         return windowTreatment
       }
       /**

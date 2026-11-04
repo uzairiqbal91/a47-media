@@ -155,6 +155,9 @@ const CUTOUT_TREATMENT = /\bcut[\s-]?outs?\b|\bcollage\b/i
 /** A word that negates the rest of its clause: "no cut-outs or collage", "not a collage", "without cutouts". */
 const NEGATION = /\b(?:no|not|non|never|without|nor|avoid(?:s|ing)?|free of|rather than|instead of)\b/i
 
+/** ENG-891 — where a pre-keyed window's STYLE reference is said to come from (never fetched). */
+export const PREKEYED_WINDOW_URL_PREFIX = 'https://photo-window.invalid/'
+
 /**
  * Is STYLE's picture treatment built from cut-outs (Aurum)? Read clause by clause (split on , ; . and
  * "but"), and a clause that negates before it names cut-outs or collage does not count: "photographic,
@@ -664,7 +667,7 @@ export async function preparePhotoWindow(params: {
   const keySource = params.first?.keySource ?? (byDescription ? 'style_description' as const : 'reference_pixels' as const)
   const key = params.key ?? choice.key
   const keyed = await prekeyReference(referenceBytes, plan.spots.map((spot) => ({ ...spot.box, ...(spot.shape ? { shape: spot.shape } : {}) })), key)
-  const prekeyedUrl = `https://photo-window.invalid/slide-${params.slidePosition}-${key}.png`
+  const prekeyedUrl = `${PREKEYED_WINDOW_URL_PREFIX}slide-${params.slidePosition}-${key}.png`
   const style = styleEntry(params.manifest)
   const prepared: PreparedReference = {
     image: { base64: keyed.toString('base64'), mimeType: 'image/png' },

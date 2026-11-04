@@ -12,6 +12,7 @@
  *    or one we generated), `painted_person_without_source`.
  */
 import sharp from 'sharp'
+import { STYLE_REFERENCE_CLEANED_CLOSING_NOTE } from '@/lib/content/carousel-style-reference-clean'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { CarouselRenderInput, CarouselRenderSlide } from '@/lib/content/carousel-render-contract'
@@ -165,6 +166,8 @@ function deck(slideCount: number, options: {
   overrides?: Record<number, Partial<CarouselRenderSlide>>
   /** ENG-1358 — the loader's photo policy (absent: `deckPhotoPolicy`). */
   photoPolicy?: string
+  /** ENG-1903 — the set's measured profile (absent: the default, which measured no layouts). */
+  styleProfile?: CarouselRenderInput['styleProfile']
 } = {}) {
   const photoPolicy = options.photoPolicy ?? deckPhotoPolicy
   const slides = Array.from({ length: slideCount }, (_, index) => ({
@@ -189,7 +192,7 @@ function deck(slideCount: number, options: {
         headingFont: 'Fraunces', bodyFont: 'Inter', brandName: options.brandName ?? 'A47',
         ...(options.brandMarkUrl ? { brandMarkUrl: options.brandMarkUrl } : {}),
       },
-      styleProfile: DEFAULT_CAROUSEL_STYLE_PROFILE,
+      styleProfile: options.styleProfile ?? DEFAULT_CAROUSEL_STYLE_PROFILE,
       slides,
     } as unknown as CarouselRenderInput,
     styleReferenceAssetIds: [],
@@ -589,6 +592,45 @@ describe('ENG-889 — the vision judge reads the painted words; a mismatch buys 
     expect(optionsOf(mocks.generate.mock.calls[0]).model).toBe('auto')
     // No ladder for the repaint: the rung that painted, alone.
     expect(optionsOf(mocks.generate.mock.calls[1])).toMatchObject({ model: 'seedream', fallbackModels: [] })
+  })
+
+  describe('ENG-1903 — the painter is shown its STYLE reference cleaned', () => {
+    type Hooked = PaintOptions & { maskReferenceText?: { indexes: number[]; note?: string; mask: (bytes: Buffer, mimeType: string, index: number) => Promise<{ bytes: Buffer; mimeType: string; masked: number }> } }
+    const measured = {
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+      referenceSequence: [{
+        ...(DEFAULT_CAROUSEL_STYLE_PROFILE.referenceSequence[0] ?? {}),
+        position: 1,
+        layout: { logoSlot: { box: { x: 0.05, y: 0.05, width: 0.2, height: 0.1 }, confidence: 0.9 } },
+      }],
+    } as unknown as CarouselRenderInput['styleProfile']
+
+    it("a reference that shows a publisher's mark goes to the first paint with the mark filled, and no words note", async () => {
+      deck(1, { styleProfile: measured })
+      await render()
+      const first = optionsOf(mocks.generate.mock.calls[0]) as Hooked
+      const styleAt = first.referenceImageUrls.indexOf(STYLE_URL)
+      expect(first.maskReferenceText?.indexes).toEqual([styleAt])
+      const page = await sharp({ create: { width: 100, height: 100, channels: 3, background: '#ffffff' } })
+        .composite([{ input: { create: { width: 10, height: 10, channels: 3, background: '#000000' } }, left: 10, top: 8 }])
+        .png().toBuffer()
+      // Told (once a reference really is cleaned, before the slide's own last word) that the blur and
+      // the filled mark are not a look to copy.
+      expect((first.maskReferenceText as { cleanedNote?: string } | undefined)?.cleanedNote).toBe(STYLE_REFERENCE_CLEANED_CLOSING_NOTE)
+      const shown = await first.maskReferenceText!.mask(page, 'image/png', styleAt)
+      expect(shown.masked).toBe(0)
+      expect((shown as { cleaned?: number }).cleaned).toBe(1)
+      const { data } = await sharp(shown.bytes).removeAlpha().raw().toBuffer({ resolveWithObject: true })
+      expect([data[(12 * 100 + 14) * 3], data[(12 * 100 + 14) * 3 + 1], data[(12 * 100 + 14) * 3 + 2]]).toEqual([255, 255, 255])
+    })
+
+    it('a set whose profile measured no layouts is painted exactly as before', async () => {
+      deck(1)
+      await render()
+      const first = optionsOf(mocks.generate.mock.calls[0]) as Hooked & { closingNote?: string }
+      expect(first.maskReferenceText).toBeUndefined()
+      expect(first.closingNote ?? '').not.toContain('covered on purpose')
+    })
   })
 
   describe('ENG-1822 — stray words and words outside their panel', () => {
