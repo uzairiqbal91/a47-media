@@ -1,0 +1,260 @@
+'use client'
+
+/**
+ * ENG-1849 — "Fix slides" on a painted carousel (Andre, 3 Nov). Before this, a reviewer fixed slides by
+ * asking in chat, one change at a time; the old per-slide "Regenerate" box (layered decks only) took a
+ * note and threw it away.
+ *
+ * Every slide's words start filled in. The reviewer changes the words of the slides they want, and/or
+ * ticks "Paint a new picture", sees "2 slides to fix: slides 2 and 3", and presses ONE button: at most
+ * three slides are painted again together, in the deck's own style, and every other slide stays exactly
+ * as it was (the same engine as chat's `change_carousel_slides`). While a round is painted the next
+ * fixes can be written; they are sent once it is done. What was sent clears when it is made; what the
+ * paint refused comes back, with the reason, to fix and send again. As ENG-1846 does for the video card.
+ */
+import { useEffect, useRef, useState } from 'react'
+import { Loader2 } from 'lucide-react'
+
+import { readSlideFixState, slideNumbers } from '@/lib/content/slide-fix-state'
+
+export const MAX_SLIDES_PER_ROUND = 3
+/**
+ * The paint has five minutes. Past eight with no answer and no hold on the render (a hold that was never
+ * let go lapses after twelve), the round is over.
+ */
+const ROUND_LOST_AFTER_MS = 8 * 60_000
+
+export type FixableSlide = { position: number; headline: string; body: string; image: string | null }
+
+type Draft = { headline?: string; body?: string; newPicture?: boolean }
+type Drafts = Record<number, Draft>
+type Fix = { slide: number; headline?: string; body?: string; newPicture?: boolean }
+
+/** The fixes the drafts ask for: only what differs from the slide as it is. PURE. */
+export function slideFixes(slides: readonly FixableSlide[], drafts: Drafts): Fix[] {
+  return slides.flatMap((slide) => {
+    const draft = drafts[slide.position]
+    if (!draft) return []
+    const headline = draft.headline !== undefined && draft.headline.trim() !== slide.headline.trim() ? draft.headline : undefined
+    const body = draft.body !== undefined && draft.body.trim() !== slide.body.trim() ? draft.body : undefined
+    if (headline === undefined && body === undefined && !draft.newPicture) return []
+    return [{ slide: slide.position, ...(headline !== undefined ? { headline } : {}), ...(body !== undefined ? { body } : {}), ...(draft.newPicture ? { newPicture: true } : {}) }]
+  })
+}
+
+export function CarouselFixSlides({
+  contentId,
+  slides,
+  selectedRenderMetadata,
+  selectedVariantId,
+  onRefresh,
+  defaultOpen = false,
+}: {
+  contentId: string
+  /** The selected render's slides: its words and image, in order. */
+  slides: FixableSlide[]
+  /** The selected render's metadata: its hold ("painting") and the last round's result. */
+  selectedRenderMetadata: unknown
+  selectedVariantId: string | null
+  /** Reads the piece again (its words and renders); the panel calls it while a round is painted. */
+  onRefresh: () => Promise<void>
+  /** Opened from the Today card's "Fix slides" link. */
+  defaultOpen?: boolean
+}) {
+  const [open, setOpen] = useState(defaultOpen)
+  const [drafts, setDrafts] = useState<Drafts>({})
+  const [sent, setSent] = useState<{ round: string; variantId: string | null; drafts: Drafts; at: number } | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (defaultOpen) panelRef.current?.scrollIntoView?.({ block: 'start' })
+  }, [defaultOpen])
+
+  const state = readSlideFixState(selectedRenderMetadata, Date.now())
+  // A round sent from here and not yet made: the render is held, or the hold has not shown yet.
+  const refused = sent && state.lastResult?.status === 'failed' && state.lastResult.round === sent.round ? state.lastResult : null
+  // Made: the selected render is the repaint of the one this round started from (another render
+  // selected meanwhile is not this round's).
+  const made = sent !== null && selectedVariantId !== sent.variantId && state.repaintOf?.variantId === sent.variantId
+  // No answer long after the paint's limit: the round is over, whatever happened to it.
+  const lost = sent !== null && !made && !refused && !state.painting && Date.now() - sent.at > ROUND_LOST_AFTER_MS
+  const painting = state.painting || (sent !== null && !made && !refused && !lost)
+
+  // Made: what was sent is done; anything written since stays.
+  if (sent && made) {
+    setSent(null)
+    setDrafts((now) => Object.fromEntries(Object.entries(now).filter(([position, draft]) => draft !== sent.drafts[Number(position)])))
+  }
+  // Refused: the edits come back to fix (the sent round is over).
+  if (sent && refused) {
+    setSent(null)
+    setError(refused.message)
+  }
+  if (sent && lost) {
+    setSent(null)
+    setError('The fixed slides have not come back. Look at the slides above; if they are unchanged, send the fixes again.')
+  }
+
+  // While a round is painted, read the piece again every 10 s.
+  useEffect(() => {
+    if (!painting) return
+    const timer = setInterval(() => { void onRefresh().catch(() => undefined) }, 10_000)
+    return () => clearInterval(timer)
+  }, [painting, onRefresh])
+
+  const inFlight = (position: number) => painting && sent !== null && drafts[position] !== undefined && drafts[position] === sent.drafts[position]
+  const fixes = slideFixes(slides, drafts).filter((fix) => !inFlight(fix.slide))
+  const tooMany = fixes.length > MAX_SLIDES_PER_ROUND
+  // A slide's words can be changed, not removed: an emptied field is not sent.
+  const emptied = fixes.filter((fix) => (fix.headline !== undefined && !fix.headline.trim()) || (fix.body !== undefined && !fix.body.trim())).map((fix) => fix.slide)
+
+  const setDraft = (position: number, patch: Draft) => setDrafts((now) => ({ ...now, [position]: { ...now[position], ...patch } }))
+
+  const send = async () => {
+    setBusy(true)
+    setError(null)
+    try {
+      const res = await fetch(`/api/content-feed/${contentId}/fix-slides`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fixes }),
+      })
+      const data = (await res.json().catch(() => ({}))) as { error?: string; round?: string }
+      if (!res.ok) {
+        setError(data.error || 'Those slides could not be fixed. Nothing was changed.')
+        return
+      }
+      setSent({ round: data.round ?? '', variantId: selectedVariantId, drafts, at: Date.now() })
+      void onRefresh().catch(() => undefined)
+    } catch {
+      setError('That did not go through. Check your connection and try again.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const waiting = slideFixes(slides, drafts).filter((fix) => !inFlight(fix.slide)).length
+
+  return (
+    <div ref={panelRef} id="fix-slides" className="scroll-mt-4 rounded-xl border border-border bg-background" data-testid="fix-slides">
+      <button
+        type="button"
+        onClick={() => setOpen((now) => !now)}
+        aria-expanded={open}
+        className="flex min-h-[44px] w-full items-center justify-between gap-2 px-4 py-3 text-left text-sm font-semibold text-foreground"
+      >
+        <span>Fix slides{waiting > 0 ? ` (${waiting} waiting)` : ''}</span>
+        <span className="type-micro font-normal text-muted-foreground">{open ? 'Close' : 'Change words or pictures'}</span>
+      </button>
+      {painting && (
+        <p className="flex items-center gap-2 border-t border-border/60 px-4 py-2 type-micro text-muted-foreground" data-testid="fix-slides-painting">
+          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          Painting your fixed slides. It takes a few minutes; the slides shown are the earlier ones until it is done.
+        </p>
+      )}
+      {error && !open && (
+        <p role="alert" className="border-t border-border/60 px-4 py-2 type-micro text-destructive">{error}</p>
+      )}
+      {open && (
+        <div className="space-y-4 border-t border-border/60 p-4">
+          <p className="type-micro text-muted-foreground">
+            Change the words on any slide, or ask for a new picture. Up to {MAX_SLIDES_PER_ROUND} slides are painted again at once; every other slide stays exactly as it is.
+          </p>
+          {slides.map((slide) => {
+            const draft = drafts[slide.position] ?? {}
+            const headline = draft.headline ?? slide.headline
+            const body = draft.body ?? slide.body
+            return (
+              <fieldset key={slide.position} className="space-y-1.5 rounded-lg border border-border p-3" data-testid={`fix-slide-${slide.position}`}>
+                <legend className="px-1 type-micro font-semibold text-foreground">Slide {slide.position}{inFlight(slide.position) ? ' · being painted' : ''}</legend>
+                <div className="flex gap-3">
+                  {slide.image && (
+                    // A signed storage link that expires within the hour: not for the image optimiser.
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={slide.image} alt="" className="h-24 w-[72px] flex-shrink-0 rounded-md border border-border object-cover" />
+                  )}
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <label className="block type-micro text-foreground" htmlFor={`fix-${contentId}-${slide.position}-headline`}>Headline</label>
+                    <textarea
+                      id={`fix-${contentId}-${slide.position}-headline`}
+                      value={headline}
+                      rows={2}
+                      maxLength={400}
+                      onChange={(event) => setDraft(slide.position, { headline: event.target.value })}
+                      className="w-full rounded-md border border-border bg-card p-2 type-label-sm"
+                    />
+                    {(slide.body || draft.body !== undefined) && (
+                      <>
+                        <label className="block type-micro text-foreground" htmlFor={`fix-${contentId}-${slide.position}-body`}>Words under it</label>
+                        <textarea
+                          id={`fix-${contentId}-${slide.position}-body`}
+                          value={body}
+                          rows={3}
+                          maxLength={1200}
+                          onChange={(event) => setDraft(slide.position, { body: event.target.value })}
+                          className="w-full rounded-md border border-border bg-card p-2 type-label-sm"
+                        />
+                      </>
+                    )}
+                    <label className="flex min-h-[44px] items-center gap-2 type-micro text-foreground">
+                      <input
+                        type="checkbox"
+                        checked={draft.newPicture === true}
+                        onChange={(event) => setDraft(slide.position, { newPicture: event.target.checked })}
+                        className="h-4 w-4"
+                      />
+                      Paint a new picture for this slide
+                    </label>
+                  </div>
+                </div>
+              </fieldset>
+            )
+          })}
+
+          <div className="space-y-1.5" aria-live="polite">
+            <p className="type-micro text-foreground" data-testid="fix-slides-summary">
+              {fixes.length === 0
+                ? 'Nothing changed yet.'
+                : `${fixes.length} ${fixes.length === 1 ? 'slide' : 'slides'} to fix: ${slideNumbers(fixes.map((fix) => fix.slide))}.`}
+            </p>
+            {tooMany && (
+              <p className="type-micro text-destructive">Up to {MAX_SLIDES_PER_ROUND} slides at a time. Undo the changes on {fixes.length - MAX_SLIDES_PER_ROUND} of them, fix these first, then the rest.</p>
+            )}
+            {emptied.length > 0 && (
+              <p className="type-micro text-destructive">Write the words on {slideNumbers(emptied)}: they can be changed, not left empty.</p>
+            )}
+            {painting && fixes.length > 0 && (
+              <p className="type-micro text-muted-foreground" data-testid="fix-slides-wait">The earlier fixes are still being painted. You can write more now and send them once it is done.</p>
+            )}
+            {error && <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/5 p-2 type-micro text-destructive">{error}</p>}
+          </div>
+          <div className="flex gap-1.5">
+            <button
+              type="button"
+              disabled={busy || painting || fixes.length === 0 || tooMany || emptied.length > 0}
+              onClick={() => void send()}
+              className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-md bg-foreground type-label-sm text-background disabled:opacity-50"
+            >
+              {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+              Paint these slides again
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setDrafts(sent ? Object.fromEntries(Object.entries(drafts).filter(([position]) => inFlight(Number(position)))) : {})
+                setError(null)
+                setOpen(false)
+              }}
+              className="min-h-[44px] rounded-md border border-border bg-card px-3 type-label-sm text-muted-foreground"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}

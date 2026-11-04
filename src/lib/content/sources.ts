@@ -13,6 +13,7 @@
  */
 
 import { MAX_CITED_SET_SIZE } from '@/lib/content/source-budget'
+import { VERBATIM_QUOTES_LABEL, VIDEO_SUMMARY_LABEL } from '@/lib/ingest/youtube-quote-bank-format'
 
 /**
  * ENG-276 R7/KTD7 — the structured source label that travels with a source row.
@@ -64,6 +65,7 @@ export function isVideoSourceClass(value: unknown): boolean {
  */
 export const VIDEO_CAPTION_LABEL = '[Caption, written by the poster]'
 export const VIDEO_SPOKEN_LABEL = '[Spoken on camera]'
+export { VERBATIM_QUOTES_LABEL, VIDEO_SUMMARY_LABEL } from '@/lib/ingest/youtube-quote-bank-format'
 
 /** Narrow an untrusted jsonb value to the closed enum. Anything else is treated as unlabelled. */
 export function isSourceClass(value: unknown): value is SourceClass {
@@ -92,7 +94,13 @@ export function sourceClassNote(sourceClass: SourceClass): string {
         + 'was said on camera — attribute it as what the speaker said, and quote only words the '
         + `transcript actually contains. Text after ${VIDEO_CAPTION_LABEL} is the poster's typed `
         + 'caption — attribute it as what the post says in writing, never as anything a speaker said '
-        + 'on camera. Never describe either as a published report'
+        + 'on camera. Never describe either as a published report. '
+        // ENG-1820 — a long YouTube video carries two kinds of spoken text: exact caption quotes and
+        // the video model's summary. Only the first may ever sit inside quotation marks.
+        + `When the spoken text has ${VERBATIM_QUOTES_LABEL}, ONLY the words inside that section are `
+        + 'verbatim: a direct quote must copy one of them exactly, in quotation marks, with the speaker '
+        + `it names. Text after ${VIDEO_SUMMARY_LABEL} is a paraphrase of the whole video — use it for `
+        + 'what was discussed, never put it in quotation marks, and never present it as anyone\'s exact words'
     // ENG-577 — the SILENT twin, and the distinction is the entire reason it is a separate class.
     // Handed the `video` note, a writer working from a caption would attribute the poster's typed
     // words to a speaker, and the claim judge would enforce that same wrong rule: both would agree,

@@ -6,43 +6,70 @@ import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
 import type { ReelLookView, ReelRoundView } from '@/lib/brand/reel-style-round-contract'
-import { REEL_SAMPLE_SECONDS } from '@/lib/brand/reel-style-round-contract'
+import { REEL_LOOK_LETTERS, REEL_LOOK_MAX_VERSION, REEL_SAMPLE_SECONDS } from '@/lib/brand/reel-style-round-contract'
+
+const clock = (s: number) => `0:${String(s).padStart(2, '0')}`
 import { readyLooks } from '@/lib/brand/reel-round-client'
 import { REEL_FRAME, REEL_SAFE_RECT } from '@/lib/clip-reel/reel-safe-zone'
 import { styleRoundEtaLabel } from '@/lib/brand/style-set-generator'
 
 /**
- * ENG-1563 — a reel round after Start (Fish's ENG-1557 design, pick A, 28 Oct). While the round
- * reads, plans and renders: the three steps, the examples (a skipped one says why) and the five
- * looks filling in. Once done: the five looks in a row (each shows its middle still, the openings
- * look alike), the open look below with its sample player, its three stills, Instagram's safe
- * zone on a switch, any after-render warning, and "Select Style".
+ * ENG-1563 / ENG-1855 — a reel round after Start (Fish's ENG-1557 design, pick A, 28 Oct). While the
+ * round reads and renders: the steps, the example and the three looks filling in. Once done: the
+ * three looks in a row, "What we learned" from the example (and what was left out on purpose), the
+ * open look with its sample player, its stills, Instagram's safe zone on a switch, any after-render
+ * warning, "Fix with a note" (up to version 3), and "Select Style".
  */
-export function ReelRound({ round, onSelect }: { round: ReelRoundView; onSelect: (look: ReelLookView) => void }) {
+export function ReelRound({ round, onSelect, onRevise }: {
+  round: ReelRoundView
+  onSelect: (look: ReelLookView) => void
+  /** ENG-1855 — fix a finished look with a typed note. Resolves once the new version is queued. */
+  onRevise?: (look: ReelLookView, note: string) => Promise<void>
+}) {
   return round.stage === 'done' || round.status !== 'running'
-    ? <ReelCompare round={round} onSelect={onSelect} />
+    ? <ReelCompare round={round} onSelect={onSelect} onRevise={onRevise} />
     : <ReelMaking round={round} />
+}
+
+const SCREEN_NAMES: Record<string, string> = { reel_title: 'title', reel_name_card: 'name card', reel_photo: 'photo page', reel_two_up: 'two-up page', reel_end: 'end card' }
+
+/** ENG-1855 — what the reader learned from the example, in plain words, and what it left out. */
+function Learned({ round }: { round: ReelRoundView }) {
+  if (!round.learned?.length && !round.leftOut?.length) return null
+  return (
+    <section className="flex flex-col gap-2 rounded-lg border border-border bg-card p-5" data-testid="reel-learned">
+      <h3 className="type-label-md m-0 font-semibold text-foreground">What we learned from the example</h3>
+      <ul className="m-0 flex list-disc flex-col gap-1 pl-5">
+        {round.learned.map((line) => <li key={line} className="type-body-sm text-foreground">{line}</li>)}
+      </ul>
+      {round.leftOut.length > 0 && <p className="type-body-sm m-0 text-muted-foreground">Left out on purpose: {round.leftOut.join('; ')}.</p>}
+      {round.madeByUs.length > 0 && <p className="type-body-sm m-0 text-muted-foreground">Made by us, because the example has none: {round.madeByUs.map((p) => SCREEN_NAMES[p] ?? p).join(', ')}. Check them in the samples.</p>}
+      {round.onStock && <p className="type-body-sm m-0 text-muted-foreground">The samples play on stock footage: this brand has no kept clip yet.</p>}
+    </section>
+  )
 }
 
 const still = (look: ReelLookView, role: 'opening' | 'middle' | 'end') => look.sample.stills.find((item) => item.role === role)?.url ?? null
 
 function ReelMaking({ round }: { round: ReelRoundView }) {
   const ready = readyLooks(round)
+  // Before the looks exist (still watching the example) the round will make all three (review: it said 1).
+  const total = Math.max(REEL_LOOK_LETTERS.length, round.looks.length)
   const read = round.examples.filter((example) => !example.error).length
   const steps: Array<{ label: string; state: 'done' | 'now' | 'next' }> = [
-    { label: round.stage === 'reading' ? `Reading your ${round.examples.length} reels` : `Read your ${read} reels`, state: round.stage === 'reading' ? 'now' : 'done' },
-    { label: round.stage === 'reading' || round.stage === 'planning' ? 'Planning five looks' : 'Planned five looks', state: round.stage === 'planning' ? 'now' : round.stage === 'reading' ? 'next' : 'done' },
-    { label: `Rendering on your clip: ${ready} of 5`, state: round.stage === 'rendering' ? 'now' : 'next' },
+    { label: round.stage === 'reading' ? 'Watching your example reel' : read ? 'Watched your example reel' : 'Could not read the example', state: round.stage === 'reading' ? 'now' : 'done' },
+    { label: round.stage === 'reading' || round.stage === 'planning' ? `Making ${total} looks` : `Made ${total} looks`, state: round.stage === 'planning' ? 'now' : round.stage === 'reading' ? 'next' : 'done' },
+    { label: `Rendering on ${round.onStock ? 'stock footage' : 'your clip'}: ${ready} of ${total}`, state: round.stage === 'rendering' ? 'now' : 'next' },
   ]
   return (
     <div className="mx-auto flex w-full max-w-[1060px] flex-col gap-5" data-testid="reel-making">
       <div role="status" className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <h2 className="type-title-md m-0 text-foreground">Making five reel looks</h2>
+        <h2 className="type-title-md m-0 text-foreground">Making {total} reel looks</h2>
         <span className="flex-1" />
         <span className="block h-1.5 w-[120px] overflow-hidden rounded-pill bg-border" aria-hidden="true">
-          <span className="block h-full bg-foreground transition-[width]" style={{ width: `${(ready / 5) * 100}%` }} />
+          <span className="block h-full bg-foreground transition-[width]" style={{ width: `${(ready / total) * 100}%` }} />
         </span>
-        <span className="type-label-md text-foreground">{ready} of 5 ready</span>
+        <span className="type-label-md text-foreground">{ready} of {total} ready</span>
         {round.eta && <span className="type-body-sm text-muted-foreground">{styleRoundEtaLabel(round.eta.secondsLeft)} · you can leave this page</span>}
       </div>
       <div className="flex flex-wrap gap-6">
@@ -58,7 +85,7 @@ function ReelMaking({ round }: { round: ReelRoundView }) {
             ))}
           </ul>
           <div className="flex flex-col gap-1.5 border-t border-border pt-3">
-            <span className="type-label-sm font-semibold text-foreground">Your examples</span>
+            <span className="type-label-sm font-semibold text-foreground">Your example</span>
             {round.examples.map((example) => (
               <span key={example.url} className={cn('type-caption break-all', example.error ? 'text-destructive' : 'text-muted-foreground')}>
                 {example.url.replace(/^https?:\/\/(www\.)?/, '')}{example.error ? ` · ${example.error}` : ''}
@@ -66,7 +93,7 @@ function ReelMaking({ round }: { round: ReelRoundView }) {
             ))}
           </div>
         </section>
-        <div className="grid min-w-0 flex-[999_1_560px] grid-cols-5 gap-3">
+        <div className="grid min-w-0 flex-[999_1_560px] grid-cols-3 gap-3">
           {round.looks.map((look) => {
             const cover = still(look, 'middle') ?? still(look, 'opening')
             return (
@@ -89,7 +116,7 @@ function ReelMaking({ round }: { round: ReelRoundView }) {
   )
 }
 
-function ReelCompare({ round, onSelect }: { round: ReelRoundView; onSelect: (look: ReelLookView) => void }) {
+function ReelCompare({ round, onSelect, onRevise }: { round: ReelRoundView; onSelect: (look: ReelLookView) => void; onRevise?: (look: ReelLookView, note: string) => Promise<void> }) {
   const firstReady = round.looks.find((look) => look.status === 'ready')?.letter ?? round.looks[0]?.letter
   const [open, setOpen] = useState(firstReady)
   const look = round.looks.find((item) => item.letter === open) ?? round.looks[0]
@@ -98,13 +125,14 @@ function ReelCompare({ round, onSelect }: { round: ReelRoundView; onSelect: (loo
   return (
     <div className="mx-auto flex w-full max-w-[1060px] flex-col gap-5" data-testid="reel-compare">
       <div role="status" className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <h2 className="type-title-md m-0 text-foreground">Pick the reel look that feels most like you</h2>
+        <h2 className="type-title-md m-0 text-foreground">Pick the look closest to what you want</h2>
         <span className="flex-1" />
-        <span className="type-label-md text-foreground">{readyLooks(round)} of 5 ready</span>
+        <span className="type-label-md text-foreground">{readyLooks(round)} of {round.looks.length} ready</span>
       </div>
       {/* A round that ended with no look to pick says why (for example, a charge being checked). */}
       {readyLooks(round) === 0 && round.error && <p className="m-0 type-body-sm text-muted-foreground" data-testid="reel-round-error">{round.error}</p>}
-      <div role="radiogroup" aria-label="Reel looks" className="grid grid-cols-5 gap-3.5">
+      <Learned round={round} />
+      <div role="radiogroup" aria-label="Reel looks" className="grid grid-cols-3 gap-3.5">
         {round.looks.map((item) => {
           const on = item.letter === look?.letter
           const cover = still(item, 'middle') ?? still(item, 'opening')
@@ -133,14 +161,11 @@ function ReelCompare({ round, onSelect }: { round: ReelRoundView; onSelect: (loo
                   </span>
                 )}
               </Button>
-              <span className={cn('type-label-sm font-semibold', on ? 'text-primary' : 'text-foreground')}>{item.name || `Look ${item.letter}`}</span>
+              <span className={cn('type-label-sm font-semibold', on ? 'text-primary' : 'text-foreground')}>{item.name || `Look ${item.letter}`}{item.version > 1 ? ` · version ${item.version}` : ''}</span>
+              <span className="type-caption text-muted-foreground">{item.axis}</span>
             </div>
           )
         })}
-      </div>
-      <div className="type-caption flex justify-between text-muted-foreground" aria-hidden="true">
-        <span>← Closest to your examples</span>
-        <span>Follows your brand look →</span>
       </div>
 
       {look && look.status === 'ready' && (
@@ -174,6 +199,9 @@ function ReelCompare({ round, onSelect }: { round: ReelRoundView; onSelect: (loo
                   </figure>
                 ))}
               </div>
+              {look.note && <p className="type-body-sm m-0 text-muted-foreground" data-testid="reel-look-note">Version {look.version}, fixed with: “{look.note}”</p>}
+              {look.notice && <p className="type-body-sm m-0 text-muted-foreground" role="status" data-testid="reel-look-notice">{look.notice}</p>}
+              {onRevise && <NoteFix key={look.letter} look={look} onRevise={onRevise} />}
               {look.checks.notes.length > 0 && (
                 <div role="status" className="type-body-sm flex gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2.5 text-foreground" data-testid="reel-check-notes">
                   <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" aria-hidden="true" />
@@ -184,6 +212,48 @@ function ReelCompare({ round, onSelect }: { round: ReelRoundView; onSelect: (loo
           </div>
         </section>
       )}
+    </div>
+  )
+}
+
+/** ENG-1855 — "Fix with a note": a new version of this look, up to version 3. */
+function NoteFix({ look, onRevise }: { look: ReelLookView; onRevise: (look: ReelLookView, note: string) => Promise<void> }) {
+  const [note, setNote] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  if (look.version >= REEL_LOOK_MAX_VERSION) return <p className="type-caption m-0 text-muted-foreground">This look has been fixed twice. Save it, or start a new round.</p>
+  async function send() {
+    setBusy(true)
+    setError(null)
+    try {
+      await onRevise(look, note.trim())
+      setNote('')
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'That change could not be made.')
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="flex max-w-[420px] flex-col gap-2" data-testid="reel-note-fix">
+      <label htmlFor={`note-${look.letter}`} className="type-label-md font-semibold text-foreground">Fix with a note</label>
+      <textarea
+        id={`note-${look.letter}`}
+        value={note}
+        onChange={(e) => setNote(e.target.value)}
+        maxLength={500}
+        rows={2}
+        placeholder="Move the headline higher and make it bigger"
+        className="type-body-sm rounded-md border border-input bg-background px-3 py-2 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      />
+      <div className="flex items-center gap-3">
+        <Button kind="secondary" className="h-9" disabled={busy || note.trim().length < 3} onClick={() => void send()} data-testid="reel-note-send">
+          {busy && <Loader2 className="animate-spin" aria-hidden="true" />}
+          Make the change
+        </Button>
+        <span className="type-caption text-muted-foreground">Makes version {look.version + 1}. Charged like a redo.</span>
+      </div>
+      {error && <p className="type-caption m-0 text-destructive" role="alert">{error}</p>}
     </div>
   )
 }
@@ -263,7 +333,7 @@ function ReelPlayer({ look, safe }: { look: ReelLookView; safe: boolean }) {
               <span className="block h-full bg-card" style={{ width: `${(tick / total) * 100}%` }} />
             </span>
             <span className="type-micro absolute bottom-2.5 left-2 rounded-sm bg-foreground/75 px-1.5 py-0.5 font-semibold text-background">
-              0:0{Math.min(seconds, Math.round((tick / total) * seconds))} / 0:0{seconds}
+              {clock(Math.min(seconds, Math.round((tick / total) * seconds)))} / {clock(seconds)}
             </span>
           </>
         )}

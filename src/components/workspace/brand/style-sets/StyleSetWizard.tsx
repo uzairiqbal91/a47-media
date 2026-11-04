@@ -239,7 +239,14 @@ export function StyleSetWizard({
     setUrlRound(id, REEL_ROUND_PARAM)
   }
 
-  async function saveReel(input: { name: string; useNow: boolean }) {
+  /** ENG-1855 — a look fixed with a note: the round runs again (and is polled) until the new version lands. */
+  async function reviseReel(look: ReelLookView, note: string) {
+    if (!reelId) return
+    const next = await reelProvider.revise(reelId, look.letter, note)
+    if (reelRef.current === reelId) setReelRound(next)
+  }
+
+  async function saveReel(input: { name: string; useNow: boolean; tags: string[] }) {
     if (!reelId || !reelPicked) return
     setBusy(true)
     try {
@@ -322,6 +329,7 @@ export function StyleSetWizard({
           loadStartInfo={loadStartInfo}
           loadTrends={loadTrends}
           reel={{ loadInfo: loadReelInfo, onStart: (links) => void startReel(links), onOpenRound: openReel }}
+          templates={providerKind === 'api' ? { workspaceId } : undefined}
         />
       )}
       {reelId && !loadError && !reelRound && (
@@ -337,7 +345,7 @@ export function StyleSetWizard({
           </div>
         </div>
       )}
-      {reelRound && !reelStopped && <ReelRound round={reelRound} onSelect={setReelPicked} />}
+      {reelRound && !reelStopped && <ReelRound round={reelRound} onSelect={setReelPicked} onRevise={reviseReel} />}
       <ReelSaveDialog look={reelPicked} busy={busy} onClose={() => setReelPicked(null)} onSave={(input) => void saveReel(input)} />
       {stopped && round && (
         <div role="alert" className="mx-auto flex w-full max-w-[1060px] flex-col gap-3 rounded-lg border border-border bg-card p-6 font-sans text-sm text-foreground" data-testid="style-round-stopped">

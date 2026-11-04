@@ -8,8 +8,13 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import type { ReelLookView } from '@/lib/brand/reel-style-round-contract'
+import { STYLE_SET_TOPIC_TAGS } from '@/lib/brand/style-set-tags'
+import { TagPicker } from './TagPicker'
 
-/** ENG-1563 — "Select Style" on a reel look: name it, and make it the default for reels or keep it on Styles. */
+/**
+ * ENG-1563 / ENG-1855 — "Select Style" on a reel look: name it, the topics stories get it for, and
+ * make it the default for reels or keep it on Styles. It also joins the shared template gallery.
+ */
 export function ReelSaveDialog({
   look,
   busy,
@@ -19,14 +24,16 @@ export function ReelSaveDialog({
   look: ReelLookView | null
   busy: boolean
   onClose: () => void
-  onSave: (input: { name: string; useNow: boolean }) => void
+  onSave: (input: { name: string; useNow: boolean; tags: string[] }) => void
 }) {
   const [name, setName] = useState('')
   const [useNow, setUseNow] = useState(true)
+  const [tags, setTags] = useState<string[]>([])
   useEffect(() => {
     if (!look) return
     setName(look.name)
     setUseNow(true)
+    setTags([])
   }, [look])
   const cover = look?.sample.stills.find((item) => item.role === 'middle')?.url ?? look?.sample.stills[0]?.url ?? null
 
@@ -48,15 +55,20 @@ export function ReelSaveDialog({
                   <Label htmlFor="reel-style-name" className="type-label-sm font-semibold text-muted-foreground">Name</Label>
                   <Input id="reel-style-name" kind="field" value={name} maxLength={60} onChange={(event) => setName(event.target.value)} />
                 </div>
+                <div className="flex flex-col gap-1.5">
+                  <span className="type-label-sm font-semibold text-muted-foreground">Stories it is for (optional)</span>
+                  <TagPicker tags={tags} suggestions={[]} fixedTags={STYLE_SET_TOPIC_TAGS} onChange={setTags} testId="reel-save-tags" />
+                </div>
                 <label className="flex cursor-pointer items-center gap-3">
                   <Switch checked={useNow} onCheckedChange={setUseNow} data-testid="reel-use-now" />
                   <span className="type-label-md font-semibold text-foreground">Use as the default for reels</span>
                 </label>
+                <p className="type-caption m-0 text-muted-foreground">It also joins the template gallery, for every brand.</p>
               </div>
             </div>
             <DialogFooter>
               <Button kind="secondary" onClick={onClose} disabled={busy}>Cancel</Button>
-              <Button kind="primary" onClick={() => onSave({ name: name.trim() || look.name, useNow })} disabled={busy || !name.trim()} data-testid="reel-save-confirm">
+              <Button kind="primary" onClick={() => onSave({ name: name.trim() || look.name, useNow, tags })} disabled={busy || !name.trim()} data-testid="reel-save-confirm">
                 {busy && <Loader2 className="animate-spin" aria-hidden="true" />}
                 Save reel style
               </Button>

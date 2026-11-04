@@ -10,7 +10,10 @@ export const runtime = 'nodejs'
 
 type Params = { params: Promise<{ workspaceId: string; roundId: string; letter: string }> }
 
-/** ENG-1548 — save a rendered look as a video style. `useNow` makes it the brand's reel style. */
+/**
+ * ENG-1548 / ENG-1855 — save a rendered look: it joins the shared template gallery and becomes one of
+ * the brand's video styles, matched to stories by `tags`. `useNow` makes it the brand's reel style.
+ */
 export async function POST(request: NextRequest, { params }: Params) {
   const { workspaceId, roundId, letter: rawLetter } = await params
   const auth = await authoriseStyleGeneration(workspaceId)
@@ -22,7 +25,7 @@ export async function POST(request: NextRequest, { params }: Params) {
       workspaceId: auth.workspaceId,
       generationId: roundId,
       actorUserId: auth.actorUserId,
-    }, reelLookLetter(rawLetter), body.data.name, body.data.useNow === true)
+    }, reelLookLetter(rawLetter), body.data.name, body.data.useNow === true, body.data.tags ?? [])
     return NextResponse.json(saved)
   } catch (error) {
     return styleRoundErrorResponse(error)

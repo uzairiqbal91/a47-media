@@ -283,7 +283,7 @@ export async function GET(request: NextRequest) {
     audioSceneRecoveryFailed = true
     console.error('[audio-scene] refund settlement sweep unavailable')
   }
-  try {
+  try { // rpc-trycatch-ok: { error } checked below; the try keeps one sweep from stopping the cron
     const audioCutoff = new Date(Date.now() - 15 * 60_000).toISOString()
     const { data: alerts, error: alertError } = await client.rpc('claim_stale_audio_scene_indeterminate_alerts', {
       p_stale_before: audioCutoff, p_limit: 25,
@@ -460,7 +460,7 @@ export async function GET(request: NextRequest) {
   // expired 15+ minutes ago, zero credits, no tracked submission in flight) lives in the function, which reads
   // `agent_tasks` but writes only the private effect ledger. Best-effort: a miss waits a minute.
   let stoppedEffectsSettled = 0
-  try {
+  try { // rpc-trycatch-ok: { error } logged below; the try keeps one sweep from stopping the cron
     const { data, error } = await client.rpc('settle_stale_claimed_effects_of_cancelled_tasks', {
       p_limit: STRANDED_RUNS_BATCH,
     })

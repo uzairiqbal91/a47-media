@@ -182,3 +182,57 @@ describe('a change that cannot be made', () => {
     expect(styledVideoNotPostable({ content: { kind: 'styled_video', format: 'reel', plan_status: 'remaking', seconds: 20 }, video_url: 'https://s/v.mp4', video_status: 'completed' })).toMatch(/being changed/)
   })
 })
+
+describe('ENG-1848 — several changes to a finished video, made in one remake', () => {
+  it('two pages\' words and the subtitles off: one request, only those pages and the video pages made again', () => {
+    const done = applyMadeEdit(request(), { action: 'made_changes', pages: [{ index: 0, headline: 'The week, sharper' }, { index: 2, headline: 'Two, sharper', body: 'More.' }], removeSubtitles: true })
+    if (!done.ok) throw new Error(done.error)
+    expect(done.stage).toBe('making')
+    expect(done.request.plan.pages[0].headline).toBe('The week, sharper')
+    expect(done.request.plan.pages[2]).toMatchObject({ headline: 'Two, sharper', body: 'More.' })
+    expect(done.request.subtitles).toBe(false)
+    // Pages 0 and 2 for their words, 1 for the subtitles (a video page): only the end card is kept.
+    expect(done.request.made.map((m) => m.index)).toEqual([3])
+  })
+
+  it('one bad part refuses the whole batch, naming its page; an empty or repeated batch is refused', () => {
+    expect(applyMadeEdit(request(), { action: 'made_changes', pages: [{ index: 2, headline: 'Fine' }, { index: 1, headline: 'x'.repeat(200) }] }))
+      .toEqual({ ok: false, error: 'Page 2: A headline fits 140 characters.' })
+    expect(applyMadeEdit(request(), { action: 'made_changes', pages: [{ index: 9, headline: 'Nope' }] })).toMatchObject({ ok: false, error: expect.stringMatching(/^Page 10:/) })
+    expect(applyMadeEdit(request(), { action: 'made_changes', pages: [] })).toEqual({ ok: false, error: 'Change something first.' })
+    expect(applyMadeEdit(request(), { action: 'made_changes', pages: [{ index: 2, headline: 'A' }, { index: 2, headline: 'B' }] })).toMatchObject({ ok: false })
+    const noSubs = { ...request(), subtitles: false }
+    expect(applyMadeEdit(noSubs, { action: 'made_changes', pages: [{ index: 2, headline: 'A' }], removeSubtitles: true })).toEqual({ ok: false, error: 'This video has no subtitles.' })
+  })
+
+  it('editMadeVideo: one write, one rev, one dispatch for the whole batch; a refused batch writes nothing', async () => {
+    const t = tables()
+    const sent: string[] = []
+    const done = await editMadeVideo(fake(t) as never, { pieceId: 'piece-1', workspaceId: 'ws-1', edit: { action: 'made_changes', pages: [{ index: 0, headline: 'A' }, { index: 2, headline: 'B' }], removeSubtitles: true }, dispatchMake: async (id) => sent.push(`make:${id}`), dispatchHunt: async (id) => sent.push(`hunt:${id}`) })
+    expect(done).toEqual({ ok: true, message: 'Making your changes. The updated video shows here in a minute or two.' })
+    const changing = t.editorial_reels[0].styled as StyledRequest
+    expect(changing.remakeRev).toBe(1)
+    expect(changing.restore?.plan.pages[2].headline).toBe('Two')
+    expect(changing.restore?.subtitles).toBe(true)
+    expect(t.editorial_reels[0]).toMatchObject({ status: 'queued', chat_stage: 'making' })
+    expect(t.content_outputs[0]).toMatchObject({ review_status: 'pending_review', content: { plan_status: 'remaking' } })
+    expect(sent).toEqual(['make:reel-1'])
+
+    const untouched = tables()
+    const refused = await editMadeVideo(fake(untouched) as never, { pieceId: 'piece-1', workspaceId: 'ws-1', edit: { action: 'made_changes', pages: [{ index: 2, headline: 'B' }, { index: 1, headline: 'x'.repeat(200) }] }, dispatchMake: async () => undefined, dispatchHunt: async () => undefined })
+    expect(refused).toMatchObject({ ok: false, status: 422 })
+    expect(untouched.editorial_reels[0]).toMatchObject({ status: 'ready', updated_at: 'v1' })
+    expect(untouched.content_outputs[0]).toMatchObject({ review_status: 'approved', content: { plan_status: 'made' } })
+  })
+
+  it('a failed batch puts every part back: words and subtitles', async () => {
+    const t = tables()
+    await editMadeVideo(fake(t) as never, { pieceId: 'piece-1', workspaceId: 'ws-1', edit: { action: 'made_changes', pages: [{ index: 0, headline: 'A' }, { index: 2, headline: 'B' }], removeSubtitles: true }, dispatchMake: async () => undefined, dispatchHunt: async () => undefined })
+    t.editorial_reels[0].status = 'making'
+    expect(await restoreMadeVideo(fake(t) as never, 'reel-1', 'piece-1', 'Your change could not be made.', { status: 'making' })).toBe(true)
+    const back = t.editorial_reels[0].styled as StyledRequest
+    expect(back.plan.pages.map((p) => p.headline)).toEqual(['Cover', 'One', 'Two', 'Follow us'])
+    expect(back.subtitles).toBe(true)
+    expect(back.made.map((m) => m.index)).toEqual([0, 1, 2, 3])
+  })
+})

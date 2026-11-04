@@ -74,7 +74,8 @@ describe('every code the run can write has a sentence', () => {
   it('labels exactly the values the schema admits, plus the non-gate keys we write ourselves', () => {
     // Derived from the SCHEMA, not from a list retyped here — that is the difference between a
     // check and two copies agreeing. Add G7 to the enum and this goes red until it has a sentence.
-    const admitted = [...morningRejectionSchema.shape.gate.options]
+    // ENG-1827 — `null` (an unreadable label) gets no chip, so only the codes need a sentence.
+    const admitted = [...morningRejectionSchema.shape.gate.unwrap().options]
     const labelled = Object.keys(REJECTION_GATE_LABELS)
     for (const code of admitted) {
       expect(labelled, `the run can write "${code}" and the card has no sentence for it`).toContain(code)

@@ -103,6 +103,16 @@ describe('checkGraphicWords', () => {
     expect(check).toEqual({ status: 'match', cutAtEdge: ['WHY HIGHER RATES'] })
   })
 
+  it('ENG-1822 (Metrocon): a line spilling out of its panel rides beside the verdict, like a cut line', async () => {
+    const check = await checkGraphicWords(await picture(), {
+      expected: EXPECTED,
+      allowed: [],
+      wordless: false,
+      vision: vision('{"verdict":"match","misspelled":[],"missing":[],"unexpected_text":[],"cut_at_edge":[],"outside_shape":["Core temperature drops 1–2°F"," "]}'),
+    })
+    expect(check).toEqual({ status: 'match', cutAtEdge: [], outsideShape: ['Core temperature drops 1–2°F'] })
+  })
+
   it('a "match" that still names a defect is read as a mismatch, never a pass', async () => {
     const check = await checkGraphicWords(await picture(), {
       expected: EXPECTED,

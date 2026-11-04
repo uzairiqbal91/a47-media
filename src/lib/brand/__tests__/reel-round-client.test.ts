@@ -40,11 +40,9 @@ describe('sample reel round', () => {
 
   it('reads, plans, renders one look at a time, then is done', async () => {
     const { provider, advance } = harness()
-    const links = ['https://www.instagram.com/reel/a/', 'https://www.instagram.com/reel/b/', 'https://www.tiktok.com/@a47/video/1']
-    const started = await provider.start(links)
+    const started = await provider.start(['https://www.instagram.com/reel/a/'])
     expect(started.stage).toBe('reading')
     expect(started.status).toBe('running')
-    expect(started.examples[2].error).toBe('This reel is private, so it was skipped.')
 
     advance(4)
     expect((await provider.read(started.id)).stage).toBe('planning')
@@ -52,7 +50,8 @@ describe('sample reel round', () => {
     advance(3)
     const rendering = await provider.read(started.id)
     expect(rendering.stage).toBe('rendering')
-    expect(rendering.looks.map((look) => look.status)).toEqual(['ready', 'painting', 'queued', 'queued', 'queued'])
+    expect(rendering.looks.map((look) => look.status)).toEqual(['ready', 'painting', 'queued'])
+    expect(rendering.learned[0]).toMatch(/^Opens with/)
     expect(rendering.looks[0].sample.stills.map((item) => item.url)).toEqual([
       '/style-sets/sample/reels/a-opening.jpg', '/style-sets/sample/reels/a-middle.jpg', '/style-sets/sample/reels/a-end.jpg',
     ])
@@ -62,7 +61,8 @@ describe('sample reel round', () => {
     expect(done.status).toBe('ready')
     expect(done.stage).toBe('done')
     expect(done.looks.every((look) => look.status === 'ready')).toBe(true)
-    expect(done.looks[3].checks.notes).toEqual(['Wide version: the logo sits on the clip.'])
+    const fixed = await provider.revise(started.id, 'B', 'Move the headline higher')
+    expect(fixed.looks[1]).toMatchObject({ version: 2, note: 'Move the headline higher' })
 
     const saved = await provider.adopt(started.id, 'C', { name: 'Framed Calendar', useNow: true })
     expect(saved.styleId).toBe('sample-reel-style-c')
@@ -95,7 +95,7 @@ describe('the link check agrees with the engine (review of #2135)', () => {
   it.each(CASES)('%s', (link) => {
     let engine = true
     try {
-      exampleLinks([link, `${link}#second`])
+      exampleLinks([link])
     } catch {
       engine = false
     }
@@ -105,6 +105,6 @@ describe('the link check agrees with the engine (review of #2135)', () => {
   it('sends a link pasted without https:// as a full link', () => {
     expect(reelLinkProblem('instagram.com/reel/abc')).toBeNull()
     expect(reelLinkUrl('instagram.com/reel/abc')).toBe('https://instagram.com/reel/abc')
-    expect(() => exampleLinks([reelLinkUrl('instagram.com/reel/abc'), reelLinkUrl('instagram.com/reel/def')])).not.toThrow()
+    expect(() => exampleLinks([reelLinkUrl('instagram.com/reel/abc')])).not.toThrow()
   })
 })

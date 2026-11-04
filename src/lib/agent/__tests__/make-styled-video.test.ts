@@ -525,6 +525,15 @@ describe('ENG-1380 — a highlight reel of a pasted X, Instagram or TikTok video
     expect(m.charge).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ cents: 55 }))
   })
 
+  it('ENG-1835 — a pasted video plus "teaser … quick cuts" is a trailer: 8 cuts asked, 30 s with its end card, one reel\'s 55¢', async () => {
+    const out = await executeMakeStyledVideo({ story: 'Teaser of the clip', post_url: x }, SCOPE, chat(`make a teaser of this ${x}, fast paced, quick cuts of short clips that build hype`), 'key-1835-x', 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(out).toMatchObject({ success: true, data: { format: 'reel', heldCents: 55, note: expect.stringContaining('It is a trailer: 5–8 quick cuts of 2–5 seconds') } })
+    expect(lastStyled()).toMatchObject({ format: 'reel', pastedUrls: [x], moments: { url: x, slides: 8, highlight: { maxSeconds: 30, trailer: true } } })
+    // Their own length is the trailer's.
+    await executeMakeStyledVideo({ post_url: x }, SCOPE, chat(`a 45-second trailer of ${x}`), 'key-1835-x45', 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(lastStyled()).toMatchObject({ moments: { highlight: { maxSeconds: 45, trailer: true } } })
+  })
+
   it('ENG-1341 — a highlight reel is cut from the video\'s 3–5 strongest moments, inside the limit asked, for one reel\'s 55¢', async () => {
     const out = await executeMakeStyledVideo({ story: 'Highlights of the clip', post_url: x }, SCOPE, chat(`create a 30 secs max highlight reel of this video ${x}`), 'key-1341-x', 'conv-1', 'task-1', { dispatch: dispatch() })
     expect(out).toMatchObject({ success: true, data: { format: 'reel', heldCents: 55, note: expect.stringContaining('highlight reel: 3–5 of the video\'s strongest moments, joined in the order they happen, 30 seconds at most') } })
@@ -715,4 +724,69 @@ describe('ENG-1348 — slides cut from a post pasted in an EARLIER message (stag
     expect(out).toMatchObject({ success: false, error: expect.stringMatching(/say which video/) })
     expect(m.charge).not.toHaveBeenCalled()
   })
+})
+
+describe('ENG-1834 — a podcast pasted earlier is never dropped into news research; a named window is the cut', () => {
+  const YT = 'https://www.youtube.com/watch?v=EqhHiUJE8d0'
+  function convo(message: string, opts: { userEarlier?: string[]; agentEarlier?: string[]; reels?: Array<Record<string, unknown>>; questions?: unknown[] } = {}) {
+    return {
+      from: (table: string) => {
+        const filters: Record<string, unknown> = {}
+        const chain: Record<string, unknown> = {}
+        const self = () => chain
+        for (const name of ['select', 'gte', 'order', 'limit', 'like', 'lt', 'ilike', 'in']) chain[name] = self
+        chain.eq = (col: string, val: unknown) => { filters[col] = val; return chain }
+        chain.maybeSingle = async () => ({ data: table === 'agent_tasks' ? { message, created_at: '2026-11-02T12:23:38Z' } : null, error: null })
+        chain.insert = (row: Record<string, unknown>) => {
+          m.inserted.push(row)
+          return { select: () => ({ single: async () => ({ data: { ...row }, error: null }) }) }
+        }
+        chain.then = (resolve: (v: unknown) => unknown) => {
+          if (table === 'agent_messages' && filters.role === 'user') return resolve({ data: (opts.userEarlier ?? []).map((content) => ({ content, created_at: '2026-11-02T12:17:55Z' })), error: null })
+          if (table === 'agent_messages' && filters.role === 'agent') return resolve({ data: (opts.agentEarlier ?? []).map((content) => ({ content })), error: null })
+          if (table === 'editorial_reels') return resolve({ data: opts.reels ?? [], error: null })
+          if (table === 'agent_tasks') return resolve({ data: [{ id: 'task-0' }], error: null })
+          if (table === 'agent_task_questions') return resolve({ data: (opts.questions ?? []).map((questions) => ({ questions })), error: null })
+          return resolve({ data: [], error: null })
+        }
+        return chain
+      },
+    } as never
+  }
+  const dispatch = () => vi.fn(async () => ({ started: ['r'], failed: [] }))
+  const withLong = async (fn: () => Promise<void>) => { vi.stubEnv('YOUTUBE_LONG_VIDEOS_ENABLED', 'true'); try { await fn() } finally { vi.unstubAllEnvs() } }
+  const ting = { story: 'Gary Ting on why founders cannot treat a listed company as their ATM machine; use the 45:22–45:42 section' }
+
+  it('Amna, 2 Nov — "go with the cut you propose" with no link: asked which video, nothing charged, no research', () => withLong(async () => {
+    const out = await executeMakeStyledVideo(ting, SCOPE, convo('go with the cut you propose - 45.22 to 45.42', { userEarlier: [`${YT} Watch this YouTube video and pick a 20 second section`] }), 'key-1834-a', 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(out).toMatchObject({ success: false, data: { needsOperatorChoice: true }, error: expect.stringContaining(YT) })
+    expect(m.charge).not.toHaveBeenCalled()
+    expect(m.inserted).toHaveLength(0)
+  }))
+
+  it('asked ONCE: after a question about it (in words naming it, or ask_operator without the link), no link is their choice of a search', () => withLong(async () => {
+    const named = await executeMakeStyledVideo({ story: 'Bursa IPO pipeline grows' }, SCOPE, convo('search for a clip instead', { userEarlier: [`${YT} watch this`], agentEarlier: [`Should I make the reel from the video you pasted earlier (${YT}), or search?`] }), 'key-1834-b', 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(named).toMatchObject({ success: true })
+    const asked = await executeMakeStyledVideo({ story: 'Bursa IPO pipeline grows' }, SCOPE, convo('search', { userEarlier: [`${YT} watch this`], questions: [[{ question: 'Use the podcast you pasted earlier, or search for a clip?' }]] }), 'key-1834-b2', 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(asked).toMatchObject({ success: true })
+  }))
+
+  it('a link a video of this chat already used is not asked about again: a new story reel is researched', () => withLong(async () => {
+    const out = await executeMakeStyledVideo({ story: 'Bursa IPO pipeline grows' }, SCOPE, convo('now a reel about the Bursa pipeline', { userEarlier: [`${YT} watch this`], reels: [{ chat_request: { postUrl: YT }, styled: { pastedUrls: [YT] } }] }), 'key-1834-e', 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(out).toMatchObject({ success: true })
+  }))
+
+  it('no video pasted earlier: a story reel is researched as before', async () => {
+    const out = await executeMakeStyledVideo({ story: 'Bursa Malaysia IPO pipeline grows in 2026' }, SCOPE, convo('make a reel about the Bursa IPO pipeline'), 'key-1834-c', 'conv-2', 'task-2', { dispatch: dispatch() })
+    expect(out).toMatchObject({ success: true })
+  })
+
+  it('a pasted talk with a window in the OPERATOR\'s words carries it as a cut marker; a clock time in the model\'s story does not', () => withLong(async () => {
+    const out = await executeMakeStyledVideo({ post_url: YT, story: 'Gary Ting on founders treating the company like an ATM' }, SCOPE, convo(`${YT} Make a 20 second reel using exactly the part from 45:21 to 45:41`), 'key-1834-d', 'conv-3', 'task-3', { dispatch: dispatch() })
+    expect(out).toMatchObject({ success: true })
+    expect((m.inserted.at(-1) as { styled: { findVideo?: string } }).styled.findVideo).toMatch(/\[cut 45:21–45:41\]$/)
+    const clock = await executeMakeStyledVideo({ post_url: YT, story: 'trading halted from 9:30 to 9:45' }, SCOPE, convo(`${YT} make a reel of the best moment`), 'key-1834-f', 'conv-4', 'task-4', { dispatch: dispatch() })
+    expect(clock).toMatchObject({ success: true })
+    expect((m.inserted.at(-1) as { styled: { findVideo?: string } }).styled.findVideo).not.toMatch(/\[cut/)
+  }))
 })

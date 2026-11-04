@@ -94,6 +94,7 @@ import { currentSignedLinks, keepSignedLinks } from '@/lib/storage/keep-signed-l
 import { useSignedLinkRefresh } from '@/hooks/use-signed-link-refresh'
 import { PieceStyleBlock, styleSwitchVersions } from './PieceStyleBlock'
 import { renderInFlight } from '@/lib/content/render-in-flight'
+import { CarouselFixSlides } from './CarouselFixSlides'
 
 // The Tiptap/ProseMirror editor stack (~167KB gzip) is only reachable behind the Edit toggle, so
 // code-split it out of the workspace bundle — it loads on first edit, not on every panel open.
@@ -448,7 +449,8 @@ interface WritingRuleViolationLine {
 
 /**
  * Inline content viewer — renders one piece wholesale inside the workspace feed (no navigation away).
- * Carousels render per-slide with a "Regenerate" control (optionally with feedback on what to fix).
+ * Carousels render per-slide with a "Render again" control (layered decks); painted decks are fixed in
+ * the "Fix slides" panel (ENG-1849).
  */
 export function ContentDetailPanel({
   contentOutputId,
@@ -514,6 +516,12 @@ export function ContentDetailPanel({
   function handleApproved() {
     setDetail((prev) => (prev ? { ...prev, reviewStatus: 'approved' } : prev))
     onReviewChanged?.(contentOutputId, 'approved')
+  }
+
+  // ENG-1862 — "Take back approval": the piece waits for a decision again, here and on its feed card.
+  function handleTakenBack() {
+    setDetail((prev) => (prev ? { ...prev, reviewStatus: 'pending_review' } : prev))
+    onReviewChanged?.(contentOutputId, 'pending_review')
   }
 
   // ENG-1271 — a style-matched video's plan was decided or its video made: read the piece again, and
@@ -680,6 +688,7 @@ export function ContentDetailPanel({
             onEditDirtyChange={setEditDirty}
             onContentUpdated={(content) => setDetail((prev) => (prev ? { ...prev, content } : prev))}
             onApproved={handleApproved}
+            onTakenBack={viewOnly ? undefined : handleTakenBack}
             onRefresh={refreshDetail}
             onRequestReject={onRequestReject}
             onApproveBlockedReasonChange={setApproveBlockedReason}
@@ -713,6 +722,7 @@ function DetailBody({
   onEditDirtyChange,
   onContentUpdated,
   onApproved,
+  onTakenBack,
   onRequestReject,
   onApproveBlockedReasonChange,
   canReview = true,
@@ -725,6 +735,8 @@ function DetailBody({
   onEditDirtyChange: (dirty: boolean) => void
   onContentUpdated: (content: unknown) => void
   onApproved: () => void
+  /** ENG-1862 — "Take back approval" on an approved piece. */
+  onTakenBack?: () => void
   /** Read the piece again (a style-matched plan decided or its video made). */
   onRefresh?: () => void
   onRequestReject?: (id: string) => void
@@ -838,6 +850,7 @@ function DetailBody({
               workspaceId={workspaceId}
               onApproved={onApproved}
               onRequestReject={onRequestReject}
+              onTakenBack={onTakenBack}
             />
           ) : undefined
         }
@@ -1469,8 +1482,6 @@ function CarouselDetail({
   const [items, setItems] = useState(initial)
   const [renderingAll, setRenderingAll] = useState(false)
   const [retryingSlide, setRetryingSlide] = useState<number | null>(null)
-  const [openIdx, setOpenIdx] = useState<number | null>(null)
-  const [feedback, setFeedback] = useState('')
   const [qa, setQa] = useState(qaSnapshot)
   // ENG-684 — Layered is no longer an operator render choice. Canva export reconstructs the
   // selected AI variant, so offering the method only produced empty leftover siblings.
@@ -1761,16 +1772,13 @@ function CarouselDetail({
   const canvasAspect = variantCanvasAspect(variants.find((variant) => variant.isSelected)?.renderMetadata)
   const selectedVariant = variants.find((variant) => variant.id === selectedDownloadVariantId)
 
-  async function retrySlide(position: number, retryFeedback?: string) {
+  async function retrySlide(position: number) {
     setRetryingSlide(position)
     try {
       const res = await fetch(`/api/content-feed/${contentId}/regenerate-slide`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          slideIndex: position - 1,
-          feedback: retryFeedback?.trim() || undefined,
-        }),
+        body: JSON.stringify({ slideIndex: position - 1 }),
       })
       const data = keepSignedLinks(await res.json().catch(() => ({})))
       if (res.ok && Array.isArray(data.imageUrls)) {
@@ -1778,9 +1786,7 @@ function CarouselDetail({
         if (data.qaSnapshot && typeof data.qaSnapshot === 'object') {
           setQa(data.qaSnapshot as CarouselQaSnapshot | CarouselQaSummary)
         }
-        setOpenIdx(null)
-        setFeedback('')
-        toast.success(`Slide ${position} refreshed`)
+        toast.success('Carousel drawn again')
       } else {
         toast.error(data.error || `Slide ${position} could not be refreshed`)
       }
@@ -1790,6 +1796,24 @@ function CarouselDetail({
       setRetryingSlide(null)
     }
   }
+
+  // ENG-1849 — the "Fix slides" panel: the words it starts from are read again after each round.
+  const [copySlides, setCopySlides] = useState(slides)
+  useEffect(() => setCopySlides(slides), [slides])
+  const [openFixSlides, setOpenFixSlides] = useState(false)
+  useEffect(() => {
+    if (window.location.hash === '#fix-slides') setOpenFixSlides(true)
+  }, [])
+  const refreshForSlideFix = useCallback(async () => {
+    const response = await fetch(`/api/content-feed/${contentId}/detail`, { cache: 'no-store' })
+    if (!response.ok) return
+    const refreshed = keepSignedLinks(await response.json().catch(() => null)) as ContentDetail | null
+    if (!refreshed || !Array.isArray(refreshed.renderVariants)) return
+    setVariants(refreshed.renderVariants)
+    const selected = refreshed.renderVariants.find((variant) => variant.isSelected)
+    if (selected) setItems((prev) => prev.map((it, index) => ({ ...it, image: selected.imageUrls[index] || it.image })))
+    setCopySlides((refreshed.carouselCopy?.slides as DetailSlide[] | undefined) ?? [])
+  }, [contentId])
 
   const refreshVariantsAfterTargetedEdit = useCallback(async () => {
     const response = await fetch(`/api/content-feed/${contentId}/detail`, { cache: 'no-store' })
@@ -1946,6 +1970,22 @@ function CarouselDetail({
         <CarouselStyleContractNotice contract={styleContract} />
       )}
       <CarouselQaDetails qa={qa} slides={slides} retryingSlide={retryingSlide} onRetrySlide={readOnly ? undefined : retrySlide} />
+      {!readOnly && !previewVariantId && variants.find((variant) => variant.isSelected)?.method === 'ai_reference' && (
+        <CarouselFixSlides
+          key={openFixSlides ? 'opened' : 'closed'}
+          contentId={contentId}
+          slides={items.map((item, index) => ({
+            position: index + 1,
+            headline: String(copySlides[index]?.content?.headline ?? ''),
+            body: String(copySlides[index]?.content?.body ?? ''),
+            image: item.image || null,
+          }))}
+          selectedRenderMetadata={variants.find((variant) => variant.isSelected)?.renderMetadata ?? null}
+          selectedVariantId={variants.find((variant) => variant.isSelected)?.id ?? null}
+          onRefresh={refreshForSlideFix}
+          defaultOpen={openFixSlides}
+        />
+      )}
       {!readOnly && (
       <>
       {/* Desktop only: on a phone the per-slide edit controls sit on the attempt card under
@@ -2019,13 +2059,13 @@ function CarouselDetail({
                 variant="outline"
                 className="h-7 px-2.5 type-micro"
                 disabled={retryingSlide !== null}
-                onClick={() => {
-                  setOpenIdx(openIdx === i ? null : i)
-                  setFeedback('')
-                }}
+                // ENG-1849 — no note box: the layered render draws the whole deck again from the same
+                // words, so a note about this slide was never used. Said plainly on the button.
+                title="Draws the whole carousel again from the same words. To change words, ask in chat."
+                onClick={() => void retrySlide(i + 1)}
               >
                 <RefreshCw className="mr-1 h-3 w-3" />
-                Regenerate
+                Render again
               </Button>}
             </div>
           </div>
@@ -2040,35 +2080,6 @@ function CarouselDetail({
             />
           )}
 
-          {openIdx === i && (
-            <div className="space-y-2 rounded-lg border border-border bg-muted/40 p-2.5">
-              <GrowingTextarea
-                value={feedback}
-                onChange={(event) => setFeedback(event.target.value)}
-                placeholder="Optional: what should change about this slide?"
-                minRows={2}
-                maxRows={10}
-                expandLabel="Edit slide feedback"
-                wrapperClassName="w-full"
-                maxLength={500}
-                className="w-full rounded-md border border-border bg-background p-2 type-label-sm focus:outline-none focus:ring-1 focus:ring-primary"
-              />
-              <div className="flex justify-end gap-2">
-                <Button size="sm" variant="ghost" className="h-7 type-micro" onClick={() => setOpenIdx(null)}>
-                  Cancel
-                </Button>
-                <Button
-                  size="sm"
-                  className="h-7 type-micro"
-                  disabled={retryingSlide !== null}
-                  onClick={() => retrySlide(i + 1, feedback)}
-                >
-                  {retryingSlide === i + 1 ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : null}
-                  Regenerate slide
-                </Button>
-              </div>
-            </div>
-          )}
           </div>
         ))}
           </div>
@@ -3681,6 +3692,10 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'Painted words cut off at the edge',
     detail: 'Some painted words run off the edge of the slide. Check nothing a reader needs is cut before approving.',
   },
+  painted_text_outside_shape: {
+    label: 'Painted words spill out of their box',
+    detail: 'Some painted words run outside the panel or shape they sit in. Check they are still easy to read before approving.',
+  },
   painted_person_without_source: {
     label: 'Photo-like person with no real photo behind it',
     detail: 'No real photo was supplied for this slide, yet it was painted as a photograph showing a person who could be taken for a real individual. Make sure it cannot pass for a real person or a real news photo before approving.',
@@ -3692,6 +3707,14 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
   artwork_repeats_cover_subject: {
     label: 'Picture repeats the cover\'s subject',
     detail: 'This slide was painted without a story picture, and its picture shows the same main subject as the cover (the same building, object or scene). Retry the slide for a picture of its own before approving.',
+  },
+  typeface_differs_from_cover: {
+    label: 'Typeface differs from the cover',
+    detail: 'This slide\'s lettering is in a different typeface from the cover\'s, and repainting it did not fix that. Retry the slide before approving.',
+  },
+  cover_words_hard_to_read: {
+    label: 'Cover words hard to read',
+    detail: 'Some of the cover\'s words sit on a part of the picture almost the same colour as the letters (a dark headline over a dark part of the photo), and they measured too faint to read on a phone. Retry the cover, or approve knowingly.',
   },
   artwork_off_copy: {
     label: 'Picture unrelated to the words',
@@ -3859,6 +3882,7 @@ const COPY_MEANING_NOTE_TEXT: Record<string, string> = {
   story_underfilled: 'This slide may say too little to stand on its own.',
   ending_without_takeaway: 'The story ends on a figure without saying what it means.',
   cover_overgeneralises: 'The cover may say more than the story (for example, every flight when only one route is affected).',
+  quote_attribution_bare_name: 'A quote is credited to a name only, without saying who the person is.',
 }
 
 export function copyPolicyNotes(policy: Record<string, unknown>): string[] {

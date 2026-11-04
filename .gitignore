@@ -140,3 +140,6 @@ docs/Infra-usage/
 dev_resources/marketing-landing-mockup/
 dev_resources/marketing-landing-mockup.zip
 next-env.d.ts
+
+# tesseract.js writes its language data where OCR runs locally
+*.traineddata

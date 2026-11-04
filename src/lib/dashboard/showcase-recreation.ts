@@ -34,6 +34,7 @@ import { submitGeneration, getGenerationStatus, isAmbiguousSubmitFailure, type H
 import { studioUrlForVendorFetch } from '@/lib/storage/studio-signed-playback'
 import { getKeyForAccount } from '@/lib/ai/byteplus-accounts'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
+import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 
 const CLAIM_MS = 6 * 60 * 1000
 const SEEDANCE_MODEL_ID = AI_VIDEO_MODELS['seedance-2-5'].modelId
@@ -127,16 +128,30 @@ async function refundShowcaseCharge(service: SupabaseClient, row: WorkRow): Prom
   const creditCost = typeof settings.creditCost === 'number' ? settings.creditCost : 0
   const usageRef = typeof settings.usageChargeRef === 'string' ? settings.usageChargeRef : null
   if (creditCost <= 0 || !row.reviewed_by) return
-  try {
+  try { // rpc-trycatch-ok: best-effort refund — { error } logged below; try guards a network throw
     const { error } = await service.rpc('refund_credits', {
       p_publisher_id: row.reviewed_by,
       p_amount: creditCost,
       p_description: `Showcase generation refund — ${row.id} (${creditCost} credits)`,
       ...(usageRef ? { p_usage_ref: usageRef } : {}),
     })
-    if (error) console.error('[showcase-recreation] Failed to refund credits:', error.message)
+    if (error) await reportShowcaseRefundFailure(service, row, creditCost, error.message)
   } catch (err) {
-    console.error('[showcase-recreation] Failed to refund credits:', err)
+    await reportShowcaseRefundFailure(service, row, creditCost, err instanceof Error ? err.message : String(err))
+  }
+}
+
+/** The row is already failed, so nothing retries this refund: a staff alert is the only way it gets seen. */
+async function reportShowcaseRefundFailure(service: SupabaseClient, row: WorkRow, amount: number, error: string): Promise<void> {
+  console.error('[showcase-recreation] Failed to refund credits:', error)
+  try {
+    await reportRefundFailure(service, {
+      dedupeKey: `showcase:${row.id}`,
+      message: `Showcase generation refund of ${amount} cents FAILED`,
+      context: { rpc: 'refund_credits', publisherId: row.reviewed_by, amount, showcaseId: row.id, error },
+    })
+  } catch (reportErr) {
+    console.error('[showcase-recreation] refund alert threw:', reportErr)
   }
 }
 

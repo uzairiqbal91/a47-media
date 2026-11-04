@@ -25,7 +25,7 @@
  * `runs.metadata.writer_diagnostics.sourcesRetry`.
  */
 
-export type WriterRetryReason = 'invalid_json' | 'unverified_sources_block' | 'slide_count'
+export type WriterRetryReason = 'invalid_json' | 'unverified_sources_block' | 'slide_count' | 'invented_quote'
 
 /** What the retried call is told. Appended to the SAME user prompt; the system prompt is unchanged. */
 export const WRITER_RETRY_FEEDBACK: Record<WriterRetryReason, string> = {
@@ -41,11 +41,18 @@ those same sources after you answer.`,
   slide_count: `YOUR PREVIOUS REPLY HAD THE WRONG NUMBER OF SLIDES. Answer the same request again with EXACTLY the
 number of slides the rules above state: one slide for each slide of the operator's copy, in its
 order. Never merge two of their slides into one, split one across two, or drop one.`,
+  // ENG-1820 — a span in quotation marks that the article does not contain word for word.
+  invented_quote: `YOUR PREVIOUS REPLY PUT WORDS IN QUOTATION MARKS THAT THE ARTICLE DOES NOT CONTAIN WORD FOR WORD.
+Answer the same request again. Quotation marks mean "these are their exact words": use them ONLY
+around words the article itself puts in quotation marks, or the storyboard quotes from a source,
+copied exactly (you may end a quote early, never change, add or drop a word inside it), and name who
+said it. A video's summary is never quotable. Anything else is written as plain reported speech with
+no quotation marks.`,
 }
 
 /** The `ai_call_usage.tag` for a retried call, so retries can be counted apart from first calls. */
 export function writerRetryTag(tag: string, reason: WriterRetryReason): string {
-  return `${tag}.retry-${reason === 'invalid_json' ? 'json' : reason === 'slide_count' ? 'slides' : 'sources'}`
+  return `${tag}.retry-${reason === 'invalid_json' ? 'json' : reason === 'slide_count' ? 'slides' : reason === 'invented_quote' ? 'quote' : 'sources'}`
 }
 
 /** The user prompt for a retried call: the original prompt, then the refusal, stated once. */

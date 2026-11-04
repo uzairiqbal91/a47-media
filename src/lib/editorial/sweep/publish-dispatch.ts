@@ -14,6 +14,7 @@ import {
 } from '@/lib/social/publish-headless'
 
 import { ROUTINE_PLATFORM, ownPieceAlreadyOut } from '@/lib/editorial/scheduled-slot'
+import { undoPlanStampForTakenBack } from '@/lib/editorial/take-back-approval'
 import { approvedVideoCarouselFor, fallsBackToCarousel, isCarouselStory, reelCarouselAtSlot, writePostedPiece } from '@/lib/editorial/video-carousel-swap'
 import { approverFor, checksHoldAtSlot } from './approve-from-plan'
 import {
@@ -205,6 +206,14 @@ async function dispatchOne(
     })
   }
 
+  // ENG-1862 — a person took this story's approval back: it waits for them, whatever else is true.
+  // The claim below also refuses a marked row, for a take-back that lands after this read.
+  if (item.approval_taken_back_at) {
+    if (item.content_output_id) await undoPlanStampForTakenBack(ctx.service, item.content_output_id)
+    // Only while still taken back: a person who approved it again since this read has the last word.
+    return holdItem(ctx, entry, HELD_REASONS.approvalTakenBack, ['made'], { taken_back_at: item.approval_taken_back_at }, ['approval_taken_back_at'])
+  }
+
   if (!item.content_output_id) {
     // `made` is only ever written with a `content_output_id`, by this unit's two settlement paths.
     // A row without one is a state nothing produces; failing it beats publishing something else.
@@ -259,6 +268,7 @@ async function dispatchOne(
     from: ['made'],
     to: 'publishing',
     patch: { publish_scheduled_at: ctx.now.toISOString() },
+    whereNull: ['approval_taken_back_at'],
   })
   if (!claimed) return 'lost_claim'
   // The piece posted is recorded (or an old record cleared) before anything is sent: the settlement
@@ -435,12 +445,14 @@ async function holdItem(
   reason: HeldReason,
   from: Parameters<typeof transitionItemExecution>[1]['from'],
   payload: Record<string, unknown>,
+  whereNotNull?: string[],
 ): Promise<DispatchOutcome> {
   const held = await transitionItemExecution(ctx.service, {
     itemId: entry.item.id,
     from,
     to: 'held',
     patch: { held_reason: reason },
+    ...(whereNotNull ? { whereNotNull } : {}),
   })
   if (!held) return 'lost_claim'
 
@@ -453,7 +465,8 @@ async function holdItem(
     payload: { held_reason: reason, headline: entry.item.headline, ...payload },
   })
 
-  await notifyRoutine(ctx.service, {
+  // ENG-1862 — a take-back is a person's own act, and nobody is messaged about it (Andre, 3 Nov).
+  if (reason !== HELD_REASONS.approvalTakenBack) await notifyRoutine(ctx.service, {
     ownerUserId: entry.routine.owner_user_id,
     type: 'morning_card_held',
     title: 'A piece is waiting to be posted',

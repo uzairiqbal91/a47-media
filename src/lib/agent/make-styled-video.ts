@@ -13,15 +13,17 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { dedupeUuidFromIdempotencyKey } from '@/lib/agent/durable/canonical-effect-args'
 import { insertChatReel } from '@/lib/clip-reel/chat-reel-store'
-import { highlightLimitSeconds, HIGHLIGHT_MOMENTS } from '@/lib/clip-reel/highlight-reel'
+import { asksForTrailer, highlightLimitSeconds, HIGHLIGHT_MOMENTS, TRAILER } from '@/lib/clip-reel/highlight-reel'
 import { dispatchStyledVideo } from '@/lib/clip-reel/reel-dispatch'
 import { STYLED_MAX_STORIES, STYLED_MOMENT_SLIDES, heldVideoPages, type StyledRequest } from '@/lib/clip-reel/styled-request'
+import { layoutPartsArg } from '@/lib/clip-reel/reel-layout-parts'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { styledVideoCents } from '@/lib/usage/prices'
 import { chargeAgentTool, refundWorkspaceCharge } from '@/lib/usage/workspace-billing'
 import { longVideosEnabled } from '@/lib/ingest/youtube-clips'
 
-import { chooseTurnLink, ignoredLinksSentence, madeUpLinks, pastedVideoLinks, postKey, readTurnMessage, unusedTurnLinks, type ToolResult } from './make-reel-tool'
+import { askWhichVideo, chooseTurnLink, earlierLinkSettled, ignoredLinksSentence, latestEarlierVideoLink, madeUpLinks, pastedVideoLinks, postKey, readTurnMessage, unusedTurnLinks, type ToolResult } from './make-reel-tool'
+import { cutMarker, cutWindowIn, explicitWindow } from '@/lib/ingest/youtube-moment'
 
 export const STYLED_PLANNING_NOTE = 'The video is being planned: researching each story with dated sources, writing every page and finding a clip for each, '
   + 'in the brand\'s video style. In a few minutes the PLAN appears in this chat for the operator to check — they can swap a clip or change '
@@ -152,6 +154,14 @@ const VIDEO_ONLY_WORDS = new Set([...ASK_WORDS, ...THEIR_VIDEO_WORDS, 'highlight
 export function storyOnlyDescribesTheirVideo(story: string): boolean {
   const words = wordsOf(story)
   return words.some((w) => THEIR_VIDEO_WORDS.has(w)) && words.every((w) => VIDEO_ONLY_WORDS.has(w))
+}
+
+const TRAILER_WORDS = new Set(['teaser', 'teasers', 'trailer', 'trailers', 'promo', 'sizzle', 'hype', 'quick', 'fast', 'paced', 'cuts', 'cut', 'clips', 'clip', 'short', 'snappy', 'episode', 'podcast', 'interview', 'talk', 'video', 'reel', 'of', 'the', 'a', 'an', 'this', 'that', 'from', 'for', 'second', 'seconds', '30'])
+
+/** ENG-1835 — the model's "story" only names the trailer of their video ("Teaser of the clip"): no news of its own. PURE. */
+export function storyOnlyAsksForATrailer(story: string): boolean {
+  const words = wordsOf(story)
+  return words.length > 0 && words.every((w) => VIDEO_ONLY_WORDS.has(w) || TRAILER_WORDS.has(w))
 }
 
 function wordsOf(text: string): string[] {
@@ -343,7 +353,9 @@ export async function executeMakeStyledVideo(
   // about this <X post>" still reads the post as its story (below); a news story with a clip is unchanged.
   const pastedClipIsTheStory = format === 'reel' && slides === null && pastedUrls.length === 1 && !pastedTalk
     && !(turn && linkIsTheSubject(turn.message, messageLinks))
-    && (asksForHighlightReel(message) || storyOnlyDescribesTheirVideo(stories[0] || brief))
+    && (asksForHighlightReel(message) || storyOnlyDescribesTheirVideo(stories[0] || brief)
+      // ENG-1835 — a trailer of their clip only when no news story of its own came with it (review).
+      || (asksForTrailer(message) && [...stories, brief].every((s) => !s || storyOnlyAsksForATrailer(s))))
   // ENG-1333 (Andre, 16 Oct) — "a reel about X" is always a news story: find_video only when the
   // operator asked to find a particular video (staging: "create a video reel about opus 5.5" was sent as
   // find_video "Opus 5.5 launch video" and found an unrelated demo, with no news research).
@@ -361,12 +373,23 @@ export async function executeMakeStyledVideo(
     stories = []
     brief = ''
   }
+  // ENG-1834 — a window the operator named ("45:21 to 45:41") rides on the moment's words, so it is the
+  // cut (`explicitWindow` in the downloader); the story's own words may have lost it (`storyTopic`).
+  // Read from the OPERATOR's own words only (review of #2230: a story's clock range is not a cut).
+  const namedWindow = pastedTalk && turn ? explicitWindow(turn.message.replace(/https?:\/\/\S+/g, ' ')) : null
+  const findVideoAsked = findVideo && namedWindow && !cutWindowIn(findVideo)
+    ? `${findVideo.slice(0, 280)} ${cutMarker(namedWindow)}`
+    : findVideo
   // ENG-1341 (Andre, 16 Oct) — "a 60 secs max highlight reel of this video": its 3–5 strongest moments, on
   // any topic, joined in the order they happen inside the limit their words give (60 s at most), cut as a
   // one-video carousel's slides are, for the price of any chat reel (one video page). The video is the
   // operator's own link, or the one they asked to find.
   const highlightFind = askedToFind && !pastedUrls.length ? findVideo : ''
-  const highlight = format === 'reel' && slides === null && asksForHighlightReel(message) && (pastedTalk || pastedClipIsTheStory || Boolean(highlightFind))
+  // ENG-1835 (Aurum, 2 Nov: "a 30-second teaser … quick cuts of short clips that build hype" came back as one
+  // long clip, twice) — a trailer or teaser of their video is a highlight reel cut fast: 6–8 cuts of 2–5 s,
+  // music and sound effects under them, a "Watch the full episode" card; 30 s unless they say.
+  const trailer = format === 'reel' && slides === null && asksForTrailer(message) && (pastedTalk || pastedClipIsTheStory || Boolean(highlightFind))
+  const highlight = trailer || (format === 'reel' && slides === null && asksForHighlightReel(message) && (pastedTalk || pastedClipIsTheStory || Boolean(highlightFind)))
   const highlightFocus = highlight ? message.replace(/https?:\/\/\S+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 300) : ''
   // "A video about this <link>": the link is the story. The model's paraphrase of it ("the operator's
   // linked X post") is never researched (production, 14 Oct: it was searched for and nothing was found).
@@ -388,6 +411,18 @@ export async function executeMakeStyledVideo(
   // video; it was researched as news and failed. Said before any charge, never researched.
   if (!pastedUrls.length && !findVideo && slides === null && [...stories, brief].some((s) => s && storyOnlyDescribesTheirVideo(s))) {
     return { success: false, error: 'Nothing was started or charged: the story only describes the operator\'s video, not a news story, and no video link came with this call. If they pasted the video\'s link earlier in this chat, call make_reel again with that link in post_url; otherwise ask them to paste it. Never send a description of their video as the story.' }
+  }
+  // ENG-1834 — a reel with no video link in this call, while the operator pasted one EARLIER in this
+  // chat: asked which (that video, or a search), never silently researched as news (production, 2 Nov:
+  // twice, Aurum's podcast follow-up "go with the cut you propose" failed in news research). Once they
+  // were asked about that very link, the model's choice stands (no link = they chose a search).
+  // Asked ONCE per pasted link, and only for a link no video of this chat has used (review of #2230: a
+  // "search" answer, or a later reel about another story, must never be asked the same question again).
+  if (format === 'reel' && !pastedUrls.length && !findVideo && slides === null && turn) {
+    const earlier = await latestEarlierVideoLink(service, { conversationId, before: turn.createdAt, youtubeVideos: longVideosEnabled() })
+    if (earlier && !(await earlierLinkSettled(service, { conversationId, url: earlier.url, since: earlier.pastedAt }))) {
+      return { success: false, data: { needsOperatorChoice: true }, error: askWhichVideo(earlier.url) }
+    }
   }
   if (!stories.length && !brief && !pastedUrls.length && !findVideo && !slidesFind) {
     return { success: false, error: 'Say what the video is about: a story, several stories, or a brief such as "the top 5 tech stories this week".' }
@@ -416,13 +451,15 @@ export async function executeMakeStyledVideo(
     ...(brief && !stories.length ? { brief, storyCount } : {}),
     pastedUrls,
     ...(storyLink ? { storyLink } : {}),
-    ...(findVideo ? { findVideo } : {}),
+    ...(findVideoAsked ? { findVideo: findVideoAsked } : {}),
     ...(slides !== null ? { moments: { url: pastedUrls[0] ?? '', slides, subtitles: [], ...(momentsFocus ? { focus: momentsFocus } : {}), ...(slidesFind ? { find: slidesFind } : {}) } } : {}),
     // Their own words guide the pick ("the best bits about the budget"); none, the strongest of the whole video.
-    ...(highlight ? { moments: { url: pastedUrls[0] ?? '', slides: HIGHLIGHT_MOMENTS.max, subtitles: [], highlight: { maxSeconds: highlightLimitSeconds(message) }, ...(highlightFocus ? { focus: highlightFocus } : {}), ...(highlightFind ? { find: highlightFind } : {}) } } : {}),
+    ...(highlight ? { moments: { url: pastedUrls[0] ?? '', slides: trailer ? TRAILER.max : HIGHLIGHT_MOMENTS.max, subtitles: [], highlight: trailer ? { maxSeconds: highlightLimitSeconds(message, TRAILER.defaultSeconds), trailer: true as const } : { maxSeconds: highlightLimitSeconds(message) }, ...(highlightFocus ? { focus: highlightFocus } : {}), ...(highlightFind ? { find: highlightFind } : {}) } } : {}),
     subtitles: args.subtitles !== false,
     styleName: text(args.style) || null,
     ...(referenceUrl ? { referenceUrl } : {}),
+    // ENG-1858 — a reel's parts in another layout (drawn only when it is made in a reel template).
+    ...(format === 'reel' && layoutPartsArg(args.layout_parts).length ? { layoutParts: layoutPartsArg(args.layout_parts) } : {}),
     hold: { videoPages, cents },
     plan: { status: 'researching', pages: [], dropped: [] },
     made: [],
@@ -464,7 +501,9 @@ export async function executeMakeStyledVideo(
   const from = (pastedUrls.length ? ` It uses the ${pastedUrls.length === 1 ? 'video link' : `${pastedUrls.length} video links`} in the operator's message as footage.` : '')
     + (referenceUrl ? ` It copies the LOOK of ${referenceUrl} (a style only, not footage or a source); once the video is made, its card offers "Save this look" to keep it in the brand's video styles.` : '')
     // ENG-1341 (staging, 20 Oct) — said, so the chat never tells the operator their limit is unconfirmed.
-    + (request.moments?.highlight ? ` It is a highlight reel: ${HIGHLIGHT_MOMENTS.min}–${HIGHLIGHT_MOMENTS.max} of the video's strongest moments, joined in the order they happen, ${request.moments.highlight.maxSeconds} seconds at most.` : '')
+    + (request.moments?.highlight?.trailer
+      ? ` It is a trailer: ${TRAILER.min}–${TRAILER.max} quick cuts of ${TRAILER.momentMinSeconds}–${TRAILER.momentMaxSeconds} seconds from across the whole video, in the order they are said, with their own sound, a music bed and a sound effect on each cut, ending on a "Watch the full episode" card; ${request.moments.highlight.maxSeconds} seconds in all.`
+      : request.moments?.highlight ? ` It is a highlight reel: ${HIGHLIGHT_MOMENTS.min}–${HIGHLIGHT_MOMENTS.max} of the video's strongest moments, joined in the order they happen, ${request.moments.highlight.maxSeconds} seconds at most.` : '')
   return {
     success: true,
     data: {

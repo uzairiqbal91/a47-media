@@ -1252,6 +1252,9 @@ export interface DailyPlanItemRow {
   /** ENG-1039 — when a PERSON approved the finished video. NULL = held at confirmation (ENG-1030). */
   video_approved_at: string | null
   video_approved_by: string | null
+  /** ENG-1862 — a person took back this story's approval: it never posts until a person approves it again. */
+  approval_taken_back_at: string | null
+  approval_taken_back_by: string | null
   created_at: string
   updated_at: string
 }
@@ -1296,6 +1299,8 @@ export interface DailyPlanItemInsert {
   failure_reason?: string | null
   video_approved_at?: string | null
   video_approved_by?: string | null
+  approval_taken_back_at?: string | null
+  approval_taken_back_by?: string | null
   created_at?: string
   updated_at?: string
 }

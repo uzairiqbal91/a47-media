@@ -473,7 +473,10 @@ describe('unlimited usage is its own switch, not staff (20261014_01/_02)', () =>
         const second = await db.query<{ r: string }>('SELECT usage_end_unlimited_for_everyone() AS r')
         const rows = await db.query<{ id: string; unlimited_usage: boolean; is_staff: boolean; balance: number; plan: string }>(
           `SELECT p.id, p.unlimited_usage, p.is_staff, c.balance, a.plan
-             FROM publishers p JOIN credits c ON c.publisher_id = p.id JOIN usage_allowances a ON a.publisher_id = p.id
+             FROM publishers p JOIN credits c ON c.publisher_id = p.id
+             -- LEFT: the plain staff account never had unlimited usage, so it gets no allowance row
+             -- here, and an inner join dropped it from the check (ENG-1864, first run of this test).
+             LEFT JOIN usage_allowances a ON a.publisher_id = p.id
             WHERE p.id = ANY($1)`,
           [[big, small, paid, staff]],
         )

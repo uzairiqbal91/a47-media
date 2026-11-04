@@ -3,7 +3,7 @@
  * needs the person's "I've checked this" tick.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
@@ -117,9 +117,12 @@ describe('StyledVideoReview — changing the finished video', () => {
     render(<StyledVideoReview pieceId="p1" reviewStatus="approved" canReview onApproved={vi.fn()} onPlanChanged={onChanged}
       content={{ kind: 'styled_video', format: 'carousel', plan_status: 'made', pages: [{ kind: 'video', url: 'https://s/p0.mp4', headline: 'The week' }, { kind: 'video', url: 'https://s/p1.mp4', headline: 'Apple sets a launch' }, { kind: 'photo', url: 'https://s/p2.jpg', headline: 'HSBC cuts' }, { kind: 'text', url: 'https://s/p3.jpg', headline: 'Follow us' }] }} />)
     fireEvent.click(await screen.findByRole('button', { name: 'Remove subtitles' }))
+    // ENG-1848 — a change is a draft until "Make the video again".
+    expect(screen.getByTestId('made-changes-summary').textContent).toBe('1 change: subtitles.')
+    fireEvent.click(screen.getByRole('button', { name: 'Make the video again' }))
     await waitFor(() => expect(onChanged).toHaveBeenCalled())
     const post = fetchMock.mock.calls.find(([, init]) => init?.method === 'POST')!
-    expect(JSON.parse(String(post[1]!.body))).toEqual({ action: 'remove_subtitles' })
+    expect(JSON.parse(String(post[1]!.body))).toEqual({ action: 'made_changes', pages: [], removeSubtitles: true })
     expect(screen.getAllByRole('button', { name: 'Edit words' })).toHaveLength(4)
     expect(screen.getByRole('button', { name: 'Swap clip (1)' })).toBeTruthy()
   })
@@ -157,6 +160,154 @@ describe('ENG-1624 — asking the clip creator from the plan', () => {
     show(withClip({}, { ownPostSource: true }))
     expect(await screen.findByText('Apple sets a launch')).toBeTruthy()
     expect(screen.queryByRole('button', { name: /for permission/ })).toBeNull()
+  })
+})
+
+describe('ENG-1848 — several changes to a finished video, made in one remake', () => {
+  const madePages = [{ kind: 'video' as const, url: 'https://s/p0.mp4', headline: 'The week' }, { kind: 'video' as const, url: 'https://s/p1.mp4', headline: 'Apple sets a launch' }, { kind: 'photo' as const, url: 'https://s/p2.jpg', headline: 'HSBC cuts' }, { kind: 'text' as const, url: 'https://s/p3.jpg', headline: 'Follow us' }]
+  const content = (planStatus: string, warnings?: string[]) => ({ kind: 'styled_video' as const, format: 'carousel' as const, plan_status: planStatus, pages: madePages, ...(warnings ? { warnings } : {}) })
+  type ServedPlan = typeof plan & { stage: string; editable: boolean }
+
+  /** A server whose plan follows the changes it is sent (as the reel row does). */
+  function server() {
+    const state: { plan: ServedPlan; posts: Array<Record<string, unknown>>; refuse: string | null } = { plan: { ...plan, stage: 'made', editable: false }, posts: [], refuse: null }
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method !== 'POST') return new Response(JSON.stringify(state.plan), { status: 200 })
+      const body = JSON.parse(String(init.body)) as { action: string; pages?: Array<{ index: number; headline?: string; body?: string }>; removeSubtitles?: boolean }
+      if (state.refuse) return new Response(JSON.stringify({ error: state.refuse }), { status: 422 })
+      state.posts.push(body)
+      state.plan = {
+        ...state.plan,
+        stage: 'making',
+        subtitles: body.removeSubtitles ? false : state.plan.subtitles,
+        pages: state.plan.pages.map((p) => {
+          const change = body.pages?.find((c) => c.index === p.index)
+          return change ? { ...p, headline: change.headline ?? p.headline, body: change.body ?? p.body } : p
+        }),
+      }
+      return new Response(JSON.stringify({ ok: true, message: 'Making your changes.' }), { status: 202 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    return state
+  }
+  const card = (planStatus: string, onChanged = vi.fn(), warnings?: string[]) => (
+    <StyledVideoReview pieceId="p1" reviewStatus="pending_review" canReview onApproved={vi.fn()} onPlanChanged={onChanged} content={content(planStatus, warnings)} />
+  )
+  const editPage = async (n: number, headline: string) => {
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Edit words' }))[n - 1])
+    fireEvent.change(screen.getByLabelText(`Headline of page ${n}`), { target: { value: headline } })
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+  }
+
+  it('no "Save and redraw" per page: two pages and the subtitles go in ONE request', async () => {
+    const state = server()
+    const onChanged = vi.fn()
+    render(card('made', onChanged))
+    await editPage(1, 'The week, sharper')
+    await editPage(3, 'HSBC cuts 300 jobs')
+    expect(screen.queryByRole('button', { name: 'Save and redraw' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Remove subtitles' }))
+    expect(screen.getByTestId('made-changes-summary').textContent).toBe('3 changes: page 1, page 3 and subtitles.')
+    expect(screen.getByTestId('page-1-changed')).toBeTruthy()
+    // Approving waits until the changes are made or cancelled.
+    expect((screen.getByRole('button', { name: 'Approve video' }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Make the video again' }))
+    await waitFor(() => expect(onChanged).toHaveBeenCalled())
+    expect(state.posts).toEqual([{ action: 'made_changes', pages: [{ index: 0, headline: 'The week, sharper', body: '' }, { index: 2, headline: 'HSBC cuts 300 jobs', body: '' }], removeSubtitles: true }])
+    // What was sent is being made: nothing is waiting.
+    await waitFor(() => expect(screen.queryByTestId('made-changes-summary')).toBeNull())
+  })
+
+  it('Cancel throws the changes away; a swap waits until no change is waiting', async () => {
+    server()
+    render(card('made'))
+    await editPage(2, 'Apple, sharper')
+    expect((screen.getByRole('button', { name: 'Swap clip (1)' }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByTestId('made-changes-summary')).toBeNull()
+    expect((screen.getByRole('button', { name: 'Swap clip (1)' }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('a refused batch keeps every change, to fix and send again', async () => {
+    const state = server()
+    state.refuse = 'Page 2: A headline fits 140 characters.'
+    render(card('made'))
+    await editPage(1, 'One')
+    await editPage(3, 'Three')
+    fireEvent.click(screen.getByRole('button', { name: 'Make the video again' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Make the video again' })).toBeTruthy())
+    expect(screen.getByTestId('made-changes-summary').textContent).toBe('2 changes: page 1 and page 3.')
+  })
+
+  it('while the change is made: the video stays, the next changes can be written but not sent; once made they can be', async () => {
+    const state = server()
+    const view = render(card('made'))
+    await editPage(1, 'Sent headline')
+    fireEvent.click(screen.getByRole('button', { name: 'Make the video again' }))
+    await waitFor(() => expect(state.posts).toHaveLength(1))
+    view.rerender(card('remaking'))
+    expect(screen.getByTestId('made-changing')).toBeTruthy()
+    // No approval while it is being made.
+    expect(screen.queryByRole('button', { name: 'Approve video' })).toBeNull()
+    await editPage(3, 'Written meanwhile')
+    expect(screen.getByTestId('made-changes-summary').textContent).toBe('1 change: page 3.')
+    expect(screen.getByTestId('made-changes-wait')).toBeTruthy()
+    expect((screen.getByRole('button', { name: 'Make the video again' }) as HTMLButtonElement).disabled).toBe(true)
+    // Made: the sent change is done, the one written meanwhile is still waiting and can be sent.
+    state.plan = { ...state.plan, stage: 'made' }
+    view.rerender(card('made'))
+    await waitFor(() => expect(screen.queryByTestId('made-changes-wait')).toBeNull())
+    expect(screen.getByTestId('made-changes-summary').textContent).toBe('1 change: page 3.')
+    expect((screen.getByRole('button', { name: 'Make the video again' }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('a change that failed is put back: its changes come back to fix', async () => {
+    const state = server()
+    const view = render(card('made'))
+    await editPage(1, 'Too long for the style')
+    fireEvent.click(screen.getByRole('button', { name: 'Remove subtitles' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Make the video again' }))
+    await waitFor(() => expect(state.posts).toHaveLength(1))
+    view.rerender(card('remaking'))
+    await waitFor(() => expect(screen.queryByTestId('made-changes-summary')).toBeNull())
+    // The make step failed: the row and its plan are put back as they were.
+    state.plan = { ...plan, stage: 'made', editable: false }
+    view.rerender(card('made', vi.fn(), ['Your change could not be made.']))
+    await waitFor(() => expect(screen.getByTestId('made-changes-summary').textContent).toBe('2 changes: page 1 and subtitles.'))
+    expect(screen.getByText('Your change could not be made.')).toBeTruthy()
+  })
+  it('review — a headline the style shortened counts as made: no change is left waiting', async () => {
+    const state = server()
+    const view = render(card('made'))
+    await editPage(1, 'A headline far too long for the style, which the maker shortens to fit')
+    fireEvent.click(screen.getByRole('button', { name: 'Make the video again' }))
+    await waitFor(() => expect(state.posts).toHaveLength(1))
+    view.rerender(card('remaking'))
+    // Made, with the words the maker fitted to the style's space (not what was typed).
+    state.plan = { ...state.plan, stage: 'made', pages: state.plan.pages.map((p) => (p.index === 0 ? { ...p, headline: 'A headline far too long' } : p)) }
+    const reads = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.length
+    view.rerender(card('made'))
+    // The card reads the made plan again, then settles.
+    await waitFor(() => expect((globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(reads))
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
+    expect(screen.queryByTestId('made-changes-summary')).toBeNull()
+    expect((screen.getByRole('button', { name: 'Approve video' }) as HTMLButtonElement)).toBeTruthy()
+  })
+
+  it('review — "I\'ve checked this" is for the video on screen: a remake takes the tick away', async () => {
+    const state = server()
+    const view = render(card('made'))
+    const tick = await screen.findByRole('checkbox', { name: /I've checked this/ })
+    fireEvent.click(tick)
+    expect((tick as HTMLInputElement).checked).toBe(true)
+    await editPage(1, 'Sharper')
+    fireEvent.click(screen.getByRole('button', { name: 'Make the video again' }))
+    await waitFor(() => expect(state.posts).toHaveLength(1))
+    view.rerender(card('remaking'))
+    state.plan = { ...state.plan, stage: 'made' }
+    view.rerender(card('made'))
+    await waitFor(() => expect(screen.queryByTestId('made-changes-summary')).toBeNull())
+    expect((screen.getByRole('checkbox', { name: /I've checked this/ }) as HTMLInputElement).checked).toBe(false)
   })
 })
 

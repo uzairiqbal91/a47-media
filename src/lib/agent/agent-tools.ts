@@ -11,6 +11,7 @@
  */
 
 import { searchKnowledge } from '@/lib/knowledge/knowledge-lookup'
+import { clearTakenBackOnApprove } from '@/lib/editorial/take-back-approval'
 import { withCostAttribution } from '@/lib/ai/cost-attribution-context'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { assertWorkspaceExecutionTask } from './execution-profile'
@@ -450,6 +451,79 @@ const SOURCE_CUES = [
 ] as const
 
 /**
+ * ENG-1820 — for ONE pasted YouTube link: words that mean "make something FROM what is said in it".
+ *
+ * Measured on prod 2 Nov (Aurum): "Watch this podcast … find a moment … use that quote in a
+ * carousel in the same style as the chosen carousel format <YouTube>" carried no SOURCE_CUE and the
+ * reference cue "same style", so the link was a reference, research ran on the topic WITHOUT it, and
+ * the podcast was never read: AI stock art and paraphrased "quotes". A podcast, an episode or a quote
+ * is about the video's WORDS, and a carousel or a caption made from it needs those words as its
+ * source, so either kind of cue now asks for the read — unless a STRONG reference cue says the link
+ * is a look to copy. A bare paste still has neither, so D9 is unchanged.
+ */
+const VIDEO_CONTENT_CUES = [
+  'podcast',
+  'episode',
+  'interview',
+  'quote',
+  'quotes',
+  'transcript',
+  'what he said',
+  'what she said',
+  'what they said',
+] as const
+const VIDEO_PRODUCTION_CUES = [
+  'carousel',
+  'carousels',
+  'slides',
+  'caption',
+  'script',
+  'quote card',
+  'quote cards',
+  'infographic',
+  'newsletter',
+  'post about',
+  'turn this into',
+  'turn it into',
+] as const
+/**
+ * The reference cues that say the LINK is a look to copy. "same style", "style of", "same format",
+ * "analyse this" and "watch and" are left out on purpose: in a request that names a podcast or a
+ * carousel they usually mean the BRAND's own look, or a request to watch, not "copy this video".
+ */
+const STRONG_REFERENCE_CUES = [
+  ...REFERENCE_CUES.filter(
+    (cue) => !['same style', 'style of', 'same format', 'analyse this', 'analyze this', 'watch and'].includes(cue),
+  ),
+  // …while the forms that POINT AT the link are strong: "a carousel like this", "in this style".
+  'like this',
+  'this style',
+  'style of this',
+  'style as this',
+  'look of this',
+  'format of this',
+]
+
+/** How many links the operator pasted. The ENG-1820 rule is for one link: with two, which is which is not ours to guess. */
+function pastedUrlCount(message: string): number {
+  return (message.match(/\bhttps?:\/\/[^\s<>"'`\])}]+/gi) ?? []).length
+}
+
+/**
+ * ENG-1820 is scoped to YouTube: long talk content whose WORDS are the material. An Instagram `/p/`
+ * link can be a photo post (a look to copy, which `read_image_url` cannot clear once it is a source)
+ * and a TikTok or reel paste is mostly a style or footage reference; both keep the D9 routing.
+ */
+function isYouTubeUrl(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.toLowerCase().replace(/^www\.|^m\./, '')
+    return host === 'youtube.com' || host === 'youtu.be'
+  } catch {
+    return false
+  }
+}
+
+/**
  * The operator's PROSE, with every URL removed.
  *
  * A URL is a machine string the operator copied, not language they composed, so words inside it carry
@@ -548,6 +622,11 @@ export function classifyPastedUrl(url: string, message: string): UrlResolutionSt
   if (isWatchableVideoHost(url)) {
     if (reference && source) return 'asked'
     if (source && !reference) return 'unresolved'
+    // ENG-1820 — a request to make something from what the video SAYS needs the video read.
+    const wantsItsWords = hasCue(prose, VIDEO_CONTENT_CUES) || hasCue(prose, VIDEO_PRODUCTION_CUES)
+    if (wantsItsWords && isYouTubeUrl(url) && pastedUrlCount(message) === 1 && !hasCue(prose, STRONG_REFERENCE_CUES)) {
+      return 'unresolved'
+    }
     return 'reference_routed'
   }
   // Recognised as video but no adapter can read it (Vimeo). Never a source, whatever was said.
@@ -2927,6 +3006,16 @@ async function executeReviewContent(
     return { success: false, error: 'Failed to update review status' }
   }
 
+  // ENG-1862 — the operator approving a piece whose story's approval was taken back is their yes
+  // again, as Approve in the Library is. The approval has landed; a failure here is only logged.
+  if (action === 'approve') {
+    try {
+      await clearTakenBackOnApprove(serviceClient, { workspaceId: scoped.workspaceId, contentOutputId, actorUserId: userId, now: new Date() })
+    } catch (releaseError) {
+      console.error('[review_content] take-back release failed', { contentOutputId, error: releaseError instanceof Error ? releaseError.message : releaseError })
+    }
+  }
+
   // ENG-892 — the rejection teaches the workspace in the workflow's NEXT step, after this one has
   // committed and returned (`withRejectionLearning`, src/workflows/agent-tool-adapters.ts): its model
   // calls never run inside this 30-second local step.
@@ -4850,7 +4939,12 @@ export async function executeWatchVideo(
     // Host-validated and actually watched — a video page is not a text source (R27). `rawUrl` is the
     // string the operator pasted, which is the identity the turn state tracks; the normalised and
     // canonical forms are marked too so any shape clears. An UPLOAD has no pasted URL to mark.
-    if (rawUrl) {
+    //
+    // ENG-1820 — EXCEPT a link the turn already holds as a SOURCE (`unresolved`). Watching gives the
+    // agent context, not a cited source: clearing the gate here let "watch this podcast, then make a
+    // carousel" research the topic WITHOUT the link and draft — the exact prod failure. Only
+    // research_topic with the URL in `source_urls` clears a source, as the refusal already says.
+    if (rawUrl && trackedUrlState(context?.urls, rawUrl) !== 'unresolved') {
       markTurnUrl(context?.urls, rawUrl, 'reference_routed')
       markTurnUrl(context?.urls, target!.url, 'reference_routed')
       markTurnUrl(context?.urls, sourceUrl, 'reference_routed')

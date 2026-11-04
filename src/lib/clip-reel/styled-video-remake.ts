@@ -4,6 +4,7 @@
  * touches are made again (their files are overwritten in place, so the video on screen stays whole
  * if the change fails), and the video waits for a person's approval again: an approved video that
  * changed is no longer approved. A change is free (the charge was settled when it was made).
+ * ENG-1848 — several pages' words and the subtitles can go together in one remake (`made_changes`).
  *
  * A picked clip is watched first, like any searched clip: the row goes back to its hunt step, which
  * sends a video already made straight on to its make step (used or refused, with a note).
@@ -19,12 +20,38 @@ export type MadeEdit =
   | { action: 'edit_made_page'; index: number; headline?: string; body?: string }
   | { action: 'swap_made_clip'; index: number; postUrl: string }
   | { action: 'remove_subtitles' }
+  /**
+   * ENG-1848 — several pages' words, and the subtitles off, in ONE remake (Amna's "edit all elements in
+   * one go", ENG-1846). Every part is checked before anything is written; one bad part refuses them all.
+   * A clip swap is never in a batch: its clip is watched first, on its own.
+   */
+  | { action: 'made_changes'; pages: ReadonlyArray<{ index: number; headline?: string; body?: string }>; removeSubtitles?: boolean }
 
 type Applied = { ok: true; request: StyledRequest; stage: 'making' | 'planning' } | { ok: false; error: string }
+
+/** ENG-1848 — every part of a batch, applied in turn; the first refusal names its page. PURE. */
+function applyMadeChanges(request: StyledRequest, edit: Extract<MadeEdit, { action: 'made_changes' }>): Applied {
+  const indexes = edit.pages.map((p) => p.index)
+  if (indexes.length === 0 && !edit.removeSubtitles) return { ok: false, error: 'Change something first.' }
+  if (new Set(indexes).size !== indexes.length) return { ok: false, error: 'Each page can be changed once per remake.' }
+  let next = request
+  for (const page of edit.pages) {
+    const done = applyMadeEdit(next, { action: 'edit_made_page', ...page })
+    if (!done.ok) return { ok: false, error: `Page ${page.index + 1}: ${done.error}` }
+    next = done.request
+  }
+  if (edit.removeSubtitles) {
+    const done = applyMadeEdit(next, { action: 'remove_subtitles' })
+    if (!done.ok) return done
+    next = done.request
+  }
+  return { ok: true, stage: 'making', request: next }
+}
 
 /** The request with the change applied and the pages to make again dropped from `made`. PURE. */
 export function applyMadeEdit(request: StyledRequest, edit: MadeEdit): Applied {
   const pages = request.plan.pages
+  if (edit.action === 'made_changes') return applyMadeChanges(request, edit)
   if (edit.action === 'remove_subtitles') {
     if (!request.subtitles) return { ok: false, error: 'This video has no subtitles.' }
     const video = (i: number) => pages[i]?.kind === 'video'
@@ -88,5 +115,11 @@ export async function editMadeVideo(
   await service.from('content_outputs').update({ review_status: 'pending_review' }).eq('id', input.pieceId).in('review_status', ['pending_review', 'approved'])
   // A lost hand-off is the minute sweep's: the row is queued at its stage.
   await (swapping ? input.dispatchHunt(row.id) : input.dispatchMake(row.id)).catch(() => undefined)
-  return { ok: true, message: swapping ? 'Checking the clip you picked, then making the page again.' : 'Making your change. The updated video shows here in a minute or two.' }
+  const several = input.edit.action === 'made_changes' && input.edit.pages.length + (input.edit.removeSubtitles ? 1 : 0) > 1
+  return {
+    ok: true,
+    message: swapping
+      ? 'Checking the clip you picked, then making the page again.'
+      : several ? 'Making your changes. The updated video shows here in a minute or two.' : 'Making your change. The updated video shows here in a minute or two.',
+  }
 }

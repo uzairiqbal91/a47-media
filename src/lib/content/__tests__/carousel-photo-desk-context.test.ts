@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   discoverPerplexityVisualSources: vi.fn(),
   fetchUsableSourcePhoto: vi.fn(),
   runPhotoDeskSearch: vi.fn(),
+  findRepeatedCarouselPictures: vi.fn(),
   styleUrls: vi.fn(async (): Promise<string[]> => []),
   /** Reference images served by URL (the pixel reading's downloads); anything else is fetched as before. */
   referenceImages: new Map<string, { base64: string; mime: string }>(),
@@ -28,6 +29,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/lib/content/extract-carousel-media-layer', async (original) => ({
   ...(await original<typeof import('@/lib/content/extract-carousel-media-layer')>()),
   probeCarouselSlideMedia: async () => ({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.9, photoreal: true, people: false, signage: false, buildings: false }),
+  findRepeatedCarouselPictures: mocks.findRepeatedCarouselPictures,
 }))
 vi.mock('@/lib/net/safe-fetch', async (original) => {
   const actual = await original<typeof import('@/lib/net/safe-fetch')>()
@@ -141,6 +143,7 @@ beforeEach(async () => {
   mocks.discoverPerplexityVisualSources.mockResolvedValue({ provider: 'openrouter', model: 'test', status: 'skipped', requestedImages: 0, candidatePages: [] })
   sourcePhoto = await sharp({ create: { width: 1600, height: 1067, channels: 3, background: '#3366aa' } }).jpeg().toBuffer()
   mocks.fetchUsableSourcePhoto.mockResolvedValue(sourcePhoto)
+  mocks.findRepeatedCarouselPictures.mockResolvedValue({ status: 'checked', repeats: [], unrelated: [], pictures: [] })
   const drawn = await sharp({ create: { width: 40, height: 50, channels: 3, background: '#e88220' } }).png().toBuffer()
   mocks.generateGraphicImage.mockResolvedValue({ bytes: drawn, contentType: 'image/png', model: 'gpt-image-2.5-flare', referenceTrace: [], fellBackFrom: [] })
   // The desk's search: the cited source photo (sharp, big) and a web photo that is blurry.
@@ -465,6 +468,61 @@ describe('ENG-891 — the photo desk in the context load', () => {
   // ENG-983 — staging 8fb2ccfe: the cover's photo also matched slides 2 and 3, whose references show
   // no photograph, so their story pictures were grounded on it and came back as the same photograph;
   // and a copy of a placed photo under another address could be placed again on a slide off the desk.
+  it('ENG-1841 — two different photos of one building: the later slide gives its photo up (artwork here), says why, and the photo is never repainted', async () => {
+    const bursa = (candidateId: string) => ({ ...analysis(candidateId), subjects: [], entities: ['Bursa Malaysia', 'Exchange Square'] })
+    const measurement = (dhash: string) => ({ width: 1600, height: 1067, dhash, sharpness: 900, window: { width: 1080, height: 945 }, coverScale: 0.89 })
+    const exterior2 = { id: 'visual-search-image-1', imageUrl: 'https://commons.example/exterior-2.jpg', sourceUrl: 'https://commons.example/exterior-2', outlet: 'commons.example' }
+    const floor = { id: 'visual-search-image-2', imageUrl: 'https://web.example/floor.jpg', sourceUrl: 'https://web.example/floor', outlet: 'web.example' }
+    const match = {
+      model: 'test',
+      status: 'matched',
+      analyses: [bursa('verified-source-image-1'), bursa(exterior2.id), { ...analysis(floor.id), subjects: ['trading floor'] }],
+      // Slide 3 would take the building's second photo too, once slide 2 gave it up.
+      scores: [score(1, 'verified-source-image-1', 0.9), score(2, exterior2.id, 0.8), score(2, floor.id, 0.7), score(3, exterior2.id, 0.6)],
+      gateResults: [passed(1, 'verified-source-image-1'), passed(2, exterior2.id), passed(2, floor.id), passed(3, exterior2.id)],
+      assignments: [],
+    }
+    mocks.runPhotoDeskSearch.mockImplementation(async (params: { verifiedCandidates: Array<{ id: string }> }) => ({
+      initialMatch: match,
+      imageMatch: match,
+      visualSearch: { provider: 'openrouter', model: 'test', status: 'completed', requestedImages: 3, candidatePages: [], searches: [] },
+      commons: { status: 'completed', queries: [], photos: [] },
+      openverse: { status: 'completed', queries: [], photos: [] },
+      libraryQueries: { status: 'completed', bySlide: new Map() },
+      searchedFor: [2, 3, 4],
+      candidates: [...params.verifiedCandidates, exterior2, floor],
+      measured: new Map([
+        ['verified-source-image-1', { bytes: sourcePhoto, measurement: measurement('0000000000000000') }],
+        [exterior2.id, { bytes: sourcePhoto, measurement: measurement('ffffffffffffffff') }],
+        [floor.id, { bytes: sourcePhoto, measurement: measurement('0f0f0f0f0f0f0f0f') }],
+      ]),
+    }))
+    // As placed first: the cover's building, the trading floor on 2, the building's second photo on 3.
+    mocks.findRepeatedCarouselPictures.mockResolvedValue({ status: 'checked', repeats: [{ positions: [1, 3], subject: 'the same building exterior' }], unrelated: [], pictures: [] })
+    const context = await loadHtmlCarouselContext('run-1', fakeClient({ photoPolicy: 'real_photos' }), undefined, { contentAssetModel: 'gpt-image-2.5-flare', photoDesk: true })
+    // Every placed photo with no person in it is shown to the check, the trading floor's too.
+    expect(mocks.findRepeatedCarouselPictures).toHaveBeenCalledTimes(1)
+    expect(mocks.findRepeatedCarouselPictures.mock.calls[0][0].map((photo: { position: number }) => photo.position)).toEqual([1, 2, 3])
+    expect(mocks.findRepeatedCarouselPictures.mock.calls[0][1]).toMatchObject({ maxRetries: 0 })
+    const [cover, second, third] = context!.input.slides
+    expect(cover.asset.photoDesk).toMatchObject({ outcome: 'placed', candidate_id: 'verified-source-image-1' })
+    expect(second.asset.photoDesk).toMatchObject({ outcome: 'placed', candidate_id: floor.id })
+    // Slide 3 had no other photo: it is the style's artwork, and says why.
+    expect(third.asset).toMatchObject({ assetType: 'typographic_fallback', reasonCodes: [PHOTO_DESK_NO_PHOTO_ARTWORK] })
+    expect(third.asset.photoDesk).toMatchObject({
+      outcome: 'no_photo_passed',
+      scene_repeat: { of: 1, avoided: exterior2.id, subject: 'the same building exterior' },
+    })
+    // The building's second photo goes on no slide, and is never handed to the painter (review).
+    for (const slide of context!.input.slides.slice(1)) expect(slide.asset.photoDesk).not.toMatchObject({ candidate_id: exterior2.id })
+    for (const [call] of mocks.generateGraphicImage.mock.calls) expect(JSON.stringify(call)).not.toContain('exterior-2.jpg')
+  })
+
+  it('ENG-1841 — a deck with one placed photo makes no scene check', async () => {
+    await loadHtmlCarouselContext('run-1', fakeClient({ photoPolicy: 'real_photos' }), undefined, { contentAssetModel: 'gpt-image-2.5-flare', photoDesk: true })
+    expect(mocks.findRepeatedCarouselPictures).not.toHaveBeenCalled()
+  })
+
   it('ENG-983 — a photo on one slide is never placed again (nor a copy of it), nor handed to a story picture', async () => {
     const box = { x: 0, y: 0, width: 1, height: 0.6 }
     const layout = (photo: boolean) => ({
@@ -521,6 +579,65 @@ describe('ENG-891 — the photo desk in the context load', () => {
       // And no story picture is grounded on it: the painter is never handed the cover's photo.
       expect(mocks.generateGraphicImage).toHaveBeenCalled()
       for (const [call] of mocks.generateGraphicImage.mock.calls) expect(JSON.stringify(call)).not.toContain('news.example/photo.jpg')
+    } finally {
+      profile = PICTURE_PROFILE
+    }
+  })
+
+  it('ENG-1841 review — a story-picture slide is never handed another photo of the scene a slide shows', async () => {
+    const box = { x: 0, y: 0, width: 1, height: 0.6 }
+    const layout = (photo: boolean) => ({
+      mediaBox: box, photoSpots: photo ? [{ box, overlayRoles: [] }] : [], source: 'reconciled_component_analysis' as const, confidence: 0.9, warnings: [],
+    })
+    profile = {
+      ...PICTURE_PROFILE,
+      referenceKind: 'reference_set',
+      referenceCount: 2,
+      referenceSequence: [
+        { position: 1, archetypeId: PICTURE_PROFILE.slideArchetypes[0].id, slideClass: 'cover', layout: layout(true) },
+        { position: 2, archetypeId: PICTURE_PROFILE.slideArchetypes[1].id, slideClass: 'content', layout: layout(false) },
+      ],
+    }
+    mocks.loadBrandIdentity.mockResolvedValue({
+      name: 'Test Brand', referenceImageUrls: [], adHocReferenceCount: 0, visualIdentity: { style_reference_asset_ids: ['ref-1', 'ref-2'] },
+      palette: [], colors: null, paletteDirective: 'Navy and white.', lensVoiceBrief: null, logoPlacement: null,
+    })
+    const measurement = (dhash: string) => ({ width: 1600, height: 1067, dhash, sharpness: 900, window: { width: 1080, height: 945 }, coverScale: 0.89 })
+    const bursa = (candidateId: string) => ({ ...analysis(candidateId), subjects: [], entities: ['Bursa Malaysia', 'Exchange Square'] })
+    // The cited photo of the building, and ANOTHER photo of it (far apart in dHash: not a copy).
+    const second = { id: 'visual-search-image-1', imageUrl: 'https://commons.example/exterior-2.jpg', sourceUrl: 'https://commons.example/exterior-2', outlet: 'commons.example' }
+    const match = {
+      model: 'test',
+      status: 'matched',
+      analyses: [bursa('verified-source-image-1'), bursa(second.id)],
+      scores: [score(1, 'verified-source-image-1', 0.9), score(2, second.id, 0.84)],
+      gateResults: [passed(1, 'verified-source-image-1'), passed(2, second.id)],
+      assignments: [],
+    }
+    mocks.runPhotoDeskSearch.mockImplementation(async (params: { verifiedCandidates: Array<{ id: string }> }) => ({
+      initialMatch: match,
+      imageMatch: match,
+      visualSearch: { provider: 'openrouter', model: 'test', status: 'completed', requestedImages: 3, candidatePages: [], searches: [] },
+      commons: { status: 'completed', queries: [], photos: [] },
+      openverse: { status: 'completed', queries: [], photos: [] },
+      libraryQueries: { status: 'completed', bySlide: new Map() },
+      searchedFor: [2, 3, 4],
+      candidates: [...params.verifiedCandidates, second],
+      measured: new Map([
+        ['verified-source-image-1', { bytes: sourcePhoto, measurement: measurement('0000000000000000') }],
+        [second.id, { bytes: sourcePhoto, measurement: measurement('ffffffffffffffff') }],
+      ]),
+    }))
+    mocks.findRepeatedCarouselPictures.mockResolvedValue({ status: 'checked', repeats: [{ positions: [1, 2], subject: 'the same building' }], unrelated: [], pictures: [] })
+    try {
+      const context = await loadHtmlCarouselContext('run-1', fakeClient({}), undefined, { contentAssetModel: 'gpt-image-2.5-flare', photoDesk: true })
+      const [cover, ...rest] = context!.input.slides
+      expect(mocks.findRepeatedCarouselPictures).toHaveBeenCalledTimes(1)
+      expect(cover.asset).toMatchObject({ assetType: 'real_photo', photoDesk: { outcome: 'placed', candidate_id: 'verified-source-image-1' } })
+      for (const slide of rest) expect(slide.asset.assetType).not.toBe('real_photo')
+      // The building's second photo grounds no story picture either: it would be painted back.
+      expect(mocks.generateGraphicImage).toHaveBeenCalled()
+      for (const [call] of mocks.generateGraphicImage.mock.calls) expect(JSON.stringify(call)).not.toContain('exterior-2.jpg')
     } finally {
       profile = PICTURE_PROFILE
     }

@@ -1,4 +1,5 @@
 import { after, NextRequest, NextResponse } from 'next/server'
+import { clearTakenBackOnApprove } from '@/lib/editorial/take-back-approval'
 import {
   reviewDecisionInputSchema,
   reviewDecisionResponseSchema,
@@ -195,6 +196,15 @@ export async function handleV1ReviewDecision(req: NextRequest, contentOutputId: 
 
     // ENG-1197 — an approved carousel whose photo slideshow a person accepted on the card is made now.
     if (parsed.data.action === 'approve') startAcceptedSlideshowAfterResponse(opened.supabase, contentOutputId)
+    // ENG-1862 — approving a piece whose Today story's approval was taken back releases that story, as
+    // Approve in the Library does. The approval has landed; a failure here is only logged.
+    if (parsed.data.action === 'approve' && row.client_workspace_id) {
+      try {
+        await clearTakenBackOnApprove(opened.supabase, { workspaceId: row.client_workspace_id, contentOutputId, actorUserId: opened.actorId, now: new Date() })
+      } catch (releaseError) {
+        console.error('[api/v1] take-back release failed', { contentOutputId, error: releaseError instanceof Error ? releaseError.message : releaseError })
+      }
+    }
 
     if (parsed.data.action === 'reject' && parsed.data.rejection_reason) {
       const workspaceId = row.client_workspace_id

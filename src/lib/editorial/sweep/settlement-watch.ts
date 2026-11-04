@@ -11,6 +11,7 @@ import { recordEvent, transitionItemExecution } from '@/lib/editorial/plan-store
 import { FAILURE_REASONS, HELD_REASONS, failureReason } from '@/lib/editorial/types'
 
 import { stampApprovalFromPlan } from './approve-from-plan'
+import { undoPlanStampForTakenBack } from '@/lib/editorial/take-back-approval'
 import {
   agentFormatFor,
   formatSentence,
@@ -365,6 +366,12 @@ async function settleOne(
     },
   })
   if (!made) return 'waiting'
+  // ENG-1862 — a person took the approval back while it was being made: it waits for them now, and a
+  // stamp that raced the take-back is undone (only the plan's own: `reviewed_by` is NULL on it).
+  if (made.approval_taken_back_at) {
+    await holdTakenBack(ctx, entry, output.id)
+    return 'held'
+  }
   // ENG-1197 — now the item points at its carousel: one approved here (or already) whose photo
   // slideshow a person accepted on the card is made now. Never throws.
   await startAcceptedMorningExtras(ctx.service, output.id)
@@ -384,6 +391,28 @@ async function settleOne(
     },
   })
   return 'made'
+}
+
+async function holdTakenBack(ctx: SweepContext, entry: SweepItem, contentOutputId: string): Promise<void> {
+  // A stamp that raced the take-back is undone whichever hold wins (this one, or the publish sweep's).
+  await undoPlanStampForTakenBack(ctx.service, contentOutputId)
+  // Only while still taken back: a person who approved it again in between has the last word.
+  const held = await transitionItemExecution(ctx.service, {
+    itemId: entry.item.id,
+    from: ['made'],
+    to: 'held',
+    patch: { held_reason: HELD_REASONS.approvalTakenBack },
+    whereNotNull: ['approval_taken_back_at'],
+  })
+  if (!held) return
+  await recordEvent(ctx.service, {
+    planId: entry.plan.id,
+    itemId: entry.item.id,
+    workspaceId: entry.plan.client_workspace_id,
+    eventType: 'held',
+    actorKind: 'system',
+    payload: { held_reason: HELD_REASONS.approvalTakenBack, content_output_id: contentOutputId, headline: entry.item.headline },
+  })
 }
 
 /**

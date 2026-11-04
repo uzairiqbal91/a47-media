@@ -7,6 +7,7 @@ import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { useIsPhoneViewport } from '@/hooks/useIsPhoneViewport'
 import { reviewAffordances } from './review-affordances'
+import { TakeBackApprovalButton } from './TakeBackApprovalButton'
 
 /**
  * Approve and Reject beside an open carousel on a desktop (ENG-1009).
@@ -39,11 +40,14 @@ export function PieceDecisionRow({
   workspaceId,
   onApproved,
   onRequestReject,
+  onTakenBack,
 }: {
   detail: { id: string; reviewStatus: string; regulated?: boolean }
   workspaceId: string
   onApproved: () => void
   onRequestReject?: (id: string) => void
+  /** ENG-1862 — present: "Take back approval" beside "Approved" (desktop and phone alike). */
+  onTakenBack?: () => void
 }) {
   const isPhone = useIsPhoneViewport()
   const [approving, setApproving] = useState(false)
@@ -51,17 +55,24 @@ export function PieceDecisionRow({
   const [workedText, setWorkedText] = useState('')
   const { awaitingDecision, canApprove, canReject } = reviewAffordances(detail)
 
-  if (isPhone) return null
-
   if (!awaitingDecision) {
     if (detail.reviewStatus !== 'approved') return null
+    // ENG-1862 — the one line shown on a phone too: the pinned decision bar is gone once a piece is
+    // approved, so this is the only place to take an approval back there.
+    const canTakeBack = Boolean(onTakenBack) && !detail.regulated
+    if (isPhone && !canTakeBack) return null
     return (
-      <p className="flex items-center gap-1.5 text-xs font-medium text-success max-lg:hidden">
-        <CheckCircle2 aria-hidden className="h-3.5 w-3.5" />
-        Approved
-      </p>
+      <div className={`flex flex-wrap items-center gap-x-3 gap-y-1 ${canTakeBack ? '' : 'max-lg:hidden'}`}>
+        <p className="flex items-center gap-1.5 text-xs font-medium text-success">
+          <CheckCircle2 aria-hidden className="h-3.5 w-3.5" />
+          Approved
+        </p>
+        {canTakeBack && <TakeBackApprovalButton pieceId={detail.id} onTakenBack={onTakenBack!} />}
+      </div>
     )
   }
+
+  if (isPhone) return null
 
   if (detail.regulated) {
     return (

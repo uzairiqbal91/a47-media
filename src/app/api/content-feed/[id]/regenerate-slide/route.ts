@@ -15,7 +15,8 @@ export const maxDuration = 300
  * Rebuild the HTML/CSS carousel and return the requested slide. The full set is rendered together
  * so layout, page numbering, theme, and real-image-first asset decisions remain deterministic.
  *
- * Body: { slideIndex: number, feedback?: string }
+ * Body: { slideIndex: number }. ENG-1849 — it takes no note: the whole deck is drawn again from the same
+ * words (a note was once sent here and never used). Painted decks are fixed through `fix-slides`.
  * Auth: resolveWorkspaceActor on the content's workspace (created_by OR is_staff).
  */
 export async function POST(

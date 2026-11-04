@@ -12,6 +12,7 @@ import { styledVideoEnabled } from '@/lib/agent/styled-video-flag'
 import { INTERVIEW_TRANSCRIPT_PREFIX } from '@/lib/agent/clarifying-questions'
 import { dedupeUuidFromIdempotencyKey } from '@/lib/agent/durable/canonical-effect-args'
 import { insertChatReel, listChatReels } from '@/lib/clip-reel/chat-reel-store'
+import { layoutPartsArg } from '@/lib/clip-reel/reel-layout-parts'
 import { dispatchChatReel, dispatchSlideshow } from '@/lib/clip-reel/reel-dispatch'
 import { slidesFromCarousel } from '@/lib/clip-reel/slideshow-slides'
 import { classifyReelSourceUrl } from '@/lib/ingest/social-post-media'
@@ -119,7 +120,8 @@ export async function executeMakeReel(
       sourcePostUrl: postUrl ?? '',
       platform: target?.ok && (target.platform === 'instagram' || target.platform === 'tiktok' || target.platform === 'x') ? target.platform : 'x',
       account: '',
-      chatRequest: roundup ? { story: story || roundup.join(' | '), stories: roundup, postUrl: null, style } : { story: story || null, postUrl, style },
+      // ENG-1858 — a reel's parts in another layout (drawn only when it is made in a reel template).
+      chatRequest: roundup ? { story: story || roundup.join(' | '), stories: roundup, postUrl: null, style } : { story: story || null, postUrl, style, ...(layoutPartsArg(args.layout_parts).length ? { layout_parts: layoutPartsArg(args.layout_parts) } : {}) },
       chatCharge: metered.charge,
       chatStage: 'finding',
     })
@@ -217,6 +219,63 @@ export function askWhichVideo(url: string, made: 'reel' | 'video carousel' = 're
     + 'Then call make_reel again: with that link in post_url if they choose it, or with only the story if they want a search.'
 }
 
+/**
+ * ENG-1834 — the latest video link a person pasted EARLIER in this conversation (before `before`), with
+ * when, or null. Production, 2 Nov (Aurum): "go with the cut you propose" came with no link, the model
+ * passed none, and the reel researched the topic as news and failed — twice — while the podcast sat two
+ * messages up. Unreadable is null (the caller then behaves as before).
+ */
+export async function latestEarlierVideoLink(
+  service: SupabaseClient,
+  input: { conversationId: string | null; before: string | null; youtubeVideos?: boolean },
+): Promise<{ url: string; pastedAt: string } | null> {
+  if (!input.conversationId || !input.before) return null
+  const { data, error } = await service
+    .from('agent_messages')
+    .select('content, created_at')
+    .eq('conversation_id', input.conversationId)
+    .eq('role', 'user')
+    .lt('created_at', input.before)
+    .order('created_at', { ascending: false })
+    .limit(10)
+  if (error || !Array.isArray(data)) return null
+  for (const row of data as Array<{ content?: unknown; created_at?: string }>) {
+    const links = typeof row.content === 'string' ? pastedVideoLinks(row.content, { youtubeShorts: true, youtubeVideos: input.youtubeVideos }) : []
+    if (links.length) return { url: links[links.length - 1], pastedAt: row.created_at ?? input.before }
+  }
+  return null
+}
+
+/**
+ * ENG-1834 — whether an earlier link needs no question: a video of this chat was already made from it
+ * (or it was a reference), or since it was pasted the agent already asked about an earlier/pasted video
+ * (in words, or with ask_operator, whatever the answer). Unreadable counts as settled: never a loop.
+ */
+export async function earlierLinkSettled(service: SupabaseClient, input: { conversationId: string | null; url: string; since: string }): Promise<boolean> {
+  if (!input.conversationId) return true
+  const needle = linkNeedle(input.url)
+  if (!needle) return true
+  const [reels, said, tasks] = await Promise.all([
+    service.from('editorial_reels').select('chat_request, styled').eq('conversation_id', input.conversationId),
+    service.from('agent_messages').select('content').eq('conversation_id', input.conversationId).eq('role', 'agent').gte('created_at', input.since).limit(50),
+    service.from('agent_tasks').select('id').eq('conversation_id', input.conversationId).gte('created_at', input.since).limit(50),
+  ])
+  if (reels.error || said.error || tasks.error) return true
+  const key = postKey(input.url)
+  const used = (reels.data as Array<{ chat_request?: { postUrl?: unknown } | null; styled?: { pastedUrls?: unknown; referenceUrl?: unknown } | null }> ?? [])
+    .some((row) => [row.chat_request?.postUrl, row.styled?.referenceUrl, ...(Array.isArray(row.styled?.pastedUrls) ? row.styled.pastedUrls : [])]
+      .some((u) => typeof u === 'string' && postKey(u) === key))
+  if (used) return true
+  const askedInWords = (said.data as Array<{ content?: unknown }> ?? []).some((row) => typeof row.content === 'string'
+    && (row.content.toLowerCase().includes(needle) || /\b(pasted|shared|linked|sent) (it |this |that )?earlier\b|\bvideo you (pasted|shared|linked|sent)\b/i.test(row.content)))
+  if (askedInWords) return true
+  const taskIds = (tasks.data as Array<{ id: string }> ?? []).map((t) => t.id)
+  if (!taskIds.length) return false
+  const { data: questions, error } = await service.from('agent_task_questions').select('questions').in('task_id', taskIds).limit(20)
+  if (error) return true
+  return Array.isArray(questions) && questions.some((row) => asksAboutEarlierVideo((row as { questions?: unknown }).questions, needle))
+}
+
 /** This turn's message (the operator's words for it) and when it was sent. `readFailed` is never read as "no link". */
 export async function readTurnMessage(service: SupabaseClient, taskId: string, workspaceId: string): Promise<{ message: string; createdAt: string | null; readFailed: boolean } | null> {
   const { data, error } = await service
@@ -238,9 +297,8 @@ export async function readTurnMessage(service: SupabaseClient, taskId: string, w
  * agent's last words before this turn (asked in plain text, answered in a new message).
  */
 export async function askedAboutLink(service: SupabaseClient, input: { conversationId: string | null; taskId: string; before: string | null; url: string }): Promise<boolean> {
-  const key = postKey(input.url)
-  if (!key) return false
-  const path = key.slice(key.indexOf('/'))
+  const path = linkNeedle(input.url)
+  if (!path) return false
   const names = (rows: unknown) => Array.isArray(rows) && (rows as Array<{ content?: unknown }>).some((row) => typeof row.content === 'string' && row.content.toLowerCase().includes(path))
   const { data: answered, error } = await service
     .from('agent_messages')
@@ -365,6 +423,19 @@ export async function unusedTurnLinks(service: SupabaseClient, conversationId: s
   return links.filter((link) => !used.has(postKey(link) ?? ''))
 }
 
+/**
+ * ENG-1834 — what to look for in chat text to find this link: its path, or, for YouTube, its video id.
+ * A YouTube link's key is `youtube.com/video/<id>` (ENG-1330), a form no pasted message ever contains,
+ * so "did the operator paste this?" and "were they asked about it?" were never true for a YouTube video:
+ * the model could pass Aurum's earlier podcast link and the reel still searched instead. PURE.
+ */
+export function linkNeedle(url: string): string | null {
+  const id = youtubeVideoId(url)
+  if (id) return id.toLowerCase()
+  const key = postKey(url)
+  return key ? key.slice(key.indexOf('/')) : null
+}
+
 /** The part of a post link that names the post (its path), lower-cased, for matching what was pasted. PURE. */
 export function postKey(url: string): string | null {
   // ENG-1330 (review of #1758) — every YouTube video is youtube.com/watch?v=<id>: by path alone, any two
@@ -388,9 +459,8 @@ export async function operatorPasted(service: SupabaseClient, conversationId: st
 /** Whether a person pasted this post link in the conversation; 'unknown' when it could not be read. */
 async function pastedState(service: SupabaseClient, conversationId: string | null, url: string): Promise<'pasted' | 'not_pasted' | 'unknown'> {
   if (!conversationId) return 'unknown'
-  const key = postKey(url)
-  if (!key) return 'unknown'
-  const path = key.slice(key.indexOf('/'))
+  const path = linkNeedle(url)
+  if (!path) return 'unknown'
   const { data, error } = await service
     .from('agent_messages')
     .select('content')

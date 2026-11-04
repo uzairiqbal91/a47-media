@@ -12,7 +12,7 @@ import { describe, expect, it, vi } from 'vitest'
 vi.mock('@/lib/ops/report-ops-alert', () => ({ reportOpsAlert: vi.fn(async () => ({ outcome: 'created' })) }))
 
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
-import { checkYouTubeCuttable, downloadSeconds, downloadYouTubeMoment, downloadYouTubeSection, spokenTrack, titleLanguage, linesToRead, momentPrompt, needsShrink, readMoment, readYouTubeTranscript, sectionRequests, sectionStartSeconds, sectionTimeframe, safeShrinkArgs, shrinkArgs, SOUND_ONLY_REASON, SOUND_ONLY_THEN_NOTHING_REASON, transcriptLines } from '../youtube-moment'
+import { SECTION_RUN_MAX_WAIT_MS, chargeMinimumFrom, startWithChargeFloor, YOUTUBE_SECTION_MAX_CHARGE_USD, CHARGE_FLOOR_RETRY_MAX_USD, checkYouTubeCuttable, downloadSeconds, downloadYouTubeMoment, downloadYouTubeSection, spokenTrack, titleLanguage, linesToRead, momentPrompt, needsShrink, readMoment, readYouTubeTranscript, sectionRequests, sectionStartSeconds, sectionTimeframe, safeShrinkArgs, shrinkArgs, SOUND_ONLY_REASON, SOUND_ONLY_THEN_NOTHING_REASON, transcriptLines } from '../youtube-moment'
 
 // The transcript actor's real shape (WWDC 2024, 13 Oct).
 const rows = [{ transcript: [
@@ -315,5 +315,100 @@ describe('ENG-1330 — can this YouTube video be cut into parts?', () => {
     const failed = async () => ({ ...run, status: 'FAILED' })
     expect(await checkYouTubeCuttable('https://www.youtube.com/watch?v=z6gH_v0buUc', { waitMs: 50_000, deps: { runActor: failed as never } })).toMatchObject({ cuttable: null })
     expect(await checkYouTubeCuttable('https://www.youtube.com/@channel', { waitMs: 50_000 })).toEqual({ cuttable: null })
+  })
+})
+
+describe('ENG-1836 — the section actor\'s minimum charge never takes reels down', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'yt-floor-'))
+  const refused = (min: string) => new Error(`Apify run failed to start: Maximum cost per run is less than the allowed minimum of $${min}.`)
+  const ok = { status: 'SUCCEEDED', datasetId: 's', costUsd: 0.065, runId: 'run-s', indeterminate: false }
+
+  it('the cap is above the minimum the actor set on 2 Nov ($0.34)', () => {
+    expect(YOUTUBE_SECTION_MAX_CHARGE_USD).toBeGreaterThan(0.34)
+    expect(chargeMinimumFrom(refused('0.34'))).toBe(0.34)
+    expect(chargeMinimumFrom(new Error('timed out'))).toBeNull()
+  })
+
+  it('a refusal for a minimum above the cap retries ONCE at that minimum', async () => {
+    const start = vi.fn().mockRejectedValueOnce(refused('0.72')).mockResolvedValueOnce('ran')
+    await expect(startWithChargeFloor(start, 0.5)).resolves.toBe('ran')
+    expect(start.mock.calls.map((c) => c[0])).toEqual([0.5, 0.72])
+  })
+
+  it('above the auto-retry ceiling, or any other error, throws as before', async () => {
+    const tooDear = vi.fn().mockRejectedValue(refused(String(CHARGE_FLOOR_RETRY_MAX_USD + 0.5)))
+    await expect(startWithChargeFloor(tooDear, 0.5)).rejects.toThrow(/allowed minimum/)
+    expect(tooDear).toHaveBeenCalledTimes(1)
+    const other = vi.fn().mockRejectedValue(new Error('proxy down'))
+    await expect(startWithChargeFloor(other, 0.5)).rejects.toThrow('proxy down')
+    expect(other).toHaveBeenCalledTimes(1)
+  })
+
+  it('a real section download asks with the new cap and survives a future minimum', async () => {
+    const runActor = vi.fn()
+      .mockRejectedValueOnce(refused('0.61'))
+      .mockResolvedValueOnce(ok)
+    const readDataset = vi.fn(async () => [{ downloadUrl: 'https://api.apify.com/v2/key-value-stores/k/records/s.mp4' }])
+    const download = vi.fn(async (_url: string, o: { destPath: string }) => { writeFileSync(o.destPath, 'x'); return { ok: true as const, bytes: 10, path: o.destPath } })
+    const got = await downloadYouTubeSection('https://www.youtube.com/watch?v=EqhHiUJE8d0', { startSeconds: 2722, endSeconds: 2742 }, {
+      destPath: join(dir, 'f.mp4'), maxBytes: 1e8, deadline: Date.now() + 300_000,
+      deps: { runActor: runActor as never, readDataset: readDataset as never, download: download as never, shrink: async () => ({ ok: true, bytes: 9 }), probe: async () => ({ width: 1920, height: 1080 }) },
+    })
+    expect(got.ok).toBe(true)
+    expect(runActor.mock.calls.map((c) => (c[2] as { maxChargeUsd: number }).maxChargeUsd)).toEqual([YOUTUBE_SECTION_MAX_CHARGE_USD, 0.61])
+  })
+})
+
+describe('ENG-1836 — a slow section is waited for, inside the deadline', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'yt-wait-'))
+  it('waits up to 150 s when the deadline allows, never past the room it keeps for the download and shrink', async () => {
+    expect(SECTION_RUN_MAX_WAIT_MS).toBe(150_000)
+    const runActor = vi.fn(async () => ({ status: 'FAILED', datasetId: null, costUsd: 0, runId: 'r', indeterminate: false }))
+    await downloadYouTubeSection('https://www.youtube.com/watch?v=EqhHiUJE8d0', { startSeconds: 2722, endSeconds: 2742 }, { destPath: join(dir, 'w.mp4'), maxBytes: 1e8, deadline: Date.now() + 400_000, deps: { runActor: runActor as never } })
+    expect((runActor.mock.calls[0] as unknown[])[2]).toMatchObject({ waitMs: 150_000, timeoutSecs: 160 })
+    runActor.mockClear()
+    await downloadYouTubeSection('https://www.youtube.com/watch?v=EqhHiUJE8d0', { startSeconds: 2722, endSeconds: 2742 }, { destPath: join(dir, 'w2.mp4'), maxBytes: 1e8, deadline: Date.now() + 200_000, deps: { runActor: runActor as never } })
+    const waited = ((runActor.mock.calls[0] as unknown[])[2] as { waitMs: number }).waitMs
+    expect(waited).toBeLessThanOrEqual(200_000 - 70_000)
+    expect(waited).toBeGreaterThan(120_000)
+  })
+})
+
+describe('ENG-1834 — a window the operator named is the cut', () => {
+  it('reads "45:21 to 45:41", "45:21–45:41", "1:02:03-1:02:30"; refuses a window too short or too long', async () => {
+    const { explicitWindow, momentInWindow, cutMarker, cutWindowIn } = await import('../youtube-moment')
+    expect(explicitWindow('the part from 45:21 to 45:41')).toEqual({ startSeconds: 2721, endSeconds: 2741 })
+    expect(explicitWindow('1:02:03-1:02:30')).toEqual({ startSeconds: 3723, endSeconds: 3750 })
+    expect(explicitWindow('from 10:00 to 11:30')).toBeNull() // 90 s: over the 60 s cap
+    expect(explicitWindow('the best moment')).toBeNull()
+    expect(cutMarker({ startSeconds: 2721, endSeconds: 2741 })).toBe('[cut 45:21–45:41]')
+    expect(cutMarker({ startSeconds: 3723, endSeconds: 3750 })).toBe('[cut 1:02:03–1:02:30]')
+    expect(cutWindowIn('Gary Ting on the ATM [cut 45:21–45:41]')).toEqual({ startSeconds: 2721, endSeconds: 2741 })
+    // A story's own clock range is never a cut (review of #2230).
+    expect(cutWindowIn('Bursa halted trading from 9:30 to 9:45')).toBeNull()
+    const lines = [{ start: 2715, end: 2722, text: 'so founders' }, { start: 2722, end: 2730, text: 'cannot treat the company like his atm machine' }, { start: 2760, end: 2765, text: 'later' }]
+    expect(momentInWindow(lines, { startSeconds: 2721, endSeconds: 2741 })).toEqual({ startSeconds: 2721, endSeconds: 2741, quote: 'so founders cannot treat the company like his atm machine' })
+    expect(momentInWindow(lines, { startSeconds: 2790, endSeconds: 2810 })).toBeNull() // past the end
+  })
+
+  it('downloadYouTubeMoment: a cut marker skips the model pick; a clock range in a story does not', async () => {
+    const runActor = vi.fn(async () => ({ status: 'SUCCEEDED', datasetId: 't', costUsd: 0.005, runId: 'r', indeterminate: false }))
+    const readDataset = vi.fn(async () => [{ transcript: [
+      { start: 2700, end: 2710, duration: 10, text: 'one' }, { start: 2720, end: 2730, duration: 10, text: 'founders cannot treat the company like his atm machine' }, { start: 2740, end: 2750, duration: 10, text: 'two' }, { start: 2760, end: 2770, duration: 10, text: 'three' },
+    ] }])
+    const call = vi.fn(async () => ({ content: '{}', finishReason: 'stop', model: 'm', usage: null }))
+    await downloadYouTubeMoment('https://www.youtube.com/watch?v=EqhHiUJE8d0', 'Gary Ting on the ATM [cut 45:21–45:41]', { destPath: '/tmp/x.mp4', maxBytes: 1e8, waitMs: 300_000, deps: { runActor: runActor as never, readDataset: readDataset as never, call: call as never } })
+    expect(call).not.toHaveBeenCalled()
+    await downloadYouTubeMoment('https://www.youtube.com/watch?v=EqhHiUJE8d0', 'trading halted from 45:21 to 45:41', { destPath: '/tmp/y.mp4', maxBytes: 1e8, waitMs: 300_000, deps: { runActor: runActor as never, readDataset: readDataset as never, call: call as never } })
+    expect(call).toHaveBeenCalled()
+  })
+})
+
+describe('ENG-1820 — a still\'s section is short', () => {
+  it('sectionTimeframe takes a margin (8 s by default, 1 s for a still)', async () => {
+    const { sectionTimeframe } = await import('../youtube-moment')
+    expect(sectionTimeframe({ startSeconds: 2722, endSeconds: 2724 })).toBe('00:45:14-00:45:32')
+    expect(sectionTimeframe({ startSeconds: 2722, endSeconds: 2724 }, 1)).toBe('00:45:21-00:45:25')
+    expect(sectionTimeframe({ startSeconds: 0, endSeconds: 2 }, 1)).toBe('00:00:00-00:00:03')
   })
 })

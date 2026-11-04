@@ -2,8 +2,8 @@
  * ENG-1270 (V6) / ENG-1271 (V7) — a style-matched video's PLAN (ENG-1264), on its draft piece.
  * GET: the plan for its card (each page's words, sources, clip with a signed preview, alternates).
  * POST { action: 'approve', checked: true } | { action: 'reject' } | a plan edit (edit_page, remove_page,
- * swap_clip) | a change to the finished video (edit_made_page, swap_made_clip, remove_subtitles: only
- * the touched pages are made again) | { action: 'save_look', name? } (V11: keep the look learned from
+ * swap_clip) | a change to the finished video (edit_made_page, swap_made_clip, remove_subtitles, or
+ * ENG-1848 made_changes: several pages' words and the subtitles at once; only the touched pages are made again) | { action: 'save_look', name? } (V11: keep the look learned from
  * the operator's reference link in the brand's video styles). Approving needs the person's "I've checked this" tick and starts the make step;
  * turning it down refunds the hold. Only a signed-in person with access to the workspace, never an
  * external review-only user and never the agent (it has no session here).
@@ -36,6 +36,12 @@ const bodySchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('edit_made_page'), index, headline: z.string().max(400).optional(), body: z.string().max(1_000).optional() }),
   z.object({ action: z.literal('swap_made_clip'), index, postUrl: z.string().url().max(2_048) }),
   z.object({ action: z.literal('remove_subtitles') }),
+  // ENG-1848 — several pages' words and the subtitles off, made in one remake.
+  z.object({
+    action: z.literal('made_changes'),
+    pages: z.array(z.object({ index, headline: z.string().max(400).optional(), body: z.string().max(1_000).optional() })).max(21),
+    removeSubtitles: z.boolean().optional(),
+  }),
   z.object({ action: z.literal('save_look'), name: z.string().max(60).optional() }),
 ])
 
@@ -167,10 +173,10 @@ export async function POST(req: Request, { params }: RouteParams) {
     ? await approveStyledPlan(service, { pieceId: id, workspaceId, actorUserId: userId, dispatchMake })
     : edit.action === 'reject'
       ? await rejectStyledPlan(service, { pieceId: id, workspaceId })
-      : edit.action === 'edit_made_page' || edit.action === 'swap_made_clip' || edit.action === 'remove_subtitles'
+      : edit.action === 'edit_made_page' || edit.action === 'swap_made_clip' || edit.action === 'remove_subtitles' || edit.action === 'made_changes'
         ? await editMadeVideo(service, { pieceId: id, workspaceId, edit, dispatchMake, dispatchHunt })
         : await editStyledPlan(service, { pieceId: id, workspaceId, edit, dispatchHunt })
   if (!decided.ok) return NextResponse.json({ error: decided.error }, { status: decided.status })
-  const started = edit.action === 'approve' || edit.action === 'swap_clip' || edit.action === 'edit_made_page' || edit.action === 'swap_made_clip' || edit.action === 'remove_subtitles'
+  const started = edit.action === 'approve' || edit.action === 'swap_clip' || edit.action === 'edit_made_page' || edit.action === 'swap_made_clip' || edit.action === 'remove_subtitles' || edit.action === 'made_changes'
   return NextResponse.json({ ok: true, message: decided.message }, { status: started ? 202 : 200 })
 }

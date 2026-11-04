@@ -391,7 +391,7 @@ export function VideoPreviewDialog({
       setCanShowcaseUser(canShowcaseProp);
       return;
     }
-    try {
+    try { // rpc-trycatch-ok: an is_staff error leaves isStaff null, which reads as not staff; the try guards createClient()
       const supabase = createClient();
       void supabase.auth.getUser().then(async ({ data }) => {
         const email = data?.user?.email

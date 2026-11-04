@@ -54,7 +54,7 @@ import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
 import { addCostAttribution, withCostAttribution } from '@/lib/ai/cost-attribution-context'
 import { REEL_MAX_SOURCE_SECONDS, REEL_MAX_WINDOW_SECONDS, REEL_MIN_SECONDS, REEL_MIN_SOURCE_SECONDS, burnedInWordRows, hasOwnSubtitles, ownTextShowing, showsBurnedInWords, watchReel, type ClutterItem, type ReelCostRef, type ReelWatchResult, type TimedRows } from './reel-watch'
 import { cleanByStored, storedBreaksOf } from './clip-edges'
-import { STORY_GONE_REASON, claimReel, costRefRows, reelLedgerLink, updateReel, type EditorialReelRow, type MontageClipRecord, type ReelCreditPlatform, type ReelSourcePlatform } from './reel-store'
+import { STORY_GONE_REASON, claimReel, costRefRows, reelEditParts, reelLedgerLink, updateReel, type EditorialReelRow, type MontageClipRecord, type ReelCreditPlatform, type ReelSourcePlatform } from './reel-store'
 import { renderBrandReel } from './render-brand-reel'
 import { withRenderSlot } from './render-gate'
 import { KEPT_SOURCE_SAFE_BYTES, SHRINK_MAX_MS, planKeptCopy, rebaseOntoCut, shrinkForKeeping, shrinkLimitMs, shrinkNeedsMs, smallerCopyFrame, type KeepResult, type KeptCut, type KeptSource } from './keep-source'
@@ -69,9 +69,11 @@ import { handleFromPostUrl } from './reel-limits'
 import { overVideoBudget, videoSpendForDay, VIDEO_DAILY_CAP_USD } from './video-budget'
 import { renderKitVideoPage } from './kit-video-page'
 import { cleanFromBands, morningKitFor, morningReelCents, morningVideoKitsEnabled, ownTextRows } from './morning-kit'
-import { reelPageForClip } from './video-kit'
+import { renderKitReelSequence } from './kit-reel-sequence'
+import { shiftLayoutParts, storedLayoutParts, type ReelLayoutPart } from './reel-layout-parts'
+import { isTemplateKit, reelPageForClip, videoKitSchema } from './video-kit'
 import { presetIdOf } from './video-kit-presets'
-import type { ResolvedVideoKit } from './video-kit-store'
+import { resolveVideoKit, type ResolvedVideoKit } from './video-kit-store'
 import { cachedSubtitleWords, joinedSubtitleSkipReason, ownSubtitleSpans, subtitleSkipReason, subtitleWordsCache, transcribeReelWindow, wordsOutside, type SpokenWord } from './reel-subtitles'
 
 /** ENG-1173 — seconds kept either side of the window when a clip is cropped (room for a trim change). */
@@ -222,34 +224,75 @@ async function renderKitReel(kit: ResolvedVideoKit, params: {
   wordsUnplaced?: boolean
   /** ENG-1338 — that clip's own words showing in the window (`ownTextShowing`: fractions of the height, this file's seconds). */
   ownText?: TimedRows
+  /** ENG-1856 — whose cost a template's subject look is (the reel's owner). */
+  publisherId?: string
+  /** ENG-1856 review — a template's subject looks, kept across a timed-out render's retry. */
+  trackCache?: Map<string, Promise<Array<{ t: number; x: number; y: number }> | null>>
+  /** ENG-1858 — parts of the reel in another of the template's layouts. */
+  partLayouts?: readonly ReelLayoutPart[]
 }) {
   const words = params.spokenWords
   const end = params.startSeconds + params.durationSeconds
   // Only what shows inside the window is cropped around (an end-screen banner elsewhere is not).
   const bands = params.clutter.filter((c) => (c.from_seconds == null || c.from_seconds < end) && (c.to_seconds == null || c.to_seconds > params.startSeconds))
   const subtitled = Boolean(kit.kit.subtitles.show && words?.length)
+  const clip = {
+    path: params.clipPath,
+    startSeconds: params.startSeconds,
+    endSeconds: params.startSeconds + params.durationSeconds,
+    hasAudio: true,
+    ...(params.ownSubtitles ? { ownSubtitles: true, ...(params.ownSubtitles.rows ? { ownSubtitleRows: params.ownSubtitles.rows.map((r) => ({ top: r.top * params.sourceHeight, bottom: r.bottom * params.sourceHeight })) } : {}) } : {}),
+    // ENG-1442 — its captions and own subtitles are never framed out of the box.
+    ...cleanFromBands(params.sourceWidth, params.sourceHeight, bands, params.keepClear ?? [], params.wordsUnplaced ? null : params.ownSubtitles ? params.ownSubtitles.rows : undefined),
+    // ENG-1338 — the clip's own words (a headline card, a name banner): our subtitles stay above them.
+    // Not on a montage: its keep-clear is every clip's, and one clip's banner would move them all.
+    ...(params.oneClip ? ownTextRows(params.sourceHeight, params.keepClear ?? [], params.ownText) : {}),
+  }
+  const colours = { accent: params.branding.colors.accentHex, ground: params.branding.colors.groundHex, ink: params.branding.colors.inkHex }
+  // ENG-1856 — a reel template: its title, main page and end card in sequence, its landscape fit.
+  if (isTemplateKit(kit.kit)) {
+    const made = await renderKitReelSequence({
+      kit: kit.kit,
+      format: 'reel',
+      colours,
+      text: { brandName: params.brandName, headline: params.headline, page: { index: 1, total: 1 }, ...(params.contextLine ? { context: params.contextLine } : {}) },
+      logo: params.branding.logo?.png ?? null,
+      brandHeadingFont: params.branding.fontFamily,
+      still: null,
+      clips: [clip],
+      clipShape: { width: params.sourceWidth, height: params.sourceHeight },
+      words: subtitled && words ? words : null,
+      subtitleColours: params.branding.colors,
+      outPath: params.outPath,
+      workDir: params.workDir,
+      timeoutMs: params.timeoutMs,
+      headlineOffClipWords: true,
+      ...(params.publisherId ? { publisherId: params.publisherId } : {}),
+      ...(params.trackCache ? { trackCache: params.trackCache } : {}),
+      ...(params.partLayouts?.length ? { partLayouts: params.partLayouts } : {}),
+    })
+    return {
+      path: params.outPath,
+      durationSeconds: made.seconds,
+      // Review — a title card that drew the headline counts, though the main page left it off.
+      headlineLeftOut: !made.headlineShown && made.warnings.some((w) => w.includes('The headline is not drawn')) ? 'own_words' as const : null,
+      headlineOverflow: made.warnings.some((w) => w.includes('The headline is longer than its space')),
+      contextShown: made.contextShown,
+      subtitles: subtitled && words ? { cues: words.length, spans: wordSpans(words) } : null,
+      layout: null,
+    }
+  }
   const { seconds, warnings, drawn } = await renderKitVideoPage({
     // ENG-1548 — wide footage takes the style's wide page when it has one.
     page: reelPageForClip(kit.kit, { width: params.sourceWidth, height: params.sourceHeight }),
     format: 'reel',
-    colours: { accent: params.branding.colors.accentHex, ground: params.branding.colors.groundHex, ink: params.branding.colors.inkHex },
+    colours,
     text: { brandName: params.brandName, headline: params.headline, page: { index: 1, total: 1 }, ...(params.contextLine ? { context: params.contextLine } : {}) },
     logo: params.branding.logo?.png ?? null,
     brandHeadingFont: params.branding.fontFamily,
     // The style's top picture needs a checked story photo; a morning reel has none, so the clip fills the page.
     still: null,
-    clips: [{
-      path: params.clipPath,
-      startSeconds: params.startSeconds,
-      endSeconds: params.startSeconds + params.durationSeconds,
-      hasAudio: true,
-      ...(params.ownSubtitles ? { ownSubtitles: true, ...(params.ownSubtitles.rows ? { ownSubtitleRows: params.ownSubtitles.rows.map((r) => ({ top: r.top * params.sourceHeight, bottom: r.bottom * params.sourceHeight })) } : {}) } : {}),
-      // ENG-1442 — its captions and own subtitles are never framed out of the box.
-      ...cleanFromBands(params.sourceWidth, params.sourceHeight, bands, params.keepClear ?? [], params.wordsUnplaced ? null : params.ownSubtitles ? params.ownSubtitles.rows : undefined),
-      // ENG-1338 — the clip's own words (a headline card, a name banner): our subtitles stay above them.
-      // Not on a montage: its keep-clear is every clip's, and one clip's banner would move them all.
-      ...(params.oneClip ? ownTextRows(params.sourceHeight, params.keepClear ?? [], params.ownText) : {}),
-    }],
+    clips: [clip],
     subtitles: subtitled && words ? { kit: kit.kit.subtitles, colours: params.branding.colors, wordsFor: async () => words } : null,
     outPath: params.outPath,
     workDir: params.workDir,
@@ -323,6 +366,53 @@ interface ItemContext {
   storyOpen: boolean
 }
 
+/**
+ * ENG-1856 — the reel template a chat reel follows. A style the operator named wins: a template of
+ * that name is used, and any other named style (a learned or built-in look) keeps the reel look, never
+ * overridden by the brand's default template (review). With no style named, or a name that matches
+ * nothing, the brand's default is used when it is a template.
+ */
+async function chatTemplateKit(service: SupabaseClient, workspaceId: string, named: string | null, namedLook: string | null): Promise<ResolvedVideoKit | null> {
+  if (!morningVideoKitsEnabled()) return null
+  try {
+    const wanted = named ? await templateIdByName(service, workspaceId, named) : null
+    if (wanted) {
+      const resolved = await resolveVideoKit(service, workspaceId, 'reel', wanted)
+      if (!resolved.wantedMissing && resolved.ref === wanted && isTemplateKit(resolved.kit)) return resolved
+    }
+    if (namedLook) return null
+    const resolved = await resolveVideoKit(service, workspaceId, 'reel', null)
+    return isTemplateKit(resolved.kit) ? resolved : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * ENG-1856 review — the brand's reel TEMPLATE (a confirmed reel video style with a sequence or a
+ * landscape fit) a chat request names: an exact name first, then the longest name that matches, so a
+ * template "News" never takes "breaking news style" from a "Breaking News" one. Other kits never match.
+ */
+async function templateIdByName(service: SupabaseClient, workspaceId: string, name: string): Promise<string | null> {
+  const wanted = name.trim().toLowerCase().replace(/\s+(style|template)$/, '')
+  if (!wanted) return null
+  const { data } = await service.from('brand_reel_styles').select('id, name, kit').eq('client_workspace_id', workspaceId).eq('status', 'confirmed').not('kit', 'is', null)
+  return pickTemplateByName((data ?? []) as Array<{ id: string; name: string | null; kit: unknown }>, wanted)
+}
+
+/** The row a wanted name picks among a brand's styles: reel templates only, exact name first, then the longest match. PURE. */
+export function pickTemplateByName(rows: ReadonlyArray<{ id: string; name: string | null; kit: unknown }>, wanted: string): string | null {
+  const templates = rows.flatMap((row) => {
+    const kit = videoKitSchema.safeParse(row.kit)
+    const label = (row.name ?? '').trim().toLowerCase().replace(/\s+(style|template)$/, '')
+    return kit.success && kit.data.format === 'reel' && isTemplateKit(kit.data) && label ? [{ id: row.id, label }] : []
+  })
+  const exact = templates.find((t) => t.label === wanted)
+  if (exact) return exact.id
+  const partial = templates.filter((t) => t.label.includes(wanted) || wanted.includes(t.label)).sort((a, b) => b.label.length - a.label.length)
+  return partial[0]?.id ?? null
+}
+
 async function loadItemContext(service: SupabaseClient, reel: EditorialReelRow): Promise<ItemContext> {
   // ENG-1182 — a chat reel: the person who asked, the style they named (else the brand's default),
   // and no story card to be dropped or posted from under it.
@@ -337,7 +427,9 @@ async function loadItemContext(service: SupabaseClient, reel: EditorialReelRow):
       brandName: (workspace as { name?: string } | null)?.name ?? 'this brand',
       template: style.template,
       style,
-      kit: null,
+      // ENG-1856 — a chat reel follows the brand's reel TEMPLATE when it has one (a template named in
+      // chat, else its default unless another look was named); other brands keep the reel look above.
+      kit: await chatTemplateKit(service, reel.client_workspace_id, named, wanted),
       storyGone: false,
       storyOpen: true,
     }
@@ -367,13 +459,15 @@ async function loadItemContext(service: SupabaseClient, reel: EditorialReelRow):
     }
   }
   const kit = await morningKitFor(service, reel, edit, matchedSetId)
-  const wanted = kit ? null : edit?.kind === 'style'
-    ? edit.ref
+  // ENG-1846 — a style switch may come with other changes in one edit.
+  const styleRef = reelEditParts(edit).style
+  const wanted = kit ? null : styleRef !== undefined
+    ? styleRef
     : edit ? reel.style_id ?? (reel.template ? `builtin:${reel.template}` : null) : null
   const resolved = await resolveReelStyle(service, reel.client_workspace_id, (workspace as { brand_kit_id?: string | null } | null)?.brand_kit_id ?? null, wanted)
   // ENG-1288 review — a switch to a ready-made video style with the video styles off is refused, never
   // quietly made in the old look.
-  const style = !kit && edit?.kind === 'style' && presetIdOf(edit.ref) ? { ...resolved, wantedMissing: true } : resolved
+  const style = !kit && styleRef !== undefined && presetIdOf(styleRef) ? { ...resolved, wantedMissing: true } : resolved
   const template = style.template
   return {
     ownerUserId: owner,
@@ -420,6 +514,8 @@ async function prepareReelInScope(
    */
   const rescue = !reel.content_output_id && reel.edit?.kind === 'swap' ? reel.edit : null
   const swap = edit?.kind === 'swap' ? edit : rescue
+  /** ENG-1846 — what the reviewer changed (one part, or several made in this one render). */
+  const asked = reelEditParts(edit)
   /**
    * ENG-1503 — the watched candidate this make reuses: the reel's own on a first make, or the day's clip
    * a reviewer picked (`swap.candidate_id`), whose kept file, window and clutter plan the hunt already
@@ -541,7 +637,17 @@ async function prepareReelInScope(
     const context = await loadItemContext(service, reel)
     ownerUserId = context.ownerUserId
     // ENG-1175 — a switch to a style that is gone since it was asked for is refused, not made in another look.
-    if (edit?.kind === 'style' && (context.kit ?? context.style).wantedMissing) return finish('failed', 'That style is no longer available. The previous video is kept.')
+    if (asked.style !== undefined && (context.kit ?? context.style).wantedMissing) return finish('failed', 'That style is no longer available. The previous video is kept.')
+    // ENG-1858 — parts drawn in another of the template's layouts: the reviewer's, else the ones the
+    // video already has (or a chat request's, on its first make). A new clip starts without them, and
+    // only a reel template draws them.
+    const inTemplate = Boolean(context.kit && isTemplateKit(context.kit.kit))
+    if (asked.layout?.length && !inTemplate) return finish('failed', 'Only a video in a reel template can change layout part way. The previous video is kept.')
+    // Review — a new trim without new parts moves the kept parts with the footage under them.
+    const keptParts = swap ? [] : storedLayoutParts(reel.layout_parts ?? reel.chat_request?.layout_parts)
+    const partLayouts = !inTemplate ? [] : asked.layout ?? (asked.trim
+      ? shiftLayoutParts(keptParts, (reel.window_start ?? 0) - asked.trim.start, asked.trim.end - asked.trim.start)
+      : keptParts)
     if (context.storyGone) return finish('skipped', STORY_GONE_REASON)
     // A change to a story already made or posted would swap the video under a piece on its way out.
     if ((edit || rescue) && !context.storyOpen) return finish('failed', 'This video has already gone out, so it can no longer be changed.')
@@ -580,11 +686,11 @@ async function prepareReelInScope(
       if (!kept) return finish('failed', 'The original clip could not be read back. Try again, or swap in the clip again.')
       source = { path: kept.path, bytes: kept.bytes, caption: reel.source_caption, seedTranscript: null, account: reel.account, platform: reel.platform, postUrl: reel.source_post_url }
       analysis = reel.analysis as ReelWatchResult['analysis']
-      const start = edit.kind === 'trim' ? edit.start : reel.window_start ?? 0
-      const end = edit.kind === 'trim' ? edit.end : reel.window_end ?? Math.min(reel.source_seconds ?? 30, 30)
-      window = { startSeconds: start, endSeconds: end, reason: edit.kind === 'trim' ? 'Set by the reviewer.' : reel.window_reason ?? '', trimChecked: true, adjustments: edit.kind === 'trim' ? ['set by the reviewer'] : reel.trim_adjustments ?? [] }
-      headline = edit.kind === 'headline' ? edit.headline : reel.headline
-      contextLine = edit.kind === 'context' ? edit.context.trim() || null : reel.context_line ?? null
+      const start = asked.trim ? asked.trim.start : reel.window_start ?? 0
+      const end = asked.trim ? asked.trim.end : reel.window_end ?? Math.min(reel.source_seconds ?? 30, 30)
+      window = { startSeconds: start, endSeconds: end, reason: asked.trim ? 'Set by the reviewer.' : reel.window_reason ?? '', trimChecked: true, adjustments: asked.trim ? ['set by the reviewer'] : reel.trim_adjustments ?? [] }
+      headline = asked.headline !== undefined ? asked.headline : reel.headline
+      contextLine = asked.context !== undefined ? asked.context.trim() || null : reel.context_line ?? null
       caption = reel.caption ?? ''
     } else if (swap?.storage_path) {
       // ENG-569 — a file the reviewer uploaded (a post Instagram would not let us download). No paid
@@ -946,7 +1052,7 @@ async function prepareReelInScope(
       headlineError = copy.error
     } else if (window.endSeconds > probed.durationSeconds + 0.5 || window.startSeconds < 0 || window.endSeconds <= window.startSeconds) {
       return finish('failed', 'That trim is outside the clip.')
-    } else if (edit?.kind === 'trim' && montageClipsLeftOut(reel.montage_clips, window) > 0) {
+    } else if (asked.trim && montageClipsLeftOut(reel.montage_clips, window) > 0) {
       // ENG-1176 — every creator in the caption must still be in the video.
       return finish('failed', 'That trim cuts out a whole clip whose creator is credited. Trim less, or use a different video. The previous video is kept.')
     }
@@ -955,7 +1061,7 @@ async function prepareReelInScope(
     // watched window, 15–60 s, its edges on clean breaks). Only a window past 60 s (an old row) is held
     // to it, at its last clean break. A reviewer's own trim and a montage are made as they are.
     const montaged = Boolean(montage) || (!swap && (reel.montage_clips ?? []).length > 1)
-    if (!montaged && edit?.kind !== 'trim' && window.endSeconds - window.startSeconds > REEL_MAX_WINDOW_SECONDS) {
+    if (!montaged && !asked.trim && window.endSeconds - window.startSeconds > REEL_MAX_WINDOW_SECONDS) {
       const limit = window.startSeconds + REEL_MAX_WINDOW_SECONDS
       const sentenceEnds = (analysis?.sentence_end_seconds ?? []).filter((t) => t > window.startSeconds + REEL_MIN_SECONDS && t <= limit)
       const breaks = storedBreaksOf(analysis)
@@ -1082,6 +1188,7 @@ async function prepareReelInScope(
     // ENG-1154 — one render at a time on this instance; every attempt's compute is recorded, a timed-
     // out one included (the cost of a killed render used to be lost with its throw).
     const composeKey = `${costKey}:reel-compose:${reel.version}:${reel.attempts}`
+    const trackCache = new Map<string, Promise<Array<{ t: number; x: number; y: number }> | null>>()
     const renderOnce = async (keySuffix: string) => {
       const startedAt = Date.now()
       // ENG-1463 review — judged on the FIRST render: one that had its full limit and still timed out
@@ -1093,6 +1200,9 @@ async function prepareReelInScope(
             ...renderParams, timeoutMs: () => renderLimitMs(renderSeconds, timeLeft()), brandName: context.brandName, clutter: renderClutter,
             oneClip: !montage && (reel.montage_clips ?? []).length <= 1,
             ...(montageSubtitled ? { wordsUnplaced: true } : {}),
+            publisherId: context.ownerUserId,
+            trackCache,
+            partLayouts,
             ownText: ownTextShowing(analysis, { startSeconds: window.startSeconds, endSeconds: window.startSeconds + renderSeconds }),
             // ENG-1337 — one clip's own subtitles (a joined montage's times are not its watch's) stay clear of the page's fade.
             // ENG-1442 — its captions burned in too (no longer cropped off), in the drawn file's frame and time.
@@ -1124,13 +1234,13 @@ async function prepareReelInScope(
     // A reviewer's headline (or a style switch that loses it) that cannot be placed is refused.
     // ENG-1633 review — a switch to a video style that keeps the headline off the clip's own words goes
     // through with the note, as a first make in that style would; a reviewer's own headline is refused.
-    if ((edit?.kind === 'headline' || (edit?.kind === 'style' && rendered.headlineLeftOut !== 'own_words')) && rendered.headlineLeftOut) {
+    if ((asked.headline !== undefined || (asked.style !== undefined && rendered.headlineLeftOut !== 'own_words')) && rendered.headlineLeftOut) {
       return finish('failed', `${headlineNote(rendered.headlineLeftOut)} The previous video is kept.`)
     }
     // ENG-1625 — the line went on the video: under a template's headline, or in a video style's headline space.
     const contextShown = 'contextShown' in rendered ? rendered.contextShown === true : Boolean(rendered.headlineFit?.context)
     // A reviewer's context line that does not go on the video is refused, never silently dropped.
-    if (edit?.kind === 'context' && contextLine && !contextShown) {
+    if (asked.context !== undefined && contextLine && !contextShown) {
       // ENG-1633 review — no headline went on (the clip's own words): a shorter line would not help.
       if (rendered.headlineLeftOut) return finish('failed', `${headlineNote(rendered.headlineLeftOut)} The line goes under it, so it is not added. The previous video is kept.`)
       return finish('failed', context.kit
@@ -1138,7 +1248,7 @@ async function prepareReelInScope(
         : 'That line does not fit under the headline on this video. Try a shorter one. The previous video is kept.')
     }
     // ENG-1288 review — a style draws a too-long headline whole, over its space: a reviewer's is refused.
-    if ((edit?.kind === 'headline' || edit?.kind === 'style') && 'headlineOverflow' in rendered && rendered.headlineOverflow) {
+    if ((asked.headline !== undefined || asked.style !== undefined) && 'headlineOverflow' in rendered && rendered.headlineOverflow) {
       return finish('failed', 'That headline is too long for this style\'s headline space. Try a shorter one. The previous video is kept.')
     }
 
@@ -1406,7 +1516,10 @@ async function prepareReelInScope(
         : (headlineError ?? null),
       // A learned style's planner template is not its name: `template` names a BUILT-IN only.
       // ENG-1288 — a reel in a video style names its kit; the reel-look columns are left empty.
-      ...(chat ? {} : { kit_ref: context.kit?.ref ?? null }),
+      // ENG-1856 — a chat reel drawn in a reel template records it, as a morning reel does.
+      ...(chat && !context.kit ? {} : { kit_ref: context.kit?.ref ?? null }),
+      // ENG-1858 — the parts drawn in another layout, kept so a later change draws them again.
+      layout_parts: partLayouts,
       template: context.kit || context.style.styleId ? null : context.template,
       style_id: !context.kit && context.style.styleId && await styleStillExists(service, context.style.styleId) ? context.style.styleId : null,
       layout: rendered.layout

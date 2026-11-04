@@ -1227,6 +1227,14 @@ export function createAgentToolRegistry(
         story: z.string().trim().max(500).optional().describe('What the reel is about, as a short news headline (e.g. "Dubai launches its 2026-27 sports events calendar"). Never instructions about the footage ("use the operator\'s video", "keep the whole clip"): the pasted link goes in post_url.'),
         post_url: workflowHttpUrl('The video link the OPERATOR pasted in their message (YouTube, Instagram, TikTok or X). The server reads their message too: a link in it is always the source, and no search runs. Never a link you found, remember or guess, and never a placeholder: with find_video, leave post_url out (staging, 15 Oct: a made-up YouTube link was sent beside find_video). A link from an EARLIER message is used only after you asked them about it (make_reel says how) — for a new story with no link, leave it out and the story is searched.').max(2_048).optional(),
         style: z.string().trim().max(80).optional().describe('ONLY a reel style the operator named in this conversation (e.g. "our breaking-news style"). Leave it out otherwise — the brand default is used.'),
+        // ENG-1858 — part of a reel in another of its template's layouts, asked for in chat. The layouts and
+        // the limit are `reel-layout-parts.ts`'s, written out: the registry never imports the reel library.
+        layout_parts: z.array(z.object({
+          from: z.number().min(0).describe('Seconds from the start of the reel.'),
+          to: z.number().min(0).describe('Seconds from the start of the reel; at least 1 second after from.'),
+          layout: z.enum(['full', 'framed', 'boxed', 'headline_card']).describe('full: the clip full screen. framed: framed on the page colour. boxed: boxed full width. headline_card: under a headline card.'),
+        })).max(8).optional()
+          .describe('ONLY when the operator asked for part of the reel in another layout ("make 0:05 to 0:10 full screen", "put the middle under a headline card"): each part with its seconds and layout. Drawn only when the brand\'s reel follows a reel template. Leave it out otherwise.'),
         stories: z.array(z.string().trim().min(1).max(300)).max(styledVideoEnabled() ? STYLED_MAX_STORIES : 4).optional()
           .describe(styledVideoEnabled()
             ? 'For a video CAROUSEL: the stories, one sentence each (one page each, up to 8). Leave out for a reel (use story) or for a brief (use brief).'

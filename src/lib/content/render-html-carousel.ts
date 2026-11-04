@@ -1,3 +1,4 @@
+import { videoStillsForDeck, type VideoStill } from '@/lib/content/source-video-stills'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import {
   composeSatoriCarouselSlide,
@@ -28,7 +29,7 @@ import {
   type CarouselSourcePhotosWindow,
 } from '@/lib/content/carousel-reference-prewarm'
 import { FIGURE_CHECK_MIN_TIMEOUT_MS, checkGeneratedFigure, type GeneratedFigureCheck } from '@/lib/content/generated-figure-check'
-import { probeCarouselSlideMedia } from '@/lib/content/extract-carousel-media-layer'
+import { findRepeatedCarouselPictures, probeCarouselSlideMedia } from '@/lib/content/extract-carousel-media-layer'
 import { CAROUSEL_AI_MAX_CONCURRENCY, CAROUSEL_STORY_PICTURE_SETTINGS, carouselContentStagePlan, type CarouselAiReferenceMode, type CarouselContentStagePlan } from '@/lib/content/carousel-ai-models'
 import { FALLBACK_RUNG_RESERVE_MS } from '@/lib/ai/graphic-ladder-limits'
 import { isSeedreamConfigured } from '@/lib/ai/seedream'
@@ -164,6 +165,9 @@ import {
 import { MAX_CITED_SET_SIZE } from '@/lib/content/source-budget'
 import {
   assignWithPhotoDesk,
+  mergeSameScene,
+  PHOTO_DESK_SCENE_CHECK_TIMEOUT_MS,
+  separateRepeatedScenes,
   candidatesOfTakenPhotos,
   checkPhotoForSlide,
   duplicatePhotoGroups,
@@ -1357,6 +1361,8 @@ export function selectContentReferenceUrls(params: {
  * the same rule as under a share, so GPT has 120 s there.
  */
 const CONTENT_ASSET_LADDER_BUDGET_MS = 150_000
+/** ENG-1820 (4/4) — what the video stills leave of a 300 s render for the pictures and the painter. */
+const VIDEO_STILLS_RESERVE_MS = 160_000
 /**
  * ENG-722 — the least a content picture is worth starting with: one real attempt, the same 45 s the
  * ladder reserves for a named fallback rung. Seedream Lite with a masked reference measured 25.7 s;
@@ -2023,6 +2029,7 @@ export async function loadHtmlCarouselContext(
   })
     .finally(() => { sourcePhotosEndedAt = Date.now() })
   earlySourceImages.catch(() => {})
+
   // The operator's chat attachment has to reach the SAME two levers here that it reaches on the
   // graphic paths — `paletteDirective` and `referenceImageUrls`, both consumed below when the AI
   // slide prompt is built. Omitting it made the reference-led rule silently inert for carousels:
@@ -2147,11 +2154,35 @@ export async function loadHtmlCarouselContext(
     fromOverride: Boolean(options.carouselCopyOverride),
     repaintOnly: options.repaintOnly ? new Set(options.repaintOnly) : undefined,
   })
+  // ENG-1849 (review) — a "Fix slides" round can keep one slide's own photo (`keep_photo`) while it
+  // repaints others: that keeps a photo, it asks for none, so it neither flips the deck's photo policy
+  // nor makes the other repainted slides a photo ask; only its own slide goes to the desk. A repaint of
+  // the kept slide alone (chat's one-slide rewrite) is unchanged.
+  const keptPhotoOnly = photoRequests.size > 0
+    && [...photoRequests.values()].every((request) => request.kind === 'keep_photo')
+    && (options.repaintOnly ?? []).some((position) => !photoRequests.has(position))
+  const askingPhotoRequests = keptPhotoOnly ? 0 : photoRequests.size
   // ENG-1162 — a later search-again / own-photo ask outranks a stored illustrations-only intent.
-  photoPolicy = photoPolicyAfterLatestAsk(photoPolicy, photoRequests.size)
+  photoPolicy = photoPolicyAfterLatestAsk(photoPolicy, askingPhotoRequests)
   // ENG-761 — "illustrations only": no photo is tried (cited, web-found or the operator's), the
   // matcher and the web photo search are skipped, every story slide takes a generated picture.
   const illustrationsOnly = photoPolicy === 'illustrations_only'
+  // ENG-1820 (4/4) — a deck made from a pasted YouTube video gets stills from that video, taken at the
+  // moments its exact quotes were said. Started as soon as an illustrations-only ask is ruled out (so
+  // such a deck never pays for one), hard-stopped so the painter keeps its window; an export only
+  // reads what an earlier render stored.
+  const videoStillsStartedAt = Date.now()
+  const videoStills = expectedWorkspaceId && !illustrationsOnly
+    ? videoStillsForDeck({
+        sources: normalizeSources(news.sources),
+        count: storedSlides.length,
+        runId,
+        workspaceId: expectedWorkspaceId,
+        serviceClient,
+        deadline: Math.min(options.deadlineAt ?? videoStillsStartedAt + 300_000, videoStillsStartedAt + 300_000) - VIDEO_STILLS_RESERVE_MS,
+        storedOnly: options.assetResolution === 'stored_only',
+      }).catch(() => [] as VideoStill[])
+    : Promise.resolve([] as VideoStill[])
   const pinnedPhotoRows = workspaceId
     ? (await Promise.all([...photoRequests].map(async ([position, request]) => {
         // ENG-1500 — the slide's own earlier photo, for its new words: placed again as it was.
@@ -2184,7 +2215,7 @@ export async function loadHtmlCarouselContext(
     readOwnCopyArticle(news)?.draft || formatIntent?.operatorCopy,
   )
   // A photo asked for in chat makes the slides it is for a photo ask, whatever the deck's own policy.
-  const chatPhotoAskCount = operatorPhotoRows.length + photoRequests.size
+  const chatPhotoAskCount = operatorPhotoRows.length + askingPhotoRequests
   const baseTheme = resolveCarouselTheme(brand)
   // ─── An attachment silences the saved LOOK, but not the saved SKELETON ───
   //
@@ -2638,8 +2669,15 @@ export async function loadHtmlCarouselContext(
   const keptPhotoKeys = new Set((options.keptPhotoUrls ?? []).map((url) => photoUrlKey(url) ?? url))
   const notKept = (candidate: CarouselImageCandidate) => !isOperatorPhotoCandidate(candidate)
     || (!keptPhotoKeys.has(photoUrlKey(candidate.imageUrl) ?? candidate.imageUrl) && !keptPhotoKeys.has(candidate.sourceUrl))
+  // ENG-1820 (4/4) — the video's stills compete with the cited photos: the matcher places one only
+  // where it fits its slide (subject gate, scores, duplicate groups), never forced like an attachment.
+  const videoStillRows = await videoStills
   const verifiedCandidates: CarouselImageCandidate[] = illustrationsOnly ? [] : [
     ...operatorCandidates,
+    ...videoStillRows
+      .map((candidate, index) => ({ ...candidate, id: `video-still-${index + 1}` }))
+      // ENG-921 — searching again, a still the last search turned down for the slide is left out too.
+      .filter((candidate) => !excludedPages.has(candidate.sourceUrl)),
     ...(outsidePhotosOff ? [] : verifiedRealImageRows)
       .map((candidate, index) => ({ ...candidate, id: `verified-source-image-${index + 1}` }))
       // ENG-921 — searching again, a cited photo the last search turned down for the slide is left out.
@@ -2661,7 +2699,7 @@ export async function loadHtmlCarouselContext(
       })
     : undefined
   const deskPositions = new Set(deskWindows
-    ? pictureSlideDrafts.filter((slide) => photoAsk || deskWindows.get(slide.position)?.photoSpot).map((slide) => slide.position)
+    ? pictureSlideDrafts.filter((slide) => photoAsk || (keptPhotoOnly && photoRequests.has(slide.position)) || deskWindows.get(slide.position)?.photoSpot).map((slide) => slide.position)
     : [])
   const photoDeskOn = deskPositions.size > 0
   /**
@@ -2693,6 +2731,8 @@ export async function loadHtmlCarouselContext(
     candidates: CarouselImageCandidate[]
     measurements: Map<string, CandidatePhotoMeasurement>
     operatorAssignments: CarouselImageAssignment[]
+    /** ENG-1841 — photo groups the scene check found showing one subject: each used once. */
+    sameScene?: string[][]
   }) => {
     if (params.match.status !== 'matched') return { deskAssignment: undefined, otherAssignments: [] as CarouselImageAssignment[] }
     const operatorTaken = new Set(params.operatorAssignments.map((assignment) => assignment.slidePosition))
@@ -2715,6 +2755,7 @@ export async function loadHtmlCarouselContext(
       windowFor: (position) => deskWindows?.get(position),
       requirements: subjectRequirements,
       minScore: PHOTO_POLICY_MIN_SCORE,
+      ...(params.sameScene ? { sameScene: params.sameScene } : {}),
     })
     const deskUsed = new Set(deskAssignment.assignments.map((assignment) => deskAssignment.duplicates.get(assignment.candidateId) ?? assignment.candidateId))
     const otherAssignments = deskPositions.size < matchSlides.length
@@ -2873,9 +2914,38 @@ export async function loadHtmlCarouselContext(
   // on a slide (the operator's, or one a repaint keeps) is not placed again.
   const photoGroups = photoGroupsOf(realImageCandidates, deskMeasurements)
   const takenPhotos = takenPhotoCandidates(realImageCandidates, deskMeasurements, operatorAssignments)
-  const { deskAssignment, otherAssignments } = photoDesk
+  const firstDeskAssignment = photoDesk
     ? assignForDesk({ match: imageMatch, candidates: realImageCandidates, measurements: deskMeasurements, operatorAssignments })
     : { deskAssignment: undefined, otherAssignments: [] as CarouselImageAssignment[] }
+  // ENG-1841 — two different photos of one place (the Bursa building on slides 1 and 2): the placed
+  // photos that may show one subject go to the deck's repeat check before anything is painted, and a
+  // group it finds is placed once. Most decks have no such pair and make no call.
+  const sceneCheck = photoDesk && firstDeskAssignment.deskAssignment
+    ? await separateRepeatedScenes<ReturnType<typeof assignForDesk>>({
+        first: firstDeskAssignment,
+        assignmentsOf: (planned) => [...(planned.deskAssignment?.assignments ?? []), ...planned.otherAssignments],
+        reassign: (sameScene) => assignForDesk({ match: imageMatch, candidates: realImageCandidates, measurements: deskMeasurements, operatorAssignments, sameScene }),
+        analyses: imageMatch.analyses,
+        bytesOf: (candidateId) => photoDesk.measured.get(candidateId)?.bytes,
+        // One attempt, no retry: the paint stage's time is what is left (review).
+        findRepeats: (photos) => findRepeatedCarouselPictures(photos, { timeoutMs: PHOTO_DESK_SCENE_CHECK_TIMEOUT_MS, maxRetries: 0, attribution: matcherAttribution }),
+        // A "no illustrations" slide with no photo would be text-only: the repeat is the lesser fault.
+        mustKeepPhoto: textOnlyFor,
+        deadlineAt: options.deadlineAt,
+      })
+    : undefined
+  const { deskAssignment, otherAssignments } = sceneCheck?.result ?? firstDeskAssignment
+  /** ENG-983 photo groups, with ENG-1841's scene groups joined: one group grounds one slide. */
+  const photoAndSceneGroups = mergeSameScene(photoGroups, sceneCheck?.record?.status === 'checked' ? sceneCheck.record.groups : undefined)
+  if (sceneCheck?.record) {
+    console.info('[html-carousel] photo scene check', { runId, ...sceneCheck.record })
+    if (sceneCheck.record.status === 'checked' && deskAssignment) {
+      for (const move of sceneCheck.record.moved) {
+        const record = deskAssignment.records.get(move.position)
+        if (record && move.scene_repeat) deskAssignment.records.set(move.position, { ...record, scene_repeat: move.scene_repeat })
+      }
+    }
+  }
   // The matcher down: the verified sources' photos in source order (below), still measured.
   const deskPassesUnscored = (slide: CarouselImageMatchSlide, candidate: CarouselImageCandidate) => !photoDesk || !deskPositions.has(slide.position) || checkPhotoForSlide({
     slidePosition: slide.position,
@@ -3033,12 +3103,15 @@ export async function loadHtmlCarouselContext(
     allowPeople: allowRealPeople,
     // ENG-983 — the photos that ended on a slide (and the ones a repaint keeps) are never repainted
     // onto another one.
-    exclude: takenPhotoCandidates(
-      realImageCandidates,
-      deskMeasurements,
-      [...realAssetsByPosition.keys()].flatMap((position) => assignmentByPosition.get(position) ?? []),
-    ),
-    sameAs: photoGroups,
+    // ENG-1841 — and neither is another photo of a scene a slide shows (the building's second photo,
+    // moved off its slide, would come back painted).
+    exclude: candidatesOfTakenPhotos({
+      groups: photoAndSceneGroups,
+      candidates: realImageCandidates,
+      taken: [...realAssetsByPosition.keys()].flatMap((position) => assignmentByPosition.get(position) ?? []).map((assignment) => assignment.candidateId),
+      takenUrls: options.keptPhotoUrls ?? [],
+    }),
+    sameAs: photoAndSceneGroups,
     slides: new Set(unresolvedSlides.map((slide) => slide.position)),
     ...(subjectEntityClassification.status === 'classified' ? { entityKinds: subjectEntityClassification.kinds } : {}),
   })
@@ -3274,7 +3347,7 @@ export async function loadHtmlCarouselContext(
             },
             pairs_checked: deskAssignment?.verdicts.length ?? 0,
             pairs_passed: deskAssignment?.verdicts.filter((verdict) => verdict.pass).length ?? 0,
-            duplicate_groups: new Set([...(deskAssignment?.duplicates ?? new Map()).entries()]
+            duplicate_groups: new Set([...(deskAssignment?.samePhoto ?? new Map()).entries()]
               .filter(([id, canonical]) => id !== canonical).map(([, canonical]) => canonical)).size,
             subject_repeat_penalties: [...(deskAssignment?.penalised ?? new Map<number, string>())]
               .map(([position, subject]) => ({ position, subject })),

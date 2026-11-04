@@ -32,6 +32,8 @@ const REVIEW: Record<string, string> = {
   'api/v1/compliance/[pieceId]/reject/route.ts': 'Bearer twin of compliance reject',
   'api/v1/content/[id]/review/route.ts': 'Bearer twin of content-feed review',
   'api/w/[workspaceId]/today/items/[itemId]/release/route.ts': 'ENG-1712 — approve a piece its slot held for a look (assertCanReview); the same approval as content-feed review',
+  'api/w/[workspaceId]/today/items/[itemId]/take-back/route.ts': 'ENG-1862 — take back a Today story\'s approval (assertCanReview): whoever may approve may take it back (Andre, 3 Nov)',
+  'api/content-feed/[id]/take-back/route.ts': 'ENG-1862 — take back a piece\'s approval (assertCanReview); the same people as content-feed review',
 }
 
 /** ENG-1017 — allowlist users may connect / disconnect on their own Mission Control client. Staff keep the same flow. */
@@ -101,6 +103,10 @@ const DELEGATED: Record<string, string> = {
   'api/w/[workspaceId]/brand-kit/style-generations/[generationId]/variations/[letter]/restore/route.ts': 'src/lib/brand/style-generation-access.ts',
   'api/w/[workspaceId]/brand-kit/reel-style-rounds/route.ts': 'src/lib/brand/style-generation-access.ts',
   'api/w/[workspaceId]/brand-kit/reel-style-rounds/[roundId]/variations/[letter]/adopt/route.ts': 'src/lib/brand/style-generation-access.ts',
+  // ENG-1854 — the reel template gallery: staff only, external refused first.
+  'api/w/[workspaceId]/brand-kit/reel-templates/route.ts': 'src/lib/clip-reel/reel-template-access.ts',
+  // ENG-1855 — a reel look's note fix (a paid redo).
+  'api/w/[workspaceId]/brand-kit/reel-style-rounds/[roundId]/variations/[letter]/note/route.ts': 'src/lib/brand/style-generation-access.ts',
   'api/clients/[workspaceId]/learning/rules/[id]/approve/route.ts': 'src/lib/learning/rule-route.ts',
   // ENG-137 — approve/reject call the existing review handlers (external reviewers allowed).
   // Reschedule is not a review: forbidIfExternal runs on that action before the slot moves.

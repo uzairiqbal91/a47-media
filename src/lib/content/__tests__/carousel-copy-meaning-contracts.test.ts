@@ -175,6 +175,23 @@ describe('RC1 / RC3 / RC5 / RC8 — the deterministic meaning reasons', () => {
     expect(verdict.reasons).toContain('caveat_slide')
   })
 
+  it('ENG-1822 (Metrocon "Gary Ting.") — a quote credited by a bare name is rewritten; "— Name, role" passes', () => {
+    const quote = '“We will double our order book by 2027”'
+    const bare = evaluateCarouselCopyContract(slideAt(aurum[2], quote, 'Gary Ting.'), AURUM_PROFILE, [], aurumMeaning)
+    expect(bare.reasons).toContain('quote_attribution_bare_name')
+    const credited = evaluateCarouselCopyContract(slideAt(aurum[2], quote, '— Gary Ting, managing director of Metrocon'), AURUM_PROFILE, [], aurumMeaning)
+    expect(credited.reasons).not.toContain('quote_attribution_bare_name')
+    // Not a quote: a short body is someone else's business.
+    expect(evaluateCarouselCopyContract(slideAt(aurum[2], 'Metrocon doubles its order book', 'Gary Ting.'), AURUM_PROFILE, [], aurumMeaning).reasons).not.toContain('quote_attribution_bare_name')
+  })
+
+  it('ENG-1822 — the bare-name test: names with particles count, a role, a number or a sentence does not', async () => {
+    const { isBareNameAttribution } = await import('@/lib/content/carousel-copy-fit')
+    for (const name of ['Gary Ting.', '— Gary Ting', 'Ahmed bin Sulayem', 'Ursula von der Leyen']) expect(isBareNameAttribution(name)).toBe(true)
+    for (const credit of ['Gary Ting, CEO', 'Gary Ting (Metrocon)', 'Said the chairman on Monday', 'He said 47 deals', '', 'Reuters', 'Prime Minister Anwar Ibrahim', 'Tesla CEO Elon Musk', 'Tan Sri Ali Hamsa']) expect(isBareNameAttribution(credit)).toBe(false)
+    expect(isBareNameAttribution('Gary Tan')).toBe(true)
+  })
+
   it('a story slide that says too little is rewritten; one that tells its beat passes', () => {
     const thin = slideAt(aurum[1], '“Butterfield makes beverage ingredients”')
     expect(evaluateCarouselCopyContract(thin, AURUM_PROFILE, [], aurumMeaning).reasons).toContain('story_underfilled')

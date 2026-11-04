@@ -48,7 +48,7 @@ export async function settleFailedAudioSceneGeneration(generationId: string): Pr
   if (row.credits_refunded) return { status: 'failed', generationId, refunded: true }
   // Compensation uses the persisted owner and matching original debit, even if the owner can no longer generate.
   // The RPC locks the failed row and ledger; this path never claims or calls the provider.
-  try {
+  try { // rpc-trycatch-ok: { error } checked below; any failure becomes a retryable settlement error
     const { data, error } = await client.rpc('refund_audio_scene_credits', { p_generation_id: generationId, p_publisher_id: row.publisher_id })
     if (error) throw new Error('refund')
     if (data === true) return { status: 'failed', generationId, refunded: true }

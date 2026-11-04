@@ -24,7 +24,7 @@ import { CUT_OFF_REASON, openTalkSandbox, type TalkSandbox } from './talk-sandbo
 
 import type { WatchContext } from './chat-reel'
 import { cleanWindow, clipBreaks } from './clip-edges'
-import { highlightReelPage, HIGHLIGHT_EDGE_SECONDS, HIGHLIGHT_MOMENTS } from './highlight-reel'
+import { highlightReelPage, highlightShape, HIGHLIGHT_EDGE_SECONDS, TRAILER } from './highlight-reel'
 import { probeMedia } from './compose-seventy-thirty'
 import { apifyRef, keepSource, recordComposeCost } from './prepare-reel'
 import { withRenderSlot } from './render-gate'
@@ -106,17 +106,20 @@ export function stillPossible(talk: Pick<Talk, 'slides' | 'spares'>, asked: numb
 
 /** The least moments made: a carousel's slides, or ENG-1341's highlight reel (3 of its 3–5). PURE. */
 function neededOf(m: Pick<NonNullable<StyledRequest['moments']>, 'slides' | 'highlight'>): number {
-  return m.highlight ? HIGHLIGHT_MOMENTS.min : talkSlidesNeeded(m.slides)
+  return m.highlight ? highlightShape(m.highlight).min : talkSlidesNeeded(m.slides)
 }
 
 /**
  * ENG-1341 — a highlight reel's one page: its moments cut, in the order they are said (a spare stands in
  * where its slide was, so the slots are put back in video order first), no two showing the same seconds. PURE.
  */
-export function talkHighlightPage(template: StyledPage, slides: readonly Slot[], words: { headline: string; body: string }): StyledPage | null {
+export function talkHighlightPage(template: StyledPage, slides: readonly Slot[], words: { headline: string; body: string }, shape = highlightShape({ maxSeconds: 60 })): StyledPage | null {
   const ordered = slides.filter((slot) => slot.clip).sort((a, b) => a.moment.startSeconds - b.moment.startSeconds)
-  const clips = talkPages(template, ordered).flatMap((page) => (page.clip ? [page.clip] : []))
-  return clips.length >= HIGHLIGHT_MOMENTS.min ? highlightReelPage(template, clips, words) : null
+  // ENG-1835 (staging 2e4cd083, 3 Nov: 6 trailer cuts of 2.5–5 s cut, 3 dropped as "the same moment
+  // again") — a trailer's cut is short on purpose: it is a repeat only when under half its own shortest.
+  const repeatUnder = shape.momentMin ? shape.momentMin / 2 : undefined
+  const clips = talkPages(template, ordered, repeatUnder).flatMap((page) => (page.clip ? [page.clip] : []))
+  return clips.length >= shape.min ? highlightReelPage(template, clips, words, shape.max) : null
 }
 
 /** A downloader's reason in plain words for the chat. PURE. */
@@ -127,7 +130,7 @@ export function plainReason(reason: string): string {
 }
 
 /** The slides' pages: the cover's moment first, then the others in the storyboard's story order (Andre, 16 Oct). PURE. */
-export function talkPages(template: StyledPage, slides: readonly Slot[]): StyledPage[] {
+export function talkPages(template: StyledPage, slides: readonly Slot[], repeatUnderSeconds: number = TALK_MOMENT_SECONDS.slide.min / 2): StyledPage[] {
   const made = slides.map((slot, i) => ({ slot, i })).filter(({ slot }) => slot.clip)
   const cover = made.find(({ i }) => i === 0) ?? made[0]
   const rest = made.filter((m) => m !== cover)
@@ -146,7 +149,7 @@ export function talkPages(template: StyledPage, slides: readonly Slot[]): Styled
     // ENG-1440 — too little of it is left once the seconds other slides show are taken out: it IS one
     // of those moments again. Dropped (it used to be kept whole, the same seconds on two slides); the
     // caller refuses a carousel left under its minimum, and the settle gives the page back.
-    if (to - from < TALK_MOMENT_SECONDS.slide.min / 2) return []
+    if (to - from < repeatUnderSeconds) return []
     shown.push({ startSeconds: from, endSeconds: to })
     const window = { startSeconds: slot.clip.window.startSeconds + (from - slot.at.startSeconds), endSeconds: slot.clip.window.endSeconds - (slot.at.endSeconds - to) }
     return [{ ...slot, clip: { ...slot.clip, window } }]
@@ -192,12 +195,12 @@ export async function huntTalk(p: {
     const transcript = await (p.deps?.transcript ?? readYouTubeTranscript)(m.url, { waitMs: Math.min(2 * YOUTUBE_TRANSCRIPT_WAIT_MS.max, timeLeft() - 150_000), sink: ctx.sink })
     if (!transcript.ok) return hooks.fail(`The video's moments could not be found: ${transcript.failed.reason}`, request)
     const seconds = transcriptSeconds(transcript.lines)
-    const what = m.highlight ? 'a highlight reel' : 'a carousel'
+    const what = m.highlight?.trailer ? 'a trailer' : m.highlight ? 'a highlight reel' : 'a carousel'
     if (seconds > YOUTUBE_CAROUSEL_MAX_SECONDS) return hooks.fail(`The video runs about ${hoursOf(seconds)}; ${what} can be cut from a YouTube video of up to 3 hours.`, request)
     const picked = await (p.deps?.pick ?? pickTalkMoments)({
       service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by, lines: transcript.lines, slides: m.slides,
       title: `${info.title} (${account})`, ...(m.focus ? { focus: m.focus } : {}), avoid: ctx.brief.offLimits, costRefs, timeLeft,
-      ...(m.highlight ? { highlight: { maxSeconds: m.highlight.maxSeconds } } : {}),
+      ...(m.highlight ? { highlight: { maxSeconds: m.highlight.maxSeconds, ...(m.highlight.trailer ? { trailer: true } : {}) } } : {}),
     })
     if ('failed' in picked) return hooks.fail(`The video could not be cut into ${m.highlight ? 'highlights' : 'slides'}: ${picked.failed}.`, request)
     // One short of the slides asked (the re-ask accepts it): a spare fills the gap; too few even with the
@@ -237,10 +240,11 @@ export async function huntTalk(p: {
     const all = useSandbox && pending.length > 1 && timeLeft() >= TALK_TOGETHER_NEEDS_MS
     const batch = all ? pending : pending.slice(0, TALK_SLIDES_AT_ONCE)
     const done = all
-      ? await together({ service, row, ctx, costRefs, timeLeft, deadline, workDir, url: m.url, account: talk.account, title: talk.title, ...(m.highlight ? { highlight: true } : {}) }, batch.map(({ slot, i }) => ({ moment: slot.moment, index: i })))
+      ? await together({ service, row, ctx, costRefs, timeLeft, deadline, workDir, url: m.url, account: talk.account, title: talk.title, ...(m.highlight ? { highlight: true } : {}), ...(m.highlight?.trailer ? { trailer: true } : {}) }, batch.map(({ slot, i }) => ({ moment: slot.moment, index: i })))
       : await Promise.all(batch.map(({ slot, i }) => cut({
       service, row, ctx, costRefs, timeLeft, deadline, workDir, url: m.url, account: talk.account, title: talk.title, moment: slot.moment, index: i, section: p.deps?.section,
       ...(m.highlight ? { highlight: true } : {}),
+      ...(m.highlight?.trailer ? { trailer: true } : {}),
     }).catch((error: unknown) => ({ failed: error instanceof Error ? error.message : 'it could not be cut' }))))
     if ('unavailable' in done) {
       // The Sandbox did not start: nothing was failed; this slot carries on two at a time.
@@ -286,7 +290,7 @@ export async function huntTalk(p: {
   }
   if (m.highlight) {
     // A reply with no words of its own: the video's title is the headline.
-    const page = talkHighlightPage(request.plan.pages[0], talk.slides, { headline: talk.words?.headline || talk.title.slice(0, 60), body: talk.words?.body ?? '' })
+    const page = talkHighlightPage(request.plan.pages[0], talk.slides, { headline: talk.words?.headline || talk.title.slice(0, 60), body: talk.words?.body ?? '' }, highlightShape(m.highlight))
     if (!page) return hooks.fail(`Only ${made.length} different moments could be cut from the YouTube video (at least ${needed} are needed): the others showed the same part of the video again.`, request)
     await hooks.finish({ ...request, plan: { ...request.plan, pages: [page] } })
     return
@@ -316,6 +320,8 @@ export async function cutTalkSlide(p: {
   section?: typeof downloadYouTubeSection
   /** ENG-1341 — a highlight reel's moment: placed within its pick's room, not a carousel slide's 60 s. */
   highlight?: boolean
+  /** ENG-1835 — a trailer's cut: 2 s at least, run on 0.5 s at most (it need not finish its sentence). */
+  trailer?: boolean
 }): Promise<{ clip: StyledClip; at: { startSeconds: number; endSeconds: number } } | { failed: string }> {
   const slideDir = await mkdtemp(join(p.workDir, `slide-${p.index}-`))
   // Its files go as soon as it is stored or failed: a slot's slides would otherwise fill the function's
@@ -376,7 +382,9 @@ export async function finishSlide(p: Parameters<typeof cutTalkSlide>[0], slideDi
   // ENG-1341 — a highlight reel's moment runs on at most 2 s past its pick (the room its pick left), so
   // the joined reel stays inside its limit; a carousel slide may run to Instagram's 60 s.
   const limits = p.highlight
-    ? { min: TALK_HIGHLIGHT_MIN_SECONDS, max: moment.endSeconds - moment.startSeconds + HIGHLIGHT_EDGE_SECONDS }
+    ? p.trailer
+      ? { min: TRAILER.momentMinSeconds, max: moment.endSeconds - moment.startSeconds + TRAILER.edgeSeconds }
+      : { min: TALK_HIGHLIGHT_MIN_SECONDS, max: moment.endSeconds - moment.startSeconds + HIGHLIGHT_EDGE_SECONDS }
     : { min: index === 0 ? TALK_MOMENT_SECONDS.cover.min : TALK_MOMENT_SECONDS.slide.min, max: 60 }
   const breaks = words.length ? clipBreaks(words, []) : null
   const window = placeTalkMoment(moment, sectionStartSeconds(moment), fileSeconds, words, limits,

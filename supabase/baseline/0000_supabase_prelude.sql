@@ -89,6 +89,17 @@ CREATE EXTENSION IF NOT EXISTS pgcrypto    WITH SCHEMA extensions;
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp" WITH SCHEMA extensions;
 CREATE EXTENSION IF NOT EXISTS vector      WITH SCHEMA public;
 
+-- ENG-1864 — Supabase searches `extensions` by default: production's `postgres` role carries
+-- `search_path = "$user", public, extensions` (read 3 Nov 2026). Migrations rely on it — e.g.
+-- `20260918_01_studio_generations.sql` calls `gen_random_bytes(16)` (pgcrypto) unqualified — so a
+-- replay without it fails where production did not. Set on the database, so every later session of
+-- either harness (fresh-replay, integration global-setup) sees it whichever role connects.
+DO $$
+BEGIN
+  EXECUTE format('ALTER DATABASE %I SET search_path = "$user", public, extensions', current_database());
+END
+$$;
+
 -- ---------------------------------------------------------------------------
 -- 3. auth. The single largest dependency: 31 foreign keys and 200 auth.uid() call sites.
 -- ---------------------------------------------------------------------------

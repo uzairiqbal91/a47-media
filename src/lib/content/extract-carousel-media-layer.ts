@@ -343,6 +343,13 @@ export type CarouselPictureRepeats =
       /** What each slide's picture shows, as the check described it (for a repaint to steer clear of). */
       pictures: Array<{ position: number; shows: string }>
       /**
+       * ENG-1822 (Aurum 47 IPOs `a5845cc6`, 2 Nov: slide 3 in another typeface, "text style is
+       * inconsistent across slides") — slides whose headline or body lettering is a clearly different
+       * typeface family from slide 1's (the cover, the deck's anchor). Read in the same call, only when
+       * asked (`typeCheck`); absent otherwise.
+       */
+      typeMismatch?: Array<{ position: number; note?: string }>
+      /**
        * ENG-1579 (production 6ef34692, 23 Oct: six repaints told only "not coins" all drew documents) —
        * per slide in a repeat group or off its words, ONE new subject its repaint draws instead: from its
        * own words, unlike every other slide's picture and every other one suggested. Read in the same
@@ -365,6 +372,10 @@ const pictureRepeatsReplySchema = z.object({
     slide: z.number().int(),
     picture: z.string().max(200).nullable().optional(),
   }).passthrough()).optional(),
+  type_mismatch: z.array(z.object({
+    slide: z.number().int(),
+    note: z.string().max(200).nullable().optional(),
+  }).passthrough()).optional().catch(undefined),
   // ENG-1579 (review) — read on its own, entry by entry (`insteadEntrySchema`): a bad suggestion is
   // dropped, never the verdict with it.
   instead: z.unknown().optional(),
@@ -380,13 +391,15 @@ const INSTEAD_KIND = {
 
 export async function findRepeatedCarouselPictures(
   slides: Array<{ position: number; png: Buffer }>,
-  options: { timeoutMs?: number; thingsOnly?: boolean } = {},
+  options: { timeoutMs?: number; thingsOnly?: boolean; typeCheck?: boolean; attribution?: CostAttribution; maxRetries?: number } = {},
 ): Promise<CarouselPictureRepeats> {
   if (slides.length < 2) return { status: 'checked', repeats: [], unrelated: [], pictures: [] }
+  // ENG-1822 — typefaces are told apart on a slightly larger thumbnail than pictures need.
+  const thumb = options.typeCheck ? { width: 512, height: 640 } : { width: 384, height: 480 }
   if (!process.env.OPENROUTER_API_KEY?.trim()) return { status: 'unavailable', reason: 'media detector not configured' }
   try {
     const images = await Promise.all(slides.map(async (slide) => ({
-      base64: (await sharp(slide.png).resize({ width: 384, height: 480, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 80 }).toBuffer()).toString('base64'),
+      base64: (await sharp(slide.png).resize({ ...thumb, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 80 }).toBuffer()).toString('base64'),
       mimeType: 'image/jpeg',
       label: `Slide ${slide.position}:`,
     })))
@@ -408,19 +421,25 @@ Last, for EVERY slide in a repeat group and every unrelated slide, name ONE new 
 could show instead: ${options.thingsOnly ? INSTEAD_KIND.things : INSTEAD_KIND.any}, concrete
 enough to paint, that fits that slide's own words. Each one must differ from what every other slide's
 picture shows AND from every other new subject you name: no two slides get the same thing, or the same
-kind of thing (two kinds of paperwork, two piles of money). An empty list when no slide needs one.
+kind of thing (two kinds of paperwork, two piles of money). An empty list when no slide needs one.${options.typeCheck ? `
+Finally, look only at the LETTERING. Slide 1 is the deck's anchor. List each other slide whose headline
+or body is set in a clearly different typeface FAMILY from slide 1's headline or body: serif against
+sans-serif, a condensed face against a wide one, a script or handwritten face against a plain one, a
+slab against a hairline serif. Size, weight, colour, case and a small label or number set differently
+are fine; list only a different family a reader would notice. An empty list when every slide matches.` : ''}
 Return one compact JSON object only.`,
       images,
-      'Return exactly: {"pictures":[{"slide":slide number,"shows":"who or what, and the scene"}],"repeats":[{"slides":[slide numbers],"subject":"the shared subject in a few words"}],"unrelated":[{"slide":slide number,"picture":"what its picture shows, in a few words"}],"instead":[{"slide":slide number,"subject":"its new subject in a few words"}]}',
+      `Return exactly: {"pictures":[{"slide":slide number,"shows":"who or what, and the scene"}],"repeats":[{"slides":[slide numbers],"subject":"the shared subject in a few words"}],"unrelated":[{"slide":slide number,"picture":"what its picture shows, in a few words"}],"instead":[{"slide":slide number,"subject":"its new subject in a few words"}]${options.typeCheck ? ',"type_mismatch":[{"slide":slide number,"note":"its lettering against slide 1\'s, in a few words"}]' : ''}}`,
       {
         model: PICTURE_REPEATS_MODEL,
         temperature: 0,
         maxTokens: PICTURE_REPEATS_MAX_TOKENS,
         reasoning: { effort: 'low', exclude: true },
         timeout: options.timeoutMs ?? 45_000,
-        maxRetries: 1,
+        maxRetries: options.maxRetries ?? 1,
         responseFormat: { type: 'json_object' },
         tag: 'carousel.picture-repeats',
+        ...(options.attribution ? { attribution: options.attribution } : {}),
       },
     )
     if (completion.finishReason !== 'stop') {
@@ -451,7 +470,14 @@ Return one compact JSON object only.`,
       .filter((entry, index, all) => shown.has(entry.slide) && entry.subject.trim() && all.findIndex((other) => other.slide === entry.slide) === index)
       .map((entry) => ({ position: entry.slide, subject: entry.subject.trim() }))
       .sort((a, b) => a.position - b.position)
-    return { status: 'checked', repeats, unrelated, pictures, ...(instead.length > 0 ? { instead } : {}) }
+    // ENG-1822 — never slide 1 itself (the anchor), each slide once, in order.
+    const typeMismatch = options.typeCheck
+      ? (parsed.data.type_mismatch ?? [])
+        .filter((entry, index, all) => entry.slide !== slides[0].position && shown.has(entry.slide) && all.findIndex((other) => other.slide === entry.slide) === index)
+        .map((entry) => ({ position: entry.slide, ...(entry.note?.trim() ? { note: entry.note.trim() } : {}) }))
+        .sort((a, b) => a.position - b.position)
+      : []
+    return { status: 'checked', repeats, unrelated, pictures, ...(instead.length > 0 ? { instead } : {}), ...(typeMismatch.length > 0 ? { typeMismatch } : {}) }
   } catch (error) {
     return { status: 'unavailable', reason: error instanceof Error ? error.message.slice(0, 200) : String(error) }
   }

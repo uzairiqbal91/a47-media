@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import sharp from 'sharp'
 import { MAX_REFERENCE_BYTES } from '@/lib/ai/graphic-ladder-limits'
+import { photoSpotShapeFill, photoSpotShapeSvg, photoSpotShapeWords, type PhotoSpotShape } from '@/lib/content/carousel-photo-spot-shape'
 import {
   EDGE,
   providerWindowBox,
@@ -392,6 +393,8 @@ function describeBox(b: PixelBox, canvas: { width: number; height: number }): st
 export function buildPhotoWindowBlock(params: {
   /** The windows on the painter's own canvas (`providerWindowBox`). */
   boxes: PixelBox[]
+  /** ENG-1822 — each window's shape, as the reference cuts its photo (absent: a rectangle). */
+  shapes?: Array<PhotoSpotShape | undefined>
   canvas: { width: number; height: number }
   key: PhotoWindowKey
   /** The STYLE reference was sent with its photo spot already filled in the key. */
@@ -403,6 +406,8 @@ export function buildPhotoWindowBlock(params: {
 }): string {
   const { hex, name } = PHOTO_WINDOW_KEYS[params.key]
   const plural = params.boxes.length > 1
+  const shapes = params.boxes.map((_, index) => params.shapes?.[index] ?? 'rect')
+  const allRect = shapes.every((shape) => shape === 'rect')
   const where = params.boxes.map((b, i) =>
     `${plural ? `Window ${i + 1}: ` : ''}x ${b.x0} to ${b.x1} px and y ${b.y0} to ${b.y1} px of your ${params.canvas.width} x ${params.canvas.height} canvas — ${describeBox(b, params.canvas)}`).join('\n  ')
   const overlays = params.overlayRoles.length
@@ -411,10 +416,12 @@ export function buildPhotoWindowBlock(params: {
   return [
     'PHOTO WINDOW — HARD CONSTRAINT:',
     `- This slide's real news photograph is added by the renderer AFTER you paint, into ${plural ? 'windows' : 'a window'} you leave for it. Do not paint the photograph or any picture yourself.`,
-    `- Where the STYLE reference shows its ${plural ? 'photographs' : 'main photograph'}, paint the PHOTO WINDOW${plural ? 'S' : ''} instead: ${plural ? 'rectangles' : 'a rectangle'} filled edge to edge with one flat solid colour, ${hex} (${name}).`,
+    `- Where the STYLE reference shows its ${plural ? 'photographs' : 'main photograph'}, paint the PHOTO WINDOW${plural ? 'S' : ''} instead: ${allRect ? (plural ? 'rectangles' : 'a rectangle') : (plural ? 'shapes' : 'a shape')} filled edge to edge with one flat solid colour, ${hex} (${name}).`,
     `- ${where}.`,
-    ...(params.prekeyed ? [`- The STYLE reference already shows the window as a flat ${hex} block where its photograph was. Keep it exactly there, at that size.`] : []),
-    `- ${plural ? 'Each window is a plain axis-aligned rectangle' : 'It is a plain axis-aligned rectangle'} with hard straight edges and square corners. Inside it use only ${hex}: no gradient, fade into the background, vignette, lighting, grain, noise, texture, shadow, glow, border, photograph, illustration or text of your own. Where STYLE fades its photograph into the background, end the window on a hard edge instead: the fade is added later in software.`,
+    ...(params.prekeyed ? [`- The STYLE reference already shows the window as a flat ${hex} ${allRect ? 'block' : 'shape'} where its photograph was. Keep it exactly there, at that size${allRect ? '' : ' and in that shape'}.`] : []),
+    `- ${allRect
+      ? `${plural ? 'Each window is a plain axis-aligned rectangle' : 'It is a plain axis-aligned rectangle'} with hard straight edges and square corners.`
+      : shapes.map((shape, index) => `${plural ? `Window ${index + 1} is` : 'It is'} ${photoSpotShapeWords(shape)} inside the box given above.`).join(' ')} Inside it use only ${hex}: no gradient, fade into the background, vignette, lighting, grain, noise, texture, shadow, glow, border, photograph, illustration or text of your own. Where STYLE fades its photograph into the background, end the window on a hard edge instead: the fade is added later in software.`,
     `- Anything STYLE draws around or on top of its photograph — ${overlays} — is painted as usual and may overlap the window.`,
     '- The STYLE description\'s image treatment (photographic, black-and-white, grain, duotone, cut-out) describes the photograph that goes INTO the window later. Do not apply it to the window.',
     `- Do not use ${hex}, or any colour close to it, anywhere outside the window — not in text, accents, pills, icons, shapes or shadows.`,
@@ -771,7 +778,7 @@ function runOnOverPlainPanel(params: {
  * Find each requested window in a painted slide (raw RGB, 3 channels) and build its matte.
  * Windows are matched to requests by overlap; the DETECTED box is what gets filled.
  */
-export function detectPhotoWindows(rgb: Buffer, width: number, height: number, key: PhotoWindowKey, requested: PixelBox[]): PhotoWindowDetection {
+export function detectPhotoWindows(rgb: Buffer, width: number, height: number, key: PhotoWindowKey, requested: PixelBox[], shapes: Array<PhotoSpotShape | undefined> = []): PhotoWindowDetection {
   const W = width, H = height, N = W * H
   if (rgb.length < N * 3) throw new Error(`photo window: expected ${N * 3} RGB bytes, got ${rgb.length}`)
   const keyLab = labOf(...PHOTO_WINDOW_KEYS[key].rgb)
@@ -815,7 +822,9 @@ export function detectPhotoWindows(rgb: Buffer, width: number, height: number, k
   const empty = (req: PixelBox): PhotoWindowMetrics => ({ requested: req, detected: false, bbox: null, iou: 0, area: 0, fillRatio: 0, solidFill: 0, keyMeasured: null, spillPx: 0, fadePx: 0, matteBox: null, matteIou: 0, absorbedPx: 0, runOnPx: 0 })
   const src = new Int32Array(N)
   const grown = new Uint8Array(N)
-  for (const req of requested) {
+  for (const [reqIndex, req] of requested.entries()) {
+    // ENG-1822 (review) — an oval or arch window never runs on over panel rows: a full-width band would hang off it.
+    const shapedWindow = Boolean(shapes[reqIndex] && shapes[reqIndex] !== 'rect')
     const overlap = new Map<number, number>()
     for (let y = Math.max(0, req.y0); y < Math.min(H, req.y1); y++) {
       for (let x = Math.max(0, req.x0); x < Math.min(W, req.x1); x++) {
@@ -989,7 +998,7 @@ export function detectPhotoWindows(rgb: Buffer, width: number, height: number, k
     // only on a hard edge (a fade the painter drew stands), never past the requested box.
     const painterFaded = fade / Math.max(1, bbox.x1 - bbox.x0) > PAINTER_FADE_PX_PER_COLUMN
     const panel = surroundingPanelColour({ rgb, W, H, key, box: { x0: mx0, y0: my0, x1: mx1, y1: my1 }, labels, alpha })
-    const runOn = painterFaded
+    const runOn = painterFaded || shapedWindow
       ? { px: 0, y0: my0, y1: my1 }
       : runOnOverPlainPanel({ rgb, W, H, key, req, box: { x0: mx0, y0: my0, x1: mx1, y1: my1 }, label, labels, alpha, fg, panel })
     my0 = runOn.y0
@@ -1054,7 +1063,7 @@ export type PhotoWindowGateReason =
 
 /** The metrics the gate reads — a detection, or a stored record of one. */
 export interface PhotoWindowGateInput {
-  windows: Array<Pick<PhotoWindowMetrics, 'detected' | 'matteIou' | 'solidFill'>>
+  windows: Array<Pick<PhotoWindowMetrics, 'detected' | 'matteIou' | 'solidFill'> & { bbox?: PixelBox | null }>
   farStrayPx: number
   keyTintedOutsidePct: number
 }
@@ -1077,13 +1086,20 @@ export const PHOTO_WINDOW_MAX_KEY_TINT_PCT = 2
  * painter re-proportions it to the copy, and the detected box is what gets filled), it is solid, no
  * key is left on the slide after edge fragments are folded in, and the key did not leak.
  */
-export function photoWindowGate(det: PhotoWindowGateInput, options: { prekeyed: boolean }): { usable: boolean; reasons: PhotoWindowGateReason[] } {
+export function photoWindowGate(
+  det: PhotoWindowGateInput,
+  options: { prekeyed: boolean; shapes?: Array<PhotoSpotShape | undefined> },
+): { usable: boolean; reasons: PhotoWindowGateReason[] } {
   const reasons: PhotoWindowGateReason[] = []
   const minIou = options.prekeyed ? PHOTO_WINDOW_MIN_IOU_PREKEYED : PHOTO_WINDOW_MIN_IOU
   if (det.windows.length === 0 || det.windows.some((w) => !w.detected)) reasons.push('window_not_found')
   const found = det.windows.filter((w) => w.detected)
   if (found.some((w) => w.matteIou < minIou)) reasons.push('window_misplaced')
-  if (found.some((w) => w.solidFill < PHOTO_WINDOW_MIN_SOLID_FILL)) reasons.push('window_not_solid')
+  // ENG-1822 — the floor is the window's own shape's: an oval fills π/4 of its box when solid.
+  // An arch's fill depends on its proportions: read on the box it was found in.
+  const floorFor = (index: number, bbox?: PixelBox | null) => PHOTO_WINDOW_MIN_SOLID_FILL
+    * photoSpotShapeFill(options.shapes?.[index], bbox ? bbox.x1 - bbox.x0 : 1, bbox ? bbox.y1 - bbox.y0 : 1)
+  if (det.windows.some((w, index) => w.detected && w.solidFill < floorFor(index, w.bbox))) reasons.push('window_not_solid')
   if (det.farStrayPx > PHOTO_WINDOW_MAX_STRAY_PX) reasons.push('stray_key')
   if (det.keyTintedOutsidePct >= PHOTO_WINDOW_MAX_KEY_TINT_PCT) reasons.push('key_leak')
   return { usable: reasons.length === 0, reasons }
@@ -1129,13 +1145,25 @@ export async function fitPhotoToWindow(
   photo: Buffer,
   width: number,
   height: number,
-  options: { background?: [number, number, number] } = {},
+  options: {
+    background?: [number, number, number]
+    /**
+     * ENG-1822 (Aurum "47 IPOs", 2 Nov: a 1.70:1 photo of a listing banner in a 1.16:1 window lost the
+     * banner's ends) — the photo's own prominent text, normalised to the photo (`readPhotoText`). The
+     * crop keeps all of it; text wider than the window shows the whole photo over a blur of itself.
+     */
+    protect?: NormalizedBox[]
+  } = {},
 ): Promise<FittedPhoto> {
   const meta = await sharp(photo).rotate().metadata()
   const pw = (meta.autoOrient?.width ?? meta.width) || width
   const ph = (meta.autoOrient?.height ?? meta.height) || height
   const needed = Math.max(width / pw, height / ph)
   const edits: string[] = []
+  if (needed <= PHOTO_MAX_UPSCALE && options.protect?.length) {
+    const safe = await textSafeFit(photo, { pw, ph, width, height, needed, protect: options.protect })
+    if (safe) return safe
+  }
   if (needed <= PHOTO_MAX_UPSCALE) {
     let pipeline = sharp(photo).rotate().resize(width, height, { fit: 'cover', position: sharp.strategy.attention, kernel: 'lanczos3' })
     if (needed > 1.05) {
@@ -1162,6 +1190,42 @@ export async function fitPhotoToWindow(
     .removeAlpha().raw().toBuffer()
   edits.push(`upscale_${applied.toFixed(2)}x_lanczos3_sharpen`, `letterboxed_window_needed_${needed.toFixed(2)}x`)
   return { raw, width, height, scale: applied, neededScale: needed, letterbox: { left, top, ...inner }, edits }
+}
+
+/**
+ * ENG-1822 — the cover crop that keeps the photo's prominent text whole, or (text wider than the
+ * window) the whole photo contained over a blurred, darkened cover of itself. Null when the text sits
+ * on no cropped axis (nothing is cut either way): the salient crop then stands.
+ */
+async function textSafeFit(
+  photo: Buffer,
+  p: { pw: number; ph: number; width: number; height: number; needed: number; protect: NormalizedBox[] },
+): Promise<FittedPhoto | null> {
+  const sw = Math.max(p.width, Math.round(p.pw * p.needed))
+  const sh = Math.max(p.height, Math.round(p.ph * p.needed))
+  const horizontal = sw > p.width
+  const span = horizontal ? sw : sh
+  const room = horizontal ? p.width : p.height
+  if (span <= room) return null
+  const from = Math.min(...p.protect.map((box) => (horizontal ? box.x : box.y))) * span
+  const to = Math.max(...p.protect.map((box) => (horizontal ? box.x + box.width : box.y + box.height))) * span
+  const edits: string[] = p.needed > 1.05 ? [`upscale_${p.needed.toFixed(2)}x_lanczos3_sharpen`] : []
+  const sharpen = (pipeline: sharp.Sharp) => (p.needed > 1.05 ? pipeline.sharpen({ sigma: 0.6, m1: 0.5, m2: 1.5 }) : pipeline)
+  if (to - from <= room) {
+    const offset = Math.round(Math.min(span - room, Math.max(0, (from + to) / 2 - room / 2)))
+    const raw = await sharpen(sharp(photo).rotate().resize(sw, sh, { fit: 'fill', kernel: 'lanczos3' })
+      .extract(horizontal ? { left: offset, top: 0, width: p.width, height: p.height } : { left: 0, top: offset, width: p.width, height: p.height }))
+      .removeAlpha().raw().toBuffer()
+    return { raw, width: p.width, height: p.height, scale: p.needed, neededScale: p.needed, edits: [...edits, 'text_safe_crop'] }
+  }
+  const scale = Math.min(p.width / p.pw, p.height / p.ph)
+  const inner = { width: Math.min(p.width, Math.round(p.pw * scale)), height: Math.min(p.height, Math.round(p.ph * scale)) }
+  const left = Math.floor((p.width - inner.width) / 2)
+  const top = Math.floor((p.height - inner.height) / 2)
+  const backdrop = await sharp(photo).rotate().resize(p.width, p.height, { fit: 'cover' }).blur(28).modulate({ brightness: 0.7 }).removeAlpha().png().toBuffer()
+  const front = await sharp(photo).rotate().resize(inner.width, inner.height, { fit: 'fill', kernel: 'lanczos3' }).removeAlpha().png().toBuffer()
+  const raw = await sharp(backdrop).composite([{ input: front, left, top }]).removeAlpha().raw().toBuffer()
+  return { raw, width: p.width, height: p.height, scale, neededScale: p.needed, letterbox: { left, top, ...inner }, edits: ['text_safe_contain_on_blur'] }
 }
 
 /**
@@ -1312,6 +1376,8 @@ export async function compositePhotoWindows(params: {
    * edges. A fade the painter drew there is its own backdrop: with a code scrim drawn, it is replaced.
    */
   underTint?: boolean[]
+  /** ENG-1822 — per photo: its prominent text, normalised to the photo, kept whole by the crop. */
+  photoText?: Array<NormalizedBox[] | undefined>
 }): Promise<PhotoWindowComposite> {
   const { det } = params
   const W = det.width, H = det.height
@@ -1362,7 +1428,8 @@ export async function compositePhotoWindows(params: {
       b = replacePainterFade({ rgb: C, W, H, key, alpha, fg, matteBox: b, requested: win.requested, keyColour: win.keyMeasured, panel: panel ?? [0, 0, 0] })
     }
     const bw = b.x1 - b.x0, bh = b.y1 - b.y0
-    const fitted = await fitPhotoToWindow(source, bw, bh, { background: panel })
+    const protect = params.photoText?.[wi] ?? params.photoText?.[params.photoText.length - 1]
+    const fitted = await fitPhotoToWindow(source, bw, bh, { background: panel, ...(protect?.length ? { protect } : {}) })
     const photo = Buffer.from(fitted.raw)
     const untouchedPhoto = fitted.raw
     edits.push(fitted.edits)
@@ -1530,6 +1597,10 @@ export async function hardCompositePhoto(params: {
    * no key can be left outside the box, and a key-coloured accent the painter chose is not a leak.
    */
   unkeyed?: true
+  /** ENG-1822 — the paste is cut to the spot's shape (an oval, an arch): the paint shows around it. */
+  shape?: PhotoSpotShape
+  /** ENG-1822 — the photo's prominent text, normalised to the photo: the crop keeps it whole. */
+  photoText?: NormalizedBox[]
 }): Promise<{ png: Buffer; edits: string[] } | { refused: 'covers_copy' | 'key_outside_box' | 'empty_box' }> {
   const { box, width: W, height: H } = params
   const bw = box.x1 - box.x0, bh = box.y1 - box.y0
@@ -1545,12 +1616,39 @@ export async function hardCompositePhoto(params: {
   if (covered) return { refused: 'covers_copy' }
   // Key left OUTSIDE the box would show once the photo covers only the box.
   if (!params.unkeyed && keyPixelsOutside(params.painted, W, H, box, params.key) > PHOTO_WINDOW_MAX_STRAY_PX) return { refused: 'key_outside_box' }
-  const fitted = await fitPhotoToWindow(params.photo, bw, bh, { background: panelColourAround(params.painted, W, H, box, params.key) })
+  const fitted = await fitPhotoToWindow(params.photo, bw, bh, {
+    background: panelColourAround(params.painted, W, H, box, params.key),
+    ...(params.photoText?.length ? { protect: params.photoText } : {}),
+  })
+  // Review — cut to its shape only when the key the painter left is inside that shape: key between the
+  // box and the shape would show round the cut (an off-centre oval), so the whole box is pasted instead.
+  let shaped = Boolean(params.shape && params.shape !== 'rect' && !params.unkeyed)
+  if (shaped) {
+    const mask = await sharp(Buffer.from(`<svg width="${bw}" height="${bh}" xmlns="http://www.w3.org/2000/svg">${photoSpotShapeSvg(params.shape, 0, 0, bw, bh, '#fff')}</svg>`)).removeAlpha().greyscale().raw().toBuffer()
+    let keyOutsideShape = 0
+    for (let y = 0; y < bh; y++) {
+      for (let x = 0; x < bw; x++) {
+        if (mask[y * bw + x] > 127) continue
+        const p = ((box.y0 + y) * W + box.x0 + x) * 3
+        if (isKeyColoured(params.key, params.painted[p], params.painted[p + 1], params.painted[p + 2])) keyOutsideShape++
+      }
+    }
+    if (keyOutsideShape > PHOTO_WINDOW_MAX_STRAY_PX) shaped = false
+  }
+  const input = shaped
+    ? await sharp(fitted.raw, { raw: { width: bw, height: bh, channels: 3 } })
+      .ensureAlpha()
+      .composite([{ input: Buffer.from(`<svg width="${bw}" height="${bh}" xmlns="http://www.w3.org/2000/svg">${photoSpotShapeSvg(params.shape, 0, 0, bw, bh, '#fff')}</svg>`), blend: 'dest-in' }])
+      .png()
+      .toBuffer()
+    : null
   const png = await sharp(params.painted, { raw: { width: W, height: H, channels: 3 } })
-    .composite([{ input: fitted.raw, raw: { width: bw, height: bh, channels: 3 }, left: box.x0, top: box.y0 }])
+    .composite([input
+      ? { input, left: box.x0, top: box.y0 }
+      : { input: fitted.raw, raw: { width: bw, height: bh, channels: 3 }, left: box.x0, top: box.y0 }])
     .png()
     .toBuffer()
-  return { png, edits: fitted.edits }
+  return { png, edits: shaped ? [...fitted.edits, `cut_to_${params.shape}`] : fitted.edits }
 }
 
 /** Pure key painted outside `box` (raw RGB): what would still show once a photo covers only the box. */
@@ -1576,11 +1674,12 @@ export function isKeyColoured(key: PhotoWindowKey, r: number, g: number, b: numb
  * The STYLE reference with its photo spot(s) already filled in the key (REPORT design edit 1): 8 of
  * 8 hard slides clean and correctly placed, painter fades down to none, the d3-00 key leak fixed.
  */
-export async function prekeyReference(reference: Buffer, spots: NormalizedBox[], key: PhotoWindowKey): Promise<Buffer> {
+export async function prekeyReference(reference: Buffer, spots: Array<NormalizedBox & { shape?: PhotoSpotShape }>, key: PhotoWindowKey): Promise<Buffer> {
   const meta = await sharp(reference).rotate().metadata()
   const w = (meta.autoOrient?.width ?? meta.width) || 1080
   const h = (meta.autoOrient?.height ?? meta.height) || 1350
-  const rects = spots.map((b) => `<rect x="${Math.round(b.x * w)}" y="${Math.round(b.y * h)}" width="${Math.round(b.width * w)}" height="${Math.round(b.height * h)}" fill="${PHOTO_WINDOW_KEYS[key].hex}"/>`).join('')
+  // ENG-1822 — the key in the spot's own shape (an oval stays an oval), over the photo it replaces.
+  const rects = spots.map((b) => photoSpotShapeSvg(b.shape, Math.round(b.x * w), Math.round(b.y * h), Math.round(b.width * w), Math.round(b.height * h), PHOTO_WINDOW_KEYS[key].hex)).join('')
   const keyed = await sharp(reference).rotate()
     .composite([{ input: Buffer.from(`<svg width="${w}" height="${h}" xmlns="http://www.w3.org/2000/svg">${rects}</svg>`) }])
     .png()

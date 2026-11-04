@@ -1,21 +1,20 @@
 // @vitest-environment node
 /**
- * ENG-1548 — a reel style round: start (links, clips, the one-round lock), read, plan five checked
- * looks, render each charged like a picture set, save one as a video style.
+ * ENG-1548 / ENG-1855 — a reel style round: one example reel in, three looks out (A as in the example,
+ * B with landscape clips fitted the other way, C framed), each rendered and charged like a picture
+ * set, fixed with a note (versions 2–3), saved to the shared template gallery and the brand.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-const { findRunningStyleGeneration, releaseStaleRound, quoteStyleRound, beginStyleSetCharge, finishStyleSetCharge, readReel, kitFromPages, saveLearnedVideoKit, confirmVideoKit, setVideoKitDefault, reportOpsAlert } = vi.hoisted(() => ({
+const { findRunningStyleGeneration, releaseStaleRound, quoteStyleRound, beginStyleSetCharge, finishStyleSetCharge, saveReelTemplate, useTemplateForBrand, setVideoKitDefault, reportOpsAlert } = vi.hoisted(() => ({
   findRunningStyleGeneration: vi.fn(),
   releaseStaleRound: vi.fn(),
   quoteStyleRound: vi.fn(),
   beginStyleSetCharge: vi.fn(),
   finishStyleSetCharge: vi.fn(),
-  readReel: vi.fn(),
-  kitFromPages: vi.fn(),
-  saveLearnedVideoKit: vi.fn(),
-  confirmVideoKit: vi.fn(),
+  saveReelTemplate: vi.fn(),
+  useTemplateForBrand: vi.fn(),
   setVideoKitDefault: vi.fn(),
   reportOpsAlert: vi.fn(),
 }))
@@ -24,9 +23,8 @@ vi.mock('@/lib/brand/style-generation-store', async (orig) => ({ ...(await orig<
 vi.mock('@/lib/brand/style-generation-run', async (orig) => ({ ...(await orig<object>()), releaseStaleRound }))
 vi.mock('@/lib/brand/style-generation-access', () => ({ staffStillAuthorised: vi.fn(async () => true) }))
 vi.mock('@/lib/usage/style-set-billing', async (orig) => ({ ...(await orig<object>()), quoteStyleRound, beginStyleSetCharge, finishStyleSetCharge }))
-vi.mock('@/lib/clip-reel/video-kit-learn-links', async (orig) => ({ ...(await orig<object>()), readReel }))
-vi.mock('@/lib/clip-reel/video-kit-learn', async (orig) => ({ ...(await orig<object>()), kitFromPages }))
-vi.mock('@/lib/clip-reel/video-kit-store', async (orig) => ({ ...(await orig<object>()), saveLearnedVideoKit, confirmVideoKit, setVideoKitDefault }))
+vi.mock('@/lib/clip-reel/reel-template-store', async (orig) => ({ ...(await orig<object>()), saveReelTemplate, useTemplateForBrand }))
+vi.mock('@/lib/clip-reel/video-kit-store', async (orig) => ({ ...(await orig<object>()), setVideoKitDefault }))
 vi.mock('@/lib/clip-reel/reel-brand', () => ({
   loadReelBranding: vi.fn(async () => ({ colors: { accentHex: '#d7141a', groundHex: '#ffffff', inkHex: '#111111' }, fontSource: 'template_default', logo: null, logoSource: 'none' })),
 }))
@@ -35,28 +33,52 @@ vi.mock('@/lib/ai/openrouter-cost-ledger', () => ({ recordOpenRouterCost: vi.fn(
 
 import {
   adoptReelLook,
+  describeRead,
   finishReelRound,
+  latestLooks,
+  lookShareFor,
   lookShareUsd,
   openReelRound,
   pickSampleClips,
   planReelLooks,
   presentReelRound,
   readReelExamples,
-  readReelPlan,
   renderReelLook,
+  reviseReelLook,
+  sameShape,
   sampleClip,
+  sampleKit,
   sampleSubtitleWords,
   stopReelRound,
+  threeLooks,
 } from '@/lib/brand/reel-style-round'
-import { checkReelLook, defaultRecipe } from '@/lib/brand/reel-style-looks'
 import { reelRenderStateSchema, reelRoundInputsSchema } from '@/lib/brand/reel-style-round-contract'
+import { kitFromTemplateRead } from '@/lib/clip-reel/reel-template-kit'
+import type { ReelTemplateRead } from '@/lib/clip-reel/reel-template-read-contract'
 import { videoKitSchema } from '@/lib/clip-reel/video-kit'
-import { videoPreset } from '@/lib/clip-reel/video-kit-presets'
 
 const WS = '11111111-1111-4111-8111-111111111111'
 const USER = '22222222-2222-4222-8222-222222222222'
 const KIT = '33333333-3333-4333-8333-333333333333'
-const LINKS = ['https://www.instagram.com/reel/DetPO60tHRc/', 'https://www.tiktok.com/@someone/video/7430000000000000001', 'https://x.com/someone/status/1849000000000000001']
+const LINK = 'https://www.instagram.com/p/DeIP-ISyrrw/'
+
+const t = (role: string, box: { x: number; y: number; w: number; h: number }, extra: Record<string, unknown> = {}) => ({ role, box, align: 'center', case: 'as_written', weight: 'regular', font: 'sans', colour: '#ffffff', seen: '', measured: true, ...extra })
+/** Andre's DeIP Aurum reel, as the reel reader returned it (trimmed). */
+const READ = {
+  version: 1,
+  durationSeconds: 80,
+  shots: [{ start: 0, end: 4, screen: 's1' }, { start: 4, end: 77, screen: 's2' }, { start: 77, end: 80, screen: 's3' }],
+  screens: [
+    { id: 's1', kind: 'title', summary: 'Big title over the speaker', background: { kind: 'footage', colour: null }, media: [{ role: 'video', box: { x: 0, y: 0, w: 1, h: 1 }, fit: 'fill', followsSubject: true, treatment: 'colour' }], text: [t('headline', { x: 0.17, y: 0.48, w: 0.66, h: 0.17 }, { case: 'upper', weight: 'black', font: 'condensed_sans', seen: 'GREAT FOUNDERS\nNEVER SELL OUT' }), t('sponsor', { x: 0.72, y: 0.12, w: 0.2, h: 0.04 })], shots: [0] },
+    { id: 's2', kind: 'video', summary: 'Speaker full screen, small subtitle', background: { kind: 'footage', colour: null }, media: [{ role: 'video', box: { x: 0, y: 0, w: 1, h: 1 }, fit: 'fill', followsSubject: true, treatment: 'colour' }], text: [t('subtitle', { x: 0.26, y: 0.5, w: 0.48, h: 0.03 }, { seen: 'the board which I think' })], shots: [1] },
+    { id: 's3', kind: 'end_card', summary: 'White end card', background: { kind: 'solid', colour: '#ffffff' }, media: [], text: [t('end_title', { x: 0.18, y: 0.16, w: 0.64, h: 0.37 }, { colour: '#000000', weight: 'black', font: 'condensed_sans', case: 'upper', seen: 'DAVID\nSENRA' })], shots: [2] },
+  ],
+  order: 'Title, speaker, end card.',
+  subtitles: { box: { x: 0.26, y: 0.5, w: 0.48, h: 0.03 }, lines: 1, case: 'as_written', colour: '#ffffff', highlight: null, onBox: false, font: 'sans' },
+  pace: { averageShotSeconds: 4.7, titleSeconds: 4, endCardSeconds: 2.75, opening: [{ kind: 'title', seconds: 4 }], cutsOn: 'sentence' },
+  wideFit: { fit: 'crop_follow_subject', note: 'cropped to the speaker' },
+  leftOut: ['The Ramp and Deel sponsor logos'],
+} as ReelTemplateRead
 
 type Row = Record<string, unknown>
 
@@ -139,7 +161,7 @@ beforeEach(() => {
 })
 
 async function started(db = world()) {
-  const opened = await openReelRound(db.client, { workspaceId: WS, actorUserId: USER, body: { kind: 'reel', links: LINKS } })
+  const opened = await openReelRound(db.client, { workspaceId: WS, actorUserId: USER, body: { kind: 'reel', links: [LINK] } })
   return { db, job: { generationId: opened.id, workspaceId: WS, actorUserId: USER }, opened }
 }
 
@@ -148,267 +170,307 @@ function round(db: ReturnType<typeof world>) {
 }
 
 describe('starting a reel round', () => {
-  it('opens a reel round on the brand\'s newest tall clip; a tall clip\'s middle band stands in for wide footage', async () => {
+  it('opens on ONE example and the brand\'s newest tall clip; a tall clip\'s middle band stands in for wide footage', async () => {
     const { db, opened } = await started()
     const row = round(db)
     expect(row).toMatchObject({ kind: 'reel', status: 'running', paid_by: 'client', created_by: USER })
     const inputs = reelRoundInputsSchema.parse(row.inputs)
-    expect(inputs.stage).toBe('reading')
-    expect(inputs.links).toEqual(LINKS)
-    expect(inputs.samples.tall).toMatchObject({ candidateId: 'c-tall', startSeconds: 0, endSeconds: 8 })
-    expect(inputs.samples.wide.band?.height).toBeCloseTo((720 * 9) / 16 / 1280, 3)
-    expect(inputs.samples.headline).toBe('Christmas Wonderland returns to Al Quoz')
-    expect(opened.quote).toEqual({ usageCents: 265, minutes: 5, roundsLeftThisWeek: 2 })
+    expect(inputs).toMatchObject({ stage: 'reading', links: [LINK] })
+    expect(inputs.samples?.tall).toMatchObject({ candidateId: 'c-tall', startSeconds: 0 })
+    expect(inputs.samples?.wide.band?.height).toBeCloseTo((720 * 9) / 16 / 1280, 3)
+    expect(opened.quote).toEqual({ usageCents: 265, minutes: 4, roundsLeftThisWeek: 2 })
+  })
+
+  it('a brand with no kept clip still starts: its samples play on stock footage (the Aurum case)', async () => {
+    const { db } = await started(world([]))
+    expect(reelRoundInputsSchema.parse(round(db).inputs).samples).toBeNull()
   })
 
   it('takes a wide kept clip for the wide sample when the brand has one', async () => {
     const samples = await pickSampleClips(world([clipRow({}), clipRow({ id: 'c-wide', source_width: 1920, source_height: 1080, source_storage_path: 'k/wide.mp4' })]).client, WS)
     expect(samples?.wide).toMatchObject({ candidateId: 'c-wide', endSeconds: 6 })
-    expect(samples?.wide.band).toBeUndefined()
   })
 
-  it('refuses before any round exists: a YouTube link, one link twice, no kept clip, the weekly cap', async () => {
-    await expect(openReelRound(world().client, { workspaceId: WS, actorUserId: USER, body: { kind: 'reel', links: [LINKS[0], 'https://youtu.be/abc'] } })).rejects.toMatchObject({ status: 400 })
-    await expect(openReelRound(world().client, { workspaceId: WS, actorUserId: USER, body: { kind: 'reel', links: [LINKS[0], LINKS[0]] } })).rejects.toMatchObject({ status: 400 })
-    const none = world([])
-    await expect(openReelRound(none.client, { workspaceId: WS, actorUserId: USER, body: { kind: 'reel', links: LINKS } })).rejects.toMatchObject({ status: 400, message: expect.stringMatching(/no kept clip/) })
-    quoteStyleRound.mockResolvedValueOnce({ ...QUOTE, blocked: { message: 'three this week', resetsAt: QUOTE.resetsAt } })
+  it('refuses a YouTube link, a second link and the weekly cap before any round exists', async () => {
+    await expect(openReelRound(world().client, { workspaceId: WS, actorUserId: USER, body: { kind: 'reel', links: ['https://youtu.be/abc'] } })).rejects.toMatchObject({ status: 400 })
+    await expect(openReelRound(world().client, { workspaceId: WS, actorUserId: USER, body: { kind: 'reel', links: [LINK, 'https://www.tiktok.com/@a/video/7430000000000000001'] } })).rejects.toMatchObject({ status: 400 })
+    quoteStyleRound.mockResolvedValueOnce({ ...QUOTE, blocked: { message: 'ten this week', resetsAt: QUOTE.resetsAt } })
     const capped = world()
-    await expect(openReelRound(capped.client, { workspaceId: WS, actorUserId: USER, body: { kind: 'reel', links: LINKS } })).rejects.toMatchObject({ status: 429 })
-    expect(none.tables.brand_style_generations).toHaveLength(0)
+    await expect(openReelRound(capped.client, { workspaceId: WS, actorUserId: USER, body: { kind: 'reel', links: [LINK] } })).rejects.toMatchObject({ status: 429 })
     expect(capped.tables.brand_style_generations).toHaveLength(0)
   })
 
-  it('a running picture round blocks a reel round (one round per brand, either kind)', async () => {
-    findRunningStyleGeneration.mockResolvedValue({ id: 'picture-round' })
-    await expect(openReelRound(world().client, { workspaceId: WS, actorUserId: USER, body: { kind: 'reel', links: LINKS } })).rejects.toMatchObject({ status: 409, detail: { roundId: 'picture-round' } })
-  })
-
-  it('a second reel round loses to the first', async () => {
+  it('one round per brand, either kind', async () => {
+    findRunningStyleGeneration.mockResolvedValueOnce({ id: 'picture-round' })
+    await expect(openReelRound(world().client, { workspaceId: WS, actorUserId: USER, body: { kind: 'reel', links: [LINK] } })).rejects.toMatchObject({ status: 409 })
     const { db } = await started()
-    const second = openReelRound(db.client, { workspaceId: WS, actorUserId: USER, body: { kind: 'reel', links: LINKS } })
-    await expect(second).rejects.toMatchObject({ status: 409 })
+    await expect(openReelRound(db.client, { workspaceId: WS, actorUserId: USER, body: { kind: 'reel', links: [LINK] } })).rejects.toMatchObject({ status: 409 })
   })
 })
 
-const analysed = (ground: string) => ({ analysed: { inside: [{ status: 'analysed' }], grounds: [ground] } })
-
-describe('reading the examples', () => {
-  it('learns look A from the readable examples and keeps the read\'s cost, Apify included', async () => {
+describe('reading the example', () => {
+  it('learns look A with the reel reader, keeps the read\'s cost, what was left out and what we learned', async () => {
     const { db, job } = await started()
-    readReel.mockImplementation(async (url: string, sink: { onCost: (usd: number) => void }, _deps: unknown, onCompletion: (c: { costUsd: number }) => Promise<void>) => {
+    const read = vi.fn(async (_url: string, sink: { onCost: (usd: number) => void }, _deps: unknown, onCompletion: (c: { costUsd: number }) => Promise<void>) => {
       sink.onCost(0.004)
-      await onCompletion({ costUsd: 0.01 })
-      return url.includes('x.com') ? { error: 'could not be downloaded (private or removed)' } : analysed('#101010')
+      await onCompletion({ costUsd: 0.02 })
+      return { ok: true as const, read: READ }
     })
-    kitFromPages.mockReturnValue({ ok: true, kit: videoPreset('evolving_reel'), base: 'evolving_reel', notes: ['Learned from 2 pages.'] })
-    expect(await readReelExamples(db.client, job)).toEqual({ continue: true })
+    expect(await readReelExamples(db.client, job, { read: read as never })).toEqual({ continue: true })
     const inputs = reelRoundInputsSchema.parse(round(db).inputs)
-    expect(inputs.stage).toBe('planning')
-    expect(inputs.readCostUsd).toBeCloseTo(0.042, 5)
-    expect(inputs.examples[2].error).toMatch(/could not be downloaded/)
+    expect(inputs).toMatchObject({ stage: 'planning', leftOut: ['The Ramp and Deel sponsor logos'], madeByUs: ['reel_photo'] })
+    expect(inputs.readCostUsd).toBeCloseTo(0.024, 5)
+    expect(inputs.learnedNotes[0]).toBe('Opens with: Title over the footage (4.0 s)')
     expect(videoKitSchema.safeParse(inputs.learned).success).toBe(true)
   })
 
-  it('fails the round, free, with fewer than two readable examples', async () => {
+  it('fails the round, free, when the example cannot be read; "just now" when the model was busy', async () => {
     const { db, job } = await started()
-    readReel.mockImplementation(async (url: string) => (url.includes('instagram') ? analysed('#ffffff') : { error: 'could not be read' }))
-    expect(await readReelExamples(db.client, job)).toEqual({ continue: false })
-    expect(round(db)).toMatchObject({ status: 'failed' })
-    expect(reelRoundInputsSchema.parse(round(db).inputs).error).toMatch(/Only 1 of 3 .* Nothing was charged/)
-    expect(db.tables.brand_style_variations).toHaveLength(0)
+    expect(await readReelExamples(db.client, job, { read: vi.fn(async () => ({ ok: false as const, error: 'could not be downloaded (private or removed)' })) as never })).toEqual({ continue: false })
+    expect(round(db).status).toBe('failed')
+    expect(reelRoundInputsSchema.parse(round(db).inputs).error).toMatch(/could not be downloaded.*Nothing was charged/)
+    const again = await started(world())
+    await readReelExamples(again.db.client, again.job, { read: vi.fn(async () => ({ ok: false as const, error: 'could not be read just now', busy: true })) as never })
+    expect(reelRoundInputsSchema.parse(round(again.db).inputs).error).toMatch(/just now/)
+  })
+
+  it('says what it learned in plain words', () => {
+    const lines = describeRead(READ)
+    expect(lines).toContain('Subtitles: as spoken, no box, 50% down the screen')
+    expect(lines.some((l) => l.startsWith('Pace: a cut every 4.7 s'))).toBe(true)
   })
 })
 
-async function planned(reply: unknown = null) {
+async function planned() {
   const s = await started()
   const inputs = reelRoundInputsSchema.parse(round(s.db).inputs)
-  round(s.db).inputs = { ...inputs, stage: 'planning', learned: videoPreset('evolving_reel'), readCostUsd: 0.05 }
-  const call = vi.fn(async () => ({ content: JSON.stringify(reply ?? {}), costUsd: 0.02, finishReason: 'stop', model: 'm', usage: null, requestId: 'r1' }))
-  await planReelLooks(s.db.client, s.job, call as never)
-  return { ...s, call }
+  round(s.db).inputs = { ...inputs, stage: 'planning', learned: kitFromTemplateRead(READ), readCostUsd: 0.06, leftOut: READ.leftOut }
+  await planReelLooks(s.db.client, s.job)
+  return s
 }
 
-describe('planning five looks', () => {
-  it('queues A–E as checked reel kits with wide pages; a letter the planner got wrong takes its fallback', async () => {
-    const recipe = { ...defaultRecipe('C', 'framed'), layout: 'full' }
-    const { db } = await planned({ A: { name: 'Your examples', description: 'Dark, framed.' }, B: { name: 'Close', description: 'Near A.', recipe }, C: { name: 'Broken', recipe: { layout: 'diagonal' } } })
-    const looks = db.tables.brand_style_variations
-    expect(looks.map((l) => l.letter)).toEqual(['A', 'B', 'C', 'D', 'E'])
-    for (const look of looks) {
-      const kit = videoKitSchema.parse((look.spec as { kit: unknown }).kit)
-      expect(kit.pages.reel_wide).toBeDefined()
-      const state = reelRenderStateSchema.parse(look.paint_state)
-      expect(state.status).toBe('queued')
-      expect(state.tall.path).toMatch(new RegExp(`^style-sets/${WS}/.+/${look.letter}/v1/tall\\.mp4$`))
-      if (look.letter !== 'A') expect(checkReelLook(kit).notes).toEqual([])
-    }
-    expect((looks[1].spec as { name: string }).name).toBe('Close')
-    expect((looks[2].spec as { name: string }).name).toBe('Halfway to your brand')
-    const inputs = reelRoundInputsSchema.parse(round(db).inputs)
-    expect(inputs).toMatchObject({ stage: 'rendering', planCostUsd: 0.02, planCostComplete: true })
+describe('the three looks', () => {
+  it('A is the example, B fits landscape clips the other way, C is framed on the page colour', () => {
+    const [a, b, c] = threeLooks(kitFromTemplateRead(READ))
+    expect(a.kit.wideFit).toBe('crop_follow')
+    expect(b.kit.wideFit).toBe('boxed_blur')
+    expect(b.name).toBe('Landscape clips boxed')
+    expect(c.kit.pages.reel?.media?.box).toEqual({ x: 0.06, y: 0.2, width: 0.88, height: 0.56 })
+    expect(c.kit.pages.reel?.background.colours).toEqual(['ground'])
+    for (const look of [a, b, c]) expect(videoKitSchema.safeParse(look.kit).success).toBe(true)
   })
 
-  it('is safe to run again', async () => {
-    const { db, job, call } = await planned()
-    await planReelLooks(db.client, job, call as never)
-    expect(db.tables.brand_style_variations).toHaveLength(5)
-    expect(call).toHaveBeenCalledTimes(1)
-    // A retry that died after queueing the looks moves on without buying the plan again.
-    const inputs = reelRoundInputsSchema.parse(round(db).inputs)
-    round(db).inputs = { ...inputs, stage: 'planning' }
-    await planReelLooks(db.client, job, call as never)
-    expect(call).toHaveBeenCalledTimes(1)
-    expect(reelRoundInputsSchema.parse(round(db).inputs)).toMatchObject({ stage: 'rendering', planCostUsd: 0.02 })
-    expect((db.tables.brand_style_variations[0].preview_paths as Array<{ label: string }>)[0].label).toBe('cover')
-  })
-
-  it('reads a reply that is not JSON as no plan: every letter takes its fallback', () => {
-    const plan = readReelPlan('nope', 'full')
-    expect(plan.B.recipe).toEqual(defaultRecipe('B', 'full'))
-    expect(plan.A.recipe).toBeNull()
+  it('queues A–C with no model call, safe to run again', async () => {
+    const { db, job } = await planned()
+    expect(db.tables.brand_style_variations.map((l) => l.letter)).toEqual(['A', 'B', 'C'])
+    expect(reelRoundInputsSchema.parse(round(db).inputs)).toMatchObject({ stage: 'rendering', planCostUsd: 0 })
+    const state = reelRenderStateSchema.parse(db.tables.brand_style_variations[0].paint_state)
+    expect(state.tall.path).toMatch(new RegExp(`^style-sets/${WS}/.+/A/v1/tall\\.mp4$`))
+    await planReelLooks(db.client, job)
+    expect(db.tables.brand_style_variations).toHaveLength(3)
   })
 })
 
 const HOLD = { ok: true, charge: { status: 'ok', cents: 53, chargedTo: 'p1', usageRef: 'u1', paidBy: 'client', a47Reason: null, alreadyCharged: false }, holdCents: 53, billing: {} }
+const fakeRender = async (_s: unknown, _r: unknown, _k: unknown, state: { tall: object; wide: object; stills: object[] }) => ({ ...state, tall: { ...state.tall, ready: true }, wide: { ...state.wide, ready: true }, stills: state.stills.map((x) => ({ ...x, ready: true })) })
 
 describe('rendering a look', () => {
-  it('holds, renders, settles at its share of the round\'s cost, and marks the look ready', async () => {
+  it('holds, renders, settles at a third of the read, and marks the look ready', async () => {
     const { db, job } = await planned()
     beginStyleSetCharge.mockResolvedValue(HOLD)
     finishStyleSetCharge.mockResolvedValue({ outcome: 'settled', chargedCents: 4, refundedCents: 49 })
-    const render = vi.fn(async (_s: unknown, _r: unknown, _k: unknown, state: { tall: object; wide: object; stills: object[] }) => ({ ...state, tall: { ...state.tall, ready: true }, wide: { ...state.wide, ready: true }, stills: state.stills.map((s) => ({ ...s, ready: true })) }))
+    const render = vi.fn(fakeRender)
     await renderReelLook(db.client, job, 'B', { render: render as never })
-    expect(finishStyleSetCharge).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ result: 'painted', costUsd: (0.05 + 0.02) / 5, costComplete: true }))
-    const state = reelRenderStateSchema.parse(db.tables.brand_style_variations[1].paint_state)
-    expect(state).toMatchObject({ status: 'ready', tall: { ready: true } })
-    // Again: a finished look is left as it is.
+    expect(finishStyleSetCharge).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ result: 'painted', costUsd: 0.06 / 3, costComplete: true }))
+    expect(reelRenderStateSchema.parse(db.tables.brand_style_variations[1].paint_state)).toMatchObject({ status: 'ready' })
     await renderReelLook(db.client, job, 'B', { render: render as never })
     expect(render).toHaveBeenCalledTimes(1)
   })
 
-  it('a render that fails is refunded, never left unknown', async () => {
+  it('a render that fails is refunded; a look the usage refuses is not rendered', async () => {
     const { db, job } = await planned()
     beginStyleSetCharge.mockResolvedValue(HOLD)
     finishStyleSetCharge.mockResolvedValue({ outcome: 'refunded', refunded: true })
     await renderReelLook(db.client, job, 'C', { render: vi.fn(async () => { throw new Error('ffmpeg exited 1') }) as never })
-    expect(finishStyleSetCharge).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ result: 'failed' }))
     expect(reelRenderStateSchema.parse(db.tables.brand_style_variations[2].paint_state)).toMatchObject({ status: 'failed', error: expect.stringMatching(/ffmpeg exited 1.*refunded/) })
-  })
-
-  it('a look the cap or the usage refuses is not rendered', async () => {
-    const { db, job } = await planned()
     beginStyleSetCharge.mockResolvedValue({ ok: false, outcome: 'out_of_usage', message: 'Your weekly usage is used up.', canRunOnA47: false })
     const render = vi.fn()
-    await renderReelLook(db.client, job, 'D', { render: render as never })
+    await renderReelLook(db.client, job, 'A', { render: render as never })
     expect(render).not.toHaveBeenCalled()
-    expect(reelRenderStateSchema.parse(db.tables.brand_style_variations[3].paint_state)).toMatchObject({ status: 'failed', error: 'Your weekly usage is used up.' })
   })
 
-  it('review: a retry after the charge settled marks the look ready and never charges again', async () => {
-    const { db, job } = await planned()
-    const look = db.tables.brand_style_variations[1]
-    look.charge_status = 'settled'
-    look.paint_state = { ...(look.paint_state as object), status: 'painting' }
-    const render = vi.fn()
-    await renderReelLook(db.client, job, 'B', { render: render as never })
-    expect(render).not.toHaveBeenCalled()
-    expect(beginStyleSetCharge).not.toHaveBeenCalled()
-    expect(reelRenderStateSchema.parse(look.paint_state)).toMatchObject({ status: 'ready', tall: { ready: true }, stills: [{ ready: true }, { ready: true }, { ready: true }] })
-  })
-
-  it('review: a hold left standing when the start fails is reported to ops and kept', async () => {
-    const { db, job } = await planned()
-    const look = db.tables.brand_style_variations[3]
-    beginStyleSetCharge.mockImplementation(async () => { look.charge_status = 'held'; return { ok: false, outcome: 'error', message: 'style sets: the hold went through but could not be recorded; try again.' } })
-    await renderReelLook(db.client, job, 'D', { render: vi.fn() as never })
-    expect(reportOpsAlert).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ kind: 'style_set_charge_indeterminate', dedupeKey: `style-set:${look.id}` }))
-    expect(reelRenderStateSchema.parse(look.paint_state).error).toMatch(/hold is kept until the A47 team checks it/)
-  })
-
-  it('review: a round that kept money still counts toward the week, even with no look to show', async () => {
+  it('a round that kept money still counts toward the week, even with no look to show', async () => {
     const { db, job } = await planned()
     for (const look of db.tables.brand_style_variations) look.paint_state = { ...(look.paint_state as object), status: 'failed' }
     db.tables.brand_style_variations[0].charge_status = 'indeterminate'
     await finishReelRound(db.client, job)
     expect(round(db).status).toBe('ready')
-    expect(reelRoundInputsSchema.parse(round(db).inputs).error).toMatch(/checking 1 look charge/)
   })
 
-  it('splits the read and the plan over the five looks', () => {
-    const share = lookShareUsd({ readCostUsd: 0.1, planCostUsd: 0.05, readCostComplete: true, planCostComplete: false })
-    expect(share.costUsd).toBeCloseTo(0.03, 10)
-    expect(share.complete).toBe(false)
+  it('a first version shares the read three ways; a note\'s version costs its own edit', () => {
+    expect(lookShareUsd({ readCostUsd: 0.09, planCostUsd: 0, readCostComplete: true, planCostComplete: true }).costUsd).toBeCloseTo(0.03, 10)
+    expect(lookShareFor({ readCostUsd: 0.09, planCostUsd: 0, readCostComplete: true, planCostComplete: true }, { version: 2, spec: { noteCostUsd: 0.001, noteCostComplete: false } })).toEqual({ costUsd: 0.001, complete: false })
   })
 })
 
-describe('finishing, the screen, saving', () => {
-  async function rendered() {
-    const s = await planned()
-    beginStyleSetCharge.mockResolvedValue(HOLD)
-    finishStyleSetCharge.mockResolvedValue({ outcome: 'settled', chargedCents: 4, refundedCents: 49 })
-    const render = async (_s: unknown, _r: unknown, _k: unknown, state: { tall: object; wide: object; stills: object[] }) => ({ ...state, tall: { ...state.tall, ready: true }, wide: { ...state.wide, ready: true }, stills: state.stills.map((x) => ({ ...x, ready: true })) })
-    await renderReelLook(s.db.client, s.job, 'A', { render: render as never })
-    await renderReelLook(s.db.client, s.job, 'B', { render: render as never })
-    return s
+async function rendered() {
+  const s = await planned()
+  beginStyleSetCharge.mockResolvedValue(HOLD)
+  finishStyleSetCharge.mockResolvedValue({ outcome: 'settled', chargedCents: 4, refundedCents: 49 })
+  for (const letter of ['A', 'B'] as const) await renderReelLook(s.db.client, s.job, letter, { render: fakeRender as never })
+  await finishReelRound(s.db.client, s.job)
+  return s
+}
+
+describe('fixing a look with a note', () => {
+  const editCall = (edit: (kit: Record<string, unknown>) => unknown, finishReason = 'stop') => vi.fn(async (_system: string, user: string) => {
+    const kit = JSON.parse(user.slice(user.indexOf('{')))
+    return { content: JSON.stringify(edit(kit)), costUsd: 0.002, finishReason, model: 'm', usage: null, requestId: 'r' }
+  })
+  const higher = (kit: Record<string, unknown>) => {
+    const pages = kit.pages as Record<string, { texts: Array<{ box: { y: number } }> }>
+    pages.reel_title.texts[0].box.y = 0.3
+    return kit
   }
 
-  it('the round ends ready when a look rendered; stopping marks the unfinished looks failed', async () => {
+  it('makes version 2 from the note, queues it, and runs the round again', async () => {
     const { db, job } = await rendered()
-    await stopReelRound(db.client, job)
-    expect(round(db).status).toBe('ready')
-    const states = db.tables.brand_style_variations.map((l) => reelRenderStateSchema.parse(l.paint_state).status)
-    expect(states).toEqual(['ready', 'ready', 'failed', 'failed', 'failed'])
+    expect(await reviseReelLook(db.client, job, 'A', 'Move the headline higher', editCall(higher) as never)).toEqual({ version: 2 })
+    const v2 = db.tables.brand_style_variations.find((l) => l.letter === 'A' && l.version === 2)!
+    expect(v2).toMatchObject({ parent_variation_id: db.tables.brand_style_variations[0].id })
+    expect(((v2.spec as { kit: { pages: { reel_title: { texts: Array<{ box: { y: number } }> } } } }).kit.pages.reel_title.texts[0].box.y)).toBe(0.3)
+    expect(reelRenderStateSchema.parse(v2.paint_state).tall.path).toMatch(/\/A\/v2\/tall\.mp4$/)
+    expect(round(db).status).toBe('running')
+    const view = await presentReelRound(db.client, WS, job.generationId)
+    expect(view?.looks[0]).toMatchObject({ letter: 'A', version: 2, status: 'queued', note: 'Move the headline higher' })
   })
 
-  it('the round fails when no look rendered', async () => {
-    const { db, job } = await planned()
-    for (const look of db.tables.brand_style_variations) look.paint_state = { ...(look.paint_state as object), status: 'failed' }
+  it('renders the new version as a redo: its own hold, settled at the edit\'s cost', async () => {
+    const { db, job } = await rendered()
+    await reviseReelLook(db.client, job, 'A', 'Move the headline higher', editCall(higher) as never)
+    finishStyleSetCharge.mockClear()
+    await renderReelLook(db.client, job, 'A', { render: fakeRender as never })
+    expect(finishStyleSetCharge).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ letter: 'A', version: 2, costUsd: 0.002 }))
+  })
+
+  it('refuses an edit that drops a page or a word slot, a cut-short answer, a look not finished, a fourth version', async () => {
+    const { db, job } = await rendered()
+    const dropPage = (kit: Record<string, unknown>) => { delete (kit.pages as Record<string, unknown>).reel_end; return kit }
+    await expect(reviseReelLook(db.client, job, 'A', 'Lose the end card', editCall(dropPage) as never)).rejects.toMatchObject({ status: 400 })
+    await expect(reviseReelLook(db.client, job, 'A', 'Higher', editCall(higher, 'length') as never)).rejects.toMatchObject({ status: 400 })
+    await expect(reviseReelLook(db.client, job, 'C', 'Higher', editCall(higher) as never)).rejects.toMatchObject({ status: 400 })
+    await reviseReelLook(db.client, job, 'B', 'Higher', editCall(higher) as never)
+    await renderReelLook(db.client, job, 'B', { render: fakeRender as never })
     await finishReelRound(db.client, job)
-    expect(round(db).status).toBe('failed')
+    await reviseReelLook(db.client, job, 'B', 'Higher still', editCall(higher) as never)
+    await renderReelLook(db.client, job, 'B', { render: fakeRender as never })
+    await finishReelRound(db.client, job)
+    await expect(reviseReelLook(db.client, job, 'B', 'Even higher', editCall(higher) as never)).rejects.toMatchObject({ status: 400, message: expect.stringMatching(/fixed twice/) })
   })
 
-  it('shows each look with signed samples once rendered, and its layouts in words', async () => {
+  it('waits for the round: never a second render while looks are still rendering (review)', async () => {
+    const { db, job } = await planned()
+    beginStyleSetCharge.mockResolvedValue(HOLD)
+    finishStyleSetCharge.mockResolvedValue({ outcome: 'settled', chargedCents: 4, refundedCents: 49 })
+    await renderReelLook(db.client, job, 'A', { render: fakeRender as never })
+    const call = editCall(higher)
+    await expect(reviseReelLook(db.client, job, 'A', 'Higher', call as never)).rejects.toMatchObject({ status: 409 })
+    expect(call).not.toHaveBeenCalled()
+  })
+
+  it('a running picture round refuses the note before the edit is paid for (review)', async () => {
+    const { db, job } = await rendered()
+    findRunningStyleGeneration.mockResolvedValueOnce({ id: 'picture-round' })
+    const call = editCall(higher)
+    await expect(reviseReelLook(db.client, job, 'A', 'Higher', call as never)).rejects.toMatchObject({ status: 409 })
+    expect(call).not.toHaveBeenCalled()
+    expect(round(db).status).toBe('ready')
+  })
+
+  it('a note that cannot be turned into a change gives the round back, ready (review)', async () => {
+    const { db, job } = await rendered()
+    await expect(reviseReelLook(db.client, job, 'A', 'Higher', editCall(higher, 'length') as never)).rejects.toMatchObject({ status: 400 })
+    expect(round(db).status).toBe('ready')
+  })
+
+  it('a failed version 2 keeps the charged version 1 on screen and saveable, and the round stays counted (review)', async () => {
+    const { db, job } = await rendered()
+    await reviseReelLook(db.client, job, 'A', 'Higher', editCall(higher) as never)
+    finishStyleSetCharge.mockResolvedValueOnce({ outcome: 'refunded', refunded: true })
+    await renderReelLook(db.client, job, 'A', { render: vi.fn(async () => { throw new Error('ffmpeg exited 1') }) as never })
+    await finishReelRound(db.client, job)
+    const view = await presentReelRound(db.client, WS, job.generationId)
+    expect(view?.looks[0]).toMatchObject({ letter: 'A', version: 1, status: 'ready', notice: expect.stringMatching(/^Version 2 could not be made.*Version 1 is kept\.$/) })
+    expect(round(db).status).toBe('ready')
+  })
+
+  it('an edit keeps the template\'s pages and word slots', () => {
+    const kit = kitFromTemplateRead(READ)
+    expect(sameShape(kit, structuredClone(kit))).toBe(true)
+    const fewer = structuredClone(kit)
+    fewer.pages.reel_title!.texts = []
+    expect(sameShape(kit, fewer)).toBe(false)
+  })
+})
+
+describe('the screen and saving', () => {
+  it('shows what we learned, what was left out, and each look\'s samples', async () => {
     const { db, job } = await rendered()
     const view = await presentReelRound(db.client, WS, job.generationId)
-    expect(view?.looks).toHaveLength(5)
-    expect(view?.looks[0]).toMatchObject({ letter: 'A', axis: 'Closest to your examples', status: 'ready', sample: { tall: expect.stringMatching(/^https:\/\/signed\/style-sets\//) } })
-    expect(view?.looks[0].sample.stills.map((s) => s.role)).toEqual(['opening', 'middle', 'end'])
-    expect(view?.looks[2].sample.tall).toBeNull()
-    expect(view?.looks[1].layout.wide).toMatch(/Wide clips are shown whole/)
-    expect(await presentReelRound(db.client, WS, '99999999-9999-4999-8999-999999999999')).toBeNull()
+    expect(view).toMatchObject({ status: 'ready', leftOut: ['The Ramp and Deel sponsor logos'], onStock: false })
+    expect(view?.looks.map((l) => [l.letter, l.axis, l.status])).toEqual([
+      ['A', 'As close to the example as we can', 'ready'], ['B', 'Landscape clips fitted the other way', 'ready'], ['C', 'Framed on your page colour', 'queued'],
+    ])
+    expect(view?.looks[0].sample.tall).toMatch(/^https:\/\/signed\/style-sets\//)
   })
 
-  it('saves a rendered look as a confirmed generated video style, once, and can make it the reel style', async () => {
+  it('stopping marks the unfinished look failed', async () => {
     const { db, job } = await rendered()
-    saveLearnedVideoKit.mockResolvedValue({ ok: true, styleId: 'style-1' })
-    confirmVideoKit.mockResolvedValue({ ok: true, styleId: 'style-1' })
-    setVideoKitDefault.mockResolvedValue({ ok: true, styleId: 'style-1' })
+    round(db).status = 'running'
+    await stopReelRound(db.client, job)
+    expect(db.tables.brand_style_variations.map((l) => reelRenderStateSchema.parse(l.paint_state).status)).toEqual(['ready', 'ready', 'failed'])
+  })
+
+  it('saving a look puts it in the shared gallery and gives it to the brand with its tags, once', async () => {
+    const { db, job } = await rendered()
+    saveReelTemplate.mockResolvedValue({ ok: true, ref: 'template:44444444-4444-4444-8444-444444444444' })
+    useTemplateForBrand.mockResolvedValue({ ok: true, styleId: 'style-1' })
     db.tables.brand_reel_styles = [{ id: 'style-1', client_workspace_id: WS }]
-    expect(await adoptReelLook(db.client, job, 'B', 'Bold framed', true)).toEqual({ styleId: 'style-1' })
-    expect(saveLearnedVideoKit).toHaveBeenCalledWith(expect.anything(), WS, expect.objectContaining({ name: 'Bold framed', origin: 'generated' }))
-    expect(setVideoKitDefault).toHaveBeenCalledWith(expect.anything(), WS, { styleId: 'style-1' })
-    expect(db.tables.brand_style_variations[1].adopted_reel_style_id).toBe('style-1')
-    expect(db.tables.brand_reel_styles[0].generated_variation_id).toBe(db.tables.brand_style_variations[1].id)
-    // Saving it again returns the first save.
-    expect(await adoptReelLook(db.client, job, 'B', 'Again', false)).toEqual({ styleId: 'style-1' })
-    expect(saveLearnedVideoKit).toHaveBeenCalledTimes(1)
-    // A look not rendered cannot be saved.
+    expect(await adoptReelLook(db.client, job, 'A', 'Aurum podcast', true, ['Business & markets'])).toEqual({ styleId: 'style-1', templateRef: 'template:44444444-4444-4444-8444-444444444444' })
+    expect(saveReelTemplate).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ name: 'Aurum podcast', sourceUrl: LINK, leftOut: ['The Ramp and Deel sponsor logos'], createdIn: WS }))
+    expect(useTemplateForBrand).toHaveBeenCalledWith(expect.anything(), WS, { ref: 'template:44444444-4444-4444-8444-444444444444', tags: ['Business & markets'], makeDefault: true, name: 'Aurum podcast' })
+    expect(db.tables.brand_style_variations[0].adopted_reel_style_id).toBe('style-1')
+    expect(await adoptReelLook(db.client, job, 'A', 'Again', false)).toEqual({ styleId: 'style-1', templateRef: null })
+    expect(saveReelTemplate).toHaveBeenCalledTimes(1)
     await expect(adoptReelLook(db.client, job, 'C', 'Nope', false)).rejects.toMatchObject({ status: 400 })
   })
 })
 
 describe('sample helpers', () => {
   it('times the sample words inside the clip', () => {
-    const words = sampleSubtitleWords(8)
+    const words = sampleSubtitleWords(12)
     expect(words[0].start).toBeGreaterThan(0)
-    expect(words.at(-1)!.end).toBeLessThanOrEqual(8)
+    expect(words.at(-1)!.end).toBeLessThanOrEqual(12)
+  })
+
+  it('a sample shortens the openers and end card so they fit, even on a short clip (review)', () => {
+    const kit = sampleKit(kitFromTemplateRead(READ))
+    expect(kit.sequence).toMatchObject({ titleSeconds: 2.5, endCardSeconds: 2 })
+    const short = sampleKit({ ...kitFromTemplateRead(READ), sequence: { titleSeconds: 3, nameCardSeconds: 3, endCardSeconds: 3, openerSubtitles: false, madeByUs: [] } }, 9.54)
+    expect(short.sequence!.titleSeconds + short.sequence!.nameCardSeconds).toBeLessThanOrEqual(9.54 * 0.4)
+    expect(short.sequence!.nameCardSeconds).toBeGreaterThan(0)
   })
 
   it('shows a tall clip\'s band whole as wide footage', () => {
     const clip = sampleClip({ candidateId: 'c', storagePath: 'p', storageProvider: 'supabase', width: 720, height: 1280, startSeconds: 0, endSeconds: 6, band: { y: 0.3418, height: 0.3164 } }, '/tmp/x.mp4', { width: 720, height: 1280, durationSeconds: 8.7, hasAudio: true }, 6)
     expect(clip.clean).toEqual({ x: 0, y: 438, width: 720, height: 405 })
     expect(clip.content).toEqual(clip.clean)
-    expect(clip.endSeconds).toBe(6)
+  })
+
+  it('the newest version that did not fail is the look', () => {
+    expect(latestLooks([{ letter: 'B', version: 1 }, { letter: 'A', version: 1 }, { letter: 'A', version: 2 }])).toEqual([{ letter: 'A', version: 2 }, { letter: 'B', version: 1 }])
+    const failed = (r: { ok: boolean }) => !r.ok
+    expect(latestLooks([{ letter: 'A', version: 1, ok: true }, { letter: 'A', version: 2, ok: false }], failed)).toEqual([{ letter: 'A', version: 1, ok: true, newerFailed: { letter: 'A', version: 2, ok: false } }])
+    expect(latestLooks([{ letter: 'A', version: 1, ok: false }], failed)).toEqual([{ letter: 'A', version: 1, ok: false }])
   })
 })

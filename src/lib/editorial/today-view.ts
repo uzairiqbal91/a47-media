@@ -7,6 +7,8 @@ import { VIDEO_PRESET_NAMES, presetIdOf } from '@/lib/clip-reel/video-kit-preset
 import { signAiVideoUrls, signedOr } from '@/lib/storage/sign-ai-video-urls'
 import { WATCHED_CLIP_STATUSES, clipPickProblem } from '@/lib/clip-reel/candidate-store'
 import { VIDEO_CAROUSEL_MAX_SLIDES } from '@/lib/clip-reel/video-carousel-source'
+import { reelEditParts, type ReelEdit } from '@/lib/clip-reel/reel-store'
+import { storedLayoutParts, type ReelLayoutPart } from '@/lib/clip-reel/reel-layout-parts'
 import type {
   DailyPlanEventRow,
   DailyPlanItemRow,
@@ -69,6 +71,8 @@ export interface TodayViewPlan {
   videoHunt?: TodayVideoHunt
   /** ENG-1356 — items still on the schedule whose piece a person rejected: their slot drops them. */
   rejectedItemIds?: string[]
+  /** ENG-1862 — who took a story's approval back, by user id, for "Approval taken back by …". */
+  takenBackByNames?: Record<string, string>
 }
 
 /** ENG-1171 — the card's line about the morning's videos while, and after, they are watched. */
@@ -241,12 +245,16 @@ export interface TodayReel {
   windowStart: number | null
   windowEnd: number | null
   /** A change is waiting or being made; the video shown is the previous one. */
-  changing: 'headline' | 'context' | 'trim' | 'swap' | 'style' | null
+  changing: 'headline' | 'context' | 'trim' | 'swap' | 'style' | 'changes' | 'layout' | null
+  /** ENG-1846 — with `changing: 'changes'`, which parts are being made together. */
+  changingParts?: Array<'headline' | 'context' | 'trim' | 'style' | 'layout'>
+  /** ENG-1858 — parts of the video drawn in another of its template's layouts (seconds of the video). */
+  layoutParts?: ReelLayoutPart[]
   changeError: string | null
   version: number
   /** ENG-1175 — the style it was made in (`builtin:<template>` or a learned style's id) and its name. */
   /** `kit` = a video style (ENG-1288): its "Change style" lists the brand's video styles. */
-  style: { ref: string; name: string; kit?: boolean } | null
+  style: { ref: string; name: string; kit?: boolean; /** ENG-1858 — a reel template: its layout can change part way. */ template?: boolean } | null
   /** ENG-1176 — a montage's OTHER clips (the lead is `account`), each credited in the caption. Empty for one clip. */
   alsoFrom?: Array<{ account: string; platform: 'instagram' | 'tiktok' | 'x' | 'youtube'; postUrl: string }>
   /** ENG-1177 — about the cover: cleaned of text and logos, or why the plain frame was kept. */
@@ -321,7 +329,7 @@ async function loadTodayReels(client: SupabaseClient, items: readonly DailyPlanI
   if (ids.length === 0) return undefined
   const { data, error } = await client
     .from('editorial_reels')
-    .select('id, plan_item_id, client_workspace_id, status, error, video_url, cover_url, headline, context_line, layout, caption, headline_note, account, platform, source_post_url, source_seconds, window_start, window_end, edit, edit_error, version, template, style_id, kit_ref, montage_clips, cover_note, candidate_id, source_note:analysis->clean_copy->>note, repost_note:analysis->repost->>note')
+    .select('id, plan_item_id, client_workspace_id, status, error, video_url, cover_url, headline, context_line, layout, caption, headline_note, account, platform, source_post_url, source_seconds, window_start, window_end, edit, edit_error, version, template, style_id, kit_ref, layout_parts, montage_clips, cover_note, candidate_id, source_note:analysis->clean_copy->>note, repost_note:analysis->repost->>note')
     .in('plan_item_id', ids)
   if (error) {
     console.error('[today-view] editorial_reels read failed', { error: error.message })
@@ -331,14 +339,20 @@ async function loadTodayReels(client: SupabaseClient, items: readonly DailyPlanI
   const rows = (data ?? []) as Array<Record<string, unknown>>
   const styleIds = [...new Set(rows.flatMap((row) => [row.style_id, row.kit_ref]).filter((id): id is string => typeof id === 'string' && !id.startsWith('preset:')))]
   const styleNames = new Map<string, string>()
+  const templateIds = new Set<string>()
   if (styleIds.length > 0) {
-    const { data: styles } = await client.from('brand_reel_styles').select('id, name').in('id', styleIds)
-    for (const style of (styles ?? []) as Array<{ id: string; name: string }>) styleNames.set(style.id, style.name)
+    const { data: styles } = await client.from('brand_reel_styles').select('id, name, sequence:kit->sequence, wide_fit:kit->>wideFit').in('id', styleIds)
+    for (const style of (styles ?? []) as Array<{ id: string; name: string; sequence?: unknown; wide_fit?: unknown }>) {
+      styleNames.set(style.id, style.name)
+      // ENG-1858 — as `isTemplateKit`: a reel style with a sequence or a landscape fit.
+      if (style.sequence != null || style.wide_fit != null) templateIds.add(style.id)
+    }
   }
   const carousels = await loadReelCarousels(client, items)
   const reels: Record<string, TodayReel> = {}
   for (const row of rows) {
     const edit = row.edit as { kind?: TodayReel['changing'] } | null
+    const changingParts = edit?.kind === 'changes' ? (Object.keys(reelEditParts(row.edit as ReelEdit)) as NonNullable<TodayReel['changingParts']>) : undefined
     reels[row.plan_item_id as string] = {
       id: row.id as string,
       status: row.status as TodayReel['status'],
@@ -359,10 +373,12 @@ async function loadTodayReels(client: SupabaseClient, items: readonly DailyPlanI
       windowStart: (row.window_start as number | null) ?? null,
       windowEnd: (row.window_end as number | null) ?? null,
       changing: edit?.kind ?? null,
+      ...(changingParts ? { changingParts } : {}),
+      layoutParts: storedLayoutParts(row.layout_parts),
       changeError: (row.edit_error as string | null) ?? null,
       version: (row.version as number | null) ?? 1,
       style: typeof row.kit_ref === 'string'
-        ? { ref: row.kit_ref, name: kitName(row.kit_ref, styleNames), kit: true }
+        ? { ref: row.kit_ref, name: kitName(row.kit_ref, styleNames), kit: true, ...(templateIds.has(row.kit_ref) ? { template: true } : {}) }
         : typeof row.style_id === 'string'
         ? { ref: row.style_id, name: styleNames.get(row.style_id) ?? 'A learned style' }
         : typeof row.template === 'string' && row.template in BUILT_IN_NAMES
@@ -564,6 +580,7 @@ export async function loadTodayView(
   const confirmedByName = planWithItems?.plan.confirmed_by
     ? await resolvePublisherDisplayName(client, planWithItems.plan.confirmed_by)
     : null
+  const takenBackByNames = planWithItems ? await loadTakenBackByNames(client, planWithItems.items) : undefined
 
   return {
     routine,
@@ -571,7 +588,7 @@ export async function loadTodayView(
     historical: Boolean(requestedDate),
     fromFallback,
     today: planWithItems
-      ? { ...planWithItems, plan: withoutDismissedStories(planWithItems.plan, dismissals), events, ...(reels ? { reels } : {}), ...(videoHunt ? { videoHunt } : {}), ...(rejectedItemIds ? { rejectedItemIds } : {}) }
+      ? { ...planWithItems, plan: withoutDismissedStories(planWithItems.plan, dismissals), events, ...(reels ? { reels } : {}), ...(videoHunt ? { videoHunt } : {}), ...(rejectedItemIds ? { rejectedItemIds } : {}), ...(takenBackByNames ? { takenBackByNames } : {}) }
       : null,
     preview,
     confirmedByName,
@@ -749,4 +766,19 @@ async function resolveConfirmers(
 function kitName(ref: string, names: ReadonlyMap<string, string>): string {
   const preset = presetIdOf(ref)
   return preset ? VIDEO_PRESET_NAMES[preset] : names.get(ref) ?? 'A video style'
+}
+
+/** ENG-1862 — the names behind "Approval taken back by …". Usually none, at most a handful. */
+async function loadTakenBackByNames(
+  client: SupabaseClient,
+  items: readonly Pick<DailyPlanItemRow, 'approval_taken_back_by'>[],
+): Promise<Record<string, string> | undefined> {
+  const ids = [...new Set(items.map((item) => item.approval_taken_back_by).filter((id): id is string => Boolean(id)))]
+  if (ids.length === 0) return undefined
+  const names: Record<string, string> = {}
+  await Promise.all(ids.map(async (id) => {
+    const name = await resolvePublisherDisplayName(client, id).catch(() => null)
+    if (name) names[id] = name
+  }))
+  return names
 }

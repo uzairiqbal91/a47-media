@@ -441,6 +441,24 @@ describe('showcase recreation', () => {
     expect(db.rpc).toHaveBeenCalledWith('refund_credits', expect.objectContaining({ p_amount: 120, p_usage_ref: 'dd:abc' }))
   })
 
+  it('raises a staff alert when the refund for a failed post is refused (nothing else retries it)', async () => {
+    submitSeedance2Job.mockRejectedValueOnce(new Error('Seedance 2.0 submit failed: 400 {"error":{"code":"InvalidParameter"}}'))
+    const thrown = row({
+      id: 'row-refund-refused',
+      owned_poster_path: 'https://cdn.example/our-still.png',
+      settings: { aspectRatio: '9:16', creditCost: 120, usageChargeRef: 'dd:abc' },
+    })
+    const db = client([thrown])
+    db.rpc.mockResolvedValueOnce({ error: { message: 'lock timeout' } })
+    await advanceShowcaseRecreations(db as never)
+    expect(thrown.status).toBe('failed')
+    expect(reportOpsAlert).toHaveBeenCalledWith(db, expect.objectContaining({
+      kind: 'refund_failure',
+      dedupeKey: 'showcase:row-refund-refused',
+      context: expect.objectContaining({ amount: 120, error: 'lock timeout' }),
+    }))
+  })
+
   it('leaves the row generating when the poll cannot be reached', async () => {
     pollSeedanceJob.mockRejectedValue(new Error('network'))
     const stored = row({ byteplus_task_id: 'draft-task-1', draft_task_id: 'draft-task-1' })

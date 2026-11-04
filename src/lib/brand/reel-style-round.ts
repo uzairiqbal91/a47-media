@@ -1,14 +1,17 @@
 /**
- * ENG-1548 — a reel style round: read the example reels, plan five looks, render each as a real
- * sample on the brand's own clips, save the one that was chosen as a video style.
+ * ENG-1548 — a reel style round, rebuilt by ENG-1855 around ONE example reel: read it with the reel
+ * reader (ENG-1851), make three looks from it (A as in the example, B with landscape clips fitted the
+ * other way, C framed on the brand's page colour), render each as a real template reel (ENG-1852) on
+ * one of the brand's kept clips (stock footage when it has none), let staff fix a look with a typed
+ * note (versions 2 and 3), and save the chosen one to the shared template gallery and the brand.
  *
- * The round is a `brand_style_generations` row of kind `reel` and its looks are `brand_style_variations`
- * (version 1 only), so a reel round and a picture round share one lock per brand and the three
- * rounds a week. Each look is held, then settled at its share of the round's real cost × 2.25, by
+ * The round is a `brand_style_generations` row of kind `reel` and its looks are `brand_style_variations`,
+ * so a reel round and a picture round share one lock per brand and the rounds a week. Each look is held,
+ * then settled at its share of the round's real cost × 2.25 (a note's version: the note's own edit), by
  * the picture sets' helpers (`runChargedPaint`). A look whose render fails is refunded.
  */
 import { execFile } from 'node:child_process'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -23,6 +26,8 @@ import { alreadyRunning, ALREADY_RUNNING, releaseStaleRound, StyleRoundRefusal, 
 import { findRunningStyleGeneration } from '@/lib/brand/style-generation-store'
 import {
   REEL_LOOK_AXIS,
+  REEL_LOOK_LETTERS,
+  REEL_LOOK_MAX_VERSION,
   REEL_SAMPLE_SECONDS,
   reelRenderStateSchema,
   reelRoundInputsSchema,
@@ -36,47 +41,37 @@ import {
   type ReelSampleClip,
   type StartReelRoundBody,
 } from '@/lib/brand/reel-style-round-contract'
-import {
-  checkReelLook,
-  compileReelLook,
-  defaultRecipe,
-  describeLayouts,
-  layoutOfPage,
-  learnedLook,
-  reelLookRecipeSchema,
-  REEL_LAYOUTS,
-  REEL_WIDE_LAYOUTS,
-  RECIPE_COLOURS,
-  type ReelLayout,
-  type ReelLookRecipe,
-} from '@/lib/brand/reel-style-looks'
+import { checkReelLook, describeLayouts } from '@/lib/brand/reel-style-looks'
 import { ffmpegBinaryPath, probeMedia } from '@/lib/clip-reel/compose-seventy-thirty'
-import { renderKitVideoPage, type KitVideoClip } from '@/lib/clip-reel/kit-video-page'
+import { renderKitReelSequence } from '@/lib/clip-reel/kit-reel-sequence'
+import type { KitVideoClip } from '@/lib/clip-reel/kit-video-page'
 import { fetchKeptSource } from '@/lib/clip-reel/prepare-reel'
 import { loadReelBranding } from '@/lib/clip-reel/reel-brand'
 import type { SpokenWord } from '@/lib/clip-reel/reel-subtitles'
-import { videoKitSchema, KIT_FONT_FAMILIES, type VideoKit } from '@/lib/clip-reel/video-kit'
+import { kitFromTemplateRead } from '@/lib/clip-reel/reel-template-kit'
+import type { ReelTemplateRead } from '@/lib/clip-reel/reel-template-read-contract'
+import { appSiteUrl } from '@/lib/clip-reel/reel-template-preview'
+import { readReelTemplateFromLink, REEL_TEMPLATE_READ_OPERATION } from '@/lib/clip-reel/reel-template-reader'
+import { archiveReelTemplate, saveReelTemplate, useTemplateForBrand } from '@/lib/clip-reel/reel-template-store'
+import { videoKitSchema, type KitPage, type VideoKit } from '@/lib/clip-reel/video-kit'
 import { ensureVideoKitFonts } from '@/lib/clip-reel/video-kit-fonts'
-import { kitFromPages, luminance } from '@/lib/clip-reel/video-kit-learn'
-import { readReel, VIDEO_STYLE_LEARN_OPERATION, type ExampleRead, type ExampleReadDeps } from '@/lib/clip-reel/video-kit-learn-links'
-import { confirmVideoKit, saveLearnedVideoKit, setVideoKitDefault } from '@/lib/clip-reel/video-kit-store'
+import { setVideoKitDefault } from '@/lib/clip-reel/video-kit-store'
 import { classifyReelSourceUrl } from '@/lib/ingest/social-post-media'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { quoteStyleRound, STYLE_SET_CHARGE_INDETERMINATE_KIND, styleSetDedupeKey } from '@/lib/usage/style-set-billing'
 
 const execFileAsync = promisify(execFile)
 
-/** The planner's call, in the cost ledger (its cost is in the looks' settle). */
-export const REEL_ROUND_PLAN_OPERATION = 'reel_style_round_plan'
-/** Shown before a round: reading 3 reels, then five looks one after another, took 3¾ min on staging (28 Oct). */
-export const REEL_ROUND_MINUTES = 5
+/** A note's edit, in the cost ledger (its cost is in the new version's settle). */
+export const REEL_NOTE_OPERATION = 'reel_style_round_note'
+/** Shown before a round: reading one reel (about a minute), then three looks one after another. */
+export const REEL_ROUND_MINUTES = 4
 /** Where samples are kept: the kept clips' private bucket, read through signed links. */
 const SAMPLE_BUCKET = 'ai_videos'
 const SIGNED_SECONDS = 60 * 60
 const PLACEHOLDER_HEADLINE = 'Your headline sits here, in this style'
 /** The sample's subtitles show the look only: these words are never presented as said. */
 const SAMPLE_SUBTITLE_WORDS = 'This is how spoken words show up in this style'
-const NO_SAMPLE_CLIP = 'This brand has no kept clip to show the samples on yet. Make one morning reel first, then try again.'
 const STAFF_ONLY = 'Only the A47 team can generate reel styles.'
 
 type Service = SupabaseClient
@@ -142,21 +137,44 @@ async function saveRound(service: Service, round: ReelRoundRow, inputs: ReelRoun
 }
 
 interface LookRow {
+  newerFailed?: LookRow
   id: string
   letter: StyleLetter
   version: number
-  spec: { kind?: string; kit?: unknown; recipe?: unknown; name?: string; description?: string } | null
+  spec: { kind?: string; kit?: unknown; recipe?: unknown; name?: string; description?: string; note?: string; noteCostUsd?: number; noteCostComplete?: boolean } | null
   paint_state: unknown
   charge_status: ReelLookView['chargeStatus']
   adopted_reel_style_id: string | null
 }
 
-async function listLooks(service: Service, roundId: string): Promise<LookRow[]> {
+/** Each letter's latest version (a note makes a new one, ENG-1855), in letter order. */
+/** Every version of every look (charges are counted over all of them). */
+async function listAllLooks(service: Service, roundId: string): Promise<LookRow[]> {
   const { data, error } = await service.from('brand_style_variations')
     .select('id, letter, version, spec, paint_state, charge_status, adopted_reel_style_id')
-    .eq('generation_id', roundId).eq('version', 1).order('letter', { ascending: true })
+    .eq('generation_id', roundId).order('letter', { ascending: true }).order('version', { ascending: true })
   if (error) throw new Error(`reel style rounds: could not read the looks: ${error.message}`)
   return (data ?? []) as LookRow[]
+}
+
+/** Each letter's look: its newest version that did not fail (a failed note keeps the version before it). */
+async function listLooks(service: Service, roundId: string): Promise<LookRow[]> {
+  return latestLooks(await listAllLooks(service, roundId), (row) => stateOf(row)?.status === 'failed')
+}
+
+/**
+ * The newest version of each letter that did not fail; a letter whose every version failed shows its
+ * newest. A newer failed version is remembered on the one shown (`newerFailed`). PURE.
+ */
+export function latestLooks<T extends { letter: string; version: number }>(rows: readonly T[], failed: (row: T) => boolean = () => false): Array<T & { newerFailed?: T }> {
+  const byLetter = new Map<string, T[]>()
+  for (const row of rows) byLetter.set(row.letter, [...(byLetter.get(row.letter) ?? []), row])
+  return [...byLetter.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, versions]) => {
+    const sorted = [...versions].sort((a, b) => b.version - a.version)
+    const shown = sorted.find((row) => !failed(row)) ?? sorted[0]
+    const newer = sorted.find((row) => row.version > shown.version && failed(row))
+    return newer ? { ...shown, newerFailed: newer } : shown
+  })
 }
 
 function stateOf(row: LookRow | undefined): ReelRenderState | null {
@@ -260,7 +278,7 @@ export function exampleLinks(links: readonly string[]): string[] {
     seen.add(url)
     out.push(url)
   }
-  if (out.length < 2) throw new StyleRoundRefusal('Add at least 2 different example reels.', 400)
+  if (out.length !== 1) throw new StyleRoundRefusal('Add one example reel: it is copied as the template.', 400)
   return out
 }
 
@@ -272,9 +290,8 @@ export async function openReelRound(
   const blocking = await blockingRound(service, input.workspaceId, now)
   if (blocking) throw alreadyRunning(blocking)
   const links = exampleLinks(input.body.links)
-  // The clips are checked before the round exists: a brand with none must not wait for a refusal.
+  // A brand with no kept clip gets its samples on stock footage (ENG-1855: never a stuck button).
   const samples = await pickSampleClips(service, input.workspaceId)
-  if (!samples) throw new StyleRoundRefusal(NO_SAMPLE_CLIP, 400)
   const quote = await quoteStyleRound(service, { workspaceId: input.workspaceId, actorUserId: input.actorUserId, now, kind: 'reel' })
   if (quote.blocked) throw new StyleRoundRefusal(quote.blocked.message, 429)
   const brandKitId = await brandKitIdOf(service, input.workspaceId)
@@ -317,10 +334,26 @@ export async function closeUnstartedReelRound(service: Service, workspaceId: str
   if (round) await failRound(service, round, 'The job did not start. Nothing was charged.')
 }
 
-// ── Reading the examples ─────────────────────────────────────────────────────────────────────────
+// ── Reading the example ──────────────────────────────────────────────────────────────────────────
 
-/** Read every example; learn look A from the readable ones. Free when it fails: nothing is held yet. */
-export async function readReelExamples(service: Service, job: StyleGenerationJob, deps: ExampleReadDeps = {}): Promise<{ continue: boolean }> {
+/** "What we learned", in plain words for the staff list. PURE. */
+export function describeRead(read: ReelTemplateRead): string[] {
+  const SCREEN: Record<string, string> = { title: 'Title over the footage', name_card: 'Name card', video: 'Main video screen', two_up: 'Two clips at once', photo: 'Photo page', end_card: 'End card', other: 'Other screen' }
+  const lines: string[] = []
+  const opening = read.pace.opening.map((o) => `${SCREEN[o.kind] ?? o.kind} (${o.seconds.toFixed(1)} s)`).join(' → ')
+  if (opening) lines.push(`Opens with: ${opening}`)
+  for (const s of read.screens) {
+    if (s.kind === 'title' || s.kind === 'name_card') continue
+    lines.push(`${SCREEN[s.kind] ?? s.kind}: ${s.summary || 'as in the example'}`)
+  }
+  if (read.subtitles) lines.push(`Subtitles: ${read.subtitles.case === 'upper' ? 'capitals' : 'as spoken'}, ${read.subtitles.onBox ? 'on a box' : 'no box'}, ${Math.round(read.subtitles.box.y * 100)}% down the screen`)
+  lines.push(`Pace: a cut every ${read.pace.averageShotSeconds.toFixed(1)} s${read.pace.endCardSeconds ? `, end card ${read.pace.endCardSeconds.toFixed(1)} s` : ''}`)
+  if (read.wideFit.note) lines.push(`Landscape footage: ${read.wideFit.note}`)
+  return lines.slice(0, 10).map((l) => l.slice(0, 240))
+}
+
+/** Read the one example; learn look A from it. Free when it fails: nothing is held yet. */
+export async function readReelExamples(service: Service, job: StyleGenerationJob, deps: ReaderDeps = {}): Promise<{ continue: boolean }> {
   const round = await loadRound(service, job)
   if (round.status !== 'running') return { continue: false }
   if (round.inputs.stage !== 'reading') return { continue: true }
@@ -333,90 +366,75 @@ export async function readReelExamples(service: Service, job: StyleGenerationJob
   const onCompletion = async (completion: OpenRouterCompletion) => {
     if (completion.costUsd == null) complete = false
     else costUsd += completion.costUsd
-    await recordOpenRouterCost(service, { workspaceId: round.workspaceId, actorUserId: job.actorUserId, operation: VIDEO_STYLE_LEARN_OPERATION, completion }).catch(() => undefined)
+    await recordOpenRouterCost(service, { workspaceId: round.workspaceId, actorUserId: job.actorUserId, operation: REEL_TEMPLATE_READ_OPERATION, completion }).catch(() => undefined)
   }
-  // Apify's price for each download comes back through the sink.
+  // Apify's price for the download comes back through the sink.
   const sink = { service, workspaceId: round.workspaceId, actorUserId: job.actorUserId, onCost: (usd: number) => { costUsd += usd } }
-  const reads: ExampleRead[] = await Promise.all(round.inputs.links.map((url) => readReel(url, sink, deps, onCompletion).catch(() => ({ error: 'could not be read' }))))
-  const examples = round.inputs.links.map((url, i) => {
-    const read = reads[i]
-    return 'error' in read ? { url, error: `This example ${read.error}.` } : { url }
-  })
-  const good = reads.flatMap((read) => ('analysed' in read ? [read.analysed] : []))
-  const base = { ...round.inputs, examples, readCostUsd: costUsd, readCostComplete: complete }
+  const url = round.inputs.links[0]
+  const result: Awaited<ReturnType<typeof readReelTemplateFromLink>> = await (deps.read ?? readReelTemplateFromLink)(url, sink, {}, onCompletion, () => { complete = false }).catch(() => ({ ok: false as const, error: 'could not be read' }))
+  const base = { ...round.inputs, readCostUsd: costUsd, readCostComplete: complete }
   const fail = async (reason: string) => {
-    await saveRound(service, round, { ...base, stage: 'done', error: reason }, 'failed')
+    await saveRound(service, round, { ...base, examples: [{ url, error: `This example ${result.ok ? 'could not be used' : result.error}.` }], stage: 'done', error: reason }, 'failed')
     return { continue: false }
   }
-  if (good.length < 2) {
-    return fail(reads.some((read) => 'busy' in read && read.busy)
-      ? 'The examples could not be read just now. Nothing was charged. Try again in a minute.'
-      : `Only ${good.length} of ${round.inputs.links.length} examples could be read. Nothing was charged. Add others and start again.`)
+  if (!result.ok) {
+    return fail(result.busy
+      ? 'The example could not be read just now. Nothing was charged. Try again in a minute.'
+      : `The example ${result.error}. Nothing was charged. Try another reel.`)
   }
-  const grounds = good.flatMap((g) => g.grounds)
-  // The middle page colour by brightness decides a light or a dark starting look.
-  const ground = [...grounds].sort((a, b) => luminance(a) - luminance(b))[Math.floor(grounds.length / 2)]
-  const learned = kitFromPages({ format: 'reel', ground, inside: good.flatMap((g) => g.inside) })
-  if (!learned.ok) return fail(`${learned.reason} Nothing was charged.`)
-  await saveRound(service, round, { ...base, stage: 'planning', learned: learned.kit, learnedNotes: learned.notes, error: null }, 'running')
+  let kit: VideoKit
+  try {
+    kit = kitFromTemplateRead(result.read)
+  } catch {
+    return fail('The example has no screen that footage could play on. Nothing was charged. Try another reel.')
+  }
+  await saveRound(service, round, {
+    ...base,
+    examples: [{ url }],
+    stage: 'planning',
+    learned: kit,
+    read: result.read,
+    learnedNotes: describeRead(result.read),
+    leftOut: result.read.leftOut,
+    madeByUs: kit.sequence?.madeByUs ?? [],
+    error: null,
+  }, 'running')
   return { continue: true }
 }
 
-// ── Planning the five looks ──────────────────────────────────────────────────────────────────────
+// ── The three looks ──────────────────────────────────────────────────────────────────────────────
 
-export const REEL_PLAN_SYSTEM = `You plan five looks for a news brand's Instagram reels, from look A (closest to the example reels the brand likes) to look E (most the brand's own).
-Look A is already learned from the examples. You choose looks B, C, D and E, only from the named options.
-B stays close to A's layout and type in the brand's colours; C is halfway; D is mostly the brand; E is the brand's own look.
-B, C, D and E must differ from each other in layout or in how the headline is shown.
-Return JSON only:
-{"A":{"name":"","description":""},"B":{"name":"","description":"","recipe":{}},"C":{...},"D":{...},"E":{...}}
-name: at most 40 characters. description: one sentence about colour, type and layout, at most 160 characters.
-Never write a headline, a fact, a person's name or a news topic.`
+export interface PlannedLook { letter: StyleLetter; kit: VideoKit; name: string; description: string }
 
-export function reelPlanUserPrompt(input: { learnedLayout: ReelLayout; learnedNotes: string[]; learnedHeadline: string; brand: { name: string; accent: string; ground: string; ink: string; ownFont: boolean } }): string {
+/** A framed main page: the footage boxed on the brand's page colour, the example's words kept. PURE. */
+function framedPage(page: KitPage): KitPage {
+  return { ...page, background: { kind: 'solid', colours: ['ground'] }, media: { box: { x: 0.06, y: 0.2, width: 0.88, height: 0.56 }, radiusPx: 24 }, scrims: [] }
+}
+
+/**
+ * A, B and C from the learned look (ENG-1855, Andre: one faithful copy and two that each change one
+ * thing). B fits landscape footage the other way (followed ↔ boxed); C frames the main page on the
+ * brand's page colour. No model call: the reader already paid for what the look is. PURE.
+ */
+export function threeLooks(learned: VideoKit): PlannedLook[] {
+  const following = learned.wideFit === 'crop_follow' || !learned.wideFit
+  const b: VideoKit = { ...learned, wideFit: following ? 'boxed_blur' : 'crop_follow' }
+  const main = learned.pages.reel as KitPage
+  const c: VideoKit = { ...learned, pages: { ...learned.pages, reel: framedPage(main), reel_photo: learned.pages.reel_photo ? framedPage(learned.pages.reel_photo) : learned.pages.reel_photo } }
   return [
-    `Look A (learned): layout "${input.learnedLayout}". Headline: ${input.learnedHeadline}. ${input.learnedNotes.join(' ')}`,
-    `Brand: ${input.brand.name || 'the brand'}. Accent ${input.brand.accent}, page colour ${input.brand.ground}, text colour ${input.brand.ink}.${input.brand.ownFont ? ' It has its own headline font, used on every look.' : ''}`,
-    'A recipe is:',
-    `{"layout": one of ${JSON.stringify(REEL_LAYOUTS)} (full: the clip fills the screen; framed: the clip in a box under the headline; split: a headline card on top, the clip below),`,
-    ` "wideLayout": one of ${JSON.stringify(REEL_WIDE_LAYOUTS)} (wide news clips are shown whole, full width, with the headline above or below),`,
-    ` "page": one of ${JSON.stringify(RECIPE_COLOURS)} (the page colour around a framed, split or wide clip),`,
-    ` "headline": {"family": one of ${JSON.stringify(KIT_FONT_FAMILIES)}, "weight": 400-900, "case": "as_written"|"upper", "align": "left"|"center", "colour": one of ${JSON.stringify(RECIPE_COLOURS)}, "highlight": true|false (key phrase in the accent), "card": "none"|"solid" (full layout only), "cardColour": one of ${JSON.stringify(RECIPE_COLOURS)}},`,
-    ' "logo": {"corner": "left"|"right"|"center", "shape": "none"|"circle"|"tile", "brandName": true|false},',
-    ' "subtitles": {"show": true|false, "style": "lines"|"word_highlight", "box": "none"|"box", "case": "as_written"|"upper"}}',
-  ].join('\n')
+    { letter: 'A', kit: learned, name: 'As in the example', description: 'The example\'s screens, timing and layout, in your colours, fonts and logo.' },
+    { letter: 'B', kit: b, name: following ? 'Landscape clips boxed' : 'Landscape clips followed', description: following ? 'As A, but landscape clips are shown whole over a blurred copy instead of cropped.' : 'As A, but landscape clips are cropped to follow the person speaking.' },
+    { letter: 'C', kit: c, name: 'Framed on your page colour', description: 'As A, with the footage in a rounded box on your page colour.' },
+  ]
 }
 
-interface PlannedLook { name: string; description: string; recipe: ReelLookRecipe | null }
-
-/** The planner's reply, letter by letter; a letter it got wrong takes the fallback recipe. PURE. */
-export function readReelPlan(raw: unknown, closest: ReelLayout): Record<StyleLetter, PlannedLook> {
-  const reply = (raw && typeof raw === 'object' ? raw : {}) as Record<string, { name?: unknown; description?: unknown; recipe?: unknown } | undefined>
-  const text = (value: unknown, max: number) => (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, max) : '')
-  const out = {} as Record<StyleLetter, PlannedLook>
-  for (const letter of STYLE_LETTERS) {
-    const entry = reply[letter]
-    const name = text(entry?.name, 40) || REEL_LOOK_AXIS[letter]
-    const description = text(entry?.description, 160)
-    if (letter === 'A') {
-      out.A = { name, description: description || 'The layout, type and colours of your examples.', recipe: null }
-      continue
-    }
-    const recipe = reelLookRecipeSchema.safeParse(entry?.recipe)
-    out[letter] = recipe.success
-      ? { name, description, recipe: recipe.data }
-      : { name: REEL_LOOK_AXIS[letter], description: '', recipe: defaultRecipe(letter, closest) }
-  }
-  return out
-}
-
-function samplePaths(round: ReelRoundRow, letter: StyleLetter) {
-  const base = `style-sets/${round.workspaceId}/${round.id}/${letter}/v1`
+function samplePaths(round: ReelRoundRow, letter: StyleLetter, version: number) {
+  const base = `style-sets/${round.workspaceId}/${round.id}/${letter}/v${version}`
   return { tall: `${base}/tall.mp4`, wide: `${base}/wide.mp4`, stills: (['opening', 'middle', 'end'] as const).map((role) => ({ role, path: `${base}/${role}.jpg` })) }
 }
 
-function queuedState(round: ReelRoundRow, letter: StyleLetter, look: PlannedLook, checks: ReelLookChecks): ReelRenderState {
-  const paths = samplePaths(round, letter)
+function queuedState(round: ReelRoundRow, letter: StyleLetter, version: number, look: { name: string; description: string }, checks: ReelLookChecks): ReelRenderState {
+  const paths = samplePaths(round, letter, version)
   return {
     status: 'queued',
     name: look.name,
@@ -429,78 +447,138 @@ function queuedState(round: ReelRoundRow, letter: StyleLetter, look: PlannedLook
   }
 }
 
+function previewPathsOf(state: ReelRenderState) {
+  // The opening still is the look's cover (a picture, for galleries); the samples follow.
+  return [...state.stills.map((s) => ({ path: s.path, label: s.role === 'opening' ? 'cover' : s.role })), { path: state.tall.path, label: 'Tall sample' }, { path: state.wide.path, label: 'Wide sample' }]
+}
+
 async function brandNameOf(service: Service, workspaceId: string): Promise<string> {
   const { data } = await service.from('client_workspaces').select('name').eq('id', workspaceId).maybeSingle()
   return ((data as { name?: string | null } | null)?.name ?? '').trim()
 }
 
-/** Plan B–E, compile all five looks, check them, and queue them. Safe to run again: a look already queued is kept. */
-export async function planReelLooks(
-  service: Service,
-  job: StyleGenerationJob,
-  call: typeof callOpenRouterWithFinishReason = callOpenRouterWithFinishReason,
-): Promise<{ ok: boolean }> {
+/** Queue A, B and C. Safe to run again: a look already queued is kept. */
+export async function planReelLooks(service: Service, job: StyleGenerationJob): Promise<{ ok: boolean }> {
   const round = await loadRound(service, job)
   if (round.status !== 'running') return { ok: false }
   if (round.inputs.stage === 'rendering') return { ok: true }
   if (round.inputs.stage !== 'planning') return { ok: false }
   const learned = videoKitSchema.safeParse(round.inputs.learned)
   if (!learned.success || learned.data.format !== 'reel') {
-    await failRound(service, round, 'The look learned from the examples could not be read. Nothing was charged.')
+    await failRound(service, round, 'The look learned from the example could not be read. Nothing was charged.')
     return { ok: false }
   }
-  const lookA = learnedLook(learned.data)
-  const closest = layoutOfPage(lookA.pages.reel!)
-  const branding = await loadReelBranding(service, round.workspaceId)
-  const brand = { accent: branding.colors.accentHex, ground: branding.colors.groundHex, ink: branding.colors.inkHex }
-  const headline = lookA.pages.reel!.texts.find((t) => t.content === 'headline')
-  // A retry after the looks were queued only moves the round on: the plan is not bought twice.
-  if ((await listLooks(service, round.id)).length === STYLE_LETTERS.length) {
-    await saveRound(service, round, { ...round.inputs, stage: 'rendering' }, 'running')
-    return { ok: true }
-  }
-  let costUsd = 0
-  let complete = true
-  let raw: unknown = null
-  try {
-    const completion = await call(REEL_PLAN_SYSTEM, reelPlanUserPrompt({
-      learnedLayout: closest,
-      learnedNotes: round.inputs.learnedNotes,
-      learnedHeadline: headline ? `${headline.family}, weight ${headline.weight}, ${headline.case === 'upper' ? 'capitals' : 'as written'}` : 'none',
-      brand: { name: await brandNameOf(service, round.workspaceId), ...brand, ownFont: Boolean(branding.fontFamily) },
-    }), { model: GEMINI_FLASH_LATEST_MODEL, temperature: 0.4, maxTokens: 2500, responseFormat: { type: 'json_object' }, timeout: 60_000, maxRetries: 1, tag: 'brand.reel_style_plan', workspaceId: round.workspaceId })
-    if (completion.costUsd == null) complete = false
-    else costUsd = completion.costUsd
-    await recordOpenRouterCost(service, { workspaceId: round.workspaceId, actorUserId: job.actorUserId, operation: REEL_ROUND_PLAN_OPERATION, completion }).catch(() => undefined)
-    raw = parseAIResponse(completion.content)
-  } catch {
-    // No plan: every letter takes its fallback recipe. A call that may have been billed is not complete.
-    complete = false
-  }
-  // Kept before the looks are queued, and added to: a retry's call adds its own cost to the first's.
-  const planned = { ...round.inputs, planCostUsd: round.inputs.planCostUsd + costUsd, planCostComplete: round.inputs.planCostComplete && complete }
-  await saveRound(service, round, planned, 'running')
-  const plan = readReelPlan(raw, closest)
-  for (const letter of STYLE_LETTERS) {
-    const look = plan[letter]
-    const kit: VideoKit = letter === 'A' ? lookA : compileReelLook(look.recipe!, brand)
-    const checks = checkReelLook(kit)
-    const state = queuedState(round, letter, look, checks)
+  for (const look of threeLooks(learned.data)) {
+    const state = queuedState(round, look.letter, 1, look, checkReelLook(look.kit))
     const { error } = await service.from('brand_style_variations').insert({
       generation_id: round.id,
-      letter,
+      letter: look.letter,
       version: 1,
       parent_variation_id: null,
-      spec: { kind: 'reel', kit, recipe: look.recipe, name: look.name, description: look.description },
-      // The opening still is the look's cover (a picture, for galleries); the samples follow.
-      preview_paths: [...state.stills.map((s) => ({ path: s.path, label: s.role === 'opening' ? 'cover' : s.role })), { path: state.tall.path, label: 'Tall sample' }, { path: state.wide.path, label: 'Wide sample' }],
+      spec: { kind: 'reel', kit: look.kit, name: look.name, description: look.description },
+      preview_paths: previewPathsOf(state),
       paint_state: state,
     })
     // Already queued by an earlier attempt of this step: kept as it is.
-    if (error && error.code !== '23505') throw new Error(`reel style rounds: could not queue look ${letter}: ${error.message}`)
+    if (error && error.code !== '23505') throw new Error(`reel style rounds: could not queue look ${look.letter}: ${error.message}`)
   }
-  await saveRound(service, round, { ...planned, stage: 'rendering' }, 'running')
+  await saveRound(service, round, { ...round.inputs, stage: 'rendering', planCostUsd: 0, planCostComplete: true }, 'running')
   return { ok: true }
+}
+
+// ── Fixing a look with a note ────────────────────────────────────────────────────────────────────
+
+export const REEL_NOTE_SYSTEM = `You edit a news brand's reel template, given as JSON, to do what the editor's note asks.
+Change only what the note asks: boxes (x, y, width, height are fractions of the 9:16 frame), sizePx, case, align, weight, family, colour, the subtitles' position and size, wideFit, and the sequence's seconds.
+Keep every box inside the frame (x + width <= 1, y + height <= 1). Never add words, names, facts or headlines; never remove a page.
+Return the whole template as JSON only, with the same keys, and nothing else.`
+
+/**
+ * A new version of a look from a typed note (ENG-1855): the model edits the template, the result is
+ * checked, and the version is queued for rendering. Its hold is a redo's (outside the weekly cap) and
+ * settles at the edit's real cost × 2.25. Throws a refusal a person can read.
+ */
+export async function reviseReelLook(
+  service: Service,
+  job: StyleGenerationJob,
+  letter: StyleLetter,
+  note: string,
+  call: typeof callOpenRouterWithFinishReason = callOpenRouterWithFinishReason,
+): Promise<{ version: number }> {
+  const round = await loadRound(service, job)
+  if (!(await staffStillAuthorised(service, round.workspaceId, job.actorUserId))) throw new StyleRoundRefusal(STAFF_ONLY, 403)
+  // One render at a time per brand (ENG-1741): a note waits for the round, and for any picture round.
+  if (round.status !== 'ready') throw new StyleRoundRefusal('Wait for the round to finish before fixing a look.', 409)
+  const picture = await findRunningStyleGeneration(service, round.workspaceId)
+  if (picture) throw alreadyRunning(picture.id)
+  const row = (await listLooks(service, round.id)).find((look) => look.letter === letter)
+  const state = stateOf(row)
+  if (!row || !state) throw new StyleRoundRefusal('That look was not found', 404)
+  if (state.status !== 'ready') throw new StyleRoundRefusal('Only a finished look can be fixed with a note.', 400)
+  if (row.version >= REEL_LOOK_MAX_VERSION) throw new StyleRoundRefusal(`A look can be fixed twice. Save version ${row.version}, or start a new round.`, 400)
+  const current = videoKitSchema.safeParse(row.spec?.kit)
+  if (!current.success) throw new StyleRoundRefusal('That look could not be read.', 400)
+  // The round is claimed BEFORE the edit is paid for (review): only the note that turns ready into
+  // running goes on; a second note, or a round that moved, is refused here, free.
+  let claimed = false
+  try {
+    claimed = await saveRound(service, round, { ...round.inputs, stage: 'rendering', error: null }, 'running', round.updatedAt)
+  } catch {
+    claimed = false
+  }
+  if (!claimed) throw new StyleRoundRefusal('Another change is already being made for this brand. Try again in a minute.', 409)
+  const release = async () => {
+    const now = await readReelRound(service, round.workspaceId, round.id)
+    if (now?.status === 'running') await saveRound(service, now, { ...now.inputs, stage: 'done' }, 'ready').catch(() => undefined)
+  }
+  let costUsd = 0
+  let complete = true
+  let edited: VideoKit | null = null
+  try {
+    const completion = await call(REEL_NOTE_SYSTEM, `Note: ${note.trim()}\n\nTemplate:\n${JSON.stringify(current.data)}`, {
+      model: GEMINI_FLASH_LATEST_MODEL, temperature: 0.1, maxTokens: 12_000, responseFormat: { type: 'json_object' }, timeout: 90_000, maxRetries: 1, tag: 'brand.reel_look_note', workspaceId: round.workspaceId,
+    })
+    if (completion.costUsd == null) complete = false
+    else costUsd = completion.costUsd
+    await recordOpenRouterCost(service, { workspaceId: round.workspaceId, actorUserId: job.actorUserId, operation: REEL_NOTE_OPERATION, completion }).catch(() => undefined)
+    const parsed = completion.finishReason === 'stop' ? videoKitSchema.safeParse(parseAIResponse(completion.content)) : null
+    // The edit may not change what the template IS: its format, its pages, its words' sources.
+    if (parsed?.success && parsed.data.format === 'reel' && sameShape(current.data, parsed.data)) edited = parsed.data
+  } catch {
+    complete = false
+  }
+  if (!edited) {
+    await release()
+    throw new StyleRoundRefusal('That note could not be turned into a change. Nothing was charged. Try saying it another way.', 400)
+  }
+  const version = row.version + 1
+  const look = { name: state.name, description: `${state.description} Fixed: ${note.trim()}`.slice(0, 300) }
+  const next = queuedState(round, letter, version, look, checkReelLook(edited))
+  const { error } = await service.from('brand_style_variations').insert({
+    generation_id: round.id,
+    letter,
+    version,
+    parent_variation_id: row.id,
+    spec: { kind: 'reel', kit: edited, name: look.name, description: look.description, note: note.trim(), noteCostUsd: costUsd, noteCostComplete: complete },
+    preview_paths: previewPathsOf(next),
+    paint_state: next,
+  })
+  if (error) {
+    await release()
+    throw new Error(`reel style rounds: could not queue the new version: ${error.message}`)
+  }
+  return { version }
+}
+
+/** The edit kept every page and every text slot's source: only places and looks moved. PURE. */
+export function sameShape(before: VideoKit, after: VideoKit): boolean {
+  const pages = (k: VideoKit) => Object.keys(k.pages).sort().join(',')
+  if (pages(before) !== pages(after)) return false
+  return Object.entries(before.pages).every(([key, page]) => {
+    const other = after.pages[key as keyof VideoKit['pages']]
+    const words = (p: KitPage | undefined) => (p?.texts ?? []).map((t) => `${t.content}:${t.text ?? ''}`).sort().join('|')
+    return Boolean(other) && words(page as KitPage) === words(other)
+  })
 }
 
 // ── Rendering one look ───────────────────────────────────────────────────────────────────────────
@@ -545,6 +623,24 @@ async function upload(service: Service, path: string, body: Buffer, contentType:
   if (error) throw new Error(`the sample could not be stored: ${error.message}`)
 }
 
+/** The stock clips samples play on when the brand has no kept clip (ENG-1855): the app's own files. */
+export const STOCK_SAMPLE_CLIPS = { tall: '/landing/spicesouk.mp4', wide: '/landing/marinadusk.mp4' } as const
+
+/**
+ * The sample's version of a template: its title and name card shortened together to fit inside a
+ * sample of `footageSeconds` (the renderer drops openers past 40% of the footage, and a sample must show
+ * what the template has: review), the end card at most 2 s. PURE.
+ */
+export function sampleKit(kit: VideoKit, footageSeconds: number = REEL_SAMPLE_SECONDS.tall): VideoKit {
+  if (!kit.sequence) return kit
+  const title = Math.min(kit.sequence.titleSeconds, 2.5)
+  const name = Math.min(kit.sequence.nameCardSeconds, 2)
+  const room = Math.max(0, footageSeconds * 0.38)
+  const scale = title + name > room && title + name > 0 ? room / (title + name) : 1
+  const round = (n: number) => Math.round(n * 100) / 100
+  return { ...kit, sequence: { ...kit.sequence, titleSeconds: round(title * scale), nameCardSeconds: round(name * scale), endCardSeconds: Math.min(kit.sequence.endCardSeconds, 2) } }
+}
+
 /** Render one look's samples and store them. Throws on anything that would leave a sample wrong. */
 async function renderSamples(service: Service, round: ReelRoundRow, kit: VideoKit, state: ReelRenderState, deps: RenderDeps): Promise<ReelRenderState> {
   await ensureVideoKitFonts()
@@ -552,7 +648,7 @@ async function renderSamples(service: Service, round: ReelRoundRow, kit: VideoKi
   const brandName = await brandNameOf(service, round.workspaceId)
   const workDir = await mkdtemp(join(tmpdir(), 'reel-look-'))
   try {
-    const { tall, wide, headline } = round.inputs.samples
+    const samples = round.inputs.samples
     const fetched = new Map<string, string>()
     const local = async (sample: ReelSampleClip, name: string) => {
       const known = fetched.get(sample.storagePath)
@@ -562,35 +658,53 @@ async function renderSamples(service: Service, round: ReelRoundRow, kit: VideoKi
       fetched.set(sample.storagePath, got.path)
       return got.path
     }
-    const render = async (sample: ReelSampleClip, which: 'tall' | 'wide') => {
-      const path = await local(sample, `${which}-source.mp4`)
+    const stock = async (which: 'tall' | 'wide') => {
+      const path = join(workDir, `stock-${which}.mp4`)
+      const res = await (deps.fetchStock ?? ((url: string) => fetch(url, { signal: AbortSignal.timeout(30_000) })))(`${appSiteUrl()}${STOCK_SAMPLE_CLIPS[which]}`)
+      if (!res.ok) throw new Error(`the stock clip could not be read (${res.status})`)
+      await writeFile(path, Buffer.from(await res.arrayBuffer()))
+      return path
+    }
+    const colours = { accent: branding.colors.accentHex, ground: branding.colors.groundHex, ink: branding.colors.inkHex }
+    const render = async (which: 'tall' | 'wide') => {
+      const sample = samples ? samples[which] : null
+      const path = sample ? await local(sample, `${which}-source.mp4`) : await stock(which)
       const probed = await probeMedia(path)
-      if (!probed.width || !probed.height) throw new Error('the brand\'s clip could not be opened')
-      const clip = sampleClip(sample, path, { width: probed.width, height: probed.height, durationSeconds: probed.durationSeconds, hasAudio: probed.hasAudio }, REEL_SAMPLE_SECONDS[which])
+      if (!probed.width || !probed.height) throw new Error('the clip could not be opened')
+      const seconds = REEL_SAMPLE_SECONDS[which]
+      const clip = sample
+        ? sampleClip(sample, path, { width: probed.width, height: probed.height, durationSeconds: probed.durationSeconds, hasAudio: probed.hasAudio }, seconds)
+        : { path, startSeconds: 0, endSeconds: Math.min(seconds, probed.durationSeconds ?? seconds), clean: { x: 0, y: 0, width: probed.width, height: probed.height }, focus: { x: probed.width / 2, y: probed.height * 0.4 }, hasAudio: probed.hasAudio }
       const outPath = join(workDir, `${which}.mp4`)
-      const page = which === 'wide' ? kit.pages.reel_wide ?? kit.pages.reel! : kit.pages.reel!
-      const { seconds } = await renderKitVideoPage({
-        page,
+      // The tall sample is the template reel; the wide one shows how landscape footage fits.
+      const look = which === 'tall' ? sampleKit(kit, clip.endSeconds - clip.startSeconds) : { ...kit, sequence: undefined }
+      const done = await renderKitReelSequence({
+        kit: look,
         format: 'reel',
-        colours: { accent: branding.colors.accentHex, ground: branding.colors.groundHex, ink: branding.colors.inkHex },
-        text: { brandName, headline, page: { index: 1, total: 1 } },
+        colours,
+        text: { brandName, headline: samples?.headline ?? PLACEHOLDER_HEADLINE, speakerName: 'Speaker Name', speakerRole: 'Their role', sourceCredit: 'Video: Source', page: { index: 1, total: 1 } },
         logo: branding.logo?.png ?? null,
         brandHeadingFont: branding.fontFamily,
         still: null,
         clips: [clip],
-        subtitles: kit.subtitles.show ? { kit: kit.subtitles, colours: branding.colors, wordsFor: async (c) => sampleSubtitleWords(c.endSeconds - c.startSeconds) } : null,
+        clipShape: { width: probed.width, height: probed.height },
+        words: kit.subtitles.show ? sampleSubtitleWords(clip.endSeconds - clip.startSeconds) : null,
+        subtitleColours: branding.colors,
+        // The sample's subject look is charged to the round's brand like its read.
+        // The person who started the round, as every other cost of the round (review: not the workspace id).
+        publisherId: round.createdBy ?? undefined,
+        ...(deps.trackSubject ? { trackSubject: deps.trackSubject } : {}),
         outPath,
-        workDir,
+        workDir: join(workDir, which),
         timeoutMs: () => 240_000,
-        label: `${which} sample`,
       })
-      return { outPath, seconds }
+      return { outPath, seconds: done.seconds }
     }
-    const tallOut = await render(tall, 'tall')
-    const wideOut = await render(wide, 'wide')
+    const tallOut = await render('tall')
+    const wideOut = await render('wide')
     await upload(service, state.tall.path, await readFile(tallOut.outPath), 'video/mp4')
     await upload(service, state.wide.path, await readFile(wideOut.outPath), 'video/mp4')
-    const at = { opening: 0.15, middle: 0.5, end: 0.85 } as const
+    const at = { opening: 0.08, middle: 0.5, end: 0.93 } as const
     for (const still of state.stills) {
       const jpeg = await frameAt(tallOut.outPath, tallOut.seconds * at[still.role], join(workDir, `${still.role}.jpg`))
       await upload(service, still.path, jpeg, 'image/jpeg')
@@ -609,11 +723,24 @@ async function renderSamples(service: Service, round: ReelRoundRow, kit: VideoKi
 export interface RenderDeps {
   fetchKept?: typeof fetchKeptSource
   render?: typeof renderSamples
+  /** A test passes its own: the stock clips' fetch and the subject look. */
+  fetchStock?: (url: string) => Promise<Response>
+  trackSubject?: (clip: KitVideoClip) => Promise<Array<{ t: number; x: number; y: number }> | null>
+}
+
+export interface ReaderDeps {
+  read?: typeof readReelTemplateFromLink
 }
 
 /** The look's share of the round's cost: reading and planning, split over the five looks. PURE. */
 export function lookShareUsd(inputs: Pick<ReelRoundInputs, 'readCostUsd' | 'planCostUsd' | 'readCostComplete' | 'planCostComplete'>): { costUsd: number; complete: boolean } {
-  return { costUsd: (inputs.readCostUsd + inputs.planCostUsd) / STYLE_LETTERS.length, complete: inputs.readCostComplete && inputs.planCostComplete }
+  return { costUsd: (inputs.readCostUsd + inputs.planCostUsd) / REEL_LOOK_LETTERS.length, complete: inputs.readCostComplete && inputs.planCostComplete }
+}
+
+/** A first version shares the round's reading; a note's version costs its own edit. PURE. */
+export function lookShareFor(inputs: Parameters<typeof lookShareUsd>[0], row: { version: number; spec: LookRow['spec'] }): { costUsd: number; complete: boolean } {
+  if (row.version <= 1) return lookShareUsd(inputs)
+  return { costUsd: Number(row.spec?.noteCostUsd ?? 0), complete: row.spec?.noteCostComplete !== false }
 }
 
 /**
@@ -626,7 +753,7 @@ export async function renderReelLook(service: Service, job: StyleGenerationJob, 
   const row = (await listLooks(service, round.id)).find((look) => look.letter === letter)
   const state = stateOf(row)
   if (!row || !state || state.status === 'ready' || state.status === 'failed') return
-  const share = lookShareUsd(round.inputs)
+  const share = lookShareFor(round.inputs, row)
   // An earlier attempt finished the charge and then died: the look follows its charge. Settled means
   // every file was stored first (the files sit at fixed paths); never charged again.
   if (row.charge_status === 'settled' || row.charge_status === 'settling') {
@@ -663,7 +790,7 @@ export async function renderReelLook(service: Service, job: StyleGenerationJob, 
     generationId: round.id,
     variationId: row.id,
     letter,
-    version: 1,
+    version: row.version,
     runOnA47: round.inputs.runOnA47,
   }, async () => {
     try {
@@ -713,7 +840,8 @@ export async function finishReelRound(service: Service, job: StyleGenerationJob)
   const ready = rows.filter((row) => stateOf(row)?.status === 'ready').length
   // A round that kept any money (a hold standing, settled, or not known) still counts toward the
   // week, so it ends ready even with no look to show; only a round that kept nothing gives its place back.
-  const kept = rows.filter((row) => row.charge_status === 'held' || row.charge_status === 'settling' || row.charge_status === 'settled' || row.charge_status === 'indeterminate').length
+  // Every version counts (review: a failed note must not hide the version 1 that was charged).
+  const kept = (await listAllLooks(service, round.id)).filter((row) => row.charge_status === 'held' || row.charge_status === 'settling' || row.charge_status === 'settled' || row.charge_status === 'indeterminate').length
   await saveRound(service, round, {
     ...round.inputs,
     stage: 'done',
@@ -818,6 +946,9 @@ export async function presentReelRound(service: Service, workspaceId: string, ro
       chargeStatus: row.charge_status,
       adoptedStyleId: row.adopted_reel_style_id,
       error: state.status === 'failed' ? state.error ?? null : null,
+      version: row.version,
+      note: row.spec?.note ?? null,
+      notice: row.newerFailed ? `Version ${row.newerFailed.version} could not be made${stateOf(row.newerFailed)?.error ? ` (${stateOf(row.newerFailed)!.error})` : ''}. Version ${row.version} is kept.` : null,
     }]
   })
   return {
@@ -830,6 +961,10 @@ export async function presentReelRound(service: Service, workspaceId: string, ro
     quote: round.inputs.quote,
     eta: etaOf(round, states),
     looks,
+    learned: round.inputs.learnedNotes,
+    leftOut: round.inputs.leftOut,
+    madeByUs: round.inputs.madeByUs,
+    onStock: !round.inputs.samples,
   }
 }
 
@@ -850,9 +985,9 @@ export async function reelRoundStartInfo(service: Service, workspaceId: string, 
     const round = data ? roundFrom(data as Record<string, unknown>) : null
     if (round) {
       const rows = await listLooks(service, round.id)
-      const saved = rows.some((row) => row.adopted_reel_style_id)
+      const saved = (await listAllLooks(service, round.id)).some((row) => row.adopted_reel_style_id)
       if (round.status === 'running' || !saved) {
-        active = { id: round.id, kind: 'reel', stage: round.inputs.stage, readyCount: rows.filter((row) => stateOf(row)?.status === 'ready').length, total: 5 }
+        active = { id: round.id, kind: 'reel', stage: round.inputs.stage, readyCount: rows.filter((row) => stateOf(row)?.status === 'ready').length, total: rows.length || REEL_LOOK_LETTERS.length }
       }
     }
   }
@@ -868,38 +1003,53 @@ export async function reelRoundStartInfo(service: Service, workspaceId: string, 
 // ── Saving a look ────────────────────────────────────────────────────────────────────────────────
 
 /**
- * Save a rendered look as a video style the brand can use (confirmed: staff watched it on the brand's
- * own clip). `useNow` makes it the brand's reel style. Saving the same look twice returns the first save.
+ * Save a rendered look (its latest version): it joins the shared template gallery (ENG-1854) and
+ * becomes one of this brand's video styles, matched to stories by `tags`; `useNow` makes it the
+ * brand's reel default. Saving the same look twice returns the first save.
  */
-export async function adoptReelLook(service: Service, job: StyleGenerationJob, letter: StyleLetter, name: string, useNow: boolean): Promise<{ styleId: string }> {
+export async function adoptReelLook(
+  service: Service,
+  job: StyleGenerationJob,
+  letter: StyleLetter,
+  name: string,
+  useNow: boolean,
+  tags: readonly string[] = [],
+): Promise<{ styleId: string; templateRef: string | null }> {
   const round = await loadRound(service, job)
   if (!(await staffStillAuthorised(service, round.workspaceId, job.actorUserId))) throw new StyleRoundRefusal(STAFF_ONLY, 403)
   const row = (await listLooks(service, round.id)).find((look) => look.letter === letter)
   const state = stateOf(row)
   if (!row || !state) throw new StyleRoundRefusal('That look was not found', 404)
   if (state.status !== 'ready') throw new StyleRoundRefusal('That look is not ready to save yet.', 400)
-  const useIt = async (styleId: string) => {
-    if (!useNow) return
-    const made = await setVideoKitDefault(service, round.workspaceId, { styleId })
-    if (!made.ok) throw new StyleRoundRefusal(made.error, made.status === 404 ? 404 : 409)
-  }
   if (row.adopted_reel_style_id) {
-    await useIt(row.adopted_reel_style_id)
-    return { styleId: row.adopted_reel_style_id }
+    if (useNow) {
+      const made = await setVideoKitDefault(service, round.workspaceId, { styleId: row.adopted_reel_style_id })
+      if (!made.ok) throw new StyleRoundRefusal(made.error, made.status === 404 ? 404 : 409)
+    }
+    return { styleId: row.adopted_reel_style_id, templateRef: null }
   }
   const kit = videoKitSchema.safeParse(row.spec?.kit)
   if (!kit.success) throw new StyleRoundRefusal('That look could not be read.', 400)
-  const saved = await saveLearnedVideoKit(service, round.workspaceId, { name, kit: kit.data, origin: 'generated', description: state.description || state.name })
-  if (!saved.ok) {
-    if (saved.status === 409) throw new StyleRoundRefusal(saved.error, 409)
-    throw new Error(`reel style rounds: ${saved.error}`)
+  const shared = await saveReelTemplate(service, {
+    name,
+    kit: kit.data,
+    description: state.description || state.name,
+    sourceUrl: round.inputs.links[0] ?? null,
+    leftOut: round.inputs.leftOut,
+    madeByUs: kit.data.sequence?.madeByUs ?? [],
+    createdBy: job.actorUserId,
+    createdIn: round.workspaceId,
+  })
+  if (!shared.ok) throw new Error(`reel style rounds: ${shared.error}`)
+  const used = await useTemplateForBrand(service, round.workspaceId, { ref: shared.ref, tags, makeDefault: useNow, name })
+  if (!used.ok) {
+    if (used.status === 409 || used.status === 400) throw new StyleRoundRefusal(used.error, used.status)
+    throw new Error(`reel style rounds: ${used.error}`)
   }
-  if (!saved.styleId) throw new Error('reel style rounds: the style was saved without an id')
-  const styleId = saved.styleId
-  const confirmed = await confirmVideoKit(service, round.workspaceId, styleId)
-  if (!confirmed.ok) throw new StyleRoundRefusal(confirmed.error, 409)
+  if (!used.styleId) throw new Error('reel style rounds: the style was saved without an id')
+  const styleId = used.styleId
   await service.from('brand_reel_styles').update({ generated_variation_id: row.id }).eq('id', styleId).eq('client_workspace_id', round.workspaceId)
-  // Two saves at once: the first to link the look wins, the other's copy goes.
+  // Two saves at once: the first to link the look wins, the other's copy goes (the shared template stays: harmless).
   const { data: linked, error } = await service.from('brand_style_variations')
     .update({ adopted_reel_style_id: styleId, updated_at: new Date().toISOString() })
     .eq('id', row.id).eq('generation_id', round.id).is('adopted_reel_style_id', null)
@@ -907,18 +1057,19 @@ export async function adoptReelLook(service: Service, job: StyleGenerationJob, l
   if (error) throw new Error(`reel style rounds: could not link the saved style: ${error.message}`)
   if (!linked) {
     await service.from('brand_reel_styles').delete().eq('id', styleId).eq('client_workspace_id', round.workspaceId).eq('is_kit_default', false)
+    // Its gallery copy goes too: a race must not leave a second template for every brand (review).
+    await archiveReelTemplate(service, shared.ref).catch(() => false)
     const { data: winner } = await service.from('brand_style_variations').select('adopted_reel_style_id').eq('id', row.id).maybeSingle()
     const other = (winner as { adopted_reel_style_id?: string | null } | null)?.adopted_reel_style_id
     if (!other) throw new StyleRoundRefusal('The style could not be saved. Try again.', 409)
-    await useIt(other)
-    return { styleId: other }
+    return { styleId: other, templateRef: shared.ref }
   }
-  await useIt(styleId)
-  return { styleId }
+  return { styleId, templateRef: shared.ref }
 }
 
 export function reelLookLetter(value: string): StyleLetter {
   const letter = value.toUpperCase()
-  if (!(STYLE_LETTERS as readonly string[]).includes(letter)) throw new StyleRoundRefusal('A look is a letter from A to E.', 400)
+  // Rounds before ENG-1855 had five looks: their D and E can still be saved.
+  if (!(STYLE_LETTERS as readonly string[]).includes(letter)) throw new StyleRoundRefusal('A look is a letter from A to C.', 400)
   return letter as StyleLetter
 }

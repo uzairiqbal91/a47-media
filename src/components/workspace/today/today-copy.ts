@@ -32,7 +32,7 @@
 import { IN_REGION, isAudienceRegion, type AudienceRegion } from '@/lib/editorial/brand-audience'
 import { morningRegionProfile } from '@/lib/editorial/morning-region'
 import { heldReasonCopy } from '@/lib/editorial/held-reason-copy'
-import { FAILURE_REASONS, failureCode, failureDetail, HELD_REASONS, resolveDeadlineSilenceAction } from '@/lib/editorial/types'
+import { FAILURE_REASONS, failureCode, failureDetail, HELD_REASONS, HOLDS_AWAITING_APPROVAL, resolveDeadlineSilenceAction } from '@/lib/editorial/types'
 // ENG-556 — the read's OWN constants, not a spelled-out copy. `morning-pack.ts` is the deliberately
 // Node-free half of the pack (its docblock: "NO Node imports and no Supabase client"), so a client
 // component can import it; `morning-pack-loader.ts` is the half that never may.
@@ -453,24 +453,6 @@ function approvedHow(
 }
 
 /**
- * Holds whose own sentence says the piece still waits for a person's approval — so the card must
- * not also call it approved. The deadline held it (flagged, over the cap), or our checks refused
- * to approve it on the client's behalf. Every other hold stops a piece that WAS approved (a slide
- * to look at, no Instagram). ENG-1007's "nobody approved, so nothing posts" is one of them.
- */
-const HOLDS_AWAITING_APPROVAL: ReadonlySet<string> = new Set<string>([
-  HELD_REASONS.noApproval,
-  HELD_REASONS.riskFlaggedOnSilence,
-  HELD_REASONS.silenceCap,
-  HELD_REASONS.checksNeedReview,
-  HELD_REASONS.ownCopyClaimsNeedReview,
-  HELD_REASONS.complianceApprovalRequired,
-  HELD_REASONS.refreshAwaitingApproval,
-  // ENG-1030 — a video waits for a person to watch and approve the finished video.
-  HELD_REASONS.videoNotWatched,
-])
-
-/**
  * ENG-1006 — how ONE story was approved, on its own card, where the Keep / Swap / Drop buttons
  * were. Asad tapped those after the day had locked and read the card as broken; the answer was
  * only in the header. `null` for a story that was not approved: dropped, swapped out, stopped, or
@@ -502,6 +484,25 @@ export function pickApprovalLine(
     return at ? `Kept, then approved automatically at ${at}.` : 'Kept, then approved automatically.'
   }
   return `${approvedHow(plan, confirmedByName)}.`
+}
+
+/**
+ * ENG-1862 — "Approval taken back by Amna at 10:42." In place of the approval line while a story's
+ * approval is taken back. A held story's own sentence says what to do; one still being made is told
+ * it will wait. Null when nobody took it back.
+ */
+export function takenBackLine(
+  item: Pick<DailyPlanItemRow, 'execution_status'> & Partial<Pick<DailyPlanItemRow, 'approval_taken_back_at' | 'approval_taken_back_by'>>,
+  timezone: string,
+  names?: Record<string, string>,
+): string | null {
+  if (!item.approval_taken_back_at) return null
+  // Dropped, failed, or gone out since: its own line says so, not a take-back that no longer matters.
+  if (['cancelled', 'failed', 'published', 'publishing'].includes(item.execution_status)) return null
+  const by = item.approval_taken_back_by ? names?.[item.approval_taken_back_by] : undefined
+  const at = clockAt(item.approval_taken_back_at, timezone)
+  const line = `Approval taken back${by ? ` by ${by}` : ''}${at ? ` at ${at}` : ''}.`
+  return item.execution_status === 'held' ? line : `${line} It will wait for you once it is made.`
 }
 
 // ─── Per-piece execution state, after confirmation ───────────────────────────────────────────────

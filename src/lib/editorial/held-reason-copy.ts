@@ -106,6 +106,11 @@ export const HELD_REASON_COPY: Record<HeldReason, HeldReasonCopy> = {
     note: 'one slide was repainted as an illustration, but its picture could not be checked for a real-photo look — have a look before it goes out',
     phrase: 'one repainted slide\'s picture could not be checked for a real-photo look',
   },
+  [HELD_REASONS.coverWordsHardToRead]: {
+    card: 'Made, but held for you: some words on the cover are hard to read against the picture behind them. Have a look before it goes out.',
+    note: 'some words on the cover are hard to read against the picture behind them — have a look before it goes out',
+    phrase: 'words on the cover were hard to read against the picture behind them',
+  },
   [HELD_REASONS.paintedPictureRepeated]: {
     card: 'Made, but held for you: two slides show the same picture. Have a look before it goes out.',
     note: 'two slides show the same picture — have a look before it goes out',
@@ -175,6 +180,12 @@ export const HELD_REASON_COPY: Record<HeldReason, HeldReasonCopy> = {
     card: 'Held: making this piece could not start, and our team has been alerted to look at it. It will not go out until then.',
     note: 'making it could not start, so it waits for our team',
     phrase: 'making them could not start, so they waited for our team',
+  },
+  // ENG-1862 — answered by "Looks right — post it" on the same card, or Approve in the Library.
+  [HELD_REASONS.approvalTakenBack]: {
+    card: 'Its approval was taken back, so it waits for you. Look at it, then post it or drop it.',
+    note: 'its approval was taken back, so it waits for a person to approve it again',
+    phrase: 'their approval was taken back and nobody had approved them again',
   },
 }
 

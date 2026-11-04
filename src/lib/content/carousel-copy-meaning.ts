@@ -1047,7 +1047,7 @@ export function endsOnBareFigure(
  * at the start of a word and closes only where no letter follows it, so the apostrophes in "don’t"
  * and "’90s" are never read as quotes.
  */
-function quotedSpans(text: string): string[] {
+export function quotedSpans(text: string): string[] {
   if (!text) return []
   const spans = (text.match(/[“"«][^“”"«»]{4,}?[”"»]/g) ?? []).map((span) => span.slice(1, -1))
   let open = text.indexOf('‘')

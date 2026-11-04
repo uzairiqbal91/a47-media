@@ -71,7 +71,7 @@ export const ITEM_COLUMNS = `
   decided_by, decided_at, auto_approved, execution_status, held_reason,
   content_output_id, agent_task_id, format_delivered, made_at, publish_scheduled_at,
   published_at, post_id, published_url, failure_reason, video_approved_at, video_approved_by,
-  created_at, updated_at
+  approval_taken_back_at, approval_taken_back_by, created_at, updated_at
 `
 
 /** A morning run may claim the same day at most three times before the day is given up on. */
@@ -1321,16 +1321,23 @@ export async function transitionItemExecution(
     from: ItemExecutionStatus[]
     to: ItemExecutionStatus
     patch?: Record<string, unknown>
+    /** ENG-1862 — also require these columns to be NULL (e.g. the publish claim: not taken back). */
+    whereNull?: string[]
+    /** ENG-1862 — also require these columns to be set (e.g. hold a story only while still taken back). */
+    whereNotNull?: string[]
   },
 ): Promise<DailyPlanItemRow | null> {
   const { itemId, from, to } = params
   if (from.length === 0) throw new Error('transitionItemExecution requires at least one `from` status')
 
-  const { data, error } = await client
+  let write = client
     .from('daily_plan_items')
     .update({ ...(params.patch ?? {}), execution_status: to })
     .eq('id', itemId)
     .in('execution_status', from)
+  for (const column of params.whereNull ?? []) write = write.is(column, null)
+  for (const column of params.whereNotNull ?? []) write = write.not(column, 'is', null)
+  const { data, error } = await write
     .select(ITEM_COLUMNS)
     .maybeSingle()
 

@@ -6,7 +6,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { KeepClearBand } from './brand-reel-layout'
 import type { KitVideoClip } from './kit-video-page'
 import { COUNTED_CLUTTER, type ClutterItem, type TimedRows } from './reel-watch'
-import type { EditorialReelRow } from './reel-store'
+import { reelEditParts, type EditorialReelRow } from './reel-store'
 import { MIN_CLEAN_SHARE } from './styled-clean-area'
 import { PIECE_CENTS, REEL_CENTS } from '@/lib/usage/prices'
 import { presetIdOf, videoPreset } from './video-kit-presets'
@@ -48,8 +48,10 @@ export async function morningKitFor(
   matchedSetId?: string | null,
 ): Promise<ResolvedVideoKit | null> {
   if (!morningVideoKitsEnabled()) return null
-  if (edit?.kind === 'style') {
-    return await isReelKitRef(service, reel.client_workspace_id, edit.ref) ? resolveVideoKit(service, reel.client_workspace_id, 'reel', edit.ref) : null
+  // ENG-1846 — a style switch may come with other changes in one edit.
+  const styleRef = reelEditParts(edit).style
+  if (styleRef !== undefined) {
+    return await isReelKitRef(service, reel.client_workspace_id, styleRef) ? resolveVideoKit(service, reel.client_workspace_id, 'reel', styleRef) : null
   }
   if (edit) return reel.kit_ref ? resolveVideoKit(service, reel.client_workspace_id, 'reel', reel.kit_ref) : null
   if (matchedSetId && await isReelKitRef(service, reel.client_workspace_id, matchedSetId)) {

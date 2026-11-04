@@ -119,6 +119,8 @@ export function item(patch: Partial<DailyPlanItemRow> & { id: string }): DailyPl
     failure_reason: null,
     video_approved_at: null,
     video_approved_by: null,
+    approval_taken_back_at: null,
+    approval_taken_back_by: null,
     created_at: '2026-09-05T04:35:00.000Z',
     updated_at: '2026-09-05T04:35:00.000Z',
     ...patch,

@@ -1166,6 +1166,26 @@ describe('prepareReel', () => {
     }
   })
 
+  it('ENG-1846 — a style switch asked with a new headline and trim: one render in the new style, with both', async () => {
+    const recipe = { layout: 'full', headline: { show: true, position: 'top', timing: 'whole', seconds: 3, box: { shape: 'rounded', fill: 'accent', opacity: 0.9, bar: 'none' }, text: { colour: 'auto', case: 'as_written' } }, logo: { show: true, corner: 'auto' }, endCard: { show: false, seconds: 2 }, pacing: { maxSeconds: 20 }, seenOnScreenSourceTag: false }
+    const resolve = vi.fn(async () => ({ ref: 'style-9', template: 'headline_top', recipe, styleId: 'style-9', name: 'Breaking' }))
+    styleMock.resolve = resolve
+    mocks.claim.mockResolvedValueOnce({
+      ...REEL, content_output_id: 'out-1', status: 'making', headline: 'Rain', caption: 'c', window_start: 2, window_end: 40, source_seconds: 60, source_width: 1080, source_height: 1920,
+      source_video_url: 'https://cdn/src.mp4', source_storage_path: 'o/src.mp4', source_storage_provider: 'supabase', template: 'headline_top', style_id: null,
+      edit: { kind: 'changes', headline: 'Heavy rain floods the souk', trim: { start: 4, end: 30 }, style: 'style-9', requested_by: 'u', requested_at: 'now' },
+    })
+    try {
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      expect(resolve).toHaveBeenCalledWith(expect.anything(), 'ws-1', null, 'style-9')
+      expect(mocks.render).toHaveBeenCalledTimes(1)
+      expect((mocks.render.mock.calls.at(-1) as unknown[])[0]).toMatchObject({ recipe, headline: 'Heavy rain floods the souk', startSeconds: 4, durationSeconds: 26 })
+      expect((mocks.update.mock.calls.at(-1) as unknown[])[2]).toMatchObject({ status: 'ready', style_id: 'style-9', headline: 'Heavy rain floods the souk', window_start: 4, window_end: 30, version: 2 })
+    } finally {
+      styleMock.resolve = null
+    }
+  })
+
   it('ENG-1202 — a style switch on a subtitled reel reuses its kept words: no second transcription', async () => {
     const base = (await import('../reel-style-recipe')).BUILT_IN_RECIPES.headline_top
     const recipe = { ...base, subtitles: { show: true, style: 'lines' as const, box: 'none' as const, highlight: 'accent' as const, case: 'as_written' as const } }
@@ -1718,6 +1738,28 @@ describe('prepareReel — a reviewer\'s change to a finished video', () => {
     mocks.claim.mockResolvedValue({ ...FINISHED, context_line: 'Kept line.', edit: { kind: 'trim', start: 5, end: 25, requested_by: 'u', requested_at: 't' } })
     await prepareReel(service().svc, 'reel-1')
     expect((mocks.render.mock.calls[0] as unknown[])[0]).toMatchObject({ contextLine: 'Kept line.' })
+  })
+
+  it('ENG-1846 — headline, line and trim asked for together are made in ONE render, version 2, one compose cost', async () => {
+    mocks.claim.mockResolvedValue({ ...FINISHED, context_line: 'Old line.', edit: { kind: 'changes', headline: 'Shoppers packed the souk.', context: 'Sellers charged a 3% markup.', trim: { start: 5, end: 25 }, requested_by: 'u', requested_at: 't' } })
+    mocks.render.mockResolvedValueOnce({ path: '/tmp/reel.mp4', durationSeconds: 20, fileSizeBytes: 1, hasAudio: true, layout: { mode: 'full', shape: 'portrait', headline: { position: 'upper' }, logo: null }, headlineFit: { fontSize: 56, lineHeight: 66, lines: ['Shoppers packed the souk.'], blockHeight: 120, context: { fontSize: 31, lineHeight: 37, lines: ['Sellers charged a 3% markup.'], gap: 17 } }, headlineLeftOut: null, overlayPng: Buffer.from('') })
+    const out = await prepareReel(service().svc, 'reel-1')
+    expect(out).toEqual({ status: 'ready', reelId: 'reel-1', contentOutputId: 'out-1' })
+    expect(mocks.render).toHaveBeenCalledTimes(1)
+    expect(mocks.copy).not.toHaveBeenCalled()
+    expect((mocks.render.mock.calls[0] as unknown[])[0]).toMatchObject({ headline: 'Shoppers packed the souk.', contextLine: 'Sellers charged a 3% markup.', startSeconds: 5, durationSeconds: 20 })
+    const ready = (mocks.update.mock.calls.at(-1) as unknown[])[2] as Record<string, unknown>
+    expect(ready).toMatchObject({ status: 'ready', edit: null, version: 2, headline: 'Shoppers packed the souk.', context_line: 'Sellers charged a 3% markup.', window_start: 5, window_end: 25, trim_adjustments: ['set by the reviewer'] })
+    expect((ready.cost_refs as Array<{ provider: string }>).map((r) => r.provider)).toEqual(['apify', 'ffmpeg'])
+  })
+
+  it('ENG-1846 — a batch whose line does not fit is refused whole; the previous video is kept', async () => {
+    mocks.claim.mockResolvedValue({ ...FINISHED, edit: { kind: 'changes', headline: 'New headline.', context: 'A line too big for the box.', requested_by: 'u', requested_at: 't' } })
+    const refused = await prepareReel(service().svc, 'reel-1')
+    expect(refused).toMatchObject({ status: 'failed', reason: expect.stringMatching(/does not fit under the headline/) })
+    const kept = (mocks.update.mock.calls.at(-1) as unknown[])[2] as Record<string, unknown>
+    expect(kept).toMatchObject({ status: 'ready', edit: null })
+    expect(kept.headline).toBeUndefined()
   })
 
   it('reads the kept clip through the storage API, never its public link (a private bucket must not break edits)', async () => {

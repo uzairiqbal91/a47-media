@@ -96,12 +96,12 @@ describe('the finished video on the card (ENG-1039)', () => {
   it('the trim nudges move one second a tap and send the new window', async () => {
     const writes = serveWith(READY_REEL)
     render(<TodayCard workspaceId={WORKSPACE_ID} date={null} />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Change trim' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit video' }))
     fireEvent.click(screen.getByRole('button', { name: 'Start one second earlier' }))
     fireEvent.click(screen.getByRole('button', { name: 'End one second later' }))
     fireEvent.click(screen.getByRole('button', { name: 'Make the video again' }))
-    await waitFor(() => expect(writes).toHaveLength(1))
-    expect(writes[0].body).toEqual({ action: 'trim', start: 9, end: 35 })
+    await waitFor(() => expect(writes.some((w) => /\/video$/.test(w.url))).toBe(true))
+    expect(writes.find((w) => /\/video$/.test(w.url))!.body).toEqual({ action: 'changes', trim: { start: 9, end: 35 } })
   })
 
   it('an approved video says so and offers to take it back', async () => {

@@ -43,6 +43,11 @@ export interface KitPageText {
    * anywhere the style did not put words): only when that space has room left for it.
    */
   context?: string
+  /** ENG-1852 — a reel template's spots: the brand's @handle, the footage credit, the speaker. */
+  handle?: string
+  sourceCredit?: string
+  speakerName?: string
+  speakerRole?: string
 }
 
 export interface RenderKitPageParams {
@@ -209,6 +214,10 @@ export function slotWords(slot: KitTextSlot, text: KitPageText): string {
     cta_title: text.cta_title,
     cta_body: text.cta_body,
     static: slot.text,
+    handle: text.handle,
+    source_credit: text.sourceCredit,
+    speaker_name: text.speakerName,
+    speaker_role: text.speakerRole,
   }
   let words = (from[slot.content] ?? '').replace(/\s+/g, ' ').trim()
   if (!words) return ''

@@ -386,6 +386,8 @@ const ROUTINE_SLIDE_REVIEW_HOLDS: ReadonlyArray<{
   // ENG-1501 — a repeated picture still standing after the deck's one repeat repaint.
   { qaCode: 'artwork_repeats_cover_subject', hold: HELD_REASONS.paintedPictureRepeated, carouselOnly: true, message: 'Two slides show the same picture — have a look before it publishes.' },
   { qaCode: 'artwork_repeats_other_slide', hold: HELD_REASONS.paintedPictureRepeated, carouselOnly: true, message: 'Two slides show the same picture — have a look before it publishes.' },
+  // ENG-1804 — words on the painted cover too close in colour to the picture behind them, measured.
+  { qaCode: 'cover_words_hard_to_read', hold: HELD_REASONS.coverWordsHardToRead, carouselOnly: true, message: 'Some words on the cover are hard to read against the picture behind them — have a look before it publishes.' },
   { qaCode: 'painted_text_mismatch', hold: HELD_REASONS.paintedWordsMismatch, carouselOnly: true, message: 'The words painted on one slide do not match its copy — have a look before it publishes.' },
   { qaCode: 'style_text_only_slide', hold: HELD_REASONS.textOnlySlideNeedsReview, carouselOnly: true, message: 'One slide came out as text only where the style shows a picture — have a look before it publishes.' },
   { qaCode: 'word_check_unavailable', hold: HELD_REASONS.wordCheckUnavailable, carouselOnly: true, message: 'The words painted on one slide could not be checked against its copy — have a look before it publishes.' },
@@ -936,6 +938,30 @@ export async function preparePublish(
       'A post is already in progress for this platform',
       { status: 409, body: { error: 'A post is already in progress for this platform' } },
     )
+  }
+
+  // ENG-1862 — the approval read above was taken before the claim judge (a model call, seconds long).
+  // A person may have taken the approval back meanwhile ("Take back approval", or a reject): read it
+  // again now that this call holds the slot, and give the slot up — nothing has been sent, so `failed`
+  // is the true state — rather than post a piece nobody now approves. A regulated piece is decided by
+  // the compliance chokepoint above, not this column.
+  // Only where the gate above asked for an approval (a workspace piece), and only a status the gate
+  // would now refuse: a piece already `published` on one channel still posts to another.
+  if (gatedWorkspaceId && !clearance.regulated) {
+    const { data: fresh } = await service.from('content_outputs').select('review_status').eq('id', contentOutputId).maybeSingle()
+    const nowStatus = (fresh as { review_status?: string | null } | null)?.review_status ?? null
+    if (nowStatus !== 'approved' && nowStatus !== 'published') {
+      await service
+        .from('content_output_posts')
+        .update({ status: 'failed', error_message: 'Its approval was taken back before it was sent, so nothing was posted.' })
+        .eq('content_output_id', contentOutputId)
+        .eq('platform', platform)
+        .eq('status', 'uploading')
+      return refuse('approval_gate', 'approval', APPROVAL_REQUIRED_MESSAGE, {
+        status: 400,
+        body: { error: APPROVAL_REQUIRED_MESSAGE },
+      })
+    }
   }
 
   // Invalidate the PREVIOUS attempt's identifiers. `try_claim_post_upload` re-claims the existing

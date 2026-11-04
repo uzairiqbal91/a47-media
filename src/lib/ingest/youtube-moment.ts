@@ -54,6 +54,48 @@ export const SECTION_MARGIN_SECONDS = 8
 const TRANSCRIPT_MAX_CHARS = 60_000
 const APIFY_FILE_HOSTS = ['api.apify.com'] as const
 
+/**
+ * ENG-1836 — the most one section run may be charged. A CEILING, not the price: the actor bills per
+ * started minute of the section (4K 6.5¢/min), so a 1–2 minute part still costs 6.5–13¢. It must stay
+ * above the actor's own `minimalMaxTotalChargeUsd`, which it raised from under 0.25 to 0.33–0.34 on
+ * 2 Nov 2026 16:15 UTC — and every long-YouTube reel then failed with "Maximum cost per run is less
+ * than the allowed minimum of $0.34" (Aurum, 3 Nov 00:04 MYT).
+ */
+export const YOUTUBE_SECTION_MAX_CHARGE_USD = 0.5
+/**
+ * ENG-1836 — the most one section run is waited for. Staging, 2 Nov: two runs of a 4K podcast section
+ * were aborted at the old 90 s while still downloading (YouTube took 13–59 s just to hand over the
+ * stream), and 2 Nov's successful runs took 16–169 s. Still bounded by the caller's deadline, less the
+ * download and shrink it reserves after the run, so a slot never runs longer than before.
+ */
+export const SECTION_RUN_MAX_WAIT_MS = 150_000
+/** The highest floor a refused run is retried at without anyone deciding to (the next price change). */
+export const CHARGE_FLOOR_RETRY_MAX_USD = 1
+
+/** "…less than the allowed minimum of $0.34" → 0.34; anything else → null. PURE. */
+export function chargeMinimumFrom(error: unknown): number | null {
+  const message = error instanceof Error ? error.message : String(error ?? '')
+  const m = /allowed minimum of \$\s*(\d+(?:\.\d+)?)/i.exec(message)
+  const floor = m ? Number(m[1]) : NaN
+  return Number.isFinite(floor) && floor > 0 ? floor : null
+}
+
+/**
+ * ENG-1836 — start a run at `cap`; if Apify refuses it because the actor's minimum is above `cap`, start
+ * it ONCE more at that minimum, when it is at most {@link CHARGE_FLOOR_RETRY_MAX_USD}. A refused start
+ * is never charged, so the retry cannot pay twice. Anything else throws as before.
+ */
+export async function startWithChargeFloor<T>(start: (cap: number) => Promise<T>, cap: number): Promise<T> {
+  try {
+    return await start(cap)
+  } catch (error) {
+    const floor = chargeMinimumFrom(error)
+    if (floor === null || floor <= cap || floor > CHARGE_FLOOR_RETRY_MAX_USD) throw error
+    console.warn(`[youtube-moment] the section actor's minimum charge is now $${floor} (cap $${cap}); retrying at it`)
+    return start(Math.ceil(floor * 100) / 100)
+  }
+}
+
 export interface TranscriptLine { start: number; end: number; text: string }
 export interface YouTubeMoment { startSeconds: number; endSeconds: number; quote: string }
 
@@ -176,9 +218,9 @@ export function sectionStartSeconds(window: Pick<YouTubeMoment, 'startSeconds'>)
 }
 
 /** "HH:MM:SS-HH:MM:SS" for the downloader, with the margin either side. PURE. */
-export function sectionTimeframe(moment: Pick<YouTubeMoment, 'startSeconds' | 'endSeconds'>): string {
+export function sectionTimeframe(moment: Pick<YouTubeMoment, 'startSeconds' | 'endSeconds'>, marginSeconds = SECTION_MARGIN_SECONDS): string {
   const hms = (s: number) => [Math.floor(s / 3600), Math.floor((s % 3600) / 60), Math.floor(s % 60)].map((n) => String(n).padStart(2, '0')).join(':')
-  return `${hms(sectionStartSeconds(moment))}-${hms(moment.endSeconds + SECTION_MARGIN_SECONDS)}`
+  return `${hms(Math.max(0, moment.startSeconds - marginSeconds))}-${hms(moment.endSeconds + marginSeconds)}`
 }
 
 /** Time each step needs before it starts (measured: a 36 s section ran 42 s; its file lands in ~5 s). */
@@ -322,7 +364,8 @@ type TranscriptRead = { ok: true; lines: TranscriptLine[] } | { ok: false; faile
  * ENG-1326 — a YouTube video's timed transcript, in its own language (staging, 15 Oct: a KiniTV talk
  * has only Malay auto-captions; asking for English got "language_not_available"). Never throws.
  */
-export async function readYouTubeTranscript(url: string, options: { waitMs: number; sink?: CostSink; deps?: Pick<Deps, 'runActor' | 'readDataset'> }): Promise<TranscriptRead> {
+export async function readYouTubeTranscript(url: string, options: { waitMs: number; sink?: CostSink; deps?: Pick<Deps, 'runActor' | 'readDataset'>; operation?: string }): Promise<TranscriptRead> {
+  const operation = options.operation ?? YOUTUBE_TRANSCRIPT_OPERATION
   const id = youtubeVideoId(url)
   if (!id) return { ok: false, failed: { ok: false, code: 'unavailable', reason: 'That is not a link to one YouTube video.' } }
   const runActor = options.deps?.runActor ?? runActorBounded
@@ -336,7 +379,7 @@ export async function readYouTubeTranscript(url: string, options: { waitMs: numb
       console.error('[youtube-moment] transcript run did not start', { url: watchUrl, error: error instanceof Error ? error.message : String(error) })
       return null
     })
-  if (run) await recordApifyCost(options.sink, run, YOUTUBE_TRANSCRIPT_OPERATION)
+  if (run) await recordApifyCost(options.sink, run, operation)
   if (run?.indeterminate) return { ok: false, failed: await escalate(options.sink, run, 'transcript') as YouTubeDownload & { ok: false } }
   if (!run?.datasetId || run.status !== 'SUCCEEDED') return { ok: false, failed: { ok: false, code: 'vendor_error', reason: 'Its transcript could not be read.' } }
   let items = await readDataset(run.datasetId).catch(() => [] as unknown[])
@@ -347,7 +390,7 @@ export async function readYouTubeTranscript(url: string, options: { waitMs: numb
   if (wanted && left() > 25_000) {
     const again = await runActor(YOUTUBE_TRANSCRIPT_ACTOR, { youtube_url: watchUrl, language: wanted }, { timeoutSecs: 70, waitMs: Math.min(YOUTUBE_TRANSCRIPT_WAIT_MS.max, left() - 5_000), maxChargeUsd: 0.02, memoryMbytes: 512 })
       .catch(() => null)
-    if (again) await recordApifyCost(options.sink, again, YOUTUBE_TRANSCRIPT_OPERATION)
+    if (again) await recordApifyCost(options.sink, again, operation)
     if (again?.datasetId && again.status === 'SUCCEEDED' && !again.indeterminate) {
       const read = await readDataset(again.datasetId).catch(() => [] as unknown[])
       if (transcriptLines(read).length >= 3) items = read
@@ -433,10 +476,10 @@ export async function downloadYouTubeSection(url: string, window: Pick<YouTubeMo
     const asked = sectionRequests(soundOnlyAt === null ? null : attempt - soundOnlyAt)
     const quality = asked.videoQuality
     if (asked.outputFormat !== 'mp4') triedAnotherWay = true
-    const run = await runActor(YOUTUBE_SECTION_ACTOR, {
+    const run = await startWithChargeFloor((cap) => runActor(YOUTUBE_SECTION_ACTOR, {
       url: watchUrl, videoQuality: quality, outputFormat: asked.outputFormat, timeframe: sectionTimeframe(window),
       proxyConfiguration: { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'US' },
-    }, { timeoutSecs: 100, waitMs: Math.min(90_000, left() - DOWNLOAD_NEEDS_MS - SHRINK_NEEDS_MS), maxChargeUsd: 0.25, memoryMbytes: 1024, build: YOUTUBE_SECTION_BUILD }).catch((error: unknown) => {
+    }, { timeoutSecs: Math.ceil(SECTION_RUN_MAX_WAIT_MS / 1000) + 10, waitMs: Math.min(SECTION_RUN_MAX_WAIT_MS, left() - DOWNLOAD_NEEDS_MS - SHRINK_NEEDS_MS), maxChargeUsd: cap, memoryMbytes: 1024, build: YOUTUBE_SECTION_BUILD }), YOUTUBE_SECTION_MAX_CHARGE_USD).catch((error: unknown) => {
       why = `the download could not start (${error instanceof Error ? error.message.slice(0, 160) : 'unknown error'})`
       console.error('[youtube-moment] section run did not start', { url: watchUrl, quality, error: error instanceof Error ? error.message : String(error) })
       return null
@@ -520,6 +563,43 @@ export async function downloadYouTubeSection(url: string, window: Pick<YouTubeMo
  * (`readMoment`); null when none holds. Recorded in the ledger. Never throws. Shared by long YouTube
  * and (ENG-1382, `highlight`) long X videos.
  */
+/**
+ * ENG-1834 — the window the operator named outright ("the part from 45:21 to 45:41", "1:02:03–1:02:30"),
+ * read from THEIR words: 3–60 s, else null. PURE. Never read from a story: "trading halted from 9:30 to
+ * 10:15" is a clock range (review of #2230). The chat tool carries an operator's window to the
+ * downloader as a {@link cutMarker}, which no news story contains.
+ */
+export function explicitWindow(text: string): Pick<YouTubeMoment, 'startSeconds' | 'endSeconds'> | null {
+  const t = String.raw`(\d{1,2}(?::\d{2}){1,2})`
+  const m = new RegExp(String.raw`${t}\s*(?:–|—|-|to|until|till)\s*${t}`, 'i').exec(text)
+  if (!m) return null
+  const secs = (s: string) => s.split(':').map(Number).reduce((acc, n) => acc * 60 + n, 0)
+  const startSeconds = secs(m[1])
+  const endSeconds = secs(m[2])
+  const length = endSeconds - startSeconds
+  return length >= 3 && length <= 60 ? { startSeconds, endSeconds } : null
+}
+
+const hms = (n: number) => (n >= 3600 ? `${Math.floor(n / 3600)}:${String(Math.floor((n % 3600) / 60)).padStart(2, '0')}` : `${Math.floor(n / 60)}`) + `:${String(n % 60).padStart(2, '0')}`
+/** ENG-1834 — an operator's window, as the chat tool writes it onto the moment's words. PURE. */
+export function cutMarker(window: Pick<YouTubeMoment, 'startSeconds' | 'endSeconds'>): string {
+  return `[cut ${hms(window.startSeconds)}–${hms(window.endSeconds)}]`
+}
+/** ENG-1834 — the operator's window the chat tool put on these words, or null. PURE. */
+export function cutWindowIn(story: string): Pick<YouTubeMoment, 'startSeconds' | 'endSeconds'> | null {
+  const m = /\[cut ([^\]]+)\]/.exec(story)
+  return m ? explicitWindow(m[1]) : null
+}
+
+/** ENG-1834 — a named window as a moment, when it is inside the video: its words are the captions in it. PURE. */
+export function momentInWindow(lines: readonly TranscriptLine[], window: Pick<YouTubeMoment, 'startSeconds' | 'endSeconds'>): YouTubeMoment | null {
+  const last = lines.at(-1)
+  if (!last || window.endSeconds > last.end + 5) return null
+  const said = lines.filter((l) => l.end > window.startSeconds && l.start < window.endSeconds).map((l) => l.text).join(' ').replace(/\s+/g, ' ').trim()
+  if (!said) return null
+  return { startSeconds: window.startSeconds, endSeconds: window.endSeconds, quote: said.split(' ').slice(0, 40).join(' ') }
+}
+
 export async function pickMoment(lines: readonly TranscriptLine[], story: string, options: {
   timeoutMs: number
   sink?: CostSink
@@ -569,7 +649,10 @@ export async function downloadYouTubeMoment(url: string, story: string, options:
   const { lines } = transcript
 
   // 2. The moment, from a small model; checked against the transcript.
-  const moment = await pickMoment(lines, story, { timeoutMs: left() - SECTION_NEEDS_MS, sink: options.sink, call: options.deps?.call })
+  // ENG-1834 — a window the operator named is the cut; only an unnamed one is picked by the model.
+  const named = cutWindowIn(story)
+  const moment = (named ? momentInWindow(lines, named) : null)
+    ?? await pickMoment(lines, story, { timeoutMs: left() - SECTION_NEEDS_MS, sink: options.sink, call: options.deps?.call })
   if (!moment) return { ok: false, code: 'unavailable', reason: 'Its transcript never tells this story.' }
 
   // 3. Only that part.
@@ -612,10 +695,10 @@ export async function checkYouTubeCuttable(url: string, options: { waitMs: numbe
   const runActor = options.deps?.runActor ?? runActorBounded
   if (!isApifyConfigured() && !options.deps?.runActor) return { cuttable: null }
   // Three seconds a minute in: a part this small is ready within seconds of the video being found.
-  const run = await runActor(YOUTUBE_SECTION_ACTOR, {
+  const run = await startWithChargeFloor((cap) => runActor(YOUTUBE_SECTION_ACTOR, {
     url: `https://www.youtube.com/watch?v=${id}`, videoQuality: 'best', outputFormat: 'mp4', timeframe: '00:01:00-00:01:03',
     proxyConfiguration: { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'US' },
-  }, { timeoutSecs: Math.ceil(options.waitMs / 1000) + 10, waitMs: options.waitMs, maxChargeUsd: 0.25, memoryMbytes: 1024, build: YOUTUBE_SECTION_BUILD }).catch(() => null)
+  }, { timeoutSecs: Math.ceil(options.waitMs / 1000) + 10, waitMs: options.waitMs, maxChargeUsd: cap, memoryMbytes: 1024, build: YOUTUBE_SECTION_BUILD }), YOUTUBE_SECTION_MAX_CHARGE_USD).catch(() => null)
   if (!run) return { cuttable: null }
   await recordApifyCost(options.sink, run, YOUTUBE_PROBE_OPERATION)
   const paid = { runId: run.runId, costUsd: run.costUsd }
@@ -638,6 +721,12 @@ export async function runYouTubeSection(url: string, window: Pick<YouTubeMoment,
   deadline: number
   /** How long one run is waited for (90 s; parts made side by side each download slower). */
   waitMs?: number
+  /**
+   * ENG-1820 — the margin either side of the window (8 s for a clip, whose edges are moved later). A
+   * still needs none: four 20 s 4K sections side by side were still downloading at 110 s (staging, 3
+   * Nov), so a still's section is cut with 1 s.
+   */
+  marginSeconds?: number
   sink?: CostSink
   deps?: Pick<Deps, 'runActor' | 'readDataset'>
 }): Promise<{ ok: true; fileUrl: string; runId: string; costUsd: number | null } | (YouTubeDownload & { ok: false })> {
@@ -650,10 +739,10 @@ export async function runYouTubeSection(url: string, window: Pick<YouTubeMoment,
   let why = 'no copy came back'
   for (let attempt = 0; attempt < 2; attempt++) {
     if (left() < 40_000) { why = 'there was no time left to download it'; break }
-    const run = await runActor(YOUTUBE_SECTION_ACTOR, {
-      url: `https://www.youtube.com/watch?v=${id}`, videoQuality: 'best', outputFormat: 'mp4', timeframe: sectionTimeframe(window),
+    const run = await startWithChargeFloor((cap) => runActor(YOUTUBE_SECTION_ACTOR, {
+      url: `https://www.youtube.com/watch?v=${id}`, videoQuality: 'best', outputFormat: 'mp4', timeframe: sectionTimeframe(window, options.marginSeconds),
       proxyConfiguration: { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'US' },
-    }, { timeoutSecs: Math.ceil((options.waitMs ?? 90_000) / 1000) + 10, waitMs: Math.min(options.waitMs ?? 90_000, left()), maxChargeUsd: 0.25, memoryMbytes: 1024, build: YOUTUBE_SECTION_BUILD }).catch(() => null)
+    }, { timeoutSecs: Math.ceil((options.waitMs ?? 90_000) / 1000) + 10, waitMs: Math.min(options.waitMs ?? 90_000, left()), maxChargeUsd: cap, memoryMbytes: 1024, build: YOUTUBE_SECTION_BUILD }), YOUTUBE_SECTION_MAX_CHARGE_USD).catch(() => null)
     if (!run) { why = 'the download could not start'; continue }
     await recordApifyCost(options.sink, run, YOUTUBE_SECTION_OPERATION)
     // An unknown end is escalated, never retried blindly (critical invariants).

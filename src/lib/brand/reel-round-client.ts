@@ -18,7 +18,9 @@ export interface ReelRoundProvider {
   startInfo(): Promise<ReelRoundStartInfo>
   start(links: string[]): Promise<ReelRoundView>
   read(roundId: string): Promise<ReelRoundView>
-  adopt(roundId: string, letter: StyleVariationLetter, input: { name: string; useNow: boolean }): Promise<{ styleId: string }>
+  adopt(roundId: string, letter: StyleVariationLetter, input: { name: string; useNow: boolean; tags?: string[] }): Promise<{ styleId: string }>
+  /** ENG-1855 — fix a finished look with a typed note: a new version renders, then the round reads ready again. */
+  revise(roundId: string, letter: StyleVariationLetter, note: string): Promise<ReelRoundView>
 }
 
 /** The URL query that holds a reel round's id, beside `?round=` for picture rounds. */
@@ -122,13 +124,18 @@ export function createApiReelProvider(workspaceId: string): ReelRoundProvider {
       const res = await fetch(`${base}/${roundId}/variations/${letter}/adopt`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) })
       return readJson<{ styleId: string }>(res, 'The reel style could not be saved.')
     },
+    async revise(roundId, letter, note) {
+      const res = await fetch(`${base}/${roundId}/variations/${letter}/note`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ note }) })
+      await readJson<{ version: number }>(res, 'That change could not be made.')
+      return read(roundId)
+    },
   }
 }
 
 // ─── Sample ───
 
 const SAMPLE_DIR = '/style-sets/sample/reels'
-const LETTERS: readonly StyleVariationLetter[] = ['A', 'B', 'C', 'D', 'E']
+const LETTERS: readonly StyleVariationLetter[] = ['A', 'B', 'C']
 const SAMPLE_LOOKS: Record<StyleVariationLetter, { name: string; description: string; tall: string; wide: string; notes: string[] }> = {
   A: { name: 'Headline Card', description: 'Full-screen clip, the headline on a white card top left, the brand red on the key figure.', tall: 'Clip full screen; headline card top left.', wide: 'Wide clips fill the height, cropped to the middle.', notes: [] },
   B: { name: 'Dark Caption', description: 'The examples’ dark caption box, set in A47 News type, with a sports label.', tall: 'Clip full screen; dark headline box under the label.', wide: 'Wide clips fill the height, cropped to the middle.', notes: [] },
@@ -141,7 +148,7 @@ const READ_S = 3
 const PLAN_S = 6
 const LOOK_EVERY_S = 3
 
-export interface StoredSampleReelRound { id: string; links: string[]; startedAt: number; adopted: StyleVariationLetter | null }
+export interface StoredSampleReelRound { id: string; links: string[]; startedAt: number; adopted: StyleVariationLetter | null; notes?: Partial<Record<StyleVariationLetter, string>> }
 export interface SampleReelStore { read(): StoredSampleReelRound | null; write(round: StoredSampleReelRound | null): void }
 const memory: { round: StoredSampleReelRound | null } = { round: null }
 const STORAGE_KEY = 'a47.style-set-generator.sample-reel-round'
@@ -196,6 +203,9 @@ export function sampleReelRoundView(stored: StoredSampleReelRound, now: number):
       chargeStatus: ready ? 'settled' : 'held',
       adoptedStyleId: stored.adopted === letter ? `sample-reel-style-${letter.toLowerCase()}` : null,
       error: null,
+      version: stored.notes?.[letter] ? 2 : 1,
+      note: stored.notes?.[letter] ?? null,
+      notice: null,
     }
   })
   return {
@@ -209,6 +219,10 @@ export function sampleReelRoundView(stored: StoredSampleReelRound, now: number):
     quote: { usageCents: styleRoundHoldCents(), minutes: 4, roundsLeftThisWeek: REEL_ROUNDS_PER_BRAND_PER_WEEK - 1 },
     eta: stage === 'done' ? null : { secondsLeft: Math.max(5, Math.round(PLAN_S + LETTERS.length * LOOK_EVERY_S - since)) },
     looks,
+    learned: since < READ_S ? [] : ['Opens with: Title over the footage (4.0 s)', 'Main video screen: the speaker full screen, a small subtitle in the middle', 'End card: the show\'s name on white'],
+    leftOut: since < READ_S ? [] : ['Another outlet\'s sponsor logos'],
+    madeByUs: since < READ_S ? [] : ['reel_photo'],
+    onStock: false,
   }
 }
 
@@ -237,6 +251,12 @@ export function createSampleReelProvider(
       const stored = current(roundId)
       store.write({ ...stored, adopted: letter })
       return { styleId: `sample-reel-style-${letter.toLowerCase()}` }
+    },
+    async revise(roundId, letter, note) {
+      const stored = current(roundId)
+      const next = { ...stored, notes: { ...stored.notes, [letter]: note } }
+      store.write(next)
+      return sampleReelRoundView(next, clock.now())
     },
   }
 }

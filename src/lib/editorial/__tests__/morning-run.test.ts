@@ -719,6 +719,30 @@ describe('runMorningPlan — the model misbehaves', () => {
     expect(context).not.toHaveProperty('model_refusals')
   })
 
+  it('ENG-1827: an off-list gate on a REJECTED story is repaired on attempt 1 — no second paid call', async () => {
+    const answer = { ...JSON.parse(GOOD_RESPONSE), rejected: [{ candidate_id: 'c9', gate: 'G4/G5', reason: 'Names a private person.' }] }
+    const model = vi.fn(async () => JSON.stringify(answer))
+    const result = await runMorningPlan(fakeClient(db), { routine: routine(), now: NOW, deps: deps({ model }) })
+
+    expect(result.outcome).toBe('proposed')
+    expect(model).toHaveBeenCalledTimes(1)
+    const context = db.rows('daily_plans')[0].context as Record<string, unknown>
+    expect(context.model_attempts).toBe(1)
+    // What the model actually wrote is now on the row; before, only "Invalid option" was.
+    expect(context.model_refusals).toEqual(['attempt 1: repaired 1 rejected gate(s) — rejected.0.gate "G4/G5" → G4'])
+    // Picks are unchanged by the repair.
+    expect(db.rows('daily_plan_items').filter((i) => i.kind === 'pick').map((i) => i.headline)).toEqual(['Fuel prices change on Monday'])
+  })
+
+  it('ENG-1827: a broken PICK still fails the shape check and is retried, as before', async () => {
+    const bad = { ...JSON.parse(GOOD_RESPONSE) }
+    bad.picks = [{ ...bad.picks[0], bucket: 'not-a-bucket' }]
+    const model = vi.fn().mockResolvedValueOnce(JSON.stringify(bad)).mockResolvedValueOnce(GOOD_RESPONSE)
+    const result = await runMorningPlan(fakeClient(db), { routine: routine(), now: NOW, deps: deps({ model }) })
+    expect(result.outcome).toBe('proposed')
+    expect(model).toHaveBeenCalledTimes(2)
+  })
+
   it('fails the plan after a SECOND malformed answer — never a third call', async () => {
     const model = vi.fn(async () => '{"nonsense": true}')
 

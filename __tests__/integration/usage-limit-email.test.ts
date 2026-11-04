@@ -44,7 +44,13 @@ async function reachedAt(id: string): Promise<string | null> {
 }
 
 async function claim(id: string | null): Promise<Array<{ publisher_id: string; extra_cents: number; period_start: string }>> {
-  return asAdmin(async (db) => (await db.query('SELECT * FROM claim_usage_limit_emails($1, 500)', [id])).rows)
+  // `period_start::text`, as the app receives it (PostgREST's full-precision string): node-pg would
+  // parse it into a JS Date, which drops the microseconds `now()` stored, and handing that back to
+  // release_usage_limit_email then matches nothing (ENG-1864, found when this suite ran again).
+  return asAdmin(async (db) => (await db.query(
+    'SELECT publisher_id, period_start::text AS period_start, resets_at, extra_cents FROM claim_usage_limit_emails($1, 500)',
+    [id],
+  )).rows)
 }
 
 describe('limit_reached_at', () => {

@@ -36,6 +36,8 @@ export const PAINTED_TEXT_MISMATCH_CODE = 'painted_text_mismatch'
 export const WORD_CHECK_UNAVAILABLE_CODE = 'word_check_unavailable'
 /** ENG-733 — a line the judge saw touching or cut by the picture's edge; a review note, never a block. */
 export const PAINTED_TEXT_CUT_AT_EDGE_CODE = 'painted_text_cut_at_edge'
+/** ENG-1822 — a line the judge saw spilling out of the panel or shape it is set in; a review note, never a block. */
+export const PAINTED_TEXT_OUTSIDE_SHAPE_CODE = 'painted_text_outside_shape'
 
 const stringList = z.preprocess(
   (value) => (Array.isArray(value) ? value.filter((item) => typeof item === 'string') : []),
@@ -48,6 +50,7 @@ const replySchema = z.object({
   missing: stringList.optional(),
   unexpected_text: stringList.optional(),
   cut_at_edge: stringList.optional(),
+  outside_shape: stringList.optional(),
   repeated: stringList.optional(),
 })
 
@@ -58,15 +61,21 @@ const replySchema = z.object({
  * The judge already reads that lettering for the spelling check, so it answers the edge question in
  * the same call. It rides beside the verdict: a clipped line is still the right words, so it never
  * turns a match into a mismatch — the renderer records it as its own review note.
+ *
+ * `outsideShape` — ENG-1822 (Metrocon, 2 Nov: a slide's body ran out of its panel onto the photo).
+ * Lines set in a panel, box, pill or shape whose letters cross that shape's border. It rides beside
+ * the verdict like `cutAtEdge`: the words are right, so the renderer buys a repaint for it and, still
+ * spilling, ships it with a review note.
  */
 export type GraphicWordCheck =
-  | { status: 'match'; cutAtEdge: string[] }
+  | { status: 'match'; cutAtEdge: string[]; outsideShape?: string[] }
   | {
     status: 'mismatch'
     misspelled: string[]
     missing: string[]
     unexpectedText: string[]
     cutAtEdge: string[]
+    outsideShape?: string[]
     /** ENG-1366 — expected lines painted more than once, whole (a headline set twice). */
     repeated?: string[]
   }
@@ -79,8 +88,9 @@ Read every piece of text visible in the picture. Then answer:
 - "unexpected_text": readable text in the picture that is not on the expected list and is not the allowed brand mark — invented labels, stray letters, gibberish, watermarks, or a copied fragment of two or more words (a leftover caption), even if it is not a full sentence.
 - "repeated": expected lines that appear MORE THAN ONCE in the picture as a whole line — the same headline or sentence set twice, in two places or two styles. A single word reused inside other text is not repeated.
 - "cut_at_edge": any line of text (expected or not) that touches an edge of the picture or is partly cut off by it — the top of the letters missing, a word running off the right edge, a line clipped at the bottom. Text that sits well inside the picture is not listed.
-The verdict is "match" only when every expected line appears exactly once, spelled exactly, and there is no unexpected text; a cut-off line does not change the verdict, it is reported in "cut_at_edge".
-Answer ONLY valid JSON: {"verdict": "match"|"mismatch", "misspelled": [...], "missing": [...], "unexpected_text": [...], "repeated": [...], "cut_at_edge": [...]}`
+- "outside_shape": any line of text set inside a panel, box, card, pill, banner or other shape that is not contained by it — letters crossing the shape's border or spilling onto the background or photo behind it. Text set straight on the background, with no shape behind it, is never listed.
+The verdict is "match" only when every expected line appears exactly once, spelled exactly, and there is no unexpected text; a cut-off or spilling line does not change the verdict, it is reported in "cut_at_edge" or "outside_shape".
+Answer ONLY valid JSON: {"verdict": "match"|"mismatch", "misspelled": [...], "missing": [...], "unexpected_text": [...], "repeated": [...], "cut_at_edge": [...], "outside_shape": [...]}`
 
 /** A line compared as words: case, punctuation and spacing aside. PURE. */
 function normaliseLine(text: string): string {
@@ -150,6 +160,8 @@ export async function checkGraphicWords(
       return !expectedLower.some((line) => line.includes(lower))
     })
     const cutAtEdge = parsed.data.cut_at_edge ?? []
+    const outsideShape = (parsed.data.outside_shape ?? []).filter((line) => line.trim().length > 0)
+    const spill = outsideShape.length ? { outsideShape } : {}
     // ENG-1366 (staging, 16 Oct: Torchlight 10 slide 6 set "Public lot permits" twice, and the check
     // said match) — a WHOLE expected line painted twice is a defect. Only whole lines of two or more
     // words count, so a single word reused as a label (the 04a26a38 map) never does.
@@ -159,9 +171,9 @@ export async function checkGraphicWords(
     })
     // A "match" that still names a defect contradicts itself; the safe reading is mismatch.
     if (parsed.data.verdict === 'match' && misspelled.length === 0 && missing.length === 0 && unexpectedText.length === 0 && repeated.length === 0) {
-      return { status: 'match', cutAtEdge }
+      return { status: 'match', cutAtEdge, ...spill }
     }
-    return { status: 'mismatch', misspelled, missing, unexpectedText, cutAtEdge, ...(repeated.length ? { repeated } : {}) }
+    return { status: 'mismatch', misspelled, missing, unexpectedText, cutAtEdge, ...spill, ...(repeated.length ? { repeated } : {}) }
   } catch (error) {
     return { status: 'unavailable', reason: error instanceof Error ? error.message : String(error) }
   }

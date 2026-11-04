@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { initials } from '@/lib/format/initials'
 import type { FeedRenderStatus } from '@/lib/content/feed-image-status'
 import { canShowRetract } from '@/lib/compliance/retract-eligibility'
+import { TakeBackApprovalButton } from './TakeBackApprovalButton'
 
 /**
  * What the empty picture slot SAYS — ENG-475.
@@ -207,6 +208,8 @@ interface ContentFeedItemProps {
   onApprove?: (id: string) => void
   onReject?: (id: string) => void
   onRetract?: (id: string) => void
+  /** ENG-1862 — "Take back approval" on an approved piece that has not gone out; refreshes the card. */
+  onTakenBack?: (id: string) => void
   /**
    * ENG-147 — viewer is staff or a workspace approver. `false` hides Retract (the route 403s).
    * `true` / omitted keep the button when the piece itself is retractable.
@@ -477,7 +480,8 @@ function ItemActions({
   isActioning,
   viewOnly = false,
   onOpen,
-}: Pick<ContentFeedItemProps, 'item' | 'workspaceId' | 'regulated' | 'onApprove' | 'onReject' | 'onRetract' | 'canRetract' | 'onPublish' | 'hasConnectedDestination' | 'isActioning' | 'viewOnly'> & { onOpen?: (id: string) => void }) {
+  onTakenBack,
+}: Pick<ContentFeedItemProps, 'item' | 'workspaceId' | 'regulated' | 'onApprove' | 'onReject' | 'onRetract' | 'canRetract' | 'onPublish' | 'hasConnectedDestination' | 'isActioning' | 'viewOnly' | 'onTakenBack'> & { onOpen?: (id: string) => void }) {
   if (!onApprove || !onReject) return null
   // ENG-1271 — a style-matched video is decided on its review card (the plan first, then the video),
   // with the "I've checked this" tick: the feed opens the card instead of a bare Approve.
@@ -551,6 +555,10 @@ function ItemActions({
           Retract
         </Button>
       )}
+      {/* ENG-1862 — approved by accident: back to waiting for review (and its Today story with it). */}
+      {item.reviewStatus === 'approved' && item.sociallyPublished !== true && !regulated && onTakenBack && (
+        <TakeBackApprovalButton pieceId={item.id} onTakenBack={() => onTakenBack(item.id)} />
+      )}
       {/* ENG-552 item 3 — `sociallyPublished`, not just `reviewStatus`. Before ENG-713 a
           routine-published piece stayed `approved` in the column, so the card said "Published"
           (from `displayStatus`) with a live Publish button beside it. The settlement now flips the
@@ -595,6 +603,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
   isActioning,
   variant = 'list',
   viewOnly = false,
+  onTakenBack,
 }: ContentFeedItemProps) {
   const formatKey = getFormatKey(item.format)
   const badge = FORMAT_BADGES[formatKey] ?? FORMAT_BADGES.text
@@ -676,7 +685,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
         </button>
         <div className="px-3 pb-3 mt-auto flex items-center justify-between gap-2">
           <span className={cn('type-micro', statusLabel.className)}>{statusLabel.text}</span>
-          <ItemActions item={item} workspaceId={workspaceId} regulated={regulated} onApprove={onApprove} onReject={onReject} onRetract={onRetract} canRetract={canRetract} onPublish={onPublish} hasConnectedDestination={hasConnectedDestination} isActioning={isActioning} viewOnly={viewOnly} onOpen={onOpen} />
+          <ItemActions item={item} workspaceId={workspaceId} regulated={regulated} onApprove={onApprove} onReject={onReject} onRetract={onRetract} canRetract={canRetract} onPublish={onPublish} hasConnectedDestination={hasConnectedDestination} isActioning={isActioning} viewOnly={viewOnly} onOpen={onOpen} onTakenBack={onTakenBack} />
         </div>
       </div>
     )
@@ -791,6 +800,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
           isActioning={isActioning}
           viewOnly={viewOnly}
           onOpen={onOpen}
+          onTakenBack={onTakenBack}
         />
       </div>
       </div>

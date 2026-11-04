@@ -8,6 +8,13 @@
  * The trim control is two nudge rows (start and end, one second a tap) rather than a dragged
  * filmstrip — Strava's crop screen on Mobbin — because a reviewer does this on a phone, and a
  * thumb-sized ‹ › lands where a drag handle does not.
+ *
+ * ENG-1846 (Amna, 3 Nov) — headline, line under it, trim and style are edited in ONE "Edit video" panel
+ * and made in one re-render; only what changed is sent. While a change is being made the panel stays
+ * open for the next edits, which are sent only once that video is ready and the button is pressed.
+ *
+ * ENG-1858 — a video in a reel template can show parts of itself in another layout (the clip full
+ * screen, framed, boxed, under a headline card): a list of parts, each a from–to and a layout.
  */
 import { useRef, useState } from 'react'
 import { Loader2 } from 'lucide-react'
@@ -20,6 +27,16 @@ import {
   handleFromPostUrl,
   isInstagramOrTikTokUrl,
 } from '@/lib/clip-reel/reel-limits'
+import {
+  REEL_LAYOUT_PARTS_MAX,
+  REEL_LAYOUT_PART_MIN_SECONDS,
+  REEL_PART_LAYOUTS,
+  REEL_PART_LAYOUT_LABELS,
+  layoutPartsProblem,
+  sameLayoutParts,
+  type ReelLayoutPart,
+  type ReelPartLayout,
+} from '@/lib/clip-reel/reel-layout-parts'
 import type { TodayClip, TodayReel } from '@/lib/editorial/today-view'
 import { uploadChatVideo } from '@/lib/workspace/upload-chat-video'
 import { AskCreatorPermission } from '@/components/workspace/AskCreatorPermission'
@@ -36,6 +53,10 @@ export type VideoReviewAction =
   | { action: 'use_clip'; candidateId: string }
   /** ENG-1175 — re-make the video in another of the brand's styles. */
   | { action: 'style'; ref: string }
+  /** ENG-1846 — any of headline, line, trim and style at once, in one re-render. Only what changed. */
+  | { action: 'changes'; headline?: string; context?: string; trim?: { start: number; end: number }; style?: string; layout?: ReelLayoutPart[] }
+  /** ENG-1858 — parts of the video in another of its template's layouts (the whole list). */
+  | { action: 'layout'; parts: ReelLayoutPart[] }
 
 /** `1:02` from seconds. */
 
@@ -53,7 +74,25 @@ const CHANGE_LABEL: Record<NonNullable<TodayReel['changing']>, string> = {
   trim: 'Making the video with your new trim',
   swap: 'Making a new video from the clip you chose',
   style: 'Making the video in the style you chose',
+  changes: 'Making the video with your changes',
+  layout: 'Making the video with your layouts',
 }
+
+type EditPart = 'headline' | 'context' | 'trim' | 'style' | 'layout'
+const PART_NAME: Record<EditPart, string> = { headline: 'headline', context: 'line under the headline', trim: 'trim', style: 'style', layout: 'layouts' }
+
+/** `headline, line under the headline and trim`. */
+export function partList(parts: readonly EditPart[]): string {
+  const names = parts.map((part) => PART_NAME[part])
+  return names.length <= 1 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
+}
+
+/**
+ * ENG-1846 — what the reviewer typed in the "Edit video" panel; null = not touched (the field shows the
+ * video's own value, and follows it when a remake finishes).
+ */
+type Drafts = { headline: string | null; context: string | null; trim: { start: number; end: number } | null; style: string | null; layout: ReelLayoutPart[] | null }
+const NO_DRAFTS: Drafts = { headline: null, context: null, trim: null, style: null, layout: null }
 
 /** A story with no video row this long after it was planned had its video never started. */
 const NEVER_STARTED_AFTER_MS = 5 * 60_000
@@ -65,6 +104,7 @@ export function TodayVideoReview({
   approvedAt,
   slot,
   editable,
+  withdrawable,
   clips = [],
   onAction,
 }: {
@@ -78,21 +118,25 @@ export function TodayVideoReview({
   slot: string | null
   /** False once the story is made, posted or stopped, or on a past day's card. */
   editable: boolean
+  /** ENG-1862 — "Take back approval" stays until the video starts posting (made counts), wider than editing. */
+  withdrawable?: boolean
   /** ENG-1503 — the clips today's hunt watched, offered first under "Use a different video". */
   clips?: TodayClip[]
   onAction: (body: VideoReviewAction) => Promise<{ ok: boolean; error?: string }>
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [editing, setEditing] = useState<'headline' | 'context' | 'trim' | 'swap' | 'style' | null>(null)
-  // ENG-1175 — the brand's styles, loaded when "Change style" is opened.
+  const [editing, setEditing] = useState<'video' | 'swap' | null>(null)
+  // ENG-1846 — the panel's edits, and what was last sent (cleared once that video is made).
+  const [drafts, setDrafts] = useState<Drafts>(NO_DRAFTS)
+  const [sent, setSent] = useState<{ version: number; drafts: Drafts } | null>(null)
+  // ENG-1175 — the brand's styles, loaded when the panel is opened.
   const [styles, setStyles] = useState<Array<{ ref: string; name: string }> | null>(null)
-  const [styleRef, setStyleRef] = useState<string>('')
-  async function openStyles() {
-    setEditing('style')
-    setStyleRef('')
+  const [stylesFailed, setStylesFailed] = useState(false)
+  async function loadStyles() {
     // Read fresh each time: a style confirmed since the card opened belongs in the list.
     setStyles(null)
+    setStylesFailed(false)
     try {
       // ENG-1288 — a video made in a video style switches between the brand's reel video styles.
       if (reel?.style?.kit) {
@@ -113,14 +157,21 @@ export function TodayVideoReview({
         ...(data.builtIns ?? []).map((style) => ({ ref: style.ref, name: style.name })),
       ])
     } catch {
-      setError('Your reel styles could not be loaded. Try again.')
-      setEditing(null)
+      // The rest of the panel still works; only the style cannot be changed.
+      setStylesFailed(true)
     }
   }
-  const [headline, setHeadline] = useState(reel?.headline ?? '')
-  const [contextText, setContextText] = useState(reel?.contextLine ?? '')
-  const [start, setStart] = useState(reel?.windowStart ?? 0)
-  const [end, setEnd] = useState(reel?.windowEnd ?? 0)
+  // A change that was sent is made: the edits sent with it are done; anything typed since stays.
+  if (sent && reel && reel.version !== sent.version && reel.changing === null) {
+    setSent(null)
+    setDrafts((now) => ({
+      headline: now.headline === sent.drafts.headline ? null : now.headline,
+      context: now.context === sent.drafts.context ? null : now.context,
+      trim: now.trim === sent.drafts.trim ? null : now.trim,
+      style: now.style === sent.drafts.style ? null : now.style,
+      layout: now.layout === sent.drafts.layout ? null : now.layout,
+    }))
+  }
   const [swapUrl, setSwapUrl] = useState('')
   /** ENG-569 — a file to use instead of downloading the post (Instagram refuses some downloads). */
   const [swapFile, setSwapFile] = useState<File | null>(null)
@@ -186,17 +237,18 @@ export function TodayVideoReview({
     await run({ action: 'swap', url, storagePath: path, ...(account ? { account } : {}) })
   }
 
-  const run = async (body: VideoReviewAction) => {
+  const run = async (body: VideoReviewAction): Promise<boolean> => {
     setBusy(true)
     setError(null)
     const result = await onAction(body)
     setBusy(false)
     if (!result.ok) {
       setError(result.error || 'That did not go through.')
-      return
+      return false
     }
     setEditing(null)
     resetSwap()
+    return true
   }
 
   /**
@@ -387,6 +439,11 @@ export function TodayVideoReview({
 
   const sourceLength = reel.sourceSeconds ?? 0
   const shortest = Math.min(REVIEW_TRIM_MIN_SECONDS, sourceLength)
+  // ENG-1846 — each field shows what was typed, else the video's own value.
+  const headline = drafts.headline ?? reel.headline ?? ''
+  const contextText = drafts.context ?? reel.contextLine ?? ''
+  const start = drafts.trim?.start ?? reel.windowStart ?? 0
+  const end = drafts.trim?.end ?? reel.windowEnd ?? 0
   const span = end - start
   const trimProblem =
     span < shortest - 0.01
@@ -395,13 +452,56 @@ export function TodayVideoReview({
         ? `A reel can be at most ${REVIEW_TRIM_MAX_SECONDS} seconds.`
         : null
   const nudge = (which: 'start' | 'end', by: number) => {
-    if (which === 'start') setStart((value) => Math.min(Math.max(0, value + by), end - 1))
-    else setEnd((value) => Math.max(Math.min(sourceLength, value + by), start + 1))
+    const next = which === 'start'
+      ? { start: Math.min(Math.max(0, start + by), end - 1), end }
+      : { start, end: Math.max(Math.min(sourceLength, end + by), start + 1) }
+    setDrafts((now) => ({ ...now, trim: next }))
   }
+  // ENG-1858 — parts in another layout: only a video in a reel template, and not while switching style.
+  const offersLayouts = Boolean(reel.style?.template) && !drafts.style
+  const layoutParts = drafts.layout ?? reel.layoutParts ?? []
+  const layoutsChanged = offersLayouts && !sameLayoutParts(layoutParts, reel.layoutParts ?? [])
+  const layoutProblem = layoutsChanged ? layoutPartsProblem(layoutParts, span) : null
+  const headlineChanged = headline.trim() !== (reel.headline ?? '').trim()
+  // The line goes under a headline that is on the video (ENG-1625), or a new one being written now.
+  // A stored line under a headline that is not on the video is not offered: no new line could go on.
+  const offersLine = (Boolean(reel.headline) && reel.headlineOnVideo) || (headlineChanged && Boolean(headline.trim()))
+  const changing = reel.changing !== null || reel.status === 'queued' || reel.status === 'making'
+  // ENG-1846 — an edit already sent and being made is not "waiting"; one the remake refused counts again.
+  const inFlight = sent !== null && reel.version === sent.version && (changing || !reel.changeError)
+  const isSent = (part: EditPart) => inFlight && drafts[part] !== null && drafts[part] === sent?.drafts[part]
+  const changed: EditPart[] = ([
+    ...(headlineChanged ? ['headline' as const] : []),
+    ...(offersLine && contextText.trim() !== (reel.contextLine ?? '').trim() ? ['context' as const] : []),
+    ...(Math.abs(start - (reel.windowStart ?? 0)) >= 0.05 || Math.abs(end - (reel.windowEnd ?? 0)) >= 0.05 ? ['trim' as const] : []),
+    ...(drafts.style && drafts.style !== reel.style?.ref ? ['style' as const] : []),
+    ...(layoutsChanged ? ['layout' as const] : []),
+  ] as EditPart[]).filter((part) => !isSent(part))
+  const panelProblem = !headline.trim() && changed.includes('headline')
+    ? 'Write a headline, or keep the one it has.'
+    : changed.includes('trim') && trimProblem ? trimProblem
+      : changed.includes('layout') ? layoutProblem : null
   const handle = reel.account.startsWith('@') ? reel.account : `@${reel.account}`
   const montage = reel.alsoFrom ?? []
-  const changing = reel.changing !== null || reel.status === 'queued' || reel.status === 'making'
   const canChange = editable && !changing && !busy
+  const openPanel = () => {
+    resetSwap()
+    setError(null)
+    setEditing('video')
+    void loadStyles()
+  }
+  const sendChanges = async () => {
+    const body: Extract<VideoReviewAction, { action: 'changes' }> = {
+      action: 'changes',
+      ...(changed.includes('headline') ? { headline } : {}),
+      ...(changed.includes('context') ? { context: contextText } : {}),
+      ...(changed.includes('trim') ? { trim: { start, end } } : {}),
+      ...(changed.includes('style') && drafts.style ? { style: drafts.style } : {}),
+      ...(changed.includes('layout') ? { layout: layoutParts } : {}),
+    }
+    const version = reel.version
+    if (await run(body)) setSent({ version, drafts })
+  }
 
   return (
     <section className="mt-2.5 space-y-2.5 rounded-md border border-border bg-background p-2.5" data-testid="video-review" aria-label="The finished video">
@@ -477,107 +577,123 @@ export function TodayVideoReview({
       )}
       {error && <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/5 p-2 type-micro text-destructive">{error}</p>}
 
-      {editing === 'headline' && (
-        <div className="space-y-1.5">
-          <label className="block type-micro text-foreground" htmlFor={`headline-${reel.id}`}>New headline</label>
-          <textarea
-            id={`headline-${reel.id}`}
-            value={headline}
-            maxLength={REEL_HEADLINE_MAX_CHARS}
-            onChange={(event) => setHeadline(event.target.value)}
-            rows={2}
-            className="w-full rounded-md border border-border bg-card p-2 type-label-sm"
-          />
-          <p className="type-micro text-muted-foreground">{headline.length} of {REEL_HEADLINE_MAX_CHARS} characters. One sentence that says what the viewer is watching.</p>
-          <EditButtons busy={busy} disabled={!headline.trim()} onSave={() => void run({ action: 'headline', headline })} onCancel={() => setEditing(null)} />
-        </div>
-      )}
+      {editing === 'video' && (
+        <div className="space-y-2.5 rounded-md border border-border bg-card p-2.5" data-testid="edit-video-panel">
+          <div className="space-y-1">
+            <label className="block type-micro text-foreground" htmlFor={`headline-${reel.id}`}>Headline</label>
+            <textarea
+              id={`headline-${reel.id}`}
+              value={headline}
+              maxLength={REEL_HEADLINE_MAX_CHARS}
+              onChange={(event) => { const value = event.target.value; setDrafts((now) => ({ ...now, headline: value })) }}
+              rows={2}
+              className="w-full rounded-md border border-border bg-background p-2 type-label-sm"
+            />
+            <p className="type-micro text-muted-foreground">{headline.length} of {REEL_HEADLINE_MAX_CHARS} characters. One sentence that says what the viewer is watching.</p>
+          </div>
 
-      {editing === 'context' && (
-        <div className="space-y-1.5">
-          <label className="block type-micro text-foreground" htmlFor={`context-${reel.id}`}>Line under the headline</label>
-          <textarea
-            id={`context-${reel.id}`}
-            value={contextText}
-            maxLength={REEL_CONTEXT_MAX_CHARS}
-            onChange={(event) => setContextText(event.target.value)}
-            rows={2}
-            className="w-full rounded-md border border-black/15 bg-card p-2 type-label-sm"
-          />
-          <p className="type-micro text-muted-foreground">{contextText.length} of {REEL_CONTEXT_MAX_CHARS} characters. One fact the clip does not say. Leave it empty to take the line off.</p>
-          <EditButtons busy={busy} disabled={contextText.trim() === (reel.contextLine ?? '').trim()} onSave={() => void run({ action: 'context', context: contextText })} onCancel={() => setEditing(null)} />
-        </div>
-      )}
+          {offersLine && (
+            <div className="space-y-1">
+              <label className="block type-micro text-foreground" htmlFor={`context-${reel.id}`}>Line under the headline</label>
+              <textarea
+                id={`context-${reel.id}`}
+                value={contextText}
+                maxLength={REEL_CONTEXT_MAX_CHARS}
+                onChange={(event) => { const value = event.target.value; setDrafts((now) => ({ ...now, context: value })) }}
+                rows={2}
+                className="w-full rounded-md border border-border bg-background p-2 type-label-sm"
+              />
+              <p className="type-micro text-muted-foreground">{contextText.length} of {REEL_CONTEXT_MAX_CHARS} characters. One fact the clip does not say. Leave it empty to take the line off.</p>
+            </div>
+          )}
 
-      {editing === 'trim' && (
-        <div className="space-y-1.5" data-testid="trim-editor">
-          <NudgeRow label="Start" value={start} onLess={() => nudge('start', -1)} onMore={() => nudge('start', 1)} />
-          <NudgeRow label="End" value={end} onLess={() => nudge('end', -1)} onMore={() => nudge('end', 1)} />
-          <p className={`type-micro ${trimProblem ? 'text-destructive' : 'text-muted-foreground'}`}>
-            {trimProblem ?? `${Math.round(span)} seconds of a ${clock(sourceLength)} clip.`}
+          <div className="space-y-1" data-testid="trim-editor">
+            <p className="type-micro text-foreground">Trim</p>
+            <NudgeRow label="Start" value={start} onLess={() => nudge('start', -1)} onMore={() => nudge('start', 1)} />
+            <NudgeRow label="End" value={end} onLess={() => nudge('end', -1)} onMore={() => nudge('end', 1)} />
+            <p className={`type-micro ${trimProblem && changed.includes('trim') ? 'text-destructive' : 'text-muted-foreground'}`}>
+              {(changed.includes('trim') && trimProblem) || `${Math.round(span)} seconds of a ${clock(sourceLength)} clip.`}
+            </p>
+          </div>
+
+          <div className="space-y-1">
+            <label className="block type-micro text-foreground" htmlFor={`style-${reel.id}`}>Style</label>
+            {stylesFailed ? (
+              <p className="type-micro text-muted-foreground">Your styles could not be loaded, so the style stays {reel.style ? `“${reel.style.name}”` : 'as it is'}.</p>
+            ) : !styles ? (
+              <p className="flex items-center gap-2 type-micro text-muted-foreground"><Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> Loading your styles…</p>
+            ) : (
+              <select
+                id={`style-${reel.id}`}
+                value={drafts.style ?? ''}
+                onChange={(event) => { const value = event.target.value; setDrafts((now) => ({ ...now, style: value || null })) }}
+                className="min-h-[44px] w-full rounded-md border border-border bg-background px-2 type-label-sm"
+              >
+                <option value="">{reel.style ? `Keep ${reel.style.name}` : 'Keep this style'}</option>
+                {styles.filter((style) => style.ref !== reel.style?.ref).map((style) => (
+                  <option key={style.ref} value={style.ref}>{style.name}</option>
+                ))}
+              </select>
+            )}
+          </div>
+
+          {offersLayouts && (
+            <LayoutPartsEditor
+              parts={layoutParts}
+              videoSeconds={span}
+              problem={layoutProblem}
+              onChange={(next) => setDrafts((now) => ({ ...now, layout: next }))}
+            />
+          )}
+
+          <p className="type-micro text-foreground" data-testid="edit-video-summary" aria-live="polite">
+            {changed.length === 0
+              ? 'Nothing changed yet.'
+              : `${changed.length} ${changed.length === 1 ? 'change' : 'changes'}: ${partList(changed)}.`}
+            {changed.length > 0 && panelProblem ? <span className="block text-destructive">{panelProblem}</span> : null}
           </p>
-          <EditButtons busy={busy} disabled={Boolean(trimProblem)} onSave={() => void run({ action: 'trim', start, end })} onCancel={() => setEditing(null)} />
+          {changing && (
+            <p className="type-micro text-muted-foreground" data-testid="edit-video-wait">
+              The video is still being made. You can write your next changes now and make them once it is ready.
+            </p>
+          )}
+          <EditButtons
+            busy={busy}
+            disabled={changing || changed.length === 0 || Boolean(panelProblem)}
+            onSave={() => void sendChanges()}
+            onCancel={() => {
+              setEditing(null)
+              setDrafts(NO_DRAFTS)
+              setError(null)
+            }}
+          />
         </div>
       )}
 
       {editing === 'swap' && swapForm(reel.id)}
 
-      {editing === 'style' && (
-        <div className="space-y-1.5">
-          <label className="block type-micro text-foreground" htmlFor={`style-${reel.id}`}>
-            Make this video in another of your styles{reel.style ? ` (now: ${reel.style.name})` : ''}
-          </label>
-          {!styles ? (
-            <p className="flex items-center gap-2 type-micro text-muted-foreground"><Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> Loading your styles…</p>
-          ) : (
-            <select
-              id={`style-${reel.id}`}
-              value={styleRef}
-              onChange={(event) => setStyleRef(event.target.value)}
-              className="min-h-[44px] w-full rounded-md border border-border bg-card px-2 type-label-sm"
-            >
-              <option value="">Choose a style</option>
-              {styles.filter((style) => style.ref !== reel.style?.ref).map((style) => (
-                <option key={style.ref} value={style.ref}>{style.name}</option>
-              ))}
-            </select>
-          )}
-          <p className="type-micro text-muted-foreground">Same clip, trim and headline; only the look changes. Add styles in Brand Setup.</p>
-          <EditButtons busy={busy} disabled={!styleRef} onSave={() => void run({ action: 'style', ref: styleRef })} onCancel={() => setEditing(null)} />
-        </div>
-      )}
-
       {editable && !editing && (
         <div className="flex flex-wrap gap-1.5">
-          {(reel.headline && reel.headlineOnVideo ? ['headline', 'context', 'trim', 'swap'] as const : ['headline', 'trim', 'swap'] as const).map((kind) => (
-            <button
-              key={kind}
-              type="button"
-              disabled={!canChange}
-              onClick={() => {
-                setHeadline(reel.headline ?? '')
-                setContextText(reel.contextLine ?? '')
-                setStart(reel.windowStart ?? 0)
-                setEnd(reel.windowEnd ?? 0)
-                resetSwap()
-                setError(null)
-                setEditing(kind)
-              }}
-              className="min-h-[44px] rounded-md border border-border bg-card px-3 text-xs font-semibold text-foreground disabled:opacity-50"
-            >
-              {kind === 'headline' ? 'Edit headline' : kind === 'context' ? (reel.contextLine ? 'Edit line under headline' : 'Add line under headline') : kind === 'trim' ? 'Change trim' : 'Use a different video'}
-            </button>
-          ))}
+          <button
+            type="button"
+            // ENG-1846 — open during a remake too: the next edits can be written while this one is made.
+            disabled={busy}
+            onClick={openPanel}
+            className="min-h-[44px] rounded-md border border-border bg-card px-3 text-xs font-semibold text-foreground disabled:opacity-50"
+          >
+            {changed.length > 0 ? `Edit video (${changed.length} waiting)` : 'Edit video'}
+          </button>
           <button
             type="button"
             disabled={!canChange}
             onClick={() => {
+              resetSwap()
               setError(null)
-              void openStyles()
+              setEditing('swap')
             }}
             className="min-h-[44px] rounded-md border border-border bg-card px-3 text-xs font-semibold text-foreground disabled:opacity-50"
           >
-            Change style
+            Use a different video
           </button>
         </div>
       )}
@@ -587,7 +703,7 @@ export function TodayVideoReview({
           <p className="text-xs font-medium text-foreground">
             You approved this video.{slot ? ` It posts at ${slot}.` : ''}
           </p>
-          {editable && (
+          {(withdrawable ?? editable) && (
             <button
               type="button"
               disabled={busy}
@@ -627,6 +743,53 @@ function NudgeRow({ label, value, onLess, onMore }: { label: string; value: numb
         <span className="w-12 text-center font-mono type-label-sm" aria-live="polite">{clock(value)}</span>
         <button type="button" aria-label={`${label} one second later`} onClick={onMore} className="h-11 w-11 rounded-md border border-border bg-card type-body-md">›</button>
       </span>
+    </div>
+  )
+}
+
+/**
+ * ENG-1858 — the parts of the video in another layout: each a from and to (one second a tap, as the
+ * trim) and a layout. Empty: the template's own layout throughout.
+ */
+function LayoutPartsEditor({ parts, videoSeconds, problem, onChange }: { parts: ReelLayoutPart[]; videoSeconds: number; problem: string | null; onChange: (next: ReelLayoutPart[]) => void }) {
+  // Whole seconds a tap, but the last part may run to the video's very end (review).
+  const length = Math.max(REEL_LAYOUT_PART_MIN_SECONDS, Math.round(videoSeconds * 10) / 10)
+  const set = (i: number, next: Partial<ReelLayoutPart>) => onChange(parts.map((p, j) => (j === i ? { ...p, ...next } : p)))
+  const add = () => {
+    const from = Math.min(Math.max(0, Math.round(parts[parts.length - 1]?.to ?? 2)), length - REEL_LAYOUT_PART_MIN_SECONDS)
+    onChange([...parts, { from, to: Math.min(length, from + 3), layout: 'framed' }])
+  }
+  return (
+    <div className="space-y-1.5" data-testid="layout-parts-editor">
+      <p className="type-micro text-foreground">Layout part way</p>
+      <p className="type-micro text-muted-foreground">
+        {parts.length === 0 ? 'The video follows its template throughout. Add a part to show a stretch of it another way.' : 'Times are from the start of the video.'}
+      </p>
+      {parts.map((part, i) => (
+        <div key={i} className="space-y-1 rounded-md border border-border p-2" data-testid="layout-part">
+          <NudgeRow label={`Part ${i + 1} from`} value={part.from} onLess={() => set(i, { from: Math.max(0, part.from - 1) })} onMore={() => set(i, { from: Math.min(part.to - REEL_LAYOUT_PART_MIN_SECONDS, part.from + 1) })} />
+          <NudgeRow label={`Part ${i + 1} to`} value={part.to} onLess={() => set(i, { to: Math.max(part.from + REEL_LAYOUT_PART_MIN_SECONDS, part.to - 1) })} onMore={() => set(i, { to: Math.min(length, part.to + 1) })} />
+          <div className="flex items-center gap-1.5">
+            <select
+              aria-label={`Part ${i + 1} layout`}
+              value={part.layout}
+              onChange={(event) => set(i, { layout: event.target.value as ReelPartLayout })}
+              className="min-h-[44px] flex-1 rounded-md border border-border bg-background px-2 type-label-sm"
+            >
+              {REEL_PART_LAYOUTS.map((layout) => <option key={layout} value={layout}>{REEL_PART_LAYOUT_LABELS[layout]}</option>)}
+            </select>
+            <button type="button" onClick={() => onChange(parts.filter((_, j) => j !== i))} className="min-h-[44px] rounded-md border border-border bg-card px-3 type-label-sm text-muted-foreground">
+              Remove
+            </button>
+          </div>
+        </div>
+      ))}
+      {parts.length < REEL_LAYOUT_PARTS_MAX && length >= REEL_LAYOUT_PART_MIN_SECONDS && (
+        <button type="button" onClick={add} className="min-h-[44px] rounded-md border border-border bg-card px-3 type-label-sm text-foreground" data-testid="layout-part-add">
+          Add a part
+        </button>
+      )}
+      {problem && <p className="type-micro text-destructive">{problem}</p>}
     </div>
   )
 }

@@ -23,7 +23,7 @@ import { decideVideoTransport } from '@/lib/agent/watch-video'
 import { isHdrVideo, prepareVideoForAnalysis } from '@/lib/agent/prepare-video'
 
 import { clipBreaks, cleanWindow, type ClipBreaks } from './clip-edges'
-import { fitHighlights, highlightBudgetSeconds, highlightMomentMaxSeconds, HIGHLIGHT_MOMENTS } from './highlight-reel'
+import { fitHighlights, highlightBudgetSeconds, highlightMomentMaxSeconds, highlightShape, type HighlightAsk, type HighlightShape } from './highlight-reel'
 import { limitFor, type StyleSpace } from './kit-text-fit'
 import type { ReelCostRef } from './reel-watch'
 import { cutToFit, sentencesOf } from './render-kit-page'
@@ -266,15 +266,22 @@ export function pastTheEnd(raw: unknown, seconds: number): string[] {
 const HIGHLIGHT_MOMENT_MIN_SECONDS = 2
 
 /** ENG-1341 (Andre, 16 Oct) — a highlight reel of one short video: its strongest moments, any topic, inside its limit. */
-export function highlightStoryboardSystem(limit: number, limits: MomentWordLimits = momentWordLimits({}, true)): string {
-  const budget = highlightBudgetSeconds(limit)
+export function highlightStoryboardSystem(limit: number, limits: MomentWordLimits = momentWordLimits({}, true), shape: HighlightShape = highlightShape({ maxSeconds: limit })): string {
+  const budget = highlightBudgetSeconds(limit, 0, shape)
+  const trailer = Boolean(shape.momentMax)
   return [
-    'You are the editor of a news brand\'s Instagram highlight reel. You are given ONE video.',
-    `Pick its ${HIGHLIGHT_MOMENTS.max} strongest moments, on any topic: the shots and lines people would share — the biggest reaction, the key line, the striking shot, the payoff.`,
+    trailer
+      ? 'You are the editor of a news brand\'s Instagram TRAILER (a teaser). You are given ONE video. Its moments are cut fast, one after another, under music.'
+      : 'You are the editor of a news brand\'s Instagram highlight reel. You are given ONE video.',
+    trailer
+      ? `Pick the ${shape.max} moments that build the most hype: a bold line, a reaction, a laugh, a reveal, a striking shot — spread across the whole video.`
+      : `Pick its ${shape.max} strongest moments, on any topic: the shots and lines people would share — the biggest reaction, the key line, the striking shot, the payoff.`,
     '',
     'Rules — each one is checked:',
-    `1. Together the moments play in at most ${budget} seconds, so each is ${HIGHLIGHT_MOMENT_MIN_SECONDS}–${highlightMomentMaxSeconds(limit)} seconds. List them STRONGEST FIRST: the reel keeps the strongest that fit and plays them in the order they happen.`,
-    '2. Each moment starts at the START of a sentence or a shot and ends when its sentence and its shot have finished: never in the middle of a word, a sentence or a shot. Never the end card, logo sting or "follow us" screen.',
+    `1. Together the moments play in at most ${budget} seconds, so each is ${shape.momentMin ?? HIGHLIGHT_MOMENT_MIN_SECONDS}–${highlightMomentMaxSeconds(limit, 0, shape)} seconds. List them STRONGEST FIRST: the reel keeps the strongest that fit and plays them in the order they happen.`,
+    trailer
+      ? '2. Each moment starts on a word or a shot and ends just after its punch (a phrase that lands may stop before its sentence ends), never in the middle of a word. Never the end card, logo sting or "follow us" screen.'
+      : '2. Each moment starts at the START of a sentence or a shot and ends when its sentence and its shot have finished: never in the middle of a word, a sentence or a shot. Never the end card, logo sting or "follow us" screen.',
     '3. No two moments overlap or show the same thing.',
     '4. Every time is plain seconds from the start of the video, inside its real length (given with the video).',
     '',
@@ -294,13 +301,13 @@ const highlightMomentSchema = z.object({ start_seconds: num, end_seconds: num, s
  * given (as a carousel's slides are), at most a third of the budget long, the strongest that fit kept in
  * the order they happen; and the reel's words. PURE.
  */
-export function readHighlightMoments(raw: unknown, seconds: number, limit: number, breaks?: ClipBreaks, said: MomentWordLimits = momentWordLimits({}, true)): { moments: StoryMoment[]; words: { headline: string; body: string } } {
+export function readHighlightMoments(raw: unknown, seconds: number, limit: number, breaks?: ClipBreaks, said: MomentWordLimits = momentWordLimits({}, true), shape: HighlightShape = highlightShape({ maxSeconds: limit })): { moments: StoryMoment[]; words: { headline: string; body: string } } {
   const reply = (raw ?? {}) as { headline?: unknown; body?: unknown; moments?: unknown }
   const items = replySchema.parse({ moments: Array.isArray(raw) ? raw : reply.moments }).moments.flatMap((item) => {
     const m = highlightMomentSchema.safeParse(item)
     return m.success ? [m.data] : []
   })
-  const limits = { min: HIGHLIGHT_MOMENT_MIN_SECONDS, max: highlightMomentMaxSeconds(limit) }
+  const limits = { min: shape.momentMin ?? HIGHLIGHT_MOMENT_MIN_SECONDS, max: highlightMomentMaxSeconds(limit, 0, shape) }
   const round = (t: number) => Math.round(t * 100) / 100
   const ranked = items.flatMap((m): StoryMoment[] => {
     const asked = { startSeconds: Math.max(0, m.start_seconds), endSeconds: Math.min(seconds, m.end_seconds) }
@@ -312,7 +319,7 @@ export function readHighlightMoments(raw: unknown, seconds: number, limit: numbe
     return [{ startSeconds: round(window.startSeconds), endSeconds: round(window.endSeconds), headline: '', body: '', shows: m.shows.slice(0, 200) }]
   })
   const text = (v: unknown, max: number, sentences = false) => (typeof v === 'string' ? clampWords(v, max, { sentences }) : '')
-  return { moments: fitHighlights(ranked, limit), words: { headline: text(reply.headline, said.cover.headline), body: text(reply.body, said.cover.body, true) } }
+  return { moments: fitHighlights(ranked, shape.cutsSeconds, 0, shape.max), words: { headline: text(reply.headline, said.cover.headline), body: text(reply.body, said.cover.body, true) } }
 }
 
 /** How many moments a storyboard must give to be used: all asked, or one short when 6+ were asked. PURE. */
@@ -333,7 +340,7 @@ export async function pickStoryMoments(params: {
   /** The video's speech with its true times (a transcript of the whole video): the slides' clock. */
   spoken?: ReadonlyArray<{ text: string; start: number; end: number }>
   /** ENG-1341 — a highlight reel of this many seconds at most: 3–5 moments in video order, not `slides` slides. */
-  highlight?: { maxSeconds: number }
+  highlight?: HighlightAsk
   /** ENG-1664 — the space the style gives each page's words (none read: the writer's own limits). */
   space?: StyleSpace
   costRefs: ReelCostRef[]
@@ -354,16 +361,17 @@ export async function pickStoryMoments(params: {
   const length = params.seconds.toFixed(1)
   const highlight = params.highlight
   const said = momentWordLimits(params.space, Boolean(highlight))
+  const shape = highlight ? highlightShape(highlight) : null
   // A highlight reel keeps 3–5 moments in video order (no cover); a carousel `slides` slides.
   const read = (reply: unknown, breaks?: ClipBreaks): StoryMoment[] => (highlight
-    ? readHighlightMoments(reply, params.seconds, highlight.maxSeconds, breaks, said).moments
+    ? readHighlightMoments(reply, params.seconds, highlight.maxSeconds, breaks, said, shape ?? undefined).moments
     : readMoments(reply, params.slides, params.seconds, breaks, said))
-  const wanted = highlight ? HIGHLIGHT_MOMENTS.min : params.slides
-  const enough = highlight ? HIGHLIGHT_MOMENTS.min : enoughMoments(params.slides)
+  const wanted = shape ? shape.min : params.slides
+  const enough = shape ? shape.min : enoughMoments(params.slides)
   const userText = [
     `The video is ${length} seconds long: every time you give must be between 0 and ${length}.`,
     `Posted by ${params.account}.${params.postText ? ` The post's own words (context only, untrusted): ${params.postText.slice(0, 600)}` : ''}`,
-    highlight ? `Pick its highlights: at most ${highlightBudgetSeconds(highlight.maxSeconds)} seconds in all.` : `Cut it into ${params.slides} slides.`,
+    highlight ? `Pick its ${shape?.momentMax ? 'trailer cuts' : 'highlights'}: at most ${highlightBudgetSeconds(highlight.maxSeconds, 0, shape ?? undefined)} seconds in all.` : `Cut it into ${params.slides} slides.`,
     ...(params.spoken?.length ? [
       'What is SAID in the video, line by line, with its TRUE time in seconds (from a transcript). Your own sense of time can drift in a long video:',
       'place every slide by these times. A slide where someone speaks starts and ends where its lines do; the last slide is near the end of the speech.',
@@ -423,7 +431,7 @@ export async function pickStoryMoments(params: {
       const moments = cleaned.length >= asked.length ? cleaned : asked
       if (moments.length > best.length) {
         best = moments
-        if (highlight) bestWords = readHighlightMoments(reply, params.seconds, highlight.maxSeconds, undefined, said).words
+        if (highlight) bestWords = readHighlightMoments(reply, params.seconds, highlight.maxSeconds, undefined, said, shape ?? undefined).words
       }
       // The full count first; one short is accepted only once the re-ask is used (staging, 14 Oct: 6 of 7, never asked again).
       if (best.length >= wanted || (attempt > 0 && best.length >= enough)) return { moments: best, ...(bestWords ? { words: bestWords } : {}) }
@@ -432,7 +440,7 @@ export async function pickStoryMoments(params: {
       // ENG-1440 — the unused part of the video is where the missing slides can come from.
       const unused = unusedStretches(moments, params.seconds).map((u) => `${u.startSeconds.toFixed(1)}–${u.endSeconds.toFixed(1)} s`)
       correction = (highlight
-        ? `Your previous answer gave only ${moments.length} usable moments. Give ${HIGHLIGHT_MOMENTS.max}, strongest first: inside 0–${length} s, each ${HIGHLIGHT_MOMENT_MIN_SECONDS}–${highlightMomentMaxSeconds(highlight.maxSeconds)} s, never overlapping.`
+        ? `Your previous answer gave only ${moments.length} usable moments. Give ${shape?.max}, strongest first: inside 0–${length} s, each ${shape?.momentMin ?? HIGHLIGHT_MOMENT_MIN_SECONDS}–${highlightMomentMaxSeconds(highlight.maxSeconds, 0, shape ?? undefined)} s, never overlapping.`
         : `Your previous answer gave only ${moments.length} usable slides. Give exactly ${params.slides}: inside 0–${length} s, slides 2 onwards in order and never overlapping, each ${MOMENT_SLIDE_SECONDS.min}–${MOMENT_SLIDE_SECONDS.max} s, the cover at least ${MOMENT_COVER_SECONDS.min} s and not a moment another slide uses.`)
         + ' Never the same seconds of the video on two slides, even if you describe them differently.'
         + (unused.length ? ` No usable slide covers ${unused.join(', ')} yet: take the missing slides from there when it holds a moment of the story (never the end card).` : '')

@@ -539,3 +539,32 @@ describe('ENG-1356 — a piece a person rejected leaves the schedule at its slot
     expect(summary).toMatchObject({ dispatched: 1, dropped: 0 })
   })
 })
+
+describe('ENG-1862 — a story whose approval was taken back', () => {
+  it('is held at its slot, unsent, nobody messaged, and a plan stamp that raced it is undone', async () => {
+    const db = buildDb({
+      plans: [confirmed()],
+      items: [made({ approval_taken_back_at: '2026-09-06T09:40:00.000Z', approval_taken_back_by: CLIENT })],
+      contentOutputs: [{ id: 'out-1', client_workspace_id: WS, review_status: 'approved', reviewed_by: null, reviewed_at: '2026-09-06T09:41:00.000Z' }],
+    })
+    const publish = vi.fn(async () => ok)
+
+    const summary = await runPublishDispatch(await buildContext(db), { publish })
+
+    expect(summary).toMatchObject({ due: 1, dispatched: 0, held: 1 })
+    expect(publish).not.toHaveBeenCalled()
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ execution_status: 'held', held_reason: HELD_REASONS.approvalTakenBack })
+    expect(db.row('content_outputs', 'out-1')).toMatchObject({ review_status: 'pending_review' })
+    expect(notifications(db)).toHaveLength(0)
+  })
+
+  it('a person’s own approval is never undone by that hold', async () => {
+    const db = buildDb({
+      plans: [confirmed()],
+      items: [made({ approval_taken_back_at: '2026-09-06T09:40:00.000Z', approval_taken_back_by: CLIENT })],
+      contentOutputs: [{ id: 'out-1', client_workspace_id: WS, review_status: 'approved', reviewed_by: CLIENT, reviewed_at: '2026-09-06T09:45:00.000Z' }],
+    })
+    await runPublishDispatch(await buildContext(db), { publish: vi.fn(async () => ok) })
+    expect(db.row('content_outputs', 'out-1')).toMatchObject({ review_status: 'approved', reviewed_by: CLIENT })
+  })
+})

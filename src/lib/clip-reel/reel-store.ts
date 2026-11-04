@@ -5,6 +5,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import type { LedgerLink } from '@/lib/ai/openrouter-cost-ledger'
+import type { ReelLayoutPart } from './reel-layout-parts'
 import type { ReelCostRef } from './reel-watch'
 
 export type ReelStatus = 'queued' | 'making' | 'ready' | 'failed' | 'skipped'
@@ -119,6 +120,8 @@ export interface EditorialReelRow {
   kit_ref?: string | null
   /** ENG-1202 — the spoken words, kept once transcribed (see `SubtitleWordsCache`). */
   subtitle_words?: unknown
+  /** ENG-1858 — parts of the finished reel drawn in another layout than its template's (read with `storedLayoutParts`). */
+  layout_parts?: unknown
 }
 
 /** ENG-1039 — what a reviewer asked to change. Applied by the next making slot. */
@@ -135,6 +138,35 @@ export type ReelEdit =
   | { kind: 'swap'; url: string; storage_path?: string; account?: string; /** ENG-1503 — one of the day's watched clips. */ candidate_id?: string; requested_by: string; requested_at: string }
   /** ENG-1175 — re-make the finished video in another of the brand's styles (`builtin:<template>` or a learned style's id). */
   | { kind: 'style'; ref: string; requested_by: string; requested_at: string }
+  /**
+   * ENG-1846 — several of the small changes at once, made in ONE re-render (Amna: "edit all elements in
+   * one go"). Only the parts the reviewer changed are present; at least two are (one is stored as its own kind).
+   */
+  | { kind: 'changes'; headline?: string; context?: string; trim?: { start: number; end: number }; style?: string; layout?: ReelLayoutPart[]; requested_by: string; requested_at: string }
+  /** ENG-1858 — parts of the reel in another of its template's layouts (the whole list; empty = the template's own throughout). */
+  | { kind: 'layout'; parts: ReelLayoutPart[]; requested_by: string; requested_at: string }
+
+/** ENG-1846 — the small changes an edit asks for, whichever shape it was stored in. A swap has none. */
+export type ReelEditParts = { headline?: string; context?: string; trim?: { start: number; end: number }; style?: string; layout?: ReelLayoutPart[] }
+
+export function reelEditParts(edit: ReelEdit | null | undefined): ReelEditParts {
+  if (!edit) return {}
+  switch (edit.kind) {
+    case 'headline': return { headline: edit.headline }
+    case 'context': return { context: edit.context }
+    case 'trim': return { trim: { start: edit.start, end: edit.end } }
+    case 'style': return { style: edit.ref }
+    case 'layout': return { layout: edit.parts }
+    case 'changes': return {
+      ...(edit.headline !== undefined ? { headline: edit.headline } : {}),
+      ...(edit.context !== undefined ? { context: edit.context } : {}),
+      ...(edit.trim ? { trim: edit.trim } : {}),
+      ...(edit.style !== undefined ? { style: edit.style } : {}),
+      ...(edit.layout ? { layout: edit.layout } : {}),
+    }
+    default: return {}
+  }
+}
 
 export const REEL_COLUMNS = `
   id, plan_item_id, plan_id, client_workspace_id, plan_date, status, source_post_url, platform, account,
@@ -142,7 +174,7 @@ export const REEL_COLUMNS = `
   trim_checked, trim_adjustments, analysis, headline, context_line, caption, headline_note, template, layout,
   content_output_id, video_url, cover_url, cover_seconds, cost_refs, attempts, error, claimed_at,
   made_at, created_at, updated_at, source_storage_path, source_storage_provider, source_video_url,
-  edit, edit_error, version, candidate_id, style_id, montage_candidate_ids, montage_clips, cover_cleaned, cover_note, cover_source_path, cover_source_seconds, cover_cleared, origin, conversation_id, requested_by, chat_request, chat_charge, chat_stage, subtitle_words, kit_ref
+  edit, edit_error, version, candidate_id, style_id, montage_candidate_ids, montage_clips, cover_cleaned, cover_note, cover_source_path, cover_source_seconds, cover_cleared, origin, conversation_id, requested_by, chat_request, chat_charge, chat_stage, subtitle_words, kit_ref, layout_parts
 `
 
 export function costRefRows(refs: readonly ReelCostRef[]): EditorialReelRow['cost_refs'] {

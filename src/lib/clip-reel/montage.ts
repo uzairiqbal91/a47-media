@@ -24,6 +24,8 @@ export { MONTAGE_MAX_CLIPS } from './reel-store'
 export const MONTAGE_MAX_SECONDS = 60
 /** A clip shorter than this in the montage is a flash, not footage: it is left out. */
 export const MONTAGE_MIN_CLIP_SECONDS = 3
+/** Every cut is resampled to this frame rate, and the joined file is encoded at it. */
+const MONTAGE_FPS = 30
 /** A cut is moved back to a sentence end only when that keeps most of the clip's share. */
 const SENTENCE_SNAP_KEEP = 0.6
 
@@ -166,25 +168,32 @@ export function montageFilter(clips: ReadonlyArray<Pick<MontageClip, 'width' | '
     if (!placeOnCanvas(clip, canvas).fill) {
       // ENG-1322 — a clip that would not fill the canvas sits whole on a blurred copy of itself (was black bars).
       const ground = blurGroundSteps(`[mc${i}]`, W, H, `mg${i}`, `[mo${i}]`)
-      return [`${lead}${crop}null[mc${i}]`, ...ground, `[mo${i}]setsar=1,fps=30,format=yuv420p,setpts=PTS-STARTPTS[v${i}]`, audio].join(';')
+      return [`${lead}${crop}null[mc${i}]`, ...ground, `[mo${i}]setsar=1,fps=${MONTAGE_FPS},format=yuv420p,setpts=PTS-STARTPTS[v${i}]`, audio].join(';')
     }
     const fit = `scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H}`
-    return `${lead}${crop}${fit},setsar=1,fps=30,format=yuv420p,setpts=PTS-STARTPTS[v${i}];[${i}:a]aresample=48000,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[a${i}]`
+    return `${lead}${crop}${fit},setsar=1,fps=${MONTAGE_FPS},format=yuv420p,setpts=PTS-STARTPTS[v${i}];[${i}:a]aresample=48000,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[a${i}]`
   })
   const inputs = clips.map((_, i) => `[v${i}][a${i}]`).join('')
   return `${parts.join(';')};${inputs}concat=n=${clips.length}:v=1:a=1[v][a]`
 }
 
-/** Join the clips' cuts into one file on the canvas. Only each cut is read (input seeking). */
-export async function joinMontage(clips: readonly MontageClip[], cuts: readonly MontageCut[], canvas: MontageCanvas, outPath: string, timeoutMs: number): Promise<void> {
-  const binary = ffmpegBinaryPath()
-  if (!binary) throw new Error('ffmpeg is not available')
+/** The ffmpeg arguments for {@link joinMontage}. Only each cut is read (input seeking). */
+export function joinMontageArgs(clips: readonly MontageClip[], cuts: readonly MontageCut[], canvas: MontageCanvas, outPath: string): string[] {
   const inputs = clips.flatMap((clip, i) => ['-ss', cuts[i].start.toFixed(3), '-t', (cuts[i].end - cuts[i].start).toFixed(3), '-i', clip.path])
-  await execFileAsync(binary, [
+  return [
     '-hide_banner', '-nostdin', '-y',
     ...inputs,
     '-filter_complex', montageFilter(clips, canvas, cuts),
     '-map', '[v]', '-map', '[a]',
+    // Said out loud: the concat filter drops the frame rate on ffmpeg 7 (Linux ffmpeg-static, i.e. production), which then encodes at its 25 fps default (ENG-1861).
+    '-r', String(MONTAGE_FPS),
     '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-maxrate', '8M', '-bufsize', '16M', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', outPath,
-  ], { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 })
+  ]
+}
+
+/** Join the clips' cuts into one file on the canvas. */
+export async function joinMontage(clips: readonly MontageClip[], cuts: readonly MontageCut[], canvas: MontageCanvas, outPath: string, timeoutMs: number): Promise<void> {
+  const binary = ffmpegBinaryPath()
+  if (!binary) throw new Error('ffmpeg is not available')
+  await execFileAsync(binary, joinMontageArgs(clips, cuts, canvas, outPath), { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 })
 }

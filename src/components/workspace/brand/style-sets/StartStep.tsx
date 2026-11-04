@@ -10,6 +10,7 @@ import { STYLE_ROUND_MINUTES, styleRoundUsageLabel, styleRoundsLeftLabel } from 
 import type { StyleRoundStartInfo } from '@/lib/brand/style-generation-contract'
 import { TrendPicker } from './TrendPicker'
 import { ReelStart } from './ReelStart'
+import { TemplateGallery } from './TemplateGallery'
 import type { ReelRoundStartInfo } from '@/lib/brand/reel-style-round-contract'
 
 /**
@@ -37,6 +38,7 @@ export function StartStep({
   loadStartInfo,
   loadTrends,
   reel,
+  templates,
 }: {
   /** Where Reel goes today: Styles › Video styles › Learn a look, opened on reels. */
   reelHref: string
@@ -48,6 +50,8 @@ export function StartStep({
   loadTrends?: () => Promise<TrendLibrary>
   /** ENG-1563 — the reel generator. Left out, Reel goes to Learn a look on Styles as before. */
   reel?: { loadInfo: () => Promise<ReelRoundStartInfo>; onStart: (links: string[]) => void; onOpenRound: (roundId: string) => void }
+  /** ENG-1854 — the reel template gallery for this brand. Left out, Reel shows only learning from a reel. */
+  templates?: { workspaceId: string }
 }) {
   const [format, setFormat] = useState<'carousel' | 'reel' | null>(null)
   const [source, setSource] = useState<'example' | 'trends'>('example')
@@ -131,7 +135,7 @@ export function StartStep({
               <Film aria-hidden="true" />
             </span>
             <span className="font-sans text-lg font-semibold text-foreground">Reel</span>
-            <span className="font-sans text-sm text-muted-foreground">One upright video. Learned from example reels you like.</span>
+            <span className="font-sans text-sm text-muted-foreground">One upright video. Pick a template, or make one from a reel you like.</span>
           </Button>
         ) : (
           <Link
@@ -143,13 +147,15 @@ export function StartStep({
               <Film className="h-5 w-5" aria-hidden="true" />
             </span>
             <span className="font-sans text-lg font-semibold">Reel</span>
-            <span className="font-sans text-sm text-muted-foreground">One upright video. Learned from example reels you like.</span>
+            <span className="font-sans text-sm text-muted-foreground">One upright video. Pick a template, or make one from a reel you like.</span>
           </Link>
         )}
       </div>
 
+      {format === 'reel' && templates && <TemplateGallery workspaceId={templates.workspaceId} />}
+
       {format === 'reel' && reel && (
-        <ReelStart loadInfo={reel.loadInfo} busy={busy} onStart={reel.onStart} onOpenRound={reel.onOpenRound} />
+        <ReelStart loadInfo={reel.loadInfo} busy={busy} onStart={reel.onStart} onOpenRound={reel.onOpenRound} pictureHref={reelHref} />
       )}
 
       {format === 'carousel' && (

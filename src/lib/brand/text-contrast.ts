@@ -173,20 +173,33 @@ function sameWords(text: unknown, line: string): boolean {
   return a.trim() !== '' && b.trim() !== '' && (a.includes(b) || b.includes(a))
 }
 
+/** One flagged line as measured: its contrast on its ground (null when not found or no single ground) and the bar it needed. */
+export interface MeasuredLine {
+  line: string
+  contrast: number | null
+  bar: number
+}
+
 /**
- * The flagged lines the pixels do not clear. The readability look (ENG-1732) judges by eye and
- * flagged a readable line on 1 of 12 slides (production, 28 Oct: light blue on navy, 4.6:1 here).
- * Each line is found on the slide and dropped only when its words measure at least 4.5:1 against
- * their ground, or 3:1 when its letters are large (ENG-1763: a big headline over part of a photo
- * measured 4.3:1 and read clearly). A line that cannot be found or measured stays flagged, and so
- * does every line when the finding look fails: this only ever clears a flag.
+ * Each flagged line found on the slide (one finding look) and measured: its contrast against its
+ * ground and the bar it must clear — 4.5:1, or 3:1 when its letters are large (ENG-1763: a big
+ * headline over part of a photo measured 4.3:1 and read clearly). Null when the finding look itself
+ * failed (threw, timed out, or came back unfinished): nothing was measured.
  */
-export async function linesStillHardToRead(
+export async function measureFlaggedLines(
   png: Buffer,
   lines: string[],
-  options: { attribution?: CostAttribution; onAnswered?: () => void } = {},
-): Promise<string[]> {
-  if (lines.length === 0) return lines
+  options: {
+    attribution?: CostAttribution
+    onAnswered?: () => void
+    timeoutMs?: number
+    maxRetries?: number
+    tag?: string
+    /** A reply that did not finish (`finish_reason` other than stop, or missing) measures nothing. Style sets read it anyway. */
+    requireFinished?: boolean
+  } = {},
+): Promise<MeasuredLine[] | null> {
+  if (lines.length === 0) return []
   try {
     const jpeg = (await sharp(png).resize(768, 768, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 80 }).toBuffer()).toString('base64')
     const completion = await callOpenRouterVisionWithFinishReason(
@@ -197,36 +210,55 @@ export async function linesStillHardToRead(
         model: GEMINI_FLASH_MODEL,
         temperature: 0,
         maxTokens: 1500,
-        timeout: 20_000,
+        timeout: options.timeoutMs ?? 20_000,
+        ...(options.maxRetries !== undefined ? { maxRetries: options.maxRetries } : {}),
         responseFormat: { type: 'json_object' },
-        tag: 'style-set.refine-readable-locate',
+        tag: options.tag ?? 'style-set.refine-readable-locate',
         attribution: options.attribution,
       },
     )
     options.onAnswered?.()
+    if (options.requireFinished && completion.finishReason !== 'stop') return null
     const reply = parseAIResponse<{ boxes?: unknown }>(completion.content)
     const boxes = Array.isArray(reply?.boxes) ? (reply.boxes as Array<{ text?: unknown; box_2d?: unknown }>) : []
     const meta = await sharp(png).metadata()
     const heightOverWidth = meta.width && meta.height ? meta.height / meta.width : 1
-    const kept: string[] = []
+    const measured: MeasuredLine[] = []
     for (const line of lines) {
       // By its words only, never by position: a box for another line would measure the wrong words.
       const found = boxes.find((entry) => sameWords(entry?.text, line))
       const raw = found?.box_2d
       const box = Array.isArray(raw) && raw.length === 4 && raw.every((v) => typeof v === 'number') ? geminiBoxToNormalized(raw as number[]) : null
-      const measured = box ? await measureTextLine(png, box) : null
+      const reading = box ? await measureTextLine(png, box) : null
       // Large only when the words counted AND the letters in the pixels both say so, and the flag
       // was not cut short: a few words flagged out of a long small line must not look big.
       const counted = Math.max(line.length, typeof found?.text === 'string' ? found.text.length : 0)
-      const large = box && measured && line.length < CUT_AT
+      const large = box && reading && line.length < CUT_AT
         && letterSize(box, 'x'.repeat(counted), heightOverWidth) >= LARGE_LETTER_SIZE
-        && measured.inkHeight >= LARGE_INK_HEIGHT
-      const bar = large ? LARGE_TEXT_CONTRAST : READABLE_CONTRAST
-      if (!measured || measured.contrast < bar) kept.push(line)
+        && reading.inkHeight >= LARGE_INK_HEIGHT
+      measured.push({ line, contrast: reading?.contrast ?? null, bar: large ? LARGE_TEXT_CONTRAST : READABLE_CONTRAST })
     }
-    return kept
+    return measured
   } catch (error) {
-    console.error('[style-generation] readable-line measure failed', { error: error instanceof Error ? error.message : String(error) })
-    return lines
+    console.error('[text-contrast] readable-line measure failed', { tag: options.tag, error: error instanceof Error ? error.message : String(error) })
+    return null
   }
+}
+
+/**
+ * The flagged lines the pixels do not clear. The readability look (ENG-1732) judges by eye and
+ * flagged a readable line on 1 of 12 slides (production, 28 Oct: light blue on navy, 4.6:1 here).
+ * Each line is found on the slide and dropped only when its words measure at least their bar (see
+ * {@link measureFlaggedLines}). A line that cannot be found or measured stays flagged, and so does
+ * every line when the finding look fails: this only ever clears a flag.
+ */
+export async function linesStillHardToRead(
+  png: Buffer,
+  lines: string[],
+  options: { attribution?: CostAttribution; onAnswered?: () => void } = {},
+): Promise<string[]> {
+  if (lines.length === 0) return lines
+  const measured = await measureFlaggedLines(png, lines, options)
+  if (!measured) return lines
+  return measured.filter((entry) => entry.contrast === null || entry.contrast < entry.bar).map((entry) => entry.line)
 }

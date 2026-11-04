@@ -28,6 +28,7 @@ import {
   renderMorningUserPrompt,
   morningResponseSchema,
   morningSystemPrompt,
+  repairRejectedGates,
   type MorningResponse,
 } from './morning-prompt'
 import { morningRegionProfile } from './morning-region'
@@ -869,7 +870,12 @@ export async function askTheModel(pack: MorningPack, deps?: MorningRunDeps, attr
       continue
     }
 
-    const checked = morningResponseSchema.safeParse(parsed)
+    // ENG-1827 — one bad label on a REJECTED story no longer throws the whole answer away.
+    const { answer, repairs } = repairRejectedGates(parsed as Record<string, unknown>)
+    if (repairs.length > 0) {
+      refusals.push(`attempt ${attempt}: repaired ${repairs.length} rejected gate(s) — ${repairs.slice(0, REFUSAL_ISSUES_KEPT).join('; ')}`)
+    }
+    const checked = morningResponseSchema.safeParse(answer)
     if (checked.success) return { ok: true, response: checked.data, attempts: attempt, refusals }
 
     lastReason = 'the model\'s answer did not match the required shape'
@@ -970,7 +976,7 @@ function buildPlanContext(
   return {
     ...buildPackContext(pack),
     model_attempts: asked.attempts,
-    // Only when an answer was refused: an empty list would say nothing and cost a key.
+    // Only when an answer was refused or repaired (ENG-1827): an empty list would say nothing and cost a key.
     ...(asked.refusals.length > 0 ? { model_refusals: asked.refusals } : {}),
     validator_notes: validated.notes,
   }

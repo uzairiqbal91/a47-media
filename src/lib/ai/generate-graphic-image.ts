@@ -97,6 +97,10 @@ export interface GraphicImageResult {
     contentFit?: { fromBytes: number; toBytes: number; width: number; height: number }
     /** ENG-527 — this reference's style was described in words and carried in the prompt. */
     styleDescribed?: boolean
+    /** ENG-1822 — the caller asked for this reference's words blurred: how many word boxes were. */
+    textMasked?: number
+    /** ENG-1822 — the text mask failed; the reference travelled with its words, as before. */
+    textMaskFailed?: true
     /** The describer was asked and could not answer; the image travelled undescribed, as before. */
     styleDescriptionFailed?: true
     /** A shared (prewarmed) preparation this call joined was dropped; this entry is its own attempt. */
@@ -165,6 +169,17 @@ export interface GenerateGraphicImageOptions {
    * {@link MAX_REFERENCE_BYTES}), as before. Other roles are never touched by it.
    */
   contentReferenceMaxEdgePx?: number
+  /**
+   * ENG-1822 — the references at these positions (of `referenceImageUrls`) go to the model with their
+   * words blurred by `mask`, after they are described and face-masked: the painter copies a STYLE
+   * reference's own lines when they are in its pixels. A mask that fails leaves the reference as it was.
+   */
+  maskReferenceText?: {
+    indexes: number[]
+    mask: (bytes: Buffer, mimeType: string) => Promise<{ bytes: Buffer; mimeType: string; masked: number }>
+    /** Said last in the prompt, and only when some reference really had words blurred. */
+    note?: string
+  }
   /**
    * ENG-808 — the render's references, already being prepared (`createReferencePrewarm`). A
    * reference found there is taken rather than fetched, described and face-scanned again; one not
@@ -531,6 +546,7 @@ async function inlineReferences(
   contentMaxEdgePx?: number,
   /** ENG-1141 — the run and workspace the reference reads are spent on. */
   attribution?: CostAttribution,
+  maskText?: GenerateGraphicImageOptions['maskReferenceText'],
 ): Promise<{
   images: Array<{ base64: string; mimeType: string }>
   trace: GraphicImageResult['referenceTrace']
@@ -562,9 +578,22 @@ async function inlineReferences(
       return { ...own, trace: { ...own.trace, index, label: labels[index], retriedAfterSharedDrop: true as const } }
     }),
   )
+  // ENG-1822 — words blurred last: the description and the face scan read the reference as it is.
+  const masked = maskText?.indexes.length
+    ? await Promise.all(prepared.map(async (reference, index) => {
+      if (!reference.image || !maskText.indexes.includes(index)) return reference
+      try {
+        const out = await maskText.mask(Buffer.from(reference.image.base64, 'base64'), reference.image.mimeType)
+        const capped = await capReferenceBytes(Buffer.from(out.bytes), out.mimeType)
+        return { ...reference, image: { base64: capped.buf.toString('base64'), mimeType: capped.mimeType }, trace: { ...reference.trace, textMasked: out.masked } }
+      } catch {
+        return { ...reference, trace: { ...reference.trace, textMaskFailed: true as const } }
+      }
+    }))
+    : prepared
   const out: Array<{ base64: string; mimeType: string }> = []
   const styleDescriptions: string[] = []
-  for (const reference of prepared) {
+  for (const reference of masked) {
     if (reference.image) out.push(reference.image)
     if (reference.styleSummary) styleDescriptions.push(reference.styleSummary)
     trace.push(reference.trace)
@@ -670,7 +699,7 @@ export async function generateGraphicImage(
         inlining = (async () => {
           const referencesStartedAt = Date.now()
           const result = refUrls.length
-            ? await inlineReferences(refUrls, referenceLabels, opts.describeStyleReferences === true, opts.referencePrewarm, opts.contentReferenceMaxEdgePx, opts.referenceAttribution ?? opts.attribution)
+            ? await inlineReferences(refUrls, referenceLabels, opts.describeStyleReferences === true, opts.referencePrewarm, opts.contentReferenceMaxEdgePx, opts.referenceAttribution ?? opts.attribution, opts.maskReferenceText)
             : { images: [], trace: [], styleDescriptions: [] }
           inlined = result.images
           referenceTrace = result.trace
@@ -717,7 +746,10 @@ export async function generateGraphicImage(
       ? `${base}\n\n${styleDescriptions.join('\n\n')}`
       : base
     const closing = opts.closingNote?.trim()
-    return closing ? `${described}\n\n${closing}` : described
+    const closed = closing ? `${described}\n\n${closing}` : described
+    // ENG-1822 — the blurred-words note only when words were blurred (OCR may find none to blur).
+    const maskNote = opts.maskReferenceText?.note?.trim()
+    return maskNote && referenceTrace.some((entry) => (entry.textMasked ?? 0) > 0) ? `${closed}\n\n${maskNote}` : closed
   }
 
   /**

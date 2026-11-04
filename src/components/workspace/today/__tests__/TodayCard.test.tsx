@@ -854,6 +854,11 @@ describe('after confirmation, each piece shows what happened to it', () => {
       'href',
       `/w/${WORKSPACE_ID}/library?piece=e700c5cf-8206-41d2-a9d9-0115250eb581`,
     )
+    // ENG-1849 — a made carousel opens straight at its "Fix slides" panel.
+    expect(screen.getByRole('link', { name: 'Fix slides' })).toHaveAttribute(
+      'href',
+      `/w/${WORKSPACE_ID}/library?piece=e700c5cf-8206-41d2-a9d9-0115250eb581#fix-slides`,
+    )
   })
 
   it('links a published piece and offers no Drop', async () => {
@@ -872,6 +877,8 @@ describe('after confirmation, each piece shows what happened to it', () => {
     )
     // Drop stays available UNTIL published. A control here would offer to un-publish something.
     expect(screen.queryByRole('button', { name: 'Drop this one' })).toBeNull()
+    // ENG-1849 — a posted carousel can no longer be fixed.
+    expect(screen.queryByRole('link', { name: 'Fix slides' })).toBeNull()
   })
 
   it('offers Drop right up to publication, and calls the drop route', async () => {
@@ -883,6 +890,34 @@ describe('after confirmation, each piece shows what happened to it', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Drop this one' }))
     await waitFor(() => expect(writes).toHaveLength(1))
     expect(writes[0].url).toBe(`/api/w/${WORKSPACE_ID}/today/items/pick-1/drop`)
+  })
+
+  it('ENG-1862 — offers "Take back approval" on a made piece and calls the take-back route', async () => {
+    const madePiece = withStatus({ id: 'pick-1', execution_status: 'made', content_output_id: 'e700c5cf-8206-41d2-a9d9-0115250eb581' })
+    const writes: { url: string; body: unknown }[] = []
+    serve(madePiece, writes)
+    await renderCard(madePiece)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Take back approval' }))
+    await waitFor(() => expect(writes).toHaveLength(1))
+    expect(writes[0].url).toBe(`/api/w/${WORKSPACE_ID}/today/items/pick-1/take-back`)
+  })
+
+  it('ENG-1862 — a taken-back piece says who took it back, and offers no second take-back', async () => {
+    const takenBack = withStatus({
+      id: 'pick-1',
+      execution_status: 'held',
+      held_reason: 'approval_taken_back',
+      content_output_id: 'e700c5cf-8206-41d2-a9d9-0115250eb581',
+      approval_taken_back_at: '2026-09-05T06:42:00.000Z',
+      approval_taken_back_by: 'user-amna',
+    })
+    serve(takenBack)
+    await renderCard(takenBack)
+
+    expect(await screen.findByRole('button', { name: 'Looks right — post it' })).toBeInTheDocument()
+    expect(screen.getByText(/^Approval taken back at /)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Take back approval' })).toBeNull()
   })
 
   it('says when the delivered format is not the planned one', async () => {

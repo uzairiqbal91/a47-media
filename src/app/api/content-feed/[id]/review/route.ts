@@ -15,6 +15,7 @@ import { startAcceptedSlideshowAfterResponse } from '@/lib/editorial/morning-sli
 import { approveCarouselWithVideo, carouselApprovedWithVideo, type CarouselWithVideo } from '@/lib/clip-reel/video-carousel-approval'
 import { startClientFeedbackTurn } from '@/lib/content/client-feedback'
 import { cleanApprovalNote } from '@/lib/learning/approval-notes'
+import { clearTakenBackOnApprove } from '@/lib/editorial/take-back-approval'
 import { durableDisplayLinks } from '@/lib/storage/durable-display-links'
 import { recordVersionRejection } from '@/lib/content/content-log'
 
@@ -213,6 +214,22 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
   if (updateError) {
     console.error('[content-feed/review] Update error:', updateError)
     return NextResponse.json({ error: 'Failed to update review status' }, { status: 500 })
+  }
+
+  // ENG-1862 — approving a piece whose story's approval was taken back is the person's yes again: the
+  // story is released to post at its slot (at once when that has passed). The approval has landed, so
+  // a failure here is logged, never returned; the card still offers "Looks right — post it".
+  if (action === 'approve' && contentOutput.client_workspace_id) {
+    try {
+      await clearTakenBackOnApprove(serviceClient, {
+        workspaceId: contentOutput.client_workspace_id as string,
+        contentOutputId: id,
+        actorUserId: user.id,
+        now: new Date(),
+      })
+    } catch (error) {
+      console.error('[content-feed/review] take-back release failed', { pieceId: id, error: error instanceof Error ? error.message : error })
+    }
   }
 
   // Learning distill + insert must ride `after()`, not bare `void`. On Vercel the isolate

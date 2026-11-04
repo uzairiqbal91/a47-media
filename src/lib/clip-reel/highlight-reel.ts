@@ -17,14 +17,52 @@ export const HIGHLIGHT_MIN_SECONDS = 20
  */
 export const HIGHLIGHT_EDGE_SECONDS = 2
 
-/** The seconds the picks aim at for a reel of `limit` seconds, `edge` left per moment (a guide for the prompt). PURE. */
-export function highlightBudgetSeconds(limit: number, edge = 0): number {
-  return limit - HIGHLIGHT_MOMENTS.min * edge
+/**
+ * ENG-1835 (Aurum, 2 Nov: "a 30-second teaser, fast paced, quick cuts of short clips that build hype"
+ * came back as one long clip, twice) — a trailer: 6–8 quick cuts of 2–5 s from across the episode, in
+ * the order said, original sound under a music bed and a sound effect on every cut, ending on a "Watch
+ * the full episode" card (Andre, 3 Nov). 30 s unless the operator names a length; the card is inside it.
+ */
+export const TRAILER = {
+  defaultSeconds: 30,
+  /** Fewer usable cuts than this and it is no trailer: the reel fails and says so. */
+  min: 5,
+  max: 8,
+  momentMinSeconds: 2,
+  momentMaxSeconds: 5,
+  /** A cut may run on this much to land its word (a trailer's cut need not finish its sentence). */
+  edgeSeconds: 0.5,
+  endCardSeconds: 2.5,
+} as const
+
+/** What a highlight reel was asked for: its limit, and whether it is a trailer. */
+export interface HighlightAsk { maxSeconds: number; trailer?: boolean }
+
+/** How many moments, of what length, inside how many seconds of cuts (a trailer's end card left out). PURE. */
+export interface HighlightShape { min: number; max: number; momentMin?: number; momentMax?: number; cutsSeconds: number; edge?: number }
+export function highlightShape(ask: HighlightAsk): HighlightShape {
+  if (!ask.trailer) return { min: HIGHLIGHT_MOMENTS.min, max: HIGHLIGHT_MOMENTS.max, cutsSeconds: ask.maxSeconds }
+  return {
+    min: TRAILER.min,
+    max: TRAILER.max,
+    momentMin: TRAILER.momentMinSeconds,
+    momentMax: TRAILER.momentMaxSeconds,
+    cutsSeconds: Math.max(10, ask.maxSeconds - TRAILER.endCardSeconds),
+    edge: TRAILER.edgeSeconds,
+  }
 }
 
-/** The longest one moment may be: the budget shared by the fewest moments a highlight reel has. PURE. */
-export function highlightMomentMaxSeconds(limit: number, edge = 0): number {
-  return Math.floor(highlightBudgetSeconds(limit, edge) / HIGHLIGHT_MOMENTS.min)
+/** The seconds the picks aim at for a reel of `limit` seconds, `edge` left per moment (a guide for the prompt). PURE. */
+export function highlightBudgetSeconds(limit: number, edge = 0, shape?: HighlightShape): number {
+  // A trailer's cuts each leave their run-on (review: told 25 s, the fit kept only 23.5 s of 8 picks).
+  const counted = shape?.momentMax ? shape.max : shape?.min ?? HIGHLIGHT_MOMENTS.min
+  return (shape?.cutsSeconds ?? limit) - counted * edge
+}
+
+/** The longest one moment may be: the budget shared by the fewest moments a highlight reel has (a trailer's: 5 s). PURE. */
+export function highlightMomentMaxSeconds(limit: number, edge = 0, shape?: HighlightShape): number {
+  if (shape?.momentMax) return shape.momentMax
+  return Math.floor(highlightBudgetSeconds(limit, edge, shape) / (shape?.min ?? HIGHLIGHT_MOMENTS.min))
 }
 
 const NUMBER_WORDS: Record<string, number> = { ten: 10, fifteen: 15, twenty: 20, 'twenty-five': 25, thirty: 30, 'thirty-five': 35, forty: 40, 'forty-five': 45, fifty: 50, sixty: 60, one: 1, two: 2 }
@@ -32,7 +70,7 @@ const NUMBER = `(\\d+(?:\\.\\d+)?|${Object.keys(NUMBER_WORDS).sort((a, b) => b.l
 const LENGTH = new RegExp(`\\b${NUMBER}\\s*-?\\s*(s|secs?|seconds?|m|mins?|minutes?)\\b`, 'g')
 /** Words that make a length the reel's limit: before it ("under", "max") or right after it ("max", "highlight reel", "long"). */
 const LIMIT_BEFORE = /\b(?:under|max(?:imum)?|at\s+most|up\s+to|no\s+(?:more|longer)\s+than|less\s+than|within|to|keep\s+it|make\s+it|of|a|an|highlights?(?:\s+(?:reels?|videos?|clips?))?)\s*[,:–-]?\s*$/
-const LIMIT_AFTER = /^\s*(?:max(?:imum)?\b|long\b|or\s+(?:less|under)\b|(?:highlights?\s+)?(?:reels?|videos?|clips?|cuts?|highlights?)\b)/
+const LIMIT_AFTER = /^\s*(?:max(?:imum)?\b|long\b|or\s+(?:less|under)\b|(?:highlights?\s+)?(?:reels?|videos?|clips?|cuts?|highlights?|trailers?|teasers?|promos?)\b)/
 
 /**
  * The reel's length limit from the operator's own words ("60 secs max", "under 45 seconds", "a 30-second
@@ -40,7 +78,7 @@ const LIMIT_AFTER = /^\s*(?:max(?:imum)?\b|long\b|or\s+(?:less|under)\b|(?:highl
  * seconds" or "skip the first 10s" is not one. Held to 20–60 s; none named: 60 s. Links are left out (a
  * YouTube link's "t=30s" is not a length). PURE.
  */
-export function highlightLimitSeconds(message: string): number {
+export function highlightLimitSeconds(message: string, fallback: number = HIGHLIGHT_MAX_SECONDS): number {
   const text = message.replace(/https?:\/\/\S+/g, ' ').toLowerCase()
   const named: number[] = []
   for (const match of text.matchAll(LENGTH)) {
@@ -52,7 +90,7 @@ export function highlightLimitSeconds(message: string): number {
   }
   if (/\bhalf\s+a\s+minute\b/.test(text)) named.push(30)
   const asked = named.filter((s) => Number.isFinite(s) && s > 0)
-  if (!asked.length) return HIGHLIGHT_MAX_SECONDS
+  if (!asked.length) return fallback
   return Math.max(HIGHLIGHT_MIN_SECONDS, Math.min(HIGHLIGHT_MAX_SECONDS, Math.floor(Math.min(...asked))))
 }
 
@@ -61,11 +99,11 @@ export function highlightLimitSeconds(message: string): number {
  * limit with `edge` seconds left each, overlapping none kept (nor within 2 × `edge`), at most 5; then put in the order they
  * happen in the video. PURE.
  */
-export function fitHighlights<T extends { startSeconds: number; endSeconds: number }>(ranked: readonly T[], limit: number, edge = 0): T[] {
+export function fitHighlights<T extends { startSeconds: number; endSeconds: number }>(ranked: readonly T[], limit: number, edge = 0, max: number = HIGHLIGHT_MOMENTS.max): T[] {
   const kept: T[] = []
   let used = 0
   for (const moment of ranked) {
-    if (kept.length >= HIGHLIGHT_MOMENTS.max) break
+    if (kept.length >= max) break
     const seconds = moment.endSeconds - moment.startSeconds
     if (seconds <= 0 || used + seconds + edge * (kept.length + 1) > limit) continue
     // Two moments that may each run on `edge` never meet (a trimmed overlap could leave one too short).
@@ -81,7 +119,7 @@ export function fitHighlights<T extends { startSeconds: number; endSeconds: numb
  * video's clips are each their own part, so their windows are not the video's seconds), its words
  * written for the whole reel. PURE.
  */
-export function highlightReelPage(template: StyledPage, ordered: readonly StyledClip[], words: { headline: string; body: string }): StyledPage {
+export function highlightReelPage(template: StyledPage, ordered: readonly StyledClip[], words: { headline: string; body: string }, max: number = HIGHLIGHT_MOMENTS.max): StyledPage {
   return {
     ...template,
     role: 'reel',
@@ -90,8 +128,22 @@ export function highlightReelPage(template: StyledPage, ordered: readonly Styled
     body: words.body,
     clipMoment: ordered.map((c) => c.shows).filter(Boolean).join(' · ').slice(0, 300),
     clip: ordered[0],
-    moreClips: ordered.slice(1, HIGHLIGHT_MOMENTS.max),
+    moreClips: ordered.slice(1, max),
     alternates: [],
     useClipOfPage: undefined,
   }
+}
+
+/**
+ * ENG-1835 — the operator asked for a trailer or teaser OF a video: "a 30-second teaser", "make a
+ * trailer", "cut a promo video", "quick cuts", "fast cuts", "a sizzle reel", "a hype reel". A trailer
+ * that is the subject ("a reel about the new GTA 6 trailer", "this trailer"), a promo code, a "short
+ * clip" or a "fast-paced reel" is not one (review). Links are left out. PURE.
+ */
+export function asksForTrailer(message: string): boolean {
+  const t = message.replace(/https?:\/\/\S+/g, ' ').toLowerCase()
+  // "a/an [30-second] teaser", "make/cut/create/turn … into a trailer", "as a teaser": asked for, not talked about.
+  const asked = /\b(?:a|an|as|into|make|cut|create|edit|build|want|need)\s+(?:(?:\d+|thirty|twenty|sixty|forty|forty-five)[\s-]*(?:s|secs?|seconds?|min|minutes?)\b[\s-]*(?:long\s+)?|quick\s+|short\s+|punchy\s+|fast[\s-]paced\s+|hype\s+)?(?:trailers?|teasers?|sizzle(?:\s+reels?)?|hype\s+(?:reels?|videos?|cuts?)|promo\s+(?:reels?|videos?|clips?|cuts?))\b/
+  if (asked.test(t)) return true
+  return /\b(?:quick|fast|rapid|snappy)[\s-]+(?:paced\s+)?cuts?\b/.test(t) || /\bquick[\s-]+(?:fire\s+)?(?:clips|edits)\b/.test(t)
 }

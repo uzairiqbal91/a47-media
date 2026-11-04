@@ -360,6 +360,8 @@ export const PLAN_EVENT_TYPES = [
   'video_approved',
   /** ENG-1039 — that approval was taken back before the video posted. */
   'video_approval_withdrawn',
+  /** ENG-1862 — a person took back a story's approval before it posted; it waits for a person again. */
+  'approval_taken_back',
   /** ENG-1039 — a person asked for a new headline, a new trim or a different clip. */
   'video_change_requested',
   /**
@@ -481,6 +483,8 @@ export const HELD_REASONS = {
   paintedPictureUnchecked: 'painted_picture_unchecked',
   /** ENG-1501 — two slides show the same picture, still so after the repeat repaint. */
   paintedPictureRepeated: 'painted_picture_repeated',
+  /** ENG-1804 — words on a painted cover sit on a ground too close to their own colour. */
+  coverWordsHardToRead: 'cover_words_hard_to_read',
   /**
    * ENG-893. The client's own copy (their storytelling / opinion draft) makes a claim no source
    * supports. It is kept, and flagged on the slide; the routine never approves or publishes it on its
@@ -539,6 +543,11 @@ export const HELD_REASONS = {
    * re-dispatches it (that once blocked a client's morning for 4 days); a person resolves the task.
    */
   agentTaskNeedsAttention: 'agent_task_needs_attention',
+  /**
+   * ENG-1862. A person took back this story's approval ("Take back approval"). The finished piece is
+   * kept and waits for a person: "Looks right — post it" on the card, or Approve in the Library.
+   */
+  approvalTakenBack: 'approval_taken_back',
 } as const
 export type HeldReason = (typeof HELD_REASONS)[keyof typeof HELD_REASONS]
 
@@ -560,6 +569,7 @@ export const PUBLISH_REVIEW_HOLDS = [
   HELD_REASONS.paintedWordsCut,
   HELD_REASONS.paintedPictureUnchecked,
   HELD_REASONS.paintedPictureRepeated,
+  HELD_REASONS.coverWordsHardToRead,
   HELD_REASONS.inventedNumbers,
   HELD_REASONS.lessonReview,
 ] as const
@@ -570,13 +580,56 @@ export function isPublishReviewHold(code: string): code is PublishReviewHold {
 }
 
 /**
+ * Holds whose own sentence says the piece still waits for a person's approval — so the card must
+ * not also call it approved. The deadline held it (flagged, over the cap), or our checks refused
+ * to approve it on the client's behalf. Every other hold stops a piece that WAS approved (a slide
+ * to look at, no Instagram). ENG-1007's "nobody approved, so nothing posts" is one of them.
+ * (Moved here from today-copy.ts by ENG-1862, which reads it on the server too.)
+ */
+export const HOLDS_AWAITING_APPROVAL: ReadonlySet<string> = new Set<string>([
+  HELD_REASONS.noApproval,
+  HELD_REASONS.riskFlaggedOnSilence,
+  HELD_REASONS.silenceCap,
+  HELD_REASONS.checksNeedReview,
+  HELD_REASONS.ownCopyClaimsNeedReview,
+  HELD_REASONS.complianceApprovalRequired,
+  HELD_REASONS.refreshAwaitingApproval,
+  // ENG-1030 — a video waits for a person to watch and approve the finished video.
+  HELD_REASONS.videoNotWatched,
+  // ENG-1862 — a person took its approval back.
+  HELD_REASONS.approvalTakenBack,
+])
+
+/**
+ * ENG-1862 — the stories whose approval may be taken back: approved, and not yet handed to the
+ * account. Being made or waiting for its slot, or held for something other than an approval (no
+ * usage left, a slide to look at, no Instagram) — that hold may lift on its own and post it.
+ */
+export function isTakeBackable(item: { execution_status: string; held_reason?: string | null; approval_taken_back_at?: string | null }): boolean {
+  if (item.approval_taken_back_at) return false
+  if (item.execution_status === 'held') return !HOLDS_AWAITING_APPROVAL.has(item.held_reason ?? '')
+  return item.execution_status === 'queued' || item.execution_status === 'making' || item.execution_status === 'made'
+}
+
+/**
+ * ENG-1862 — may this Today story show "Take back approval"? Not a video (its video card has its
+ * own), and not a story already waiting on "Looks right — post it" (it posts only on that yes). The
+ * card's rule only; the server re-checks everything. PURE, and client-safe.
+ */
+export function canTakeBackStory(item: { execution_status: string; held_reason: string | null; content_output_id: string | null; approval_taken_back_at?: string | null; format?: string | null }): boolean {
+  if (needsFinishedVideoApproval(item.format)) return false
+  return isTakeBackable(item) && !isReleasableHold(item)
+}
+
+/**
  * ENG-1712 — a held story a person can release from Today with "Looks right — post it": one the
  * publish gate held for a person to look at, whose card sentence names what to look at. Not a video
  * (its own Approve video does that), and not the plan's withheld checks, whose card names nothing.
  */
 export function isReleasableHold(item: { execution_status: string; held_reason: string | null; content_output_id: string | null; format?: string | null }): boolean {
   return item.execution_status === 'held'
-    && isPublishReviewHold(item.held_reason ?? '')
+    // ENG-1862 — a story whose approval was taken back is released the same way.
+    && (isPublishReviewHold(item.held_reason ?? '') || item.held_reason === HELD_REASONS.approvalTakenBack)
     && Boolean(item.content_output_id)
     && item.format !== 'clip_reel'
 }

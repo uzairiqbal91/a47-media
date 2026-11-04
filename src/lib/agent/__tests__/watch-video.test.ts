@@ -49,7 +49,7 @@ vi.mock('@/lib/agent/tool-policy', async (orig) => {
   return { ...actual, assertToolEnabled: vi.fn(async () => {}) }
 })
 
-import { executeAgentTool, AGENT_TOOL_DEFINITIONS } from '@/lib/agent/agent-tools'
+import { executeAgentTool, AGENT_TOOL_DEFINITIONS, createTurnUrlState, type AgentToolContext } from '@/lib/agent/agent-tools'
 import { resolveEnabledTools } from '@/lib/agent/tool-policy'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import {
@@ -409,6 +409,21 @@ describe('ENG-778 — long videos', () => {
     expect(data.partial).toBe(true)
     expect(data.note).toMatch(/^INCOMPLETE/)
     expect(data.note).not.toMatch(/WHOLE video/)
+  })
+
+  // ENG-1820 — prod 2 Nov: "Watch this podcast … use that quote in a carousel". Watching must not
+  // clear a link the turn holds as a SOURCE, or the agent researches the topic without it and drafts.
+  it('watching a link the turn holds as a SOURCE leaves it a source; a reference link is cleared as before', async () => {
+    videoMock.mockResolvedValueOnce(FULL)
+    const asSource: AgentToolContext = { urls: createTurnUrlState(`make a carousel from this podcast ${OK_URL}`) }
+    expect(asSource.urls?.urls[0].state).toBe('unresolved')
+    await executeAgentTool('watch_video', { url: OK_URL }, WS, USER, currentClient, null, asSource)
+    expect(asSource.urls?.urls[0].state).toBe('unresolved')
+
+    videoMock.mockResolvedValueOnce(FULL)
+    const asked: AgentToolContext = { urls: createTurnUrlState(`use this as a template and cite it as a source ${OK_URL}`) }
+    await executeAgentTool('watch_video', { url: OK_URL }, WS, USER, currentClient, null, asked)
+    expect(asked.urls?.urls[0].state).toBe('reference_routed')
   })
 
   it('a YouTube video over the ceiling is refused BY NAME with no vendor call, and the charge is returned', async () => {
