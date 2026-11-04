@@ -21,12 +21,15 @@ export const HIGHLIGHT_EDGE_SECONDS = 2
  * ENG-1835 (Aurum, 2 Nov: "a 30-second teaser, fast paced, quick cuts of short clips that build hype"
  * came back as one long clip, twice) — a trailer: 6–8 quick cuts of 2–5 s from across the episode, in
  * the order said, original sound under a music bed and a sound effect on every cut, ending on a "Watch
- * the full episode" card (Andre, 3 Nov). 30 s unless the operator names a length; the card is inside it.
+ * the full episode" card (Andre, 3 Nov). 30 s of cuts unless the operator names a length; the card plays
+ * after them (ENG-1872, Andre, 4 Nov).
  */
 export const TRAILER = {
   defaultSeconds: 30,
   /** Fewer usable cuts than this and it is no trailer: the reel fails and says so. */
   min: 5,
+  /** ENG-1872 — the cuts a trailer is planned and promised with (Andre's 6–8); `min` is only the floor. */
+  plannedMin: 6,
   max: 8,
   momentMinSeconds: 2,
   momentMaxSeconds: 5,
@@ -52,7 +55,7 @@ export interface HighlightShape {
 }
 export function highlightShape(ask: HighlightAsk): HighlightShape {
   if (!ask.trailer) return { min: HIGHLIGHT_MOMENTS.min, max: HIGHLIGHT_MOMENTS.max, cutsSeconds: ask.maxSeconds }
-  const cutsSeconds = Math.max(10, ask.maxSeconds - TRAILER.endCardSeconds)
+  const cutsSeconds = trailerCutsSeconds(ask.maxSeconds)
   return {
     min: TRAILER.min,
     max: TRAILER.max,
@@ -65,14 +68,23 @@ export function highlightShape(ask: HighlightAsk): HighlightShape {
 }
 
 /**
+ * ENG-1872 (Andre, 4 Nov: "end card outside the 30 s") — a trailer's cuts fill the length asked for,
+ * and the "Watch the full episode" card plays after them; only past Instagram's 60 s does the card come
+ * out of the cuts' time. PURE.
+ */
+export function trailerCutsSeconds(maxSeconds: number): number {
+  return Math.max(10, Math.min(maxSeconds, HIGHLIGHT_MAX_SECONDS - TRAILER.endCardSeconds))
+}
+
+/**
  * ENG-1872 (prod, 4 Nov: asked for a 30 s trailer, the picker gave 4–5 s moments and only 5 fit its
- * 23.5 s: 23.5 s in all) — the cut length the picker is asked for: what lets one more than the fewest
+ * 23.5 s: 23.5 s in all) — the cut length the picker is asked for: what lets the planned fewest (6)
  * cuts fit, run-ons included, in half seconds, between the shortest cut and the longest. A 30 s
- * trailer asks for 2–3.5 s cuts (6–8 of them); a 60 s one keeps 2–5 s. PURE.
+ * trailer asks for 2–4 s cuts (6–8 of them); a 60 s one keeps 2–5 s. PURE.
  */
 export function trailerMomentAimSeconds(cutsSeconds: number): number {
   const budget = cutsSeconds - TRAILER.max * TRAILER.edgeSeconds
-  const aim = Math.floor((budget / (TRAILER.min + 1)) * 2) / 2
+  const aim = Math.floor((budget / TRAILER.plannedMin) * 2) / 2
   return Math.min(TRAILER.momentMaxSeconds, Math.max(TRAILER.momentMinSeconds + 0.5, aim))
 }
 

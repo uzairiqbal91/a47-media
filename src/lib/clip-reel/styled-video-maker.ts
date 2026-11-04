@@ -35,7 +35,7 @@ import { STYLED_VIDEO_PAGE_CENTS } from '@/lib/usage/prices'
 
 import { refundChatReel, settleChatReelCharge } from './chat-reel-store'
 import { composeKitStill } from './compose-kit-page'
-import { TRAILER } from './highlight-reel'
+import { TRAILER, trailerCutsSeconds } from './highlight-reel'
 import { trailerMusic, trailerMusicBrief } from './trailer-sound'
 import { ffmpegBinaryPath } from './compose-seventy-thirty'
 import { renderKitVideoPage, type KitVideoClip } from './kit-video-page'
@@ -691,7 +691,7 @@ export async function makePage(ctx: MakeContext, index: number): Promise<StyledM
 export function cutsSecondsOf(request: Pick<StyledRequest, 'moments'>): number | undefined {
   const highlight = request.moments?.highlight
   if (!highlight) return undefined
-  return highlight.trailer ? Math.max(10, highlight.maxSeconds - TRAILER.endCardSeconds) : highlight.maxSeconds
+  return highlight.trailer ? trailerCutsSeconds(highlight.maxSeconds) : highlight.maxSeconds
 }
 
 /**

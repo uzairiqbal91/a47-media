@@ -13,7 +13,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { dedupeUuidFromIdempotencyKey } from '@/lib/agent/durable/canonical-effect-args'
 import { insertChatReel } from '@/lib/clip-reel/chat-reel-store'
-import { asksForTrailer, highlightLimitSeconds, HIGHLIGHT_MOMENTS, TRAILER } from '@/lib/clip-reel/highlight-reel'
+import { asksForTrailer, highlightLimitSeconds, HIGHLIGHT_MOMENTS, TRAILER, trailerCutsSeconds } from '@/lib/clip-reel/highlight-reel'
 import { dispatchStyledVideo } from '@/lib/clip-reel/reel-dispatch'
 import { STYLED_MAX_STORIES, STYLED_MOMENT_SLIDES, heldVideoPages, type StyledRequest } from '@/lib/clip-reel/styled-request'
 import { layoutPartsArg } from '@/lib/clip-reel/reel-layout-parts'
@@ -502,7 +502,7 @@ export async function executeMakeStyledVideo(
     + (referenceUrl ? ` It copies the LOOK of ${referenceUrl} (a style only, not footage or a source); once the video is made, its card offers "Save this look" to keep it in the brand's video styles.` : '')
     // ENG-1341 (staging, 20 Oct) — said, so the chat never tells the operator their limit is unconfirmed.
     + (request.moments?.highlight?.trailer
-      ? ` It is a trailer: ${TRAILER.min}–${TRAILER.max} quick cuts of ${TRAILER.momentMinSeconds}–${TRAILER.momentMaxSeconds} seconds from across the whole video, in the order they are said, with their own sound, a music bed and a sound effect on each cut, ending on a "Watch the full episode" card; ${request.moments.highlight.maxSeconds} seconds in all.`
+      ? ` It is a trailer: ${TRAILER.plannedMin}–${TRAILER.max} quick cuts of ${TRAILER.momentMinSeconds}–${TRAILER.momentMaxSeconds} seconds from across the whole video, in the order they are said, with their own sound, a music bed and a sound effect on each cut: ${trailerCutsSeconds(request.moments.highlight.maxSeconds)} seconds of cuts, then a "Watch the full episode" card.`
       : request.moments?.highlight ? ` It is a highlight reel: ${HIGHLIGHT_MOMENTS.min}–${HIGHLIGHT_MOMENTS.max} of the video's strongest moments, joined in the order they happen, ${request.moments.highlight.maxSeconds} seconds at most.` : '')
   return {
     success: true,
