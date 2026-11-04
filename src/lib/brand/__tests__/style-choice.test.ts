@@ -5,6 +5,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
+const turn = vi.hoisted(() => ({ message: '' as string }))
+vi.mock('@/lib/agent/make-reel-tool', () => ({ readTurnMessage: vi.fn(async () => ({ message: turn.message, createdAt: null, readFailed: false })) }))
+
 import type { BrandIdentity } from '@/lib/brand/brand-identity'
 import {
   CHAT_REFERENCE_REASON,
@@ -754,6 +757,23 @@ describe('ENG-1893 a look copied from an example in chat (a one-off set)', () =>
     expect(foreign).toMatchObject({ ok: false, error: expect.stringMatching(/not one of this client's style sets[\s\S]*read_image_url/) })
     expect(await checkExampleStyleSet(client, WS, 'not-a-uuid', 'carousel')).toMatchObject({ ok: false })
     expect(await checkExampleStyleSet(client, WS, COPIED, 'text')).toMatchObject({ ok: false, error: expect.stringMatching(/only for a carousel/) })
+  })
+
+  it('ENG-1893 (staging, 4 Nov) — the cover file id passed by mistake: the look saved from the operator\'s own link is used', async () => {
+    const { client } = copiedWorld()
+    const coverFileId = 'e320d929-c508-40bf-bcf4-456649223ab5'
+    turn.message = 'Break this video down into a graphic carousel in the style of this one: https://www.instagram.com/p/EX1/?img_index=1'
+    await expect(checkExampleStyleSet(client, WS, coverFileId, 'carousel', { agentTaskId: 'task-1' })).resolves.toEqual({ ok: true, setId: COPIED })
+    // Without the task there is nothing server-side to go by: refused as before.
+    expect(await checkExampleStyleSet(client, WS, coverFileId, 'carousel')).toMatchObject({ ok: false })
+    // A message with no Instagram link, or one whose post has no set here, is refused too.
+    turn.message = 'make a carousel about this'
+    expect(await checkExampleStyleSet(client, WS, coverFileId, 'carousel', { agentTaskId: 'task-1' })).toMatchObject({ ok: false })
+    turn.message = 'in the style of https://www.instagram.com/p/NOSET/'
+    expect(await checkExampleStyleSet(client, WS, coverFileId, 'carousel', { agentTaskId: 'task-1' })).toMatchObject({ ok: false })
+    // Two of their links with sets: ambiguous, so refused rather than guessed.
+    turn.message = 'mix https://www.instagram.com/p/EX1/ and https://www.instagram.com/p/EX2/'
+    expect(await checkExampleStyleSet(client, WS, coverFileId, 'carousel', { agentTaskId: 'task-1' })).toMatchObject({ ok: false })
   })
 
   it('a new carousel run made from the example takes it as its choice (chat_reference), and is not reference-led', async () => {

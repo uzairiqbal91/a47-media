@@ -364,11 +364,17 @@ export async function checkExampleStyleSet(
   workspaceId: string,
   setId: string,
   modality: string | null | undefined,
+  options: { agentTaskId?: string | null } = {},
 ): Promise<ExampleStyleSetCheck> {
   if (modality !== 'carousel') {
     return { ok: false, error: 'style_example_set_id is only for a carousel, so nothing was generated. Make a carousel with it, or leave it out for another kind of piece.' }
   }
-  const choice = isUuid(setId) ? await styleChoiceForExampleSet(client, workspaceId, setId) : null
+  const named = isUuid(setId) ? await styleChoiceForExampleSet(client, workspaceId, setId) : null
+  // Staging, 4 Nov: the model passed the re-hosted cover's file id (the uuid in `path`) instead of
+  // `style_set_id`, twice, and the carousel was refused. The look the operator meant is the set saved
+  // from the Instagram link in THEIR message: found from that server-side record, never from the
+  // model's guess, and only when exactly one of their links has a set.
+  const choice = named ?? (options.agentTaskId ? await exampleSetFromTurnLinks(client, workspaceId, options.agentTaskId) : null)
   if (!choice) {
     return {
       ok: false,
@@ -377,6 +383,33 @@ export async function checkExampleStyleSet(
     }
   }
   return { ok: true, setId: choice.setId }
+}
+
+/**
+ * ENG-1893 — the example look of THIS turn: the style set saved from an Instagram link the operator
+ * pasted in their own message (`agent_tasks.input.message`). Null unless exactly one of their links
+ * has a usable set in this workspace.
+ */
+async function exampleSetFromTurnLinks(client: SupabaseClient, workspaceId: string, agentTaskId: string): Promise<StyleChoice | null> {
+  const { readTurnMessage } = await import('@/lib/agent/make-reel-tool')
+  const { instagramLinkForms } = await import('@/lib/brand/instagram-post-set')
+  const turn = await readTurnMessage(client, agentTaskId, workspaceId)
+  if (!turn || turn.readFailed || !turn.message) return null
+  const links = (turn.message.match(/https?:\/\/[^\s<>"'`]+/gi) ?? [])
+    .map((raw) => raw.replace(/[.,;:!?)\]}>]+$/, ''))
+    .filter((link) => /(^|\.)instagram\.com\//i.test(link.replace(/^https?:\/\//i, '')))
+  if (links.length === 0) return null
+  const forms = Array.from(new Set(links.flatMap((link) => instagramLinkForms(link))))
+  const { data, error } = await client
+    .from('brand_kit_reference_sets')
+    .select('id, source_post_url')
+    .eq('client_workspace_id', workspaceId)
+    .in('source_post_url', forms)
+    .limit(5)
+  if (error) throw new Error(`style choice: could not read the turn's example looks: ${error.message}`)
+  const ids = Array.from(new Set(((data ?? []) as Array<{ id: string }>).map((row) => row.id)))
+  if (ids.length !== 1) return null
+  return styleChoiceForExampleSet(client, workspaceId, ids[0])
 }
 
 /** ENG-1893 — the stored choice is a look copied from an example in chat (brand colours lead). */

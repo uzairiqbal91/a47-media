@@ -841,11 +841,12 @@ export async function exampleStyleSetFromArgs(
   workspaceId: string,
   rawSetId: string,
   modality: string,
+  agentTaskId?: string | null,
 ): Promise<string | undefined> {
   if (!rawSetId) return undefined
   let example: Awaited<ReturnType<typeof checkExampleStyleSet>>
   try {
-    example = await checkExampleStyleSet(client, workspaceId, rawSetId, modality)
+    example = await checkExampleStyleSet(client, workspaceId, rawSetId, modality, { agentTaskId })
   } catch (error) {
     throw new PrepareRunReadError(`The example look could not be read (${error instanceof Error ? error.message : 'read failed'}); retry the run`)
   }
@@ -1192,7 +1193,7 @@ async function prepareInputFromArgs(
   // from that example. Checked against THIS workspace's sets before the run exists; the piece then
   // paints in it as in any set (photo desk on, brand colours) and is not reference-led.
   const exampleStyleSetId = canQuery
-    ? await exampleStyleSetFromArgs(client, context.workspaceId, stringArg(args, 'style_example_set_id'), modality)
+    ? await exampleStyleSetFromArgs(client, context.workspaceId, stringArg(args, 'style_example_set_id'), modality, context.task?.id ?? null)
     : undefined
   // The example IS the style set: the run is not also reference-led (the photo desk stays on).
   if (exampleStyleSetId) adHocReferences = undefined

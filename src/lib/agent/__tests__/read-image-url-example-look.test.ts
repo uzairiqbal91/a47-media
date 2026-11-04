@@ -99,7 +99,10 @@ describe('read_image_url — a carousel given as the look becomes a one-off styl
     expect(res.success).toBe(true)
     const data = res.data as Record<string, unknown>
     expect(data.style_set_id).toBe(SET)
-    expect(data.note).toMatch(/style_example_set_id[\s\S]*do NOT pass this path in reference_images/)
+    expect(data.note).toMatch(/style_example_set_id[\s\S]*no other id[\s\S]*no reference_images/)
+    // ENG-1893 (staging, 4 Nov) — the cover's file id is not offered beside the look's id.
+    expect(data.path).toBeUndefined()
+    expect(data.url).toBeUndefined()
     expect(data.slide_count).toBe(3)
     expect(resolveMock).toHaveBeenCalledTimes(1)
     // The slides already resolved are handed over, never fetched again.
@@ -113,6 +116,7 @@ describe('read_image_url — a carousel given as the look becomes a one-off styl
     const data = res.data as Record<string, unknown>
     expect(data.style_set_id).toBeUndefined()
     expect(data.note).toMatch(/as reference_images/)
+    expect(typeof data.path).toBe('string')
     expect(saveExampleLookFromPost).not.toHaveBeenCalled()
   })
 

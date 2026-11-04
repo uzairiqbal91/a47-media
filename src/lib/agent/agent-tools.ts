@@ -2269,7 +2269,7 @@ async function executeGenerateFullPipeline(
     const { checkExampleStyleSet } = await import('@/lib/brand/style-choice')
     let example: Awaited<ReturnType<typeof checkExampleStyleSet>>
     try {
-      example = await checkExampleStyleSet(serviceClient, workspaceId, exampleStyleSetArg, modality)
+      example = await checkExampleStyleSet(serviceClient, workspaceId, exampleStyleSetArg, modality, { agentTaskId: context?.agentTaskId ?? null })
     } catch {
       return { success: false, error: 'The example look could not be read, so nothing was generated. Try again.' }
     }
@@ -4631,14 +4631,16 @@ export async function executeReadImageUrl(
               ...(carousel.unread_slides.length ? { unread_slides: carousel.unread_slides } : {}),
             }
           : {}),
-        url: signedUrl,
-        path: rehosted.path,
+        // ENG-1893 (staging, 4 Nov) — with a saved look the cover's `path`/`url` are left out: the
+        // model passed the cover file's uuid as the look's id twice, and the carousel was refused.
+        // The look's slides are the set's own; the only id left to pass is `style_set_id`.
+        ...(look ? {} : { url: signedUrl, path: rehosted.path }),
         bytes: rehosted.bytes,
         ...(look
           ? {
               style_set_id: look.setId,
               note: 'The operator gave this carousel as the LOOK to copy, so its slides were saved as a look for this one piece (it is not added to the brand\'s styles). '
-                + 'Pass style_example_set_id: the style_set_id above to generate_full_pipeline, and do NOT pass this path in reference_images: '
+                + 'Pass style_example_set_id: the style_set_id above (no other id) to generate_full_pipeline, and pass no reference_images for it: '
                 + 'the carousel then copies the example\'s layout in the brand\'s colours, with real photos where they fit.',
             }
           : {
