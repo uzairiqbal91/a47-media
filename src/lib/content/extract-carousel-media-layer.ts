@@ -383,6 +383,20 @@ const pictureRepeatsReplySchema = z.object({
 
 const insteadEntrySchema = z.object({ slide: z.number().int(), subject: z.string().max(200) }).passthrough()
 
+/**
+ * ENG-1822 — the deck check's lettering rule. ENG-1877 (prod, 4 Nov: a Fix-slides repaint set slide
+ * 2's BODY in the cover's condensed all-caps HEADLINE face; compared with slide 1's "headline or body",
+ * it matched the headline and was never listed) — each role is compared with the same role.
+ */
+export const TYPE_CHECK_RULE = `Finally, look only at the LETTERING. Slide 1 is the deck's anchor. Compare like with like: each
+other slide's HEADLINE with slide 1's HEADLINE, and its BODY (the smaller running text) with slide 1's
+BODY. List each slide where either is set in a clearly different typeface FAMILY from the same part of
+slide 1: serif against sans-serif, a condensed face against a wide one, a script or handwritten face
+against a plain one, a slab against a hairline serif. A body set in the headline's display face (a
+heavy, condensed, all-caps face where slide 1's body is a regular sentence-case face) is a different
+family. Size, weight and colour alone, and a small label or number set differently, are fine; list
+only a different family a reader would notice. An empty list when every slide matches.`
+
 /** ENG-1579 — what a suggested new subject may be: a photographic picture shows a thing (ENG-1358). */
 const INSTEAD_KIND = {
   things: 'an object, material, nature detail or close-up (no people, no writing, no places or buildings)',
@@ -422,11 +436,7 @@ could show instead: ${options.thingsOnly ? INSTEAD_KIND.things : INSTEAD_KIND.an
 enough to paint, that fits that slide's own words. Each one must differ from what every other slide's
 picture shows AND from every other new subject you name: no two slides get the same thing, or the same
 kind of thing (two kinds of paperwork, two piles of money). An empty list when no slide needs one.${options.typeCheck ? `
-Finally, look only at the LETTERING. Slide 1 is the deck's anchor. List each other slide whose headline
-or body is set in a clearly different typeface FAMILY from slide 1's headline or body: serif against
-sans-serif, a condensed face against a wide one, a script or handwritten face against a plain one, a
-slab against a hairline serif. Size, weight, colour, case and a small label or number set differently
-are fine; list only a different family a reader would notice. An empty list when every slide matches.` : ''}
+${TYPE_CHECK_RULE}` : ''}
 Return one compact JSON object only.`,
       images,
       `Return exactly: {"pictures":[{"slide":slide number,"shows":"who or what, and the scene"}],"repeats":[{"slides":[slide numbers],"subject":"the shared subject in a few words"}],"unrelated":[{"slide":slide number,"picture":"what its picture shows, in a few words"}],"instead":[{"slide":slide number,"subject":"its new subject in a few words"}]${options.typeCheck ? ',"type_mismatch":[{"slide":slide number,"note":"its lettering against slide 1\'s, in a few words"}]' : ''}}`,
