@@ -193,6 +193,9 @@ const COVER_PICK_MS = 20_000
 /** What that look is assumed to cost before it runs (Gemini Flash, eight small frames: well under a cent). */
 const COVER_PICK_ESTIMATE_USD = 0.01
 const isRenderTimeout = (error: unknown) => error instanceof ComposeError && /timed out/i.test(error.message)
+/** ENG-1873 — an ffmpeg step `execFile` stopped at its `timeout` (it is killed, and the error says so). PURE. */
+export const killedByItsLimit = (error: unknown): boolean =>
+  Boolean(error && typeof error === 'object' && (error as { killed?: unknown }).killed === true)
 
 /**
  * ENG-1288 (V12 M2) — a morning reel drawn in a video style: the style's reel page over the window,
@@ -786,12 +789,20 @@ async function prepareReelInScope(
         const spanSeconds = window.endSeconds + CROP_PAD_SECONDS - spanStart
         const cropped = join(workDir, 'cropped.mp4')
         let startedAt = Date.now()
+        let cropLimitMs = 60_000
+        let cropTimedOut = false
         try {
           // The wait leaves room for the crop itself, the copy writing and the render after it.
           await withRenderSlot(timeLeft() - RENDER_NEEDS_MS - CROP_AND_COPY_NEEDS_MS, () => {
             startedAt = Date.now()
-            return cropClip(source.path, cropped, crop, Math.min(60_000, Math.max(10_000, timeLeft() - RENDER_NEEDS_MS - COPY_NEEDS_MS)), { startSeconds: spanStart, durationSeconds: spanSeconds }, patches)
+            cropLimitMs = Math.min(60_000, Math.max(10_000, timeLeft() - RENDER_NEEDS_MS - COPY_NEEDS_MS))
+            return cropClip(source.path, cropped, crop, cropLimitMs, { startSeconds: spanStart, durationSeconds: spanSeconds }, patches)
           })
+        } catch (error) {
+          // ENG-1873 — a crop stopped by its limit is out of time, not broken (prod, 4 Nov: berita ks's
+          // morning reel failed for good when ffmpeg ran at 0.43× on a busy instance).
+          if (!killedByItsLimit(error)) throw error
+          cropTimedOut = true
         } finally {
           costRefs.push(await recordComposeCost(service, {
             workspaceId: reel.client_workspace_id,
@@ -801,6 +812,10 @@ async function prepareReelInScope(
             planItemId: reel.plan_item_id,
           }))
           await saveCosts()
+        }
+        if (cropTimedOut) {
+          if (edit) return finish('failed', 'The change could not be made. The previous video is kept.')
+          return outOfTime(`The clip's clean-up timed out after ${Math.round(cropLimitMs / 1000)} s and was stopped.`)
         }
         source = { ...source, path: cropped, bytes: (await stat(cropped)).size }
         coverTimeline = { start: window.startSeconds, end: window.endSeconds, crop }
