@@ -76,6 +76,43 @@ describe('a template from one example', () => {
   })
 })
 
+describe('ENG-1879 — a split screen keeps its clip where the example played it', () => {
+  // Prod, 4 Nov: Khaleej Times (instagram.com/p/DfR6YfplT6v), round 2d30b266, as the reader returned it.
+  const splitScreen = {
+    ...read,
+    shots: [{ start: 0, end: 56.6, screen: 's1' }],
+    screens: [{
+      id: 's1', kind: 'video', summary: 'A persistent split-screen template with a static photo and headline in the top 44% and the main video clip in the bottom 56%.',
+      background: { kind: 'solid', colour: '#383435' },
+      media: [
+        { role: 'photo', box: { x: 0, y: 0, w: 1, h: 0.444 }, fit: 'fill', followsSubject: false, treatment: 'darkened' },
+        { role: 'video', box: { x: 0, y: 0.443, w: 1, h: 0.557 }, fit: 'fill', followsSubject: true, treatment: 'colour' },
+      ],
+      text: [
+        text('logo', { x: 0.04, y: 0.075, w: 0.141, h: 0.046 }, { seen: 'KT' }),
+        text('headline', { x: 0.065, y: 0.308, w: 0.829, h: 0.105 }, { font: 'serif', weight: 'bold', align: 'left', seen: "British adventurer Karl Bushby arrives back at mother's home after 28-year overseas journey" }),
+      ],
+      shots: [0],
+    }],
+  } as ReelTemplateRead
+
+  it('plays the clip in the bottom 56% (the video, not the photo listed first), with the headline above it', () => {
+    const reel = kitFromTemplateRead(splitScreen).pages.reel!
+    expect(reel.media?.box).toEqual({ x: 0, y: 0.443, width: 1, height: 0.557 })
+    const headline = reel.texts.find((t) => t.content === 'headline')!
+    // The headline sits wholly above the clip: never on it, nor on the clip's own name banner.
+    expect(headline.box.y + headline.box.height).toBeLessThanOrEqual(reel.media!.box.y)
+    // No band of the frame is left empty: header above, clip to the bottom edge.
+    expect(reel.media!.box.y + reel.media!.box.height).toBeCloseTo(1)
+  })
+
+  it('a photo page still takes its photo when the reader also listed a video box', () => {
+    const photoScreen = { ...splitScreen.screens[0], id: 's2', kind: 'photo' as const, media: [...splitScreen.screens[0].media].reverse() }
+    const kit = kitFromTemplateRead({ ...splitScreen, shots: [...splitScreen.shots, { start: 56.6, end: 60, screen: 's2' }], screens: [...splitScreen.screens, { ...photoScreen, shots: [1] }] })
+    expect(kit.pages.reel_photo?.media?.box).toEqual({ x: 0, y: 0, width: 1, height: 0.444 })
+  })
+})
+
 describe('older styles are untouched', () => {
   it('every ready-made look parses with no template parts added', () => {
     for (const id of VIDEO_PRESET_IDS) {
