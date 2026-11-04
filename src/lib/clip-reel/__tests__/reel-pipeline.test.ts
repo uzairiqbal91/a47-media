@@ -1429,6 +1429,53 @@ describe('prepareReel', () => {
     }
   })
 
+  // ENG-1873 — prod, 4 Nov: berita ks's morning reel failed for good when its clean-up crop was
+  // killed at 60 s (ffmpeg at 0.43× on a busy instance); a plain execFile Error, not a render timeout.
+  const croppedCandidate = () => ({
+    id: 'cand-1', platform: 'x', post_url: 'https://x.com/a/status/1', account: '@cluttered', caption: 'c', source_caption: 'c',
+    analysis: { ...okWatch.analysis, clean_plan: { kind: 'crop', top: 0, bottom: 0.22, note: 'n' } },
+    window_start: 4, window_end: 28, window_reason: 'w', trim_checked: true, trim_adjustments: [],
+    source_storage_path: 'owner-1/vet-src.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/vet-src.mp4',
+  })
+  const killedAtLimit = () => Object.assign(new Error('Command failed: ffmpeg … cropped.mp4'), { killed: true, signal: 'SIGTERM', code: null })
+
+  it('ENG-1873 — a morning reel whose clean-up crop is killed at its limit is queued again and refunded, saying what timed out', async () => {
+    candidateRow.value = croppedCandidate()
+    mocks.claim.mockResolvedValueOnce({ ...REEL, candidate_id: 'cand-1' })
+    cropMock.mockRejectedValueOnce(killedAtLimit())
+    try {
+      const out = await prepareReel(service().svc, 'reel-1')
+      expect(out).toEqual({ status: 'requeued', reelId: 'reel-1', reason: "The clip's clean-up timed out after 60 s and was stopped." })
+      expect(chatMocks.refund).toHaveBeenCalledWith(expect.anything(), { id: 'reel-1', chat_charge: expect.objectContaining({ usageRef: 'dd:x' }) }, 'requeued', 'Morning video reel')
+      expect(mocks.render).not.toHaveBeenCalled()
+      // The watched candidate's clip is only borrowed: kept for the next attempt.
+      expect(mocks.del).not.toHaveBeenCalled()
+      const last = (mocks.update.mock.calls.at(-1) as unknown[])[2] as Record<string, unknown>
+      expect(last).toMatchObject({ status: 'queued', claimed_at: null })
+      // The crop's compute is still on the row.
+      expect((last.cost_refs as Array<{ provider: string }>).map((r) => r.provider)).toContain('ffmpeg')
+      expect(mocks.update.mock.calls.some((call) => ((call as unknown[])[2] as { status?: string }).status === 'failed')).toBe(false)
+      expect(dispatchMock).toHaveBeenCalledWith(['reel-1'])
+    } finally {
+      candidateRow.value = null
+    }
+  })
+
+  it('ENG-1873 — a crop that fails for another reason (or on the second attempt) still fails, never queued again', async () => {
+    candidateRow.value = croppedCandidate()
+    try {
+      mocks.claim.mockResolvedValueOnce({ ...REEL, candidate_id: 'cand-1' })
+      cropMock.mockRejectedValueOnce(new Error('ffmpeg exited with code 1'))
+      expect(await prepareReel(service().svc, 'reel-1')).toMatchObject({ status: 'failed', reason: 'The video could not be made.' })
+      mocks.claim.mockResolvedValueOnce({ ...REEL, candidate_id: 'cand-1', attempts: 2 })
+      cropMock.mockRejectedValueOnce(killedAtLimit())
+      expect(await prepareReel(service().svc, 'reel-1')).toMatchObject({ status: 'failed', reason: "The clip's clean-up timed out after 60 s and was stopped." })
+      expect(dispatchMock).not.toHaveBeenCalled()
+    } finally {
+      candidateRow.value = null
+    }
+  })
+
   it('ENG-1460 — the second attempt keeps the first one\'s costs on the row, is charged under its own key, and cut short again it fails', async () => {
     const firstCosts = [{ provider: 'openrouter', external_id: 'gen-first', cost_usd: 0.006, recorded: true }]
     mocks.claim.mockResolvedValueOnce({ ...REEL, attempts: 2, cost_refs: firstCosts })

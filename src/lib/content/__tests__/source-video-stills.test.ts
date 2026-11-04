@@ -6,7 +6,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-import { hashDistance, offsetInSection, quotedSpeakers, stillTimes, videoStillsForDeck, youtubeVideoSource, MAX_VIDEO_STILLS, type StillDeps } from '@/lib/content/source-video-stills'
+import { hashDistance, offsetInSection, quotedSpeakers, stillFrameFilter, stillTimes, videoStillsForDeck, youtubeVideoSource, MAX_VIDEO_STILLS, type StillDeps } from '@/lib/content/source-video-stills'
 import { VERBATIM_QUOTES_LABEL, VIDEO_SUMMARY_LABEL } from '@/lib/ingest/youtube-quote-bank-format'
 import type { Source } from '@/lib/content/sources'
 
@@ -141,5 +141,22 @@ describe('videoStillsForDeck', () => {
     expect(pool).toContain("id: `video-still-${index + 1}`")
     expect(pool).toContain('.filter((candidate) => !excludedPages.has(candidate.sourceUrl))')
     expect(source).not.toContain('...pinnedPhotoRows.map((entry) => entry.row), ...videoStillRows]')
+  })
+})
+
+describe('ENG-1874 — a still leaves out the frame edges where a channel logo sits', () => {
+  it('keeps the middle of the frame and drops a top-right channel bug (prod, 4 Nov: Aurum Story "AS | DM" from x 85%, to y 13%)', () => {
+    const filter = stillFrameFilter()
+    const crop = /^crop=iw\*([\d.]+):ih\*([\d.]+):iw\*([\d.]+):ih\*([\d.]+),scale=1440:1440:force_original_aspect_ratio=decrease$/.exec(filter)
+    expect(crop).not.toBeNull()
+    const [w, h, x, y] = crop!.slice(1).map(Number)
+    // Kept box: [x, x + w] × [y, y + h] of the frame, centred.
+    expect(x + w).toBeLessThanOrEqual(0.85)
+    expect(y).toBeGreaterThanOrEqual(0.13)
+    expect(x).toBeCloseTo(1 - (x + w))
+    expect(y).toBeCloseTo(1 - (y + h))
+    // The speakers in the middle stay: at least two thirds of each side.
+    expect(w).toBeGreaterThanOrEqual(0.66)
+    expect(h).toBeGreaterThanOrEqual(0.66)
   })
 })

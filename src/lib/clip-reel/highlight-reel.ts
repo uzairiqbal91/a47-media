@@ -21,12 +21,15 @@ export const HIGHLIGHT_EDGE_SECONDS = 2
  * ENG-1835 (Aurum, 2 Nov: "a 30-second teaser, fast paced, quick cuts of short clips that build hype"
  * came back as one long clip, twice) — a trailer: 6–8 quick cuts of 2–5 s from across the episode, in
  * the order said, original sound under a music bed and a sound effect on every cut, ending on a "Watch
- * the full episode" card (Andre, 3 Nov). 30 s unless the operator names a length; the card is inside it.
+ * the full episode" card (Andre, 3 Nov). 30 s of cuts unless the operator names a length; the card plays
+ * after them (ENG-1872, Andre, 4 Nov).
  */
 export const TRAILER = {
   defaultSeconds: 30,
   /** Fewer usable cuts than this and it is no trailer: the reel fails and says so. */
   min: 5,
+  /** ENG-1872 — the cuts a trailer is planned and promised with (Andre's 6–8); `min` is only the floor. */
+  plannedMin: 6,
   max: 8,
   momentMinSeconds: 2,
   momentMaxSeconds: 5,
@@ -39,17 +42,50 @@ export const TRAILER = {
 export interface HighlightAsk { maxSeconds: number; trailer?: boolean }
 
 /** How many moments, of what length, inside how many seconds of cuts (a trailer's end card left out). PURE. */
-export interface HighlightShape { min: number; max: number; momentMin?: number; momentMax?: number; cutsSeconds: number; edge?: number }
+export interface HighlightShape {
+  min: number
+  max: number
+  momentMin?: number
+  /** The longest a moment may be and still be kept. */
+  momentMax?: number
+  /** ENG-1872 — the longest the picker is ASKED for, so enough cuts fit (a trailer's 6–8 in its seconds). */
+  momentAim?: number
+  cutsSeconds: number
+  edge?: number
+}
 export function highlightShape(ask: HighlightAsk): HighlightShape {
   if (!ask.trailer) return { min: HIGHLIGHT_MOMENTS.min, max: HIGHLIGHT_MOMENTS.max, cutsSeconds: ask.maxSeconds }
+  const cutsSeconds = trailerCutsSeconds(ask.maxSeconds)
   return {
     min: TRAILER.min,
     max: TRAILER.max,
     momentMin: TRAILER.momentMinSeconds,
     momentMax: TRAILER.momentMaxSeconds,
-    cutsSeconds: Math.max(10, ask.maxSeconds - TRAILER.endCardSeconds),
+    momentAim: trailerMomentAimSeconds(cutsSeconds),
+    cutsSeconds,
     edge: TRAILER.edgeSeconds,
   }
+}
+
+/**
+ * ENG-1872 (Andre, 4 Nov: "end card outside the 30 s") — a trailer's cuts fill the length asked for,
+ * and the "Watch the full episode" card plays after them; only past Instagram's 60 s does the card come
+ * out of the cuts' time. PURE.
+ */
+export function trailerCutsSeconds(maxSeconds: number): number {
+  return Math.max(10, Math.min(maxSeconds, HIGHLIGHT_MAX_SECONDS - TRAILER.endCardSeconds))
+}
+
+/**
+ * ENG-1872 (prod, 4 Nov: asked for a 30 s trailer, the picker gave 4–5 s moments and only 5 fit its
+ * 23.5 s: 23.5 s in all) — the cut length the picker is asked for: what lets the planned fewest (6)
+ * cuts fit, run-ons included, in half seconds, between the shortest cut and the longest. A 30 s
+ * trailer asks for 2–4 s cuts (6–8 of them); a 60 s one keeps 2–5 s. PURE.
+ */
+export function trailerMomentAimSeconds(cutsSeconds: number): number {
+  const budget = cutsSeconds - TRAILER.max * TRAILER.edgeSeconds
+  const aim = Math.floor((budget / TRAILER.plannedMin) * 2) / 2
+  return Math.min(TRAILER.momentMaxSeconds, Math.max(TRAILER.momentMinSeconds + 0.5, aim))
 }
 
 /** The seconds the picks aim at for a reel of `limit` seconds, `edge` left per moment (a guide for the prompt). PURE. */
@@ -60,6 +96,11 @@ export function highlightBudgetSeconds(limit: number, edge = 0, shape?: Highligh
 }
 
 /** The longest one moment may be: the budget shared by the fewest moments a highlight reel has (a trailer's: 5 s). PURE. */
+/** ENG-1872 — the longest a moment the picker is asked for: a trailer's aim, else the longest kept. PURE. */
+export function highlightMomentAskSeconds(limit: number, edge = 0, shape?: HighlightShape): number {
+  return shape?.momentAim ?? highlightMomentMaxSeconds(limit, edge, shape)
+}
+
 export function highlightMomentMaxSeconds(limit: number, edge = 0, shape?: HighlightShape): number {
   if (shape?.momentMax) return shape.momentMax
   return Math.floor(highlightBudgetSeconds(limit, edge, shape) / (shape?.min ?? HIGHLIGHT_MOMENTS.min))

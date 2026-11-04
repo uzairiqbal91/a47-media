@@ -48,7 +48,7 @@ describe('downloadSlideParts', () => {
 })
 
 describe('readCarouselSlides', () => {
-  it('makes ONE labelled vision call, pinned to Vertex with the wide token cap, and parses the JSON', async () => {
+  it('makes ONE labelled vision call, Vertex first with AI Studio as fallback, wide token cap, and parses the JSON', async () => {
     visionMock.mockResolvedValueOnce(JSON.stringify({ slides: [{ index: 1, on_screen_text: 'Hello', description: 'd' }], narrative: 'n' }))
     const read = await readCarouselSlides([{ base64: 'QUJD', label: 'Slide 1 of 1:' }], 1)
     expect(read.slides[0].on_screen_text).toBe('Hello')
@@ -57,7 +57,12 @@ describe('readCarouselSlides', () => {
     expect(userText).toContain('Read all 1 slides shown (of 1 in the carousel)')
     expect(opts.model).toBe(GEMINI_FLASH_MODEL)
     expect(opts.maxTokens).toBe(16_384)
-    expect(opts.provider).toEqual({ only: ['google-vertex'], allow_fallbacks: false })
+    // ENG-1890 — Vertex is tried first (100 MB body cap); a busy Vertex (429) falls back to AI Studio.
+    expect(opts.provider).toEqual({
+      only: ['google-vertex', 'google-ai-studio'],
+      order: ['google-vertex', 'google-ai-studio'],
+      allow_fallbacks: true,
+    })
   })
 
   it('names the video slides the model was not shown', async () => {

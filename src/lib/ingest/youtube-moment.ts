@@ -118,6 +118,27 @@ export function transcriptLines(items: readonly unknown[]): TranscriptLine[] {
 const stamp = (s: number) => `${Math.round(s)}s`
 
 /**
+ * ENG-1878 — the words of an operator's ask that say nothing about where its story is said: the ask
+ * itself ("make a reel from the moment in this podcast where they talk about…") and the commonest words.
+ */
+const ASK_FILLER = new Set([
+  'the', 'and', 'for', 'with', 'from', 'this', 'that', 'they', 'them', 'their', 'there', 'have', 'has', 'had', 'are', 'was', 'were',
+  'about', 'where', 'when', 'what', 'which', 'who', 'how', 'into', 'out', 'its', 'our', 'you', 'your', 'will', 'just', 'some',
+  'make', 'made', 'reel', 'video', 'clip', 'short', 'moment', 'moments', 'part', 'podcast', 'episode', 'interview', 'talk', 'talks',
+  'say', 'says', 'said', 'second', 'seconds', 'minute', 'minutes', 'one', 'please',
+])
+
+/**
+ * ENG-1878 — a word's stem, so "competition" finds "competitors" and "claiming" finds "claim": its first
+ * six letters, or the whole of a shorter word less a plural "s". Digits are kept whole. PURE.
+ */
+export function wordStem(word: string): string {
+  if (/^\p{N}+$/u.test(word)) return word
+  if (word.length > 6) return word.slice(0, 6)
+  return word.length > 3 && word.endsWith('s') ? word.slice(0, -1) : word
+}
+
+/**
  * The lines the model reads: all of them when they fit; else the parts that best tell the story,
  * wherever they are. A line scores by the story's words it says, a rare word (and a two-word phrase
  * of the story, "apple intelligence") far above a common one ("apple", "iphone"); the best lines and
@@ -127,10 +148,15 @@ const stamp = (s: number) => `${Math.round(s)}s`
 export function linesToRead(lines: readonly TranscriptLine[], story: string): TranscriptLine[] {
   const size = (ls: readonly TranscriptLine[]) => ls.reduce((n, l) => n + l.text.length + 10, 0)
   if (size(lines) <= TRANSCRIPT_MAX_CHARS) return [...lines]
-  const norm = (t: string) => ` ${t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `
-  const words = Array.from(new Set(story.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []))
-  const phrases = words.slice(1).map((w, i) => `${words[i]} ${w}`)
-  const said = lines.map((l) => norm(l.text))
+  // ENG-1878 (prod, 4 Nov: "founders claiming they have no competition" — the speaker said "80% companies
+  // will say, I have no competitors"; no exact word in common, and "they", "have", "the" filled the
+  // budget, so the moment was never read) — words are matched by their stem, and the ask's own filler
+  // ("the podcast moment about…") counts for nothing.
+  const stems = (t: string) => ` ${(t.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).map(wordStem).join(' ')} `
+  const storyStems = (story.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []).filter((w) => !ASK_FILLER.has(w)).map(wordStem)
+  const words = Array.from(new Set(storyStems))
+  const phrases = Array.from(new Set(storyStems.slice(1).map((w, i) => `${storyStems[i]} ${w}`)))
+  const said = lines.map((l) => stems(l.text))
   // A word said in fewer lines tells more about where the story is.
   const weight = (term: string) => Math.log((lines.length + 1) / (1 + said.filter((t) => t.includes(` ${term} `)).length))
   const weights = new Map([...words, ...phrases].map((term) => [term, weight(term) * (term.includes(' ') ? 3 : 1)]))
@@ -621,6 +647,18 @@ export async function pickMoment(lines: readonly TranscriptLine[], story: string
 }
 
 /**
+ * ENG-1878 — why no moment was found, and how much of a long transcript was read for it (the parts
+ * that say the story's words, two minutes around each). PURE.
+ */
+export function noMomentReason(lines: readonly TranscriptLine[], story: string): string {
+  const read = linesToRead(lines, story)
+  if (read.length >= lines.length || lines.length === 0) return 'Its transcript never tells this story.'
+  const minutes = (ls: readonly TranscriptLine[]) => ls.reduce((n, l) => n + (l.end - l.start), 0) / 60
+  const total = Math.max(1, Math.round((lines[lines.length - 1].end - lines[0].start) / 60))
+  return `Its transcript never tells this story in the parts read: about ${Math.max(1, Math.round(minutes(read)))} of its ${total} minutes, where the story's words are said. Name the part to cut, for example "22:40 to 23:10".`
+}
+
+/**
  * Download only the moment of a long YouTube video that tells `story`. Never throws: the transcript,
  * the pick or the download failing is "no clip", with the reason.
  */
@@ -653,7 +691,7 @@ export async function downloadYouTubeMoment(url: string, story: string, options:
   const named = cutWindowIn(story)
   const moment = (named ? momentInWindow(lines, named) : null)
     ?? await pickMoment(lines, story, { timeoutMs: left() - SECTION_NEEDS_MS, sink: options.sink, call: options.deps?.call })
-  if (!moment) return { ok: false, code: 'unavailable', reason: 'Its transcript never tells this story.' }
+  if (!moment) return { ok: false, code: 'unavailable', reason: noMomentReason(lines, story) }
 
   // 3. Only that part.
   const section = await downloadYouTubeSection(url, moment, { destPath: options.destPath, maxBytes: options.maxBytes, deadline, sink: options.sink, deps: options.deps })

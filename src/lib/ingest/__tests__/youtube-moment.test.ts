@@ -12,7 +12,7 @@ import { describe, expect, it, vi } from 'vitest'
 vi.mock('@/lib/ops/report-ops-alert', () => ({ reportOpsAlert: vi.fn(async () => ({ outcome: 'created' })) }))
 
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
-import { SECTION_RUN_MAX_WAIT_MS, chargeMinimumFrom, startWithChargeFloor, YOUTUBE_SECTION_MAX_CHARGE_USD, CHARGE_FLOOR_RETRY_MAX_USD, checkYouTubeCuttable, downloadSeconds, downloadYouTubeMoment, downloadYouTubeSection, spokenTrack, titleLanguage, linesToRead, momentPrompt, needsShrink, readMoment, readYouTubeTranscript, sectionRequests, sectionStartSeconds, sectionTimeframe, safeShrinkArgs, shrinkArgs, SOUND_ONLY_REASON, SOUND_ONLY_THEN_NOTHING_REASON, transcriptLines } from '../youtube-moment'
+import { SECTION_RUN_MAX_WAIT_MS, chargeMinimumFrom, startWithChargeFloor, YOUTUBE_SECTION_MAX_CHARGE_USD, CHARGE_FLOOR_RETRY_MAX_USD, checkYouTubeCuttable, downloadSeconds, downloadYouTubeMoment, downloadYouTubeSection, spokenTrack, titleLanguage, linesToRead, momentPrompt, noMomentReason, wordStem, needsShrink, readMoment, readYouTubeTranscript, sectionRequests, sectionStartSeconds, sectionTimeframe, safeShrinkArgs, shrinkArgs, SOUND_ONLY_REASON, SOUND_ONLY_THEN_NOTHING_REASON, transcriptLines } from '../youtube-moment'
 
 // The transcript actor's real shape (WWDC 2024, 13 Oct).
 const rows = [{ transcript: [
@@ -192,6 +192,36 @@ describe('downloading only the moment', () => {
     const got = await downloadYouTubeMoment('https://www.youtube.com/watch?v=RXeOiIDNNek', 'A story it never tells', { destPath: '/tmp/x.mp4', maxBytes: 1e8, deps: { runActor: runActor as never, readDataset: (async () => rows) as never, call: call as never } })
     expect(got).toMatchObject({ ok: false, reason: 'Its transcript never tells this story.' })
     expect(runActor).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('ENG-1878 — a named moment said in other words is still read', () => {
+  // Prod, 4 Nov: "The podcast moment about founders claiming they have no competition" on a 67-min Aurum
+  // podcast; the speaker said "80% companies will say, I have no competitors" at 22:42, and the reel failed.
+  const STORY = 'The podcast moment about founders claiming they have no competition'
+  const filler = (i: number) => (i % 3 === 0
+    ? `They have to think about what the founders said here, line ${i}, and they have their reasons too.`
+    : `So the podcast goes on with the moment we talk about the prospectus and the market, line ${i}.`)
+  const lines = Array.from({ length: 2015 }, (_, i) => ({ start: i * 2, end: i * 2 + 2, text: i === 681 ? 'I\'ve heard that so many times. 80% companies will say, "I have no competitors."' : filler(i) }))
+
+  it('stems words, so "competition" finds "competitors" and "claiming" finds "claim"', () => {
+    expect(wordStem('competition')).toBe(wordStem('competitors'))
+    expect(wordStem('founders')).toBe(wordStem('founder'))
+    expect(wordStem('claims')).toBe('claim')
+    expect(wordStem('80')).toBe('80')
+  })
+
+  it('reads the part where it is said, though no exact word of the ask is in it', () => {
+    const read = linesToRead(lines, STORY)
+    expect(read.length).toBeLessThan(lines.length)
+    expect(read.some((l) => l.start === 1362)).toBe(true)
+    expect(momentPrompt(read, STORY).user).toMatch(/\[1362s\] I've heard that so many times/)
+  })
+
+  it('a moment not found says how much of a long video was read, and how to name one', () => {
+    expect(noMomentReason(lines, STORY)).toMatch(/^Its transcript never tells this story in the parts read: about \d+ of its 67 minutes/)
+    expect(noMomentReason(lines, STORY)).toContain('"22:40 to 23:10"')
+    expect(noMomentReason(lines.slice(0, 50), STORY)).toBe('Its transcript never tells this story.')
   })
 })
 

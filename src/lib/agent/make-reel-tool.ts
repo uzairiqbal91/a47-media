@@ -457,7 +457,7 @@ export async function operatorPasted(service: SupabaseClient, conversationId: st
 }
 
 /** Whether a person pasted this post link in the conversation; 'unknown' when it could not be read. */
-async function pastedState(service: SupabaseClient, conversationId: string | null, url: string): Promise<'pasted' | 'not_pasted' | 'unknown'> {
+export async function pastedState(service: SupabaseClient, conversationId: string | null, url: string): Promise<'pasted' | 'not_pasted' | 'unknown'> {
   if (!conversationId) return 'unknown'
   const path = linkNeedle(url)
   if (!path) return 'unknown'

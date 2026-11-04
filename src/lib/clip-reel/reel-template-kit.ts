@@ -99,7 +99,12 @@ function textColour(seen: string | null, onPage: boolean): KitColour {
 /** One learned screen as a kit page. `onPage`: the words sit on a solid page, not on footage. */
 export function pageFromScreen(screen: ReelScreen): KitPage {
   const onPage = screen.background.kind === 'solid'
-  const media = screen.media[0]
+  // ENG-1879 — the page's one media slot is where its own kind of footage plays: a video screen's
+  // video, a photo page's photo. Prod, 4 Nov: Khaleej Times' split screen (a darkened photo over the
+  // top 44%, the clip under it) was read right, but the photo, listed first, took the slot, so the
+  // clip played on top with the headline over it and the bottom 56% was left empty.
+  const wanted = screen.kind === 'photo' ? 'photo' : 'video'
+  const media = screen.media.find((m) => m.role === wanted) ?? screen.media[0]
   const texts: KitTextSlot[] = []
   let logo: KitPage['logo']
   for (const t of screen.text) {

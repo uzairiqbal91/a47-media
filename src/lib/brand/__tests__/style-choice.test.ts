@@ -391,6 +391,19 @@ describe('ENG-1547 pick a style set', () => {
     expect(screen.sets.filter((set) => 'isDefault' in set && set.isDefault).map((set) => set.id)).toEqual([SPORTS])
   })
 
+  it('ENG-1890 — a piece made from an example picture says the example set the look', async () => {
+    const plain = pieceWorld()
+    const before = await loadStyleChoiceScreen(plain.client, WS, PIECE)
+    expect(before.choice?.reason).toBe('Matched Serious news.')
+
+    const { client, tables } = pieceWorld()
+    const run = tables.runs[0] as { metadata: Record<string, unknown> }
+    run.metadata = { ...run.metadata, ad_hoc_references: [`agent-chat-attachments/${WS}/example.jpg`] }
+    const screen = await loadStyleChoiceScreen(client, WS, PIECE)
+    expect(screen.choice?.reason).toContain('follows the example picture from chat, for this piece only')
+    expect(screen.choice?.reason).toContain(screen.choice?.name ?? '')
+  })
+
   it('switches to a new version and keeps the old one', async () => {
     const { client, tables } = pieceWorld()
     const screen = await loadStyleChoiceScreen(client, WS, PIECE)

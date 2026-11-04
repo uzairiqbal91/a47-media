@@ -1,4 +1,4 @@
-import { videoStillsForDeck, type VideoStill } from '@/lib/content/source-video-stills'
+import { videoStillsForDeck, youtubeVideoSource, type VideoStill } from '@/lib/content/source-video-stills'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import {
   composeSatoriCarouselSlide,
@@ -132,7 +132,7 @@ import {
   type CarouselSlideKind,
   type PhotoStylePictureCheck,
 } from '@/lib/content/carousel-render-contract'
-import { applyManualColorOverrides, resolveCarouselTheme } from '@/lib/content/carousel-theme'
+import { applyManualColorOverrides, referenceBrandColours, resolveCarouselTheme } from '@/lib/content/carousel-theme'
 import {
   resolveCarouselReferenceEntry,
   resolveCarouselStyleProfile,
@@ -2217,6 +2217,11 @@ export async function loadHtmlCarouselContext(
   // A photo asked for in chat makes the slides it is for a photo ask, whatever the deck's own policy.
   const chatPhotoAskCount = operatorPhotoRows.length + askingPhotoRequests
   const baseTheme = resolveCarouselTheme(brand)
+  // ENG-1890 (Andre, 4 Nov) — an example the operator attached sets the LAYOUT, type and treatment of
+  // this piece; the COLOURS stay the brand's. The brand kit's own palette (not a style set's, not the
+  // house default the reference-led profile carries) is what the slides are painted in. A kit with
+  // no colours of its own keeps the example's, as before.
+  const referenceBrand = adHocReferences.length > 0 ? referenceBrandColours(identity) : null
   // ─── An attachment silences the saved LOOK, but not the saved SKELETON ───
   //
   // Replacing the reference IMAGES was not enough, because the brand's look reaches the render
@@ -2286,6 +2291,7 @@ export async function loadHtmlCarouselContext(
   const theme: CarouselRenderTheme = applyManualColorOverrides({
     ...baseTheme,
     ...(styleProfile.colors ?? {}),
+    ...(referenceBrand?.roles ?? {}),
     headingFontCategory: styleProfile.heading.family === 'serif'
       ? 'serif'
       : styleProfile.heading.family === 'condensed_sans'
@@ -2585,6 +2591,7 @@ export async function loadHtmlCarouselContext(
         theme,
         styleProfile,
         referenceLed: adHocReferences.length > 0,
+        ...(referenceBrand ? { referenceBrandPalette: referenceBrand.palette } : {}),
         ...lessonsField(await visualLessonsPromise),
         slides,
       },
@@ -2597,7 +2604,12 @@ export async function loadHtmlCarouselContext(
   const storySlideDrafts = slideDrafts.filter((slide) => slide.styleArchetypeRole !== 'close_cta')
   // ENG-762 (3) — only a slide whose layout has a picture box takes a picture: no photo from the
   // pool, no web search, no generated picture for a text card on plain background.
-  const allPictureSlideDrafts = storySlideDrafts.filter((slide) => referenceSlideHasPictureBox(styleProfile, slide))
+  // ENG-1893 — a deck painted from an operator's example AND made from a YouTube video: every story
+  // slide may take a picture. The reference-led profile is the house default, whose text slides have
+  // no picture box, so the video's own stills reached the cover alone while the painter drew AI art
+  // on every other slide from the example (staging, 4 Nov). The subject gate still decides each one.
+  const exampleFromVideo = adHocReferences.length > 0 && !illustrationsOnly && youtubeVideoSource(normalizeSources(news.sources)) !== null
+  const allPictureSlideDrafts = storySlideDrafts.filter((slide) => exampleFromVideo || referenceSlideHasPictureBox(styleProfile, slide))
   // ENG-917 (review round 1) — a repaint searches only the slides it paints that may still take a
   // photo: a kept slide is the earlier render's, and a slide chosen for artwork is artwork.
   const repaintOnly = options.repaintOnly ? new Set(options.repaintOnly) : undefined
@@ -3367,6 +3379,7 @@ export async function loadHtmlCarouselContext(
       theme,
       styleProfile: paintedStyleProfile,
       referenceLed: adHocReferences.length > 0,
+      ...(referenceBrand ? { referenceBrandPalette: referenceBrand.palette } : {}),
       ...lessonsField(await visualLessonsPromise),
       slides,
     },

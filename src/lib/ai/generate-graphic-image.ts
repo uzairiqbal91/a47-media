@@ -57,6 +57,7 @@ import {
   AUTO_GRAPHIC_LADDER,
   GRAPHIC_MODEL_SELECTED_CEILING_MS,
   MAX_REFERENCE_BYTES,
+  MAX_REFERENCES,
   MIN_LADDER_RUNG_MS,
   namedFallbackReserveMs,
   type GraphicModel,
@@ -244,8 +245,9 @@ const DEFAULT_BUDGET_MS = 150_000
  *  number today, and raising one must not silently retune the other. */
 const MAX_FALLBACK_RUNG_MS = 45_000
 
-/** Hard cap on how many references we will fetch. Four is GPT Image 2's practical limit. */
-export const MAX_REFERENCES = 4
+// Hard cap on how many references we will fetch (lives with the ladder's limits, so a render can read
+// it without importing this module's image stack — ENG-1877).
+export { MAX_REFERENCES }
 
 /** Bound on a single reference fetch — these are our own storage URLs, but nothing is unbounded. */
 const REFERENCE_FETCH_TIMEOUT_MS = 15_000

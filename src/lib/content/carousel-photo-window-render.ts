@@ -30,7 +30,7 @@ import {
 import type { ReferenceSlideAnalysis } from '@/lib/content/eval/carousel-reference-analysis'
 import type { CarouselReferenceLayout, CarouselStyleProfile } from '@/lib/content/carousel-style-profile'
 import { bodyPanelPadding } from '@/lib/content/compile-carousel-reference-layout'
-import { buildRawCarouselReferenceManifests, type CarouselReferenceManifest } from '@/lib/content/carousel-reference-manifest'
+import { buildRawCarouselReferenceManifests, isDeckReference, type CarouselReferenceManifest } from '@/lib/content/carousel-reference-manifest'
 import {
   buildPhotoSpotBlock,
   buildPhotoWindowBlock,
@@ -192,7 +192,7 @@ export function approvedPhotoBytes(slide: Pick<CarouselRenderSlide, 'resolvedIma
 }
 
 function styleEntry(manifest: CarouselReferenceManifest) {
-  return manifest.entries.find((entry) => entry.role === 'style' && !entry.deckAnchor)
+  return manifest.entries.find((entry) => entry.role === 'style' && !isDeckReference(entry))
 }
 
 /**

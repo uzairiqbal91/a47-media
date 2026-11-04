@@ -6,6 +6,7 @@ import {
   CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION,
   CAROUSEL_AI_REFERENCE_PROMPT_VERSION,
   CAROUSEL_AI_GUIDANCE_CONTRACT_VERSION,
+  BODY_TYPE_RULE,
   DECK_ANCHOR_RULE,
   END_CARD_ONCE_RULE,
   referenceTypeSizes,
@@ -23,7 +24,7 @@ import {
   logoPlacementRule,
   slidePictureSubject,
 } from '@/lib/content/carousel-ai-reference-prompt'
-import { withDeckAnchor } from '@/lib/content/carousel-reference-manifest'
+import { isDeckReference, withBodyTypeReference, withDeckAnchor } from '@/lib/content/carousel-reference-manifest'
 import { PAINTED_PLACEHOLDER_WORDS } from '@/lib/content/carousel-painted-text'
 import type { CarouselReferenceManifest } from '@/lib/content/carousel-reference-manifest'
 import { GPT_IMAGE_PROVIDER_ASPECT } from '@/lib/content/carousel-safe-areas'
@@ -318,7 +319,7 @@ describe('AI-reference carousel prompt', () => {
     expect(prompt).toContain('CONTENT IMAGE FIDELITY — HARD CONSTRAINT')
     expect(prompt).toContain('Do not mirror the person, change which hand is raised')
     expect(prompt).toContain('CONTENT always wins')
-    expect(CAROUSEL_AI_REFERENCE_PROMPT_VERSION).toBe('carousel-ai-reference-v10')
+    expect(CAROUSEL_AI_REFERENCE_PROMPT_VERSION).toBe('carousel-ai-reference-v11')
     expect(CAROUSEL_AI_GUIDANCE_CONTRACT_VERSION).toBe(6)
   })
 
@@ -835,6 +836,18 @@ describe("an attachment strips the brand palette's AUTHORITY, not just its image
     }
   })
 
+  it('ENG-1890 — a reference-led render with a brand kit palette makes the brand colours strong', () => {
+    const guidance = buildCarouselAiGuidanceContract({
+      input: { ...baseInput, referenceLed: true, referenceBrandPalette: ['#1b3b82'] } as never,
+      slide,
+    })
+    for (const role of ['background', 'foreground', 'accent'] as const) {
+      expect(guidance.colors[role].enforcement).toBe('strong')
+      expect(guidance.colors[role].source).toBe('brand_kit')
+    }
+    expect(guidance.colors.background.value).toBe(baseInput.theme.background)
+  })
+
   it('without an attachment a SELECTED-STYLE palette keeps its full authority', () => {
     // The control carries `colorProvenance`, so it exercises a colour that genuinely has authority.
     // A theme with no provenance is already `visual_only` on both branches, and asserting against
@@ -1080,6 +1093,29 @@ describe('ENG-889 — deck constants: one type, case and palette on every slide'
     expect(constants.body).toEqual({})
   })
 
+  it('ENG-1890 — an attached example with a brand kit palette: the example sets the layout, the brand sets every colour', () => {
+    const palette = ['#1F242E', '#FAF8F5', '#1B3B82', '#FACC15']
+    const constants = buildCarouselDeckConstants(input({ referenceLed: true, referenceBrandPalette: palette }))
+    expect(constants.source).toBe('attached_reference')
+    expect(constants.brandPalette).toEqual({ colours: ['#1f242e', '#faf8f5', '#1b3b82', '#facc15'], background: '#111111', text: '#ffffff', accent: '#ff5a1f' })
+    expect(constants.backgroundAlternates).toBe(false)
+    const block = formatCarouselDeckConstants(constants)
+    expect(block).toContain("- Colours: the brand's own palette only (#1f242e, #faf8f5, #1b3b82, #facc15)")
+    expect(block).toContain('never its colours')
+    expect(block).not.toContain("the style set's own palette")
+    // Fonts still follow the example: nothing of the brand's type is imposed.
+    expect(constants.body).toEqual({})
+  })
+
+  it('ENG-1890 — the raw prompt drops "palette" from what STYLE controls when the brand palette leads', () => {
+    const deckConstants = buildCarouselDeckConstants(input({ referenceLed: true, referenceBrandPalette: ['#1b3b82'] }))
+    const prompt = buildCarouselAiRawReferencePrompt({ input: baseInput(), slide: baseSlide(), manifest: { version: 1, slidePosition: 3, entries: [] }, deckConstants })
+    expect(prompt).toContain('Its colours do not carry over: every colour comes from the DECK CONSTANTS brand palette.')
+    expect(prompt).not.toContain('composition, spacing, hierarchy, palette, shapes')
+    const plain = buildCarouselAiRawReferencePrompt({ input: baseInput(), slide: baseSlide(), manifest: { version: 1, slidePosition: 3, entries: [] }, deckConstants: buildCarouselDeckConstants(input({ referenceLed: true })) })
+    expect(plain).toContain('composition, spacing, hierarchy, palette, shapes')
+  })
+
   it('without constants the raw prompt keeps its old palette line', () => {
     const prompt = buildCarouselAiRawReferencePrompt({ input: baseInput(), slide: baseSlide(), manifest: { version: 1, slidePosition: 3, entries: [] } })
     expect(prompt).not.toContain('DECK CONSTANTS')
@@ -1104,6 +1140,46 @@ describe('ENG-889 — the deck anchor: the painted cover as a second STYLE refer
   it('a slide without the anchor reads no anchor rule', () => {
     const prompt = buildCarouselAiRawReferencePrompt({ input: baseInput(), slide: baseSlide(), manifest })
     expect(prompt).not.toContain('DECK ANCHOR')
+  })
+})
+
+describe('ENG-1877 — a kept slide as the BODY TYPE reference, when the kept cover has no body', () => {
+  const manifest: CarouselReferenceManifest = { version: 1, slidePosition: 2, entries: [{ role: 'style', url: 'https://cdn.example/style-2.png' }, { role: 'logo', url: 'https://cdn.example/logo.png' }] }
+  const withBoth = withBodyTypeReference(withDeckAnchor(manifest, 'https://cdn.example/anchor.png'), 'https://cdn.example/kept-slide-4.png', 4)
+
+  it('is labelled BODY TYPE and told to copy only the body face, never the headline face or anything else', () => {
+    expect(withBoth.entries.at(-1)).toEqual({ role: 'style', url: 'https://cdn.example/kept-slide-4.png', bodyType: true })
+    const prompt = buildCarouselAiRawReferencePrompt({ input: baseInput(), slide: baseSlide(), manifest: withBoth })
+    expect(prompt).toContain('Reference 4: STYLE — BODY TYPE (another slide of this carousel, already painted; its body lettering only)')
+    expect(prompt).toContain(BODY_TYPE_RULE)
+    expect(BODY_TYPE_RULE).toContain('Never set the body in the headline\'s display face')
+    expect(BODY_TYPE_RULE).toContain('The headline still follows the DECK ANCHOR')
+    expect(BODY_TYPE_RULE).toContain('Never copy its words, logo, picture, layout or colours')
+  })
+
+  it('is never the slide\'s own STYLE reference, and is not added twice', () => {
+    expect(isDeckReference({ bodyType: true })).toBe(true)
+    expect(isDeckReference({ deckAnchor: true })).toBe(true)
+    expect(isDeckReference({})).toBe(false)
+    expect(withBodyTypeReference(withBoth, 'https://cdn.example/kept-slide-4.png', 9).entries).toHaveLength(withBoth.entries.length)
+  })
+
+  it('review of #2276 — added only beside a DECK ANCHOR, and only when it is among the references the model is sent', () => {
+    // No anchor: nothing to pair the body face with.
+    expect(withBodyTypeReference(manifest, 'https://cdn.example/kept.png', 4)).toBe(manifest)
+    // style + logo + anchor = 3: the 4th fits.
+    const anchored = withDeckAnchor(manifest, 'https://cdn.example/anchor.png')
+    expect(withBodyTypeReference(anchored, 'https://cdn.example/kept.png', 4).entries).toHaveLength(4)
+    // style + content + logo + anchor = 4 already: a 5th would be dropped by the painter, so it is not added (nor labelled).
+    const full = withDeckAnchor({ ...manifest, entries: [manifest.entries[0], { role: 'content', url: 'https://cdn.example/photo.png' }, manifest.entries[1]] }, 'https://cdn.example/anchor.png')
+    const kept = withBodyTypeReference(full, 'https://cdn.example/kept.png', 4)
+    expect(kept).toBe(full)
+    expect(buildCarouselAiRawReferencePrompt({ input: baseInput(), slide: baseSlide(), manifest: kept })).not.toContain('BODY TYPE')
+  })
+
+  it('a slide without it reads no BODY TYPE rule', () => {
+    const prompt = buildCarouselAiRawReferencePrompt({ input: baseInput(), slide: baseSlide(), manifest: withDeckAnchor(manifest, 'https://cdn.example/anchor.png') })
+    expect(prompt).not.toContain('BODY TYPE')
   })
 })
 

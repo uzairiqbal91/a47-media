@@ -9,6 +9,7 @@ import {
   detectPhotoWindows,
   fitPhotoToWindow,
   hardCompositePhoto,
+  personKeepBoxes,
   photoWindowGate,
   medianColour,
   prekeyReference,
@@ -791,5 +792,48 @@ describe('ENG-1358 — a full-bleed window whose painter faded the key into its 
     const hardDet = detectPhotoWindows(hard, W, H, 'magenta', [FULL])
     const hardComposite = await compositePhotoWindows({ painted: hard, det: hardDet, photos: [photoPng], scrims: [[SCRIM]], underTint: [true] })
     expect(hardComposite.painterFadeReplaced).toEqual([false])
+  })
+})
+
+describe('ENG-1889 — a photo window keeps the person, not the busiest corner', () => {
+  // Staging 8bb28edd, 4 Nov: a 16:9 podcast still, Dennis Tan on the left (face at x ~0.25–0.35), a
+  // patterned cushion on the right. Saliency cropped it to the cushion and the empty armchair.
+  const FACE = { x: 0.25, y: 0.2, width: 0.1, height: 0.18 }
+  const still = async () => {
+    const W = 1600, H = 900
+    const stripes = Buffer.from(`<svg width="${W * 0.3}" height="${H * 0.5}" xmlns="http://www.w3.org/2000/svg">${Array.from({ length: 24 }, (_, i) => `<rect x="${i * 20}" y="0" width="10" height="${H}" fill="${['#e11d48', '#facc15', '#2563eb'][i % 3]}"/>`).join('')}</svg>`)
+    return sharp({ create: { width: W, height: H, channels: 3, background: { r: 70, g: 70, b: 90 } } })
+      .composite([
+        // The face: a flat skin tone, the only one in the frame.
+        { input: await sharp({ create: { width: FACE.width * W, height: FACE.height * H, channels: 3, background: { r: 224, g: 172, b: 140 } } }).png().toBuffer(), left: FACE.x * W, top: FACE.y * H },
+        // The cushion: loud stripes, the most salient thing in the frame.
+        { input: await sharp(stripes).png().toBuffer(), left: Math.round(W * 0.62), top: Math.round(H * 0.4) },
+      ])
+      .png().toBuffer()
+  }
+  const showsFace = async (raw: Buffer, width: number, height: number) => {
+    const px = await sharp(raw, { raw: { width, height, channels: 3 } }).raw().toBuffer()
+    let skin = 0
+    for (let i = 0; i < px.length; i += 3) if (Math.abs(px[i] - 224) < 8 && Math.abs(px[i + 1] - 172) < 8 && Math.abs(px[i + 2] - 140) < 8) skin++
+    return skin
+  }
+
+  it('head and shoulders around each face, inside the photo', () => {
+    const [box] = personKeepBoxes([FACE])
+    expect(box.x).toBeCloseTo(0.2)
+    expect(box.x + box.width).toBeCloseTo(0.4)
+    expect(box.y).toBeGreaterThanOrEqual(0)
+    expect(box.y + box.height).toBeLessThanOrEqual(1)
+    expect(personKeepBoxes([{ x: 0.95, y: 0.9, width: 0.1, height: 0.2 }])[0]).toMatchObject({ width: expect.any(Number) })
+    expect(personKeepBoxes([{ x: 0.95, y: 0.9, width: 0.1, height: 0.2 }])[0].x + personKeepBoxes([{ x: 0.95, y: 0.9, width: 0.1, height: 0.2 }])[0].width).toBeLessThanOrEqual(1)
+    expect(personKeepBoxes([{ x: 0.5, y: 0.5, width: 0, height: 0.1 }])).toEqual([])
+  })
+
+  it('a tall window over a wide still keeps the whole face, centred on the person', async () => {
+    const photo = await still()
+    const kept = await fitPhotoToWindow(photo, 450, 600, { protect: personKeepBoxes([FACE]) })
+    expect(kept.edits).toContain('text_safe_crop')
+    // The face is 160 x 162 px at 1600 x 900; at the window's scale (600/900) that is ~11.5k pixels, all kept.
+    expect(await showsFace(kept.raw, 450, 600)).toBeGreaterThan(11_000)
   })
 })

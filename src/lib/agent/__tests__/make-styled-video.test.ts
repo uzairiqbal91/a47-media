@@ -188,6 +188,45 @@ describe('V11 — a reference link in the operator\'s message', () => {
     expect(m.charge).not.toHaveBeenCalled()
   })
 
+  function retryChat(message: string, opts: { reels?: Array<Record<string, unknown>>; pastedEarlier?: boolean }) {
+    return {
+      from: (table: string) => {
+        const chain: Record<string, unknown> = {}
+        const self = () => chain
+        for (const name of ['select', 'eq', 'gte', 'order', 'limit', 'like', 'lt', 'ilike']) chain[name] = self
+        chain.maybeSingle = async () => ({ data: table === 'agent_tasks' ? { message, created_at: '2026-11-04T10:27:19Z' } : null, error: null })
+        chain.insert = (row: Record<string, unknown>) => {
+          m.inserted.push(row)
+          return { select: () => ({ single: async () => ({ data: { ...row }, error: null }) }) }
+        }
+        chain.then = (resolve: (v: unknown) => unknown) => resolve({
+          data: table === 'editorial_reels' ? (opts.reels ?? [])
+            : table === 'agent_messages' && opts.pastedEarlier ? [{ content: `Make a reel in the style of ${REF}`, created_at: '2026-11-04T09:43:48Z' }]
+              : [],
+          error: null,
+        })
+        return chain
+      },
+    } as never
+  }
+
+  it('ENG-1890 — "try again, same style as before": the look an earlier video of this chat copied carries over', async () => {
+    const reels = [{ styled: { referenceUrl: REF } }]
+    const result = await executeMakeStyledVideo({ story: 'Kenn Ricci interview', reference_url: REF }, SCOPE, retryChat('Please try again. Same style reel as before.', { reels, pastedEarlier: true }), KEY, 'conv-1', 'task-1', { dispatch: vi.fn(async () => ({ started: [], failed: [] })) })
+    expect(result.success).toBe(true)
+    expect(m.inserted[0]).toMatchObject({ styled: { referenceUrl: REF } })
+    expect((result.data as { note: string }).note).toMatch(/copies the LOOK/)
+  })
+
+  it('ENG-1890 — a look link pasted earlier that no video of this chat copied is not used, and the agent is told so', async () => {
+    const result = await executeMakeStyledVideo({ story: 'Kenn Ricci interview', reference_url: REF }, SCOPE, retryChat('Please try again. Same style reel as before.', { reels: [], pastedEarlier: true }), KEY, 'conv-1', 'task-1', { dispatch: vi.fn(async () => ({ started: [], failed: [] })) })
+    expect(result.success).toBe(true)
+    expect((m.inserted[0].styled as { referenceUrl?: string }).referenceUrl).toBeUndefined()
+    const note = (result.data as { note: string }).note
+    expect(note).toMatch(/was NOT used/)
+    expect(note).not.toMatch(/copies the LOOK/)
+  })
+
   it('ignores a reference nobody pasted (never refuses it: the model retried that 15 times), and never uses it', async () => {
     const result = await executeMakeStyledVideo({ story: 'Artemis launch', reference_url: REF, style: 'A47 News' }, SCOPE, withMessage('A reel on Artemis, in the A47 News style'), KEY, 'conv-1', 'task-1', { dispatch: vi.fn(async () => ({ started: [], failed: [] })) })
     expect(result.success).toBe(true)
@@ -527,7 +566,9 @@ describe('ENG-1380 — a highlight reel of a pasted X, Instagram or TikTok video
 
   it('ENG-1835 — a pasted video plus "teaser … quick cuts" is a trailer: 8 cuts asked, 30 s with its end card, one reel\'s 55¢', async () => {
     const out = await executeMakeStyledVideo({ story: 'Teaser of the clip', post_url: x }, SCOPE, chat(`make a teaser of this ${x}, fast paced, quick cuts of short clips that build hype`), 'key-1835-x', 'conv-1', 'task-1', { dispatch: dispatch() })
-    expect(out).toMatchObject({ success: true, data: { format: 'reel', heldCents: 55, note: expect.stringContaining('It is a trailer: 5–8 quick cuts of 2–5 seconds') } })
+    expect(out).toMatchObject({ success: true, data: { format: 'reel', heldCents: 55, note: expect.stringContaining('It is a trailer: 6–8 quick cuts of 2–5 seconds') } })
+    // ENG-1872 (Andre, 4 Nov) — the end card plays after the 30 s of cuts.
+    expect((out as unknown as { data: { note: string } }).data.note).toContain('30 seconds of cuts, then a "Watch the full episode" card')
     expect(lastStyled()).toMatchObject({ format: 'reel', pastedUrls: [x], moments: { url: x, slides: 8, highlight: { maxSeconds: 30, trailer: true } } })
     // Their own length is the trailer's.
     await executeMakeStyledVideo({ post_url: x }, SCOPE, chat(`a 45-second trailer of ${x}`), 'key-1835-x45', 'conv-1', 'task-1', { dispatch: dispatch() })

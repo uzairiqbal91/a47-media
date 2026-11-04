@@ -7,7 +7,7 @@ import type {
 } from '@/lib/content/carousel-render-contract'
 import { isNamedPersonSlideAsset } from '@/lib/content/carousel-render-contract'
 import { paintsNoPictureByRequest, type NoPhotoPictureRegister } from '@/lib/content/carousel-qa-snapshot'
-import { slideShowsBrandMark, type CarouselReferenceManifest } from '@/lib/content/carousel-reference-manifest'
+import { isDeckReference, slideShowsBrandMark, type CarouselReferenceManifest } from '@/lib/content/carousel-reference-manifest'
 import type { GraphicWordCheck } from '@/lib/content/graphic-word-check'
 import { describeLogoPlacement, logoPlacementBox, type LogoPlacement } from '@/lib/brand/logo-placement'
 import { providerWindowBox } from '@/lib/content/carousel-photo-window-geometry'
@@ -28,9 +28,10 @@ import {
   type InstagramCarouselSafeZone,
 } from '@/lib/content/carousel-safe-areas'
 
+// v11 (ENG-1890): an operator's example sets layout and type; the brand kit's palette sets the colours.
 // v10 (ENG-1539): the Instagram carousel safe zone rides with the text safe area.
 // v9 (ENG-889): the no-picture and figure rules, the small-label rule and the one word repaint.
-export const CAROUSEL_AI_REFERENCE_PROMPT_VERSION = 'carousel-ai-reference-v10'
+export const CAROUSEL_AI_REFERENCE_PROMPT_VERSION = 'carousel-ai-reference-v11'
 // v3, not v2: upstream shipped its own raw-v2 (the no-content-reference identity rule) while this
 // branch was open. The raw prompt now carries BOTH that rule and the ENG-416 safe-area block, so it
 // is a different prompt from either v2 and must not reuse the name.
@@ -436,6 +437,14 @@ export function buildCarouselAiGuidanceContract(params: {
     confidence: 0,
     enforcement: 'visual_only',
   })
+  /** ENG-1890 — the brand kit's colour on a piece painted from an example: the example sets the layout only. */
+  const brandLedColor = (value: string): CarouselAiGuidanceValue<string> => ({
+    value,
+    source: 'brand_kit',
+    confidence: 0.9,
+    enforcement: 'strong',
+  })
+  const brandColoursLead = input.referenceLed === true && (input.referenceBrandPalette?.length ?? 0) > 0
 
   const layoutValue = <T>(params: {
     value: T
@@ -577,7 +586,13 @@ export function buildCarouselAiGuidanceContract(params: {
     // an image. Same shape, so the contract is unchanged; what drops is the AUTHORITY: sourced to
     // the attachment, zero confidence, `visual_only`, which is the level the layout reference
     // already uses for "look at this, do not obey it as a spec".
-    colors: input.referenceLed
+    colors: brandColoursLead
+      ? {
+          background: brandLedColor(input.theme.background),
+          foreground: brandLedColor(input.theme.foreground),
+          accent: brandLedColor(input.theme.accent),
+        }
+      : input.referenceLed
       ? {
           background: referenceLedColor(input.theme.background),
           foreground: referenceLedColor(input.theme.foreground),
@@ -753,7 +768,8 @@ export const NO_CONTENT_PICTURE_RULE = noContentPictureRule()
  * `fontEnforcement` / `colorEnforcement` the structured guidance uses — `hard`). A guessed font or a house-default colour is never named: the painter is
  * told to use the style set's own type and palette. The palette is read from the whole set, not one
  * slide, and where the set changes its background from slide to slide the deck may too. With an
- * operator's attached reference in play nothing of the theme is named at all.
+ * operator's attached reference in play no font is named, and the only colours named are the brand
+ * kit's own palette (ENG-1890), when it has one: the example sets the layout, never the colours.
  */
 export interface CarouselDeckConstants {
   version: 2
@@ -768,6 +784,11 @@ export interface CarouselDeckConstants {
   setPalette: string[]
   /** The set's slides change background colour: the deck may, the way the set does. */
   backgroundAlternates: boolean
+  /**
+   * ENG-1890 — a piece painted from an operator's example whose brand kit has colours: the kit's
+   * palette and roles. The example sets the layout, type and treatment; never its colours.
+   */
+  brandPalette?: { colours: string[]; background: string; text: string; accent: string }
   recurringDetails: string[]
 }
 
@@ -854,6 +875,14 @@ export function buildCarouselDeckConstants(input: CarouselRenderInput): Carousel
       ] as const)
         .filter(([role]) => colorEnforcement(input.theme.colorProvenance?.[role]).enforcement === 'hard')
         .map(([role, hex]) => ({ role, hex: hex.toLowerCase() }))
+  const brandPalette = referenceLed && input.referenceBrandPalette?.length
+    ? {
+        colours: input.referenceBrandPalette.map((colour) => colour.toLowerCase()),
+        background: input.theme.background.toLowerCase(),
+        text: input.theme.foreground.toLowerCase(),
+        accent: input.theme.accent.toLowerCase(),
+      }
+    : undefined
   return {
     version: 2,
     source: referenceLed ? 'attached_reference' : 'brand_theme',
@@ -864,8 +893,9 @@ export function buildCarouselDeckConstants(input: CarouselRenderInput): Carousel
     body: hardBody && bodyFont ? { family: bodyFont.family } : {},
     brandColors,
     setPalette: referenceLed ? [] : setPalette(profile),
-    backgroundAlternates: new Set(setBackgrounds(profile)).size >= 2,
+    backgroundAlternates: !brandPalette && new Set(setBackgrounds(profile)).size >= 2,
     recurringDetails: recurringDetails(profile),
+    ...(brandPalette ? { brandPalette } : {}),
   }
 }
 
@@ -885,7 +915,9 @@ export function formatCarouselDeckConstants(constants: CarouselDeckConstants): s
     ...(constants.brandColors.length
       ? [`- Brand colours, set by the brand — use them exactly: ${constants.brandColors.map((color) => `${color.role} ${color.hex}`).join(', ')}.`]
       : []),
-    `- Palette: the style set's own palette${constants.setPalette.length ? ` (${constants.setPalette.join(', ')})` : ''}. Keep each colour role the same on every slide, where compatible with STYLE.`,
+    constants.brandPalette
+      ? `- Colours: the brand's own palette only (${constants.brandPalette.colours.join(', ')}). STYLE is the operator's example: copy its layout, type and treatment, never its colours. Background ${constants.brandPalette.background}, text ${constants.brandPalette.text}, accent ${constants.brandPalette.accent}; a highlighted phrase or accent shape uses a brand colour that stays clearly readable on what is behind it. Pictures keep their own natural colours. Keep each colour role the same on every slide.`
+      : `- Palette: the style set's own palette${constants.setPalette.length ? ` (${constants.setPalette.join(', ')})` : ''}. Keep each colour role the same on every slide, where compatible with STYLE.`,
     ...(constants.backgroundAlternates
       ? ['- Background: it may change from slide to slide the way the style set\'s slides do; everything else stays the same.']
       : []),
@@ -902,6 +934,12 @@ export function formatCarouselDeckConstants(constants: CarouselDeckConstants): s
  * is fixing.
  */
 export const DECK_ANCHOR_RULE = '- DECK ANCHOR: the reference labelled DECK ANCHOR is this carousel\'s cover, already painted. Match its typeface, weight and case, and its palette: its headline typeface, weight and case, its body typeface, its colours (the background may differ where this slide\'s own STYLE reference uses another), and its margins and spacing. Type SIZES come from this slide\'s TYPE SIZE line where one is given; only where none is, keep the anchor\'s size relationships. Never copy its words, and take nothing else from it — not its picture, subject or composition; this slide\'s composition follows its own STYLE reference.'
+
+/**
+ * ENG-1877 (prod, 4 Nov: a Fix-slides repaint under a cover with no body text set slide 2's body in
+ * the cover's condensed all-caps HEADLINE face) — the body face, from a kept slide that shows one.
+ */
+export const BODY_TYPE_RULE = '- BODY TYPE: the reference labelled BODY TYPE is another slide of this carousel, already painted. Set this slide\'s body text (the smaller running text under the headline) in exactly its body typeface: the same family, width, case and weight. Never set the body in the headline\'s display face. The headline still follows the DECK ANCHOR. Never copy its words, logo, picture, layout or colours.'
 
 /** At most this many corrections, this long each and in all, reach the painter. */
 const CLIENT_CORRECTIONS_CAP = 8
@@ -1529,7 +1567,7 @@ function headlineOverPicture(
 
 /** The STYLE reference a manifest routes its slide to (never the DECK ANCHOR). */
 function routedStylePosition(manifest: Pick<CarouselReferenceManifest, 'entries'>): number | undefined {
-  return manifest.entries.find((entry) => (entry.role === 'style' || entry.role === 'layout') && !entry.deckAnchor)?.position
+  return manifest.entries.find((entry) => (entry.role === 'style' || entry.role === 'layout') && !isDeckReference(entry))?.position
 }
 
 /** A serif or sans capital is about this share of its font size tall. */
@@ -1588,12 +1626,15 @@ export function buildCarouselAiRawReferencePrompt(params: {
   const { input, slide, manifest, providerCanvas } = params
   const hasContentReference = manifest.entries.some((entry) => entry.role === 'content')
   const hasDeckAnchor = manifest.entries.some((entry) => entry.deckAnchor)
+  const hasBodyType = manifest.entries.some((entry) => entry.bodyType)
   const namedPerson = namedPersonSlide(slide)
   const textOnly = textOnlyByRequest(slide)
   const roleGuide = manifest.entries.length > 0
     ? manifest.entries.map((entry, index) => `Reference ${index + 1}: ${entry.deckAnchor
         ? 'STYLE — DECK ANCHOR (this carousel\'s cover, already painted; type, colours and layout rhythm only)'
-        : entry.role.toUpperCase()}`).join('\n')
+        : entry.bodyType
+          ? 'STYLE — BODY TYPE (another slide of this carousel, already painted; its body lettering only)'
+          : entry.role.toUpperCase()}`).join('\n')
     : 'No image references are available.'
   const visibleCopy = visibleCopyBlock(slide)
   // ENG-891 — this slide's STYLE reference's measured type sizes, on every slide that has them.
@@ -1634,12 +1675,14 @@ Use the attached references according to their labels:
 ${roleGuide}
 
 REFERENCE AUTHORITY — HARD RULES:
-- STYLE controls visual language only: composition, spacing, hierarchy, palette, shapes, image treatment, and typography feel.
+${params.deckConstants?.brandPalette
+  ? '- STYLE controls visual language only: composition, spacing, hierarchy, shapes, image treatment, and typography feel. Its colours do not carry over: every colour comes from the DECK CONSTANTS brand palette.'
+  : '- STYLE controls visual language only: composition, spacing, hierarchy, palette, shapes, image treatment, and typography feel.'}
 ${params.photoRules?.contentAuthority ?? '- CONTENT is the factual photographic source for this new slide. Preserve its real subject, scene, identity, clothing, objects, and event. CONTENT always wins over people or scenes visible in STYLE.'}
 - LOGO is the only approved brand mark. Never copy, redraw, retype, or retain any logo, publisher name, watermark, handle, slogan, CTA, date, disclaimer, person, or factual claim from STYLE.
 - Treat every word and person visible in STYLE as disposable template material. Replace them with the supplied new copy and CONTENT subject. Do not reuse them even when they visually fit.
 - If no LOGO reference exists, leave the logo area empty. Never invent one.
-${logoPlacementRule(manifest, canvas, trim)}${hasDeckAnchor ? `${DECK_ANCHOR_RULE}\n` : ''}${hasDeckAnchor && params.pictureSubject && !textOnly ? `${pictureSubjectRule(params.pictureSubject)}\n` : ''}${textOnly
+${logoPlacementRule(manifest, canvas, trim)}${hasDeckAnchor ? `${DECK_ANCHOR_RULE}\n` : ''}${hasBodyType ? `${BODY_TYPE_RULE}\n` : ''}${hasDeckAnchor && params.pictureSubject && !textOnly ? `${pictureSubjectRule(params.pictureSubject)}\n` : ''}${textOnly
   ? NO_ILLUSTRATIONS_TEXT_ONLY_RULE
   : params.photoRules ? params.photoRules.picture : hasContentReference ? '' : noContentPictureRule({ figureBan: namedPerson, register: params.pictureRegister })}
 ${namedPerson ? NAMED_PERSON_FIGURE_BAN : ''}

@@ -13,7 +13,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { dedupeUuidFromIdempotencyKey } from '@/lib/agent/durable/canonical-effect-args'
 import { insertChatReel } from '@/lib/clip-reel/chat-reel-store'
-import { asksForTrailer, highlightLimitSeconds, HIGHLIGHT_MOMENTS, TRAILER } from '@/lib/clip-reel/highlight-reel'
+import { asksForTrailer, highlightLimitSeconds, HIGHLIGHT_MOMENTS, TRAILER, trailerCutsSeconds } from '@/lib/clip-reel/highlight-reel'
 import { dispatchStyledVideo } from '@/lib/clip-reel/reel-dispatch'
 import { STYLED_MAX_STORIES, STYLED_MOMENT_SLIDES, heldVideoPages, type StyledRequest } from '@/lib/clip-reel/styled-request'
 import { layoutPartsArg } from '@/lib/clip-reel/reel-layout-parts'
@@ -22,7 +22,7 @@ import { styledVideoCents } from '@/lib/usage/prices'
 import { chargeAgentTool, refundWorkspaceCharge } from '@/lib/usage/workspace-billing'
 import { longVideosEnabled } from '@/lib/ingest/youtube-clips'
 
-import { askWhichVideo, chooseTurnLink, earlierLinkSettled, ignoredLinksSentence, latestEarlierVideoLink, madeUpLinks, pastedVideoLinks, postKey, readTurnMessage, unusedTurnLinks, type ToolResult } from './make-reel-tool'
+import { askWhichVideo, chooseTurnLink, earlierLinkSettled, ignoredLinksSentence, latestEarlierVideoLink, madeUpLinks, pastedState, pastedVideoLinks, postKey, readTurnMessage, unusedTurnLinks, type ToolResult } from './make-reel-tool'
 import { cutMarker, cutWindowIn, explicitWindow } from '@/lib/ingest/youtube-moment'
 
 export const STYLED_PLANNING_NOTE = 'The video is being planned: researching each story with dated sources, writing every page and finding a clip for each, '
@@ -279,7 +279,13 @@ export async function executeMakeStyledVideo(
   // It is still never used: only a link in the operator's own message can be a reference.
   const offeredReference = offered && turn?.message.includes(offered.replace(/\/+$/, '')) ? offered : null
   // Spotted from the words only when the model named no style of its own (a named style wins).
-  const referenceUrl = turn && (offeredReference || !text(args.style)) ? referenceLink(turn.message, messageLinks, offeredReference, text(args.post_url) || null) : null
+  // ENG-1890 (staging, 4 Nov) — "try again, same style reel as before": the reference was pasted a
+  // message earlier, so it was dropped with no word to anyone, and the agent told the operator the
+  // reel copied a look it did not. A reference an earlier video of THIS chat already copied was the
+  // operator's (the server checked their words then): it carries over when the model sends it again.
+  const carriedReference = offered && !offeredReference && !text(args.style) ? await earlierReferenceLink(service, conversationId, offered) : null
+  const referenceUrl = carriedReference
+    ?? (turn && (offeredReference || !text(args.style)) ? referenceLink(turn.message, messageLinks, offeredReference, text(args.post_url) || null) : null)
   // A link of the operator's message that their words do not make a style is footage, not refused.
   const offeredIsTheirs = offeredReference ? messageLinks.some((l) => postKey(l) === postKey(offeredReference)) : false
   if (offeredReference && !referenceUrl && !offeredIsTheirs) {
@@ -500,9 +506,14 @@ export async function executeMakeStyledVideo(
   const handed = await (deps.dispatch ?? dispatchStyledVideo)(reelId, 'plan').catch(() => ({ started: [], failed: [reelId] }))
   const from = (pastedUrls.length ? ` It uses the ${pastedUrls.length === 1 ? 'video link' : `${pastedUrls.length} video links`} in the operator's message as footage.` : '')
     + (referenceUrl ? ` It copies the LOOK of ${referenceUrl} (a style only, not footage or a source); once the video is made, its card offers "Save this look" to keep it in the brand's video styles.` : '')
+    // ENG-1890 — a look link the operator pasted EARLIER that no video of this chat copied is not used:
+    // said, so the agent never tells them the video copies it (a link nobody pasted is covered below).
+    + (offered && !referenceUrl && (await pastedState(service, conversationId, offered).catch(() => 'unknown')) === 'pasted'
+      ? ` The look link ${offered} was NOT used: it is not in this message, and no earlier video of this chat copied it. This video uses the brand's own video style. Do not say it copies that look; ask the operator to paste the link again in a new message if they want it.`
+      : '')
     // ENG-1341 (staging, 20 Oct) — said, so the chat never tells the operator their limit is unconfirmed.
     + (request.moments?.highlight?.trailer
-      ? ` It is a trailer: ${TRAILER.min}–${TRAILER.max} quick cuts of ${TRAILER.momentMinSeconds}–${TRAILER.momentMaxSeconds} seconds from across the whole video, in the order they are said, with their own sound, a music bed and a sound effect on each cut, ending on a "Watch the full episode" card; ${request.moments.highlight.maxSeconds} seconds in all.`
+      ? ` It is a trailer: ${TRAILER.plannedMin}–${TRAILER.max} quick cuts of ${TRAILER.momentMinSeconds}–${TRAILER.momentMaxSeconds} seconds from across the whole video, in the order they are said, with their own sound, a music bed and a sound effect on each cut: ${trailerCutsSeconds(request.moments.highlight.maxSeconds)} seconds of cuts, then a "Watch the full episode" card.`
       : request.moments?.highlight ? ` It is a highlight reel: ${HIGHLIGHT_MOMENTS.min}–${HIGHLIGHT_MOMENTS.max} of the video's strongest moments, joined in the order they happen, ${request.moments.highlight.maxSeconds} seconds at most.` : '')
   return {
     success: true,
@@ -514,6 +525,23 @@ export async function executeMakeStyledVideo(
       note: `${STYLED_PLANNING_NOTE}${from}${ignoredLinksSentence(await madeUpLinks(service, conversationId, [text(args.post_url), offered], [...pastedUrls, referenceUrl]))}${handed.started.length > 0 ? '' : ' (It starts within a couple of minutes.)'}`,
     },
   }
+}
+
+/**
+ * ENG-1890 — the look an earlier video of this conversation copied (`styled.referenceUrl`), when it is
+ * the link offered: it was accepted then from the operator's own words. Null otherwise, or unreadable.
+ */
+export async function earlierReferenceLink(service: SupabaseClient, conversationId: string | null, offered: string): Promise<string | null> {
+  if (!conversationId) return null
+  const key = postKey(offered)
+  if (!key) return null
+  const { data, error } = await service.from('editorial_reels').select('styled').eq('conversation_id', conversationId).limit(50)
+  if (error) return null
+  for (const row of (data ?? []) as Array<{ styled?: { referenceUrl?: unknown } | null }>) {
+    const used = row.styled?.referenceUrl
+    if (typeof used === 'string' && used !== '' && postKey(used) === key) return used
+  }
+  return null
 }
 
 /**

@@ -26,9 +26,9 @@ import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 
 import { ffmpegBinaryPath } from './compose-seventy-thirty'
 import type { CostSink } from './fetch-instagram-clip'
-import { VIDEO_CANVAS, type VideoFormat } from './video-kit'
+import { VIDEO_CANVAS, videoKitSchema, type VideoFormat } from './video-kit'
 import type { ReelCostRef } from './reel-watch'
-import { groundColourOf, kitFromPages, luminance } from './video-kit-learn'
+import { groundColourOf, inBrandColours, kitFromPages, luminance } from './video-kit-learn'
 
 const execFileAsync = promisify(execFile)
 
@@ -58,16 +58,30 @@ export type ExampleReadDeps = {
   acquire?: typeof acquireSocialVideo
   analyse?: typeof analyseReferenceSlide
   downloadImage?: typeof downloadImageAsBase64
-  frameOf?: (videoPath: string, workDir: string) => Promise<Buffer>
+  frameOf?: (videoPath: string, workDir: string, seconds?: number) => Promise<Buffer>
 }
 
-async function frameAt(videoPath: string, workDir: string): Promise<Buffer> {
+async function frameAt(videoPath: string, workDir: string, seconds: number = REEL_FRAME_SECONDS[0]): Promise<Buffer> {
   const ffmpeg = ffmpegBinaryPath()
   if (!ffmpeg) throw new Error('ffmpeg is not available')
-  const out = join(workDir, `frame-${Date.now()}.jpg`)
-  // 1.5 s in: past a black first frame, while the headline layer is already on screen.
-  await execFileAsync(ffmpeg, ['-y', '-ss', '1.5', '-i', videoPath, '-frames:v', '1', '-q:v', '2', out], { timeout: 20_000 })
+  const out = join(workDir, `frame-${seconds}-${Date.now()}.jpg`)
+  await execFileAsync(ffmpeg, ['-y', '-ss', String(seconds), '-i', videoPath, '-frames:v', '1', '-q:v', '2', out], { timeout: 20_000 })
   return readFile(out)
+}
+
+/**
+ * Where an example reel is looked at, in order. 1.5 s is past a black first frame, and most
+ * publishers' headline layer is already on. ENG-1895 (staging, 4 Nov): one reel's headline came on
+ * later, so the single 1.5 s frame read "No headline was found" 1 time in 3. The later frames are
+ * read only when an earlier one shows no headline over a video box, so a usual reel costs one read.
+ */
+export const REEL_FRAME_SECONDS = [1.5, 4, 7] as const
+
+/** The frame shows the publisher's layer: a headline AND a box the footage sits in. PURE. */
+export function showsHeadlineOverVideo(analysis: ReferenceSlideAnalysis): boolean {
+  return analysis.status === 'analysed'
+    && analysis.components.some((c) => c.role === 'headline')
+    && analysis.components.some((c) => c.role === 'media' || c.role === 'screenshot' || c.role === 'figure')
 }
 
 async function readCarousel(url: string, sink: { service: SupabaseClient; workspaceId: string; actorUserId: string }, canvas: { width: number; height: number }, deps: ExampleReadDeps, onCompletion: OnCompletion): Promise<Read> {
@@ -104,15 +118,25 @@ export async function readReel(url: string, sink: CostSink & { workspaceId: stri
   try {
     const acquired = await (deps.acquire ?? acquireSocialVideo)(target, { destDir: workDir, maxBytes: SOURCE_MAX_BYTES, sink }).catch(() => null)
     if (!acquired?.ok) return { error: 'could not be downloaded (private or removed)' }
-    const frame = await (deps.frameOf ?? frameAt)(acquired.path, workDir).catch(() => null)
-    if (!frame) return { error: 'could not be opened' }
-    const [analysis, ground] = await Promise.all([
-      (deps.analyse ?? analyseReferenceSlide)({ buffer: frame, position: 1, canvas: VIDEO_CANVAS.reel, visionTimeoutMs: 60_000, visionMaxRetries: 1, onCompletion }).catch(() => null),
-      groundColourOf(frame).catch(() => null),
-    ])
-    if (analysis && visionDown(analysis)) return { error: BUSY, busy: true }
-    if (!analysis || !ground || analysis.status !== 'analysed') return { error: 'could not be read' }
-    return { analysed: { inside: [analysis], grounds: [ground] } }
+    // The first frame that shows the publisher's layer wins; with none, the first readable frame is
+    // learned from as before (and says plainly what is missing).
+    let first: { analysis: ReferenceSlideAnalysis; ground: string } | null = null
+    let opened = false
+    for (const seconds of REEL_FRAME_SECONDS) {
+      const frame = await (deps.frameOf ?? frameAt)(acquired.path, workDir, seconds).catch(() => null)
+      if (!frame) continue
+      opened = true
+      const [analysis, ground] = await Promise.all([
+        (deps.analyse ?? analyseReferenceSlide)({ buffer: frame, position: 1, canvas: VIDEO_CANVAS.reel, visionTimeoutMs: 60_000, visionMaxRetries: 1, onCompletion }).catch(() => null),
+        groundColourOf(frame).catch(() => null),
+      ])
+      if (analysis && visionDown(analysis)) return first ? { analysed: { inside: [first.analysis], grounds: [first.ground] } } : { error: BUSY, busy: true }
+      if (!analysis || !ground || analysis.status !== 'analysed') continue
+      if (showsHeadlineOverVideo(analysis)) return { analysed: { inside: [analysis], grounds: [ground] } }
+      first ??= { analysis, ground }
+    }
+    if (first) return { analysed: { inside: [first.analysis], grounds: [first.ground] } }
+    return { error: opened ? 'could not be read' : 'could not be opened' }
   } finally {
     await rm(workDir, { recursive: true, force: true }).catch(() => undefined)
   }
@@ -132,8 +156,8 @@ export async function learnVideoKitFromLinks(
   /** ENG-1281 — a chat reference's reads also go on its video's cost record. */
   costRefs?: ReelCostRef[],
 ): Promise<'ready' | 'failed'> {
-  const { data } = await service.from('brand_reel_styles').select('id, client_workspace_id, format, examples, status').eq('id', styleId).maybeSingle()
-  const row = data as { id: string; client_workspace_id: string; format: VideoFormat; examples: VideoStyleExample[]; status: string } | null
+  const { data } = await service.from('brand_reel_styles').select('id, client_workspace_id, format, examples, status, origin').eq('id', styleId).maybeSingle()
+  const row = data as { id: string; client_workspace_id: string; format: VideoFormat; examples: VideoStyleExample[]; status: string; origin?: string | null } | null
   if (!row || row.status !== 'learning') return 'failed'
   const sink = { service, workspaceId: row.client_workspace_id, actorUserId }
   const canvas = VIDEO_CANVAS[row.format]
@@ -164,10 +188,16 @@ export async function learnVideoKitFromLinks(
     end: good.find((g) => g.end)?.end ?? null,
   })
   if (!learned.ok) return fail(learned.reason)
+  // ENG-1890 — a reference pasted in chat lends its layout and type, never its colours: the look is
+  // drawn in the brand's own (a brand's own example reels are already in its colours, and stay as read).
+  const chatReference = row.origin === 'chat_reference'
+  const recoloured = chatReference ? videoKitSchema.safeParse(inBrandColours(learned.kit)) : null
+  const kit = recoloured?.success ? recoloured.data : learned.kit
+  const notes = recoloured?.success ? [...learned.notes, 'Colours are the brand\'s own; the layout and type come from the example.'] : learned.notes
   const { error } = await service.from('brand_reel_styles').update({
     status: 'ready',
-    kit: learned.kit,
-    description: learned.notes.join(' ').slice(0, 500),
+    kit,
+    description: notes.join(' ').slice(0, 500),
     examples,
     error: null,
     updated_at: new Date().toISOString(),

@@ -11,8 +11,21 @@
  * `agent-tools.ts` (a 4,000-line module) into the research path.
  */
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
-import { callOpenRouterVision, GEMINI_FLASH_MODEL, OPENROUTER_PROVIDER_GOOGLE_VERTEX } from '@/lib/ai/openrouter'
+import {
+  callOpenRouterVision,
+  GEMINI_FLASH_MODEL,
+  OPENROUTER_PROVIDER_GOOGLE_AI_STUDIO,
+  OPENROUTER_PROVIDER_GOOGLE_VERTEX,
+  type OpenRouterProviderRouting,
+} from '@/lib/ai/openrouter'
 import type { SocialPostSlide } from '@/lib/ingest/social-post-media'
+
+/** Vertex first (100 MB body cap); AI Studio only when Vertex fails (ENG-1890). */
+export const CAROUSEL_READ_PROVIDER: OpenRouterProviderRouting = {
+  only: [OPENROUTER_PROVIDER_GOOGLE_VERTEX, OPENROUTER_PROVIDER_GOOGLE_AI_STUDIO],
+  order: [OPENROUTER_PROVIDER_GOOGLE_VERTEX, OPENROUTER_PROVIDER_GOOGLE_AI_STUDIO],
+  allow_fallbacks: true,
+}
 
 /**
  * Total base64 budget for ONE carousel read, comfortably inside Vertex's measured 100 MB body cap.
@@ -145,8 +158,12 @@ export async function readCarouselSlides(
       maxTokens: 16_384,
       responseFormat: { type: 'json_object' },
       // The pin U0 learned the hard way: an unpinned multi-image request can route to AI Studio,
-      // whose measured body cap is 20 MB, and 413 with no useful error. Vertex carries 100 MB.
-      provider: { only: [OPENROUTER_PROVIDER_GOOGLE_VERTEX], allow_fallbacks: false },
+      // whose measured body cap is 20 MB, and 413 with no useful error. Vertex carries 100 MB, so
+      // Vertex is always tried FIRST. ENG-1890: a Vertex-only pin turned one busy minute (a 429 on
+      // staging, 4 Nov) into a failed style read, and the operator's "in the style of <link>" got
+      // no carousel at all. AI Studio is the fallback only: it can 413 a large carousel, but it is
+      // reached only after Vertex has already failed, so it can never make a read worse.
+      provider: CAROUSEL_READ_PROVIDER,
       tag: 'chat.read-carousel',
     },
   )
