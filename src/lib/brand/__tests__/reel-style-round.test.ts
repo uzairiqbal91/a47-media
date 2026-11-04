@@ -50,6 +50,7 @@ import {
   sampleKit,
   sampleSubtitleWords,
   stopReelRound,
+  framedPage,
   threeLooks,
 } from '@/lib/brand/reel-style-round'
 import { reelRenderStateSchema, reelRoundInputsSchema } from '@/lib/brand/reel-style-round-contract'
@@ -258,6 +259,17 @@ describe('the three looks', () => {
     expect(c.kit.pages.reel?.media?.box).toEqual({ x: 0.06, y: 0.2, width: 0.88, height: 0.56 })
     expect(c.kit.pages.reel?.background.colours).toEqual(['ground'])
     for (const look of [a, b, c]) expect(videoKitSchema.safeParse(look.kit).success).toBe(true)
+  })
+
+  it('ENG-1879 — C frames the clip under a headline the example set in the top half, never under it', () => {
+    const page = threeLooks(kitFromTemplateRead(READ))[0].kit.pages.reel!
+    const withHeadline = { ...page, texts: [{ ...page.texts[0] ?? {}, content: 'headline', box: { x: 0.065, y: 0.308, width: 0.829, height: 0.105 } }] } as typeof page
+    const framed = framedPage(withHeadline).media!.box
+    expect(framed.y).toBeGreaterThanOrEqual(0.413)
+    expect(framed.y + framed.height).toBeLessThanOrEqual(0.95)
+    // Words only in the lower half (a caption) leave the box where it was.
+    const lowWords = { ...withHeadline, texts: [{ ...withHeadline.texts[0], box: { x: 0.1, y: 0.8, width: 0.8, height: 0.08 } }] }
+    expect(framedPage(lowWords).media!.box).toEqual({ x: 0.06, y: 0.2, width: 0.88, height: 0.56 })
   })
 
   it('queues A–C with no model call, safe to run again', async () => {

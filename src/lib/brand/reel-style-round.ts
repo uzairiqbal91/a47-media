@@ -406,9 +406,16 @@ export async function readReelExamples(service: Service, job: StyleGenerationJob
 
 export interface PlannedLook { letter: StyleLetter; kit: VideoKit; name: string; description: string }
 
-/** A framed main page: the footage boxed on the brand's page colour, the example's words kept. PURE. */
-function framedPage(page: KitPage): KitPage {
-  return { ...page, background: { kind: 'solid', colours: ['ground'] }, media: { box: { x: 0.06, y: 0.2, width: 0.88, height: 0.56 }, radiusPx: 24 }, scrims: [] }
+/**
+ * A framed main page: the footage boxed on the brand's page colour, the example's words kept. ENG-1879
+ * (staging, 4 Nov: Khaleej Times' headline at 31–41% landed on the box at 20–76%) — the box starts under
+ * the words the example set in the top half of the frame, so a headline never sits on the clip. PURE.
+ */
+export function framedPage(page: KitPage): KitPage {
+  const header = page.texts.filter((t) => t.box.y < 0.5).reduce((bottom, t) => Math.max(bottom, t.box.y + t.box.height), 0)
+  const y = Math.round(Math.max(0.2, header + 0.03) * 1000) / 1000
+  const height = Math.round(Math.min(0.56, 0.95 - y) * 1000) / 1000
+  return { ...page, background: { kind: 'solid', colours: ['ground'] }, media: { box: { x: 0.06, y, width: 0.88, height }, radiusPx: 24 }, scrims: [] }
 }
 
 /**
