@@ -6,6 +6,7 @@ import {
   CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION,
   CAROUSEL_AI_REFERENCE_PROMPT_VERSION,
   CAROUSEL_AI_GUIDANCE_CONTRACT_VERSION,
+  BODY_TYPE_RULE,
   DECK_ANCHOR_RULE,
   END_CARD_ONCE_RULE,
   referenceTypeSizes,
@@ -23,7 +24,7 @@ import {
   logoPlacementRule,
   slidePictureSubject,
 } from '@/lib/content/carousel-ai-reference-prompt'
-import { withDeckAnchor } from '@/lib/content/carousel-reference-manifest'
+import { isDeckReference, withBodyTypeReference, withDeckAnchor } from '@/lib/content/carousel-reference-manifest'
 import { PAINTED_PLACEHOLDER_WORDS } from '@/lib/content/carousel-painted-text'
 import type { CarouselReferenceManifest } from '@/lib/content/carousel-reference-manifest'
 import { GPT_IMAGE_PROVIDER_ASPECT } from '@/lib/content/carousel-safe-areas'
@@ -1104,6 +1105,46 @@ describe('ENG-889 — the deck anchor: the painted cover as a second STYLE refer
   it('a slide without the anchor reads no anchor rule', () => {
     const prompt = buildCarouselAiRawReferencePrompt({ input: baseInput(), slide: baseSlide(), manifest })
     expect(prompt).not.toContain('DECK ANCHOR')
+  })
+})
+
+describe('ENG-1877 — a kept slide as the BODY TYPE reference, when the kept cover has no body', () => {
+  const manifest: CarouselReferenceManifest = { version: 1, slidePosition: 2, entries: [{ role: 'style', url: 'https://cdn.example/style-2.png' }, { role: 'logo', url: 'https://cdn.example/logo.png' }] }
+  const withBoth = withBodyTypeReference(withDeckAnchor(manifest, 'https://cdn.example/anchor.png'), 'https://cdn.example/kept-slide-4.png', 4)
+
+  it('is labelled BODY TYPE and told to copy only the body face, never the headline face or anything else', () => {
+    expect(withBoth.entries.at(-1)).toEqual({ role: 'style', url: 'https://cdn.example/kept-slide-4.png', bodyType: true })
+    const prompt = buildCarouselAiRawReferencePrompt({ input: baseInput(), slide: baseSlide(), manifest: withBoth })
+    expect(prompt).toContain('Reference 4: STYLE — BODY TYPE (another slide of this carousel, already painted; its body lettering only)')
+    expect(prompt).toContain(BODY_TYPE_RULE)
+    expect(BODY_TYPE_RULE).toContain('Never set the body in the headline\'s display face')
+    expect(BODY_TYPE_RULE).toContain('The headline still follows the DECK ANCHOR')
+    expect(BODY_TYPE_RULE).toContain('Never copy its words, logo, picture, layout or colours')
+  })
+
+  it('is never the slide\'s own STYLE reference, and is not added twice', () => {
+    expect(isDeckReference({ bodyType: true })).toBe(true)
+    expect(isDeckReference({ deckAnchor: true })).toBe(true)
+    expect(isDeckReference({})).toBe(false)
+    expect(withBodyTypeReference(withBoth, 'https://cdn.example/kept-slide-4.png', 9).entries).toHaveLength(withBoth.entries.length)
+  })
+
+  it('review of #2276 — added only beside a DECK ANCHOR, and only when it is among the references the model is sent', () => {
+    // No anchor: nothing to pair the body face with.
+    expect(withBodyTypeReference(manifest, 'https://cdn.example/kept.png', 4)).toBe(manifest)
+    // style + logo + anchor = 3: the 4th fits.
+    const anchored = withDeckAnchor(manifest, 'https://cdn.example/anchor.png')
+    expect(withBodyTypeReference(anchored, 'https://cdn.example/kept.png', 4).entries).toHaveLength(4)
+    // style + content + logo + anchor = 4 already: a 5th would be dropped by the painter, so it is not added (nor labelled).
+    const full = withDeckAnchor({ ...manifest, entries: [manifest.entries[0], { role: 'content', url: 'https://cdn.example/photo.png' }, manifest.entries[1]] }, 'https://cdn.example/anchor.png')
+    const kept = withBodyTypeReference(full, 'https://cdn.example/kept.png', 4)
+    expect(kept).toBe(full)
+    expect(buildCarouselAiRawReferencePrompt({ input: baseInput(), slide: baseSlide(), manifest: kept })).not.toContain('BODY TYPE')
+  })
+
+  it('a slide without it reads no BODY TYPE rule', () => {
+    const prompt = buildCarouselAiRawReferencePrompt({ input: baseInput(), slide: baseSlide(), manifest: withDeckAnchor(manifest, 'https://cdn.example/anchor.png') })
+    expect(prompt).not.toContain('BODY TYPE')
   })
 })
 

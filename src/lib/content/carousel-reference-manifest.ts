@@ -23,6 +23,27 @@ export interface CarouselReferenceManifestEntry {
    * reference); the prompt names it DECK ANCHOR.
    */
   deckAnchor?: true
+  /**
+   * ENG-1877 — this STYLE entry is another, kept slide of the same deck, handed to a repainted slide
+   * only for its BODY lettering, when the kept cover (the DECK ANCHOR) has no body text to copy.
+   */
+  bodyType?: true
+}
+
+/** A reference that is the deck's own painted slide, never this slide's own STYLE reference. PURE. */
+export function isDeckReference(entry: Pick<CarouselReferenceManifestEntry, 'deckAnchor' | 'bodyType'>): boolean {
+  return Boolean(entry.deckAnchor || entry.bodyType)
+}
+
+/**
+ * ENG-1877 — the manifest with a kept slide of the deck added as its BODY TYPE reference, last: only
+ * beside a DECK ANCHOR, and only when it is among the `maxReferences` the model is sent (review of
+ * #2276: a 5th reference is dropped, and a label for an image the model never sees misleads it). PURE.
+ */
+export function withBodyTypeReference(manifest: CarouselReferenceManifest, url: string, maxReferences: number): CarouselReferenceManifest {
+  if (manifest.entries.some((entry) => entry.url === url)) return manifest
+  if (!manifest.entries.some((entry) => entry.deckAnchor) || manifest.entries.length >= maxReferences) return manifest
+  return { ...manifest, entries: [...manifest.entries, { role: 'style', url, bodyType: true }] }
 }
 
 /** ENG-889 — the manifest with the painted cover added as its DECK ANCHOR style reference, last. */
@@ -230,7 +251,7 @@ export function withStyleLogoPlacement(
   if (!profile || !input.theme.brandMarkUrl?.trim()) return manifests
   if (!profile.referenceSequence.some((entry) => entry.layout)) return manifests
   const ownLayout = (manifest: CarouselReferenceManifest) => {
-    const own = manifest.entries.find((entry) => (entry.role === 'style' || entry.role === 'layout') && !entry.deckAnchor)
+    const own = manifest.entries.find((entry) => (entry.role === 'style' || entry.role === 'layout') && !isDeckReference(entry))
     return own?.position === undefined ? undefined : profile.referenceSequence.find((entry) => entry.position === own.position)?.layout
   }
   // The references THIS piece is painted from: a mark elsewhere in the set does not count.
@@ -576,6 +597,7 @@ export function sanitizeCarouselReferenceManifest(manifest: CarouselReferenceMan
       source_url: entry.sourceUrl,
       position: entry.position,
       ...(entry.deckAnchor ? { deck_anchor: true } : {}),
+      ...(entry.bodyType ? { body_type: true } : {}),
     })),
   }
 }

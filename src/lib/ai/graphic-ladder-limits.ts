@@ -75,3 +75,6 @@ export const GRAPHIC_MODEL_SELECTED_CEILING_MS: Record<GraphicModel, number> = {
   seedream: 150_000,
   'seedream-pro': 210_000,
 }
+
+/** Hard cap on how many references a paint is sent. Four is GPT Image 2's practical limit. */
+export const MAX_REFERENCES = 4

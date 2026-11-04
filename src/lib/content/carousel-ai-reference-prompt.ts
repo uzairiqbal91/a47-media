@@ -7,7 +7,7 @@ import type {
 } from '@/lib/content/carousel-render-contract'
 import { isNamedPersonSlideAsset } from '@/lib/content/carousel-render-contract'
 import { paintsNoPictureByRequest, type NoPhotoPictureRegister } from '@/lib/content/carousel-qa-snapshot'
-import { slideShowsBrandMark, type CarouselReferenceManifest } from '@/lib/content/carousel-reference-manifest'
+import { isDeckReference, slideShowsBrandMark, type CarouselReferenceManifest } from '@/lib/content/carousel-reference-manifest'
 import type { GraphicWordCheck } from '@/lib/content/graphic-word-check'
 import { describeLogoPlacement, logoPlacementBox, type LogoPlacement } from '@/lib/brand/logo-placement'
 import { providerWindowBox } from '@/lib/content/carousel-photo-window-geometry'
@@ -903,6 +903,12 @@ export function formatCarouselDeckConstants(constants: CarouselDeckConstants): s
  */
 export const DECK_ANCHOR_RULE = '- DECK ANCHOR: the reference labelled DECK ANCHOR is this carousel\'s cover, already painted. Match its typeface, weight and case, and its palette: its headline typeface, weight and case, its body typeface, its colours (the background may differ where this slide\'s own STYLE reference uses another), and its margins and spacing. Type SIZES come from this slide\'s TYPE SIZE line where one is given; only where none is, keep the anchor\'s size relationships. Never copy its words, and take nothing else from it — not its picture, subject or composition; this slide\'s composition follows its own STYLE reference.'
 
+/**
+ * ENG-1877 (prod, 4 Nov: a Fix-slides repaint under a cover with no body text set slide 2's body in
+ * the cover's condensed all-caps HEADLINE face) — the body face, from a kept slide that shows one.
+ */
+export const BODY_TYPE_RULE = '- BODY TYPE: the reference labelled BODY TYPE is another slide of this carousel, already painted. Set this slide\'s body text (the smaller running text under the headline) in exactly its body typeface: the same family, width, case and weight. Never set the body in the headline\'s display face. The headline still follows the DECK ANCHOR. Never copy its words, logo, picture, layout or colours.'
+
 /** At most this many corrections, this long each and in all, reach the painter. */
 const CLIENT_CORRECTIONS_CAP = 8
 const CLIENT_CORRECTION_MAX_CHARS = 160
@@ -1529,7 +1535,7 @@ function headlineOverPicture(
 
 /** The STYLE reference a manifest routes its slide to (never the DECK ANCHOR). */
 function routedStylePosition(manifest: Pick<CarouselReferenceManifest, 'entries'>): number | undefined {
-  return manifest.entries.find((entry) => (entry.role === 'style' || entry.role === 'layout') && !entry.deckAnchor)?.position
+  return manifest.entries.find((entry) => (entry.role === 'style' || entry.role === 'layout') && !isDeckReference(entry))?.position
 }
 
 /** A serif or sans capital is about this share of its font size tall. */
@@ -1588,12 +1594,15 @@ export function buildCarouselAiRawReferencePrompt(params: {
   const { input, slide, manifest, providerCanvas } = params
   const hasContentReference = manifest.entries.some((entry) => entry.role === 'content')
   const hasDeckAnchor = manifest.entries.some((entry) => entry.deckAnchor)
+  const hasBodyType = manifest.entries.some((entry) => entry.bodyType)
   const namedPerson = namedPersonSlide(slide)
   const textOnly = textOnlyByRequest(slide)
   const roleGuide = manifest.entries.length > 0
     ? manifest.entries.map((entry, index) => `Reference ${index + 1}: ${entry.deckAnchor
         ? 'STYLE — DECK ANCHOR (this carousel\'s cover, already painted; type, colours and layout rhythm only)'
-        : entry.role.toUpperCase()}`).join('\n')
+        : entry.bodyType
+          ? 'STYLE — BODY TYPE (another slide of this carousel, already painted; its body lettering only)'
+          : entry.role.toUpperCase()}`).join('\n')
     : 'No image references are available.'
   const visibleCopy = visibleCopyBlock(slide)
   // ENG-891 — this slide's STYLE reference's measured type sizes, on every slide that has them.
@@ -1639,7 +1648,7 @@ ${params.photoRules?.contentAuthority ?? '- CONTENT is the factual photographic 
 - LOGO is the only approved brand mark. Never copy, redraw, retype, or retain any logo, publisher name, watermark, handle, slogan, CTA, date, disclaimer, person, or factual claim from STYLE.
 - Treat every word and person visible in STYLE as disposable template material. Replace them with the supplied new copy and CONTENT subject. Do not reuse them even when they visually fit.
 - If no LOGO reference exists, leave the logo area empty. Never invent one.
-${logoPlacementRule(manifest, canvas, trim)}${hasDeckAnchor ? `${DECK_ANCHOR_RULE}\n` : ''}${hasDeckAnchor && params.pictureSubject && !textOnly ? `${pictureSubjectRule(params.pictureSubject)}\n` : ''}${textOnly
+${logoPlacementRule(manifest, canvas, trim)}${hasDeckAnchor ? `${DECK_ANCHOR_RULE}\n` : ''}${hasBodyType ? `${BODY_TYPE_RULE}\n` : ''}${hasDeckAnchor && params.pictureSubject && !textOnly ? `${pictureSubjectRule(params.pictureSubject)}\n` : ''}${textOnly
   ? NO_ILLUSTRATIONS_TEXT_ONLY_RULE
   : params.photoRules ? params.photoRules.picture : hasContentReference ? '' : noContentPictureRule({ figureBan: namedPerson, register: params.pictureRegister })}
 ${namedPerson ? NAMED_PERSON_FIGURE_BAN : ''}

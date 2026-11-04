@@ -190,11 +190,13 @@ function setup(options: {
   secondCodes?: string[]
   /** ENG-1579 — more artwork slides after slide 2 (positions 3, 4, …), each headed "Story point N". */
   moreArtwork?: number
+  /** ENG-1877 — the cover shows a headline only, no body text (prod, 4 Nov, piece b03121a3). */
+  coverNoBody?: true
 }) {
   const photoData = `data:image/png;base64,${PHOTO.toString('base64')}`
   const slides = [
     {
-      position: 1, kind: 'cover', headline: 'Blue Line opens', body: 'The 30 km line links Mirdif and Al Warqa.',
+      position: 1, kind: 'cover', headline: 'Blue Line opens', body: options.coverNoBody ? '' : 'The 30 km line links Mirdif and Al Warqa.',
       resolvedImageUrl: photoData,
       asset: {
         assetType: 'real_photo', reasonCode: 'web_search_relevant_image', sourceUrl: 'https://news.example/blue-line', credit: options.coverCredit ?? 'Photo: news.example',
@@ -2253,6 +2255,44 @@ describe('ENG-917 — "no illustrations" slides with no photo: unattended artwor
     expect(completed.renderMetadata.deck_anchor).toMatchObject({ enabled: true, used: true, anchored_slides: 1, kept_cover: { variant_id: SOURCE_VARIANT } })
     expect(completed.qaSnapshot.safeSummary).toContain('No real photo passed for slide 2; painted as artwork in the set\'s style, as the operator chose.')
     expect(completed.qaSnapshot.safeSummary).not.toContain('text-only')
+  })
+
+  describe('ENG-1877 — a kept cover with no body text: the repaint copies the body face from a kept slide', () => {
+    const SLIDE_3 = 'https://storage.example/source/slide-3.png'
+    const threeSlideSource = () => repaintClient({
+      id: SOURCE_VARIANT, image_urls: [...SOURCE_URLS, SLIDE_3],
+      render_metadata: { width: 1080, height: 1440, slides: [...sourceRecords, { position: 3, status: 'needs_review', model: 'gpt-image-2.5-flare', reason_codes: ['ai_generated_whole_slide'] }], deck_anchor: { enabled: true, used: true } },
+    })
+    const repaintSlide2 = (client: SupabaseClient) => renderAiReferenceCarouselForRun({
+      runId: 'run-w', serviceClient: client, expectedWorkspaceId: 'workspace-w', referenceMode: 'raw', deckAnchor: true,
+      repaint: { sourceVariantId: SOURCE_VARIANT, positions: [2], artwork: true },
+    })
+
+    it('prod shape: slide 2 is painted with the anchor AND kept slide 3 as its BODY TYPE reference, and the record says so', async () => {
+      setup({ second: 'artwork', secondCodes: ['no_real_photo_artwork_chosen'], moreArtwork: 1, coverNoBody: true })
+      const result = await repaintSlide2(threeSlideSource().client)
+      expect(result.ok).toBe(true)
+      expect(mocks.generate.mock.calls.length).toBeGreaterThan(0)
+      for (const call of mocks.generate.mock.calls) {
+        expect(optionsOf(call).referenceImageUrls).toEqual(expect.arrayContaining([SOURCE_ANCHOR, SLIDE_3]))
+        expect(promptOf(call)).toContain('STYLE — BODY TYPE')
+      }
+      // Slide 3 is kept as it was.
+      expect(result.imageUrls[2]).toBe(SLIDE_3)
+      const completed = mocks.completeVariant.mock.calls.at(-1)![0] as { renderMetadata: Record<string, unknown> }
+      expect(completed.renderMetadata.deck_anchor).toMatchObject({ kept_cover: { variant_id: SOURCE_VARIANT }, body_type: { position: 3 } })
+    })
+
+    it('a cover with body text is the body\'s anchor too: no BODY TYPE reference is added', async () => {
+      setup({ second: 'artwork', secondCodes: ['no_real_photo_artwork_chosen'], moreArtwork: 1 })
+      await repaintSlide2(threeSlideSource().client)
+      for (const call of mocks.generate.mock.calls) {
+        expect(optionsOf(call).referenceImageUrls).not.toContain(SLIDE_3)
+        expect(promptOf(call)).not.toContain('BODY TYPE')
+      }
+      const completed = mocks.completeVariant.mock.calls.at(-1)![0] as { renderMetadata: Record<string, unknown> }
+      expect(completed.renderMetadata.deck_anchor).not.toHaveProperty('body_type')
+    })
   })
 
   it('ENG-588 — the source deck\'s stored anchor in A47 is read with the service client, never by its public link', async () => {

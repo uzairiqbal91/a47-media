@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import sharp from 'sharp'
-import { AUTO_GRAPHIC_LADDER, MIN_LADDER_RUNG_MS } from '@/lib/ai/graphic-ladder-limits'
+import { AUTO_GRAPHIC_LADDER, MAX_REFERENCES, MIN_LADDER_RUNG_MS } from '@/lib/ai/graphic-ladder-limits'
 import {
   generateGraphicImage,
   GraphicLadderExhaustedError,
@@ -95,6 +95,8 @@ import {
   buildCarouselReferenceManifests,
   carouselBrandIsolationReasonCodes,
   sanitizeCarouselReferenceManifest,
+  isDeckReference,
+  withBodyTypeReference,
   withDeckAnchor,
   slideShowsBrandMark,
   fitStyleMarksToLogo,
@@ -411,6 +413,8 @@ interface DeckAnchorRecord {
   /** Which paint of the cover the anchor is: always one that passed its word check, and shipped. */
   /** ENG-891 — `photo_window`: a window cover's composite, placed by the window chain. */
   source?: { position: number; paint: 'first' | 'hedge' | 'repaint' | 'photo_window'; word_check: 'match' }
+  /** ENG-1877 — the kept slide a repaint's slides copied their body lettering from (the kept cover has none). */
+  body_type?: { position: number }
   /** ENG-976 / ENG-453 — a repaint's anchor: the stored deck anchor of this render (the one whose file it is). */
   kept_cover?: { variant_id: string }
 }
@@ -423,7 +427,7 @@ function withoutContentReference(manifest: CarouselReferenceManifest): CarouselR
 /** ENG-889 — the slide's OWN style-set reference: its layout anchor, or first style entry that is not the deck anchor. */
 function ownStyleReferenceUrl(manifest: CarouselReferenceManifest): string | undefined {
   return (manifest.entries.find((entry) => entry.role === 'layout')
-    ?? manifest.entries.find((entry) => entry.role === 'style' && !entry.deckAnchor))?.url
+    ?? manifest.entries.find((entry) => entry.role === 'style' && !isDeckReference(entry)))?.url
 }
 
 /**
@@ -1075,6 +1079,29 @@ interface RepaintSource {
    * the source itself when it was anchored, or the render a repaint's anchor came from. None: unanchored.
    */
   anchorVariantId?: string
+}
+
+/**
+ * ENG-1877 (prod, 4 Nov: a Fix-slides repaint under a kept cover with no body text set slide 2's body in
+ * the cover's condensed all-caps headline face) — when the kept cover shows no body, the kept slide
+ * nearest the front that does and carries no real photo, as its source render stored it: the body face
+ * the repaint copies. Undefined when the cover has a body, or no such kept slide exists. PURE.
+ */
+export function keptBodyTypeSlide(
+  source: Pick<RepaintSource, 'keptFrom' | 'imageUrls' | 'slides' | 'photoUrls'>,
+  slides: ReadonlyArray<{ body?: string | null }>,
+): { url: string; position: number } | undefined {
+  if (slides[0]?.body?.trim()) return undefined
+  for (let index = 1; index < slides.length; index++) {
+    const from = source.keptFrom[index]
+    const url = from ? source.imageUrls[from - 1] : undefined
+    // Review of #2276 — a shipped slide carrying a real photo would hand that photo to the painter sharp
+    // (the deck anchor blurs its own for that reason, prod 9edd3170): only a slide with no real photo.
+    if (!url || !from || !slides[index]?.body?.trim()) continue
+    if (sourceSlidePhotoUrls(source, (position) => position === from).length > 0) continue
+    return { url, position: index + 1 }
+  }
+  return undefined
 }
 
 /**
@@ -1778,6 +1805,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       ? { enabled: true, used: false, wait_ms: anchorPlan.waitMs, spare_ms: anchorPlan.spareMs }
       : { enabled: false, used: false, reason: anchorPlan.reason }
     let anchorUrl: string | undefined
+    /** ENG-1877 — a kept slide with body text, for a repaint whose kept cover has none. */
+    let bodyType: { url: string; position: number } | undefined
     /** Which paint of the cover the anchor is; or why the cover is none. */
     let deckAnchorSource: DeckAnchorRecord['source']
     let coverAnchorMiss: string | undefined
@@ -1844,6 +1873,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
     const keptAnchor = keptCoverUrl ? await downloadStoredImageAsBase64(keptCoverUrl) : null
     if (keptCoverUrl && keptAnchor) {
       anchorUrl = keptCoverUrl
+      bodyType = keptBodyTypeSlide(repaintSource!, context.input.slides)
+      if (bodyType) context.referencePrewarm?.warm([bodyType.url], 'style', { describeStyle: true })
       context.referencePrewarm?.warm([keptCoverUrl], 'style', { describeStyle: true })
       rememberCoverAnchor(Buffer.from(keptAnchor.base64, 'base64'))
       // ENG-1501 — the kept cover is compared with the repainted slides (it keeps its picture).
@@ -2093,6 +2124,11 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       // from: the prompt's TYPE SIZE line states them; the height repaint's line only refers to them.
       const windowTypeSizes = windowPlan ? referenceTypeSizes(context.input.styleProfile, photoPlan?.stylePosition) : undefined
       const withAnchor = (base: CarouselReferenceManifest) => (index > 0 && anchorUrl ? withDeckAnchor(base, anchorUrl) : base)
+      // ENG-1877 — a slide with body text, painted under a kept cover with none, copies the body face from
+      // a kept slide. Only when it is sent: the model gets the first `MAX_REFERENCES` references, and a
+      // label for a reference it never sees would be worse than none (review of #2276).
+      const withBodyType = (paint: CarouselReferenceManifest) => (
+        bodyType && slide.body?.trim() ? withBodyTypeReference(paint, bodyType.url, MAX_REFERENCES) : paint)
       // ENG-916 — a window slide whose pre-keyed reference could not be prepared is painted in the
       // set's look with its photo spot left plain, and the untouched photo is pasted over the spot
       // (`spotPlan`). ENG-986 — every window photo stays real (`planPhotoSlides`): none is redrawn.
@@ -2269,11 +2305,11 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         maskStyleText?: true
       }) => {
         const window = options.window ?? windowPlan?.window ?? null
-        const paintManifest = window
+        const paintManifest = withBodyType(window
           ? withAnchor(window.manifest)
-          : options.illustrated || options.photographic ? withoutContentReference(manifest) : manifest
+          : options.illustrated || options.photographic ? withoutContentReference(manifest) : manifest)
         const textMaskIndexes = options.maskStyleText && !window
-          ? paintManifest.entries.flatMap((entry, position) => (entry.role === 'layout' || (entry.role === 'style' && !entry.deckAnchor) ? [position] : []))
+          ? paintManifest.entries.flatMap((entry, position) => (entry.role === 'layout' || (entry.role === 'style' && !isDeckReference(entry)) ? [position] : []))
           : []
         // ENG-891 — this paint's picture rules, on the model's own canvas: the PHOTO WINDOW block, the
         // photo spot's, or the slide's own (artwork). One source for the prompt AND for the closing
@@ -3875,7 +3911,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
     } else {
       await Promise.all(Array.from({ length: Math.min(CAROUSEL_AI_PAINT_CONCURRENCY, queue.length) }, () => paintWorker()))
       if (keptCoverUrl && anchorUrl) {
-        deckAnchor = { enabled: true, used: anchoredSet.size > 0, anchored_slides: anchoredSet.size, kept_cover: { variant_id: repaintSource!.anchorVariantId! } }
+        deckAnchor = { enabled: true, used: anchoredSet.size > 0, anchored_slides: anchoredSet.size, kept_cover: { variant_id: repaintSource!.anchorVariantId! }, ...(bodyType ? { body_type: { position: bodyType.position } } : {}) }
       }
     }
     // A review step never costs the render: a check that breaks leaves the slides as painted, and says so.
