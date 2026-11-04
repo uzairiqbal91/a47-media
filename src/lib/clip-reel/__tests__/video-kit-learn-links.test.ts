@@ -128,3 +128,52 @@ describe('learning from example links', () => {
     expect(row.error).toMatch(/Try again in a minute/)
   })
 })
+
+describe('ENG-1895 — an example reel is looked at again when its first frame shows no headline', () => {
+  const reelPage = (withHeadline: boolean): ReferenceSlideAnalysis => ({
+    version: 1, position: 1, status: 'analysed', slideType: 'image_text_split', warnings: [],
+    components: [
+      { role: 'media', box: { x: 0, y: 0, width: 1, height: 0.56 }, evidence: ev },
+      ...(withHeadline ? [{ role: 'headline' as const, box: { x: 0.1, y: 0.62, width: 0.8, height: 0.09 }, evidence: ev, typography: { family: 'serif' as const, sizePx: 36, weight: 700, lineHeight: 1.25, letterSpacingEm: 0, color: '#111111' } }] : []),
+    ],
+  })
+  const reelDeps = async (headlineAt: number | null) => {
+    const png = await sharp({ create: { width: 108, height: 192, channels: 3, background: '#a79f8f' } }).png().toBuffer()
+    const asked: number[] = []
+    let analysed = 0
+    return {
+      asked,
+      analysedCount: () => analysed,
+      deps: {
+        acquire: (async () => ({ ok: true, path: '/tmp/reel.mp4' })) as never,
+        frameOf: async (_path: string, _dir: string, seconds?: number) => { asked.push(seconds ?? -1); return png },
+        analyse: (async () => { analysed += 1; return reelPage(headlineAt !== null && asked[asked.length - 1] >= headlineAt) }) as never,
+      },
+    }
+  }
+  const row = (): Row => ({ id: 's1', client_workspace_id: 'ws', format: 'reel', status: 'learning', origin: 'chat_reference', examples: [{ url: 'https://www.instagram.com/reel/DekPREdyIqQ/' }] })
+
+  it('a headline from the first frame: one read, as before', async () => {
+    const r = row()
+    const t = await reelDeps(1.5)
+    expect(await learnVideoKitFromLinks(fake(r) as never, 's1', 'u1', t.deps, 1)).toBe('ready')
+    expect(t.asked).toEqual([1.5])
+    expect(t.analysedCount()).toBe(1)
+  })
+
+  it('a headline that comes on later: the next frames are read until one shows it', async () => {
+    const r = row()
+    const t = await reelDeps(4)
+    expect(await learnVideoKitFromLinks(fake(r) as never, 's1', 'u1', t.deps, 1)).toBe('ready')
+    expect(t.asked).toEqual([1.5, 4])
+    expect(r.status).toBe('ready')
+  })
+
+  it('no headline in any frame: fails with the same plain reason, after three reads at most', async () => {
+    const r = row()
+    const t = await reelDeps(null)
+    expect(await learnVideoKitFromLinks(fake(r) as never, 's1', 'u1', t.deps, 1)).toBe('failed')
+    expect(t.asked).toEqual([1.5, 4, 7])
+    expect(String(r.error)).toMatch(/No headline was found/)
+  })
+})

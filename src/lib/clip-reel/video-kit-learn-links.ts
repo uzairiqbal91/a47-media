@@ -58,16 +58,30 @@ export type ExampleReadDeps = {
   acquire?: typeof acquireSocialVideo
   analyse?: typeof analyseReferenceSlide
   downloadImage?: typeof downloadImageAsBase64
-  frameOf?: (videoPath: string, workDir: string) => Promise<Buffer>
+  frameOf?: (videoPath: string, workDir: string, seconds?: number) => Promise<Buffer>
 }
 
-async function frameAt(videoPath: string, workDir: string): Promise<Buffer> {
+async function frameAt(videoPath: string, workDir: string, seconds: number = REEL_FRAME_SECONDS[0]): Promise<Buffer> {
   const ffmpeg = ffmpegBinaryPath()
   if (!ffmpeg) throw new Error('ffmpeg is not available')
-  const out = join(workDir, `frame-${Date.now()}.jpg`)
-  // 1.5 s in: past a black first frame, while the headline layer is already on screen.
-  await execFileAsync(ffmpeg, ['-y', '-ss', '1.5', '-i', videoPath, '-frames:v', '1', '-q:v', '2', out], { timeout: 20_000 })
+  const out = join(workDir, `frame-${seconds}-${Date.now()}.jpg`)
+  await execFileAsync(ffmpeg, ['-y', '-ss', String(seconds), '-i', videoPath, '-frames:v', '1', '-q:v', '2', out], { timeout: 20_000 })
   return readFile(out)
+}
+
+/**
+ * Where an example reel is looked at, in order. 1.5 s is past a black first frame, and most
+ * publishers' headline layer is already on. ENG-1895 (staging, 4 Nov): one reel's headline came on
+ * later, so the single 1.5 s frame read "No headline was found" 1 time in 3. The later frames are
+ * read only when an earlier one shows no headline over a video box, so a usual reel costs one read.
+ */
+export const REEL_FRAME_SECONDS = [1.5, 4, 7] as const
+
+/** The frame shows the publisher's layer: a headline AND a box the footage sits in. PURE. */
+export function showsHeadlineOverVideo(analysis: ReferenceSlideAnalysis): boolean {
+  return analysis.status === 'analysed'
+    && analysis.components.some((c) => c.role === 'headline')
+    && analysis.components.some((c) => c.role === 'media' || c.role === 'screenshot' || c.role === 'figure')
 }
 
 async function readCarousel(url: string, sink: { service: SupabaseClient; workspaceId: string; actorUserId: string }, canvas: { width: number; height: number }, deps: ExampleReadDeps, onCompletion: OnCompletion): Promise<Read> {
@@ -104,15 +118,25 @@ export async function readReel(url: string, sink: CostSink & { workspaceId: stri
   try {
     const acquired = await (deps.acquire ?? acquireSocialVideo)(target, { destDir: workDir, maxBytes: SOURCE_MAX_BYTES, sink }).catch(() => null)
     if (!acquired?.ok) return { error: 'could not be downloaded (private or removed)' }
-    const frame = await (deps.frameOf ?? frameAt)(acquired.path, workDir).catch(() => null)
-    if (!frame) return { error: 'could not be opened' }
-    const [analysis, ground] = await Promise.all([
-      (deps.analyse ?? analyseReferenceSlide)({ buffer: frame, position: 1, canvas: VIDEO_CANVAS.reel, visionTimeoutMs: 60_000, visionMaxRetries: 1, onCompletion }).catch(() => null),
-      groundColourOf(frame).catch(() => null),
-    ])
-    if (analysis && visionDown(analysis)) return { error: BUSY, busy: true }
-    if (!analysis || !ground || analysis.status !== 'analysed') return { error: 'could not be read' }
-    return { analysed: { inside: [analysis], grounds: [ground] } }
+    // The first frame that shows the publisher's layer wins; with none, the first readable frame is
+    // learned from as before (and says plainly what is missing).
+    let first: { analysis: ReferenceSlideAnalysis; ground: string } | null = null
+    let opened = false
+    for (const seconds of REEL_FRAME_SECONDS) {
+      const frame = await (deps.frameOf ?? frameAt)(acquired.path, workDir, seconds).catch(() => null)
+      if (!frame) continue
+      opened = true
+      const [analysis, ground] = await Promise.all([
+        (deps.analyse ?? analyseReferenceSlide)({ buffer: frame, position: 1, canvas: VIDEO_CANVAS.reel, visionTimeoutMs: 60_000, visionMaxRetries: 1, onCompletion }).catch(() => null),
+        groundColourOf(frame).catch(() => null),
+      ])
+      if (analysis && visionDown(analysis)) return first ? { analysed: { inside: [first.analysis], grounds: [first.ground] } } : { error: BUSY, busy: true }
+      if (!analysis || !ground || analysis.status !== 'analysed') continue
+      if (showsHeadlineOverVideo(analysis)) return { analysed: { inside: [analysis], grounds: [ground] } }
+      first ??= { analysis, ground }
+    }
+    if (first) return { analysed: { inside: [first.analysis], grounds: [first.ground] } }
+    return { error: opened ? 'could not be read' : 'could not be opened' }
   } finally {
     await rm(workDir, { recursive: true, force: true }).catch(() => undefined)
   }
