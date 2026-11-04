@@ -1,0 +1,120 @@
+{
+  "region": "US",
+  "periodDays": "180",
+  "perSourceLimit": 10,
+  "brands": [
+    {
+      "slug": "skincare",
+      "name": "Test brand: skincare",
+      "category": "skincare",
+      "tiktokIndustry": "14103000000",
+      "trendHashtags": ["skincare", "skintok"],
+      "ownAccounts": [],
+      "competitors": [
+        {
+          "name": "La Roche-Posay",
+          "facebookPage": "https://www.facebook.com/LaRochePosayUSA",
+          "facebookPageId": "211793572169800"
+        },
+        {
+          "name": "The Ordinary",
+          "facebookPage": "https://www.facebook.com/theordinary",
+          "facebookPageId": "285365931564403"
+        },
+        {
+          "name": "Glow Recipe",
+          "facebookPage": "https://www.facebook.com/glowrecipe",
+          "facebookPageId": "312391605595029"
+        }
+      ],
+      "adKeywords": [
+        "skin",
+        "serum",
+        "moistur",
+        "spf",
+        "sunscreen",
+        "acne",
+        "cleanser",
+        "retinol",
+        "glow",
+        "wrinkle",
+        "toner"
+      ],
+      "tiktokProfiles": ["larocheposay", "theordinary", "glowrecipe"]
+    },
+    {
+      "slug": "coffee",
+      "name": "Test brand: coffee",
+      "category": "coffee",
+      "tiktokIndustry": null,
+      "trendHashtags": ["coffeetok", "coffee"],
+      "ownAccounts": [],
+      "competitors": [
+        {
+          "name": "Death Wish Coffee",
+          "facebookPage": "https://www.facebook.com/deathwishcoffee",
+          "facebookPageId": "159943490729618"
+        },
+        {
+          "name": "Black Rifle Coffee",
+          "facebookPage": "https://www.facebook.com/BlackRifleCoffeeCo",
+          "facebookPageId": "497476893723547"
+        },
+        {
+          "name": "Dunkin'",
+          "facebookPage": "https://www.facebook.com/DunkinUS",
+          "facebookPageId": "6979393237"
+        }
+      ],
+      "adKeywords": [
+        "coffee",
+        "latte",
+        "espresso",
+        "brew",
+        "caffeine",
+        "cappuccino",
+        "roast",
+        "iced",
+        "mocha",
+        "barista"
+      ],
+      "tiktokProfiles": ["dunkin", "deathwishcoffee", "blackriflecoffee"]
+    },
+    {
+      "slug": "sneakers",
+      "name": "Test brand: sneakers",
+      "category": "sneakers",
+      "tiktokIndustry": null,
+      "trendHashtags": ["sneakers", "sneakertok"],
+      "ownAccounts": [],
+      "competitors": [
+        {
+          "name": "Nike",
+          "facebookPage": "https://www.facebook.com/nike",
+          "facebookPageId": "15087023444"
+        },
+        {
+          "name": "Allbirds",
+          "facebookPage": "https://www.facebook.com/weareallbirds",
+          "facebookPageId": "778794852137593"
+        },
+        {
+          "name": "On Running",
+          "facebookPage": "https://www.facebook.com/OnRunning",
+          "facebookPageId": "238939146624"
+        }
+      ],
+      "adKeywords": [
+        "sneaker",
+        "shoe",
+        "running",
+        "kicks",
+        "footwear",
+        "trainer",
+        "sole"
+      ],
+      "tiktokProfiles": ["nike", "weareallbirds", "on"]
+    }
+  ],
+  "tiktokAdPool": 50
+}
