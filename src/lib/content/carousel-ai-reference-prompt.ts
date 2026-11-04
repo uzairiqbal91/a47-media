@@ -41,7 +41,8 @@ export const CAROUSEL_AI_REFERENCE_PROMPT_VERSION = 'carousel-ai-reference-v11'
 // DECK ANCHOR gives typeface, weight, case and palette (sizes from the TYPE SIZE line where given), a
 // masthead logo states its height, and a short photo window gets one repaint told where to reach.
 // v6 (ENG-1539): the Instagram carousel safe zone, beside the text safe area.
-export const CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION = 'carousel-ai-raw-reference-v6'
+// v7 (ENG-1905): the DECK ANCHOR's decorations stay on the cover; a slide whose own STYLE shows none is told so.
+export const CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION = 'carousel-ai-raw-reference-v7'
 // 6 (ENG-1539): the guidance contract now carries the Instagram zone. 5 was ENG-889.
 export const CAROUSEL_AI_GUIDANCE_CONTRACT_VERSION = 6
 
@@ -936,14 +937,16 @@ export function formatCarouselDeckConstants(constants: CarouselDeckConstants): s
  * word-checked), sent to slides 2..n — and to the cover's own repaint — so they match its type,
  * colours and layout rhythm. Never its words: the anchor may carry the very misspelling the repaint
  * is fixing.
+ * ENG-1905 (Amna, 4 Nov) — and never its decorations: the cover's arrows and target were painted on
+ * the inner slides of Aurum's decks, where the template shows them on its cover only.
  */
-export const DECK_ANCHOR_RULE = '- DECK ANCHOR: the reference labelled DECK ANCHOR is this carousel\'s cover, already painted. Match its typeface, weight and case, and its palette: its headline typeface, weight and case, its body typeface, its colours (the background may differ where this slide\'s own STYLE reference uses another), and its margins and spacing. Type SIZES come from this slide\'s TYPE SIZE line where one is given; only where none is, keep the anchor\'s size relationships. Never copy its words, and take nothing else from it — not its picture, subject or composition; this slide\'s composition follows its own STYLE reference.'
+export const DECK_ANCHOR_RULE = '- DECK ANCHOR: the reference labelled DECK ANCHOR is this carousel\'s cover, already painted. Match its typeface, weight and case, and its palette: its headline typeface, weight and case, its body typeface, its colours (the background may differ where this slide\'s own STYLE reference uses another), and its margins and spacing. Type SIZES come from this slide\'s TYPE SIZE line where one is given; only where none is, keep the anchor\'s size relationships. Never copy its words, and take nothing else from it — not its picture, subject or composition, and not its decorative marks (arrows, dots, blobs, icons, stickers, clips); this slide\'s composition and decoration follow its own STYLE reference: paint a decorative mark only where this slide\'s STYLE reference shows one. The headline\'s highlight (an accent block, underline or ring round a phrase) is type styling, not decoration: keep it as the anchor sets it.'
 
 /**
  * ENG-1877 (prod, 4 Nov: a Fix-slides repaint under a cover with no body text set slide 2's body in
  * the cover's condensed all-caps HEADLINE face) — the body face, from a kept slide that shows one.
  */
-export const BODY_TYPE_RULE = '- BODY TYPE: the reference labelled BODY TYPE is another slide of this carousel, already painted. Set this slide\'s body text (the smaller running text under the headline) in exactly its body typeface: the same family, width, case and weight. Never set the body in the headline\'s display face. The headline still follows the DECK ANCHOR. Never copy its words, logo, picture, layout or colours.'
+export const BODY_TYPE_RULE = '- BODY TYPE: the reference labelled BODY TYPE is another slide of this carousel, already painted. Set this slide\'s body text (the smaller running text under the headline) in exactly its body typeface: the same family, width, case and weight. Never set the body in the headline\'s display face. The headline still follows the DECK ANCHOR. Never copy its words, logo, picture, layout, colours or decorative marks.'
 
 /** At most this many corrections, this long each and in all, reach the painter. */
 const CLIENT_CORRECTIONS_CAP = 8
@@ -1357,7 +1360,7 @@ export const END_CARD_ONCE_RULE = '- END CARD: this is the deck\'s closing slide
  * ENG-995 — the last word on an end card painted in its cover's look (a set with no Ending of its own):
  * the cover's page, without the cover's picture, or a middle slide's.
  */
-export const END_CARD_COVER_LOOK_CLOSING_NOTE = 'THIS IS THE DECK\'S END CARD, IN THE COVER\'S LOOK: its background, palette, typefaces and margins are the cover\'s (STYLE and the DECK ANCHOR), with only this slide\'s words, each painted exactly once and set as the cover sets its headline. No photograph, illustration, icon or painted scene, never the cover\'s picture or its words, and no extra cards, panels or boxes.'
+export const END_CARD_COVER_LOOK_CLOSING_NOTE = 'THIS IS THE DECK\'S END CARD, IN THE COVER\'S LOOK: its background, palette, typefaces and margins are the cover\'s (STYLE and the DECK ANCHOR), with only this slide\'s words, each painted exactly once and set as the cover sets its headline. No photograph, illustration, icon, decorative mark or painted scene, never the cover\'s picture, decorations or words, and no extra cards, panels or boxes.'
 
 /**
  * ENG-1366 — the last word on an end card painted from the set's own Ending (after the STYLE
@@ -1393,7 +1396,7 @@ export function pictureSubjectRule(subject: CarouselPictureSubject): string {
     return [
       'PICTURE SUBJECT — THIS SLIDE\'S OWN:',
       `- This slide's STYLE reference shows no picture, so this slide has none: type, flat colour and shapes, as STYLE is. ${coverPicture} Never paint that picture, or any version of it, here.`,
-      '- The DECK ANCHOR gives type, palette and layout rhythm only. Its picture is the cover\'s own and is not repeated on any other slide.',
+      '- The DECK ANCHOR gives type, palette and spacing only. Its picture and decorations are the cover\'s own and are not repeated on any other slide.',
     ].join('\n')
   }
   const avoidLines = [
@@ -1410,7 +1413,7 @@ export function pictureSubjectRule(subject: CarouselPictureSubject): string {
       `- If this slide's STYLE reference shows a picture, this slide's picture shows what THIS slide's copy is about: ${subject.own}. ${choose} If STYLE shows no picture, this slide has none: type, flat colour and shapes, as STYLE is.`,
       `- ${coverPicture} Any picture on this slide is a DIFFERENT subject: never the cover's building, object, place or scene, and never its view or composition, redrawn, recoloured or reframed.`,
       ...avoidLines,
-      '- The DECK ANCHOR gives type, palette and layout rhythm only. Its picture is the cover\'s own and is not repeated on any other slide.',
+      '- The DECK ANCHOR gives type, palette and spacing only. Its picture and decorations are the cover\'s own and are not repeated on any other slide.',
     ].join('\n')
   }
   return [
@@ -1418,7 +1421,7 @@ export function pictureSubjectRule(subject: CarouselPictureSubject): string {
     `- This slide's picture shows what THIS slide's copy is about: ${subject.own}. ${choose}`,
     `- ${coverPicture} This slide's picture is a DIFFERENT subject: never the cover's building, object, place or scene, and never its view or composition, redrawn, recoloured or reframed.`,
     ...avoidLines,
-    '- The DECK ANCHOR gives type, palette and layout rhythm only. Its picture is the cover\'s own and is not repeated on any other slide.',
+    '- The DECK ANCHOR gives type, palette and spacing only. Its picture and decorations are the cover\'s own and are not repeated on any other slide.',
   ].join('\n')
 }
 
@@ -1569,6 +1572,20 @@ function headlineOverPicture(
   return bottom >= box.y + 0.6 * box.height && bottom <= spotBottom + 0.03 ? 'foot' : 'within'
 }
 
+/**
+ * ENG-1905 — said when this slide's own STYLE reference was analysed and carries no decorative mark
+ * (no `decoration` component): read from the set, not guessed from a list of kinds of marks.
+ */
+export const NO_DECORATION_RULE = '- DECORATION: this slide\'s own STYLE reference shows no decorative marks: paint none on this slide, whatever the DECK ANCHOR shows.'
+
+/** ENG-1905 — this slide's own STYLE reference was analysed and shows no decorative mark. PURE. */
+export function styleShowsNoDecoration(profile: StyleProfileInput, manifest: Pick<CarouselReferenceManifest, 'entries'>): boolean {
+  const position = routedStylePosition(manifest)
+  if (position === undefined) return false
+  const own = analysedSetSlides(profile).find((slide) => slide.position === position)
+  return Boolean(own) && !own!.components.some((component) => component.role === 'decoration')
+}
+
 /** The STYLE reference a manifest routes its slide to (never the DECK ANCHOR). */
 function routedStylePosition(manifest: Pick<CarouselReferenceManifest, 'entries'>): number | undefined {
   return manifest.entries.find((entry) => (entry.role === 'style' || entry.role === 'layout') && !isDeckReference(entry))?.position
@@ -1635,7 +1652,7 @@ export function buildCarouselAiRawReferencePrompt(params: {
   const textOnly = textOnlyByRequest(slide)
   const roleGuide = manifest.entries.length > 0
     ? manifest.entries.map((entry, index) => `Reference ${index + 1}: ${entry.deckAnchor
-        ? 'STYLE — DECK ANCHOR (this carousel\'s cover, already painted; type, colours and layout rhythm only)'
+        ? 'STYLE — DECK ANCHOR (this carousel\'s cover, already painted; type, colours and spacing only)'
         : entry.bodyType
           ? 'STYLE — BODY TYPE (another slide of this carousel, already painted; its body lettering only)'
           : entry.role.toUpperCase()}`).join('\n')
@@ -1686,7 +1703,7 @@ ${params.photoRules?.contentAuthority ?? '- CONTENT is the factual photographic 
 - LOGO is the only approved brand mark. Never copy, redraw, retype, or retain any logo, publisher name, watermark, handle, slogan, CTA, date, disclaimer, person, or factual claim from STYLE.
 - Treat every word and person visible in STYLE as disposable template material. Replace them with the supplied new copy and CONTENT subject. Do not reuse them even when they visually fit.
 - If no LOGO reference exists, leave the logo area empty. Never invent one.
-${logoPlacementRule(manifest, canvas, trim)}${hasDeckAnchor ? `${DECK_ANCHOR_RULE}\n` : ''}${hasBodyType ? `${BODY_TYPE_RULE}\n` : ''}${hasDeckAnchor && params.pictureSubject && !textOnly ? `${pictureSubjectRule(params.pictureSubject)}\n` : ''}${textOnly
+${logoPlacementRule(manifest, canvas, trim)}${hasDeckAnchor ? `${DECK_ANCHOR_RULE}\n` : ''}${hasDeckAnchor && styleShowsNoDecoration(input.styleProfile, manifest) ? `${NO_DECORATION_RULE}\n` : ''}${hasBodyType ? `${BODY_TYPE_RULE}\n` : ''}${hasDeckAnchor && params.pictureSubject && !textOnly ? `${pictureSubjectRule(params.pictureSubject)}\n` : ''}${textOnly
   ? NO_ILLUSTRATIONS_TEXT_ONLY_RULE
   : params.photoRules ? params.photoRules.picture : hasContentReference ? '' : noContentPictureRule({ figureBan: namedPerson, register: params.pictureRegister })}
 ${namedPerson ? NAMED_PERSON_FIGURE_BAN : ''}

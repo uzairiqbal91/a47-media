@@ -8,6 +8,8 @@ import {
   CAROUSEL_AI_GUIDANCE_CONTRACT_VERSION,
   BODY_TYPE_RULE,
   DECK_ANCHOR_RULE,
+  NO_DECORATION_RULE,
+  styleShowsNoDecoration,
   END_CARD_ONCE_RULE,
   referenceTypeSizes,
   NAMED_PERSON_FIGURE_BAN,
@@ -75,7 +77,7 @@ describe('AI-reference carousel prompt', () => {
     expect(prompt).not.toContain('STRUCTURED GUIDANCE')
     expect(prompt).not.toContain('normalized from 0 to 1')
     expect(prompt).not.toContain('NO CONTENT REFERENCE IS AVAILABLE')
-    expect(CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION).toBe('carousel-ai-raw-reference-v6')
+    expect(CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION).toBe('carousel-ai-raw-reference-v7')
   })
 
   it('ENG-1581 — a highlighted phrase is words OF the headline, painted once, never a second line', () => {
@@ -1159,15 +1161,20 @@ describe('ENG-889 — deck constants: one type, case and palette on every slide'
 describe('ENG-889 — the deck anchor: the painted cover as a second STYLE reference', () => {
   const manifest: CarouselReferenceManifest = { version: 1, slidePosition: 2, entries: [{ role: 'style', url: 'https://cdn.example/style-2.png' }, { role: 'logo', url: 'https://cdn.example/logo.png' }] }
 
-  it('is labelled DECK ANCHOR and told to match type, colours and layout rhythm only, never its words', () => {
+  it('is labelled DECK ANCHOR and told to match type, colours and spacing only, never its words', () => {
     const anchored = withDeckAnchor(manifest, 'https://cdn.example/slide-1-anchor.png')
     expect(anchored.entries.at(-1)).toEqual({ role: 'style', url: 'https://cdn.example/slide-1-anchor.png', deckAnchor: true })
     const prompt = buildCarouselAiRawReferencePrompt({ input: baseInput(), slide: baseSlide(), manifest: anchored })
-    expect(prompt).toContain('Reference 3: STYLE — DECK ANCHOR (this carousel\'s cover, already painted; type, colours and layout rhythm only)')
+    expect(prompt).toContain('Reference 3: STYLE — DECK ANCHOR (this carousel\'s cover, already painted; type, colours and spacing only)')
     expect(prompt).toContain(DECK_ANCHOR_RULE)
     expect(DECK_ANCHOR_RULE).toContain('Match its typeface, weight and case, and its palette')
     expect(DECK_ANCHOR_RULE).toContain('Type SIZES come from this slide\'s TYPE SIZE line where one is given')
     expect(DECK_ANCHOR_RULE).toContain('Never copy its words')
+    // ENG-1905 — the cover's arrows and target stayed on its cover: decorations follow each slide's own STYLE.
+    expect(DECK_ANCHOR_RULE).toContain('not its decorative marks (arrows, dots, blobs, icons, stickers, clips)')
+    expect(DECK_ANCHOR_RULE).toContain('paint a decorative mark only where this slide\'s STYLE reference shows one')
+    // The headline's highlight is matched from the cover: it is type styling, not a decoration.
+    expect(DECK_ANCHOR_RULE).toContain('The headline\'s highlight (an accent block, underline or ring round a phrase) is type styling, not decoration')
   })
 
   it('a slide without the anchor reads no anchor rule', () => {
@@ -1187,7 +1194,7 @@ describe('ENG-1877 — a kept slide as the BODY TYPE reference, when the kept co
     expect(prompt).toContain(BODY_TYPE_RULE)
     expect(BODY_TYPE_RULE).toContain('Never set the body in the headline\'s display face')
     expect(BODY_TYPE_RULE).toContain('The headline still follows the DECK ANCHOR')
-    expect(BODY_TYPE_RULE).toContain('Never copy its words, logo, picture, layout or colours')
+    expect(BODY_TYPE_RULE).toContain('Never copy its words, logo, picture, layout, colours or decorative marks')
   })
 
   it('is never the slide\'s own STYLE reference, and is not added twice', () => {
@@ -1419,7 +1426,7 @@ describe('a slide painted with no story picture has a picture subject of its own
     expect(prompt).toContain(`This slide's picture shows what THIS slide's copy is about: ${own}.`)
     expect(prompt).toContain('The cover\'s picture shows a factory building, storage tanks (the cover is about "Top Glove began in Malaysia in 1991 with one production line").')
     expect(prompt).toContain('This slide\'s picture is a DIFFERENT subject: never the cover\'s building, object, place or scene')
-    expect(prompt).toContain('The DECK ANCHOR gives type, palette and layout rhythm only. Its picture is the cover\'s own and is not repeated on any other slide.')
+    expect(prompt).toContain('The DECK ANCHOR gives type, palette and spacing only. Its picture and decorations are the cover\'s own and are not repeated on any other slide.')
     // The rule follows the anchor rule.
     expect(prompt.indexOf('PICTURE SUBJECT')).toBeGreaterThan(prompt.indexOf('DECK ANCHOR: the reference labelled DECK ANCHOR'))
   })
@@ -1662,5 +1669,22 @@ describe('ENG-1579 (production 6ef34692, 23 Oct: six repaints side by side all d
     // 4 repeats 3's gavel; 5 would draw slide 2's coins again: neither gets a target.
     expect([...targets]).toEqual([[3, 'a brass gavel'], [6, 'a sukuk certificate']])
     expect(new Set(targets.values()).size).toBe(targets.size)
+  })
+})
+
+describe('ENG-1905 — a slide whose own STYLE shows no decorative mark is told to paint none', () => {
+  const analysed = (position: number, roles: string[]) => ({
+    position, status: 'analysed', components: roles.map((role, index) => ({ id: `c${index}`, role, box: { x: 0, y: 0, width: 0.1, height: 0.1 } })),
+  })
+  const profile = { referenceAnalysis: { slides: [analysed(1, ['headline', 'decoration']), analysed(2, ['headline', 'body'])] } } as never
+  const manifestAt = (position: number) => ({ entries: [{ role: 'style', url: 'https://refs/a.png', position }, { role: 'style', url: 'https://refs/anchor.png', deckAnchor: true }] }) as never
+
+  it('reads it from the set\'s analysis, never from the DECK ANCHOR', () => {
+    expect(styleShowsNoDecoration(profile, manifestAt(2))).toBe(true)
+    expect(styleShowsNoDecoration(profile, manifestAt(1))).toBe(false)
+    // A slide routed to a reference that was never analysed: nothing is said.
+    expect(styleShowsNoDecoration(profile, manifestAt(3))).toBe(false)
+    expect(styleShowsNoDecoration(undefined, manifestAt(2))).toBe(false)
+    expect(NO_DECORATION_RULE).toContain('paint none on this slide, whatever the DECK ANCHOR shows')
   })
 })
