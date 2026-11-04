@@ -17,6 +17,8 @@ const serviceStorage = vi.hoisted(() => ({ download: vi.fn(), from: vi.fn() }))
 vi.mock('@/lib/supabase/service', () => ({ createServiceClient: async () => ({ storage: { from: serviceStorage.from } }) }))
 
 const mocks = vi.hoisted(() => ({
+  /** ENG-1889 — the face scan of a placed photo the matcher saw people in. */
+  detectFaces: vi.fn(async (..._args: unknown[]): Promise<Array<{ x: number; y: number; width: number; height: number }>> => []),
   coverReadable: vi.fn(async (..._args: unknown[]): Promise<{ status: 'checked'; looked: string[]; hardToRead: string[]; unmeasured: string[] } | { status: 'unavailable'; reason: string }> => ({ status: 'checked', looked: [], hardToRead: [], unmeasured: [] })),
   repeats: vi.fn(async (..._args: unknown[]): Promise<{ status: 'checked'; repeats: Array<{ positions: number[]; subject?: string }>; unrelated: Array<{ position: number; picture?: string }>; pictures: Array<{ position: number; shows: string }> } | { status: 'unavailable'; reason: string }> => ({ status: 'checked', repeats: [], unrelated: [], pictures: [] })),
   describe: vi.fn(async (..._args: unknown[]) => ({ summary: '', palette: [] as string[], typography: '', composition: '', treatment: '', excludedSubjects: [] as string[] })),
@@ -78,6 +80,7 @@ vi.mock('@/lib/ai/describe-style-reference', async (original) => ({
 vi.mock('@/lib/ai/mask-reference-faces', async (original) => ({
   ...(await original<typeof import('@/lib/ai/mask-reference-faces')>()),
   maskReferenceFaces: async (bytes: Buffer, mimeType: string) => ({ bytes, mimeType, facesDetected: 0, facesMasked: 0 }),
+  detectReferenceFaces: mocks.detectFaces,
 }))
 vi.mock('@/lib/content/generated-figure-check', async (original) => ({
   ...(await original<typeof import('@/lib/content/generated-figure-check')>()),
@@ -892,6 +895,26 @@ describe('ENG-891 — sets with no photo window', () => {
     expect(slides[0].reason_codes).not.toContain(PHOTO_DESK_NO_PHOTO_ARTWORK)
     expect(slides[0].content_asset).toMatchObject({ asset_type: 'real_photo', source_url: 'https://news.example/blue-line', credit: 'Photo: news.example' })
     expect(slides[0].photo_desk).toMatchObject({ outcome: 'placed', candidate_id: 'visual-search-image-1' })
+  })
+
+  it('ENG-1889 — a window photo the matcher saw people in is scanned for faces once (its crop keeps them); one without people is not', async () => {
+    setup({ cover: 'photo_named_person' })
+    mocks.detectFaces.mockResolvedValue([{ x: 0.25, y: 0.1, width: 0.12, height: 0.25 }])
+    const { slides } = await render()
+    expect(slides[0].photo_window).toMatchObject({ mode: 'window' })
+    expect(mocks.detectFaces).toHaveBeenCalledTimes(1)
+    expect(mocks.detectFaces.mock.calls[0][1]).toBe('image/png')
+    mocks.detectFaces.mockClear()
+    setup({})
+    await render()
+    expect(mocks.detectFaces).not.toHaveBeenCalled()
+  })
+
+  it('ENG-1889 — a face scan that fails leaves the photo placed as before', async () => {
+    setup({ cover: 'photo_named_person' })
+    mocks.detectFaces.mockRejectedValue(new Error('vision down'))
+    const { slides } = await render()
+    expect(slides[0].photo_window).toMatchObject({ mode: 'window', outcome: 'window' })
   })
 
   it('ENG-889 — an artwork slide naming a confirmed person paints no people at all', async () => {

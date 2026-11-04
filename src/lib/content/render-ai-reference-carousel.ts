@@ -174,7 +174,8 @@ import { PHOTO_DESK_NO_PHOTO_ARTWORK } from '@/lib/content/carousel-photo-desk'
 import { carouselPhotoAsk } from '@/lib/content/format-intent'
 import { dataImagePayload } from '@/lib/content/data-image-payload'
 import { carouselSetHasPhotoSpot, type CarouselPhotoSpot } from '@/lib/content/carousel-photo-spots'
-import { PHOTOGRAPHIC_REPAINT_CLOSING_NOTE, PHOTOREAL_REPAINT_CLOSING_NOTE, SIMPLIFIED_REPAINT_CLOSING_NOTE, slideWindowBox, type PhotoWindowKey, type PixelBox } from '@/lib/content/carousel-photo-window'
+import { personKeepBoxes, PHOTOGRAPHIC_REPAINT_CLOSING_NOTE, PHOTOREAL_REPAINT_CLOSING_NOTE, SIMPLIFIED_REPAINT_CLOSING_NOTE, slideWindowBox, type PhotoWindowKey, type PixelBox } from '@/lib/content/carousel-photo-window'
+import { detectReferenceFaces } from '@/lib/ai/mask-reference-faces'
 import { isFullBleedSpot } from '@/lib/content/carousel-photo-full-bleed'
 import {
   approvedPhotoBytes,
@@ -1059,6 +1060,14 @@ export async function materializeResolvedContentReferences(params: {
 }
 
 /** ENG-917 — the render a slide repaint keeps its other slides from. */
+/** ENG-1889 — a photo's MIME type from its first bytes (PNG, WebP or GIF; JPEG otherwise), for the face scan. PURE. */
+export function imageMimeOf(bytes: Buffer): string {
+  if (bytes.length >= 4 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png'
+  if (bytes.length >= 12 && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP') return 'image/webp'
+  if (bytes.length >= 3 && bytes.toString('ascii', 0, 3) === 'GIF') return 'image/gif'
+  return 'image/jpeg'
+}
+
 interface RepaintSource {
   variantId: string
   /** The slides this repaint paints, numbered as the deck it renders. */
@@ -1479,8 +1488,15 @@ async function renderAiReferenceCarouselForRunInScope(params: {
     if (!pending) {
       // ENG-1822 (staging 136dde9a) — the matcher's read of the scene's lettering first: OCR cannot read a
       // 3D sign ("BURSA MALAYSIA" lost its "M"); OCR only where the matcher gave no box.
-      const seen = candidateId ? context.imageMatch?.analyses.find((analysis) => analysis.candidateId === candidateId)?.textBox : undefined
-      pending = seen ? Promise.resolve([seen]) : readPhotoText(photo, ocr?.worker ?? null)
+      const analysis = candidateId ? context.imageMatch?.analyses.find((entry) => entry.candidateId === candidateId) : undefined
+      const seen = analysis?.textBox
+      const text = seen ? Promise.resolve([seen]) : readPhotoText(photo, ocr?.worker ?? null)
+      // ENG-1889 — a photo the matcher saw people in keeps their heads and shoulders in the crop too (one
+      // cached face scan per placed photo; a scan that fails leaves the crop as it was).
+      const people = analysis && (analysis.prominentPeople ?? (analysis.depictsIdentifiablePeople ? 1 : 0)) > 0
+        ? Promise.resolve().then(() => detectReferenceFaces(photo, imageMimeOf(photo), paintAttribution)).then(personKeepBoxes).catch(() => [] as NormalizedBox[])
+        : Promise.resolve([] as NormalizedBox[])
+      pending = Promise.all([text, people]).then(([words, faces]) => [...words, ...faces])
       photoTexts.set(photo, pending)
     }
     return pending

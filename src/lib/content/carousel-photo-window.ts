@@ -1193,6 +1193,24 @@ export async function fitPhotoToWindow(
 }
 
 /**
+ * ENG-1889 (staging 8bb28edd, 4 Nov: a podcast still of Dennis Tan, sat on the left, was cropped by
+ * saliency to the patterned cushion and empty armchair on the right) — each face found in a photo, as
+ * the head and shoulders around it: the crop keeps them whole, like the photo's own lettering. PURE.
+ */
+export function personKeepBoxes(faces: readonly NormalizedBox[]): NormalizedBox[] {
+  const clamp = (v: number) => Math.min(1, Math.max(0, v))
+  return faces
+    .filter((face) => face.width > 0 && face.height > 0)
+    .map((face) => {
+      const x0 = clamp(face.x - face.width * 0.5)
+      const x1 = clamp(face.x + face.width * 1.5)
+      const y0 = clamp(face.y - face.height * 0.15)
+      const y1 = clamp(face.y + face.height * 2.2)
+      return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 }
+    })
+}
+
+/**
  * ENG-1822 — the cover crop that keeps the photo's prominent text whole, or (text wider than the
  * window) the whole photo contained over a blurred, darkened cover of itself. Null when the text sits
  * on no cropped axis (nothing is cut either way): the salient crop then stands.
