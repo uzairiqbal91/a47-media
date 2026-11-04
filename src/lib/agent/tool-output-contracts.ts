@@ -438,10 +438,15 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
   })),
   read_image_url: outputSchema(z.object({
     description: z.string(),
-    url: z.string(),
-    path: z.string(),
+    // ENG-1893 — absent when the read saved the example as a look: then `style_set_id` is the one id
+    // offered (staging, 4 Nov: the model passed the cover file's uuid from `path` as the look's id).
+    url: z.string().optional(),
+    path: z.string().optional(),
     bytes: z.number().int().nonnegative(),
     note: z.string(),
+    // ENG-1893 — the one-off look saved from a carousel given as the style. Declared in BOTH layers:
+    // undeclared, it was stripped and the model never saw it.
+    style_set_id: z.string().uuid().optional(),
     // ENG-176 B emitted this and both layers stripped it; declared now, with the ENG-567 fields, in
     // BOTH halves or the model sees none of them. All optional: a single image carries none.
     resolved_from_post: z.string().optional(),
@@ -1209,10 +1214,12 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
   })),
   read_image_url: safeOutputContract(safeObject({
     description: safeText,
-    url: safeUrl,
-    path: safeUrl,
+    url: safeOptional(safeUrl),
+    path: safeOptional(safeUrl),
     bytes: safeValue(z.number().int().nonnegative().max(10 * 1024 * 1024)),
     note: safeText,
+    /** ENG-1893 — the strict twin of `style_set_id` above. */
+    style_set_id: safeOptional(safeUuid),
     /** ENG-567 — the strict twin of the carousel fields above. */
     resolved_from_post: safeOptional(safeUrl),
     caption: safeOptional(safeText),
