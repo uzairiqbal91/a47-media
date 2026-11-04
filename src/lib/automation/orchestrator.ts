@@ -14,7 +14,7 @@ import { NO_LENS_SENTINEL, type ResearchPosture } from '@/lib/lens/writer-constr
 import { resolveWriterConstraints } from '@/lib/clients/lens-writer-constraints'
 import { resolveApprovedLensVersion } from '@/lib/lens/approved-lens'
 import { loadApprovedEditorialGuideline } from '@/lib/brand/brand-identity'
-import { missedRequestedStyleSet, resolveStyleChoiceForRun } from '@/lib/brand/style-choice'
+import { styleChoiceForNewRun } from '@/lib/brand/style-choice'
 import { selectArticle } from './article-selector'
 import {
   generateAnglesForRun,
@@ -136,6 +136,14 @@ export interface PrepareRunInput {
    * the name against this brand's sets. A name that is not one of them is not stored as that set.
    */
   requestedStyleSet?: string
+  /**
+   * ENG-1893 — the one-off style set the chat saved from an example the operator pasted as a look
+   * ("in the style of <Instagram carousel>", `read_image_url`'s `style_set_id`). The id is the
+   * model's, so it is read back here (`styleChoiceForExampleSet`: this workspace's set, with a usable
+   * slide); a carousel run then takes it as its `style_choice` (`source: 'chat_reference'`) and has
+   * no `ad_hoc_references`, so the photo desk and the brand's colours work as for any set.
+   */
+  exampleStyleSetId?: string
 }
 
 export interface RunGenerationContext {
@@ -839,7 +847,7 @@ export async function prepareRun(
   if (clientWorkspaceId) {
     const articleRow = article as { topic_tags?: string[] | null; source_type?: string | null }
     try {
-      const styleChoice = await resolveStyleChoiceForRun(client, {
+      const chosen = await styleChoiceForNewRun(client, {
         workspaceId: clientWorkspaceId,
         modality: formatIntent?.modality ?? null,
         article: {
@@ -849,9 +857,12 @@ export async function prepareRun(
           sourceType: articleRow.source_type ?? null,
         },
         requestedName: input.requestedStyleSet ?? null,
+        exampleStyleSetId: input.exampleStyleSetId ?? null,
       })
-      if (styleChoice) metadata.style_choice = styleChoice
-      styleSetNotice = missedRequestedStyleSet(input.requestedStyleSet, styleChoice, formatIntent?.modality ?? null) ?? undefined
+      if (chosen.choice) metadata.style_choice = chosen.choice
+      // ENG-1893 — the example IS the set: painting it reference-led too would turn the photo desk off.
+      if (chosen.fromExample) delete metadata.ad_hoc_references
+      styleSetNotice = chosen.notice ?? undefined
     } catch (error) {
       console.warn('[prepareRun] style set choice skipped:', error instanceof Error ? error.message : error)
     }

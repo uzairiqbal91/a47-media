@@ -15,6 +15,12 @@ vi.mock('@/lib/workspace/resolve-workspace-actor', async (orig) => {
   return { ...actual, resolveWorkspaceActor: vi.fn() }
 })
 vi.mock('@/lib/ingest/score-brand-asset', () => ({ scoreUploadedBrandAsset: vi.fn() }))
+// ENG-1893 — which pictures are only in a look copied in chat. None unless a test says so.
+const { loadOneOffOnlyAssetIds } = vi.hoisted(() => ({ loadOneOffOnlyAssetIds: vi.fn(async () => new Set<string>()) }))
+vi.mock('@/lib/brand/reference-sets', async (orig) => ({
+  ...(await orig<typeof import('@/lib/brand/reference-sets')>()),
+  loadOneOffOnlyAssetIds,
+}))
 
 import { GET, DELETE, PATCH } from './route'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
@@ -55,6 +61,9 @@ function makeClient(opts: {
   b.from = (t: string) => { table = t; touchedTables.add(t); return b }
   b.select = () => b
   b.eq = () => b
+  // ENG-1893 — the set list leaves one-off looks out (`neq`); the copied-picture read uses `not`.
+  b.neq = () => b
+  b.not = () => b
   b.in = () => b
   b.is = () => b
   b.order = () => b
@@ -232,6 +241,20 @@ describe('GET brand-kit/assets — the usable flag reaches the UI (R15)', () => 
       expect.objectContaining({ id: '1', usable: true, uploaded: true }),
       expect.objectContaining({ id: '2', usable: false, uploaded: false }),
     ])
+  })
+
+  it('ENG-1893 — slides copied for a one-off chat look are not shown among the brand\'s pictures', async () => {
+    loadOneOffOnlyAssetIds.mockResolvedValueOnce(new Set(['copied']))
+    const c = makeClient({
+      listRows: [
+        { id: 'copied', storage_path: 'pc', kind: 'image', source_url: 'https://scontent.cdninstagram.com/c.jpg', ingest_run_id: null, is_usable: null, width: null, height: null },
+        { id: 'own', storage_path: 'po', kind: 'image', source_url: null, ingest_run_id: null, is_usable: null, width: null, height: null },
+      ],
+    })
+    actorWith(c.client)
+    const res = await GET({} as never, { params })
+    expect(res.status).toBe(200)
+    expect((await res.json()).assets.map((a: { id: string }) => a.id)).toEqual(['own'])
   })
 
   it('returns ordered carousel groups without removing the legacy flat assets', async () => {

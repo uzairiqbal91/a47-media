@@ -7,8 +7,10 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import type { BrandIdentity } from '@/lib/brand/brand-identity'
 import {
+  CHAT_REFERENCE_REASON,
   STYLE_SWITCH_FREE_CAP,
   STYLE_SWITCH_RENDERS,
+  checkExampleStyleSet,
   chooseStyleSet,
   chooseStyleSetForStory,
   identityForPieceStyle,
@@ -19,6 +21,9 @@ import {
   styleSetNoticeFields,
   recheckStyleChoice,
   resolveStyleChoiceForRun,
+  isChatReferenceChoice,
+  styleChoiceForExampleSet,
+  styleChoiceForNewRun,
   styleSetNameKey,
   switchPieceStyle,
   type StyleSetForMatch,
@@ -672,6 +677,105 @@ describe('ENG-1547 pick a style set', () => {
     expect(block).toContain('Night Edition (default for image carousels)')
     expect(block).toContain('Match reel (default for reels)')
     expect(block).toContain('Cream editorial (default for video carousels)')
+  })
+})
+
+describe('ENG-1893 a look copied from an example in chat (a one-off set)', () => {
+  const COPIED = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+  const OTHER_COPIED = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+  const COPIED_SLIDE = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+  const copiedChoice = { setId: COPIED, name: '@creator · example from chat', medium: 'carousel', source: 'chat_reference', reason: CHAT_REFERENCE_REASON, matchedTags: [], storyTags: [] }
+
+  /** The view leaves one-off sets out (migration 20261104_01); the table still holds them. */
+  function copiedWorld() {
+    const world = pieceWorld()
+    world.tables.brand_kit_reference_sets.push(
+      { id: COPIED, client_workspace_id: WS, name: '@creator · example from chat', origin: 'chat_reference', source_post_url: 'https://www.instagram.com/p/EX1/', ingest_run_id: null, created_at: '2026-11-04', updated_at: '2026-11-04' },
+      { id: OTHER_COPIED, client_workspace_id: WS, name: '@someone · example from chat', origin: 'chat_reference', source_post_url: 'https://www.instagram.com/p/EX2/', ingest_run_id: null, created_at: '2026-11-04', updated_at: '2026-11-04' },
+      { id: FOREIGN, client_workspace_id: 'another-workspace', name: 'Theirs', origin: 'chat_reference', source_post_url: null, ingest_run_id: null, created_at: '2026-11-04', updated_at: '2026-11-04' },
+    )
+    world.tables.brand_kit_reference_set_items.push(
+      { set_id: COPIED, asset_id: COPIED_SLIDE, position: 0, role: null, enabled: true, restored_from_grader: false },
+      { set_id: OTHER_COPIED, asset_id: COPIED_SLIDE, position: 0, role: null, enabled: true, restored_from_grader: false },
+      { set_id: FOREIGN, asset_id: COPIED_SLIDE, position: 0, role: null, enabled: true, restored_from_grader: false },
+    )
+    world.tables.brand_kit_assets.push({ id: COPIED_SLIDE, client_workspace_id: WS, kind: 'image', is_usable: null })
+    const run = world.tables.runs[0] as { metadata: Record<string, unknown> }
+    run.metadata = { style_choice: copiedChoice }
+    return world
+  }
+
+  it('the piece painted in its own copied look still finds it; the look is no set the brand lists', async () => {
+    const { client } = copiedWorld()
+    const identity = { visualIdentity: { palette: [], typography: '', composition: '', mood: '', subjects: [], photography_style: '' } } as unknown as BrandIdentity
+    const painted = await identityForPieceStyle(client, WS, { style_choice: copiedChoice }, identity, { strict: true })
+    expect(painted.visualIdentity?.style_reference_set_id).toBe(COPIED)
+    expect(painted.visualIdentity?.style_reference_asset_ids).toEqual([COPIED_SLIDE])
+
+    // Never matched or offered for a new piece: only the view's sets are.
+    const chosen = await resolveStyleChoiceForRun(client, { workspaceId: WS, modality: 'carousel', article: { title: 'Late winner', topicTags: ['Sports'] }, breakTie: async () => SPORTS })
+    expect([SPORTS, RED]).toContain(chosen?.setId)
+  })
+
+  it('the style screen says the look follows the example, and lists no copied look', async () => {
+    const { client } = copiedWorld()
+    const screen = await loadStyleChoiceScreen(client, WS, PIECE)
+    expect(screen.choice).toMatchObject({ setId: COPIED, source: 'chat_reference', reason: CHAT_REFERENCE_REASON })
+    const listed = screen.sets.map((set) => set.id)
+    expect(listed).not.toContain(COPIED)
+    expect(listed).not.toContain(OTHER_COPIED)
+    expect(listed).toEqual(expect.arrayContaining(['auto', SPORTS, SERIOUS, RED]))
+  })
+
+  it('switching to one of the brand\'s sets leaves the copied look; a copied look is never a set to switch to', async () => {
+    const { client } = copiedWorld()
+    const switched = await switchPieceStyle(client, { workspaceId: WS, contentOutputId: PIECE, setId: SPORTS })
+    expect(switched.choice).toMatchObject({ setId: SPORTS, source: 'switch', reason: 'Switched from @creator · example from chat to Sports desk.' })
+
+    const again = copiedWorld()
+    await expect(switchPieceStyle(again.client, { workspaceId: WS, contentOutputId: PIECE, setId: OTHER_COPIED })).rejects.toMatchObject({ status: 404 })
+  })
+
+  it('a stored choice naming another workspace\'s copied look is not applied', async () => {
+    const { client } = copiedWorld()
+    const identity = { visualIdentity: { palette: [] } } as unknown as BrandIdentity
+    const kept = await identityForPieceStyle(client, WS, { style_choice: { ...copiedChoice, setId: FOREIGN } }, identity)
+    expect(kept).toBe(identity)
+  })
+
+  it('the example set the model names is checked against THIS workspace before a piece is made', async () => {
+    const { client } = copiedWorld()
+    await expect(styleChoiceForExampleSet(client, WS, COPIED)).resolves.toEqual({
+      setId: COPIED, name: '@creator · example from chat', medium: 'carousel', source: 'chat_reference', reason: CHAT_REFERENCE_REASON, matchedTags: [], storyTags: [],
+    })
+    await expect(checkExampleStyleSet(client, WS, COPIED, 'carousel')).resolves.toEqual({ ok: true, setId: COPIED })
+
+    const foreign = await checkExampleStyleSet(client, WS, FOREIGN, 'carousel')
+    expect(foreign).toMatchObject({ ok: false, error: expect.stringMatching(/not one of this client's style sets[\s\S]*read_image_url/) })
+    expect(await checkExampleStyleSet(client, WS, 'not-a-uuid', 'carousel')).toMatchObject({ ok: false })
+    expect(await checkExampleStyleSet(client, WS, COPIED, 'text')).toMatchObject({ ok: false, error: expect.stringMatching(/only for a carousel/) })
+  })
+
+  it('a new carousel run made from the example takes it as its choice (chat_reference), and is not reference-led', async () => {
+    const { client } = copiedWorld()
+    const article = { title: 'Late winner', topicTags: ['Sports'] }
+    const made = await styleChoiceForNewRun(client, { workspaceId: WS, modality: 'carousel', article, requestedName: 'Red Signal', exampleStyleSetId: COPIED })
+    expect(made).toEqual({ choice: expect.objectContaining({ setId: COPIED, source: 'chat_reference', reason: CHAT_REFERENCE_REASON, medium: 'carousel' }), fromExample: true, notice: null })
+    expect(isChatReferenceChoice({ style_choice: made.choice })).toBe(true)
+
+    // Another workspace's set, or a piece that is not a carousel: the usual choice, nothing copied.
+    const foreign = await styleChoiceForNewRun(client, { workspaceId: WS, modality: 'carousel', article, exampleStyleSetId: FOREIGN, breakTie: async () => SPORTS })
+    expect(foreign.fromExample).toBe(false)
+    expect(foreign.choice?.source).not.toBe('chat_reference')
+    const text = await styleChoiceForNewRun(client, { workspaceId: WS, modality: 'text', article, exampleStyleSetId: COPIED })
+    expect(text).toEqual({ choice: null, fromExample: false, notice: null })
+    expect(isChatReferenceChoice({ style_choice: { setId: SPORTS, source: 'match' } })).toBe(false)
+  })
+
+  it('an example set with no slide that can be used is refused', async () => {
+    const { client, tables } = copiedWorld()
+    for (const row of tables.brand_kit_reference_set_items) if (row.set_id === COPIED) row.enabled = false
+    expect(await styleChoiceForExampleSet(client, WS, COPIED)).toBeNull()
   })
 })
 

@@ -444,7 +444,9 @@ export function buildCarouselAiGuidanceContract(params: {
     confidence: 0.9,
     enforcement: 'strong',
   })
-  const brandColoursLead = input.referenceLed === true && (input.referenceBrandPalette?.length ?? 0) > 0
+  // ENG-1893 — also without `referenceLed`: a look copied in chat is a one-off style set (its fonts
+  // and layout are the set's, at their usual strength), and its colours are still the brand's.
+  const brandColoursLead = (input.referenceBrandPalette?.length ?? 0) > 0
 
   const layoutValue = <T>(params: {
     value: T
@@ -875,7 +877,9 @@ export function buildCarouselDeckConstants(input: CarouselRenderInput): Carousel
       ] as const)
         .filter(([role]) => colorEnforcement(input.theme.colorProvenance?.[role]).enforcement === 'hard')
         .map(([role, hex]) => ({ role, hex: hex.toLowerCase() }))
-  const brandPalette = referenceLed && input.referenceBrandPalette?.length
+  // ENG-1890 / ENG-1893 — the brand's palette leads wherever the renderer sent one: an attached
+  // example (reference-led) or a look copied from an example in chat (a one-off set).
+  const brandPalette = input.referenceBrandPalette?.length
     ? {
         colours: input.referenceBrandPalette.map((colour) => colour.toLowerCase()),
         background: input.theme.background.toLowerCase(),

@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   CONTENT_PIPELINE_OPERATIONS,
   createContentEffectHandlers,
+  exampleStyleSetFromArgs,
   resolveGenerationLensId,
   postGuidelineNotice,
   referenceImageRefusal,
@@ -1659,5 +1660,48 @@ describe('referenceImageRefusal (ENG-1890)', () => {
     const message = referenceImageRefusal('agent-chat-attachments/other-workspace/a.jpg')
     expect(message).toContain('attach the image again')
     expect(message).not.toContain('read_image_url')
+  })
+})
+
+describe('ENG-1893 — style_example_set_id is checked against this workspace before a piece is made', () => {
+  const WS = '50000000-0000-4000-8000-000000000005'
+  const SET = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+  const SLIDE = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+  /** Rows by table; eq / in filter them, as PostgREST would. */
+  function db(tables: Record<string, Array<Record<string, unknown>>>, failing = false) {
+    return {
+      from(table: string) {
+        const tests: Array<(row: Record<string, unknown>) => boolean> = []
+        const rows = () => (tables[table] ?? []).filter((row) => tests.every((test) => test(row)))
+        const b: Record<string, unknown> = {}
+        b.select = () => b
+        b.order = () => b
+        b.eq = (col: string, val: unknown) => { tests.push((row) => row[col] === val); return b }
+        b.in = (col: string, vals: unknown[]) => { tests.push((row) => vals.includes(row[col])); return b }
+        b.maybeSingle = async () => (failing ? { data: null, error: { message: 'database offline' } } : { data: rows()[0] ?? null, error: null })
+        b.then = (resolve: (v: unknown) => unknown) => Promise.resolve({ data: rows(), error: null }).then(resolve)
+        return b
+      },
+    } as never
+  }
+  const world = (workspace = WS) => db({
+    brand_kit_reference_sets: [{ id: SET, client_workspace_id: workspace, name: '@creator · example from chat', origin: 'chat_reference', source_post_url: null, ingest_run_id: null, created_at: 't', updated_at: 't' }],
+    brand_kit_reference_set_items: [{ set_id: SET, asset_id: SLIDE, position: 0, role: null, enabled: true, restored_from_grader: false }],
+    brand_kit_assets: [{ id: SLIDE, client_workspace_id: workspace, kind: 'image', is_usable: null }],
+  })
+
+  it('passes the set id on for this workspace\'s own example look; none given is nothing', async () => {
+    await expect(exampleStyleSetFromArgs(world(), WS, SET, 'carousel')).resolves.toBe(SET)
+    await expect(exampleStyleSetFromArgs(world(), WS, '', 'carousel')).resolves.toBeUndefined()
+  })
+
+  it('refuses another workspace\'s set and a non-carousel, and names the remedy', async () => {
+    await expect(exampleStyleSetFromArgs(world('60000000-0000-4000-8000-000000000006'), WS, SET, 'carousel'))
+      .rejects.toThrow(/not one of this client's style sets[\s\S]*read_image_url[\s\S]*Do NOT make the piece without the example/)
+    await expect(exampleStyleSetFromArgs(world(), WS, SET, 'text')).rejects.toThrow(/only for a carousel/)
+  })
+
+  it('a failed read is a retryable read error, not a refusal', async () => {
+    await expect(exampleStyleSetFromArgs(db({}, true), WS, SET, 'carousel')).rejects.toBeInstanceOf(PrepareRunReadError)
   })
 })

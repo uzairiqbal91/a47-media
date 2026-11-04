@@ -17,7 +17,16 @@ import type { SupabaseClient } from '@supabase/supabase-js'
  * "not found", never a cross-tenant write.
  */
 
-export type ReferenceSetOrigin = 'upload' | 'instagram_post' | 'instagram_carousel' | 'generated'
+export type ReferenceSetOrigin = 'upload' | 'instagram_post' | 'instagram_carousel' | 'generated' | 'chat_reference'
+
+/**
+ * ENG-1893 — a look copied from an example the operator pasted in chat ("in the style of <Instagram
+ * carousel>"), kept for that one piece. Hidden wherever the brand lists its sets (this module's
+ * `loadReferenceSets`, the `brand_style_sets` view, migration 20261104_01) until it is saved; still
+ * read by id, so the piece that uses it keeps painting in it. The reel precedent is
+ * `brand_reel_styles.origin = 'chat_reference'`.
+ */
+export const ONE_OFF_SET_ORIGIN = 'chat_reference' as const
 export type ReferenceSetItemRole = 'cover' | 'closing'
 
 export interface ReferenceSetItem {
@@ -113,12 +122,16 @@ function setFromRow(row: SetRow, items: ItemRow[]): ReferenceSet {
   }
 }
 
-/** Every set of the workspace with its items, newest set first. */
+/**
+ * Every set of the workspace with its items, newest set first. ENG-1893 — a one-off look copied in
+ * chat is not one of the brand's sets until it is saved, so it is left out.
+ */
 export async function loadReferenceSets(client: SupabaseClient, workspaceId: string): Promise<ReferenceSet[]> {
   const { data: setRows, error: setError } = await client
     .from('brand_kit_reference_sets')
     .select(SET_COLUMNS)
     .eq('client_workspace_id', workspaceId)
+    .neq('origin', ONE_OFF_SET_ORIGIN)
     .order('created_at', { ascending: false })
     .order('id', { ascending: false })
   if (setError) throw new Error(`reference sets: could not read the sets: ${setError.message}`)
@@ -266,6 +279,10 @@ export async function selectReferenceSetAsStyle(
 }> {
   const set = await loadReferenceSet(client, workspaceId, setId)
   if (!set) throw new ReferenceSetError('Set not found', 404)
+  // ENG-1893 — a look copied for one piece never becomes the brand's style by the back door.
+  if (set.origin === ONE_OFF_SET_ORIGIN) {
+    throw new ReferenceSetError('This look was copied for one piece only. Save it as a style set first.', 409)
+  }
   const usable = await loadUsableByAssetId(client, workspaceId, set.items.map((item) => item.assetId))
   const selection = deriveReferenceSetSelection(set, usable)
   if (selection.assetIds.length === 0) {
@@ -444,7 +461,14 @@ export async function materialiseCarouselSet(
 
   const postUrl = occurrences[0].source_post_url ?? `${input.ingestRunId}:${input.postKey}`
   const existing = await findReferenceSetByPostUrl(client, input.workspaceId, postUrl)
-  if (existing) return { set: existing, created: false, restoredAssetIds: [] }
+  // ENG-1893 — the same post was copied as a one-off look in chat first (one set per post): a person
+  // saving it here means it is the brand's set now, so it stops being hidden.
+  if (existing) {
+    const set = existing.origin === ONE_OFF_SET_ORIGIN
+      ? await keepOneOffSet(client, input.workspaceId, existing, input.origin && input.origin !== ONE_OFF_SET_ORIGIN ? input.origin : 'instagram_carousel')
+      : existing
+    return { set, created: false, restoredAssetIds: [] }
+  }
 
   const assetIds: string[] = []
   for (const occurrence of occurrences) {
@@ -466,6 +490,69 @@ export async function materialiseCarouselSet(
     ingestRunId: input.ingestRunId,
   })
   return { set, created: true, restoredAssetIds: restoredAssetIdsOf(set) }
+}
+
+/**
+ * ENG-1893 — a one-off look a person chose to keep becomes an ordinary set of the brand (shown in
+ * the lists again). A set that is not one-off is returned as it is.
+ */
+export async function keepOneOffSet(
+  client: SupabaseClient,
+  workspaceId: string,
+  set: ReferenceSet,
+  origin: Exclude<ReferenceSetOrigin, typeof ONE_OFF_SET_ORIGIN> = 'instagram_post',
+): Promise<ReferenceSet> {
+  if (set.origin !== ONE_OFF_SET_ORIGIN) return set
+  const { error } = await client
+    .from('brand_kit_reference_sets')
+    .update({ origin, updated_at: new Date().toISOString() })
+    .eq('client_workspace_id', workspaceId)
+    .eq('id', set.id)
+    .eq('origin', ONE_OFF_SET_ORIGIN)
+  if (error) throw new Error(`reference sets: could not keep the copied look: ${error.message}`)
+  return { ...set, origin }
+}
+
+/**
+ * ENG-1893 — the pictures that are only in one-off looks copied in chat: mirrored from someone else's
+ * post (`ingest_run_id` null, `source_url` set — an upload has no source URL, a scrape has a run) and
+ * in no set the brand keeps. They are hidden from the brand's own picture lists and never become its
+ * fallback references. A picture that is also in a kept set, or that was the brand's own before
+ * (dedupe on its bytes), is not in this set.
+ */
+export async function loadOneOffOnlyAssetIds(client: SupabaseClient, workspaceId: string): Promise<Set<string>> {
+  const { data: oneOffRows, error: oneOffError } = await client
+    .from('brand_kit_reference_sets')
+    .select('id')
+    .eq('client_workspace_id', workspaceId)
+    .eq('origin', ONE_OFF_SET_ORIGIN)
+  if (oneOffError) throw new Error(`reference sets: could not read the copied looks: ${oneOffError.message}`)
+  const oneOffIds = ((oneOffRows ?? []) as Array<{ id: string }>).map((row) => row.id)
+  if (oneOffIds.length === 0) return new Set()
+  const { data: itemRows, error: itemError } = await client
+    .from('brand_kit_reference_set_items')
+    .select('asset_id')
+    .in('set_id', oneOffIds)
+  if (itemError) throw new Error(`reference sets: could not read the copied looks' slides: ${itemError.message}`)
+  const candidates = Array.from(new Set(((itemRows ?? []) as Array<{ asset_id: string }>).map((row) => row.asset_id)))
+  if (candidates.length === 0) return new Set()
+  const [memberships, assets] = await Promise.all([
+    client.from('brand_kit_reference_set_items').select('asset_id, set_id').in('asset_id', candidates),
+    client
+      .from('brand_kit_assets')
+      .select('id')
+      .eq('client_workspace_id', workspaceId)
+      .in('id', candidates)
+      .is('ingest_run_id', null)
+      .not('source_url', 'is', null),
+  ])
+  if (memberships.error) throw new Error(`reference sets: could not read the slides' sets: ${memberships.error.message}`)
+  if (assets.error) throw new Error(`reference sets: could not read the copied pictures: ${assets.error.message}`)
+  const oneOff = new Set(oneOffIds)
+  const kept = new Set(((memberships.data ?? []) as Array<{ asset_id: string; set_id: string }>)
+    .filter((row) => !oneOff.has(row.set_id))
+    .map((row) => row.asset_id))
+  return new Set(((assets.data ?? []) as Array<{ id: string }>).map((row) => row.id).filter((id) => !kept.has(id)))
 }
 
 /** The slides of a set that were off by the grader's hand and came back on by joining it (ENG-788). */

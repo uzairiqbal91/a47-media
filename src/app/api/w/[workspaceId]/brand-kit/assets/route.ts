@@ -14,6 +14,7 @@ import {
   appendReferenceSetItem,
   restoreSwitchedOffPictures,
   isUuid,
+  loadOneOffOnlyAssetIds,
   loadReferenceSet,
   loadReferenceSets,
   ReferenceSetError,
@@ -186,7 +187,14 @@ export async function GET(
 
   const allRuns = runsRead.rows
   const runRows = allRuns.slice(0, RECENT_RUNS_SHOWN)
-  const assets = assetsRead.rows
+  // ENG-1893 — slides copied from someone else's post for one chat piece are not the brand's
+  // pictures: they stay out of the gallery (their one-off set is already out of `referenceSets`). A
+  // failed read shows them rather than failing the screen.
+  const copiedOnly = await loadOneOffOnlyAssetIds(client, workspaceId).catch((error: Error) => {
+    console.warn('[brand-kit/assets] could not read the copied looks; their slides are shown:', error.message)
+    return new Set<string>()
+  })
+  const assets = copiedOnly.size > 0 ? assetsRead.rows.filter((asset) => !copiedOnly.has(asset.id)) : assetsRead.rows
   const kitRow = kitResult.data
 
   // Occurrences by RUN, not by the loaded asset ids: the run ids are the workspace's own (scoped

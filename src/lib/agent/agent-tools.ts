@@ -128,7 +128,7 @@ import {
   type OwnCopyDecision,
 } from './own-copy-grounding'
 import { agentVideoApprovalRefusal } from '@/lib/agent/video-approval'
-import { executeReelStatus } from '@/lib/agent/make-reel-tool'
+import { executeReelStatus, readTurnMessage } from '@/lib/agent/make-reel-tool'
 import { brandClaimResultFields, ownCopyResultFields, ownCopyUnsupportedClaims, readOwnCopyArticle } from '@/lib/content/own-copy'
 import { loadBrandClaimsForOutput } from '@/lib/content/brand-claim-gate'
 import { applyNoPhotoSlidesChoice, checkNoPhotoSlidesChoice, claimNoPhotoSlidesChoice, markNoPhotoClaimSubmitted, markNoPhotoClaimSubmitting } from '@/lib/content/resolve-no-photo-slides'
@@ -2261,6 +2261,23 @@ async function executeGenerateFullPipeline(
     adHocReferences = withoutOperatorLogo(checked.refs.map((r) => `${r.bucket}/${r.path}`), operatorLogo)
   }
 
+  // ENG-1893 — the second producer of the example look (the durable one is `prepareInputFromArgs`
+  // in `effects/handlers/content.ts`): checked against this workspace's sets before anything runs.
+  const exampleStyleSetArg = typeof args.style_example_set_id === 'string' ? args.style_example_set_id.trim() : ''
+  let exampleStyleSetId: string | undefined
+  if (exampleStyleSetArg) {
+    const { checkExampleStyleSet } = await import('@/lib/brand/style-choice')
+    let example: Awaited<ReturnType<typeof checkExampleStyleSet>>
+    try {
+      example = await checkExampleStyleSet(serviceClient, workspaceId, exampleStyleSetArg, modality)
+    } catch {
+      return { success: false, error: 'The example look could not be read, so nothing was generated. Try again.' }
+    }
+    if (!example.ok) return { success: false, error: example.error }
+    exampleStyleSetId = example.setId
+    adHocReferences = undefined
+  }
+
   // Resolve the format_spec_id FK + (for text) the free-form intent.
   //
   // TEXT is free-form (Stage 1): anchor the NOT-NULL FK to the reusable
@@ -2472,6 +2489,7 @@ async function executeGenerateFullPipeline(
       agentTaskId: context?.agentTaskId ?? undefined,
       // ENG-1547 — the second producer of the named style set. The server matches the name.
       ...(typeof args.style_set === 'string' && args.style_set.trim() ? { requestedStyleSet: args.style_set.trim() } : {}),
+      ...(exampleStyleSetId ? { exampleStyleSetId } : {}),
       adHocReferences,
       language: pipelineLanguage.language,
       // ENG-893 — read once by the own-copy check; prepare does not read it again.
@@ -4358,6 +4376,36 @@ async function downloadUploadedVideo(serviceClient: SupabaseClient, normalizedPa
   return Buffer.from(await data.arrayBuffer())
 }
 
+/**
+ * ENG-1893 — an Instagram CAROUSEL the operator's own words give as the look to copy ("in the style
+ * of <link>", the same words `make_reel` reads) is saved as a one-off style set from the slides this
+ * read already resolved: no second read of the post. Null when the words do not make it a look, the
+ * turn has no message, or saving fails; the read itself never fails on this (the cover path still
+ * works as reference_images, as before).
+ */
+export async function exampleLookForRead(
+  serviceClient: SupabaseClient,
+  input: { workspaceId: string; url: string; media: SocialPostMedia; agentTaskId?: string | null },
+): Promise<{ setId: string; name: string; created: boolean } | null> {
+  try {
+    if (!input.agentTaskId || input.media.slides.length < 2) return null
+    const turn = await readTurnMessage(serviceClient, input.agentTaskId, input.workspaceId)
+    if (!turn || turn.readFailed || !turn.message) return null
+    const { referenceLink } = await import('@/lib/agent/make-styled-video')
+    if (!referenceLink(turn.message, extractUrls(turn.message), input.url)) return null
+    const { saveExampleLookFromPost } = await import('@/lib/brand/instagram-post-set')
+    const saved = await saveExampleLookFromPost(serviceClient, { workspaceId: input.workspaceId, postUrl: input.url, media: input.media })
+    if (!saved.ok) {
+      console.warn('[read_image_url] the example look was not saved:', saved.reason)
+      return null
+    }
+    return { setId: saved.set.id, name: saved.set.name, created: saved.created }
+  } catch (error) {
+    console.warn('[read_image_url] the example look was not saved:', error instanceof Error ? error.message : error)
+    return null
+  }
+}
+
 function resolveInspectionCall(
   providerIdempotencyKeyOrContext?: string | AgentToolContext,
   maybeContext?: AgentToolContext,
@@ -4506,6 +4554,11 @@ export async function executeReadImageUrl(
     await refundWorkspaceCharge(serviceClient, metered.charge, `read_image_url refund — ${reason}`)
   }
 
+  // ENG-1893 — started now so the slides are saved while the vision model reads them. Never rejects.
+  const exampleLook = media && resolvedFrom && carouselSlides.length > 1
+    ? exampleLookForRead(serviceClient, { workspaceId: scoped.workspaceId, url, media, agentTaskId: context?.agentTaskId })
+    : Promise.resolve(null)
+
   // 3. Sign the re-hosted copy and read it. The vision model fetches OUR URL (the native path's host
   //    guard already trusts the Supabase host) — never the origin's. The ENTIRE post-charge region is
   //    refund-guarded in ONE try/catch: createSignedUrl re-throws raw network/storage errors (not just
@@ -4557,6 +4610,7 @@ export async function executeReadImageUrl(
     // So mark only when the proof is about the URL itself. A resolved post stays unresolved (or
     // `asked`) and the turn gate keeps blocking until the source reader or the operator settles it.
     if (!resolvedFrom) markTurnUrl(context?.urls, url, 'reference_routed')
+    const look = await exampleLook
     return {
       success: true,
       data: {
@@ -4580,7 +4634,16 @@ export async function executeReadImageUrl(
         url: signedUrl,
         path: rehosted.path,
         bytes: rehosted.bytes,
-        note: 'The image is re-hosted in this workspace’s storage for ~24h. Pass `path` (or `url`) as reference_images to generate_full_pipeline to condition visuals on it, or ask the operator to save it to the brand kit to keep it.',
+        ...(look
+          ? {
+              style_set_id: look.setId,
+              note: 'The operator gave this carousel as the LOOK to copy, so its slides were saved as a look for this one piece (it is not added to the brand\'s styles). '
+                + 'Pass style_example_set_id: the style_set_id above to generate_full_pipeline, and do NOT pass this path in reference_images: '
+                + 'the carousel then copies the example\'s layout in the brand\'s colours, with real photos where they fit.',
+            }
+          : {
+              note: 'The image is re-hosted in this workspace’s storage for ~24h. Pass `path` (or `url`) as reference_images to generate_full_pipeline to condition visuals on it, or ask the operator to save it to the brand kit to keep it.',
+            }),
       },
     }
   } catch (e) {

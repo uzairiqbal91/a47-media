@@ -4,8 +4,8 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-import { normaliseSetName, createReferenceSet, loadReferenceSet, type ReferenceSet } from '@/lib/brand/reference-sets'
-import { REEL_REFUSAL, savePostLinkAsSet } from '@/lib/brand/instagram-post-set'
+import { normaliseSetName, createReferenceSet, keepOneOffSet, loadReferenceSet, type ReferenceSet } from '@/lib/brand/reference-sets'
+import { REEL_REFUSAL, instagramLinkForms, savePostLinkAsSet } from '@/lib/brand/instagram-post-set'
 import { canonicalInstagramPostUrl, isInstagramReelUrl } from '@/lib/ingest/social-post-media'
 import type { StartFromExampleBody, StartStyleGenerationBody, StyleGenerationInputs, StyleRoundStartInfo } from '@/lib/brand/style-generation-contract'
 import { roundTrendFormats } from '@/lib/brand/style-trend-library'
@@ -17,22 +17,8 @@ import { quoteStyleRound } from '@/lib/usage/style-set-billing'
 
 const NOT_A_POST = 'Paste a link to an Instagram photo or carousel post.'
 
-/** The ways one post's link is written: as pasted, and as the scraper stores it (`/p/<code>/`, no query). */
-export function instagramLinkForms(link: string): string[] {
-  const forms = new Set([link.trim()])
-  try {
-    // A link pasted without https:// is the same post.
-    const url = new URL(/^https?:\/\//i.test(link.trim()) ? link.trim() : `https://${link.trim()}`)
-    const code = /\/(?:p|reel|tv)\/([\w-]+)/.exec(url.pathname)?.[1]
-    if (/(^|\.)instagram\.com$/i.test(url.hostname) && code) {
-      forms.add(`https://www.instagram.com/p/${code}/`)
-      forms.add(`https://www.instagram.com/reel/${code}/`)
-    }
-  } catch {
-    // Not a URL: only the pasted text can match.
-  }
-  return [...forms]
-}
+// ENG-1893 — moved beside the post reader, which the chat's copied look shares.
+export { instagramLinkForms }
 
 /** The style set an Instagram post was saved as, whichever way its link was pasted. Null when it is not saved. */
 async function savedSetForLink(service: SupabaseClient, workspaceId: string, link: string): Promise<ReferenceSet | null> {
@@ -94,11 +80,16 @@ export async function saveExampleAsIs(
   if (source.referenceSetId) {
     const set = await loadReferenceSet(service, workspaceId, source.referenceSetId)
     if (!set) throw new StyleRoundRefusal('That style set was not found', 404)
+    // ENG-1893 — saving a look copied in chat as it is keeps it: it shows among the brand's sets.
+    await keepOneOffSet(service, workspaceId, set)
     return { referenceSetId: set.id, created: false }
   }
   if (source.instagramPostUrl) {
     const saved = await savedSetForLink(service, workspaceId, source.instagramPostUrl)
-    if (saved) return { referenceSetId: saved.id, created: false }
+    if (saved) {
+      await keepOneOffSet(service, workspaceId, saved)
+      return { referenceSetId: saved.id, created: false }
+    }
     const set = await setForInstagramLink(service, { workspaceId, actorUserId, link: source.instagramPostUrl, saved: null })
     return { referenceSetId: set.id, created: true }
   }

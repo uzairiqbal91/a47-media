@@ -6,6 +6,7 @@ import {
   type BrandColorOverrides,
   type BrandColorRole,
 } from '@/lib/brand/brand-color-overrides'
+import { loadOneOffOnlyAssetIds } from '@/lib/brand/reference-sets'
 import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
 import type { VisualIdentity } from '@/lib/ingest/visual-identity'
 import type { OwnStorageReference } from '@/lib/workspace/workspace-references'
@@ -93,12 +94,12 @@ export async function loadClientImageBranding(
     // single newest-30 read served both, and an Instagram read brings ~60: a selected slide older
     // than the newest thirty silently dropped out of this loader, and the fallback never saw past
     // half of the latest handle.
-    type Ref = { id: string; storage_path: string; ingest_run_id: string | null; is_usable: boolean | null; text_density: number | null }
+    type Ref = { id: string; storage_path: string; ingest_run_id: string | null; is_usable: boolean | null; text_density: number | null; source_url?: string | null }
     const preferredIds = vi?.style_reference_asset_ids ?? []
     const [{ data: rows }, { data: preferredRows }] = await Promise.all([
       serviceClient
         .from('brand_kit_assets')
-        .select('id, storage_path, ingest_run_id, is_usable, text_density')
+        .select('id, storage_path, ingest_run_id, is_usable, text_density, source_url')
         .eq('client_workspace_id', clientWorkspaceId)
         .eq('kind', 'image')
         .order('created_at', { ascending: false })
@@ -118,7 +119,19 @@ export async function loadClientImageBranding(
     // Seedream hallucinate unreadable letterforms into the field). NULL (unscored or legacy) FAILS
     // OPEN: still usable — so a workspace with no scores yet behaves exactly as before.
     const isUsable = (r: Ref & { storage_path: string | null }): r is Ref => Boolean(r.storage_path) && r.is_usable !== false
-    const rawRows = (rows ?? []) as Array<Ref & { storage_path: string | null }>
+    // ENG-1893 — slides copied from someone else's post for one chat piece (a one-off look) never
+    // become this brand's references: with no run they would even count as its UPLOADS below. When
+    // the copied looks cannot be read, every picture with no run but a source URL (only a copy has
+    // that shape; an upload has no source URL) is left out instead.
+    let copiedOnly: Set<string> | null
+    try {
+      copiedOnly = await loadOneOffOnlyAssetIds(serviceClient, clientWorkspaceId)
+    } catch (error) {
+      console.warn('[client-image-branding] copied looks unread; copied pictures are left out:', error instanceof Error ? error.message : error)
+      copiedOnly = null
+    }
+    const notCopied = (r: Ref) => (copiedOnly ? !copiedOnly.has(r.id) : !(r.ingest_run_id == null && r.source_url))
+    const rawRows = ((rows ?? []) as Array<Ref & { storage_path: string | null }>).filter(notCopied)
     const usable = rawRows.filter(isUsable)
     const excludedForText = rawRows.length - usable.length
 

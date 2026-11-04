@@ -765,6 +765,15 @@ describe("an attachment silences the brand's saved LOOK but keeps its skeleton",
     const set = source.split('referenceLed: adHocReferences.length > 0').length - 1
     expect(set).toBe(2)
   })
+
+  it('ENG-1893 — a look copied in chat takes the brand colours, keyed on the choice this version is painted in', () => {
+    expect(source).toMatch(/const referenceBrand = adHocReferences\.length > 0 \|\| isChatReferenceChoice\(styleMetadata\)\s*\? referenceBrandColours\(identity\)/)
+    // Its roles go over the set's own hexes, and its palette reaches the prompt at both sites.
+    expect(source).toMatch(/\.\.\.\(styleProfile\.colors \?\? \{\}\),\s*\.\.\.\(referenceBrand\?\.roles \?\? \{\}\)/)
+    expect(source.split('...(referenceBrand ? { referenceBrandPalette: referenceBrand.palette } : {})').length - 1).toBe(2)
+    // Not reference-led: the set keeps its layout profile and the photo desk stays on.
+    expect(source).toContain('const chosenStyleProfile = adHocReferences.length > 0')
+  })
 })
 
 describe('ENG-983 — a story picture is never grounded on a photo another slide shows', () => {

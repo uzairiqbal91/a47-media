@@ -848,6 +848,17 @@ describe("an attachment strips the brand palette's AUTHORITY, not just its image
     expect(guidance.colors.background.value).toBe(baseInput.theme.background)
   })
 
+  it('ENG-1893 — a look copied in chat (not reference-led) with a brand kit palette makes the brand colours strong too', () => {
+    const guidance = buildCarouselAiGuidanceContract({
+      input: { ...baseInput, referenceBrandPalette: ['#1b3b82'] } as never,
+      slide,
+    })
+    for (const role of ['background', 'foreground', 'accent'] as const) {
+      expect(guidance.colors[role].enforcement).toBe('strong')
+      expect(guidance.colors[role].source).toBe('brand_kit')
+    }
+  })
+
   it('without an attachment a SELECTED-STYLE palette keeps its full authority', () => {
     // The control carries `colorProvenance`, so it exercises a colour that genuinely has authority.
     // A theme with no provenance is already `visual_only` on both branches, and asserting against
@@ -1105,6 +1116,28 @@ describe('ENG-889 — deck constants: one type, case and palette on every slide'
     expect(block).not.toContain("the style set's own palette")
     // Fonts still follow the example: nothing of the brand's type is imposed.
     expect(constants.body).toEqual({})
+  })
+
+  it('ENG-1893 — a look copied in chat: the brand palette leads, and the brand\'s own fonts keep their authority', () => {
+    const palette = ['#1F242E', '#1B3B82']
+    const constants = buildCarouselDeckConstants(input({
+      referenceBrandPalette: palette,
+      theme: {
+        brandName: 'A47', background: '#111111', foreground: '#ffffff', accent: '#ff5a1f', headingFont: 'Fraunces', bodyFont: 'Inter',
+        fontProvenance: { heading: { family: 'Fraunces', file: 'f.ttf', weight: 800, style: 'normal', source: 'workspace_upload', selectionSource: 'manual', confidence: 1, exact: true } },
+      },
+    }))
+    // Not reference-led: the type stand-down stays off, only the colours are the brand's.
+    expect(constants.source).toBe('brand_theme')
+    expect(constants.heading).toMatchObject({ family: 'Fraunces', weight: 800 })
+    expect(constants.brandPalette).toEqual({ colours: ['#1f242e', '#1b3b82'], background: '#111111', text: '#ffffff', accent: '#ff5a1f' })
+    const block = formatCarouselDeckConstants(constants)
+    expect(block).toContain("- Colours: the brand's own palette only (#1f242e, #1b3b82)")
+    expect(block).not.toContain("the style set's own palette")
+    const prompt = buildCarouselAiRawReferencePrompt({ input: baseInput(), slide: baseSlide(), manifest: { version: 1, slidePosition: 3, entries: [] }, deckConstants: constants })
+    expect(prompt).toContain('Its colours do not carry over: every colour comes from the DECK CONSTANTS brand palette.')
+    // A set the brand keeps (no palette sent) still uses its own palette.
+    expect(formatCarouselDeckConstants(buildCarouselDeckConstants(input({})))).toContain("the style set's own palette")
   })
 
   it('ENG-1890 — the raw prompt drops "palette" from what STYLE controls when the brand palette leads', () => {

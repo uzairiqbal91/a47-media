@@ -35,7 +35,7 @@ import { FALLBACK_RUNG_RESERVE_MS } from '@/lib/ai/graphic-ladder-limits'
 import { isSeedreamConfigured } from '@/lib/ai/seedream'
 import { describeGraphicFailure, pictureFailureReasonCode, pictureFailureRecord } from '@/lib/ai/image-failure-class'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
-import { identityForPieceStyle, readRawStyleChoice } from '@/lib/brand/style-choice'
+import { identityForPieceStyle, isChatReferenceChoice, readRawStyleChoice } from '@/lib/brand/style-choice'
 import type { BrandIdentity } from '@/lib/brand/brand-identity'
 import {
   loadSelectedStyleReferenceUrls,
@@ -2221,7 +2221,14 @@ export async function loadHtmlCarouselContext(
   // this piece; the COLOURS stay the brand's. The brand kit's own palette (not a style set's, not the
   // house default the reference-led profile carries) is what the slides are painted in. A kit with
   // no colours of its own keeps the example's, as before.
-  const referenceBrand = adHocReferences.length > 0 ? referenceBrandColours(identity) : null
+  //
+  // ENG-1893 — the same for a look copied from an example in chat ("in the style of <Instagram
+  // carousel>"): the example became a one-off style set, so the set's own hexes (`styleProfile.colors`
+  // below) are the example's and must not win. Keyed on the choice this version is painted in, so a
+  // switch to one of the brand's sets paints in that set's colours again.
+  const referenceBrand = adHocReferences.length > 0 || isChatReferenceChoice(styleMetadata)
+    ? referenceBrandColours(identity)
+    : null
   // ─── An attachment silences the saved LOOK, but not the saved SKELETON ───
   //
   // Replacing the reference IMAGES was not enough, because the brand's look reaches the render

@@ -240,6 +240,9 @@ export interface CarouselRenderInput {
   /**
    * ENG-1890 — with `referenceLed`: the brand kit's own palette (its roles are already on `theme`).
    * The example sets the layout, type and treatment; these are the only colours the slides use.
+   * ENG-1893 — also sent WITHOUT `referenceLed` for a look copied from an example in chat (a one-off
+   * style set, `style_choice.source = 'chat_reference'`): the set's fonts keep their strength, the
+   * colours are still the brand's.
    * Absent when the kit has no colour of its own: the example's colours stay, as before.
    */
   referenceBrandPalette?: string[]
