@@ -262,11 +262,17 @@ export function kitPageFor(kit: VideoKit, role: KitPageRole): KitPage {
  * that spot had no picture (a slideshow photo; a morning reel's clip). The one picture fills the whole
  * page instead (Andre, 14 Oct), and what sat at the foot of the top spot (the headline and its shade)
  * moves to the foot of the page. A style with one picture box keeps it.
+ *
+ * ENG-1906 (Amna, 4 Nov; Andre, 5 Nov: "middle, as the preview shows") — on a reel the words stay
+ * where the style puts them. Moved to the foot, A47 News's morning headline sat at 1520–1880 of
+ * 1920 px, under Instagram's caption strip, and no preview showed it there. With `keepWords` (every
+ * reel caller) the clip fills the page and the words, their shade and rules stay in place, so the
+ * subtitles find the band below them inside the safe area. A carousel page folds as before.
  */
-export function fullFrameKitPage(base: KitPage): KitPage {
+export function fullFrameKitPage(base: KitPage, options: { keepWords?: boolean } = {}): KitPage {
   const still = base.still
   if (!still) return { ...base, still: undefined }
-  const gap = 1 - (still.box.y + still.box.height)
+  const gap = options.keepWords ? 0 : 1 - (still.box.y + still.box.height)
   const atFootOfStill = (box: KitPage['texts'][number]['box']) =>
     box.x >= still.box.x - 0.001 && box.x + box.width <= still.box.x + still.box.width + 0.001
     && box.y >= still.box.y - 0.001 && box.y + box.height <= still.box.y + still.box.height + 0.001

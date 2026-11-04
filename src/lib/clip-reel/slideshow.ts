@@ -333,7 +333,7 @@ async function drawKitSlides(service: SupabaseClient, workspaceId: string, brand
   const { kit } = await resolveVideoKit(service, workspaceId, 'reel', null)
   // ENG-1856 — a reel template draws photos on its photo page (black and white when it says so).
   const photoPage = isTemplateKit(kit) ? kit.pages.reel_photo : undefined
-  const page = photoPage?.media ? photoPage : fullFrameKitPage(kitPageFor(kit, 'reel'))
+  const page = photoPage?.media ? photoPage : fullFrameKitPage(kitPageFor(kit, 'reel'), { keepWords: true })
   const mono = photoPage?.media?.treatment === 'black_and_white'
   if (!page.media) return null
   const colours = { accent: branding.colors.accentHex, ground: branding.colors.groundHex, ink: branding.colors.inkHex }

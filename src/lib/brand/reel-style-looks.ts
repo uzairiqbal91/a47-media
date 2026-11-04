@@ -446,7 +446,7 @@ export function learnedWidePage(page: KitPage, layout: ReelWideLayout = 'headlin
  * is folded away first (`fullFrameKitPage`): a reel from a clip has no second picture for it. PURE.
  */
 export function learnedLook(learned: VideoKit): VideoKit {
-  const page = learnedPageInSafeArea(fullFrameKitPage(learned.pages.reel as KitPage))
+  const page = learnedPageInSafeArea(fullFrameKitPage(learned.pages.reel as KitPage, { keepWords: true }))
   return videoKitSchema.parse({ ...learned, pages: { reel: page, reel_wide: learnedWidePage(page) } })
 }
 

@@ -192,7 +192,8 @@ export function clipWordRowsOnPage(page: KitPage, format: VideoFormat, clips: re
 
 /** Draw, fill and compose one video page. Returns its length and the drawing's warnings. */
 export async function renderKitVideoPage(params: KitVideoPageParams): Promise<{ seconds: number; warnings: string[]; drawn: RenderKitPageResult }> {
-  const page = params.still ? params.page : fullFrameKitPage(params.page)
+  // ENG-1906 — a reel keeps its words where the style puts them (inside Instagram's safe area).
+  const page = params.still ? params.page : fullFrameKitPage(params.page, params.format === 'reel' ? { keepWords: true } : {})
   const drawn = await renderKitPage({
     page,
     format: params.format,
