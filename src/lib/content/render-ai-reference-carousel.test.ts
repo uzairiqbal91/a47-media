@@ -772,7 +772,9 @@ describe('ENG-454 — a failed slide keeps its position', () => {
     const { serviceClient } = harness([3])
     const onePixelPng = Buffer.from(ONE_PIXEL_PNG.split(',')[1], 'base64')
     generateImageMock.mockImplementation(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 5))
+      // ENG-1876 — waits twice the floor asserted below: a timer can fire ~1 ms early against
+      // Date.now(), so a 5 ms wait measured 4 ms on a busy CI runner and failed the ≥ 5 check.
+      await new Promise((resolve) => setTimeout(resolve, 10))
       return {
         bytes: onePixelPng, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [],
         timings: { referencesMs: 12, rungs: [{ model: 'gpt-image-2.5-flare', ms: 40, outcome: 'painted' }] },
