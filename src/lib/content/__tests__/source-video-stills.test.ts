@@ -172,7 +172,9 @@ describe('videoStillsForDeck', () => {
     expect(source).toContain('const videoStills = expectedWorkspaceId && !illustrationsOnly')
     const pool = source.slice(source.indexOf('const verifiedCandidates: CarouselImageCandidate[]'), source.indexOf('const verifiedCandidates: CarouselImageCandidate[]') + 900)
     expect(pool).toContain('...videoStillRows')
-    expect(pool).toContain("id: `video-still-${index + 1}`")
+    // ENG-1893 — the id prefix the subject gate reads a still by (`isSourceVideoStillCandidate`).
+    expect(pool).toContain('id: `${SOURCE_VIDEO_STILL_ID_PREFIX}${index + 1}`')
+    expect(source).toContain('SOURCE_VIDEO_STILL_ID_PREFIX,')
     expect(pool).toContain('.filter((candidate) => !excludedPages.has(candidate.sourceUrl))')
     expect(source).not.toContain('...pinnedPhotoRows.map((entry) => entry.row), ...videoStillRows]')
   })

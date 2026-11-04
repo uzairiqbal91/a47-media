@@ -111,6 +111,11 @@ export const HELD_REASON_COPY: Record<HeldReason, HeldReasonCopy> = {
     note: 'some words on the cover are hard to read against the picture behind them — have a look before it goes out',
     phrase: 'words on the cover were hard to read against the picture behind them',
   },
+  [HELD_REASONS.sourceVideoFrameNeedsCheck]: {
+    card: 'Made, but held for you: one slide shows a still from the video this piece was made from, and the person it names could not be confirmed in it. Check the photo before it goes out.',
+    note: 'one slide\'s still from the video could not be confirmed to show the person it names — check the photo before it goes out',
+    phrase: 'a still from the video could not be confirmed to show the person its slide names',
+  },
   [HELD_REASONS.paintedPictureRepeated]: {
     card: 'Made, but held for you: two slides show the same picture. Have a look before it goes out.',
     note: 'two slides show the same picture — have a look before it goes out',

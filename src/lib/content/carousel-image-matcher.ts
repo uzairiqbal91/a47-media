@@ -10,7 +10,9 @@ import type { ResolvedSourceImage } from '@/lib/content/source-image'
 import { fetchUsableSourcePhoto } from '@/lib/content/source-photo-validation'
 import {
   evaluateCarouselSubjectGate,
+  isSourceVideoStillCandidate,
   MIN_ORG_PLACE_ENTITY_MATCH,
+  SOURCE_VIDEO_FRAME_UNCONFIRMED,
   type CarouselSubjectGateResult,
   type CarouselSubjectRequirement,
 } from '@/lib/content/carousel-subject-requirement'
@@ -634,6 +636,7 @@ function gateAndAssign(
     requirements.map((requirement) => [requirement.position, requirement]),
   )
   const analysisByCandidate = new Map(analyses.map((analysis) => [analysis.candidateId, analysis]))
+  const candidateById = new Map(candidates.map((candidate) => [candidate.id, candidate]))
   const gateResults: CarouselSubjectGateResult[] = []
   // A gate-failed pair never reaches the assignment search. Filtering here rather than penalizing
   // the score keeps the refusal absolute: no amount of semantic relevance can outbid identity.
@@ -674,7 +677,9 @@ function gateAndAssign(
       score.reasonCodes.push(...gate.reasonCodes)
       continue
     }
-    const quotedSpeaker = candidates.find((candidate) => candidate.id === score.candidateId)?.quotedSpeaker
+    const candidate = candidateById.get(score.candidateId)
+    const quotedSpeaker = candidate?.quotedSpeaker
+    const still = candidate && isSourceVideoStillCandidate(candidate) ? candidate : undefined
     const gate = evaluateCarouselSubjectGate({
       requirement,
       candidateId: score.candidateId,
@@ -693,10 +698,17 @@ function gateAndAssign(
         placeMismatch: score.placeMismatch,
         contradictsSlide: score.contradictsSlide,
       },
+      // ENG-1893 — a still from the deck's own video, with its video page's words.
+      ...(still ? { sourceVideoStill: { pageText: still.pageText } } : {}),
     })
     gateResults.push(gate)
-    if (gate.passed) eligibleScores.push(score)
-    else score.reasonCodes.push(...gate.reasonCodes)
+    if (gate.passed) {
+      // ENG-1893 — the still placed on an unconfirmed face carries its review code to the slide.
+      if (gate.reasonCodes.includes(SOURCE_VIDEO_FRAME_UNCONFIRMED) && !score.reasonCodes.includes(SOURCE_VIDEO_FRAME_UNCONFIRMED)) {
+        score.reasonCodes.push(SOURCE_VIDEO_FRAME_UNCONFIRMED)
+      }
+      eligibleScores.push(score)
+    } else score.reasonCodes.push(...gate.reasonCodes)
   }
   return { scores, gateResults, assignments: assignCarouselImages(slides, candidates, eligibleScores) }
 }

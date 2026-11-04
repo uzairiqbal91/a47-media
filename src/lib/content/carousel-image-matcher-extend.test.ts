@@ -257,3 +257,24 @@ describe('extendCarouselImageMatch', () => {
     delete READINGS['https://web/web-3']
   })
 })
+
+describe('ENG-1893 — the matcher hands its own video\'s still to the gate as one, and the slide carries the review code', () => {
+  it('a podcast still (two people, no name read) passes on the guest\'s slide, flagged; a web photo read the same is refused', async () => {
+    READINGS['https://youtu.be/pod?t=12'] = { slides: { 1: { relevance: 0.95, entity: 0.3, sameEvent: true } }, people: true }
+    READINGS['https://web/two-people'] = { slides: { 1: { relevance: 0.95, entity: 0.3, sameEvent: true } }, people: true }
+    const still: CarouselImageCandidate = { id: 'video-still-1', imageUrl: 'https://storage/still-12.jpg', sourceUrl: 'https://youtu.be/pod?t=12', sourceName: 'Still from Aurum Story (YouTube)', pageText: 'Why gold is back — Aurum Story — Daniel Ng' }
+    const web = candidate('visual-search-image-9', 'https://web/two-people')
+    const guest: CarouselSubjectRequirement = {
+      position: 1, kind: 'named_person', protectedEntities: ['Daniel Ng'], identityEntities: ['Daniel Ng'], storyEntities: ['Daniel Ng'], requiresExactEvent: false, reasonCodes: [],
+    }
+    const match = await matchCarouselImages([SLIDES[0]], [still, web], [guest])
+    expect(match.gateResults.find((gate) => gate.candidateId === 'video-still-1')).toMatchObject({ passed: true, reasonCodes: ['source_video_frame_unconfirmed'] })
+    expect(match.gateResults.find((gate) => gate.candidateId === 'visual-search-image-9')).toMatchObject({ passed: false, reasonCodes: ['identity_evidence_unavailable'] })
+    expect(match.assignments).toEqual([expect.objectContaining({ slidePosition: 1, candidateId: 'video-still-1', reasonCodes: expect.arrayContaining(['source_video_frame_unconfirmed']) })])
+    // The same still with a video page that does not name the guest is refused.
+    const unnamed = await matchCarouselImages([SLIDES[0]], [{ ...still, pageText: 'Why gold is back — Aurum Story' }], [guest])
+    expect(unnamed.assignments).toEqual([])
+    delete READINGS['https://youtu.be/pod?t=12']
+    delete READINGS['https://web/two-people']
+  })
+})

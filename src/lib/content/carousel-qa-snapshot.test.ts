@@ -160,6 +160,26 @@ describe('carousel QA snapshot', () => {
     expect(snapshot.reasonCodes).toEqual(['web_photo_placed', 'unverified_web_photo_admitted'])
   })
 
+  it('ENG-1893: a still from the piece\'s own video placed on an unconfirmed face is on the summary (the publish hold reads it)', () => {
+    const snapshot = buildCarouselQaSnapshot({
+      runId: 'run-still',
+      contentOutputId: 'output-still',
+      phase: 'complete',
+      expectedSlideCount: 1,
+      imageUrls: ['https://example.com/slide-1.png'],
+      renderMetadata: {
+        ...baseMetadata,
+        asset_decisions: [{
+          ...baseMetadata.asset_decisions[0],
+          reason_code: 'verified_source_relevant_image',
+          reason_codes: ['strong_semantic_match', 'source_video_frame_unconfirmed'],
+        }],
+      },
+    })
+    expect(snapshot.status).toBe('needs_review')
+    expect(snapshot.reasonCodes).toEqual(['source_video_frame_unconfirmed'])
+  })
+
   it('fails closed for missing output and flags font, copy, palette, and fallback evidence', () => {
     const snapshot = buildCarouselQaSnapshot({
       runId: 'run-2',

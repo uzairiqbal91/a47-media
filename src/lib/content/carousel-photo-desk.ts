@@ -10,9 +10,11 @@ import {
 } from '@/lib/content/carousel-image-matcher'
 import {
   entityNamesAlign,
+  isSourceVideoStillCandidate,
   MIN_PERSON_IDENTITY_ENTITY_MATCH,
-  nameTokens,
   identityNames,
+  SOURCE_VIDEO_FRAME_UNCONFIRMED,
+  textNamesPerson,
   type CarouselSubjectRequirement,
 } from '@/lib/content/carousel-subject-requirement'
 import { fitPhotoToWindow, PHOTO_MAX_UPSCALE } from '@/lib/content/carousel-photo-window'
@@ -294,22 +296,19 @@ export function photoFitsWindow(photo: { width: number; height: number }, window
 }
 
 /** True when every token of `name` appears in `text` (the page's caption / alt / description). */
-export function pageTextNames(text: string | undefined, name: string): boolean {
-  if (!text) return false
-  const wanted = nameTokens(name)
-  if (wanted.length === 0) return false
-  const words = new Set(nameTokens(text))
-  return wanted.every((token) => words.has(token))
-}
+export const pageTextNames = textNamesPerson
 
 export type RightPersonVerdict =
-  | { pass: true; code: 'no_person_named' | 'faceless_related_image' | 'page_text_and_matcher_agree' | 'operator_supplied' }
+  | { pass: true; code: 'no_person_named' | 'faceless_related_image' | 'page_text_and_matcher_agree' | 'operator_supplied' | typeof SOURCE_VIDEO_FRAME_UNCONFIRMED }
   | { pass: false; code: 'page_text_does_not_name_person' | 'matcher_does_not_confirm_person' }
 
 /**
  * Right person. On a slide that names a person, a frame showing people is used only when its own
  * page text names that person AND the matcher read that person in the frame with confidence. A frame
  * with no identifiable person (the company's building, the place) makes no identity claim.
+ * ENG-1893 — a still from the deck's own video the subject gate let through unconfirmed
+ * (`sourceVideoFrameUnconfirmed`) still needs its page text to name the person; the matcher's
+ * confirmation is what it may lack, and its slide is held for a person's check.
  */
 export function rightPersonCheck(params: {
   requirement: Pick<CarouselSubjectRequirement, 'kind' | 'identityEntities' | 'entityKinds' | 'protectedEntities'> | undefined
@@ -317,6 +316,7 @@ export function rightPersonCheck(params: {
   entityMatch: number
   pageText?: string
   operatorSupplied?: boolean
+  sourceVideoFrameUnconfirmed?: boolean
 }): RightPersonVerdict {
   if (params.operatorSupplied) return { pass: true, code: 'operator_supplied' }
   // ENG-889 — the classifier's identity names (a person, or a name it could not rule out): the
@@ -330,7 +330,10 @@ export function rightPersonCheck(params: {
   if (named.length === 0) return { pass: false, code: 'page_text_does_not_name_person' }
   const matcherAgrees = named.some((person) => entityNamesAlign(person, detected))
     && params.entityMatch >= MIN_PERSON_IDENTITY_ENTITY_MATCH
-  return matcherAgrees ? { pass: true, code: 'page_text_and_matcher_agree' } : { pass: false, code: 'matcher_does_not_confirm_person' }
+  if (matcherAgrees) return { pass: true, code: 'page_text_and_matcher_agree' }
+  return params.sourceVideoFrameUnconfirmed
+    ? { pass: true, code: SOURCE_VIDEO_FRAME_UNCONFIRMED }
+    : { pass: false, code: 'matcher_does_not_confirm_person' }
 }
 
 /** The subject a photo is "of", for the repetition penalty: its first named entity, else first subject. */
@@ -501,7 +504,7 @@ const ALL_CHECKS: PhotoDeskCheck[] = ['measured', 'size', 'sharpness', 'editoria
 export function checkPhotoForSlide(params: {
   slidePosition: number
   candidate: Pick<CarouselImageCandidate, 'id' | 'imageUrl' | 'sourceUrl'> & { pageText?: string }
-  score: Pick<CarouselSlideImageScore, 'totalScore' | 'entityMatch' | 'ownMaterial'>
+  score: Pick<CarouselSlideImageScore, 'totalScore' | 'entityMatch' | 'ownMaterial'> & { reasonCodes?: string[] }
   analysis: Pick<CarouselImageAnalysis, 'editorialPhoto' | 'watermarked' | 'entities' | 'depictsIdentifiablePeople'> & { unsafe?: boolean } | undefined
   measurement: CandidatePhotoMeasurement | undefined
   /** The slide's window in slide pixels; absent for a slide with no measured picture box. */
@@ -549,6 +552,9 @@ export function checkPhotoForSlide(params: {
     entityMatch: params.score.entityMatch,
     pageText: params.candidate.pageText,
     operatorSupplied: params.operatorSupplied,
+    // ENG-1893 — only a still of the deck's own video the subject gate passed unconfirmed.
+    sourceVideoFrameUnconfirmed: isSourceVideoStillCandidate(params.candidate)
+      && params.score.reasonCodes?.includes(SOURCE_VIDEO_FRAME_UNCONFIRMED) === true,
   })
   checks.right_person = person.code
   if (!person.pass) failed.push('right_person')

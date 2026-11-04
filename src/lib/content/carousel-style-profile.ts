@@ -480,6 +480,11 @@ export const carouselReferenceLayoutSchema = z.object({
       fade: z.enum(['top', 'bottom']).optional(),
       /** ENG-1358 — the photo ran on under a dark tint to the slide's edge: the spot became the whole slide. */
       underTint: z.boolean().optional(),
+      /**
+       * ENG-1893 — the analysis's one media box stacks this many photos (`stackedPhotoPanels`): the
+       * spot is one of them, each its own window for its own real photo. `analysedBox` is the box split.
+       */
+      stackedPanels: z.number().int().min(2).max(4).optional(),
     }).optional(),
   })).max(4).optional(),
   headlineSlot: textSlotContractSchema.optional(),

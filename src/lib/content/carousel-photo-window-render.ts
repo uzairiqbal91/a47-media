@@ -23,10 +23,13 @@ import {
 import {
   carouselSetHasPhotoSpot,
   isUsablePhotoSpace,
+  PHOTO_SPOT_MIN_AREA,
+  PHOTO_SPOT_MIN_CONFIDENCE,
   photoSpotOverlayRoles,
   referencePhotoSpots,
   type CarouselPhotoSpot,
 } from '@/lib/content/carousel-photo-spots'
+import { stackedPhotoPanels } from '@/lib/content/carousel-stacked-panels'
 import type { ReferenceSlideAnalysis } from '@/lib/content/eval/carousel-reference-analysis'
 import type { CarouselReferenceLayout, CarouselStyleProfile } from '@/lib/content/carousel-style-profile'
 import { bodyPanelPadding } from '@/lib/content/compile-carousel-reference-layout'
@@ -525,6 +528,57 @@ export function photoSpotCopyLimits(
   }
 }
 
+/** How far apart (slide shares) a spot's top-left and width may be from the media box it was cut from. */
+const SAME_MEDIA_TOLERANCE = 0.02
+
+/**
+ * ENG-1893 (staging 982f1842, 5 Nov) — a reference's one photo spot as the separate photos it stacks
+ * (`stackedPhotoPanels`), one spot per panel, or null when the pixels show one photo. The box read is
+ * the analysis's own media box the spot came from (the compiler cuts a spot at a reconciled body
+ * panel; on a stack of photos with captions over them that "panel" is the next photos), and the spot
+ * itself when that reading finds no stack (a real panel under the media box is no photo). Each panel
+ * keeps what the reference sets over it, the spot's top scrim on the top panel and its foot scrim on
+ * the bottom one (rescaled to the panel), and no fade: the panels meet each other, not a panel.
+ * Panels go top to bottom when they are of a size, else the largest first (`photoSpotsFromAnalysis`'s
+ * order), so the main photo takes the top panel of an even stack.
+ */
+export function stackedPhotoSpots(
+  image: DecodedReference,
+  spot: CarouselPhotoSpot,
+  components: ReferenceSlideAnalysis['components'] | undefined,
+): CarouselPhotoSpot[] | null {
+  const near = (a: number, b: number) => Math.abs(a - b) <= SAME_MEDIA_TOLERANCE
+  const media = (components ?? [])
+    .filter((component) => component.role === 'media'
+      && component.evidence.confidence >= PHOTO_SPOT_MIN_CONFIDENCE
+      && component.box.width * component.box.height >= PHOTO_SPOT_MIN_AREA
+      && near(component.box.x, spot.box.x) && near(component.box.y, spot.box.y) && near(component.box.width, spot.box.width)
+      && component.box.height > spot.box.height + 0.005)
+    .sort((a, b) => b.box.height - a.box.height)[0]
+  const read = (media ? stackedPhotoPanels(image, media.box) : null) ?? stackedPhotoPanels(image, spot.box)
+  if (!read) return null
+  const analysedBox = read[0].y >= spot.box.y - 1e-6 && read[read.length - 1].y + read[read.length - 1].height <= spot.box.y + spot.box.height + 1e-6
+    ? spot.box
+    : media!.box
+  const tallest = Math.max(...read.map((panel) => panel.height))
+  const ordered = read.every((panel) => panel.height >= 0.9 * tallest)
+    ? read
+    : [...read].sort((a, b) => b.height - a.height || a.y - b.y)
+  const top = read[0]
+  const bottom = read[read.length - 1]
+  return ordered.map((box) => {
+    const scrims = (spot.scrims ?? [])
+      .filter((scrim) => (scrim.side === 'top' ? box === top && Math.abs(box.y - spot.box.y) < 1e-6 : box === bottom && Math.abs(box.y + box.height - (spot.box.y + spot.box.height)) < 1e-6))
+      .map((scrim) => ({ ...scrim, extent: Math.round(Math.min(1, scrim.extent * spot.box.height / box.height) * 1000) / 1000 }))
+    return {
+      box,
+      overlayRoles: components ? photoSpotOverlayRoles(box, components) : spot.overlayRoles,
+      ...(scrims.length ? { scrims } : {}),
+      pixelReading: { analysedBox, runOn: 0, stackedPanels: read.length },
+    }
+  })
+}
+
 /**
  * Staging, 29 Sep — the profile's photo spots as the routed references' PIXELS show them
  * (`readReferencePhotoSpot`): run on through the photo's dark tail to where the flat panel begins,
@@ -538,6 +592,12 @@ export function photoSpotCopyLimits(
 export function withPixelReadPhotoSpots(
   profile: CarouselStyleProfile,
   images: Map<number, DecodedReference>,
+  /**
+   * ENG-1893 — split a reference that stacks photos full-width into one spot per photo. Off unless the
+   * piece copies an example from chat (a one-off look): a brand's own set with one tall photo and a
+   * sharp horizon must never be cut into panels (9 prod sets in 4 workspaces have such a spot).
+   */
+  options: { splitStackedPanels?: boolean } = {},
 ): { profile: CarouselStyleProfile; changes: Array<Record<string, unknown>> } {
   const round = (value: number) => Math.round(value * 1000) / 1000
   const changes: Array<Record<string, unknown>> = []
@@ -546,6 +606,14 @@ export function withPixelReadPhotoSpots(
     const layout = entry.layout
     if (!image || !layout?.photoSpots?.length) return entry
     const components = profile.referenceAnalysis?.slides.find((slide) => slide.position === entry.position && slide.status === 'analysed')?.components
+    // ENG-1893 — one spot that stacks several photos becomes one spot per photo, before any other reading.
+    if (layout.photoSpots.length === 1 && !layout.photoSpots[0].pixelReading) {
+      const stacked = options.splitStackedPanels ? stackedPhotoSpots(image, layout.photoSpots[0], components) : null
+      if (stacked) {
+        changes.push({ position: entry.position, spot: 0, stacked_panels: stacked.map((panel) => panel.box) })
+        return { ...entry, layout: { ...layout, photoSpots: stacked } }
+      }
+    }
     let changed = false
     const photoSpots = layout.photoSpots.map((spot, index) => {
       if (spot.pixelReading) return spot
@@ -649,6 +717,8 @@ export async function readRoutedPhotoSpots(params: {
   timeoutMs?: number
   /** The render's reference warm-up (`createReferencePrewarm`): its prepared bytes are reused. */
   prewarm?: ReferencePrewarm
+  /** ENG-1893 — split stacked photos into panels (a look copied from an example in chat only). */
+  splitStackedPanels?: boolean
 }): Promise<{ profile: CarouselStyleProfile | undefined; record?: Record<string, unknown> }> {
   const profile = params.input.styleProfile
   if (!profile || !carouselSetHasPhotoSpot(profile) || params.styleUrls.length === 0) return { profile }
@@ -673,7 +743,7 @@ export async function readRoutedPhotoSpots(params: {
     const decoded = base64 ? await decodeReferenceForReading(Buffer.from(base64, 'base64')) : null
     if (decoded) images.set(position, decoded)
   }))
-  const read = withPixelReadPhotoSpots(profile, images)
+  const read = withPixelReadPhotoSpots(profile, images, { splitStackedPanels: params.splitStackedPanels === true })
   return {
     profile: read.profile,
     record: {

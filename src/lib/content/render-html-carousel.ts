@@ -152,6 +152,8 @@ import {
   deriveCarouselSubjectRequirements,
   identityNames,
   redactProtectedPersonNames,
+  SOURCE_VIDEO_FRAME_UNCONFIRMED,
+  SOURCE_VIDEO_STILL_ID_PREFIX,
   type CarouselEntityKinds,
   type CarouselSubjectKind,
   type CarouselSubjectRequirement,
@@ -2440,6 +2442,8 @@ export async function loadHtmlCarouselContext(
           styleUrls,
           // The painter's references are already being prepared: their bytes are reused.
           ...(referencePrewarm ? { prewarm: referencePrewarm } : {}),
+          // ENG-1893 — only a look copied from an example in chat has its stacked photos split.
+          splitStackedPanels: isChatReferenceChoice(styleMetadata),
         })
       })().catch(() => undefined)
     : undefined
@@ -2699,7 +2703,7 @@ export async function loadHtmlCarouselContext(
   const verifiedCandidates: CarouselImageCandidate[] = illustrationsOnly ? [] : [
     ...operatorCandidates,
     ...videoStillRows
-      .map((candidate, index) => ({ ...candidate, id: `video-still-${index + 1}` }))
+      .map((candidate, index) => ({ ...candidate, id: `${SOURCE_VIDEO_STILL_ID_PREFIX}${index + 1}` }))
       // ENG-921 — searching again, a still the last search turned down for the slide is left out too.
       .filter((candidate) => !excludedPages.has(candidate.sourceUrl)),
     ...(outsidePhotosOff ? [] : verifiedRealImageRows)
@@ -3056,22 +3060,23 @@ export async function loadHtmlCarouselContext(
   // first), never a copy of one on the slide or a photo or scene on another. The main photo stays its
   // first panel; with too few, the painter repeats it in the rest (Andre, 4 Nov).
   if (photoDesk && deskAssignment && deskWindows) {
+    const extraEligible = eligibleScoresForPhotoPolicy({
+      match: imageMatch,
+      slides: matchSlides,
+      candidates: realImageCandidates,
+      requirements: subjectRequirements,
+      policy: photoPolicy,
+    })
     const extraPicks = pickExtraPanelPhotos({
       assignments: assignments.filter((assignment) => realAssetsByPosition.has(assignment.slidePosition)),
       extraCount: (position) => (deskPositions.has(position) && realAssetsByPosition.get(position)?.asset.assetType === 'real_photo'
         ? Math.max(0, (deskWindows.get(position)?.spotCount ?? 0) - 1)
         : 0),
       verdicts: deskAssignment.verdicts,
-      eligible: eligibleScoresForPhotoPolicy({
-        match: imageMatch,
-        slides: matchSlides,
-        candidates: realImageCandidates,
-        requirements: subjectRequirements,
-        policy: photoPolicy,
-      }),
+      eligible: extraEligible,
       samePhoto: photoGroups,
       deckGroups: photoAndSceneGroups,
-      isStill: (candidateId) => candidateId.startsWith('video-still-'),
+      isStill: (candidateId) => candidateId.startsWith(SOURCE_VIDEO_STILL_ID_PREFIX),
       excluded: new Set([...takenPhotos, ...realImageCandidates.filter(isOperatorPhotoCandidate).map((candidate) => candidate.id)]),
     })
     await Promise.all([...extraPicks].map(async ([position, candidateIds]) => {
@@ -3099,11 +3104,17 @@ export async function loadHtmlCarouselContext(
       }))).filter((extra): extra is NonNullable<typeof extra> => extra !== null)
       if (extras.length === 0) return
       const desk = placed.asset.photoDesk
+      // ENG-1893 — a panel still the gate passed on an unconfirmed face holds the slide for a check too.
+      const unconfirmedStill = extras.some((extra) => extraEligible.some((score) => score.slidePosition === position
+        && score.candidateId === extra.photo.candidateId && score.reasonCodes.includes(SOURCE_VIDEO_FRAME_UNCONFIRMED)))
       realAssetsByPosition.set(position, {
         ...placed,
         extraResolvedImageUrls: extras.map((extra) => extra.url),
         asset: {
           ...placed.asset,
+          ...(unconfirmedStill
+            ? { reasonCodes: Array.from(new Set([...(placed.asset.reasonCodes ?? []), SOURCE_VIDEO_FRAME_UNCONFIRMED])) }
+            : {}),
           extraPhotos: extras.map((extra) => extra.photo),
           ...(desk?.outcome === 'placed'
             ? {

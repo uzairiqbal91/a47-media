@@ -323,6 +323,22 @@ describe('why each photo — the other slide kinds', () => {
     expect(slidePhotoReasons(painted([slide]))[0].why).toMatch(/Check it: the exact event, or who is in it, could not be confirmed\.$/)
   })
 
+  it('ENG-1893: a still from the piece\'s own video on an unconfirmed face says where it is from and that it needs a check', () => {
+    const slide = {
+      position: 1,
+      content_asset: {
+        asset_type: 'real_photo',
+        reason_code: 'verified_source_relevant_image',
+        credit: 'Still from Aurum Story (YouTube)',
+        source_url: 'https://youtu.be/pod?t=12',
+        reason_codes: ['source_video_frame_unconfirmed'],
+      },
+    }
+    const why = slidePhotoReasons(painted([slide]))[0].why
+    expect(why).toContain('a still from the video this piece was made from')
+    expect(why).toMatch(/waits for a person to check it before it posts\.$/)
+  })
+
   it('ENG-982: a free-library photo picked as representative says it is not of this exact event, and credits its licence', () => {
     const slide = {
       position: 1,

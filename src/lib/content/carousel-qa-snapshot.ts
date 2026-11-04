@@ -26,6 +26,9 @@ const ADVERSE_ASSET_REASON_CODES = new Set([
   // reviewer looks at both.
   'web_photo_placed',
   'unverified_web_photo_admitted',
+  // ENG-1893 — a still from the deck's own video on a named-person slide, its face unconfirmed: held
+  // for a person's check before an unattended post (`publish-headless.ts`).
+  'source_video_frame_unconfirmed',
   // ENG-720 — the generated picture drew a figure on a named-person slide and was refused; or the
   // check that would have caught one did not run, so the picture shipped unchecked.
   'generated_figure_refused',

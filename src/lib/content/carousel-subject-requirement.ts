@@ -95,6 +95,32 @@ export const PHOTO_SHOWS_WRONG_PLACE = 'photo_shows_wrong_place'
 export const PHOTO_CONTRADICTS_SLIDE = 'photo_contradicts_slide'
 export const UNNAMED_PERSON_IN_FRAME = 'unnamed_person_in_frame'
 
+/** ENG-1820 — the id the render gives a still from the deck's own source video (`videoStillsForDeck`). */
+export const SOURCE_VIDEO_STILL_ID_PREFIX = 'video-still-'
+/**
+ * ENG-1893 (Andre, 5 Nov) — a still from the deck's OWN source video, on a slide that names a person
+ * the video's own words name (its title, channel, quoted speakers), placed although the frame could
+ * not confirm that face: it shows a second person (a podcast's host beside the guest), the matcher
+ * read no name, or read it without confidence. The slide carries this code, which holds the piece for
+ * a person's check before an unattended post (`publish-headless.ts`). Web photos, Commons, the
+ * operator's own and every other candidate keep the strict gate; a wrong place, a contradiction or a
+ * different person's name in the frame is refused for a still too.
+ */
+export const SOURCE_VIDEO_FRAME_UNCONFIRMED = 'source_video_frame_unconfirmed'
+
+/**
+ * A still the render took from THIS deck's own source video: its id (assigned by the render, never by
+ * a source or the operator) and the video moment it credits (`https://youtu.be/<id>?t=…`).
+ */
+export function isSourceVideoStillCandidate(candidate: { id: string; sourceUrl?: string }): boolean {
+  if (!candidate.id.startsWith(SOURCE_VIDEO_STILL_ID_PREFIX)) return false
+  try {
+    return new URL(candidate.sourceUrl ?? '').hostname.toLowerCase() === 'youtu.be'
+  } catch {
+    return false
+  }
+}
+
 const HONORIFICS = [
   'mr', 'mrs', 'ms', 'miss', 'dr', 'prof', 'professor', 'sir', 'dame', 'lord', 'lady',
   'president', 'vice president', 'prime minister', 'minister', 'deputy minister', 'senator',
@@ -294,6 +320,15 @@ export function nameTokens(value: string): string[] {
   return normalizeText(value)
     .split(/[^a-z0-9]+/)
     .filter((token) => token.length >= 2 && !STOP_CAPITALS.has(token) && !HONORIFIC_TOKENS.has(token))
+}
+
+/** True when every token of `name` appears in `text` (a photo page's caption / alt / description). */
+export function textNamesPerson(text: string | undefined, name: string): boolean {
+  if (!text) return false
+  const wanted = nameTokens(name)
+  if (wanted.length === 0) return false
+  const words = new Set(nameTokens(text))
+  return wanted.every((token) => words.has(token))
 }
 
 /**
@@ -803,6 +838,10 @@ export function entityNamesAlign(protectedEntity: string, detectedEntities: stri
  * - ENG-986: a frame that shows a different place than the slide's, or contradicts what the slide
  *   says, is refused on every slide; and a named-person frame may show no more main subjects than
  *   the slide names people — the right face beside an unnamed one is still an unnamed face.
+ * - ENG-1893: the one exception, a still from the deck's OWN source video (`sourceVideoStill`) whose
+ *   page text names the slide's person, on a named-person slide: a face the matcher could not confirm
+ *   (no name read, a name read without confidence, or an unnamed second person beside it) passes as
+ *   {@link SOURCE_VIDEO_FRAME_UNCONFIRMED}, and that code holds the piece for a person's check.
  *
  * Fails CLOSED on missing evidence: no analysis means no assignment.
  */
@@ -834,6 +873,11 @@ export function evaluateCarouselSubjectGate(input: {
     /** ENG-986 — the frame shows what the slide says is not so. */
     contradictsSlide?: boolean
   }
+  /**
+   * ENG-1893 — the candidate is a still from THIS deck's own source video (`isSourceVideoStillCandidate`),
+   * with the words its video page carries (title, channel, quoted speakers). Absent for every other photo.
+   */
+  sourceVideoStill?: { pageText?: string }
 }): CarouselSubjectGateResult {
   const { requirement, candidateId } = input
   const reasonCodes: string[] = []
@@ -874,6 +918,10 @@ export function evaluateCarouselSubjectGate(input: {
   const protectedPeople = requirement.identityEntities ?? personLikeNames(requirement.protectedEntities)
   const storyPeople = identityNames(requirement.storyEntities, requirement.entityKinds)
   const frameShowsPeople = input.analysis.depictsIdentifiablePeople || detectedPeople.length > 0
+  // ENG-1893 — the deck's own video names this slide's person: an unconfirmed face is let through, held.
+  const ownVideoNamesPerson = requirement.kind === 'named_person'
+    && input.sourceVideoStill !== undefined
+    && protectedPeople.some((person) => textNamesPerson(input.sourceVideoStill?.pageText, person))
 
   // Runs for EVERY slide, generic included. A slide about the company rather than the person still
   // must not be illustrated with a stranger's face: "generic copy" is not permission to show an
@@ -894,7 +942,9 @@ export function evaluateCarouselSubjectGate(input: {
     )
     if (alignedPeople.length > 0) {
       if (input.score.entityMatch < MIN_PERSON_IDENTITY_ENTITY_MATCH) {
-        return settle(false, 'identity_confidence_below_threshold')
+        return ownVideoNamesPerson
+          ? settle(true, SOURCE_VIDEO_FRAME_UNCONFIRMED)
+          : settle(false, 'identity_confidence_below_threshold')
       }
       // ENG-986 — the named face is there, but so is someone the slide does not name. A face the
       // matcher recognised as another of the story's people is no stranger: it is allowed for.
@@ -903,7 +953,7 @@ export function evaluateCarouselSubjectGate(input: {
         && storyPeople.some((entity) => entityNamesAlign(entity, [name])))
       if (requirement.kind === 'named_person'
         && (input.analysis.prominentPeople ?? 0) > protectedPeople.length + storyCompanions.length) {
-        return settle(false, UNNAMED_PERSON_IN_FRAME)
+        return ownVideoNamesPerson ? settle(true, SOURCE_VIDEO_FRAME_UNCONFIRMED) : settle(false, UNNAMED_PERSON_IN_FRAME)
       }
       return settle(true, 'named_entity_confirmed')
     }
@@ -916,7 +966,9 @@ export function evaluateCarouselSubjectGate(input: {
       // most real editorial photography for no gain in truthfulness.
       return isGeneric
         ? settle(true, 'unnamed_person_permitted_on_generic_slide')
-        : settle(false, 'identity_evidence_unavailable')
+        : ownVideoNamesPerson
+          ? settle(true, SOURCE_VIDEO_FRAME_UNCONFIRMED)
+          : settle(false, 'identity_evidence_unavailable')
     }
     if (protectedPeople.length > 0 && requirement.kind === 'named_person') {
       // The copy names a person and the frame shows a name that is not theirs. The substitution

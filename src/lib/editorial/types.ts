@@ -486,6 +486,11 @@ export const HELD_REASONS = {
   /** ENG-1804 — words on a painted cover sit on a ground too close to their own colour. */
   coverWordsHardToRead: 'cover_words_hard_to_read',
   /**
+   * ENG-1893 — a slide shows a still from the piece's own video of the person it names, but the face
+   * could not be confirmed (another person in the frame, or no name read): a person checks it first.
+   */
+  sourceVideoFrameNeedsCheck: 'source_video_frame_needs_check',
+  /**
    * ENG-893. The client's own copy (their storytelling / opinion draft) makes a claim no source
    * supports. It is kept, and flagged on the slide; the routine never approves or publishes it on its
    * own, so it waits here for a person to check the claim and approve it.
@@ -570,6 +575,7 @@ export const PUBLISH_REVIEW_HOLDS = [
   HELD_REASONS.paintedPictureUnchecked,
   HELD_REASONS.paintedPictureRepeated,
   HELD_REASONS.coverWordsHardToRead,
+  HELD_REASONS.sourceVideoFrameNeedsCheck,
   HELD_REASONS.inventedNumbers,
   HELD_REASONS.lessonReview,
 ] as const
