@@ -17,7 +17,7 @@ import { GEMINI_VIDEO_MODEL, callOpenRouterWithFinishReason, parseAIResponse } f
 import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
 import type { TranscriptLine } from '@/lib/ingest/youtube-moment'
 
-import { fitHighlights, highlightBudgetSeconds, highlightMomentMaxSeconds, highlightShape, HIGHLIGHT_EDGE_SECONDS, type HighlightAsk, type HighlightShape } from './highlight-reel'
+import { fitHighlights, highlightBudgetSeconds, highlightMomentAskSeconds, highlightMomentMaxSeconds, highlightShape, HIGHLIGHT_EDGE_SECONDS, type HighlightAsk, type HighlightShape } from './highlight-reel'
 import type { ReelCostRef } from './reel-watch'
 import { enoughMoments } from './styled-moments'
 
@@ -257,7 +257,7 @@ export function trailerSystem(shape: HighlightShape): string {
     `Pick the ${shape.max} moments that build the most hype for the WHOLE episode: a bold claim, a striking number, a laugh, a reveal, a heated beat, a cliffhanger line. They are cut fast, one after another, under music. Also ${YOUTUBE_SPARE_MOMENTS} spare moments that could stand in for any of them.`,
     '',
     'Rules — each one is checked:',
-    `1. Each moment is ${shape.momentMin}–${shape.momentMax} seconds: one punchy phrase that makes sense on its own. Together they play in at most ${budget} seconds. List them STRONGEST FIRST: the trailer keeps the strongest that fit and plays them in the order they are said.`,
+    `1. Each moment is ${shape.momentMin}–${shape.momentAim ?? shape.momentMax} seconds: one punchy phrase that makes sense on its own. Together they play in at most ${budget} seconds. List them STRONGEST FIRST: the trailer keeps the strongest that fit and plays them in the order they are said.`,
     '2. Spread them across the video, from the first part to the last, a different part of it each. Never an intro, a sponsor read, small talk or applause.',
     '3. A moment starts on its first word and ends just after its punch word. It may stop before its sentence ends when the phrase already lands ("…and that\'s when I lost everything").',
     '4. "quote": the first words said in the moment, copied EXACTLY from the transcript (at least four words). Times are plain seconds from the start of the video, as in the transcript.',
@@ -371,7 +371,7 @@ async function pickHighlights(
     const got = reply ? readTalkHighlights(reply, lines, limit, shape) : best
     if (got.moments.length > best.moments.length) best = got
     if (best.moments.length >= shape.min) return best
-    correction = `Your previous answer gave only ${got.moments.length} usable moments. Give ${shape.max}, strongest first: each quote copied exactly from the transcript inside its own window, each ${shape.momentMin ?? TALK_HIGHLIGHT_MIN_SECONDS}–${highlightMomentMaxSeconds(limit, edge, shape)} s, never overlapping.`
+    correction = `Your previous answer gave only ${got.moments.length} usable moments. Give ${shape.max}, strongest first: each quote copied exactly from the transcript inside its own window, each ${shape.momentMin ?? TALK_HIGHLIGHT_MIN_SECONDS}–${highlightMomentAskSeconds(limit, edge, shape)} s, never overlapping.`
   }
   return { failed: `its transcript could not be cut into ${shape.min} ${shape.momentMax ? 'trailer cuts' : 'highlights'} (only ${best.moments.length} held)` }
 }

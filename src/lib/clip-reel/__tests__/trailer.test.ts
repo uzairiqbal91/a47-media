@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import type { TranscriptLine } from '@/lib/ingest/youtube-moment'
 import { buildKitVideoArgs, buildTrailerSoundArgs, trailerFrameSegments } from '../compose-kit-page'
-import { asksForTrailer, fitHighlights, highlightLimitSeconds, highlightShape, TRAILER } from '../highlight-reel'
+import { asksForTrailer, fitHighlights, highlightLimitSeconds, highlightShape, trailerMomentAimSeconds, TRAILER } from '../highlight-reel'
 import { cutsSecondsOf } from '../styled-video-maker'
 import { trailerCutTimes, trailerMusic, trailerSoundSteps } from '../trailer-sound'
 import { highlightSystem, readTalkHighlights } from '../youtube-storyboard'
@@ -41,12 +41,26 @@ describe('a trailer\'s cuts', () => {
     expect(cutsSecondsOf({ moments: { url: '', slides: 5, subtitles: [], highlight: { maxSeconds: 60 } } } as never)).toBe(60)
   })
 
-  it('the transcript pick asks for 8 hype moments of 2–5 s spread across the whole video, and keeps them in the order said', () => {
+  it('ENG-1872 — a 30 s trailer asks for 2–3.5 s cuts, so 6–8 fit (prod, 4 Nov: 4–5 s picks kept only 5, 23.5 s in all)', () => {
+    const shape = highlightShape({ maxSeconds: 30, trailer: true })
+    expect(shape.momentAim).toBe(3.5)
+    // Six cuts at the aim, run-ons included, fit; and so do eight of the shortest.
+    const at = (seconds: number, n: number) => Array.from({ length: n }, (_, i) => ({ startSeconds: i * 100, endSeconds: i * 100 + seconds }))
+    expect(fitHighlights(at(3.5, 8), shape.cutsSeconds, 0.5, shape.max).length).toBeGreaterThanOrEqual(6)
+    expect(fitHighlights(at(2.5, 8), shape.cutsSeconds, 0.5, shape.max)).toHaveLength(8)
+    // The prod pick: 4–5 s moments fit only 5.
+    expect(fitHighlights(at(4.6, 8), shape.cutsSeconds, 0.5, shape.max)).toHaveLength(5)
+    // A longer trailer keeps the full 2–5 s; a short one never asks for less than 2.5 s.
+    expect(trailerMomentAimSeconds(highlightShape({ maxSeconds: 60, trailer: true }).cutsSeconds)).toBe(5)
+    expect(trailerMomentAimSeconds(highlightShape({ maxSeconds: 20, trailer: true }).cutsSeconds)).toBe(2.5)
+  })
+
+  it('the transcript pick asks for 8 hype moments of 2–3.5 s spread across the whole video, and keeps them in the order said', () => {
     const shape = highlightShape({ maxSeconds: 30, trailer: true })
     const system = highlightSystem(30, shape)
     expect(system).toContain('TRAILER')
     expect(system).toContain('Pick the 8 moments')
-    expect(system).toContain('2–5 seconds')
+    expect(system).toContain('2–3.5 seconds')
     expect(system).toContain('a different part of it each')
     const lines: TranscriptLine[] = Array.from({ length: 360 }, (_, i) => ({ start: i * 10, end: i * 10 + 10, text: `Line ${i} says something bold about the money we lost.` }))
     const cut = (n: number, seconds = 2.8) => ({ start: n * 300, end: n * 300 + seconds, quote: `Line ${n * 30} says something bold`, shows: `Cut ${n}` })

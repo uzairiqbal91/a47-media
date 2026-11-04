@@ -23,7 +23,7 @@ import { decideVideoTransport } from '@/lib/agent/watch-video'
 import { isHdrVideo, prepareVideoForAnalysis } from '@/lib/agent/prepare-video'
 
 import { clipBreaks, cleanWindow, type ClipBreaks } from './clip-edges'
-import { fitHighlights, highlightBudgetSeconds, highlightMomentMaxSeconds, highlightShape, type HighlightAsk, type HighlightShape } from './highlight-reel'
+import { fitHighlights, highlightBudgetSeconds, highlightMomentAskSeconds, highlightMomentMaxSeconds, highlightShape, type HighlightAsk, type HighlightShape } from './highlight-reel'
 import { limitFor, type StyleSpace } from './kit-text-fit'
 import type { ReelCostRef } from './reel-watch'
 import { cutToFit, sentencesOf } from './render-kit-page'
@@ -278,7 +278,7 @@ export function highlightStoryboardSystem(limit: number, limits: MomentWordLimit
       : `Pick its ${shape.max} strongest moments, on any topic: the shots and lines people would share — the biggest reaction, the key line, the striking shot, the payoff.`,
     '',
     'Rules — each one is checked:',
-    `1. Together the moments play in at most ${budget} seconds, so each is ${shape.momentMin ?? HIGHLIGHT_MOMENT_MIN_SECONDS}–${highlightMomentMaxSeconds(limit, 0, shape)} seconds. List them STRONGEST FIRST: the reel keeps the strongest that fit and plays them in the order they happen.`,
+    `1. Together the moments play in at most ${budget} seconds, so each is ${shape.momentMin ?? HIGHLIGHT_MOMENT_MIN_SECONDS}–${highlightMomentAskSeconds(limit, 0, shape)} seconds. List them STRONGEST FIRST: the reel keeps the strongest that fit and plays them in the order they happen.`,
     trailer
       ? '2. Each moment starts on a word or a shot and ends just after its punch (a phrase that lands may stop before its sentence ends), never in the middle of a word. Never the end card, logo sting or "follow us" screen.'
       : '2. Each moment starts at the START of a sentence or a shot and ends when its sentence and its shot have finished: never in the middle of a word, a sentence or a shot. Never the end card, logo sting or "follow us" screen.',
@@ -440,7 +440,7 @@ export async function pickStoryMoments(params: {
       // ENG-1440 — the unused part of the video is where the missing slides can come from.
       const unused = unusedStretches(moments, params.seconds).map((u) => `${u.startSeconds.toFixed(1)}–${u.endSeconds.toFixed(1)} s`)
       correction = (highlight
-        ? `Your previous answer gave only ${moments.length} usable moments. Give ${shape?.max}, strongest first: inside 0–${length} s, each ${shape?.momentMin ?? HIGHLIGHT_MOMENT_MIN_SECONDS}–${highlightMomentMaxSeconds(highlight.maxSeconds, 0, shape ?? undefined)} s, never overlapping.`
+        ? `Your previous answer gave only ${moments.length} usable moments. Give ${shape?.max}, strongest first: inside 0–${length} s, each ${shape?.momentMin ?? HIGHLIGHT_MOMENT_MIN_SECONDS}–${highlightMomentAskSeconds(highlight.maxSeconds, 0, shape ?? undefined)} s, never overlapping.`
         : `Your previous answer gave only ${moments.length} usable slides. Give exactly ${params.slides}: inside 0–${length} s, slides 2 onwards in order and never overlapping, each ${MOMENT_SLIDE_SECONDS.min}–${MOMENT_SLIDE_SECONDS.max} s, the cover at least ${MOMENT_COVER_SECONDS.min} s and not a moment another slide uses.`)
         + ' Never the same seconds of the video on two slides, even if you describe them differently.'
         + (unused.length ? ` No usable slide covers ${unused.join(', ')} yet: take the missing slides from there when it holds a moment of the story (never the end card).` : '')
