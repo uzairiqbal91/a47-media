@@ -865,6 +865,12 @@ export function pickExtraPanelPhotos(params: {
   isStill: (candidateId: string) => boolean
   /** Candidates no slide may take again (the operator's, a photo a repaint keeps). */
   excluded?: ReadonlySet<string>
+  /**
+   * ENG-1893 (staging 6b882550 / 5ee02f4e, 5 Nov: three decks of stills, free stills left, and no
+   * slide took one, with nothing on the record to say why) — filled with each slide's ask: how many it
+   * wanted, what it took, and why every other photo checked for it was passed over.
+   */
+  trace?: Map<number, ExtraPanelTrace>
 }): Map<number, string[]> {
   const photoOf = (id: string) => params.samePhoto.get(id) ?? id
   const groupOf = (id: string) => params.deckGroups.get(id) ?? id
@@ -880,6 +886,12 @@ export function pickExtraPanelPhotos(params: {
   for (const main of [...params.assignments].sort((a, b) => a.slidePosition - b.slidePosition)) {
     const want = Math.max(0, params.extraCount(main.slidePosition))
     if (want === 0) continue
+    const skipped: ExtraPanelTrace['skipped'] = []
+    for (const verdict of params.verdicts) {
+      if (verdict.slidePosition !== main.slidePosition || verdict.candidateId === main.candidateId) continue
+      if (!verdict.pass) skipped.push({ id: verdict.candidateId, why: `failed:${verdict.failed.join('+')}` })
+      else if (!admitted.has(`${verdict.slidePosition}:${verdict.candidateId}`)) skipped.push({ id: verdict.candidateId, why: 'not_admitted' })
+    }
     const onSlide = new Set([photoOf(main.candidateId)])
     const pool = passed
       .filter((verdict) => verdict.slidePosition === main.slidePosition && verdict.candidateId !== main.candidateId)
@@ -887,15 +899,27 @@ export function pickExtraPanelPhotos(params: {
       .sort((a, b) => Number(params.isStill(b.id)) - Number(params.isStill(a.id)) || b.score - a.score || a.id.localeCompare(b.id))
     const chosen: string[] = []
     for (const { id } of pool) {
-      if (chosen.length >= want) break
-      if (params.excluded?.has(id) || onSlide.has(photoOf(id)) || onAnotherSlide(main.slidePosition, id)) continue
+      if (chosen.length >= want) { skipped.push({ id, why: 'panels_full' }); continue }
+      const why = params.excluded?.has(id) ? 'excluded'
+        : onSlide.has(photoOf(id)) ? 'same_photo_on_slide'
+          : onAnotherSlide(main.slidePosition, id) ? 'on_another_slide'
+            : undefined
+      if (why) { skipped.push({ id, why }); continue }
       chosen.push(id)
       onSlide.add(photoOf(id))
       groupsBySlide.get(main.slidePosition)!.add(groupOf(id))
     }
     if (chosen.length > 0) picks.set(main.slidePosition, chosen)
+    params.trace?.set(main.slidePosition, { want, chosen, skipped })
   }
   return picks
+}
+
+/** ENG-1893 — one slide's ask for further panel photos, for `render_metadata.photo_desk.extra_panels`. */
+export interface ExtraPanelTrace {
+  want: number
+  chosen: string[]
+  skipped: Array<{ id: string; why: string }>
 }
 
 // ───────────────────────────── one scene, one slide (ENG-1841) ─────────────────────────────

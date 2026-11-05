@@ -777,6 +777,29 @@ describe('ENG-1893 — a several-panel slide takes further photos the desk passe
     expect(picks.get(1)).toEqual(['video-still-7'])
   })
 
+  it('ENG-1893 — the trace says what each slide wanted, took, and why every other photo checked for it was passed over', () => {
+    const trace = new Map()
+    pickExtraPanelPhotos({
+      ...base,
+      verdicts: [verdict(1, 'video-still-2'), verdict(1, 'video-still-3'), verdict(1, 'video-still-4', false), verdict(1, 'video-still-5'), verdict(1, 'web-1'), verdict(1, 'video-still-7')],
+      eligible: ['video-still-2', 'video-still-3', 'video-still-4', 'video-still-7', 'web-1'].map((id) => score(1, id, 0.8)),
+      samePhoto: new Map([['video-still-2', 'video-still-1']]),
+      deckGroups: new Map([['video-still-2', 'video-still-1'], ['video-still-3', 'web-1']]),
+      trace,
+    })
+    const one = trace.get(1)
+    expect(one).toMatchObject({ want: 2, chosen: ['video-still-7'] })
+    const why = Object.fromEntries(one.skipped.map((entry: { id: string; why: string }) => [entry.id, entry.why]))
+    expect(why).toMatchObject({
+      'video-still-2': 'same_photo_on_slide',
+      'video-still-3': 'on_another_slide',
+      'video-still-5': 'not_admitted',
+      'web-1': 'on_another_slide',
+    })
+    expect(why['video-still-4']).toMatch(/^failed:/)
+    expect(trace.has(2)).toBe(false)
+  })
+
   it('one passing photo only: no further photo (the main one repeats in every panel); a photo one slide takes is off the next', () => {
     expect(pickExtraPanelPhotos({ ...base, verdicts: [verdict(1, 'video-still-1')], eligible: [score(1, 'video-still-1', 0.9)] }).size).toBe(0)
     const both = pickExtraPanelPhotos({

@@ -177,6 +177,7 @@ import {
   PHOTO_DESK_NO_PHOTO_ARTWORK,
   photoUrlKey,
   pickExtraPanelPhotos,
+  type ExtraPanelTrace,
   placedPhotoRecord,
   type CandidatePhotoMeasurement,
   type PhotoDeskRecord,
@@ -380,6 +381,8 @@ export interface PhotoDeskSummary {
   pairs_passed: number
   duplicate_groups: number
   subject_repeat_penalties: Array<{ position: number; subject: string }>
+  /** ENG-1893 — each several-panel desk slide's ask for further photos (`pickExtraPanelPhotos`'s trace). */
+  extra_panels?: Record<string, ExtraPanelTrace & { main_asset?: string; panels?: number }>
   /** ENG-921 — the operator asked in chat to search again for these slides (absent otherwise). */
   search_again?: { slides: number[]; subject?: string; excluded_pages: number }
 }
@@ -3089,7 +3092,13 @@ export async function loadHtmlCarouselContext(
   // the photos the desk already passed for THAT slide (the subject gate's pairs, the video's stills
   // first), never a copy of one on the slide or a photo or scene on another. The main photo stays its
   // first panel; with too few, the painter repeats it in the rest (Andre, 4 Nov).
+  /** ENG-1893 — each desk slide's ask for further panel photos, and why each photo was passed over. */
+  const extraPanelTrace = new Map<number, ExtraPanelTrace & { main_asset?: string; panels?: number }>()
   if (photoDesk && deskAssignment && deskWindows) {
+    for (const position of deskPositions) {
+      const panels = deskWindows.get(position)?.spotCount ?? 0
+      if (panels > 1) extraPanelTrace.set(position, { want: 0, chosen: [], skipped: [], panels, main_asset: realAssetsByPosition.get(position)?.asset.assetType ?? 'none' })
+    }
     const extraEligible = eligibleScoresForPhotoPolicy({
       match: imageMatch,
       slides: matchSlides,
@@ -3108,6 +3117,7 @@ export async function loadHtmlCarouselContext(
       deckGroups: photoAndSceneGroups,
       isStill: (candidateId) => candidateId.startsWith(SOURCE_VIDEO_STILL_ID_PREFIX),
       excluded: new Set([...takenPhotos, ...realImageCandidates.filter(isOperatorPhotoCandidate).map((candidate) => candidate.id)]),
+      trace: extraPanelTrace,
     })
     await Promise.all([...extraPicks].map(async ([position, candidateIds]) => {
       const placed = realAssetsByPosition.get(position)
@@ -3492,6 +3502,9 @@ export async function loadHtmlCarouselContext(
               .filter(([id, canonical]) => id !== canonical).map(([, canonical]) => canonical)).size,
             subject_repeat_penalties: [...(deskAssignment?.penalised ?? new Map<number, string>())]
               .map(([position, subject]) => ({ position, subject })),
+            ...(extraPanelTrace.size > 0
+              ? { extra_panels: Object.fromEntries([...extraPanelTrace].map(([position, trace]) => [String(position), trace])) }
+              : {}),
             ...(searchAgain
               ? { search_again: { slides: searchAgain.slides, ...(searchAgain.subject ? { subject: searchAgain.subject } : {}), excluded_pages: searchAgain.excludePages.length } }
               : {}),
