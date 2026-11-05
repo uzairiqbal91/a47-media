@@ -2,8 +2,8 @@ import sharp from 'sharp'
 import { describe, expect, it } from 'vitest'
 
 import { stackedPhotoPanels } from '@/lib/content/carousel-stacked-panels'
-import { decodeReferenceForReading, planPhotoSlides, withPixelReadPhotoSpots } from '@/lib/content/carousel-photo-window-render'
-import { photoWindowSizes, referencePhotoSpots } from '@/lib/content/carousel-photo-spots'
+import { decodeReferenceForReading, photosForWindows, planPhotoSlides, stackedPanelPicture, withPixelReadPhotoSpots } from '@/lib/content/carousel-photo-window-render'
+import { photosForSpots, photoWindowSizes, referencePhotoSpots } from '@/lib/content/carousel-photo-spots'
 import { DEFAULT_CAROUSEL_STYLE_PROFILE, type CarouselStyleProfile } from '@/lib/content/carousel-style-profile'
 import type { CarouselRenderInput, CarouselRenderSlide } from '@/lib/content/carousel-render-contract'
 
@@ -171,18 +171,25 @@ describe('ENG-1893 — the render\'s pixel reading turns a stacked example\'s on
     { from: 0.886, to: 1, flat: [10, 10, 10] },
   ])
 
-  it('three spots, one per photo, each with its own caption over it; the desk sizes 3 windows and the painter keys all 3', () => {
+  it('one spot over the stack with its 3 panels; the desk sizes 3 photos at the main panel, the painter keys ONE window', () => {
     const profile = stackedSet(0.268)
     expect(photoWindowSizes({ input: input(profile), styleCount: 1 }).get(1)?.spotCount).toBe(1)
     const { profile: read, changes } = withPixelReadPhotoSpots(profile, new Map([[1, stack]]), { splitStackedPanels: true })
     const spots = referencePhotoSpots(read, 1)
-    expect(spots).toHaveLength(3)
-    expect(spots.map((spot) => spot.overlayRoles)).toEqual([['body'], ['body'], ['body']])
-    expect(spots.every((spot) => spot.pixelReading?.stackedPanels === 3 && spot.box.width === 1 && !spot.fade)).toBe(true)
-    // Read off the analysis's whole media box, not the cut spot.
-    expect(spots[0].pixelReading?.analysedBox).toEqual(box(0, 0, 1, 0.886))
-    expect(changes).toEqual([expect.objectContaining({ position: 1, stacked_panels: spots.map((spot) => spot.box) })])
-    expect(photoWindowSizes({ input: input(read), styleCount: 1 }).get(1)).toMatchObject({ photoSpot: true, spotCount: 3 })
+    // Staging 4d11f9e9: three touching key windows were painted as one block. One window now.
+    expect(spots).toHaveLength(1)
+    const [spot] = spots
+    expect(spot.panels).toHaveLength(3)
+    expect(spot.box.x).toBe(0); expect(spot.box.width).toBe(1); expect(spot.box.y).toBeCloseTo(0, 3); expect(spot.box.y + spot.box.height).toBeCloseTo(0.886, 2)
+    expect(spot.pixelReading).toMatchObject({ stackedPanels: 3, analysedBox: box(0, 0, 1, 0.886) })
+    expect(spot.fade).toBeUndefined()
+    // The panels tile the spot top to bottom, edge to edge.
+    expect(spot.panels![0].y).toBeCloseTo(0, 2)
+    for (let i = 1; i < 3; i++) expect(spot.panels![i].y).toBeCloseTo(spot.panels![i - 1].y + spot.panels![i - 1].height, 3)
+    expect(changes).toEqual([expect.objectContaining({ position: 1, stacked_panels: spot.panels })])
+    // The desk takes one photo per panel, each checked at its panel's size.
+    const sizes = photoWindowSizes({ input: input(read), styleCount: 1 }).get(1)
+    expect(sizes).toMatchObject({ photoSpot: true, spotCount: 3, width: 1080, height: Math.round(spot.panels![0].height * 1350) })
     const [plan] = planPhotoSlides({
       input: input(read),
       manifests: [{ version: 1, slidePosition: 1, entries: [{ role: 'style', url: 'https://set/1.png', position: 1 }] }],
@@ -190,9 +197,51 @@ describe('ENG-1893 — the render\'s pixel reading turns a stacked example\'s on
       requirements: [],
     })
     expect(plan).toMatchObject({ mode: 'window' })
-    expect(plan.mode === 'window' ? plan.spots : []).toHaveLength(3)
+    expect(plan.mode === 'window' ? plan.spots : []).toHaveLength(1)
+    expect(photosForSpots(plan.mode === 'window' ? plan.spots ?? [] : [])).toBe(3)
     // Read once: a split spot is not read again.
     expect(withPixelReadPhotoSpots(read, new Map([[1, stack]]), { splitStackedPanels: true }).changes).toEqual([])
+  })
+
+  it('the stack\'s photos become ONE picture: each photo cover-cut into its own panel, edge to edge', async () => {
+    const solid = (r: number, g: number, b: number) => sharp({ create: { width: 640, height: 360, channels: 3, background: { r, g, b } } }).png().toBuffer()
+    const [red, green, blue] = await Promise.all([solid(220, 20, 20), solid(20, 200, 40), solid(30, 40, 220)])
+    const spot = { box: box(0, 0, 1, 0.9), panels: [box(0, 0, 1, 0.3), box(0, 0.3, 1, 0.3), box(0, 0.6, 1, 0.3)] }
+    const picture = await stackedPanelPicture([red, green, blue], spot, { width: 1080, height: 1215 })
+    const { data, info } = await sharp(picture).removeAlpha().raw().toBuffer({ resolveWithObject: true })
+    expect([info.width, info.height]).toEqual([1080, 1215])
+    const at = (y: number) => Array.from(data.subarray((y * info.width + 540) * 3, (y * info.width + 540) * 3 + 3))
+    expect(at(200)).toEqual([220, 20, 20])
+    expect(at(607)).toEqual([20, 200, 40])
+    expect(at(1100)).toEqual([30, 40, 220])
+    // Two photos for three panels: the main one again in the third, never twice side by side.
+    const two = await stackedPanelPicture([red, green], spot, { width: 1080, height: 1215 })
+    const twoData = (await sharp(two).removeAlpha().raw().toBuffer())
+    expect(Array.from(twoData.subarray((1100 * 1080 + 540) * 3, (1100 * 1080 + 540) * 3 + 3))).toEqual([220, 20, 20])
+  })
+
+  it('review — panels meet edge to edge: no black hairline from rounding, no black band where a divider was left out', async () => {
+    const solid = (r: number, g: number, b: number) => sharp({ create: { width: 640, height: 360, channels: 3, background: { r, g, b } } }).png().toBuffer()
+    const [red, green, blue] = await Promise.all([solid(220, 20, 20), solid(20, 200, 40), solid(30, 40, 220)])
+    // A 0.001 rounding gap, then a 0.03 divider gap, as the split reports them.
+    const spot = { box: box(0.0, 0.2, 1, 0.8), panels: [box(0, 0.2, 1, 0.333), box(0, 0.534, 1, 0.233), box(0, 0.797, 1, 0.203)] }
+    const picture = await stackedPanelPicture([red, green, blue], spot, { width: 1080, height: 1080 })
+    const { data, info } = await sharp(picture).removeAlpha().raw().toBuffer({ resolveWithObject: true })
+    for (let y = 0; y < info.height; y++) {
+      const q = (y * info.width + 540) * 3
+      expect(data[q] + data[q + 1] + data[q + 2], `row ${y} is black`).toBeGreaterThan(60)
+    }
+  })
+
+  it('photosForWindows deals one photo per panel to a stacked window, and leaves plain windows as before', async () => {
+    const solid = (shade: number) => sharp({ create: { width: 320, height: 180, channels: 3, background: { r: shade, g: shade, b: shade } } }).png().toBuffer()
+    const photos = await Promise.all([10, 120, 240].map(async (shade) => ({ photo: await solid(shade) })))
+    const plain = await photosForWindows(photos, [{ box: box(0, 0, 1, 0.5) }, { box: box(0, 0.5, 1, 0.5) }], [{ x0: 0, y0: 0, x1: 1080, y1: 675 }, { x0: 0, y0: 675, x1: 1080, y1: 1350 }])
+    expect(plain.map((entry) => entry.photo)).toEqual([photos[0].photo, photos[1].photo])
+    const stacked = await photosForWindows(photos, [{ box: box(0, 0, 1, 0.9), panels: [box(0, 0, 1, 0.3), box(0, 0.3, 1, 0.3), box(0, 0.6, 1, 0.3)] }], [{ x0: 0, y0: 0, x1: 1080, y1: 1215 }])
+    expect(stacked).toHaveLength(1)
+    const meta = await sharp(stacked[0].photo).metadata()
+    expect([meta.width, meta.height]).toEqual([1080, 1215])
   })
 
   it("a brand's own set is never split, even when its photo stacks (only a look copied from chat is)", () => {

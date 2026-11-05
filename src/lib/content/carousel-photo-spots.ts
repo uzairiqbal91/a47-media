@@ -29,6 +29,11 @@ const MAX_PHOTO_SPOTS = 4
 const OVERLAY_SHARE = 0.5
 
 export type CarouselPhotoSpot = NonNullable<CarouselReferenceLayout['photoSpots']>[number]
+
+/** ENG-1893 — how many real photos the spots take: one each, or one per panel of a stacked spot. */
+export function photosForSpots(spots: readonly Pick<CarouselPhotoSpot, 'panels'>[]): number {
+  return spots.reduce((count, spot) => count + (spot.panels?.length ?? 1), 0)
+}
 type Box = NormalizedBox
 
 function intersection(a: Box, b: Box): number {
@@ -213,8 +218,9 @@ export function isUsablePhotoSpace(box: NormalizedBox, slide: { width: number; h
  * spot of the reference the RAW painter routes that slide to (the same routing its manifest will
  * use), else the slide's measured picture box. Undefined for a slide with neither. `photoSpot` says
  * which: a slide whose reference shows a photograph needs a real one (Andre, 29 Sep), photo ask or not.
- * ENG-1893 — `spotCount`: how many of its photo spots are big enough to show a photo (each a panel
- * that takes its own real photo; 0 for a picture box).
+ * ENG-1893 — `spotCount`: how many real photos its photo spots big enough to show one take (a
+ * stacked spot one per panel; 0 for a picture box). A stacked spot's window is its main panel: each
+ * photo is checked at the size it will show.
  */
 export function photoWindowSizes(params: {
   input: CarouselRenderInput
@@ -234,7 +240,8 @@ export function photoWindowSizes(params: {
     // ENG-984 fix-up — a spot too small to show a photo (a strip) is not its window: the slide still
     // needs a real photo (its reference shows one), sized for the picture box it goes in instead
     // (`planPhotoSlides`), or for the strip as before when there is no box big enough either.
-    const spot = spots.find((candidate) => isUsablePhotoSpace(candidate.box, input))?.box
+    const usable = spots.find((candidate) => isUsablePhotoSpace(candidate.box, input))
+    const spot = usable?.panels?.[0] ?? usable?.box
     // The picture box of the SAME reference the painter is routed to (its key window goes there),
     // else, with no routing, the one the profile resolves for the slide.
     const routed = stylePosition === undefined
@@ -249,7 +256,7 @@ export function photoWindowSizes(params: {
       width: Math.max(1, Math.round(box.width * input.width)),
       height: Math.max(1, Math.round(box.height * input.height)),
       photoSpot: spots.length > 0,
-      spotCount: spots.filter((candidate) => isUsablePhotoSpace(candidate.box, input)).length,
+      spotCount: photosForSpots(spots.filter((candidate) => isUsablePhotoSpace(candidate.box, input))),
     })
   })
   return sizes

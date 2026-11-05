@@ -176,7 +176,7 @@ import {
 import { PHOTO_DESK_NO_PHOTO_ARTWORK } from '@/lib/content/carousel-photo-desk'
 import { carouselPhotoAsk } from '@/lib/content/format-intent'
 import { dataImagePayload } from '@/lib/content/data-image-payload'
-import { carouselSetHasPhotoSpot, type CarouselPhotoSpot } from '@/lib/content/carousel-photo-spots'
+import { carouselSetHasPhotoSpot, photosForSpots, type CarouselPhotoSpot } from '@/lib/content/carousel-photo-spots'
 import { personKeepBoxes, PHOTOGRAPHIC_REPAINT_CLOSING_NOTE, PHOTOREAL_REPAINT_CLOSING_NOTE, SIMPLIFIED_REPAINT_CLOSING_NOTE, slideWindowBox, type PhotoWindowKey, type PixelBox } from '@/lib/content/carousel-photo-window'
 import { detectReferenceFaces } from '@/lib/ai/mask-reference-faces'
 import { isFullBleedSpot } from '@/lib/content/carousel-photo-full-bleed'
@@ -2194,7 +2194,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       }
       // ENG-1893 — a slide with several windows takes its further photos in windows 2..n (the main
       // photo repeats in any left over: the compositor's last photo repeats).
-      const morePhotos: WindowPhoto[] = approvedPhoto && photoPlan?.mode === 'window' ? extraWindowPhotos(slide, photoPlan.spots?.length ?? 0) : []
+      const morePhotos: WindowPhoto[] = approvedPhoto && photoPlan?.mode === 'window' ? extraWindowPhotos(slide, photosForSpots(photoPlan.spots ?? [])) : []
       const windowPlan = firstWindow && approvedPhoto && photoPlan?.spots?.length ? { window: firstWindow, photo: approvedPhoto, spots: photoPlan.spots, more: morePhotos } : null
       // ENG-891 (staging run 51373c39) — the type sizes of the STYLE reference this window slide is painted
       // from: the prompt's TYPE SIZE line states them; the height repaint's line only refers to them.
@@ -2663,7 +2663,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             const check = await checkWindowOf(slidePaint, windowPlan.window, model)
             const treatment = await windowTreatmentOf(windowPlan.spots[0])
             if (check.gate.usable) return compositeApprovedPhoto({ png: slidePaint.png, check, photo: windowPlan.photo, photoText: await photoTextOf(windowPlan.photo, slide.asset?.candidateId), morePhotos: await morePhotosWithText(), spots: windowPlan.spots, treatment })
-            const hard = await hardCompositeApprovedPhoto({ png: slidePaint.png, check, photo: windowPlan.photo, photoText: await photoTextOf(windowPlan.photo, slide.asset?.candidateId), morePhotos: await morePhotosWithText(), textBoxes: slidePaint.textBoxes, treatment, ocrUnavailable: slidePaint.geometry.status === 'unmeasured', ...(windowPlan.spots[0]?.shape ? { shape: windowPlan.spots[0].shape } : {}), ...(windowPlan.spots.length > 1 ? { shapes: windowPlan.spots.map((spot) => spot.shape) } : {}) })
+            const hard = await hardCompositeApprovedPhoto({ png: slidePaint.png, check, photo: windowPlan.photo, photoText: await photoTextOf(windowPlan.photo, slide.asset?.candidateId), morePhotos: await morePhotosWithText(), textBoxes: slidePaint.textBoxes, treatment, ocrUnavailable: slidePaint.geometry.status === 'unmeasured', spots: windowPlan.spots, ...(windowPlan.spots[0]?.shape ? { shape: windowPlan.spots[0].shape } : {}), ...(windowPlan.spots.length > 1 ? { shapes: windowPlan.spots.map((spot) => spot.shape) } : {}) })
             return 'refused' in hard ? null : hard
           })()
           windowFinishes.set(slidePaint, pending)
@@ -3145,10 +3145,12 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           // A further spot the copy left no room in stays plain: its photo is not on the slide.
           const leftPlain = new Set(Array.isArray(spotFinish.record.spots_left_plain) ? spotFinish.record.spots_left_plain as number[] : [])
           placedExtraPhotos = spotPlan.more.filter((_, index) => !leftPlain.has(index + 1))
-          photoWindowRecord = { ...photoWindowRecord, outcome: 'spot_composite', ...spotFinish.record, ...windowPhotosRecord(spotPlan.spots.length, slide, spotPlan.more) }
+          photoWindowRecord = { ...photoWindowRecord, outcome: 'spot_composite', ...spotFinish.record, ...windowPhotosRecord(photosForSpots(spotPlan.spots), slide, spotPlan.more) }
         } else if (windowPlan && photoWindowRecord) {
           const chainStartedAt = Date.now()
           const treatment = await windowTreatmentOf(windowPlan.spots[0])
+          // ENG-1893 — a stacked spot: every paste, the full-bleed one too, carries all its panels' photos.
+          const stackedWindow = Boolean(windowPlan.spots[0]?.panels?.length)
           const attempts: Array<Record<string, unknown>> = []
           const firstCheck = await checkWindowOf(normalized, windowPlan.window, result.model)
           attempts.push(photoWindowAttemptRecord(firstCheck, 'first'))
@@ -3179,6 +3181,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
               png: paint.png,
               check,
               photo: windowPlan.photo,
+              morePhotos: windowPlan.more,
               spots: windowPlan.spots,
               textBoxes: paint.wordBoxes,
               markBoxes: [paintedMarkBoxOnSlide(manifest, { cropPx: cropPxFor(model), offsetPx: paint.geometry.crop_offset_px })].filter((box): box is PixelBox => box !== null),
@@ -3351,6 +3354,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
                 photo: windowPlan.photo,
                 photoText: await photoTextOf(windowPlan.photo, slide.asset?.candidateId),
                 morePhotos: await morePhotosWithText(),
+                spots: windowPlan.spots,
                 textBoxes: base.normalized.textBoxes,
                 treatment,
                 // No OCR, no word boxes: the paste could not be kept off the copy (review, 1 Oct).
@@ -3403,10 +3407,11 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             chain_ms: Date.now() - chainStartedAt,
             ...(windowShort ? { window_short: windowShort } : {}),
             ...(windowFinish?.record ?? {}),
-            ...(outcome === 'full_bleed_composite' ? {} : windowPhotosRecord(windowPlan.spots.length, slide, windowPlan.more)),
+            ...(outcome === 'full_bleed_composite' && !stackedWindow ? {} : windowPhotosRecord(photosForSpots(windowPlan.spots), slide, windowPlan.more)),
           }
-          // ENG-1893 — every window outcome but the full-bleed one (one photo under the copy) placed them all.
-          placedExtraPhotos = outcome === 'full_bleed_composite' ? [] : windowPlan.more
+          // ENG-1893 — every window outcome placed them all, but the full-bleed one (one photo under the
+          // copy) unless the spot is a stack: then its paste carried every panel's photo.
+          placedExtraPhotos = outcome === 'full_bleed_composite' && !stackedWindow ? [] : windowPlan.more
           // ENG-889 — the word check reads the paint that ships: a window repaint or the content
           // paint is read again (no further repaint; a mismatch is flagged for a human).
           if (normalized !== wordChecked && normalized.verdict?.status !== 'outside_safe_area') {

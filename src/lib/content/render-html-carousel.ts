@@ -220,12 +220,13 @@ interface RunNews {
 }
 
 /**
- * ENG-1893 — OFF (staging 4d11f9e9, 5 Nov): three touching photo windows were painted as ONE key
- * block, so the window check found 1 of 3, refused the composite and the slide fell back to a
- * template with an empty box. Back on once the painter is asked for one window over the stack and
- * the panels are cut out of it here.
+ * ENG-1893 — a copied look's stacked photos are read as panels. Staging 4d11f9e9 (5 Nov): three
+ * touching photo windows were painted as ONE key block, the window check found 1 of 3 and the slide
+ * fell back to a template with an empty box, so the split was switched off (#2311). Now the stack is
+ * ONE window to the painter and the check, and its photos are stacked into one picture for it
+ * (`stackedPanelPicture`).
  */
-export const STACKED_PANEL_SPLIT = false
+export const STACKED_PANEL_SPLIT = true
 
 /**
  * The date badge a slide carries, where its style reference shows one: the story's date. ENG-975 — an
@@ -2450,8 +2451,7 @@ export async function loadHtmlCarouselContext(
           styleUrls,
           // The painter's references are already being prepared: their bytes are reused.
           ...(referencePrewarm ? { prewarm: referencePrewarm } : {}),
-          // ENG-1893 — only a look copied from an example in chat has its stacked photos split, and only
-          // once the painter is asked for ONE window over the stack (STACKED_PANEL_SPLIT).
+          // ENG-1893 — only a look copied from an example in chat has its stacked photos read as panels.
           splitStackedPanels: STACKED_PANEL_SPLIT && isChatReferenceChoice(styleMetadata),
         })
       })().catch(() => undefined)

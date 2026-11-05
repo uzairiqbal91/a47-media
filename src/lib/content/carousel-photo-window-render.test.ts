@@ -943,4 +943,55 @@ describe('ENG-1893 — one real photo per panel', () => {
     expect('refused' in spotted).toBe(false)
     if (!('refused' in spotted)) expect(await Promise.all([0, 1, 2].map((index) => centreOf(spotted.png, index)))).toEqual([RED, GREEN, BLUE])
   })
+
+  it('ENG-1893 (staging 4d11f9e9) — a stacked spot is ONE key window; its three photos come out in its three panels', async () => {
+    // The panels touch, as in the example: painted as one block, the check sees one window and passes.
+    const STACK = [{ box: { x: 0, y: 0.02, width: 1, height: 0.84 }, overlayRoles: [], panels: [
+      { x: 0, y: 0.02, width: 1, height: 0.28 }, { x: 0, y: 0.30, width: 1, height: 0.28 }, { x: 0, y: 0.58, width: 1, height: 0.28 },
+    ] }]
+    const raw = Buffer.alloc(1080 * 1350 * 3)
+    const { box } = STACK[0]
+    for (let y = 0; y < 1350; y++) for (let x = 0; x < 1080; x++) {
+      const inside = y >= Math.round(box.y * 1350) && y < Math.round((box.y + box.height) * 1350)
+      raw.set(inside ? KEY : PANEL, (y * 1080 + x) * 3)
+    }
+    const keyed = await sharp(raw, { raw: { width: 1080, height: 1350, channels: 3 } }).png().toBuffer()
+    const check = await checkPhotoWindow({ png: keyed, spots: STACK, key: 'magenta', prekeyed: true, cropPx: 45, offsetPx: 45 })
+    expect(check.requested).toHaveLength(1)
+    expect(check.gate.usable).toBe(true)
+    const [red, green, blue] = await Promise.all([solid(RED), solid(GREEN), solid(BLUE)])
+    const none = { treatment: null, applied: false }
+    const panelCentre = async (png: Buffer, index: number) => {
+      const { data, info } = await sharp(png).raw().toBuffer({ resolveWithObject: true })
+      const panel = STACK[0].panels[index]
+      const q = (Math.round((panel.y + panel.height / 2) * 1350) * 1080 + 540) * info.channels
+      return [data[q], data[q + 1], data[q + 2]]
+    }
+    const windowed = await compositeApprovedPhoto({ png: keyed, check, photo: red, morePhotos: [{ photo: green }, { photo: blue }], spots: STACK, treatment: none })
+    expect(await Promise.all([0, 1, 2].map((index) => panelCentre(windowed.png, index)))).toEqual([RED, GREEN, BLUE])
+    expect(windowed.record.placed_boxes).toHaveLength(1)
+    // Two stills for three panels: the main one again at the foot, never twice side by side.
+    const two = await compositeApprovedPhoto({ png: keyed, check, photo: red, morePhotos: [{ photo: green }], spots: STACK, treatment: none })
+    expect(await Promise.all([0, 1, 2].map((index) => panelCentre(two.png, index)))).toEqual([RED, GREEN, RED])
+    // Review — the painter left a SHORTER window (copy pushed it up): every panel still shows, in proportion.
+    const shortRaw = Buffer.alloc(1080 * 1350 * 3)
+    const shortFoot = Math.round((box.y + box.height * 0.8) * 1350)
+    for (let y = 0; y < 1350; y++) for (let x = 0; x < 1080; x++) {
+      shortRaw.set(y >= Math.round(box.y * 1350) && y < shortFoot ? KEY : PANEL, (y * 1080 + x) * 3)
+    }
+    const shortPaint = await sharp(shortRaw, { raw: { width: 1080, height: 1350, channels: 3 } }).png().toBuffer()
+    const shortCheck = await checkPhotoWindow({ png: shortPaint, spots: STACK, key: 'magenta', prekeyed: true, cropPx: 45, offsetPx: 45 })
+    const shortComposite = await compositeApprovedPhoto({ png: shortPaint, check: shortCheck, photo: red, morePhotos: [{ photo: green }, { photo: blue }], spots: STACK, treatment: none })
+    const atRow = async (png: Buffer, y: number) => {
+      const { data, info } = await sharp(png).raw().toBuffer({ resolveWithObject: true })
+      const q = (y * 1080 + 540) * info.channels
+      return [data[q], data[q + 1], data[q + 2]]
+    }
+    const top = Math.round(box.y * 1350)
+    const third = (shortFoot - top) / 3
+    expect(await Promise.all([0.5, 1.5, 2.5].map((share) => atRow(shortComposite.png, Math.round(top + share * third))))).toEqual([RED, GREEN, BLUE])
+    const hard = await hardCompositeApprovedPhoto({ png: keyed, check, photo: red, morePhotos: [{ photo: green }, { photo: blue }], spots: STACK, textBoxes: [], treatment: none })
+    expect('refused' in hard).toBe(false)
+    if (!('refused' in hard)) expect(await Promise.all([0, 1, 2].map((index) => panelCentre(hard.png, index)))).toEqual([RED, GREEN, BLUE])
+  })
 })
