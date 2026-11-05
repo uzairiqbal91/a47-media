@@ -353,8 +353,9 @@ describe('ENG-1836 — the section actor\'s minimum charge never takes reels dow
   const refused = (min: string) => new Error(`Apify run failed to start: Maximum cost per run is less than the allowed minimum of $${min}.`)
   const ok = { status: 'SUCCEEDED', datasetId: 's', costUsd: 0.065, runId: 'run-s', indeterminate: false }
 
-  it('the cap is above the minimum the actor set on 2 Nov ($0.34)', () => {
-    expect(YOUTUBE_SECTION_MAX_CHARGE_USD).toBeGreaterThan(0.34)
+  it('the cap meets the minimum the actor set on 5 Nov ($5.00, ENG-1922)', () => {
+    expect(YOUTUBE_SECTION_MAX_CHARGE_USD).toBeGreaterThanOrEqual(5)
+    expect(chargeMinimumFrom(refused('5.00'))).toBe(5)
     expect(chargeMinimumFrom(refused('0.34'))).toBe(0.34)
     expect(chargeMinimumFrom(new Error('timed out'))).toBeNull()
   })
@@ -374,10 +375,8 @@ describe('ENG-1836 — the section actor\'s minimum charge never takes reels dow
     expect(other).toHaveBeenCalledTimes(1)
   })
 
-  it('a real section download asks with the new cap and survives a future minimum', async () => {
-    const runActor = vi.fn()
-      .mockRejectedValueOnce(refused('0.61'))
-      .mockResolvedValueOnce(ok)
+  it('a real section download asks with the $5 cap, and one ask is enough', async () => {
+    const runActor = vi.fn().mockResolvedValueOnce(ok)
     const readDataset = vi.fn(async () => [{ downloadUrl: 'https://api.apify.com/v2/key-value-stores/k/records/s.mp4' }])
     const download = vi.fn(async (_url: string, o: { destPath: string }) => { writeFileSync(o.destPath, 'x'); return { ok: true as const, bytes: 10, path: o.destPath } })
     const got = await downloadYouTubeSection('https://www.youtube.com/watch?v=EqhHiUJE8d0', { startSeconds: 2722, endSeconds: 2742 }, {
@@ -385,7 +384,13 @@ describe('ENG-1836 — the section actor\'s minimum charge never takes reels dow
       deps: { runActor: runActor as never, readDataset: readDataset as never, download: download as never, shrink: async () => ({ ok: true, bytes: 9 }), probe: async () => ({ width: 1920, height: 1080 }) },
     })
     expect(got.ok).toBe(true)
-    expect(runActor.mock.calls.map((c) => (c[2] as { maxChargeUsd: number }).maxChargeUsd)).toEqual([YOUTUBE_SECTION_MAX_CHARGE_USD, 0.61])
+    expect(runActor.mock.calls.map((c) => (c[2] as { maxChargeUsd: number }).maxChargeUsd)).toEqual([5])
+  })
+
+  it('a minimum above $5 is not paid without a new decision: the start is refused, never retried higher', async () => {
+    const tooDear = vi.fn().mockRejectedValue(refused('7.50'))
+    await expect(startWithChargeFloor(tooDear, YOUTUBE_SECTION_MAX_CHARGE_USD)).rejects.toThrow(/allowed minimum/)
+    expect(tooDear).toHaveBeenCalledTimes(1)
   })
 })
 
