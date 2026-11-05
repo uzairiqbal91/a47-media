@@ -180,6 +180,59 @@ export function shotMoments(params: {
   return [...new Set(picked)].sort((a, b) => a - b)
 }
 
+/**
+ * ENG-1936 step 2 — `count` moments inside [start, end] (seconds), each of a different camera shot:
+ * the shot map's frames in the range, one per shot (the middle of its longest run there), the shots
+ * most on screen first, never a graphic or a flat frame, 15 s apart. Short of shots, the rest are
+ * spread evenly over the range (other moments of the same shots). PURE.
+ */
+export function rangeMoments(params: {
+  shots: readonly Shot[]
+  frames: readonly ShotFrame[]
+  labels: ReadonlyMap<number, ShotLabel>
+  start: number
+  end: number
+  count: number
+}): number[] {
+  const start = Math.max(0, params.start)
+  const end = Math.max(start, params.end)
+  const shotOfFrame = new Map(params.shots.flatMap((shot, s) => shot.frames.map((index) => [index, s] as const)))
+  const inRange = params.frames.filter((frame) => !frame.flat && frame.at >= start && frame.at <= end)
+  const byShot = new Map<number, ShotFrame[]>()
+  for (const frame of inRange) {
+    const s = shotOfFrame.get(frame.index)
+    if (s === undefined || params.labels.get(s)?.graphic === true) continue
+    byShot.set(s, [...(byShot.get(s) ?? []), frame])
+  }
+  const middleOfLongestRun = (frames: ShotFrame[]): number => {
+    let longest = [frames[0]]
+    let current = [frames[0]]
+    for (let k = 1; k < frames.length; k++) {
+      if (frames[k].index - frames[k - 1].index > APPEARANCE_GAP_FRAMES) current = [frames[k]]
+      else current.push(frames[k])
+      if (current.length > longest.length) longest = [...current]
+    }
+    return longest[Math.floor(longest.length / 2)].at
+  }
+  const picked: number[] = []
+  const far = (at: number) => picked.every((other) => Math.abs(other - at) >= RANGE_MOMENT_GAP_SECONDS)
+  for (const frames of [...byShot.values()].sort((a, b) => b.length - a.length || a[0].at - b[0].at)) {
+    if (picked.length >= params.count) break
+    const at = middleOfLongestRun(frames)
+    if (far(at)) picked.push(at)
+  }
+  // Fewer shots than wanted: other moments, spread evenly over the range (nudged off a moment taken).
+  for (let k = 0; picked.length < params.count && k < params.count; k++) {
+    const at = Math.round(start + ((k + 0.5) * (end - start)) / params.count)
+    const free = [at, at + RANGE_MOMENT_GAP_SECONDS, at - RANGE_MOMENT_GAP_SECONDS].find((t) => t >= start && t <= end && far(t))
+    if (free !== undefined) picked.push(free)
+  }
+  return [...new Set(picked)].sort((a, b) => a - b).slice(0, params.count)
+}
+
+/** Two moments a range picker takes are at least this far apart (a section is ~4 s). */
+const RANGE_MOMENT_GAP_SECONDS = 15
+
 /** "Kenn Ricci" and "Ricci", either way round, case aside. PURE. */
 function sameName(a: string, b: string): boolean {
   const tokens = (s: string) => s.toLowerCase().split(/[^a-z0-9'’-]+/).filter((t) => t.length > 1)
@@ -236,7 +289,9 @@ export async function labelShotsWithVision(shots: Array<{ jpeg: Buffer }>, names
     const completion = await callOpenRouterVisionWithFinishReason(
       LABEL_SYSTEM,
       shots.map((shot, index) => ({ base64: shot.jpeg.toString('base64'), mimeType: 'image/jpeg', label: `Frame ${index}:` })),
-      `The video's people: ${JSON.stringify(names)}. There are ${shots.length} frames, indexed from 0.`,
+      names.length > 0
+        ? `The video's people: ${JSON.stringify(names)}. There are ${shots.length} frames, indexed from 0.`
+        : `No people are named: leave "people" empty and only say which frames are graphics. There are ${shots.length} frames, indexed from 0.`,
       { model: GEMINI_FLASH_MODEL, temperature: 0, maxTokens: 4000, timeout: 30_000, responseFormat: { type: 'json_object' }, tag: SHOT_MAP_TAG, ...(attribution ? { attribution } : {}) },
     )
     if (completion.finishReason === 'length') return null
@@ -312,7 +367,8 @@ export async function readShotMap(params: {
     const shots = groupShots(frames)
     const recurring = shots.map((shot, s) => ({ shot, s })).filter(({ shot }) => shot.appearances >= 2).slice(0, MAX_LABELLED_SHOTS)
     const labels = new Map<number, ShotLabel>()
-    if (recurring.length > 0 && params.names.length > 0 && left() > 10_000) {
+    // With no names the call still says which shots are graphics (ads, title cards), ENG-1936 step 2.
+    if (recurring.length > 0 && left() > 10_000) {
       const shown = (await Promise.all(recurring.map(async (entry) => {
         const sheet = sheetBytes[Math.floor(entry.shot.representative / perSheet)]
         const jpeg = sheet ? await deps.cropFrame(sheet, level, entry.shot.representative % perSheet).catch(() => null) : null

@@ -517,6 +517,15 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     })).max(5),
     note: z.string(),
   })),
+  // ENG-1936 — a count and the moments, never the stills' paths: the gallery shows them, the model
+  // has not seen them.
+  find_video_stills: outputSchema(z.object({
+    stills: z.number().int().nonnegative(),
+    requested: z.number().int().positive(),
+    moments: z.array(z.number().int().nonnegative()).max(6),
+    refunded: z.boolean(),
+    note: z.string(),
+  })),
   watch_video: outputSchema(z.object({
     transcript: z.string(),
     breakdown: z.string(),
@@ -1284,6 +1293,14 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
       sourcePostUrl: safeNullable(safeUrl),
       sourceNote: safeOptional(safeNullable(safeText)),
     }), 5),
+    note: safeText,
+  })),
+  /** ENG-1936 — the strict twin: no paths reach the model. */
+  find_video_stills: safeOutputContract(safeObject({
+    stills: safeCount,
+    requested: safeCount,
+    moments: safeArray(safeValue(z.number().int().nonnegative().max(24 * 3600)), 6),
+    refunded: safeBoolean,
     note: safeText,
   })),
   watch_video: safeOutputContract(safeObject({

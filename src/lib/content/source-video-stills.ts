@@ -242,7 +242,7 @@ export interface StillDeps {
    * `fileUrl`: fetched once with the token, read in one decode pass, no re-encode. A frame that could
    * not be read is null in its place.
    */
-  grabFrames: (fileUrl: string, offsets: number[]) => Promise<Array<Buffer | null>>
+  grabFrames: (fileUrl: string, offsets: number[], options?: { trim?: { x: number; y: number } }) => Promise<Array<Buffer | null>>
   /** A 64-bit difference hash of the frame, for dropping repeats of one shot. */
   frameHash: (jpeg: Buffer) => Promise<string>
   /** ENG-1936 — the video's shot map (`readShotMap`); a test passes its own. */
@@ -252,6 +252,11 @@ export interface StillDeps {
 /** The section files' host, read with the account's bearer token like every other reader of them. */
 const APIFY_FILE_HOSTS = ['api.apify.com'] as const
 const MAX_SECTION_BYTES = 80 * 1024 * 1024
+
+/** ENG-1936 — the stills' vendor and frame readers, shared with the chat's `find_video_stills`. */
+export async function videoStillDeps(): Promise<StillDeps> {
+  return defaultDeps()
+}
 
 async function defaultDeps(): Promise<StillDeps> {
   const [{ runYouTubeSection }, { ffmpegBinaryPath }, { downloadBoundedVideo }, sharp] = await Promise.all([
@@ -269,7 +274,7 @@ async function defaultDeps(): Promise<StillDeps> {
   }
   return {
     runSection: runYouTubeSection,
-    grabFrames: async (fileUrl, offsets) => {
+    grabFrames: async (fileUrl, offsets, options) => {
       const none = offsets.map(() => null)
       const binary = ffmpegBinaryPath()
       if (!binary || offsets.length === 0) return none
@@ -293,7 +298,7 @@ async function defaultDeps(): Promise<StillDeps> {
         return await oneAtATime(async () => {
           await execFileAsync(binary, [
             '-hide_banner', '-nostdin', '-y', '-ss', offsets[0].toFixed(2), '-i', section, '-frames:v', String(offsets.length),
-            '-vf', `fps=1/${step},${stillFrameFilter()}`, '-q:v', '3', join(dir, 'frame-%d.jpg'),
+            '-vf', `fps=1/${step},${stillFrameFilter(options?.trim)}`, '-q:v', '3', join(dir, 'frame-%d.jpg'),
           ], { timeout: 45_000, maxBuffer: 8 * 1024 * 1024 })
           return Promise.all(offsets.map((_, k) => readFile(join(dir, `frame-${k + 1}.jpg`)).catch(() => null)))
         })

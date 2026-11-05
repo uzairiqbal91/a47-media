@@ -1,4 +1,5 @@
 import {
+  executeFindVideoStills,
   executeReadAttachment,
   executeReadImageUrl,
   executeReadSocialAccount,
@@ -108,6 +109,27 @@ export const INSPECTION_EFFECT_HANDLERS = Object.freeze({
       agentToolContextFromTurnState(context.task.id, state),
     ))
   },
+  // ENG-1936 — stills from a pasted video: an inspection's shape (charged first, settled once). The
+  // stills are shown as their own agent message, written here where the conversation is known, under
+  // an event key from the effect's own key so a replay never writes a second gallery.
+  find_video_stills: async (context) => {
+    if (context.operationKey !== 'extract_stills') {
+      throw new Error(`Unsupported find_video_stills operation: ${context.operationKey}`)
+    }
+    return await runInspection(context, async (client, state) => {
+      const result = await executeFindVideoStills(
+        context.command.args,
+        { workspaceId: context.workspaceId, actorUserId: context.actorUserId },
+        client,
+        context.effect.providerIdempotencyKey,
+        agentToolContextFromTurnState(context.task.id, state),
+      )
+      await writeStillsGallery(context, client, result).catch((error) => {
+        console.error('[agent-effects] stills gallery not written', { taskId: context.task.id, error: error instanceof Error ? error.message : String(error) })
+      })
+      return result
+    })
+  },
   // ENG-482 — a trend scan is an inspection: paid, read-only, persists nothing. Same shape as the
   // three above, and here for the same reason — the credit is taken before the vendor call.
   scan_trending: async (context) => {
@@ -137,6 +159,39 @@ export const INSPECTION_EFFECT_HANDLERS = Object.freeze({
     ))
   },
 }) satisfies Readonly<Partial<Record<
-  'read_image_url' | 'read_attachment' | 'watch_video' | 'scan_trending' | 'read_social_account',
+  'read_image_url' | 'read_attachment' | 'watch_video' | 'find_video_stills' | 'scan_trending' | 'read_social_account',
   AgentEffectHandler
 >>>
+
+/**
+ * ENG-1936 — the stills' gallery: one agent message whose metadata names the stored stills (signed
+ * on every history read, `messages/route.ts`). Only paths under this workspace's own prefix are
+ * written; a result with none writes nothing.
+ */
+async function writeStillsGallery(
+  context: AgentEffectHandlerContext,
+  client: ReturnType<typeof clientForAgentEffectHandler>,
+  result: Awaited<ReturnType<typeof executeFindVideoStills>>,
+): Promise<void> {
+  const conversationId = context.task.conversationId
+  if (!result.success || !conversationId) return
+  const { isChatStillPath } = await import('@/lib/content/chat-video-stills')
+  const raw = (result.data as { paths?: Array<{ path?: unknown; at?: unknown }> } | undefined)?.paths ?? []
+  const stills = raw
+    .filter((still): still is { path: string; at: number } => isChatStillPath(still.path, context.workspaceId) && typeof still.at === 'number')
+    .slice(0, 6)
+    .map((still) => ({ path: still.path, at: Math.max(0, Math.floor(still.at)) }))
+  if (stills.length === 0) return
+  const { createMessageStore } = await import('@/lib/agent/durable/message-store')
+  const { createHash } = await import('node:crypto')
+  const key = createHash('sha256').update(context.effect.providerIdempotencyKey).digest('hex').slice(0, 32)
+  await createMessageStore(client as never).upsertTaskMessage({
+    taskId: context.task.id,
+    workspaceId: context.workspaceId,
+    conversationId,
+    eventKey: `video-stills:${key}`,
+    role: 'agent',
+    content: `${stills.length} still${stills.length === 1 ? '' : 's'} from the video`,
+    metadata: { taskId: context.task.id, videoStills: stills },
+  })
+}

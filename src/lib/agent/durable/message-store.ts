@@ -211,6 +211,13 @@ export const agentMessageMetadataSchema = z.strictObject({
   // stores and a key added only to that one reaches only that one. That second direction is what
   // took production chat down when `toolActivityCount` shipped.
   researchRecency: researchRecencySchema.optional(),
+  // ENG-1936 — the stills `find_video_stills` took, written by its effect handler as their own
+  // message; declared in the BASE before any producer writes it (the outage above). Paths only,
+  // never signed URLs: the history read signs them, under this workspace's prefix only.
+  videoStills: z.array(z.strictObject({
+    path: z.string().trim().min(1).max(200).regex(/^chat-stills\/[0-9a-f-]{36}\/[0-9a-f]{8,64}\/still-\d{1,6}\.jpg$/),
+    at: z.number().int().min(0).max(24 * 3600),
+  })).max(6).optional(),
 })
 
 const nonBlankString = (max: number) => z.string().min(1).max(max)

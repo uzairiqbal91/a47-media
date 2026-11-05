@@ -162,7 +162,7 @@ import {
 } from '@/lib/workspace/workspace-references'
 import { resolveOperatorLogo, resolveOperatorSlidePhotos, withoutOperatorLogo } from '@/lib/agent/operator-slide-photos'
 import { DRAFTING_TOOLS, blockingUrls, researchFailureRefusesUrls, urlGateRefusal } from '@/lib/agent/url-drafting-gate'
-import { READ_ATTACHMENT_CREDIT_COST } from '@/lib/agent/tool-costs'
+import { FIND_VIDEO_STILLS_CREDIT_COST, MAX_CHAT_VIDEO_STILLS, READ_ATTACHMENT_CREDIT_COST } from '@/lib/agent/tool-costs'
 import { dedupeUuidFromIdempotencyKey } from '@/lib/agent/durable/canonical-effect-args'
 import { refundCreditsOrReport } from '@/lib/ops/report-refund-failure'
 import { chargeAgentTool, refundWorkspaceCharge } from '@/lib/usage/workspace-billing'
@@ -355,6 +355,8 @@ export interface TurnUrlState {
   urls: TrackedUrl[]
   /** ENG-83 — `watch_video` charges this turn, against `MAX_WATCH_VIDEO_PER_TURN`. */
   watchVideoCalls?: number
+  /** ENG-1936 — `find_video_stills` charges this turn: one per message. */
+  videoStillsCalls?: number
   /**
    * ENG-792 — X threads read this turn, keyed on the head tweet id, so `read_social_post` and the
    * research read of the same pinned URL run the tweet scraper once between them. Created on first
@@ -1107,6 +1109,9 @@ async function executeAgentToolInScope(
 
       case 'watch_video':
         return await executeWatchVideo(validatedArgs, scoped, serviceClient, context)
+
+      case 'find_video_stills':
+        return await executeFindVideoStills(validatedArgs, scoped, serviceClient, context)
 
       case 'scan_trending':
         return await executeScanTrending(validatedArgs, scoped, serviceClient, context)
@@ -5117,6 +5122,99 @@ function watchVideoNote(analysis: Pick<WatchVideoAnalysis, 'partial' | 'partialR
  * The tool stays `headless: 'forbidden'`. The morning run does not route through it — see
  * `scan-trending-service.ts`'s docblock and `tool-registrations.ts`'s `scan_trending` entry.
  */
+/**
+ * ENG-1936 step 2 — stills from a YouTube video the operator PASTED in this message: up to
+ * {@link MAX_CHAT_VIDEO_STILLS}, each of a different camera shot where the video has them, from a
+ * range or the whole video. Charged before any vendor call (Andre, 5 Nov: ~90¢ for 6); the share of
+ * any still that does not arrive is refunded, all of it when none does. The stills themselves go in
+ * the result's `paths`, which the effect handler shows as a gallery message (never to the model).
+ */
+export async function executeFindVideoStills(
+  args: Record<string, unknown>,
+  scoped: Pick<WorkspaceActorSession, 'workspaceId' | 'actorUserId'>,
+  serviceClient: SupabaseClient,
+  providerIdempotencyKeyOrContext?: string | AgentToolContext,
+  maybeContext?: AgentToolContext,
+): Promise<ToolExecutionResult> {
+  const { providerIdempotencyKey, context } = resolveInspectionCall(providerIdempotencyKeyOrContext, maybeContext)
+  const rawUrl = String(args.url ?? '').trim().slice(0, 2048)
+  const { youtubeVideoId } = await import('@/lib/ingest/youtube-clips')
+  const videoId = youtubeVideoId(rawUrl)
+  if (!videoId) return { success: false, error: 'Pass url: the YouTube video link the operator pasted. Stills come from YouTube videos only for now.' }
+  // Only the operator's own paste is ever paid for (critical invariants): never a link the model chose.
+  const pasted = (context?.urls?.urls ?? []).some((tracked) => youtubeVideoId(tracked.url) === videoId)
+  if (!pasted) return { success: false, error: 'Stills are taken only from a YouTube link the operator pasted in this message. Ask them to paste the link.' }
+  const seconds = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : undefined)
+  const start = seconds(args.start_seconds)
+  const end = seconds(args.end_seconds)
+  if (start !== undefined && end !== undefined && end <= start) return { success: false, error: 'The range ends before it starts. Pass start_seconds before end_seconds.' }
+  const count = Math.max(1, Math.min(MAX_CHAT_VIDEO_STILLS, Math.floor(Number(args.count ?? MAX_CHAT_VIDEO_STILLS)) || MAX_CHAT_VIDEO_STILLS))
+  const askedSoFar = context?.urls?.videoStillsCalls ?? 0
+  if (askedSoFar >= 1) return { success: false, error: 'This message has already taken stills once. Ask again in a new message for more.' }
+
+  // Charged BEFORE any vendor call (KTD4/R22), billed to whoever pays for the workspace.
+  const dedupeId = dedupeUuidFromIdempotencyKey(providerIdempotencyKey)
+  const metered = await chargeAgentTool(serviceClient, {
+    workspaceId: scoped.workspaceId,
+    actorUserId: scoped.actorUserId,
+    taskId: context?.agentTaskId,
+    kind: 'media',
+    cents: Math.max(1, Math.round((FIND_VIDEO_STILLS_CREDIT_COST * count) / MAX_CHAT_VIDEO_STILLS)),
+    dedupeId,
+    description: 'Agent video stills (find_video_stills)',
+  })
+  if (!metered.ok) return { success: false, error: metered.error }
+  if (context?.urls) context.urls.videoStillsCalls = askedSoFar + 1
+  const chargedTo = metered.charge.chargedTo
+  const refund = async (cents: number, reason: string) => {
+    if (!chargedTo || cents <= 0) return
+    await refundCreditsOrReport(serviceClient, {
+      publisherId: chargedTo,
+      amount: cents,
+      description: `find_video_stills refund — ${reason}`,
+      dedupeKey: dedupeId,
+    })
+  }
+
+  // The whole post-charge region is refund-guarded: any throw refunds everything.
+  try {
+    const { findChatVideoStills } = await import('@/lib/content/chat-video-stills')
+    const found = await findChatVideoStills({
+      url: `https://www.youtube.com/watch?v=${videoId}`,
+      ...(start !== undefined ? { startSeconds: start } : {}),
+      ...(end !== undefined ? { endSeconds: end } : {}),
+      count,
+      workspaceId: scoped.workspaceId,
+      askKey: dedupeId.replace(/-/g, ''),
+      serviceClient,
+      deadline: Date.now() + 240_000,
+      sink: { service: serviceClient, workspaceId: scoped.workspaceId, taskId: context?.agentTaskId ?? undefined },
+      attribution: { workspaceId: scoped.workspaceId, taskId: context?.agentTaskId ?? undefined },
+    })
+    const delivered = found.stills.length
+    const missing = count - delivered
+    const refundCents = missing <= 0 ? 0 : delivered === 0 ? metered.charge.cents : Math.round((metered.charge.cents * missing) / count)
+    await refund(refundCents, delivered === 0 ? 'no still could be taken' : `${missing} of ${count} stills could not be taken`)
+    if (delivered === 0) {
+      return { success: false, error: `No still could be taken from that video${found.failures[0] ? ` (${found.failures[0].reason})` : ''}. Nothing was charged.` }
+    }
+    return {
+      success: true,
+      data: {
+        stills: delivered,
+        requested: count,
+        moments: found.stills.map((still) => still.at),
+        refunded: refundCents > 0,
+        paths: found.stills,
+        note: `${delivered} still${delivered === 1 ? '' : 's'} from the video ${delivered === count ? '' : `(of ${count} asked; the rest were refunded) `}are shown in the chat as a gallery under this reply. Say how many, and never describe what they show: you have not seen them.`,
+      },
+    }
+  } catch (error) {
+    await refund(metered.charge.cents, error instanceof Error ? error.message.slice(0, 120) : 'unknown error')
+    return { success: false, error: 'The stills could not be taken just now. Nothing was charged.' }
+  }
+}
+
 export async function executeScanTrending(
   args: Record<string, unknown>,
   scoped: Pick<WorkspaceActorSession, 'workspaceId' | 'actorUserId'>,

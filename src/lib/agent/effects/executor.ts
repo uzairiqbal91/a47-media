@@ -857,6 +857,9 @@ export async function executeAgentEffectCommand(
     // the first invocation is still holding the charge it can no longer refund. Nothing outside
     // this line is sized on it — a watch leaves no row a reaper fences — so it stays a literal.
     ...(command.toolName === 'watch_video' ? { leaseSeconds: 330 } : {}),
+    // ENG-1936 — the same reason: up to 300 s of sections, so the default 120 s lease would expire
+    // and the step be claimed again and paid twice.
+    ...(command.toolName === 'find_video_stills' ? { leaseSeconds: 330 } : {}),
   }
   let claim
   try {

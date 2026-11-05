@@ -489,6 +489,11 @@ export const READ_SOCIAL_ACCOUNT_CENTS = usageCents(0.1)
 export const READ_SOCIAL_POST_CENTS = usageCents(0.05)
 /** Watch a video: ~15¢. */
 export const WATCH_VIDEO_CENTS = usageCents(0.15)
+/**
+ * ENG-1936 (Andre, 5 Nov: "Yes, ~90¢ per ask") — stills found in a video from chat: up to 6 crisp
+ * frames, each a 4 s section at ~6.5¢, plus the shot map (~0.3¢). Missing stills are refunded pro rata.
+ */
+export const VIDEO_STILLS_CENTS = usageCents(0.4)
 /** Read an image or attachment: ~0.5¢ of vision. */
 export const READ_IMAGE_CENTS = usageCents(0.005)
 /** Research a topic, asked for on its own: ~10¢ of search. */
