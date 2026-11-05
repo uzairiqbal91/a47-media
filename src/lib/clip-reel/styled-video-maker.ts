@@ -45,7 +45,7 @@ import { morningReelCarouselClass } from './morning-reel-carousel-class'
 import { loadReelBranding } from './reel-brand'
 import { costRefRows, reelLedgerLink } from './reel-store'
 import { addCostAttribution, withCostAttribution } from '@/lib/ai/cost-attribution-context'
-import { transcribeReelWindow, type SpokenWord } from './reel-subtitles'
+import { subtitleCues, subtitleSpans, transcribeReelWindow, type SpokenWord } from './reel-subtitles'
 import type { ReelCostRef } from './reel-watch'
 import { pickCoverFrame, type ChooseActionFrame } from './reel-cover'
 import { pickActionFrame } from './cover-look'
@@ -641,11 +641,11 @@ export async function makePage(ctx: MakeContext, index: number): Promise<StyledM
       ...(request.format === 'reel' && request.layoutParts?.length ? { partLayouts: request.layoutParts } : {}),
     })
     const uploaded = await uploadVideoToStorage(await readFile(outPath), row.requested_by, name, service, true)
-    const poster = await coverFrame(ctx, outPath, made.seconds, text.headline ?? page.headline)
+    const poster = await coverFrame(ctx, outPath, made.seconds, text.headline ?? page.headline, heardWords.length ? subtitleSpans(subtitleCues(heardWords)) : [])
     const posterUrl = poster ? await uploadStill(service, `${row.requested_by}/${name}-poster.jpg`, poster.jpeg).catch(() => undefined) : undefined
     return { index, kind: 'video', url: uploaded.videoUrl, storagePath: uploaded.storagePath, storageProvider: uploaded.storageProvider, seconds: made.seconds, ...(posterUrl ? { posterUrl, ...(poster?.seconds !== undefined ? { posterSeconds: poster.seconds } : {}) } : {}), warnings: [...notes, ...made.warnings], ...(text.context ? { contextShown: made.contextShown } : {}), ...words }
   }
-  const { seconds, warnings, drawn } = await renderKitVideoPage({
+  const { seconds, warnings, drawn, subtitleSpans: spokenSpans } = await renderKitVideoPage({
     ...(trailer ? { trailer } : {}),
     page: kitPage,
     format: request.format,
@@ -686,7 +686,7 @@ export async function makePage(ctx: MakeContext, index: number): Promise<StyledM
     headlineOffClipWords: true,
   })
   const uploaded = await uploadVideoToStorage(await readFile(outPath), row.requested_by, name, service, true)
-  const poster = await coverFrame(ctx, outPath, seconds, text.headline ?? page.headline)
+  const poster = await coverFrame(ctx, outPath, seconds, text.headline ?? page.headline, spokenSpans)
   const posterUrl = poster ? await uploadStill(service, `${row.requested_by}/${name}-poster.jpg`, poster.jpeg).catch(() => undefined) : undefined
   return { index, kind: 'video', url: uploaded.videoUrl, storagePath: uploaded.storagePath, storageProvider: uploaded.storageProvider, seconds, ...(posterUrl ? { posterUrl, ...(poster?.seconds !== undefined ? { posterSeconds: poster.seconds } : {}) } : {}), warnings: [...notes, ...warnings], ...(text.context ? { contextShown: drawn?.contextDrawn === true } : {}), ...words }
 }
@@ -750,7 +750,7 @@ const COVER_LOOK_MS = 20_000
  * took whatever was on screen at 1 s and told Instagram nothing, so it showed the first frame.
  * `seconds` is where in the video it is (sent with the post). The blind 1 s frame stays the fallback.
  */
-async function coverFrame(ctx: MakeContext, videoPath: string, videoSeconds: number | undefined, storyPoint: string): Promise<{ jpeg: Buffer; seconds?: number } | null> {
+async function coverFrame(ctx: MakeContext, videoPath: string, videoSeconds: number | undefined, storyPoint: string, subtitlesOn: ReadonlyArray<{ from: number; to: number }> = []): Promise<{ jpeg: Buffer; seconds?: number } | null> {
   const choose: ChooseActionFrame | undefined = ctx.timeLeft() - AFTER_CUT_MS > COVER_LOOK_MS + 15_000
     ? async (frames) => {
       const picked = await pickActionFrame(frames, storyPoint, { timeoutMs: COVER_LOOK_MS })
@@ -765,7 +765,8 @@ async function coverFrame(ctx: MakeContext, videoPath: string, videoSeconds: num
     }
     : undefined
   const picked = typeof videoSeconds === 'number' && videoSeconds > 1.5
-    ? await pickCoverFrame(videoPath, videoSeconds, ctx.workDir, null, [], choose).catch(() => null)
+    // ENG-1180 as the other reels: never a frame with a subtitle on it (staging, 5 Nov: "the president," on the cover).
+    ? await pickCoverFrame(videoPath, videoSeconds, ctx.workDir, null, subtitlesOn, choose).catch(() => null)
     : null
   if (picked) {
     const jpeg = await sharp(picked.png).jpeg({ quality: 88 }).toBuffer().catch(() => null)

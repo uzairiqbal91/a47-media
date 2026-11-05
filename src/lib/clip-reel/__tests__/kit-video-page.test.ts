@@ -41,6 +41,10 @@ describe('renderKitVideoPage', () => {
     expect(params.segments[0].crop.width / params.segments[0].crop.height).toBeCloseTo(1080 / 600, 1)
     // Words keep their times on the first clip; the second said nothing; the third's move by 6 + 6 s.
     expect(params.subtitles.words).toEqual([words[0], { text: 'hello', start: 13, end: 13.4 }])
+    // ENG-1936 step 3 — and when they are on screen, for a cover frame without them.
+    expect(got.subtitleSpans.length).toBeGreaterThan(0)
+    expect(got.subtitleSpans[0].from).toBeCloseTo(1, 1)
+    expect(got.subtitleSpans.at(-1)!.to).toBeGreaterThanOrEqual(13.4)
   })
 
   it('keeps the still box with a photo, and hears nothing without subtitles', async () => {

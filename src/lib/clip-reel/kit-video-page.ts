@@ -9,7 +9,7 @@
  * the result. Throws on anything that would leave the page wrong.
  */
 import type { ReelBrandColors } from './render-brand-reel-overlay'
-import type { SpokenWord } from './reel-subtitles'
+import { subtitleCues, subtitleSpans, type SpokenWord } from './reel-subtitles'
 import { composeKitVideo, cropForBox, framingForBox, textBandsOnCanvas, type ClipTextBand, type ComposeKitVideoParams, type KitClipSegment } from './compose-kit-page'
 import { pixelBox, renderKitPage, scrimDarknessAt, type KitPageText, type PixelBox, type RenderKitPageResult } from './render-kit-page'
 import { VIDEO_CANVAS, fullFrameKitPage, type KitPage, type VideoFormat, type VideoKit } from './video-kit'
@@ -191,7 +191,7 @@ export function clipWordRowsOnPage(page: KitPage, format: VideoFormat, clips: re
 }
 
 /** Draw, fill and compose one video page. Returns its length and the drawing's warnings. */
-export async function renderKitVideoPage(params: KitVideoPageParams): Promise<{ seconds: number; warnings: string[]; drawn: RenderKitPageResult }> {
+export async function renderKitVideoPage(params: KitVideoPageParams): Promise<{ seconds: number; warnings: string[]; drawn: RenderKitPageResult; subtitleSpans: Array<{ from: number; to: number }> }> {
   // ENG-1906 — a reel keeps its words where the style puts them (inside Instagram's safe area).
   const page = params.still ? params.page : fullFrameKitPage(params.page, params.format === 'reel' ? { keepWords: true } : {})
   const drawn = await renderKitPage({
@@ -238,5 +238,6 @@ export async function renderKitVideoPage(params: KitVideoPageParams): Promise<{ 
     workDir: params.workDir,
     timeoutMs: params.timeoutMs(),
   })
-  return { seconds, warnings: drawn.warnings, drawn }
+  // ENG-1936 step 3 — when the subtitles are on screen, so a cover frame can be one without them.
+  return { seconds, warnings: drawn.warnings, drawn, subtitleSpans: params.subtitles && words.length ? subtitleSpans(subtitleCues(words)) : [] }
 }
