@@ -47,6 +47,10 @@ import { costRefRows, reelLedgerLink } from './reel-store'
 import { addCostAttribution, withCostAttribution } from '@/lib/ai/cost-attribution-context'
 import { transcribeReelWindow, type SpokenWord } from './reel-subtitles'
 import type { ReelCostRef } from './reel-watch'
+import { pickCoverFrame, type ChooseActionFrame } from './reel-cover'
+import { pickActionFrame } from './cover-look'
+import { COVER_CLEAN_LEDGER_OPERATION } from './reel-cover-clean'
+import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
 import { fitPageWords } from './kit-text-fit'
 import { renderKitPage, type KitPageText } from './render-kit-page'
 import { pageReviewNotes, splitEvidenceHedges } from './reel-review-notes'
@@ -637,9 +641,9 @@ export async function makePage(ctx: MakeContext, index: number): Promise<StyledM
       ...(request.format === 'reel' && request.layoutParts?.length ? { partLayouts: request.layoutParts } : {}),
     })
     const uploaded = await uploadVideoToStorage(await readFile(outPath), row.requested_by, name, service, true)
-    const poster = await posterFrame(outPath, ctx.workDir).catch(() => null)
-    const posterUrl = poster ? await uploadStill(service, `${row.requested_by}/${name}-poster.jpg`, poster).catch(() => undefined) : undefined
-    return { index, kind: 'video', url: uploaded.videoUrl, storagePath: uploaded.storagePath, storageProvider: uploaded.storageProvider, seconds: made.seconds, ...(posterUrl ? { posterUrl } : {}), warnings: [...notes, ...made.warnings], ...(text.context ? { contextShown: made.contextShown } : {}), ...words }
+    const poster = await coverFrame(ctx, outPath, made.seconds, text.headline ?? page.headline)
+    const posterUrl = poster ? await uploadStill(service, `${row.requested_by}/${name}-poster.jpg`, poster.jpeg).catch(() => undefined) : undefined
+    return { index, kind: 'video', url: uploaded.videoUrl, storagePath: uploaded.storagePath, storageProvider: uploaded.storageProvider, seconds: made.seconds, ...(posterUrl ? { posterUrl, ...(poster?.seconds !== undefined ? { posterSeconds: poster.seconds } : {}) } : {}), warnings: [...notes, ...made.warnings], ...(text.context ? { contextShown: made.contextShown } : {}), ...words }
   }
   const { seconds, warnings, drawn } = await renderKitVideoPage({
     ...(trailer ? { trailer } : {}),
@@ -682,9 +686,9 @@ export async function makePage(ctx: MakeContext, index: number): Promise<StyledM
     headlineOffClipWords: true,
   })
   const uploaded = await uploadVideoToStorage(await readFile(outPath), row.requested_by, name, service, true)
-  const poster = await posterFrame(outPath, ctx.workDir).catch(() => null)
-  const posterUrl = poster ? await uploadStill(service, `${row.requested_by}/${name}-poster.jpg`, poster).catch(() => undefined) : undefined
-  return { index, kind: 'video', url: uploaded.videoUrl, storagePath: uploaded.storagePath, storageProvider: uploaded.storageProvider, seconds, ...(posterUrl ? { posterUrl } : {}), warnings: [...notes, ...warnings], ...(text.context ? { contextShown: drawn?.contextDrawn === true } : {}), ...words }
+  const poster = await coverFrame(ctx, outPath, seconds, text.headline ?? page.headline)
+  const posterUrl = poster ? await uploadStill(service, `${row.requested_by}/${name}-poster.jpg`, poster.jpeg).catch(() => undefined) : undefined
+  return { index, kind: 'video', url: uploaded.videoUrl, storagePath: uploaded.storagePath, storageProvider: uploaded.storageProvider, seconds, ...(posterUrl ? { posterUrl, ...(poster?.seconds !== undefined ? { posterSeconds: poster.seconds } : {}) } : {}), warnings: [...notes, ...warnings], ...(text.context ? { contextShown: drawn?.contextDrawn === true } : {}), ...words }
 }
 
 /** ENG-1835 — the seconds a reel's clips share: a highlight reel's limit, less a trailer's end card. PURE. */
@@ -734,6 +738,41 @@ async function uploadStill(service: SupabaseClient, storagePath: string, bytes: 
   const { error } = await service.storage.from(STILL_BUCKET).upload(storagePath, bytes, { contentType: 'image/jpeg', upsert: true })
   if (error) throw new Error(`a page could not be stored: ${error.message}`)
   return `${base}/storage/v1/object/public/${STILL_BUCKET}/${storagePath}`
+}
+
+/** ENG-1936 step 3 — the cover look's share of the slot; without that much left the sharpest frame is used. */
+const COVER_LOOK_MS = 20_000
+
+/**
+ * ENG-1936 step 3 — the video page's cover: the frame a look says shows the story best (a clear,
+ * open-eyed face; ~1¢), else the sharpest of frames across the video, never a fade or a black frame —
+ * the frame the morning and template reels already choose (`pickCoverFrame`). Before this a chat reel
+ * took whatever was on screen at 1 s and told Instagram nothing, so it showed the first frame.
+ * `seconds` is where in the video it is (sent with the post). The blind 1 s frame stays the fallback.
+ */
+async function coverFrame(ctx: MakeContext, videoPath: string, videoSeconds: number | undefined, storyPoint: string): Promise<{ jpeg: Buffer; seconds?: number } | null> {
+  const choose: ChooseActionFrame | undefined = ctx.timeLeft() - AFTER_CUT_MS > COVER_LOOK_MS + 15_000
+    ? async (frames) => {
+      const picked = await pickActionFrame(frames, storyPoint, { timeoutMs: COVER_LOOK_MS })
+      if (picked.called) {
+        const completion = picked.completion
+        const recorded = completion
+          ? await recordOpenRouterCost(ctx.service, { workspaceId: ctx.row.client_workspace_id, actorUserId: ctx.row.requested_by, operation: COVER_CLEAN_LEDGER_OPERATION, completion, planItemId: null }).catch(() => ({ recorded: false as const }))
+          : { recorded: false as const }
+        ctx.costRefs.push({ provider: 'openrouter', externalId: completion?.requestId ?? null, costUsd: completion?.costUsd ?? null, recorded: recorded.recorded })
+      }
+      return picked.value
+    }
+    : undefined
+  const picked = typeof videoSeconds === 'number' && videoSeconds > 1.5
+    ? await pickCoverFrame(videoPath, videoSeconds, ctx.workDir, null, [], choose).catch(() => null)
+    : null
+  if (picked) {
+    const jpeg = await sharp(picked.png).jpeg({ quality: 88 }).toBuffer().catch(() => null)
+    if (jpeg) return { jpeg, seconds: picked.seconds }
+  }
+  const blind = await posterFrame(videoPath, ctx.workDir).catch(() => null)
+  return blind ? { jpeg: blind } : null
 }
 
 async function posterFrame(videoPath: string, workDir: string): Promise<Buffer> {
@@ -797,6 +836,9 @@ async function finishMake(ctx: MakeContext, request: StyledRequest): Promise<voi
     ...(request.ownPostSource ? { own_post_source: true } : {}),
     thumbnail_url: made.find((m) => m.posterUrl)?.posterUrl ?? made.find((m) => m.kind !== 'video')?.url,
     ...(request.format === 'reel' ? { seconds: made[0]?.seconds } : {}),
+    // ENG-1936 step 3 — where the reel's cover is in the video: the post names that frame as its cover
+    // (publish-headless `thumbnail_timestamp_ms`) instead of Instagram's first frame.
+    ...(request.format === 'reel' && typeof made[0]?.posterSeconds === 'number' && made[0]?.posterUrl ? { cover_seconds: made[0].posterSeconds } : {}),
     pages: made.map((m) => {
       const page = pages[m.index]
       const clips = clipsOfPage(pages, m.index)

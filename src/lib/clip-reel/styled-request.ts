@@ -205,6 +205,8 @@ export const styledMadePageSchema = z.object({
   seconds: z.number().optional(),
   /** A video page's poster frame (JPEG). */
   posterUrl: z.string().optional(),
+  /** ENG-1936 step 3 — where in the video that poster frame is (seconds), when it was chosen, not blind. */
+  posterSeconds: z.number().min(0).optional(),
   /** What the renderer could not draw as asked (a smaller headline, an italic it cannot draw). */
   warnings: z.array(z.string()).default([]),
   /** ENG-1625 — the line of context went on this page (under the headline, where the style had room). */

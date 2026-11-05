@@ -373,6 +373,17 @@ describe('ENG-1601 — what the research could not confirm is for the reviewer, 
     expect(content.text).toMatch(/^Bidaisee catch ends de Kock’s hundred\n\nNavin Bidaisee took a stunning catch/)
     expect(content.text).not.toMatch(/does not confirm|posted on/)
   })
+
+  it('ENG-1936 — the reel names where its chosen cover frame is, so the post uses that frame (none when the poster was blind)', async () => {
+    const req = () => request({ format: 'reel', styleRef: 'preset:a47_reel', stories: [STORY_CPL], pastedUrls: [CPL], hold: { videoPages: 1, cents: 55 }, plan: { status: 'approved', pages: [reelPage], dropped: [] } })
+    const page0 = { index: 0, kind: 'video', url: 'https://s/p0', storagePath: 'o/p0', storageProvider: 'supabase', seconds: 25, posterUrl: 'https://s/p0-poster.jpg', warnings: [] }
+    const t = tables(req())
+    await makeStyledVideo(fakeService(t) as never, 'reel-1', { makePage: (async () => ({ ...page0, posterSeconds: 11.5 })) as never })
+    expect(t.content_outputs[0].content).toMatchObject({ thumbnail_url: 'https://s/p0-poster.jpg', cover_seconds: 11.5 })
+    const blind = tables(req())
+    await makeStyledVideo(fakeService(blind) as never, 'reel-1', { makePage: (async () => page0) as never })
+    expect(blind.content_outputs[0].content).not.toHaveProperty('cover_seconds')
+  })
 })
 
 describe('ENG-1667 — a morning reel story\'s video carousel of its one clip takes the reel\'s class', () => {
