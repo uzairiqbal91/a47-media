@@ -23,7 +23,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-import type { Source } from '@/lib/content/sources'
+import { normalizeSources, type Source } from '@/lib/content/sources'
 import { readShotMap, shotMoments, type ShotMapRecord } from '@/lib/content/video-shot-map'
 import { VERBATIM_QUOTES_LABEL, VIDEO_SUMMARY_LABEL } from '@/lib/ingest/youtube-quote-bank-format'
 
@@ -463,4 +463,43 @@ export async function videoStillsForDeck(params: {
     console.warn('[video-stills] skipped', { runId: params.runId, error: error instanceof Error ? error.message : String(error) })
     return []
   }
+}
+
+/** ENG-1936 step 6 — a stored still's file name, as the "Fix slides" panel sends it back. */
+export const DECK_STILL_NAME = /^still-\d{1,6}\.jpg$/
+
+export interface DeckStillChoice {
+  /** `still-<seconds>.jpg` in the deck's run folder. */
+  name: string
+  /** The second of the video it shows. */
+  at: number
+  /** Signed for the hour: shown in the panel, and placed as it is when chosen. */
+  imageUrl: string
+  /** The video at that moment — the credit's link. */
+  sourceUrl: string
+  credit: string
+}
+
+/**
+ * ENG-1936 step 6 (Andre, 5 Nov: "auto with swap") — the stills this deck's video already gave (stored
+ * under the run when it was painted, so choosing one costs nothing), for the reviewer to put on a slide.
+ * Empty when the piece has no YouTube video source or no stills were stored. `only` reads one name.
+ */
+export async function deckStillChoices(params: { serviceClient: SupabaseClient; runId: string; sources: unknown; only?: string }): Promise<DeckStillChoice[]> {
+  const video = youtubeVideoSource(normalizeSources(params.sources))
+  if (!video) return []
+  const storage = params.serviceClient.storage.from(STILLS_BUCKET)
+  const folder = stillsFolder(params.runId)
+  const listed = await storage.list(folder).catch(() => ({ data: null }))
+  const names = (listed.data ?? [])
+    .map((f) => ({ name: f.name, at: storedSeconds(f.name) }))
+    .filter((f): f is { name: string; at: number } => f.at !== null && (params.only === undefined || f.name === params.only))
+    .sort((a, b) => a.at - b.at)
+    .slice(0, MAX_VIDEO_STILL_CANDIDATES * 2)
+  const credit = `Still from ${video.channel ?? 'the video'} (YouTube)`
+  const signed = await Promise.all(names.map(async ({ name, at }) => {
+    const { data } = await storage.createSignedUrl(`${folder}/${name}`, 3600).catch(() => ({ data: null }))
+    return data?.signedUrl ? { name, at, imageUrl: data.signedUrl, sourceUrl: `https://youtu.be/${video.id}?t=${Math.round(at)}`, credit } : null
+  }))
+  return signed.filter((still): still is DeckStillChoice => still !== null)
 }

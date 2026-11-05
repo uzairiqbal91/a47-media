@@ -6,7 +6,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-import { framesInSection, hashDistance, offsetInSection, quotedSpeakers, speakerAt, stillFrameFilter, stillTimes, videoStillsForDeck, youtubeVideoSource, MAX_VIDEO_STILL_CANDIDATES, MAX_VIDEO_STILLS, MAX_VIDEO_STILLS_FOR_PANELS, SECTION_CONCURRENCY, type StillDeps } from '@/lib/content/source-video-stills'
+import { deckStillChoices, framesInSection, hashDistance, offsetInSection, quotedSpeakers, speakerAt, stillFrameFilter, stillTimes, videoStillsForDeck, youtubeVideoSource, MAX_VIDEO_STILL_CANDIDATES, MAX_VIDEO_STILLS, MAX_VIDEO_STILLS_FOR_PANELS, SECTION_CONCURRENCY, type StillDeps } from '@/lib/content/source-video-stills'
 import { VERBATIM_QUOTES_LABEL, VIDEO_SUMMARY_LABEL } from '@/lib/ingest/youtube-quote-bank-format'
 import type { Source } from '@/lib/content/sources'
 
@@ -339,5 +339,16 @@ describe('ENG-1936 — a several-panel deck takes its further moments from the v
       vi.unstubAllEnvs()
     }
     expect(never).not.toHaveBeenCalled()
+  })
+})
+
+describe('ENG-1936 step 6 — deckStillChoices (the stills "Fix slides" offers)', () => {
+  it('the run\'s stored stills, in video order, signed, each with its moment\'s credit link; nothing without a video', async () => {
+    const storage = fakeStorage([{ name: 'still-3723.jpg' }, { name: 'claim.json' }, { name: 'still-725.jpg' }, { name: 'done.json' }])
+    const stills = await deckStillChoices({ serviceClient: storage.client, runId: 'run-1', sources: [NEWS, VIDEO] })
+    expect(stills.map((s) => [s.name, s.at, s.sourceUrl])).toEqual([['still-725.jpg', 725, 'https://youtu.be/EqhHiUJE8d0?t=725'], ['still-3723.jpg', 3723, 'https://youtu.be/EqhHiUJE8d0?t=3723']])
+    expect(stills[0]).toMatchObject({ imageUrl: 'https://cdn.example/A47/Graphic/run-1/video-stills/still-725.jpg?token=t', credit: 'Still from Aurum Story (YouTube)' })
+    expect(await deckStillChoices({ serviceClient: storage.client, runId: 'run-1', sources: [VIDEO], only: 'still-725.jpg' })).toHaveLength(1)
+    expect(await deckStillChoices({ serviceClient: storage.client, runId: 'run-1', sources: [NEWS] })).toEqual([])
   })
 })

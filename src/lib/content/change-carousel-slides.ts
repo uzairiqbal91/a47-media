@@ -115,6 +115,11 @@ export interface SlideFix {
   position: number
   words?: RewrittenSlideCopy
   newPicture?: boolean
+  /**
+   * ENG-1936 step 6 — the reviewer chose this photo for the slide (another still of the deck's video,
+   * resolved and signed server-side from the run's own stored stills): placed as it is, like a kept photo.
+   */
+  photo?: Extract<SlidePhotoRequest, { kind: 'keep_photo' }>
 }
 
 export interface CarouselSlideChangeTarget {
@@ -148,7 +153,7 @@ export interface CarouselSlideChangeTarget {
    * ENG-1849 — a "Fix slides" round: the slides whose picture must not come back (the others keep theirs),
    * and the slides given new words.
    */
-  fixes?: { newPicture: number[]; newWords: number[] }
+  fixes?: { newPicture: number[]; newWords: number[]; chosenPhoto?: number[] }
 }
 
 export type CarouselSlideChangeOutcome =
@@ -517,7 +522,7 @@ async function prepareSlideFixes(
   const { slides, copy, variant, base } = context
   const fixes = [...(request.slideFixes ?? [])].sort((a, b) => a.position - b.position)
   const hasWords = (fix: SlideFix) => Boolean(fix.words) && (['headline', 'body'] as const).some((field) => fix.words![field] !== undefined)
-  const empty = fixes.filter((fix) => !hasWords(fix) && fix.newPicture !== true).map((fix) => fix.position)
+  const empty = fixes.filter((fix) => !hasWords(fix) && fix.newPicture !== true && !fix.photo).map((fix) => fix.position)
   if (empty.length > 0) throw new CarouselSlideChangeRefusal(`Nothing was painted: say what changes on ${label(empty)} (new words, a new picture, or both).`)
   const worded = fixes.filter(hasWords)
   const problems = worded.flatMap((fix) => rewrittenSlideProblems(copy, { position: fix.position, words: fix.words!, operatorWords: request.operatorWords })
@@ -560,12 +565,17 @@ async function prepareSlideFixes(
       const saved = numbers ? numberCheckWithOperatorWords(next, [request.operatorWords]) : null
       if (saved) next = { ...next, number_check: saved.record }
     }
-    const newPicture = fixes.filter((fix) => fix.newPicture === true).map((fix) => fix.position)
-    // A slide with new words and no new picture shows its own real photo again (ENG-1500, staging 21 Oct).
-    const kept = new Map(worded
-      .filter((fix) => fix.newPicture !== true)
-      .map((fix) => [fix.position, slideRealPhoto(variant.render_metadata, fix.position)] as const)
-      .filter((entry): entry is readonly [number, Extract<SlidePhotoRequest, { kind: 'keep_photo' }>] => entry[1] !== undefined))
+    const chosen = fixes.filter((fix) => fix.photo !== undefined)
+    const newPicture = fixes.filter((fix) => fix.newPicture === true && !fix.photo).map((fix) => fix.position)
+    // A slide with new words and no new picture shows its own real photo again (ENG-1500, staging 21 Oct);
+    // ENG-1936 step 6 — a slide whose still the reviewer chose shows that one instead.
+    const kept = new Map([
+      ...worded
+        .filter((fix) => fix.newPicture !== true && !fix.photo)
+        .map((fix) => [fix.position, slideRealPhoto(variant.render_metadata, fix.position)] as const)
+        .filter((entry): entry is readonly [number, Extract<SlidePhotoRequest, { kind: 'keep_photo' }>] => entry[1] !== undefined),
+      ...chosen.map((fix) => [fix.position, fix.photo!] as const),
+    ])
     const renderCopy = kept.size > 0 ? copyWithSlidePhotoRequests(next, kept) : undefined
     const artwork = slidesCarrying(variant.render_metadata, [NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE, NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE])
       .filter((position) => slides.includes(position) && !kept.has(position))
@@ -575,8 +585,8 @@ async function prepareSlideFixes(
       positions: slides,
       differentPicture: newPicture.length > 0,
       ...(artwork.length > 0 ? { artworkPositions: artwork } : {}),
-      ...(worded.length > 0 ? { rewritten: { carouselCopy: next, ...(renderCopy ? { renderCopy } : {}) } } : {}),
-      fixes: { newPicture, newWords: wordedAt },
+      ...(worded.length > 0 || chosen.length > 0 ? { rewritten: { carouselCopy: next, ...(renderCopy ? { renderCopy } : {}) } } : {}),
+      fixes: { newPicture, newWords: wordedAt, ...(chosen.length > 0 ? { chosenPhoto: chosen.map((fix) => fix.position) } : {}) },
     }
   } catch (error) {
     await releaseRender(client, variant.id, request.owner, request.deadlineAt)
@@ -1026,7 +1036,7 @@ async function paintAndApply(
       ? ', with a real photo matched to its new words (it may differ from the one it showed before)'
       : '; its picture was painted again with the new words and looks different (never tell the operator its picture is unchanged)'
   const note = target.fixes
-    ? `Fixed ${named}: only ${one ? 'that slide was' : 'those slides were'} repainted, in the deck's own style${target.fixes.newWords.length > 0 ? `, with new words on ${label(target.fixes.newWords)}` : ''}${target.fixes.newPicture.length > 0 ? ` and a new picture on ${label(target.fixes.newPicture)}` : ''}; every other slide is exactly as it was. This is a new version of the same piece (variant ${variant.id}), selected and waiting for review; the earlier version is kept.${textOnlyNote}`
+    ? `Fixed ${named}: only ${one ? 'that slide was' : 'those slides were'} repainted, in the deck's own style${target.fixes.newWords.length > 0 ? `, with new words on ${label(target.fixes.newWords)}` : ''}${target.fixes.newPicture.length > 0 ? ` and a new picture on ${label(target.fixes.newPicture)}` : ''}${target.fixes.chosenPhoto?.length ? ` and the chosen still on ${label(target.fixes.chosenPhoto)}` : ''}; every other slide is exactly as it was. This is a new version of the same piece (variant ${variant.id}), selected and waiting for review; the earlier version is kept.${textOnlyNote}`
     : target.rewritten
     ? `Changed the words on ${named} and repainted only that slide, in the deck's own style${target.differentPicture ? ' with a different picture' : target.rewritten.renderCopy ? (slidePhotoResults(variant.renderMetadata, target.positions).some((result) => result.placed) ? ', with the same real photo placed again' : '; its earlier photo could not be placed again, so its picture is new') : repaintedPicture}; every other slide is exactly as it was.${target.rewritten.photoSetAside ? ' The photo arguments sent with the new words were not used: a different photo for the slide is its own change (redo with own_photo_path or search_again) if the operator wants one.' : ''} This is a new version of the same piece (variant ${variant.id}), selected and waiting for review; the earlier version is kept.${textOnlyNote}`
     : target.action === 'add'

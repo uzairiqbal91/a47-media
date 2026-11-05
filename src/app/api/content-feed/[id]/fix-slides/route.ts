@@ -12,6 +12,7 @@ import {
 import { MAX_CHANGED_SLIDES } from '@/lib/content/carousel-slide-change'
 import { SLIDE_FIX_RESULT_KEY, slideFixMessageForPerson as forPerson, type SlideFixResult } from '@/lib/content/slide-fix-state'
 import { updateCarouselRenderVariantMetadataIf } from '@/lib/content/carousel-render-variants'
+import { DECK_STILL_NAME, deckStillChoices } from '@/lib/content/source-video-stills'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { assertCanGenerate } from '@/lib/workspace/mc-capability-gates'
@@ -39,6 +40,8 @@ const fixSchema = z.object({
   headline: z.string().max(400).optional(),
   body: z.string().max(1200).optional(),
   newPicture: z.boolean().optional(),
+  /** ENG-1936 step 6 — another still of the deck's video for this slide (`still-<seconds>.jpg`, from GET …/video-stills). */
+  still: z.string().regex(DECK_STILL_NAME).optional(),
 })
 const bodySchema = z.object({ fixes: z.array(fixSchema).min(1).max(MAX_CHANGED_SLIDES) })
 
@@ -59,7 +62,7 @@ export async function POST(request: NextRequest, { params }: Params) {
   }
 
   const service = await createServiceClient()
-  const { data: piece } = await service.from('content_outputs').select('id, client_workspace_id').eq('id', id).maybeSingle()
+  const { data: piece } = await service.from('content_outputs').select('id, client_workspace_id, run_id, sources').eq('id', id).maybeSingle()
   const workspaceId = (piece as { client_workspace_id?: string | null } | null)?.client_workspace_id
   if (!piece || !workspaceId) return NextResponse.json({ error: 'Carousel not found' }, { status: 404 })
   const actor = await resolveWorkspaceActor(workspaceId, user.id)
@@ -67,6 +70,15 @@ export async function POST(request: NextRequest, { params }: Params) {
   const denial = await assertCanGenerate(service, user.id)
   if (denial) return denial
 
+  // ENG-1936 step 6 — a chosen still is read from THIS piece's own stored stills only (never a URL from
+  // the request), and signed here.
+  const chosenStills = new Map<string, Extract<NonNullable<SlideFix['photo']>, { kind: 'keep_photo' }>>()
+  for (const name of new Set(parsed.data.fixes.flatMap((fix) => (fix.still ? [fix.still] : [])))) {
+    const runId = (piece as { run_id?: string | null }).run_id
+    const [found] = runId ? await deckStillChoices({ serviceClient: service, runId, sources: (piece as { sources?: unknown }).sources, only: name }) : []
+    if (!found) return NextResponse.json({ error: 'That still is no longer stored for this carousel. Close the panel, open it again and choose another.' }, { status: 422 })
+    chosenStills.set(name, { kind: 'keep_photo', imageUrl: found.imageUrl, sourceUrl: found.sourceUrl, credit: found.credit })
+  }
   // A field left empty is not sent (as chat's `new_copy`): an empty headline painted the old one into
   // its place (staging, 21 Oct). A slide's words can be changed, not removed.
   const fixes: SlideFix[] = parsed.data.fixes.map((fix) => {
@@ -75,7 +87,7 @@ export async function POST(request: NextRequest, { params }: Params) {
     return {
       position: fix.slide,
       ...(headline || body ? { words: { ...(headline ? { headline } : {}), ...(body ? { body } : {}) } } : {}),
-      ...(fix.newPicture ? { newPicture: true } : {}),
+      ...(fix.still ? { photo: chosenStills.get(fix.still)! } : fix.newPicture ? { newPicture: true } : {}),
     }
   })
   // The reviewer's own words: an exact-copy deck takes them as written, and a figure they typed is theirs.

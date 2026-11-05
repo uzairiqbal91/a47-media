@@ -14,7 +14,9 @@ const state = vi.hoisted(() => ({
   prepare: vi.fn(),
   apply: vi.fn(),
   recorded: [] as Array<{ variantId: string; patch: Record<string, unknown> | null }>,
+  stills: vi.fn(),
 }))
+vi.mock('@/lib/content/source-video-stills', async (original) => ({ ...(await original<object>()), deckStillChoices: state.stills }))
 
 vi.mock('next/server', async (original) => ({
   ...(await original<typeof import('next/server')>()),
@@ -131,6 +133,27 @@ describe('ENG-1849 — fix-slides', () => {
     expect((await call({ fixes: [{ slide: 1, newPicture: true }] })).status).toBe(403)
     state.piece = null
     expect((await call({ fixes: [{ slide: 1, newPicture: true }] })).status).toBe(404)
+    expect(state.prepare).not.toHaveBeenCalled()
+  })
+})
+
+describe('ENG-1936 step 6 — a still chosen for a slide', () => {
+  it('is read from the piece\'s own stored stills and placed as that slide\'s photo', async () => {
+    state.piece = { id: 'piece-1', client_workspace_id: 'ws-1', run_id: 'run-1', sources: [{ url: 'https://www.youtube.com/watch?v=D76BdIPTfGw' }] }
+    state.stills.mockResolvedValue([{ name: 'still-725.jpg', at: 725, imageUrl: 'https://signed/725.jpg', sourceUrl: 'https://youtu.be/D76BdIPTfGw?t=725', credit: 'Still from X (YouTube)' }])
+    const res = await call({ fixes: [{ slide: 2, still: 'still-725.jpg', newPicture: true }] })
+    expect(res.status).toBe(202)
+    expect(state.stills).toHaveBeenCalledWith(expect.objectContaining({ runId: 'run-1', only: 'still-725.jpg' }))
+    expect(state.prepare).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      slideFixes: [{ position: 2, photo: { kind: 'keep_photo', imageUrl: 'https://signed/725.jpg', sourceUrl: 'https://youtu.be/D76BdIPTfGw?t=725', credit: 'Still from X (YouTube)' } }],
+    }))
+  })
+
+  it('a still that is not stored for the piece, or not a still name at all, paints nothing', async () => {
+    state.piece = { id: 'piece-1', client_workspace_id: 'ws-1', run_id: 'run-1', sources: [] }
+    state.stills.mockResolvedValue([])
+    expect((await call({ fixes: [{ slide: 2, still: 'still-9.jpg' }] })).status).toBe(422)
+    expect((await call({ fixes: [{ slide: 2, still: '../other/still-9.jpg' }] })).status).toBe(400)
     expect(state.prepare).not.toHaveBeenCalled()
   })
 })
