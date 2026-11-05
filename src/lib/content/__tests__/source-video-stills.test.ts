@@ -55,6 +55,18 @@ describe('pure parts', () => {
     expect(stillTimes('[Spoken on camera] no times', 3)).toEqual([])
   })
 
+  it('ENG-1893 — with quoteMoments, one quote per slide and the panels\' moments spread over the video (Andre: "spread across video")', () => {
+    // 3 slides, 8 panels: the 3 quotes, then 5 evenly over 0–1:02:03 (the excerpt's first to last timestamp).
+    expect(stillTimes(EXCERPT, 8, 3)).toEqual([372, 725, 1117, 1862, 2606, 2722, 3351, 3723])
+    // Fewer quotes than slides: topped up from the summary, as before.
+    expect(stillTimes(EXCERPT, 6, 4)).toEqual([0, 725, 931, 2722, 2792, 3723])
+    // Never two within 20 s; quoteMoments at or above count is the old behaviour.
+    const spread = stillTimes(EXCERPT, 8, 3)
+    spread.forEach((t, i) => i > 0 && expect(t - spread[i - 1]).toBeGreaterThanOrEqual(20))
+    expect(stillTimes(EXCERPT, 3, 3)).toEqual(stillTimes(EXCERPT, 3))
+    expect(stillTimes('[Spoken on camera] no times', 8, 3)).toEqual([])
+  })
+
   it('the frame is read two seconds into its section (a cheap 4K decode), the moment before the quote', () => {
     expect(offsetInSection(2722)).toBe(1.5)
     expect(offsetInSection(0)).toBe(0.5)
@@ -93,6 +105,13 @@ describe('videoStillsForDeck', () => {
     })
     expect(d.grabFrames).toHaveBeenCalledWith('https://api.apify.com/kv/s.mp4', [1.5, 2.5, 3.5])
     expect(d.runSection).toHaveBeenCalledWith(VIDEO.url, { startSeconds: 2722, endSeconds: 2724 }, expect.objectContaining({ marginSeconds: 1, sink: expect.objectContaining({ runId: 'run-1', workspaceId: 'ws' }) }))
+  })
+
+  it('ENG-1893 — a stacked-panel deck asks for one quote moment per slide and spreads the rest over the video', async () => {
+    const d = deps()
+    await videoStillsForDeck({ ...ok(), sources: [VIDEO], count: 8, maxSections: MAX_VIDEO_STILLS_FOR_PANELS, quoteMoments: 3, serviceClient: fakeStorage().client, deps: d })
+    const asked = (d.runSection as ReturnType<typeof vi.fn>).mock.calls.map((call) => (call[1] as { startSeconds: number }).startSeconds).sort((a, b) => a - b)
+    expect(asked).toEqual(stillTimes(EXCERPT, 8, 3))
   })
 
   it('ENG-1893 — 4 sections at most by default; a stacked-panel deck may ask for up to 8 (one moment per panel)', async () => {
@@ -215,10 +234,10 @@ describe('videoStillsForDeck', () => {
     const { readFileSync } = await import('node:fs')
     const source = readFileSync('src/lib/content/render-html-carousel.ts', 'utf8')
     expect(source.indexOf('videoStillsForDeck({')).toBeGreaterThan(source.indexOf("const illustrationsOnly = photoPolicy === 'illustrations_only'"))
-    expect(source).toContain('const startVideoStills = (count: number, maxSections?: number) => (expectedWorkspaceId && !illustrationsOnly')
+    expect(source).toContain('const startVideoStills = (count: number, maxSections?: number, quoteMoments?: number) => (expectedWorkspaceId && !illustrationsOnly')
     // ENG-1893 — a copied look waits for the spot reading and takes one moment per panel; every other deck as before.
     expect(source).toContain('let videoStills: Promise<VideoStill[]> | null = stillsPerPanel ? null : startVideoStills(storedSlides.length)')
-    expect(source).toContain('startVideoStills(Math.max(storedSlides.length, panels), panels > storedSlides.length ? MAX_VIDEO_STILLS_FOR_PANELS : undefined)')
+    expect(source).toContain('startVideoStills(panels, MAX_VIDEO_STILLS_FOR_PANELS, storedSlides.length)')
     const pool = source.slice(source.indexOf('const verifiedCandidates: CarouselImageCandidate[]'), source.indexOf('const verifiedCandidates: CarouselImageCandidate[]') + 900)
     expect(pool).toContain('...videoStillRows')
     // ENG-1893 — the id prefix the subject gate reads a still by (`isSourceVideoStillCandidate`).

@@ -2185,11 +2185,12 @@ export async function loadHtmlCarouselContext(
   // such a deck never pays for one), hard-stopped so the painter keeps its window; an export only
   // reads what an earlier render stored.
   const videoStillsStartedAt = Date.now()
-  const startVideoStills = (count: number, maxSections?: number) => (expectedWorkspaceId && !illustrationsOnly
+  const startVideoStills = (count: number, maxSections?: number, quoteMoments?: number) => (expectedWorkspaceId && !illustrationsOnly
     ? videoStillsForDeck({
         sources: normalizeSources(news.sources),
         count,
         ...(maxSections ? { maxSections } : {}),
+        ...(quoteMoments !== undefined ? { quoteMoments } : {}),
         runId,
         workspaceId: expectedWorkspaceId,
         serviceClient,
@@ -2470,7 +2471,10 @@ export async function loadHtmlCarouselContext(
         styleCount: painterAdHocStyleUrls.length || styleReferenceAssetIds.length,
       })
       const panels = slideDrafts.reduce((count, slide) => count + Math.max(1, sizes.get(slide.position)?.spotCount ?? 1), 0)
-      return startVideoStills(Math.max(storedSlides.length, panels), panels > storedSlides.length ? MAX_VIDEO_STILLS_FOR_PANELS : undefined)
+      // ENG-1893 (Andre, 5 Nov) — one quote moment per slide; the panels' further moments spread over the video.
+      return panels > storedSlides.length
+        ? startVideoStills(panels, MAX_VIDEO_STILLS_FOR_PANELS, storedSlides.length)
+        : startVideoStills(storedSlides.length)
     })().catch(() => [] as VideoStill[])
   }
   const primaryImageUrl = text(news.image_scrape_url)

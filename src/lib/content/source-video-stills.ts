@@ -154,8 +154,14 @@ const seconds = (m: RegExpMatchArray) => (Number(m[1] ?? 0) * 3600) + Number(m[2
 /**
  * The moments to take stills at: the exact quotes' times first (part 2's bank), then the summary's
  * timestamps, spread evenly to `count` and in the order said. Never two within 20 s. PURE.
+ *
+ * ENG-1893 (Andre, 5 Nov: "spread across video"; staging e553963b — five of eight quote moments fell
+ * in the first eight minutes of a podcast, one camera shot, so the stacked panels showed one picture)
+ * — with `quoteMoments` below `count`, only that many come from the quotes (one per slide's main
+ * photo); the rest are spaced evenly over the video's timeline (its first to last timestamp), where
+ * the other camera angles and close-ups are.
  */
-export function stillTimes(excerpt: string, count: number): number[] {
+export function stillTimes(excerpt: string, count: number, quoteMoments?: number): number[] {
   if (count <= 0) return []
   const summaryAt = excerpt.indexOf(VIDEO_SUMMARY_LABEL)
   const bankAt = excerpt.indexOf(VERBATIM_QUOTES_LABEL)
@@ -165,7 +171,20 @@ export function stillTimes(excerpt: string, count: number): number[] {
   const quotes = distinct([...bankText.matchAll(STAMP)].map(seconds))
   const summary = distinct([...restText.matchAll(STAMP)].map(seconds)).filter((t) => !quotes.some((q) => Math.abs(q - t) < 20))
   const spread = (list: number[], n: number) => (list.length <= n ? list : Array.from({ length: n }, (_, i) => list[Math.round((i * (list.length - 1)) / Math.max(1, n - 1))]))
-  const picked = quotes.length >= count ? spread(quotes, count) : [...quotes, ...spread(summary, count - quotes.length)]
+  const fromQuotes = (n: number) => (quotes.length >= n ? spread(quotes, n) : [...quotes, ...spread(summary, n - quotes.length)])
+  if (quoteMoments === undefined || quoteMoments >= count) return [...new Set(fromQuotes(count))].sort((a, b) => a - b)
+  const picked = fromQuotes(Math.max(0, quoteMoments))
+  const timeline = [...quotes, ...summary]
+  if (timeline.length === 0) return []
+  const first = Math.min(...timeline)
+  const last = Math.max(...timeline)
+  const extra = count - picked.length
+  for (let i = 0; i < extra; i++) {
+    const at = Math.round(first + ((i + 0.5) * (last - first)) / extra)
+    // Off a moment already taken, by half a minute either way; a timeline too short for it gives fewer.
+    const free = [at, at + 30, at - 30, at + 60, at - 60].find((t) => t >= first && t <= last && !picked.some((p) => Math.abs(p - t) < 20))
+    if (free !== undefined) picked.push(free)
+  }
   return [...new Set(picked)].sort((a, b) => a - b)
 }
 
@@ -297,6 +316,8 @@ export async function videoStillsForDeck(params: {
   storedOnly?: boolean
   /** ENG-1893 — the most sections to pay for ({@link MAX_VIDEO_STILLS} when absent). */
   maxSections?: number
+  /** ENG-1893 — how many moments come from the quotes; the rest are spread over the video (`stillTimes`). */
+  quoteMoments?: number
   deps?: StillDeps
   now?: () => number
 }): Promise<VideoStill[]> {
@@ -333,7 +354,7 @@ export async function videoStillsForDeck(params: {
     const claimedAt = claim ? Date.parse(claim.updated_at ?? claim.created_at ?? '') : NaN
     if (claim && !(now() - claimedAt > CLAIM_STALE_MS)) return []
 
-    const times = stillTimes(video.excerpt, Math.min(Math.min(params.maxSections ?? MAX_VIDEO_STILLS, MAX_VIDEO_STILLS_FOR_PANELS), params.count))
+    const times = stillTimes(video.excerpt, Math.min(Math.min(params.maxSections ?? MAX_VIDEO_STILLS, MAX_VIDEO_STILLS_FOR_PANELS), params.count), params.quoteMoments)
     if (times.length === 0) return []
     await storage.upload(`${folder}/${CLAIM_FILE}`, new Blob([JSON.stringify({ at: new Date(now()).toISOString() })], { type: 'application/json' }), { upsert: true }).catch(() => null)
     const deps = params.deps ?? await defaultDeps()
