@@ -871,6 +871,15 @@ export function pickExtraPanelPhotos(params: {
    * wanted, what it took, and why every other photo checked for it was passed over.
    */
   trace?: Map<number, ExtraPanelTrace>
+  /**
+   * ENG-1893 (Andre, 5 Nov: "other moments, same shot"; staging 72f3a426 — a podcast has ~3 camera
+   * shots of its guest, each slide's main still already one of them, so every further panel repeated
+   * the main still) — the second of the video's seconds a still shows. With it, a slide still short of
+   * photos takes other MOMENTS of its own shot (then of another slide's), each at least
+   * {@link OTHER_MOMENT_MIN_GAP_SECONDS} from every still on the slide, never a frame shown anywhere on
+   * the deck. Stills of the deck's own video only: every other photo is still used once.
+   */
+  momentOf?: (candidateId: string) => number | undefined
 }): Map<number, string[]> {
   const photoOf = (id: string) => params.samePhoto.get(id) ?? id
   const groupOf = (id: string) => params.deckGroups.get(id) ?? id
@@ -882,6 +891,8 @@ export function pickExtraPanelPhotos(params: {
     groupsBySlide.set(assignment.slidePosition, new Set([...(groupsBySlide.get(assignment.slidePosition) ?? []), groupOf(assignment.candidateId)]))
   }
   const onAnotherSlide = (position: number, id: string) => [...groupsBySlide].some(([other, groups]) => other !== position && groups.has(groupOf(id)))
+  /** Every frame on the deck: the main photos, then each further one as it is taken. */
+  const shown = new Set(params.assignments.map((assignment) => assignment.candidateId))
   const picks = new Map<number, string[]>()
   for (const main of [...params.assignments].sort((a, b) => a.slidePosition - b.slidePosition)) {
     const want = Math.max(0, params.extraCount(main.slidePosition))
@@ -898,28 +909,65 @@ export function pickExtraPanelPhotos(params: {
       .map((verdict) => ({ id: verdict.candidateId, score: admitted.get(`${verdict.slidePosition}:${verdict.candidateId}`) ?? 0 }))
       .sort((a, b) => Number(params.isStill(b.id)) - Number(params.isStill(a.id)) || b.score - a.score || a.id.localeCompare(b.id))
     const chosen: string[] = []
-    for (const { id } of pool) {
-      if (chosen.length >= want) { skipped.push({ id, why: 'panels_full' }); continue }
-      const why = params.excluded?.has(id) ? 'excluded'
-        : onSlide.has(photoOf(id)) ? 'same_photo_on_slide'
-          : onAnotherSlide(main.slidePosition, id) ? 'on_another_slide'
-            : undefined
-      if (why) { skipped.push({ id, why }); continue }
+    const passedOver: Array<{ id: string; why: string }> = []
+    const take = (id: string) => {
       chosen.push(id)
+      shown.add(id)
       onSlide.add(photoOf(id))
       groupsBySlide.get(main.slidePosition)!.add(groupOf(id))
     }
+    const distinct = (entries: typeof pool) => {
+      for (const { id } of entries) {
+        if (chosen.length >= want) { passedOver.push({ id, why: 'panels_full' }); continue }
+        const why = params.excluded?.has(id) ? 'excluded'
+          : onSlide.has(photoOf(id)) ? 'same_photo_on_slide'
+            : onAnotherSlide(main.slidePosition, id) ? 'on_another_slide'
+              : undefined
+        if (why) passedOver.push({ id, why })
+        else take(id)
+      }
+    }
+    // The video's stills first, each a different photo.
+    distinct(pool.filter(({ id }) => params.isStill(id)))
+    // ENG-1893 (Andre, 5 Nov) — still short: other moments of the video, its own shot first, before any
+    // photo from elsewhere.
+    const otherMoments: string[] = []
+    const momentOf = params.momentOf
+    if (momentOf && chosen.length < want) {
+      const onSlideMoments = () => [main.candidateId, ...chosen].map((id) => momentOf(id)).filter((at): at is number => at !== undefined)
+      const sameShot = (entry: { why: string }) => (entry.why === 'same_photo_on_slide' ? 0 : 1)
+      const candidates = passedOver
+        .filter((entry) => entry.why === 'same_photo_on_slide' || entry.why === 'on_another_slide')
+        .sort((a, b) => sameShot(a) - sameShot(b))
+      for (const entry of candidates) {
+        if (chosen.length >= want) break
+        const at = momentOf(entry.id)
+        if (at === undefined || shown.has(entry.id)) continue
+        if (onSlideMoments().some((other) => Math.abs(other - at) < OTHER_MOMENT_MIN_GAP_SECONDS)) continue
+        chosen.push(entry.id)
+        otherMoments.push(entry.id)
+        shown.add(entry.id)
+      }
+    }
+    // Then every other photo, each a different one.
+    distinct(pool.filter(({ id }) => !params.isStill(id)))
+    skipped.push(...passedOver.filter((entry) => !otherMoments.includes(entry.id)))
     if (chosen.length > 0) picks.set(main.slidePosition, chosen)
-    params.trace?.set(main.slidePosition, { want, chosen, skipped })
+    params.trace?.set(main.slidePosition, { want, chosen, skipped, ...(otherMoments.length ? { other_moments: otherMoments } : {}) })
   }
   return picks
 }
+
+/** ENG-1893 — two stills of one shot this close are one frame to a reader (a section's frames are 1 s apart). */
+export const OTHER_MOMENT_MIN_GAP_SECONDS = 10
 
 /** ENG-1893 — one slide's ask for further panel photos, for `render_metadata.photo_desk.extra_panels`. */
 export interface ExtraPanelTrace {
   want: number
   chosen: string[]
   skipped: Array<{ id: string; why: string }>
+  /** ENG-1893 — of `chosen`, the other moments of a shot already on the deck ("other moments, same shot"). */
+  other_moments?: string[]
 }
 
 // ───────────────────────────── one scene, one slide (ENG-1841) ─────────────────────────────

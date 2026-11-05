@@ -3118,6 +3118,13 @@ export async function loadHtmlCarouselContext(
       isStill: (candidateId) => candidateId.startsWith(SOURCE_VIDEO_STILL_ID_PREFIX),
       excluded: new Set([...takenPhotos, ...realImageCandidates.filter(isOperatorPhotoCandidate).map((candidate) => candidate.id)]),
       trace: extraPanelTrace,
+      // ENG-1893 (Andre, 5 Nov: "other moments, same shot") — the second of the video each still shows.
+      momentOf: (candidateId) => {
+        const candidate = candidateId.startsWith(SOURCE_VIDEO_STILL_ID_PREFIX) ? realImageCandidates.find((entry) => entry.id === candidateId) : undefined
+        // `https://youtu.be/<id>?t=<seconds>` (`videoStillsForDeck`).
+        const t = candidate ? /[?&]t=(\d+)/.exec(candidate.sourceUrl ?? '')?.[1] : undefined
+        return t === undefined ? undefined : Number(t)
+      },
     })
     await Promise.all([...extraPicks].map(async ([position, candidateIds]) => {
       const placed = realAssetsByPosition.get(position)

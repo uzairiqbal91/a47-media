@@ -800,6 +800,41 @@ describe('ENG-1893 — a several-panel slide takes further photos the desk passe
     expect(trace.has(2)).toBe(false)
   })
 
+  it('ENG-1893 — "other moments, same shot": a slide short of photos takes other moments of its own shot, then of another slide\'s; never a frame shown twice, never within 10 s', () => {
+    // Static podcast camera: stills 1–4 are one shot (dHash), 5–6 another; slide 2 shows still-5.
+    const moments: Record<string, number> = { 'video-still-1': 188, 'video-still-2': 1262, 'video-still-3': 1266, 'video-still-4': 3782, 'video-still-5': 2552, 'video-still-6': 4201 }
+    const shot = new Map([['video-still-2', 'video-still-1'], ['video-still-3', 'video-still-1'], ['video-still-4', 'video-still-1'], ['video-still-6', 'video-still-5']])
+    const trace = new Map()
+    const ids = ['video-still-2', 'video-still-3', 'video-still-4', 'video-still-6', 'web-1']
+    const picks = pickExtraPanelPhotos({
+      ...base,
+      assignments: [{ slidePosition: 1, candidateId: 'video-still-1' }, { slidePosition: 2, candidateId: 'video-still-5' }],
+      extraCount: (position: number) => (position === 1 ? 2 : 1),
+      verdicts: [...ids.map((id) => verdict(1, id)), verdict(2, 'video-still-6'), verdict(2, 'video-still-4')],
+      eligible: [...ids.map((id) => score(1, id, 0.8)), score(2, 'video-still-6', 0.8), score(2, 'video-still-4', 0.7)],
+      samePhoto: shot,
+      deckGroups: shot,
+      momentOf: (id: string) => moments[id],
+      trace,
+    })
+    // Slide 1: its own shot's other moments; 1266 is within 10 s of 1262, so 3782 instead.
+    expect(picks.get(1)).toEqual(['video-still-2', 'video-still-4'])
+    expect(trace.get(1).other_moments).toEqual(['video-still-2', 'video-still-4'])
+    // Slide 2: its own shot (still-6); still-4 is already shown on slide 1.
+    expect(picks.get(2)).toEqual(['video-still-6'])
+    // A web photo is never an "other moment": no momentOf, the old rule.
+    expect(Object.values(picks).flat()).not.toContain('web-1')
+    // Without momentOf, the old behaviour: no same-shot frames.
+    expect(pickExtraPanelPhotos({
+      ...base,
+      assignments: [{ slidePosition: 1, candidateId: 'video-still-1' }],
+      verdicts: [verdict(1, 'video-still-2')],
+      eligible: [score(1, 'video-still-2', 0.8)],
+      samePhoto: shot,
+      deckGroups: shot,
+    }).size).toBe(0)
+  })
+
   it('one passing photo only: no further photo (the main one repeats in every panel); a photo one slide takes is off the next', () => {
     expect(pickExtraPanelPhotos({ ...base, verdicts: [verdict(1, 'video-still-1')], eligible: [score(1, 'video-still-1', 0.9)] }).size).toBe(0)
     const both = pickExtraPanelPhotos({
