@@ -64,6 +64,8 @@ export async function findChatVideoStills(params: {
   startSeconds?: number
   endSeconds?: number
   count?: number
+  /** ENG-1936 — "stills of <person>": named to the shot labels, and their shots come first. */
+  person?: string
   workspaceId: string
   /** A hex key for this ask (from its effect's idempotency key): a replay writes the same files. */
   askKey: string
@@ -91,7 +93,7 @@ export async function findChatVideoStills(params: {
     }
     const map = await deps.readShotMap({
       videoId,
-      names: [],
+      names: params.person ? [params.person] : [],
       deadline: Math.min(params.deadline, now() + 30_000),
       sink: params.sink,
       attribution: params.attribution,
@@ -101,7 +103,7 @@ export async function findChatVideoStills(params: {
     const end = params.endSeconds !== undefined ? Math.floor(params.endSeconds) : lastFrame
     if (end === null || end <= start) return empty(end === null ? 'The video could not be read to choose moments from.' : 'That range is empty.', map.record)
     const moments = 'shots' in map
-      ? rangeMoments({ shots: map.shots, frames: map.frames, labels: map.labels, start, end, count })
+      ? rangeMoments({ shots: map.shots, frames: map.frames, labels: map.labels, start, end, count, ...(params.person ? { person: params.person } : {}) })
       : rangeMoments({ shots: [], frames: [], labels: new Map(), start, end, count })
 
     const failures: Array<{ at: number; reason: string }> = []

@@ -5149,6 +5149,7 @@ export async function executeFindVideoStills(
   const end = seconds(args.end_seconds)
   if (start !== undefined && end !== undefined && end <= start) return { success: false, error: 'The range ends before it starts. Pass start_seconds before end_seconds.' }
   const count = Math.max(1, Math.min(MAX_CHAT_VIDEO_STILLS, Math.floor(Number(args.count ?? MAX_CHAT_VIDEO_STILLS)) || MAX_CHAT_VIDEO_STILLS))
+  const person = String(args.person ?? '').replace(/\s+/g, ' ').trim().slice(0, 80)
   const askedSoFar = context?.urls?.videoStillsCalls ?? 0
   if (askedSoFar >= 1) return { success: false, error: 'This message has already taken stills once. Ask again in a new message for more.' }
 
@@ -5184,6 +5185,7 @@ export async function executeFindVideoStills(
       ...(start !== undefined ? { startSeconds: start } : {}),
       ...(end !== undefined ? { endSeconds: end } : {}),
       count,
+      ...(person ? { person } : {}),
       workspaceId: scoped.workspaceId,
       askKey: dedupeId.replace(/-/g, ''),
       serviceClient,

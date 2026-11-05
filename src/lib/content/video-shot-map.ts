@@ -193,6 +193,8 @@ export function rangeMoments(params: {
   start: number
   end: number
   count: number
+  /** ENG-1936 — "stills of <person>": that person's shots first; others only when there are too few. */
+  person?: string
 }): number[] {
   const start = Math.max(0, params.start)
   const end = Math.max(start, params.end)
@@ -216,7 +218,9 @@ export function rangeMoments(params: {
   }
   const picked: number[] = []
   const far = (at: number) => picked.every((other) => Math.abs(other - at) >= RANGE_MOMENT_GAP_SECONDS)
-  for (const frames of [...byShot.values()].sort((a, b) => b.length - a.length || a[0].at - b[0].at)) {
+  const showsPerson = (s: number) => (params.person ? (params.labels.get(s)?.people ?? []).some((name) => sameName(name, params.person!)) : true)
+  const ordered = [...byShot.entries()].sort(([sa, a], [sb, b]) => Number(showsPerson(sb)) - Number(showsPerson(sa)) || b.length - a.length || a[0].at - b[0].at)
+  for (const [, frames] of ordered) {
     if (picked.length >= params.count) break
     const at = middleOfLongestRun(frames)
     if (far(at)) picked.push(at)

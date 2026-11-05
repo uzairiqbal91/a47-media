@@ -24,6 +24,11 @@ describe('rangeMoments', () => {
     const part = rangeMoments({ shots, frames, labels: new Map(), start: 60, end: 100, count: 3 })
     expect(part.every((at) => at >= 60 && at <= 100)).toBe(true)
     part.forEach((at, i) => i > 0 && expect(at - part[i - 1]).toBeGreaterThanOrEqual(15))
+    // "Stills of <person>": that person's shots come first, whatever their size.
+    const host = shots.findIndex((sh) => sh.frames.includes(7))
+    const guest = new Map(shots.map((_, i) => [i, { people: i === host ? ['David Senra'] : ['Kenn Ricci'], graphic: false }]))
+    const ricci = rangeMoments({ shots, frames, labels: guest, start: 0, end: 200, count: 2, person: 'Ricci' })
+    expect(ricci.every((at) => !(at >= 60 && at < 110))).toBe(true)
     // A graphic shot is never taken.
     const graphic = rangeMoments({ shots, frames, labels: new Map([[shots.findIndex((s) => s.frames.includes(12)), { people: [], graphic: true }]]), start: 110, end: 170, count: 1 })
     expect(graphic).toHaveLength(1)
