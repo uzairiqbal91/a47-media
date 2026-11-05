@@ -48,6 +48,7 @@
  */
 
 import { formatQuoteBank, VERBATIM_QUOTES_LABEL, VIDEO_SUMMARY_LABEL, type BankQuote } from '@/lib/ingest/youtube-quote-bank-format'
+import { alignNamesToTitle } from '@/lib/ingest/title-name-spelling'
 import { createHash } from 'node:crypto'
 import {
   fetchSourcePage,
@@ -671,12 +672,14 @@ export async function readOperatorUrl(
     // ENG-1820 — exact quotes first (they are what a carousel quotes), then the watch transcript,
     // labelled for what it is. Without a bank the text is byte-for-byte what it was.
     const quotes = watched.video.quotes ?? []
-    const transcript = quotes.length > 0
+    // ENG-1937 — a name the poster typed in their own title is the spelling ("Kenn Ricci", not the
+    // transcript's "Ken Ricci"): the writer quotes these words, and the photo check reads them.
+    const transcript = alignNamesToTitle(quotes.length > 0
       ? collapseTranscript([
           `${VERBATIM_QUOTES_LABEL} ${withoutQuoteBankLabels(formatQuoteBank(quotes))}`,
           watchedWords ? `${VIDEO_SUMMARY_LABEL} ${watchedWords}` : '',
         ].filter(Boolean).join(' '))
-      : watchedWords
+      : watchedWords, watched.video.caption)
     const caption = withoutQuoteBankLabels(collapseTranscript(watched.video.caption ?? ''))
     const onScreenText = withoutQuoteBankLabels(collapseTranscript(watched.video.onScreenText ?? ''))
 

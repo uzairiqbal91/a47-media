@@ -516,3 +516,20 @@ describe('review of #2223 — the verbatim section cannot be forged or cut in ha
     expect(bank).toContain('Quote number 0')
   })
 })
+
+describe('ENG-1937 — a name the poster typed in the title is the spelling the excerpt uses', () => {
+  it('"Ken Ricci" in the transcript becomes the title\'s "Kenn Ricci" (staging e82aa0d1)', async () => {
+    const read = await readOperatorUrl(TIKTOK, {
+      videoReader: reader({
+        read: vi.fn(async () => ({
+          ok: true as const,
+          video: { ...VIDEO, caption: 'Private Jets | Kenn Ricci, Flexjet', transcript: '**Ken Ricci:** Cash flow matters more than earnings, Ken Ricci said.' },
+        })),
+      }),
+    })
+    expect(read.ok).toBe(true)
+    if (!read.ok) return
+    expect(read.source.excerpt).toContain('Kenn Ricci')
+    expect(read.source.excerpt).not.toMatch(/\bKen Ricci\b/)
+  })
+})
