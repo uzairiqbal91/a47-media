@@ -51,6 +51,8 @@ describe('ENG-1936 step 6 — a different still from the video', () => {
     fireEvent.click(open)
     fireEvent.click(view.getByRole('button', { name: 'Use the still at 1:02:03' }))
     expect(view.getByTestId('fix-slide-2-chosen').textContent).toBe('Chosen: still at 1:02:03')
+    // The chosen still is shown as a picture beside the slide's own (Mobbin, 6 Nov).
+    expect((view.getByAltText('The still at 1:02:03, chosen for slide 2') as HTMLImageElement).src).toBe('https://s/3723.jpg')
     expect(view.getByTestId('fix-slides-summary').textContent).toBe('1 slide to fix: slide 2.')
     fireEvent.click(make(view))
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))

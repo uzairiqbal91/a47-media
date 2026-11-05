@@ -13,7 +13,7 @@
  * paint refused comes back, with the reason, to fix and send again. As ENG-1846 does for the video card.
  */
 import { useEffect, useRef, useState } from 'react'
-import { Loader2 } from 'lucide-react'
+import { ArrowRight, Check, Loader2 } from 'lucide-react'
 
 import { readSlideFixState, slideNumbers } from '@/lib/content/slide-fix-state'
 
@@ -194,11 +194,30 @@ export function CarouselFixSlides({
               <fieldset key={slide.position} className="space-y-1.5 rounded-lg border border-border p-3" data-testid={`fix-slide-${slide.position}`}>
                 <legend className="px-1 type-micro font-semibold text-foreground">Slide {slide.position}{inFlight(slide.position) ? ' · being painted' : ''}</legend>
                 <div className="flex gap-3">
-                  {slide.image && (
-                    // A signed storage link that expires within the hour: not for the image optimiser.
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img src={slide.image} alt="" className="h-24 w-[72px] flex-shrink-0 rounded-md border border-border object-cover" />
-                  )}
+                  {(() => {
+                    // ENG-1936 step 6 (Mobbin, 6 Nov: TikTok, Slack and Suno show the picked frame itself) —
+                    // the slide's picture now, and the still chosen for it beside it.
+                    const chosenStill = draft.still ? stills?.find((still) => still.name === draft.still) : undefined
+                    return (
+                      <div className="flex flex-shrink-0 items-center gap-1.5">
+                        {slide.image && (
+                          // A signed storage link that expires within the hour: not for the image optimiser.
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img src={slide.image} alt="" className={`h-24 w-[72px] rounded-md border border-border object-cover ${chosenStill ? 'opacity-50' : ''}`} />
+                        )}
+                        {chosenStill && (
+                          <>
+                            <ArrowRight className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+                            <figure className="relative" data-testid={`fix-slide-${slide.position}-chosen-preview`}>
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                              <img src={chosenStill.imageUrl} alt={`The still at ${stillClock(chosenStill.at)}, chosen for slide ${slide.position}`} className="h-24 w-[72px] rounded-md border-2 border-foreground object-cover" />
+                              <figcaption className="absolute bottom-1 left-1 rounded bg-foreground/80 px-1 type-micro text-background">New</figcaption>
+                            </figure>
+                          </>
+                        )}
+                      </div>
+                    )
+                  })()}
                   <div className="min-w-0 flex-1 space-y-1.5">
                     <label className="block type-micro text-foreground" htmlFor={`fix-${contentId}-${slide.position}-headline`}>Headline</label>
                     <textarea
@@ -281,6 +300,11 @@ export function CarouselFixSlides({
                         {/* eslint-disable-next-line @next/next/no-img-element */}
                         <img src={still.imageUrl} alt="" className="aspect-video w-full object-cover" />
                         <span className="absolute bottom-1 left-1 rounded bg-foreground/80 px-1 type-micro text-background">{stillClock(still.at)}</span>
+                        {draft.still === still.name && (
+                          <span className="absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-foreground text-background" aria-hidden="true">
+                            <Check className="h-3.5 w-3.5" />
+                          </span>
+                        )}
                         {(takenBy !== undefined || onThisSlide) && (
                           <span className="absolute inset-0 flex items-center justify-center bg-background/70 type-micro font-semibold text-foreground">
                             {takenBy !== undefined ? `On slide ${takenBy}` : 'On this slide'}
