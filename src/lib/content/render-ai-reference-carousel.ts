@@ -119,6 +119,7 @@ import {
   CAROUSEL_PAINT_HEDGE_STORY_PICTURE_AFTER_MS,
   CAROUSEL_PAINT_HEDGE_USAGE_TAG,
   createPaintSlots,
+  createProviderCallGate,
   isGraphicRefusal,
   paintSlideWithHedge,
   slideCarriesStoryPicture,
@@ -2139,6 +2140,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
 
     // ENG-860 — at most CAROUSEL_AI_PAINT_CONCURRENCY paints in flight, second paints included.
     const paintSlots = createPaintSlots(CAROUSEL_AI_PAINT_CONCURRENCY)
+    // ENG-1911 — and never more than that many provider calls at once, whatever holds the slots.
+    const providerCalls = createProviderCallGate(CAROUSEL_AI_PAINT_CONCURRENCY)
     const renderSlide = async (index: number): Promise<void> => {
       const slideStartedAt = Date.now()
       // ENG-1501 — a repeat repaint ships under its own file name, so the first paint survives until
@@ -2475,7 +2478,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         const typeRepaint = typeRepaints.get(index)
         const typeNote = typeRepaint ? typefaceRepaintClosingNote(typeRepaint.note) : undefined
         const closingNote = [endingNote, repeatNote, typeNote].filter(Boolean).join('\n\n') || undefined
-        return generateGraphicImage({
+        return providerCalls.run(() => generateGraphicImage({
         // ENG-616 — built PER RUNG, not once for the primary: the prompt states the canvas
         // (ENG-711 — GPT paints its own shape with rows trimmed; Nano and Seedream paint the slide's exactly),
         // so the availability fallback on the other vendor, and every rung of the `auto`
@@ -2546,7 +2549,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         ...(options.onProviderCall ? { onProviderCall: options.onProviderCall } : {}),
         usageTag: options.usageTag ?? CAROUSEL_PAINT_USAGE_TAG,
         attribution: paintAttribution,
-        })
+        }), options.signal)
       }
       // ENG-711 — the prompt was built for the provider's real canvas. ENG-712 — the model does
       // not follow those margins anyway, so the slide is measured: OCR on the full provider image,

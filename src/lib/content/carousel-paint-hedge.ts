@@ -143,6 +143,59 @@ export function createPaintSlots(limit: number): PaintSlots {
   }
 }
 
+/**
+ * ENG-1911 — a hard cap on provider calls in flight, whatever holds the painter slots. The slots
+ * schedule who may START a paint; this bounds the calls themselves (CI, 5 Nov: under load a deck ran
+ * nine — the cover's second paint still painting, its abort ignored, while all eight workers painted).
+ * A call waits here only for another CALL to end, which never waits on anything, so it cannot lock;
+ * a waiting call whose paint is abandoned stops waiting and throws the abort reason.
+ */
+export interface ProviderCallGate {
+  run<T>(call: () => Promise<T>, signal?: AbortSignal): Promise<T>
+  /** Calls running now (for tests and records). */
+  inFlight(): number
+}
+
+export function createProviderCallGate(limit: number): ProviderCallGate {
+  let running = 0
+  const waiting: Array<{ go: () => void; signal?: AbortSignal }> = []
+  const next = () => {
+    while (running < limit && waiting.length > 0) {
+      const ticket = waiting.shift()!
+      if (ticket.signal?.aborted) continue
+      running += 1
+      ticket.go()
+    }
+  }
+  return {
+    inFlight: () => running,
+    async run(call, signal) {
+      if (signal?.aborted) throw signal.reason
+      if (running >= limit || waiting.length > 0) {
+        await new Promise<void>((resolve, reject) => {
+          const ticket = { go: resolve, signal }
+          waiting.push(ticket)
+          signal?.addEventListener('abort', () => {
+            const at = waiting.indexOf(ticket)
+            if (at >= 0) {
+              waiting.splice(at, 1)
+              reject(signal.reason)
+            }
+          }, { once: true })
+        })
+      } else {
+        running += 1
+      }
+      try {
+        return await call()
+      } finally {
+        running -= 1
+        next()
+      }
+    },
+  }
+}
+
 export type HedgedAttempt = 'first' | 'hedge'
 type AttemptOutcome = 'painted' | 'failed' | 'refused' | 'abandoned'
 
