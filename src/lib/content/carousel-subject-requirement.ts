@@ -109,6 +109,17 @@ export const SOURCE_VIDEO_STILL_ID_PREFIX = 'video-still-'
 export const SOURCE_VIDEO_FRAME_UNCONFIRMED = 'source_video_frame_unconfirmed'
 
 /**
+ * ENG-1893 (staging bde2bc7a, 5 Nov: "Ricci says growth through acquisition…" and "Ricci says a
+ * Flexjet scheduler…" were read as an event slide and an organisation slide; every still of Kenn Ricci
+ * from the operator's own podcast failed both as "identity_evidence_unavailable", so each slide took
+ * one web photo and repeated it in all its panels) — a still from the deck's OWN source video, on a
+ * slide that names an event or an organisation but no person, whose video page names one of the
+ * story's people, and on which no name outside the story was read. The slide asserts no one's identity,
+ * and the frame is the very conversation it reports, so nothing is held.
+ */
+export const SOURCE_VIDEO_FRAME_ON_STORY_SLIDE = 'source_video_frame_on_story_slide'
+
+/**
  * A still the render took from THIS deck's own source video: its id (assigned by the render, never by
  * a source or the operator) and the video moment it credits (`https://youtu.be/<id>?t=…`).
  */
@@ -922,6 +933,11 @@ export function evaluateCarouselSubjectGate(input: {
   const ownVideoNamesPerson = requirement.kind === 'named_person'
     && input.sourceVideoStill !== undefined
     && protectedPeople.some((person) => textNamesPerson(input.sourceVideoStill?.pageText, person))
+  // ENG-1893 — an event or organisation slide in a deck cut from the video: the video's own speaker may show.
+  const ownVideoOnStorySlide = requirement.kind !== 'named_person'
+    && !isGeneric
+    && input.sourceVideoStill !== undefined
+    && storyPeople.some((person) => textNamesPerson(input.sourceVideoStill?.pageText, person))
 
   // Runs for EVERY slide, generic included. A slide about the company rather than the person still
   // must not be illustrated with a stranger's face: "generic copy" is not permission to show an
@@ -968,7 +984,9 @@ export function evaluateCarouselSubjectGate(input: {
         ? settle(true, 'unnamed_person_permitted_on_generic_slide')
         : ownVideoNamesPerson
           ? settle(true, SOURCE_VIDEO_FRAME_UNCONFIRMED)
-          : settle(false, 'identity_evidence_unavailable')
+          : ownVideoOnStorySlide
+            ? settle(true, SOURCE_VIDEO_FRAME_ON_STORY_SLIDE)
+            : settle(false, 'identity_evidence_unavailable')
     }
     if (protectedPeople.length > 0 && requirement.kind === 'named_person') {
       // The copy names a person and the frame shows a name that is not theirs. The substitution
@@ -980,7 +998,9 @@ export function evaluateCarouselSubjectGate(input: {
     )
     if (!storyAligned) return settle(false, 'depicts_unverified_person')
     if (input.score.entityMatch < MIN_ORG_PLACE_ENTITY_MATCH) {
-      return settle(false, 'identity_confidence_below_threshold')
+      return ownVideoOnStorySlide
+        ? settle(true, SOURCE_VIDEO_FRAME_ON_STORY_SLIDE)
+        : settle(false, 'identity_confidence_below_threshold')
     }
     return settle(true, 'depicts_story_participant')
   }

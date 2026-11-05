@@ -12,6 +12,7 @@ import {
   PHOTO_SHOWS_WRONG_PLACE,
   QUOTED_SPEAKER_AT_THIS_MOMENT,
   SOURCE_VIDEO_FRAME_UNCONFIRMED,
+  SOURCE_VIDEO_FRAME_ON_STORY_SLIDE,
   UNNAMED_PERSON_IN_FRAME,
   type CarouselEntityKind,
   type CarouselSubjectRequirement,
@@ -1076,6 +1077,27 @@ describe('ENG-1893 — a still from the deck\'s own video of the guest it names,
     const generic = requirementFor({ kind: 'generic', protectedEntities: [], identityEntities: [], storyEntities: ['Daniel Ng'] })
     const result = evaluateCarouselSubjectGate({ requirement: generic, candidateId: 'video-still-1', analysis: twoPeople, score: { entityMatch: 0.2, sameEvent: false }, sourceVideoStill: ownVideo })
     expect(result).toMatchObject({ passed: true, reasonCodes: ['unnamed_person_permitted_on_generic_slide'] })
+  })
+
+  it('ENG-1893 — on an event or organisation slide, a still of the video\'s own speaker passes, not held', () => {
+    for (const kind of ['specific_event', 'named_organization_or_place'] as const) {
+      const slide = requirementFor({ kind, requiresExactEvent: kind === 'specific_event', protectedEntities: [], identityEntities: [], storyEntities: ['Daniel Ng'] })
+      const unnamed = evaluateCarouselSubjectGate({ requirement: slide, candidateId: 'video-still-1', analysis: twoPeople, score: { entityMatch: 0.2, sameEvent: true }, sourceVideoStill: ownVideo })
+      expect(unnamed).toMatchObject({ passed: true })
+      expect(unnamed.reasonCodes).toContain(SOURCE_VIDEO_FRAME_ON_STORY_SLIDE)
+      expect(unnamed.reasonCodes).not.toContain(SOURCE_VIDEO_FRAME_UNCONFIRMED)
+      const read = evaluateCarouselSubjectGate({ requirement: slide, candidateId: 'video-still-2', analysis: { ...twoPeople, entities: ['Daniel Ng'] }, score: { entityMatch: 0.2, sameEvent: true }, sourceVideoStill: ownVideo })
+      expect(read.reasonCodes).toContain(SOURCE_VIDEO_FRAME_ON_STORY_SLIDE)
+      // The same frame from the web, or a still whose page names no one in the story, keeps the strict gate.
+      expect(evaluateCarouselSubjectGate({ requirement: slide, candidateId: 'visual-search-image-1', analysis: twoPeople, score: { entityMatch: 0.2, sameEvent: true } }).passed).toBe(false)
+      expect(evaluateCarouselSubjectGate({ requirement: slide, candidateId: 'video-still-1', analysis: twoPeople, score: { entityMatch: 0.2, sameEvent: true }, sourceVideoStill: { pageText: 'Why gold is back — Gary Ting' } }).passed).toBe(false)
+      // A stranger's name read off the frame, a wrong place, or a contradiction is still refused.
+      expect(evaluateCarouselSubjectGate({ requirement: slide, candidateId: 'video-still-1', analysis: { ...twoPeople, entities: ['Lee Kuan Yew'] }, score: { entityMatch: 0.9, sameEvent: true }, sourceVideoStill: ownVideo }).passed).toBe(false)
+      expect(evaluateCarouselSubjectGate({ requirement: slide, candidateId: 'video-still-1', analysis: twoPeople, score: { entityMatch: 0.2, sameEvent: true, placeMismatch: true }, sourceVideoStill: ownVideo }).passed).toBe(false)
+    }
+    // An event slide still needs the exact event: a still is the video's own, so the matcher confirms it.
+    const event = requirementFor({ kind: 'specific_event', requiresExactEvent: true, protectedEntities: [], identityEntities: [], storyEntities: ['Daniel Ng'] })
+    expect(evaluateCarouselSubjectGate({ requirement: event, candidateId: 'video-still-1', analysis: twoPeople, score: { entityMatch: 0.2, sameEvent: false }, sourceVideoStill: ownVideo }).passed).toBe(false)
   })
 
   it('only a render-assigned still of the video counts as one', () => {

@@ -1417,8 +1417,13 @@ export async function fullBleedCompositeApprovedPhoto(params: {
   png: Buffer
   check: PhotoWindowCheck
   photo: Buffer
+  /**
+   * ENG-1893 (staging bde2bc7a, 5 Nov: the full-bleed stack cut Kenn Ricci's head off at the mouth) —
+   * the photo's text and people, which each panel's crop keeps whole, as the other pastes do.
+   */
+  photoText?: NormalizedBox[]
   /** ENG-1893 — a stacked spot's further photos, one per panel after the first. */
-  morePhotos?: Array<{ photo: Buffer }>
+  morePhotos?: Array<{ photo: Buffer; photoText?: NormalizedBox[] }>
   spots: CarouselPhotoSpot[]
   textBoxes: Array<{ x: number; y: number; width: number; height: number }>
   /** The painted logo's area on the delivered slide: lifted with the copy. */
@@ -1433,7 +1438,7 @@ export async function fullBleedCompositeApprovedPhoto(params: {
   if (!box || !spot) return { refused: 'empty_box' }
   const { data, info } = await sharp(params.png).removeAlpha().raw().toBuffer({ resolveWithObject: true })
   // ENG-1893 — a stacked spot's photos, as the one picture the stack shows.
-  const [placed] = await photosForWindows([{ photo: params.photo }, ...(params.morePhotos ?? [])], [spot], [box])
+  const [placed] = await photosForWindows([{ photo: params.photo, photoText: params.photoText }, ...(params.morePhotos ?? [])], [spot], [box])
   const photo = placed?.photo ?? params.photo
   const treated = params.treatment.applied && params.treatment.treatment
     ? await applyPhotoTreatment(photo, params.treatment.treatment).catch(() => photo)

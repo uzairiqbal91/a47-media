@@ -2,7 +2,7 @@ import sharp from 'sharp'
 import { describe, expect, it } from 'vitest'
 
 import { stackedPhotoPanels } from '@/lib/content/carousel-stacked-panels'
-import { decodeReferenceForReading, photosForWindows, planPhotoSlides, stackedPanelPicture, withPixelReadPhotoSpots } from '@/lib/content/carousel-photo-window-render'
+import { decodeReferenceForReading, fullBleedCompositeApprovedPhoto, photosForWindows, planPhotoSlides, stackedPanelPicture, withPixelReadPhotoSpots } from '@/lib/content/carousel-photo-window-render'
 import { photosForSpots, photoWindowSizes, referencePhotoSpots } from '@/lib/content/carousel-photo-spots'
 import { DEFAULT_CAROUSEL_STYLE_PROFILE, type CarouselStyleProfile } from '@/lib/content/carousel-style-profile'
 import type { CarouselRenderInput, CarouselRenderSlide } from '@/lib/content/carousel-render-contract'
@@ -235,6 +235,37 @@ describe('ENG-1893 — the render\'s pixel reading turns a stacked example\'s on
     const { data } = await sharp(kept).removeAlpha().raw().toBuffer({ resolveWithObject: true })
     // The first panel's top rows show the head band.
     expect(Array.from(data.subarray((5 * 1080 + 540) * 3, (5 * 1080 + 540) * 3 + 3))).toEqual([230, 190, 160])
+  })
+
+  it('the full-bleed paste keeps the people too (staging bde2bc7a: its stack cut Kenn Ricci\'s head off at the mouth)', async () => {
+    // A flat grey head (no skin tone for the saliency crop to favour) above a busy suit.
+    const raw = Buffer.alloc(640 * 360 * 3)
+    const random = rng(11)
+    for (let y = 0; y < 360; y++) for (let x = 0; x < 640; x++) {
+      const px = y < 60 ? [150, 150, 150] : y > 200 ? [Math.round(random() * 255), Math.round(random() * 255), Math.round(random() * 255)] : [120, 120, 120]
+      raw.set(px, (y * 640 + x) * 3)
+    }
+    const frame = await sharp(raw, { raw: { width: 640, height: 360, channels: 3 } }).png().toBuffer()
+    // The key colour over the requested spot, the paint's own navy below it.
+    const paint = Buffer.alloc(1080 * 1350 * 3)
+    for (let y = 0; y < 1350; y++) for (let x = 0; x < 1080; x++) paint.set(y < 1137 ? [250, 2, 248] : [14, 28, 60], (y * 1080 + x) * 3)
+    const painted = await sharp(paint, { raw: { width: 1080, height: 1350, channels: 3 } }).png().toBuffer()
+    const requested = { x0: 0, y0: 0, x1: 1080, y1: 1137 }
+    // Three wide panels down the slide: the top one is 1080x270, so most of the frame's height goes.
+    const spot = { box: box(0, 0, 1, 0.842), panels: [box(0, 0, 1, 0.2), box(0, 0.2, 1, 0.3), box(0, 0.5, 1, 0.342)] }
+    const finish = await fullBleedCompositeApprovedPhoto({
+      png: painted,
+      check: { key: 'magenta', prekeyed: false, requested: [requested], det: {} as never, gate: { usable: false, reasons: [] } },
+      photo: frame,
+      photoText: [box(0, 0, 1, 0.16)],
+      morePhotos: [{ photo: frame, photoText: [box(0, 0, 1, 0.16)] }, { photo: frame, photoText: [box(0, 0, 1, 0.16)] }],
+      spots: [spot as never],
+      textBoxes: [],
+      treatment: { treatment: null, applied: false },
+    })
+    if ('refused' in finish) throw new Error(finish.refused)
+    const { data } = await sharp(finish.png).removeAlpha().raw().toBuffer({ resolveWithObject: true })
+    expect(Array.from(data.subarray((5 * 1080 + 540) * 3, (5 * 1080 + 540) * 3 + 3))).toEqual([150, 150, 150])
   })
 
   it('review — panels meet edge to edge: no black hairline from rounding, no black band where a divider was left out', async () => {
