@@ -2193,7 +2193,8 @@ export async function loadHtmlCarouselContext(
         sources: normalizeSources(news.sources),
         count,
         ...(maxSections ? { maxSections } : {}),
-        ...(quoteMoments !== undefined ? { quoteMoments } : {}),
+        // ENG-1936 — a several-panel deck's further moments come from the video's camera shots.
+        ...(quoteMoments !== undefined ? { quoteMoments, shotMap: true } : {}),
         runId,
         workspaceId: expectedWorkspaceId,
         serviceClient,

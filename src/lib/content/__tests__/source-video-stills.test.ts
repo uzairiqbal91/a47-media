@@ -278,3 +278,54 @@ describe('ENG-1907 — each still knows whose quote it was cut at', () => {
     expect(speakerAt('no bank here', 10)).toBeUndefined()
   })
 })
+
+describe('ENG-1936 — a several-panel deck takes its further moments from the video\'s shot map', () => {
+  const groupShotsFor = async () => (await import('@/lib/content/video-shot-map')).groupShots
+  // Frames every 10 s. Shot 0 is where the quotes are (720–730, 2720–2730, 3720–3730); shots 1
+  // (around 400 s and 3300 s) and 2 (around 1500 s and 4000 s) are the ones the quotes do not show.
+  const mapWith = async () => {
+    const groupShots = await groupShotsFor()
+    const hash = (n: number) => '0'.repeat(n * 16) + '1'.repeat(16) + '0'.repeat(64 - n * 16 - 16)
+    const runs: Array<[number, number]> = [[72, 0], [73, 0], [272, 0], [273, 0], [372, 0], [373, 0], [39, 1], [40, 1], [41, 1], [330, 1], [150, 2], [400, 2]]
+    const frames = runs.map(([index, shot]) => ({ index, at: index * 10, hash: hash(shot), flat: false })).sort((a, b) => a.index - b.index)
+    const shots = groupShots(frames)
+    return { frames, shots, labels: new Map(shots.map((_, s) => [s, { people: ['Gary Ting'], graphic: false }])), record: { status: 'mapped' as const, ms: 9 } }
+  }
+
+  it('one quote moment per slide, then a moment of each shot the quotes do not show; the map is recorded in the done file', async () => {
+    const map = await mapWith()
+    const readShotMap = vi.fn(async () => map)
+    const d = deps({ readShotMap: readShotMap as never })
+    const storage = fakeStorage()
+    await videoStillsForDeck({ ...ok(), sources: [VIDEO], count: 5, maxSections: MAX_VIDEO_STILLS_FOR_PANELS, quoteMoments: 3, shotMap: true, serviceClient: storage.client, deps: d })
+    expect(readShotMap).toHaveBeenCalledWith(expect.objectContaining({ videoId: 'EqhHiUJE8d0', names: expect.arrayContaining(['Gary Ting']) }))
+    const asked = (d.runSection as ReturnType<typeof vi.fn>).mock.calls.map((call) => (call[1] as { startSeconds: number }).startSeconds).sort((a, b) => a - b)
+    // The three quotes (725, 2722, 3723), then the shots the quotes do not show: 400 s (the middle of
+    // shot 1's longest run) and 1500 s (shot 2).
+    expect(asked).toEqual([400, 725, 1500, 2722, 3723])
+    expect(storage.uploads.some((path) => path.endsWith('done.json'))).toBe(true)
+  })
+
+  it('a map that cannot be read falls back to the spread moments; no map for one quote per panel, stored stills, an export, or when switched off', async () => {
+    const failed = vi.fn(async () => ({ record: { status: 'failed' as const, reason: 'no storyboard', ms: 3 } }))
+    const d = deps({ readShotMap: failed as never })
+    await videoStillsForDeck({ ...ok(), sources: [VIDEO], count: 8, maxSections: MAX_VIDEO_STILLS_FOR_PANELS, quoteMoments: 3, shotMap: true, serviceClient: fakeStorage().client, deps: d })
+    const asked = (d.runSection as ReturnType<typeof vi.fn>).mock.calls.map((call) => (call[1] as { startSeconds: number }).startSeconds).sort((a, b) => a - b)
+    expect(asked).toEqual(stillTimes(EXCERPT, 8, 3))
+
+    const never = vi.fn()
+    // As many quote moments as sections: nothing for a map to add.
+    await videoStillsForDeck({ ...ok(), sources: [VIDEO], count: 3, quoteMoments: 3, shotMap: true, serviceClient: fakeStorage().client, deps: deps({ readShotMap: never as never }) })
+    // Stored stills (a repaint) and an export never map or pay.
+    await videoStillsForDeck({ ...ok(), sources: [VIDEO], count: 8, maxSections: 8, quoteMoments: 3, shotMap: true, serviceClient: fakeStorage([{ name: 'still-725.jpg' }]).client, deps: deps({ readShotMap: never as never }) })
+    await videoStillsForDeck({ ...ok(), sources: [VIDEO], count: 8, maxSections: 8, quoteMoments: 3, shotMap: true, storedOnly: true, serviceClient: fakeStorage().client, deps: deps({ readShotMap: never as never }) })
+    // The off switch.
+    vi.stubEnv('VIDEO_SHOT_MAP_DISABLED', '1')
+    try {
+      await videoStillsForDeck({ ...ok(), sources: [VIDEO], count: 8, maxSections: 8, quoteMoments: 3, shotMap: true, serviceClient: fakeStorage().client, deps: deps({ readShotMap: never as never }) })
+    } finally {
+      vi.unstubAllEnvs()
+    }
+    expect(never).not.toHaveBeenCalled()
+  })
+})

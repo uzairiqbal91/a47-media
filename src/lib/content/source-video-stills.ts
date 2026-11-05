@@ -24,6 +24,7 @@ import { promisify } from 'node:util'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import type { Source } from '@/lib/content/sources'
+import { readShotMap, shotMoments, type ShotMapRecord } from '@/lib/content/video-shot-map'
 import { VERBATIM_QUOTES_LABEL, VIDEO_SUMMARY_LABEL } from '@/lib/ingest/youtube-quote-bank-format'
 
 const execFileAsync = promisify(execFile)
@@ -212,6 +213,14 @@ export function framesInSection(at: number): Array<{ offset: number; moment: num
     .map((offset) => ({ offset, moment: start + offset }))
 }
 
+/** ENG-1936 — the most the shot map may take of the stills' window (measured ~10 s: one 3 s actor run, 48 sheets, one vision call). */
+export const SHOT_MAP_BUDGET_MS = 30_000
+
+/** ENG-1936 — the people a video's title names: each pair of capitalised words ("Kenn Ricci"). PURE. */
+export function titlePeople(title: string | null | undefined): string[] {
+  return [...new Set([...(title ?? '').matchAll(/\b([A-Z][a-z'’-]+ [A-Z][a-z'’-]+)\b/g)].map((m) => m[1]))]
+}
+
 /** A stored still's path → the moment it shows, from its file name `still-<seconds>.jpg`. PURE. */
 function storedSeconds(name: string): number | null {
   const m = /^still-(\d+)\.jpg$/.exec(name)
@@ -236,6 +245,8 @@ export interface StillDeps {
   grabFrames: (fileUrl: string, offsets: number[]) => Promise<Array<Buffer | null>>
   /** A 64-bit difference hash of the frame, for dropping repeats of one shot. */
   frameHash: (jpeg: Buffer) => Promise<string>
+  /** ENG-1936 — the video's shot map (`readShotMap`); a test passes its own. */
+  readShotMap?: typeof readShotMap
 }
 
 /** The section files' host, read with the account's bearer token like every other reader of them. */
@@ -318,6 +329,12 @@ export async function videoStillsForDeck(params: {
   maxSections?: number
   /** ENG-1893 — how many moments come from the quotes; the rest are spread over the video (`stillTimes`). */
   quoteMoments?: number
+  /**
+   * ENG-1936 — the rest come from the video's shot map instead (`readShotMap`): one moment of each
+   * camera shot of the video's people, so the panels show different shots. Falls back to the spread
+   * when the map cannot be read. Off with `VIDEO_SHOT_MAP_DISABLED=1`.
+   */
+  shotMap?: boolean
   deps?: StillDeps
   now?: () => number
 }): Promise<VideoStill[]> {
@@ -354,11 +371,34 @@ export async function videoStillsForDeck(params: {
     const claimedAt = claim ? Date.parse(claim.updated_at ?? claim.created_at ?? '') : NaN
     if (claim && !(now() - claimedAt > CLAIM_STALE_MS)) return []
 
-    const times = stillTimes(video.excerpt, Math.min(Math.min(params.maxSections ?? MAX_VIDEO_STILLS, MAX_VIDEO_STILLS_FOR_PANELS), params.count), params.quoteMoments)
+    const sectionCount = Math.min(Math.min(params.maxSections ?? MAX_VIDEO_STILLS, MAX_VIDEO_STILLS_FOR_PANELS), params.count)
+    let times = stillTimes(video.excerpt, sectionCount, params.quoteMoments)
     if (times.length === 0) return []
     await storage.upload(`${folder}/${CLAIM_FILE}`, new Blob([JSON.stringify({ at: new Date(now()).toISOString() })], { type: 'application/json' }), { upsert: true }).catch(() => null)
     const deps = params.deps ?? await defaultDeps()
     const sink = { service: params.serviceClient, workspaceId: params.workspaceId, runId: params.runId }
+    // ENG-1936 — the panels' moments from the video's shots: one quote moment per slide, then a moment of
+    // each camera shot of the video's people the quotes do not already show. Read inside this claim, so a
+    // later render (stored stills, or this done file) never maps or pays again.
+    let shotMapRecord: ShotMapRecord | undefined
+    if (params.shotMap && params.quoteMoments !== undefined && params.quoteMoments < sectionCount && process.env.VIDEO_SHOT_MAP_DISABLED !== '1') {
+      const names = [...new Set([...titlePeople(video.title), ...quotedSpeakers(video.excerpt)])]
+      const map = await (deps.readShotMap ?? readShotMap)({
+        videoId: video.id,
+        names,
+        // Its own slice: the sections still get the rest of the window.
+        deadline: Math.min(params.deadline, now() + SHOT_MAP_BUDGET_MS),
+        sink,
+        attribution: { runId: params.runId, workspaceId: params.workspaceId },
+      })
+      shotMapRecord = map.record
+      if ('shots' in map) {
+        const quoteTimes = stillTimes(video.excerpt, params.quoteMoments)
+        const fromShots = shotMoments({ shots: map.shots, frames: map.frames, labels: map.labels, wanted: names, quoteTimes, count: sectionCount })
+        if (fromShots.length > quoteTimes.length) times = fromShots
+        else shotMapRecord = { ...map.record, reason: 'no shot beyond the quote moments' }
+      }
+    }
 
     /** `at`: the moment of the video the frame shows; `round`: its place in its section (0 = first). */
     const frames: Array<{ at: number; round: number; jpeg: Buffer }> = []
@@ -412,7 +452,7 @@ export async function videoStillsForDeck(params: {
     }))
     const stills = present(uploaded)
     if (failures.length > 0) console.warn('[video-stills] moments gave no frame', { runId: params.runId, tried: times.length, kept: stills.length, failures })
-    await storage.upload(`${folder}/${DONE_FILE}`, new Blob([JSON.stringify({ stills: stills.length, tried: times.length, ...(failures.length ? { failures } : {}) })], { type: 'application/json' }), { upsert: true }).catch(() => null)
+    await storage.upload(`${folder}/${DONE_FILE}`, new Blob([JSON.stringify({ stills: stills.length, tried: times.length, ...(failures.length ? { failures } : {}), ...(shotMapRecord ? { shot_map: shotMapRecord, moments: times } : {}) })], { type: 'application/json' }), { upsert: true }).catch(() => null)
     return stills
   } catch (error) {
     console.warn('[video-stills] skipped', { runId: params.runId, error: error instanceof Error ? error.message : String(error) })
