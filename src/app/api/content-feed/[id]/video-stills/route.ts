@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 
-import { deckStillChoices } from '@/lib/content/source-video-stills'
+import { deckStillChoices, slidesShowingStill } from '@/lib/content/source-video-stills'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 
@@ -28,5 +28,10 @@ export async function GET(_request: NextRequest, { params }: Params) {
   if (!actor.ok) return workspaceActorErrorResponse(actor)
 
   const stills = row.run_id ? await deckStillChoices({ serviceClient: service, runId: row.run_id, sources: row.sources }).catch(() => []) : []
-  return NextResponse.json({ stills: stills.map(({ name, at, imageUrl }) => ({ name, at, imageUrl })) })
+  // The slides of the selected version that already show each still: one still, one slide.
+  const { data: selected } = stills.length > 0
+    ? await service.from('content_render_variants').select('render_metadata').eq('content_output_id', id).eq('is_selected', true).maybeSingle()
+    : { data: null }
+  const metadata = (selected as { render_metadata?: unknown } | null)?.render_metadata
+  return NextResponse.json({ stills: stills.map((still) => ({ name: still.name, at: still.at, imageUrl: still.imageUrl, usedOn: slidesShowingStill(metadata, still) })) })
 }

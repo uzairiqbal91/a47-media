@@ -153,7 +153,7 @@ export interface CarouselSlideChangeTarget {
    * ENG-1849 — a "Fix slides" round: the slides whose picture must not come back (the others keep theirs),
    * and the slides given new words.
    */
-  fixes?: { newPicture: number[]; newWords: number[]; chosenPhoto?: number[] }
+  fixes?: { newPicture: number[]; newWords: number[]; chosenPhoto?: number[]; chosenSources?: Array<{ position: number; sourceUrl: string }> }
 }
 
 export type CarouselSlideChangeOutcome =
@@ -586,7 +586,11 @@ async function prepareSlideFixes(
       differentPicture: newPicture.length > 0,
       ...(artwork.length > 0 ? { artworkPositions: artwork } : {}),
       ...(worded.length > 0 || chosen.length > 0 ? { rewritten: { carouselCopy: next, ...(renderCopy ? { renderCopy } : {}) } } : {}),
-      fixes: { newPicture, newWords: wordedAt, ...(chosen.length > 0 ? { chosenPhoto: chosen.map((fix) => fix.position) } : {}) },
+      fixes: {
+        newPicture,
+        newWords: wordedAt,
+        ...(chosen.length > 0 ? { chosenPhoto: chosen.map((fix) => fix.position), chosenSources: chosen.map((fix) => ({ position: fix.position, sourceUrl: fix.photo!.sourceUrl })) } : {}),
+      },
     }
   } catch (error) {
     await releaseRender(client, variant.id, request.owner, request.deadlineAt)
@@ -897,6 +901,18 @@ async function paintAndApply(
     const why = `The operator's photo could not be placed on ${named}, so this render was not applied.`
     await retireUnapplied(client, variant, why)
     return failed(`${why} Nothing was changed: the carousel the operator had is still selected. Do not say the photo is on the slide.`)
+  }
+  // ENG-1936 step 6 — a still the reviewer chose must be on its slide, or nothing is applied (staging,
+  // 5 Nov: the desk refused it as a kept slide's photo and slide 2 came back as artwork, unannounced).
+  const missedStills = (target.fixes?.chosenSources ?? []).filter(({ position, sourceUrl }) => {
+    const slides = (variant.renderMetadata as { slides?: unknown } | null)?.slides
+    const slide = (Array.isArray(slides) ? slides : []).find((entry) => (entry as { position?: unknown })?.position === position) as { content_asset?: { asset_type?: unknown; source_url?: unknown } } | undefined
+    return !(slide?.content_asset?.asset_type === 'real_photo' && slide.content_asset.source_url === sourceUrl)
+  }).map((entry) => entry.position)
+  if (missedStills.length > 0) {
+    const why = `The chosen still could not be placed on ${label(missedStills)}, so this render was not applied.`
+    await retireUnapplied(client, variant, why)
+    return failed(`${why} Nothing was changed: the carousel is as it was. Choose a different still, or a still not already on another slide.`)
   }
   // ENG-1237 (production, 11 Oct) — a search that placed no photo used to retire the whole render, even
   // when the slide had been repainted fine in the deck's own style. Now (Andre, 11 Oct): on a deck that

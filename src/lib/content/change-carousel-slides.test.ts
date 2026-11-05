@@ -920,6 +920,8 @@ describe('ENG-1849 — "Fix slides": several slides in ONE repaint, words and pi
     const still = { kind: 'keep_photo' as const, imageUrl: 'https://signed.example/still-725.jpg', sourceUrl: 'https://youtu.be/D76BdIPTfGw?t=725', credit: 'Still from X (YouTube)' }
     const target = await prepareCarouselSlideChange(client, fixes([{ position: 3, photo: still }]))
     expect(target).toMatchObject({ action: 'redo', positions: [3], differentPicture: false, fixes: { newPicture: [], newWords: [], chosenPhoto: [3] } })
+    // The paint placed it (the check after the render reads this).
+    mocks.render.mockResolvedValueOnce({ ok: true, rendered: 3, total: 3, imageUrls: [], variant: { id: NEW_VARIANT, qaSnapshot: null, renderMetadata: { slides: [{ position: 3, content_asset: { asset_type: 'real_photo', source_url: still.sourceUrl } }] } } })
     const outcome = await applyCarouselSlideChange(client, target, { actorUserId: 'user-1' })
     const repaint = (mocks.render.mock.calls[0][0] as { repaint: { positions: number[]; avoidRedonePhotos?: unknown; added: { carouselCopy: { slides: Array<Row> } } } }).repaint
     expect(repaint.positions).toEqual([3])
@@ -927,6 +929,16 @@ describe('ENG-1849 — "Fix slides": several slides in ONE repaint, words and pi
     expect(repaint.added.carouselCopy.slides[2].photo_request).toEqual(still)
     expect((tables.content_outputs[0].carousel_copy as { slides: Array<{ content: Row }> }).slides[2].content).toMatchObject({ headline: 'Headline 3', body: 'Body 3.' })
     expect(outcome.note).toMatch(/and the chosen still on slide 3/)
+  })
+
+  it('ENG-1936 step 6 — a chosen still the paint did not place: nothing is applied, and the note says so', async () => {
+    const copy = storedCopy({ number_check: undefined })
+    const { client } = world({ copy, variant: { render_metadata: photoMetadata(copy) } })
+    const still = { kind: 'keep_photo' as const, imageUrl: 'https://signed.example/still-725.jpg', sourceUrl: 'https://youtu.be/D76BdIPTfGw?t=725' }
+    const target = await prepareCarouselSlideChange(client, fixes([{ position: 3, photo: still }]))
+    const outcome = await applyCarouselSlideChange(client, target, { actorUserId: 'user-1' })
+    expect(outcome.status).toBe('failed')
+    expect(outcome.note).toMatch(/^The chosen still could not be placed on slide 3, so this render was not applied\. Nothing was changed/)
   })
 
   it('new words on three slides at once: one paint, every one saved', async () => {

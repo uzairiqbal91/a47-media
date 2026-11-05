@@ -503,3 +503,18 @@ export async function deckStillChoices(params: { serviceClient: SupabaseClient; 
   }))
   return signed.filter((still): still is DeckStillChoice => still !== null)
 }
+
+/**
+ * ENG-1936 step 6 (staging, 5 Nov: a still chosen for slide 2 was already slide 4's, so the repaint
+ * refused the duplicate and painted artwork) — the slides of a render that show this still. PURE.
+ */
+export function slidesShowingStill(renderMetadata: unknown, still: { name: string; sourceUrl: string }): number[] {
+  const slides = (renderMetadata as { slides?: unknown } | null)?.slides
+  return (Array.isArray(slides) ? slides : []).flatMap((slide) => {
+    const row = slide as { position?: unknown; content_asset?: { source_url?: unknown } } | null
+    if (typeof row?.position !== 'number') return []
+    const text = JSON.stringify(row)
+    const shows = row.content_asset?.source_url === still.sourceUrl || text.includes(`/video-stills/${still.name}?`) || text.includes(`/video-stills/${still.name}"`)
+    return shows ? [row.position] : []
+  })
+}

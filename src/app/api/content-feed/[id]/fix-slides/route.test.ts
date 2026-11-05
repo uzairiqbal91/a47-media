@@ -15,6 +15,7 @@ const state = vi.hoisted(() => ({
   apply: vi.fn(),
   recorded: [] as Array<{ variantId: string; patch: Record<string, unknown> | null }>,
   stills: vi.fn(),
+  selected: null as Record<string, unknown> | null,
 }))
 vi.mock('@/lib/content/source-video-stills', async (original) => ({ ...(await original<object>()), deckStillChoices: state.stills }))
 
@@ -25,11 +26,11 @@ vi.mock('next/server', async (original) => ({
 vi.mock('@/lib/supabase/server', () => ({
   createClient: async () => ({ auth: { getUser: async () => ({ data: { user: state.user } }) } }),
   createServiceClient: async () => ({
-    from: () => {
+    from: (table: string) => {
       const b: Record<string, unknown> = {}
       b.select = () => b
       b.eq = () => b
-      b.maybeSingle = async () => ({ data: state.piece, error: null })
+      b.maybeSingle = async () => ({ data: table === 'content_render_variants' ? state.selected : state.piece, error: null })
       return b
     },
   }),
@@ -64,6 +65,7 @@ const TARGET = { sourceVariantId: 'v1', positions: [2, 3] }
 beforeEach(() => {
   state.user = { id: 'user-1' }
   state.piece = { id: 'piece-1', client_workspace_id: 'ws-1' }
+  state.selected = null
   state.actorOk = true
   state.canGenerate = true
   state.afterTasks = []
@@ -155,5 +157,27 @@ describe('ENG-1936 step 6 — a still chosen for a slide', () => {
     expect((await call({ fixes: [{ slide: 2, still: 'still-9.jpg' }] })).status).toBe(422)
     expect((await call({ fixes: [{ slide: 2, still: '../other/still-9.jpg' }] })).status).toBe(400)
     expect(state.prepare).not.toHaveBeenCalled()
+  })
+})
+
+describe('ENG-1936 step 6 — one still, one slide (staging, 5 Nov: slide 4\'s still chosen for slide 2 came back as artwork)', () => {
+  const STILL = { name: 'still-2440.jpg', at: 2440, imageUrl: 'https://signed/2440.jpg', sourceUrl: 'https://youtu.be/D76BdIPTfGw?t=2440', credit: 'Still from X (YouTube)' }
+  beforeEach(() => {
+    state.piece = { id: 'piece-1', client_workspace_id: 'ws-1', run_id: 'run-1', sources: [] }
+    state.stills.mockResolvedValue([STILL])
+    state.selected = { render_metadata: { slides: [{ position: 4, content_asset: { asset_type: 'real_photo', source_url: STILL.sourceUrl } }] } }
+  })
+
+  it('a still another slide shows is refused before anything is painted, naming the slide', async () => {
+    const res = await call({ fixes: [{ slide: 2, still: 'still-2440.jpg' }] })
+    expect(res.status).toBe(422)
+    expect((await res.json()).error).toBe('That still is already on slide 4. A still goes on one slide only: choose a different one.')
+    expect(state.prepare).not.toHaveBeenCalled()
+  })
+
+  it('moving it off a slide being fixed in the same round is allowed; the same still on two slides is not', async () => {
+    expect((await call({ fixes: [{ slide: 2, still: 'still-2440.jpg' }, { slide: 4, newPicture: true }] })).status).toBe(202)
+    state.selected = null
+    expect((await call({ fixes: [{ slide: 2, still: 'still-2440.jpg' }, { slide: 3, still: 'still-2440.jpg' }] })).status).toBe(422)
   })
 })

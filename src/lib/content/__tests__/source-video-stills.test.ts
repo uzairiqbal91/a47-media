@@ -6,7 +6,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-import { deckStillChoices, framesInSection, hashDistance, offsetInSection, quotedSpeakers, speakerAt, stillFrameFilter, stillTimes, videoStillsForDeck, youtubeVideoSource, MAX_VIDEO_STILL_CANDIDATES, MAX_VIDEO_STILLS, MAX_VIDEO_STILLS_FOR_PANELS, SECTION_CONCURRENCY, type StillDeps } from '@/lib/content/source-video-stills'
+import { deckStillChoices, framesInSection, slidesShowingStill, hashDistance, offsetInSection, quotedSpeakers, speakerAt, stillFrameFilter, stillTimes, videoStillsForDeck, youtubeVideoSource, MAX_VIDEO_STILL_CANDIDATES, MAX_VIDEO_STILLS, MAX_VIDEO_STILLS_FOR_PANELS, SECTION_CONCURRENCY, type StillDeps } from '@/lib/content/source-video-stills'
 import { VERBATIM_QUOTES_LABEL, VIDEO_SUMMARY_LABEL } from '@/lib/ingest/youtube-quote-bank-format'
 import type { Source } from '@/lib/content/sources'
 
@@ -350,5 +350,18 @@ describe('ENG-1936 step 6 — deckStillChoices (the stills "Fix slides" offers)'
     expect(stills[0]).toMatchObject({ imageUrl: 'https://cdn.example/A47/Graphic/run-1/video-stills/still-725.jpg?token=t', credit: 'Still from Aurum Story (YouTube)' })
     expect(await deckStillChoices({ serviceClient: storage.client, runId: 'run-1', sources: [VIDEO], only: 'still-725.jpg' })).toHaveLength(1)
     expect(await deckStillChoices({ serviceClient: storage.client, runId: 'run-1', sources: [NEWS] })).toEqual([])
+  })
+})
+
+describe('ENG-1936 step 6 — slidesShowingStill', () => {
+  it('finds a still by its moment link or its stored file, never by a near name', () => {
+    const metadata = { slides: [
+      { position: 3, content_asset: { source_url: 'https://youtu.be/X?t=4204' } },
+      { position: 4, photo_desk: { outcome: 'placed', image_url: 'https://h/A47/Graphic/r/video-stills/still-2440.jpg?token=t' } },
+      { position: 5, photo_desk: { extra_photos: [{ image_url: 'https://h/A47/Graphic/r/video-stills/still-24400.jpg?token=t' }] } },
+    ] }
+    expect(slidesShowingStill(metadata, { name: 'still-2440.jpg', sourceUrl: 'https://youtu.be/X?t=2440' })).toEqual([4])
+    expect(slidesShowingStill(metadata, { name: 'still-4204.jpg', sourceUrl: 'https://youtu.be/X?t=4204' })).toEqual([3])
+    expect(slidesShowingStill(null, { name: 'still-1.jpg', sourceUrl: 'x' })).toEqual([])
   })
 })

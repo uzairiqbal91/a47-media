@@ -30,7 +30,7 @@ type Draft = { headline?: string; body?: string; newPicture?: boolean; still?: s
 type Drafts = Record<number, Draft>
 type Fix = { slide: number; headline?: string; body?: string; newPicture?: boolean; still?: string }
 /** ENG-1936 step 6 — a still the deck's video already gave (GET …/video-stills). */
-export type DeckStill = { name: string; at: number; imageUrl: string }
+export type DeckStill = { name: string; at: number; imageUrl: string; /** Slides of the selected version that already show it. */ usedOn?: number[] }
 
 /** "12:05" / "1:02:05" for a second of the video. PURE. */
 export function stillClock(seconds: number): string {
@@ -258,24 +258,37 @@ export function CarouselFixSlides({
                 </div>
                 {choosing === slide.position && stills && (
                   <div className="grid grid-cols-3 gap-2 pt-2 sm:grid-cols-4" role="group" aria-label={`Stills from the video for slide ${slide.position}`}>
-                    {stills.map((still) => (
+                    {stills.map((still) => {
+                      // A still goes on one slide: one another slide shows (or another fix chose) is not offered.
+                      const shownOn = (still.usedOn ?? []).find((position) => position !== slide.position)
+                      const chosenFor = Object.entries(drafts).find(([position, other]) => Number(position) !== slide.position && other.still === still.name)?.[0]
+                      const takenBy = shownOn ?? (chosenFor ? Number(chosenFor) : undefined)
+                      const onThisSlide = (still.usedOn ?? []).includes(slide.position)
+                      return (
                       <button
                         key={still.name}
                         type="button"
+                        disabled={takenBy !== undefined || onThisSlide}
                         aria-pressed={draft.still === still.name}
-                        aria-label={`Use the still at ${stillClock(still.at)}`}
+                        aria-label={takenBy !== undefined ? `The still at ${stillClock(still.at)} is on slide ${takenBy}` : onThisSlide ? `The still at ${stillClock(still.at)} is on this slide now` : `Use the still at ${stillClock(still.at)}`}
                         onClick={() => {
                           setDraft(slide.position, { still: still.name, newPicture: false })
                           setChoosing(null)
                         }}
-                        className={`relative overflow-hidden rounded-md border ${draft.still === still.name ? 'border-foreground ring-2 ring-foreground' : 'border-border'}`}
+                        className={`relative overflow-hidden rounded-md border disabled:cursor-not-allowed ${draft.still === still.name ? 'border-foreground ring-2 ring-foreground' : 'border-border'}`}
                       >
                         {/* A signed storage link that expires within the hour: not for the image optimiser. */}
                         {/* eslint-disable-next-line @next/next/no-img-element */}
                         <img src={still.imageUrl} alt="" className="aspect-video w-full object-cover" />
                         <span className="absolute bottom-1 left-1 rounded bg-foreground/80 px-1 type-micro text-background">{stillClock(still.at)}</span>
+                        {(takenBy !== undefined || onThisSlide) && (
+                          <span className="absolute inset-0 flex items-center justify-center bg-background/70 type-micro font-semibold text-foreground">
+                            {takenBy !== undefined ? `On slide ${takenBy}` : 'On this slide'}
+                          </span>
+                        )}
                       </button>
-                    ))}
+                      )
+                    })}
                   </div>
                 )}
               </fieldset>
