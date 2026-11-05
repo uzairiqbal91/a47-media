@@ -6,7 +6,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-import { framesInSection, hashDistance, offsetInSection, quotedSpeakers, speakerAt, stillFrameFilter, stillTimes, videoStillsForDeck, youtubeVideoSource, MAX_VIDEO_STILL_CANDIDATES, MAX_VIDEO_STILLS, MAX_VIDEO_STILLS_FOR_PANELS, type StillDeps } from '@/lib/content/source-video-stills'
+import { framesInSection, hashDistance, offsetInSection, quotedSpeakers, speakerAt, stillFrameFilter, stillTimes, videoStillsForDeck, youtubeVideoSource, MAX_VIDEO_STILL_CANDIDATES, MAX_VIDEO_STILLS, MAX_VIDEO_STILLS_FOR_PANELS, SECTION_CONCURRENCY, type StillDeps } from '@/lib/content/source-video-stills'
 import { VERBATIM_QUOTES_LABEL, VIDEO_SUMMARY_LABEL } from '@/lib/ingest/youtube-quote-bank-format'
 import type { Source } from '@/lib/content/sources'
 
@@ -108,6 +108,37 @@ describe('videoStillsForDeck', () => {
     const over = deps()
     await videoStillsForDeck({ ...ok(), sources: [video], count: 10, maxSections: 20, serviceClient: fakeStorage().client, deps: over })
     expect(over.runSection).toHaveBeenCalledTimes(MAX_VIDEO_STILLS_FOR_PANELS)
+  })
+
+  it('ENG-1893 (staging 149df6c3) — one moment that throws loses only itself; at most 4 run at once; the reasons are recorded', async () => {
+    const many = `[Spoken on camera] ${VERBATIM_QUOTES_LABEL} ` + Array.from({ length: 8 }, (_, i) => `[${10 + i * 5}:00] Gary Ting: "q${i}"`).join(' ') + ` ${VIDEO_SUMMARY_LABEL} [00:00] Intro.`
+    let running = 0
+    let most = 0
+    let calls = 0
+    const d = deps({
+      runSection: vi.fn(async () => {
+        const call = ++calls
+        running++
+        most = Math.max(most, running)
+        await new Promise((resolve) => setTimeout(resolve, 5))
+        running--
+        if (call === 2) throw new Error('Apify: start refused')
+        if (call === 3) return { ok: false as const, code: 'vendor_error' as const, reason: 'Its moment could not be downloaded: the download failed.' }
+        return { ok: true as const, fileUrl: 'https://api.apify.com/kv/s.mp4', runId: 'r', costUsd: 0.065 }
+      }),
+    })
+    const storage = fakeStorage()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const stills = await videoStillsForDeck({ ...ok(), sources: [{ ...VIDEO, excerpt: many }], count: 8, maxSections: MAX_VIDEO_STILLS_FOR_PANELS, serviceClient: storage.client, deps: d })
+    expect(d.runSection).toHaveBeenCalledTimes(8)
+    expect(most).toBeLessThanOrEqual(SECTION_CONCURRENCY)
+    // Six of eight moments came back; the cap keeps every moment's first frame.
+    expect(new Set(stills.map((still) => still.sourceUrl.split('t=')[1])).size).toBeGreaterThanOrEqual(6)
+    expect(warn).toHaveBeenCalledWith('[video-stills] moments gave no frame', expect.objectContaining({ tried: 8, failures: expect.arrayContaining([
+      expect.objectContaining({ reason: 'Apify: start refused' }),
+      expect.objectContaining({ reason: expect.stringContaining('could not be downloaded') }),
+    ]) }))
+    warn.mockRestore()
   })
 
   it('repeats of one shot are dropped (a static podcast camera), within a section and across', async () => {

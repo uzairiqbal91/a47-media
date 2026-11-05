@@ -37,6 +37,8 @@ export const MAX_VIDEO_STILLS = 4
  * 6.5¢ a section, so up to ~26¢ more than {@link MAX_VIDEO_STILLS}.
  */
 export const MAX_VIDEO_STILLS_FOR_PANELS = 8
+/** ENG-1893 — the most sections run at once; the rest start as one ends (staging 149df6c3). */
+export const SECTION_CONCURRENCY = 4
 /**
  * ENG-1893 — frames read from each section's file, {@link FRAME_STEP_SECONDS} apart, in one decode
  * pass of the file already downloaded: more distinct stills for no further vendor call.
@@ -339,16 +341,34 @@ export async function videoStillsForDeck(params: {
 
     /** `at`: the moment of the video the frame shows; `round`: its place in its section (0 = first). */
     const frames: Array<{ at: number; round: number; jpeg: Buffer }> = []
-    const work = Promise.all(times.map(async (at) => {
-      // Up to 150 s per run, as the reel path waits (ENG-1836): YouTube can take a minute to hand over a stream.
-      const run = await deps.runSection(video.url, { startSeconds: at, endSeconds: at + STILL_WINDOW_SECONDS }, { deadline: params.deadline, waitMs: 150_000, marginSeconds: STILL_MARGIN_SECONDS, sink })
-      if (!run.ok || now() > params.deadline) return
-      const wanted = framesInSection(at)
-      const jpegs = await deps.grabFrames(run.fileUrl, wanted.map((frame) => frame.offset))
-      wanted.forEach((frame, round) => {
-        const jpeg = jpegs[round]
-        if (jpeg) frames.push({ at: frame.moment, round, jpeg })
-      })
+    /** ENG-1893 — why a moment gave no frame, for the record (staging 149df6c3: 8 tried, 0 kept, no trace). */
+    const failures: Array<{ at: number; reason: string }> = []
+    const section = async (at: number) => {
+      try {
+        // Up to 150 s per run, as the reel path waits (ENG-1836): YouTube can take a minute to hand over a stream.
+        const run = await deps.runSection(video.url, { startSeconds: at, endSeconds: at + STILL_WINDOW_SECONDS }, { deadline: params.deadline, waitMs: 150_000, marginSeconds: STILL_MARGIN_SECONDS, sink })
+        if (!run.ok) { failures.push({ at, reason: run.reason.slice(0, 160) }); return }
+        if (now() > params.deadline) { failures.push({ at, reason: 'past the deadline' }); return }
+        const wanted = framesInSection(at)
+        const jpegs = await deps.grabFrames(run.fileUrl, wanted.map((frame) => frame.offset))
+        wanted.forEach((frame, round) => {
+          const jpeg = jpegs[round]
+          if (jpeg) frames.push({ at: frame.moment, round, jpeg })
+        })
+        if (!jpegs.some(Boolean)) failures.push({ at, reason: 'no frame could be read' })
+      } catch (error) {
+        // ENG-1893 — one moment's failure is that moment's: it never ends the others' wait.
+        failures.push({ at, reason: (error instanceof Error ? error.message : String(error)).slice(0, 160) })
+      }
+    }
+    // ENG-1893 — at most SECTION_CONCURRENCY sections at once (8 started together on staging 149df6c3
+    // and none came back): the rest start as one ends, all inside the same deadline.
+    const queue = [...times]
+    const work = Promise.all(Array.from({ length: Math.min(SECTION_CONCURRENCY, queue.length) }, async () => {
+      for (let at = queue.shift(); at !== undefined; at = queue.shift()) {
+        if (now() > params.deadline) { failures.push({ at, reason: 'not started: past the deadline' }); continue }
+        await section(at)
+      }
     }))
     // The hard stop: whatever is done by the deadline is used; a section still running is abandoned.
     await Promise.race([work.catch(() => {}), new Promise((resolve) => setTimeout(resolve, Math.max(0, params.deadline - now())))])
@@ -370,7 +390,8 @@ export async function videoStillsForDeck(params: {
       return error ? null : still(path, Math.floor(at))
     }))
     const stills = present(uploaded)
-    await storage.upload(`${folder}/${DONE_FILE}`, new Blob([JSON.stringify({ stills: stills.length, tried: times.length })], { type: 'application/json' }), { upsert: true }).catch(() => null)
+    if (failures.length > 0) console.warn('[video-stills] moments gave no frame', { runId: params.runId, tried: times.length, kept: stills.length, failures })
+    await storage.upload(`${folder}/${DONE_FILE}`, new Blob([JSON.stringify({ stills: stills.length, tried: times.length, ...(failures.length ? { failures } : {}) })], { type: 'application/json' }), { upsert: true }).catch(() => null)
     return stills
   } catch (error) {
     console.warn('[video-stills] skipped', { runId: params.runId, error: error instanceof Error ? error.message : String(error) })
