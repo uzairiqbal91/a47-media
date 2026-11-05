@@ -12,6 +12,7 @@ import {
   evaluateCarouselSubjectGate,
   isSourceVideoStillCandidate,
   MIN_ORG_PLACE_ENTITY_MATCH,
+  QUOTED_SPEAKER_AT_THIS_MOMENT,
   SOURCE_VIDEO_FRAME_UNCONFIRMED,
   type CarouselSubjectGateResult,
   type CarouselSubjectRequirement,
@@ -703,9 +704,10 @@ function gateAndAssign(
     })
     gateResults.push(gate)
     if (gate.passed) {
-      // ENG-1893 — the still placed on an unconfirmed face carries its review code to the slide.
-      if (gate.reasonCodes.includes(SOURCE_VIDEO_FRAME_UNCONFIRMED) && !score.reasonCodes.includes(SOURCE_VIDEO_FRAME_UNCONFIRMED)) {
-        score.reasonCodes.push(SOURCE_VIDEO_FRAME_UNCONFIRMED)
+      // ENG-1893 — the gate's codes the slide and the desk read on: a still placed on an unconfirmed face
+      // (its review code), and a still cut at the named person's own quote (ENG-1907; not re-judged).
+      for (const code of [SOURCE_VIDEO_FRAME_UNCONFIRMED, QUOTED_SPEAKER_AT_THIS_MOMENT]) {
+        if (gate.reasonCodes.includes(code) && !score.reasonCodes.includes(code)) score.reasonCodes.push(code)
       }
       eligibleScores.push(score)
     } else score.reasonCodes.push(...gate.reasonCodes)

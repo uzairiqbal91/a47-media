@@ -13,6 +13,7 @@ import {
   isSourceVideoStillCandidate,
   MIN_PERSON_IDENTITY_ENTITY_MATCH,
   identityNames,
+  QUOTED_SPEAKER_AT_THIS_MOMENT,
   SOURCE_VIDEO_FRAME_UNCONFIRMED,
   textNamesPerson,
   type CarouselSubjectRequirement,
@@ -310,7 +311,7 @@ export function photoFitsWindow(photo: { width: number; height: number }, window
 export const pageTextNames = textNamesPerson
 
 export type RightPersonVerdict =
-  | { pass: true; code: 'no_person_named' | 'faceless_related_image' | 'page_text_and_matcher_agree' | 'operator_supplied' | typeof SOURCE_VIDEO_FRAME_UNCONFIRMED }
+  | { pass: true; code: 'no_person_named' | 'faceless_related_image' | 'page_text_and_matcher_agree' | 'operator_supplied' | typeof SOURCE_VIDEO_FRAME_UNCONFIRMED | typeof QUOTED_SPEAKER_AT_THIS_MOMENT }
   | { pass: false; code: 'page_text_does_not_name_person' | 'matcher_does_not_confirm_person' }
 
 /**
@@ -320,6 +321,11 @@ export type RightPersonVerdict =
  * ENG-1893 — a still from the deck's own video the subject gate let through unconfirmed
  * (`sourceVideoFrameUnconfirmed`) still needs its page text to name the person; the matcher's
  * confirmation is what it may lack, and its slide is held for a person's check.
+ * ENG-1893 (staging 6b882550, 5 Nov: two stills of Kenn Ricci cut at his own quote passed the gate
+ * as ENG-1907's `quoted_speaker_at_this_moment` and were then refused here as
+ * "matcher_does_not_confirm_person", so a 3-panel slide showed one still three times) — a still the
+ * gate passed as cut at the named person's own quote (`quotedSpeakerAtThisMoment`) is them, as the
+ * gate found; it still needs its page text to name them, and it is not held.
  */
 export function rightPersonCheck(params: {
   requirement: Pick<CarouselSubjectRequirement, 'kind' | 'identityEntities' | 'entityKinds' | 'protectedEntities'> | undefined
@@ -328,6 +334,7 @@ export function rightPersonCheck(params: {
   pageText?: string
   operatorSupplied?: boolean
   sourceVideoFrameUnconfirmed?: boolean
+  quotedSpeakerAtThisMoment?: boolean
 }): RightPersonVerdict {
   if (params.operatorSupplied) return { pass: true, code: 'operator_supplied' }
   // ENG-889 — the classifier's identity names (a person, or a name it could not rule out): the
@@ -342,6 +349,7 @@ export function rightPersonCheck(params: {
   const matcherAgrees = named.some((person) => entityNamesAlign(person, detected))
     && params.entityMatch >= MIN_PERSON_IDENTITY_ENTITY_MATCH
   if (matcherAgrees) return { pass: true, code: 'page_text_and_matcher_agree' }
+  if (params.quotedSpeakerAtThisMoment) return { pass: true, code: QUOTED_SPEAKER_AT_THIS_MOMENT }
   return params.sourceVideoFrameUnconfirmed
     ? { pass: true, code: SOURCE_VIDEO_FRAME_UNCONFIRMED }
     : { pass: false, code: 'matcher_does_not_confirm_person' }
@@ -569,6 +577,9 @@ export function checkPhotoForSlide(params: {
     // ENG-1893 — only a still of the deck's own video the subject gate passed unconfirmed.
     sourceVideoFrameUnconfirmed: isSourceVideoStillCandidate(params.candidate)
       && params.score.reasonCodes?.includes(SOURCE_VIDEO_FRAME_UNCONFIRMED) === true,
+    // ENG-1893 — and one the gate passed as cut at the named person's own quote (ENG-1907).
+    quotedSpeakerAtThisMoment: isSourceVideoStillCandidate(params.candidate)
+      && params.score.reasonCodes?.includes(QUOTED_SPEAKER_AT_THIS_MOMENT) === true,
   })
   checks.right_person = person.code
   if (!person.pass) failed.push('right_person')

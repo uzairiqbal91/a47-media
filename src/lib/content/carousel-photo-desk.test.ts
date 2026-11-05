@@ -221,6 +221,20 @@ describe('ENG-891 — right person', () => {
     expect(check({ ...still, pageText: 'Gold talk — Aurum Story' }, ['source_video_frame_unconfirmed']).checks.right_person).toBe('page_text_does_not_name_person')
   })
 
+  it('ENG-1893 — a still the gate passed as cut at the named person\'s own quote (ENG-1907) is them here too, not held (staging 6b882550)', () => {
+    const onePerson = { entities: [], depictsIdentifiablePeople: true }
+    const still = { id: 'video-still-4', imageUrl: 'https://storage/still-460.jpg', sourceUrl: 'https://youtu.be/pod?t=460', pageText: 'Gold talk — Aurum Story — Sheikh Mohammed bin Rashid' }
+    const check = (candidate: typeof still, reasonCodes: string[]) => checkPhotoForSlide({
+      slidePosition: 1, candidate, score: { totalScore: 0.8, entityMatch: 0.2, reasonCodes }, analysis: { ...onePerson, editorialPhoto: true },
+      measurement: undefined, requirement: named, minScore: 0.5,
+    })
+    expect(check(still, ['quoted_speaker_at_this_moment']).checks.right_person).toBe('quoted_speaker_at_this_moment')
+    // A web photo carrying the code is not a still: the strict rule.
+    expect(check({ ...still, id: 'visual-search-image-1', sourceUrl: 'https://web.example/p' }, ['quoted_speaker_at_this_moment']).checks.right_person).toBe('matcher_does_not_confirm_person')
+    // The video page must still name the person.
+    expect(check({ ...still, pageText: 'Gold talk — Aurum Story' }, ['quoted_speaker_at_this_moment']).checks.right_person).toBe('page_text_does_not_name_person')
+  })
+
   it('ENG-889 — reads the classifier\'s identity names: an unsure name is held to the rule; a name it filed as a place is not a person in the frame', () => {
     // "Al Maktoum" is not a confirmed person (no `personEntities`), but the classifier could not rule
     // it out: the photo gate's identity set still carries it, so the rule still applies.
