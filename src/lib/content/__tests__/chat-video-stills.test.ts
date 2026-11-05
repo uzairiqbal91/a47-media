@@ -66,6 +66,15 @@ describe('findChatVideoStills', () => {
     expect((await findChatVideoStills({ ...base, deps: deps({ readShotMap: vi.fn(async () => { throw new Error('down') }) }) as never })).stills).toEqual([])
   })
 
+  it('a frame that cannot be read is read once more a second later before the moment is given up', async () => {
+    // The first read of every section fails; the read a second later works.
+    const grab = vi.fn(async (_url: string, offsets: number[]) => (offsets[0] === 1.5 ? [null] : [Buffer.from('jpg')]))
+    let h = 0
+    const got = await findChatVideoStills({ ...base, count: 2, deps: deps({ grabFrames: grab, frameHash: vi.fn(async () => hash(h++ % 4)) }) as never })
+    expect(got.stills).toHaveLength(2)
+    expect(grab).toHaveBeenCalledTimes(4)
+  })
+
   it('a still path is accepted only under its own workspace', () => {
     expect(isChatStillPath(`chat-stills/${WS}/abcdef0123456789/still-720.jpg`, WS)).toBe(true)
     expect(isChatStillPath(`chat-stills/${WS}/abcdef0123456789/still-720.jpg`, '99999999-2222-4333-8444-555555555555')).toBe(false)

@@ -5206,7 +5206,7 @@ export async function executeFindVideoStills(
         moments: found.stills.map((still) => still.at),
         refunded: refundCents > 0,
         paths: found.stills,
-        note: `${delivered} still${delivered === 1 ? '' : 's'} from the video ${delivered === count ? '' : `(of ${count} asked; the rest were refunded) `}are shown in the chat as a gallery under this reply. Say how many, and never describe what they show: you have not seen them.`,
+        note: `${delivered} still${delivered === 1 ? '' : 's'} from the video ${delivered === count ? '' : `(of ${count} asked; the rest were refunded) `}are shown as a gallery in this chat. Say how many and that they are in the chat (not "below" or "above"), and never describe what they show: you have not seen them.`,
       },
     }
   } catch (error) {

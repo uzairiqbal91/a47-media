@@ -112,7 +112,10 @@ export async function findChatVideoStills(params: {
         if (!run.ok) { failures.push({ at, reason: run.reason.slice(0, 160) }); return }
         if (now() > params.deadline) { failures.push({ at, reason: 'past the deadline' }); return }
         const [frame] = framesInSection(at)
-        const [jpeg] = await deps.grabFrames(run.fileUrl, [frame.offset], { trim: NO_TRIM })
+        // Staging 5 Nov: two of six sections downloaded but gave no frame (a read that timed out beside
+        // three others). The file is already paid for: read it once more, a second later in it.
+        const jpeg = (await deps.grabFrames(run.fileUrl, [frame.offset], { trim: NO_TRIM }))[0]
+          ?? (await deps.grabFrames(run.fileUrl, [frame.offset + 1], { trim: NO_TRIM }))[0]
         if (!jpeg) { failures.push({ at, reason: 'no frame could be read' }); return }
         const hash = await deps.frameHash(jpeg).catch(() => null)
         if (hash !== null && kept.some((other) => other.hash !== null && hashDistance(other.hash, hash) <= SAME_PICTURE_BITS)) {
