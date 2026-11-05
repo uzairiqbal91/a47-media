@@ -162,7 +162,7 @@ import {
 } from '@/lib/workspace/workspace-references'
 import { resolveOperatorLogo, resolveOperatorSlidePhotos, withoutOperatorLogo } from '@/lib/agent/operator-slide-photos'
 import { DRAFTING_TOOLS, blockingUrls, researchFailureRefusesUrls, urlGateRefusal } from '@/lib/agent/url-drafting-gate'
-import { FIND_VIDEO_STILLS_CREDIT_COST, MAX_CHAT_VIDEO_STILLS, READ_ATTACHMENT_CREDIT_COST } from '@/lib/agent/tool-costs'
+import { FIND_VIDEO_STILLS_CREDIT_COST, FIND_VIDEO_STILLS_TOPIC_CREDIT_COST, MAX_CHAT_VIDEO_STILLS, READ_ATTACHMENT_CREDIT_COST } from '@/lib/agent/tool-costs'
 import { dedupeUuidFromIdempotencyKey } from '@/lib/agent/durable/canonical-effect-args'
 import { refundCreditsOrReport } from '@/lib/ops/report-refund-failure'
 import { chargeAgentTool, refundWorkspaceCharge } from '@/lib/usage/workspace-billing'
@@ -5138,12 +5138,25 @@ export async function executeFindVideoStills(
 ): Promise<ToolExecutionResult> {
   const { providerIdempotencyKey, context } = resolveInspectionCall(providerIdempotencyKeyOrContext, maybeContext)
   const rawUrl = String(args.url ?? '').trim().slice(0, 2048)
+  const rawPath = String(args.path ?? '').trim().slice(0, 4096)
+  // ENG-1941 — a video the operator ATTACHED in this chat: the same check watch_video makes (this
+  // workspace's own upload, in the exact shape the upload minted). A real attached path wins over a url.
+  const attached = rawPath ? resolveWorkspaceVideoReference(rawPath, scoped.workspaceId) : null
+  if (attached && !attached.ok && !rawUrl) {
+    return {
+      success: false,
+      error: attached.reason === 'wrong_workspace'
+        ? 'That video belongs to a different client and cannot be used here.'
+        : 'That is not a video the operator attached in this chat. Copy the path from the attachment manifest exactly, or pass url for a pasted link.',
+    }
+  }
+  const upload = attached?.ok ? attached.ref : null
   const { youtubeVideoId } = await import('@/lib/ingest/youtube-clips')
-  const videoId = youtubeVideoId(rawUrl)
+  const videoId = upload ? null : youtubeVideoId(rawUrl)
   // ENG-1936 step 5 — a TikTok, Instagram, Facebook or X clip is read the way watch_video reads it.
-  const clip = videoId ? null : classifyWatchUrl(rawUrl)
-  if (!videoId && !(clip?.ok && clip.platform !== 'youtube')) {
-    return { success: false, error: 'Pass url: the YouTube, TikTok, Instagram, Facebook or X video link the operator pasted.' }
+  const clip = videoId || upload ? null : classifyWatchUrl(rawUrl)
+  if (!upload && !videoId && !(clip?.ok && clip.platform !== 'youtube')) {
+    return { success: false, error: 'Pass url (the YouTube, TikTok, Instagram, Facebook or X video link the operator pasted) or path (a video they attached in this chat).' }
   }
   const sameVideo = (pastedUrl: string) => {
     if (videoId) return youtubeVideoId(pastedUrl) === videoId
@@ -5151,7 +5164,7 @@ export async function executeFindVideoStills(
     return pastedUrl === rawUrl || (checked.ok && clip?.ok === true && checked.url === clip.url)
   }
   // Only the operator's own paste is ever paid for (critical invariants): never a link the model chose.
-  const pasted = (context?.urls?.urls ?? []).some((tracked) => sameVideo(tracked.url))
+  const pasted = upload !== null || (context?.urls?.urls ?? []).some((tracked) => sameVideo(tracked.url))
   if (!pasted) return { success: false, error: 'Stills are taken only from a video link the operator pasted in this message. Ask them to paste the link.' }
   const seconds = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : undefined)
   const start = seconds(args.start_seconds)
@@ -5159,6 +5172,9 @@ export async function executeFindVideoStills(
   if (start !== undefined && end !== undefined && end <= start) return { success: false, error: 'The range ends before it starts. Pass start_seconds before end_seconds.' }
   const count = Math.max(1, Math.min(MAX_CHAT_VIDEO_STILLS, Math.floor(Number(args.count ?? MAX_CHAT_VIDEO_STILLS)) || MAX_CHAT_VIDEO_STILLS))
   const person = String(args.person ?? '').replace(/\s+/g, ' ').trim().slice(0, 80)
+  // ENG-1941 — "the part where they talk about X": only when no times were given (times win).
+  const topic = start === undefined && end === undefined ? String(args.topic ?? '').replace(/\s+/g, ' ').trim().slice(0, 200) : ''
+  const fullPrice = topic ? FIND_VIDEO_STILLS_TOPIC_CREDIT_COST : FIND_VIDEO_STILLS_CREDIT_COST
   const askedSoFar = context?.urls?.videoStillsCalls ?? 0
   if (askedSoFar >= 1) return { success: false, error: 'This message has already taken stills once. Ask again in a new message for more.' }
 
@@ -5169,7 +5185,7 @@ export async function executeFindVideoStills(
     actorUserId: scoped.actorUserId,
     taskId: context?.agentTaskId,
     kind: 'media',
-    cents: Math.max(1, Math.round((FIND_VIDEO_STILLS_CREDIT_COST * count) / MAX_CHAT_VIDEO_STILLS)),
+    cents: Math.max(1, Math.round((fullPrice * count) / MAX_CHAT_VIDEO_STILLS)),
     dedupeId,
     description: 'Agent video stills (find_video_stills)',
   })
@@ -5191,7 +5207,10 @@ export async function executeFindVideoStills(
     const { findChatVideoStills, findClipStills } = await import('@/lib/content/chat-video-stills')
     const find = videoId ? findChatVideoStills : findClipStills
     const found = await find({
-      url: videoId ? `https://www.youtube.com/watch?v=${videoId}` : (clip as { url: string }).url,
+      url: videoId ? `https://www.youtube.com/watch?v=${videoId}` : upload ? `upload:${upload.bucket}/${upload.path}` : (clip as { url: string }).url,
+      ...(upload ? { upload: { bucket: upload.bucket, path: upload.path } } : {}),
+      ...(topic ? { topic } : {}),
+      ownerUserId: scoped.actorUserId,
       ...(start !== undefined ? { startSeconds: start } : {}),
       ...(end !== undefined ? { endSeconds: end } : {}),
       count,
@@ -5207,9 +5226,14 @@ export async function executeFindVideoStills(
     const missing = count - delivered
     const refundCents = missing <= 0 ? 0 : delivered === 0 ? metered.charge.cents : Math.round((metered.charge.cents * missing) / count)
     await refund(refundCents, delivered === 0 ? 'no still could be taken' : `${missing} of ${count} stills could not be taken`)
+    if (found.topic && !found.topic.found) {
+      return { success: false, error: `The part about "${topic}" could not be found in that video (${found.topic.reason}). Nothing was charged. Ask the operator for the times instead, e.g. "12:00 to 15:00".` }
+    }
     if (delivered === 0) {
       return { success: false, error: `No still could be taken from that video${found.failures[0] ? ` (${found.failures[0].reason})` : ''}. Nothing was charged.` }
     }
+    const clock = (n: number) => `${Math.floor(n / 60)}:${String(Math.floor(n % 60)).padStart(2, '0')}`
+    const part = found.topic?.found ? found.topic : null
     return {
       success: true,
       data: {
@@ -5218,7 +5242,8 @@ export async function executeFindVideoStills(
         moments: found.stills.map((still) => still.at),
         refunded: refundCents > 0,
         paths: found.stills,
-        note: `${delivered} still${delivered === 1 ? '' : 's'} from the video ${delivered === count ? '' : `(of ${count} asked; the rest were refunded) `}are shown as a gallery in this chat. Say how many and that they are in the chat (not "below" or "above"), and never describe what they show: you have not seen them.`,
+        ...(part ? { part: { start: part.start, end: part.end } } : {}),
+        note: `${delivered} still${delivered === 1 ? '' : 's'} from the video ${part ? `(the part about "${topic}", ${clock(part.start)}–${clock(part.end)}) ` : ''}${delivered === count ? '' : `(of ${count} asked; the rest were refunded) `}are shown as a gallery in this chat. Say how many and that they are in the chat (not "below" or "above"), and never describe what they show: you have not seen them.`,
       },
     }
   } catch (error) {

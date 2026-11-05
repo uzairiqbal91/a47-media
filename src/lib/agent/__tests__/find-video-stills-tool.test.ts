@@ -20,7 +20,8 @@ vi.mock('@/lib/ops/report-refund-failure', async (orig) => ({ ...(await orig<obj
 vi.mock('@/lib/content/chat-video-stills', async (orig) => ({ ...(await orig<object>()), findChatVideoStills: m.find, findClipStills: m.findClip }))
 
 const { executeFindVideoStills } = await import('@/lib/agent/agent-tools')
-const { FIND_VIDEO_STILLS_CREDIT_COST } = await import('@/lib/agent/tool-costs')
+const { FIND_VIDEO_STILLS_CREDIT_COST, FIND_VIDEO_STILLS_TOPIC_CREDIT_COST } = await import('@/lib/agent/tool-costs')
+const { TRANSIENT_VIDEO_BUCKET } = await import('@/lib/workspace/workspace-references')
 
 const WS = '11111111-2222-4333-8444-555555555555'
 const scoped = { workspaceId: WS, actorUserId: '22222222-2222-4333-8444-555555555555' }
@@ -88,6 +89,39 @@ describe('find_video_stills', () => {
     m.charge.mockClear()
     const other = await executeFindVideoStills({ url: TIKTOK }, scoped, {} as never, 'k', context(['https://www.tiktok.com/@someone/video/7400000000000000002']) as never)
     expect(other.success).toBe(false)
+    expect(m.charge).not.toHaveBeenCalled()
+  })
+
+  it('ENG-1941 — a topic ask costs $1.50 and is passed on; times given win over a topic (90¢)', async () => {
+    m.find.mockResolvedValue({ ...found(6), topic: { found: true, start: 1180, end: 1260, quote: 'we meet once a year' } })
+    expect(FIND_VIDEO_STILLS_TOPIC_CREDIT_COST).toBe(150)
+    const result = await executeFindVideoStills({ url: URL, topic: 'his annual family wealth meetings' }, scoped, {} as never, 'effect-key-7', context() as never)
+    expect(m.charge).toHaveBeenCalledWith({}, expect.objectContaining({ cents: 150 }))
+    expect(m.find).toHaveBeenCalledWith(expect.objectContaining({ topic: 'his annual family wealth meetings' }))
+    expect(result).toMatchObject({ success: true, data: { part: { start: 1180, end: 1260 }, note: expect.stringContaining('19:40–21:00') } })
+    m.charge.mockClear(); m.find.mockClear()
+    await executeFindVideoStills({ url: URL, topic: 'anything', start_seconds: 720, end_seconds: 900 }, scoped, {} as never, 'effect-key-8', context() as never)
+    expect(m.charge).toHaveBeenCalledWith({}, expect.objectContaining({ cents: 90 }))
+    expect(m.find.mock.calls[0][0]).not.toHaveProperty('topic')
+  })
+
+  it('ENG-1941 — a topic the video never talks about refunds everything and asks for times', async () => {
+    m.charge.mockResolvedValueOnce({ ok: true, charge: { cents: FIND_VIDEO_STILLS_TOPIC_CREDIT_COST, chargedTo: 'payer-1' } })
+    m.find.mockResolvedValue({ stills: [], requested: 6, moments: [], failures: [{ at: 0, reason: 'x' }], shotMap: { status: 'mapped', ms: 1 }, topic: { found: false, reason: 'the transcript never talks about that' } })
+    const result = await executeFindVideoStills({ url: URL, topic: 'space travel' }, scoped, {} as never, 'effect-key-9', context() as never)
+    expect(m.refund).toHaveBeenCalledWith({}, expect.objectContaining({ amount: 150 }))
+    expect(result).toMatchObject({ success: false, error: expect.stringContaining('could not be found') })
+  })
+
+  it('ENG-1941 — a video attached in this workspace\'s chat is cut on our side; another workspace\'s is refused', async () => {
+    m.findClip.mockResolvedValue(found(6))
+    const own = `${TRANSIENT_VIDEO_BUCKET}/${WS}/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee.mp4`
+    const result = await executeFindVideoStills({ path: own }, scoped, {} as never, 'effect-key-10', context([]) as never)
+    expect(result.success).toBe(true)
+    expect(m.findClip).toHaveBeenCalledWith(expect.objectContaining({ upload: { bucket: TRANSIENT_VIDEO_BUCKET, path: `${WS}/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee.mp4` } }))
+    m.charge.mockClear()
+    const other = `${TRANSIENT_VIDEO_BUCKET}/99999999-2222-4333-8444-555555555555/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee.mp4`
+    expect((await executeFindVideoStills({ path: other }, scoped, {} as never, 'k', context([]) as never)).success).toBe(false)
     expect(m.charge).not.toHaveBeenCalled()
   })
 })

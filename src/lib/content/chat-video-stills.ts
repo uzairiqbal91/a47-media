@@ -48,11 +48,66 @@ export interface ChatVideoStillsResult {
   moments: number[]
   failures: Array<{ at: number; reason: string }>
   shotMap: ShotMapRecord
+  /** ENG-1941 — an ask by topic: the part found (seconds, and what is said there), or why not. */
+  topic?: { found: true; start: number; end: number; quote: string } | { found: false; reason: string }
+}
+
+/* ───────────── ENG-1941 — "the part where they talk about X" ───────────── */
+
+/** The part a topic names runs from a little before its moment to a little after (the speaker on screen). */
+export const TOPIC_PAD_BEFORE_SECONDS = 20
+export const TOPIC_PAD_AFTER_SECONDS = 40
+const TOPIC_TRANSCRIPT_WAIT_MS = 90_000
+const TOPIC_PICK_MS = 40_000
+const TOPIC_OPERATION = 'chat_video_stills_topic'
+export type TimedLine = { start: number; end: number; text: string }
+type Moment = { startSeconds: number; endSeconds: number; quote: string }
+export type PickPart = (lines: readonly TimedLine[], topic: string, options: { timeoutMs: number; sink?: CostSink }) => Promise<Moment | null>
+type TopicOutcome = NonNullable<ChatVideoStillsResult['topic']>
+
+/** Spoken words → timed lines of up to 12 words, a pause of over a second starting a new one. PURE. */
+export function linesFromWords(words: ReadonlyArray<{ text: string; start: number; end: number }>): TimedLine[] {
+  const lines: TimedLine[] = []
+  let current: Array<{ text: string; start: number; end: number }> = []
+  const flush = () => {
+    if (current.length > 0) lines.push({ start: current[0].start, end: current[current.length - 1].end, text: current.map((w) => w.text).join(' ').replace(/\s+/g, ' ').trim() })
+    current = []
+  }
+  for (const word of words) {
+    const last = current[current.length - 1]
+    if (current.length >= 12 || (last && word.start - last.end > 1)) flush()
+    current.push(word)
+  }
+  flush()
+  return lines.filter((line) => line.text.length > 0)
+}
+
+/** The part of the video a found moment stands for, inside [0, lastSecond]. PURE. */
+export function topicRange(moment: Pick<Moment, 'startSeconds' | 'endSeconds'>, lastSecond: number): { start: number; end: number } {
+  const start = Math.max(0, Math.floor(moment.startSeconds - TOPIC_PAD_BEFORE_SECONDS))
+  const end = Math.max(start + 1, Math.min(Math.floor(lastSecond), Math.ceil(moment.endSeconds + TOPIC_PAD_AFTER_SECONDS)))
+  return { start, end }
+}
+
+/** The part of these lines that `topic` names, or why it was not found. Never throws. */
+async function findTopicPart(lines: readonly TimedLine[], topic: string, lastSecond: number, pick: PickPart, sink?: CostSink): Promise<TopicOutcome> {
+  if (lines.length === 0) return { found: false, reason: 'nothing is said in the video' }
+  const moment = await pick(lines, topic, { timeoutMs: TOPIC_PICK_MS, sink }).catch(() => null)
+  if (!moment) return { found: false, reason: 'the transcript never talks about that' }
+  return { found: true, ...topicRange(moment, lastSecond), quote: moment.quote.slice(0, 240) }
+}
+
+async function defaultPickPart(): Promise<PickPart> {
+  const { pickMoment } = await import('@/lib/ingest/youtube-moment')
+  return (lines, topic, options) => pickMoment(lines, topic, { ...options, operation: TOPIC_OPERATION, tag: 'chat.video-stills-topic' })
 }
 
 export interface ChatVideoStillsDeps extends Pick<StillDeps, 'runSection' | 'grabFrames' | 'frameHash'> {
   readShotMap: typeof readShotMap
   upload: (path: string, jpeg: Buffer) => Promise<boolean>
+  /** ENG-1941 — the video's timed transcript (an ask by topic only). */
+  readTranscript: (url: string, options: { waitMs: number; sink?: CostSink }) => Promise<{ ok: true; lines: TimedLine[] } | { ok: false; reason: string }>
+  pickPart: PickPart
 }
 
 /**
@@ -66,6 +121,8 @@ export async function findChatVideoStills(params: {
   count?: number
   /** ENG-1936 — "stills of <person>": named to the shot labels, and their shots come first. */
   person?: string
+  /** ENG-1941 — "the part where they talk about X" (no times given): the part is found from the transcript. */
+  topic?: string
   workspaceId: string
   /** A hex key for this ask (from its effect's idempotency key): a replay writes the same files. */
   askKey: string
@@ -89,8 +146,24 @@ export async function findChatVideoStills(params: {
         const { error } = await params.serviceClient.storage.from(CHAT_STILLS_BUCKET).upload(path, jpeg, { contentType: 'image/jpeg', upsert: true })
         return !error
       },
+      readTranscript: async (url, options) => {
+        const { readYouTubeTranscript } = await import('@/lib/ingest/youtube-moment')
+        const read = await readYouTubeTranscript(url, { ...options, operation: TOPIC_OPERATION })
+        return read.ok ? { ok: true, lines: read.lines } : { ok: false, reason: read.failed.reason }
+      },
+      pickPart: await defaultPickPart(),
       ...params.deps,
     }
+    // ENG-1941 — the part a topic names, read beside the shot map (its own slice of the time).
+    const topic = params.topic?.trim()
+    const topicPart: Promise<{ outcome: TopicOutcome; last: number | null } | null> = topic
+      ? (async () => {
+        const read = await deps.readTranscript(params.url, { waitMs: Math.min(TOPIC_TRANSCRIPT_WAIT_MS, Math.max(10_000, params.deadline - now() - 120_000)), sink: params.sink })
+        if (!read.ok) return { outcome: { found: false as const, reason: `its transcript could not be read (${read.reason.slice(0, 120)})` }, last: null }
+        const last = read.lines.at(-1)?.end ?? 0
+        return { outcome: await findTopicPart(read.lines, topic, last, deps.pickPart, params.sink), last }
+      })().catch(() => ({ outcome: { found: false as const, reason: 'its transcript could not be read' }, last: null }))
+      : Promise.resolve(null)
     const map = await deps.readShotMap({
       videoId,
       names: params.person ? [params.person] : [],
@@ -99,8 +172,11 @@ export async function findChatVideoStills(params: {
       attribution: params.attribution,
     })
     const lastFrame = 'frames' in map ? Math.max(0, ...map.frames.map((frame) => frame.at)) : null
-    const start = Math.max(0, Math.floor(params.startSeconds ?? 0))
-    const end = params.endSeconds !== undefined ? Math.floor(params.endSeconds) : lastFrame
+    const part = await topicPart
+    if (part && !part.outcome.found) return { ...empty(`The part about "${topic}" was not found: ${part.outcome.reason}.`, map.record), topic: part.outcome }
+    const named = part?.outcome.found ? part.outcome : null
+    const start = Math.max(0, Math.floor(named ? named.start : params.startSeconds ?? 0))
+    const end = named ? named.end : params.endSeconds !== undefined ? Math.floor(params.endSeconds) : lastFrame
     if (end === null || end <= start) return empty(end === null ? 'The video could not be read to choose moments from.' : 'That range is empty.', map.record)
     const moments = 'shots' in map
       ? rangeMoments({ shots: map.shots, frames: map.frames, labels: map.labels, start, end, count, ...(params.person ? { person: params.person } : {}) })
@@ -146,7 +222,7 @@ export async function findChatVideoStills(params: {
       return (await deps.upload(path, jpeg).catch(() => false)) ? { path, at: second } : null
     }))).filter((still): still is ChatVideoStill => still !== null)
     if (failures.length > 0) console.warn('[chat-video-stills] moments gave no still', { videoId, tried: moments.length, kept: stills.length, failures })
-    return { stills, requested: count, moments, failures, shotMap: map.record }
+    return { stills, requested: count, moments, failures, shotMap: map.record, ...(part ? { topic: part.outcome } : {}) }
   } catch (error) {
     return empty(error instanceof Error ? error.message.slice(0, 160) : 'unknown error')
   }
@@ -154,7 +230,7 @@ export async function findChatVideoStills(params: {
 
 /* ───────────── ENG-1936 step 5 — a TikTok, Instagram, Facebook or X clip ───────────── */
 
-/** One sampled frame a second (one every two past ten minutes), small: enough to tell shots apart. */
+/** One sampled frame a second (spaced out past ten minutes), small: enough to tell shots apart. */
 const CLIP_SAMPLE_WIDTH = 320
 /** Two clip stills are at least this far apart (a TikTok is often 20–40 s of quick cuts). */
 const CLIP_MOMENT_GAP_SECONDS = 3
@@ -173,6 +249,9 @@ export interface ClipStillsDeps {
   frameHash: (jpeg: Buffer) => Promise<string>
   labelShots: typeof labelShotsWithVision
   upload: (path: string, jpeg: Buffer) => Promise<boolean>
+  /** ENG-1941 — what is said in the file, word by word (an ask by topic only). */
+  transcribe: (path: string, durationSeconds: number, destDir: string) => Promise<{ ok: true; words: Array<{ text: string; start: number; end: number }> } | { ok: false; reason: string }>
+  pickPart: PickPart
 }
 
 /**
@@ -182,6 +261,12 @@ export interface ClipStillsDeps {
  */
 export async function findClipStills(params: {
   url: string
+  /** ENG-1941 — a video the operator uploaded in chat (`bucket/path`, already checked as this workspace's). */
+  upload?: { bucket: string; path: string }
+  /** ENG-1941 — "the part where they talk about X": transcribed on our side, then the part found. */
+  topic?: string
+  /** Who asked (the transcription's ledger row). */
+  ownerUserId?: string | null
   startSeconds?: number
   endSeconds?: number
   count?: number
@@ -207,7 +292,19 @@ export async function findClipStills(params: {
     const deps: ClipStillsDeps = { ...(await defaultClipDeps(params)), ...params.deps }
     const clip = await deps.acquire(params.url, dir)
     if (!clip.ok) return empty(clip.reason)
-    const step = (clip.durationSeconds ?? 0) > CLIP_DENSE_SECONDS ? 2 : 1
+    // ENG-1941 — the part a topic names, heard from the file itself (it starts beside the sampling).
+    const topic = params.topic?.trim()
+    const topicPart: Promise<TopicOutcome | null> = topic
+      ? (async () => {
+        const length = clip.durationSeconds ?? 0
+        if (length <= 0) return { found: false as const, reason: 'the clip\'s length could not be read' }
+        const heard = await deps.transcribe(clip.path, length, dir)
+        if (!heard.ok) return { found: false as const, reason: `it could not be heard (${heard.reason.slice(0, 120)})` }
+        return findTopicPart(linesFromWords(heard.words), topic, length, deps.pickPart, params.sink)
+      })().catch(() => ({ found: false as const, reason: 'it could not be heard' }))
+      : Promise.resolve(null)
+    // One frame a second up to ten minutes, then spaced so a long upload is never over ~600 frames.
+    const step = Math.max(1, Math.ceil((clip.durationSeconds ?? 0) / CLIP_DENSE_SECONDS))
     const samples = await deps.sample(clip.path, step, dir)
     if (samples.length === 0) return empty('The clip could not be read.')
     const frames = await Promise.all(samples.map(async (jpeg, index) => {
@@ -227,8 +324,11 @@ export async function findClipStills(params: {
       answer?.forEach((label, s) => labels.set(s, label))
     }
     const last = (samples.length - 1) * step
-    const start = Math.max(0, Math.floor(params.startSeconds ?? 0))
-    const end = Math.min(last, params.endSeconds !== undefined ? Math.floor(params.endSeconds) : last)
+    const part = await topicPart
+    if (part && !part.found) return { ...empty(`The part about "${topic}" was not found: ${part.reason}.`), topic: part }
+    const named = part?.found ? part : null
+    const start = Math.max(0, Math.floor(named ? named.start : params.startSeconds ?? 0))
+    const end = Math.min(last, named ? named.end : params.endSeconds !== undefined ? Math.floor(params.endSeconds) : last)
     if (end <= start) return empty('That range is not in the clip.')
     // Cut from the file on our side, so moments need not be a download apart — only different shots.
     const moments = rangeMoments({ shots, frames, labels, start, end, count, gapSeconds: CLIP_MOMENT_GAP_SECONDS, ...(params.person ? { person: params.person } : {}) })
@@ -252,7 +352,7 @@ export async function findClipStills(params: {
       const path = `${folder}/still-${second}.jpg`
       return (await deps.upload(path, jpeg).catch(() => false)) ? { path, at: second } : null
     }))).filter((still): still is ChatVideoStill => still !== null)
-    return { stills, requested: count, moments, failures, shotMap: record('mapped', { frames: frames.length, shots: found.length, labelled: labels.size, ...(oneTake ? { reason: 'one take: moments spread evenly' } : {}) }) }
+    return { stills, requested: count, moments, failures, shotMap: record('mapped', { frames: frames.length, shots: found.length, labelled: labels.size, ...(oneTake ? { reason: 'one take: moments spread evenly' } : {}) }), ...(part ? { topic: part } : {}) }
   } catch (error) {
     return empty(error instanceof Error ? error.message.slice(0, 160) : 'unknown error')
   } finally {
@@ -260,7 +360,7 @@ export async function findClipStills(params: {
   }
 }
 
-async function defaultClipDeps(params: { serviceClient: SupabaseClient; sink?: CostSink }): Promise<ClipStillsDeps> {
+async function defaultClipDeps(params: { serviceClient: SupabaseClient; sink?: CostSink; upload?: { bucket: string; path: string }; workspaceId: string; askKey: string; ownerUserId?: string | null }): Promise<ClipStillsDeps> {
   const [{ classifyWatchUrl, acquireSocialVideo }, { MAX_SOURCE_VIDEO_BYTES }, { ffmpegBinaryPath }, sharp, { execFile }, { promisify }, { mkdir, readdir, readFile }, { join }] = await Promise.all([
     import('@/lib/ingest/social-post-media'),
     import('@/lib/agent/watch-video'),
@@ -275,6 +375,18 @@ async function defaultClipDeps(params: { serviceClient: SupabaseClient; sink?: C
   const stills = await videoStillDeps()
   return {
     acquire: async (url, destDir) => {
+      // ENG-1941 — the operator's own upload: read from its bucket, nothing fetched from the web.
+      if (params.upload) {
+        const { data, error } = await params.serviceClient.storage.from(params.upload.bucket).download(params.upload.path)
+        if (error || !data) return { ok: false, reason: 'The uploaded video could not be read from storage.' }
+        const bytes = Buffer.from(await data.arrayBuffer())
+        if (bytes.length === 0 || bytes.length > MAX_SOURCE_VIDEO_BYTES) return { ok: false, reason: 'The uploaded video is empty or too large.' }
+        const file = join(destDir, 'upload.mp4')
+        await (await import('node:fs/promises')).writeFile(file, bytes)
+        const { probeMedia } = await import('@/lib/clip-reel/compose-seventy-thirty')
+        const probed = await probeMedia(file).catch(() => null)
+        return { ok: true, path: file, ...(probed?.durationSeconds ? { durationSeconds: probed.durationSeconds } : {}) }
+      }
       const target = classifyWatchUrl(url)
       if (!target.ok || target.platform === 'youtube') return { ok: false, reason: 'That is not a TikTok, Instagram, Facebook or X video link.' }
       const got = await acquireSocialVideo(target, { destDir, maxBytes: MAX_SOURCE_VIDEO_BYTES, sink: params.sink })
@@ -302,6 +414,15 @@ async function defaultClipDeps(params: { serviceClient: SupabaseClient; sink?: C
     },
     frameHash: stills.frameHash,
     labelShots: labelShotsWithVision,
+    transcribe: async (path, durationSeconds, destDir) => {
+      const { transcribeReelWindow } = await import('@/lib/clip-reel/reel-subtitles')
+      const heard = await transcribeReelWindow(params.serviceClient, {
+        clipPath: path, startSeconds: 0, durationSeconds, workDir: destDir, workspaceId: params.workspaceId,
+        ownerUserId: params.ownerUserId ?? null, planItemId: null, externalId: `chat-stills-topic:${params.askKey}`, budgetMs: 90_000,
+      })
+      return heard.ok ? { ok: true, words: heard.words.map((w) => ({ text: w.text, start: w.start, end: w.end })) } : { ok: false, reason: heard.reason }
+    },
+    pickPart: await defaultPickPart(),
     upload: async (path, jpeg) => {
       const { error } = await params.serviceClient.storage.from(CHAT_STILLS_BUCKET).upload(path, jpeg, { contentType: 'image/jpeg', upsert: true })
       return !error

@@ -524,6 +524,8 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     requested: z.number().int().positive(),
     moments: z.array(z.number().int().nonnegative()).max(6),
     refunded: z.boolean(),
+    // ENG-1941 — the part a topic named, in seconds.
+    part: z.object({ start: z.number().int().nonnegative(), end: z.number().int().nonnegative() }).optional(),
     note: z.string(),
   })),
   watch_video: outputSchema(z.object({
@@ -1301,6 +1303,7 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     requested: safeCount,
     moments: safeArray(safeValue(z.number().int().nonnegative().max(24 * 3600)), 6),
     refunded: safeBoolean,
+    part: safeOptional(safeObject({ start: safeValue(z.number().int().nonnegative().max(24 * 3600)), end: safeValue(z.number().int().nonnegative().max(24 * 3600)) })),
     note: safeText,
   })),
   watch_video: safeOutputContract(safeObject({

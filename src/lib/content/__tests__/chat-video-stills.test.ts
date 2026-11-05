@@ -5,7 +5,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
 
-import { findChatVideoStills, isChatStillPath, chatStillsPrefix } from '@/lib/content/chat-video-stills'
+import { findChatVideoStills, isChatStillPath, chatStillsPrefix, linesFromWords, topicRange } from '@/lib/content/chat-video-stills'
 import { groupShots, rangeMoments, type ShotFrame } from '@/lib/content/video-shot-map'
 
 const WS = '11111111-2222-4333-8444-555555555555'
@@ -80,6 +80,26 @@ describe('findChatVideoStills', () => {
     expect(grab).toHaveBeenCalledTimes(4)
   })
 
+  it('ENG-1941 — by topic: the transcript finds the part, and every section is cut inside it', async () => {
+    let n = 0
+    const readTranscript = vi.fn(async () => ({ ok: true as const, lines: [{ start: 0, end: 60, text: 'intro' }, { start: 100, end: 130, text: 'my children decide' }, { start: 130, end: 200, text: 'aviation' }] }))
+    const pickPart = vi.fn(async () => ({ startSeconds: 100, endSeconds: 120, quote: 'my children decide' }))
+    const d = deps({ readTranscript, pickPart, frameHash: vi.fn(async () => hash(n++ % 4)) })
+    const got = await findChatVideoStills({ ...base, count: 3, topic: 'his children', deps: d as never })
+    expect(got.topic).toEqual({ found: true, start: 80, end: 160, quote: 'my children decide' })
+    const asked = d.runSection.mock.calls.map((call) => (call[1] as { startSeconds: number }).startSeconds)
+    expect(asked.length).toBeGreaterThan(0)
+    expect(asked.every((at) => at >= 80 && at <= 160)).toBe(true)
+  })
+
+  it('ENG-1941 — a topic the transcript never talks about cuts nothing', async () => {
+    const d = deps({ readTranscript: vi.fn(async () => ({ ok: true as const, lines: [{ start: 0, end: 10, text: 'hello' }] })), pickPart: vi.fn(async () => null) })
+    const got = await findChatVideoStills({ ...base, topic: 'space travel', deps: d as never })
+    expect(got.topic).toMatchObject({ found: false })
+    expect(got.stills).toEqual([])
+    expect(d.runSection).not.toHaveBeenCalled()
+  })
+
   it('a still path is accepted only under its own workspace', () => {
     expect(isChatStillPath(`chat-stills/${WS}/abcdef0123456789/still-720.jpg`, WS)).toBe(true)
     expect(isChatStillPath(`chat-stills/${WS}/abcdef0123456789/still-720.jpg`, '99999999-2222-4333-8444-555555555555')).toBe(false)
@@ -133,5 +153,34 @@ describe('findClipStills (a TikTok, Instagram, Facebook or X clip)', () => {
     expect(d.labelShots).not.toHaveBeenCalled()
     expect(result.moments).toHaveLength(6)
     expect(Math.max(...result.moments)).toBeGreaterThan(45)
+  })
+
+  it('ENG-1941 — by topic: the clip is heard on our side and its stills come from the part found', async () => {
+    const { findClipStills } = await import('@/lib/content/chat-video-stills')
+    const words = Array.from({ length: 30 }, (_, i) => ({ text: i < 20 ? 'intro' : 'children', start: i, end: i + 0.5 }))
+    const pickPart = vi.fn(async () => ({ startSeconds: 20, endSeconds: 24, quote: 'children children' }))
+    const d = deps({ transcribe: vi.fn(async () => ({ ok: true as const, words })), pickPart })
+    const result = await findClipStills({ url: 'upload:agent-chat-video/x.mp4', upload: { bucket: 'agent-chat-video', path: 'x.mp4' }, topic: 'his children', count: 2, workspaceId: WS2, askKey: 'abcdef0123456789', serviceClient: {} as never, deadline: Date.now() + 120_000, deps: d })
+    expect(pickPart).toHaveBeenCalledWith(expect.arrayContaining([expect.objectContaining({ text: expect.stringContaining('children') })]), 'his children', expect.anything())
+    expect(result.topic).toMatchObject({ found: true, start: 0, end: 30 })
+    expect(result.stills.length).toBeGreaterThan(0)
+  })
+
+  it('ENG-1941 — a topic the clip never talks about takes no still at all', async () => {
+    const { findClipStills } = await import('@/lib/content/chat-video-stills')
+    const d = deps({ transcribe: vi.fn(async () => ({ ok: true as const, words: [{ text: 'hello', start: 1, end: 1.5 }] })), pickPart: vi.fn(async () => null) })
+    const result = await findClipStills({ url: 'https://www.tiktok.com/@a/video/1', topic: 'space travel', workspaceId: WS2, askKey: 'abcdef0123456789', serviceClient: {} as never, deadline: Date.now() + 120_000, deps: d })
+    expect(result.stills).toEqual([])
+    expect(result.topic).toMatchObject({ found: false })
+    expect(d.grab).not.toHaveBeenCalled()
+  })
+})
+
+describe('ENG-1941 — the part a topic names', () => {
+  it('words become timed lines; a found moment becomes a padded range inside the video', () => {
+    const words = [{ text: 'we', start: 0, end: 0.2 }, { text: 'meet', start: 0.3, end: 0.5 }, { text: 'yearly', start: 3, end: 3.4 }]
+    expect(linesFromWords(words)).toEqual([{ start: 0, end: 0.5, text: 'we meet' }, { start: 3, end: 3.4, text: 'yearly' }])
+    expect(topicRange({ startSeconds: 1200, endSeconds: 1230 }, 4000)).toEqual({ start: 1180, end: 1270 })
+    expect(topicRange({ startSeconds: 5, endSeconds: 30 }, 50)).toEqual({ start: 0, end: 50 })
   })
 })

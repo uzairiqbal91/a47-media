@@ -21,7 +21,7 @@ import {
   MAX_VIDEO_SOURCES_PER_RESEARCH,
   RESEARCH_TOPIC_CREDIT_COST,
   WATCH_VIDEO_CREDIT_COST,
-  FIND_VIDEO_STILLS_CREDIT_COST,
+  FIND_VIDEO_STILLS_TOPIC_CREDIT_COST,
   MAX_CHAT_VIDEO_STILLS,
 } from '@/lib/agent/tool-costs'
 // ENG-1142: every `maxCredits` below is a quote in US cents of usage. `prices.ts` has no imports,
@@ -1220,16 +1220,18 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'find_video_stills',
-      // ENG-1936 — `person` added (2); TikTok, Instagram, Facebook and X links (3). A recorded effect of an
-      // older shape is never replayed against this one.
-      version: 3,
+      // ENG-1936 — `person` added (2); TikTok, Instagram, Facebook and X links (3). ENG-1941 — an attached
+      // video (`path`) and a part by `topic` (4). A recorded effect of an older shape is never replayed.
+      version: 4,
       label: 'Finding stills in the video',
       description:
-        `Take up to ${MAX_CHAT_VIDEO_STILLS} crisp still frames from a YouTube, TikTok, Instagram, Facebook or X video the operator PASTED in this message, each of a different camera shot where the video has them (a close-up, a wide shot, the other speaker…), and show them to the operator as a gallery under your reply. Use it when the operator asks for stills, frames, screenshots or pictures FROM a video ("give me stills from this video", "6 stills from 12:00 to 15:00"). Pass the pasted link as url, and a range in seconds (start_seconds, end_seconds) when they name one — "12:00–15:00" is 720 to 900; no range means the whole video. `
-        + `About 90¢ of the weekly allowance for ${MAX_CHAT_VIDEO_STILLS}; any still that could not be taken is refunded. One call per message. It takes up to about four minutes. `
-        + 'What it returns is a count: you do NOT see the stills, so never describe what they show — say how many are in the gallery. Not for watching or summarising a video (watch_video), not for making a carousel or reel from one (research_topic with the link in source_urls, or make_reel), and not for a time range picked by topic: ask the operator for the times.',
+        `Take up to ${MAX_CHAT_VIDEO_STILLS} crisp still frames from a YouTube, TikTok, Instagram, Facebook or X video the operator PASTED in this message, or a video they ATTACHED in this chat, each of a different camera shot where the video has them (a close-up, a wide shot, the other speaker…), and show them to the operator as a gallery under your reply. Use it when the operator asks for stills, frames, screenshots or pictures FROM a video ("give me stills from this video", "6 stills from 12:00 to 15:00", "stills from the part where he talks about his children"). Pass the pasted link as url, or an attached video's exact path from the attachment manifest as path. A range in seconds (start_seconds, end_seconds) when they name one — "12:00–15:00" is 720 to 900. When they name the part by what is said instead of by times, pass topic (their words: "his children and wealth") and no times: the part is found from what is said. No range and no topic means the whole video. `
+        + `About 90¢ of the weekly allowance for ${MAX_CHAT_VIDEO_STILLS} (about $1.50 when the part is found by topic); any still that could not be taken is refunded, and everything when the part about the topic is not found. One call per message. It takes up to about four minutes. `
+        + 'What it returns is a count: you do NOT see the stills, so never describe what they show — say how many are in the gallery. Not for watching or summarising a video (watch_video), and not for making a carousel or reel from one (research_topic with the link in source_urls, or make_reel).',
       inputSchema: z.object({
-        url: workflowHttpUrl('The YouTube, TikTok, Instagram, Facebook or X video link the operator pasted').max(2_048),
+        url: workflowHttpUrl('The YouTube, TikTok, Instagram, Facebook or X video link the operator pasted').max(2_048).optional(),
+        path: z.string().trim().min(1).max(4_000).optional().describe('The exact workspace path of a video the operator attached in this chat (from the attachment manifest). Omit for a pasted link.'),
+        topic: z.string().trim().max(200).optional().describe('When the operator names the part by what is said ("the part where he talks about his children"), those words. Never with start_seconds/end_seconds.'),
         start_seconds: z.number().int().min(0).max(24 * 3600).optional().describe('Where the range starts, in seconds (12:00 = 720). Omit for the start of the video.'),
         end_seconds: z.number().int().min(1).max(24 * 3600).optional().describe('Where the range ends, in seconds. Omit for the end of the video.'),
         count: z.number().int().min(1).max(MAX_CHAT_VIDEO_STILLS).optional().describe(`How many stills, at most ${MAX_CHAT_VIDEO_STILLS} (the default).`),
@@ -1239,7 +1241,7 @@ export function createAgentToolRegistry(
       catalogStatus: videoStillsEnabled() ? 'active' : 'hidden',
       // The shot map (≤30 s) and up to 6 sections, four at a time, inside a 240 s deadline; 300 s is
       // the executor's ceiling (`effects/client.ts`), and the lease is 330 s (`executor.ts`).
-      maxCredits: FIND_VIDEO_STILLS_CREDIT_COST, timeoutMs: 300_000,
+      maxCredits: FIND_VIDEO_STILLS_TOPIC_CREDIT_COST, timeoutMs: 300_000,
       retry: 'proven_pre_submit_only', operationKeys: ['extract_stills'],
     }),
     register({

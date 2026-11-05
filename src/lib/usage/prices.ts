@@ -494,6 +494,11 @@ export const WATCH_VIDEO_CENTS = usageCents(0.15)
  * frames, each a 4 s section at ~6.5¢, plus the shot map (~0.3¢). Missing stills are refunded pro rata.
  */
 export const VIDEO_STILLS_CENTS = usageCents(0.4)
+/**
+ * ENG-1941 (Andre, 6 Nov: "Raise to $1.50 per ask") — stills from "the part where they talk about X":
+ * the video's transcript is read and the part found first (~10–30¢ on a long video). $1.50 for 6.
+ */
+export const VIDEO_STILLS_TOPIC_CENTS = usageCents(2 / 3)
 /** Read an image or attachment: ~0.5¢ of vision. */
 export const READ_IMAGE_CENTS = usageCents(0.005)
 /** Research a topic, asked for on its own: ~10¢ of search. */
