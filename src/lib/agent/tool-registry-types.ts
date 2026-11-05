@@ -37,6 +37,8 @@ export const EXPECTED_AGENT_TOOLS = [
   'read_social_post',
   'read_attachment',
   'watch_video',
+  // ENG-1936 — stills from a pasted YouTube video, shown as a chat gallery.
+  'find_video_stills',
   // ENG-1182 — a repost reel made from chat ("make me a reel about this news"), and its progress.
   'make_reel',
   // ENG-1184 — no usable video: a photo slideshow of the story's carousel.

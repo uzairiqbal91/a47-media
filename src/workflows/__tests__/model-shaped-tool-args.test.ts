@@ -262,6 +262,7 @@ const MINIMAL_ARGS: Partial<Record<AgentToolName, Record<string, unknown>>> = {
   read_social_post: { url: 'https://x.com/someone/status/1' },
   read_attachment: { path: 'workspace/attachments/chart.png' },
   watch_video: { url: 'https://www.youtube.com/watch?v=abc' },
+  find_video_stills: { url: 'https://www.youtube.com/watch?v=abc' },
   make_reel: { story: 'Rain floods a Dubai Mall car park' },
   reel_status: {},
   make_slideshow: { content_output_id: '11111111-1111-4111-8111-111111111111' },

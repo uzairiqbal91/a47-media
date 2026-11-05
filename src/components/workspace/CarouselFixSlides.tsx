@@ -13,7 +13,7 @@
  * paint refused comes back, with the reason, to fix and send again. As ENG-1846 does for the video card.
  */
 import { useEffect, useRef, useState } from 'react'
-import { Loader2 } from 'lucide-react'
+import { ArrowRight, Check, Loader2 } from 'lucide-react'
 
 import { readSlideFixState, slideNumbers } from '@/lib/content/slide-fix-state'
 
@@ -26,9 +26,18 @@ const ROUND_LOST_AFTER_MS = 8 * 60_000
 
 export type FixableSlide = { position: number; headline: string; body: string; image: string | null }
 
-type Draft = { headline?: string; body?: string; newPicture?: boolean }
+type Draft = { headline?: string; body?: string; newPicture?: boolean; still?: string }
 type Drafts = Record<number, Draft>
-type Fix = { slide: number; headline?: string; body?: string; newPicture?: boolean }
+type Fix = { slide: number; headline?: string; body?: string; newPicture?: boolean; still?: string }
+/** ENG-1936 step 6 — a still the deck's video already gave (GET …/video-stills). */
+export type DeckStill = { name: string; at: number; imageUrl: string; /** Slides of the selected version that already show it. */ usedOn?: number[] }
+
+/** "12:05" / "1:02:05" for a second of the video. PURE. */
+export function stillClock(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds))
+  const two = (n: number) => String(n).padStart(2, '0')
+  return s >= 3600 ? `${Math.floor(s / 3600)}:${two(Math.floor((s % 3600) / 60))}:${two(s % 60)}` : `${Math.floor(s / 60)}:${two(s % 60)}`
+}
 
 /** The fixes the drafts ask for: only what differs from the slide as it is. PURE. */
 export function slideFixes(slides: readonly FixableSlide[], drafts: Drafts): Fix[] {
@@ -37,8 +46,10 @@ export function slideFixes(slides: readonly FixableSlide[], drafts: Drafts): Fix
     if (!draft) return []
     const headline = draft.headline !== undefined && draft.headline.trim() !== slide.headline.trim() ? draft.headline : undefined
     const body = draft.body !== undefined && draft.body.trim() !== slide.body.trim() ? draft.body : undefined
-    if (headline === undefined && body === undefined && !draft.newPicture) return []
-    return [{ slide: slide.position, ...(headline !== undefined ? { headline } : {}), ...(body !== undefined ? { body } : {}), ...(draft.newPicture ? { newPicture: true } : {}) }]
+    if (headline === undefined && body === undefined && !draft.newPicture && !draft.still) return []
+    // A chosen still is the slide's new picture: it never also asks for a painted one.
+    const picture = draft.still ? { still: draft.still } : draft.newPicture ? { newPicture: true } : {}
+    return [{ slide: slide.position, ...(headline !== undefined ? { headline } : {}), ...(body !== undefined ? { body } : {}), ...picture }]
   })
 }
 
@@ -67,6 +78,25 @@ export function CarouselFixSlides({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const panelRef = useRef<HTMLDivElement>(null)
+  // ENG-1936 step 6 — the deck's video stills, read once the panel opens (none for a deck without a video).
+  const [stills, setStills] = useState<DeckStill[] | null>(null)
+  /** Slides whose design holds no picture (the stills list says): no still is offered for them. */
+  const [noPicture, setNoPicture] = useState<number[]>([])
+  const [choosing, setChoosing] = useState<number | null>(null)
+
+  useEffect(() => {
+    if (!open || stills !== null) return
+    let live = true
+    fetch(`/api/content-feed/${contentId}/video-stills`)
+      .then((res) => (res.ok ? res.json() : { stills: [] }))
+      .then((data: { stills?: DeckStill[]; noPicture?: number[] }) => {
+        if (!live) return
+        setStills(Array.isArray(data.stills) ? data.stills : [])
+        setNoPicture(Array.isArray(data.noPicture) ? data.noPicture.filter((n) => typeof n === 'number') : [])
+      })
+      .catch(() => { if (live) setStills([]) })
+    return () => { live = false }
+  }, [open, stills, contentId])
 
   useEffect(() => {
     if (defaultOpen) panelRef.current?.scrollIntoView?.({ block: 'start' })
@@ -160,7 +190,7 @@ export function CarouselFixSlides({
       {open && (
         <div className="space-y-4 border-t border-border/60 p-4">
           <p className="type-micro text-muted-foreground">
-            Change the words on any slide, or ask for a new picture. Up to {MAX_SLIDES_PER_ROUND} slides are painted again at once; every other slide stays exactly as it is.
+            Change the words on any slide, ask for a new picture{stills && stills.length > 0 ? ', or put a different still from the video on it' : ''}. Up to {MAX_SLIDES_PER_ROUND} slides are painted again at once; every other slide stays exactly as it is.
           </p>
           {slides.map((slide) => {
             const draft = drafts[slide.position] ?? {}
@@ -170,11 +200,30 @@ export function CarouselFixSlides({
               <fieldset key={slide.position} className="space-y-1.5 rounded-lg border border-border p-3" data-testid={`fix-slide-${slide.position}`}>
                 <legend className="px-1 type-micro font-semibold text-foreground">Slide {slide.position}{inFlight(slide.position) ? ' · being painted' : ''}</legend>
                 <div className="flex gap-3">
-                  {slide.image && (
-                    // A signed storage link that expires within the hour: not for the image optimiser.
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img src={slide.image} alt="" className="h-24 w-[72px] flex-shrink-0 rounded-md border border-border object-cover" />
-                  )}
+                  {(() => {
+                    // ENG-1936 step 6 (Mobbin, 6 Nov: TikTok, Slack and Suno show the picked frame itself) —
+                    // the slide's picture now, and the still chosen for it beside it.
+                    const chosenStill = draft.still ? stills?.find((still) => still.name === draft.still) : undefined
+                    return (
+                      <div className="flex flex-shrink-0 items-center gap-1.5">
+                        {slide.image && (
+                          // A signed storage link that expires within the hour: not for the image optimiser.
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img src={slide.image} alt="" className={`h-24 w-[72px] rounded-md border border-border object-cover ${chosenStill ? 'opacity-50' : ''}`} />
+                        )}
+                        {chosenStill && (
+                          <>
+                            <ArrowRight className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+                            <figure className="relative" data-testid={`fix-slide-${slide.position}-chosen-preview`}>
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                              <img src={chosenStill.imageUrl} alt={`The still at ${stillClock(chosenStill.at)}, chosen for slide ${slide.position}`} className="h-24 w-[72px] rounded-md border-2 border-foreground object-cover" />
+                              <figcaption className="absolute bottom-1 left-1 rounded bg-foreground/80 px-1 type-micro text-background">New</figcaption>
+                            </figure>
+                          </>
+                        )}
+                      </div>
+                    )
+                  })()}
                   <div className="min-w-0 flex-1 space-y-1.5">
                     <label className="block type-micro text-foreground" htmlFor={`fix-${contentId}-${slide.position}-headline`}>Headline</label>
                     <textarea
@@ -201,14 +250,77 @@ export function CarouselFixSlides({
                     <label className="flex min-h-[44px] items-center gap-2 type-micro text-foreground">
                       <input
                         type="checkbox"
-                        checked={draft.newPicture === true}
-                        onChange={(event) => setDraft(slide.position, { newPicture: event.target.checked })}
+                        checked={draft.newPicture === true && !draft.still}
+                        onChange={(event) => setDraft(slide.position, { newPicture: event.target.checked, ...(event.target.checked ? { still: undefined } : {}) })}
                         className="h-4 w-4"
                       />
                       Paint a new picture for this slide
                     </label>
+                    {stills && stills.length > 0 && !noPicture.includes(slide.position) && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          aria-expanded={choosing === slide.position}
+                          onClick={() => setChoosing((now) => (now === slide.position ? null : slide.position))}
+                          className="min-h-[44px] rounded-md border border-border bg-card px-3 type-micro text-foreground"
+                          data-testid={`fix-slide-${slide.position}-choose-still`}
+                        >
+                          {draft.still ? 'Change the still' : 'Use a different still from the video'}
+                        </button>
+                        {draft.still && (
+                          <>
+                            <span className="type-micro text-foreground" data-testid={`fix-slide-${slide.position}-chosen`}>
+                              Chosen: still at {stillClock(stills.find((still) => still.name === draft.still)?.at ?? 0)}
+                            </span>
+                            <button type="button" onClick={() => setDraft(slide.position, { still: undefined })} className="min-h-[44px] px-2 type-micro text-muted-foreground underline">
+                              Keep the current picture
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
+                {choosing === slide.position && stills && (
+                  <div className="grid grid-cols-3 gap-2 pt-2 sm:grid-cols-4" role="group" aria-label={`Stills from the video for slide ${slide.position}`}>
+                    {stills.map((still) => {
+                      // A still goes on one slide: one another slide shows (or another fix chose) is not offered.
+                      const shownOn = (still.usedOn ?? []).find((position) => position !== slide.position)
+                      const chosenFor = Object.entries(drafts).find(([position, other]) => Number(position) !== slide.position && other.still === still.name)?.[0]
+                      const takenBy = shownOn ?? (chosenFor ? Number(chosenFor) : undefined)
+                      const onThisSlide = (still.usedOn ?? []).includes(slide.position)
+                      return (
+                      <button
+                        key={still.name}
+                        type="button"
+                        disabled={takenBy !== undefined || onThisSlide}
+                        aria-pressed={draft.still === still.name}
+                        aria-label={takenBy !== undefined ? `The still at ${stillClock(still.at)} is on slide ${takenBy}` : onThisSlide ? `The still at ${stillClock(still.at)} is on this slide now` : `Use the still at ${stillClock(still.at)}`}
+                        onClick={() => {
+                          setDraft(slide.position, { still: still.name, newPicture: false })
+                          setChoosing(null)
+                        }}
+                        className={`relative overflow-hidden rounded-md border disabled:cursor-not-allowed ${draft.still === still.name ? 'border-foreground ring-2 ring-foreground' : 'border-border'}`}
+                      >
+                        {/* A signed storage link that expires within the hour: not for the image optimiser. */}
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img src={still.imageUrl} alt="" className="aspect-video w-full object-cover" />
+                        <span className="absolute bottom-1 left-1 rounded bg-foreground/80 px-1 type-micro text-background">{stillClock(still.at)}</span>
+                        {draft.still === still.name && (
+                          <span className="absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-foreground text-background" aria-hidden="true">
+                            <Check className="h-3.5 w-3.5" />
+                          </span>
+                        )}
+                        {(takenBy !== undefined || onThisSlide) && (
+                          <span className="absolute inset-0 flex items-center justify-center bg-background/70 type-micro font-semibold text-foreground">
+                            {takenBy !== undefined ? `On slide ${takenBy}` : 'On this slide'}
+                          </span>
+                        )}
+                      </button>
+                      )
+                    })}
+                  </div>
+                )}
               </fieldset>
             )
           })}

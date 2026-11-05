@@ -192,6 +192,33 @@ export const ChatMessage = memo(function ChatMessage({ message, onPromoteAttachm
     )
   }
 
+  // ENG-1936 — stills `find_video_stills` took: a gallery, each still opening full size. `url` is
+  // server-signed on the history read; a still without one (a live insert before the next read)
+  // shows a waiting tile rather than a broken image.
+  const videoStills = videoStillsOf(message.metadata)
+  if (videoStills.length > 0) {
+    return (
+      <div className="flex justify-start" data-message-id={message.id}>
+        <div className="max-w-[85%] w-full px-3 py-3 bg-card border border-border rounded-2xl rounded-bl-sm">
+          <p className="type-body-xs text-muted-foreground mb-2">{message.content}</p>
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5" data-testid="video-stills-gallery">
+            {videoStills.map((still) => still.url ? (
+              <a key={still.path} href={still.url} target="_blank" rel="noopener noreferrer" title={`Still at ${clockTime(still.at)}`} className="relative block border border-border overflow-hidden">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={still.url} alt={`Still from the video at ${clockTime(still.at)}`} className="aspect-video w-full object-cover" />
+                <span className="absolute bottom-1 left-1 bg-black/60 text-white type-micro px-1">{clockTime(still.at)}</span>
+              </a>
+            ) : (
+              <span key={still.path} className="aspect-video border border-border bg-muted flex items-center justify-center type-micro text-muted-foreground">
+                {clockTime(still.at)}
+              </span>
+            ))}
+          </div>
+        </div>
+      </div>
+    )
+  }
+
   // Agent text message — rendered as markdown (links, lists, bold, code) so it reads like a real
   // assistant reply instead of a raw text blob.
   return (
@@ -202,6 +229,27 @@ export const ChatMessage = memo(function ChatMessage({ message, onPromoteAttachm
     </div>
   )
 })
+
+/** ENG-1936 — a message's stills, as the history read signed them (bounded, typed defensively). */
+export function videoStillsOf(metadata: unknown): Array<{ path: string; at: number; url?: string }> {
+  const raw = (metadata as { videoStills?: unknown } | null | undefined)?.videoStills
+  if (!Array.isArray(raw)) return []
+  return raw.slice(0, 6).flatMap((still) => {
+    const s = still as { path?: unknown; at?: unknown; url?: unknown }
+    return typeof s.path === 'string' && typeof s.at === 'number'
+      ? [{ path: s.path, at: s.at, ...(typeof s.url === 'string' ? { url: s.url } : {}) }]
+      : []
+  })
+}
+
+/** Seconds → "m:ss" or "h:mm:ss". PURE. */
+function clockTime(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds))
+  const h = Math.floor(s / 3600)
+  const m = Math.floor((s % 3600) / 60)
+  const ss = String(s % 60).padStart(2, '0')
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`
+}
 
 /**
  * The human's own bubble. U4: attached images render as chips under the bubble (`url` is

@@ -1,0 +1,8 @@
+{
+  "name": "Northfold (made-up /ads sample brand)",
+  "hasSavedLook": true,
+  "colors": { "background": "#2a211b", "foreground": "#ffffff", "accent": "#d9935a", "surface": "#a8643a" },
+  "fonts": { "heading": "Inter Bold", "body": "Inter" },
+  "lookName": "Warm wood and leather, morning window light",
+  "tone": "Quiet confidence, craft-focused, understated."
+}

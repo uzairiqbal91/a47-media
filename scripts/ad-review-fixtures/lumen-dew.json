@@ -1,0 +1,8 @@
+{
+  "name": "Lumen Dew (made-up /ads sample brand)",
+  "hasSavedLook": true,
+  "colors": { "background": "#c99a84", "foreground": "#ffffff", "accent": "#7a3b2e", "surface": "#f4e6dc" },
+  "fonts": { "heading": "Inter Bold", "body": "Inter" },
+  "lookName": "Warm, natural-light creator selfie",
+  "tone": "Honest, calm, first-person. One serum instead of five. No hype words."
+}

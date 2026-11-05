@@ -128,7 +128,7 @@ import {
   type OwnCopyDecision,
 } from './own-copy-grounding'
 import { agentVideoApprovalRefusal } from '@/lib/agent/video-approval'
-import { executeReelStatus } from '@/lib/agent/make-reel-tool'
+import { executeReelStatus, readTurnMessage } from '@/lib/agent/make-reel-tool'
 import { brandClaimResultFields, ownCopyResultFields, ownCopyUnsupportedClaims, readOwnCopyArticle } from '@/lib/content/own-copy'
 import { loadBrandClaimsForOutput } from '@/lib/content/brand-claim-gate'
 import { applyNoPhotoSlidesChoice, checkNoPhotoSlidesChoice, claimNoPhotoSlidesChoice, markNoPhotoClaimSubmitted, markNoPhotoClaimSubmitting } from '@/lib/content/resolve-no-photo-slides'
@@ -162,7 +162,7 @@ import {
 } from '@/lib/workspace/workspace-references'
 import { resolveOperatorLogo, resolveOperatorSlidePhotos, withoutOperatorLogo } from '@/lib/agent/operator-slide-photos'
 import { DRAFTING_TOOLS, blockingUrls, researchFailureRefusesUrls, urlGateRefusal } from '@/lib/agent/url-drafting-gate'
-import { READ_ATTACHMENT_CREDIT_COST } from '@/lib/agent/tool-costs'
+import { FIND_VIDEO_STILLS_CREDIT_COST, FIND_VIDEO_STILLS_TOPIC_CREDIT_COST, MAX_CHAT_VIDEO_STILLS, READ_ATTACHMENT_CREDIT_COST } from '@/lib/agent/tool-costs'
 import { dedupeUuidFromIdempotencyKey } from '@/lib/agent/durable/canonical-effect-args'
 import { refundCreditsOrReport } from '@/lib/ops/report-refund-failure'
 import { chargeAgentTool, refundWorkspaceCharge } from '@/lib/usage/workspace-billing'
@@ -170,6 +170,7 @@ import {
   resolveSocialPostMedia,
   isResolvableSocialPost,
   isFacebookHost,
+  canonicalInstagramPostUrl,
   socialVendorsConfigured,
   SOCIAL_READ_UNCONFIGURED,
   classifyWatchUrl,
@@ -354,6 +355,8 @@ export interface TurnUrlState {
   urls: TrackedUrl[]
   /** ENG-83 — `watch_video` charges this turn, against `MAX_WATCH_VIDEO_PER_TURN`. */
   watchVideoCalls?: number
+  /** ENG-1936 — `find_video_stills` charges this turn: one per message. */
+  videoStillsCalls?: number
   /**
    * ENG-792 — X threads read this turn, keyed on the head tweet id, so `read_social_post` and the
    * research read of the same pinned URL run the tweet scraper once between them. Created on first
@@ -1106,6 +1109,9 @@ async function executeAgentToolInScope(
 
       case 'watch_video':
         return await executeWatchVideo(validatedArgs, scoped, serviceClient, context)
+
+      case 'find_video_stills':
+        return await executeFindVideoStills(validatedArgs, scoped, serviceClient, context)
 
       case 'scan_trending':
         return await executeScanTrending(validatedArgs, scoped, serviceClient, context)
@@ -2261,6 +2267,23 @@ async function executeGenerateFullPipeline(
     adHocReferences = withoutOperatorLogo(checked.refs.map((r) => `${r.bucket}/${r.path}`), operatorLogo)
   }
 
+  // ENG-1893 — the second producer of the example look (the durable one is `prepareInputFromArgs`
+  // in `effects/handlers/content.ts`): checked against this workspace's sets before anything runs.
+  const exampleStyleSetArg = typeof args.style_example_set_id === 'string' ? args.style_example_set_id.trim() : ''
+  let exampleStyleSetId: string | undefined
+  if (exampleStyleSetArg) {
+    const { checkExampleStyleSet } = await import('@/lib/brand/style-choice')
+    let example: Awaited<ReturnType<typeof checkExampleStyleSet>>
+    try {
+      example = await checkExampleStyleSet(serviceClient, workspaceId, exampleStyleSetArg, modality, { agentTaskId: context?.agentTaskId ?? null })
+    } catch {
+      return { success: false, error: 'The example look could not be read, so nothing was generated. Try again.' }
+    }
+    if (!example.ok) return { success: false, error: example.error }
+    exampleStyleSetId = example.setId
+    adHocReferences = undefined
+  }
+
   // Resolve the format_spec_id FK + (for text) the free-form intent.
   //
   // TEXT is free-form (Stage 1): anchor the NOT-NULL FK to the reusable
@@ -2472,6 +2495,7 @@ async function executeGenerateFullPipeline(
       agentTaskId: context?.agentTaskId ?? undefined,
       // ENG-1547 — the second producer of the named style set. The server matches the name.
       ...(typeof args.style_set === 'string' && args.style_set.trim() ? { requestedStyleSet: args.style_set.trim() } : {}),
+      ...(exampleStyleSetId ? { exampleStyleSetId } : {}),
       adHocReferences,
       language: pipelineLanguage.language,
       // ENG-893 — read once by the own-copy check; prepare does not read it again.
@@ -4358,6 +4382,40 @@ async function downloadUploadedVideo(serviceClient: SupabaseClient, normalizedPa
   return Buffer.from(await data.arrayBuffer())
 }
 
+/**
+ * ENG-1893 — an Instagram post the operator's own words give as the look to copy ("in the style
+ * of <link>", the same words `make_reel` reads) is saved as a one-off style set from the slides this
+ * read already resolved: no second read of the post. ENG-1910 — a single-image post too: as a set it
+ * is measured like any set, so the painter is shown it cleaned (ENG-1903), where a one-off
+ * reference_images attachment went raw and most slides were refused. Never a video post (a video is
+ * not a style, `importInstagramPostAsSet`), nor a Facebook or Threads post (no set is made from one).
+ * This is the one gate; `saveExampleLookFromPost` still refuses a post with no picture. Null when the words do not make it a look, the
+ * turn has no message, or saving fails; the read itself never fails on this (the cover path still
+ * works as reference_images, as before).
+ */
+export async function exampleLookForRead(
+  serviceClient: SupabaseClient,
+  input: { workspaceId: string; url: string; media: SocialPostMedia; agentTaskId?: string | null },
+): Promise<{ setId: string; name: string; created: boolean } | null> {
+  try {
+    if (!input.agentTaskId || input.media.kind === 'video' || !canonicalInstagramPostUrl(input.url)) return null
+    const turn = await readTurnMessage(serviceClient, input.agentTaskId, input.workspaceId)
+    if (!turn || turn.readFailed || !turn.message) return null
+    const { referenceLink } = await import('@/lib/agent/make-styled-video')
+    if (!referenceLink(turn.message, extractUrls(turn.message), input.url)) return null
+    const { saveExampleLookFromPost } = await import('@/lib/brand/instagram-post-set')
+    const saved = await saveExampleLookFromPost(serviceClient, { workspaceId: input.workspaceId, postUrl: input.url, media: input.media })
+    if (!saved.ok) {
+      console.warn('[read_image_url] the example look was not saved:', saved.reason)
+      return null
+    }
+    return { setId: saved.set.id, name: saved.set.name, created: saved.created }
+  } catch (error) {
+    console.warn('[read_image_url] the example look was not saved:', error instanceof Error ? error.message : error)
+    return null
+  }
+}
+
 function resolveInspectionCall(
   providerIdempotencyKeyOrContext?: string | AgentToolContext,
   maybeContext?: AgentToolContext,
@@ -4506,6 +4564,11 @@ export async function executeReadImageUrl(
     await refundWorkspaceCharge(serviceClient, metered.charge, `read_image_url refund — ${reason}`)
   }
 
+  // ENG-1893 — started now so the slides are saved while the vision model reads them. Never rejects.
+  const exampleLook = media && resolvedFrom
+    ? exampleLookForRead(serviceClient, { workspaceId: scoped.workspaceId, url, media, agentTaskId: context?.agentTaskId })
+    : Promise.resolve(null)
+
   // 3. Sign the re-hosted copy and read it. The vision model fetches OUR URL (the native path's host
   //    guard already trusts the Supabase host) — never the origin's. The ENTIRE post-charge region is
   //    refund-guarded in ONE try/catch: createSignedUrl re-throws raw network/storage errors (not just
@@ -4557,6 +4620,7 @@ export async function executeReadImageUrl(
     // So mark only when the proof is about the URL itself. A resolved post stays unresolved (or
     // `asked`) and the turn gate keeps blocking until the source reader or the operator settles it.
     if (!resolvedFrom) markTurnUrl(context?.urls, url, 'reference_routed')
+    const look = await exampleLook
     return {
       success: true,
       data: {
@@ -4577,10 +4641,32 @@ export async function executeReadImageUrl(
               ...(carousel.unread_slides.length ? { unread_slides: carousel.unread_slides } : {}),
             }
           : {}),
-        url: signedUrl,
-        path: rehosted.path,
+        // ENG-1893 (staging, 4 Nov) — with a saved carousel look the cover's `path`/`url` are left out:
+        // the model passed the cover file's uuid as the look's id twice, and the carousel was refused.
+        // The look's slides are the set's own; the only id left to pass is `style_set_id`.
+        // ENG-1910 — a single picture keeps its `path`: a look is for carousels only
+        // (`checkExampleStyleSet`), and an image or a video cover still takes the picture itself.
+        ...(look && carousel ? {} : { url: signedUrl, path: rehosted.path }),
         bytes: rehosted.bytes,
-        note: 'The image is re-hosted in this workspace’s storage for ~24h. Pass `path` (or `url`) as reference_images to generate_full_pipeline to condition visuals on it, or ask the operator to save it to the brand kit to keep it.',
+        ...(look && carousel
+          ? {
+              style_set_id: look.setId,
+              note: 'The operator gave this carousel as the LOOK to copy, so its slides were saved as a look for this one piece (it is not added to the brand\'s styles). '
+                + 'Pass style_example_set_id: the style_set_id above (no other id) to generate_full_pipeline, and pass no reference_images for it: '
+                + 'the carousel then copies the example\'s layout in the brand\'s colours, with real photos where they fit. '
+                + 'To use this look again later, the operator presses "Save this look" in the made piece\'s Style box (say so only if they ask to keep it).',
+            }
+          : look
+          ? {
+              style_set_id: look.setId,
+              note: 'The operator gave this picture as the LOOK to copy, so it was saved as a look for this one piece (it is not added to the brand\'s styles). '
+                + 'For a CAROUSEL, pass style_example_set_id: the style_set_id above (no other id) to generate_full_pipeline, and pass no reference_images for this picture: '
+                + 'the carousel then copies the picture\'s layout in the brand\'s colours, with real photos where they fit. '
+                + 'For any other kind of piece, pass `path` as reference_images instead (no style_example_set_id).',
+            }
+          : {
+              note: 'The image is re-hosted in this workspace’s storage for ~24h. Pass `path` (or `url`) as reference_images to generate_full_pipeline to condition visuals on it, or ask the operator to save it to the brand kit to keep it.',
+            }),
       },
     }
   } catch (e) {
@@ -5036,6 +5122,136 @@ function watchVideoNote(analysis: Pick<WatchVideoAnalysis, 'partial' | 'partialR
  * The tool stays `headless: 'forbidden'`. The morning run does not route through it — see
  * `scan-trending-service.ts`'s docblock and `tool-registrations.ts`'s `scan_trending` entry.
  */
+/**
+ * ENG-1936 step 2 — stills from a YouTube video the operator PASTED in this message: up to
+ * {@link MAX_CHAT_VIDEO_STILLS}, each of a different camera shot where the video has them, from a
+ * range or the whole video. Charged before any vendor call (Andre, 5 Nov: ~90¢ for 6); the share of
+ * any still that does not arrive is refunded, all of it when none does. The stills themselves go in
+ * the result's `paths`, which the effect handler shows as a gallery message (never to the model).
+ */
+export async function executeFindVideoStills(
+  args: Record<string, unknown>,
+  scoped: Pick<WorkspaceActorSession, 'workspaceId' | 'actorUserId'>,
+  serviceClient: SupabaseClient,
+  providerIdempotencyKeyOrContext?: string | AgentToolContext,
+  maybeContext?: AgentToolContext,
+): Promise<ToolExecutionResult> {
+  const { providerIdempotencyKey, context } = resolveInspectionCall(providerIdempotencyKeyOrContext, maybeContext)
+  const rawUrl = String(args.url ?? '').trim().slice(0, 2048)
+  const rawPath = String(args.path ?? '').trim().slice(0, 4096)
+  // ENG-1941 — a video the operator ATTACHED in this chat: the same check watch_video makes (this
+  // workspace's own upload, in the exact shape the upload minted). A real attached path wins over a url.
+  const attached = rawPath ? resolveWorkspaceVideoReference(rawPath, scoped.workspaceId) : null
+  if (attached && !attached.ok && !rawUrl) {
+    return {
+      success: false,
+      error: attached.reason === 'wrong_workspace'
+        ? 'That video belongs to a different client and cannot be used here.'
+        : 'That is not a video the operator attached in this chat. Copy the path from the attachment manifest exactly, or pass url for a pasted link.',
+    }
+  }
+  const upload = attached?.ok ? attached.ref : null
+  const { youtubeVideoId } = await import('@/lib/ingest/youtube-clips')
+  const videoId = upload ? null : youtubeVideoId(rawUrl)
+  // ENG-1936 step 5 — a TikTok, Instagram, Facebook or X clip is read the way watch_video reads it.
+  const clip = videoId || upload ? null : classifyWatchUrl(rawUrl)
+  if (!upload && !videoId && !(clip?.ok && clip.platform !== 'youtube')) {
+    return { success: false, error: 'Pass url (the YouTube, TikTok, Instagram, Facebook or X video link the operator pasted) or path (a video they attached in this chat).' }
+  }
+  const sameVideo = (pastedUrl: string) => {
+    if (videoId) return youtubeVideoId(pastedUrl) === videoId
+    const checked = classifyWatchUrl(pastedUrl)
+    return pastedUrl === rawUrl || (checked.ok && clip?.ok === true && checked.url === clip.url)
+  }
+  // Only the operator's own paste is ever paid for (critical invariants): never a link the model chose.
+  const pasted = upload !== null || (context?.urls?.urls ?? []).some((tracked) => sameVideo(tracked.url))
+  if (!pasted) return { success: false, error: 'Stills are taken only from a video link the operator pasted in this message. Ask them to paste the link.' }
+  const seconds = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : undefined)
+  const start = seconds(args.start_seconds)
+  const end = seconds(args.end_seconds)
+  if (start !== undefined && end !== undefined && end <= start) return { success: false, error: 'The range ends before it starts. Pass start_seconds before end_seconds.' }
+  const count = Math.max(1, Math.min(MAX_CHAT_VIDEO_STILLS, Math.floor(Number(args.count ?? MAX_CHAT_VIDEO_STILLS)) || MAX_CHAT_VIDEO_STILLS))
+  const person = String(args.person ?? '').replace(/\s+/g, ' ').trim().slice(0, 80)
+  // ENG-1941 — "the part where they talk about X": only when no times were given (times win).
+  const topic = start === undefined && end === undefined ? String(args.topic ?? '').replace(/\s+/g, ' ').trim().slice(0, 200) : ''
+  const fullPrice = topic ? FIND_VIDEO_STILLS_TOPIC_CREDIT_COST : FIND_VIDEO_STILLS_CREDIT_COST
+  const askedSoFar = context?.urls?.videoStillsCalls ?? 0
+  if (askedSoFar >= 1) return { success: false, error: 'This message has already taken stills once. Ask again in a new message for more.' }
+
+  // Charged BEFORE any vendor call (KTD4/R22), billed to whoever pays for the workspace.
+  const dedupeId = dedupeUuidFromIdempotencyKey(providerIdempotencyKey)
+  const metered = await chargeAgentTool(serviceClient, {
+    workspaceId: scoped.workspaceId,
+    actorUserId: scoped.actorUserId,
+    taskId: context?.agentTaskId,
+    kind: 'media',
+    cents: Math.max(1, Math.round((fullPrice * count) / MAX_CHAT_VIDEO_STILLS)),
+    dedupeId,
+    description: 'Agent video stills (find_video_stills)',
+  })
+  if (!metered.ok) return { success: false, error: metered.error }
+  if (context?.urls) context.urls.videoStillsCalls = askedSoFar + 1
+  const chargedTo = metered.charge.chargedTo
+  const refund = async (cents: number, reason: string) => {
+    if (!chargedTo || cents <= 0) return
+    await refundCreditsOrReport(serviceClient, {
+      publisherId: chargedTo,
+      amount: cents,
+      description: `find_video_stills refund — ${reason}`,
+      dedupeKey: dedupeId,
+    })
+  }
+
+  // The whole post-charge region is refund-guarded: any throw refunds everything.
+  try {
+    const { findChatVideoStills, findClipStills } = await import('@/lib/content/chat-video-stills')
+    const find = videoId ? findChatVideoStills : findClipStills
+    const found = await find({
+      url: videoId ? `https://www.youtube.com/watch?v=${videoId}` : upload ? `upload:${upload.bucket}/${upload.path}` : (clip as { url: string }).url,
+      ...(upload ? { upload: { bucket: upload.bucket, path: upload.path } } : {}),
+      ...(topic ? { topic } : {}),
+      ownerUserId: scoped.actorUserId,
+      ...(start !== undefined ? { startSeconds: start } : {}),
+      ...(end !== undefined ? { endSeconds: end } : {}),
+      count,
+      ...(person ? { person } : {}),
+      workspaceId: scoped.workspaceId,
+      askKey: dedupeId.replace(/-/g, ''),
+      serviceClient,
+      deadline: Date.now() + 240_000,
+      sink: { service: serviceClient, workspaceId: scoped.workspaceId, taskId: context?.agentTaskId ?? undefined },
+      attribution: { workspaceId: scoped.workspaceId, taskId: context?.agentTaskId ?? undefined },
+    })
+    const delivered = found.stills.length
+    const missing = count - delivered
+    const refundCents = missing <= 0 ? 0 : delivered === 0 ? metered.charge.cents : Math.round((metered.charge.cents * missing) / count)
+    await refund(refundCents, delivered === 0 ? 'no still could be taken' : `${missing} of ${count} stills could not be taken`)
+    if (found.topic && !found.topic.found) {
+      return { success: false, error: `The part about "${topic}" could not be found in that video (${found.topic.reason}). Nothing was charged. Ask the operator for the times instead, e.g. "12:00 to 15:00".` }
+    }
+    if (delivered === 0) {
+      return { success: false, error: `No still could be taken from that video${found.failures[0] ? ` (${found.failures[0].reason})` : ''}. Nothing was charged.` }
+    }
+    const clock = (n: number) => `${Math.floor(n / 60)}:${String(Math.floor(n % 60)).padStart(2, '0')}`
+    const part = found.topic?.found ? found.topic : null
+    return {
+      success: true,
+      data: {
+        stills: delivered,
+        requested: count,
+        moments: found.stills.map((still) => still.at),
+        refunded: refundCents > 0,
+        paths: found.stills,
+        ...(part ? { part: { start: part.start, end: part.end } } : {}),
+        note: `${delivered} still${delivered === 1 ? '' : 's'} from the video ${part ? `(the part about "${topic}", ${clock(part.start)}–${clock(part.end)}) ` : ''}${delivered === count ? '' : `(of ${count} asked; the rest were refunded) `}are shown as a gallery in this chat. Say how many and that they are in the chat (not "below" or "above"), and never describe what they show: you have not seen them.`,
+      },
+    }
+  } catch (error) {
+    await refund(metered.charge.cents, error instanceof Error ? error.message.slice(0, 120) : 'unknown error')
+    return { success: false, error: 'The stills could not be taken just now. Nothing was charged.' }
+  }
+}
+
 export async function executeScanTrending(
   args: Record<string, unknown>,
   scoped: Pick<WorkspaceActorSession, 'workspaceId' | 'actorUserId'>,

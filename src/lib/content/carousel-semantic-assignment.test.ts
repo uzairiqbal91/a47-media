@@ -188,3 +188,35 @@ describe('replayAssignedPhoto', () => {
     expect(replayed).toBeUndefined()
   })
 })
+
+describe('ENG-1893 — a several-panel slide\'s further photos are stored and replayed', () => {
+  it('replays them with the main photo; a malformed one is dropped; a record without them replays as before', () => {
+    const manifest = inspectCarouselSemanticAssignments({
+      semantic_image_assignments: serializeCarouselSemanticAssignments([{
+        position: 1,
+        assetType: 'real_photo',
+        reasonCode: 'verified_source_relevant_image',
+        requirement: { kind: 'generic', protectedEntities: [], requiresExactEvent: false },
+        imageUrl: 'https://cdn.example/still-1.jpg',
+        sourceUrl: 'https://youtu.be/v?t=1',
+        candidateId: 'video-still-1',
+        gate: { passed: true, reasonCodes: [] },
+        extraPhotos: [
+          { imageUrl: 'https://cdn.example/still-2.jpg', sourceUrl: 'https://youtu.be/v?t=2', credit: 'Still from Aurum Story (YouTube)', candidateId: 'video-still-2' },
+          { imageUrl: '', sourceUrl: 'https://youtu.be/v?t=3', candidateId: 'video-still-3' },
+        ],
+      }]),
+    })
+    const replayed = replayAssignedPhoto({ position: 1, index: 0, manifest, legacyRows: [] })
+    expect(replayed).toMatchObject({ imageUrl: 'https://cdn.example/still-1.jpg', candidateId: 'video-still-1' })
+    expect(replayed?.extraPhotos).toEqual([{ imageUrl: 'https://cdn.example/still-2.jpg', sourceUrl: 'https://youtu.be/v?t=2', credit: 'Still from Aurum Story (YouTube)', candidateId: 'video-still-2' }])
+    const plain = inspectCarouselSemanticAssignments({
+      semantic_image_assignments: serializeCarouselSemanticAssignments([{
+        position: 1, assetType: 'real_photo', reasonCode: 'verified_source_relevant_image',
+        requirement: { kind: 'generic', protectedEntities: [], requiresExactEvent: false },
+        imageUrl: 'https://cdn.example/a.jpg', gate: { passed: true, reasonCodes: [] },
+      }]),
+    })
+    expect(replayAssignedPhoto({ position: 1, index: 0, manifest: plain, legacyRows: [] })).not.toHaveProperty('extraPhotos')
+  })
+})

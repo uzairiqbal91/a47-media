@@ -1,4 +1,4 @@
-import { videoStillsForDeck, youtubeVideoSource, type VideoStill } from '@/lib/content/source-video-stills'
+import { MAX_VIDEO_STILLS, MAX_VIDEO_STILLS_FOR_PANELS, videoStillsForDeck, youtubeVideoSource, type VideoStill } from '@/lib/content/source-video-stills'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import {
   composeSatoriCarouselSlide,
@@ -35,7 +35,7 @@ import { FALLBACK_RUNG_RESERVE_MS } from '@/lib/ai/graphic-ladder-limits'
 import { isSeedreamConfigured } from '@/lib/ai/seedream'
 import { describeGraphicFailure, pictureFailureReasonCode, pictureFailureRecord } from '@/lib/ai/image-failure-class'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
-import { identityForPieceStyle, readRawStyleChoice } from '@/lib/brand/style-choice'
+import { identityForPieceStyle, isChatReferenceChoice, readRawStyleChoice } from '@/lib/brand/style-choice'
 import type { BrandIdentity } from '@/lib/brand/brand-identity'
 import {
   loadSelectedStyleReferenceUrls,
@@ -43,6 +43,7 @@ import {
   DEFAULT_CAROUSEL_STYLE_PROFILE,
   referenceLedStyleProfile,
 } from '@/lib/content/carousel-style-profile'
+import { paintedSampleAssetIds } from '@/lib/content/carousel-style-reference-clean'
 import { sanitizeAdHocReferencePaths } from '@/lib/workspace/workspace-references'
 import { loadWorkspaceFont, type WorkspaceResolvedFont } from '@/lib/brand/workspace-font'
 import { onContentEdited } from '@/lib/compliance/gate'
@@ -151,6 +152,8 @@ import {
   deriveCarouselSubjectRequirements,
   identityNames,
   redactProtectedPersonNames,
+  SOURCE_VIDEO_FRAME_UNCONFIRMED,
+  SOURCE_VIDEO_STILL_ID_PREFIX,
   type CarouselEntityKinds,
   type CarouselSubjectKind,
   type CarouselSubjectRequirement,
@@ -173,6 +176,8 @@ import {
   duplicatePhotoGroups,
   PHOTO_DESK_NO_PHOTO_ARTWORK,
   photoUrlKey,
+  pickExtraPanelPhotos,
+  type ExtraPanelTrace,
   placedPhotoRecord,
   type CandidatePhotoMeasurement,
   type PhotoDeskRecord,
@@ -214,6 +219,15 @@ interface RunNews {
   source_type?: string | null
   article_detail_json?: unknown
 }
+
+/**
+ * ENG-1893 — a copied look's stacked photos are read as panels. Staging 4d11f9e9 (5 Nov): three
+ * touching photo windows were painted as ONE key block, the window check found 1 of 3 and the slide
+ * fell back to a template with an empty box, so the split was switched off (#2311). Now the stack is
+ * ONE window to the painter and the check, and its photos are stacked into one picture for it
+ * (`stackedPanelPicture`).
+ */
+export const STACKED_PANEL_SPLIT = true
 
 /**
  * The date badge a slide carries, where its style reference shows one: the story's date. ENG-975 — an
@@ -367,6 +381,8 @@ export interface PhotoDeskSummary {
   pairs_passed: number
   duplicate_groups: number
   subject_repeat_penalties: Array<{ position: number; subject: string }>
+  /** ENG-1893 — each several-panel desk slide's ask for further photos (`pickExtraPanelPhotos`'s trace). */
+  extra_panels?: Record<string, ExtraPanelTrace & { main_asset?: string; panels?: number }>
   /** ENG-921 — the operator asked in chat to search again for these slides (absent otherwise). */
   search_again?: { slides: number[]; subject?: string; excluded_pages: number }
 }
@@ -2172,17 +2188,29 @@ export async function loadHtmlCarouselContext(
   // such a deck never pays for one), hard-stopped so the painter keeps its window; an export only
   // reads what an earlier render stored.
   const videoStillsStartedAt = Date.now()
-  const videoStills = expectedWorkspaceId && !illustrationsOnly
+  const startVideoStills = (count: number, maxSections?: number, quoteMoments?: number) => (expectedWorkspaceId && !illustrationsOnly
     ? videoStillsForDeck({
         sources: normalizeSources(news.sources),
-        count: storedSlides.length,
+        count,
+        ...(maxSections ? { maxSections } : {}),
+        // ENG-1936 — a several-panel deck's further moments come from the video's camera shots.
+        ...(quoteMoments !== undefined ? { quoteMoments, shotMap: true } : {}),
         runId,
         workspaceId: expectedWorkspaceId,
         serviceClient,
         deadline: Math.min(options.deadlineAt ?? videoStillsStartedAt + 300_000, videoStillsStartedAt + 300_000) - VIDEO_STILLS_RESERVE_MS,
         storedOnly: options.assetResolution === 'stored_only',
       }).catch(() => [] as VideoStill[])
-    : Promise.resolve([] as VideoStill[])
+    : Promise.resolve([] as VideoStill[]))
+  // ENG-1893 (Andre, 5 Nov: "cut more moments") — a look copied from chat may stack several photos per
+  // slide: its stills wait for the spot reading below and take one moment per panel. Every other deck
+  // starts now, one per slide, as before.
+  const stillsPerPanel = STACKED_PANEL_SPLIT && isChatReferenceChoice(styleMetadata) && youtubeVideoSource(normalizeSources(news.sources)) !== null
+  // ENG-1936 step 4 — every deck from a YouTube video (a morning one included), not only a stacked look:
+  // half its stills at its quotes, the other half from camera shots the quotes do not show, so the
+  // slides are not four frames of one talking head. The same sections are paid; the map is ~0.6¢.
+  const oneStillPerSlide = () => startVideoStills(storedSlides.length, undefined, Math.ceil(Math.min(MAX_VIDEO_STILLS, storedSlides.length) / 2))
+  let videoStills: Promise<VideoStill[]> | null = stillsPerPanel ? null : oneStillPerSlide()
   const pinnedPhotoRows = workspaceId
     ? (await Promise.all([...photoRequests].map(async ([position, request]) => {
         // ENG-1500 — the slide's own earlier photo, for its new words: placed again as it was.
@@ -2221,7 +2249,14 @@ export async function loadHtmlCarouselContext(
   // this piece; the COLOURS stay the brand's. The brand kit's own palette (not a style set's, not the
   // house default the reference-led profile carries) is what the slides are painted in. A kit with
   // no colours of its own keeps the example's, as before.
-  const referenceBrand = adHocReferences.length > 0 ? referenceBrandColours(identity) : null
+  //
+  // ENG-1893 — the same for a look copied from an example in chat ("in the style of <Instagram
+  // carousel>"): the example became a one-off style set, so the set's own hexes (`styleProfile.colors`
+  // below) are the example's and must not win. Keyed on the choice this version is painted in, so a
+  // switch to one of the brand's sets paints in that set's colours again.
+  const referenceBrand = adHocReferences.length > 0 || isChatReferenceChoice(styleMetadata)
+    ? referenceBrandColours(identity)
+    : null
   // ─── An attachment silences the saved LOOK, but not the saved SKELETON ───
   //
   // Replacing the reference IMAGES was not enough, because the brand's look reaches the render
@@ -2431,9 +2466,25 @@ export async function loadHtmlCarouselContext(
           styleUrls,
           // The painter's references are already being prepared: their bytes are reused.
           ...(referencePrewarm ? { prewarm: referencePrewarm } : {}),
+          // ENG-1893 — only a look copied from an example in chat has its stacked photos read as panels.
+          splitStackedPanels: STACKED_PANEL_SPLIT && isChatReferenceChoice(styleMetadata),
         })
       })().catch(() => undefined)
     : undefined
+  if (!videoStills) {
+    videoStills = (async () => {
+      const reading = spotReadingPromise ? await spotReadingPromise : undefined
+      const sizes = photoWindowSizes({
+        input: { runId, contentOutputId: contentOutput.id, width: CAROUSEL_RENDER_WIDTH, height: CAROUSEL_RENDER_HEIGHT, theme, styleProfile: reading?.profile ?? styleProfile, slides: slideDrafts },
+        styleCount: painterAdHocStyleUrls.length || styleReferenceAssetIds.length,
+      })
+      const panels = slideDrafts.reduce((count, slide) => count + Math.max(1, sizes.get(slide.position)?.spotCount ?? 1), 0)
+      // ENG-1893 (Andre, 5 Nov) — one quote moment per slide; the panels' further moments spread over the video.
+      return panels > storedSlides.length
+        ? startVideoStills(panels, MAX_VIDEO_STILLS_FOR_PANELS, storedSlides.length)
+        : oneStillPerSlide()
+    })().catch(() => [] as VideoStill[])
+  }
   const primaryImageUrl = text(news.image_scrape_url)
   const articleTitle = text(news.title) || slideDrafts[0]?.headline || 'News update'
   const subjectInput = {
@@ -2528,6 +2579,8 @@ export async function loadHtmlCarouselContext(
         ? {
             ...slide,
             resolvedImageUrl: replayedOperatorRow?.imageUrl ?? replayed.imageUrl,
+            // ENG-1893 — the further panel photos the render stored, at their stored addresses.
+            ...(replayed.extraPhotos?.length ? { extraResolvedImageUrls: replayed.extraPhotos.map((extra) => extra.imageUrl) } : {}),
             asset: {
               assetType: 'real_photo' as const,
               reasonCode: replayed.reasonCode,
@@ -2537,6 +2590,7 @@ export async function loadHtmlCarouselContext(
               matchScore: replayed.matchScore,
               subjectGate: replayed.subjectGate,
               reasonCodes: replayed.reasonCodes,
+              ...(replayed.extraPhotos?.length ? { extraPhotos: replayed.extraPhotos } : {}),
             },
           }
         : slide
@@ -2687,7 +2741,7 @@ export async function loadHtmlCarouselContext(
   const verifiedCandidates: CarouselImageCandidate[] = illustrationsOnly ? [] : [
     ...operatorCandidates,
     ...videoStillRows
-      .map((candidate, index) => ({ ...candidate, id: `video-still-${index + 1}` }))
+      .map((candidate, index) => ({ ...candidate, id: `${SOURCE_VIDEO_STILL_ID_PREFIX}${index + 1}` }))
       // ENG-921 — searching again, a still the last search turned down for the slide is left out too.
       .filter((candidate) => !excludedPages.has(candidate.sourceUrl)),
     ...(outsidePhotosOff ? [] : verifiedRealImageRows)
@@ -3026,7 +3080,7 @@ export async function loadHtmlCarouselContext(
       operatorSupplied: operator,
     })
   }
-  const realAssetsByPosition = new Map<number, Pick<CarouselRenderSlide, 'resolvedImageUrl' | 'asset'>>()
+  const realAssetsByPosition = new Map<number, Pick<CarouselRenderSlide, 'resolvedImageUrl' | 'asset' | 'extraResolvedImageUrls'>>()
   await Promise.all(assignments.map(async (assignment) => {
     const asset = await resolveRealAsset(
       assignment,
@@ -3038,6 +3092,99 @@ export async function loadHtmlCarouselContext(
   }))
   // ENG-917 — the operator chose artwork for these slides: a photo this search found does not undo it.
   for (const position of chosenArtwork) realAssetsByPosition.delete(position)
+  // ENG-1893 (staging f4e91105, 4 Nov: a 3-panel example slide got ONE still and two painted panels) —
+  // a desk slide whose reference shows several photographs takes a different real photo in each: from
+  // the photos the desk already passed for THAT slide (the subject gate's pairs, the video's stills
+  // first), never a copy of one on the slide or a photo or scene on another. The main photo stays its
+  // first panel; with too few, the painter repeats it in the rest (Andre, 4 Nov).
+  /** ENG-1893 — each desk slide's ask for further panel photos, and why each photo was passed over. */
+  const extraPanelTrace = new Map<number, ExtraPanelTrace & { main_asset?: string; panels?: number }>()
+  if (photoDesk && deskAssignment && deskWindows) {
+    for (const position of deskPositions) {
+      const panels = deskWindows.get(position)?.spotCount ?? 0
+      if (panels > 1) extraPanelTrace.set(position, { want: 0, chosen: [], skipped: [], panels, main_asset: realAssetsByPosition.get(position)?.asset.assetType ?? 'none' })
+    }
+    const extraEligible = eligibleScoresForPhotoPolicy({
+      match: imageMatch,
+      slides: matchSlides,
+      candidates: realImageCandidates,
+      requirements: subjectRequirements,
+      policy: photoPolicy,
+    })
+    const extraPicks = pickExtraPanelPhotos({
+      assignments: assignments.filter((assignment) => realAssetsByPosition.has(assignment.slidePosition)),
+      extraCount: (position) => (deskPositions.has(position) && realAssetsByPosition.get(position)?.asset.assetType === 'real_photo'
+        ? Math.max(0, (deskWindows.get(position)?.spotCount ?? 0) - 1)
+        : 0),
+      verdicts: deskAssignment.verdicts,
+      eligible: extraEligible,
+      samePhoto: photoGroups,
+      deckGroups: photoAndSceneGroups,
+      isStill: (candidateId) => candidateId.startsWith(SOURCE_VIDEO_STILL_ID_PREFIX),
+      excluded: new Set([...takenPhotos, ...realImageCandidates.filter(isOperatorPhotoCandidate).map((candidate) => candidate.id)]),
+      trace: extraPanelTrace,
+      // ENG-1893 (Andre, 5 Nov: "other moments, same shot") — the second of the video each still shows.
+      momentOf: (candidateId) => {
+        const candidate = candidateId.startsWith(SOURCE_VIDEO_STILL_ID_PREFIX) ? realImageCandidates.find((entry) => entry.id === candidateId) : undefined
+        // `https://youtu.be/<id>?t=<seconds>` (`videoStillsForDeck`).
+        const t = candidate ? /[?&]t=(\d+)/.exec(candidate.sourceUrl ?? '')?.[1] : undefined
+        return t === undefined ? undefined : Number(t)
+      },
+    })
+    await Promise.all([...extraPicks].map(async ([position, candidateIds]) => {
+      const placed = realAssetsByPosition.get(position)
+      if (!placed) return
+      const extras = (await Promise.all(candidateIds.map(async (candidateId) => {
+        const candidate = realImageCandidates.find((entry) => entry.id === candidateId)
+        const bytes = photoDesk.measured.get(candidateId)?.bytes
+        if (!candidate || !bytes) return null
+        // Auto-oriented as the main photo is (`resolveRealAsset`).
+        const png = await sharp(bytes).rotate().png().toBuffer().catch(() => null)
+        if (!png) return null
+        const web = isWebPhotoCandidate(candidate)
+        return {
+          url: `data:image/png;base64,${png.toString('base64')}`,
+          photo: {
+            imageUrl: candidate.imageUrl,
+            sourceUrl: candidate.sourceUrl,
+            ...((web ? webPhotoCreditLine(candidate) : candidate.sourceName) ? { credit: web ? webPhotoCreditLine(candidate) : candidate.sourceName! } : {}),
+            candidateId,
+            ...(web ? { web: true as const } : {}),
+          },
+          outlet: candidate.outlet,
+        }
+      }))).filter((extra): extra is NonNullable<typeof extra> => extra !== null)
+      if (extras.length === 0) return
+      const desk = placed.asset.photoDesk
+      // ENG-1893 — a panel still the gate passed on an unconfirmed face holds the slide for a check too.
+      const unconfirmedStill = extras.some((extra) => extraEligible.some((score) => score.slidePosition === position
+        && score.candidateId === extra.photo.candidateId && score.reasonCodes.includes(SOURCE_VIDEO_FRAME_UNCONFIRMED)))
+      realAssetsByPosition.set(position, {
+        ...placed,
+        extraResolvedImageUrls: extras.map((extra) => extra.url),
+        asset: {
+          ...placed.asset,
+          ...(unconfirmedStill
+            ? { reasonCodes: Array.from(new Set([...(placed.asset.reasonCodes ?? []), SOURCE_VIDEO_FRAME_UNCONFIRMED])) }
+            : {}),
+          extraPhotos: extras.map((extra) => extra.photo),
+          ...(desk?.outcome === 'placed'
+            ? {
+                photoDesk: {
+                  ...desk,
+                  extra_photos: extras.map((extra) => ({
+                    candidate_id: extra.photo.candidateId,
+                    image_url: extra.photo.imageUrl,
+                    source_url: extra.photo.sourceUrl,
+                    ...(extra.outlet ? { outlet: extra.outlet } : {}),
+                  })),
+                },
+              }
+            : {}),
+        },
+      })
+    }))
+  }
 
   const photoSearch: CarouselPhotoSearchWindow = { startedAt: photoSearchStartedAt, endedAt: Date.now() }
   const uncoveredSlides = pictureSlideDrafts.filter((slide) => !realAssetsByPosition.has(slide.position))
@@ -3279,6 +3426,10 @@ export async function loadHtmlCarouselContext(
       outlet: candidate?.outlet,
       candidateId: slide.asset.candidateId,
       matchScore: slide.asset.matchScore,
+      // ENG-1893 — the slide's further panel photos, so a replay shows the same photos in its panels.
+      ...(slide.asset.assetType === 'real_photo' && slide.asset.extraPhotos?.length
+        ? { extraPhotos: slide.asset.extraPhotos.map((extra) => ({ imageUrl: extra.imageUrl, sourceUrl: extra.sourceUrl, ...(extra.credit ? { credit: extra.credit } : {}), candidateId: extra.candidateId })) }
+        : {}),
       gate: gate
         ? { passed: true, reasonCodes: gate.reasonCodes }
         : refusals.length
@@ -3363,6 +3514,9 @@ export async function loadHtmlCarouselContext(
               .filter(([id, canonical]) => id !== canonical).map(([, canonical]) => canonical)).size,
             subject_repeat_penalties: [...(deskAssignment?.penalised ?? new Map<number, string>())]
               .map(([position, subject]) => ({ position, subject })),
+            ...(extraPanelTrace.size > 0
+              ? { extra_panels: Object.fromEntries([...extraPanelTrace].map(([position, trace]) => [String(position), trace])) }
+              : {}),
             ...(searchAgain
               ? { search_again: { slides: searchAgain.slides, ...(searchAgain.subject ? { subject: searchAgain.subject } : {}), excluded_pages: searchAgain.excludePages.length } }
               : {}),
@@ -4136,6 +4290,8 @@ async function renderHtmlCarouselForRunInScope(
       let pending = referenceTreatmentByAssetId.get(assetId)
       if (!pending) {
         pending = (async () => {
+          // ENG-1904 — a saved set's painted sample: its photo's cast is the brand colour we painted, not a treatment.
+          if ((await paintedSampleAssetIds(serviceClient, [assetId])).has(assetId)) return null
           const [url] = await loadSelectedStyleReferenceUrls([assetId], serviceClient)
           if (!url) return null
           const downloaded = await downloadImageAsBase64(url).catch(() => null)

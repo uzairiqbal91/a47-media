@@ -19,6 +19,7 @@ import type { CostAttribution } from '@/lib/ai/usage-meter'
 import { geminiBoxToNormalized } from '@/lib/content/carousel-seedream-canva-vision'
 import { registerOverlayFonts, renderTextBox } from '@/lib/content/overlay-text-layer'
 import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
+import { ONE_OFF_SET_ORIGIN } from '@/lib/brand/reference-sets'
 
 export const FONT_FINDER_MODEL = 'google/gemini-4-argon'
 /** Static Latin faces of every catalog family (`scripts/build-catalog-static-fonts.py`). */
@@ -84,6 +85,8 @@ export async function loadBrandPictures(
       .select('asset_id, brand_kit_reference_sets!inner(name, brand_kit_id, client_workspace_id), brand_kit_assets!inner(storage_path, kind)')
       .eq('brand_kit_reference_sets.brand_kit_id', input.brandKitId)
       .eq('brand_kit_reference_sets.client_workspace_id', input.workspaceId)
+      // ENG-1893 — a look copied from someone else's post in chat is not the brand's own type.
+      .neq('brand_kit_reference_sets.origin', ONE_OFF_SET_ORIGIN)
       .eq('brand_kit_assets.kind', 'image')
       .eq('enabled', true)
       .order('position')

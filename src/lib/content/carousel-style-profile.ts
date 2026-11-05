@@ -469,6 +469,13 @@ export const carouselReferenceLayoutSchema = z.object({
      * before the photo desk sizes its windows (`withPixelReadPhotoSpots`), so the desk measures and the
      * painter fills the same spot. What the analysis gave, and what the reading changed. Never stored.
      */
+    /**
+     * ENG-1893 — the spot stacks this many photos full-width (`stackedPhotoSpots`), each panel in slide
+     * coordinates inside `box`, the main photo's panel first. The painter still gets ONE window (three
+     * touching key boxes were painted as one block, staging 4d11f9e9); the photos are cut into the
+     * panels and stacked into one picture before it is placed (`stackedPanelPicture`). Never stored.
+     */
+    panels: z.array(carouselNormalizedBoxSchema).min(2).max(4).optional(),
     pixelReading: z.object({
       analysedBox: carouselNormalizedBoxSchema,
       runOn: z.number().min(0).max(1),
@@ -480,6 +487,11 @@ export const carouselReferenceLayoutSchema = z.object({
       fade: z.enum(['top', 'bottom']).optional(),
       /** ENG-1358 — the photo ran on under a dark tint to the slide's edge: the spot became the whole slide. */
       underTint: z.boolean().optional(),
+      /**
+       * ENG-1893 — the analysis's one media box stacks this many photos (`stackedPhotoPanels`): the
+       * spot is the stack, its `panels` the photos. `analysedBox` is the box split.
+       */
+      stackedPanels: z.number().int().min(2).max(4).optional(),
     }).optional(),
   })).max(4).optional(),
   headlineSlot: textSlotContractSchema.optional(),

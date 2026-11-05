@@ -23,8 +23,9 @@ import { Button } from '@/components/ui/button'
 import { PlainButton } from '@/components/ui/plain-button'
 
 type Format = 'carousel' | 'reel'
-interface PresetCard { id: string; name: string; format: Format; styleId: string | null; isDefault: boolean; subtitles: boolean; preview: string | null }
-interface SavedCard { id: string; name: string; format: Format; origin: string; isDefault: boolean; subtitles: boolean; preview: string | null; waiting?: boolean; learning?: boolean; failed?: string | null; note?: string | null; skipped?: string | null }
+/** ENG-1906 — `noPhotoPreview`: a reel style with a photo box, as a reel with no story photo draws it. */
+interface PresetCard { id: string; name: string; format: Format; styleId: string | null; isDefault: boolean; subtitles: boolean; preview: string | null; noPhotoPreview?: string | null }
+interface SavedCard { id: string; name: string; format: Format; origin: string; isDefault: boolean; subtitles: boolean; preview: string | null; noPhotoPreview?: string | null; waiting?: boolean; learning?: boolean; failed?: string | null; note?: string | null; skipped?: string | null }
 interface Styles {
   presets: PresetCard[]
   saved: SavedCard[]
@@ -131,10 +132,11 @@ export function VideoStylesSection({ workspaceId, canEdit, layout = 'tile', boar
     setStyles((prev) => {
       if (withPreviews || !prev) return next
       const kept = new Map([...prev.presets, ...prev.saved].map((c) => [c.id, c.preview]))
+      const keptNoPhoto = new Map([...prev.presets, ...prev.saved].map((c) => [c.id, c.noPhotoPreview ?? null]))
       return {
         ...next,
-        presets: next.presets.map((p) => ({ ...p, preview: p.preview ?? kept.get(p.id) ?? null })),
-        saved: next.saved.map((s) => ({ ...s, preview: s.preview ?? kept.get(s.id) ?? null })),
+        presets: next.presets.map((p) => ({ ...p, preview: p.preview ?? kept.get(p.id) ?? null, noPhotoPreview: p.noPhotoPreview ?? keptNoPhoto.get(p.id) ?? null })),
+        saved: next.saved.map((s) => ({ ...s, preview: s.preview ?? kept.get(s.id) ?? null, noPhotoPreview: s.noPhotoPreview ?? keptNoPhoto.get(s.id) ?? null })),
       }
     })
   }, [workspaceId])
@@ -369,6 +371,7 @@ export function VideoStylesSection({ workspaceId, canEdit, layout = 'tile', boar
                   name={p.name}
                   line={PRESET_LINES[p.id] ?? ''}
                   preview={p.preview}
+                  noPhotoPreview={p.noPhotoPreview ?? null}
                   active={p.isDefault || (current.house && current.name === p.name)}
                   activeLabel={layout === 'board' ? 'Default' : 'In use'}
                   tags={tagsOfLook(p.styleId)}
@@ -390,6 +393,7 @@ export function VideoStylesSection({ workspaceId, canEdit, layout = 'tile', boar
                   waiting={s.waiting ? { onConfirm: () => void change(`confirm-${s.id}`, { action: 'confirm', styleId: s.id }, 'Saved. You can use it now.') } : undefined}
                   pending={s.learning ? 'learning' : s.failed ? 'failed' : undefined}
                   preview={s.preview}
+                  noPhotoPreview={s.noPhotoPreview ?? null}
                   active={s.isDefault}
                   activeLabel={layout === 'board' ? 'Default' : 'In use'}
                   tags={tagsOfLook(s.id)}
@@ -416,6 +420,8 @@ function StyleCard(props: {
   name: string
   line: string
   preview: string | null
+  /** ENG-1906 — the same style as a reel with no story photo draws it; shown under the preview. */
+  noPhotoPreview?: string | null
   active: boolean
   /** ENG-1560 — "Default" on the Styles board (one default per kind), "In use" elsewhere. */
   activeLabel?: string
@@ -447,6 +453,13 @@ function StyleCard(props: {
         // eslint-disable-next-line @next/next/no-img-element -- a data URL drawn by the server
         ? <img src={props.preview} alt={`${props.name}, drawn in your brand`} className={`w-full rounded ${props.format === 'reel' ? 'aspect-[9/16]' : 'aspect-[4/5]'} object-cover`} />
         : <div className={`w-full rounded bg-muted ${props.format === 'reel' ? 'aspect-[9/16]' : 'aspect-[4/5]'}`} aria-hidden="true" />}
+      {props.noPhotoPreview && (
+        <div className="mt-2 flex items-end gap-2" data-testid={`look-no-photo-${props.name}`}>
+          {/* eslint-disable-next-line @next/next/no-img-element -- a data URL drawn by the server */}
+          <img src={props.noPhotoPreview} alt={`${props.name} with no story photo`} className="aspect-[9/16] w-1/3 rounded object-cover" />
+          <p className="type-micro leading-4 text-muted-foreground">With no story photo, the clip fills the screen behind the same words.</p>
+        </div>
+      )}
       {renaming ? (
         <div className="mt-2 flex gap-1.5">
           <input className="min-w-0 flex-1 rounded border px-2 py-1 text-sm" value={draft} maxLength={60} onChange={(e) => setDraft(e.target.value)} aria-label="Style name" />

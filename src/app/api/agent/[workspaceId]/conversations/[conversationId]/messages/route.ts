@@ -6,6 +6,7 @@ import { clientVisibleUserContent } from '@/lib/automation/client-visible-instru
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { resolveChatAttachmentReference } from '@/lib/workspace/workspace-references'
+import { CHAT_STILLS_BUCKET, isChatStillPath } from '@/lib/content/chat-video-stills'
 
 interface TurnAttachments {
   requestId: string | null
@@ -180,6 +181,30 @@ export async function GET(
         const checked = resolveChatAttachmentReference(a.path, workspaceId)
         const url = checked.ok ? urlByKey.get(`${checked.ref.bucket}/${checked.ref.path}`) : undefined
         if (url) a.url = url
+      }
+    }
+  }
+
+  // ENG-1936 — the stills `find_video_stills` stored, signed the same way: only on AGENT rows, only
+  // under THIS workspace's `chat-stills/<workspaceId>/` prefix (re-checked here: metadata is
+  // browser-readable and must never sign a sibling workspace's object), in their persistent bucket.
+  const stillPaths: string[] = []
+  for (const m of messages) {
+    if (m.role !== 'agent') continue
+    const stills = (m.metadata as { videoStills?: Array<{ path?: unknown }> } | null)?.videoStills
+    if (!Array.isArray(stills)) continue
+    for (const still of stills) if (isChatStillPath(still?.path, workspaceId) && !stillPaths.includes(still.path)) stillPaths.push(still.path)
+  }
+  if (stillPaths.length > 0) {
+    const { data: signed } = await client.storage.from(CHAT_STILLS_BUCKET).createSignedUrls(stillPaths, 3600)
+    const urlByPath = new Map((signed ?? []).flatMap((s) => (s.signedUrl && s.path ? [[s.path, s.signedUrl] as const] : [])))
+    for (const m of messages) {
+      if (m.role !== 'agent') continue
+      const stills = (m.metadata as { videoStills?: Array<{ path?: unknown; url?: string }> } | null)?.videoStills
+      if (!Array.isArray(stills)) continue
+      for (const still of stills) {
+        const url = isChatStillPath(still?.path, workspaceId) ? urlByPath.get(still.path) : undefined
+        if (url) still.url = url
       }
     }
   }

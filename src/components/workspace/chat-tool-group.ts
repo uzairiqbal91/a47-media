@@ -199,6 +199,7 @@ export function toolStepDetail(toolName: string, args: unknown, result?: unknown
     case 'read_image_url':
     case 'read_social_post':
     case 'watch_video':
+    case 'find_video_stills':
       return host(a.url)
     case 'complete_task':
       return trim(a.summary)

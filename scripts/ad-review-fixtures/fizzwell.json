@@ -1,0 +1,8 @@
+{
+  "name": "Fizzwell (made-up /ads sample brand)",
+  "hasSavedLook": true,
+  "colors": { "background": "#f08a7e", "foreground": "#ffffff", "accent": "#e2574c", "surface": "#fde3dc" },
+  "fonts": { "heading": "Inter Black", "body": "Inter" },
+  "lookName": "Bright coral product hero on ice",
+  "tone": "Upbeat, punchy, playful. Short lines."
+}

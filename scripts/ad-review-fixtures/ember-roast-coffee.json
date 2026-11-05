@@ -1,0 +1,8 @@
+{
+  "name": "Ember Roast (Week 45 coffee test brand)",
+  "hasSavedLook": true,
+  "colors": { "background": "#17110d", "foreground": "#f6efe6", "accent": "#e8742b", "surface": "#2b2119" },
+  "fonts": { "heading": "Anton", "body": "Inter" },
+  "lookName": "Dark roast: near-black grounds, ember orange highlights",
+  "tone": "Dark, cheeky, self-mocking, lowercase jokes. Never bright or sugary."
+}

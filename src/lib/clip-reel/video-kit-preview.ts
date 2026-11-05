@@ -7,7 +7,7 @@ import sharp from 'sharp'
 
 import { renderKitPage, type PixelBox } from './render-kit-page'
 import type { ReelBranding } from './reel-brand'
-import { VIDEO_CANVAS, kitPageFor, type VideoKit } from './video-kit'
+import { VIDEO_CANVAS, fullFrameKitPage, kitPageFor, type VideoKit } from './video-kit'
 import { ensureVideoKitFonts } from './video-kit-fonts'
 
 const PREVIEW_WIDTH = 240
@@ -26,19 +26,30 @@ function panel(raw: PixelBox, canvas: { width: number; height: number }): sharp.
   return { input: Buffer.from(svg), left: box.x, top: box.y }
 }
 
+/** ENG-1906 — a reel style whose page has a photo box draws differently with no story photo. PURE. */
+export function reelHasNoPhotoLook(kit: VideoKit): boolean {
+  return kit.format === 'reel' && Boolean(kitPageFor(kit, 'reel').still)
+}
+
 /** The style's preview as a JPEG data URL. Throws when the page cannot be drawn. */
 export async function renderVideoKitPreview(
   kit: VideoKit,
   branding: ReelBranding,
   brandName: string,
-  /** ENG-1549 — a set's video cover is previewed on its cover page. ENG-1548 — a reel style's wide page. */
-  role: 'cover' | 'inside' | 'reel_wide' = 'inside',
+  /**
+   * ENG-1549 — a set's video cover is previewed on its cover page. ENG-1548 — a reel style's wide page.
+   * ENG-1906 — `reel_no_photo`: the reel page as a reel with no story photo draws it (a morning clip
+   * reel): the clip fills the page, the words where the style puts them (`fullFrameKitPage`).
+   */
+  role: 'cover' | 'inside' | 'reel_wide' | 'reel_no_photo' = 'inside',
 ): Promise<string> {
   await ensureVideoKitFonts()
   const canvas = VIDEO_CANVAS[kit.format]
   const page = kit.format === 'reel'
-    ? (role === 'reel_wide' && kit.pages.reel_wide) || kitPageFor(kit, 'reel')
-    : kitPageFor(kit, role === 'reel_wide' ? 'inside' : role)
+    ? role === 'reel_no_photo'
+      ? fullFrameKitPage(kitPageFor(kit, 'reel'), { keepWords: true })
+      : (role === 'reel_wide' && kit.pages.reel_wide) || kitPageFor(kit, 'reel')
+    : kitPageFor(kit, role === 'reel_wide' || role === 'reel_no_photo' ? 'inside' : role)
   const drawn = await renderKitPage({
     page,
     format: kit.format,

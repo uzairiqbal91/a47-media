@@ -86,6 +86,13 @@ export function PieceSources({
                         : slide.from.outlet}
                     </>
                   )}
+                  {/* ENG-1893 — a several-panel slide names every photo it shows. */}
+                  {slide.alsoFrom?.map((also, alsoIndex) => (
+                    <span key={alsoIndex}>
+                      {alsoIndex === 0 ? (slide.from ? ', and from ' : ' from ') : ', '}
+                      {also.url ? <SourceLink url={also.url}>{also.outlet}</SourceLink> : also.outlet}
+                    </span>
+                  ))}
                 </p>
                 <p className="text-muted-foreground">{slide.why}</p>
               </li>

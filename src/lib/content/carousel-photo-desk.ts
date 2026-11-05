@@ -10,9 +10,12 @@ import {
 } from '@/lib/content/carousel-image-matcher'
 import {
   entityNamesAlign,
+  isSourceVideoStillCandidate,
   MIN_PERSON_IDENTITY_ENTITY_MATCH,
-  nameTokens,
   identityNames,
+  QUOTED_SPEAKER_AT_THIS_MOMENT,
+  SOURCE_VIDEO_FRAME_UNCONFIRMED,
+  textNamesPerson,
   type CarouselSubjectRequirement,
 } from '@/lib/content/carousel-subject-requirement'
 import { fitPhotoToWindow, PHOTO_MAX_UPSCALE } from '@/lib/content/carousel-photo-window'
@@ -64,6 +67,17 @@ export const PHOTO_DESK_MIN_SHORT_SIDE_PX = 600
  * originals. JPEG at quality 20 does not lower it: blockiness is not blur.
  */
 export const PHOTO_DESK_MIN_SHARPNESS = 90
+/**
+ * ENG-1893 — the bar for a still cut from the deck's OWN source video (`isSourceVideoStillCandidate`).
+ * We decode it ourselves from the video's best file (1440 px, never a web thumbnail blown up), so
+ * the low-resolution case the bar above guards against does not arise; what is left is motion blur.
+ * Studio podcast footage scores low on Laplacian variance because its background is out of focus and
+ * its lighting flat, not because it is blurry. Measured 5 Nov on staging run f3603985 (Kenn Ricci,
+ * D76BdIPTfGw): three clean frames scored 37–43 at a 1080x507 panel, and every one of them failed the
+ * bar above. The same frames with a 1.5 px blur scored 4–6, with a 3 px blur 2. Other videos'
+ * stills scored 165–1,799 (Aurum, 2–4 Nov). The bar sits well above the blurred band.
+ */
+export const PHOTO_DESK_MIN_SHARPNESS_VIDEO_STILL = 20
 /**
  * Two photos whose closest region hashes (`photoDHash`) differ in at most this many bits are the same
  * photo. Measured 29 Sep on 14 real photos: a re-encode, a centred 10% crop or a 10% crop off one
@@ -294,22 +308,24 @@ export function photoFitsWindow(photo: { width: number; height: number }, window
 }
 
 /** True when every token of `name` appears in `text` (the page's caption / alt / description). */
-export function pageTextNames(text: string | undefined, name: string): boolean {
-  if (!text) return false
-  const wanted = nameTokens(name)
-  if (wanted.length === 0) return false
-  const words = new Set(nameTokens(text))
-  return wanted.every((token) => words.has(token))
-}
+export const pageTextNames = textNamesPerson
 
 export type RightPersonVerdict =
-  | { pass: true; code: 'no_person_named' | 'faceless_related_image' | 'page_text_and_matcher_agree' | 'operator_supplied' }
+  | { pass: true; code: 'no_person_named' | 'faceless_related_image' | 'page_text_and_matcher_agree' | 'operator_supplied' | typeof SOURCE_VIDEO_FRAME_UNCONFIRMED | typeof QUOTED_SPEAKER_AT_THIS_MOMENT }
   | { pass: false; code: 'page_text_does_not_name_person' | 'matcher_does_not_confirm_person' }
 
 /**
  * Right person. On a slide that names a person, a frame showing people is used only when its own
  * page text names that person AND the matcher read that person in the frame with confidence. A frame
  * with no identifiable person (the company's building, the place) makes no identity claim.
+ * ENG-1893 — a still from the deck's own video the subject gate let through unconfirmed
+ * (`sourceVideoFrameUnconfirmed`) still needs its page text to name the person; the matcher's
+ * confirmation is what it may lack, and its slide is held for a person's check.
+ * ENG-1893 (staging 6b882550, 5 Nov: two stills of Kenn Ricci cut at his own quote passed the gate
+ * as ENG-1907's `quoted_speaker_at_this_moment` and were then refused here as
+ * "matcher_does_not_confirm_person", so a 3-panel slide showed one still three times) — a still the
+ * gate passed as cut at the named person's own quote (`quotedSpeakerAtThisMoment`) is them, as the
+ * gate found; it still needs its page text to name them, and it is not held.
  */
 export function rightPersonCheck(params: {
   requirement: Pick<CarouselSubjectRequirement, 'kind' | 'identityEntities' | 'entityKinds' | 'protectedEntities'> | undefined
@@ -317,6 +333,8 @@ export function rightPersonCheck(params: {
   entityMatch: number
   pageText?: string
   operatorSupplied?: boolean
+  sourceVideoFrameUnconfirmed?: boolean
+  quotedSpeakerAtThisMoment?: boolean
 }): RightPersonVerdict {
   if (params.operatorSupplied) return { pass: true, code: 'operator_supplied' }
   // ENG-889 — the classifier's identity names (a person, or a name it could not rule out): the
@@ -330,7 +348,11 @@ export function rightPersonCheck(params: {
   if (named.length === 0) return { pass: false, code: 'page_text_does_not_name_person' }
   const matcherAgrees = named.some((person) => entityNamesAlign(person, detected))
     && params.entityMatch >= MIN_PERSON_IDENTITY_ENTITY_MATCH
-  return matcherAgrees ? { pass: true, code: 'page_text_and_matcher_agree' } : { pass: false, code: 'matcher_does_not_confirm_person' }
+  if (matcherAgrees) return { pass: true, code: 'page_text_and_matcher_agree' }
+  if (params.quotedSpeakerAtThisMoment) return { pass: true, code: QUOTED_SPEAKER_AT_THIS_MOMENT }
+  return params.sourceVideoFrameUnconfirmed
+    ? { pass: true, code: SOURCE_VIDEO_FRAME_UNCONFIRMED }
+    : { pass: false, code: 'matcher_does_not_confirm_person' }
 }
 
 /** The subject a photo is "of", for the repetition penalty: its first named entity, else first subject. */
@@ -471,6 +493,13 @@ export type PhotoDeskRecord =
       subject_repeat_penalty?: true
       /** ENG-1841 — this slide's first photo showed what another slide's shows; this one replaced it. */
       scene_repeat?: PhotoSceneRepeatNote
+      /**
+       * ENG-1893 — the further photos picked for the slide's other panels (`pickExtraPanelPhotos`),
+       * each passed by the desk for this slide. A repaint keeps them off its other slides.
+       */
+      extra_photos?: Array<{ candidate_id: string; image_url?: string; source_url: string; outlet?: string }>
+      /** ENG-1893 — a still from the deck's own video another slide also shows: no other photo was left. */
+      reused_still?: true
     }
   | {
       outcome: 'no_photo_passed'
@@ -496,7 +525,7 @@ const ALL_CHECKS: PhotoDeskCheck[] = ['measured', 'size', 'sharpness', 'editoria
 export function checkPhotoForSlide(params: {
   slidePosition: number
   candidate: Pick<CarouselImageCandidate, 'id' | 'imageUrl' | 'sourceUrl'> & { pageText?: string }
-  score: Pick<CarouselSlideImageScore, 'totalScore' | 'entityMatch' | 'ownMaterial'>
+  score: Pick<CarouselSlideImageScore, 'totalScore' | 'entityMatch' | 'ownMaterial'> & { reasonCodes?: string[] }
   analysis: Pick<CarouselImageAnalysis, 'editorialPhoto' | 'watermarked' | 'entities' | 'depictsIdentifiablePeople'> & { unsafe?: boolean } | undefined
   measurement: CandidatePhotoMeasurement | undefined
   /** The slide's window in slide pixels; absent for a slide with no measured picture box. */
@@ -518,8 +547,9 @@ export function checkPhotoForSlide(params: {
     if (!size.pass) failed.push('size')
     // Measured at THIS slide's window size when the desk measured it there (else the largest window).
     const sharpness = m.sharpnessByWindow?.[photoWindowKey(window)] ?? m.sharpness
-    const sharp = sharpness >= PHOTO_DESK_MIN_SHARPNESS
-    checks.sharpness = { score: sharpness, threshold: PHOTO_DESK_MIN_SHARPNESS, pass: sharp, window: photoWindowKey(window) }
+    const threshold = isSourceVideoStillCandidate(params.candidate) ? PHOTO_DESK_MIN_SHARPNESS_VIDEO_STILL : PHOTO_DESK_MIN_SHARPNESS
+    const sharp = sharpness >= threshold
+    checks.sharpness = { score: sharpness, threshold, pass: sharp, window: photoWindowKey(window) }
     if (!sharp) failed.push('sharpness')
   }
   // A product's own logo or screenshot, on a match that allowed it, counts as the story's photo.
@@ -544,6 +574,12 @@ export function checkPhotoForSlide(params: {
     entityMatch: params.score.entityMatch,
     pageText: params.candidate.pageText,
     operatorSupplied: params.operatorSupplied,
+    // ENG-1893 — only a still of the deck's own video the subject gate passed unconfirmed.
+    sourceVideoFrameUnconfirmed: isSourceVideoStillCandidate(params.candidate)
+      && params.score.reasonCodes?.includes(SOURCE_VIDEO_FRAME_UNCONFIRMED) === true,
+    // ENG-1893 — and one the gate passed as cut at the named person's own quote (ENG-1907).
+    quotedSpeakerAtThisMoment: isSourceVideoStillCandidate(params.candidate)
+      && params.score.reasonCodes?.includes(QUOTED_SPEAKER_AT_THIS_MOMENT) === true,
   })
   checks.right_person = person.code
   if (!person.pass) failed.push('right_person')
@@ -599,6 +635,7 @@ export function placedPhotoRecord(params: {
   operatorSupplied?: boolean
   duplicates?: string[]
   subjectRepeatPenalty?: boolean
+  reusedStill?: boolean
 }): PhotoDeskRecord {
   const { assignment, candidate, verdict } = params
   return {
@@ -619,6 +656,7 @@ export function placedPhotoRecord(params: {
     ...(verdict?.failed.length ? { failed_checks: verdict.failed } : {}),
     ...(params.duplicates?.length ? { duplicates: params.duplicates } : {}),
     ...(params.subjectRepeatPenalty ? { subject_repeat_penalty: true as const } : {}),
+    ...(params.reusedStill ? { reused_still: true as const } : {}),
   }
 }
 
@@ -742,6 +780,30 @@ export function assignWithPhotoDesk(params: {
         return original ? { ...assignment, totalScore: original.totalScore } : assignment
       })
   }
+  // ENG-1893 (Andre, 5 Nov: "reuse a still") — a slide every photo was used up for takes a still from
+  // the deck's OWN video that passed its checks for it, though another slide shows it: a real frame of
+  // the story beats painted artwork. Never one the slide either side shows, while another is left;
+  // never a web, library or cited photo (each of those is still used once).
+  const reused = new Set<number>()
+  const groupOfAssigned = (position: number) => {
+    const assignment = assignments.find((entry) => entry.slidePosition === position)
+    return assignment ? duplicates.get(assignment.candidateId) ?? assignment.candidateId : undefined
+  }
+  for (const slide of params.slides) {
+    if (assignments.some((assignment) => assignment.slidePosition === slide.position)) continue
+    const beside = new Set([groupOfAssigned(slide.position - 1), groupOfAssigned(slide.position + 1)].filter((group): group is string => group !== undefined))
+    const nextTo = (id: string) => beside.has(duplicates.get(id) ?? id)
+    const pick = passing
+      .filter((score) => score.slidePosition === slide.position && score.totalScore >= params.minScore)
+      .filter((score) => {
+        const candidate = candidateById.get(score.candidateId)
+        return candidate !== undefined && isSourceVideoStillCandidate(candidate)
+      })
+      .sort((a, b) => Number(nextTo(a.candidateId)) - Number(nextTo(b.candidateId)) || b.totalScore - a.totalScore || a.candidateId.localeCompare(b.candidateId))[0]
+    if (!pick) continue
+    assignments = [...assignments, { ...pick, candidate: candidateById.get(pick.candidateId)! }]
+    reused.add(slide.position)
+  }
   const records = new Map<number, PhotoDeskRecord>()
   for (const assignment of assignments) {
     const candidate = candidateById.get(assignment.candidateId) ?? assignment.candidate
@@ -758,6 +820,7 @@ export function assignWithPhotoDesk(params: {
       // A slide with no penalty is never "penalised" because its photo has no subject either.
       subjectRepeatPenalty: penalised.has(assignment.slidePosition)
         && penalised.get(assignment.slidePosition) === subjectOf(assignment.candidateId),
+      reusedStill: reused.has(assignment.slidePosition),
     }))
   }
   for (const slide of params.slides) {
@@ -773,6 +836,138 @@ export function assignWithPhotoDesk(params: {
     })
   }
   return { assignments, verdicts, duplicates, samePhoto, penalised, records }
+}
+
+// ───────────────────────────── one photo per panel (ENG-1893) ─────────────────────────────
+
+/**
+ * ENG-1893 (staging f4e91105, 4 Nov: a 3-panel example slide got ONE real still and two painted panels)
+ * — the further photos for each slide whose reference shows several photographs: `extraCount(position)`
+ * of them (its panels less the main photo's), from the photos the desk already checked and PASSED for
+ * that slide (`verdicts`), whose pair the subject gate let through (`gatePassed`; the matcher's gate and
+ * the photo policy's relaxation, as `eligible` holds it for the main photo). The video's stills come
+ * first, then the other photos, best score first. Never a copy of a photo already on the slide
+ * (`samePhoto`, dHash and address), never a photo or scene another slide shows (`deckGroups`, ENG-983 /
+ * ENG-1841), never the operator's own photo (it was placed where they put it). Slides are filled in
+ * position order; a photo one slide takes is off every other. Fewer passing photos than panels: the
+ * slide takes what there is, and the main photo repeats in the panels left (Andre, 4 Nov). PURE.
+ */
+export function pickExtraPanelPhotos(params: {
+  /** Every photo on the deck, one per slide (the operator's, the desk's, the others'). */
+  assignments: Array<Pick<CarouselImageAssignment, 'slidePosition' | 'candidateId'>>
+  /** How many further photos the slide at `position` can show (0 for one panel). */
+  extraCount: (position: number) => number
+  verdicts: PhotoDeskPairVerdict[]
+  /** The pairs the subject gate (and the photo policy) admitted, with the matcher's score. */
+  eligible: Array<Pick<CarouselSlideImageScore, 'slidePosition' | 'candidateId' | 'totalScore'>>
+  samePhoto: Map<string, string>
+  deckGroups: Map<string, string>
+  isStill: (candidateId: string) => boolean
+  /** Candidates no slide may take again (the operator's, a photo a repaint keeps). */
+  excluded?: ReadonlySet<string>
+  /**
+   * ENG-1893 (staging 6b882550 / 5ee02f4e, 5 Nov: three decks of stills, free stills left, and no
+   * slide took one, with nothing on the record to say why) — filled with each slide's ask: how many it
+   * wanted, what it took, and why every other photo checked for it was passed over.
+   */
+  trace?: Map<number, ExtraPanelTrace>
+  /**
+   * ENG-1893 (Andre, 5 Nov: "other moments, same shot"; staging 72f3a426 — a podcast has ~3 camera
+   * shots of its guest, each slide's main still already one of them, so every further panel repeated
+   * the main still) — the second of the video's seconds a still shows. With it, a slide still short of
+   * photos takes other MOMENTS of its own shot (then of another slide's), each at least
+   * {@link OTHER_MOMENT_MIN_GAP_SECONDS} from every still on the slide, never a frame shown anywhere on
+   * the deck. Stills of the deck's own video only: every other photo is still used once.
+   */
+  momentOf?: (candidateId: string) => number | undefined
+}): Map<number, string[]> {
+  const photoOf = (id: string) => params.samePhoto.get(id) ?? id
+  const groupOf = (id: string) => params.deckGroups.get(id) ?? id
+  const admitted = new Map(params.eligible.map((score) => [`${score.slidePosition}:${score.candidateId}`, score.totalScore]))
+  const passed = params.verdicts.filter((verdict) => verdict.pass && admitted.has(`${verdict.slidePosition}:${verdict.candidateId}`))
+  /** Each slide's photo groups (its main photo, then what it took here). */
+  const groupsBySlide = new Map<number, Set<string>>()
+  for (const assignment of params.assignments) {
+    groupsBySlide.set(assignment.slidePosition, new Set([...(groupsBySlide.get(assignment.slidePosition) ?? []), groupOf(assignment.candidateId)]))
+  }
+  const onAnotherSlide = (position: number, id: string) => [...groupsBySlide].some(([other, groups]) => other !== position && groups.has(groupOf(id)))
+  /** Every frame on the deck: the main photos, then each further one as it is taken. */
+  const shown = new Set(params.assignments.map((assignment) => assignment.candidateId))
+  const picks = new Map<number, string[]>()
+  for (const main of [...params.assignments].sort((a, b) => a.slidePosition - b.slidePosition)) {
+    const want = Math.max(0, params.extraCount(main.slidePosition))
+    if (want === 0) continue
+    const skipped: ExtraPanelTrace['skipped'] = []
+    for (const verdict of params.verdicts) {
+      if (verdict.slidePosition !== main.slidePosition || verdict.candidateId === main.candidateId) continue
+      if (!verdict.pass) skipped.push({ id: verdict.candidateId, why: `failed:${verdict.failed.join('+')}` })
+      else if (!admitted.has(`${verdict.slidePosition}:${verdict.candidateId}`)) skipped.push({ id: verdict.candidateId, why: 'not_admitted' })
+    }
+    const onSlide = new Set([photoOf(main.candidateId)])
+    const pool = passed
+      .filter((verdict) => verdict.slidePosition === main.slidePosition && verdict.candidateId !== main.candidateId)
+      .map((verdict) => ({ id: verdict.candidateId, score: admitted.get(`${verdict.slidePosition}:${verdict.candidateId}`) ?? 0 }))
+      .sort((a, b) => Number(params.isStill(b.id)) - Number(params.isStill(a.id)) || b.score - a.score || a.id.localeCompare(b.id))
+    const chosen: string[] = []
+    const passedOver: Array<{ id: string; why: string }> = []
+    const take = (id: string) => {
+      chosen.push(id)
+      shown.add(id)
+      onSlide.add(photoOf(id))
+      groupsBySlide.get(main.slidePosition)!.add(groupOf(id))
+    }
+    const distinct = (entries: typeof pool) => {
+      for (const { id } of entries) {
+        if (chosen.length >= want) { passedOver.push({ id, why: 'panels_full' }); continue }
+        const why = params.excluded?.has(id) ? 'excluded'
+          : onSlide.has(photoOf(id)) ? 'same_photo_on_slide'
+            : onAnotherSlide(main.slidePosition, id) ? 'on_another_slide'
+              : undefined
+        if (why) passedOver.push({ id, why })
+        else take(id)
+      }
+    }
+    // The video's stills first, each a different photo.
+    distinct(pool.filter(({ id }) => params.isStill(id)))
+    // ENG-1893 (Andre, 5 Nov) — still short: other moments of the video, its own shot first, before any
+    // photo from elsewhere.
+    const otherMoments: string[] = []
+    const momentOf = params.momentOf
+    if (momentOf && chosen.length < want) {
+      const onSlideMoments = () => [main.candidateId, ...chosen].map((id) => momentOf(id)).filter((at): at is number => at !== undefined)
+      const sameShot = (entry: { why: string }) => (entry.why === 'same_photo_on_slide' ? 0 : 1)
+      const candidates = passedOver
+        .filter((entry) => entry.why === 'same_photo_on_slide' || entry.why === 'on_another_slide')
+        .sort((a, b) => sameShot(a) - sameShot(b))
+      for (const entry of candidates) {
+        if (chosen.length >= want) break
+        const at = momentOf(entry.id)
+        if (at === undefined || shown.has(entry.id)) continue
+        if (onSlideMoments().some((other) => Math.abs(other - at) < OTHER_MOMENT_MIN_GAP_SECONDS)) continue
+        chosen.push(entry.id)
+        otherMoments.push(entry.id)
+        shown.add(entry.id)
+      }
+    }
+    // Then every other photo, each a different one.
+    distinct(pool.filter(({ id }) => !params.isStill(id)))
+    skipped.push(...passedOver.filter((entry) => !otherMoments.includes(entry.id)))
+    if (chosen.length > 0) picks.set(main.slidePosition, chosen)
+    params.trace?.set(main.slidePosition, { want, chosen, skipped, ...(otherMoments.length ? { other_moments: otherMoments } : {}) })
+  }
+  return picks
+}
+
+/** ENG-1893 — two stills of one shot this close are one frame to a reader (a section's frames are 1 s apart). */
+export const OTHER_MOMENT_MIN_GAP_SECONDS = 10
+
+/** ENG-1893 — one slide's ask for further panel photos, for `render_metadata.photo_desk.extra_panels`. */
+export interface ExtraPanelTrace {
+  want: number
+  chosen: string[]
+  skipped: Array<{ id: string; why: string }>
+  /** ENG-1893 — of `chosen`, the other moments of a shot already on the deck ("other moments, same shot"). */
+  other_moments?: string[]
 }
 
 // ───────────────────────────── one scene, one slide (ENG-1841) ─────────────────────────────

@@ -34,6 +34,7 @@ type Reading = {
   watermarked?: boolean
   entities?: string[]
   people?: boolean
+  prominent?: number
 }
 
 /** What the model "sees" in each photo, by source URL — the same answer in whichever call it is sent. */
@@ -55,6 +56,7 @@ function answer(userText: string): string {
         subjects: [],
         entities: reading.entities ?? [],
         depicts_identifiable_people: reading.people ?? false,
+        ...(reading.prominent !== undefined ? { prominent_people: reading.prominent } : {}),
         text_density: 0.02,
         editorial_photo: true,
         crop_suitability: 0.9,
@@ -255,5 +257,40 @@ describe('extendCarouselImageMatch', () => {
     expect(merged.assignments.find((row) => row.slidePosition === 2)?.candidateId).not.toBe('visual-search-image-3')
     expect(merged.gateResults.find((gate) => gate.candidateId === 'visual-search-image-3' && gate.slidePosition === 2)?.passed).toBe(false)
     delete READINGS['https://web/web-3']
+  })
+})
+
+describe('ENG-1893 — the matcher hands its own video\'s still to the gate as one, and the slide carries the review code', () => {
+  it('a podcast still (two people, no name read) passes on the guest\'s slide, flagged; a web photo read the same is refused', async () => {
+    READINGS['https://youtu.be/pod?t=12'] = { slides: { 1: { relevance: 0.95, entity: 0.3, sameEvent: true } }, people: true }
+    READINGS['https://web/two-people'] = { slides: { 1: { relevance: 0.95, entity: 0.3, sameEvent: true } }, people: true }
+    const still: CarouselImageCandidate = { id: 'video-still-1', imageUrl: 'https://storage/still-12.jpg', sourceUrl: 'https://youtu.be/pod?t=12', sourceName: 'Still from Aurum Story (YouTube)', pageText: 'Why gold is back — Aurum Story — Daniel Ng' }
+    const web = candidate('visual-search-image-9', 'https://web/two-people')
+    const guest: CarouselSubjectRequirement = {
+      position: 1, kind: 'named_person', protectedEntities: ['Daniel Ng'], identityEntities: ['Daniel Ng'], storyEntities: ['Daniel Ng'], requiresExactEvent: false, reasonCodes: [],
+    }
+    const match = await matchCarouselImages([SLIDES[0]], [still, web], [guest])
+    expect(match.gateResults.find((gate) => gate.candidateId === 'video-still-1')).toMatchObject({ passed: true, reasonCodes: ['source_video_frame_unconfirmed'] })
+    expect(match.gateResults.find((gate) => gate.candidateId === 'visual-search-image-9')).toMatchObject({ passed: false, reasonCodes: ['identity_evidence_unavailable'] })
+    expect(match.assignments).toEqual([expect.objectContaining({ slidePosition: 1, candidateId: 'video-still-1', reasonCodes: expect.arrayContaining(['source_video_frame_unconfirmed']) })])
+    // The same still with a video page that does not name the guest is refused.
+    const unnamed = await matchCarouselImages([SLIDES[0]], [{ ...still, pageText: 'Why gold is back — Aurum Story' }], [guest])
+    expect(unnamed.assignments).toEqual([])
+    delete READINGS['https://youtu.be/pod?t=12']
+    delete READINGS['https://web/two-people']
+  })
+
+  it('a still cut at the guest\'s own quote carries the gate\'s quoted-speaker code to the photo desk (staging 6b882550)', async () => {
+    READINGS['https://youtu.be/pod?t=460'] = { slides: { 1: { relevance: 0.95, entity: 0.3, sameEvent: true } }, people: true, prominent: 1 }
+    const still: CarouselImageCandidate = { id: 'video-still-4', imageUrl: 'https://storage/still-460.jpg', sourceUrl: 'https://youtu.be/pod?t=460', sourceName: 'Still from Aurum Story (YouTube)', pageText: 'Why gold is back — Aurum Story — Daniel Ng', quotedSpeaker: 'Daniel Ng' }
+    const guest: CarouselSubjectRequirement = {
+      position: 1, kind: 'named_person', protectedEntities: ['Daniel Ng'], identityEntities: ['Daniel Ng'], storyEntities: ['Daniel Ng'], requiresExactEvent: false, reasonCodes: [],
+    }
+    const match = await matchCarouselImages([SLIDES[0]], [still], [guest])
+    expect(match.gateResults[0]).toMatchObject({ passed: true, reasonCodes: ['quoted_speaker_at_this_moment'] })
+    const score = match.scores.find((row) => row.candidateId === 'video-still-4' && row.slidePosition === 1)
+    expect(score?.reasonCodes).toContain('quoted_speaker_at_this_moment')
+    expect(score?.reasonCodes).not.toContain('source_video_frame_unconfirmed')
+    delete READINGS['https://youtu.be/pod?t=460']
   })
 })

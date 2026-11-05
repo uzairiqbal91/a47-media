@@ -27,6 +27,8 @@ const LEDGER_OPERATION = 'styled_youtube_storyboard'
 export const YOUTUBE_CAROUSEL_MAX_SECONDS = 3 * 60 * 60
 /** Andre, 15 Oct — two spare moments, downloaded only when a slide's own fails. */
 export const YOUTUBE_SPARE_MOMENTS = 2
+/** ENG-1909 — a trailer's spares: its 6–8 short cuts each need a whole part, and a cut-off copy is common. */
+export const TRAILER_SPARE_MOMENTS = 3
 /** What one call reads (as the one-moment pick): about an hour of speech. */
 const PART_MAX_CHARS = 60_000
 /** Each part of a long transcript offers this many moments to the final pick. */
@@ -164,11 +166,21 @@ export function readTalkHighlights(raw: unknown, lines: readonly TranscriptLine[
   const moments = fitHighlights(ranked, shape.cutsSeconds, edge, shape.max)
   // A spare stands in for any moment that fails: never longer than the shortest kept, so the reel still fits.
   const shortest = Math.min(...moments.map((k) => k.endSeconds - k.startSeconds))
+  // ENG-1909 (prod, 5 Nov: a trailer kept 6 cuts and 0 spares, 4 cuts' copies came back cut off, and the
+  // trailer failed) — a trailer's spare may be as long as any cut it was asked for (the fit packs the cuts'
+  // time, so "no longer than the shortest" kept none): standing in, it may run the trailer a second or two
+  // long, and its end card plays after the cuts anyway. The picks the fit left out are spares first.
+  const length = (k: TalkMoment) => k.endSeconds - k.startSeconds
+  const fitsInPlace = (m: TalkMoment) => shape.momentMax !== undefined
+    ? length(m) <= (shape.momentAim ?? shape.momentMax)
+    : length(m) <= shortest
+  const spareCap = shape.momentMax !== undefined ? TRAILER_SPARE_MOMENTS : YOUTUBE_SPARE_MOMENTS
   const spares: TalkMoment[] = []
-  for (const item of listSchema.parse(reply.spares)) {
-    if (spares.length >= YOUTUBE_SPARE_MOMENTS) break
-    const m = checkMoment(item, lines, limits)
-    if (!m || m.endSeconds - m.startSeconds > shortest || [...moments, ...spares].some((k) => overlaps(m, k))) continue
+  const leftOut = shape.momentMax !== undefined ? ranked.filter((m) => !moments.includes(m)) : []
+  const offered = [...leftOut, ...listSchema.parse(reply.spares).map((item) => checkMoment(item, lines, limits))]
+  for (const m of offered) {
+    if (spares.length >= spareCap) break
+    if (!m || !fitsInPlace(m) || [...moments, ...spares].some((k) => overlaps(m, k))) continue
     spares.push(m)
   }
   const text = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '')
@@ -254,7 +266,7 @@ export function trailerSystem(shape: HighlightShape): string {
   const budget = highlightBudgetSeconds(shape.cutsSeconds, talkEdgeSeconds(shape), shape)
   return [
     'You are the editor of a news brand\'s Instagram TRAILER (a teaser) for ONE long video (a podcast, an interview, a talk). You read its transcript.',
-    `Pick the ${shape.max} moments that build the most hype for the WHOLE episode: a bold claim, a striking number, a laugh, a reveal, a heated beat, a cliffhanger line. They are cut fast, one after another, under music. Also ${YOUTUBE_SPARE_MOMENTS} spare moments that could stand in for any of them.`,
+    `Pick the ${shape.max} moments that build the most hype for the WHOLE episode: a bold claim, a striking number, a laugh, a reveal, a heated beat, a cliffhanger line. They are cut fast, one after another, under music. Also ${TRAILER_SPARE_MOMENTS} spare moments that could stand in for any of them.`,
     '',
     'Rules — each one is checked:',
     `1. Each moment is ${shape.momentMin}–${shape.momentAim ?? shape.momentMax} seconds: one punchy phrase that makes sense on its own. Together they play in at most ${budget} seconds. List them STRONGEST FIRST: the trailer keeps the strongest that fit and plays them in the order they are said.`,
@@ -359,7 +371,7 @@ async function pickHighlights(
   const what = shape.momentMax ? 'a trailer' : 'a highlight reel'
   const user = [
     context,
-    `The video is ${Math.round(transcriptSeconds(lines))} seconds long. Pick its ${shape.max} strongest moments for ${what} of at most ${highlightBudgetSeconds(limit, edge, shape)} seconds, and ${YOUTUBE_SPARE_MOMENTS} spares.`,
+    `The video is ${Math.round(transcriptSeconds(lines))} seconds long. Pick its ${shape.max} strongest moments for ${what} of at most ${highlightBudgetSeconds(limit, edge, shape)} seconds, and ${shape.momentMax ? TRAILER_SPARE_MOMENTS : YOUTUBE_SPARE_MOMENTS} spares.`,
     `The transcript${shortlisted ? ' (its strongest parts; the rest left out)' : ''}, each line starting with its time in seconds:`,
     asTranscript(reading),
   ].join('\n')

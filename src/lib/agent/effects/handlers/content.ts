@@ -90,7 +90,7 @@ import {
 import { agentVideoApprovalRefusal } from '@/lib/agent/video-approval'
 import type { OperatorBriefLoaded } from '@/lib/content/operator-brief'
 import { brandClaimResultFields, ownCopyResultFields } from '@/lib/content/own-copy'
-import { styleSetNoticeFields } from '@/lib/brand/style-choice'
+import { checkExampleStyleSet, styleSetNoticeFields } from '@/lib/brand/style-choice'
 import { ARTICLE_ID_RESCUE_REASONS } from '@/lib/agent/durable/message-store'
 import {
   contentOutputIdFromValue,
@@ -831,6 +831,29 @@ export function referenceImageRefusal(bad: string): string {
     + 'if none is listed, ask them to attach the image again — chat uploads are kept about 24 hours.'
 }
 
+/**
+ * ENG-1893 — `style_example_set_id`, checked against THIS workspace's sets before the run exists.
+ * Undefined when the model passed none. A refusal throws with its remedy (never a silent drop); a
+ * read that failed throws `PrepareRunReadError`, which the executor retries.
+ */
+export async function exampleStyleSetFromArgs(
+  client: SupabaseClient,
+  workspaceId: string,
+  rawSetId: string,
+  modality: string,
+  agentTaskId?: string | null,
+): Promise<string | undefined> {
+  if (!rawSetId) return undefined
+  let example: Awaited<ReturnType<typeof checkExampleStyleSet>>
+  try {
+    example = await checkExampleStyleSet(client, workspaceId, rawSetId, modality, { agentTaskId })
+  } catch (error) {
+    throw new PrepareRunReadError(`The example look could not be read (${error instanceof Error ? error.message : 'read failed'}); retry the run`)
+  }
+  if (!example.ok) throw new Error(example.error)
+  return example.setId
+}
+
 function normalizeModality(args: Record<string, unknown>): string {
   return (stringArg(args, 'modality') || stringArg(args, 'format')).toLowerCase()
 }
@@ -1166,6 +1189,15 @@ async function prepareInputFromArgs(
     adHocReferences = withoutOperatorLogo(checked.refs.map((reference) => `${reference.bucket}/${reference.path}`), operatorLogo)
   }
 
+  // ENG-1893 — "in the style of <Instagram carousel>": the one-off style set `read_image_url` saved
+  // from that example. Checked against THIS workspace's sets before the run exists; the piece then
+  // paints in it as in any set (photo desk on, brand colours) and is not reference-led.
+  const exampleStyleSetId = canQuery
+    ? await exampleStyleSetFromArgs(client, context.workspaceId, stringArg(args, 'style_example_set_id'), modality, context.task?.id ?? null)
+    : undefined
+  // The example IS the style set: the run is not also reference-led (the photo desk stays on).
+  if (exampleStyleSetId) adHocReferences = undefined
+
   // ─── ENG-404 U3 (R3, R28) — the piece's ONE language, resolved server-side ───
   //
   // THIS is the path production chat takes for `generate_full_pipeline` (the tool is
@@ -1236,6 +1268,7 @@ async function prepareInputFromArgs(
     agentTaskId: context.task.id,
     // ENG-1547 — the set the operator named. The server matches it; the argument is not the choice.
     ...(stringArg(args, 'style_set') ? { requestedStyleSet: stringArg(args, 'style_set') } : {}),
+    ...(exampleStyleSetId ? { exampleStyleSetId } : {}),
     adHocReferences,
     language,
     client,

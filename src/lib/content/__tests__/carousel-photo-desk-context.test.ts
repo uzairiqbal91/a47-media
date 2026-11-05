@@ -699,7 +699,7 @@ describe('ENG-891 — the photo desk in the context load', () => {
       expect(spot.box.height).toBeLessThan(0.709)
       expect(spot.pixelReading).toMatchObject({ analysedBox: cut })
       // The desk measured exactly that window (the painter's requested box on the slide).
-      expect(context!.photoDesk!.windows['1']).toEqual({ width: 1080, height: Math.round(spot.box.height * 1440), photoSpot: true })
+      expect(context!.photoDesk!.windows['1']).toEqual({ width: 1080, height: Math.round(spot.box.height * 1440), photoSpot: true, spotCount: 1 })
       expect(context!.photoDesk).toMatchObject({ spot_reading: { read: [1], unread: [] } })
       // And the search was sized from it too.
       const search = mocks.runPhotoDeskSearch.mock.calls[0][0] as { windows: Array<{ width: number; height: number }> }
@@ -709,6 +709,79 @@ describe('ENG-891 — the photo desk in the context load', () => {
       mocks.referenceImages.clear()
       mocks.styleUrls.mockResolvedValue([])
       mocks.loadBrandIdentity.mockReset()
+    }
+  })
+})
+
+describe('ENG-1893 — a several-panel slide takes a different passing photo in each panel', () => {
+  it('the cover\'s 3 panels: its main photo, then the stills and photos the desk passed for it (stills first), on its asset, desk record and stored assignment', async () => {
+    const panels = [0.02, 0.36, 0.7].map((y) => ({ box: { x: 0.05, y, width: 0.9, height: 0.28 }, overlayRoles: [] }))
+    profile = {
+      ...PICTURE_PROFILE,
+      referenceKind: 'reference_set',
+      referenceCount: 1,
+      referenceSequence: [{
+        position: 1, archetypeId: PICTURE_PROFILE.slideArchetypes[0].id, slideClass: 'cover',
+        layout: { mediaBox: panels[0].box, photoSpots: panels, source: 'reconciled_component_analysis' as const, confidence: 0.9, warnings: [] },
+      }],
+    }
+    mocks.loadBrandIdentity.mockResolvedValue({
+      name: 'Test Brand', referenceImageUrls: [], adHocReferenceCount: 0, visualIdentity: { style_reference_asset_ids: ['ref-1'] },
+      palette: [], colors: null, paletteDirective: 'Navy and white.', lensVoiceBrief: null, logoPlacement: null,
+    })
+    const measurement = (dhash: string) => ({ width: 1600, height: 1067, dhash, sharpness: 900, window: { width: 972, height: 378 }, coverScale: 0.6 })
+    const ids = ['verified-source-image-1', 'video-still-1', 'visual-search-image-2', 'visual-search-image-3', 'video-still-2']
+    const match = {
+      model: 'test',
+      status: 'matched',
+      analyses: ids.map(analysis),
+      // The cover: its main photo wins; a still, two web photos and a second still also fit it.
+      scores: [score(1, 'verified-source-image-1', 0.95), score(1, 'video-still-1', 0.8), score(1, 'visual-search-image-2', 0.9), score(1, 'visual-search-image-3', 0.85), score(1, 'video-still-2', 0.75)],
+      gateResults: ids.map((id) => passed(1, id)),
+      assignments: [],
+    }
+    mocks.runPhotoDeskSearch.mockImplementationOnce(async () => ({
+      initialMatch: match,
+      imageMatch: match,
+      visualSearch: { provider: 'openrouter', model: 'test', status: 'completed', requestedImages: 3, candidatePages: [], searches: [] },
+      commons: { status: 'completed', queries: [], photos: [] },
+      openverse: { status: 'completed', queries: [], photos: [] },
+      libraryQueries: { status: 'completed', bySlide: new Map() },
+      searchedFor: [1],
+      candidates: [
+        { id: 'verified-source-image-1', imageUrl: 'https://news.example/photo.jpg', sourceUrl: 'https://news.example/story', sourceName: 'News' },
+        { id: 'video-still-1', imageUrl: 'https://cdn.example/still-725.jpg', sourceUrl: 'https://youtu.be/v?t=725', sourceName: 'Still from Aurum Story (YouTube)' },
+        { id: 'visual-search-image-2', imageUrl: 'https://web.example/two.jpg', sourceUrl: 'https://web.example/two', outlet: 'web.example' },
+        // The same photo as the main one under another address: never a second panel.
+        { id: 'visual-search-image-3', imageUrl: 'https://web.example/three.jpg', sourceUrl: 'https://web.example/three', outlet: 'web.example' },
+        { id: 'video-still-2', imageUrl: 'https://cdn.example/still-2722.jpg', sourceUrl: 'https://youtu.be/v?t=2722', sourceName: 'Still from Aurum Story (YouTube)' },
+      ],
+      measured: new Map([
+        ['verified-source-image-1', { bytes: sourcePhoto, measurement: measurement('0000000000000000') }],
+        ['video-still-1', { bytes: sourcePhoto, measurement: measurement('ffffffffffffffff') }],
+        ['visual-search-image-2', { bytes: sourcePhoto, measurement: measurement('0f0f0f0f0f0f0f0f') }],
+        ['visual-search-image-3', { bytes: sourcePhoto, measurement: measurement('0000000000000001') }],
+        ['video-still-2', { bytes: sourcePhoto, measurement: measurement('f0f0f0f0f0f0f0f0') }],
+      ]),
+    }))
+    try {
+      const context = await loadHtmlCarouselContext('run-1', fakeClient({ photoPolicy: 'real_photos' }), undefined, { contentAssetModel: 'gpt-image-2.5-flare', photoDesk: true })
+      const cover = context!.input.slides[0]
+      expect(cover.asset).toMatchObject({ assetType: 'real_photo', candidateId: 'verified-source-image-1' })
+      // Two further panels: the stills first (best score first), never the main photo's copy.
+      expect(cover.asset.extraPhotos?.map((extra) => extra.candidateId)).toEqual(['video-still-1', 'video-still-2'])
+      expect(cover.asset.extraPhotos?.[0]).toMatchObject({ imageUrl: 'https://cdn.example/still-725.jpg', sourceUrl: 'https://youtu.be/v?t=725', credit: 'Still from Aurum Story (YouTube)' })
+      expect(cover.extraResolvedImageUrls).toHaveLength(2)
+      for (const url of cover.extraResolvedImageUrls ?? []) expect(url.startsWith('data:image/png;base64,')).toBe(true)
+      expect(cover.asset.photoDesk).toMatchObject({ outcome: 'placed', extra_photos: [{ candidate_id: 'video-still-1', image_url: 'https://cdn.example/still-725.jpg' }, { candidate_id: 'video-still-2' }] })
+      // An export replays the same panels.
+      expect(context!.semanticAssignments[0].extraPhotos?.map((extra) => extra.candidateId)).toEqual(['video-still-1', 'video-still-2'])
+      // The other slides show none of them.
+      for (const slide of context!.input.slides.slice(1)) {
+        expect(['video-still-1', 'video-still-2']).not.toContain(slide.asset.candidateId)
+      }
+    } finally {
+      profile = PICTURE_PROFILE
     }
   })
 })

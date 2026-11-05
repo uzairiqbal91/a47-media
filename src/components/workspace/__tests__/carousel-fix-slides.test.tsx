@@ -10,9 +10,15 @@ const SLIDES = [1, 2, 3, 4].map((position) => ({ position, headline: `Headline $
 const HOLD = { slide_change_claim: { owner: 'fix-slides:1', expires_at: new Date(Date.now() + 5 * 60_000).toISOString() } }
 
 let fetchMock: ReturnType<typeof vi.fn>
+/** ENG-1936 step 6 — what GET …/video-stills answers (none unless a test sets them). */
+let deckStills: Array<{ name: string; at: number; imageUrl: string; usedOn?: number[] }> = []
+let noPicture: number[] = []
 beforeEach(() => {
+  deckStills = []
+  noPicture = []
   fetchMock = vi.fn(async () => ({ ok: true, status: 202, json: async () => ({ painting: true, round: 'fix-slides:r1', slides: [2, 3] }) }))
-  vi.stubGlobal('fetch', fetchMock)
+  // The stills list is read on its own; `fetchMock` sees only the fixes sent.
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: unknown) => (String(url).endsWith('/video-stills') ? { ok: true, status: 200, json: async () => ({ stills: deckStills, noPicture }) } : (fetchMock as unknown as (u: string, i?: unknown) => unknown)(url, init))))
 })
 afterEach(() => vi.unstubAllGlobals())
 
@@ -26,6 +32,57 @@ describe('slideFixes — only what differs from the slide as it is', () => {
   it('a changed headline, a body typed back to the same, a new picture', () => {
     expect(slideFixes(SLIDES, { 2: { headline: 'New', body: 'Body 2.' }, 3: { newPicture: true }, 4: { headline: 'Headline 4 ' } }))
       .toEqual([{ slide: 2, headline: 'New' }, { slide: 3, newPicture: true }])
+  })
+})
+
+describe('ENG-1936 step 6 — a different still from the video', () => {
+  it('slideFixes sends the chosen still as the slide\'s picture, never also a painted one', () => {
+    expect(slideFixes(SLIDES, { 2: { still: 'still-725.jpg', newPicture: true } })).toEqual([{ slide: 2, still: 'still-725.jpg' }])
+  })
+
+  it('no stills for the deck: no still button', async () => {
+    const view = render(panel())
+    await waitFor(() => expect(view.getByTestId('fix-slides-summary')).toBeTruthy())
+    expect(view.queryByTestId('fix-slide-2-choose-still')).toBeNull()
+  })
+
+  it('opens the video\'s stills for a slide; picking one sends it, alone, in the round', async () => {
+    deckStills = [{ name: 'still-725.jpg', at: 725, imageUrl: 'https://s/725.jpg' }, { name: 'still-3723.jpg', at: 3723, imageUrl: 'https://s/3723.jpg' }]
+    const view = render(panel())
+    const open = await view.findByTestId('fix-slide-2-choose-still')
+    fireEvent.click(open)
+    fireEvent.click(view.getByRole('button', { name: 'Use the still at 1:02:03' }))
+    expect(view.getByTestId('fix-slide-2-chosen').textContent).toBe('Chosen: still at 1:02:03')
+    // The chosen still is shown as a picture beside the slide's own (Mobbin, 6 Nov).
+    expect((view.getByAltText('The still at 1:02:03, chosen for slide 2') as HTMLImageElement).src).toBe('https://s/3723.jpg')
+    expect(view.getByTestId('fix-slides-summary').textContent).toBe('1 slide to fix: slide 2.')
+    fireEvent.click(make(view))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    expect(JSON.parse((fetchMock.mock.calls[0][1] as { body: string }).body)).toEqual({ fixes: [{ slide: 2, still: 'still-3723.jpg' }] })
+  })
+})
+
+describe('ENG-1936 step 6 — a slide whose design holds no picture', () => {
+  it('is offered no still (staging, 6 Nov: slide 5\'s still could not be placed)', async () => {
+    deckStills = [{ name: 'still-725.jpg', at: 725, imageUrl: 'https://s/725.jpg' }]
+    noPicture = [4]
+    const view = render(panel())
+    await view.findByTestId('fix-slide-2-choose-still')
+    expect(view.queryByTestId('fix-slide-4-choose-still')).toBeNull()
+  })
+})
+
+describe('ENG-1936 step 6 — one still, one slide', () => {
+  it('a still another slide shows, or another fix chose, cannot be picked; it says which slide', async () => {
+    deckStills = [{ name: 'still-725.jpg', at: 725, imageUrl: 'https://s/725.jpg' }, { name: 'still-2440.jpg', at: 2440, imageUrl: 'https://s/2440.jpg', usedOn: [4] }, { name: 'still-3723.jpg', at: 3723, imageUrl: 'https://s/3723.jpg' }]
+    const view = render(panel())
+    fireEvent.click(await view.findByTestId('fix-slide-2-choose-still'))
+    const taken = view.getByRole('button', { name: 'The still at 40:40 is on slide 4' }) as HTMLButtonElement
+    expect(taken.disabled).toBe(true)
+    expect(taken.textContent).toContain('On slide 4')
+    fireEvent.click(view.getByRole('button', { name: 'Use the still at 12:05' }))
+    fireEvent.click(view.getByTestId('fix-slide-3-choose-still'))
+    expect((view.getByRole('button', { name: 'The still at 12:05 is on slide 2' }) as HTMLButtonElement).disabled).toBe(true)
   })
 })
 

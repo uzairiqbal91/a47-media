@@ -35,6 +35,8 @@ export const MCP_PUBLIC_TOOLS = [
   { name: 'list_video_models', line: 'Lists video models. Free. A plain video request does not need this list.' },
   { name: 'estimate_video_cost', line: 'Quotes one video in one line and returns confirmedUsageCents. Free.' },
   { name: 'start_video', line: `A prompt alone is Kling 3.0, ${MCP_VIDEO.seconds}s, 720p, 16:9, silent. ${MCP_VIDEO_PRICE_LINE}. Any other option needs confirmedUsageCents.` },
+  { name: 'list_ad_templates', line: 'Lists the nine hook patterns, the ad templates (one per format) and the styles they run in, tagged by category, audience and product needs. 9:16, 15 seconds by default, 6 to 20. Free.' },
+  { name: 'plan_ad', line: 'Turns a template, a style, a hook pattern and a short brief into a prompt, the start_video arguments and the captions. Free, starts nothing.' },
   { name: 'save_chat_photo', line: 'Opens a card for the photo attached in this turn, including the first message of a new chat. The card continues. Do not ask for an id. Free until a generation starts.' },
   { name: 'latest_chat_photo', line: 'The photo saved for one drop token. Never another library image. Do not show the token. Free.' },
   { name: 'pick_reference', line: 'Opens a card of recent library pictures. They tap one or drop a new photo, then Generate. If the card is not visible, pass the number as referenceChoice. Do not show an id. Free until Generate.' },

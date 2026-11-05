@@ -309,6 +309,10 @@ export const TOOL_OPERATION_CHECKPOINT_SCHEMAS: Record<
   watch_video: {
     analyze_video: z.object({ completed: z.literal(true) }).strict(),
   },
+  // ENG-1936 — an inspection's shape: charged first, settled once, the stills written by the handler.
+  find_video_stills: {
+    extract_stills: z.object({ completed: z.literal(true) }).strict(),
+  },
   // ENG-1182 — charged, recorded and handed to the background; the reel is made there.
   make_reel: {
     start_reel: z.object({ completed: z.literal(true) }).strict(),

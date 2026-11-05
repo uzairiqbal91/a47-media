@@ -182,6 +182,41 @@ describe('messages route — senderName (U11, R11)', () => {
   })
 })
 
+describe('messages route — ENG-1936 video stills gallery', () => {
+  it('signs a gallery\'s stills only on agent rows, only under this workspace, in the stills bucket', async () => {
+    const OTHER = '99999999-9999-9999-9999-999999999999'
+    const own = `chat-stills/${WS}/abcdef0123456789/still-90.jpg`
+    const foreign = `chat-stills/${OTHER}/abcdef0123456789/still-91.jpg`
+    const userOwn = `chat-stills/${WS}/abcdef0123456789/still-92.jpg`
+    const client = makeClient({ id: 'c1' }, (table) => (table === 'agent_messages'
+      ? [
+          { id: 'g1', role: 'agent', message_type: 'text', content: '2 stills from the video', metadata: { videoStills: [{ path: own, at: 90 }, { path: foreign, at: 91 }] }, created_at: 't1', sender_id: null },
+          { id: 'u1', role: 'user', message_type: 'text', content: 'hi', metadata: { videoStills: [{ path: userOwn, at: 92 }] }, created_at: 't2', sender_id: STAFF },
+        ]
+      : []))
+    const signedFrom: string[] = []
+    const asked: string[][] = []
+    ;(client as Record<string, unknown>).storage = {
+      from: (bucket: string) => ({
+        createSignedUrls: async (paths: string[]) => {
+          signedFrom.push(bucket)
+          asked.push(paths)
+          return { data: paths.map((path) => ({ path, signedUrl: `https://signed/${path}` })), error: null }
+        },
+      }),
+    }
+    mockActor('staff', client)
+    const res = await getMessages(new NextRequest('http://localhost/x'), { params: Promise.resolve({ workspaceId: WS, conversationId: 'c1' }) })
+    const { messages } = await res.json()
+    const gallery = messages.find((m: { id: string }) => m.id === 'g1').metadata.videoStills
+    expect(gallery[0].url).toBe(`https://signed/${own}`)
+    expect(gallery[1].url).toBeUndefined()
+    expect(messages.find((m: { id: string }) => m.id === 'u1').metadata.videoStills[0].url).toBeUndefined()
+    expect(signedFrom).toEqual(['A47'])
+    expect(asked).toEqual([[own]])
+  })
+})
+
 describe('conversations route — owner + canReply (U11, R12/R13)', () => {
   const owners = [
     { id: CLIENT, display_name: 'Berita KS', name: null },

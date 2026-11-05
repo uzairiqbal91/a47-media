@@ -74,6 +74,7 @@ const ORIGIN_LABEL = {
   instagram_post: 'Instagram post',
   instagram_carousel: 'Instagram carousel',
   generated: 'generated set',
+  chat_reference: 'example from chat',
 } as const satisfies Record<ReferenceSet['origin'], string>
 
 /** The roles nobody holds among the slides that count (switched on, picture usable). */

@@ -10,7 +10,7 @@ import { buildKitVideoArgs, buildTrailerSoundArgs, trailerFrameSegments } from '
 import { asksForTrailer, fitHighlights, highlightLimitSeconds, highlightShape, trailerCutsSeconds, trailerMomentAimSeconds, TRAILER } from '../highlight-reel'
 import { cutsSecondsOf } from '../styled-video-maker'
 import { trailerCutTimes, trailerMusic, trailerSoundSteps } from '../trailer-sound'
-import { highlightSystem, readTalkHighlights } from '../youtube-storyboard'
+import { highlightSystem, readTalkHighlights, TRAILER_SPARE_MOMENTS } from '../youtube-storyboard'
 
 describe('asking for a trailer', () => {
   it('reads a trailer, teaser, promo or quick cuts; never a plain reel or a highlight reel', () => {
@@ -72,6 +72,34 @@ describe('a trailer\'s cuts', () => {
     const got = readTalkHighlights({ headline: 'The episode', body: 'Why watch.', moments: [cut(9), cut(1), cut(5), cut(3, 12), cut(7), cut(2), cut(8), cut(4), cut(6), cut(10)] }, lines, 30, shape)
     // A 12 s moment is no trailer cut; the strongest 8 that fit, in the order said.
     expect(got.moments.map((m) => m.startSeconds)).toEqual([300, 600, 1200, 1500, 1800, 2100, 2400, 2700])
+  })
+})
+
+describe('ENG-1909 — a trailer keeps spares (prod, 5 Nov: 6 cuts, 0 spares, 4 copies cut off, failed)', () => {
+  const lines: TranscriptLine[] = Array.from({ length: 360 }, (_, i) => ({ start: i * 10, end: i * 10 + 10, text: `Line ${i} says something bold about the money we lost.` }))
+  const cut = (n: number, seconds: number) => ({ start: n * 300, end: n * 300 + seconds, quote: `Line ${n * 30} says something bold`, shows: `Cut ${n}` })
+
+  it('a spare longer than the shortest cut is kept (up to the cut length asked for); the picks the fit left out come first', () => {
+    const shape = highlightShape({ maxSeconds: 30, trailer: true })
+    // 8 picks: the fit keeps 7 of 3.5 s and one of 2 s (a 2 s cut made every 3 s spare "too long" before).
+    const picks = [cut(1, 3.5), cut(2, 3.5), cut(3, 3.5), cut(4, 3.5), cut(5, 3.5), cut(6, 3.5), cut(7, 2), cut(8, 4), cut(9, 3)]
+    const got = readTalkHighlights({ headline: 'h', body: 'b', moments: picks, spares: [cut(10, 3), cut(11, 3)] }, lines, 30, shape)
+    expect(got.moments.length).toBeGreaterThanOrEqual(6)
+    expect(got.spares.length).toBeGreaterThanOrEqual(2)
+    expect(got.spares.length).toBeLessThanOrEqual(TRAILER_SPARE_MOMENTS)
+    // Each spare is no longer than the cut length the picker was asked for (4 s for 30 s), and overlaps nothing kept.
+    for (const spare of got.spares) {
+      expect(spare.endSeconds - spare.startSeconds).toBeLessThanOrEqual(shape.momentAim!)
+      expect(got.moments.some((m) => spare.startSeconds < m.endSeconds && spare.endSeconds > m.startSeconds)).toBe(false)
+    }
+    // A 5 s spare (longer than asked) is never one.
+    const long = readTalkHighlights({ headline: 'h', body: 'b', moments: picks.slice(0, 7), spares: [cut(10, 5)] }, lines, 30, shape)
+    expect(long.spares.some((m) => m.endSeconds - m.startSeconds > 4)).toBe(false)
+  })
+
+  it('the trailer prompt asks for 3 spares; a highlight reel keeps its 2', () => {
+    expect(highlightSystem(30, highlightShape({ maxSeconds: 30, trailer: true }))).toContain(`Also ${TRAILER_SPARE_MOMENTS} spare moments`)
+    expect(highlightSystem(30, highlightShape({ maxSeconds: 30 }))).toContain('Also 2 spare moments')
   })
 })
 

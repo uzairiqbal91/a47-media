@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { chatReelsEnabled } from '@/lib/agent/chat-reels-flag'
+import { videoStillsEnabled } from '@/lib/agent/video-stills-flag'
 import { styledVideoEnabled } from '@/lib/agent/styled-video-flag'
 import { STYLED_MAKE_REEL_DESCRIPTION, STYLED_MAX_STORIES } from '@/lib/agent/styled-video-copy'
 import { NO_PHOTO_SLIDE_CHOICES } from '@/lib/content/carousel-no-photo-slides'
@@ -20,6 +21,8 @@ import {
   MAX_VIDEO_SOURCES_PER_RESEARCH,
   RESEARCH_TOPIC_CREDIT_COST,
   WATCH_VIDEO_CREDIT_COST,
+  FIND_VIDEO_STILLS_TOPIC_CREDIT_COST,
+  MAX_CHAT_VIDEO_STILLS,
 } from '@/lib/agent/tool-costs'
 // ENG-1142: every `maxCredits` below is a quote in US cents of usage. `prices.ts` has no imports,
 // so the workflow-safe registry can reach it.
@@ -155,6 +158,14 @@ const currentPipelineInputShape = {
    */
   style_set: z.string().trim().max(120).optional().describe(
     'The name of one style set from the Style sets section, when the operator asked to use that set ("use the Red Signal style" → "Red Signal"). Omit to let the server match the story\'s topic. Never invent a name that is not listed.',
+  ),
+  /**
+   * ENG-1893 — the one-off look `read_image_url` saved from an Instagram carousel the operator pasted
+   * as a style. Optional and v2-only (a pure widening). The server checks it is one of this
+   * workspace's sets; the piece paints in it like any set, with real photos and the brand's colours.
+   */
+  style_example_set_id: z.string().trim().max(64).optional().describe(
+    'Carousels only. The style_set_id read_image_url returned for a link the operator gave as the LOOK to copy ("in the style of <Instagram post or carousel>"), copied exactly. Pass it INSTEAD of reference_images for that link. Pictures the operator UPLOADED as a style still go in reference_images. Never invent one.',
   ),
   /**
    * ENG-992 — the operator's length CHOICE for an article. The bands are stated with their numbers,
@@ -683,7 +694,7 @@ export function createAgentToolRegistry(
         + '- logo_every_slide (optional, modality "carousel" only) — true only when the operator explicitly asked for the logo on EVERY / ALL / EACH slide. Slides whose design has no logo spot then get a small corner logo (the attached logo_image, else the brand kit\'s). Without it the logo shows only where the design has a logo spot; never set it for "the logo on the slides" alone.\n'
         + '- aspect_ratio (optional, modality "image" only) — OMIT unless the operator named a shape: "1:1" only for the word square, "9:16" only for story/vertical. Never infer one from the kind of picture.\n'
         + '- operator_copy (optional, modality "carousel" only) — when the operator wrote or pasted their own copy for the piece, paste it here VERBATIM (every line, line breaks included; never summarised or reworded). The slides are built from it; the research only checks its facts. When they asked for a storytelling / opinion / own-experience carousel from that copy, or to use only their own copy or figures ("no research", "no web search", "only my figures"), or their copy exactly as written ("exact copy", "word for word", "do not change anything", "use only this copy" — the slides are then their lines word for word, nothing added), or chose an opinion reframe, the copy is all the piece needs: research its factual claims first if you can (NEVER search when they said no research / no web search / only their figures — then call this straight away; reading only a link they pasted, via source_urls, is not a search), then call this with operator_copy EVEN WHEN RESEARCH FOUND NOTHING — the server builds it from their draft, cites any sources research found, and flags each claim no source backs for their reviewer. Never stop or call it unsupported. operator_copy is their DRAFT of the post (40+ words or 3+ sentences), never their request; if they gave no draft, ask for it. ENG-980 — one exception: a short statement the operator wrote about THEIR OWN brand or product ("say we make the best coffee in Dubai", "our app cuts reporting time in half") is their copy as it stands: pass that statement VERBATIM as operator_copy straight away, with no research. The server labels it for their team as Opinion or Brand claim (never printed on the post) and fact-checks every other sentence as usual; the result\'s brandClaims field says which lines were labelled and which stay checked.\n'
-        + 'Optional fields the schema also accepts: article_id, article_length, language, reference_images, slide_photos, logo_image, logo_every_slide, no_illustrations, no_pictures, operator_copy, idea_id, carousel_fidelity_mode, acknowledge_style_count_mismatch, style_set. style_set is the style set name from the Style sets section when the operator named one ("use the Red Signal style"); omit it otherwise. When the result has styleSetNotice, that set was not found and the piece used another: tell the operator in one sentence. Any key NOT in the schema is rejected outright. This tool does NOT produce videos — there is no AI-generated video (a reel of real footage is make_reel, when offered); a video SCRIPT is modality "text". It does NOT change a carousel already made: adding a slide to it, or redoing one of its slides, is change_carousel_slides (this tool would make a separate piece).\n'
+        + 'Optional fields the schema also accepts: article_id, article_length, language, reference_images, slide_photos, logo_image, logo_every_slide, no_illustrations, no_pictures, operator_copy, idea_id, carousel_fidelity_mode, acknowledge_style_count_mismatch, style_set, style_example_set_id. style_example_set_id is the style_set_id read_image_url returned for an Instagram post or carousel the operator gave as the look to copy ("in the style of <link>"): pass it instead of reference_images for that link, and the carousel copies the example\'s layout in the brand\'s colours with real photos where they fit. style_set is the style set name from the Style sets section when the operator named one ("use the Red Signal style"); omit it otherwise. When the result has styleSetNotice, that set was not found and the piece used another: tell the operator in one sentence. Any key NOT in the schema is rejected outright. This tool does NOT produce videos — there is no AI-generated video (a reel of real footage is make_reel, when offered); a video SCRIPT is modality "text". It does NOT change a carousel already made: adding a slide to it, or redoing one of its slides, is change_carousel_slides (this tool would make a separate piece).\n'
         + `THE RESULT carries caption (the post caption as saved, up to ${PIECE_CAPTION_MAX_CHARS} characters; captionTruncated: true when it was longer; absent for a written piece) and sources (each cited source's name and url, as stored on the piece). Quote them when the operator asks what the caption says or which sources were used.`,
       inputSchema: currentPipelineInputSchema,
       executionClass: 'external_effect', approval: 'never', availability: 'default',
@@ -1104,7 +1115,7 @@ export function createAgentToolRegistry(
       name: 'read_image_url',
       label: 'Reading the image',
       description:
-        'Read and describe a public image URL, re-hosting it into this workspace so it can be reused as a visual reference. An Instagram post link is resolved to its image; an Instagram CAROUSEL returns every slide in order (on-screen text verbatim, a description each, the narrative across slides, and the style to copy). 1 credit either way. A Threads (threads.com) post link is resolved to its photos the same way (ENG-774), and so is a Facebook post link (facebook.com/<page>/posts/… or /share/p/…): its caption plus every photo, 1 credit (ENG-773).',
+        'Read and describe a public image URL, re-hosting it into this workspace so it can be reused as a visual reference. An Instagram post link is resolved to its image; an Instagram CAROUSEL returns every slide in order (on-screen text verbatim, a description each, the narrative across slides, and the style to copy). When the operator gave that post or carousel as the LOOK to copy ("in the style of <link>"), the result also has style_set_id: pass it as style_example_set_id on generate_full_pipeline instead of reference_images. 1 credit either way. A Threads (threads.com) post link is resolved to its photos the same way (ENG-774), and so is a Facebook post link (facebook.com/<page>/posts/… or /share/p/…): its caption plus every photo, 1 credit (ENG-773).',
       inputSchema: z.object({
         url: workflowHttpUrl('The public http(s) image URL').max(2_048),
         question: z.string().trim().max(500).optional().describe('Optional focus for the visual analysis.'),
@@ -1206,6 +1217,32 @@ export function createAgentToolRegistry(
       // by before. 300s is the executor's own ceiling (`effects/client.ts`).
       maxCredits: WATCH_VIDEO_CREDIT_COST, timeoutMs: 300_000,
       retry: 'proven_pre_submit_only', operationKeys: ['analyze_video'],
+    }),
+    register({
+      name: 'find_video_stills',
+      // ENG-1936 — `person` added (2); TikTok, Instagram, Facebook and X links (3). ENG-1941 — an attached
+      // video (`path`) and a part by `topic` (4). A recorded effect of an older shape is never replayed.
+      version: 4,
+      label: 'Finding stills in the video',
+      description:
+        `Take up to ${MAX_CHAT_VIDEO_STILLS} crisp still frames from a YouTube, TikTok, Instagram, Facebook or X video the operator PASTED in this message, or a video they ATTACHED in this chat, each of a different camera shot where the video has them (a close-up, a wide shot, the other speaker…), and show them to the operator as a gallery under your reply. Use it when the operator asks for stills, frames, screenshots or pictures FROM a video ("give me stills from this video", "6 stills from 12:00 to 15:00", "stills from the part where he talks about his children"). Pass the pasted link as url, or an attached video's exact path from the attachment manifest as path. A range in seconds (start_seconds, end_seconds) when they name one — "12:00–15:00" is 720 to 900. When they name the part by what is said instead of by times, pass topic (their words: "his children and wealth") and no times: the part is found from what is said. No range and no topic means the whole video. `
+        + `About 90¢ of the weekly allowance for ${MAX_CHAT_VIDEO_STILLS} (about $1.50 when the part is found by topic); any still that could not be taken is refunded, and everything when the part about the topic is not found. One call per message. It takes up to about four minutes. `
+        + 'What it returns is a count: you do NOT see the stills, so never describe what they show — say how many are in the gallery. Not for watching or summarising a video (watch_video), and not for making a carousel or reel from one (research_topic with the link in source_urls, or make_reel).',
+      inputSchema: z.object({
+        url: workflowHttpUrl('The YouTube, TikTok, Instagram, Facebook or X video link the operator pasted').max(2_048).optional(),
+        path: z.string().trim().min(1).max(4_000).optional().describe('The exact workspace path of a video the operator attached in this chat (from the attachment manifest). Omit for a pasted link.'),
+        topic: z.string().trim().max(200).optional().describe('When the operator names the part by what is said ("the part where he talks about his children"), those words. Never with start_seconds/end_seconds.'),
+        start_seconds: z.number().int().min(0).max(24 * 3600).optional().describe('Where the range starts, in seconds (12:00 = 720). Omit for the start of the video.'),
+        end_seconds: z.number().int().min(1).max(24 * 3600).optional().describe('Where the range ends, in seconds. Omit for the end of the video.'),
+        count: z.number().int().min(1).max(MAX_CHAT_VIDEO_STILLS).optional().describe(`How many stills, at most ${MAX_CHAT_VIDEO_STILLS} (the default).`),
+        person: z.string().trim().max(80).optional().describe('When the operator asks for stills OF someone ("stills of Kenn Ricci"), that person\'s name, as they wrote it: their camera shots come first.'),
+      }),
+      executionClass: 'external_effect', approval: 'never', availability: 'default',
+      catalogStatus: videoStillsEnabled() ? 'active' : 'hidden',
+      // The shot map (≤30 s) and up to 6 sections, four at a time, inside a 240 s deadline; 300 s is
+      // the executor's ceiling (`effects/client.ts`), and the lease is 330 s (`executor.ts`).
+      maxCredits: FIND_VIDEO_STILLS_TOPIC_CREDIT_COST, timeoutMs: 300_000,
+      retry: 'proven_pre_submit_only', operationKeys: ['extract_stills'],
     }),
     register({
       name: 'make_reel',

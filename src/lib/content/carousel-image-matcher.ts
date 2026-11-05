@@ -10,7 +10,10 @@ import type { ResolvedSourceImage } from '@/lib/content/source-image'
 import { fetchUsableSourcePhoto } from '@/lib/content/source-photo-validation'
 import {
   evaluateCarouselSubjectGate,
+  isSourceVideoStillCandidate,
   MIN_ORG_PLACE_ENTITY_MATCH,
+  QUOTED_SPEAKER_AT_THIS_MOMENT,
+  SOURCE_VIDEO_FRAME_UNCONFIRMED,
   type CarouselSubjectGateResult,
   type CarouselSubjectRequirement,
 } from '@/lib/content/carousel-subject-requirement'
@@ -48,6 +51,8 @@ export interface CarouselImageMatchSlide {
 
 export interface CarouselImageCandidate extends ResolvedSourceImage {
   id: string
+  /** ENG-1907 — a still from the operator's video: the speaker of the exact quote it was cut at. */
+  quotedSpeaker?: string
 }
 
 export interface CarouselImageAnalysis {
@@ -632,6 +637,7 @@ function gateAndAssign(
     requirements.map((requirement) => [requirement.position, requirement]),
   )
   const analysisByCandidate = new Map(analyses.map((analysis) => [analysis.candidateId, analysis]))
+  const candidateById = new Map(candidates.map((candidate) => [candidate.id, candidate]))
   const gateResults: CarouselSubjectGateResult[] = []
   // A gate-failed pair never reaches the assignment search. Filtering here rather than penalizing
   // the score keeps the refusal absolute: no amount of semantic relevance can outbid identity.
@@ -672,9 +678,13 @@ function gateAndAssign(
       score.reasonCodes.push(...gate.reasonCodes)
       continue
     }
+    const candidate = candidateById.get(score.candidateId)
+    const quotedSpeaker = candidate?.quotedSpeaker
+    const still = candidate && isSourceVideoStillCandidate(candidate) ? candidate : undefined
     const gate = evaluateCarouselSubjectGate({
       requirement,
       candidateId: score.candidateId,
+      ...(quotedSpeaker ? { quotedSpeaker } : {}),
       analysis: analysis
         ? {
             entities: analysis.entities,
@@ -689,10 +699,18 @@ function gateAndAssign(
         placeMismatch: score.placeMismatch,
         contradictsSlide: score.contradictsSlide,
       },
+      // ENG-1893 — a still from the deck's own video, with its video page's words.
+      ...(still ? { sourceVideoStill: { pageText: still.pageText } } : {}),
     })
     gateResults.push(gate)
-    if (gate.passed) eligibleScores.push(score)
-    else score.reasonCodes.push(...gate.reasonCodes)
+    if (gate.passed) {
+      // ENG-1893 — the gate's codes the slide and the desk read on: a still placed on an unconfirmed face
+      // (its review code), and a still cut at the named person's own quote (ENG-1907; not re-judged).
+      for (const code of [SOURCE_VIDEO_FRAME_UNCONFIRMED, QUOTED_SPEAKER_AT_THIS_MOMENT]) {
+        if (gate.reasonCodes.includes(code) && !score.reasonCodes.includes(code)) score.reasonCodes.push(code)
+      }
+      eligibleScores.push(score)
+    } else score.reasonCodes.push(...gate.reasonCodes)
   }
   return { scores, gateResults, assignments: assignCarouselImages(slides, candidates, eligibleScores) }
 }

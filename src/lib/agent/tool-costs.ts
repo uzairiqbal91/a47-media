@@ -9,6 +9,8 @@ import {
   READ_SOCIAL_ACCOUNT_CENTS,
   RESEARCH_TOPIC_CENTS,
   TREND_SCAN_CENTS,
+  VIDEO_STILLS_CENTS,
+  VIDEO_STILLS_TOPIC_CENTS,
   WATCH_VIDEO_CENTS,
 } from '@/lib/usage/prices'
 
@@ -16,6 +18,12 @@ export const READ_IMAGE_URL_CREDIT_COST = READ_IMAGE_CENTS
 /** Same vendor leg as `read_image_url` — the fetch/re-host half is skipped, the vision call is not. */
 export const READ_ATTACHMENT_CREDIT_COST = READ_IMAGE_CENTS
 export const WATCH_VIDEO_CREDIT_COST = WATCH_VIDEO_CENTS
+/** ENG-1936 — `find_video_stills`: up to 6 stills, refunded pro rata for any that do not arrive. */
+export const FIND_VIDEO_STILLS_CREDIT_COST = VIDEO_STILLS_CENTS
+/** ENG-1941 — the same ask by topic (the part found from the transcript first). */
+export const FIND_VIDEO_STILLS_TOPIC_CREDIT_COST = VIDEO_STILLS_TOPIC_CENTS
+/** ENG-1936 — the most stills one `find_video_stills` call returns (and what its price buys). */
+export const MAX_CHAT_VIDEO_STILLS = 6
 /** `research_topic`'s own search leg, before any video it watches. */
 export const RESEARCH_TOPIC_CREDIT_COST = RESEARCH_TOPIC_CENTS
 

@@ -415,7 +415,10 @@ export function buildPhotoWindowBlock(params: {
     : 'any frame, line, label or text STYLE sets over its photograph'
   return [
     'PHOTO WINDOW — HARD CONSTRAINT:',
-    `- This slide's real news photograph is added by the renderer AFTER you paint, into ${plural ? 'windows' : 'a window'} you leave for it. Do not paint the photograph or any picture yourself.`,
+    plural
+      // ENG-1893 — every window is a real photograph: none is the painter's to fill with a figure or scene.
+      ? `- This slide's real news photographs are added by the renderer AFTER you paint, one into EACH of the ${params.boxes.length} windows you leave for them. Every window is for a real photograph: do not paint a photograph, person, face, figure, scene or any picture in or behind any of them.`
+      : `- This slide's real news photograph is added by the renderer AFTER you paint, into a window you leave for it. Do not paint the photograph or any picture yourself.`,
     `- Where the STYLE reference shows its ${plural ? 'photographs' : 'main photograph'}, paint the PHOTO WINDOW${plural ? 'S' : ''} instead: ${allRect ? (plural ? 'rectangles' : 'a rectangle') : (plural ? 'shapes' : 'a shape')} filled edge to edge with one flat solid colour, ${hex} (${name}).`,
     `- ${where}.`,
     ...(params.prekeyed ? [`- The STYLE reference already shows the window as a flat ${hex} ${allRect ? 'block' : 'shape'} where its photograph was. Keep it exactly there, at that size${allRect ? '' : ' and in that shape'}.`] : []),
@@ -432,6 +435,9 @@ export function buildPhotoWindowBlock(params: {
 /** ENG-891 — the output rule on a window slide, in place of the no-content one. */
 export const PHOTO_WINDOW_OUTPUT_RULE = '- The PHOTO WINDOW is the only picture on this slide. Paint no photograph, illustration, figure or scene anywhere else.'
 
+/** ENG-1893 — the output rule on a slide with several windows: each is a real photograph, none painted. */
+export const PHOTO_WINDOWS_OUTPUT_RULE = '- The PHOTO WINDOWS are the only pictures on this slide, and each one takes a real photograph later: leave every one of them flat key colour. Paint no photograph, illustration, figure or scene in any window or anywhere else.'
+
 /**
  * ENG-916 — the PHOTO SPOT block: the slide's STYLE reference could not be pre-keyed (it was not ready
  * in time, even after one retry), so no key window is asked for. The painter paints the set's look with
@@ -447,7 +453,10 @@ export function buildPhotoSpotBlock(params: {
     `${plural ? `Spot ${i + 1}: ` : ''}x ${b.x0} to ${b.x1} px and y ${b.y0} to ${b.y1} px of your ${params.canvas.width} x ${params.canvas.height} canvas — ${describeBox(b, params.canvas)}`).join('\n  ')
   return [
     'PHOTO SPOT — HARD CONSTRAINT:',
-    `- This slide's real news photograph is placed by the renderer AFTER you paint, over ${plural ? 'the areas' : 'the area'} below. Do not paint the photograph or any picture yourself.`,
+    plural
+      // ENG-1893 — every spot takes a real photograph.
+      ? `- This slide's real news photographs are placed by the renderer AFTER you paint, one over EACH of the ${params.boxes.length} areas below. Do not paint a photograph, person, face, figure or any picture in any of them.`
+      : `- This slide's real news photograph is placed by the renderer AFTER you paint, over the area below. Do not paint the photograph or any picture yourself.`,
     `- Where the STYLE reference shows its ${plural ? 'photographs' : 'main photograph'}, paint ${plural ? 'each area' : 'that area'} as ONE plain flat panel in a colour from STYLE's palette.`,
     `- ${where}.`,
     `- Keep ${plural ? 'each area' : 'that area'} empty and simple: no text, headline, pill, logo, figure, scene, pattern, texture or gradient inside it. Set all of the copy OUTSIDE it, in the space STYLE gives the copy; set the type smaller if it does not fit there.`,
@@ -1619,7 +1628,27 @@ export async function hardCompositePhoto(params: {
   shape?: PhotoSpotShape
   /** ENG-1822 — the photo's prominent text, normalised to the photo: the crop keeps it whole. */
   photoText?: NormalizedBox[]
+  /**
+   * ENG-1893 — the slide's other windows, pasted with their own photos in the same composite
+   * (`hardCompositeLayer`): the key inside them is not left on the slide, so it does not refuse this paste.
+   */
+  alsoPasted?: PixelBox[]
 }): Promise<{ png: Buffer; edits: string[] } | { refused: 'covers_copy' | 'key_outside_box' | 'empty_box' }> {
+  const layer = await hardCompositeLayer(params)
+  if ('refused' in layer) return layer
+  const png = await sharp(params.painted, { raw: { width: params.width, height: params.height, channels: 3 } })
+    .composite([layer.layer])
+    .png()
+    .toBuffer()
+  return { png, edits: layer.edits }
+}
+
+/**
+ * ENG-1893 — the hard composite's paste for one box, checked and fitted but not yet laid on the paint:
+ * a slide with several windows lays every box's paste in one composite, each checked against the paint
+ * as it came (no decode between pastes).
+ */
+export async function hardCompositeLayer(params: Parameters<typeof hardCompositePhoto>[0]): Promise<{ layer: sharp.OverlayOptions; edits: string[] } | { refused: 'covers_copy' | 'key_outside_box' | 'empty_box' }> {
   const { box, width: W, height: H } = params
   const bw = box.x1 - box.x0, bh = box.y1 - box.y0
   if (bw < 8 || bh < 8) return { refused: 'empty_box' }
@@ -1633,7 +1662,7 @@ export async function hardCompositePhoto(params: {
   })
   if (covered) return { refused: 'covers_copy' }
   // Key left OUTSIDE the box would show once the photo covers only the box.
-  if (!params.unkeyed && keyPixelsOutside(params.painted, W, H, box, params.key) > PHOTO_WINDOW_MAX_STRAY_PX) return { refused: 'key_outside_box' }
+  if (!params.unkeyed && keyPixelsOutside(params.painted, W, H, [box, ...(params.alsoPasted ?? [])], params.key) > PHOTO_WINDOW_MAX_STRAY_PX) return { refused: 'key_outside_box' }
   const fitted = await fitPhotoToWindow(params.photo, bw, bh, {
     background: panelColourAround(params.painted, W, H, box, params.key),
     ...(params.photoText?.length ? { protect: params.photoText } : {}),
@@ -1660,21 +1689,24 @@ export async function hardCompositePhoto(params: {
       .png()
       .toBuffer()
     : null
-  const png = await sharp(params.painted, { raw: { width: W, height: H, channels: 3 } })
-    .composite([input
+  return {
+    layer: input
       ? { input, left: box.x0, top: box.y0 }
-      : { input: fitted.raw, raw: { width: bw, height: bh, channels: 3 }, left: box.x0, top: box.y0 }])
-    .png()
-    .toBuffer()
-  return { png, edits: shaped ? [...fitted.edits, `cut_to_${params.shape}`] : fitted.edits }
+      : { input: fitted.raw, raw: { width: bw, height: bh, channels: 3 }, left: box.x0, top: box.y0 },
+    edits: shaped ? [...fitted.edits, `cut_to_${params.shape}`] : fitted.edits,
+  }
 }
 
-/** Pure key painted outside `box` (raw RGB): what would still show once a photo covers only the box. */
-export function keyPixelsOutside(painted: ArrayLike<number>, W: number, H: number, box: PixelBox, key: PhotoWindowKey): number {
+/**
+ * Pure key painted outside `box` (raw RGB): what would still show once a photo covers only the box.
+ * ENG-1893 — several boxes: outside all of them (each takes a photo).
+ */
+export function keyPixelsOutside(painted: ArrayLike<number>, W: number, H: number, box: PixelBox | readonly PixelBox[], key: PhotoWindowKey): number {
+  const boxes: readonly PixelBox[] = Array.isArray(box) ? box : [box as PixelBox]
   let outside = 0
   for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
-      if (x >= box.x0 && x < box.x1 && y >= box.y0 && y < box.y1) continue
+      if (boxes.some((b) => x >= b.x0 && x < b.x1 && y >= b.y0 && y < b.y1)) continue
       const p = y * W + x
       if (isKeyColoured(key, painted[p * 3], painted[p * 3 + 1], painted[p * 3 + 2])) outside++
     }

@@ -411,7 +411,7 @@ export async function requestVideoChange(
     const headline = lineHeadline
     const line = sanitizeReelHeadline(askedLine)
     // ENG-1548 — a style with a wide page: the line must fit whichever page the clip is drawn on.
-    if (kit && reelPages(kit.kit).some((page) => !contextCanFitUnderHeadline(fullFrameKitPage(page), 'reel', headline, line))) {
+    if (kit && reelPages(kit.kit).some((page) => !contextCanFitUnderHeadline(fullFrameKitPage(page, { keepWords: true }), 'reel', headline, line))) {
       throw new VideoReviewRefusedError('bad_change', 'This video\'s style has no room under its headline for that line. Try a shorter line or a shorter headline.')
     }
   }

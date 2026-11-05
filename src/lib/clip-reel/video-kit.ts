@@ -235,6 +235,44 @@ export function isTemplateKit(kit: VideoKit): boolean {
   return kit.format === 'reel' && Boolean(kit.sequence || kit.wideFit)
 }
 
+/** ENG-1921 — the lowest a slideshow photo page's words or photo reach: Instagram's caption strip starts near here. */
+const SLIDE_SAFE_FOOT = 1500 / 1920
+
+/**
+ * ENG-1921 (production, 5 Nov) — a template's photo page for a SLIDESHOW slide, which has only its
+ * photo and its words (no subtitles). The ready-made templates' photo page has no words, so every
+ * slide showed a photo alone. A page that already has a headline is kept as is. Otherwise:
+ * - a boxed photo gets the headline above it, under the logo, in the template's headline face and
+ *   the brand's ink; the photo moves down to make room and stays above the caption strip;
+ * - a full-page photo gets the headline in white over a shade, low in the frame.
+ * `main` is the template's reel page, whose headline lends its face. PURE.
+ */
+export function slidePageWithHeadline(page: KitPage, main?: KitPage): KitPage {
+  if (!page.media || page.texts.some((t) => t.content === 'headline')) return page
+  const lead = main?.texts.find((t) => t.content === 'headline')
+  const face = { family: lead?.family ?? 'sans', weight: lead?.weight ?? 800, case: lead?.case ?? 'as_written', italic: lead?.italic ?? false, letterSpacingEm: lead?.letterSpacingEm ?? 0, skewDeg: 0, prefix: 'none' as const }
+  const media = page.media.box
+  if (media.height >= 0.9) {
+    return {
+      ...page,
+      scrims: [...page.scrims, { box: { x: 0, y: 0.45, width: 1, height: 0.55 }, toward: 'bottom', colour: '#000000', opacity: 0.5 }],
+      texts: [...page.texts, { ...face, content: 'headline', box: { x: 90 / 1080, y: 1080 / 1920, width: 900 / 1080, height: 380 / 1920 }, align: 'left', verticalAlign: 'bottom', sizePx: 76, lineHeight: 1.1, colour: '#ffffff', maxLines: 4, shadow: true }],
+    }
+  }
+  const top = Math.max(page.logo ? page.logo.box.y + page.logo.box.height : 0, 0.1) + 0.012
+  const band = 0.16
+  const photoTop = Math.max(media.y, top + band + 0.02)
+  const photoFoot = Math.min(Math.max(media.y + media.height, photoTop + 0.3), SLIDE_SAFE_FOOT)
+  const lower = photoTop - media.y
+  return {
+    ...page,
+    media: { ...page.media, box: { ...media, y: photoTop, height: photoFoot - photoTop } },
+    // Rules drawn on the photo's edge move with it.
+    rules: page.rules.map((rule) => rule.box.y >= media.y ? { ...rule, box: { ...rule.box, y: Math.min(rule.box.y + lower, 1 - rule.box.height) } } : rule),
+    texts: [...page.texts, { ...face, content: 'headline', box: { x: media.x, y: top, width: media.width, height: photoTop - 0.02 - top }, align: lead?.align ?? 'left', verticalAlign: 'bottom', sizePx: Math.min(lead?.sizePx ?? 78, 84), lineHeight: 1.1, colour: 'ink', maxLines: 4, shadow: false }],
+  }
+}
+
 /** ENG-1548 — footage at least this much wider than tall is drawn on a style's wide reel page. */
 export const WIDE_CLIP_MIN_ASPECT = 1.2
 
@@ -262,21 +300,38 @@ export function kitPageFor(kit: VideoKit, role: KitPageRole): KitPage {
  * that spot had no picture (a slideshow photo; a morning reel's clip). The one picture fills the whole
  * page instead (Andre, 14 Oct), and what sat at the foot of the top spot (the headline and its shade)
  * moves to the foot of the page. A style with one picture box keeps it.
+ *
+ * ENG-1906 (Amna, 4 Nov; Andre, 5 Nov: "middle, as the preview shows") — on a reel the words stay
+ * where the style puts them. Moved to the foot, A47 News's morning headline sat at 1520–1880 of
+ * 1920 px, under Instagram's caption strip, and no preview showed it there. With `keepWords` (every
+ * reel caller) the clip fills the page and the words, their shade and rules stay in place, so the
+ * subtitles find the band below them inside the safe area. A carousel page folds as before.
  */
-export function fullFrameKitPage(base: KitPage): KitPage {
+/** ENG-1906 — how far below the old photo spot a kept shade fades out (a share of the page). */
+const SHADE_FADE_OUT = 0.12
+
+export function fullFrameKitPage(base: KitPage, options: { keepWords?: boolean } = {}): KitPage {
   const still = base.still
   if (!still) return { ...base, still: undefined }
-  const gap = 1 - (still.box.y + still.box.height)
+  const gap = options.keepWords ? 0 : 1 - (still.box.y + still.box.height)
   const atFootOfStill = (box: KitPage['texts'][number]['box']) =>
     box.x >= still.box.x - 0.001 && box.x + box.width <= still.box.x + still.box.width + 0.001
     && box.y >= still.box.y - 0.001 && box.y + box.height <= still.box.y + still.box.height + 0.001
     && box.y + box.height / 2 > still.box.y + still.box.height / 2
   const lower = <T extends { box: KitPage['texts'][number]['box'] }>(item: T): T => gap > 0 && atFootOfStill(item.box) ? { ...item, box: { ...item.box, y: Math.min(item.box.y + gap, 1 - item.box.height) } } : item
+  // ENG-1906 (staging, 5 Nov) — a shade that darkened toward the foot of the old photo spot now ends in
+  // the middle of the clip: it fades out below it instead of stopping on a hard edge.
+  const stillFoot = still.box.y + still.box.height
+  const fadeOuts = options.keepWords
+    ? base.scrims
+      .filter((scrim) => scrim.toward === 'bottom' && atFootOfStill(scrim.box) && Math.abs(scrim.box.y + scrim.box.height - stillFoot) < 0.01 && stillFoot < 1)
+      .map((scrim) => ({ ...scrim, toward: 'top' as const, box: { ...scrim.box, y: stillFoot, height: Math.min(SHADE_FADE_OUT, 1 - stillFoot) } }))
+    : []
   return {
     ...base,
     media: { ...still, box: { x: 0, y: 0, width: 1, height: 1 } },
     still: undefined,
-    scrims: base.scrims.map(lower),
+    scrims: [...base.scrims.map(lower), ...fadeOuts],
     rules: base.rules.map(lower),
     texts: base.texts.map(lower),
   }

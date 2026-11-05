@@ -60,8 +60,12 @@ const APIFY_FILE_HOSTS = ['api.apify.com'] as const
  * above the actor's own `minimalMaxTotalChargeUsd`, which it raised from under 0.25 to 0.33–0.34 on
  * 2 Nov 2026 16:15 UTC — and every long-YouTube reel then failed with "Maximum cost per run is less
  * than the allowed minimum of $0.34" (Aurum, 3 Nov 00:04 MYT).
+ *
+ * ENG-1922 — on 5 Nov 2026 00:38 UTC it raised that minimum to $5.00 (prices unchanged: 4K is still
+ * 6.5¢ per started minute), and every video still and long-YouTube reel failed to start. Andre's call
+ * (5 Nov): the cap is $5, with no extra guard.
  */
-export const YOUTUBE_SECTION_MAX_CHARGE_USD = 0.5
+export const YOUTUBE_SECTION_MAX_CHARGE_USD = 5
 /**
  * ENG-1836 — the most one section run is waited for. Staging, 2 Nov: two runs of a 4K podcast section
  * were aborted at the old 90 s while still downloading (YouTube took 13–59 s just to hand over the
@@ -69,8 +73,11 @@ export const YOUTUBE_SECTION_MAX_CHARGE_USD = 0.5
  * download and shrink it reserves after the run, so a slot never runs longer than before.
  */
 export const SECTION_RUN_MAX_WAIT_MS = 150_000
-/** The highest floor a refused run is retried at without anyone deciding to (the next price change). */
-export const CHARGE_FLOOR_RETRY_MAX_USD = 1
+/**
+ * The highest floor a refused run is retried at without anyone deciding to (the next price change).
+ * ENG-1922 — the same $5 Andre allowed: a minimum above it needs a new decision.
+ */
+export const CHARGE_FLOOR_RETRY_MAX_USD = 5
 
 /** "…less than the allowed minimum of $0.34" → 0.34; anything else → null. PURE. */
 export function chargeMinimumFrom(error: unknown): number | null {

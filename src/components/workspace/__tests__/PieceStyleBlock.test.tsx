@@ -184,6 +184,25 @@ describe('PieceStyleBlock', () => {
     expect(screen.queryByTestId('piece-style-trigger')).toBeNull()
   })
 
+  it('offers "Save this look" on a look copied from chat, saves it without repainting, then stops offering it', async () => {
+    const copied = { setId: 'set-copied', name: '@creator · example from chat', reason: 'The look follows the example from chat, for this piece only.', source: 'chat_reference', canKeep: true }
+    const kept = { ...copied, canKeep: false, reason: "The look follows the example from chat. It is saved in the brand's styles." }
+    stub({ status: 200, body: screenBody({ choice: copied }) }, { status: 200, body: screenBody({ choice: kept }) })
+    render(<PieceStyleBlock workspaceId={WS} pieceId={PIECE} canSwitch switches={[]} />)
+    const keep = await screen.findByTestId('piece-style-keep')
+    fireEvent.click(within(keep).getByRole('button', { name: 'Save this look' }))
+    await waitFor(() => expect(screen.queryByTestId('piece-style-keep')).toBeNull())
+    expect(posts).toEqual([{ keep: true }])
+    expect(screen.getByTestId('piece-style-reason')).toHaveTextContent("It is saved in the brand's styles.")
+  })
+
+  it('offers no "Save this look" on a brand set', async () => {
+    stub({ status: 200, body: screenBody() })
+    render(<PieceStyleBlock workspaceId={WS} pieceId={PIECE} canSwitch switches={[]} />)
+    await screen.findByTestId('piece-style')
+    expect(screen.queryByTestId('piece-style-keep')).toBeNull()
+  })
+
   it('renders nothing for a client (403) or a piece with no choice', async () => {
     stub({ status: 403, body: { error: 'Only A47 staff can change the style set on a piece' } })
     const { container, unmount } = render(<PieceStyleBlock workspaceId={WS} pieceId={PIECE} canSwitch switches={[]} />)

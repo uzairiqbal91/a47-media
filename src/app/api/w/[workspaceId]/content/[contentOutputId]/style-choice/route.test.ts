@@ -5,6 +5,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const switchPieceStyle = vi.fn()
+const keepPieceLook = vi.fn()
 const renderQueuedStyleSwitch = vi.fn()
 const after = vi.fn((work: () => unknown) => { void work() })
 
@@ -30,6 +31,7 @@ vi.mock('@/lib/content/render-style-switch', () => ({
 vi.mock('@/lib/brand/style-choice', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/brand/style-choice')>()),
   switchPieceStyle: (...args: unknown[]) => switchPieceStyle(...args),
+  keepPieceLook: (...args: unknown[]) => keepPieceLook(...args),
 }))
 
 import { POST, maxDuration } from './route'
@@ -46,6 +48,17 @@ describe('POST style-choice', () => {
     renderQueuedStyleSwitch.mockReset()
     after.mockClear()
     renderQueuedStyleSwitch.mockResolvedValue({ ok: true, selected: true })
+  })
+
+  it('ENG-1893 { keep: true } saves the copied look and paints nothing', async () => {
+    keepPieceLook.mockReset()
+    keepPieceLook.mockResolvedValue({ choice: { setId: 'set-copied', canKeep: false }, sets: [], switchesUsed: 0, switchCap: 3 })
+    const res = await POST(new Request('http://x', { method: 'POST', body: JSON.stringify({ keep: true }) }), { params })
+    expect(res.status).toBe(200)
+    expect(await res.json()).toMatchObject({ choice: { setId: 'set-copied', canKeep: false } })
+    expect(keepPieceLook).toHaveBeenCalledWith({}, '55555555-5555-4555-8555-555555555555', '77777777-7777-4777-8777-777777777777')
+    expect(switchPieceStyle).not.toHaveBeenCalled()
+    expect(after).not.toHaveBeenCalled()
   })
 
   it('queues the switch and starts the painter when the renderer is on', async () => {

@@ -4,7 +4,7 @@ import { z } from 'zod'
 
 import { loadReelBranding } from '@/lib/clip-reel/reel-brand'
 import { videoKitSchema, type VideoFormat } from '@/lib/clip-reel/video-kit'
-import { renderVideoKitPreview } from '@/lib/clip-reel/video-kit-preview'
+import { reelHasNoPhotoLook, renderVideoKitPreview } from '@/lib/clip-reel/video-kit-preview'
 import { DEFAULT_VIDEO_PRESET, VIDEO_PRESET_IDS, VIDEO_PRESET_NAMES, presetRef, videoPreset } from '@/lib/clip-reel/video-kit-presets'
 import {
   clearVideoKitDefault,
@@ -79,11 +79,11 @@ export async function GET(req: NextRequest, { params }: Params) {
   ])
   const brandName = (workspace.data as { name?: string } | null)?.name ?? ''
   const brandLook = { colors: branding.colors, font: branding.fontFamily, logo: branding.logo ? createHash('sha256').update(branding.logo.png).digest('hex') : null, brandName }
-  const preview = async (kit: Parameters<typeof renderVideoKitPreview>[0]): Promise<string | null> => {
+  const preview = async (kit: Parameters<typeof renderVideoKitPreview>[0], role?: Parameters<typeof renderVideoKitPreview>[3]): Promise<string | null> => {
     if (!withPreviews) return null
-    const key = cacheKey(kit, brandLook)
+    const key = cacheKey(kit, brandLook, role ?? 'inside')
     if (PREVIEW_CACHE.has(key)) return PREVIEW_CACHE.get(key) ?? null
-    const drawn = await renderVideoKitPreview(kit, branding, brandName).catch(() => null)
+    const drawn = await renderVideoKitPreview(kit, branding, brandName, role).catch(() => null)
     if (PREVIEW_CACHE.size >= PREVIEW_CACHE_MAX) PREVIEW_CACHE.delete(PREVIEW_CACHE.keys().next().value as string)
     PREVIEW_CACHE.set(key, drawn)
     return drawn
@@ -102,6 +102,11 @@ export async function GET(req: NextRequest, { params }: Params) {
   const saved = rows.filter((r) => r.status === 'confirmed' || (r.origin !== 'preset' && ['ready', 'learning', 'failed'].includes(r.status)))
   const savedOut = await Promise.all(saved.map(async (row) => {
     const kit = videoKitSchema.safeParse(row.kit)
+    const drawable = kit.success && row.origin !== 'preset' && row.status !== 'learning' && row.status !== 'failed'
+    // ENG-1906 — how a reel with no story photo (a morning clip reel) draws this style, drawn beside it.
+    const [main, noPhoto] = drawable
+      ? await Promise.all([preview(kit.data), reelHasNoPhotoLook(kit.data) ? preview(kit.data, 'reel_no_photo') : Promise.resolve(null)])
+      : [null, null]
     return {
       id: row.id,
       name: row.name,
@@ -117,13 +122,14 @@ export async function GET(req: NextRequest, { params }: Params) {
       // Examples it could not read, named even when the others were enough to learn from.
       skipped: row.status === 'ready' ? (row.examples ?? []).filter((e) => e.error).map((e) => `${e.url}: ${e.error}`).join(' ') || null : null,
       subtitles: kit.success ? kit.data.subtitles.show : true,
-      preview: kit.success && row.origin !== 'preset' && row.status !== 'learning' && row.status !== 'failed' ? await preview(kit.data) : null,
+      preview: main,
+      noPhotoPreview: noPhoto,
     }
   }))
   const presets = await Promise.all(VIDEO_PRESET_IDS.map(async (id) => {
     const kit = videoPreset(id)
     const row = savedOut.find((s) => s.presetRef === presetRef(id))
-    return { id, name: VIDEO_PRESET_NAMES[id], format: kit.format, styleId: row?.id ?? null, isDefault: row?.isDefault ?? false, subtitles: row?.subtitles ?? kit.subtitles.show, preview: await preview(kit) }
+    return { id, name: VIDEO_PRESET_NAMES[id], format: kit.format, styleId: row?.id ?? null, isDefault: row?.isDefault ?? false, subtitles: row?.subtitles ?? kit.subtitles.show, ...await Promise.all([preview(kit), reelHasNoPhotoLook(kit) ? preview(kit, 'reel_no_photo') : Promise.resolve(null)]).then(([main, noPhoto]) => ({ preview: main, noPhotoPreview: noPhoto })) }
   }))
   const defaultFor = (format: VideoFormat) => {
     const row = savedOut.find((s) => s.format === format && s.isDefault)

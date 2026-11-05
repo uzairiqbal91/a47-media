@@ -13,6 +13,7 @@ import {
   PHOTO_DESK_SCENE_CHECK_MIN_LEFT_MS,
   PHOTO_DESK_DUPLICATE_HAMMING,
   PHOTO_DESK_MIN_SHARPNESS,
+  PHOTO_DESK_MIN_SHARPNESS_VIDEO_STILL,
   photoDHash,
   photoFitsWindow,
   photoUrlKey,
@@ -21,6 +22,7 @@ import {
   suspectedSceneRepeats,
   type CandidatePhotoMeasurement,
   type FindPhotoRepeats,
+  pickExtraPanelPhotos,
 } from '@/lib/content/carousel-photo-desk'
 import type { CarouselImageAnalysis, CarouselImageCandidate, CarouselSlideImageScore } from '@/lib/content/carousel-image-matcher'
 import type { CarouselSubjectRequirement } from '@/lib/content/carousel-subject-requirement'
@@ -203,6 +205,36 @@ describe('ENG-891 — right person', () => {
       .toEqual({ pass: true, code: 'operator_supplied' })
   })
 
+  it('ENG-1893 — a still of the deck\'s own video the gate passed unconfirmed: its page must name the person, the matcher need not agree', () => {
+    const twoPeople = { entities: [], depictsIdentifiablePeople: true }
+    const still = { id: 'video-still-1', imageUrl: 'https://storage/still-12.jpg', sourceUrl: 'https://youtu.be/pod?t=12', pageText: 'Gold talk — Aurum Story — Sheikh Mohammed bin Rashid' }
+    const check = (candidate: typeof still, reasonCodes: string[]) => checkPhotoForSlide({
+      slidePosition: 1, candidate, score: { totalScore: 0.8, entityMatch: 0.2, reasonCodes }, analysis: { ...twoPeople, editorialPhoto: true },
+      measurement: undefined, requirement: named, minScore: 0.5,
+    })
+    expect(check(still, ['source_video_frame_unconfirmed']).checks.right_person).toBe('source_video_frame_unconfirmed')
+    // No gate flag: the strict rule.
+    expect(check(still, []).checks.right_person).toBe('matcher_does_not_confirm_person')
+    // A web photo carrying the code is not a still: the strict rule.
+    expect(check({ ...still, id: 'visual-search-image-1', sourceUrl: 'https://web.example/p' }, ['source_video_frame_unconfirmed']).checks.right_person).toBe('matcher_does_not_confirm_person')
+    // The video page does not name the person: refused.
+    expect(check({ ...still, pageText: 'Gold talk — Aurum Story' }, ['source_video_frame_unconfirmed']).checks.right_person).toBe('page_text_does_not_name_person')
+  })
+
+  it('ENG-1893 — a still the gate passed as cut at the named person\'s own quote (ENG-1907) is them here too, not held (staging 6b882550)', () => {
+    const onePerson = { entities: [], depictsIdentifiablePeople: true }
+    const still = { id: 'video-still-4', imageUrl: 'https://storage/still-460.jpg', sourceUrl: 'https://youtu.be/pod?t=460', pageText: 'Gold talk — Aurum Story — Sheikh Mohammed bin Rashid' }
+    const check = (candidate: typeof still, reasonCodes: string[]) => checkPhotoForSlide({
+      slidePosition: 1, candidate, score: { totalScore: 0.8, entityMatch: 0.2, reasonCodes }, analysis: { ...onePerson, editorialPhoto: true },
+      measurement: undefined, requirement: named, minScore: 0.5,
+    })
+    expect(check(still, ['quoted_speaker_at_this_moment']).checks.right_person).toBe('quoted_speaker_at_this_moment')
+    // A web photo carrying the code is not a still: the strict rule.
+    expect(check({ ...still, id: 'visual-search-image-1', sourceUrl: 'https://web.example/p' }, ['quoted_speaker_at_this_moment']).checks.right_person).toBe('matcher_does_not_confirm_person')
+    // The video page must still name the person.
+    expect(check({ ...still, pageText: 'Gold talk — Aurum Story' }, ['quoted_speaker_at_this_moment']).checks.right_person).toBe('page_text_does_not_name_person')
+  })
+
   it('ENG-889 — reads the classifier\'s identity names: an unsure name is held to the rule; a name it filed as a place is not a person in the frame', () => {
     // "Al Maktoum" is not a confirmed person (no `personEntities`), but the classifier could not rule
     // it out: the photo gate's identity set still carries it, so the rule still applies.
@@ -236,6 +268,22 @@ describe('ENG-891 — the desk\'s checks and assignment', () => {
     slidePosition, candidateId, semanticRelevance: totalScore, entityMatch: 0.3, sameEvent: false, totalScore, rationale: '', reasonCodes: [],
   })
   const generic = (position: number): CarouselSubjectRequirement => ({ position, kind: 'generic', protectedEntities: [], storyEntities: [], requiresExactEvent: false, reasonCodes: [] })
+
+  it('ENG-1893 — a still from the deck\'s own video is held to the video bar (soft studio footage), a web photo to the usual one', () => {
+    const verdict = (c: CarouselImageCandidate, sharpness: number) => checkPhotoForSlide({
+      slidePosition: 2, candidate: c, score: { totalScore: 0.8, entityMatch: 0.3 }, analysis: analysis(c.id),
+      measurement: measurement({ sharpness }), window: WINDOW, requirement: generic(2), minScore: 0.5,
+    })
+    const still = candidate('video-still-1', { sourceUrl: 'https://youtu.be/D76BdIPTfGw?t=188' })
+    // Staging f3603985, 5 Nov: clean Kenn Ricci frames scored 37–43; blurred 1.5 px, 4–6.
+    expect(verdict(still, 40)).toMatchObject({ pass: true, failed: [] })
+    expect(verdict(still, 40).checks.sharpness).toMatchObject({ score: 40, threshold: PHOTO_DESK_MIN_SHARPNESS_VIDEO_STILL, pass: true })
+    expect(verdict(still, 6).failed).toEqual(['sharpness'])
+    // A web photo at the same score still fails; so does a still-looking id from somewhere else.
+    expect(verdict(candidate('p'), 40).failed).toEqual(['sharpness'])
+    expect(verdict(candidate('video-still-2', { sourceUrl: 'https://example.com/frame' }), 40).failed).toEqual(['sharpness'])
+    expect(PHOTO_DESK_MIN_SHARPNESS_VIDEO_STILL).toBeLessThan(PHOTO_DESK_MIN_SHARPNESS)
+  })
 
   it('names every check a photo failed: blurry, too small, a logo, watermarked, unsafe, paid stock, off-topic', () => {
     const verdict = (over: { m?: Partial<CandidatePhotoMeasurement>; a?: Partial<CarouselImageAnalysis> & { unsafe?: boolean }; c?: Partial<CarouselImageCandidate>; total?: number; own?: boolean }) => checkPhotoForSlide({
@@ -308,6 +356,51 @@ describe('ENG-891 — the desk\'s checks and assignment', () => {
     expect(result.penalised.get(3)).toBe('toyota building')
     expect(result.assignments.map((assignment) => [assignment.slidePosition, assignment.candidateId]).sort()).toEqual([[1, 't1'], [2, 't2'], [3, 't3']])
     expect(result.assignments.find((assignment) => assignment.slidePosition === 3)?.totalScore).toBe(0.55)
+  })
+
+  it('ENG-1893 — a slide every photo was used up for reuses a still from the deck\'s own video, not the one next to it; never a web photo', () => {
+    const still = (id: string, at: number) => candidate(id, { sourceUrl: `https://youtu.be/D76BdIPTfGw?t=${at}` })
+    // Two distinct stills (a and b) for three slides: slide 2 has no photo of its own left.
+    const run = (ids: Array<{ id: string; c: CarouselImageCandidate }>, eligible: CarouselSlideImageScore[]) => assignWithPhotoDesk({
+      slides: [1, 2, 3].map((position) => ({ position, headline: `s${position}` })),
+      candidates: ids.map((entry) => entry.c),
+      eligible,
+      analyses: ids.map((entry) => analysis(entry.id)),
+      measurements: new Map(ids.map((entry, index) => [entry.id, measurement({ dhash: ['0000000000000000', 'ffffffffffffffff', '0f0f0f0f0f0f0f0f'][index] })])),
+      windowFor: () => WINDOW,
+      requirements: [generic(1), generic(2), generic(3)],
+      minScore: 0.5,
+    })
+    const stills = [{ id: 'video-still-1', c: still('video-still-1', 165) }, { id: 'video-still-2', c: still('video-still-2', 2551) }]
+    const result = run(stills, [score(1, 'video-still-1', 0.9), score(3, 'video-still-2', 0.9), score(2, 'video-still-1', 0.8), score(2, 'video-still-2', 0.7)])
+    const placed = new Map(result.assignments.map((assignment) => [assignment.slidePosition, assignment.candidateId]))
+    expect(placed.get(1)).toBe('video-still-1')
+    expect(placed.get(3)).toBe('video-still-2')
+    // Both stills are beside slide 2; the better one for it is taken, and recorded as a reuse.
+    expect(placed.get(2)).toBe('video-still-1')
+    expect(result.records.get(2)).toMatchObject({ outcome: 'placed', candidate_id: 'video-still-1', reused_still: true })
+    expect(result.records.get(1)).not.toHaveProperty('reused_still')
+    // A web photo is still used once: slide 2 stays without one.
+    const web = run([{ id: 'w1', c: candidate('w1') }, { id: 'w2', c: candidate('w2') }], [score(1, 'w1', 0.9), score(3, 'w2', 0.9), score(2, 'w1', 0.8)])
+    expect(web.assignments.some((assignment) => assignment.slidePosition === 2)).toBe(false)
+    expect(web.records.get(2)).toMatchObject({ outcome: 'no_photo_passed' })
+  })
+
+  it('ENG-1893 — a reused still prefers one the neighbouring slides do not show', () => {
+    const still = (id: string, at: number) => candidate(id, { sourceUrl: `https://youtu.be/D76BdIPTfGw?t=${at}` })
+    const ids = ['video-still-1', 'video-still-2', 'video-still-3']
+    const result = assignWithPhotoDesk({
+      slides: [1, 2, 3, 4].map((position) => ({ position, headline: `s${position}` })),
+      candidates: ids.map((id, index) => still(id, 100 + index * 1000)),
+      // 1 on slide 1, 2 on slide 3, 3 on slide 4; slide 2 sits beside 1 and 3, so it takes still 3 (on slide 4).
+      eligible: [score(1, 'video-still-1', 0.9), score(3, 'video-still-2', 0.9), score(4, 'video-still-3', 0.9), score(2, 'video-still-1', 0.85), score(2, 'video-still-2', 0.85), score(2, 'video-still-3', 0.6)],
+      analyses: ids.map((id) => analysis(id)),
+      measurements: new Map(ids.map((id, index) => [id, measurement({ dhash: ['0000000000000000', 'ffffffffffffffff', '0f0f0f0f0f0f0f0f'][index] })])),
+      windowFor: () => WINDOW,
+      requirements: [1, 2, 3, 4].map(generic),
+      minScore: 0.5,
+    })
+    expect(result.assignments.find((assignment) => assignment.slidePosition === 2)?.candidateId).toBe('video-still-3')
   })
 
   it('a photo with no subject is never marked as a subject repeat (review, 1 Oct)', () => {
@@ -636,5 +729,121 @@ describe('ENG-1841 — one place or thing on one slide, not two different photos
       ],
     })
     expect((free.record as { moved: Array<Record<string, unknown>> }).moved[1]).not.toHaveProperty('scene_repeat')
+  })
+})
+
+
+describe('ENG-1893 — a several-panel slide takes further photos the desk passed for it', () => {
+  const verdict = (slidePosition: number, candidateId: string, pass = true) => ({ slidePosition, candidateId, pass, failed: pass ? [] : ['size' as const], checks: {} })
+  const score = (slidePosition: number, candidateId: string, totalScore: number) => ({ slidePosition, candidateId, totalScore })
+  const base = {
+    assignments: [{ slidePosition: 1, candidateId: 'video-still-1' }, { slidePosition: 2, candidateId: 'web-1' }],
+    extraCount: (position: number) => (position === 1 ? 2 : 0),
+    samePhoto: new Map<string, string>(),
+    deckGroups: new Map<string, string>(),
+    isStill: (id: string) => id.startsWith('video-still-'),
+  }
+
+  it('three panels, three different stills: the stills first, best score first, then other passing photos', () => {
+    const picks = pickExtraPanelPhotos({
+      ...base,
+      verdicts: [verdict(1, 'video-still-1'), verdict(1, 'web-9'), verdict(1, 'video-still-2'), verdict(1, 'video-still-3')],
+      eligible: [score(1, 'video-still-1', 0.9), score(1, 'web-9', 0.95), score(1, 'video-still-2', 0.6), score(1, 'video-still-3', 0.7)],
+    })
+    expect(picks.get(1)).toEqual(['video-still-3', 'video-still-2'])
+    // A web photo takes a panel when the stills run out.
+    const fewer = pickExtraPanelPhotos({ ...base, verdicts: [verdict(1, 'video-still-2'), verdict(1, 'web-9')], eligible: [score(1, 'video-still-2', 0.6), score(1, 'web-9', 0.95)] })
+    expect(fewer.get(1)).toEqual(['video-still-2', 'web-9'])
+  })
+
+  it('never a copy of a photo on the slide, a photo or scene another slide shows, or one the desk or the subject gate refused', () => {
+    const picks = pickExtraPanelPhotos({
+      ...base,
+      verdicts: [
+        verdict(1, 'video-still-2'), // a near-duplicate (dHash) of the main still
+        verdict(1, 'video-still-3'), // the same scene as slide 2's photo (ENG-1841)
+        verdict(1, 'video-still-4', false), // refused by the desk for this slide
+        verdict(1, 'video-still-5'), // the subject gate never admitted this pair
+        verdict(2, 'video-still-6'), // passed for ANOTHER slide only
+        verdict(1, 'web-1'), // the photo slide 2 shows
+        verdict(1, 'video-still-7'),
+        verdict(1, 'operator-photo-1'),
+      ],
+      eligible: ['video-still-2', 'video-still-3', 'video-still-4', 'video-still-7', 'web-1', 'operator-photo-1'].map((id) => score(1, id, 0.8)).concat([score(2, 'video-still-6', 0.9)]),
+      samePhoto: new Map([['video-still-2', 'video-still-1']]),
+      deckGroups: new Map([['video-still-2', 'video-still-1'], ['video-still-3', 'web-1']]),
+      excluded: new Set(['operator-photo-1']),
+    })
+    expect(picks.get(1)).toEqual(['video-still-7'])
+  })
+
+  it('ENG-1893 — the trace says what each slide wanted, took, and why every other photo checked for it was passed over', () => {
+    const trace = new Map()
+    pickExtraPanelPhotos({
+      ...base,
+      verdicts: [verdict(1, 'video-still-2'), verdict(1, 'video-still-3'), verdict(1, 'video-still-4', false), verdict(1, 'video-still-5'), verdict(1, 'web-1'), verdict(1, 'video-still-7')],
+      eligible: ['video-still-2', 'video-still-3', 'video-still-4', 'video-still-7', 'web-1'].map((id) => score(1, id, 0.8)),
+      samePhoto: new Map([['video-still-2', 'video-still-1']]),
+      deckGroups: new Map([['video-still-2', 'video-still-1'], ['video-still-3', 'web-1']]),
+      trace,
+    })
+    const one = trace.get(1)
+    expect(one).toMatchObject({ want: 2, chosen: ['video-still-7'] })
+    const why = Object.fromEntries(one.skipped.map((entry: { id: string; why: string }) => [entry.id, entry.why]))
+    expect(why).toMatchObject({
+      'video-still-2': 'same_photo_on_slide',
+      'video-still-3': 'on_another_slide',
+      'video-still-5': 'not_admitted',
+      'web-1': 'on_another_slide',
+    })
+    expect(why['video-still-4']).toMatch(/^failed:/)
+    expect(trace.has(2)).toBe(false)
+  })
+
+  it('ENG-1893 — "other moments, same shot": a slide short of photos takes other moments of its own shot, then of another slide\'s; never a frame shown twice, never within 10 s', () => {
+    // Static podcast camera: stills 1–4 are one shot (dHash), 5–6 another; slide 2 shows still-5.
+    const moments: Record<string, number> = { 'video-still-1': 188, 'video-still-2': 1262, 'video-still-3': 1266, 'video-still-4': 3782, 'video-still-5': 2552, 'video-still-6': 4201 }
+    const shot = new Map([['video-still-2', 'video-still-1'], ['video-still-3', 'video-still-1'], ['video-still-4', 'video-still-1'], ['video-still-6', 'video-still-5']])
+    const trace = new Map()
+    const ids = ['video-still-2', 'video-still-3', 'video-still-4', 'video-still-6', 'web-1']
+    const picks = pickExtraPanelPhotos({
+      ...base,
+      assignments: [{ slidePosition: 1, candidateId: 'video-still-1' }, { slidePosition: 2, candidateId: 'video-still-5' }],
+      extraCount: (position: number) => (position === 1 ? 2 : 1),
+      verdicts: [...ids.map((id) => verdict(1, id)), verdict(2, 'video-still-6'), verdict(2, 'video-still-4')],
+      eligible: [...ids.map((id) => score(1, id, 0.8)), score(2, 'video-still-6', 0.8), score(2, 'video-still-4', 0.7)],
+      samePhoto: shot,
+      deckGroups: shot,
+      momentOf: (id: string) => moments[id],
+      trace,
+    })
+    // Slide 1: its own shot's other moments; 1266 is within 10 s of 1262, so 3782 instead.
+    expect(picks.get(1)).toEqual(['video-still-2', 'video-still-4'])
+    expect(trace.get(1).other_moments).toEqual(['video-still-2', 'video-still-4'])
+    // Slide 2: its own shot (still-6); still-4 is already shown on slide 1.
+    expect(picks.get(2)).toEqual(['video-still-6'])
+    // A web photo is never an "other moment": no momentOf, the old rule.
+    expect(Object.values(picks).flat()).not.toContain('web-1')
+    // Without momentOf, the old behaviour: no same-shot frames.
+    expect(pickExtraPanelPhotos({
+      ...base,
+      assignments: [{ slidePosition: 1, candidateId: 'video-still-1' }],
+      verdicts: [verdict(1, 'video-still-2')],
+      eligible: [score(1, 'video-still-2', 0.8)],
+      samePhoto: shot,
+      deckGroups: shot,
+    }).size).toBe(0)
+  })
+
+  it('one passing photo only: no further photo (the main one repeats in every panel); a photo one slide takes is off the next', () => {
+    expect(pickExtraPanelPhotos({ ...base, verdicts: [verdict(1, 'video-still-1')], eligible: [score(1, 'video-still-1', 0.9)] }).size).toBe(0)
+    const both = pickExtraPanelPhotos({
+      ...base,
+      extraCount: () => 1,
+      verdicts: [verdict(1, 'video-still-3'), verdict(2, 'video-still-3'), verdict(2, 'video-still-4')],
+      eligible: [score(1, 'video-still-3', 0.7), score(2, 'video-still-3', 0.9), score(2, 'video-still-4', 0.5)],
+    })
+    expect(both.get(1)).toEqual(['video-still-3'])
+    expect(both.get(2)).toEqual(['video-still-4'])
   })
 })

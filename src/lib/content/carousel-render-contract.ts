@@ -115,6 +115,25 @@ export interface CarouselSlideAssetDecision {
    * outlet, scores, the checks it passed) or why none passed. Present only where the desk ran.
    */
   photoDesk?: import('@/lib/content/carousel-photo-desk').PhotoDeskRecord
+  /**
+   * ENG-1893 — a slide whose reference shows several photographs (a 3-panel stack) takes a DIFFERENT
+   * real photo in each panel: these are the photos for panels 2..n, in order, each passed by the desk
+   * for this slide and shown on no other slide. The main photo (`candidateId`, `resolvedImageUrl`)
+   * stays panel 1, so a reader that ignores this field still gets the slide it always did. With none,
+   * the main photo repeats in every panel. Their pixels are `CarouselRenderSlide.extraResolvedImageUrls`.
+   */
+  extraPhotos?: CarouselExtraPhoto[]
+}
+
+/** ENG-1893 — one further photo of a several-panel slide (`CarouselSlideAssetDecision.extraPhotos`). */
+export interface CarouselExtraPhoto {
+  /** The candidate's own image address (what an export re-fetches). */
+  imageUrl: string
+  sourceUrl: string
+  credit?: string
+  candidateId: string
+  /** Found by the web photo search: the caption credits its site (ENG-845). */
+  web?: true
 }
 
 /**
@@ -207,6 +226,11 @@ export interface CarouselRenderSlide {
   attribution?: string
   sourceLine?: string
   resolvedImageUrl?: string
+  /**
+   * ENG-1893 — the pixels of `asset.extraPhotos`, in the same order (a data URI each on a render, the
+   * stored address on a `stored_only` replay).
+   */
+  extraResolvedImageUrls?: string[]
   styleArchetypeId?: string
   styleArchetypeRole?: import('@/lib/content/carousel-style-profile').CarouselArchetypeRole
   styleArchetypeReason?: string
@@ -240,6 +264,9 @@ export interface CarouselRenderInput {
   /**
    * ENG-1890 — with `referenceLed`: the brand kit's own palette (its roles are already on `theme`).
    * The example sets the layout, type and treatment; these are the only colours the slides use.
+   * ENG-1893 — also sent WITHOUT `referenceLed` for a look copied from an example in chat (a one-off
+   * style set, `style_choice.source = 'chat_reference'`): the set's fonts keep their strength, the
+   * colours are still the brand's.
    * Absent when the kit has no colour of its own: the example's colours stay, as before.
    */
   referenceBrandPalette?: string[]

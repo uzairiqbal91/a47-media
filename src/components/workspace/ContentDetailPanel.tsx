@@ -3624,6 +3624,10 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'Web photo not fully verified',
     detail: 'The web-found photo on this slide passed the relevance check but the exact event, or the identity of a person on a general slide, could not be confirmed. Look at it against the slide\u2019s claim before approving.',
   },
+  source_video_frame_unconfirmed: {
+    label: 'Check the photo: still from the piece\u2019s own video',
+    detail: 'This slide names a person and shows a still from the video this piece was made from. The person could not be confirmed in the frame (someone else is in it too, or no face could be read), so the piece will not post on its own until a person checks the photo and approves it.',
+  },
   operator_supplied_photo: {
     label: 'Operator\u2019s own photo placed',
     detail: 'The operator attached this photo for the carousel and it was placed on the slide the matcher judged it suits. Nobody verified who or what is in it \u2014 check it is the right picture for this slide\u2019s claim, and that the client may publish it.',

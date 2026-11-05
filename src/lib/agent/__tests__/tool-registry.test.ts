@@ -357,6 +357,7 @@ const SAFE_SUCCESS_DATA: Record<string, unknown> = {
     model: 'google/gemini',
     note: 'Ephemeral.',
   },
+  find_video_stills: { stills: 6, requested: 6, moments: [90, 1190, 2440], refunded: false, note: 'Six stills are in the gallery.' },
   make_reel: { reelId: '00000000-0000-4000-8000-000000000001', status: 'started', note: 'The reel is being made.' },
   make_slideshow: { status: 'started', note: 'Making the photo slideshow.' },
   reel_status: {
@@ -887,6 +888,9 @@ describe('production agent tool registry', () => {
       },
       watch_video: {
         analyze_video: { completed: true },
+      },
+      find_video_stills: {
+        extract_stills: { completed: true },
       },
       make_reel: {
         start_reel: { completed: true },

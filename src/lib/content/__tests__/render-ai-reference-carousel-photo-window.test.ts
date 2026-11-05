@@ -195,15 +195,21 @@ function setup(options: {
   moreArtwork?: number
   /** ENG-1877 — the cover shows a headline only, no body text (prod, 4 Nov, piece b03121a3). */
   coverNoBody?: true
+  /** ENG-1893 — the cover's further panel photos (the desk's `extraPhotos`), as PNG bytes. */
+  coverExtras?: Buffer[]
 }) {
   const photoData = `data:image/png;base64,${PHOTO.toString('base64')}`
   const slides = [
     {
       position: 1, kind: 'cover', headline: 'Blue Line opens', body: options.coverNoBody ? '' : 'The 30 km line links Mirdif and Al Warqa.',
       resolvedImageUrl: photoData,
+      ...(options.coverExtras ? { extraResolvedImageUrls: options.coverExtras.map((bytes) => `data:image/png;base64,${bytes.toString('base64')}`) } : {}),
       asset: {
         assetType: 'real_photo', reasonCode: 'web_search_relevant_image', sourceUrl: 'https://news.example/blue-line', credit: options.coverCredit ?? 'Photo: news.example',
         candidateId: 'visual-search-image-1', reasonCodes: ['web_photo_placed'],
+        ...(options.coverExtras
+          ? { extraPhotos: options.coverExtras.map((_, index) => ({ imageUrl: `https://cdn.example/still-${index + 1}.jpg`, sourceUrl: `https://youtu.be/v?t=${index + 1}`, credit: 'Still from Aurum Story (YouTube)', candidateId: `video-still-${index + 1}` })) }
+          : {}),
         photoDesk: { outcome: 'placed', candidate_id: 'visual-search-image-1', source_url: 'https://news.example/blue-line', scores: { total: 0.9, semantic: 0.9, entity: 0.2, same_event: true }, checks: {}, checks_passed: ['size', 'sharpness'] },
       },
     },
@@ -831,6 +837,71 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
     expect(slides[0].reason_codes).toEqual(expect.arrayContaining(['html_fallback', 'photo_placed_in_template', 'photo_window_gate_failed']))
     expect(slides[0].reason_codes).not.toContain('photo_redrawn_in_style')
     expect(slides[0].content_asset).toMatchObject({ asset_type: 'real_photo', credit: 'Photo: news.example' })
+  })
+})
+
+describe('ENG-1893 — a several-panel slide shows a real photo in every panel', () => {
+  // A 3-panel stacked example (staging f4e91105): three photo spots, one under the other.
+  const PANELS = [
+    { x: 0.05, y: 0.02, width: 0.9, height: 0.28 },
+    { x: 0.05, y: 0.36, width: 0.9, height: 0.28 },
+    { x: 0.05, y: 0.70, width: 0.9, height: 0.28 },
+  ]
+  const STILL = [30, 200, 220] as const
+  const stillPhoto = () => png(1200, 800, () => [...STILL] as [number, number, number])
+  const inPanel = (x: number, y: number) => PANELS.some((b) => x >= b.x * 1080 && x < (b.x + b.width) * 1080 && y >= b.y * 1440 && y < (b.y + b.height) * 1440)
+  /** The painter leaves every panel a flat key window, as it was told to. */
+  const panelsPaint = (key: [number, number, number]) => png(1080, 1440, (x, y) => (inPanel(x, y) ? key : [18, 18, 22]))
+  const centre = (index: number) => [540, Math.round((PANELS[index].y + PANELS[index].height / 2) * 1440)] as const
+  const isPhoto = (rgb: number[]) => !(rgb[0] === 18 && rgb[1] === 18 && rgb[2] === 22) && !(rgb[0] > 200 && rgb[1] < 40 && rgb[2] > 200)
+
+  beforeEach(() => {
+    mocks.generate.mockImplementation(async (options: PaintOptions) => {
+      const prompt = options.prompt(options.model)
+      const bytes = prompt.includes('PHOTO WINDOW — HARD CONSTRAINT') ? await panelsPaint(keyOf(prompt)) : plainPaint
+      return { bytes, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }
+    })
+  })
+
+  it('every panel is a key window the painter leaves for a real photo; each takes its own photo, the main one repeating in a panel left over', async () => {
+    setup({ profile: profileWithSpots(PANELS, { mediaBox: false }), coverExtras: [await stillPhoto()] })
+    const { slides, uploaded } = await render()
+    const prompt = promptOf(coverCalls()[0])
+    expect(prompt).toContain('one into EACH of the 3 windows')
+    expect(prompt).toContain('The PHOTO WINDOWS are the only pictures on this slide, and each one takes a real photograph later')
+    expect(prompt).not.toContain('becomes a plain flat panel')
+    expect(slides[0].photo_window).toMatchObject({ outcome: 'window', window_photos: ['visual-search-image-1', 'video-still-1', 'visual-search-image-1'] })
+    expect((slides[0].photo_window as { placed_boxes: unknown[] }).placed_boxes).toHaveLength(3)
+    // Every photo the slide shows is named on its record (caption credits, "Why each photo").
+    expect(slides[0].content_asset).toMatchObject({ extra_photos: [{ candidate_id: 'video-still-1', source_url: 'https://youtu.be/v?t=1', credit: 'Still from Aurum Story (YouTube)' }] })
+    const shipped = uploaded(0)!
+    const [first, second, third] = await Promise.all([0, 1, 2].map((index) => pixel(shipped, ...centre(index))))
+    expect(second).toEqual([...STILL])
+    for (const rgb of [first, third]) {
+      expect(isPhoto(rgb)).toBe(true)
+      expect(rgb).not.toEqual([...STILL])
+    }
+  })
+
+  it('no further photo passed: the main photo repeats in every panel — no painted panel, no key left', async () => {
+    setup({ profile: profileWithSpots(PANELS, { mediaBox: false }) })
+    const { slides, uploaded } = await render()
+    expect(slides[0].photo_window).toMatchObject({ outcome: 'window', window_photos: ['visual-search-image-1', 'visual-search-image-1', 'visual-search-image-1'] })
+    expect(slides[0].content_asset).not.toHaveProperty('extra_photos')
+    const shipped = uploaded(0)!
+    for (const index of [0, 1, 2]) expect(isPhoto(await pixel(shipped, ...centre(index)))).toBe(true)
+  })
+
+  it('both windows failing: the hard composite pastes every panel, each with its photo', async () => {
+    setup({ profile: profileWithSpots(PANELS, { mediaBox: false }), coverExtras: [await stillPhoto()] })
+    mocks.generate.mockImplementation(async () => ({ bytes: plainPaint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))
+    const { slides, uploaded } = await render()
+    expect(slides[0].photo_window).toMatchObject({ outcome: 'hard_composite' })
+    expect((slides[0].photo_window as { placed_boxes: unknown[] }).placed_boxes).toHaveLength(3)
+    const shipped = uploaded(0)!
+    expect(await pixel(shipped, ...centre(1))).toEqual([...STILL])
+    expect(isPhoto(await pixel(shipped, ...centre(0)))).toBe(true)
+    expect(isPhoto(await pixel(shipped, ...centre(2)))).toBe(true)
   })
 })
 
@@ -2303,7 +2374,25 @@ describe('ENG-917 — "no illustrations" slides with no photo: unattended artwor
       // Slide 3 is kept as it was.
       expect(result.imageUrls[2]).toBe(SLIDE_3)
       const completed = mocks.completeVariant.mock.calls.at(-1)![0] as { renderMetadata: Record<string, unknown> }
-      expect(completed.renderMetadata.deck_anchor).toMatchObject({ kept_cover: { variant_id: SOURCE_VARIANT }, body_type: { position: 3 } })
+      expect(completed.renderMetadata.deck_anchor).toMatchObject({ kept_cover: { variant_id: SOURCE_VARIANT }, body_type: { position: 3, sent_to: [2] } })
+    })
+
+    it('ENG-1908 — the painted slide\'s upload fails once with a 504: it is tried again and the painted slide ships', async () => {
+      setup({ second: 'artwork', secondCodes: ['no_real_photo_artwork_chosen'], moreArtwork: 1, coverNoBody: true })
+      const source = threeSlideSource()
+      // The first upload of slide 2's painted PNG hits a gateway timeout; the retry is stored.
+      let failed = false
+      source.storageApi.upload.mockImplementation(async (path: string) => {
+        if (!failed && /variant-w\/slide-2(-repeat)?\.png$/.test(path)) { failed = true; return { error: { message: 'HTTP 504 error' } } }
+        return { error: null }
+      })
+      const result = await repaintSlide2(source.client)
+      expect(result.ok).toBe(true)
+      const completed = mocks.completeVariant.mock.calls.at(-1)![0] as { renderMetadata: Record<string, unknown> & { slides: Array<Record<string, unknown>> } }
+      expect(completed.renderMetadata.slides[1].model).not.toBe('html')
+      expect(completed.renderMetadata.slides[1].reason_codes).not.toContain('ai_reference_render_failed')
+      const slide2Uploads = source.storageApi.upload.mock.calls.filter((call) => /variant-w\/slide-2(-repeat)?\.png$/.test(String(call[0])))
+      expect(slide2Uploads.length).toBeGreaterThanOrEqual(2)
     })
 
     it('a cover with body text is the body\'s anchor too: no BODY TYPE reference is added', async () => {

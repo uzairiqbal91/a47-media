@@ -24,13 +24,20 @@ vi.mock('../render-kit-page', () => ({ renderKitPage: kitDraw.page }))
 vi.mock('../compose-kit-page', async (orig) => ({ ...(await orig<typeof import('../compose-kit-page')>()), composeKitStill: kitDraw.still }))
 const storage = vi.hoisted(() => ({ download: vi.fn(), from: vi.fn() }))
 vi.mock('@/lib/supabase/service', () => ({ createServiceClient: async () => ({ storage: { from: storage.from } }) }))
+// ENG-1921 — a test can hand the slideshow a brand whose default is a reel template.
+const kitOverride = vi.hoisted(() => ({ kit: null as unknown }))
+vi.mock('../video-kit-store', async (orig) => {
+  const real = await orig<typeof import('../video-kit-store')>()
+  return { ...real, resolveVideoKit: async (...a: Parameters<typeof real.resolveVideoKit>) => kitOverride.kit ? { kit: kitOverride.kit } as never : real.resolveVideoKit(...a) }
+})
 // The SSRF check resolves the host; these photos come from the stubbed fetch.
 vi.mock('@/lib/net/safe-fetch', () => ({ safeFetch: (url: string, init: RequestInit) => fetch(url, init) }))
 
 import sharp from 'sharp'
 
 import { kenBurns, makeSlideshowFromCarousel, slideTimings, slidesFromCarousel } from '../slideshow'
-import { fullFrameKitPage } from '../video-kit'
+import { reelTemplatePreset, reelTemplatePresets } from '../reel-template-presets'
+import { fullFrameKitPage, kitPageFor, slidePageWithHeadline, type KitPage } from '../video-kit'
 import { videoPreset } from '../video-kit-presets'
 
 const CAROUSEL = {
@@ -160,6 +167,56 @@ describe('makeSlideshowFromCarousel', () => {
     expect(page.logo).toEqual(a47.logo)
     const house = videoPreset('evolving_reel').pages.reel!
     expect(fullFrameKitPage(house)).toMatchObject({ media: house.media, still: undefined, texts: house.texts })
+  })
+
+  it('ENG-1921 — in a reel template every slide is drawn on its photo page WITH the slide\'s headline', async () => {
+    process.env.MORNING_VIDEO_KITS_ENABLED = 'true'
+    kitOverride.kit = reelTemplatePreset('framed_headline')!.kit
+    try {
+      await makeSlideshowFromCarousel(service(), { workspaceId: 'ws-1', carouselId: 'car-1', ownerUserId: 'owner-1', conversationId: 'conv-1' }, { render: m.render as never })
+      expect((m.render.mock.calls[0] as unknown[])[0]).toMatchObject({ captions: [], still: true })
+      expect(kitDraw.page).toHaveBeenCalledTimes(3)
+      for (const [i, call] of kitDraw.page.mock.calls.entries()) {
+        const { page, text } = (call as unknown[])[0] as { page: KitPage; text: { headline: string } }
+        expect(text.headline).toBe(['Paramount wins', 'What the deal includes', 'A long body line only'][i])
+        expect(page.texts.map((t) => t.content)).toContain('headline')
+        expect(page.background.colours).toEqual(['ground'])
+      }
+    } finally {
+      kitOverride.kit = null
+      delete process.env.MORNING_VIDEO_KITS_ENABLED
+    }
+  })
+
+  it('ENG-1921 — every ready-made template\'s photo page has room for the headline, clear of the logo and the photo, above Instagram\'s caption strip', () => {
+    for (const preset of reelTemplatePresets()) {
+      const photo = preset.kit.pages.reel_photo!
+      const page = slidePageWithHeadline(photo, kitPageFor(preset.kit, 'reel'))
+      const headline = page.texts.find((t) => t.content === 'headline')!
+      expect(headline, preset.id).toBeDefined()
+      const media = page.media!.box
+      expect(media.y + media.height, preset.id).toBeLessThanOrEqual(1500 / 1920 + 1e-9)
+      expect(media.height, preset.id).toBeGreaterThan(0.3)
+      if (photo.texts.some((t) => t.content === 'headline')) { expect(page, preset.id).toBe(photo); continue }
+      // Boxed on the ground: the words in the brand's ink between the logo and the photo, ≥ 2 lines of room.
+      expect(headline.colour).toBe('ink')
+      expect(headline.box.y).toBeGreaterThanOrEqual(photo.logo!.box.y + photo.logo!.box.height)
+      expect(headline.box.y + headline.box.height).toBeLessThanOrEqual(media.y)
+      expect(headline.box.height * 1920).toBeGreaterThanOrEqual(2 * 1.1 * headline.sizePx)
+    }
+    // The template's own headline face is used (Framed under a headline: sans, 800).
+    const framed = reelTemplatePreset('framed_headline')!.kit
+    expect(slidePageWithHeadline(framed.pages.reel_photo!, kitPageFor(framed, 'reel')).texts[0]).toMatchObject({ family: 'sans', weight: 800, sizePx: 78 })
+  })
+
+  it('ENG-1921 — a full-page photo gets the headline in white over a shade, above the caption strip', () => {
+    const full: KitPage = { background: { kind: 'solid', colours: ['#000000'] }, media: { box: { x: 0, y: 0, width: 1, height: 1 }, radiusPx: 0 }, scrims: [], rules: [], texts: [] }
+    const page = slidePageWithHeadline(full)
+    expect(page.media).toEqual(full.media)
+    expect(page.scrims).toHaveLength(1)
+    const headline = page.texts[0]
+    expect(headline).toMatchObject({ content: 'headline', colour: '#ffffff', shadow: true })
+    expect(headline.box.y + headline.box.height).toBeLessThanOrEqual(1500 / 1920 + 1e-9)
   })
 
   it('ENG-1233 — a morning slideshow of a carousel with 1 real photo is not made (nothing rendered); one made by hand still is', async () => {

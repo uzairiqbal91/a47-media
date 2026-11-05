@@ -438,3 +438,46 @@ describe('ENG-860 — a slide that carries a story picture hedges at once', () =
     expect(result.record).toMatchObject({ trigger: 'story_picture', started: false, skipped: 'no_time_left' })
   })
 })
+
+describe('ENG-1911 — the provider call gate', () => {
+  it('never runs more calls than its limit, starts the next as one ends, and a stopped wait never runs', async () => {
+    const { createProviderCallGate } = await import('@/lib/content/carousel-paint-hedge')
+    const gate = createProviderCallGate(2)
+    // This file runs on fake timers: settle pending promises without a clock.
+    const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve() }
+    let live = 0
+    let most = 0
+    const ends: Array<() => void> = []
+    const call = () => new Promise<string>((resolve) => {
+      live += 1
+      most = Math.max(most, live)
+      ends.push(() => { live -= 1; resolve('ok') })
+    })
+    const a = gate.run(call)
+    const b = gate.run(call)
+    const stop = new AbortController()
+    const c = gate.run(call, stop.signal)
+    const d = gate.run(call)
+    await flush()
+    expect(gate.inFlight()).toBe(2)
+    // A waiting call whose paint is abandoned leaves the queue without running.
+    stop.abort(new Error('abandoned'))
+    await expect(c).rejects.toThrow('abandoned')
+    ends.shift()!()
+    await a
+    await flush()
+    expect(gate.inFlight()).toBe(2)
+    ends.shift()!()
+    ends.shift()!()
+    await expect(Promise.all([b, d])).resolves.toEqual(['ok', 'ok'])
+    expect(most).toBe(2)
+    expect(gate.inFlight()).toBe(0)
+  })
+
+  it('a call that throws frees its place', async () => {
+    const { createProviderCallGate } = await import('@/lib/content/carousel-paint-hedge')
+    const gate = createProviderCallGate(1)
+    await expect(gate.run(async () => { throw new Error('vendor down') })).rejects.toThrow('vendor down')
+    await expect(gate.run(async () => 'next')).resolves.toBe('next')
+  })
+})

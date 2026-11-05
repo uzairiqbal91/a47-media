@@ -51,11 +51,31 @@ import {
   MCP_VIDEO_PRICE_LINE,
 } from '@/lib/mcp/public-tools'
 import { mcpVideoStartSchema } from '@/lib/mcp/video-catalog'
+import { listAdLibrary, planAd } from '@/lib/ads/plan-ad'
+import { AD_GOALS, AD_HOOK_PATTERN_IDS } from '@/lib/ads/ad-hooks'
+import { AD_AUDIENCES, AD_CATEGORIES, AD_DURATION_MAX, AD_DURATION_MIN, AD_PRODUCT_NEEDS } from '@/lib/ads/ad-templates'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 300
 
 const mediaTypeSchema = z.enum(['image', 'video', 'voice'])
+const adBriefSchema = z.object({
+  template: z.string().trim().min(1).max(40),
+  style: z.string().trim().min(1).max(40).optional(),
+  product: z.string().trim().min(1).max(120),
+  problem: z.string().trim().max(200).optional(),
+  hook: z.string().trim().max(200).optional(),
+  offer: z.string().trim().max(200).optional(),
+  cta: z.string().trim().max(120).optional(),
+  claim: z.string().trim().max(200).optional(),
+  goal: z.enum(AD_GOALS),
+  styleSetId: z.string().trim().uuid().optional(),
+  person: z.string().trim().max(300).optional(),
+  durationSec: z.number().int().min(AD_DURATION_MIN).max(AD_DURATION_MAX).optional(),
+  hookPattern: z.enum(AD_HOOK_PATTERN_IDS).optional(),
+  personImage: z.boolean().optional(),
+  productImage: z.boolean().optional(),
+})
 const ITEM_UI = {
   ui: {
     resourceUri: MEDIA_ITEM_URI,
@@ -171,6 +191,41 @@ const handler = createMcpHandler(
         const publisherId = publisherIdFromAuth(ctx.http?.authInfo)
         if (!publisherId) return serverError()
         return readMedia(listVideoModels(), ctx)
+      },
+    )
+
+    server.registerTool(
+      'list_ad_templates',
+      {
+        title: 'List ad templates',
+        description: `Lists the nine hook patterns (H1–H9, the kinds of opening), the ad templates (one per format: talking head, unboxing, reaction, before and after, presenter, motion, versus, problem, reveal, POV, texture) and the styles they run in, with the real ad each is modelled on and tags for category, audience and what the product needs. Filter by goal (awareness, sales, leads), category, audience or needs. Styles are the footage look. Captions take the brand's reel style set. Every ad is 9:16, 15 seconds by default, 6 to 20. Free. Call plan_ad next. ${MCP_REPLY_GUIDE}`,
+        inputSchema: z.object({
+          goal: z.enum(AD_GOALS).optional(),
+          category: z.enum(AD_CATEGORIES).optional(),
+          audience: z.enum(AD_AUDIENCES).optional(),
+          needs: z.enum(AD_PRODUCT_NEEDS).optional(),
+        }),
+        annotations: { readOnlyHint: true },
+      },
+      async (args, ctx) => {
+        if (!publisherIdFromAuth(ctx.http?.authInfo)) return serverError()
+        return textResult(JSON.stringify(listAdLibrary(args)))
+      },
+    )
+
+    server.registerTool(
+      'plan_ad',
+      {
+        title: 'Plan an ad',
+        description: `Turns one ad template, one style and a short brief into a Seedance 2.5 prompt, the exact start_video arguments, the beats and the captions to burn in after. Under 10 seconds it makes a cut-down with the hook, the product and the offer with the call to action. goal (awareness, sales or leads) sets the default call to action and the suggested hook patterns. hookPattern (H1–H9) swaps the template's opening; H2 puts the offer over the hook; H5 captions claim. styleSetId names the brand's reel style set for the captions; without it they take the brand's default reel look. Every claim, number, price, review line and comparison must come from the client's brief or product page, word for word, or be left out: never write one from your own knowledge. Pass prompt and startVideo to estimate_video_cost, then to start_video with confirmedUsageCents. If the person or product is a library image, set personImage or productImage and pass those ids as reference_image in that order. missing lists brief fields that got a stand-in. Free, starts nothing. ${MCP_REPLY_GUIDE}`,
+        inputSchema: adBriefSchema,
+        annotations: { readOnlyHint: true },
+      },
+      async (input, ctx) => {
+        if (!publisherIdFromAuth(ctx.http?.authInfo)) return serverError()
+        const result = planAd(input)
+        if (!result.ok) return { isError: true as const, content: [{ type: 'text' as const, text: result.error }] }
+        return textResult(JSON.stringify(result.plan))
       },
     )
 

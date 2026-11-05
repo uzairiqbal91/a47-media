@@ -8,8 +8,15 @@
  * directive alone is empty for a client with no `visual_identity`, an image slot is the only
  * guaranteed brand signal.
  */
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
+
+// ENG-1893 — which pictures are only in a look copied in chat. Empty unless a test says otherwise.
+const { loadOneOffOnlyAssetIds } = vi.hoisted(() => ({ loadOneOffOnlyAssetIds: vi.fn(async () => new Set<string>()) }))
+vi.mock('@/lib/brand/reference-sets', async (orig) => ({
+  ...(await orig<typeof import('@/lib/brand/reference-sets')>()),
+  loadOneOffOnlyAssetIds,
+}))
 import { loadClientImageBranding } from '../client-image-branding'
 import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
 import { TRANSIENT_ATTACHMENT_BUCKET } from '@/lib/workspace/workspace-references'
@@ -20,6 +27,7 @@ interface AssetRow {
   id?: string
   storage_path: string
   ingest_run_id: string | null
+  source_url?: string | null
   is_usable: boolean | null
   text_density: number | null
 }
@@ -501,5 +509,26 @@ describe('never-throws contract', () => {
       adHocReferences: [{ bucket: TRANSIENT_ATTACHMENT_BUCKET, path: `${WS}/att-1.png` }],
     })
     expect(branding).toEqual({ paletteDirective: '', referenceImageUrls: [], refTier: 'none', adHocCount: 0 })
+  })
+})
+
+describe('ENG-1893 — slides copied for a one-off look never become the brand\'s references', () => {
+  const COPY = '44444444-4444-4444-8444-444444444444'
+  const OWN = '55555555-5555-4555-8555-555555555555'
+  const copied = { ...uploadedAsset(`${WS}/kit-1/copy.jpg`, 0), id: COPY, source_url: 'https://scontent.cdninstagram.com/v/a.jpg' }
+  const own = { ...uploadedAsset(`${WS}/kit-1/own.jpg`), id: OWN }
+
+  it('a copied slide (no run, so it looks like an upload) is left out of the fallback pool', async () => {
+    loadOneOffOnlyAssetIds.mockResolvedValueOnce(new Set([COPY]))
+    const { client } = makeClient({ visualIdentity: VI, assets: [copied, own] })
+    const branding = await loadClientImageBranding(WS, client)
+    expect(branding.referenceImageUrls).toEqual([`signed:${BRAND_KIT_BUCKET}:${WS}/kit-1/own.jpg`])
+  })
+
+  it('when the copied looks cannot be read, every picture with no run but a source URL is left out; uploads stay', async () => {
+    loadOneOffOnlyAssetIds.mockRejectedValueOnce(new Error('offline'))
+    const { client } = makeClient({ visualIdentity: VI, assets: [copied, own] })
+    const branding = await loadClientImageBranding(WS, client)
+    expect(branding.referenceImageUrls).toEqual([`signed:${BRAND_KIT_BUCKET}:${WS}/kit-1/own.jpg`])
   })
 })

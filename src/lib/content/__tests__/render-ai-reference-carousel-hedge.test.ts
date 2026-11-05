@@ -218,11 +218,13 @@ describe('ENG-860 — the painted carousel hedges its slow slide', () => {
       paint_hedge: { trigger: 'standard', after_ms: 40, started: true, winner: 'hedge', first_outcome: 'abandoned', hedge_outcome: 'painted' },
       timing_ms: expect.objectContaining({ paint: expect.any(Number) }),
     })
-    expect((slides[0].timing_ms as { paint: number }).paint).toBeGreaterThanOrEqual(40)
+    // ENG-1876 — the hedge waits 40 ms on a timer, and a timer can fire ~1 ms early against Date.now():
+    // main's CI measured 39 (5 Nov). The paint lasted at least the hedge's wait, give or take that 1 ms.
+    expect((slides[0].timing_ms as { paint: number }).paint).toBeGreaterThanOrEqual(39)
     expect(slides[1].paint_hedge).toEqual({ trigger: 'standard', after_ms: 40, started: false, winner: 'first' })
   })
 
-  it('a refusal before the threshold is the existing refusal: template rescue, no second paint, no other model', async () => {
+  it('a refusal before the threshold is the existing refusal: template rescue, no second paint, no other model (no STYLE reference to blur, ENG-1910)', async () => {
     deck(2)
     mocks.generate.mockImplementation(async (options: PaintOptions) => {
       options.onProviderCall?.(options.model)

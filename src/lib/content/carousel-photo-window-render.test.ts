@@ -33,6 +33,10 @@ import {
   planStructuredPhotoSlides,
   photoSpotCopyLimits,
   decodeReferenceForReading,
+  extraWindowPhotos,
+  photosPerWindow,
+  compositePhotoIntoSpot,
+  hardCompositeApprovedPhoto,
   readRoutedPhotoSpots,
   spotBoxClearOfCopy,
   withPixelReadPhotoSpots,
@@ -114,8 +118,8 @@ describe('ENG-891 — each slide\'s photo mode', () => {
       ['artwork', 'no_photo_passed_the_desk'],
       ['standard', 'no_picture_on_this_slide'],
     ])
-    // One window per slide: the largest spot; the reference's other photo is flagged for a plain panel.
-    expect(plans[0]).toMatchObject({ spots: [spot], extraSpots: true, stylePosition: 1, styleUrl: 'https://set/1.png' })
+    // ENG-1893 — every usable spot is a window for a real photo: none is left a painted panel.
+    expect(plans[0]).toMatchObject({ spots: [spot, spot], extraSpots: false, stylePosition: 1, styleUrl: 'https://set/1.png' })
     expect(plans[0]).toMatchObject({ keepReal: true })
   })
 
@@ -348,14 +352,14 @@ describe('ENG-891 — each slide\'s photo mode', () => {
     expect(planPhotoSlides({ input: input(design5, [cited]), manifests: [manifest(1, 1)], analyses: [], requirements: [] })[0])
       .toMatchObject({ mode: 'window', reason: 'photo_spot_too_small_picture_box' })
     // The desk sizes the same place: the column, and the slide still needs a real photo.
-    expect(photoWindowSizes({ input: input(design5, slides), styleCount: 1 }).get(1)).toEqual({ width: 352, height: 713, photoSpot: true })
+    expect(photoWindowSizes({ input: input(design5, slides), styleCount: 1 }).get(1)).toEqual({ width: 352, height: 713, photoSpot: true, spotCount: 0 })
 
     // No picture box, or one that is a strip too (Aurum's 272x46): the template places it, real pixels.
     for (const styleProfile of [profile({ 1: [strip] }), withBox(profile({ 1: [strip] }), { x: 0.1, y: 0.8, width: 0.252, height: 0.034 })]) {
       const template = planPhotoSlides({ input: input(styleProfile, [operatorSlide(1)]), manifests: [manifest(1, 1)], analyses: [], requirements: [] })
       expect(template.map((plan) => [plan.mode, plan.reason, plan.keepReal])).toEqual([['template', 'photo_space_too_small', true]])
       // The desk's size check keeps the strip's size, as before: there is no better window to size for.
-      expect(photoWindowSizes({ input: input(styleProfile, [operatorSlide(1)]), styleCount: 1 }).get(1)).toEqual({ width: 1080, height: 108, photoSpot: true })
+      expect(photoWindowSizes({ input: input(styleProfile, [operatorSlide(1)]), styleCount: 1 }).get(1)).toEqual({ width: 1080, height: 108, photoSpot: true, spotCount: 0 })
     }
     // A picture box that is a strip with no photo spot at all: the template too, never a 46 px window.
     const stripBox = withBox(profile({ 1: [] }), { x: 0.1, y: 0.8, width: 0.252, height: 0.034 })
@@ -842,5 +846,152 @@ describe('ENG-983 — the cover as slides 2..n see it (DECK ANCHOR)', () => {
     expect(await anchorWithoutPlacedPhoto({ png, record: { placed_boxes: [null] } })).toBe(png)
     const blurred = await anchorWithoutPlacedPhoto({ png, record: { placed_boxes: [null, { x0: 0, y0: 0, x1: W, y1: 200 }] } })
     expect(maxStep(await rows(blurred), 100)).toBeLessThan(20)
+  })
+})
+
+
+describe('ENG-1893 — one real photo per panel', () => {
+  const PANELS = [
+    { box: { x: 0.05, y: 0.02, width: 0.9, height: 0.28 }, overlayRoles: [] },
+    { box: { x: 0.05, y: 0.36, width: 0.9, height: 0.28 }, overlayRoles: [] },
+    { box: { x: 0.05, y: 0.70, width: 0.9, height: 0.28 }, overlayRoles: [] },
+  ]
+
+  it('a 3-panel reference: three windows, none left a painted panel; a full-bleed first spot stays the only window', () => {
+    const [plan] = planPhotoSlides({ input: input(profile({ 1: PANELS }), [photoSlide(1)]), manifests: [manifest(1, 1)], analyses: [], requirements: [] })
+    expect(plan).toMatchObject({ mode: 'window', spots: PANELS, extraSpots: false })
+    const fullBleed = { box: { x: 0, y: 0, width: 1, height: 1 }, overlayRoles: [] }
+    const [bleed] = planPhotoSlides({ input: input(profile({ 1: [fullBleed, PANELS[1]] }), [photoSlide(1)]), manifests: [manifest(1, 1)], analyses: [], requirements: [] })
+    expect(bleed).toMatchObject({ mode: 'window', spots: [fullBleed], extraSpots: true })
+    // The desk is told how many panels the slide has.
+    expect(photoWindowSizes({ input: input(profile({ 1: PANELS }), [photoSlide(1)]), styleCount: 1 }).get(1)).toMatchObject({ photoSpot: true, spotCount: 3 })
+  })
+
+  it('the photos per window: main, each further one, then round again; the slide\'s further photos are read from its data URIs', () => {
+    expect(photosPerWindow(['a', 'b', 'c'], 3)).toEqual(['a', 'b', 'c'])
+    expect(photosPerWindow(['a', 'b'], 3)).toEqual(['a', 'b', 'a'])
+    expect(photosPerWindow(['a'], 3)).toEqual(['a', 'a', 'a'])
+    const bytes = Buffer.from('still')
+    const slide = {
+      ...photoSlide(1),
+      asset: { ...photoSlide(1).asset, extraPhotos: [
+        { imageUrl: 'https://cdn/1.jpg', sourceUrl: 'https://youtu.be/v?t=1', candidateId: 'video-still-1' },
+        { imageUrl: 'https://cdn/2.jpg', sourceUrl: 'https://youtu.be/v?t=2', candidateId: 'video-still-2' },
+        { imageUrl: 'https://cdn/3.jpg', sourceUrl: 'https://youtu.be/v?t=3', candidateId: 'video-still-3' },
+      ] },
+      // The second one's pixels are missing: it is left out.
+      extraResolvedImageUrls: [`data:image/jpeg;base64,${bytes.toString('base64')}`, '', `data:image/jpeg;base64,${bytes.toString('base64')}`],
+    } as CarouselRenderSlide
+    expect(extraWindowPhotos(slide, 3).map((photo) => photo.candidateId)).toEqual(['video-still-1', 'video-still-3'])
+    expect(extraWindowPhotos(slide, 2).map((photo) => photo.candidateId)).toEqual(['video-still-1'])
+    expect(extraWindowPhotos(slide, 1)).toEqual([])
+    expect(extraWindowPhotos(slide, 3)[0].photo.equals(bytes)).toBe(true)
+  })
+
+  it('the painter is told every window is a real photograph, and to paint no figure in any', () => {
+    const rules = photoWindowPromptRules({ spots: PANELS, key: 'magenta', prekeyed: true, slide: { width: 1080, height: 1350 }, cropPx: 45 })
+    expect(rules.picture).toContain('one into EACH of the 3 windows')
+    expect(rules.picture).toContain('do not paint a photograph, person, face, figure, scene or any picture in or behind any of them')
+    expect(rules.picture).not.toContain('plain flat panel')
+    expect(rules.output).toContain('The PHOTO WINDOWS are the only pictures on this slide')
+    // One window keeps its wording.
+    expect(photoWindowPromptRules({ spots: [PANELS[0]], key: 'magenta', prekeyed: true, slide: { width: 1080, height: 1350 }, cropPx: 45 }).output).toContain('The PHOTO WINDOW is the only picture')
+  })
+
+  const KEY = [243, 3, 235]
+  const PANEL = [18, 18, 22]
+  const solid = (rgb: number[]) => sharp({ create: { width: 900, height: 600, channels: 3, background: { r: rgb[0], g: rgb[1], b: rgb[2] } } }).png().toBuffer()
+  const paintPanels = async (keyed: boolean) => {
+    const raw = Buffer.alloc(1080 * 1350 * 3)
+    for (let y = 0; y < 1350; y++) for (let x = 0; x < 1080; x++) {
+      // Whole pixels, as the requested boxes are (`providerWindowBox` rounds).
+      const inside = PANELS.some(({ box }) => x >= Math.round(box.x * 1080) && x < Math.round((box.x + box.width) * 1080) && y >= Math.round(box.y * 1350) && y < Math.round((box.y + box.height) * 1350))
+      raw.set(keyed && inside ? KEY : PANEL, (y * 1080 + x) * 3)
+    }
+    return sharp(raw, { raw: { width: 1080, height: 1350, channels: 3 } }).png().toBuffer()
+  }
+  const centreOf = async (png: Buffer, index: number) => {
+    // A composite's PNG can carry alpha: read by its own channel count.
+    const { data, info } = await sharp(png).raw().toBuffer({ resolveWithObject: true })
+    const { box } = PANELS[index]
+    const q = (Math.round((box.y + box.height / 2) * 1350) * 1080 + 540) * info.channels
+    return [data[q], data[q + 1], data[q + 2]]
+  }
+  const RED = [200, 40, 40], GREEN = [40, 200, 40], BLUE = [40, 40, 200]
+
+  it('the compositor puts N photos in N windows (window, hard composite and the unkeyed spot paste alike)', async () => {
+    const keyed = await paintPanels(true)
+    const check = await checkPhotoWindow({ png: keyed, spots: PANELS, key: 'magenta', prekeyed: true, cropPx: 45, offsetPx: 45 })
+    expect(check.gate.usable).toBe(true)
+    const [red, green, blue] = await Promise.all([solid(RED), solid(GREEN), solid(BLUE)])
+    const none = { treatment: null, applied: false }
+    const windowed = await compositeApprovedPhoto({ png: keyed, check, photo: red, morePhotos: [{ photo: green }, { photo: blue }], spots: PANELS, treatment: none })
+    expect(await Promise.all([0, 1, 2].map((index) => centreOf(windowed.png, index)))).toEqual([RED, GREEN, BLUE])
+    // One photo only: it fills every window, no key or panel left in any.
+    const repeated = await compositeApprovedPhoto({ png: keyed, check, photo: red, spots: PANELS, treatment: none })
+    expect(await Promise.all([0, 1, 2].map((index) => centreOf(repeated.png, index)))).toEqual([RED, RED, RED])
+    // The hard composite pastes every window: the key still in the later ones does not refuse the first.
+    const hard = await hardCompositeApprovedPhoto({ png: keyed, check, photo: red, morePhotos: [{ photo: green }], textBoxes: [], treatment: none })
+    expect('refused' in hard).toBe(false)
+    if (!('refused' in hard)) {
+      expect(await Promise.all([0, 1, 2].map((index) => centreOf(hard.png, index)))).toEqual([RED, GREEN, RED])
+      expect(hard.record.placed_boxes).toHaveLength(3)
+    }
+    // The unkeyed paste (ENG-916): every spot, its own photo.
+    const plain = await paintPanels(false)
+    const spotted = await compositePhotoIntoSpot({ png: plain, spots: PANELS, photo: red, morePhotos: [{ photo: green }, { photo: blue }], textBoxes: [], treatment: none, cropPx: 45, offsetPx: 45 })
+    expect('refused' in spotted).toBe(false)
+    if (!('refused' in spotted)) expect(await Promise.all([0, 1, 2].map((index) => centreOf(spotted.png, index)))).toEqual([RED, GREEN, BLUE])
+  })
+
+  it('ENG-1893 (staging 4d11f9e9) — a stacked spot is ONE key window; its three photos come out in its three panels', async () => {
+    // The panels touch, as in the example: painted as one block, the check sees one window and passes.
+    const STACK = [{ box: { x: 0, y: 0.02, width: 1, height: 0.84 }, overlayRoles: [], panels: [
+      { x: 0, y: 0.02, width: 1, height: 0.28 }, { x: 0, y: 0.30, width: 1, height: 0.28 }, { x: 0, y: 0.58, width: 1, height: 0.28 },
+    ] }]
+    const raw = Buffer.alloc(1080 * 1350 * 3)
+    const { box } = STACK[0]
+    for (let y = 0; y < 1350; y++) for (let x = 0; x < 1080; x++) {
+      const inside = y >= Math.round(box.y * 1350) && y < Math.round((box.y + box.height) * 1350)
+      raw.set(inside ? KEY : PANEL, (y * 1080 + x) * 3)
+    }
+    const keyed = await sharp(raw, { raw: { width: 1080, height: 1350, channels: 3 } }).png().toBuffer()
+    const check = await checkPhotoWindow({ png: keyed, spots: STACK, key: 'magenta', prekeyed: true, cropPx: 45, offsetPx: 45 })
+    expect(check.requested).toHaveLength(1)
+    expect(check.gate.usable).toBe(true)
+    const [red, green, blue] = await Promise.all([solid(RED), solid(GREEN), solid(BLUE)])
+    const none = { treatment: null, applied: false }
+    const panelCentre = async (png: Buffer, index: number) => {
+      const { data, info } = await sharp(png).raw().toBuffer({ resolveWithObject: true })
+      const panel = STACK[0].panels[index]
+      const q = (Math.round((panel.y + panel.height / 2) * 1350) * 1080 + 540) * info.channels
+      return [data[q], data[q + 1], data[q + 2]]
+    }
+    const windowed = await compositeApprovedPhoto({ png: keyed, check, photo: red, morePhotos: [{ photo: green }, { photo: blue }], spots: STACK, treatment: none })
+    expect(await Promise.all([0, 1, 2].map((index) => panelCentre(windowed.png, index)))).toEqual([RED, GREEN, BLUE])
+    expect(windowed.record.placed_boxes).toHaveLength(1)
+    // Two stills for three panels: the main one again at the foot, never twice side by side.
+    const two = await compositeApprovedPhoto({ png: keyed, check, photo: red, morePhotos: [{ photo: green }], spots: STACK, treatment: none })
+    expect(await Promise.all([0, 1, 2].map((index) => panelCentre(two.png, index)))).toEqual([RED, GREEN, RED])
+    // Review — the painter left a SHORTER window (copy pushed it up): every panel still shows, in proportion.
+    const shortRaw = Buffer.alloc(1080 * 1350 * 3)
+    const shortFoot = Math.round((box.y + box.height * 0.8) * 1350)
+    for (let y = 0; y < 1350; y++) for (let x = 0; x < 1080; x++) {
+      shortRaw.set(y >= Math.round(box.y * 1350) && y < shortFoot ? KEY : PANEL, (y * 1080 + x) * 3)
+    }
+    const shortPaint = await sharp(shortRaw, { raw: { width: 1080, height: 1350, channels: 3 } }).png().toBuffer()
+    const shortCheck = await checkPhotoWindow({ png: shortPaint, spots: STACK, key: 'magenta', prekeyed: true, cropPx: 45, offsetPx: 45 })
+    const shortComposite = await compositeApprovedPhoto({ png: shortPaint, check: shortCheck, photo: red, morePhotos: [{ photo: green }, { photo: blue }], spots: STACK, treatment: none })
+    const atRow = async (png: Buffer, y: number) => {
+      const { data, info } = await sharp(png).raw().toBuffer({ resolveWithObject: true })
+      const q = (y * 1080 + 540) * info.channels
+      return [data[q], data[q + 1], data[q + 2]]
+    }
+    const top = Math.round(box.y * 1350)
+    const third = (shortFoot - top) / 3
+    expect(await Promise.all([0.5, 1.5, 2.5].map((share) => atRow(shortComposite.png, Math.round(top + share * third))))).toEqual([RED, GREEN, BLUE])
+    const hard = await hardCompositeApprovedPhoto({ png: keyed, check, photo: red, morePhotos: [{ photo: green }, { photo: blue }], spots: STACK, textBoxes: [], treatment: none })
+    expect('refused' in hard).toBe(false)
+    if (!('refused' in hard)) expect(await Promise.all([0, 1, 2].map((index) => panelCentre(hard.png, index)))).toEqual([RED, GREEN, BLUE])
   })
 })

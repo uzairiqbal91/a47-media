@@ -23,10 +23,13 @@ import {
 import {
   carouselSetHasPhotoSpot,
   isUsablePhotoSpace,
+  PHOTO_SPOT_MIN_AREA,
+  PHOTO_SPOT_MIN_CONFIDENCE,
   photoSpotOverlayRoles,
   referencePhotoSpots,
   type CarouselPhotoSpot,
 } from '@/lib/content/carousel-photo-spots'
+import { stackedPhotoPanels } from '@/lib/content/carousel-stacked-panels'
 import type { ReferenceSlideAnalysis } from '@/lib/content/eval/carousel-reference-analysis'
 import type { CarouselReferenceLayout, CarouselStyleProfile } from '@/lib/content/carousel-style-profile'
 import { bodyPanelPadding } from '@/lib/content/compile-carousel-reference-layout'
@@ -37,6 +40,7 @@ import {
   choosePhotoWindowKey,
   compositePhotoWindows,
   detectPhotoWindows,
+  hardCompositeLayer,
   hardCompositePhoto,
   otherPhotoWindowKey,
   PHOTO_DESK_ARTWORK_CLOSING_NOTE,
@@ -49,10 +53,12 @@ import {
   PHOTO_SPOT_OUTPUT_RULE,
   PHOTO_WINDOW_KEYS,
   PHOTO_WINDOW_OUTPUT_RULE,
+  PHOTO_WINDOWS_OUTPUT_RULE,
   PHOTOREAL_REPAINT_CLOSING_NOTE,
   PHOTOREAL_REPAINT_RULE,
   SIMPLIFIED_REPAINT_CLOSING_NOTE,
   SIMPLIFIED_REPAINT_RULE,
+  fitPhotoToWindow,
   photoWindowGate,
   prekeyReference,
   providerWindowBox,
@@ -93,9 +99,13 @@ export type PhotoSlideMode = 'window' | 'template' | 'artwork' | 'standard'
 export interface PhotoSlidePlan {
   mode: PhotoSlideMode
   reason: string
-  /** Window slides: the reference's photo spots used as windows (largest first). */
+  /**
+   * Window slides: the reference's photo spots used as windows (largest first). ENG-1893 — every
+   * spot big enough to show a photo, each a window for a real photo (the slide's own further photos,
+   * else its main one again); a full-bleed first spot stays the only window.
+   */
   spots?: CarouselPhotoSpot[]
-  /** Window slides: the reference shows more photographs than this slide has photos for. */
+  /** Window slides: the reference shows photographs that are no window here (a strip): plain panels. */
   extraSpots?: boolean
   stylePosition?: number
   styleUrl?: string
@@ -155,6 +165,9 @@ const CUTOUT_TREATMENT = /\bcut[\s-]?outs?\b|\bcollage\b/i
 /** A word that negates the rest of its clause: "no cut-outs or collage", "not a collage", "without cutouts". */
 const NEGATION = /\b(?:no|not|non|never|without|nor|avoid(?:s|ing)?|free of|rather than|instead of)\b/i
 
+/** ENG-891 — where a pre-keyed window's STYLE reference is said to come from (never fetched). */
+export const PREKEYED_WINDOW_URL_PREFIX = 'https://photo-window.invalid/'
+
 /**
  * Is STYLE's picture treatment built from cut-outs (Aurum)? Read clause by clause (split on , ; . and
  * "but"), and a clause that negates before it names cut-outs or collage does not count: "photographic,
@@ -189,6 +202,122 @@ export function approvedPhotoBytes(slide: Pick<CarouselRenderSlide, 'resolvedIma
   if (slide.asset.assetType !== 'real_photo') return null
   const payload = dataImagePayload(slide.resolvedImageUrl?.trim() ?? '')
   return payload ? Buffer.from(payload, 'base64') : null
+}
+
+/**
+ * ENG-1893 — the photo for each of `windows` windows: the main photo, then each further one, then
+ * round again (three panels, two photos: main, second, main — never one photo twice side by side
+ * when another can stand between). PURE.
+ */
+export function photosPerWindow<T>(photos: readonly T[], windows: number): T[] {
+  if (photos.length === 0) return []
+  return Array.from({ length: Math.max(1, windows) }, (_, index) => photos[index % photos.length])
+}
+
+type PlacedPhoto = { photo: Buffer; photoText?: NormalizedBox[] }
+
+/**
+ * ENG-1893 (staging 4d11f9e9) — the photos a stacked spot's panels show, cut into its panels and
+ * stacked into ONE picture the size of `size` (the window the painter leaves for the whole stack).
+ * Each photo is cover-cropped to its own panel, centred on what draws the eye; the panels meet edge
+ * to edge as in the reference. The picture is then placed like any one photo. Its photos' text boxes
+ * are not carried over: each photo was already cropped to its panel here. PURE but for the decode.
+ */
+export async function stackedPanelPicture(
+  /**
+   * Each photo, or each photo with its text and people (`photoTextOf`: its lettering and the heads and
+   * shoulders of the people in it), which its panel's crop keeps whole (staging aa35a041, 5 Nov: a
+   * saliency crop kept Kenn Ricci's suit and cut his head off).
+   */
+  photos: ReadonlyArray<Buffer | PlacedPhoto>,
+  spot: Pick<CarouselPhotoSpot, 'box' | 'panels'>,
+  size: { width: number; height: number },
+): Promise<Buffer> {
+  const panels = spot.panels ?? []
+  const width = Math.max(1, Math.round(size.width))
+  const height = Math.max(1, Math.round(size.height))
+  const edge = (value: number, start: number, extent: number, px: number) => Math.round(((value - start) / extent) * px)
+  // Review — the panels meet edge to edge: a rounding gap (a black hairline) or a divider the split
+  // left out (the stack is one key window, so no divider is painted) is shared between the two panels
+  // either side of it. The first runs from the stack's top, the last to its foot.
+  const byTop = panels.map((panel, index) => ({ panel, index })).sort((a, b) => a.panel.y - b.panel.y)
+  const rows = new Map(byTop.map(({ panel, index }, order) => {
+    const prev = byTop[order - 1]?.panel
+    const next = byTop[order + 1]?.panel
+    const top = prev ? (prev.y + prev.height + panel.y) / 2 : spot.box.y
+    const bottom = next ? (panel.y + panel.height + next.y) / 2 : spot.box.y + spot.box.height
+    return [index, { top: edge(top, spot.box.y, spot.box.height, height), bottom: edge(bottom, spot.box.y, spot.box.height, height) }]
+  }))
+  const layers = await Promise.all(panels.map(async (panel, index) => {
+    const left = Math.max(0, edge(panel.x, spot.box.x, spot.box.width, width))
+    const top = Math.max(0, rows.get(index)!.top)
+    const right = Math.min(width, edge(panel.x + panel.width, spot.box.x, spot.box.width, width))
+    const bottom = Math.min(height, rows.get(index)!.bottom)
+    const entry = photos[index % Math.max(1, photos.length)]
+    if (!entry || right - left < 1 || bottom - top < 1) return null
+    const { photo, photoText } = Buffer.isBuffer(entry) ? { photo: entry, photoText: undefined } : entry
+    // The single-photo crop (`fitPhotoToWindow`): its text and people kept whole, upscaled at most 2x.
+    const fitted = await fitPhotoToWindow(photo, right - left, bottom - top, photoText?.length ? { protect: photoText } : {})
+    const input = await sharp(fitted.raw, { raw: { width: fitted.width, height: fitted.height, channels: 3 } }).png().toBuffer()
+    return { input, left, top }
+  }))
+  return sharp({ create: { width, height, channels: 3, background: { r: 0, g: 0, b: 0 } } })
+    .composite(layers.filter((layer): layer is { input: Buffer; left: number; top: number } => layer !== null))
+    .png()
+    .toBuffer()
+}
+
+/**
+ * ENG-1893 — one photo per window: the photos go round as `photosPerWindow` deals them, one per
+ * window or one per panel of a stacked window, and a stacked window's photos become its one picture
+ * (`stackedPanelPicture`, at that window's size). Spots with no panels are dealt exactly as before.
+ */
+export async function photosForWindows(
+  photos: readonly PlacedPhoto[],
+  spots: readonly Pick<CarouselPhotoSpot, 'box' | 'panels'>[],
+  windowBoxes: readonly PixelBox[],
+): Promise<PlacedPhoto[]> {
+  const windows = Math.max(1, windowBoxes.length)
+  const perWindow = Array.from({ length: windows }, (_, index) => spots[index]?.panels?.length ?? 1)
+  if (perWindow.every((count) => count === 1)) return photosPerWindow(photos, windows)
+  const dealt = photosPerWindow(photos, perWindow.reduce((sum, count) => sum + count, 0))
+  let next = 0
+  return Promise.all(perWindow.map(async (count, index) => {
+    const own = dealt.slice(next, next + count)
+    next += count
+    const spot = spots[index]
+    const box = windowBoxes[index]
+    if (count === 1 || !spot?.panels || !box) return own[0]
+    return { photo: await stackedPanelPicture(own, spot, { width: box.x1 - box.x0, height: box.y1 - box.y0 }) }
+  }))
+}
+
+/** ENG-1893 — one further photo for one window of a several-panel slide. */
+export interface WindowPhoto {
+  photo: Buffer
+  candidateId: string
+  sourceUrl: string
+  credit?: string
+  web?: true
+}
+
+/**
+ * ENG-1893 — the slide's further photos for its windows 2..n (`asset.extraPhotos`, their pixels in
+ * `extraResolvedImageUrls`), at most `windows - 1`. Only the ones whose pixels are here: a photo
+ * whose bytes are missing is left out, and the main photo repeats in its window.
+ */
+export function extraWindowPhotos(
+  slide: Pick<CarouselRenderSlide, 'asset' | 'extraResolvedImageUrls'>,
+  windows: number,
+): WindowPhoto[] {
+  if (slide.asset.assetType !== 'real_photo' || windows < 2) return []
+  const extras = slide.asset.extraPhotos ?? []
+  return extras.flatMap((extra, index) => {
+    const payload = dataImagePayload(slide.extraResolvedImageUrls?.[index]?.trim() ?? '')
+    return payload
+      ? [{ photo: Buffer.from(payload, 'base64'), candidateId: extra.candidateId, sourceUrl: extra.sourceUrl, ...(extra.credit ? { credit: extra.credit } : {}), ...(extra.web ? { web: true as const } : {}) }]
+      : []
+  }).slice(0, windows - 1)
 }
 
 function styleEntry(manifest: CarouselReferenceManifest) {
@@ -270,12 +399,16 @@ export function planPhotoSlides(params: {
     const shareAlike = isShareAlikePhoto(slide)
     const keepReal = asked || deskApproved
     const flags = keepReal ? { keepReal: true } : {}
+    // ENG-1893 — every usable spot is a window for a real photo (Andre, 4 Nov: each panel a real still;
+    // too few, the main photo again, never a painted panel). A full-bleed first spot keeps its own path
+    // (`fullBleedCompositeApprovedPhoto` places one photo under the copy): it stays the only window.
+    const windowsOf = (windowSpots: CarouselPhotoSpot[]) => (windowSpots.length > 1 && isFullBleedSpot(windowSpots[0].box) ? windowSpots.slice(0, 1) : windowSpots)
     const window = (windowSpots: CarouselPhotoSpot[], reason: string) => ({
       mode: 'window' as const,
       reason,
-      spots: windowSpots.slice(0, 1),
+      spots: windowsOf(windowSpots),
       // Review, round 1 — a strip left out is still a photograph STYLE shows: the painter keeps it plain.
-      extraSpots: windowSpots.length > 1 || referenceSpots.length > spots.length,
+      extraSpots: windowsOf(windowSpots).length < windowSpots.length || referenceSpots.length > spots.length,
       stylePosition: style!.position,
       styleUrl: style!.url,
       ...flags,
@@ -474,6 +607,79 @@ export function photoSpotCopyLimits(
   }
 }
 
+/** How far apart (slide shares) a spot's top-left and width may be from the media box it was cut from. */
+const SAME_MEDIA_TOLERANCE = 0.02
+
+/**
+ * ENG-1893 (staging 982f1842, 5 Nov) — a reference's one photo spot as the separate photos it stacks
+ * (`stackedPhotoPanels`), or null when the pixels show one photo. The box read is the analysis's own
+ * media box the spot came from (the compiler cuts a spot at a reconciled body panel; on a stack of
+ * photos with captions over them that "panel" is the next photos), and the spot itself when that
+ * reading finds no stack (a real panel under the media box is no photo).
+ *
+ * Staging 4d11f9e9 (5 Nov) — ONE spot over the whole stack, its photos in `panels`: three touching
+ * spots were painted as one key block, so the window check found one of three and the slide went to
+ * the template. The painter, the check and every paste see one window; the photos are cut into the
+ * panels and stacked into one picture first (`stackedPanelPicture`). The stack keeps what the
+ * reference sets over it and the spot's scrims at its top and foot (rescaled), and no fade. Panels go
+ * top to bottom when they are of a size, else the largest first, so the main photo takes the top
+ * panel of an even stack.
+ */
+export function stackedPhotoSpots(
+  image: DecodedReference,
+  spot: CarouselPhotoSpot,
+  components: ReferenceSlideAnalysis['components'] | undefined,
+): CarouselPhotoSpot[] | null {
+  const near = (a: number, b: number) => Math.abs(a - b) <= SAME_MEDIA_TOLERANCE
+  const media = (components ?? [])
+    .filter((component) => component.role === 'media'
+      && component.evidence.confidence >= PHOTO_SPOT_MIN_CONFIDENCE
+      && component.box.width * component.box.height >= PHOTO_SPOT_MIN_AREA
+      && near(component.box.x, spot.box.x) && near(component.box.y, spot.box.y) && near(component.box.width, spot.box.width)
+      && component.box.height > spot.box.height + 0.005)
+    .sort((a, b) => b.box.height - a.box.height)[0]
+  const first = (media ? stackedPhotoPanels(image, media.box) : null) ?? stackedPhotoPanels(image, spot.box)
+  if (!first) return null
+  // ENG-1938 (staging 3ebc3a5f, 5 Nov: the example's third photo sat under its caption, the analysis
+  // cut the stack at 0.563, and the painter copied that photo — two people from someone else's post —
+  // below our stills) — a stack that stops short of the slide's foot is read on to it. The longer
+  // reading wins when it starts with the same photo and finds MORE photos: a flat copy panel below is
+  // either no stack or a strip merged into the last photo (the same count), and the first reading stands.
+  const readFrom = media?.box ?? spot.box
+  const toFoot = readFrom.y + readFrom.height < 0.98
+    ? stackedPhotoPanels(image, { x: readFrom.x, y: readFrom.y, width: readFrom.width, height: 1 - readFrom.y })
+    : null
+  const footOf = (panels: NormalizedBox[]) => panels[panels.length - 1].y + panels[panels.length - 1].height
+  const runsOn = toFoot !== null
+    && toFoot.length > first.length
+    && Math.abs(toFoot[0].y - first[0].y) <= SAME_MEDIA_TOLERANCE
+    && footOf(toFoot) > footOf(first) + SAME_MEDIA_TOLERANCE
+  const read = runsOn ? toFoot! : first
+  const analysedBox = runsOn
+    ? { x: readFrom.x, y: readFrom.y, width: readFrom.width, height: 1 - readFrom.y }
+    : read[0].y >= spot.box.y - 1e-6 && read[read.length - 1].y + read[read.length - 1].height <= spot.box.y + spot.box.height + 1e-6
+      ? spot.box
+      : media!.box
+  const tallest = Math.max(...read.map((panel) => panel.height))
+  const panels = read.every((panel) => panel.height >= 0.9 * tallest)
+    ? read
+    : [...read].sort((a, b) => b.height - a.height || a.y - b.y)
+  const top = read[0]
+  const bottom = read[read.length - 1]
+  const box = { x: Math.min(...read.map((panel) => panel.x)), y: top.y, width: Math.max(...read.map((panel) => panel.x + panel.width)) - Math.min(...read.map((panel) => panel.x)), height: bottom.y + bottom.height - top.y }
+  // The reference's scrims sit at the stack's own top and foot: rescaled from the spot to the stack.
+  const scrims = (spot.scrims ?? [])
+    .filter((scrim) => (scrim.side === 'top' ? Math.abs(box.y - spot.box.y) < 1e-6 : Math.abs(box.y + box.height - (spot.box.y + spot.box.height)) < 1e-6))
+    .map((scrim) => ({ ...scrim, extent: Math.round(Math.min(1, scrim.extent * spot.box.height / box.height) * 1000) / 1000 }))
+  return [{
+    box,
+    panels,
+    overlayRoles: components ? photoSpotOverlayRoles(box, components) : spot.overlayRoles,
+    ...(scrims.length ? { scrims } : {}),
+    pixelReading: { analysedBox, runOn: 0, stackedPanels: read.length },
+  }]
+}
+
 /**
  * Staging, 29 Sep — the profile's photo spots as the routed references' PIXELS show them
  * (`readReferencePhotoSpot`): run on through the photo's dark tail to where the flat panel begins,
@@ -487,6 +693,12 @@ export function photoSpotCopyLimits(
 export function withPixelReadPhotoSpots(
   profile: CarouselStyleProfile,
   images: Map<number, DecodedReference>,
+  /**
+   * ENG-1893 — split a reference that stacks photos full-width into one spot per photo. Off unless the
+   * piece copies an example from chat (a one-off look): a brand's own set with one tall photo and a
+   * sharp horizon must never be cut into panels (9 prod sets in 4 workspaces have such a spot).
+   */
+  options: { splitStackedPanels?: boolean } = {},
 ): { profile: CarouselStyleProfile; changes: Array<Record<string, unknown>> } {
   const round = (value: number) => Math.round(value * 1000) / 1000
   const changes: Array<Record<string, unknown>> = []
@@ -495,6 +707,14 @@ export function withPixelReadPhotoSpots(
     const layout = entry.layout
     if (!image || !layout?.photoSpots?.length) return entry
     const components = profile.referenceAnalysis?.slides.find((slide) => slide.position === entry.position && slide.status === 'analysed')?.components
+    // ENG-1893 — one spot that stacks several photos becomes one spot whose panels are its photos, before any other reading.
+    if (layout.photoSpots.length === 1 && !layout.photoSpots[0].pixelReading) {
+      const stacked = options.splitStackedPanels ? stackedPhotoSpots(image, layout.photoSpots[0], components) : null
+      if (stacked) {
+        changes.push({ position: entry.position, spot: 0, stacked_panels: stacked[0].panels ?? [] })
+        return { ...entry, layout: { ...layout, photoSpots: stacked } }
+      }
+    }
     let changed = false
     const photoSpots = layout.photoSpots.map((spot, index) => {
       if (spot.pixelReading) return spot
@@ -598,6 +818,8 @@ export async function readRoutedPhotoSpots(params: {
   timeoutMs?: number
   /** The render's reference warm-up (`createReferencePrewarm`): its prepared bytes are reused. */
   prewarm?: ReferencePrewarm
+  /** ENG-1893 — split stacked photos into panels (a look copied from an example in chat only). */
+  splitStackedPanels?: boolean
 }): Promise<{ profile: CarouselStyleProfile | undefined; record?: Record<string, unknown> }> {
   const profile = params.input.styleProfile
   if (!profile || !carouselSetHasPhotoSpot(profile) || params.styleUrls.length === 0) return { profile }
@@ -622,7 +844,7 @@ export async function readRoutedPhotoSpots(params: {
     const decoded = base64 ? await decodeReferenceForReading(Buffer.from(base64, 'base64')) : null
     if (decoded) images.set(position, decoded)
   }))
-  const read = withPixelReadPhotoSpots(profile, images)
+  const read = withPixelReadPhotoSpots(profile, images, { splitStackedPanels: params.splitStackedPanels === true })
   return {
     profile: read.profile,
     record: {
@@ -664,7 +886,7 @@ export async function preparePhotoWindow(params: {
   const keySource = params.first?.keySource ?? (byDescription ? 'style_description' as const : 'reference_pixels' as const)
   const key = params.key ?? choice.key
   const keyed = await prekeyReference(referenceBytes, plan.spots.map((spot) => ({ ...spot.box, ...(spot.shape ? { shape: spot.shape } : {}) })), key)
-  const prekeyedUrl = `https://photo-window.invalid/slide-${params.slidePosition}-${key}.png`
+  const prekeyedUrl = `${PREKEYED_WINDOW_URL_PREFIX}slide-${params.slidePosition}-${key}.png`
   const style = styleEntry(params.manifest)
   const prepared: PreparedReference = {
     image: { base64: keyed.toString('base64'), mimeType: 'image/png' },
@@ -805,7 +1027,7 @@ export function photoWindowPromptRules(params: {
       block,
       ...(params.short && target ? [photoWindowShortRule(params.short, target, params.typeSizes)] : []),
     ].join('\n'),
-    output: PHOTO_WINDOW_OUTPUT_RULE,
+    output: boxes.length > 1 ? PHOTO_WINDOWS_OUTPUT_RULE : PHOTO_WINDOW_OUTPUT_RULE,
     window: true,
   }
 }
@@ -1055,18 +1277,27 @@ export async function compositeApprovedPhoto(params: {
   photo: Buffer
   /** ENG-1822 — the photo's prominent text (`readPhotoText`), kept whole by the crop. */
   photoText?: NormalizedBox[]
+  /**
+   * ENG-1893 — the photos for windows 2..n, each with its own text. Fewer than the windows: they go
+   * round again from the main photo (`photosPerWindow`; none: the main photo in every window).
+   */
+  morePhotos?: Array<{ photo: Buffer; photoText?: NormalizedBox[] }>
   spots: CarouselPhotoSpot[]
   treatment: { treatment: CarouselPhotoTreatment | null; applied: boolean; reason?: string }
 }): Promise<PhotoWindowFinish> {
   const { data } = await sharp(params.png).removeAlpha().raw().toBuffer({ resolveWithObject: true })
-  const treated = params.treatment.applied && params.treatment.treatment
-    ? await applyPhotoTreatment(params.photo, params.treatment.treatment).catch(() => params.photo)
-    : params.photo
+  // ENG-1893 — a stacked picture is built at the window the painter LEFT (review: built at the asked
+  // size and cover-cut into a shorter window, an end panel was cut away), else at the asked box.
+  const windowBoxes = params.check.det.windows.map((window, index) => (window.detected && window.matteBox ? window.matteBox : params.check.requested[index]))
+  const all = await photosForWindows([{ photo: params.photo, photoText: params.photoText }, ...(params.morePhotos ?? [])], params.spots, windowBoxes)
+  const treated = await Promise.all(all.map(({ photo }) => (params.treatment.applied && params.treatment.treatment
+    ? applyPhotoTreatment(photo, params.treatment.treatment).catch(() => photo)
+    : Promise.resolve(photo))))
   const composite = await compositePhotoWindows({
     painted: data,
     det: params.check.det,
-    photos: [treated],
-    ...(params.photoText?.length ? { photoText: [params.photoText] } : {}),
+    photos: treated,
+    ...(all.some((entry) => entry.photoText?.length) ? { photoText: all.map((entry) => entry.photoText) } : {}),
     fades: params.spots.map(photoSpotFades),
     // Review, round 3 — a scrim's extent is a share of the ANALYSED spot: drawn over that height in
     // the slide's pixels, never over a share of the taller window a run-on or the painter made.
@@ -1139,37 +1370,57 @@ export async function hardCompositeApprovedPhoto(params: {
   check: PhotoWindowCheck
   /** ENG-1822 — the spot's shape, so the paste is cut to it (absent: a rectangle). */
   shape?: PhotoSpotShape
+  /** ENG-1893 — each window's shape (absent: `shape` for the first, a rectangle for the rest). */
+  shapes?: Array<PhotoSpotShape | undefined>
   photoText?: NormalizedBox[]
   photo: Buffer
+  /** ENG-1893 — the photos for windows 2..n (`photosPerWindow`; none: the main photo in each). */
+  morePhotos?: Array<{ photo: Buffer; photoText?: NormalizedBox[] }>
+  /** ENG-1893 — the windows' spots: a stacked one takes its panels' photos as one picture. */
+  spots?: CarouselPhotoSpot[]
   textBoxes: Array<{ x: number; y: number; width: number; height: number }>
   treatment: { treatment: CarouselPhotoTreatment | null; applied: boolean }
   /** OCR did not run on the paint: with no word boxes the paste could cover the copy unseen. */
   ocrUnavailable?: boolean
 }): Promise<PhotoWindowFinish | { refused: string }> {
   if (params.ocrUnavailable) return { refused: 'ocr_unavailable' }
-  const { data, info } = await sharp(params.png).removeAlpha().raw().toBuffer({ resolveWithObject: true })
-  const treated = params.treatment.applied && params.treatment.treatment
-    ? await applyPhotoTreatment(params.photo, params.treatment.treatment).catch(() => params.photo)
-    : params.photo
-  const box = params.check.requested[0]
-  if (!box) return { refused: 'empty_box' }
-  const result = await hardCompositePhoto({
-    painted: data,
-    width: info.width,
-    height: info.height,
-    box,
-    photo: treated,
-    key: params.check.key,
-    textBoxes: params.textBoxes,
-    ...(params.shape ? { shape: params.shape } : {}),
-    ...(params.photoText?.length ? { photoText: params.photoText } : {}),
-  })
-  if ('refused' in result) return { refused: result.refused }
+  const decoded = await sharp(params.png).removeAlpha().raw().toBuffer({ resolveWithObject: true })
+  const { info } = decoded
+  const boxes = params.check.requested
+  if (!boxes[0]) return { refused: 'empty_box' }
+  const all = await photosForWindows([{ photo: params.photo, photoText: params.photoText }, ...(params.morePhotos ?? [])], params.spots ?? [], boxes)
+  const treat = (photo: Buffer) => (params.treatment.applied && params.treatment.treatment
+    ? applyPhotoTreatment(photo, params.treatment.treatment).catch(() => photo)
+    : Promise.resolve(photo))
+  // ENG-1893 — every window is pasted (a key window left unpasted would show its key), all in one
+  // composite; each paste's key check leaves out the other windows. Any one refused refuses all.
+  const layers: sharp.OverlayOptions[] = []
+  const edits: string[] = []
+  for (const [index, box] of boxes.entries()) {
+    const entry = all[index]
+    const shape = params.shapes?.[index] ?? (index === 0 ? params.shape : undefined)
+    const result = await hardCompositeLayer({
+      painted: decoded.data,
+      width: info.width,
+      height: info.height,
+      box,
+      photo: await treat(entry.photo),
+      key: params.check.key,
+      textBoxes: params.textBoxes,
+      ...(boxes.length > 1 ? { alsoPasted: boxes.filter((_, other) => other !== index) } : {}),
+      ...(shape ? { shape } : {}),
+      ...(entry.photoText?.length ? { photoText: entry.photoText } : {}),
+    })
+    if ('refused' in result) return { refused: result.refused }
+    layers.push(result.layer)
+    edits.push(...result.edits)
+  }
+  const png = await sharp(decoded.data, { raw: { width: info.width, height: info.height, channels: 3 } }).composite(layers).png().toBuffer()
   return {
-    png: result.png,
+    png,
     record: {
-      placed_boxes: [box],
-      edits: [...result.edits, ...(params.treatment.applied && params.treatment.treatment ? [`photo_treatment:${params.treatment.treatment.type}`] : [])],
+      placed_boxes: boxes,
+      edits: [...edits, ...(params.treatment.applied && params.treatment.treatment ? [`photo_treatment:${params.treatment.treatment.type}`] : [])],
     },
   }
 }
@@ -1183,6 +1434,13 @@ export async function fullBleedCompositeApprovedPhoto(params: {
   png: Buffer
   check: PhotoWindowCheck
   photo: Buffer
+  /**
+   * ENG-1893 (staging bde2bc7a, 5 Nov: the full-bleed stack cut Kenn Ricci's head off at the mouth) —
+   * the photo's text and people, which each panel's crop keeps whole, as the other pastes do.
+   */
+  photoText?: NormalizedBox[]
+  /** ENG-1893 — a stacked spot's further photos, one per panel after the first. */
+  morePhotos?: Array<{ photo: Buffer; photoText?: NormalizedBox[] }>
   spots: CarouselPhotoSpot[]
   textBoxes: Array<{ x: number; y: number; width: number; height: number }>
   /** The painted logo's area on the delivered slide: lifted with the copy. */
@@ -1196,9 +1454,12 @@ export async function fullBleedCompositeApprovedPhoto(params: {
   const spot = params.spots[0]
   if (!box || !spot) return { refused: 'empty_box' }
   const { data, info } = await sharp(params.png).removeAlpha().raw().toBuffer({ resolveWithObject: true })
+  // ENG-1893 — a stacked spot's photos, as the one picture the stack shows.
+  const [placed] = await photosForWindows([{ photo: params.photo, photoText: params.photoText }, ...(params.morePhotos ?? [])], [spot], [box])
+  const photo = placed?.photo ?? params.photo
   const treated = params.treatment.applied && params.treatment.treatment
-    ? await applyPhotoTreatment(params.photo, params.treatment.treatment).catch(() => params.photo)
-    : params.photo
+    ? await applyPhotoTreatment(photo, params.treatment.treatment).catch(() => photo)
+    : photo
   const out = await fullBleedCompositePhoto({
     painted: data,
     width: info.width,
@@ -1253,40 +1514,68 @@ export async function compositePhotoIntoSpot(params: {
   offsetPx: number
   ocrUnavailable?: boolean
   photoText?: NormalizedBox[]
+  /** ENG-1893 — the photos for spots 2..n (`photosPerWindow`; none: the main photo in each). */
+  morePhotos?: Array<{ photo: Buffer; photoText?: NormalizedBox[] }>
 }): Promise<PhotoWindowFinish | { refused: string }> {
   // No word boxes: the paste could cover the copy unseen (the hard composite's own rule).
   if (params.ocrUnavailable) return { refused: 'ocr_unavailable' }
-  const spot = params.spots[0]
-  if (!spot) return { refused: 'empty_box' }
-  const { data, info } = await sharp(params.png).removeAlpha().raw().toBuffer({ resolveWithObject: true })
-  const slide = { width: info.width, height: info.height }
-  const requested = slideWindowBox(providerWindowBox(spot.box, slide, params.cropPx), slide, params.offsetPx)
-  const box = spotBoxClearOfCopy(requested, params.textBoxes, slide)
-  if (!box) return { refused: 'covers_copy' }
-  const treated = params.treatment.applied && params.treatment.treatment
-    ? await applyPhotoTreatment(params.photo, params.treatment.treatment).catch(() => params.photo)
-    : params.photo
-  const result = await hardCompositePhoto({
-    painted: data,
-    width: info.width,
-    height: info.height,
-    box,
-    photo: treated,
-    // Unkeyed: the key only names the colour the panel sample ignores; nothing is checked against it.
-    key: 'magenta',
-    textBoxes: params.textBoxes,
-    unkeyed: true,
-    ...(params.photoText?.length ? { photoText: params.photoText } : {}),
-  })
-  if ('refused' in result) return { refused: result.refused }
-  const trimmed = box.y0 !== requested.y0 || box.y1 !== requested.y1
+  if (!params.spots[0]) return { refused: 'empty_box' }
+  const decoded = await sharp(params.png).removeAlpha().raw().toBuffer({ resolveWithObject: true })
+  const slide = { width: decoded.info.width, height: decoded.info.height }
+  const requestedBoxes = params.spots.map((spot) => slideWindowBox(providerWindowBox(spot.box, slide, params.cropPx), slide, params.offsetPx))
+  const pasteBoxes = requestedBoxes.map((requested) => spotBoxClearOfCopy(requested, params.textBoxes, slide))
+  // ENG-1893 — a stacked picture is built at the box it is pasted in (trimmed clear of the copy, its
+  // panels shortened in proportion), never cover-cut into it with a panel lost.
+  const all = await photosForWindows([{ photo: params.photo, photoText: params.photoText }, ...(params.morePhotos ?? [])], params.spots, pasteBoxes.map((box, index) => box ?? requestedBoxes[index]))
+  // ENG-1893 — every spot takes its photo, all in one composite. The first spot's paste decides as
+  // before; a further spot the copy leaves no room in stays the plain panel the painter left.
+  const layers: sharp.OverlayOptions[] = []
+  const placed: Array<PixelBox | null> = []
+  const edits: string[] = []
+  const leftPlain: number[] = []
+  let trimmed = false
+  for (const index of params.spots.keys()) {
+    const requested = requestedBoxes[index]
+    const box = pasteBoxes[index]
+    const entry = all[index]
+    const treated = params.treatment.applied && params.treatment.treatment
+      ? await applyPhotoTreatment(entry.photo, params.treatment.treatment).catch(() => entry.photo)
+      : entry.photo
+    const result = box
+      ? await hardCompositeLayer({
+          painted: decoded.data,
+          width: slide.width,
+          height: slide.height,
+          box,
+          photo: treated,
+          // Unkeyed: the key only names the colour the panel sample ignores; nothing is checked against it.
+          key: 'magenta',
+          textBoxes: params.textBoxes,
+          unkeyed: true,
+          ...(entry.photoText?.length ? { photoText: entry.photoText } : {}),
+        })
+      : { refused: 'covers_copy' as const }
+    if ('refused' in result) {
+      if (index === 0) return { refused: result.refused }
+      leftPlain.push(index)
+      placed.push(null)
+      continue
+    }
+    if (box && (box.y0 !== requested.y0 || box.y1 !== requested.y1)) trimmed = true
+    layers.push(result.layer)
+    placed.push(box)
+    edits.push(...result.edits)
+  }
+  const png = await sharp(decoded.data, { raw: { width: slide.width, height: slide.height, channels: 3 } }).composite(layers).png().toBuffer()
   return {
-    png: result.png,
+    png,
     record: {
-      placed_boxes: [box],
-      requested_box: requested,
+      placed_boxes: placed,
+      requested_box: requestedBoxes[0],
+      ...(requestedBoxes.length > 1 ? { requested_boxes: requestedBoxes } : {}),
+      ...(leftPlain.length ? { spots_left_plain: leftPlain } : {}),
       ...(trimmed ? { trimmed_for_copy: true } : {}),
-      edits: [...result.edits, ...(params.treatment.applied && params.treatment.treatment ? [`photo_treatment:${params.treatment.treatment.type}`] : [])],
+      edits: [...edits, ...(params.treatment.applied && params.treatment.treatment ? [`photo_treatment:${params.treatment.treatment.type}`] : [])],
     },
   }
 }

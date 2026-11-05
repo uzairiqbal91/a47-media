@@ -323,6 +323,22 @@ describe('why each photo — the other slide kinds', () => {
     expect(slidePhotoReasons(painted([slide]))[0].why).toMatch(/Check it: the exact event, or who is in it, could not be confirmed\.$/)
   })
 
+  it('ENG-1893: a still from the piece\'s own video on an unconfirmed face says where it is from and that it needs a check', () => {
+    const slide = {
+      position: 1,
+      content_asset: {
+        asset_type: 'real_photo',
+        reason_code: 'verified_source_relevant_image',
+        credit: 'Still from Aurum Story (YouTube)',
+        source_url: 'https://youtu.be/pod?t=12',
+        reason_codes: ['source_video_frame_unconfirmed'],
+      },
+    }
+    const why = slidePhotoReasons(painted([slide]))[0].why
+    expect(why).toContain('a still from the video this piece was made from')
+    expect(why).toMatch(/waits for a person to check it before it posts\.$/)
+  })
+
   it('ENG-982: a free-library photo picked as representative says it is not of this exact event, and credits its licence', () => {
     const slide = {
       position: 1,
@@ -425,5 +441,28 @@ describe('ENG-1358 — a slide whose picture is a photo-style AI picture is labe
     // A text-only template slide (ENG-985) never carries the register, so never the label.
     const textOnly = { position: 3, reason_codes: ['html_fallback', 'painted_photoreal_text_only'], content_asset: { asset_type: 'ai_fallback', reason_code: 'no_semantic_image_match' } }
     expect(slidePhotoReasons(painted([textOnly]))[0].outcome).toBe('no_photo')
+  })
+})
+
+describe('ENG-1893 — "Why each photo" names every photo a several-panel slide shows', () => {
+  it('the main photo, then each further panel\'s source', () => {
+    const copy = { render_metadata: { qa_snapshot: { slides: [{
+      position: 1,
+      photo_desk: { outcome: 'placed', candidate_id: 'video-still-1', source_url: 'https://youtu.be/v?t=1', checks_passed: [] },
+      content_asset: {
+        asset_type: 'real_photo', reason_code: 'verified_source_relevant_image', credit: 'Still from Aurum Story (YouTube)', source_url: 'https://youtu.be/v?t=1',
+        extra_photos: [
+          { candidate_id: 'video-still-2', source_url: 'https://youtu.be/v?t=2', credit: 'Still from Aurum Story (YouTube)' },
+          { candidate_id: 'web-photo-1', source_url: 'https://www.thestar.com.my/news/1', credit: 'Photo: thestar.com.my', web_photo: true },
+        ],
+      },
+    }] } } }
+    const [slide] = slidePhotoReasons(copy)
+    expect(slide.outcome).toBe('photo')
+    expect(slide.alsoFrom).toEqual([
+      { outlet: 'Still from Aurum Story (YouTube)', url: 'https://youtu.be/v?t=2' },
+      { outlet: 'thestar.com.my', url: 'https://www.thestar.com.my/news/1' },
+    ])
+    expect(slide.why).toContain('Its other 2 panels show further photos that passed the same checks for this slide.')
   })
 })

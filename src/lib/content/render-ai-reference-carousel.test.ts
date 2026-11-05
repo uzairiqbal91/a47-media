@@ -363,7 +363,7 @@ describe('7-slide raw ai_reference fan-out (GPT Image 2.5 Flare comparison)', ()
 
     expect(completeVariantMock).toHaveBeenCalledTimes(1)
     expect(createVariantMock).toHaveBeenCalledWith(expect.objectContaining({
-      promptVersion: 'carousel-ai-raw-reference-v6',
+      promptVersion: 'carousel-ai-raw-reference-v7',
     }))
     expect(completeVariantMock.mock.calls[0][0]).toMatchObject({
       status: 'needs_review',
@@ -876,13 +876,51 @@ describe('ENG-615 — a refused slide falls back to the HTML template', () => {
   const lastVariant = () => completeVariantMock.mock.calls.at(-1)![0]
   const slideMeta = () => (lastVariant().qaSnapshot.slides as Array<Record<string, unknown>>)
 
-  it('completes the piece, keeps the good slide, and marks the refused one as an html fallback', async () => {
+  it('ENG-1910 — a refused slide with no STYLE reference of its own is not painted again (nothing to blur)', async () => {
     const { serviceClient } = harness()
-    // The first slide to call is refused on content-safety grounds; the other renders normally.
+    let call = 0
+    generateImageMock.mockImplementation(async () => {
+      call += 1
+      if (call === 1) throw Object.assign(new Error('rejected by the safety system'), { name: 'GraphicModerationError', model: 'gpt-image-2.5-flare' })
+      return { bytes: onePixelPng, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }
+    })
+    await renderAiReferenceCarouselForRun({ runId: 'run-615', serviceClient, expectedWorkspaceId: 'ws-615', referenceMode: 'raw' })
+    expect(generateImageMock.mock.calls.filter((args) => (args[0] as { usageTag?: string }).usageTag === 'carousel.refusal-repaint')).toHaveLength(0)
+    expect(slideMeta().filter((slide) => slide.model === 'html')).toHaveLength(1)
+  })
+
+  it('ENG-1910 — a refused raw slide is painted once more by the model that refused, with STYLE\'s words blurred, and kept when that paint passes', async () => {
+    const { serviceClient } = harness()
+    // The slide has a STYLE reference to blur (an example given for this piece).
+    const base = await (loadContextMock as unknown as () => Promise<Record<string, unknown>>)()
+    loadContextMock.mockResolvedValue({ ...base, adHocStyleReferenceUrls: ['https://storage.example/example.png'] })
     let call = 0
     generateImageMock.mockImplementation(async () => {
       call += 1
       if (call === 1) {
+        throw Object.assign(new Error('rejected by the safety system'), { name: 'GraphicModerationError', model: 'gpt-image-2.5-flare' })
+      }
+      return { bytes: onePixelPng, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }
+    })
+    const result = await renderAiReferenceCarouselForRun({ runId: 'run-615', serviceClient, expectedWorkspaceId: 'ws-615', referenceMode: 'raw' })
+    expect(result.ok).toBe(true)
+    expect(slideMeta().filter((slide) => slide.model === 'html')).toHaveLength(0)
+    expect(composeFallbackMock).not.toHaveBeenCalled()
+    const repaints = generateImageMock.mock.calls.map((args) => args[0] as { usageTag?: string; model?: string; fallbackModels?: string[]; maskReferenceText?: unknown }).filter((options) => options.usageTag === 'carousel.refusal-repaint')
+    expect(repaints).toHaveLength(1)
+    expect(repaints[0]).toMatchObject({ model: 'gpt-image-2.5-flare', fallbackModels: [] })
+    expect(repaints[0].maskReferenceText).toBeDefined()
+    expect(slideMeta().some((slide) => (slide.reason_codes as string[]).includes('image_model_refused_repainted'))).toBe(true)
+  })
+
+  it('completes the piece, keeps the good slide, and marks the refused one as an html fallback', async () => {
+    const { serviceClient } = harness()
+    // The first slide to call is refused on content-safety grounds; the other renders normally.
+    let call = 0
+    // ENG-1910 — the refused slide's one words-blurred repaint is refused too: the template rescue follows.
+    generateImageMock.mockImplementation(async (options: { usageTag?: string }) => {
+      call += 1
+      if (call === 1 || options?.usageTag === 'carousel.refusal-repaint') {
         throw Object.assign(new Error('rejected by the safety system'), {
           name: 'GraphicModerationError',
           model: 'gpt-image-2.5-flare',
@@ -936,9 +974,10 @@ describe('ENG-615 — a refused slide falls back to the HTML template', () => {
     }
     const serviceClient = { storage: { from: () => storageApi } } as unknown as SupabaseClient
     let call = 0
-    generateImageMock.mockImplementation(async () => {
+    // ENG-1910 — the refused slide's one words-blurred repaint is refused too: the template rescue follows.
+    generateImageMock.mockImplementation(async (options: { usageTag?: string }) => {
       call += 1
-      if (call === 1) {
+      if (call === 1 || options?.usageTag === 'carousel.refusal-repaint') {
         throw Object.assign(new Error('rejected by the safety system'), {
           name: 'GraphicModerationError', model: 'gpt-image-2.5-flare',
         })
@@ -1012,9 +1051,10 @@ describe('ENG-615 — a refused slide falls back to the HTML template', () => {
     const { serviceClient } = harness()
     composeFallbackMock.mockRejectedValue(new Error('satori exploded'))
     let call = 0
-    generateImageMock.mockImplementation(async () => {
+    // ENG-1910 — the refused slide's one words-blurred repaint is refused too: the template rescue follows.
+    generateImageMock.mockImplementation(async (options: { usageTag?: string }) => {
       call += 1
-      if (call === 1) {
+      if (call === 1 || options?.usageTag === 'carousel.refusal-repaint') {
         throw Object.assign(new Error('rejected by the safety system'), {
           name: 'GraphicModerationError', model: 'gpt-image-2.5-flare',
         })
@@ -1484,5 +1524,17 @@ describe('ENG-1379 — the slide that ships is read again when its paint read no
     expect(await remeasureShippedSlide({ png, ocr: { recognize: vi.fn().mockResolvedValue({ data: { blocks: null } }) } as never, contract, brandTokens: new Set(), copy, geometry: painted })).toBeNull()
     expect(await remeasureShippedSlide({ png, ocr: { recognize: vi.fn().mockRejectedValue(new Error('ocr down')) } as never, contract, brandTokens: new Set(), copy, geometry: painted })).toBeNull()
     expect(await remeasureShippedSlide({ png, ocr: null, contract, brandTokens: new Set(), copy, geometry: painted })).toBeNull()
+  })
+})
+
+describe('ENG-1893 — a kept slide\'s further panel photos are kept off the repainted slides too', () => {
+  it('names the kept slide\'s extra photos with its main one', () => {
+    expect(keptSlidePhotoUrls({
+      positions: new Set([2]),
+      slides: [
+        { position: 1, photo_desk: { outcome: 'placed', image_url: 'https://cdn.example/still-1.jpg', extra_photos: [{ candidate_id: 'video-still-2', image_url: 'https://cdn.example/still-2.jpg', source_url: 'https://youtu.be/v?t=2' }] } },
+        { position: 2, photo_desk: { outcome: 'placed', image_url: 'https://cdn.example/repainted.jpg', extra_photos: [{ candidate_id: 'video-still-3', image_url: 'https://cdn.example/still-3.jpg', source_url: 'https://youtu.be/v?t=3' }] } },
+      ],
+    })).toEqual(['https://cdn.example/still-1.jpg', 'https://cdn.example/still-2.jpg'])
   })
 })
