@@ -67,6 +67,17 @@ export const PHOTO_DESK_MIN_SHORT_SIDE_PX = 600
  */
 export const PHOTO_DESK_MIN_SHARPNESS = 90
 /**
+ * ENG-1893 — the bar for a still cut from the deck's OWN source video (`isSourceVideoStillCandidate`).
+ * We decode it ourselves from the video's best file (1440 px, never a web thumbnail blown up), so
+ * the low-resolution case the bar above guards against does not arise; what is left is motion blur.
+ * Studio podcast footage scores low on Laplacian variance because its background is out of focus and
+ * its lighting flat, not because it is blurry. Measured 5 Nov on staging run f3603985 (Kenn Ricci,
+ * D76BdIPTfGw): three clean frames scored 37–43 at a 1080x507 panel, and every one of them failed the
+ * bar above. The same frames with a 1.5 px blur scored 4–6, with a 3 px blur 2. Other videos'
+ * stills scored 165–1,799 (Aurum, 2–4 Nov). The bar sits well above the blurred band.
+ */
+export const PHOTO_DESK_MIN_SHARPNESS_VIDEO_STILL = 20
+/**
  * Two photos whose closest region hashes (`photoDHash`) differ in at most this many bits are the same
  * photo. Measured 29 Sep on 14 real photos: a re-encode, a centred 10% crop or a 10% crop off one
  * edge 0–1 bits; a 1200x630 share-image recrop 0–4 on 12 of 14 (14 and 19 on the other two); two
@@ -526,8 +537,9 @@ export function checkPhotoForSlide(params: {
     if (!size.pass) failed.push('size')
     // Measured at THIS slide's window size when the desk measured it there (else the largest window).
     const sharpness = m.sharpnessByWindow?.[photoWindowKey(window)] ?? m.sharpness
-    const sharp = sharpness >= PHOTO_DESK_MIN_SHARPNESS
-    checks.sharpness = { score: sharpness, threshold: PHOTO_DESK_MIN_SHARPNESS, pass: sharp, window: photoWindowKey(window) }
+    const threshold = isSourceVideoStillCandidate(params.candidate) ? PHOTO_DESK_MIN_SHARPNESS_VIDEO_STILL : PHOTO_DESK_MIN_SHARPNESS
+    const sharp = sharpness >= threshold
+    checks.sharpness = { score: sharpness, threshold, pass: sharp, window: photoWindowKey(window) }
     if (!sharp) failed.push('sharpness')
   }
   // A product's own logo or screenshot, on a match that allowed it, counts as the story's photo.

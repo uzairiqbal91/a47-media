@@ -13,6 +13,7 @@ import {
   PHOTO_DESK_SCENE_CHECK_MIN_LEFT_MS,
   PHOTO_DESK_DUPLICATE_HAMMING,
   PHOTO_DESK_MIN_SHARPNESS,
+  PHOTO_DESK_MIN_SHARPNESS_VIDEO_STILL,
   photoDHash,
   photoFitsWindow,
   photoUrlKey,
@@ -253,6 +254,22 @@ describe('ENG-891 — the desk\'s checks and assignment', () => {
     slidePosition, candidateId, semanticRelevance: totalScore, entityMatch: 0.3, sameEvent: false, totalScore, rationale: '', reasonCodes: [],
   })
   const generic = (position: number): CarouselSubjectRequirement => ({ position, kind: 'generic', protectedEntities: [], storyEntities: [], requiresExactEvent: false, reasonCodes: [] })
+
+  it('ENG-1893 — a still from the deck\'s own video is held to the video bar (soft studio footage), a web photo to the usual one', () => {
+    const verdict = (c: CarouselImageCandidate, sharpness: number) => checkPhotoForSlide({
+      slidePosition: 2, candidate: c, score: { totalScore: 0.8, entityMatch: 0.3 }, analysis: analysis(c.id),
+      measurement: measurement({ sharpness }), window: WINDOW, requirement: generic(2), minScore: 0.5,
+    })
+    const still = candidate('video-still-1', { sourceUrl: 'https://youtu.be/D76BdIPTfGw?t=188' })
+    // Staging f3603985, 5 Nov: clean Kenn Ricci frames scored 37–43; blurred 1.5 px, 4–6.
+    expect(verdict(still, 40)).toMatchObject({ pass: true, failed: [] })
+    expect(verdict(still, 40).checks.sharpness).toMatchObject({ score: 40, threshold: PHOTO_DESK_MIN_SHARPNESS_VIDEO_STILL, pass: true })
+    expect(verdict(still, 6).failed).toEqual(['sharpness'])
+    // A web photo at the same score still fails; so does a still-looking id from somewhere else.
+    expect(verdict(candidate('p'), 40).failed).toEqual(['sharpness'])
+    expect(verdict(candidate('video-still-2', { sourceUrl: 'https://example.com/frame' }), 40).failed).toEqual(['sharpness'])
+    expect(PHOTO_DESK_MIN_SHARPNESS_VIDEO_STILL).toBeLessThan(PHOTO_DESK_MIN_SHARPNESS)
+  })
 
   it('names every check a photo failed: blurry, too small, a logo, watermarked, unsafe, paid stock, off-topic', () => {
     const verdict = (over: { m?: Partial<CandidatePhotoMeasurement>; a?: Partial<CarouselImageAnalysis> & { unsafe?: boolean }; c?: Partial<CarouselImageCandidate>; total?: number; own?: boolean }) => checkPhotoForSlide({
