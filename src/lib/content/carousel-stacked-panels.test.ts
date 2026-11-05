@@ -220,6 +220,23 @@ describe('ENG-1893 — the render\'s pixel reading turns a stacked example\'s on
     expect(Array.from(twoData.subarray((1100 * 1080 + 540) * 3, (1100 * 1080 + 540) * 3 + 3))).toEqual([220, 20, 20])
   })
 
+  it('each panel crop keeps the photo\'s people and text whole (staging aa35a041: the saliency crop cut Kenn Ricci\'s head off)', async () => {
+    // A 640x360 frame: a "head" band at the top, a busy, saliency-grabbing "suit" lower down.
+    const raw = Buffer.alloc(640 * 360 * 3)
+    const random = rng(7)
+    for (let y = 0; y < 360; y++) for (let x = 0; x < 640; x++) {
+      const px = y < 60 ? [230, 190, 160] : y > 200 ? [Math.round(random() * 255), Math.round(random() * 255), Math.round(random() * 255)] : [120, 120, 120]
+      raw.set(px, (y * 640 + x) * 3)
+    }
+    const frame = await sharp(raw, { raw: { width: 640, height: 360, channels: 3 } }).png().toBuffer()
+    const spot = { box: box(0, 0, 1, 0.4), panels: [box(0, 0, 1, 0.2), box(0, 0.2, 1, 0.2)] }
+    // A very wide panel (1080x150 per panel): most of the frame's height has to go.
+    const kept = await stackedPanelPicture([{ photo: frame, photoText: [box(0, 0, 1, 0.16)] }, { photo: frame }], spot, { width: 1080, height: 300 })
+    const { data } = await sharp(kept).removeAlpha().raw().toBuffer({ resolveWithObject: true })
+    // The first panel's top rows show the head band.
+    expect(Array.from(data.subarray((5 * 1080 + 540) * 3, (5 * 1080 + 540) * 3 + 3))).toEqual([230, 190, 160])
+  })
+
   it('review — panels meet edge to edge: no black hairline from rounding, no black band where a divider was left out', async () => {
     const solid = (r: number, g: number, b: number) => sharp({ create: { width: 640, height: 360, channels: 3, background: { r, g, b } } }).png().toBuffer()
     const [red, green, blue] = await Promise.all([solid(220, 20, 20), solid(20, 200, 40), solid(30, 40, 220)])

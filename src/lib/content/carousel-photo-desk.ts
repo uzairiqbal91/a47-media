@@ -490,6 +490,8 @@ export type PhotoDeskRecord =
        * each passed by the desk for this slide. A repaint keeps them off its other slides.
        */
       extra_photos?: Array<{ candidate_id: string; image_url?: string; source_url: string; outlet?: string }>
+      /** ENG-1893 — a still from the deck's own video another slide also shows: no other photo was left. */
+      reused_still?: true
     }
   | {
       outcome: 'no_photo_passed'
@@ -622,6 +624,7 @@ export function placedPhotoRecord(params: {
   operatorSupplied?: boolean
   duplicates?: string[]
   subjectRepeatPenalty?: boolean
+  reusedStill?: boolean
 }): PhotoDeskRecord {
   const { assignment, candidate, verdict } = params
   return {
@@ -642,6 +645,7 @@ export function placedPhotoRecord(params: {
     ...(verdict?.failed.length ? { failed_checks: verdict.failed } : {}),
     ...(params.duplicates?.length ? { duplicates: params.duplicates } : {}),
     ...(params.subjectRepeatPenalty ? { subject_repeat_penalty: true as const } : {}),
+    ...(params.reusedStill ? { reused_still: true as const } : {}),
   }
 }
 
@@ -765,6 +769,30 @@ export function assignWithPhotoDesk(params: {
         return original ? { ...assignment, totalScore: original.totalScore } : assignment
       })
   }
+  // ENG-1893 (Andre, 5 Nov: "reuse a still") — a slide every photo was used up for takes a still from
+  // the deck's OWN video that passed its checks for it, though another slide shows it: a real frame of
+  // the story beats painted artwork. Never one the slide either side shows, while another is left;
+  // never a web, library or cited photo (each of those is still used once).
+  const reused = new Set<number>()
+  const groupOfAssigned = (position: number) => {
+    const assignment = assignments.find((entry) => entry.slidePosition === position)
+    return assignment ? duplicates.get(assignment.candidateId) ?? assignment.candidateId : undefined
+  }
+  for (const slide of params.slides) {
+    if (assignments.some((assignment) => assignment.slidePosition === slide.position)) continue
+    const beside = new Set([groupOfAssigned(slide.position - 1), groupOfAssigned(slide.position + 1)].filter((group): group is string => group !== undefined))
+    const nextTo = (id: string) => beside.has(duplicates.get(id) ?? id)
+    const pick = passing
+      .filter((score) => score.slidePosition === slide.position && score.totalScore >= params.minScore)
+      .filter((score) => {
+        const candidate = candidateById.get(score.candidateId)
+        return candidate !== undefined && isSourceVideoStillCandidate(candidate)
+      })
+      .sort((a, b) => Number(nextTo(a.candidateId)) - Number(nextTo(b.candidateId)) || b.totalScore - a.totalScore || a.candidateId.localeCompare(b.candidateId))[0]
+    if (!pick) continue
+    assignments = [...assignments, { ...pick, candidate: candidateById.get(pick.candidateId)! }]
+    reused.add(slide.position)
+  }
   const records = new Map<number, PhotoDeskRecord>()
   for (const assignment of assignments) {
     const candidate = candidateById.get(assignment.candidateId) ?? assignment.candidate
@@ -781,6 +809,7 @@ export function assignWithPhotoDesk(params: {
       // A slide with no penalty is never "penalised" because its photo has no subject either.
       subjectRepeatPenalty: penalised.has(assignment.slidePosition)
         && penalised.get(assignment.slidePosition) === subjectOf(assignment.candidateId),
+      reusedStill: reused.has(assignment.slidePosition),
     }))
   }
   for (const slide of params.slides) {

@@ -31,6 +31,13 @@ const execFileAsync = promisify(execFile)
 /** The most paid sections one deck takes for its stills (each a section run, ~6.5¢ at 4K). */
 export const MAX_VIDEO_STILLS = 4
 /**
+ * ENG-1893 (Andre, 5 Nov: "cut more moments") — the most paid sections a deck whose look stacks
+ * several photos per slide takes: one moment per panel. A podcast camera barely moves in a second,
+ * so frames of one section are near copies (staging aa35a041: 3 distinct shots for 8 panels). About
+ * 6.5¢ a section, so up to ~26¢ more than {@link MAX_VIDEO_STILLS}.
+ */
+export const MAX_VIDEO_STILLS_FOR_PANELS = 8
+/**
  * ENG-1893 — frames read from each section's file, {@link FRAME_STEP_SECONDS} apart, in one decode
  * pass of the file already downloaded: more distinct stills for no further vendor call.
  */
@@ -286,6 +293,8 @@ export async function videoStillsForDeck(params: {
   deadline: number
   /** An export reads what is stored and never runs anything. */
   storedOnly?: boolean
+  /** ENG-1893 — the most sections to pay for ({@link MAX_VIDEO_STILLS} when absent). */
+  maxSections?: number
   deps?: StillDeps
   now?: () => number
 }): Promise<VideoStill[]> {
@@ -322,7 +331,7 @@ export async function videoStillsForDeck(params: {
     const claimedAt = claim ? Date.parse(claim.updated_at ?? claim.created_at ?? '') : NaN
     if (claim && !(now() - claimedAt > CLAIM_STALE_MS)) return []
 
-    const times = stillTimes(video.excerpt, Math.min(MAX_VIDEO_STILLS, params.count))
+    const times = stillTimes(video.excerpt, Math.min(Math.min(params.maxSections ?? MAX_VIDEO_STILLS, MAX_VIDEO_STILLS_FOR_PANELS), params.count))
     if (times.length === 0) return []
     await storage.upload(`${folder}/${CLAIM_FILE}`, new Blob([JSON.stringify({ at: new Date(now()).toISOString() })], { type: 'application/json' }), { upsert: true }).catch(() => null)
     const deps = params.deps ?? await defaultDeps()

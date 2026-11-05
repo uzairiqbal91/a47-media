@@ -6,7 +6,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-import { framesInSection, hashDistance, offsetInSection, quotedSpeakers, speakerAt, stillFrameFilter, stillTimes, videoStillsForDeck, youtubeVideoSource, MAX_VIDEO_STILL_CANDIDATES, MAX_VIDEO_STILLS, type StillDeps } from '@/lib/content/source-video-stills'
+import { framesInSection, hashDistance, offsetInSection, quotedSpeakers, speakerAt, stillFrameFilter, stillTimes, videoStillsForDeck, youtubeVideoSource, MAX_VIDEO_STILL_CANDIDATES, MAX_VIDEO_STILLS, MAX_VIDEO_STILLS_FOR_PANELS, type StillDeps } from '@/lib/content/source-video-stills'
 import { VERBATIM_QUOTES_LABEL, VIDEO_SUMMARY_LABEL } from '@/lib/ingest/youtube-quote-bank-format'
 import type { Source } from '@/lib/content/sources'
 
@@ -95,6 +95,21 @@ describe('videoStillsForDeck', () => {
     expect(d.runSection).toHaveBeenCalledWith(VIDEO.url, { startSeconds: 2722, endSeconds: 2724 }, expect.objectContaining({ marginSeconds: 1, sink: expect.objectContaining({ runId: 'run-1', workspaceId: 'ws' }) }))
   })
 
+  it('ENG-1893 — 4 sections at most by default; a stacked-panel deck may ask for up to 8 (one moment per panel)', async () => {
+    const many = `[Spoken on camera] ${VERBATIM_QUOTES_LABEL} ` + Array.from({ length: 10 }, (_, i) => `[${10 + i * 5}:00] Gary Ting: "q${i}"`).join(' ') + ` ${VIDEO_SUMMARY_LABEL} [00:00] Intro.`
+    const video = { ...VIDEO, excerpt: many }
+    const usual = deps()
+    await videoStillsForDeck({ ...ok(), sources: [video], count: 8, serviceClient: fakeStorage().client, deps: usual })
+    expect(usual.runSection).toHaveBeenCalledTimes(MAX_VIDEO_STILLS)
+    const panels = deps()
+    await videoStillsForDeck({ ...ok(), sources: [video], count: 8, maxSections: MAX_VIDEO_STILLS_FOR_PANELS, serviceClient: fakeStorage().client, deps: panels })
+    expect(panels.runSection).toHaveBeenCalledTimes(8)
+    // Never past the panel cap, whatever is asked.
+    const over = deps()
+    await videoStillsForDeck({ ...ok(), sources: [video], count: 10, maxSections: 20, serviceClient: fakeStorage().client, deps: over })
+    expect(over.runSection).toHaveBeenCalledTimes(MAX_VIDEO_STILLS_FOR_PANELS)
+  })
+
   it('repeats of one shot are dropped (a static podcast camera), within a section and across', async () => {
     const { client } = fakeStorage()
     const same = deps({ frameHash: vi.fn(async () => '0101'.repeat(16)) })
@@ -169,7 +184,10 @@ describe('videoStillsForDeck', () => {
     const { readFileSync } = await import('node:fs')
     const source = readFileSync('src/lib/content/render-html-carousel.ts', 'utf8')
     expect(source.indexOf('videoStillsForDeck({')).toBeGreaterThan(source.indexOf("const illustrationsOnly = photoPolicy === 'illustrations_only'"))
-    expect(source).toContain('const videoStills = expectedWorkspaceId && !illustrationsOnly')
+    expect(source).toContain('const startVideoStills = (count: number, maxSections?: number) => (expectedWorkspaceId && !illustrationsOnly')
+    // ENG-1893 — a copied look waits for the spot reading and takes one moment per panel; every other deck as before.
+    expect(source).toContain('let videoStills: Promise<VideoStill[]> | null = stillsPerPanel ? null : startVideoStills(storedSlides.length)')
+    expect(source).toContain('startVideoStills(Math.max(storedSlides.length, panels), panels > storedSlides.length ? MAX_VIDEO_STILLS_FOR_PANELS : undefined)')
     const pool = source.slice(source.indexOf('const verifiedCandidates: CarouselImageCandidate[]'), source.indexOf('const verifiedCandidates: CarouselImageCandidate[]') + 900)
     expect(pool).toContain('...videoStillRows')
     // ENG-1893 — the id prefix the subject gate reads a still by (`isSourceVideoStillCandidate`).

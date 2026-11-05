@@ -344,6 +344,51 @@ describe('ENG-891 — the desk\'s checks and assignment', () => {
     expect(result.assignments.find((assignment) => assignment.slidePosition === 3)?.totalScore).toBe(0.55)
   })
 
+  it('ENG-1893 — a slide every photo was used up for reuses a still from the deck\'s own video, not the one next to it; never a web photo', () => {
+    const still = (id: string, at: number) => candidate(id, { sourceUrl: `https://youtu.be/D76BdIPTfGw?t=${at}` })
+    // Two distinct stills (a and b) for three slides: slide 2 has no photo of its own left.
+    const run = (ids: Array<{ id: string; c: CarouselImageCandidate }>, eligible: CarouselSlideImageScore[]) => assignWithPhotoDesk({
+      slides: [1, 2, 3].map((position) => ({ position, headline: `s${position}` })),
+      candidates: ids.map((entry) => entry.c),
+      eligible,
+      analyses: ids.map((entry) => analysis(entry.id)),
+      measurements: new Map(ids.map((entry, index) => [entry.id, measurement({ dhash: ['0000000000000000', 'ffffffffffffffff', '0f0f0f0f0f0f0f0f'][index] })])),
+      windowFor: () => WINDOW,
+      requirements: [generic(1), generic(2), generic(3)],
+      minScore: 0.5,
+    })
+    const stills = [{ id: 'video-still-1', c: still('video-still-1', 165) }, { id: 'video-still-2', c: still('video-still-2', 2551) }]
+    const result = run(stills, [score(1, 'video-still-1', 0.9), score(3, 'video-still-2', 0.9), score(2, 'video-still-1', 0.8), score(2, 'video-still-2', 0.7)])
+    const placed = new Map(result.assignments.map((assignment) => [assignment.slidePosition, assignment.candidateId]))
+    expect(placed.get(1)).toBe('video-still-1')
+    expect(placed.get(3)).toBe('video-still-2')
+    // Both stills are beside slide 2; the better one for it is taken, and recorded as a reuse.
+    expect(placed.get(2)).toBe('video-still-1')
+    expect(result.records.get(2)).toMatchObject({ outcome: 'placed', candidate_id: 'video-still-1', reused_still: true })
+    expect(result.records.get(1)).not.toHaveProperty('reused_still')
+    // A web photo is still used once: slide 2 stays without one.
+    const web = run([{ id: 'w1', c: candidate('w1') }, { id: 'w2', c: candidate('w2') }], [score(1, 'w1', 0.9), score(3, 'w2', 0.9), score(2, 'w1', 0.8)])
+    expect(web.assignments.some((assignment) => assignment.slidePosition === 2)).toBe(false)
+    expect(web.records.get(2)).toMatchObject({ outcome: 'no_photo_passed' })
+  })
+
+  it('ENG-1893 — a reused still prefers one the neighbouring slides do not show', () => {
+    const still = (id: string, at: number) => candidate(id, { sourceUrl: `https://youtu.be/D76BdIPTfGw?t=${at}` })
+    const ids = ['video-still-1', 'video-still-2', 'video-still-3']
+    const result = assignWithPhotoDesk({
+      slides: [1, 2, 3, 4].map((position) => ({ position, headline: `s${position}` })),
+      candidates: ids.map((id, index) => still(id, 100 + index * 1000)),
+      // 1 on slide 1, 2 on slide 3, 3 on slide 4; slide 2 sits beside 1 and 3, so it takes still 3 (on slide 4).
+      eligible: [score(1, 'video-still-1', 0.9), score(3, 'video-still-2', 0.9), score(4, 'video-still-3', 0.9), score(2, 'video-still-1', 0.85), score(2, 'video-still-2', 0.85), score(2, 'video-still-3', 0.6)],
+      analyses: ids.map((id) => analysis(id)),
+      measurements: new Map(ids.map((id, index) => [id, measurement({ dhash: ['0000000000000000', 'ffffffffffffffff', '0f0f0f0f0f0f0f0f'][index] })])),
+      windowFor: () => WINDOW,
+      requirements: [1, 2, 3, 4].map(generic),
+      minScore: 0.5,
+    })
+    expect(result.assignments.find((assignment) => assignment.slidePosition === 2)?.candidateId).toBe('video-still-3')
+  })
+
   it('a photo with no subject is never marked as a subject repeat (review, 1 Oct)', () => {
     const faceless = (id: string) => analysis(id, { subjects: [], entities: [] })
     const result = assignWithPhotoDesk({

@@ -1,4 +1,4 @@
-import { videoStillsForDeck, youtubeVideoSource, type VideoStill } from '@/lib/content/source-video-stills'
+import { MAX_VIDEO_STILLS_FOR_PANELS, videoStillsForDeck, youtubeVideoSource, type VideoStill } from '@/lib/content/source-video-stills'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import {
   composeSatoriCarouselSlide,
@@ -2185,17 +2185,23 @@ export async function loadHtmlCarouselContext(
   // such a deck never pays for one), hard-stopped so the painter keeps its window; an export only
   // reads what an earlier render stored.
   const videoStillsStartedAt = Date.now()
-  const videoStills = expectedWorkspaceId && !illustrationsOnly
+  const startVideoStills = (count: number, maxSections?: number) => (expectedWorkspaceId && !illustrationsOnly
     ? videoStillsForDeck({
         sources: normalizeSources(news.sources),
-        count: storedSlides.length,
+        count,
+        ...(maxSections ? { maxSections } : {}),
         runId,
         workspaceId: expectedWorkspaceId,
         serviceClient,
         deadline: Math.min(options.deadlineAt ?? videoStillsStartedAt + 300_000, videoStillsStartedAt + 300_000) - VIDEO_STILLS_RESERVE_MS,
         storedOnly: options.assetResolution === 'stored_only',
       }).catch(() => [] as VideoStill[])
-    : Promise.resolve([] as VideoStill[])
+    : Promise.resolve([] as VideoStill[]))
+  // ENG-1893 (Andre, 5 Nov: "cut more moments") — a look copied from chat may stack several photos per
+  // slide: its stills wait for the spot reading below and take one moment per panel. Every other deck
+  // starts now, one per slide, as before.
+  const stillsPerPanel = STACKED_PANEL_SPLIT && isChatReferenceChoice(styleMetadata) && youtubeVideoSource(normalizeSources(news.sources)) !== null
+  let videoStills: Promise<VideoStill[]> | null = stillsPerPanel ? null : startVideoStills(storedSlides.length)
   const pinnedPhotoRows = workspaceId
     ? (await Promise.all([...photoRequests].map(async ([position, request]) => {
         // ENG-1500 — the slide's own earlier photo, for its new words: placed again as it was.
@@ -2456,6 +2462,17 @@ export async function loadHtmlCarouselContext(
         })
       })().catch(() => undefined)
     : undefined
+  if (!videoStills) {
+    videoStills = (async () => {
+      const reading = spotReadingPromise ? await spotReadingPromise : undefined
+      const sizes = photoWindowSizes({
+        input: { runId, contentOutputId: contentOutput.id, width: CAROUSEL_RENDER_WIDTH, height: CAROUSEL_RENDER_HEIGHT, theme, styleProfile: reading?.profile ?? styleProfile, slides: slideDrafts },
+        styleCount: painterAdHocStyleUrls.length || styleReferenceAssetIds.length,
+      })
+      const panels = slideDrafts.reduce((count, slide) => count + Math.max(1, sizes.get(slide.position)?.spotCount ?? 1), 0)
+      return startVideoStills(Math.max(storedSlides.length, panels), panels > storedSlides.length ? MAX_VIDEO_STILLS_FOR_PANELS : undefined)
+    })().catch(() => [] as VideoStill[])
+  }
   const primaryImageUrl = text(news.image_scrape_url)
   const articleTitle = text(news.title) || slideDrafts[0]?.headline || 'News update'
   const subjectInput = {

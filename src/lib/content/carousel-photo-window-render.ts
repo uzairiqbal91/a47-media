@@ -58,6 +58,7 @@ import {
   PHOTOREAL_REPAINT_RULE,
   SIMPLIFIED_REPAINT_CLOSING_NOTE,
   SIMPLIFIED_REPAINT_RULE,
+  fitPhotoToWindow,
   photoWindowGate,
   prekeyReference,
   providerWindowBox,
@@ -223,7 +224,12 @@ type PlacedPhoto = { photo: Buffer; photoText?: NormalizedBox[] }
  * are not carried over: each photo was already cropped to its panel here. PURE but for the decode.
  */
 export async function stackedPanelPicture(
-  photos: readonly Buffer[],
+  /**
+   * Each photo, or each photo with its text and people (`photoTextOf`: its lettering and the heads and
+   * shoulders of the people in it), which its panel's crop keeps whole (staging aa35a041, 5 Nov: a
+   * saliency crop kept Kenn Ricci's suit and cut his head off).
+   */
+  photos: ReadonlyArray<Buffer | PlacedPhoto>,
   spot: Pick<CarouselPhotoSpot, 'box' | 'panels'>,
   size: { width: number; height: number },
 ): Promise<Buffer> {
@@ -247,9 +253,12 @@ export async function stackedPanelPicture(
     const top = Math.max(0, rows.get(index)!.top)
     const right = Math.min(width, edge(panel.x + panel.width, spot.box.x, spot.box.width, width))
     const bottom = Math.min(height, rows.get(index)!.bottom)
-    const photo = photos[index % Math.max(1, photos.length)]
-    if (!photo || right - left < 1 || bottom - top < 1) return null
-    const input = await sharp(photo).rotate().resize(right - left, bottom - top, { fit: 'cover', position: sharp.strategy.attention }).toBuffer()
+    const entry = photos[index % Math.max(1, photos.length)]
+    if (!entry || right - left < 1 || bottom - top < 1) return null
+    const { photo, photoText } = Buffer.isBuffer(entry) ? { photo: entry, photoText: undefined } : entry
+    // The single-photo crop (`fitPhotoToWindow`): its text and people kept whole, upscaled at most 2x.
+    const fitted = await fitPhotoToWindow(photo, right - left, bottom - top, photoText?.length ? { protect: photoText } : {})
+    const input = await sharp(fitted.raw, { raw: { width: fitted.width, height: fitted.height, channels: 3 } }).png().toBuffer()
     return { input, left, top }
   }))
   return sharp({ create: { width, height, channels: 3, background: { r: 0, g: 0, b: 0 } } })
@@ -279,7 +288,7 @@ export async function photosForWindows(
     const spot = spots[index]
     const box = windowBoxes[index]
     if (count === 1 || !spot?.panels || !box) return own[0]
-    return { photo: await stackedPanelPicture(own.map((entry) => entry.photo), spot, { width: box.x1 - box.x0, height: box.y1 - box.y0 }) }
+    return { photo: await stackedPanelPicture(own, spot, { width: box.x1 - box.x0, height: box.y1 - box.y0 }) }
   }))
 }
 
