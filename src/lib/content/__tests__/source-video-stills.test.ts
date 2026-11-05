@@ -235,8 +235,10 @@ describe('videoStillsForDeck', () => {
     const source = readFileSync('src/lib/content/render-html-carousel.ts', 'utf8')
     expect(source.indexOf('videoStillsForDeck({')).toBeGreaterThan(source.indexOf("const illustrationsOnly = photoPolicy === 'illustrations_only'"))
     expect(source).toContain('const startVideoStills = (count: number, maxSections?: number, quoteMoments?: number) => (expectedWorkspaceId && !illustrationsOnly')
-    // ENG-1893 — a copied look waits for the spot reading and takes one moment per panel; every other deck as before.
-    expect(source).toContain('let videoStills: Promise<VideoStill[]> | null = stillsPerPanel ? null : startVideoStills(storedSlides.length)')
+    // ENG-1893 — a copied look waits for the spot reading and takes one moment per panel.
+    // ENG-1936 step 4 — every other deck (a morning one too): half its stills at quotes, half from the shot map.
+    expect(source).toContain('const oneStillPerSlide = () => startVideoStills(storedSlides.length, undefined, Math.ceil(Math.min(MAX_VIDEO_STILLS, storedSlides.length) / 2))')
+    expect(source).toContain('let videoStills: Promise<VideoStill[]> | null = stillsPerPanel ? null : oneStillPerSlide()')
     expect(source).toContain('startVideoStills(panels, MAX_VIDEO_STILLS_FOR_PANELS, storedSlides.length)')
     const pool = source.slice(source.indexOf('const verifiedCandidates: CarouselImageCandidate[]'), source.indexOf('const verifiedCandidates: CarouselImageCandidate[]') + 900)
     expect(pool).toContain('...videoStillRows')
@@ -304,6 +306,16 @@ describe('ENG-1936 — a several-panel deck takes its further moments from the v
     // shot 1's longest run) and 1500 s (shot 2).
     expect(asked).toEqual([400, 725, 1500, 2722, 3723])
     expect(storage.uploads.some((path) => path.endsWith('done.json'))).toBe(true)
+  })
+
+  it('ENG-1936 step 4 — a one-still-per-slide deck (a morning one) pays the same 4 sections: 2 at quotes, 2 from shots the quotes miss', async () => {
+    const readShotMap = vi.fn(async () => mapWith())
+    const d = deps({ readShotMap: readShotMap as never })
+    await videoStillsForDeck({ ...ok(), sources: [VIDEO], count: 6, quoteMoments: 2, shotMap: true, serviceClient: fakeStorage().client, deps: d })
+    expect(readShotMap).toHaveBeenCalledTimes(1)
+    const asked = (d.runSection as ReturnType<typeof vi.fn>).mock.calls.map((call) => (call[1] as { startSeconds: number }).startSeconds)
+    expect(asked).toHaveLength(4)
+    expect(asked.filter((at) => [725, 2722, 3723].includes(at))).toHaveLength(2)
   })
 
   it('a map that cannot be read falls back to the spread moments; no map for one quote per panel, stored stills, an export, or when switched off', async () => {

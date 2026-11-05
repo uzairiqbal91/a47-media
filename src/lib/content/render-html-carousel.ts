@@ -1,4 +1,4 @@
-import { MAX_VIDEO_STILLS_FOR_PANELS, videoStillsForDeck, youtubeVideoSource, type VideoStill } from '@/lib/content/source-video-stills'
+import { MAX_VIDEO_STILLS, MAX_VIDEO_STILLS_FOR_PANELS, videoStillsForDeck, youtubeVideoSource, type VideoStill } from '@/lib/content/source-video-stills'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import {
   composeSatoriCarouselSlide,
@@ -2206,7 +2206,11 @@ export async function loadHtmlCarouselContext(
   // slide: its stills wait for the spot reading below and take one moment per panel. Every other deck
   // starts now, one per slide, as before.
   const stillsPerPanel = STACKED_PANEL_SPLIT && isChatReferenceChoice(styleMetadata) && youtubeVideoSource(normalizeSources(news.sources)) !== null
-  let videoStills: Promise<VideoStill[]> | null = stillsPerPanel ? null : startVideoStills(storedSlides.length)
+  // ENG-1936 step 4 — every deck from a YouTube video (a morning one included), not only a stacked look:
+  // half its stills at its quotes, the other half from camera shots the quotes do not show, so the
+  // slides are not four frames of one talking head. The same sections are paid; the map is ~0.6¢.
+  const oneStillPerSlide = () => startVideoStills(storedSlides.length, undefined, Math.ceil(Math.min(MAX_VIDEO_STILLS, storedSlides.length) / 2))
+  let videoStills: Promise<VideoStill[]> | null = stillsPerPanel ? null : oneStillPerSlide()
   const pinnedPhotoRows = workspaceId
     ? (await Promise.all([...photoRequests].map(async ([position, request]) => {
         // ENG-1500 — the slide's own earlier photo, for its new words: placed again as it was.
@@ -2478,7 +2482,7 @@ export async function loadHtmlCarouselContext(
       // ENG-1893 (Andre, 5 Nov) — one quote moment per slide; the panels' further moments spread over the video.
       return panels > storedSlides.length
         ? startVideoStills(panels, MAX_VIDEO_STILLS_FOR_PANELS, storedSlides.length)
-        : startVideoStills(storedSlides.length)
+        : oneStillPerSlide()
     })().catch(() => [] as VideoStill[])
   }
   const primaryImageUrl = text(news.image_scrape_url)
