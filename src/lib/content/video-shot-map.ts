@@ -195,7 +195,10 @@ export function rangeMoments(params: {
   count: number
   /** ENG-1936 — "stills of <person>": that person's shots first; others only when there are too few. */
   person?: string
+  /** Seconds kept between two moments (default {@link RANGE_MOMENT_GAP_SECONDS}); a short clip cut on our side takes less. */
+  gapSeconds?: number
 }): number[] {
+  const gap = params.gapSeconds ?? RANGE_MOMENT_GAP_SECONDS
   const start = Math.max(0, params.start)
   const end = Math.max(start, params.end)
   const shotOfFrame = new Map(params.shots.flatMap((shot, s) => shot.frames.map((index) => [index, s] as const)))
@@ -217,7 +220,7 @@ export function rangeMoments(params: {
     return longest[Math.floor(longest.length / 2)].at
   }
   const picked: number[] = []
-  const far = (at: number) => picked.every((other) => Math.abs(other - at) >= RANGE_MOMENT_GAP_SECONDS)
+  const far = (at: number) => picked.every((other) => Math.abs(other - at) >= gap)
   const showsPerson = (s: number) => (params.person ? (params.labels.get(s)?.people ?? []).some((name) => sameName(name, params.person!)) : true)
   const ordered = [...byShot.entries()].sort(([sa, a], [sb, b]) => Number(showsPerson(sb)) - Number(showsPerson(sa)) || b.length - a.length || a[0].at - b[0].at)
   for (const [, frames] of ordered) {
@@ -228,7 +231,7 @@ export function rangeMoments(params: {
   // Fewer shots than wanted: other moments, spread evenly over the range (nudged off a moment taken).
   for (let k = 0; picked.length < params.count && k < params.count; k++) {
     const at = Math.round(start + ((k + 0.5) * (end - start)) / params.count)
-    const free = [at, at + RANGE_MOMENT_GAP_SECONDS, at - RANGE_MOMENT_GAP_SECONDS].find((t) => t >= start && t <= end && far(t))
+    const free = [at, at + gap, at - gap].find((t) => t >= start && t <= end && far(t))
     if (free !== undefined) picked.push(free)
   }
   return [...new Set(picked)].sort((a, b) => a - b).slice(0, params.count)

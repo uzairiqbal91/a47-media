@@ -87,3 +87,51 @@ describe('findChatVideoStills', () => {
     expect(isChatStillPath(`Graphic/run/video-stills/still-720.jpg`, WS)).toBe(false)
   })
 })
+
+describe('findClipStills (a TikTok, Instagram, Facebook or X clip)', () => {
+  const WS2 = '11111111-2222-4333-8444-555555555555'
+  // 30 one-second samples: three shots of ten frames, each its own picture (hashes far apart).
+  const shotHash = (s: number) => '0'.repeat(s * 20) + '1'.repeat(20) + '0'.repeat(64 - s * 20 - 20)
+  const sample = (i: number) => Buffer.from(`f${i}`)
+  const deps = (over: Record<string, unknown> = {}) => ({
+    acquire: vi.fn(async () => ({ ok: true as const, path: '/tmp/clip.mp4', durationSeconds: 30 })),
+    sample: vi.fn(async () => Array.from({ length: 30 }, (_, i) => sample(i))),
+    grab: vi.fn(async (_p: string, at: number) => Buffer.from(`full-${at}`)),
+    stats: vi.fn(async (jpeg: Buffer) => ({ hash: shotHash(Math.floor(Number(jpeg.toString().slice(1)) / 10)), stdev: 40 })),
+    frameHash: vi.fn(async (jpeg: Buffer) => shotHash(Math.min(2, Math.floor(Number(jpeg.toString().split('-')[1]) / 10)))),
+    labelShots: vi.fn(async () => null),
+    upload: vi.fn(async () => true),
+    ...over,
+  })
+
+  it('downloads once, finds the shots on our side and cuts one full-size still per shot', async () => {
+    const { findClipStills } = await import('@/lib/content/chat-video-stills')
+    const d = deps()
+    const result = await findClipStills({ url: 'https://www.tiktok.com/@a/video/1', count: 3, workspaceId: WS2, askKey: 'abcdef0123456789', serviceClient: {} as never, deadline: Date.now() + 120_000, deps: d })
+    expect(d.acquire).toHaveBeenCalledTimes(1)
+    expect(result.shotMap).toMatchObject({ status: 'mapped', frames: 30, shots: 3 })
+    expect(result.stills).toHaveLength(3)
+    expect(new Set(result.stills.map((s) => Math.floor(s.at / 10))).size).toBe(3)
+    expect(result.stills.every((s) => s.path.startsWith(`chat-stills/${WS2}/abcdef0123456789/still-`))).toBe(true)
+  })
+
+  it('a clip that will not download gives no stills and says why', async () => {
+    const { findClipStills } = await import('@/lib/content/chat-video-stills')
+    const result = await findClipStills({ url: 'https://x.com/a/status/1', workspaceId: WS2, askKey: 'abcdef0123456789', serviceClient: {} as never, deadline: Date.now() + 120_000, deps: deps({ acquire: vi.fn(async () => ({ ok: false as const, reason: 'private post' })) }) })
+    expect(result.stills).toEqual([])
+    expect(result.failures[0].reason).toBe('private post')
+  })
+
+  it('a handheld single take (every sample its own picture) is spread over the whole clip, with no label call', async () => {
+    const { findClipStills } = await import('@/lib/content/chat-video-stills')
+    const d = deps({
+      sample: vi.fn(async () => Array.from({ length: 60 }, (_, i) => sample(i))),
+      stats: vi.fn(async (jpeg: Buffer) => { const i = Number(jpeg.toString().slice(1)); let x = i * 2654435761 + 1; return { hash: Array.from({ length: 64 }, () => { x = (x * 1103515245 + 12345) % 2147483648; return x > 1073741824 ? '1' : '0' }).join(''), stdev: 40 } }),
+      frameHash: vi.fn(async (jpeg: Buffer) => { const at = Number(jpeg.toString().split('-')[1]); return '0'.repeat(at) + '1'.repeat(64 - at) }),
+    })
+    const result = await findClipStills({ url: 'https://www.tiktok.com/@a/video/1', workspaceId: WS2, askKey: 'abcdef0123456789', serviceClient: {} as never, deadline: Date.now() + 120_000, deps: d })
+    expect(d.labelShots).not.toHaveBeenCalled()
+    expect(result.moments).toHaveLength(6)
+    expect(Math.max(...result.moments)).toBeGreaterThan(45)
+  })
+})

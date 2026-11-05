@@ -5140,10 +5140,19 @@ export async function executeFindVideoStills(
   const rawUrl = String(args.url ?? '').trim().slice(0, 2048)
   const { youtubeVideoId } = await import('@/lib/ingest/youtube-clips')
   const videoId = youtubeVideoId(rawUrl)
-  if (!videoId) return { success: false, error: 'Pass url: the YouTube video link the operator pasted. Stills come from YouTube videos only for now.' }
+  // ENG-1936 step 5 — a TikTok, Instagram, Facebook or X clip is read the way watch_video reads it.
+  const clip = videoId ? null : classifyWatchUrl(rawUrl)
+  if (!videoId && !(clip?.ok && clip.platform !== 'youtube')) {
+    return { success: false, error: 'Pass url: the YouTube, TikTok, Instagram, Facebook or X video link the operator pasted.' }
+  }
+  const sameVideo = (pastedUrl: string) => {
+    if (videoId) return youtubeVideoId(pastedUrl) === videoId
+    const checked = classifyWatchUrl(pastedUrl)
+    return pastedUrl === rawUrl || (checked.ok && clip?.ok === true && checked.url === clip.url)
+  }
   // Only the operator's own paste is ever paid for (critical invariants): never a link the model chose.
-  const pasted = (context?.urls?.urls ?? []).some((tracked) => youtubeVideoId(tracked.url) === videoId)
-  if (!pasted) return { success: false, error: 'Stills are taken only from a YouTube link the operator pasted in this message. Ask them to paste the link.' }
+  const pasted = (context?.urls?.urls ?? []).some((tracked) => sameVideo(tracked.url))
+  if (!pasted) return { success: false, error: 'Stills are taken only from a video link the operator pasted in this message. Ask them to paste the link.' }
   const seconds = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : undefined)
   const start = seconds(args.start_seconds)
   const end = seconds(args.end_seconds)
@@ -5179,9 +5188,10 @@ export async function executeFindVideoStills(
 
   // The whole post-charge region is refund-guarded: any throw refunds everything.
   try {
-    const { findChatVideoStills } = await import('@/lib/content/chat-video-stills')
-    const found = await findChatVideoStills({
-      url: `https://www.youtube.com/watch?v=${videoId}`,
+    const { findChatVideoStills, findClipStills } = await import('@/lib/content/chat-video-stills')
+    const find = videoId ? findChatVideoStills : findClipStills
+    const found = await find({
+      url: videoId ? `https://www.youtube.com/watch?v=${videoId}` : (clip as { url: string }).url,
       ...(start !== undefined ? { startSeconds: start } : {}),
       ...(end !== undefined ? { endSeconds: end } : {}),
       count,

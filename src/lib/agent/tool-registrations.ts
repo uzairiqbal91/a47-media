@@ -1220,15 +1220,16 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'find_video_stills',
-      // ENG-1936 — `person` added: a recorded effect of the older shape is never replayed against this one.
-      version: 2,
+      // ENG-1936 — `person` added (2); TikTok, Instagram, Facebook and X links (3). A recorded effect of an
+      // older shape is never replayed against this one.
+      version: 3,
       label: 'Finding stills in the video',
       description:
-        `Take up to ${MAX_CHAT_VIDEO_STILLS} crisp still frames from a YouTube video the operator PASTED in this message, each of a different camera shot where the video has them (a close-up, a wide shot, the other speaker…), and show them to the operator as a gallery under your reply. Use it when the operator asks for stills, frames, screenshots or pictures FROM a video ("give me stills from this video", "6 stills from 12:00 to 15:00"). Pass the pasted link as url, and a range in seconds (start_seconds, end_seconds) when they name one — "12:00–15:00" is 720 to 900; no range means the whole video. `
+        `Take up to ${MAX_CHAT_VIDEO_STILLS} crisp still frames from a YouTube, TikTok, Instagram, Facebook or X video the operator PASTED in this message, each of a different camera shot where the video has them (a close-up, a wide shot, the other speaker…), and show them to the operator as a gallery under your reply. Use it when the operator asks for stills, frames, screenshots or pictures FROM a video ("give me stills from this video", "6 stills from 12:00 to 15:00"). Pass the pasted link as url, and a range in seconds (start_seconds, end_seconds) when they name one — "12:00–15:00" is 720 to 900; no range means the whole video. `
         + `About 90¢ of the weekly allowance for ${MAX_CHAT_VIDEO_STILLS}; any still that could not be taken is refunded. One call per message. It takes up to about four minutes. `
         + 'What it returns is a count: you do NOT see the stills, so never describe what they show — say how many are in the gallery. Not for watching or summarising a video (watch_video), not for making a carousel or reel from one (research_topic with the link in source_urls, or make_reel), and not for a time range picked by topic: ask the operator for the times.',
       inputSchema: z.object({
-        url: workflowHttpUrl('The YouTube video link the operator pasted').max(2_048),
+        url: workflowHttpUrl('The YouTube, TikTok, Instagram, Facebook or X video link the operator pasted').max(2_048),
         start_seconds: z.number().int().min(0).max(24 * 3600).optional().describe('Where the range starts, in seconds (12:00 = 720). Omit for the start of the video.'),
         end_seconds: z.number().int().min(1).max(24 * 3600).optional().describe('Where the range ends, in seconds. Omit for the end of the video.'),
         count: z.number().int().min(1).max(MAX_CHAT_VIDEO_STILLS).optional().describe(`How many stills, at most ${MAX_CHAT_VIDEO_STILLS} (the default).`),

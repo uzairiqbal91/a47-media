@@ -13,10 +13,11 @@ const m = vi.hoisted(() => ({
   charge: vi.fn(),
   refund: vi.fn(async () => undefined),
   find: vi.fn(),
+  findClip: vi.fn(),
 }))
 vi.mock('@/lib/usage/workspace-billing', async (orig) => ({ ...(await orig<object>()), chargeAgentTool: m.charge }))
 vi.mock('@/lib/ops/report-refund-failure', async (orig) => ({ ...(await orig<object>()), refundCreditsOrReport: m.refund }))
-vi.mock('@/lib/content/chat-video-stills', async (orig) => ({ ...(await orig<object>()), findChatVideoStills: m.find }))
+vi.mock('@/lib/content/chat-video-stills', async (orig) => ({ ...(await orig<object>()), findChatVideoStills: m.find, findClipStills: m.findClip }))
 
 const { executeFindVideoStills } = await import('@/lib/agent/agent-tools')
 const { FIND_VIDEO_STILLS_CREDIT_COST } = await import('@/lib/agent/tool-costs')
@@ -74,5 +75,19 @@ describe('find_video_stills', () => {
     m.find.mockResolvedValue(found(3))
     await executeFindVideoStills({ url: URL, count: 3 }, scoped, {} as never, 'effect-key-5', context() as never)
     expect(m.charge).toHaveBeenCalledWith({}, expect.objectContaining({ cents: 45 }))
+  })
+
+  it('a pasted TikTok, Instagram or X clip takes the clip reader, at the same price; a different clip is never charged', async () => {
+    const TIKTOK = 'https://www.tiktok.com/@someone/video/7400000000000000001'
+    m.findClip.mockResolvedValue(found(6))
+    const result = await executeFindVideoStills({ url: TIKTOK }, scoped, {} as never, 'effect-key-6', context([TIKTOK]) as never)
+    expect(result).toMatchObject({ success: true, data: { stills: 6 } })
+    expect(m.findClip).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: WS, count: 6 }))
+    expect(m.find).not.toHaveBeenCalled()
+    expect(m.charge).toHaveBeenCalledWith({}, expect.objectContaining({ cents: 90 }))
+    m.charge.mockClear()
+    const other = await executeFindVideoStills({ url: TIKTOK }, scoped, {} as never, 'k', context(['https://www.tiktok.com/@someone/video/7400000000000000002']) as never)
+    expect(other.success).toBe(false)
+    expect(m.charge).not.toHaveBeenCalled()
   })
 })
