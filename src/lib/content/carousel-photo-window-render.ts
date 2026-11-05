@@ -638,11 +638,28 @@ export function stackedPhotoSpots(
       && near(component.box.x, spot.box.x) && near(component.box.y, spot.box.y) && near(component.box.width, spot.box.width)
       && component.box.height > spot.box.height + 0.005)
     .sort((a, b) => b.box.height - a.box.height)[0]
-  const read = (media ? stackedPhotoPanels(image, media.box) : null) ?? stackedPhotoPanels(image, spot.box)
-  if (!read) return null
-  const analysedBox = read[0].y >= spot.box.y - 1e-6 && read[read.length - 1].y + read[read.length - 1].height <= spot.box.y + spot.box.height + 1e-6
-    ? spot.box
-    : media!.box
+  const first = (media ? stackedPhotoPanels(image, media.box) : null) ?? stackedPhotoPanels(image, spot.box)
+  if (!first) return null
+  // ENG-1938 (staging 3ebc3a5f, 5 Nov: the example's third photo sat under its caption, the analysis
+  // cut the stack at 0.563, and the painter copied that photo — two people from someone else's post —
+  // below our stills) — a stack that stops short of the slide's foot is read on to it. The longer
+  // reading wins when it starts with the same photo and finds MORE photos: a flat copy panel below is
+  // either no stack or a strip merged into the last photo (the same count), and the first reading stands.
+  const readFrom = media?.box ?? spot.box
+  const toFoot = readFrom.y + readFrom.height < 0.98
+    ? stackedPhotoPanels(image, { x: readFrom.x, y: readFrom.y, width: readFrom.width, height: 1 - readFrom.y })
+    : null
+  const footOf = (panels: NormalizedBox[]) => panels[panels.length - 1].y + panels[panels.length - 1].height
+  const runsOn = toFoot !== null
+    && toFoot.length > first.length
+    && Math.abs(toFoot[0].y - first[0].y) <= SAME_MEDIA_TOLERANCE
+    && footOf(toFoot) > footOf(first) + SAME_MEDIA_TOLERANCE
+  const read = runsOn ? toFoot! : first
+  const analysedBox = runsOn
+    ? { x: readFrom.x, y: readFrom.y, width: readFrom.width, height: 1 - readFrom.y }
+    : read[0].y >= spot.box.y - 1e-6 && read[read.length - 1].y + read[read.length - 1].height <= spot.box.y + spot.box.height + 1e-6
+      ? spot.box
+      : media!.box
   const tallest = Math.max(...read.map((panel) => panel.height))
   const panels = read.every((panel) => panel.height >= 0.9 * tallest)
     ? read

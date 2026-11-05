@@ -171,6 +171,26 @@ describe('ENG-1893 — the render\'s pixel reading turns a stacked example\'s on
     { from: 0.886, to: 1, flat: [10, 10, 10] },
   ])
 
+  it('ENG-1938 — a stack the analysis cut short of the foot is read on to it (staging 3ebc3a5f: the third photo, under its caption, was copied by the painter)', () => {
+    // Three photos to the foot; the analysis read the media box and the spot as 0–0.563.
+    const toFoot = image([
+      { from: 0, to: 0.35, base: [150, 110, 90], seed: 4 },
+      { from: 0.35, to: 0.68, base: [70, 90, 130], seed: 5 },
+      { from: 0.68, to: 1, base: [120, 140, 80], seed: 6 },
+    ])
+    const cut: CarouselStyleProfile = {
+      ...stackedSet(0.563),
+      referenceAnalysis: { ...stackedSet(0.563).referenceAnalysis!, slides: [{ ...stackedSet(0.563).referenceAnalysis!.slides[0], components: [component('media', box(0, 0, 1, 0.563))] }] },
+    } as CarouselStyleProfile
+    const [spot] = referencePhotoSpots(withPixelReadPhotoSpots(cut, new Map([[1, toFoot]]), { splitStackedPanels: true }).profile, 1)
+    expect(spot.panels).toHaveLength(3)
+    expect(spot.box.y + spot.box.height).toBeCloseTo(1, 2)
+    expect(spot.pixelReading).toMatchObject({ stackedPanels: 3, analysedBox: box(0, 0, 1, 1) })
+    // A flat copy panel below the photos keeps the first reading (staging 982f1842's shape, below).
+    const [kept] = referencePhotoSpots(withPixelReadPhotoSpots(stackedSet(0.268), new Map([[1, stack]]), { splitStackedPanels: true }).profile, 1)
+    expect(kept.box.y + kept.box.height).toBeCloseTo(0.886, 2)
+  })
+
   it('one spot over the stack with its 3 panels; the desk sizes 3 photos at the main panel, the painter keys ONE window', () => {
     const profile = stackedSet(0.268)
     expect(photoWindowSizes({ input: input(profile), styleCount: 1 }).get(1)?.spotCount).toBe(1)
