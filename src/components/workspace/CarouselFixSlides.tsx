@@ -80,6 +80,8 @@ export function CarouselFixSlides({
   const panelRef = useRef<HTMLDivElement>(null)
   // ENG-1936 step 6 — the deck's video stills, read once the panel opens (none for a deck without a video).
   const [stills, setStills] = useState<DeckStill[] | null>(null)
+  /** Slides whose design holds no picture (the stills list says): no still is offered for them. */
+  const [noPicture, setNoPicture] = useState<number[]>([])
   const [choosing, setChoosing] = useState<number | null>(null)
 
   useEffect(() => {
@@ -87,7 +89,11 @@ export function CarouselFixSlides({
     let live = true
     fetch(`/api/content-feed/${contentId}/video-stills`)
       .then((res) => (res.ok ? res.json() : { stills: [] }))
-      .then((data: { stills?: DeckStill[] }) => { if (live) setStills(Array.isArray(data.stills) ? data.stills : []) })
+      .then((data: { stills?: DeckStill[]; noPicture?: number[] }) => {
+        if (!live) return
+        setStills(Array.isArray(data.stills) ? data.stills : [])
+        setNoPicture(Array.isArray(data.noPicture) ? data.noPicture.filter((n) => typeof n === 'number') : [])
+      })
       .catch(() => { if (live) setStills([]) })
     return () => { live = false }
   }, [open, stills, contentId])
@@ -250,7 +256,7 @@ export function CarouselFixSlides({
                       />
                       Paint a new picture for this slide
                     </label>
-                    {stills && stills.length > 0 && (
+                    {stills && stills.length > 0 && !noPicture.includes(slide.position) && (
                       <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"

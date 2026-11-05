@@ -87,7 +87,7 @@ describe('findChatVideoStills', () => {
     const d = deps({ readTranscript, pickPart, frameHash: vi.fn(async () => hash(n++ % 4)) })
     const got = await findChatVideoStills({ ...base, count: 3, topic: 'his children', deps: d as never })
     expect(got.topic).toEqual({ found: true, start: 80, end: 160, quote: 'my children decide' })
-    const asked = d.runSection.mock.calls.map((call) => (call[1] as { startSeconds: number }).startSeconds)
+    const asked = d.runSection.mock.calls.map((call) => ((call as unknown[])[1] as { startSeconds: number }).startSeconds)
     expect(asked.length).toBeGreaterThan(0)
     expect(asked.every((at) => at >= 80 && at <= 160)).toBe(true)
   })

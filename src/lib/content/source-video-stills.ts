@@ -518,3 +518,15 @@ export function slidesShowingStill(renderMetadata: unknown, still: { name: strin
     return shows ? [row.position] : []
   })
 }
+
+/**
+ * ENG-1936 step 6 (staging, 6 Nov: a still chosen for slide 5 could not be placed — its design has no
+ * place for a picture) — the slides of a render whose layout holds no picture. PURE.
+ */
+export function slidesWithoutPicturePlace(renderMetadata: unknown): number[] {
+  const slides = (renderMetadata as { slides?: unknown } | null)?.slides
+  return (Array.isArray(slides) ? slides : []).flatMap((slide) => {
+    const row = slide as { position?: unknown; content_asset?: { reason_code?: unknown } } | null
+    return typeof row?.position === 'number' && row.content_asset?.reason_code === 'layout_has_no_picture' ? [row.position] : []
+  })
+}

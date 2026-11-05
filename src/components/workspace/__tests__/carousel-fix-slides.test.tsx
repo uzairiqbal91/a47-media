@@ -12,11 +12,13 @@ const HOLD = { slide_change_claim: { owner: 'fix-slides:1', expires_at: new Date
 let fetchMock: ReturnType<typeof vi.fn>
 /** ENG-1936 step 6 — what GET …/video-stills answers (none unless a test sets them). */
 let deckStills: Array<{ name: string; at: number; imageUrl: string; usedOn?: number[] }> = []
+let noPicture: number[] = []
 beforeEach(() => {
   deckStills = []
+  noPicture = []
   fetchMock = vi.fn(async () => ({ ok: true, status: 202, json: async () => ({ painting: true, round: 'fix-slides:r1', slides: [2, 3] }) }))
   // The stills list is read on its own; `fetchMock` sees only the fixes sent.
-  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: unknown) => (String(url).endsWith('/video-stills') ? { ok: true, status: 200, json: async () => ({ stills: deckStills }) } : (fetchMock as unknown as (u: string, i?: unknown) => unknown)(url, init))))
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: unknown) => (String(url).endsWith('/video-stills') ? { ok: true, status: 200, json: async () => ({ stills: deckStills, noPicture }) } : (fetchMock as unknown as (u: string, i?: unknown) => unknown)(url, init))))
 })
 afterEach(() => vi.unstubAllGlobals())
 
@@ -57,6 +59,16 @@ describe('ENG-1936 step 6 — a different still from the video', () => {
     fireEvent.click(make(view))
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
     expect(JSON.parse((fetchMock.mock.calls[0][1] as { body: string }).body)).toEqual({ fixes: [{ slide: 2, still: 'still-3723.jpg' }] })
+  })
+})
+
+describe('ENG-1936 step 6 — a slide whose design holds no picture', () => {
+  it('is offered no still (staging, 6 Nov: slide 5\'s still could not be placed)', async () => {
+    deckStills = [{ name: 'still-725.jpg', at: 725, imageUrl: 'https://s/725.jpg' }]
+    noPicture = [4]
+    const view = render(panel())
+    await view.findByTestId('fix-slide-2-choose-still')
+    expect(view.queryByTestId('fix-slide-4-choose-still')).toBeNull()
   })
 })
 

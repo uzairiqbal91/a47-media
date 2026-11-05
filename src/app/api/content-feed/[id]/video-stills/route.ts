@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 
-import { deckStillChoices, slidesShowingStill } from '@/lib/content/source-video-stills'
+import { deckStillChoices, slidesShowingStill, slidesWithoutPicturePlace } from '@/lib/content/source-video-stills'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 
@@ -33,5 +33,9 @@ export async function GET(_request: NextRequest, { params }: Params) {
     ? await service.from('content_render_variants').select('render_metadata').eq('content_output_id', id).eq('is_selected', true).maybeSingle()
     : { data: null }
   const metadata = (selected as { render_metadata?: unknown } | null)?.render_metadata
-  return NextResponse.json({ stills: stills.map((still) => ({ name: still.name, at: still.at, imageUrl: still.imageUrl, usedOn: slidesShowingStill(metadata, still) })) })
+  return NextResponse.json({
+    stills: stills.map((still) => ({ name: still.name, at: still.at, imageUrl: still.imageUrl, usedOn: slidesShowingStill(metadata, still) })),
+    // Slides whose design holds no picture: no still is offered for them.
+    noPicture: slidesWithoutPicturePlace(metadata),
+  })
 }

@@ -6,7 +6,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-import { deckStillChoices, framesInSection, slidesShowingStill, hashDistance, offsetInSection, quotedSpeakers, speakerAt, stillFrameFilter, stillTimes, videoStillsForDeck, youtubeVideoSource, MAX_VIDEO_STILL_CANDIDATES, MAX_VIDEO_STILLS, MAX_VIDEO_STILLS_FOR_PANELS, SECTION_CONCURRENCY, type StillDeps } from '@/lib/content/source-video-stills'
+import { deckStillChoices, framesInSection, slidesShowingStill, slidesWithoutPicturePlace, hashDistance, offsetInSection, quotedSpeakers, speakerAt, stillFrameFilter, stillTimes, videoStillsForDeck, youtubeVideoSource, MAX_VIDEO_STILL_CANDIDATES, MAX_VIDEO_STILLS, MAX_VIDEO_STILLS_FOR_PANELS, SECTION_CONCURRENCY, type StillDeps } from '@/lib/content/source-video-stills'
 import { VERBATIM_QUOTES_LABEL, VIDEO_SUMMARY_LABEL } from '@/lib/ingest/youtube-quote-bank-format'
 import type { Source } from '@/lib/content/sources'
 
@@ -363,5 +363,12 @@ describe('ENG-1936 step 6 — slidesShowingStill', () => {
     expect(slidesShowingStill(metadata, { name: 'still-2440.jpg', sourceUrl: 'https://youtu.be/X?t=2440' })).toEqual([4])
     expect(slidesShowingStill(metadata, { name: 'still-4204.jpg', sourceUrl: 'https://youtu.be/X?t=4204' })).toEqual([3])
     expect(slidesShowingStill(null, { name: 'still-1.jpg', sourceUrl: 'x' })).toEqual([])
+  })
+})
+
+describe('ENG-1936 step 6 — slidesWithoutPicturePlace', () => {
+  it('names the slides whose layout holds no picture', () => {
+    expect(slidesWithoutPicturePlace({ slides: [{ position: 1, content_asset: { reason_code: 'web_search_relevant_image' } }, { position: 5, content_asset: { reason_code: 'layout_has_no_picture' } }] })).toEqual([5])
+    expect(slidesWithoutPicturePlace(null)).toEqual([])
   })
 })

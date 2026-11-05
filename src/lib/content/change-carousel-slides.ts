@@ -910,6 +910,17 @@ async function paintAndApply(
     return !(slide?.content_asset?.asset_type === 'real_photo' && slide.content_asset.source_url === sourceUrl)
   }).map((entry) => entry.position)
   if (missedStills.length > 0) {
+    // Staging, 6 Nov: slide 5's design holds no picture — saying "choose a different still" sent the reviewer round again.
+    const noPlace = missedStills.filter((position) => {
+      const slides = (variant.renderMetadata as { slides?: unknown } | null)?.slides
+      const slide = (Array.isArray(slides) ? slides : []).find((entry) => (entry as { position?: unknown })?.position === position) as { content_asset?: { reason_code?: unknown } } | undefined
+      return slide?.content_asset?.reason_code === 'layout_has_no_picture'
+    })
+    if (noPlace.length === missedStills.length) {
+      const why = `The design of ${label(noPlace)} has no place for a photo, so the chosen still could not go on it and this render was not applied.`
+      await retireUnapplied(client, variant, why)
+      return failed(`${why} Nothing was changed: the carousel is as it was.`)
+    }
     const why = `The chosen still could not be placed on ${label(missedStills)}, so this render was not applied.`
     await retireUnapplied(client, variant, why)
     return failed(`${why} Nothing was changed: the carousel is as it was. Choose a different still, or a still not already on another slide.`)

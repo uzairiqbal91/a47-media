@@ -941,6 +941,17 @@ describe('ENG-1849 — "Fix slides": several slides in ONE repaint, words and pi
     expect(outcome.note).toMatch(/^The chosen still could not be placed on slide 3, so this render was not applied\. Nothing was changed/)
   })
 
+  it('ENG-1936 step 6 — a chosen still on a slide whose design holds no picture: not applied, and it says why', async () => {
+    const copy = storedCopy({ number_check: undefined })
+    const { client } = world({ copy, variant: { render_metadata: photoMetadata(copy) } })
+    const still = { kind: 'keep_photo' as const, imageUrl: 'https://signed.example/still-10.jpg', sourceUrl: 'https://youtu.be/D76BdIPTfGw?t=10' }
+    const target = await prepareCarouselSlideChange(client, fixes([{ position: 3, photo: still }]))
+    mocks.render.mockResolvedValueOnce({ ok: true, rendered: 3, total: 3, imageUrls: [], variant: { id: NEW_VARIANT, qaSnapshot: null, renderMetadata: { slides: [{ position: 3, content_asset: { asset_type: 'typographic_fallback', reason_code: 'layout_has_no_picture' } }] } } })
+    const outcome = await applyCarouselSlideChange(client, target, { actorUserId: 'user-1' })
+    expect(outcome.status).toBe('failed')
+    expect(outcome.note).toMatch(/^The design of slide 3 has no place for a photo/)
+  })
+
   it('new words on three slides at once: one paint, every one saved', async () => {
     const { client, tables } = world({ copy: storedCopy({ number_check: undefined }) })
     const target = await prepareCarouselSlideChange(client, fixes([1, 2, 3].map((position) => ({ position, words: { headline: `New headline ${position}` } }))))
