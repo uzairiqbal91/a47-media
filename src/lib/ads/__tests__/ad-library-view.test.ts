@@ -36,8 +36,12 @@ const rows: AdLibraryRow[] = Array.from({ length: 30 }, (_, i) => ({
 const scores = scoreAdLibrary(rows)
 
 describe('parseAdLibraryParams', () => {
-  it('defaults to score sort, page 1, and drops unknown values', () => {
-    expect(parseAdLibraryParams({ sort: 'nope', page: '-2', copyable: 'maybe' })).toMatchObject({ sort: 'score', page: 1, copyable: null })
+  it('defaults to paid ads first, page 1, and drops unknown values', () => {
+    expect(parseAdLibraryParams({ sort: 'nope', page: '-2', type: 'meme' })).toMatchObject({
+      sort: 'type',
+      page: 1,
+      type: null,
+    })
     expect(parseAdLibraryParams({ sort: 'plays', page: '3', q: ' latte ' })).toMatchObject({ sort: 'plays', page: 3, q: 'latte' })
   })
 })
@@ -61,8 +65,42 @@ describe('viewAdLibrary', () => {
 
 describe('adLibraryHref', () => {
   it('keeps filters, omits defaults', () => {
-    const p = parseAdLibraryParams({ category: 'coffee', sort: 'score' })
+    const p = parseAdLibraryParams({ category: 'coffee', sort: 'type' })
     expect(adLibraryHref(p)).toBe('/mission-control/ads?category=coffee')
     expect(adLibraryHref(p, { page: 2 })).toBe('/mission-control/ads?category=coffee&page=2')
+    expect(adLibraryHref(p, { type: 'paid_ad', sort: 'score' })).toBe('/mission-control/ads?type=paid_ad&category=coffee&sort=score')
+  })
+})
+
+describe('types and "Not an ad" (ENG-1892)', () => {
+  const mixed: AdLibraryRow[] = [
+    { ...base, id: 'trend-viral', source: 'tiktok_trending_post', searchedFor: '#x', plays: 9_000_000, labels: { isAd: false } },
+    { ...base, id: 'trend-ok', source: 'tiktok_trending_post', searchedFor: '#x', plays: 50_000, labels: { isAd: true } },
+    { ...base, id: 'brand', source: 'tiktok_competitor_profile', plays: 10_000, labels: { isAd: true } },
+    { ...base, id: 'brand-meme', source: 'tiktok_competitor_profile', plays: 900_000, labels: { isAd: false } },
+    { ...base, id: 'paid', source: 'meta_ad_library', daysRunning: 40, labels: { isAd: true } },
+    { ...base, id: 'unlabelled', source: 'tiktok_creative_center', labels: null },
+  ]
+  const s = scoreAdLibrary(mixed)
+  const ids = (raw: Record<string, string>) => viewAdLibrary(mixed, s, parseAdLibraryParams(raw)).rows.map((r) => r.id)
+
+  it('shows paid ads first by default, then brand posts, then trend posts, with not-an-ad rows last', () => {
+    const order = ids({})
+    expect(order.slice(0, 2).sort()).toEqual(['paid', 'unlabelled'])
+    expect(order.slice(2)).toEqual(['brand', 'trend-ok', 'brand-meme', 'trend-viral'])
+  })
+
+  it('sinks not-an-ad rows to the bottom of the score sort, even when they score higher', () => {
+    expect(s.get('trend-viral')!.score!).toBeGreaterThan(s.get('trend-ok')!.score!)
+    expect(ids({ sort: 'score' }).slice(-2).sort()).toEqual(['brand-meme', 'trend-viral'])
+  })
+
+  it('keeps plain metric sorts as they are', () => {
+    expect(ids({ sort: 'plays' })[0]).toBe('trend-viral')
+  })
+
+  it('filters by type', () => {
+    expect(ids({ type: 'paid_ad' }).sort()).toEqual(['paid', 'unlabelled'])
+    expect(ids({ type: 'brand_post' })).toEqual(['brand', 'brand-meme'])
   })
 })

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
-  copyableCheck,
+  adKindOf,
+  adTypeOf,
   median,
   normaliseAdText,
   scoreAdLibrary,
@@ -56,7 +57,7 @@ describe('scoreAdLibrary — Meta', () => {
     ad({ id: 'copy2', source: 'meta_ad_library', daysRunning: 30, versions: 1, text: 'Same bold roast for everyone' }),
     ad({ id: 'short', source: 'meta_ad_library', daysRunning: 5, versions: 1, text: 'A completely different message' }),
   ]
-  const scores = scoreAdLibrary(meta, NOW)
+  const scores = scoreAdLibrary(meta)
 
   it('ranks a long-running, many-version, copied ad above a new one-off', () => {
     expect(scores.get('long')!.score!).toBeGreaterThan(scores.get('short')!.score!)
@@ -78,7 +79,7 @@ describe('scoreAdLibrary — TikTok posts', () => {
     ad({ id: 'b', source: 'tiktok_competitor_profile', advertiser: 'dunkin', plays: 100_000, shares: 100, saves: 100, engagementRate: 0.04 }),
     ad({ id: 'c', source: 'tiktok_competitor_profile', advertiser: 'dunkin', plays: 80_000, shares: 0, saves: 0, engagementRate: 0.03 }),
   ]
-  const scores = scoreAdLibrary(posts, NOW)
+  const scores = scoreAdLibrary(posts)
 
   it('marks 3x plays, 1.5x engagement and 1.5% shares+saves as strong', () => {
     const s = scores.get('hit')!
@@ -100,14 +101,13 @@ describe('scoreAdLibrary — TikTok posts', () => {
         ad({ id: 't2', source: 'tiktok_trending_post', advertiser: 'y', searchedFor: '#coffee', plays: 1_000 }),
         ad({ id: 't3', source: 'tiktok_trending_post', advertiser: 'z', searchedFor: '#latte', plays: 1_000_000 }),
       ],
-      NOW,
     )
     expect(trend.get('t1')!.signals.find((x) => x.key === 'plays_ratio')!.value).toBe('1.5x')
     expect(trend.get('t3')!.signals.find((x) => x.key === 'plays_ratio')!.value).toBe('1.0x')
   })
 
   it('gives a null score when nothing was measured', () => {
-    const s = scoreAdLibrary([ad({ id: 'n', source: 'tiktok_competitor_profile', advertiser: null })], NOW)
+    const s = scoreAdLibrary([ad({ id: 'n', source: 'tiktok_competitor_profile', advertiser: null })])
     expect(s.get('n')!.score).toBeNull()
   })
 })
@@ -121,7 +121,6 @@ describe('scoreAdLibrary — Creative Center', () => {
         ad({ id: 'low', source: 'tiktok_creative_center', ctr: 0.01 }),
         ad({ id: 'none', source: 'tiktok_creative_center', ctr: null }),
       ],
-      NOW,
     )
     expect(scores.get('top')!.score).toBe(100)
     expect(scores.get('mid')!.score).toBe(50)
@@ -131,40 +130,29 @@ describe('scoreAdLibrary — Creative Center', () => {
   })
 })
 
-describe('copyableCheck', () => {
-  const ok = ad({ id: 'ok', source: 'tiktok_competitor_profile', labels: { famousPeople: false } })
+describe('adTypeOf (ENG-1892)', () => {
+  it('maps each source to paid ad, brand post or trend post', () => {
+    expect(adTypeOf('meta_ad_library')).toBe('paid_ad')
+    expect(adTypeOf('tiktok_creative_center')).toBe('paid_ad')
+    expect(adTypeOf('tiktok_competitor_profile')).toBe('brand_post')
+    expect(adTypeOf('tiktok_trending_post')).toBe('trend_post')
+    expect(adTypeOf('something_else')).toBeNull()
+  })
+})
 
-  it('passes a short, recent, English, non-install ad with no famous people', () => {
-    expect(copyableCheck(ok, NOW).result).toBe('pass')
+describe('adKindOf (ENG-1892)', () => {
+  it('reads the saved classification', () => {
+    expect(
+      adKindOf({ isAd: false, isAdReason: ' No product. ', famousPeople: true, famousNames: ['Greg Heffley', '', 3] }),
+    ).toEqual({ isAd: false, reason: 'No product.', famous: true, famousNames: ['Greg Heffley'] })
   })
 
-  it.each([
-    ['over 60 seconds', { lengthSeconds: 75 }, 'length'],
-    ['older than 90 days', { startedAt: daysAgo(120) }, 'age'],
-    ['not English', { language: 'es' }, 'language'],
-    ['an app-install CTA', { cta: 'Install now' }, 'cta'],
-    ['a famous person named by the detector', { labels: { famousPeople: true } }, 'famous'],
-    ['an athlete in the hook', { labels: { hook: { description: 'NBA athlete laces up' } } }, 'famous'],
-    ['a celebrity trend', { labels: { trend: 'celebrity recommendation stitch' } }, 'famous'],
-  ] as const)('fails %s', (_name, over, key) => {
-    const result = copyableCheck({ ...ok, ...over } as AdScoreInput, NOW)
-    expect(result.result).toBe('fail')
-    expect(result.checks.find((c) => c.key === key)!.result).toBe('fail')
+  it('says null, not false, when a row is not classified yet', () => {
+    expect(adKindOf(null)).toEqual({ isAd: null, reason: null, famous: null, famousNames: [] })
+    expect(adKindOf({ isAd: 'no', famousPeople: 'yes' })).toMatchObject({ isAd: null, famous: null })
   })
 
-  it('asks for a person to check when famous people and language are unknown', () => {
-    const result = copyableCheck({ ...ok, labels: null, language: null }, NOW)
-    expect(result.result).toBe('check')
-    expect(result.checks.find((c) => c.key === 'famous')!.detail).toMatch(/check by hand/i)
-    expect(result.checks.find((c) => c.key === 'language')!.result).toBe('check')
-  })
-
-  it('passes the length check for image ads and asks when a video length is unknown', () => {
-    expect(copyableCheck({ ...ok, mediaType: 'IMAGE', lengthSeconds: null }, NOW).checks.find((c) => c.key === 'length')!.result).toBe('pass')
-    expect(copyableCheck({ ...ok, lengthSeconds: null }, NOW).checks.find((c) => c.key === 'length')!.result).toBe('check')
-  })
-
-  it('accepts exactly 60 seconds and exactly 90 days', () => {
-    expect(copyableCheck({ ...ok, lengthSeconds: 60, startedAt: daysAgo(90) }, NOW).result).toBe('pass')
+  it('drops names when famousPeople is false', () => {
+    expect(adKindOf({ famousPeople: false, famousNames: ['Someone'] }).famousNames).toEqual([])
   })
 })

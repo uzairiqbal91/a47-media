@@ -1,5 +1,6 @@
 import { ImageOff } from 'lucide-react'
-import type { CheckResult } from '@/lib/ads/ad-library-score'
+import { adKindOf, adTypeOf } from '@/lib/ads/ad-library-score'
+import { AD_TAG_HELP, AD_TYPE_LABELS } from '@/lib/ads/ad-library-view'
 import { cn } from '@/lib/utils'
 
 /**
@@ -7,23 +8,66 @@ import { cn } from '@/lib/utils'
  * URLs are signed, expiring links made on the server.
  */
 
-export const COPYABLE_TEXT: Record<CheckResult, string> = {
-  pass: 'Can make',
-  check: 'Check by hand',
-  fail: "Can't make",
-}
+const TAG_CLASS = 'inline-flex items-center rounded-sm px-2 py-0.5 text-xs font-medium'
 
-const COPYABLE_CLASS: Record<CheckResult, string> = {
-  pass: 'bg-primary/10 text-primary',
-  check: 'bg-warning/15 text-foreground',
-  fail: 'bg-destructive/10 text-destructive',
-}
-
-export function CopyableBadge({ result, className }: { result: CheckResult; className?: string }) {
+/**
+ * ENG-1892 — the row's type, plus "Not an ad" and "Famous / character" when they apply. Each tag's
+ * meaning is its hover text; `AdTagKey` spells them out for touch screens.
+ */
+export function AdTags({ source, labels }: { source: string; labels: Record<string, unknown> | null | undefined }) {
+  const type = adTypeOf(source)
+  const kind = adKindOf(labels)
   return (
-    <span className={cn('inline-flex items-center rounded-sm px-2 py-0.5 text-xs font-medium', COPYABLE_CLASS[result], className)}>
-      {COPYABLE_TEXT[result]}
-    </span>
+    <>
+      {type && (
+        <span className={cn(TAG_CLASS, 'border bg-card text-foreground')} title={AD_TAG_HELP[type]}>
+          {AD_TYPE_LABELS[type]}
+        </span>
+      )}
+      {kind.isAd === false && (
+        <span
+          className={cn(TAG_CLASS, 'bg-muted text-muted-foreground')}
+          title={kind.reason ? `${AD_TAG_HELP.not_ad} ${kind.reason}` : AD_TAG_HELP.not_ad}
+        >
+          Not an ad
+        </span>
+      )}
+      {kind.famous === true && (
+        <span
+          className={cn(TAG_CLASS, 'border border-dashed border-foreground/40 text-foreground')}
+          title={kind.famousNames.length ? `${AD_TAG_HELP.famous} ${kind.famousNames.join(', ')}.` : AD_TAG_HELP.famous}
+        >
+          Famous / character
+        </span>
+      )}
+    </>
+  )
+}
+
+const KEY: Array<[string, string]> = [
+  [AD_TYPE_LABELS.paid_ad, AD_TAG_HELP.paid_ad],
+  [AD_TYPE_LABELS.brand_post, AD_TAG_HELP.brand_post],
+  [AD_TYPE_LABELS.trend_post, AD_TAG_HELP.trend_post],
+  ['Not an ad', AD_TAG_HELP.not_ad],
+  ['Famous / character', AD_TAG_HELP.famous],
+]
+
+/** A small key that explains every tag in plain words. */
+export function AdTagKey() {
+  return (
+    <details className="text-sm">
+      <summary className="cursor-pointer text-muted-foreground hover:text-foreground min-h-11 sm:min-h-0 inline-flex items-center">
+        What the tags mean
+      </summary>
+      <dl className="mt-2 grid gap-x-4 gap-y-1 sm:grid-cols-[auto_1fr]">
+        {KEY.map(([term, help]) => (
+          <div key={term} className="contents">
+            <dt className="font-medium text-foreground">{term}</dt>
+            <dd className="text-muted-foreground mb-1 sm:mb-0">{help}</dd>
+          </div>
+        ))}
+      </dl>
+    </details>
   )
 }
 

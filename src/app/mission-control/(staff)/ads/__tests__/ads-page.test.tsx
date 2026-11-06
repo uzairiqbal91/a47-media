@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const ID_A = '0f3c1a52-2b6e-4f1e-9a51-6f1f0c9b1d2a'
@@ -127,7 +127,7 @@ describe('/mission-control/ads (ENG-1883)', () => {
   it('lists the ads for staff with thumbnails from 1-hour signed links on the private bucket', async () => {
     render(await AdsPage({ searchParams: Promise.resolve({}) }))
     expect(screen.getByRole('heading', { name: 'Ad library' })).toBeInTheDocument()
-    expect(screen.getByText('2 of 2 ads')).toBeInTheDocument()
+    expect(screen.getByText('2 of 2 rows')).toBeInTheDocument()
     expect(mocks.createSignedUrls).toHaveBeenCalledWith('ad-library', ['coffee/tiktok_competitor_profile/1.mp4'], 3600)
     const links = screen.getAllByRole('link').filter((a) => a.getAttribute('href')?.startsWith('/mission-control/ads/'))
     expect(links.map((a) => a.getAttribute('href')).sort()).toEqual([`/mission-control/ads/${ID_A}`, `/mission-control/ads/${ID_B}`])
@@ -136,22 +136,55 @@ describe('/mission-control/ads (ENG-1883)', () => {
 
   it('filters by advertiser and search from the URL', async () => {
     render(await AdsPage({ searchParams: Promise.resolve({ advertiser: 'starbucks' }) }))
-    expect(screen.getByText('1 of 2 ads')).toBeInTheDocument()
+    expect(screen.getByText('1 of 2 rows')).toBeInTheDocument()
     expect(screen.getByTestId(`ad-row-${ID_B}`)).toBeInTheDocument()
   })
 
   it('still lists ads when the recipe table is missing', async () => {
     mocks.breakdowns.error = { message: 'relation "ad_breakdowns" does not exist' }
     render(await AdsPage({ searchParams: Promise.resolve({}) }))
-    expect(screen.getByText('2 of 2 ads')).toBeInTheDocument()
+    expect(screen.getByText('2 of 2 rows')).toBeInTheDocument()
   })
 
-  it('shows one ad with its player, labels, checks and "No recipe yet"', async () => {
+  it('tags each row, puts paid ads first, sinks "Not an ad", and filters by type (ENG-1892)', async () => {
+    const ID_C = '2b3c4d5e-2b6e-4f1e-9a51-6f1f0c9b1d2c'
+    mocks.rows.value = [
+      row({
+        id: ID_A,
+        source: 'tiktok_trending_post',
+        advertiser: 'meme-account',
+        searched_for: '#sneakertok',
+        plays: 9_000_000,
+        labels: { isAd: false, isAdReason: 'An AI cartoon loop with no product.', famousPeople: true, famousNames: ['Greg Heffley'] },
+      }),
+      row({ id: ID_B, labels: { isAd: true, famousPeople: false } }),
+      row({ id: ID_C, source: 'meta_ad_library', advertiser: 'Nike', days_running: 30, labels: { isAd: true, famousPeople: false } }),
+    ]
+    render(await AdsPage({ searchParams: Promise.resolve({}) }))
+    const order = screen.getAllByTestId(/^ad-row-/).map((el) => el.getAttribute('data-testid'))
+    expect(order).toEqual([`ad-row-${ID_C}`, `ad-row-${ID_B}`, `ad-row-${ID_A}`])
+    const nike = within(screen.getByTestId(`ad-row-${ID_C}`))
+    expect(nike.getByText('Paid ad')).toHaveAttribute('title', expect.stringMatching(/paid to show/))
+    const meme = within(screen.getByTestId(`ad-row-${ID_A}`))
+    expect(meme.getByText('Not an ad')).toHaveAttribute('title', expect.stringContaining('An AI cartoon loop'))
+    expect(meme.getByText('Famous / character')).toHaveAttribute('title', expect.stringContaining('Greg Heffley'))
+    expect(screen.getByText('What the tags mean')).toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: 'Type' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Filters' })).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('shows only one type when the Type filter is set', async () => {
+    render(await AdsPage({ searchParams: Promise.resolve({ type: 'paid_ad' }) }))
+    expect(screen.getByText('0 of 2 rows')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Filters (1)' })).toBeInTheDocument()
+  })
+
+  it('shows one ad with its player, labels and "No recipe yet", and no "Can we make it?" check', async () => {
     render(await AdDetailPage({ params: Promise.resolve({ adId: ID_A }) }))
     expect(screen.getByRole('heading', { name: 'dunkin' })).toBeInTheDocument()
     expect(screen.getByLabelText('dunkin video')).toHaveAttribute('src', expect.stringContaining('token='))
     expect(screen.getByText(/A glazed Munchkin on FaceTime/)).toBeInTheDocument()
-    expect(screen.getByText('Can we make it?')).toBeInTheDocument()
+    expect(screen.queryByText('Can we make it?')).toBeNull()
     expect(screen.getByText('No recipe yet.')).toBeInTheDocument()
     expect(mocks.writes).not.toHaveBeenCalled()
   })

@@ -70,7 +70,7 @@ async function ffmpegBin() {
 const FFMPEG = await ffmpegBin();
 const FFPROBE = FFMPEG === "ffmpeg" ? "ffprobe" : FFMPEG.replace(/ffmpeg$/, "ffprobe");
 
-async function probeSeconds(input) {
+export async function probeSeconds(input) {
   try {
     const { stdout } = await run(
       FFPROBE,
@@ -86,7 +86,7 @@ async function probeSeconds(input) {
 
 // One pass over the source: shrink to 480p / 2 fps / mono (as prepare-video.ts does) for
 // the model, capped at MAX_ANALYSED_SECONDS. A second, video-only pass finds the cuts.
-async function prepare(input, dir, maxSeconds = MAX_ANALYSED_SECONDS) {
+export async function prepare(input, dir, maxSeconds = MAX_ANALYSED_SECONDS) {
   const out = path.join(dir, "ad.mp4");
   await run(
     FFMPEG,
@@ -119,7 +119,8 @@ async function sceneCuts(input, seconds) {
   }
 }
 
-async function callModel(content) {
+/** One OpenRouter call on the detector's model and route. `system` defaults to the detector's. */
+export async function callModel(content, system = SYSTEM_PROMPT) {
   const key = process.env.OPENROUTER_API_KEY;
   if (!key) throw new Error("Set OPENROUTER_API_KEY");
   const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
@@ -128,7 +129,7 @@ async function callModel(content) {
     body: JSON.stringify({
       model: MODEL,
       messages: [
-        { role: "system", content: SYSTEM_PROMPT },
+        { role: "system", content: system },
         { role: "user", content },
       ],
       temperature: 0.2,

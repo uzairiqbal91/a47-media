@@ -2,9 +2,9 @@ import Link from 'next/link'
 import { notFound } from 'next/navigation'
 import { ArrowLeft, ExternalLink } from 'lucide-react'
 import { createServiceClient } from '@/lib/supabase/server'
-import { CopyableBadge, ScoreBadge, fmtCount, fmtRate } from '@/components/mission-control/ads/AdBits'
+import { AdTags, ScoreBadge, fmtCount, fmtRate } from '@/components/mission-control/ads/AdBits'
 import { loadAdBreakdown, loadAdLibrary, signAdFiles, type AdBreakdown } from '@/lib/ads/ad-library-data'
-import { scoreAdLibrary } from '@/lib/ads/ad-library-score'
+import { adKindOf, scoreAdLibrary } from '@/lib/ads/ad-library-score'
 import { AD_MEDIA_LABELS, AD_SOURCE_LABELS } from '@/lib/ads/ad-library-view'
 import { cn } from '@/lib/utils'
 import { requireStaff } from '../require-staff'
@@ -12,8 +12,8 @@ import { requireStaff } from '../require-staff'
 /**
  * `/mission-control/ads/[adId]` — ENG-1883, staff only and read-only: one competitor ad. The stored
  * video or images play through signed links that expire within an hour, made here on the server with
- * the service role; the bucket stays private. Shows the detector labels, the score's signals, the
- * "can we make it?" checks and the ENG-1881 recipe when there is one.
+ * the service role; the bucket stays private. Shows the detector labels, the score's signals
+ * and the ENG-1881 recipe when there is one.
  */
 export const dynamic = 'force-dynamic'
 
@@ -151,6 +151,7 @@ export default async function MissionControlAdDetailPage({ params }: { params: P
 
   // Medians come from the whole library, so the detail shows the same score as the list.
   const score = scoreAdLibrary(rows).get(row.id)!
+  const kind = adKindOf(row.labels)
   const urls = await signAdFiles(service, row.storagePaths)
   const files = row.storagePaths.map((p) => ({ path: p, url: urls.get(p) ?? null }))
   const isVideo = row.mediaType === 'VIDEO'
@@ -174,9 +175,17 @@ export default async function MissionControlAdDetailPage({ params }: { params: P
             <p className="text-sm text-muted-foreground mt-1">
               {row.category} · {AD_SOURCE_LABELS[row.source] ?? row.source} · {AD_MEDIA_LABELS[row.mediaType ?? ''] ?? 'Unknown'}
             </p>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <AdTags source={row.source} labels={row.labels} />
+            </div>
+            {kind.reason && (
+              <p className="text-sm text-muted-foreground mt-2">
+                {kind.isAd === false ? 'Not an ad: ' : 'Ad: '}
+                {kind.reason}
+              </p>
+            )}
           </div>
           <div className="flex items-center gap-2">
-            <CopyableBadge result={score.copyable.result} />
             <ScoreBadge score={score.score} />
           </div>
         </div>
@@ -257,20 +266,6 @@ export default async function MissionControlAdDetailPage({ params }: { params: P
                 Plays {fmtCount(row.plays)} · Likes {fmtCount(row.likes)} · Comments {fmtCount(row.comments)} · Shares{' '}
                 {fmtCount(row.shares)} · Saves {fmtCount(row.saves)} · Engagement {fmtRate(row.engagementRate)}
               </p>
-            </Section>
-
-            <Section title="Can we make it?">
-              <ul className="space-y-1 text-sm">
-                {score.copyable.checks.map((c) => (
-                  <li key={c.key} className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-foreground">{c.label}</span>
-                    <span className="flex items-center gap-2">
-                      <span className="text-xs text-muted-foreground">{c.detail}</span>
-                      <CopyableBadge result={c.result} />
-                    </span>
-                  </li>
-                ))}
-              </ul>
             </Section>
 
             {row.text && (

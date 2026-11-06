@@ -3,14 +3,17 @@ import { ArrowLeft, Search } from 'lucide-react'
 import { createServiceClient } from '@/lib/supabase/server'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { AdThumb, CopyableBadge, ScoreBadge, fmtCount, fmtRate } from '@/components/mission-control/ads/AdBits'
+import { AdTagKey, AdTags, AdThumb, ScoreBadge, fmtCount, fmtRate } from '@/components/mission-control/ads/AdBits'
+import { AdFiltersToggle } from '@/components/mission-control/ads/AdFiltersToggle'
 import { loadAdLibrary, loadBreakdownIds, signAdFiles } from '@/lib/ads/ad-library-data'
-import { scoreAdLibrary, type AdScore } from '@/lib/ads/ad-library-score'
+import { AD_TYPES, scoreAdLibrary, type AdScore } from '@/lib/ads/ad-library-score'
 import {
   AD_MEDIA_LABELS,
   AD_SORTS,
   AD_SORT_LABELS,
   AD_SOURCE_LABELS,
+  AD_TYPE_LABELS,
+  DEFAULT_AD_SORT,
   adLibraryHref,
   distinctValues,
   parseAdLibraryParams,
@@ -21,7 +24,9 @@ import { requireStaff } from './require-staff'
 
 /**
  * `/mission-control/ads` — ENG-1883, staff only and read-only: the competitor ad library (ENG-1875),
- * with the worth-copying score, the "can we make it?" filter, and whether a recipe (ENG-1881) exists.
+ * with the worth-copying score, and whether a recipe (ENG-1881) exists.
+ * ENG-1892: each row is tagged paid ad, brand post or trend post (plus "Not an ad" and "Famous /
+ * character"), with a Type filter and paid ads first by default.
  * Staff-gated like `/mission-control/costs`: the `is_staff` RPC, failing closed to `/dashboard`.
  * These are other brands' ads: nothing here is written to any brand's Knowledge or own copy.
  */
@@ -72,7 +77,7 @@ function AdRowItem({ row, score, thumb, hasRecipe }: { row: AdLibraryRow; score:
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-medium text-foreground truncate">{row.advertiser ?? 'Unknown advertiser'}</span>
-            <CopyableBadge result={score.copyable.result} />
+            <AdTags source={row.source} labels={row.labels} />
             {hasRecipe && <span className="text-xs text-muted-foreground">Recipe</span>}
           </div>
           <p className="text-xs text-muted-foreground">
@@ -123,6 +128,9 @@ export default async function MissionControlAdsPage({
   const sources = distinctValues(rows, (r) => r.source).map((v) => [v, AD_SOURCE_LABELS[v] ?? v] as [string, string])
   const media = distinctValues(rows, (r) => r.mediaType).map((v) => [v, AD_MEDIA_LABELS[v] ?? v] as [string, string])
   const advertisers = distinctValues(rows, (r) => r.advertiser).map((v) => [v, v] as [string, string])
+  const activeFilters =
+    [params.type, params.category, params.source, params.media, params.advertiser, params.q].filter(Boolean)
+      .length + (params.sort !== DEFAULT_AD_SORT ? 1 : 0)
 
   return (
     <div className="p-4 sm:p-6 lg:p-8">
@@ -138,56 +146,58 @@ export default async function MissionControlAdsPage({
           <div>
             <h1 className="type-heading-sm lg:type-heading-md text-foreground">Ad library</h1>
             <p className="text-sm text-muted-foreground mt-1">
-              Competitor ads kept for research. Staff only. Sorted by how worth copying they look, with a check on whether we
-              could make one like it.
+              Competitor ads and posts kept for research. Staff only. Paid ads come first, then brand posts, then trend posts,
+              each sorted by how worth copying they look.
             </p>
           </div>
         </div>
 
-        <form method="get" action="/mission-control/ads" className="space-y-3" aria-label="Filter ads">
-          <label className="relative block">
-            <span className="sr-only">Search ads</span>
-            <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
-            <Input name="q" defaultValue={params.q ?? ''} placeholder="Search advertiser, text, hook or trend" className="pl-9" />
-          </label>
-          <div className="grid grid-cols-2 gap-3 md:grid-cols-6">
-            <FilterSelect name="category" label="Category" value={params.category} options={categories} />
-            <FilterSelect name="source" label="Source" value={params.source} options={sources} />
-            <FilterSelect name="media" label="Media" value={params.media} options={media} />
-            <FilterSelect name="advertiser" label="Advertiser" value={params.advertiser} options={advertisers} />
-            <FilterSelect
-              name="copyable"
-              label="Can we make it?"
-              value={params.copyable}
-              options={[
-                ['pass', 'Can make'],
-                ['check', 'Check by hand'],
-                ['fail', "Can't make"],
-              ]}
-            />
-            <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-              Sort by
-              <select name="sort" defaultValue={params.sort} className={selectClass}>
-                {AD_SORTS.map((s) => (
-                  <option key={s} value={s}>
-                    {AD_SORT_LABELS[s]}
-                  </option>
-                ))}
-              </select>
+        <AdFiltersToggle activeCount={activeFilters}>
+          <form method="get" action="/mission-control/ads" className="space-y-3" aria-label="Filter ads">
+            <label className="relative block">
+              <span className="sr-only">Search ads</span>
+              <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+              <Input name="q" defaultValue={params.q ?? ''} placeholder="Search advertiser, text, hook or trend" className="pl-9" />
             </label>
-          </div>
-          <div className="flex flex-wrap items-center gap-3">
-            <Button type="submit" size="sm" className="min-h-11 sm:min-h-9">
-              Apply
-            </Button>
-            <Link href="/mission-control/ads" className="text-sm text-muted-foreground hover:text-foreground">
-              Clear
-            </Link>
-            <span className="text-sm text-muted-foreground" aria-live="polite">
-              {view.total} of {rows.length} ads
-            </span>
-          </div>
-        </form>
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+              <FilterSelect
+                name="type"
+                label="Type"
+                value={params.type}
+                options={AD_TYPES.map((t) => [t, AD_TYPE_LABELS[t]] as [string, string])}
+              />
+              <FilterSelect name="category" label="Category" value={params.category} options={categories} />
+              <FilterSelect name="source" label="Source" value={params.source} options={sources} />
+              <FilterSelect name="media" label="Media" value={params.media} options={media} />
+              <FilterSelect name="advertiser" label="Advertiser" value={params.advertiser} options={advertisers} />
+              <label className="col-span-2 flex flex-col gap-1 text-xs text-muted-foreground">
+                Sort by
+                <select name="sort" defaultValue={params.sort} className={selectClass}>
+                  {AD_SORTS.map((s) => (
+                    <option key={s} value={s}>
+                      {AD_SORT_LABELS[s]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <div className="flex flex-wrap items-center gap-3">
+              <Button type="submit" size="sm" className="min-h-11 sm:min-h-9">
+                Apply
+              </Button>
+              <Link href="/mission-control/ads" className="text-sm text-muted-foreground hover:text-foreground">
+                Clear
+              </Link>
+            </div>
+          </form>
+        </AdFiltersToggle>
+
+        <div className="space-y-2">
+          <p className="text-sm text-muted-foreground" aria-live="polite">
+            {view.total} of {rows.length} rows
+          </p>
+          <AdTagKey />
+        </div>
 
         {loadError ? (
           <p className="text-sm text-destructive">{loadError}</p>

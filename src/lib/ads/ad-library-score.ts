@@ -1,5 +1,5 @@
 /**
- * ENG-1883 — the "worth copying" score and the "can we make it?" filter for the competitor ad
+ * ENG-1883 — the "worth copying" score for the competitor ad
  * library (ENG-1875 `ad_library_items`). Pure: no I/O, no clock unless passed in, so the
  * Mission Control Ads page, the ENG-1880 MCP tool and the research scripts share one answer.
  *
@@ -12,9 +12,8 @@
  *   - TikTok Creative Center: CTR rank among the Creative Center ads in the same category.
  * An ad with none of its signals measured gets a null score, never a guess.
  *
- * The copyable filter fails an ad that shows famous people or athletes, runs over 60 seconds, was
- * posted more than about 90 days ago, is not in English, or asks for an app install. When the data
- * cannot answer a check, it says "check by hand" instead of passing it.
+ * ENG-1892 adds what each row is: its type (from the source), whether it is an ad at all, and any
+ * famous people or known characters (from `scripts/ad-research/classify.mjs`, saved in `labels`).
  */
 
 export type AdSource =
@@ -22,6 +21,46 @@ export type AdSource =
   | 'tiktok_creative_center'
   | 'tiktok_competitor_profile'
   | 'tiktok_trending_post'
+
+/** What a row is, from where it was found. */
+export type AdType = 'paid_ad' | 'brand_post' | 'trend_post'
+/** Also the "Paid ads first" order. */
+export const AD_TYPES: readonly AdType[] = ['paid_ad', 'brand_post', 'trend_post']
+
+const TYPE_BY_SOURCE: Record<string, AdType> = {
+  meta_ad_library: 'paid_ad',
+  tiktok_creative_center: 'paid_ad',
+  tiktok_competitor_profile: 'brand_post',
+  tiktok_trending_post: 'trend_post',
+}
+
+export function adTypeOf(source: string): AdType | null {
+  return TYPE_BY_SOURCE[source] ?? null
+}
+
+export interface AdKind {
+  /** false = no product, brand, offer or call to action. null = not classified yet. */
+  isAd: boolean | null
+  reason: string | null
+  /** Famous people or known characters. null = not classified yet. */
+  famous: boolean | null
+  famousNames: string[]
+}
+
+/** The ENG-1892 classification saved in `labels`, read defensively. */
+export function adKindOf(labels: Record<string, unknown> | null | undefined): AdKind {
+  const l = labels ?? {}
+  const famous = typeof l.famousPeople === 'boolean' ? l.famousPeople : null
+  return {
+    isAd: typeof l.isAd === 'boolean' ? l.isAd : null,
+    reason: typeof l.isAdReason === 'string' && l.isAdReason.trim() ? l.isAdReason.trim() : null,
+    famous,
+    famousNames:
+      famous && Array.isArray(l.famousNames)
+        ? l.famousNames.filter((n): n is string => typeof n === 'string' && n.trim() !== '').map((n) => n.trim())
+        : [],
+  }
+}
 
 export interface AdScoreInput {
   id: string
@@ -49,21 +88,6 @@ export interface AdScoreInput {
   labels?: Record<string, unknown> | null
 }
 
-export type CheckResult = 'pass' | 'fail' | 'check'
-
-export interface CopyCheck {
-  key: 'famous' | 'length' | 'age' | 'language' | 'cta'
-  label: string
-  result: CheckResult
-  detail: string
-}
-
-export interface Copyable {
-  /** fail if any check fails; check if none fails but one needs a person; else pass. */
-  result: CheckResult
-  checks: CopyCheck[]
-}
-
 export interface Signal {
   key: string
   label: string
@@ -76,11 +100,8 @@ export interface AdScore {
   /** 0–100, or null when none of this source's signals could be measured. */
   score: number | null
   signals: Signal[]
-  copyable: Copyable
 }
 
-export const MAX_COPYABLE_SECONDS = 60
-export const MAX_COPYABLE_AGE_DAYS = 90
 /** Plays at 3x the account's (or search's) median count as strong. */
 export const STRONG_PLAYS_RATIO = 3
 /** (shares + saves) / plays at 1.5% counts as strong. */
@@ -90,7 +111,6 @@ export const STRONG_ENGAGEMENT_RATIO = 1.5
 /** Running 2x as long as the advertiser's median ad counts as strong. */
 export const STRONG_DAYS_RATIO = 2
 
-const DAY_MS = 86_400_000
 
 const TIKTOK_POSTS = new Set(['tiktok_competitor_profile', 'tiktok_trending_post'])
 
@@ -275,93 +295,11 @@ function creativeCenterSignals(ad: AdScoreInput, ctx: Context) {
   }
 }
 
-// Famous people or athletes named by the detector or the ad's own words.
-const FAMOUS_RE =
-  /\b(celebrit(?:y|ies)|famous|athlete|footballer|nba|nfl|olympi(?:c|an)|world cup|pop star|rapper|singer|actress|actor|ambassador|signature (?:shoe|edition)|collab(?:oration)? with|feat\.?)\b/i
-const APP_INSTALL_RE = /\b(install|download|get the app|use app|open app|play game)\b/i
-
-function stringsOf(labels: Record<string, unknown> | null | undefined): string {
-  if (!labels) return ''
-  const hook = labels.hook as { description?: unknown } | undefined
-  return [hook?.description, labels.trend].filter((v) => typeof v === 'string').join(' ')
-}
-
-/** The "can we make it?" filter. `now` defaults to the real clock; pass it in tests. */
-export function copyableCheck(ad: AdScoreInput, now: Date = new Date()): Copyable {
-  const checks: CopyCheck[] = []
-  const labels = ad.labels ?? null
-
-  // Famous people: an explicit detector label wins; else the words; else a person must look.
-  const famousLabel = labels && typeof labels.famousPeople === 'boolean' ? (labels.famousPeople as boolean) : null
-  const words = `${stringsOf(labels)} ${ad.text ?? ''}`
-  if (famousLabel === true || (famousLabel == null && FAMOUS_RE.test(words))) {
-    checks.push({ key: 'famous', label: 'No famous people', result: 'fail', detail: 'Mentions a famous person or athlete' })
-  } else if (famousLabel === false) {
-    checks.push({ key: 'famous', label: 'No famous people', result: 'pass', detail: 'Detector found none' })
-  } else {
-    checks.push({ key: 'famous', label: 'No famous people', result: 'check', detail: 'Check by hand: not labelled' })
-  }
-
-  const isImage = ad.mediaType === 'IMAGE'
-  const seconds = ad.lengthSeconds ?? (typeof labels?.lengthSeconds === 'number' ? (labels.lengthSeconds as number) : null)
-  if (isImage || ad.mediaType === 'PHOTO SLIDESHOW') {
-    checks.push({ key: 'length', label: '60 seconds or less', result: 'pass', detail: 'Image ad' })
-  } else if (seconds == null || seconds === 0) {
-    checks.push({ key: 'length', label: '60 seconds or less', result: 'check', detail: 'Length unknown' })
-  } else {
-    checks.push({
-      key: 'length',
-      label: '60 seconds or less',
-      result: seconds <= MAX_COPYABLE_SECONDS ? 'pass' : 'fail',
-      detail: `${seconds} s`,
-    })
-  }
-
-  const started = ad.startedAt ? new Date(ad.startedAt) : null
-  if (!started || Number.isNaN(started.getTime())) {
-    checks.push({ key: 'age', label: 'About 90 days old or less', result: 'check', detail: 'Start date unknown' })
-  } else {
-    const age = Math.floor((now.getTime() - started.getTime()) / DAY_MS)
-    checks.push({
-      key: 'age',
-      label: 'About 90 days old or less',
-      result: age <= MAX_COPYABLE_AGE_DAYS ? 'pass' : 'fail',
-      detail: `${Math.max(0, age)} days old`,
-    })
-  }
-
-  const lang = ad.language?.trim().toLowerCase() || null
-  if (lang && lang !== 'un' && lang !== 'und') {
-    checks.push({
-      key: 'language',
-      label: 'English',
-      result: lang.startsWith('en') ? 'pass' : 'fail',
-      detail: `Caption language: ${lang}`,
-    })
-  } else {
-    checks.push({ key: 'language', label: 'English', result: 'check', detail: 'Check by hand: language not reported' })
-  }
-
-  const cta = ad.cta?.trim() || null
-  checks.push(
-    cta && APP_INSTALL_RE.test(cta)
-      ? { key: 'cta', label: 'Not an app-install ad', result: 'fail', detail: `CTA: ${cta}` }
-      : { key: 'cta', label: 'Not an app-install ad', result: 'pass', detail: cta ? `CTA: ${cta}` : 'No CTA' },
-  )
-
-  const result: CheckResult = checks.some((c) => c.result === 'fail')
-    ? 'fail'
-    : checks.some((c) => c.result === 'check')
-      ? 'check'
-      : 'pass'
-  return { result, checks }
-}
-
 /**
  * Scores every ad against the others in the same set: medians come from `ads` itself, so pass
  * the whole library (or a whole category), not one page of it.
  */
-export function scoreAdLibrary(ads: AdScoreInput[], now: Date = new Date()): Map<string, AdScore> {
+export function scoreAdLibrary(ads: AdScoreInput[]): Map<string, AdScore> {
   const ctx = buildContext(ads)
   const out = new Map<string, AdScore>()
   for (const ad of ads) {
@@ -373,7 +311,7 @@ export function scoreAdLibrary(ads: AdScoreInput[], now: Date = new Date()): Map
           : ad.source === 'tiktok_creative_center'
             ? creativeCenterSignals(ad, ctx)
             : { score: null, signals: [] }
-    out.set(ad.id, { score, signals, copyable: copyableCheck(ad, now) })
+    out.set(ad.id, { score, signals })
   }
   return out
 }
