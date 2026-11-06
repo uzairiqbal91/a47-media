@@ -43,6 +43,12 @@ import { mcpImageReferencesSchema } from '@/lib/mcp/image-references'
 import { listVoices, speechStartSchema, startSpeech } from '@/lib/mcp/speech'
 import { registerMediaGallery } from '@/lib/mcp/gallery/register'
 import {
+  myBrandInputSchema,
+  runMyBrand,
+  setupBrandFromStoreForActor,
+  setupBrandFromStoreInputSchema,
+} from '@/lib/mcp/my-brand'
+import {
   assertToolAllowed,
   filterMcpToolsListBody,
   MCP_TOOL_ACCESS,
@@ -64,6 +70,7 @@ import {
   MCP_VIDEO_PRICE_LINE,
 } from '@/lib/mcp/public-tools'
 import { mcpVideoStartSchema } from '@/lib/mcp/video-catalog'
+import { applyBrandToAdBrief, loadPersonalBrand } from '@/lib/brand/load-personal-brand'
 import { listAdLibrary, planAd } from '@/lib/ads/plan-ad'
 import { makeAd } from '@/lib/mcp/make-ad'
 import { AD_GOALS, AD_HOOK_PATTERN_IDS } from '@/lib/ads/ad-hooks'
@@ -243,13 +250,26 @@ const handler = createMcpHandler(
       'plan_ad',
       {
         title: 'Plan an ad',
-        description: `Turns one ad template, one style and a short brief into a Seedance 2.5 prompt, the exact start_video arguments, the beats and the captions to burn in after. Under 10 seconds it makes a cut-down with the hook, the product and the offer with the call to action. goal (awareness, sales or leads) sets the default call to action and the suggested hook patterns. hookPattern (H1–H9) swaps the template's opening; H2 puts the offer over the hook; H5 captions claim. styleSetId names the brand's reel style set for the captions; without it they take the brand's default reel look. Every claim, number, price, review line and comparison must come from the client's brief or product page, word for word, or be left out: never write one from your own knowledge. Pass prompt and startVideo to estimate_video_cost, then to start_video with confirmedUsageCents. If the person or product is a library image, set personImage or productImage and pass those ids as reference_image in that order. missing lists brief fields that got a stand-in. Free, starts nothing. ${MCP_REPLY_GUIDE}`,
+        description: `Turns one ad template, one style and a short brief into a Seedance 2.5 prompt, the exact start_video arguments, the beats and the captions to burn in after. Under 10 seconds it makes a cut-down with the hook, the product and the offer with the call to action. goal (awareness, sales or leads) sets the default call to action and the suggested hook patterns. hookPattern (H1–H9) swaps the template's opening; H2 puts the offer over the hook; H5 captions claim. styleSetId names the brand's reel style set for the captions; without it, this account's chosen reel style is used when they have saved one. Every claim, number, price, review line and comparison must come from the client's brief or product page, word for word, or be left out: never write one from your own knowledge. Pass prompt and startVideo to estimate_video_cost, then to start_video with confirmedUsageCents. If the person or product is a library image, set personImage or productImage and pass those ids as reference_image in that order. missing lists brief fields that got a stand-in. Free, starts nothing. ${MCP_REPLY_GUIDE}`,
         inputSchema: adBriefSchema,
         annotations: { readOnlyHint: true },
       },
       async (input, ctx) => {
-        if (!publisherIdFromAuth(ctx.http?.authInfo)) return serverError()
-        const result = planAd(input)
+        const publisherId = publisherIdFromAuth(ctx.http?.authInfo)
+        if (!publisherId) return serverError()
+        let brief = input
+        if (!input.styleSetId) {
+          try {
+            const brand = await loadPersonalBrand(await createServiceClient(), publisherId)
+            brief = applyBrandToAdBrief(input, brand)
+          } catch (error) {
+            console.error(
+              '[api/mcp] brand lookup for plan_ad failed',
+              error instanceof Error ? error.message : 'unknown',
+            )
+          }
+        }
+        const result = planAd(brief)
         if (!result.ok) return { isError: true as const, content: [{ type: 'text' as const, text: result.error }] }
         return textResult(JSON.stringify(result.plan))
       },
@@ -414,7 +434,54 @@ const handler = createMcpHandler(
 
     registerMediaGallery(server)
     registerChatPhoto(server)
-    for (const name of Object.keys(MCP_TOOL_ACCESS) as (keyof typeof MCP_TOOL_ACCESS)[]) {
+    server.registerTool(
+      'my_brand',
+      {
+        title: 'My brand',
+        description: `Reads this account's brand: colours, logo, fonts, written voice, and chosen style. Pass colors (primary, secondary, accent, background, text as hex), logoUrl, or voice to change only those. Leave a field out to keep it. ${MCP_REPLY_GUIDE}`,
+        inputSchema: myBrandInputSchema,
+        annotations: { readOnlyHint: false },
+      },
+      async (input, ctx) => {
+        const publisherId = publisherIdFromAuth(ctx.http?.authInfo)
+        if (!publisherId) return serverError()
+        try {
+          const outcome = await runMyBrand(await createServiceClient(), publisherId, input)
+          if (!outcome.ok) return { isError: true as const, content: [{ type: 'text' as const, text: outcome.text }] }
+          return textResult(outcome.text)
+        } catch (error) {
+          console.error('[api/mcp] my_brand failed', error instanceof Error ? error.message : 'unknown')
+          return serverError()
+        }
+      },
+    )
+    server.registerTool(
+      'setup_brand_from_store',
+      {
+        title: STAFF_TOOL_TITLES.setup_brand_from_store,
+        description: 'Staff only. Reads one store link and saves its colours, logo and fonts onto this account\'s brand. Pass storeUrl. Nothing else.',
+        inputSchema: setupBrandFromStoreInputSchema,
+        annotations: { readOnlyHint: false },
+      },
+      async ({ storeUrl }, ctx) => {
+        const publisherId = publisherIdFromAuth(ctx.http?.authInfo)
+        if (!publisherId) return serverError()
+        try {
+          const service = await createServiceClient()
+          const actor = await mcpToolActorForPublisher(publisherId, service)
+          const outcome = await setupBrandFromStoreForActor(actor, service, publisherId, storeUrl)
+          if (!outcome.ok) return { isError: true as const, content: [{ type: 'text' as const, text: outcome.text }] }
+          return textResult(outcome.text)
+        } catch (error) {
+          console.error('[api/mcp] setup_brand_from_store failed', error instanceof Error ? error.message : 'unknown')
+          return serverError()
+        }
+      },
+    )
+    const staffStubNames = (Object.keys(MCP_TOOL_ACCESS) as (keyof typeof MCP_TOOL_ACCESS)[])
+      .filter((name): name is Exclude<keyof typeof MCP_TOOL_ACCESS, 'setup_brand_from_store'> =>
+        name !== 'setup_brand_from_store')
+    for (const name of staffStubNames) {
       server.registerTool(
         name,
         {

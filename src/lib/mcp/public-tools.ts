@@ -38,6 +38,7 @@ export const MCP_PUBLIC_TOOLS = [
   { name: 'list_ad_templates', line: 'Lists the nine hook patterns, the ad templates (one per format) and the styles they run in, tagged by category, audience and product needs. 9:16, 15 seconds by default, 6 to 20. Free.' },
   { name: 'plan_ad', line: 'Turns a template, a style, a hook pattern and a short brief into a prompt, the start_video arguments and the captions. Free, starts nothing.' },
   { name: 'make_ad', line: 'Makes one Seedance ad from a product link, or three. 9:16, 15 seconds unless you name a length. One quote covers the set. Pass confirmedUsageCents to start. Saves to your library. Nothing is posted.' },
+  { name: 'my_brand', line: 'Reads this account\'s colours, logo, fonts, voice and chosen style. Pass colors, logoUrl or voice to change those. Free.' },
   { name: 'save_chat_photo', line: 'Opens a card for the photo attached in this turn, including the first message of a new chat. The card continues. Do not ask for an id. Free until a generation starts.' },
   { name: 'latest_chat_photo', line: 'The photo saved for one drop token. Never another library image. Do not show the token. Free.' },
   { name: 'pick_reference', line: 'Opens a card of recent library pictures. They tap one or drop a new photo, then Generate. If the card is not visible, pass the number as referenceChoice. Do not show an id. Free until Generate.' },
@@ -90,7 +91,7 @@ name: a47-generate
 description: >-
   Use the connected A47 MCP server to list this person's files and to start
   an image, a video, a voice reading, or a sound scene. Use when the user types /a47-generate,
-  asks for their library, a file link, or to make an image, video, voice, or sound scene.
+  asks for their library, their brand, a file link, or to make an image, video, voice, or sound scene.
 ---
 
 # A47 Generate

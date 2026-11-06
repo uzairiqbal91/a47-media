@@ -27,6 +27,7 @@ const STAFF_ONLY: readonly McpToolRole[] = ['staff']
  * Upcoming ads tools.
  * `search_ad_library` is the competitor ad library (ENG-1880).
  * `setup_brand_from_store` is brand setup from a store link (ENG-1843).
+ * `my_brand` is not here. It is on the B2C allowlist, so B2C can read and edit.
  * Mission Control names are not copied here. They are staff-only because
  * they are not on the B2C allowlist.
  * `make_ad` is not here. It is on `MCP_B2C_TOOL_NAMES`, open to B2C and staff.
@@ -50,6 +51,7 @@ export const MCP_B2C_TOOL_NAMES = [
   'list_ad_templates',
   'plan_ad',
   'make_ad',
+  'my_brand',
   'save_chat_photo',
   'latest_chat_photo',
   'pick_reference',

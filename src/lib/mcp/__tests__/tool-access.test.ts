@@ -39,10 +39,13 @@ describe('MCP tool access', () => {
     expect([...MCP_B2C_TOOL_NAMES].sort()).toEqual(
       [...MCP_PUBLIC_TOOLS.map((tool) => tool.name), ...appOnly].sort(),
     )
-    expect(MCP_B2C_TOOL_NAMES).toHaveLength(25)
+    expect(MCP_B2C_TOOL_NAMES).toHaveLength(26)
     expect(MCP_B2C_TOOL_NAMES).toContain('make_ad')
+    expect(MCP_B2C_TOOL_NAMES).toContain('my_brand')
     expect(Object.hasOwn(MCP_TOOL_ACCESS, 'make_ad')).toBe(false)
+    expect(Object.hasOwn(MCP_TOOL_ACCESS, 'my_brand')).toBe(false)
     expect(mcpToolRequiresStaff('make_ad')).toBe(false)
+    expect(mcpToolRequiresStaff('my_brand')).toBe(false)
     for (const name of MCP_B2C_TOOL_NAMES) {
       expect(MCP_TOOL_ACCESS[name as keyof typeof MCP_TOOL_ACCESS]).toBeUndefined()
       expect(mcpToolRequiresStaff(name)).toBe(false)
@@ -70,7 +73,7 @@ describe('MCP tool access', () => {
     expect(() => assertToolAllowed(deskName, b2c)).toThrow(McpToolAccessError)
     expect(() => assertToolAllowed(deskName, staff)).not.toThrow()
 
-    for (const name of ['future_unlisted_tool', 'future_desk_tool', 'my_brand']) {
+    for (const name of ['future_unlisted_tool', 'future_desk_tool']) {
       expect(mcpToolRequiresStaff(name)).toBe(true)
       expect(() => assertToolAllowed(name, b2c)).toThrow(` ${MCP_TOOL_ROLE_REFUSAL_SUFFIX}`)
       expect(() => assertToolAllowed(name, staff)).not.toThrow()
