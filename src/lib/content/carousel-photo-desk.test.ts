@@ -386,6 +386,48 @@ describe('ENG-891 — the desk\'s checks and assignment', () => {
     expect(web.records.get(2)).toMatchObject({ outcome: 'no_photo_passed' })
   })
 
+  it('ENG-1893 — a reused still takes an unused moment of the same shot before repeating a frame (prod 6 Nov, 48ac847b)', () => {
+    const still = (id: string, at: number) => candidate(id, { sourceUrl: `https://youtu.be/D76BdIPTfGw?t=${at}` })
+    // still-6 and still-3 are one shot (dHash 1 bit apart); still-4 and still-5 are other shots.
+    const ids = ['video-still-6', 'video-still-5', 'video-still-4', 'video-still-3']
+    const dhash = ['0000000000000000', 'ffffffffffffffff', '0f0f0f0f0f0f0f0f', '0000000000000001']
+    const result = assignWithPhotoDesk({
+      slides: [1, 2, 3, 4].map((position) => ({ position, headline: `s${position}` })),
+      candidates: ids.map((id, index) => still(id, 100 + index * 900)),
+      eligible: [
+        score(1, 'video-still-6', 0.95), score(2, 'video-still-5', 0.95), score(3, 'video-still-4', 0.95),
+        // Slide 4: the shot's first frame scores higher than its other moment; slide 3's shot is beside it.
+        score(4, 'video-still-6', 0.9), score(4, 'video-still-3', 0.8), score(4, 'video-still-4', 0.85),
+      ],
+      analyses: ids.map((id) => analysis(id)),
+      measurements: new Map(ids.map((id, index) => [id, measurement({ dhash: dhash[index] })])),
+      windowFor: () => WINDOW,
+      requirements: [1, 2, 3, 4].map(generic),
+      minScore: 0.5,
+    })
+    const placed = new Map(result.assignments.map((assignment) => [assignment.slidePosition, assignment.candidateId]))
+    expect(placed.get(1)).toBe('video-still-6')
+    // Not slide 1's very frame: the same shot's other, unused moment.
+    expect(placed.get(4)).toBe('video-still-3')
+    expect(result.records.get(4)).toMatchObject({ outcome: 'placed', candidate_id: 'video-still-3', reused_still: 'other_moment' })
+  })
+
+  it('ENG-1893 — with no unused moment left, the reused still is the very frame and says so', () => {
+    const still = (id: string, at: number) => candidate(id, { sourceUrl: `https://youtu.be/D76BdIPTfGw?t=${at}` })
+    const ids = ['video-still-1', 'video-still-2', 'video-still-3']
+    const result = assignWithPhotoDesk({
+      slides: [1, 2, 3, 4].map((position) => ({ position, headline: `s${position}` })),
+      candidates: ids.map((id, index) => still(id, 100 + index * 900)),
+      eligible: [score(1, 'video-still-1', 0.9), score(2, 'video-still-2', 0.9), score(3, 'video-still-3', 0.9), score(4, 'video-still-1', 0.8)],
+      analyses: ids.map((id) => analysis(id)),
+      measurements: new Map(ids.map((id, index) => [id, measurement({ dhash: ['0000000000000000', 'ffffffffffffffff', '0f0f0f0f0f0f0f0f'][index] })])),
+      windowFor: () => WINDOW,
+      requirements: [1, 2, 3, 4].map(generic),
+      minScore: 0.5,
+    })
+    expect(result.records.get(4)).toMatchObject({ outcome: 'placed', candidate_id: 'video-still-1', reused_still: true })
+  })
+
   it('ENG-1893 — a reused still prefers one the neighbouring slides do not show', () => {
     const still = (id: string, at: number) => candidate(id, { sourceUrl: `https://youtu.be/D76BdIPTfGw?t=${at}` })
     const ids = ['video-still-1', 'video-still-2', 'video-still-3']
