@@ -816,7 +816,10 @@ describe('ENG-1893 — a several-panel slide takes further photos the desk passe
       deckGroups: new Map([['video-still-2', 'video-still-1'], ['video-still-3', 'web-1']]),
       excluded: new Set(['operator-photo-1']),
     })
-    expect(picks.get(1)).toEqual(['video-still-7'])
+    // still-7 first (unused, nothing like it on the deck); then, short a panel, still-3 — a still of the
+    // video another slide's scene shows — rather than the main still twice (ENG-1893, 6 Nov). Never the
+    // dHash copy, the refused or unadmitted ones, a web photo another slide shows, or the operator's.
+    expect(picks.get(1)).toEqual(['video-still-7', 'video-still-3'])
   })
 
   it('ENG-1893 — the trace says what each slide wanted, took, and why every other photo checked for it was passed over', () => {
@@ -830,14 +833,14 @@ describe('ENG-1893 — a several-panel slide takes further photos the desk passe
       trace,
     })
     const one = trace.get(1)
-    expect(one).toMatchObject({ want: 2, chosen: ['video-still-7'] })
+    expect(one).toMatchObject({ want: 2, chosen: ['video-still-7', 'video-still-3'], reused_from_other_slides: ['video-still-3'] })
     const why = Object.fromEntries(one.skipped.map((entry: { id: string; why: string }) => [entry.id, entry.why]))
     expect(why).toMatchObject({
       'video-still-2': 'same_photo_on_slide',
-      'video-still-3': 'on_another_slide',
       'video-still-5': 'not_admitted',
       'web-1': 'on_another_slide',
     })
+    expect(why['video-still-3']).toBeUndefined()
     expect(why['video-still-4']).toMatch(/^failed:/)
     expect(trace.has(2)).toBe(false)
   })
@@ -875,6 +878,35 @@ describe('ENG-1893 — a several-panel slide takes further photos the desk passe
       samePhoto: shot,
       deckGroups: shot,
     }).size).toBe(0)
+  })
+
+  it('ENG-1893 (production 6ececd2b) — every still is on another slide: a slide reuses other slides\' stills, never its own frame three times', () => {
+    // 8 stills of one podcast, 7 three-panel slides. Slide 1 takes two stills; slides 2–4 have only
+    // stills other slides show. Slide 5's main photo is a web photo; its panels take stills too.
+    const moments: Record<string, number> = { 'video-still-1': 100, 'video-still-2': 700, 'video-still-3': 1300, 'video-still-4': 1900, 'video-still-5': 2500, 'video-still-6': 3100, 'video-still-7': 3700, 'video-still-8': 4300 }
+    const stills = Object.keys(moments)
+    const mains = ['video-still-8', 'video-still-2', 'video-still-1', 'video-still-5', 'web-erau']
+    const trace = new Map()
+    const picks = pickExtraPanelPhotos({
+      ...base,
+      assignments: mains.map((candidateId, index) => ({ slidePosition: index + 1, candidateId })),
+      extraCount: () => 2,
+      verdicts: mains.flatMap((_, index) => [...stills, 'web-erau'].map((id) => verdict(index + 1, id))),
+      eligible: mains.flatMap((_, index) => [...stills, 'web-erau'].map((id) => score(index + 1, id, 0.8))),
+      momentOf: (id: string) => moments[id],
+      trace,
+    })
+    for (const [position, main] of mains.entries()) {
+      const panels = [main, ...(picks.get(position + 1) ?? [])]
+      // Three panels, three different frames, on every slide.
+      expect(panels).toHaveLength(3)
+      expect(new Set(panels).size).toBe(3)
+    }
+    // Slide 1 had unused stills; the later slides reuse ones other slides show, least-shown first.
+    expect(trace.get(1).reused_from_other_slides).toBeUndefined()
+    expect(trace.get(3).reused_from_other_slides?.length).toBeGreaterThan(0)
+    // A web photo is never reused onto another slide's panels.
+    expect([...picks.values()].flat()).not.toContain('web-erau')
   })
 
   it('one passing photo only: no further photo (the main one repeats in every panel); a photo one slide takes is off the next', () => {

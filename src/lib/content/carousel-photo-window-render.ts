@@ -159,7 +159,52 @@ export const PHOTO_WINDOW_CODES = {
    * and logo, with a copy gradient where the words needed one. A review note.
    */
   fullBleed: 'photo_full_bleed_composite',
+  /**
+   * ENG-1938 — outside our real photos, the painter drew a photo-like person of its own (staging
+   * 00f3ea94: a made-up man and woman under a short window). The paint is refused; the template places
+   * the real photo instead.
+   */
+  paintedPeople: 'photo_window_painted_people',
 } as const
+
+/** ENG-1938 — why a window slide went to the template: a made-up person outside the windows. */
+export const PAINTED_PEOPLE_FALLBACK_REASON = 'painted_people_outside_window'
+
+/**
+ * ENG-1938 — the composite with every photo WE placed painted over in flat grey, so a picture probe
+ * reads only what the painter drew. No placed box: the slide as it is.
+ */
+export async function maskPlacedPhotos(finish: Pick<PhotoWindowFinish, 'png' | 'record'>): Promise<Buffer> {
+  const boxes = (Array.isArray(finish.record.placed_boxes) ? finish.record.placed_boxes as Array<PixelBox | null> : [])
+    .filter((box): box is PixelBox => box != null)
+  if (boxes.length === 0) return finish.png
+  const meta = await sharp(finish.png).metadata()
+  const width = meta.width ?? 0
+  const height = meta.height ?? 0
+  const layers = boxes.flatMap((box) => {
+    const left = Math.max(0, Math.floor(box.x0))
+    const top = Math.max(0, Math.floor(box.y0))
+    const boxWidth = Math.min(width, Math.ceil(box.x1)) - left
+    const boxHeight = Math.min(height, Math.ceil(box.y1)) - top
+    if (boxWidth < 1 || boxHeight < 1) return []
+    return [{ input: { create: { width: boxWidth, height: boxHeight, channels: 3 as const, background: { r: 128, g: 128, b: 128 } } }, left, top }]
+  })
+  return layers.length ? sharp(finish.png).composite(layers).png().toBuffer() : finish.png
+}
+
+/**
+ * ENG-1938 — what the probe of the masked slide says of people the painter drew: `true` a photo-like
+ * picture of people, `false` none, `'figure_check'` a photo-like picture whose people the probe did not
+ * say (the figure check decides), `null` unread. PURE.
+ */
+export function paintedPeopleRead(probe: { status: string; mediaType?: string; photoreal?: boolean; people?: boolean; area?: number }): boolean | 'figure_check' | null {
+  if (probe.status === 'unavailable') return null
+  if (probe.status !== 'found') return false
+  const photoLike = probe.mediaType === 'editorial_photo' || probe.photoreal === true
+  if (!photoLike) return false
+  if (probe.people === true) return true
+  return probe.people === false ? false : 'figure_check'
+}
 
 const CUTOUT_TREATMENT = /\bcut[\s-]?outs?\b|\bcollage\b/i
 /** A word that negates the rest of its clause: "no cut-outs or collage", "not a collage", "without cutouts". */
@@ -1631,6 +1676,8 @@ export function photoWindowAttemptRecord(check: PhotoWindowCheck, attempt: 'firs
 export function photoWindowReasonCodes(record: Record<string, unknown> | null): string[] {
   if (!record) return []
   if (record.mode === 'template') return [PHOTO_WINDOW_CODES.inTemplate]
+  // ENG-1938 — the window passed; the paint was refused for a made-up person outside it.
+  if (record.fallback_reason === PAINTED_PEOPLE_FALLBACK_REASON) return [PHOTO_WINDOW_CODES.inTemplate, PHOTO_WINDOW_CODES.paintedPeople]
   // ENG-891 — the window that shipped is still short of the spot: a review note beside the outcome.
   const short = record.window_short ? [PHOTO_WINDOW_CODES.short] : []
   switch (record.outcome) {
@@ -1661,6 +1708,7 @@ export const PHOTO_WINDOW_SUMMARY_CODES: string[] = [
   PHOTO_WINDOW_CODES.hardComposite,
   PHOTO_WINDOW_CODES.fullBleed,
   PHOTO_WINDOW_CODES.inTemplate,
+  PHOTO_WINDOW_CODES.paintedPeople,
   PHOTO_DESK_NO_PHOTO_ARTWORK,
 ]
 

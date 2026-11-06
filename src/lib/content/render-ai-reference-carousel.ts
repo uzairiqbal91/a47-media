@@ -189,6 +189,9 @@ import {
   type WindowPhoto,
   checkPhotoWindow,
   anchorWithoutPlacedPhoto,
+  maskPlacedPhotos,
+  PAINTED_PEOPLE_FALLBACK_REASON,
+  paintedPeopleRead,
   compositeApprovedPhoto,
   compositePhotoIntoSpot,
   describePhotoSpotReferences,
@@ -3459,6 +3462,34 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             ...(windowShort ? { window_short: windowShort } : {}),
             ...(windowFinish?.record ?? {}),
             ...(outcome === 'full_bleed_composite' && !stackedWindow ? {} : windowPhotosRecord(photosForSpots(windowPlan.spots), slide, windowPlan.more)),
+          }
+          // ENG-1938 (staging 00f3ea94, 6 Nov: the window came out short and the painter drew a made-up
+          // man and woman under it, copying the example's look) — a window slide was never probed: "it
+          // carries its real photo". What the PAINTER drew outside our photos is read now, our photos
+          // greyed out. A photo-like person there is a fake photo on a news slide: the paint is refused
+          // and the template places the real photo. Unread (no time, no detector): ships, recorded.
+          if (windowFinish && outcome !== 'full_bleed_composite') {
+            const peopleLeftMs = Math.min(STYLE_MEDIA_PROBE_TIMEOUT_MS, slideLeftMs() - FALLBACK_RUNG_RESERVE_MS)
+            if (peopleLeftMs < STYLE_MEDIA_PROBE_MIN_TIMEOUT_MS) {
+              photoWindowRecord = { ...photoWindowRecord, painted_people: { unread: 'no_time_left' } }
+            } else {
+              const masked = await maskPlacedPhotos(windowFinish).catch(() => null)
+              const probe = masked
+                ? await probeCarouselSlideMedia(masked, { timeoutMs: peopleLeftMs, attribution: paintAttribution })
+                : { status: 'unavailable' as const, reason: 'mask failed' }
+              let read = paintedPeopleRead(probe)
+              let figure: Awaited<ReturnType<typeof checkGeneratedFigure>> | undefined
+              if (read === 'figure_check' && masked) {
+                figure = await checkGeneratedFigure(masked, { timeoutMs: Math.min(STYLE_MEDIA_PROBE_TIMEOUT_MS, slideLeftMs() - FALLBACK_RUNG_RESERVE_MS) })
+                read = figure.status === 'figure' ? true : figure.status === 'unavailable' ? null : false
+              }
+              const paintedPeople = { probe, ...(figure ? { figure } : {}), invented: read }
+              photoWindowRecord = { ...photoWindowRecord, painted_people: paintedPeople }
+              if (read === true) {
+                photoWindowRecord = { ...photoWindowRecord, outcome: 'template', fallback_reason: PAINTED_PEOPLE_FALLBACK_REASON }
+                throw new PhotoPlacedInTemplate('the painter drew a made-up person outside the photo window; the template places the real photo')
+              }
+            }
           }
           // ENG-1893 — every window outcome placed them all, but the full-bleed one (one photo under the
           // copy) unless the spot is a stack: then its paste carried every panel's photo.

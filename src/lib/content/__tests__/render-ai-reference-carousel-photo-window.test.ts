@@ -365,6 +365,36 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
     expect(completed.renderMetadata.photo_desk).toMatchObject({ candidates: 3 })
   })
 
+  it('ENG-1938 — the painter drew a photo-like person outside the window: the paint is refused, the template places the real photo', async () => {
+    setup({})
+    // What the painter drew around our photo (our photo greyed out) reads as a photo of people.
+    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.4, photoreal: true, people: true, signage: false, buildings: false })
+    const { slides } = await render()
+    expect(slides[0].reason_codes).toEqual(expect.arrayContaining(['html_fallback', 'photo_placed_in_template', 'photo_window_painted_people']))
+    expect(slides[0].reason_codes).not.toContain('photo_window_gate_failed')
+    // The probe read the composite with OUR photo masked flat grey: the window is not what it judged.
+    const probed = mocks.probe.mock.calls.at(-1)?.[0] as Buffer
+    expect(await pixel(probed, 200, 200)).toEqual([128, 128, 128])
+    expect(await pixel(probed, 540, 1200)).toEqual([18, 18, 22])
+  })
+
+  it('ENG-1938 — no person outside the window (or a probe that says photo-like and no people, or none read): the window ships', async () => {
+    setup({})
+    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.4, photoreal: true, people: false })
+    const clean = await render()
+    expect(clean.slides[0].photo_window).toMatchObject({ outcome: 'window', painted_people: { invented: false } })
+    expect(clean.slides[0].reason_codes).not.toContain('photo_window_painted_people')
+    // Photo-like with people unsaid: the figure check decides.
+    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.4, photoreal: true })
+    mocks.figure.mockResolvedValue({ status: 'figure', what: 'a woman in glasses', confidence: 0.9 })
+    const figured = await render()
+    expect(figured.slides[0].reason_codes).toContain('photo_window_painted_people')
+    // An unread probe never costs the slide.
+    mocks.probe.mockResolvedValue({ status: 'unavailable', reason: 'media detector reply could not be read' })
+    const unread = await render()
+    expect(unread.slides[0].photo_window).toMatchObject({ outcome: 'window', painted_people: { invented: null } })
+  })
+
   it('a deck with no photo ask paints the photo window too, where the set shows a photograph', async () => {
     setup({ noAsk: true })
     const { completed, slides } = await render()
