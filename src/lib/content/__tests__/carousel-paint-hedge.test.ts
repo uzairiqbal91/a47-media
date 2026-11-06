@@ -480,4 +480,41 @@ describe('ENG-1911 — the provider call gate', () => {
     await expect(gate.run(async () => { throw new Error('vendor down') })).rejects.toThrow('vendor down')
     await expect(gate.run(async () => 'next')).resolves.toBe('next')
   })
+
+  it('under random waits, aborts and calls that ignore their abort, never more calls in flight than the limit', async () => {
+    // ENG-1911 (6 Nov) — the cap the ENG-889 render test measures, held on its own: 200 rounds of
+    // 30 calls, 40% aborted at a random moment, 30% of those ignoring the abort, 20% unsignalled.
+    vi.useRealTimers()
+    const { createProviderCallGate } = await import('@/lib/content/carousel-paint-hedge')
+    let seed = 1911
+    const random = () => {
+      seed = (seed * 1103515245 + 12345) % 2147483648
+      return seed / 2147483648
+    }
+    let worst = 0
+    for (let round = 0; round < 200; round += 1) {
+      const gate = createProviderCallGate(8)
+      let inFlight = 0
+      await Promise.all(Array.from({ length: 30 }, async () => {
+        const control = new AbortController()
+        if (random() < 0.4) setTimeout(() => control.abort(new Error('abandoned')), random() * 12)
+        const ignoresAbort = random() < 0.3
+        const signal = random() < 0.8 ? control.signal : undefined
+        const ms = random() * 8
+        await gate.run(async () => {
+          inFlight += 1
+          worst = Math.max(worst, inFlight)
+          try {
+            await new Promise<void>((resolve, reject) => {
+              const timer = setTimeout(resolve, ms)
+              if (!ignoresAbort) control.signal.addEventListener('abort', () => { clearTimeout(timer); reject(control.signal.reason) }, { once: true })
+            })
+          } finally {
+            inFlight -= 1
+          }
+        }, signal).catch(() => undefined)
+      }))
+    }
+    expect(worst).toBe(8)
+  }, 60_000)
 })

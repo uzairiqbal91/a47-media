@@ -533,24 +533,34 @@ describe('ENG-889 — deck constants and the deck anchor', () => {
     mocks.words
       .mockResolvedValueOnce(mismatch({ missing: [BODY] }))
       .mockResolvedValue(CLEAN)
-    let inFlight = 0
-    let maxInFlight = 0
+    // ENG-1911 — counted per render. Every paint carries its render's own cost attribution (one
+    // object per render), so a paint still settling from an earlier test's render (this test's cover
+    // second paint, for one, ignores its abort and outlives the render) cannot be counted as this
+    // deck's ninth. Under a loaded run (two suites at once) such a call landed in this count once in
+    // ~24 runs; a ninth paint from THIS render still fails the assertion.
+    const inFlight = new Map<unknown, number>()
+    const maxInFlight = new Map<unknown, number>()
     mocks.generate.mockImplementation(async (options: PaintOptions) => {
-      inFlight += 1
-      maxInFlight = Math.max(maxInFlight, inFlight)
+      const owner = (options as PaintOptions & { attribution?: unknown }).attribution
+      inFlight.set(owner, (inFlight.get(owner) ?? 0) + 1)
+      maxInFlight.set(owner, Math.max(maxInFlight.get(owner) ?? 0, inFlight.get(owner)!))
       try {
         options.onProviderCall?.(options.model)
         const coverHedge = options.usageTag === CAROUSEL_PAINT_HEDGE_USAGE_TAG && options.prompt(options.model).includes(HEADLINE)
         return await paintTaking(options, coverHedge ? 300 : 25, 'gpt-image-2.5-flare', !coverHedge)
       } finally {
-        inFlight -= 1
+        inFlight.set(owner, inFlight.get(owner)! - 1)
       }
     })
     const deadlineAt = Date.now() + 400_000
     const { completed } = await render({ deadlineAt })
 
-    expect(maxInFlight).toBeLessThanOrEqual(CAROUSEL_AI_PAINT_CONCURRENCY)
-    expect(maxInFlight).toBeGreaterThanOrEqual(CAROUSEL_AI_PAINT_CONCURRENCY - 1)
+    // This deck's paints are the ones its first paints were made under.
+    const thisRender = (optionsOf(firstPaints()[0]) as PaintOptions & { attribution?: unknown }).attribution
+    expect(thisRender).toBeDefined()
+    for (const call of firstPaints()) expect((optionsOf(call) as PaintOptions & { attribution?: unknown }).attribution).toBe(thisRender)
+    expect(maxInFlight.get(thisRender)).toBeLessThanOrEqual(CAROUSEL_AI_PAINT_CONCURRENCY)
+    expect(maxInFlight.get(thisRender)).toBeGreaterThanOrEqual(CAROUSEL_AI_PAINT_CONCURRENCY - 1)
     expect(firstPaints()).toHaveLength(slideCount)
     // Every slide's first paint keeps the plan's whole per-slide budget: 120 s, two waves of 240 s.
     const plan = carouselAiSlidePlan(slideCount, 'gpt-image-2.5-flare', { windowMs: carouselAiProviderWindowMs({ deadlineAt }) })
