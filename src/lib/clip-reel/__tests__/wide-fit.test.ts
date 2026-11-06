@@ -10,7 +10,7 @@ import { trackTimes } from '../clip-subject-track'
 import { segmentVideoFilter } from '../compose-kit-page'
 import { ffmpegBinaryPath, probeMedia } from '../compose-seventy-thirty'
 import { boxedPage, fitWideFootage, headlineCardPage, renderKitReelSequence } from '../kit-reel-sequence'
-import { followKeys, type KitVideoClip } from '../kit-video-page'
+import { followKeys, ownWordsFraming, type KitVideoClip } from '../kit-video-page'
 import { videoKitSchema, type VideoKit } from '../video-kit'
 import { ensureVideoKitFonts } from '../video-kit-fonts'
 import { videoPreset } from '../video-kit-presets'
@@ -75,9 +75,19 @@ describe('landscape footage under a template', () => {
   it('a thin sponsor mark along the top edge does not stop the crop; a real banner still boxes (ENG-1853 prod)', async () => {
     // Prod reel c15cd5e3: a 1280x720 podcast whose only "own words" were the "PRESENTED BY ramp" bug at 4–11%.
     const shape = { width: 1280, height: 720 }
-    const clip = wideClip({ clean: { x: 0, y: 0, width: 1280, height: 720 }, focus: { x: 640, y: 300 }, textBands: [{ top: 0.04 * 720, bottom: 0.11 * 720 }] })
+    // Its read also marked "everything that matters" as nearly the whole picture, which boxes any tall crop.
+    const content = { x: 0, y: 22, width: 1254, height: 698 }
+    const clip = wideClip({ clean: { x: 0, y: 0, width: 1280, height: 720 }, focus: { x: 640, y: 300 }, content, textBands: [{ top: 0.04 * 720, bottom: 0.11 * 720 }] })
     const fitted = await fitWideFootage(template('crop_follow'), [clip], shape, track)
     expect(fitted.clips[0]).toMatchObject({ track: [{ t: 2 }, { t: 8 }], frame: shape })
+    expect(fitted.clips[0].content).toBeUndefined()
+    // The 70/30 page's media box (1080x1344): the read clip is boxed on a blur; the fitted one fills it.
+    const box = { x: 0, y: 576, width: 1080, height: 1344 }
+    const page = template('crop_follow').pages.reel!
+    expect(ownWordsFraming(clip, page, 'reel', box, box).fit).toBe('blur')
+    expect(ownWordsFraming(fitted.clips[0], page, 'reel', box, box).fit ?? 'fill').toBe('fill')
+    // A failed look still crops (on the focus), never boxes.
+    expect((await fitWideFootage(template('crop_follow'), [clip], shape, async () => null)).clips[0].content).toBeUndefined()
     const banner = wideClip({ clean: { x: 0, y: 0, width: 1280, height: 720 }, textBands: [{ top: 0.78 * 720, bottom: 0.9 * 720 }] })
     const boxed = await fitWideFootage(template('crop_follow'), [banner], shape, track)
     expect(boxed.clips[0].track).toBeUndefined()

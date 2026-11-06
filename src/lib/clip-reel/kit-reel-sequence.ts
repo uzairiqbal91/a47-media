@@ -190,6 +190,11 @@ const CORNER_MARK_MAX_BOTTOM = 0.13
 const CORNER_MARK_MAX_HEIGHT = 0.08
 const isCornerMark = (band: { top: number; bottom: number }, frameHeight: number) =>
   frameHeight > 0 && band.bottom <= CORNER_MARK_MAX_BOTTOM * frameHeight && band.bottom - band.top <= CORNER_MARK_MAX_HEIGHT * frameHeight
+/** The clip without its "everything that matters" area: the crop fills the box. PURE. */
+const withoutContent = (clip: KitVideoClip): KitVideoClip => {
+  const { content: _content, ...rest } = clip
+  return rest
+}
 /** A clip showing its own words (subtitles, a banner, a headline card): cropping would cut them. */
 const hasOwnWords = (clip: KitVideoClip, shape?: { width: number; height: number } | null) => {
   if (clip.ownSubtitles) return true
@@ -266,8 +271,13 @@ export async function fitWideFootage(
       for (const clip of clips) {
         if (hasOwnWords(clip, shape)) { out.push(boxed(clip)); continue }
         const path = tracks.has(clip.path) ? await tracks.get(clip.path)! : null
+        // ENG-1853 prod check — the template chose to crop: the clip's "everything that matters" area
+        // (the whole picture, from the clip's read) would otherwise box it, as no tall crop of a wide
+        // frame keeps all of it. Prod reel c15cd5e3 came out boxed this way. A clip from a source of
+        // another size is not cropped here (its subject's fractions mean another frame).
+        const cropped = fitsFrame(clip, shape) ? withoutContent(clip) : clip
         // The track is in fractions of the whole frame: the footage's shape is that frame.
-        out.push(path && shape ? { ...clip, frame: shape, track: path } : clip)
+        out.push(path && shape ? { ...cropped, frame: shape, track: path } : cropped)
       }
       return { page: main, clips: out }
     }
