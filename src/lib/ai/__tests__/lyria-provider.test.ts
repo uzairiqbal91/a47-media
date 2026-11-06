@@ -105,7 +105,9 @@ describe('Lyria provider', () => {
     const result = await createLyriaMusic(song)
     expect(result.audio).toEqual(audio)
     expect(result.interactionId).toBe('interaction-long')
-  })
+    // CPU-bound by design (4 MB of base64 through the validator): ~4 s alone, 15–35 s when the
+    // full suite saturates every core. A wider budget keeps it a test of overflow, not of load.
+  }, 60_000)
 
   it('distinguishes invalid JSON from a response missing steps without logging response content', async () => {
     process.env.GEMINI_API_KEY = 'test-key'

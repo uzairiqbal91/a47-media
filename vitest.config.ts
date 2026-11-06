@@ -1,16 +1,27 @@
 import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 import path from 'node:path';
+import { DOM_TS_TEST_FILES } from './vitest.dom-files';
 
-// Vitest config — bootstrap test infrastructure for this repo.
-// Uses jsdom so React 19 component tests work out of the box.
+// Vitest config for the unit suite. Two projects (ENG-1963): `node` for plain-logic tests and
+// `dom` (jsdom) for screen tests, so React 19 component tests still work out of the box.
 // Path alias `@` mirrors tsconfig.json so existing imports resolve in tests.
+const TEST_ROOTS = ['__tests__', 'scripts', 'src'];
+
+// The real-Postgres suite lives in __tests__/integration and needs a node environment, a
+// database, and a global setup that builds one. It runs under `npm run test:integration`
+// (vitest.integration.config.ts), never here.
+// Src-importing agent contract tests live in __tests__/agent/ (unit suite) — see ENG-222.
+const BASE_EXCLUDE = ['node_modules', '.next', 'dist', '__tests__/integration/**'];
+
+// ENG-1963: two projects instead of one jsdom-for-everything run. Only screen tests (and the
+// handful of `.ts` tests listed in vitest.dom-files.ts) pay for jsdom + jest-dom; the ~1,650
+// plain-logic files run in Node. `npm run test:run`, `npx vitest run <file>` and watch mode work
+// the same as before — Vitest picks the right project for each file.
 export default defineConfig({
   plugins: [react()],
   test: {
-    environment: 'jsdom',
     globals: true,
-    setupFiles: ['./vitest.setup.ts'],
     css: false,
     // A dozen tests assert route contracts by `await import()`-ing a Next.js route module, which
     // drags in that route's whole dependency graph on a cold module cache. Vitest's 5s default
@@ -18,20 +29,27 @@ export default defineConfig({
     // one-file-at-a-time and time out in a full run, which is the signature of a budget, not a bug.
     testTimeout: 20_000,
     hookTimeout: 20_000,
-    include: [
-      '__tests__/**/*.{test,spec}.{ts,tsx}',
-      'scripts/**/*.{test,spec}.{ts,tsx}',
-      'src/**/*.{test,spec}.{ts,tsx}',
-    ],
-    // The real-Postgres suite lives in __tests__/integration and needs a node environment,
-    // a database, and a global setup that builds one. It runs under
-    // `npm run test:integration` (vitest.integration.config.ts), never here.
-    // Src-importing agent contract tests live in __tests__/agent/ (unit suite) — see ENG-222.
-    exclude: [
-      'node_modules',
-      '.next',
-      'dist',
-      '__tests__/integration/**',
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: 'node',
+          environment: 'node',
+          setupFiles: ['./vitest.setup.ts'],
+          include: TEST_ROOTS.map((root) => `${root}/**/*.{test,spec}.ts`),
+          exclude: [...BASE_EXCLUDE, ...DOM_TS_TEST_FILES],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: 'dom',
+          environment: 'jsdom',
+          setupFiles: ['./vitest.setup.ts', './vitest.setup.dom.ts'],
+          include: [...TEST_ROOTS.map((root) => `${root}/**/*.{test,spec}.tsx`), ...DOM_TS_TEST_FILES],
+          exclude: BASE_EXCLUDE,
+        },
+      },
     ],
   },
   resolve: {

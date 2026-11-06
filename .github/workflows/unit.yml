@@ -19,6 +19,9 @@ on:
       - "package.json"
       - "package-lock.json"
       - "vitest.config.ts"
+      - "vitest.setup.ts"
+      - "vitest.setup.dom.ts"
+      - "vitest.dom-files.ts"
       - ".github/workflows/unit.yml"
   push:
     branches: [main]
@@ -30,6 +33,9 @@ on:
       - "package.json"
       - "package-lock.json"
       - "vitest.config.ts"
+      - "vitest.setup.ts"
+      - "vitest.setup.dom.ts"
+      - "vitest.dom-files.ts"
       - ".github/workflows/unit.yml"
 
 concurrency:
@@ -42,8 +48,16 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  vitest:
+  # ENG-1963: the suite runs as 4 parallel shards instead of one ~50-minute job. Each shard runs
+  # both Vitest projects (node + dom) for its quarter of the files.
+  shard:
+    name: vitest (shard ${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
+    strategy:
+      # Every shard reports, so one red shard never hides another's failures.
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -51,4 +65,16 @@ jobs:
           node-version: "24"
           cache: "npm"
       - run: npm ci
-      - run: npm run test:run
+      - run: npx vitest run --shard=${{ matrix.shard }}/4
+
+  # One result under the job name the unit check has always had (`vitest`), so anything that
+  # reads that name keeps working. Red if any shard failed or was cancelled.
+  vitest:
+    needs: shard
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: All shards passed
+        run: |
+          echo "shard result: ${{ needs.shard.result }}"
+          test "${{ needs.shard.result }}" = "success"

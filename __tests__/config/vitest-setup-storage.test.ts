@@ -11,7 +11,7 @@
  * tests failed on `window.localStorage.clear is not a function` — a defect that had been sitting in
  * the environment the whole time, invisible because nothing had reached for storage yet.
  *
- * `vitest.setup.ts` installs a Map-backed Storage when the global one has no `setItem`. This file
+ * `vitest.setup.dom.ts` installs a Map-backed Storage when the global one has no `setItem`. This file
  * guards that seam directly, so the next person to hit a broken storage API gets a failure that says
  * WHICH LAYER is wrong, instead of six unrelated component tests going red at once. It is also the
  * cheap way to notice when a future Node or jsdom starts behaving, and the stub can be deleted.
