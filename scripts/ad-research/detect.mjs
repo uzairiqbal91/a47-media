@@ -86,13 +86,13 @@ async function probeSeconds(input) {
 
 // One pass over the source: shrink to 480p / 2 fps / mono (as prepare-video.ts does) for
 // the model, capped at MAX_ANALYSED_SECONDS. A second, video-only pass finds the cuts.
-async function prepare(input, dir) {
+async function prepare(input, dir, maxSeconds = MAX_ANALYSED_SECONDS) {
   const out = path.join(dir, "ad.mp4");
   await run(
     FFMPEG,
     [
       "-hide_banner", "-nostdin", "-y", "-i", input,
-      "-t", String(MAX_ANALYSED_SECONDS),
+      "-t", String(maxSeconds),
       "-vf", "fps=2,scale='min(iw,854)':'min(ih,854)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2",
       "-c:v", "libx264", "-preset", "veryfast", "-crf", "30", "-pix_fmt", "yuv420p",
       "-c:a", "aac", "-ac", "1", "-b:a", "48k", "-movflags", "+faststart", out,
@@ -149,31 +149,39 @@ async function callModel(content) {
   if (!res.ok || body.error) {
     throw new Error(`OpenRouter ${res.status}: ${String(body.error?.message ?? "").slice(0, 200)}`);
   }
-  return { text: body.choices?.[0]?.message?.content ?? "", cost };
+  return { text: body.choices?.[0]?.message?.content ?? "", cost, requestId: body.id ?? null };
 }
 
-/** Label one ad. `ad`: { videoUrl?, file?, imageUrl?, row } where row is the pulled row. */
-export async function detectOne({ videoUrl, file, imageUrl, row = {} }) {
+/**
+ * Label one ad. `ad`: { videoUrl?, file?, imageUrl?, row, maxSeconds? } where row is the pulled
+ * row. `maxSeconds` raises the 60 s cap: the ENG-1875 library watches each video whole.
+ */
+export const MODEL_ID = MODEL;
+export const spentSoFar = () => spentUsd;
+
+export async function detectOne({ videoUrl, file, imageUrl, row = {}, maxSeconds = MAX_ANALYSED_SECONDS }) {
   const input = file ?? videoUrl;
   const dir = await mkdtemp(path.join(tmpdir(), "a47-detect-"));
   try {
     if (input) {
       const lengthSeconds = (await probeSeconds(input)) ?? row.lengthSeconds ?? null;
-      const prepared = await prepare(input, dir);
-      const analysed = Math.min(lengthSeconds ?? MAX_ANALYSED_SECONDS, MAX_ANALYSED_SECONDS);
+      const prepared = await prepare(input, dir, maxSeconds);
+      const analysed = Math.min(lengthSeconds ?? maxSeconds, maxSeconds);
       const cuts = await sceneCuts(prepared, analysed);
       const measured = {
         lengthSeconds: lengthSeconds != null ? Math.round(lengthSeconds) : null,
         cutsPer10s: cuts,
       };
       const b64 = (await readFile(prepared)).toString("base64");
-      const { text, cost } = await callModel([
+      const { text, cost, requestId } = await callModel([
         { type: "video_url", video_url: { url: `data:video/mp4;base64,${b64}` } },
         { type: "text", text: userPrompt(row, measured) },
       ]);
       return {
         ...normaliseLabels(extractJson(text), measured, "video", row.mediaType ? mediaTypeOf(row) : "VIDEO"),
+        analysedSeconds: Math.round(analysed),
         costUsd: round(cost),
+        requestId,
       };
     }
     const subtitles = subtitleUrlOf(row);
@@ -187,7 +195,7 @@ export async function detectOne({ videoUrl, file, imageUrl, row = {} }) {
       { type: "text", text: userPrompt(row, {}, { transcript, stillOnly: Boolean(imageUrl) }) },
     ];
     if (imageUrl) content.unshift({ type: "image_url", image_url: { url: imageUrl } });
-    const { text, cost } = await callModel(content);
+    const { text, cost, requestId } = await callModel(content);
     return {
       ...normaliseLabels(
         extractJson(text),
@@ -196,6 +204,7 @@ export async function detectOne({ videoUrl, file, imageUrl, row = {} }) {
         mediaTypeOf(row),
       ),
       costUsd: round(cost),
+      requestId,
     };
   } finally {
     await rm(dir, { recursive: true, force: true });
