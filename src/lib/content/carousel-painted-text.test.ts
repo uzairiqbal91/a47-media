@@ -608,4 +608,32 @@ describe('copyWordsUnread (ENG-1949)', () => {
     const brand = new Set(['torchlight'])
     expect(copyWordsUnread(['Follow'], ['Follow Torchlight for more of it'], brand)).toEqual([])
   })
+
+  describe('words OCR read, only written differently (ENG-1949 follow-up)', () => {
+    const quote = "“You don't sell jets, you're selling time.” — Kenn Ricci, 42:32"
+
+    it('reads contractions from the part before the apostrophe', () => {
+      const copy = ["We don't, won't, can't stop"]
+      expect(copyWordsUnread(['We', 'don', 'won', 'can', 'stop'], copy)).toEqual([])
+    })
+
+    it('reads timestamps whose digit groups OCR split apart', () => {
+      const copy = ['Clips at 42:32, 51:10, 63:05 later']
+      expect(copyWordsUnread(['Clips', 'at', '42', '51', '63', '32', '10', '05', 'later'], copy)).toEqual([])
+    })
+
+    it('reads long words OCR got one letter wrong in', () => {
+      const copy = ['Selling private aviation services']
+      expect(copyWordsUnread(['Se1ling', 'prlvate', 'aviatlon', 'services'], copy)).toEqual([])
+    })
+
+    it('still names a lost line: a dropped letter is not a misread ("year" is not "years")', () => {
+      const ocr = ['UAE', 'adds', 'two-year', 'car', 'registration', 'option', 'FROM', 'JANUARY', '1,', '2027,', 'ELIGIBLE', 'LIGHT-VEHICLE']
+      expect(copyWordsUnread(ocr, [headline, subtitle])).toEqual(['owners', 'request', 'years', 'instead'])
+    })
+
+    it('still names a lost quote line when OCR read none of it', () => {
+      expect(copyWordsUnread(['Kenn', 'Ricci,'], [quote])).toEqual(['dont', 'sell', 'jets', 'youre', 'selling', 'time'])
+    })
+  })
 })

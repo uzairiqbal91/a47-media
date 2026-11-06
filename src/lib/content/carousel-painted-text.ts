@@ -573,6 +573,37 @@ export function copyLinesPaintedTwice(paintedWords: string[], copyLines: string[
   }).map((line) => line.trim())
 }
 
+/** ENG-1949 follow-up — a word of this many letters or more also counts as read when OCR read it with one letter swapped. */
+const MISREAD_MIN_LETTERS = 5
+
+/**
+ * ENG-1949 follow-up — OCR read this copy word with one letter wrong ("reglstration", "0WNERS").
+ * Same length only: an added or dropped letter is a different word ("year" is not "years").
+ */
+function misreadOf(part: string, paintedTokens: string[]): boolean {
+  if (part.length < MISREAD_MIN_LETTERS) return false
+  return paintedTokens.some((token) => {
+    if (token.length !== part.length) return false
+    let differences = 0
+    for (let i = 0; i < token.length && differences <= 1; i++) if (token[i] !== part[i]) differences++
+    return differences <= 1
+  })
+}
+
+/** ENG-1949 follow-up — "don't" / "you're": OCR often reads only the part before the apostrophe. */
+function readAsContraction(word: string, read: Set<string>): boolean {
+  if (!/['’‘`]/u.test(word)) return false
+  const stem = normalizeToken(word.split(/['’‘`]/u)[0] ?? '')
+  return stem.length >= 2 && read.has(stem)
+}
+
+/** ENG-1949 follow-up — "42:32", "1.5", "3,200": read when OCR read every group of digits, however it split them. */
+function readAsDigitGroups(word: string, read: Set<string>): boolean {
+  const groups = word.match(/\p{N}+/gu) ?? []
+  if (groups.length < 2 || /\p{L}/u.test(word)) return false
+  return groups.every((group) => read.has(group))
+}
+
 /** ENG-1949 — this many copy words of four or more letters in a row that OCR never read are a painted line it lost. */
 export const UNREAD_COPY_RUN_MIN_WORDS = 3
 
@@ -597,7 +628,7 @@ export function copyWordsUnread(paintedWords: string[], copyLines: string[], bra
       const joined = normalizeToken(word)
       const meaningful = parts.filter((part) => part.length >= REPEATED_LINE_MIN_LETTERS && !brandTokens.has(part))
       if (meaningful.length === 0) continue
-      if (read.has(joined) || meaningful.every((part) => read.has(part))) {
+      if (read.has(joined) || meaningful.every((part) => read.has(part) || misreadOf(part, paintedTokens)) || readAsContraction(word, read) || readAsDigitGroups(word, read)) {
         if (run.length >= UNREAD_COPY_RUN_MIN_WORDS) return run
         run = []
         continue
