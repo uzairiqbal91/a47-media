@@ -396,6 +396,9 @@ export type CarouselCopyShortening =
   // ENG-890 follow-up (PR #1247 review, finding 14) — the layered render cut the cover's caveat clause
   // ("…, but capacity use is not quantified") because no rewrite could; the reviewer sees it.
   | 'cover_caveat_removed'
+  // ENG-1955 — a quotation did not fit its box even at the readable minimum: it was kept whole (a quote is
+  // never cut or dropped) and drawn at that size, and the slide goes to a reviewer.
+  | 'copy_did_not_fit'
 
 /** The compositor shrinks a headline to 0.7× before it gives up, so a slot holds ~1.4× its cap. */
 const COMPOSITOR_SHRINK_FLOOR = 0.7
@@ -408,6 +411,31 @@ export function isQuotationHeadline(text: string | undefined | null): boolean {
 const QUOTE_CHARS = /[“”"«»‘’']/g
 function quotationCore(text: string): string {
   return text.replace(QUOTE_CHARS, '').replace(/[.!?…,;:—–-]+$/u, '').replace(/\s+/g, ' ').trim().toLocaleLowerCase()
+}
+
+/**
+ * ENG-1955 — the words inside a quotation's marks ("“It's not about…” — Kenn Ricci, 1:10:01" →
+ * "it's not about…"), lowercased, or '' when the text holds no quoted passage.
+ */
+function quotedPassage(text: string | undefined): string {
+  // Paired marks only: an apostrophe inside the quote ("It’s") never ends it.
+  const match = /“([^”]{3,})”|"([^"]{3,})"|«([^»]{3,})»/u.exec(text ?? '')
+  const passage = match ? (match[1] ?? match[2] ?? match[3] ?? '') : ''
+  return passage ? quotationCore(passage) : ''
+}
+
+/**
+ * ENG-1955 (production `a7eed298`, 6 Nov) — true when the quotation in `original` is still drawn, whole,
+ * somewhere in `drawn` (its headline or body). True when `original` quotes nothing. A template rescue that
+ * merged the quote into the headline and then swapped in the planned headline drew no quote at all.
+ */
+export function drawnCopyKeepsQuotation(
+  original: string | undefined,
+  drawn: Pick<CarouselRenderSlide, 'headline' | 'body'>,
+): boolean {
+  const quote = quotedPassage(original)
+  if (!quote) return true
+  return quotationCore(`${drawn.headline} ${drawn.body ?? ''}`).includes(quote)
 }
 
 /**
@@ -2284,6 +2312,15 @@ export function carouselBodyFallbackCandidates(params: {
     candidates.push({ text: trimmed, fallback })
   }
   const current = params.current.body?.trim() ?? ''
+  // ENG-1955 — a quotation body ("“It's not about…” — Kenn Ricci, 1:10:01") is the speaker's words: tried
+  // whole and set smaller, never cut to its leading sentences. Its attribution ends on a name or a time,
+  // not a full stop, so the complete-prose rule (and the slot's caps, which the layout pass itself tests)
+  // never turn it away.
+  if (isQuotationHeadline(current)) {
+    return [current, ...params.planned.map((copy) => copy.body?.trim() ?? '').filter(isQuotationHeadline)]
+      .filter((text, index, all) => all.indexOf(text) === index)
+      .map((text, index) => ({ text, fallback: index === 0 ? 'smaller_type' as const : 'planned_copy' as const }))
+  }
   add(current, 'smaller_type')
   for (const copy of params.planned) add(copy.body?.trim() ?? '', 'planned_copy')
   for (let cap = Math.min(maxWords, carouselWordCount(current)); cap >= 1 && candidates.length < MAX_FALLBACK_CANDIDATES; cap--) {

@@ -76,6 +76,8 @@ import {
   evaluateCarouselCopyContract,
   finalStorySlidePosition,
   carouselWordCount,
+  drawnCopyKeepsQuotation,
+  isQuotationHeadline,
   type CarouselResolvedCopySlots,
   END_CARD_NARRATIVE_JOB,
   type CopyFitRefusalMemory,
@@ -3813,10 +3815,19 @@ export async function composeHtmlFallbackSlide(params: {
   // ENG-1910 (staging d2234f08, slide 4) — a refused photo-window slide in a Khaleej-style set (body box
   // forbidden) came out with its body merged into the headline, all of it shrunk to body size: no
   // headline. Kept apart: the body gets a box right under the measured headline box.
-  const keptBody = params.keepBody && slide.body?.trim() ? keptBodySlots(resolvedSlots) : null
+  // ENG-1955 (production a7eed298, 6 Nov) — a quotation body is kept apart on every rescue, painted or
+  // not: merged into the headline, the copy-fit's planned headline replaced the merged words and the
+  // slide shipped with no quote at all.
+  const originalBody = slide.body
+  const quoteBody = isQuotationHeadline(slide.body)
+  const keptBody = (params.keepBody || quoteBody) && slide.body?.trim() ? keptBodySlots(resolvedSlots) : null
   const copySlots = keptBody ?? resolvedSlots
   const slideTheme = resolveArchetypeRenderTheme(theme, copySlots.archetype)
   const normalized = keptBody ? { changed: false, headline: slide.headline, body: slide.body, highlightPhrase: slide.highlightPhrase } : normalizeCarouselCopyForSlots(slide, styleProfile, meaning)
+  // ENG-1955 — no room for a body under the headline, so the quote joined the headline: that headline is
+  // now the speaker's words too, and is only ever set smaller (never swapped for the planned headline).
+  const quoteMergedIntoHeadline = quoteBody && normalized.changed && !normalized.body?.trim()
+    && drawnCopyKeepsQuotation(originalBody, { headline: normalized.headline, body: '' })
   if (normalized.changed) {
     slide.headline = normalized.headline
     slide.body = normalized.body
@@ -3958,6 +3969,11 @@ export async function composeHtmlFallbackSlide(params: {
       : meaning?.operatorCopy
         ? readOperatorWordFields(storedSlide?.copy_policy?.operator_fields)
         : [],
+    // ENG-1955 — the fields holding a quotation: only ever set smaller, kept whole when even that fails.
+    verbatimFields: [
+      ...(quoteMergedIntoHeadline ? ['headline' as const] : []),
+      ...(quoteBody && slide.body?.trim() ? ['body' as const] : []),
+    ],
     // The boxes drawn (the page's, on a slide with no picture), with the slot's word caps kept.
     slots: {
       ...copySlots,
@@ -3968,17 +3984,31 @@ export async function composeHtmlFallbackSlide(params: {
     deadlineAt: params.deadlineAt,
   })
   const dropped = photoDropped ? { photoDropped: true as const } : {}
-  if (!fit) return { ...(await composeSatoriCarouselSlide(composeParams)), ...dropped }
+  // ENG-1955 — whatever path the words took, a quotation the slide carried is drawn, or the slide says so.
+  const quoteLost = (drawn: Pick<CarouselRenderSlide, 'headline' | 'body'>) =>
+    quoteBody && !drawnCopyKeepsQuotation(originalBody, drawn)
+  if (!fit) {
+    const composedAsIs = await composeSatoriCarouselSlide(composeParams)
+    return {
+      ...composedAsIs,
+      ...dropped,
+      ...(quoteLost({ headline: composeParams.slide.headline, body: composeParams.slide.body }) ? { copyShortening: ['copy_did_not_fit' as const] } : {}),
+    }
+  }
   const composed = await composeSatoriCarouselSlide({
     ...composeParams,
     slide: { ...composeParams.slide, ...fit.copy },
     fitFloorPx: fit.fitFloorPx,
   })
+  const shortening: CarouselCopyShortening[] = [
+    ...(fit.operatorKeptOverBox ? ['operator_words_kept_over_box' as const] : []),
+    ...(fit.verbatimKeptOverBox || quoteLost(fit.copy) ? ['copy_did_not_fit' as const] : []),
+  ]
   return {
     ...composed,
     ...dropped,
     ...(Object.keys(fit.fallback).length > 0 ? { copyFitFallback: fit.fallback, drawnCopy: fit.copy } : {}),
-    ...(fit.operatorKeptOverBox ? { copyShortening: ['operator_words_kept_over_box' as const] } : {}),
+    ...(shortening.length > 0 ? { copyShortening: shortening } : {}),
   }
 }
 
@@ -4000,14 +4030,21 @@ async function fitFallbackSlideCopy(input: {
   slots: Pick<CarouselResolvedCopySlots, 'archetype' | 'headline' | 'body' | 'safeArea'>
   planned: CarouselFallbackCopy[]
   operatorFields: readonly OperatorWordsField[]
+  /**
+   * ENG-1955 — fields holding a quotation (a quote body, or a headline a quote was merged into): fitted
+   * like the operator's words, set smaller and never swapped or cut; kept whole and flagged
+   * `copy_did_not_fit` when even the readable minimum cannot hold them.
+   */
+  verbatimFields?: readonly ('headline' | 'body')[]
   deadlineAt?: number
   /** ENG-1733 — one rewrite of a writer's headline that does not fit, or null when refused or unfit. */
   rewriteHeadline?: (
     copy: CarouselFallbackCopy,
     metrics: { headline: { lines: number; truncated: boolean } | null; body: { lines: number; truncated: boolean } | null },
   ) => Promise<Pick<CarouselFallbackCopy, 'headline' | 'highlightPhrase'> | null>
-}): Promise<(CarouselCopyFitFallbackResult & { operatorKeptOverBox: boolean }) | null> {
+}): Promise<(CarouselCopyFitFallbackResult & { operatorKeptOverBox: boolean; verbatimKeptOverBox: boolean }) | null> {
   const { params } = input
+  const verbatim = (field: 'headline' | 'body') => Boolean(input.verbatimFields?.includes(field))
   const layout = async (copy: CarouselFallbackCopy, fitFloorPx: { headline?: number; body?: number }) => {
     // Each pass is a real layout (background included); none starts once the render is out of time.
     if (input.deadlineAt !== undefined && Date.now() >= input.deadlineAt) throw new Error('render deadline reached')
@@ -4022,11 +4059,14 @@ async function fitFallbackSlideCopy(input: {
     const metrics = await layout(current, {})
     const overflow = { headline: Boolean(metrics.headline?.truncated), body: Boolean(metrics.body?.truncated) }
     if (!overflow.headline && !overflow.body) return null
+    // ENG-1955 — a quotation field is held like the operator's own words: never rewritten, swapped or cut.
     const own = (field: OperatorWordsField) => input.operatorFields.includes(field)
+      || ((field === 'headline' || field === 'body') && verbatim(field))
     let copy = current
     const fitFloorPx: CarouselCopyFitFallbackResult['fitFloorPx'] = {}
     const fallback: CarouselCopyFitFallbackResult['fallback'] = {}
     let operatorKeptOverBox = false
+    let verbatimKeptOverBox = false
 
     const writerOverflow = { headline: overflow.headline && !own('headline'), body: overflow.body && !own('body') }
     let writerLeft = writerOverflow
@@ -4094,12 +4134,14 @@ async function fitFallbackSlideCopy(input: {
       } else {
         // Over the slot's caps (no smaller-type candidate), or too long even at the readable minimum.
         for (const field of operatorOverflow) fitFloorPx[field] = input.slots.safeArea.slots[field].budget.minFontSizePx
-        operatorKeptOverBox = true
-        console.warn('[html-carousel] fallback slide: operator words do not fit even at the smallest readable size — kept whole, flagged for review')
+        // ENG-1955 — a quotation kept whole over its box is its own review note; the operator's words keep theirs.
+        if (operatorOverflow.some((field) => input.operatorFields.includes(field))) operatorKeptOverBox = true
+        if (operatorOverflow.some((field) => verbatim(field) && !input.operatorFields.includes(field))) verbatimKeptOverBox = true
+        console.warn('[html-carousel] fallback slide: protected words do not fit even at the smallest readable size — kept whole, flagged for review')
       }
     }
-    if (Object.keys(fallback).length === 0 && !operatorKeptOverBox) return null
-    return { copy, fitFloorPx, fallback, operatorKeptOverBox }
+    if (Object.keys(fallback).length === 0 && !operatorKeptOverBox && !verbatimKeptOverBox) return null
+    return { copy, fitFloorPx, fallback, operatorKeptOverBox, verbatimKeptOverBox }
   } catch (error) {
     console.warn('[html-carousel] fallback slide copy-fit skipped:', error instanceof Error ? error.message : error)
     return null

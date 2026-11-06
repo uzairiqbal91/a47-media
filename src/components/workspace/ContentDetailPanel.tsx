@@ -3796,6 +3796,10 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'Quotation abridged',
     detail: 'The headline is a quotation too long for this slot even at the smallest type the layout allows, so its opening words are shown with a visible ellipsis inside the quotation marks. Check the abridged quote still stands on its own, or pick a shorter passage.',
   },
+  copy_did_not_fit: {
+    label: 'Quotation kept whole over its box',
+    detail: "This slide's quotation did not fit its box even at the smallest readable type. It was kept whole rather than cut or dropped, so check it reads well, or pick a shorter passage of the same quote.",
+  },
   quote_kept_over_cap: {
     label: 'Quotation kept whole, over its cap',
     detail: 'The headline is a quotation longer than this slot allows. It was not cut, because a shortened quote changes what was said; it was set smaller instead. Check it reads well at that size, or pick a shorter passage of the same quote.',
