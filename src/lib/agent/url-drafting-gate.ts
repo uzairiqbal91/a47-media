@@ -55,3 +55,51 @@ export function urlGateRefusal(blocked: TrackedUrl[]): string {
 export function researchFailureRefusesUrls(reason: string | undefined | null): boolean {
   return reason === 'pinned_read_failed' || reason === 'too_many_source_urls'
 }
+
+/**
+ * ENG-1958 — "a 30-second fast-cut podcast trailer from <YouTube link>" once went to
+ * `generate_full_pipeline` with modality "audio" (its description calls audio "a podcast/voice
+ * piece") and made a voice short instead of a video cut from the footage. The same message an hour
+ * earlier went to `make_reel`. A cut of a pasted video is never an audio or written piece: refuse in
+ * the one helper both producers call, and point the model at the video tool.
+ *
+ * Narrow on purpose: only when the operator pasted a video link THIS turn (the loop records it from
+ * their own message, never from a tool argument) AND the piece is described as a trailer, reel,
+ * highlight, montage or fast/quick cuts. A video SCRIPT stays text, and audio about a video ("a
+ * voice summary of this talk") is still allowed.
+ */
+const VIDEO_LINK_HOSTS = [
+  'youtube.com', 'youtu.be', 'youtube-nocookie.com', 'tiktok.com', 'instagram.com',
+  'x.com', 'twitter.com', 'facebook.com', 'fb.watch', 'vimeo.com',
+] as const
+
+function isVideoLink(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.toLowerCase().replace(/^(www|m)\./, '')
+    return VIDEO_LINK_HOSTS.some((h) => host === h || host.endsWith(`.${h}`))
+  } catch {
+    return false
+  }
+}
+
+const VIDEO_CUT_WORDS = /\b(trailers?|teasers?|reels?|highlights?|montages?|sizzle|supercuts?|(?:fast|quick|jump)[- ]?cuts?|cut[- ]?downs?)\b/i
+const SCRIPT_WORDS = /\b(scripts?|storyboards?|shot list)\b/i
+
+/** The refusal for a video-cut ask sent to an audio/text pipeline, or `null` when the call may proceed. */
+export function videoCutAskRefusal(
+  args: Record<string, unknown>,
+  state: TurnUrlState | null | undefined,
+): string | null {
+  const modality = String(args.modality ?? args.format ?? '').toLowerCase()
+  if (modality !== 'audio' && modality !== 'text') return null
+  if (!state?.urls.some((u) => isVideoLink(u.url))) return null
+  const words = `${String(args.format_description ?? '')} ${String(args.instructions ?? '')}`
+  if (!VIDEO_CUT_WORDS.test(words)) return null
+  if (modality === 'text' && SCRIPT_WORDS.test(words)) return null
+  return (
+    'Nothing was made: the operator pasted a video link and asked for a trailer / reel / highlight / fast cuts of it. '
+    + 'That is a VIDEO cut from the real footage, never an audio or written piece. Call make_reel with the video link '
+    + 'in post_url (it plans the cuts, music and end card for the operator to approve). If make_reel is not among your '
+    + 'tools, say plainly that videos cannot be made here; do not make an audio or text version instead.'
+  )
+}
