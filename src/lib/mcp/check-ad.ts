@@ -390,7 +390,7 @@ async function defaultPrepare(client: SupabaseClient, clip: OwnedClip): Promise<
 type Hold = 'ok' | 'insufficient' | 'duplicate' | 'failed'
 
 async function holdUsage(client: SupabaseClient, publisherId: string, dedupeId: string): Promise<Hold> {
-  try {
+  try { // rpc-trycatch-ok: { error } checked below; try guards a network throw
     const { data, error } = await client.rpc('deduct_credits', {
       p_publisher_id: publisherId,
       p_amount: AD_REVIEW_HOLD_CENTS,
