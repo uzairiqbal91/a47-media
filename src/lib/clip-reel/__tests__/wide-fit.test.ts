@@ -72,6 +72,19 @@ describe('landscape footage under a template', () => {
     expect(fitted.clips[1]).toMatchObject({ content: wideClip().clean })
     expect(fitted.clips[1].track).toBeUndefined()
   })
+  it('a thin sponsor mark along the top edge does not stop the crop; a real banner still boxes (ENG-1853 prod)', async () => {
+    // Prod reel c15cd5e3: a 1280x720 podcast whose only "own words" were the "PRESENTED BY ramp" bug at 4–11%.
+    const shape = { width: 1280, height: 720 }
+    const clip = wideClip({ clean: { x: 0, y: 0, width: 1280, height: 720 }, focus: { x: 640, y: 300 }, textBands: [{ top: 0.04 * 720, bottom: 0.11 * 720 }] })
+    const fitted = await fitWideFootage(template('crop_follow'), [clip], shape, track)
+    expect(fitted.clips[0]).toMatchObject({ track: [{ t: 2 }, { t: 8 }], frame: shape })
+    const banner = wideClip({ clean: { x: 0, y: 0, width: 1280, height: 720 }, textBands: [{ top: 0.78 * 720, bottom: 0.9 * 720 }] })
+    const boxed = await fitWideFootage(template('crop_follow'), [banner], shape, track)
+    expect(boxed.clips[0].track).toBeUndefined()
+    expect(boxed.clips[0].content).toEqual(banner.clean)
+    const tallTop = wideClip({ clean: { x: 0, y: 0, width: 1280, height: 720 }, textBands: [{ top: 0, bottom: 0.2 * 720 }] })
+    expect((await fitWideFootage(template('crop_follow'), [tallTop], shape, track)).clips[0].track).toBeUndefined()
+  })
   it('looks at each source once over all the time the reel uses from it (review)', async () => {
     const seen: Array<[number, number]> = []
     const once = async (clip: KitVideoClip) => { seen.push([clip.startSeconds, clip.endSeconds]); return [{ t: 0, x: 0.2, y: 0.5 }, { t: 20, x: 0.8, y: 0.5 }] }
