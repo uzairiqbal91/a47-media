@@ -3786,6 +3786,12 @@ export async function composeHtmlFallbackSlide(params: {
    * layout passes stop at it and the slide is composed as it stands.
    */
   deadlineAt?: number
+  /**
+   * ENG-1910 — the rescue of a PAINTED slide: a body the style's layout forbids, which the painted deck
+   * opened (and its sibling slides show), stays a body under the headline instead of being merged into
+   * the headline and shrunk to fit its box.
+   */
+  keepBody?: boolean
 }): Promise<HtmlFallbackSlideResult> {
   const { context, logo } = params
   // Clone: normalizeCarouselCopyForSlots mutates, and this slide is shared across concurrent workers.
@@ -3797,15 +3803,20 @@ export async function composeHtmlFallbackSlide(params: {
   // finding 4 — this compose DRAWS the type in the real box, like the main loop, so the painted
   // allowances never apply here; the policy's other fields are kept.
   const meaning = context.copyMeaning ? { ...context.copyMeaning, painted: false } : undefined
-  const copySlots = resolveCarouselCopySlots(styleProfile, slide, {
+  const resolvedSlots = resolveCarouselCopySlots(styleProfile, slide, {
     hasBrandMark: Boolean(theme.brandMarkUrl?.trim()),
     logoPlacement: theme.logoPlacement,
     copySample: `${slide.headline} ${slide.body ?? ''}`,
     canvas: { width: context.input.width, height: context.input.height },
     ...(meaning ? { meaning } : {}),
   })
+  // ENG-1910 (staging d2234f08, slide 4) — a refused photo-window slide in a Khaleej-style set (body box
+  // forbidden) came out with its body merged into the headline, all of it shrunk to body size: no
+  // headline. Kept apart: the body gets a box right under the measured headline box.
+  const keptBody = params.keepBody && slide.body?.trim() ? bodyUnderHeadlineSlot(resolvedSlots.headline, resolvedSlots.body) : null
+  const copySlots = keptBody ? { ...resolvedSlots, body: keptBody } : resolvedSlots
   const slideTheme = resolveArchetypeRenderTheme(theme, copySlots.archetype)
-  const normalized = normalizeCarouselCopyForSlots(slide, styleProfile, meaning)
+  const normalized = keptBody ? { changed: false, headline: slide.headline, body: slide.body, highlightPhrase: slide.highlightPhrase } : normalizeCarouselCopyForSlots(slide, styleProfile, meaning)
   if (normalized.changed) {
     slide.headline = normalized.headline
     slide.body = normalized.body
@@ -4158,6 +4169,40 @@ export function coverHeadlineInEmptyPanel(
 function pageSecondarySlot(slot: CarouselTextSlotContract, text: string | undefined): CarouselTextSlotContract {
   const rows = (text ?? '').split(/\n+/).filter((row) => row.trim()).length
   return { ...slot, box: { x: 0.08, y: 0.7, width: 0.84, height: 0.16 }, maxLines: Math.max(slot.maxLines, rows) }
+}
+
+/**
+ * ENG-1910 — a body slot right under the headline's measured box, for a style whose own body box is
+ * forbidden. Null when the style allows its body (its own box is used), forbids the headline, or leaves
+ * no room under the headline before the foot of the slide (the body is then merged, as before). PURE.
+ */
+export function bodyUnderHeadlineSlot<T extends CarouselTextSlotContract>(
+  headline: CarouselTextSlotContract,
+  body: T,
+): T | null {
+  if (body.presence !== 'forbidden' || headline.presence === 'forbidden') return null
+  const FOOT = 0.95
+  const GAP = 0.012
+  const y = headline.box.y + headline.box.height + GAP
+  const height = Math.min(0.3, FOOT - y)
+  if (height < 0.05) return null
+  const bodyType = body.typography ?? (headline.typography
+    ? { ...headline.typography, sizePx: Math.max(22, Math.round(headline.typography.sizePx * 0.5)), weight: 400 }
+    : undefined)
+  return {
+    ...body,
+    presence: 'optional',
+    box: { x: headline.box.x, y, width: headline.box.width, height },
+    align: headline.align,
+    verticalAlign: 'top',
+    minLines: 0,
+    targetLines: 2,
+    maxLines: 4,
+    minWords: 0,
+    maxWords: Math.max(body.maxWords, 40),
+    overflow: 'fit',
+    ...(bodyType ? { typography: bodyType } : {}),
+  } as T
 }
 
 export function textOnlyPageSlots(

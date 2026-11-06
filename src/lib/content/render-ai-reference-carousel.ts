@@ -1815,6 +1815,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         slide,
         logo: manifest.logo?.placement === 'none' ? undefined : await loadFallbackLogo(),
         deadlineAt: params.deadlineAt,
+        // ENG-1910 — the painted deck opened this slide's body; its template keeps it under the headline.
+        keepBody: referenceMode === 'raw',
       })
       const fileStem = `slide-${index + 1}${repeatSuffix(index)}`
       const path = `CarouselVariants/${params.runId}/${variant.id}/${fileStem}.png`
