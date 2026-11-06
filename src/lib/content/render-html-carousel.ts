@@ -95,7 +95,7 @@ import {
   carouselSafeAreaReasonCodes,
   type CarouselSafeAreaAudit,
 } from '@/lib/content/carousel-safe-area-audit'
-import { resolveCarouselSafeAreaContract } from '@/lib/content/carousel-safe-areas'
+import { resolveCarouselSafeAreaContract, type CarouselSafeAreaContract } from '@/lib/content/carousel-safe-areas'
 import {
   buildCarouselQaSnapshot,
   NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE,
@@ -3813,8 +3813,8 @@ export async function composeHtmlFallbackSlide(params: {
   // ENG-1910 (staging d2234f08, slide 4) — a refused photo-window slide in a Khaleej-style set (body box
   // forbidden) came out with its body merged into the headline, all of it shrunk to body size: no
   // headline. Kept apart: the body gets a box right under the measured headline box.
-  const keptBody = params.keepBody && slide.body?.trim() ? bodyUnderHeadlineSlot(resolvedSlots.headline, resolvedSlots.body) : null
-  const copySlots = keptBody ? { ...resolvedSlots, body: keptBody } : resolvedSlots
+  const keptBody = params.keepBody && slide.body?.trim() ? keptBodySlots(resolvedSlots) : null
+  const copySlots = keptBody ?? resolvedSlots
   const slideTheme = resolveArchetypeRenderTheme(theme, copySlots.archetype)
   const normalized = keptBody ? { changed: false, headline: slide.headline, body: slide.body, highlightPhrase: slide.highlightPhrase } : normalizeCarouselCopyForSlots(slide, styleProfile, meaning)
   if (normalized.changed) {
@@ -4203,6 +4203,43 @@ export function bodyUnderHeadlineSlot<T extends CarouselTextSlotContract>(
     overflow: 'fit',
     ...(bodyType ? { typography: bodyType } : {}),
   } as T
+}
+
+/**
+ * ENG-1910 — the resolved slots with the body under the headline (`bodyUnderHeadlineSlot`), and the
+ * safe-area contract's body slot to match: the compositor draws from the contract's box and line
+ * budget, which for a forbidden body is 0 lines (staging 5f9243e4 slide 4: the headline was kept and
+ * the body dropped). The box stays inside the safe area. Null when there is no room. PURE.
+ */
+function keptBodySlots<S extends { headline: CarouselTextSlotContract; body: CarouselTextSlotContract; safeArea: CarouselSafeAreaContract }>(slots: S): S | null {
+  const opened = bodyUnderHeadlineSlot(slots.headline, slots.body)
+  if (!opened) return null
+  const safe = slots.safeArea.safeArea
+  const bottom = Math.min(opened.box.y + opened.box.height, safe.y + safe.height)
+  const box = { x: Math.max(opened.box.x, safe.x), y: opened.box.y, width: Math.min(opened.box.width, safe.x + safe.width - Math.max(opened.box.x, safe.x)), height: bottom - opened.box.y }
+  if (box.height < 0.04 || box.width <= 0) return null
+  const contractBody = slots.safeArea.slots.body
+  const sizePx = opened.typography?.sizePx ?? contractBody.typography.sizePx
+  return {
+    ...slots,
+    body: { ...opened, box },
+    safeArea: {
+      ...slots.safeArea,
+      slots: {
+        ...slots.safeArea.slots,
+        body: {
+          ...contractBody,
+          presence: 'optional',
+          box,
+          requestedBox: box,
+          align: opened.align,
+          verticalAlign: 'top',
+          typography: { ...contractBody.typography, sizePx, ...(opened.typography ? { weight: opened.typography.weight, lineHeight: opened.typography.lineHeight } : {}) },
+          budget: { ...contractBody.budget, maxLines: opened.maxLines, maxWords: opened.maxWords, maxCharacters: Math.max(contractBody.budget.maxCharacters, opened.maxWords * 7), measuredAtFontSizePx: sizePx },
+        },
+      },
+    },
+  }
 }
 
 export function textOnlyPageSlots(

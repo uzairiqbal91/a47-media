@@ -524,6 +524,13 @@ describe('composeHtmlFallbackSlide — a painted slide\'s rescue keeps its headl
     // Smaller than the headline: a body, not a second headline.
     expect(call.bodySlot.typography.sizePx).toBeLessThan(45)
     expect(call.background).toBeDefined()
+    // The compositor draws from the safe-area contract's body slot: it must allow the body too
+    // (staging 5f9243e4 slide 4: the contract still said 0 lines, and the body was dropped).
+    expect(call.safeArea.slots.body.presence).toBe('optional')
+    expect(call.safeArea.slots.body.budget.maxLines).toBeGreaterThan(0)
+    expect(call.safeArea.slots.body.box).toEqual(call.bodySlot.box)
+    expect(call.safeArea.slots.body.box.y + call.safeArea.slots.body.box.height)
+      .toBeLessThanOrEqual(call.safeArea.safeArea.y + call.safeArea.safeArea.height + 1e-9)
   })
 
   it('without keepBody (the layered renderer), a forbidden body still merges into the headline, as before', async () => {
