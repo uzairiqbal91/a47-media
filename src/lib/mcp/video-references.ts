@@ -15,7 +15,7 @@ type LibraryRow = {
   id: string
   storagePath: string | null
   durationSec: number | null
-  deleted: boolean
+  unusable: boolean
 }
 
 export type ReferenceLibrary = {
@@ -108,9 +108,9 @@ export async function resolveMcpVideoReferencesWith(
     return { ok: false, message: 'Could not read that library file. Try again.' }
   }
   const byKind = {
-    image: new Map(images.filter((row) => !row.deleted).map((row) => [row.id, row])),
-    video: new Map(videos.filter((row) => !row.deleted).map((row) => [row.id, row])),
-    audio: new Map(audios.filter((row) => !row.deleted).map((row) => [row.id, row])),
+    image: new Map(images.filter((row) => !row.unusable).map((row) => [row.id, row])),
+    video: new Map(videos.filter((row) => !row.unusable).map((row) => [row.id, row])),
+    audio: new Map(audios.filter((row) => !row.unusable).map((row) => [row.id, row])),
   }
   const resolved: { role: McpVideoReferenceRole; url: string; durationSec?: number }[] = []
   for (const reference of references) {
@@ -138,7 +138,7 @@ export async function resolveMcpVideoReferencesWith(
       return { ok: false, message: 'That file could not be used as a reference.' }
     }
     if (reference.role === 'reference_video') {
-      if (typeof row.durationSec !== 'number' || !Number.isFinite(row.durationSec) || row.durationSec <= 0) {
+      if (row.durationSec === null) {
         return { ok: false, message: 'That video has no duration, so it cannot be priced.' }
       }
       resolved.push({ role: reference.role, url, durationSec: row.durationSec })
@@ -151,6 +151,16 @@ export async function resolveMcpVideoReferencesWith(
 
 type ServiceClient = Awaited<ReturnType<typeof createServiceClient>>
 
+function positiveSeconds(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null
+}
+
+/** Many finished clips (e.g. 480p Cyber casting takes) have no `duration_sec`; their asked length is in `options.duration`. */
+function durationFrom(row: Record<string, unknown>): number | null {
+  const options = row.options && typeof row.options === 'object' ? row.options as Record<string, unknown> : null
+  return positiveSeconds(row.duration_sec) ?? positiveSeconds(options?.duration)
+}
+
 function rowsFrom(data: unknown): LibraryRow[] {
   if (!Array.isArray(data)) return []
   return data.flatMap((entry) => {
@@ -160,8 +170,8 @@ function rowsFrom(data: unknown): LibraryRow[] {
     return [{
       id: row.id,
       storagePath: typeof row.storage_path === 'string' ? row.storage_path : null,
-      durationSec: typeof row.duration_sec === 'number' ? row.duration_sec : null,
-      deleted: row.deleted_at != null,
+      durationSec: durationFrom(row),
+      unusable: row.deleted_at != null || row.status !== 'completed',
     }]
   })
 }
@@ -185,26 +195,33 @@ export function referenceLibraryFrom(client: ServiceClient): ReferenceLibrary {
       'ai_image_generations',
       publisherId,
       ids,
-      'id,publisher_id,storage_path,deleted_at',
+      'id,publisher_id,status,storage_path,deleted_at',
     ),
     videos: (publisherId, ids) => readOwned(
       client,
       'ai_video_generations',
       publisherId,
       ids,
-      'id,publisher_id,storage_path,duration_sec',
+      'id,publisher_id,status,storage_path,duration_sec,options',
     ),
     audios: (publisherId, ids) => readOwned(
       client,
       'ai_voice_generations',
       publisherId,
       ids,
-      'id,publisher_id,storage_path,duration_sec',
+      'id,publisher_id,status,storage_path,duration_sec',
     ),
     copyToUploads: async (_publisherId, source, destPath) => {
+      const uploads = client.storage.from(VIDEO_BUCKET)
+      // The copy is named per library id and its source never changes, so an earlier copy is reused.
+      if ((await uploads.exists(destPath)).data) return true
+      // Server-side copy: a reference clip is never held in this function's memory.
+      const copied = await client.storage.from(source.bucket).copy(source.path, destPath, { destinationBucket: VIDEO_BUCKET })
+      if (!copied.error) return true
+      if ((await uploads.exists(destPath)).data) return true
       const downloaded = await client.storage.from(source.bucket).download(source.path)
       if (downloaded.error || !downloaded.data) return false
-      const uploaded = await client.storage.from(VIDEO_BUCKET).upload(destPath, downloaded.data, { upsert: true })
+      const uploaded = await uploads.upload(destPath, downloaded.data, { upsert: true })
       return !uploaded.error
     },
   }

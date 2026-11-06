@@ -31,7 +31,7 @@ import {
   type McpVideoStartInput,
 } from '@/lib/mcp/video-catalog'
 import { prepareMcpVideoQuote, type McpVideoQuote } from '@/lib/mcp/video-quote'
-import { resolveMcpVideoReferencesWith, type ReferenceLibrary } from '@/lib/mcp/video-references'
+import { referenceLibraryFrom, resolveMcpVideoReferencesWith, type ReferenceLibrary } from '@/lib/mcp/video-references'
 import { createServiceClient } from '@/lib/supabase/server'
 import { PUBLISHER_ID } from '../v1/test-helpers'
 
@@ -51,6 +51,8 @@ const IMAGE_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const FOREIGN_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
 const LAST_FRAME_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
 const SUPABASE = 'https://proj.supabase.co'
+const noCopyYet = vi.fn(async () => ({ data: false, error: null }))
+const serverCopy = vi.fn(async () => ({ data: { path: '' }, error: null }))
 
 function emptyLibrary(copyToUploads: ReferenceLibrary['copyToUploads']): ReferenceLibrary {
   return {
@@ -387,7 +389,7 @@ describe('references by library id', () => {
           }),
         }),
       }),
-      storage: { from: () => ({ download: vi.fn(), upload: vi.fn() }) },
+      storage: { from: () => ({ download: vi.fn(), upload: vi.fn(), exists: noCopyYet, copy: serverCopy }) },
     } as never)
     const started = await startVideo(PUBLISHER_ID, {
       prompt: 'use this frame',
@@ -409,14 +411,14 @@ describe('references by library id', () => {
           in: () => ({
             eq: async () => ({
               data: table === 'ai_image_generations'
-                ? [{ id: IMAGE_ID, storage_path: `${PUBLISHER_ID}/pic.png`, deleted_at: null }]
+                ? [{ id: IMAGE_ID, status: 'completed', storage_path: `${PUBLISHER_ID}/pic.png`, deleted_at: null }]
                 : [],
               error: null,
             }),
           }),
         }),
       }),
-      storage: { from: () => ({ download, upload }) },
+      storage: { from: () => ({ download, upload, exists: noCopyYet, copy: serverCopy }) },
     } as never)
     const frame = `${SUPABASE}/storage/v1/object/public/ai_videos/${PUBLISHER_ID}/uploads/mcp-ref-${IMAGE_ID}.png`
     const seedance = prepareMcpVideoQuote({
@@ -469,7 +471,8 @@ describe('references by library id', () => {
     })
     const omniBody = await vi.mocked(runPublisherVideoPost).mock.calls[1]?.[0]?.json()
     expect(omniBody.options.referenceImageUrls).toEqual([frame])
-    expect(download).toHaveBeenCalled()
+    expect(serverCopy).toHaveBeenCalled()
+    expect(download).not.toHaveBeenCalled()
     expect(fetchImpl).not.toHaveBeenCalled()
   })
 
@@ -483,8 +486,8 @@ describe('references by library id', () => {
             eq: async () => ({
               data: table === 'ai_image_generations'
                 ? [
-                  { id: IMAGE_ID, storage_path: `${PUBLISHER_ID}/rocket.png`, deleted_at: null },
-                  { id: LAST_FRAME_ID, storage_path: `${PUBLISHER_ID}/landing.png`, deleted_at: null },
+                  { id: IMAGE_ID, status: 'completed', storage_path: `${PUBLISHER_ID}/rocket.png`, deleted_at: null },
+                  { id: LAST_FRAME_ID, status: 'completed', storage_path: `${PUBLISHER_ID}/landing.png`, deleted_at: null },
                 ]
                 : [],
               error: null,
@@ -492,7 +495,7 @@ describe('references by library id', () => {
           }),
         }),
       }),
-      storage: { from: () => ({ download, upload }) },
+      storage: { from: () => ({ download, upload, exists: noCopyYet, copy: serverCopy }) },
     } as never)
     const uploads = `${SUPABASE}/storage/v1/object/public/ai_videos/${PUBLISHER_ID}/uploads`
     const first = `${uploads}/mcp-ref-${IMAGE_ID}.png`
@@ -580,6 +583,80 @@ describe('references by library id', () => {
     expect(omni.text).toMatch(/allows 7/)
     expect(createServiceClient).not.toHaveBeenCalled()
     expect(runPublisherVideoPost).not.toHaveBeenCalled()
+  })
+})
+
+describe('library video as a Seedance reference (ENG-1887)', () => {
+  const CASTING = `${PUBLISHER_ID}/${VIDEO_ID}.mp4`
+
+  function libraryWithVideo(row: Record<string, unknown>) {
+    const copy = {
+      exists: vi.fn(async () => ({ data: false, error: null })),
+      copy: vi.fn(async () => ({ data: { path: '' }, error: null })),
+      download: vi.fn(async () => ({ data: new Blob([Uint8Array.from([1])]), error: null })),
+      upload: vi.fn(async () => ({ error: null })),
+    }
+    const client = {
+      from: (table: string) => ({
+        select: () => ({
+          in: () => ({
+            eq: async () => ({ data: table === 'ai_video_generations' ? [{ id: VIDEO_ID, ...row }] : [], error: null }),
+          }),
+        }),
+      }),
+      storage: { from: () => copy },
+    }
+    return { library: referenceLibraryFrom(client as never), copy }
+  }
+
+  const asked = [{ id: VIDEO_ID, role: 'reference_video' as const }]
+
+  it('prices a casting clip with no duration_sec from its asked length', async () => {
+    const { library } = libraryWithVideo({
+      status: 'completed', storage_path: CASTING, duration_sec: null, options: { duration: 6, resolution: '480p' },
+    })
+    const resolved = await resolveMcpVideoReferencesWith(PUBLISHER_ID, asked, 'seedance-2-5', library)
+    expect(resolved.ok).toBe(true)
+    if (!resolved.ok) return
+    expect(resolved.options.references).toEqual([expect.objectContaining({ type: 'video', role: 'reference_video', durationSec: 6 })])
+  })
+
+  it('copies the clip on the server, never through this function', async () => {
+    const { library, copy } = libraryWithVideo({
+      status: 'completed', storage_path: CASTING, duration_sec: null, options: { duration: 6 },
+    })
+    await resolveMcpVideoReferencesWith(PUBLISHER_ID, asked, 'seedance-2-5', library)
+    expect(copy.copy).toHaveBeenCalledWith(CASTING, `${PUBLISHER_ID}/uploads/mcp-ref-${VIDEO_ID}.mp4`, { destinationBucket: 'ai_videos' })
+    expect(copy.download).not.toHaveBeenCalled()
+    copy.copy.mockClear()
+    copy.exists.mockResolvedValueOnce({ data: true, error: null })
+    await resolveMcpVideoReferencesWith(PUBLISHER_ID, asked, 'seedance-2-5', library)
+    expect(copy.copy).not.toHaveBeenCalled()
+  })
+
+  it('prefers the measured duration_sec over the asked length', async () => {
+    const { library } = libraryWithVideo({
+      status: 'completed', storage_path: CASTING, duration_sec: 5.04, options: { duration: 6 },
+    })
+    const resolved = await resolveMcpVideoReferencesWith(PUBLISHER_ID, asked, 'seedance-2-5', library)
+    expect(resolved.ok && resolved.options.references).toEqual([expect.objectContaining({ durationSec: 5.04 })])
+  })
+
+  it('refuses a clip that has not finished, with no copy', async () => {
+    const { library, copy } = libraryWithVideo({
+      status: 'processing', storage_path: CASTING, duration_sec: null, options: { duration: 6 },
+    })
+    const resolved = await resolveMcpVideoReferencesWith(PUBLISHER_ID, asked, 'seedance-2-5', library)
+    expect(resolved).toEqual({ ok: false, message: 'That file is not in this library.' })
+    expect(copy.download).not.toHaveBeenCalled()
+  })
+
+  it('still refuses a clip with no length anywhere', async () => {
+    const { library } = libraryWithVideo({
+      status: 'completed', storage_path: CASTING, duration_sec: null, options: {},
+    })
+    const resolved = await resolveMcpVideoReferencesWith(PUBLISHER_ID, asked, 'seedance-2-5', library)
+    expect(resolved).toEqual({ ok: false, message: 'That video has no duration, so it cannot be priced.' })
   })
 })
 
@@ -688,14 +765,14 @@ describe('chat photo on start_video', () => {
           in: () => ({
             eq: async () => ({
               data: table === 'ai_image_generations'
-                ? [{ id: IMAGE_ID, storage_path: `${PUBLISHER_ID}/chat-photos/${IMAGE_ID}.png`, deleted_at: null }]
+                ? [{ id: IMAGE_ID, status: 'completed', storage_path: `${PUBLISHER_ID}/chat-photos/${IMAGE_ID}.png`, deleted_at: null }]
                 : [],
               error: null,
             }),
           }),
         }),
       }),
-      storage: { from: () => ({ download, upload }) },
+      storage: { from: () => ({ download, upload, exists: noCopyYet, copy: serverCopy }) },
     } as never)
   }
 
@@ -756,6 +833,7 @@ describe('chat photo on start_video', () => {
     const token = mintChatPhotoToken({ kind: 'request', publisherId: PUBLISHER_ID, photoId: IMAGE_ID }, secret)
     const row = {
       id: IMAGE_ID,
+      status: 'completed',
       storage_path: `${PUBLISHER_ID}/chat-photos/${IMAGE_ID}.png`,
       deleted_at: null,
     }
@@ -781,7 +859,7 @@ describe('chat photo on start_video', () => {
         )
         return builder
       },
-      storage: { from: () => ({ download, upload }) },
+      storage: { from: () => ({ download, upload, exists: noCopyYet, copy: serverCopy }) },
     } as never)
 
     const quoted = await startVideo(PUBLISHER_ID, { prompt: 'animate this', photoToken: token })
@@ -904,7 +982,7 @@ describe('referenceChoice', () => {
         )
         return builder
       },
-      storage: { from: () => ({ download, upload }) },
+      storage: { from: () => ({ download, upload, exists: noCopyYet, copy: serverCopy }) },
     } as never)
   }
 
