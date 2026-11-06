@@ -1112,6 +1112,8 @@ export interface CarouselPaintedCopyCorrections {
   paintOnce?: string[]
   /** ENG-1822 — copy lines the last paint let run out of the panel or shape they are set in. */
   outsideShape?: string[]
+  /** ENG-1950 — copy lines the last paint spelled right but drew a letter of wrong (also in `linesToPaint`). */
+  malformedLetters?: string[]
 }
 
 /** Does a correction tell the repaint anything? PURE. */
@@ -1165,11 +1167,14 @@ export function paintedCopyCorrections(
   }).filter((line, index, all) => line && all.indexOf(line) === index)
   const unmatched = flagged.some((flag) => !expectedLines.some((line) => flagNamesLine(flag, line)))
   const outsideShape = spilledCopyLines(check, expectedLines)
+  // ENG-1950 — the copy lines the judge saw a letter drawn wrong in, as the copy has them.
+  const malformedLetters = expectedLines.filter((line) => (check.malformedLetters ?? []).some((flag) => flagNamesLine(flag, line)))
   return {
     linesToPaint: unmatched ? expectedLines : expectedLines.filter((line) => flagged.some((flag) => flagNamesLine(flag, line))),
     removeExtraText: check.unexpectedText.length > 0,
     ...(paintOnce.length ? { paintOnce } : {}),
     ...(outsideShape.length ? { outsideShape } : {}),
+    ...(malformedLetters.length ? { malformedLetters } : {}),
   }
 }
 
@@ -1208,6 +1213,9 @@ function copyCorrectionRule(corrections: CarouselPaintedCopyCorrections | undefi
     wordsWrong ? '- REPAINT — THE LAST PAINT OF THIS SLIDE GOT ITS WORDS WRONG.' : '- REPAINT — THE LAST PAINT OF THIS SLIDE LET ITS WORDS RUN OUT OF THEIR PANEL.',
     corrections.linesToPaint.length
       ? ` Paint these lines exactly as written, letter for letter, and complete: ${corrections.linesToPaint.map((line) => `"${line}"`).join('; ')}.`
+      : '',
+    corrections.malformedLetters?.length
+      ? ` In the last paint a letter of ${corrections.malformedLetters.length === 1 ? 'this line' : 'these lines'} was drawn wrong — smaller, squashed, broken or in another typeface than the letters beside it: ${corrections.malformedLetters.map((line) => `"${line}"`).join('; ')}. Draw every letter of a line at the same height, weight and typeface, and keep each word whole, with no gap inside it.`
       : '',
     corrections.paintOnce?.length
       ? ` The last paint set ${corrections.paintOnce.length === 1 ? 'this line twice' : 'these lines twice'}: ${corrections.paintOnce.map((line) => `"${line}"`).join('; ')}. Paint each line of the copy ONCE, in one place only.`

@@ -71,12 +71,43 @@ describe('reviewAdVideo', () => {
 
   it('fails overall and names the failing checks', async () => {
     const reply = { ...allPass, cta: { pass: false, reason: 'No call to action anywhere.' } }
+    const callModel = vi.fn().mockResolvedValue(completion(JSON.stringify(reply)))
     const review = await reviewAdVideo({
-      videoPath: video, brand, platform: 'reels', probeDuration: async () => 70,
-      callModel: vi.fn().mockResolvedValue(completion(JSON.stringify(reply))),
+      videoPath: video, brand, platform: 'reels', probeDuration: async () => 5, callModel,
     })
     expect(review.overall).toBe('fail')
     expect(review.reason).toBe('Failed call to action, length: No call to action anywhere.')
+    expect(callModel).toHaveBeenCalledOnce()
+  })
+
+  it('does not call the model when the length is unknown or the file is not a video', async () => {
+    const callModel = vi.fn()
+    await expect(reviewAdVideo({
+      videoPath: video, brand, platform: 'tiktok', callModel,
+      probeDuration: async () => { throw new Error('ffmpeg down') },
+    })).rejects.toThrow('could not be read')
+    await expect(reviewAdVideo({
+      videoPath: video, brand, platform: 'tiktok', callModel,
+      probeDuration: async () => null,
+    })).rejects.toThrow('could not be read')
+    await expect(reviewAdVideo({
+      videoPath: video, brand, platform: 'tiktok', callModel,
+      probeFile: async () => ({ durationSeconds: 12, isVideo: false }),
+    })).rejects.toThrow('not a video')
+    expect(callModel).not.toHaveBeenCalled()
+  })
+
+  it('does not call the model when the clip is longer than the platform maximum', async () => {
+    const callModel = vi.fn()
+    const review = await reviewAdVideo({
+      videoPath: video, brand, platform: 'reels', probeDuration: async () => 70, callModel,
+    })
+    expect(callModel).not.toHaveBeenCalled()
+    expect(review.attempts).toBe(0)
+    expect(review.costUsd).toBe(0)
+    expect(review.checks.length.pass).toBe(false)
+    expect(review.checks.hook.reason).toContain('longer than 60s')
+    expect(review.overall).toBe('fail')
   })
 
   it('re-asks once on a cut-off answer and adds both costs', async () => {

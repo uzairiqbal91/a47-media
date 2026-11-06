@@ -1,9 +1,8 @@
 import { NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { forbidIfLimited } from '@/lib/workspace/mc-capability-gates'
-import { resolvePersonalBrandKit, getOrCreatePersonalBrandKitId } from '@/lib/brand/personal-brand-kit'
+import { brandColorsFromHexes, resolvePersonalBrandKit, getOrCreatePersonalBrandKitId } from '@/lib/brand/personal-brand-kit'
 import type { BrandColors } from '@/types/brand-kit'
-import { DEFAULT_BRAND_COLORS } from '@/types/brand-kit'
 import { extractDocumentSignals } from '@/lib/brand/parseDocumentAnalysis'
 import { extractFontsFromText } from '@/lib/brand/known-fonts'
 
@@ -89,12 +88,7 @@ export async function POST(req: Request) {
       })
     }
 
-    const colors: BrandColors = { ...DEFAULT_BRAND_COLORS }
-    if (extractedColors.length >= 1) colors.primary = extractedColors[0]
-    if (extractedColors.length >= 2) colors.secondary = extractedColors[1]
-    if (extractedColors.length >= 3) colors.accent = extractedColors[2]
-    if (extractedColors.length >= 4) colors.background = extractedColors[3]
-    if (extractedColors.length >= 5) colors.text = extractedColors[4]
+    const colors: BrandColors = brandColorsFromHexes(extractedColors)
 
     // Dedupe guideline parts by leading 50 chars
     const seen = new Set<string>()

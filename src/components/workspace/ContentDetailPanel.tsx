@@ -1314,11 +1314,17 @@ function PhoneAwareArticleBody({ markdown, pieceId }: { markdown: string; pieceI
   // A different piece is a fresh decision; neither an expansion nor a stale clipboard message may
   // carry into it. `copyFailed` was left out of this reset and stranded a failure notice under the
   // next piece's control, where it described something that never happened to it.
-  useEffect(() => {
+  //
+  // ENG-1876 — reset while rendering, and only when the text actually changes. As a `useEffect` it
+  // also ran on MOUNT, after the first paint: a "Show the rest" tap that landed before that deferred
+  // effect flushed was undone by it (a loaded CI worker hit this window every few runs).
+  const [shownMarkdown, setShownMarkdown] = useState(markdown)
+  if (shownMarkdown !== markdown) {
+    setShownMarkdown(markdown)
     setExpanded(false)
     setCopied(false)
     setCopyFailed(false)
-  }, [markdown])
+  }
 
   if (!truncated) return <RichText className="text-sm">{markdown}</RichText>
 
@@ -3795,6 +3801,10 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
   quote_abridged_with_ellipsis: {
     label: 'Quotation abridged',
     detail: 'The headline is a quotation too long for this slot even at the smallest type the layout allows, so its opening words are shown with a visible ellipsis inside the quotation marks. Check the abridged quote still stands on its own, or pick a shorter passage.',
+  },
+  copy_did_not_fit: {
+    label: 'Quotation kept whole over its box',
+    detail: "This slide's quotation did not fit its box even at the smallest readable type. It was kept whole rather than cut or dropped, so check it reads well, or pick a shorter passage of the same quote.",
   },
   quote_kept_over_cap: {
     label: 'Quotation kept whole, over its cap',

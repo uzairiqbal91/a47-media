@@ -23,6 +23,11 @@ export const SAMPLE_ADS: SampleAd[] = [
   { slug: 'before-after', src: '/sample-reels/05-beforeafter-scrubpal.mp4', poster: '/sample-reels/05-beforeafter-scrubpal.jpg', format: 'Before / after', category: 'Home & kitchen', brand: 'ScrubPal', hook: 'Grout: gross to clean in 10 seconds.' },
   { slug: 'app', src: '/sample-reels/06-app-budgetbird.mp4', poster: '/sample-reels/06-app-budgetbird.jpg', format: 'App screen', category: 'Mobile app', brand: 'Budgetbird', hook: 'I found $312 I was wasting every month.' },
   { slug: 'unboxing', src: '/sample-reels/07-unboxing-northfold.mp4', poster: '/sample-reels/07-unboxing-northfold.jpg', format: 'Unboxing', category: 'Accessories', brand: 'Northfold', hook: 'The last wallet you’ll buy.' },
+  // Copy v2 (2 Nov): the two formats the search clusters name ("meme ads" KD 0; green screen is the format
+  // every UGC tool sells). Both still need making (Seedance 2.5 via the UGC template + hand edit, Fish signs);
+  // until the clips exist, src is '' and the card shows the hook as text.
+  { slug: 'meme', src: '', poster: '', format: 'Meme', category: 'Snacks', brand: 'Crumbo', hook: 'POV: the 3pm meeting after the 3pm snack.' },
+  { slug: 'green-screen', src: '', poster: '', format: 'Green screen reaction', category: 'Skincare', brand: 'Softcell', hook: 'They said $9 moisturiser can’t do this.' },
 ]
 
 export type Stat = { figure: string; line: string; source: string; href: string }
@@ -57,15 +62,15 @@ export const STATS: Stat[] = [
 export const STEPS = [
   {
     title: 'Send us your store or app',
-    body: 'We study your live ads, your best sellers and what is working in your category right now.',
+    body: 'We read your products, your live ads and what your competitors are running this week, and send you the five angles we’ll make first.',
   },
   {
     title: 'Get 30 ads in 7 days',
-    body: 'Six or more angles, several hooks each: presenter, demo, comparison, problem to solution, before and after, unboxing. Sized for Reels, TikTok and Stories.',
+    body: 'Six or more angles, several hooks each. Vertical for Reels and Stories, 4:5 for feed. Captions burned in, sound on.',
   },
   {
     title: 'Keep what wins',
-    body: 'You run them on your normal test budget. We read the results with you and build the next batch from the winners.',
+    body: 'Run them on your normal test budget. Connect your ad account and we read the results with you: which angle won, which hook, and what to make next.',
   },
 ]
 
@@ -95,8 +100,20 @@ export const PLANS = [
 
 export const FAQ = [
   {
+    q: 'What is an AI UGC ad?',
+    a: 'A short vertical ad in the style of a customer video (a person talking to camera, a demo, an unboxing) made with AI video, image and voice models instead of a creator and a phone. Ours are edited by hand, use your real product photos when you have them, and are labelled as AI where the platform asks for it.',
+  },
+  {
+    q: 'How is this different from an AI UGC generator?',
+    a: 'A generator gives you one avatar reading one script. We give you the angles and hooks to test, the edit, a read of what your competitors run, and a results read-out, every week. You never open a tool.',
+  },
+  {
     q: 'Are the ads made with AI?',
-    a: 'Yes. We use the strongest video, image and voice models and edit every ad by hand. When you have real product footage or photos, we mix them in.',
+    a: 'Yes. We use the strongest video, image and voice models and edit every ad by hand. When you have real footage or photos, we mix them in.',
+  },
+  {
+    q: 'Do you make meme ads?',
+    a: 'Yes. Memes are one of the nine angles, and often the cheapest winner. We only use formats that are safe to run for a brand.',
   },
   {
     q: 'Who owns the ads?',
@@ -108,17 +125,42 @@ export const FAQ = [
   },
   {
     q: 'Which platforms?',
-    a: 'Meta (Facebook and Instagram), TikTok and YouTube Shorts. Ads come in vertical and square sizes.',
+    a: 'Meta first: Facebook and Instagram Reels, Stories and feed, in 9:16 and 4:5. Ask us about TikTok and YouTube Shorts.',
   },
   {
     q: 'What won’t you make?',
-    a: 'No fake reviews, no medical or health claims, no real person’s face or voice without their consent. You approve every ad before it runs.',
+    a: 'No fake reviews, no medical or health claims, no real person’s face or voice without their consent. The presenters in our examples are generated. You approve every ad before it runs.',
   },
   {
     q: 'What do you need from us?',
-    a: 'Just your store or app link to start. Product photos and your current best ads help, but they are optional for the samples.',
+    a: 'Your store or app link to start. Product photos and your current best ads help, but they’re optional for the samples.',
+  },
+  {
+    q: 'How fast?',
+    a: 'Samples in two working days. A pilot batch of 30 in seven days. Monthly plans get a batch every week.',
   },
 ]
+
+/** FAQPage + Service structured data for /ads (copy v2 §0). */
+export function adsSchema() {
+  return {
+    '@context': 'https://schema.org',
+    '@graph': [
+      {
+        '@type': 'FAQPage',
+        mainEntity: FAQ.map((f) => ({ '@type': 'Question', name: f.q, acceptedAnswer: { '@type': 'Answer', text: f.a } })),
+      },
+      {
+        '@type': 'Service',
+        name: 'AI UGC video ads',
+        serviceType: 'Video ads agency',
+        provider: { '@type': 'Organization', name: 'A47 Media', url: 'https://a47media.com' },
+        areaServed: 'Worldwide',
+        offers: PLANS.map((p) => ({ '@type': 'Offer', name: p.name, description: p.lines.join('. ') + '.' })),
+      },
+    ],
+  }
+}
 
 export const SPEND_OPTIONS = ['Not running ads yet', 'Under $10K', '$10K–$50K', '$50K–$250K', '$250K+'] as const
 export const PLATFORM_OPTIONS = ['Meta', 'TikTok', 'Both', 'Other'] as const

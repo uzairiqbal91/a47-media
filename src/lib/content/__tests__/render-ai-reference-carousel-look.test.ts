@@ -110,7 +110,7 @@ import { END_CARD_COVER_LOOK_CLOSING_NOTE, END_CARD_SET_ENDING_CLOSING_NOTE, NO_
 import { CAROUSEL_PAINT_HEDGE_USAGE_TAG } from '@/lib/content/carousel-paint-hedge'
 import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
 import { aiPictureCaptionLines } from '@/lib/content/photo-credits'
-import { CAROUSEL_COPY_REPAINT_USAGE_TAG, CAROUSEL_ILLUSTRATED_REPAINT_USAGE_TAG, CAROUSEL_PAINT_USAGE_TAG, CAROUSEL_PHOTOGRAPHIC_REPAINT_USAGE_TAG, ILLUSTRATED_REPAINT_RESERVE_MS, PAINTED_PICTURE_UNCHECKED_CODE, renderAiReferenceCarouselForRun } from '@/lib/content/render-ai-reference-carousel'
+import { CAROUSEL_COPY_REPAINT_USAGE_TAG, CAROUSEL_ILLUSTRATED_REPAINT_USAGE_TAG, CAROUSEL_REFUSAL_DECK_REPAINT_USAGE_TAG, CAROUSEL_PAINT_USAGE_TAG, CAROUSEL_PHOTOGRAPHIC_REPAINT_USAGE_TAG, ILLUSTRATED_REPAINT_RESERVE_MS, PAINTED_PICTURE_UNCHECKED_CODE, renderAiReferenceCarouselForRun } from '@/lib/content/render-ai-reference-carousel'
 import { PHOTOGRAPHIC_REPAINT_CLOSING_NOTE, PHOTOGRAPHIC_REPAINT_RULE, PHOTOREAL_REPAINT_CLOSING_NOTE, PHOTOREAL_REPAINT_RULE, SIMPLIFIED_REPAINT_RULE } from '@/lib/content/carousel-photo-window'
 
 /** A slide-sized PNG, so the OCR boxes below are delivered-slide coordinates with no crop. */
@@ -303,6 +303,46 @@ describe('ENG-889 — deck constants and the deck anchor', () => {
     expect(completed.renderMetadata.deck_constants).toMatchObject({ version: 2, source: 'brand_theme' })
     expect((slides[1].reference_manifest as { entries: Array<Record<string, unknown>> }).entries)
       .toContainEqual(expect.objectContaining({ role: 'style', deck_anchor: true }))
+  })
+
+  it('ENG-1910 (prod, 6 Nov) — a slide refused with the example and again with its words blurred is painted from the deck anchor alone, not shipped text-only', async () => {
+    deck(3)
+    // Prod run ea2a17bc slide 5: every paint that still carried another publisher's news post was refused.
+    mocks.generate.mockImplementation(async (options: PaintOptions) => {
+      if (options.referenceImageUrls.includes(ANCHOR_URL) && options.referenceImageUrls.includes(STYLE_URL)) {
+        throw new GraphicModerationError('gpt-image-2.5-flare', 'rejected by the safety system')
+      }
+      return painted()
+    })
+    const { slides } = await render()
+    const deckPaints = mocks.generate.mock.calls.map(optionsOf).filter((options) => options.usageTag === CAROUSEL_REFUSAL_DECK_REPAINT_USAGE_TAG)
+    // One per refused slide (2 and 3), same model, no other vendor, the anchor and never the example.
+    expect(deckPaints).toHaveLength(2)
+    for (const options of deckPaints) {
+      expect(options).toMatchObject({ model: 'gpt-image-2.5-flare', fallbackModels: [] })
+      expect(options.referenceImageUrls).toContain(ANCHOR_URL)
+      expect(options.referenceImageUrls).not.toContain(STYLE_URL)
+    }
+    expect(mocks.composeFallback).not.toHaveBeenCalled()
+    for (const slide of slides.slice(1)) {
+      expect(slide.model).not.toBe('html')
+      expect(slide.reason_codes).toEqual(expect.arrayContaining(['image_model_refused_repainted', 'image_model_refused_repainted_from_deck']))
+    }
+    // The cover was never refused: it has neither code.
+    expect(slides[0].reason_codes).not.toContain('image_model_refused_repainted_from_deck')
+  })
+
+  it('ENG-1910 — a deck-anchor-only paint that is refused too leaves the refusal: the template rescue follows', async () => {
+    deck(2)
+    mocks.generate.mockImplementation(async (options: PaintOptions) => {
+      if (options.referenceImageUrls.includes(ANCHOR_URL)) throw new GraphicModerationError('gpt-image-2.5-flare', 'rejected by the safety system')
+      return painted()
+    })
+    const { slides } = await render()
+    expect(mocks.generate.mock.calls.map(optionsOf).filter((options) => options.usageTag === CAROUSEL_REFUSAL_DECK_REPAINT_USAGE_TAG)).toHaveLength(1)
+    expect(slides[1].model).toBe('html')
+    expect(slides[1].reason_codes).toEqual(expect.arrayContaining(['html_fallback', 'image_model_refused']))
+    expect(slides[1].reason_codes).not.toContain('image_model_refused_repainted_from_deck')
   })
 
   it('slides 2..n wait for the cover\'s word check, then paint against it', async () => {

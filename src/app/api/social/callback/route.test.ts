@@ -142,8 +142,21 @@ describe('Post for Me social callback account selection', () => {
       'isSuccess=true&provider=facebook&accountIds=spc_foreign',
     ))
 
-    expect(response.headers.get('location')).toContain('error=no_account_found')
+    expect(response.headers.get('location')).toContain('error=already_on_postforme_facebook')
     expect(mocks.createServiceClient).not.toHaveBeenCalled()
+  })
+
+  it('keeps a missing account as not found when Post for Me says it is disconnected', async () => {
+    mocks.getAccount.mockResolvedValue(facebookAccount('spc_gone', {
+      external_id: 'other-user',
+      status: 'disconnected',
+    }))
+
+    const response = await GET(request(
+      'isSuccess=true&provider=facebook&accountIds=spc_gone',
+    ))
+
+    expect(response.headers.get('location')).toContain('error=no_account_found')
   })
 
   it('does not report connected when the database write fails', async () => {

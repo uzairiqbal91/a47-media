@@ -1,0 +1,293 @@
+import type { SupabaseClient } from '@supabase/supabase-js'
+import { EXPECTED_AGENT_TOOLS } from '@/lib/agent/tool-registry-types'
+import { createServiceClient } from '@/lib/supabase/server'
+import type { McCapabilityKind } from '@/lib/workspace/mc-capabilities'
+
+/**
+ * Who may list and call a tool on the one a47 MCP server.
+ * This is the only access map. It does not group tools by message.
+ * A later list is: registered tools, then this role filter, then optional grouping.
+ *
+ * A name in `MCP_TOOL_ACCESS` uses that entry. A name in `MCP_B2C_TOOL_NAMES`
+ * is open to B2C and staff. Every other name is staff-only, including a new
+ * Mission Control tool, so `desk-tools.ts` can call `assertToolAllowed`
+ * without a second map.
+ */
+export type McpToolRole = 'b2c' | 'staff'
+
+export type McpToolActor = {
+  role: McpToolRole
+}
+
+export const MCP_DEFAULT_TOOL_ROLES: readonly McpToolRole[] = ['b2c', 'staff']
+
+const STAFF_ONLY: readonly McpToolRole[] = ['staff']
+
+/**
+ * Upcoming ads tools.
+ * `search_ad_library` is the competitor ad library (ENG-1880).
+ * `setup_brand_from_store` is brand setup from a store link (ENG-1843).
+ * `my_brand` is not here. It is on the B2C allowlist, so B2C can read and edit.
+ * Mission Control names are not copied here. They are staff-only because
+ * they are not on the B2C allowlist.
+ * `make_ad` is not here. It is on `MCP_B2C_TOOL_NAMES`, open to B2C and staff.
+ */
+export const MCP_TOOL_ACCESS = {
+  research_ad: STAFF_ONLY,
+  check_ad: STAFF_ONLY,
+  search_ad_library: STAFF_ONLY,
+  setup_brand_from_store: STAFF_ONLY,
+} as const satisfies Readonly<Record<string, readonly McpToolRole[]>>
+
+/**
+ * Every tool a B2C account may list and call today.
+ * A name that is not here is staff-only.
+ */
+export const MCP_B2C_TOOL_NAMES = [
+  'start_image',
+  'list_video_models',
+  'estimate_video_cost',
+  'start_video',
+  'list_ad_templates',
+  'plan_ad',
+  'make_ad',
+  'my_brand',
+  'save_chat_photo',
+  'latest_chat_photo',
+  'pick_reference',
+  'list_voices',
+  'start_speech',
+  'start_sound_scene',
+  'cancel_generation',
+  'list_library_links',
+  'show_media_gallery',
+  'get_generation_link',
+  'get_video_job_link',
+  'get_sound_scene_link',
+  'gallery_page',
+  'gallery_refresh_urls',
+  'generation_status',
+  'prepare_chat_photo_upload',
+  'finish_chat_photo_upload',
+  'reference_image_page',
+] as const
+
+const B2C_TOOL_NAMES: ReadonlySet<string> = new Set(MCP_B2C_TOOL_NAMES)
+const MISSION_CONTROL_TOOLS: ReadonlySet<string> = new Set(EXPECTED_AGENT_TOOLS)
+
+export const MCP_TOOL_ROLE_REFUSAL_SUFFIX = 'is only available to A47 staff.'
+
+export function mcpToolRoleRefusal(name: string): string {
+  return `${name} ${MCP_TOOL_ROLE_REFUSAL_SUFFIX}`
+}
+
+export class McpToolAccessError extends Error {
+  readonly toolName: string
+
+  constructor(toolName: string) {
+    super(mcpToolRoleRefusal(toolName))
+    this.name = 'McpToolAccessError'
+    this.toolName = toolName
+  }
+}
+
+/** Roles that may list and call `name`. One rule for the list filter and for calls. */
+export function rolesForMcpTool(name: string): readonly McpToolRole[] {
+  if (Object.hasOwn(MCP_TOOL_ACCESS, name)) {
+    return MCP_TOOL_ACCESS[name as keyof typeof MCP_TOOL_ACCESS]
+  }
+  // `__proto__`, `constructor`, and `toString` are inherited. Reading them
+  // used to return a function and throw TypeError. Refuse the name instead.
+  if (name in MCP_TOOL_ACCESS) throw new McpToolAccessError(name)
+  if (MISSION_CONTROL_TOOLS.has(name)) return STAFF_ONLY
+  if (B2C_TOOL_NAMES.has(name)) return MCP_DEFAULT_TOOL_ROLES
+  return STAFF_ONLY
+}
+
+export function mcpToolAllowed(toolName: string, actor: McpToolActor): boolean {
+  return rolesForMcpTool(toolName).includes(actor.role)
+}
+
+/** Refuses the call when this actor's role is not allowed. Use this on every tools/call. */
+export function assertToolAllowed(toolName: string, actor: McpToolActor): void {
+  if (!mcpToolAllowed(toolName, actor)) throw new McpToolAccessError(toolName)
+}
+
+export function filterMcpToolsForActor<T extends { name: string }>(
+  tools: readonly T[],
+  actor: McpToolActor,
+): T[] {
+  return tools.filter((tool) => mcpToolAllowed(tool.name, actor))
+}
+
+export function mcpToolRequiresStaff(name: string): boolean {
+  try {
+    return !rolesForMcpTool(name).includes('b2c')
+  } catch (error) {
+    if (error instanceof McpToolAccessError) return true
+    throw error
+  }
+}
+
+/** Staff sees staff tools. Everyone else, including a failed lookup, sees the B2C set. */
+export function mcpToolRoleFromKind(kind: McCapabilityKind): McpToolRole {
+  switch (kind) {
+    case 'staff':
+      return 'staff'
+    case 'external':
+    case 'none':
+    case 'unknown':
+      return 'b2c'
+    default: {
+      const _exhaustive: never = kind
+      return _exhaustive
+    }
+  }
+}
+
+/**
+ * One lookup for OAuth access tokens and API keys.
+ * The caller passes the publisher id from the token subject.
+ * A missing row or a failed read denies staff.
+ */
+export async function mcpToolActorForPublisher(
+  publisherId: string,
+  client?: SupabaseClient,
+): Promise<McpToolActor> {
+  try {
+    const supabase = client ?? await createServiceClient()
+    const { data, error } = await supabase
+      .from('publishers')
+      .select('is_staff')
+      .eq('id', publisherId)
+      .maybeSingle()
+    if (error || data?.is_staff !== true) return { role: 'b2c' }
+    return { role: 'staff' }
+  } catch (error) {
+    console.error('[mcp/tool-access] role lookup failed', {
+      publisherId,
+      message: error instanceof Error ? error.message : 'unknown',
+    })
+    return { role: 'b2c' }
+  }
+}
+
+type RpcMessage = {
+  id?: unknown
+  method?: unknown
+  params?: { name?: unknown }
+}
+
+function rpcMessages(body: unknown): RpcMessage[] {
+  if (Array.isArray(body)) return body.filter((item): item is RpcMessage => !!item && typeof item === 'object')
+  if (!body || typeof body !== 'object') return []
+  return [body as RpcMessage]
+}
+
+export function mcpRequestListsTools(body: unknown): boolean {
+  return rpcMessages(body).some((message) => message.method === 'tools/list')
+}
+
+/** Every tools/call in the body. The route checks each one. */
+export function mcpToolCalls(body: unknown): { id: unknown; name: string }[] {
+  const calls: { id: unknown; name: string }[] = []
+  for (const message of rpcMessages(body)) {
+    if (message.method !== 'tools/call') continue
+    const name = message.params?.name
+    if (typeof name !== 'string' || name.length === 0) continue
+    calls.push({ id: message.id, name })
+  }
+  return calls
+}
+
+export function mcpToolRefusalResponse(id: unknown, name: string, accept: string | null): Response {
+  const message = {
+    jsonrpc: '2.0' as const,
+    id: id ?? null,
+    result: {
+      isError: true as const,
+      content: [{ type: 'text' as const, text: mcpToolRoleRefusal(name) }],
+    },
+  }
+  const body = JSON.stringify(message)
+  if (accept?.includes('text/event-stream')) {
+    return new Response(`event: message\ndata: ${body}\n\n`, {
+      status: 200,
+      headers: {
+        'content-type': 'text/event-stream',
+        'cache-control': 'no-store',
+      },
+    })
+  }
+  return new Response(body, {
+    status: 200,
+    headers: {
+      'content-type': 'application/json',
+      'cache-control': 'no-store',
+    },
+  })
+}
+
+type ListedTool = { name?: string }
+
+function toolVisibleToActor(name: string, actor: McpToolActor): boolean {
+  try {
+    return mcpToolAllowed(name, actor)
+  } catch (error) {
+    if (error instanceof McpToolAccessError) return false
+    throw error
+  }
+}
+
+function filterToolArray(tools: ListedTool[], actor: McpToolActor): { tools: ListedTool[]; removed: boolean } {
+  const next = tools.filter((tool) => typeof tool?.name !== 'string' || toolVisibleToActor(tool.name, actor))
+  return { tools: next, removed: next.length !== tools.length }
+}
+
+/** Returns the body unchanged when this actor may see every listed tool. */
+export function filterMcpToolsListBody(raw: string, actor: McpToolActor): string {
+  let removed = false
+  const lines = raw.split('\n')
+  const nextLines = lines.map((line) => {
+    const match = /^data:\s?([\s\S]*)$/.exec(line)
+    if (!match?.[1] || match[1] === '[DONE]') return line
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(match[1])
+    } catch {
+      return line
+    }
+    const result = parsed && typeof parsed === 'object'
+      ? (parsed as { result?: { tools?: unknown } }).result
+      : undefined
+    if (!result || !Array.isArray(result.tools)) return line
+    const filtered = filterToolArray(result.tools as ListedTool[], actor)
+    if (!filtered.removed) return line
+    removed = true
+    result.tools = filtered.tools
+    const prefix = line.startsWith('data: ') ? 'data: ' : 'data:'
+    return `${prefix}${JSON.stringify(parsed)}`
+  })
+  if (removed) return nextLines.join('\n')
+
+  try {
+    const parsed = JSON.parse(raw) as { result?: { tools?: unknown } }
+    if (!parsed?.result || !Array.isArray(parsed.result.tools)) return raw
+    const filtered = filterToolArray(parsed.result.tools as ListedTool[], actor)
+    if (!filtered.removed) return raw
+    parsed.result.tools = filtered.tools
+    return JSON.stringify(parsed)
+  } catch {
+    return raw
+  }
+}
+
+export function toolsListBodyHasStaffTool(raw: string): boolean {
+  for (const name of Object.keys(MCP_TOOL_ACCESS)) {
+    if (mcpToolRequiresStaff(name) && raw.includes(`"${name}"`)) return true
+  }
+  for (const name of MISSION_CONTROL_TOOLS) {
+    if (raw.includes(`"${name}"`)) return true
+  }
+  return false
+}

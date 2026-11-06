@@ -181,8 +181,26 @@ const WIDE_BOX = { x: 0, y: 0.342, width: 1, height: 0.316 }
 const isWide = (shape: { width: number; height: number } | null | undefined) => Boolean(shape && shape.height > 0 && shape.width / shape.height >= WIDE_CLIP_MIN_ASPECT)
 /** The clip's clean area lies inside the reel's footage shape: its subject's fractions mean that frame (review: a 720p cut among 1080p ones). */
 const fitsFrame = (clip: KitVideoClip, shape: { width: number; height: number } | null) => Boolean(shape && clip.clean.x + clip.clean.width <= shape.width + 1 && clip.clean.y + clip.clean.height <= shape.height + 1)
+/**
+ * ENG-1853 prod check — a thin band hugging the frame's top edge is a channel or sponsor mark (a
+ * podcast's "PRESENTED BY …" bug at 4–11% of the height), not words a viewer reads: it never stops a
+ * crop. Fractions of the frame's height.
+ */
+const CORNER_MARK_MAX_BOTTOM = 0.13
+const CORNER_MARK_MAX_HEIGHT = 0.08
+const isCornerMark = (band: { top: number; bottom: number }, frameHeight: number) =>
+  frameHeight > 0 && band.bottom <= CORNER_MARK_MAX_BOTTOM * frameHeight && band.bottom - band.top <= CORNER_MARK_MAX_HEIGHT * frameHeight
+/** The clip without its "everything that matters" area: the crop fills the box. PURE. */
+const withoutContent = (clip: KitVideoClip): KitVideoClip => {
+  const { content: _content, ...rest } = clip
+  return rest
+}
 /** A clip showing its own words (subtitles, a banner, a headline card): cropping would cut them. */
-const hasOwnWords = (clip: KitVideoClip) => Boolean(clip.ownSubtitles || clip.textBands?.length)
+const hasOwnWords = (clip: KitVideoClip, shape?: { width: number; height: number } | null) => {
+  if (clip.ownSubtitles) return true
+  const frameHeight = shape?.height ?? clip.clean.y + clip.clean.height
+  return Boolean(clip.textBands?.some((band) => !isCornerMark(band, frameHeight)))
+}
 
 /** The main page with the clip boxed full width on the page colour. PURE. */
 export function boxedPage(main: KitPage): KitPage {
@@ -231,7 +249,7 @@ export async function fitWideFootage(
   const main = kit.pages.reel as KitPage
   const boxed = (clip: KitVideoClip): KitVideoClip => ({ ...clip, content: clip.clean })
   // A clip with its own words is shown whole in every fit: a box of another shape would crop them.
-  const keepWords = (clip: KitVideoClip) => (hasOwnWords(clip) ? boxed(clip) : clip)
+  const keepWords = (clip: KitVideoClip) => (hasOwnWords(clip, shape) ? boxed(clip) : clip)
   switch (kit.wideFit) {
     case 'boxed_blur':
       return { page: main, clips: clips.map(boxed) }
@@ -244,17 +262,22 @@ export async function fitWideFootage(
       // eight cuts from one file looked at it eight times).
       const tracks = new Map<string, Promise<Array<{ t: number; x: number; y: number }> | null>>()
       for (const clip of clips) {
-        if (hasOwnWords(clip) || !fitsFrame(clip, shape)) continue
+        if (hasOwnWords(clip, shape) || !fitsFrame(clip, shape)) continue
         const from = Math.min(...clips.filter((c) => c.path === clip.path).map((c) => c.startSeconds))
         const to = Math.max(...clips.filter((c) => c.path === clip.path).map((c) => c.endSeconds))
         if (!tracks.has(clip.path)) tracks.set(clip.path, track({ ...clip, startSeconds: from, endSeconds: to }).catch(() => null))
       }
       const out: KitVideoClip[] = []
       for (const clip of clips) {
-        if (hasOwnWords(clip)) { out.push(boxed(clip)); continue }
+        if (hasOwnWords(clip, shape)) { out.push(boxed(clip)); continue }
         const path = tracks.has(clip.path) ? await tracks.get(clip.path)! : null
+        // ENG-1853 prod check — the template chose to crop: the clip's "everything that matters" area
+        // (the whole picture, from the clip's read) would otherwise box it, as no tall crop of a wide
+        // frame keeps all of it. Prod reel c15cd5e3 came out boxed this way. A clip from a source of
+        // another size is not cropped here (its subject's fractions mean another frame).
+        const cropped = fitsFrame(clip, shape) ? withoutContent(clip) : clip
         // The track is in fractions of the whole frame: the footage's shape is that frame.
-        out.push(path && shape ? { ...clip, frame: shape, track: path } : clip)
+        out.push(path && shape ? { ...cropped, frame: shape, track: path } : cropped)
       }
       return { page: main, clips: out }
     }

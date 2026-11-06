@@ -41,7 +41,27 @@ import { mcpOpenAiFileSchema } from '@/lib/mcp/chat-photo-file'
 import { CHAT_PHOTO_GUIDE, registerChatPhoto } from '@/lib/mcp/chat-photo-tools'
 import { mcpImageReferencesSchema } from '@/lib/mcp/image-references'
 import { listVoices, speechStartSchema, startSpeech } from '@/lib/mcp/speech'
+import { checkAd, checkAdInputSchema } from '@/lib/mcp/check-ad'
 import { registerMediaGallery } from '@/lib/mcp/gallery/register'
+import {
+  myBrandInputSchema,
+  runMyBrand,
+  setupBrandFromStoreForActor,
+  setupBrandFromStoreInputSchema,
+} from '@/lib/mcp/my-brand'
+import {
+  assertToolAllowed,
+  filterMcpToolsListBody,
+  MCP_TOOL_ACCESS,
+  mcpRequestListsTools,
+  mcpToolActorForPublisher,
+  mcpToolCalls,
+  mcpToolRefusalResponse,
+  mcpToolRequiresStaff,
+  McpToolAccessError,
+  toolsListBodyHasStaffTool,
+  type McpToolActor,
+} from '@/lib/mcp/tool-access'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 import {
   MCP_IMAGE_PRICE_LINE,
@@ -51,7 +71,9 @@ import {
   MCP_VIDEO_PRICE_LINE,
 } from '@/lib/mcp/public-tools'
 import { mcpVideoStartSchema } from '@/lib/mcp/video-catalog'
+import { applyBrandToAdBrief, loadPersonalBrand } from '@/lib/brand/load-personal-brand'
 import { listAdLibrary, planAd } from '@/lib/ads/plan-ad'
+import { makeAd } from '@/lib/mcp/make-ad'
 import { AD_GOALS, AD_HOOK_PATTERN_IDS } from '@/lib/ads/ad-hooks'
 import { AD_AUDIENCES, AD_CATEGORIES, AD_DURATION_MAX, AD_DURATION_MIN, AD_PRODUCT_NEEDS } from '@/lib/ads/ad-templates'
 
@@ -87,6 +109,18 @@ const FILE_ITEM_UI = {
   'openai/fileParams': ['photo'],
 }
 const ITEM_VIEW_LINE = 'App hosts show this file in the chat.'
+const STAFF_TOOL_TITLES = {
+  research_ad: 'Research an ad',
+  check_ad: 'Check an ad',
+  search_ad_library: 'Search the competitor ad library',
+  setup_brand_from_store: 'Set up a brand from a store link',
+} as const satisfies Record<keyof typeof MCP_TOOL_ACCESS, string>
+const STAFF_TOOL_LINES = {
+  research_ad: 'Staff only. What makes an ad work, or what is trending.',
+  check_ad: 'Staff only. Review an ad against the brand.',
+  search_ad_library: 'Staff only. Search the competitor ad library.',
+  setup_brand_from_store: 'Staff only. Set up a brand from a store link.',
+} as const satisfies Record<keyof typeof MCP_TOOL_ACCESS, string>
 /** start_image keeps the reply guide except the id line, which fights "Do not show an id". */
 const IMAGE_REPLY_GUIDE = MCP_REPLY_GUIDE.replace('Put the id on the next line. ', '')
 
@@ -217,15 +251,55 @@ const handler = createMcpHandler(
       'plan_ad',
       {
         title: 'Plan an ad',
-        description: `Turns one ad template, one style and a short brief into a Seedance 2.5 prompt, the exact start_video arguments, the beats and the captions to burn in after. Under 10 seconds it makes a cut-down with the hook, the product and the offer with the call to action. goal (awareness, sales or leads) sets the default call to action and the suggested hook patterns. hookPattern (H1–H9) swaps the template's opening; H2 puts the offer over the hook; H5 captions claim. styleSetId names the brand's reel style set for the captions; without it they take the brand's default reel look. Every claim, number, price, review line and comparison must come from the client's brief or product page, word for word, or be left out: never write one from your own knowledge. Pass prompt and startVideo to estimate_video_cost, then to start_video with confirmedUsageCents. If the person or product is a library image, set personImage or productImage and pass those ids as reference_image in that order. missing lists brief fields that got a stand-in. Free, starts nothing. ${MCP_REPLY_GUIDE}`,
+        description: `Turns one ad template, one style and a short brief into a Seedance 2.5 prompt, the exact start_video arguments, the beats and the captions to burn in after. Under 10 seconds it makes a cut-down with the hook, the product and the offer with the call to action. goal (awareness, sales or leads) sets the default call to action and the suggested hook patterns. hookPattern (H1–H9) swaps the template's opening; H2 puts the offer over the hook; H5 captions claim. styleSetId names the brand's reel style set for the captions; without it, this account's chosen reel style is used when they have saved one. Every claim, number, price, review line and comparison must come from the client's brief or product page, word for word, or be left out: never write one from your own knowledge. Pass prompt and startVideo to estimate_video_cost, then to start_video with confirmedUsageCents. If the person or product is a library image, set personImage or productImage and pass those ids as reference_image in that order. missing lists brief fields that got a stand-in. Free, starts nothing. ${MCP_REPLY_GUIDE}`,
         inputSchema: adBriefSchema,
         annotations: { readOnlyHint: true },
       },
       async (input, ctx) => {
-        if (!publisherIdFromAuth(ctx.http?.authInfo)) return serverError()
-        const result = planAd(input)
+        const publisherId = publisherIdFromAuth(ctx.http?.authInfo)
+        if (!publisherId) return serverError()
+        let brief = input
+        if (!input.styleSetId) {
+          try {
+            const brand = await loadPersonalBrand(await createServiceClient(), publisherId)
+            brief = applyBrandToAdBrief(input, brand)
+          } catch (error) {
+            console.error(
+              '[api/mcp] brand lookup for plan_ad failed',
+              error instanceof Error ? error.message : 'unknown',
+            )
+          }
+        }
+        const result = planAd(brief)
         if (!result.ok) return { isError: true as const, content: [{ type: 'text' as const, text: result.error }] }
         return textResult(JSON.stringify(result.plan))
+      },
+    )
+
+    registerAppTool(
+      server,
+      'make_ad',
+      {
+        title: 'Make an ad',
+        description: `Makes one Seedance ad from a product link, or three when they ask. 9:16, 15 seconds unless they name a length from 6 to 20. Ask only if they were unclear about one ad or three. The first call quotes the whole set and returns confirmedUsageCents. Pass that same number to start. The ads save to this account's library. Nothing is posted. Pass the same idempotencyKey on retry. ${MCP_REPLY_GUIDE}`,
+        inputSchema: z.object({
+          productUrl: z.string().trim().min(1).max(2000),
+          count: z.number().int().min(1).max(3).optional(),
+          durationSec: z.number().int().min(AD_DURATION_MIN).max(AD_DURATION_MAX).optional(),
+          confirmedUsageCents: z.number().int().min(0).max(1_000_000).optional(),
+          idempotencyKey: z.string().trim().min(8).max(180).regex(/^[A-Za-z0-9_.:-]+$/).optional(),
+        }),
+        annotations: { readOnlyHint: false },
+        _meta: ITEM_UI,
+      },
+      async (input, ctx) => {
+        const actor = actorFromAuth(ctx.http?.authInfo)
+        if (!actor) return serverError()
+        if (input.confirmedUsageCents !== undefined) {
+          if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
+          if (await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
+        }
+        return readMedia(makeAd(actor.publisherId, input), ctx)
       },
     )
 
@@ -361,6 +435,93 @@ const handler = createMcpHandler(
 
     registerMediaGallery(server)
     registerChatPhoto(server)
+    server.registerTool(
+      'my_brand',
+      {
+        title: 'My brand',
+        description: `Reads this account's brand: colours, logo, fonts, written voice, and chosen style. Pass colors (primary, secondary, accent, background, text as hex), logoUrl, or voice to change only those. Leave a field out to keep it. ${MCP_REPLY_GUIDE}`,
+        inputSchema: myBrandInputSchema,
+        annotations: { readOnlyHint: false },
+      },
+      async (input, ctx) => {
+        const publisherId = publisherIdFromAuth(ctx.http?.authInfo)
+        if (!publisherId) return serverError()
+        try {
+          const outcome = await runMyBrand(await createServiceClient(), publisherId, input)
+          if (!outcome.ok) return { isError: true as const, content: [{ type: 'text' as const, text: outcome.text }] }
+          return textResult(outcome.text)
+        } catch (error) {
+          console.error('[api/mcp] my_brand failed', error instanceof Error ? error.message : 'unknown')
+          return serverError()
+        }
+      },
+    )
+    server.registerTool(
+      'setup_brand_from_store',
+      {
+        title: STAFF_TOOL_TITLES.setup_brand_from_store,
+        description: 'Staff only. Reads one store link and saves its colours, logo and fonts onto this account\'s brand. Pass storeUrl. Nothing else.',
+        inputSchema: setupBrandFromStoreInputSchema,
+        annotations: { readOnlyHint: false },
+      },
+      async ({ storeUrl }, ctx) => {
+        const publisherId = publisherIdFromAuth(ctx.http?.authInfo)
+        if (!publisherId) return serverError()
+        try {
+          const service = await createServiceClient()
+          const actor = await mcpToolActorForPublisher(publisherId, service)
+          const outcome = await setupBrandFromStoreForActor(actor, service, publisherId, storeUrl)
+          if (!outcome.ok) return { isError: true as const, content: [{ type: 'text' as const, text: outcome.text }] }
+          return textResult(outcome.text)
+        } catch (error) {
+          console.error('[api/mcp] setup_brand_from_store failed', error instanceof Error ? error.message : 'unknown')
+          return serverError()
+        }
+      },
+    )
+    server.registerTool(
+      'check_ad',
+      {
+        title: 'Check an ad',
+        description: `Staff only. Is this ad good before you post it? Pass adId (a video in your workspace library) or mediaId (one video from your library). It checks brand, hook, offer, call to action, length and captions, and gives one short fix for each miss. platform is tiktok, reels, shorts or meta_feed. With no platform it uses tiktok. The first call returns a quoteId. Pass that quoteId to run the check. The same quoteId again returns the first result. What the check did not use comes back. ${MCP_REPLY_GUIDE}`,
+        inputSchema: checkAdInputSchema,
+        annotations: { readOnlyHint: false },
+      },
+      async (input, ctx) => {
+        const actor = actorFromAuth(ctx.http?.authInfo)
+        if (!actor) return serverError()
+        try {
+          const toolActor = await mcpToolActorForPublisher(actor.publisherId)
+          assertToolAllowed('check_ad', toolActor)
+          if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
+          if (await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
+          const result = await checkAd(actor.publisherId, input, { actor: toolActor })
+          if (result.error) return { isError: true as const, content: [{ type: 'text' as const, text: result.text }] }
+          return textResult(result.text)
+        } catch (error) {
+          if (error instanceof McpToolAccessError) {
+            return { isError: true as const, content: [{ type: 'text' as const, text: error.message }] }
+          }
+          console.error('[api/mcp] check_ad failed')
+          return serverError()
+        }
+      },
+    )
+    const staffStubNames = (Object.keys(MCP_TOOL_ACCESS) as (keyof typeof MCP_TOOL_ACCESS)[])
+      .filter((name): name is Exclude<keyof typeof MCP_TOOL_ACCESS, 'check_ad' | 'setup_brand_from_store'> =>
+        name !== 'check_ad' && name !== 'setup_brand_from_store')
+    for (const name of staffStubNames) {
+      server.registerTool(
+        name,
+        {
+          title: STAFF_TOOL_TITLES[name],
+          description: STAFF_TOOL_LINES[name],
+          inputSchema: z.object({}),
+          annotations: { readOnlyHint: true },
+        },
+        async (_input, ctx) => staffToolResult(name, ctx.http?.authInfo),
+      )
+    }
   },
   {
     serverInfo: { name: 'a47', version: '0.1.0' },
@@ -390,6 +551,21 @@ function actorFromAuth(authInfo: AuthInfo | undefined): { publisherId: string; c
 
 function textResult(text: string) {
   return { content: [{ type: 'text' as const, text }] }
+}
+
+/** The route checks first. The handler checks again so a skipped gate cannot run the stub. */
+async function staffToolResult(name: keyof typeof STAFF_TOOL_LINES, authInfo: AuthInfo | undefined) {
+  try {
+    const publisherId = actorFromAuth(authInfo)?.publisherId
+    if (!publisherId) throw new McpToolAccessError(name)
+    assertToolAllowed(name, await mcpToolActorForPublisher(publisherId))
+  } catch (error) {
+    if (error instanceof McpToolAccessError) {
+      return { isError: true as const, content: [{ type: 'text' as const, text: error.message }] }
+    }
+    throw error
+  }
+  return textResult(STAFF_TOOL_LINES[name])
 }
 
 function serverError() {
@@ -494,10 +670,86 @@ async function spendScopeStepUp(req: Request): Promise<Response | null> {
   })
 }
 
+/**
+ * Every tools/call is checked here, before the tool handler runs.
+ * The list filter is not enough.
+ */
+async function refuseDisallowedToolCall(req: Request): Promise<Response | null> {
+  if (req.method !== 'POST') return null
+  let body: unknown
+  try {
+    body = await req.clone().json()
+  } catch {
+    return null
+  }
+  const calls = mcpToolCalls(body)
+  if (calls.length === 0) return null
+  let actor: McpToolActor | null = null
+  let authResolved = false
+  let publisherId: string | null = null
+  for (const call of calls) {
+    if (!mcpToolRequiresStaff(call.name)) {
+      assertToolAllowed(call.name, { role: 'b2c' })
+      continue
+    }
+    if (!authResolved) {
+      authResolved = true
+      const token = bearerToken(req)
+      if (!token) return null
+      const auth = await verifyToken(req, token)
+      if (!auth) return null
+      publisherId = publisherIdFromAuth(auth)
+      if (publisherId) actor = await mcpToolActorForPublisher(publisherId)
+    }
+    if (!publisherId || !actor) {
+      return mcpToolRefusalResponse(call.id, call.name, req.headers.get('accept'))
+    }
+    try {
+      assertToolAllowed(call.name, actor)
+    } catch (error) {
+      if (error instanceof McpToolAccessError) {
+        return mcpToolRefusalResponse(call.id, call.name, req.headers.get('accept'))
+      }
+      throw error
+    }
+  }
+  return null
+}
+
+async function filterListedTools(req: Request, response: Response): Promise<Response> {
+  if (req.method !== 'POST' || !response.ok) return response
+  const contentType = response.headers.get('content-type') ?? ''
+  if (!contentType.includes('text/event-stream') && !contentType.includes('json')) return response
+  let body: unknown
+  try {
+    body = await req.clone().json()
+  } catch {
+    return response
+  }
+  if (!mcpRequestListsTools(body)) return response
+  const raw = await response.text()
+  const headers = new Headers(response.headers)
+  headers.delete('content-length')
+  headers.delete('transfer-encoding')
+  let actor: McpToolActor = { role: 'b2c' }
+  if (toolsListBodyHasStaffTool(raw)) {
+    const publisherId = publisherIdFromAuth(await verifyToken(req, bearerToken(req)))
+    if (publisherId) actor = await mcpToolActorForPublisher(publisherId)
+  }
+  const next = filterMcpToolsListBody(raw, actor)
+  return new Response(next, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  })
+}
+
 async function mcpRoute(req: Request): Promise<Response> {
   const stepUp = await spendScopeStepUp(req)
   if (stepUp) return stepUp
-  return advertiseConnectorScopes(await authHandler(req))
+  const refused = await refuseDisallowedToolCall(req)
+  if (refused) return refused
+  return advertiseConnectorScopes(await filterListedTools(req, await authHandler(req)))
 }
 
 export { mcpRoute as GET, mcpRoute as POST }

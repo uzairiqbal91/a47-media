@@ -175,4 +175,40 @@ describe('checkGraphicWords', () => {
     const [, , wordlessText] = (wordlessStub as unknown as { mock: { calls: unknown[][] } }).mock.calls[0] as [unknown, unknown, string]
     expect(wordlessText).toContain('EXPECTED TEXT: none')
   })
+
+  it('ENG-1950 — a copy line with a letter drawn wrong is a mismatch, named for the repaint', async () => {
+    // berita ks 850bb5a4: "JUMLAH" read fine but its H was half the height of its neighbours.
+    const check = await checkGraphicWords(await picture(), {
+      expected: EXPECTED,
+      allowed: ['Myco Sports'],
+      wordless: false,
+      vision: vision('{"verdict":"match","misspelled":[],"missing":[],"unexpected_text":[],"malformed_letters":["Core temperature drops 1–2°F"]}'),
+    })
+    expect(check).toEqual({
+      status: 'mismatch',
+      misspelled: ['Core temperature drops 1–2°F'],
+      missing: [],
+      unexpectedText: [],
+      cutAtEdge: [],
+      malformedLetters: ['Core temperature drops 1–2°F'],
+    })
+  })
+
+  it('ENG-1950 — a malformed-letter note that names no copy line (a logo) changes nothing', async () => {
+    const check = await checkGraphicWords(await picture(), {
+      expected: EXPECTED,
+      allowed: ['Myco Sports'],
+      wordless: false,
+      vision: vision('{"verdict":"match","misspelled":[],"missing":[],"unexpected_text":[],"malformed_letters":["MYCO SPORTS"]}'),
+    })
+    expect(check).toEqual({ status: 'match', cutAtEdge: [] })
+  })
+
+  it('ENG-1950 — the judge is asked about each letter, not just whether the word reads', async () => {
+    const stub = vision('{"verdict":"match"}')
+    await checkGraphicWords(await picture(), { expected: EXPECTED, allowed: [], wordless: false, vision: stub })
+    const [systemText] = (stub as unknown as { mock: { calls: unknown[][] } }).mock.calls[0] as [string]
+    expect(systemText).toContain('"malformed_letters"')
+    expect(systemText).toContain("Look at each letter's shape, not just whether the word can be read.")
+  })
 })

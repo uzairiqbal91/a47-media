@@ -471,3 +471,75 @@ describe('composeHtmlFallbackSlide — a strip picture box and the second text b
     expect(call.secondaryBodySlot?.box).toMatchObject({ y: 0.6 })
   })
 })
+
+/**
+ * ENG-1910 (staging, 6 Nov, Torchlight 10, variant d2234f08 slide 4) — a refused photo-window slide in a
+ * Khaleej-style set (photo on top, headline under it, body box FORBIDDEN) went to this template, which
+ * merged the body into the headline and set all of it at body size: a slide with no headline. A painted
+ * deck's rescue (`keepBody`) keeps the headline in its box and the body under it.
+ */
+describe('composeHtmlFallbackSlide — a painted slide\'s rescue keeps its headline and body apart (ENG-1910)', () => {
+  const khaleejSet = {
+    ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+    referenceKind: 'multi_seed_set',
+    referenceCount: 1,
+    referenceSequence: [{
+      position: 1,
+      slideClass: 'cover',
+      layout: {
+        source: 'reconciled_component_analysis',
+        confidence: 0.95,
+        mediaBox: { x: 0, y: 0, width: 1, height: 0.672 },
+        logoSlot: { box: { x: 0.048, y: 0.108, width: 0.141, height: 0.058 }, confidence: 0.95 },
+        headlineSlot: { box: { x: 0.067, y: 0.722, width: 0.854, height: 0.148 }, align: 'left', maxLines: 5, maxWords: 20, minLines: 2, minWords: 6, overflow: 'fit', presence: 'required', targetLines: 3, verticalAlign: 'bottom', typography: { family: 'serif', sizePx: 45, weight: 700, lineHeight: 1.25, letterSpacingEm: -0.01 } },
+        bodySlot: { box: { x: 0.07, y: 0.9, width: 0.86, height: 0.05 }, align: 'left', maxLines: 0, maxWords: 0, minLines: 0, minWords: 0, overflow: 'fit', presence: 'forbidden', targetLines: 0, verticalAlign: 'top' },
+        warnings: [],
+        overlayTreatments: [],
+      },
+    }],
+  }
+  const khaleejContext = () => {
+    const base = context()
+    return { input: { ...base.input, styleProfile: khaleejSet } } as never
+  }
+  const HEADLINE = 'The two markets have different published activity plans'
+  const BODY = 'What’s On lists 150-plus vendors, a funfair and Santa’s grotto at DXB; shopping, a live band and children’s activities at Madinat.'
+  const slide = {
+    position: 1, kind: 'cover', headline: HEADLINE, body: BODY,
+    resolvedImageUrl: `data:image/png;base64,${Buffer.from('photo').toString('base64')}`,
+    asset: { assetType: 'real_photo', reasonCode: 'web_search_relevant_image' },
+  } as unknown as CarouselRenderSlide
+
+  it('keepBody: the headline stays the headline, in its own box, and the body gets a box right under it', async () => {
+    composeMock.mockReset()
+    composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+    await composeHtmlFallbackSlide({ context: khaleejContext(), slide, keepBody: true })
+    const call = composeMock.mock.calls[0][0]
+    expect(call.slide.headline).toBe(HEADLINE)
+    expect(call.slide.body).toBe(BODY)
+    expect(call.headlineSlot.box).toMatchObject({ y: 0.722, height: 0.148 })
+    expect(call.bodySlot.presence).toBe('optional')
+    expect(call.bodySlot.box.y).toBeGreaterThanOrEqual(0.722 + 0.148)
+    expect(call.bodySlot.box.y + call.bodySlot.box.height).toBeLessThanOrEqual(0.95)
+    // Smaller than the headline: a body, not a second headline.
+    expect(call.bodySlot.typography.sizePx).toBeLessThan(45)
+    expect(call.background).toBeDefined()
+    // The compositor draws from the safe-area contract's body slot: it must allow the body too
+    // (staging 5f9243e4 slide 4: the contract still said 0 lines, and the body was dropped).
+    expect(call.safeArea.slots.body.presence).toBe('optional')
+    expect(call.safeArea.slots.body.budget.maxLines).toBeGreaterThan(0)
+    expect(call.safeArea.slots.body.box).toEqual(call.bodySlot.box)
+    expect(call.safeArea.slots.body.box.y + call.safeArea.slots.body.box.height)
+      .toBeLessThanOrEqual(call.safeArea.safeArea.y + call.safeArea.safeArea.height + 1e-9)
+  })
+
+  it('without keepBody (the layered renderer), a forbidden body still merges into the headline, as before', async () => {
+    composeMock.mockReset()
+    composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+    await composeHtmlFallbackSlide({ context: khaleejContext(), slide })
+    const call = composeMock.mock.calls[0][0]
+    expect(call.slide.headline).toContain(HEADLINE)
+    expect(call.slide.headline).toContain('150-plus vendors')
+    expect(call.slide.body ?? '').toBe('')
+  })
+})

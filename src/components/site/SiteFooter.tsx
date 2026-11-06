@@ -16,7 +16,7 @@ export const FOOTER_COLUMNS: { heading: string; links: { label: string; href: st
       { label: 'Showcase', href: '/showcase' },
       { label: 'Contact', href: '/contact' },
       // ENG-1811: the ad-testing studio's lead page (Andre, 1 Nov: linked in the footer, indexed).
-      { label: 'For advertisers', href: '/ads' },
+      { label: 'Video ads for e-commerce', href: '/ads' },
     ],
   },
   {

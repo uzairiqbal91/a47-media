@@ -50,6 +50,8 @@ async function postedBody(call = 0): Promise<Record<string, unknown>> {
 function libraryClient(rows: Record<string, unknown>[]) {
   const download = vi.fn(async () => ({ data: new Blob(['png']), error: null }))
   const upload = vi.fn(async () => ({ error: null }))
+  const exists = vi.fn(async () => ({ data: false, error: null }))
+  const copy = vi.fn(async (): Promise<{ data: unknown; error: unknown }> => ({ data: { path: '' }, error: null }))
   const chain = makeChain({ data: rows, error: null })
   const from = vi.fn((table: string) => {
     if (table !== 'ai_image_generations') throw new Error(`unexpected table ${table}`)
@@ -57,9 +59,9 @@ function libraryClient(rows: Record<string, unknown>[]) {
   })
   vi.mocked(createServiceClient).mockResolvedValue({
     from,
-    storage: { from: () => ({ download, upload }) },
+    storage: { from: () => ({ download, upload, exists, copy }) },
   } as never)
-  return { download, upload, from, chain }
+  return { download, upload, copy, from, chain }
 }
 
 beforeEach(() => {
@@ -101,7 +103,7 @@ describe('start_image references', () => {
   })
 
   it('copies an owned completed image into reference_image_urls', async () => {
-    const { download, upload, from, chain } = libraryClient([{
+    const { download, copy, from, chain } = libraryClient([{
       id: IMAGE_ID,
       status: 'completed',
       storage_path: `${PUBLISHER_ID}/shot.png`,
@@ -127,12 +129,12 @@ describe('start_image references', () => {
     expect(runPublisherImagePost).toHaveBeenCalledWith(expect.anything(), PUBLISHER_ID)
     expect(from).toHaveBeenCalledWith('ai_image_generations')
     expect(chain.eq).toHaveBeenCalledWith('publisher_id', PUBLISHER_ID)
-    expect(download).toHaveBeenCalledWith(`${PUBLISHER_ID}/shot.png`)
-    expect(upload).toHaveBeenCalledWith(
+    expect(copy).toHaveBeenCalledWith(
+      `${PUBLISHER_ID}/shot.png`,
       `${PUBLISHER_ID}/uploads/mcp-img-${IMAGE_ID}.png`,
-      expect.anything(),
-      { upsert: true },
+      { destinationBucket: 'ai_videos' },
     )
+    expect(download).not.toHaveBeenCalled()
     expect(vi.mocked(deterministicAutoImagePlan).mock.calls[0]?.[0].referenceImages).toEqual([])
   })
 
@@ -253,12 +255,13 @@ describe('start_image references', () => {
   })
 
   it('does not start when the library copy fails', async () => {
-    const { upload } = libraryClient([{
+    const { upload, copy } = libraryClient([{
       id: IMAGE_ID,
       status: 'completed',
       storage_path: `${PUBLISHER_ID}/shot.png`,
       deleted_at: null,
     }])
+    copy.mockResolvedValue({ data: null, error: { message: 'copy failed' } })
     upload.mockResolvedValue({ error: { message: 'upload failed' } })
     const result = await startImage(PUBLISHER_ID, {
       prompt: PROMPT,

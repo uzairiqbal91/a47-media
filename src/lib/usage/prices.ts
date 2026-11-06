@@ -490,6 +490,13 @@ export const READ_SOCIAL_POST_CENTS = usageCents(0.05)
 /** Watch a video: ~15¢. */
 export const WATCH_VIDEO_CENTS = usageCents(0.15)
 /**
+ * ENG-1918 — ceiling held before `check_ad` calls the video model. The review may read the file
+ * twice, and one watch is priced at $0.15 of vendor cost, so the hold is two of those. The unused
+ * part is returned after the call. The charge never goes above the hold.
+ */
+export const AD_REVIEW_HOLD_COST_USD = 0.3
+export const AD_REVIEW_HOLD_CENTS = usageCents(AD_REVIEW_HOLD_COST_USD)
+/**
  * ENG-1936 (Andre, 5 Nov: "Yes, ~90¢ per ask") — stills found in a video from chat: up to 6 crisp
  * frames, each a 4 s section at ~6.5¢, plus the shot map (~0.3¢). Missing stills are refunded pro rata.
  */

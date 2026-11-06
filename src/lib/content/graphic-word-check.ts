@@ -38,6 +38,8 @@ export const WORD_CHECK_UNAVAILABLE_CODE = 'word_check_unavailable'
 export const PAINTED_TEXT_CUT_AT_EDGE_CODE = 'painted_text_cut_at_edge'
 /** ENG-1822 — a line the judge saw spilling out of the panel or shape it is set in; a review note, never a block. */
 export const PAINTED_TEXT_OUTSIDE_SHAPE_CODE = 'painted_text_outside_shape'
+/** ENG-1950 — the paint that ships still has a letter drawn wrong (after its one repaint): review. */
+export const PAINTED_LETTERS_MALFORMED_CODE = 'painted_letters_malformed'
 
 const stringList = z.preprocess(
   (value) => (Array.isArray(value) ? value.filter((item) => typeof item === 'string') : []),
@@ -52,6 +54,7 @@ const replySchema = z.object({
   cut_at_edge: stringList.optional(),
   outside_shape: stringList.optional(),
   repeated: stringList.optional(),
+  malformed_letters: stringList.optional(),
 })
 
 /**
@@ -78,6 +81,12 @@ export type GraphicWordCheck =
     outsideShape?: string[]
     /** ENG-1366 — expected lines painted more than once, whole (a headline set twice). */
     repeated?: string[]
+    /**
+     * ENG-1950 — expected lines that read right but carry a letter drawn wrong: smaller, squashed,
+     * broken or in another face than its neighbours (berita ks 850bb5a4: the H of "JUMLAH" and
+     * "KESALAHAN"; "pe nandu" for "pemandu"). Also listed in `misspelled`, so the repaint paints them.
+     */
+    malformedLetters?: string[]
   }
   | { status: 'unavailable'; reason: string }
 
@@ -89,8 +98,9 @@ Read every piece of text visible in the picture. Then answer:
 - "repeated": expected lines that appear MORE THAN ONCE in the picture as a whole line — the same headline or sentence set twice, in two places or two styles. A single word reused inside other text is not repeated.
 - "cut_at_edge": any line of text (expected or not) that touches an edge of the picture or is partly cut off by it — the top of the letters missing, a word running off the right edge, a line clipped at the bottom. Text that sits well inside the picture is not listed.
 - "outside_shape": any line of text set inside a panel, box, card, pill, banner or other shape that is not contained by it — letters crossing the shape's border or spilling onto the background or photo behind it. Text set straight on the background, with no shape behind it, is never listed.
-The verdict is "match" only when every expected line appears exactly once, spelled exactly, and there is no unexpected text; a cut-off or spilling line does not change the verdict, it is reported in "cut_at_edge" or "outside_shape".
-Answer ONLY valid JSON: {"verdict": "match"|"mismatch", "misspelled": [...], "missing": [...], "unexpected_text": [...], "repeated": [...], "cut_at_edge": [...], "outside_shape": [...]}`
+- "malformed_letters": expected lines that are spelled right but where a single letter is visibly drawn wrong compared with the other letters of the same line — noticeably smaller or shorter, squashed, thinner or bolder, in a different typeface, broken into pieces, melted, or leaving a gap that splits a word in two (for example an "H" half the height of the letters beside it, or "pe nandu" painted for "pemandu"). Look at each letter's shape, not just whether the word can be read. Normal kerning, a highlighted word in another colour, and deliberate styling of a whole word are not malformed.
+The verdict is "match" only when every expected line appears exactly once, spelled exactly, with no malformed letters and no unexpected text; a cut-off or spilling line does not change the verdict, it is reported in "cut_at_edge" or "outside_shape".
+Answer ONLY valid JSON: {"verdict": "match"|"mismatch", "misspelled": [...], "missing": [...], "unexpected_text": [...], "repeated": [...], "malformed_letters": [...], "cut_at_edge": [...], "outside_shape": [...]}`
 
 /** A line compared as words: case, punctuation and spacing aside. PURE. */
 function normaliseLine(text: string): string {
@@ -169,11 +179,23 @@ export async function checkGraphicWords(
       const lower = normaliseLine(text)
       return lower.split(' ').length >= 2 && params.expected.some((line) => normaliseLine(line) === lower)
     })
+    // ENG-1950 — a letter drawn wrong in an expected line: the line is named as misspelled too, so
+    // the one repaint is told to paint it exactly, and a second failure ships flagged for review.
+    // Only lines that are (part of) the copy count, so a judge's note about a logo never does.
+    const malformedLetters = (parsed.data.malformed_letters ?? []).filter((text) => {
+      const lower = normaliseLine(text)
+      return lower.length > 0 && params.expected.some((line) => {
+        const expected = normaliseLine(line)
+        return expected.includes(lower) || lower.includes(expected)
+      })
+    })
+    for (const line of malformedLetters) if (!misspelled.includes(line)) misspelled.push(line)
+    const malformed = malformedLetters.length ? { malformedLetters } : {}
     // A "match" that still names a defect contradicts itself; the safe reading is mismatch.
     if (parsed.data.verdict === 'match' && misspelled.length === 0 && missing.length === 0 && unexpectedText.length === 0 && repeated.length === 0) {
       return { status: 'match', cutAtEdge, ...spill }
     }
-    return { status: 'mismatch', misspelled, missing, unexpectedText, cutAtEdge, ...spill, ...(repeated.length ? { repeated } : {}) }
+    return { status: 'mismatch', misspelled, missing, unexpectedText, cutAtEdge, ...spill, ...(repeated.length ? { repeated } : {}), ...malformed }
   } catch (error) {
     return { status: 'unavailable', reason: error instanceof Error ? error.message : String(error) }
   }

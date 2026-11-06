@@ -16,6 +16,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ArrowRight, Check, Loader2 } from 'lucide-react'
 
 import { readSlideFixState, slideNumbers } from '@/lib/content/slide-fix-state'
+import { PlainButton } from '@/components/ui/plain-button'
 
 export const MAX_SLIDES_PER_ROUND = 3
 /**
@@ -169,15 +170,14 @@ export function CarouselFixSlides({
 
   return (
     <div ref={panelRef} id="fix-slides" className="scroll-mt-4 rounded-xl border border-border bg-background" data-testid="fix-slides">
-      <button
-        type="button"
+      <PlainButton
         onClick={() => setOpen((now) => !now)}
         aria-expanded={open}
         className="flex min-h-[44px] w-full items-center justify-between gap-2 px-4 py-3 text-left text-sm font-semibold text-foreground"
       >
         <span>Fix slides{waiting > 0 ? ` (${waiting} waiting)` : ''}</span>
         <span className="type-micro font-normal text-muted-foreground">{open ? 'Close' : 'Change words or pictures'}</span>
-      </button>
+      </PlainButton>
       {painting && (
         <p className="flex items-center gap-2 border-t border-border/60 px-4 py-2 type-micro text-muted-foreground" data-testid="fix-slides-painting">
           <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -258,23 +258,22 @@ export function CarouselFixSlides({
                     </label>
                     {stills && stills.length > 0 && !noPicture.includes(slide.position) && (
                       <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
+                        <PlainButton
                           aria-expanded={choosing === slide.position}
                           onClick={() => setChoosing((now) => (now === slide.position ? null : slide.position))}
                           className="min-h-[44px] rounded-md border border-border bg-card px-3 type-micro text-foreground"
                           data-testid={`fix-slide-${slide.position}-choose-still`}
                         >
                           {draft.still ? 'Change the still' : 'Use a different still from the video'}
-                        </button>
+                        </PlainButton>
                         {draft.still && (
                           <>
                             <span className="type-micro text-foreground" data-testid={`fix-slide-${slide.position}-chosen`}>
                               Chosen: still at {stillClock(stills.find((still) => still.name === draft.still)?.at ?? 0)}
                             </span>
-                            <button type="button" onClick={() => setDraft(slide.position, { still: undefined })} className="min-h-[44px] px-2 type-micro text-muted-foreground underline">
+                            <PlainButton onClick={() => setDraft(slide.position, { still: undefined })} className="min-h-[44px] px-2 type-micro text-muted-foreground underline">
                               Keep the current picture
-                            </button>
+                            </PlainButton>
                           </>
                         )}
                       </div>
@@ -290,9 +289,8 @@ export function CarouselFixSlides({
                       const takenBy = shownOn ?? (chosenFor ? Number(chosenFor) : undefined)
                       const onThisSlide = (still.usedOn ?? []).includes(slide.position)
                       return (
-                      <button
+                      <PlainButton
                         key={still.name}
-                        type="button"
                         disabled={takenBy !== undefined || onThisSlide}
                         aria-pressed={draft.still === still.name}
                         aria-label={takenBy !== undefined ? `The still at ${stillClock(still.at)} is on slide ${takenBy}` : onThisSlide ? `The still at ${stillClock(still.at)} is on this slide now` : `Use the still at ${stillClock(still.at)}`}
@@ -316,7 +314,7 @@ export function CarouselFixSlides({
                             {takenBy !== undefined ? `On slide ${takenBy}` : 'On this slide'}
                           </span>
                         )}
-                      </button>
+                      </PlainButton>
                       )
                     })}
                   </div>
@@ -343,17 +341,15 @@ export function CarouselFixSlides({
             {error && <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/5 p-2 type-micro text-destructive">{error}</p>}
           </div>
           <div className="flex gap-1.5">
-            <button
-              type="button"
+            <PlainButton
               disabled={busy || painting || fixes.length === 0 || tooMany || emptied.length > 0}
               onClick={() => void send()}
               className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-md bg-foreground type-label-sm text-background disabled:opacity-50"
             >
               {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
               Paint these slides again
-            </button>
-            <button
-              type="button"
+            </PlainButton>
+            <PlainButton
               disabled={busy}
               onClick={() => {
                 setDrafts(sent ? Object.fromEntries(Object.entries(drafts).filter(([position]) => inFlight(Number(position)))) : {})
@@ -363,7 +359,7 @@ export function CarouselFixSlides({
               className="min-h-[44px] rounded-md border border-border bg-card px-3 type-label-sm text-muted-foreground"
             >
               Cancel
-            </button>
+            </PlainButton>
           </div>
         </div>
       )}

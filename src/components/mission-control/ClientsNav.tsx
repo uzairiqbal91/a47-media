@@ -2,14 +2,14 @@
 
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
-import { Clapperboard, House, Plus } from 'lucide-react'
+import { Clapperboard, House, Megaphone, Plus } from 'lucide-react'
 import { Named, ShellDivider } from '@/components/shell/sidebar'
 import { initials } from '@/lib/format/initials'
 import { cn } from '@/lib/utils'
 
 /**
- * ENG-1486 — Mission Control's rows in the creator sidebar: Dashboard, Studio, the client list and Add
- * client. In `product="mission-control"` mode the sidebar shows no creator items, so this IS the list.
+ * ENG-1486 — Mission Control's rows in the creator sidebar: Dashboard, Studio, Ad library (staff, ENG-1883),
+ * the client list and Add client. In `product="mission-control"` mode the sidebar shows no creator items, so this IS the list.
  * Dashboard is the launchpad (`/mission-control`, every client). Fish dropped it on 22 Oct as redundant
  * with the logo and the product switcher, then brought it back on 28 Oct: from inside a client nobody
  * found the way back. Rendered through `AppShell`'s `renderExtra` slot, so it sits inside the one scrolling
@@ -35,6 +35,8 @@ export interface ClientsNavProps {
   studioNewCount?: number
   /** ENG-885: external users see no Studio and no Add client. */
   isExternal?: boolean
+  /** ENG-1883: staff see the Ad library row under Studio. The page also gates on `is_staff` itself. */
+  isStaff?: boolean
 }
 
 const focusRing =
@@ -103,10 +105,12 @@ function Row({
 /** The launchpad and the staff pages it opens (View archived, Vendor costs, Capacity, Spend). */
 const DASHBOARD_PATHS = ['/mission-control', '/mission-control/archived', '/mission-control/costs', '/mission-control/capacity', '/mission-control/spend']
 
-export function ClientsNav({ open, onNavigate, clients, studioNewCount = 0, isExternal = false }: ClientsNavProps) {
+export function ClientsNav({ open, onNavigate, clients, studioNewCount = 0, isExternal = false, isStaff = false }: ClientsNavProps) {
   const pathname = usePathname()
   const studioActive = pathname?.startsWith('/mission-control/studio') ?? false
   const dashboardActive = pathname ? DASHBOARD_PATHS.includes(pathname) : false
+  // ENG-1883: the list and one ad's page (`/mission-control/ads/[adId]`).
+  const adsActive = pathname === '/mission-control/ads' || (pathname?.startsWith('/mission-control/ads/') ?? false)
 
   return (
     <div className="flex flex-col gap-2" data-testid="clients-nav">
@@ -129,6 +133,18 @@ export function ClientsNav({ open, onNavigate, clients, studioNewCount = 0, isEx
             onNavigate={onNavigate}
             tile={<Clapperboard className="size-5" strokeWidth={1.75} />}
             badge={<CountBadge count={studioNewCount} label={`${studioNewCount} new in Studio`} />}
+          />
+        </Named>
+      )}
+
+      {isStaff && !isExternal && (
+        <Named open={open} label="Ad library">
+          <Row
+            href="/mission-control/ads"
+            label="Ad library"
+            active={adsActive}
+            onNavigate={onNavigate}
+            tile={<Megaphone className="size-5" strokeWidth={1.75} />}
           />
         </Named>
       )}

@@ -913,6 +913,23 @@ describe('ENG-615 — a refused slide falls back to the HTML template', () => {
     expect(slideMeta().some((slide) => (slide.reason_codes as string[]).includes('image_model_refused_repainted'))).toBe(true)
   })
 
+  it('ENG-1910 — the cover (no deck anchor yet) refused twice still falls back: no deck-only paint without a deck', async () => {
+    const { serviceClient } = harness()
+    const base = await (loadContextMock as unknown as () => Promise<Record<string, unknown>>)()
+    loadContextMock.mockResolvedValue({ ...base, adHocStyleReferenceUrls: ['https://storage.example/example.png'] })
+    let call = 0
+    generateImageMock.mockImplementation(async (options: { usageTag?: string }) => {
+      call += 1
+      if (call === 1 || options?.usageTag === 'carousel.refusal-repaint') {
+        throw Object.assign(new Error('rejected by the safety system'), { name: 'GraphicModerationError', model: 'gpt-image-2.5-flare' })
+      }
+      return { bytes: onePixelPng, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }
+    })
+    await renderAiReferenceCarouselForRun({ runId: 'run-615', serviceClient, expectedWorkspaceId: 'ws-615', referenceMode: 'raw' })
+    expect(generateImageMock.mock.calls.filter((args) => (args[0] as { usageTag?: string }).usageTag === 'carousel.refusal-repaint-deck')).toHaveLength(0)
+    expect(slideMeta()[0].model).toBe('html')
+  })
+
   it('completes the piece, keeps the good slide, and marks the refused one as an html fallback', async () => {
     const { serviceClient } = harness()
     // The first slide to call is refused on content-safety grounds; the other renders normally.

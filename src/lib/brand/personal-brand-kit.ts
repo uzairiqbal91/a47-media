@@ -21,7 +21,21 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { findPersonalWorkspaceId, provisionPersonalWorkspace } from '@/lib/workspace/provision-personal-workspace'
-import { DEFAULT_BRAND_COLORS } from '@/types/brand-kit'
+import { DEFAULT_BRAND_COLORS, type BrandColors } from '@/types/brand-kit'
+
+const HEX_COLOR = /^#[0-9A-Fa-f]{6}$/
+const COLOR_SLOTS = ['primary', 'secondary', 'accent', 'background', 'text'] as const satisfies readonly (keyof BrandColors)[]
+
+/** The five colour roles, in palette order. Invalid values are skipped. */
+export function brandColorsFromHexes(hexes: readonly string[]): BrandColors {
+  const colors: BrandColors = { ...DEFAULT_BRAND_COLORS }
+  const clean = hexes.filter((hex) => HEX_COLOR.test(hex))
+  for (const [index, slot] of COLOR_SLOTS.entries()) {
+    const hex = clean[index]
+    if (hex) colors[slot] = hex
+  }
+  return colors
+}
 
 export type BrandKitSource = 'workspace' | 'legacy' | 'none'
 
@@ -122,4 +136,35 @@ export async function getOrCreatePersonalBrandKitId(
   } catch (e) {
     return { ok: false, reason: e instanceof Error ? e.message : String(e) }
   }
+}
+
+export type PersonalBrandFieldPatch = {
+  colors?: BrandColors
+  avatar_url?: string | null
+  guidelines?: string | null
+  visual_identity?: Record<string, unknown>
+}
+
+/**
+ * Write the caller's own kit, by the id from {@link getOrCreatePersonalBrandKitId}.
+ * Only keys present on `patch` are updated.
+ */
+export async function savePersonalBrandFields(
+  serviceClient: SupabaseClient,
+  userId: string,
+  patch: PersonalBrandFieldPatch,
+): Promise<{ ok: true; brandKitId: string } | { ok: false; reason: string }> {
+  const target = await getOrCreatePersonalBrandKitId(serviceClient, userId)
+  if (!target.ok) return target
+  const update: Record<string, unknown> = { updated_at: new Date().toISOString() }
+  if ('colors' in patch) update.colors = patch.colors
+  if ('avatar_url' in patch) update.avatar_url = patch.avatar_url
+  if ('guidelines' in patch) update.guidelines = patch.guidelines
+  if ('visual_identity' in patch) update.visual_identity = patch.visual_identity
+  const { error } = await serviceClient
+    .from('brand_kits')
+    .update(update)
+    .eq('id', target.brandKitId)
+  if (error) return { ok: false, reason: error.message }
+  return { ok: true, brandKitId: target.brandKitId }
 }

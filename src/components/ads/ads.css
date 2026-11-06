@@ -15,7 +15,7 @@
 }
 .site-r5 .ats-hero-text { display: grid; gap: 18px; align-content: start; padding-top: 8px; }
 .site-r5 .ats-hero-text h1 { max-width: 12ch; }
-.site-r5 .ats-proof { list-style: none; margin: 10px 0 0; padding: 18px 0 0; border-top: 1px solid var(--rule); display: flex; flex-wrap: wrap; gap: 12px 36px; font-size: 15px; color: var(--muted); }
+.site-r5 .ats-proof { list-style: none; margin: 10px 0 0; padding: 18px 0 0; border-top: 1px solid var(--rule); display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 32px; font-size: 15px; color: var(--muted); }
 .site-r5 .ats-proof b { display: block; font: 500 26px/1.1 var(--serif); color: var(--ink); letter-spacing: -0.01em; }
 .site-r5 .ats-hero-form { scroll-margin-top: 24px; }
 
@@ -64,12 +64,16 @@
 
 /* ── Sample ads: phone-shaped cards ───────────────────────────────── */
 .site-r5 .ats-samples { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: clamp(12px, 1.6vw, 20px); }
-.site-r5 .ats-samples:not(.compact) { margin-top: 32px; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 14px; }
+.site-r5 .ats-samples:not(.compact) { margin-top: 32px; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 16px; }
 .site-r5 .ats-samples:not(.compact) .ats-format { font-size: 15.5px; }
 .site-r5 .ats-samples:not(.compact) .ats-meta { font-size: 12.5px; }
 .site-r5 .ats-card { display: grid; gap: 10px; align-content: start; }
 .site-r5 .ats-phone { position: relative; aspect-ratio: 9 / 16; overflow: hidden; background: var(--ink-deep); }
 .site-r5 .ats-phone video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+/* A format with no clip yet: the hook as text on the charcoal phone. */
+.site-r5 .ats-soon { display: grid; align-content: end; gap: 10px; padding: 18px 16px; }
+.site-r5 .ats-soon-hook { font: 500 clamp(16px, 1.4vw, 20px)/1.25 var(--serif); color: var(--bg); letter-spacing: -0.01em; }
+.site-r5 .ats-soon-note { font: 600 10.5px/1 var(--sans); text-transform: uppercase; letter-spacing: .06em; color: rgb(var(--color-paper-rgb) / .55); }
 /* Under the video, not on it: the ads carry their own hook text at the top and captions at the bottom. */
 .site-r5 .ats-tag { margin-top: -4px; font: 600 10.5px/1 var(--sans); text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
 .site-r5 .ats-sound {
@@ -82,11 +86,11 @@
 .site-r5 .ats-format { font: 500 17px/1.25 var(--serif); }
 .site-r5 .ats-meta { font-size: 13.5px; color: var(--muted); }
 .site-r5 .ats-strip { padding-bottom: clamp(48px, 6vw, 80px); }
-.site-r5 .ats-caption { margin-top: 12px; font-size: 13.5px; color: var(--muted); }
 
 /* ── The dark band: why testing is the job ────────────────────────── */
 .site-r5 .ats .band { background: var(--ink-deep); color: var(--bg); padding-block: clamp(56px, 7vw, 96px); }
-.site-r5 .ats .band h2 { max-width: 20ch; }
+.site-r5 .ats .band h2 { max-width: 20ch; margin-top: 12px; }
+.site-r5 .ats .band .lede { color: rgb(var(--color-paper-rgb) / .78); margin-top: 14px; }
 .site-r5 .ats-stats { margin-top: 40px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 32px; }
 .site-r5 .ats-stat { display: grid; gap: 10px; align-content: start; padding-top: 16px; border-top: 1px solid rgb(var(--color-paper-rgb) / .24); }
 .site-r5 .ats-stat b { font: 500 clamp(34px, 3.4vw, 46px)/1 var(--serif); letter-spacing: -0.02em; color: var(--accent-hi); font-variant-numeric: tabular-nums; }
@@ -130,7 +134,7 @@
   .site-r5 .ats-hero { grid-template-columns: 1fr; }
   .site-r5 .ats-hero-text h1 { max-width: 16ch; }
   .site-r5 .ats-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .site-r5 .ats-samples:not(.compact) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .site-r5 .ats-samples:not(.compact) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @media (max-width: 760px) {
   .site-r5 .ats-samples, .site-r5 .ats-samples:not(.compact) { grid-template-columns: repeat(2, minmax(0, 1fr)); }

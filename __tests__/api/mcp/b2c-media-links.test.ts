@@ -1006,9 +1006,9 @@ describe('POST /api/mcp', () => {
       { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} },
     )
     expect(res.status).toBe(200)
-    expect(createServiceClient).not.toHaveBeenCalled()
     const tools = (await rpcPayload(res)).result?.tools ?? []
     expect(tools.map((tool) => tool.name)).toContain('list_library_links')
+    expect(tools.map((tool) => tool.name)).not.toContain('research_ad')
   })
 
   it('returns insufficient_scope when a read-only OAuth token calls a spend tool', async () => {
@@ -1020,7 +1020,7 @@ describe('POST /api/mcp', () => {
       issuer: 'http://localhost:3000',
       audience: 'http://localhost:3000/api/mcp',
     })
-    for (const name of ['start_image', 'start_video', 'start_speech', 'start_sound_scene'] as const) {
+    for (const name of ['start_image', 'start_video', 'start_speech', 'start_sound_scene', 'make_ad', 'check_ad'] as const) {
       const res = await post(
         {
           Authorization: `Bearer ${token}`,

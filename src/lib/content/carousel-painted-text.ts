@@ -573,6 +573,73 @@ export function copyLinesPaintedTwice(paintedWords: string[], copyLines: string[
   }).map((line) => line.trim())
 }
 
+/** ENG-1949 follow-up — a word of this many letters or more also counts as read when OCR read it with one letter swapped. */
+const MISREAD_MIN_LETTERS = 5
+
+/**
+ * ENG-1949 follow-up — OCR read this copy word with one letter wrong ("reglstration", "0WNERS").
+ * Same length only: an added or dropped letter is a different word ("year" is not "years").
+ */
+function misreadOf(part: string, paintedTokens: string[]): boolean {
+  if (part.length < MISREAD_MIN_LETTERS) return false
+  return paintedTokens.some((token) => {
+    if (token.length !== part.length) return false
+    let differences = 0
+    for (let i = 0; i < token.length && differences <= 1; i++) if (token[i] !== part[i]) differences++
+    return differences <= 1
+  })
+}
+
+/** ENG-1949 follow-up — "don't" / "you're": OCR often reads only the part before the apostrophe. */
+function readAsContraction(word: string, read: Set<string>): boolean {
+  if (!/['’‘`]/u.test(word)) return false
+  const stem = normalizeToken(word.split(/['’‘`]/u)[0] ?? '')
+  return stem.length >= 2 && read.has(stem)
+}
+
+/** ENG-1949 follow-up — "42:32", "1.5", "3,200": read when OCR read every group of digits, however it split them. */
+function readAsDigitGroups(word: string, read: Set<string>): boolean {
+  const groups = word.match(/\p{N}+/gu) ?? []
+  if (groups.length < 2 || /\p{L}/u.test(word)) return false
+  return groups.every((group) => read.has(group))
+}
+
+/** ENG-1949 — this many copy words of four or more letters in a row that OCR never read are a painted line it lost. */
+export const UNREAD_COPY_RUN_MIN_WORDS = 3
+
+/**
+ * ENG-1949 (production a69e3372, 6 Nov) — the copy OCR never read: the first run of
+ * {@link UNREAD_COPY_RUN_MIN_WORDS} or more copy words of four or more letters in a row, none of them
+ * among the OCR words. The full-bleed composite lifts only the words OCR boxed back over the photo, so
+ * a painted line OCR lost (small caps on a busy paint) is drawn over: the cover's second subtitle line
+ * shipped cut in half. One misread word is OCR's noise; a run of them is a line. Lenient on how OCR
+ * splits words: hyphens and slashes split both sides, and two adjacent OCR words also count as one
+ * ("LIGHT-" "VEHICLE"). The brand's own words never decide. Returns the run's words, or [] when none.
+ */
+export function copyWordsUnread(paintedWords: string[], copyLines: string[], brandTokens: Set<string> = new Set()): string[] {
+  const tokensOf = (text: string) => text.split(/[\s\-‐-―/]+/u).map(normalizeToken).filter(Boolean)
+  const paintedTokens = paintedWords.flatMap(tokensOf)
+  const read = new Set(paintedTokens)
+  for (let i = 0; i + 1 < paintedTokens.length; i++) read.add(paintedTokens[i] + paintedTokens[i + 1])
+  for (const line of copyLines) {
+    let run: string[] = []
+    for (const word of line.split(/\s+/)) {
+      const parts = tokensOf(word)
+      const joined = normalizeToken(word)
+      const meaningful = parts.filter((part) => part.length >= REPEATED_LINE_MIN_LETTERS && !brandTokens.has(part))
+      if (meaningful.length === 0) continue
+      if (read.has(joined) || meaningful.every((part) => read.has(part) || misreadOf(part, paintedTokens)) || readAsContraction(word, read) || readAsDigitGroups(word, read)) {
+        if (run.length >= UNREAD_COPY_RUN_MIN_WORDS) return run
+        run = []
+        continue
+      }
+      run.push(word.replace(/[^\p{L}\p{N}\-‐-―/]+/gu, ''))
+    }
+    if (run.length >= UNREAD_COPY_RUN_MIN_WORDS) return run
+  }
+  return []
+}
+
 /** Shift measured words into the kept window's coordinates. Words that left the window stay
  *  (with negative or overflowing coordinates) so the audit can name them as cut. */
 export function shiftPaintedWords(words: PaintedWordBox[], offset: { x: number; y: number }): PaintedWordBox[] {

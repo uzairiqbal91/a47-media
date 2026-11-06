@@ -1,4 +1,5 @@
 import type { Metadata } from 'next'
+import { SITE_OG_IMAGE } from '@/lib/seo/site'
 import Image from 'next/image'
 import { ContactForm } from '@/components/site/ContactForm'
 import { ShowcaseGallery } from '@/components/showcase/ShowcaseGallery'
@@ -13,7 +14,7 @@ export const metadata: Metadata = {
   title,
   description,
   alternates: { canonical: '/showcase' },
-  openGraph: { title: `${title} | A47 Media`, description, url: '/showcase' },
+  openGraph: { title: `${title} | A47 Media`, description, url: '/showcase', images: [SITE_OG_IMAGE] },
 }
 
 // Staff changes refresh it at once (revalidatePath in the staff actions and the upload route).

@@ -154,7 +154,7 @@ import type {
   SeedreamEditSelection,
 } from '@/lib/content/carousel-seedream-edit'
 import { resolveOperatorLogo, resolveOperatorSlidePhotos, withoutOperatorLogo } from '@/lib/agent/operator-slide-photos'
-import { blockingUrls, researchFailureRefusesUrls, urlGateRefusal } from '@/lib/agent/url-drafting-gate'
+import { blockingUrls, researchFailureRefusesUrls, urlGateRefusal, videoCutAskRefusal } from '@/lib/agent/url-drafting-gate'
 import { resolveWorkspaceReferences } from '@/lib/workspace/workspace-references'
 import { readCarouselStyleContractFromCopy } from '@/lib/content/carousel-style-contract'
 import type {
@@ -888,10 +888,12 @@ async function resolveArticleIdForRun(
   // the same false explanation the incident ended in.
   let turnResearch: TurnResearchState
   let blocked: ReturnType<typeof blockingUrls> = []
+  let videoCut: string | null = null
   try {
     const turnState = await loadAgentTurnState(client, context.task.id, context.workspaceId)
     turnResearch = turnState.research
     blocked = blockingUrls(turnState.urls)
+    videoCut = videoCutAskRefusal(args, turnState.urls)
   } catch {
     throw new PrepareRunReadError('Agent turn state could not be read; retry the run')
   }
@@ -900,6 +902,8 @@ async function resolveArticleIdForRun(
   // refused here; this handler never looked, so a piece could be written from another article while
   // the operator's link was an open question. Same words as the inline refusal, before any run row.
   if (blocked.length > 0) throw new Error(urlGateRefusal(blocked))
+  // ENG-1958 — a trailer / reel / fast cuts of a pasted video is make_reel's job, never audio or text.
+  if (videoCut) throw new Error(videoCut)
 
   // ENG-893 — a carousel made from the operator's own copy is grounded on their draft, before (and
   // instead of) the rescue below, whose conversation carry is how Aurum's retry became an IPO

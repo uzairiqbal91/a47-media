@@ -161,7 +161,7 @@ import {
   type OwnStorageReference,
 } from '@/lib/workspace/workspace-references'
 import { resolveOperatorLogo, resolveOperatorSlidePhotos, withoutOperatorLogo } from '@/lib/agent/operator-slide-photos'
-import { DRAFTING_TOOLS, blockingUrls, researchFailureRefusesUrls, urlGateRefusal } from '@/lib/agent/url-drafting-gate'
+import { DRAFTING_TOOLS, blockingUrls, researchFailureRefusesUrls, urlGateRefusal, videoCutAskRefusal } from '@/lib/agent/url-drafting-gate'
 import { FIND_VIDEO_STILLS_CREDIT_COST, FIND_VIDEO_STILLS_TOPIC_CREDIT_COST, MAX_CHAT_VIDEO_STILLS, READ_ATTACHMENT_CREDIT_COST } from '@/lib/agent/tool-costs'
 import { dedupeUuidFromIdempotencyKey } from '@/lib/agent/durable/canonical-effect-args'
 import { refundCreditsOrReport } from '@/lib/ops/report-refund-failure'
@@ -984,6 +984,10 @@ async function executeAgentToolInScope(
       if (blocked.length > 0) {
         return finalizeAuthoredRefusal(registration, urlGateRefusal(blocked))
       }
+    }
+    if (toolName === 'generate_full_pipeline') {
+      const videoCut = videoCutAskRefusal(args, context?.urls)
+      if (videoCut) return finalizeAuthoredRefusal(registration, videoCut)
     }
 
     // Effect-class tools are owned by the durable executor in production. This compatibility

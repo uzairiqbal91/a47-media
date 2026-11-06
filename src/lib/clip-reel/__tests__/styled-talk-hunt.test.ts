@@ -155,6 +155,23 @@ describe('the hunt', () => {
     throw new Error('never finished')
   })
 
+  it('ENG-1909 (prod, 6 Nov: reel 2796ef74 "0 of 6") — parts stopped at our wait are tried again in a later slot, the reel is not failed', async () => {
+    const { SECTION_TOOK_TOO_LONG } = await import('@/lib/ingest/youtube-moment')
+    const h = hooks()
+    // Three parts' runs ran past the wait (settled aborted), three came back cut off: nothing cut this slot.
+    const slow = new Set([3000, 900, 1300])
+    const d = deps(async ({ moment: m }) => ({ failed: slow.has(m.startSeconds) ? plainReason(SECTION_TOOK_TOO_LONG) : 'Its moment could not be used: the downloader\'s copy came back cut off.' }))
+    await huntTalk({ service: {} as never, row, request: base(), ctx: ctx(), costRefs: [], fresh: [], timeLeft: () => 400_000, hooks: h, deps: d })
+    expect(h.fail).not.toHaveBeenCalled()
+    expect(h.save).toHaveBeenCalledTimes(1)
+    const saved = (h.save.mock.calls[0] as unknown as [StyledRequest])[0].moments!.talk!
+    expect(saved.slides.every((s) => !s.failed && s.attempts === 1)).toBe(true)
+    // The next slot cuts them: the reel is made.
+    const h2 = hooks()
+    await huntTalk({ service: {} as never, row, request: base(6, saved), ctx: ctx(), costRefs: [], fresh: [], timeLeft: () => 400_000, hooks: h2, deps: deps(async ({ moment: m }) => ({ clip: clip(m.startSeconds) })) })
+    expect(h2.finish).toHaveBeenCalledTimes(1)
+  })
+
   it('staging, 16 Oct — downloading stops once 6 slides can no longer be made; the reason is plain', async () => {
     const h = hooks()
     const d = deps(async () => ({ failed: plainReason('The YouTube section ended in an unknown state.') }))

@@ -498,8 +498,12 @@ export type PhotoDeskRecord =
        * each passed by the desk for this slide. A repaint keeps them off its other slides.
        */
       extra_photos?: Array<{ candidate_id: string; image_url?: string; source_url: string; outlet?: string }>
-      /** ENG-1893 — a still from the deck's own video another slide also shows: no other photo was left. */
-      reused_still?: true
+      /**
+       * ENG-1893 — a still from the deck's own video that another slide's shot also shows: no other photo
+       * was left. `other_moment`: a different frame of that shot (another gesture or expression; Andre,
+       * 5 Nov: "other moments, same shot"); `true`: the very frame another slide shows, none being left.
+       */
+      reused_still?: true | 'other_moment'
     }
   | {
       outcome: 'no_photo_passed'
@@ -635,7 +639,7 @@ export function placedPhotoRecord(params: {
   operatorSupplied?: boolean
   duplicates?: string[]
   subjectRepeatPenalty?: boolean
-  reusedStill?: boolean
+  reusedStill?: true | 'other_moment'
 }): PhotoDeskRecord {
   const { assignment, candidate, verdict } = params
   return {
@@ -656,7 +660,7 @@ export function placedPhotoRecord(params: {
     ...(verdict?.failed.length ? { failed_checks: verdict.failed } : {}),
     ...(params.duplicates?.length ? { duplicates: params.duplicates } : {}),
     ...(params.subjectRepeatPenalty ? { subject_repeat_penalty: true as const } : {}),
-    ...(params.reusedStill ? { reused_still: true as const } : {}),
+    ...(params.reusedStill ? { reused_still: params.reusedStill } : {}),
   }
 }
 
@@ -784,7 +788,9 @@ export function assignWithPhotoDesk(params: {
   // the deck's OWN video that passed its checks for it, though another slide shows it: a real frame of
   // the story beats painted artwork. Never one the slide either side shows, while another is left;
   // never a web, library or cited photo (each of those is still used once).
-  const reused = new Set<number>()
+  // An unused frame of a shot another slide shows (another moment) beats that slide's very frame
+  // (prod 6 Nov, deck 48ac847b: slide 4 repeated slide 1's still-6 while its twin still-3 sat unused).
+  const reused = new Map<number, true | 'other_moment'>()
   const groupOfAssigned = (position: number) => {
     const assignment = assignments.find((entry) => entry.slidePosition === position)
     return assignment ? duplicates.get(assignment.candidateId) ?? assignment.candidateId : undefined
@@ -793,16 +799,19 @@ export function assignWithPhotoDesk(params: {
     if (assignments.some((assignment) => assignment.slidePosition === slide.position)) continue
     const beside = new Set([groupOfAssigned(slide.position - 1), groupOfAssigned(slide.position + 1)].filter((group): group is string => group !== undefined))
     const nextTo = (id: string) => beside.has(duplicates.get(id) ?? id)
+    const shown = new Set(assignments.map((assignment) => assignment.candidateId))
     const pick = passing
       .filter((score) => score.slidePosition === slide.position && score.totalScore >= params.minScore)
       .filter((score) => {
         const candidate = candidateById.get(score.candidateId)
         return candidate !== undefined && isSourceVideoStillCandidate(candidate)
       })
-      .sort((a, b) => Number(nextTo(a.candidateId)) - Number(nextTo(b.candidateId)) || b.totalScore - a.totalScore || a.candidateId.localeCompare(b.candidateId))[0]
+      .sort((a, b) => Number(nextTo(a.candidateId)) - Number(nextTo(b.candidateId))
+        || Number(shown.has(a.candidateId)) - Number(shown.has(b.candidateId))
+        || b.totalScore - a.totalScore || a.candidateId.localeCompare(b.candidateId))[0]
     if (!pick) continue
     assignments = [...assignments, { ...pick, candidate: candidateById.get(pick.candidateId)! }]
-    reused.add(slide.position)
+    reused.set(slide.position, shown.has(pick.candidateId) ? true : 'other_moment')
   }
   const records = new Map<number, PhotoDeskRecord>()
   for (const assignment of assignments) {
@@ -820,7 +829,7 @@ export function assignWithPhotoDesk(params: {
       // A slide with no penalty is never "penalised" because its photo has no subject either.
       subjectRepeatPenalty: penalised.has(assignment.slidePosition)
         && penalised.get(assignment.slidePosition) === subjectOf(assignment.candidateId),
-      reusedStill: reused.has(assignment.slidePosition),
+      reusedStill: reused.get(assignment.slidePosition),
     }))
   }
   for (const slide of params.slides) {
@@ -849,8 +858,9 @@ export function assignWithPhotoDesk(params: {
  * first, then the other photos, best score first. Never a copy of a photo already on the slide
  * (`samePhoto`, dHash and address), never a photo or scene another slide shows (`deckGroups`, ENG-983 /
  * ENG-1841), never the operator's own photo (it was placed where they put it). Slides are filled in
- * position order; a photo one slide takes is off every other. Fewer passing photos than panels: the
- * slide takes what there is, and the main photo repeats in the panels left (Andre, 4 Nov). PURE.
+ * position order; a photo one slide takes is off every other while unused ones remain. Still short, a
+ * slide reuses a video still another slide shows (Andre, 5 Nov) before its main photo repeats; with
+ * nothing at all left, the main photo repeats in the panels left (Andre, 4 Nov). PURE.
  */
 export function pickExtraPanelPhotos(params: {
   /** Every photo on the deck, one per slide (the operator's, the desk's, the others'). */
@@ -893,6 +903,9 @@ export function pickExtraPanelPhotos(params: {
   const onAnotherSlide = (position: number, id: string) => [...groupsBySlide].some(([other, groups]) => other !== position && groups.has(groupOf(id)))
   /** Every frame on the deck: the main photos, then each further one as it is taken. */
   const shown = new Set(params.assignments.map((assignment) => assignment.candidateId))
+  /** How many times each photo is on the deck (main photos, then panels as they are taken). */
+  const uses = new Map<string, number>()
+  for (const assignment of params.assignments) uses.set(assignment.candidateId, (uses.get(assignment.candidateId) ?? 0) + 1)
   const picks = new Map<number, string[]>()
   for (const main of [...params.assignments].sort((a, b) => a.slidePosition - b.slidePosition)) {
     const want = Math.max(0, params.extraCount(main.slidePosition))
@@ -951,9 +964,40 @@ export function pickExtraPanelPhotos(params: {
     }
     // Then every other photo, each a different one.
     distinct(pool.filter(({ id }) => !params.isStill(id)))
-    skipped.push(...passedOver.filter((entry) => !otherMoments.includes(entry.id)))
+    // ENG-1893 (production 6ececd2b, 6 Nov: 8 stills for 7 three-panel slides — after slide 1 every
+    // still was on another slide, so slides 2–6 dealt their OWN photo into every panel: one frame three
+    // times) — still short: a real photo another slide already shows (Andre, 5 Nov: "reuse a still over
+    // artwork"): a still of the deck's own video, the least-shown first, each at least
+    // OTHER_MOMENT_MIN_GAP_SECONDS from every still on this slide. Never a frame already on the slide,
+    // never a web photo (one place or thing stays on one slide, ENG-1841).
+    const reused: string[] = []
+    if (chosen.length < want) {
+      const onSlideMoments = () => (momentOf ? [main.candidateId, ...chosen].map((id) => momentOf(id)).filter((at): at is number => at !== undefined) : [])
+      const candidates = pool
+        .filter(({ id }) => params.isStill(id) && id !== main.candidateId && !chosen.includes(id) && !params.excluded?.has(id))
+        .sort((a, b) => (uses.get(a.id) ?? 0) - (uses.get(b.id) ?? 0)
+          || b.score - a.score
+          || a.id.localeCompare(b.id))
+      for (const { id } of candidates) {
+        if (chosen.length >= want) break
+        if (onSlide.has(photoOf(id))) continue
+        const at = momentOf?.(id)
+        if (at !== undefined && onSlideMoments().some((other) => Math.abs(other - at) < OTHER_MOMENT_MIN_GAP_SECONDS)) continue
+        take(id)
+        reused.push(id)
+      }
+    }
+    for (const id of chosen) uses.set(id, (uses.get(id) ?? 0) + 1)
+    const pickedHere = new Set([...otherMoments, ...reused])
+    skipped.push(...passedOver.filter((entry) => !pickedHere.has(entry.id)))
     if (chosen.length > 0) picks.set(main.slidePosition, chosen)
-    params.trace?.set(main.slidePosition, { want, chosen, skipped, ...(otherMoments.length ? { other_moments: otherMoments } : {}) })
+    params.trace?.set(main.slidePosition, {
+      want,
+      chosen,
+      skipped,
+      ...(otherMoments.length ? { other_moments: otherMoments } : {}),
+      ...(reused.length ? { reused_from_other_slides: reused } : {}),
+    })
   }
   return picks
 }
@@ -968,6 +1012,8 @@ export interface ExtraPanelTrace {
   skipped: Array<{ id: string; why: string }>
   /** ENG-1893 — of `chosen`, the other moments of a shot already on the deck ("other moments, same shot"). */
   other_moments?: string[]
+  /** ENG-1893 — of `chosen`, real photos another slide also shows (no unused photo was left). */
+  reused_from_other_slides?: string[]
 }
 
 // ───────────────────────────── one scene, one slide (ENG-1841) ─────────────────────────────

@@ -45,10 +45,13 @@ describe('leadContactFields', () => {
 })
 
 describe('page data', () => {
-  it('labels seven sample ads with distinct files', () => {
-    expect(SAMPLE_ADS).toHaveLength(7)
-    expect(new Set(SAMPLE_ADS.map((a) => a.src)).size).toBe(7)
-    for (const ad of SAMPLE_ADS) expect(ad.src).toMatch(/^\/sample-reels\/\d{2}-[a-z-]+\.mp4$/)
+  it('lists nine angles, seven with distinct clips and two still being made', () => {
+    expect(SAMPLE_ADS).toHaveLength(9)
+    const filmed = SAMPLE_ADS.filter((a) => a.src)
+    expect(filmed).toHaveLength(7)
+    expect(new Set(filmed.map((a) => a.src)).size).toBe(7)
+    for (const ad of filmed) expect(ad.src).toMatch(/^\/sample-reels\/\d{2}-[a-z-]+\.mp4$/)
+    for (const ad of SAMPLE_ADS) expect(ad.hook.length).toBeGreaterThan(8)
   })
   it('gives every number a source link', () => {
     for (const s of STATS) expect(s.href).toMatch(/^https:\/\//)

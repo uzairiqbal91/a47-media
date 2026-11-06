@@ -8,7 +8,7 @@ import sitemap from '@/app/sitemap'
 import { SiteFooter } from '@/components/site/SiteFooter'
 
 describe('sitemap', () => {
-  it('lists exactly the landing, About us, Showcase, Contact, For advertisers, Privacy, Terms and Pricing', () => {
+  it('lists exactly the landing, About us, Showcase, Contact, Video ads for e-commerce, Privacy, Terms and Pricing', () => {
     expect(sitemap().map((e) => e.url)).toEqual([
       'https://a47media.com/',
       'https://a47media.com/about-us',
@@ -35,7 +35,7 @@ describe('SiteFooter', () => {
     expect(screen.getByRole('link', { name: 'Privacy' })).toHaveAttribute('href', '/privacy-policy')
     expect(screen.getByRole('link', { name: 'Contact' })).toHaveAttribute('href', '/contact')
     expect(screen.getByRole('link', { name: 'Showcase' })).toHaveAttribute('href', '/showcase')
-    expect(screen.getByRole('link', { name: 'For advertisers' })).toHaveAttribute('href', '/ads')
+    expect(screen.getByRole('link', { name: 'Video ads for e-commerce' })).toHaveAttribute('href', '/ads')
   })
 
   it('grounds on the landing clip, silent and not loaded on render', () => {

@@ -1275,6 +1275,27 @@ describe('ENG-889 — the one repaint names the CORRECT words, never the garbled
     const prompt = buildCarouselAiRawReferencePrompt({ input: baseInput(), slide: baseSlide(), manifest: { version: 1, slidePosition: 3, entries: [] } })
     expect(prompt).not.toContain('REPAINT')
   })
+
+  it('ENG-1950 — a line with a letter drawn wrong is repainted exactly, told to keep every letter the same', () => {
+    // berita ks 850bb5a4 slide 3: the H of "JUMLAH" and "KESALAHAN" half the height of its neighbours.
+    const corrections = paintedCopyCorrections({
+      status: 'mismatch',
+      misspelled: ['MALAYSIA FUNDS TRACK PREPARATION AND RESURFACING.'],
+      missing: [],
+      unexpectedText: [],
+      cutAtEdge: [],
+      malformedLetters: ['MALAYSIA FUNDS TRACK PREPARATION AND RESURFACING.'],
+    }, EXPECTED)
+    expect(corrections).toEqual({
+      linesToPaint: ['Malaysia funds track preparation and resurfacing.'],
+      removeExtraText: false,
+      malformedLetters: ['Malaysia funds track preparation and resurfacing.'],
+    })
+    const prompt = buildCarouselAiRawReferencePrompt({ input: baseInput(), slide: baseSlide(), manifest: { version: 1, slidePosition: 3, entries: [] }, copyCorrections: corrections })
+    expect(prompt).toContain('Paint these lines exactly as written, letter for letter, and complete: "Malaysia funds track preparation and resurfacing."')
+    expect(prompt).toContain('In the last paint a letter of this line was drawn wrong')
+    expect(prompt).toContain('Draw every letter of a line at the same height, weight and typeface, and keep each word whole, with no gap inside it.')
+  })
 })
 
 describe('ENG-889 — a small label is filled from the copy or left out, never a placeholder', () => {

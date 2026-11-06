@@ -335,6 +335,19 @@ describe('ENG-714 — the pasted-link gate on the durable pipeline handler', () 
     )
     expect(message).not.toMatch(/not resolved/)
   })
+
+  it('ENG-1958 — an audio "fast-cut podcast trailer" of a pasted YouTube link is refused toward make_reel, before any run row', async () => {
+    seedTurnState([{ url: 'https://www.youtube.com/watch?v=D76BdIPTfGw', state: 'read' }])
+    const capabilities = caps()
+    const ctx = pipelineContext()
+    ;(ctx.command as { args: Record<string, unknown> }).args = {
+      article_id: 'article-1', modality: 'audio',
+      format_description: 'A 30-second podcast trailer drawn from the supplied Kenn Ricci interview',
+      instructions: 'Fast-cut trailer with quick cuts and music.',
+    }
+    await expect(createContentEffectHandlers(capabilities).generate_full_pipeline!(ctx)).rejects.toThrow(/make_reel/)
+    expect((capabilities as { prepare: ReturnType<typeof vi.fn> }).prepare).not.toHaveBeenCalled()
+  })
 })
 
 describe('ENG-714 — which research failures mark the operator\'s link refused', () => {

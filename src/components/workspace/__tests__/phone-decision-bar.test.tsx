@@ -8,8 +8,13 @@
  * this file is the assertion that actually matters — it is the one a future edit can break silently.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, waitFor, fireEvent, act } from '@testing-library/react'
+import { render, screen, waitFor, fireEvent, act, configure } from '@testing-library/react'
 import { PhoneDecisionBar } from '../PhoneDecisionBar'
+
+// ENG-1876: under a loaded CI worker the panel's first render after the mocked fetch can take more
+// than testing-library's default 1s, so a `waitFor` that would pass simply timed out. This only
+// lengthens how long a waiting assertion may poll; a real failure still fails, just later.
+configure({ asyncUtilTimeout: 5000 })
 import { ContentDetailPanel } from '../ContentDetailPanel'
 import { setPhone } from './fixtures/viewport'
 
@@ -41,6 +46,8 @@ beforeEach(() => {
 afterEach(() => {
   setPhone(false)
   vi.unstubAllGlobals()
+  // The clipboard tests define their own; drop it so no later test inherits a rejecting stub.
+  Reflect.deleteProperty(navigator, 'clipboard')
 })
 
 describe('when the bar appears at all (R13)', () => {
@@ -398,10 +405,12 @@ describe('a long article on a phone (R15)', () => {
     renderArticle(LONG_BODY)
     await waitFor(() => expect(screen.getByRole('button', { name: /show the rest/i })).toBeInTheDocument())
 
-    screen.getByRole('button', { name: /show the rest/i }).click()
+    // ENG-1876: a bare `.click()` left the re-render to be found by a 1s poll, which a loaded CI
+    // worker missed. Inside `act` the expand is flushed before the next line, so nothing is timed.
+    act(() => { fireEvent.click(screen.getByRole('button', { name: /show the rest/i })) })
 
     // The remainder leaves its desktop-only wrapper rather than a second copy appearing.
-    await waitFor(() => expect(screen.queryByText(/first 3 of 5/i)).toBeNull())
+    expect(screen.queryByText(/first 3 of 5/i)).toBeNull()
     expect(screen.getByText('Para five.')).toBeInTheDocument()
     expect(
       screen.getByText('Para five.').closest('.hidden'),
@@ -419,13 +428,15 @@ describe('a long article on a phone (R15)', () => {
 
     renderArticle(LONG_BODY)
     await waitFor(() => expect(screen.getByRole('button', { name: /copy a link/i })).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: /copy a link/i }))
-    await waitFor(() => expect(screen.getByRole('status')).toBeInTheDocument())
+    // ENG-1876: the handler awaits the clipboard promise, so each tap is flushed with an async
+    // `act` (which drains that promise) instead of being found later by a timed poll.
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /copy a link/i })) })
+    expect(screen.getByRole('status')).toBeInTheDocument()
 
     fail = false
-    fireEvent.click(screen.getByRole('button', { name: /copy a link/i }))
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /copy a link/i })) })
 
-    await waitFor(() => expect(screen.getByRole('button', { name: /link copied/i })).toBeInTheDocument())
+    expect(screen.getByRole('button', { name: /link copied/i })).toBeInTheDocument()
     expect(screen.queryByRole('status'), 'a successful copy still showed the old failure').toBeNull()
   })
 

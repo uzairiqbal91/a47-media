@@ -5,6 +5,7 @@ import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 import {
   FACEBOOK_CHOOSE_ONE_PAGE_ERROR,
   SOCIAL_CONNECTION_CONFLICT,
+  alreadyOnPostformeErrorCode,
   singleDestinationErrorCode,
   singleDestinationNote,
 } from '@/lib/social/connection-scope'
@@ -143,13 +144,23 @@ export async function GET(req: NextRequest) {
       // `workspace:<id>`, so a genuinely connected client account reads as
       // "Not connected" on the Connectors page. Log what we searched for —
       // otherwise the only symptom is a card that never flips.
+      const alreadyConnected = fetchedAccounts.some((account, index) => {
+        if (account.id !== accountIds[index]) return false
+        if (account.status === 'disconnected') return false
+        if (mapPfmPlatform(account.platform) !== expectedPlatform) return false
+        return account.external_id !== externalId
+      })
       console.error('[social-callback] connected upstream but nothing matched', {
         searchedExternalId: externalId,
         hadConnectContext: !!connectContext,
         workspaceScoped: !!workspaceContext,
+        alreadyConnected,
         accountIdsFromProvider: req.nextUrl.searchParams.get('accountIds'),
       })
-      settingsUrl.searchParams.set('error', 'no_account_found')
+      settingsUrl.searchParams.set(
+        'error',
+        alreadyConnected ? alreadyOnPostformeErrorCode(expectedPlatform) : 'no_account_found',
+      )
       return redirectAndClear(settingsUrl)
     }
 

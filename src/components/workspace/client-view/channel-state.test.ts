@@ -58,6 +58,9 @@ describe('channelReturnMessage', () => {
     )
     expect(channelReturnMessage(new URLSearchParams('error=facebook_choose_one_page'))?.message).toMatch(/Pick one Page/)
     expect(channelReturnMessage(new URLSearchParams('error=callback_failed'))?.tone).toBe('error')
+    expect(channelReturnMessage(new URLSearchParams('error=already_on_postforme_linkedin'))?.message).toBe(
+      'LinkedIn is already connected in Post for Me. Disconnect it there, then connect it here once.',
+    )
   })
 
   it('is null when the URL carries no result', () => {
