@@ -79,6 +79,7 @@ import {
   paintedCopyVocabulary,
   paintedNumbersNotInCopy,
   copyLinesPaintedTwice,
+  copyWordsUnread,
   paintedNumberWords,
   paintedTextBoxes,
   paintedTextSafeArea,
@@ -3178,6 +3179,16 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             // the slide: a several-window slide keeps its (short) window composite instead.
             if (windowPlan.spots.length > 1) {
               attempts.push({ attempt: 'full_bleed_composite', refused: 'several_windows' })
+              return null
+            }
+            // ENG-1949 (production a69e3372) — only the words OCR boxed are lifted over the photo: a
+            // painted line OCR lost would be drawn over (the second subtitle line shipped cut in half,
+            // and the pasted read cannot tell a covered line from a cut one, ENG-1499).
+            const unread = paint.geometry.status === 'unmeasured'
+              ? []
+              : copyWordsUnread(paint.paintedWords, expectedLines, await brandWordTokens())
+            if (unread.length > 0) {
+              attempts.push({ attempt: 'full_bleed_composite', refused: 'copy_not_located', unread })
               return null
             }
             const finish = await fullBleedCompositeApprovedPhoto({

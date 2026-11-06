@@ -707,7 +707,8 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
     })
 
     it('a SHORT window on a full-bleed spot (photo band, copy on a panel below) also gets the photo under the copy, with no height repaint', async () => {
-      setup({ profile: profileWithSpots([FULL_BLEED]) })
+      // The paint carries (and OCR reads) the headline only: a cover with no body (ENG-1949).
+      setup({ profile: profileWithSpots([FULL_BLEED]), coverNoBody: true })
       const words = ['Blue', 'Line', 'opens'].map((text, index) => ({ text, confidence: 95, bbox: { x0: 120 + index * 200, y0: 900, x1: 280 + index * 200, y1: 960 } }))
       const paint = await png(1080, 1440, (x, y) => (words.some((w) => x >= w.bbox.x0 + 4 && x < w.bbox.x1 - 4 && y >= w.bbox.y0 + 6 && y < w.bbox.y1 - 6)
         ? [250, 250, 250]
@@ -724,7 +725,7 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
     })
 
     it('ENG-1506 review — a refused composite on a short full-bleed window is never tried again on the same paint after the height repaint loses', async () => {
-      setup({ profile: profileWithSpots([FULL_BLEED]) })
+      setup({ profile: profileWithSpots([FULL_BLEED]), coverNoBody: true })
       const words = ['Blue', 'Line', 'opens'].map((text, index) => ({ text, confidence: 95, bbox: { x0: 120 + index * 200, y0: 900, x1: 280 + index * 200, y1: 960 } }))
       const paint = await png(1080, 1440, (x, y) => (words.some((w) => x >= w.bbox.x0 + 4 && x < w.bbox.x1 - 4 && y >= w.bbox.y0 + 6 && y < w.bbox.y1 - 6)
         ? [250, 250, 250]
@@ -815,6 +816,21 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
       })
       const { slides } = await render()
       expect((slides[0].photo_window as { attempts: Array<Record<string, unknown>> }).attempts).toContainEqual({ attempt: 'full_bleed_composite', refused: 'words_unread' })
+      expect(slides[0].photo_window).not.toMatchObject({ outcome: 'full_bleed_composite' })
+    })
+
+    it('ENG-1949 — a painted line OCR never read would be drawn over: no full-bleed composite is made', async () => {
+      setup({ profile: profileWithSpots([FULL_BLEED]) })
+      const paint = await copyOnPanel()
+      mocks.generate.mockImplementation(async () => ({ bytes: paint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))
+      // Production a69e3372: OCR read the headline and the body's first line, never its second.
+      const read = wordsInWindow()
+      const line = read.data.blocks[0].paragraphs[0].lines[0]
+      line.words = line.words.slice(0, 7)
+      mocks.recognize.mockResolvedValue(read)
+      const { slides } = await render()
+      expect((slides[0].photo_window as { attempts: Array<Record<string, unknown>> }).attempts)
+        .toContainEqual({ attempt: 'full_bleed_composite', refused: 'copy_not_located', unread: ['links', 'Mirdif', 'Warqa'] })
       expect(slides[0].photo_window).not.toMatchObject({ outcome: 'full_bleed_composite' })
     })
 
@@ -2105,7 +2121,7 @@ describe('ENG-891 (staging run 51373c39) — a window the painter left short is 
   }
 
   it('ENG-1506 — still short after the height repaint: the real photo goes under the copy over the whole spot, so no second picture fills the rest', async () => {
-    setup({ profile: profileWithType(), noAsk: true })
+    setup({ profile: profileWithType(), noAsk: true, coverNoBody: true })
     mocks.recognize.mockResolvedValue(headlineWords(600))
     paintWith((key) => shortWordsPaint(key, 600), (key) => shortWordsPaint(key, 560))
     const { slides, uploaded, completed } = await render()
@@ -2129,7 +2145,7 @@ describe('ENG-891 (staging run 51373c39) — a window the painter left short is 
   })
 
   it('ENG-1506 — a window the other-key repaint leaves short also gets the photo under the copy; the first paint\'s failed gate stays on the record', async () => {
-    setup({ profile: profileWithType(), noAsk: true })
+    setup({ profile: profileWithType(), noAsk: true, coverNoBody: true })
     mocks.recognize.mockResolvedValue(headlineWords(560))
     mocks.generate.mockImplementation(async (options: PaintOptions) => {
       const prompt = options.prompt(options.model)

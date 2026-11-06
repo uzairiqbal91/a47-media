@@ -7,6 +7,7 @@ import {
   chooseCarouselCropWindow,
   collectPaintedWords,
   copyLinesPaintedTwice,
+  copyWordsUnread,
   isBrandText,
   isPaintedCopyText,
   numberValuesIn,
@@ -579,5 +580,32 @@ describe('ENG-995 — an end card\'s line painted twice', () => {
     expect(copyLinesPaintedTwice(['A47', 'for', 'for', 'A47'], ['A47 for'], brand)).toEqual([])
     // "follow" twice but "more" once: not the line again.
     expect(copyLinesPaintedTwice(['Follow', 'A47', 'for', 'more', 'follow'], ['Follow A47 for more'], brand)).toEqual([])
+  })
+})
+
+describe('copyWordsUnread (ENG-1949)', () => {
+  const headline = 'UAE adds two-year car registration option'
+  const subtitle = 'From January 1, 2027, eligible light-vehicle owners can request two years instead of one.'
+
+  it("names the painted line OCR lost (production a69e3372: the subtitle's second line)", () => {
+    const ocr = ['UAE', 'adds', 'two-year', 'car', 'registration', 'option', 'FROM', 'JANUARY', '1,', '2027,', 'ELIGIBLE', 'LIGHT-VEHICLE']
+    expect(copyWordsUnread(ocr, [headline, subtitle])).toEqual(['owners', 'request', 'years', 'instead'])
+  })
+
+  it('passes copy OCR read in full, however it split the words', () => {
+    const ocr = ['UAE', 'adds', 'two-', 'year', 'car', 'registration', 'option', 'FROM', 'JANUARY', '1,', '2027,', 'ELIGIBLE', 'LIGHT', 'VEHICLE',
+      'OWNERS', 'CAN', 'REQUEST', 'TWO', 'YEARS', 'INSTEAD', 'OF', 'ONE.']
+    expect(copyWordsUnread(ocr, [headline, subtitle])).toEqual([])
+  })
+
+  it('lets one or two misread words pass: OCR noise, not a lost line', () => {
+    const ocr = ['UAE', 'adds', 'two-year', 'car', 'reglstration', 'optlon', 'FROM', 'JANUARY', '2027,', 'ELIGIBLE', 'LIGHT-VEHICLE',
+      'OWNERS', 'REOUEST', 'YEARS', 'INSTEAD']
+    expect(copyWordsUnread(ocr, [headline, subtitle])).toEqual([])
+  })
+
+  it("never counts the brand's own words or short words", () => {
+    const brand = new Set(['torchlight'])
+    expect(copyWordsUnread(['Follow'], ['Follow Torchlight for more of it'], brand)).toEqual([])
   })
 })
