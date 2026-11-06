@@ -1,4 +1,5 @@
 import type { Metadata } from 'next'
+import { SITE_OG_IMAGE } from '@/lib/seo/site'
 import { AdsLeadForm } from '@/components/ads/AdsLeadForm'
 import { AdsSamples } from '@/components/ads/AdsSamples'
 import { FAQ, PLANS, SAMPLE_ADS, STATS, STEPS } from '@/components/ads/ads-content'
@@ -12,7 +13,8 @@ export const metadata: Metadata = {
   title,
   description,
   alternates: { canonical: '/ads' },
-  openGraph: { title: `${title} | A47 Media`, description, url: '/ads' },
+  // A page that sets its own openGraph drops the file-convention image, so list it (ENG-1461).
+  openGraph: { title: `${title} | A47 Media`, description, url: '/ads', images: [SITE_OG_IMAGE] },
 }
 
 // ENG-1811 — the ad-testing studio's lead page (restart bet in ENG-1810). It has one job: get a

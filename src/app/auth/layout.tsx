@@ -1,8 +1,8 @@
 import type { Metadata } from 'next'
 import type { ReactNode } from 'react'
 
-// ENG-1461: sign-in, sign-up and the reset flow stay out of search. robots.txt only stops the crawl;
-// a blocked URL can still be indexed from links, so the pages say noindex themselves.
+// ENG-1461: sign-in, sign-up and the reset flow stay out of search. The pages say noindex themselves;
+// robots.txt must not block `/auth`, or Google never reads the tag and the URL stays indexed from links.
 export const metadata: Metadata = { robots: { index: false, follow: false } }
 
 /** Adds no markup: it only carries the noindex metadata for the auth pages. */
