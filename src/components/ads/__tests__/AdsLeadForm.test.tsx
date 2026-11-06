@@ -28,7 +28,7 @@ describe('AdsLeadForm', () => {
     sendContactForm.mockResolvedValue({ ok: true })
     render(<AdsLeadForm />)
     fill()
-    fireEvent.click(screen.getByRole('button', { name: /get my 5 sample ads/i }))
+    fireEvent.click(screen.getByRole('button', { name: /send me 5 ads/i }))
 
     await waitFor(() => expect(sendContactForm).toHaveBeenCalledTimes(1))
     const data = sendContactForm.mock.calls[0][0] as FormData
@@ -36,14 +36,14 @@ describe('AdsLeadForm', () => {
     expect(data.get('about')).toBe('Free sample ads: glowco.com')
     expect(String(data.get('message'))).toContain('Main platform: TikTok')
     expect(String(data.get('message'))).toContain('Monthly ad spend: $10K–$50K')
-    expect(await screen.findByText('Request received')).toBeTruthy()
+    expect(await screen.findByText('On it.')).toBeTruthy()
     expect(screen.getByText(/5 ads for glowco\.com/)).toBeTruthy()
   })
 
   it('sends nothing until every field is answered, and says which one is missing', () => {
     render(<AdsLeadForm />)
     fill({ platform: '' })
-    fireEvent.click(screen.getByRole('button', { name: /get my 5 sample ads/i }))
+    fireEvent.click(screen.getByRole('button', { name: /send me 5 ads/i }))
     expect(sendContactForm).not.toHaveBeenCalled()
     expect(screen.getByText('Pick where you advertise most.')).toBeTruthy()
   })
@@ -52,9 +52,9 @@ describe('AdsLeadForm', () => {
     sendContactForm.mockResolvedValue({ ok: false, error: 'We couldn’t send that just now. Please email andre@a47.ae directly.' })
     render(<AdsLeadForm />)
     fill()
-    fireEvent.click(screen.getByRole('button', { name: /get my 5 sample ads/i }))
+    fireEvent.click(screen.getByRole('button', { name: /send me 5 ads/i }))
     expect(await screen.findByText(/couldn’t send that just now/)).toBeTruthy()
-    expect(screen.queryByText('Request received')).toBeNull()
+    expect(screen.queryByText('On it.')).toBeNull()
   })
 
   it('passes the honeypot through so the action can drop bots', async () => {
@@ -62,7 +62,7 @@ describe('AdsLeadForm', () => {
     const { container } = render(<AdsLeadForm />)
     fill()
     fireEvent.change(container.querySelector('input[name="company_website"]')!, { target: { value: 'spam.example' } })
-    fireEvent.click(screen.getByRole('button', { name: /get my 5 sample ads/i }))
+    fireEvent.click(screen.getByRole('button', { name: /send me 5 ads/i }))
     await waitFor(() => expect(sendContactForm).toHaveBeenCalled())
     expect((sendContactForm.mock.calls[0][0] as FormData).get('company_website')).toBe('spam.example')
   })

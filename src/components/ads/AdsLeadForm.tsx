@@ -57,8 +57,8 @@ export function AdsLeadForm() {
   if (sentTo) {
     return (
       <div className="ats-form sent" role="status">
-        <h3>Request received</h3>
-        <p>We’ll make 5 ads for {sentTo} and email them to you, usually within 3 working days. They come from {LEAD_TO_EMAIL}.</p>
+        <h3>On it.</h3>
+        <p>We’ll make 5 ads for {sentTo} and email them within two working days. They come from {LEAD_TO_EMAIL}; reply to that email with anything you want us to know.</p>
       </div>
     )
   }
@@ -67,7 +67,7 @@ export function AdsLeadForm() {
   return (
     <form className="ats-form" onSubmit={onSubmit} noValidate aria-busy={pending} aria-labelledby="ats-form-title">
       <h3 id="ats-form-title">Get 5 free sample ads</h3>
-      <p className="ats-form-sub">Made from your brand. No call, no card.</p>
+      <p className="ats-form-sub">Made for your store, in two working days.</p>
 
       <label className="fld" data-invalid={bad('email')}>
         <span>Work email</span>
@@ -102,10 +102,10 @@ export function AdsLeadForm() {
       </div>
 
       <PlainButton type="submit" className="pill block" disabled={pending}>
-        {pending ? 'Sending…' : <>Get my 5 sample ads <span aria-hidden="true">→</span></>}
+        {pending ? 'Sending…' : <>Send me 5 ads <span aria-hidden="true">→</span></>}
       </PlainButton>
       <p className="ats-form-note" id="ats-form-note" aria-live="polite">
-        {problem ? <span className="error">{problem.error}</span> : 'We reply from a real inbox, never a no-reply address.'}
+        {problem ? <span className="error">{problem.error}</span> : 'No call, no card. We reply from a real inbox.'}
       </p>
     </form>
   )

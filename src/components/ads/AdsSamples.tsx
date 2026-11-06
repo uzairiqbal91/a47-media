@@ -42,6 +42,25 @@ function SampleCard({ ad, compact, sound, onSound }: { ad: SampleAd; compact: bo
     if (sound) video.play().catch(() => {})
   }, [sound])
 
+  if (!ad.src) {
+    // Copy v2: a format we sell but have not filmed yet. The hook stands in for the clip until Fish makes it.
+    return (
+      <li className="ats-card">
+        <div className="ats-phone ats-soon">
+          <p className="ats-soon-hook">“{ad.hook}”</p>
+          <p className="ats-soon-note">Being made</p>
+        </div>
+        <p className="ats-tag">Example brand</p>
+        {!compact && (
+          <div className="ats-card-text">
+            <p className="ats-format">{ad.format}</p>
+            <p className="ats-meta">{ad.brand} · {ad.category}</p>
+          </div>
+        )}
+      </li>
+    )
+  }
+
   return (
     <li className="ats-card">
       <div className="ats-phone">
