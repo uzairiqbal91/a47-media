@@ -40,6 +40,7 @@ import {
 import type { TodayClip, TodayReel } from '@/lib/editorial/today-view'
 import { uploadChatVideo } from '@/lib/workspace/upload-chat-video'
 import { AskCreatorPermission } from '@/components/workspace/AskCreatorPermission'
+import { PlainButton } from '@/components/ui/plain-button'
 
 export type VideoReviewAction =
   | { action: 'approve' }
@@ -778,16 +779,16 @@ function LayoutPartsEditor({ parts, videoSeconds, problem, onChange }: { parts: 
             >
               {REEL_PART_LAYOUTS.map((layout) => <option key={layout} value={layout}>{REEL_PART_LAYOUT_LABELS[layout]}</option>)}
             </select>
-            <button type="button" onClick={() => onChange(parts.filter((_, j) => j !== i))} className="min-h-[44px] rounded-md border border-border bg-card px-3 type-label-sm text-muted-foreground">
+            <PlainButton onClick={() => onChange(parts.filter((_, j) => j !== i))} className="min-h-[44px] rounded-md border border-border bg-card px-3 type-label-sm text-muted-foreground">
               Remove
-            </button>
+            </PlainButton>
           </div>
         </div>
       ))}
       {parts.length < REEL_LAYOUT_PARTS_MAX && length >= REEL_LAYOUT_PART_MIN_SECONDS && (
-        <button type="button" onClick={add} className="min-h-[44px] rounded-md border border-border bg-card px-3 type-label-sm text-foreground" data-testid="layout-part-add">
+        <PlainButton onClick={add} className="min-h-[44px] rounded-md border border-border bg-card px-3 type-label-sm text-foreground" data-testid="layout-part-add">
           Add a part
-        </button>
+        </PlainButton>
       )}
       {problem && <p className="type-micro text-destructive">{problem}</p>}
     </div>

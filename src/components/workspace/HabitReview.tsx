@@ -1,6 +1,7 @@
 'use client'
 
 import { habitSourceBadge, type LearnedHabitRow } from './LearnedHabitList'
+import { PlainButton } from '@/components/ui/plain-button'
 
 export interface HabitReviewCard {
   run_id: string
@@ -49,32 +50,29 @@ export function HabitReview({
             ))}
           </ul>
           <div className="flex items-center gap-3">
-            <button
-              type="button"
+            <PlainButton
               className="font-sans text-xs text-foreground underline decoration-border underline-offset-2"
               onClick={() => onAnswerCard(card.run_id)}
             >
               Keep all
-            </button>
-            <button
-              type="button"
+            </PlainButton>
+            <PlainButton
               className="font-sans text-xs text-muted-foreground hover:text-foreground"
               onClick={() => onDismissCard(card.run_id)}
             >
               Dismiss
-            </button>
+            </PlainButton>
           </div>
         </section>
       ) : null}
       <div>
-        <button
-          type="button"
+        <PlainButton
           className="font-sans text-xs text-foreground underline decoration-border underline-offset-2"
           aria-expanded={reviewing}
           onClick={onToggle}
         >
           {pendingCount > 0 ? `Review (${pendingCount})` : 'Review'}
-        </button>
+        </PlainButton>
         {reviewing ? (
           pendingCount === 0 ? (
             <p className="mt-2 font-sans text-sm text-muted-foreground">Nothing new to review.</p>
@@ -85,13 +83,12 @@ export function HabitReview({
                   <ReviewRow key={habit.id} habit={habit} onKeep={onKeep} onRemove={onRemove} />
                 ))}
               </ul>
-              <button
-                type="button"
+              <PlainButton
                 className="font-sans text-xs text-foreground underline decoration-border underline-offset-2"
                 onClick={onKeepAll}
               >
                 Keep all
-              </button>
+              </PlainButton>
             </div>
           )
         ) : null}
@@ -118,21 +115,19 @@ function ReviewRow({
         <span className={badge.className}>{badge.label}</span>
         <span className="flex items-center gap-3">
           {pending ? (
-            <button
-              type="button"
+            <PlainButton
               className="font-sans text-xs text-foreground underline decoration-border underline-offset-2"
               onClick={() => onKeep(habit.id)}
             >
               Keep
-            </button>
+            </PlainButton>
           ) : null}
-          <button
-            type="button"
+          <PlainButton
             className="font-sans text-xs text-muted-foreground hover:text-foreground"
             onClick={() => onRemove(habit)}
           >
             Remove
-          </button>
+          </PlainButton>
         </span>
       </div>
     </li>
