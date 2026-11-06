@@ -328,6 +328,12 @@ export const CAROUSEL_COPY_REPAINT_USAGE_TAG = 'carousel.copy-repaint'
 export const CAROUSEL_REFUSAL_REPAINT_USAGE_TAG = 'carousel.refusal-repaint'
 /** ENG-1910 — the reason code a slide carries when its refused first paint was painted again. */
 export const REFUSAL_REPAINTED_CODE = 'image_model_refused_repainted'
+/**
+ * ENG-1910 (prod, 6 Nov) — the blurred repaint was refused too, so the slide was painted from this deck's
+ * own painted cover alone, without the outside example: its tag and its reason code.
+ */
+export const CAROUSEL_REFUSAL_DECK_REPAINT_USAGE_TAG = 'carousel.refusal-repaint-deck'
+export const REFUSAL_REPAINTED_FROM_DECK_CODE = 'image_model_refused_repainted_from_deck'
 /** ENG-891 — `ai_call_usage.tag` on a photo window's repaint (the other key). */
 export const PHOTO_WINDOW_REPAINT_USAGE_TAG = 'carousel.photo-window-repaint'
 /** ENG-891 (staging run 51373c39) — `ai_call_usage.tag` on the one repaint of a window that passed the gate short. */
@@ -440,6 +446,16 @@ interface DeckAnchorRecord {
 /** ENG-985 — the slide's references without the story picture (only ever one we generated: a real photo is never repainted). */
 function withoutContentReference(manifest: CarouselReferenceManifest): CarouselReferenceManifest {
   return { ...manifest, entries: manifest.entries.filter((entry) => entry.role !== 'content') }
+}
+
+/**
+ * ENG-1910 (prod, 6 Nov) — the slide's references with the outside example dropped: only this deck's own
+ * painted slides (the deck anchor, a body-type slide) and the story picture stay. Null when no deck anchor
+ * would remain, so the paint still has a look to copy.
+ */
+export function deckOnlyReferences(manifest: CarouselReferenceManifest): CarouselReferenceManifest | null {
+  const entries = manifest.entries.filter((entry) => entry.role === 'content' || isDeckReference(entry))
+  return entries.some((entry) => entry.deckAnchor) ? { ...manifest, entries } : null
 }
 
 /** ENG-889 — the slide's OWN style-set reference: its layout anchor, or first style entry that is not the deck anchor. */
@@ -2328,6 +2344,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       let painted: GraphicImageResult | null = null
       /** ENG-1910 — the first paint was refused and painted again with STYLE's words blurred. */
       let refusalRepainted = false
+      /** ENG-1910 — that repaint was refused too, and the deck's own cover alone painted the slide. */
+      let refusalRepaintedFromDeck = false
       // ENG-860 — whether a second paint of this slide started and which one the slide kept.
       let paintHedge: PaintHedgeRecord | null = null
       // ENG-806 — written onto whatever record this slide ended with, on every path out.
@@ -2394,9 +2412,11 @@ async function renderAiReferenceCarouselForRunInScope(params: {
          * references go with their words blurred (never the deck anchor, whose lettering is the deck's).
          */
         maskStyleText?: true
+        /** ENG-1910 — paint from these references instead (the deck's own slides, no outside example). */
+        references?: CarouselReferenceManifest
       }) => {
         const window = options.window ?? windowPlan?.window ?? null
-        const paintManifest = withBodyType(window
+        const paintManifest = options.references ?? withBodyType(window
           ? withAnchor(window.manifest)
           : options.illustrated || options.photographic ? withoutContentReference(manifest) : manifest)
         // ENG-1910 — once the slide's first paint was refused, every later paint of it blurs the words too.
@@ -2755,8 +2775,24 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           try {
             repainted = await paintOnce({ budgetMs: repaintLeftMs, model: refusal.model, fallbackModels: [], usageTag: CAROUSEL_REFUSAL_REPAINT_USAGE_TAG, maskStyleText: true })
           } catch (repaintError) {
-            refusalRepainted = false
-            throw isGraphicRefusal(repaintError) ? repaintError : refusal
+            // ENG-1910 (prod, 6 Nov, run ea2a17bc slide 5) — the blurred repaint was refused as well, and the
+            // slide shipped text-only. Once more, from this deck's own painted cover alone: the outside
+            // example (another publisher's news post) is what the safety system objects to, and the cover
+            // already carries the copied look. Same model, never a vendor switch (ENG-615), only with a deck
+            // anchor and the time for it; anything else leaves the refusal as the verdict.
+            const deckOnly = isGraphicRefusal(repaintError) ? deckOnlyReferences(manifest) : null
+            const deckLeftMs = slideBudgetMs - (Date.now() - paintStartedAt) - WORD_CHECK_MIN_TIMEOUT_MS
+            if (!deckOnly || deckLeftMs < MIN_LADDER_RUNG_MS) {
+              refusalRepainted = false
+              throw isGraphicRefusal(repaintError) ? repaintError : refusal
+            }
+            try {
+              repainted = await paintOnce({ budgetMs: deckLeftMs, model: refusal.model, fallbackModels: [], usageTag: CAROUSEL_REFUSAL_DECK_REPAINT_USAGE_TAG, references: deckOnly })
+              refusalRepaintedFromDeck = true
+            } catch (deckError) {
+              refusalRepainted = false
+              throw isGraphicRefusal(deckError) ? deckError : refusal
+            }
           }
           const normalizeStartedAt = Date.now()
           // The rungs that failed on availability before the refusing one are still how this slide was
@@ -3672,6 +3708,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             // silent. The QA surface reads reason codes, not `fell_back_from`.
             ...(result.fellBackFrom.length > 0 ? ['provider_fallback'] : []),
             ...(refusalRepainted ? [REFUSAL_REPAINTED_CODE] : []),
+            ...(refusalRepaintedFromDeck ? [REFUSAL_REPAINTED_FROM_DECK_CODE] : []),
             ...paintedTextReasonCodes(textGeometry),
             // ENG-889 — what the word check said of the paint that shipped (after its one repaint).
             ...(wordCheck ? paintedWordCheckReasonCodes(wordCheck) : []),
