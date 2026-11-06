@@ -65,6 +65,7 @@ import {
 } from '@/lib/mcp/public-tools'
 import { mcpVideoStartSchema } from '@/lib/mcp/video-catalog'
 import { listAdLibrary, planAd } from '@/lib/ads/plan-ad'
+import { makeAd } from '@/lib/mcp/make-ad'
 import { AD_GOALS, AD_HOOK_PATTERN_IDS } from '@/lib/ads/ad-hooks'
 import { AD_AUDIENCES, AD_CATEGORIES, AD_DURATION_MAX, AD_DURATION_MIN, AD_PRODUCT_NEEDS } from '@/lib/ads/ad-templates'
 
@@ -251,6 +252,33 @@ const handler = createMcpHandler(
         const result = planAd(input)
         if (!result.ok) return { isError: true as const, content: [{ type: 'text' as const, text: result.error }] }
         return textResult(JSON.stringify(result.plan))
+      },
+    )
+
+    registerAppTool(
+      server,
+      'make_ad',
+      {
+        title: 'Make an ad',
+        description: `Makes one Seedance ad from a product link, or three when they ask. 9:16, 15 seconds unless they name a length from 6 to 20. Ask only if they were unclear about one ad or three. The first call quotes the whole set and returns confirmedUsageCents. Pass that same number to start. The ads save to this account's library. Nothing is posted. Pass the same idempotencyKey on retry. ${MCP_REPLY_GUIDE}`,
+        inputSchema: z.object({
+          productUrl: z.string().trim().min(1).max(2000),
+          count: z.number().int().min(1).max(3).optional(),
+          durationSec: z.number().int().min(AD_DURATION_MIN).max(AD_DURATION_MAX).optional(),
+          confirmedUsageCents: z.number().int().min(0).max(1_000_000).optional(),
+          idempotencyKey: z.string().trim().min(8).max(180).regex(/^[A-Za-z0-9_.:-]+$/).optional(),
+        }),
+        annotations: { readOnlyHint: false },
+        _meta: ITEM_UI,
+      },
+      async (input, ctx) => {
+        const actor = actorFromAuth(ctx.http?.authInfo)
+        if (!actor) return serverError()
+        if (input.confirmedUsageCents !== undefined) {
+          if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
+          if (await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
+        }
+        return readMedia(makeAd(actor.publisherId, input), ctx)
       },
     )
 

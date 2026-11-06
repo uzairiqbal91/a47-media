@@ -144,6 +144,8 @@ A prompt-only \`start_video\` stays Kling 3.0, 3 seconds, 720p, 16:9, silent. \`
 
 \`list_ad_templates\` lists nine hook patterns (H1–H9, the kinds of opening), one template per ad format (talking head, unboxing, reaction, before and after, presenter, motion, versus, problem, reveal, POV, texture) and the styles they run in. Filter it by \`category\`, \`audience\` or \`needs\`. Every ad is 9:16, 15 seconds by default. Under 10 seconds \`plan_ad\` makes a cut-down. \`plan_ad\` takes a template, an optional style, a \`goal\` (awareness, sales or leads), an optional \`hookPattern\` and a short brief (product, problem, hook, offer, cta, claim) and returns the prompt, the \`start_video\` arguments and the captions to burn in after. It starts nothing. Quote with \`estimate_video_cost\`, then start with \`confirmedUsageCents\`. If \`missing\` lists offer or cta, ask for them first. Every claim, number, price, review line and comparison in an ad comes from the client's brief or product page, or it is left out. Never write one from your own knowledge.
 
+\`make_ad\` takes a product link and makes one Seedance ad, 9:16, 15 seconds, or three ads and a length when they ask. It quotes the whole set once. Pass \`confirmedUsageCents\` to start. The ads save to the library. Nothing is posted. If a brand kit exists, the ad uses it. Pass the same \`idempotencyKey\` on retry.
+
 ## Voice
 
 \`start_speech\` reads text in a stock voice. A plain request uses Maia. The tool quotes the price in one line. Pass \`confirmedUsageCents\` to spend. \`list_voices\` is there when they ask which voices exist. Pass the same \`idempotencyKey\` on retry. A long script returns an id. Poll \`get_generation_link\`.
