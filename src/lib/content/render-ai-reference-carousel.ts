@@ -40,6 +40,7 @@ import { FALLBACK_RUNG_RESERVE_MS } from '@/lib/ai/graphic-ladder-limits'
 import { checkGeneratedFigure } from '@/lib/content/generated-figure-check'
 import {
   checkGraphicWords,
+  PAINTED_LETTERS_MALFORMED_CODE,
   PAINTED_TEXT_CUT_AT_EDGE_CODE,
   PAINTED_TEXT_MISMATCH_CODE,
   PAINTED_TEXT_OUTSIDE_SHAPE_CODE,
@@ -819,6 +820,7 @@ export function paintedWordCheckReasonCodes(check: GraphicWordCheck): string[] {
   return [
     ...(check.status === 'mismatch' ? [PAINTED_TEXT_MISMATCH_CODE] : []),
     ...(check.status === 'mismatch' && check.unexpectedText.length > 0 ? [PAINTED_UNEXPECTED_TEXT_CODE] : []),
+    ...(check.status === 'mismatch' && (check.malformedLetters?.length ?? 0) > 0 ? [PAINTED_LETTERS_MALFORMED_CODE] : []),
     ...(check.cutAtEdge.length > 0 ? [PAINTED_TEXT_CUT_AT_EDGE_CODE] : []),
     ...((check.outsideShape?.length ?? 0) > 0 ? [PAINTED_TEXT_OUTSIDE_SHAPE_CODE] : []),
   ]
@@ -980,7 +982,13 @@ function wordCheckAttemptRecord(attempt: 'first' | 'repaint' | 'repaint_simplifi
     attempt,
     verdict: check.status,
     ...(check.status === 'mismatch'
-      ? { misspelled: check.misspelled, missing: check.missing, unexpected_text: check.unexpectedText, ...(check.repeated?.length ? { repeated: check.repeated } : {}) }
+      ? {
+        misspelled: check.misspelled,
+        missing: check.missing,
+        unexpected_text: check.unexpectedText,
+        ...(check.repeated?.length ? { repeated: check.repeated } : {}),
+        ...(check.malformedLetters?.length ? { malformed_letters: check.malformedLetters } : {}),
+      }
       : {}),
     ...(check.status === 'unavailable' ? { reason: check.reason } : { cut_at_edge: check.cutAtEdge }),
     ...(check.status !== 'unavailable' && check.outsideShape?.length ? { outside_shape: check.outsideShape } : {}),
