@@ -634,7 +634,7 @@ function MadeVideo({ pieceId, reviewStatus, content, canReview, onApproved, onCh
         </div>
       </div>
       {changing && (
-        <p className="flex items-center gap-2 rounded-xl border border-sky-200 bg-sky-50 p-3 text-xs text-sky-950" data-testid="made-changing">
+        <p className="flex items-center gap-2 rounded-xl border border-border bg-muted p-3 text-xs text-foreground" data-testid="made-changing">
           <Loader2 className="h-3.5 w-3.5 animate-spin" />
           Making your change. The video below is the previous one until the new one is ready (a minute or two).
         </p>

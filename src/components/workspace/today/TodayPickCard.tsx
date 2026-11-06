@@ -32,6 +32,7 @@ import { TodayVideoReview, type VideoReviewAction } from './TodayVideoReview'
 import { readAcceptedSlideshow, readAcceptedVideoCarousel, readSlideshowPiece, type AcceptedSlideshow } from '@/lib/editorial/morning-slideshow-state'
 import type { TodayClip, TodayReel, TodayReelCarousel } from '@/lib/editorial/today-view'
 import { STYLED_VIDEO_PAGE_CENTS } from '@/lib/usage/prices'
+import { PlainButton } from '@/components/ui/plain-button'
 
 /** A video can be watched, changed and approved only while its story is still to come. */
 const VIDEO_EDITABLE_STATUSES = new Set(['pending', 'queued', 'held'])
@@ -728,14 +729,13 @@ export function TodayPickCard({
             {/* ENG-1862 — approved by accident: back to waiting for a person, the piece kept. Quiet, like
                 the video card's own "Take back approval"; the red Drop below is the destructive one. */}
             {onTakeBack && !pieceRejected && canTakeBackStory(item) && (
-              <button
-                type="button"
+              <PlainButton
                 disabled={busy}
                 onClick={onTakeBack}
                 className="inline-flex min-h-[44px] items-center px-1 text-xs font-semibold text-muted-foreground underline underline-offset-2 disabled:opacity-50"
               >
                 Take back approval
-              </button>
+              </PlainButton>
             )}
             {item.published_url && (
               <a

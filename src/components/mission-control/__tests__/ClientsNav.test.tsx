@@ -51,6 +51,32 @@ describe('ClientsNav (ENG-1486)', () => {
     pathname = '/w/w1/library'
   })
 
+  it('shows Ad library under Studio for staff, and marks it (not Dashboard) current on the ads pages (ENG-1883)', () => {
+    pathname = '/mission-control'
+    const first = renderNav({ isStaff: true })
+    const links = screen.getAllByRole('link').map((link) => link.getAttribute('aria-label'))
+    expect(links.indexOf('Ad library')).toBe(links.indexOf('Studio') + 1)
+    expect(screen.getByRole('link', { name: 'Ad library' })).toHaveAttribute('href', '/mission-control/ads')
+    expect(screen.getByRole('link', { name: 'Ad library' })).not.toHaveAttribute('aria-current')
+    first.unmount()
+    for (const path of ['/mission-control/ads', '/mission-control/ads/0f3c1a52-2b6e-4f1e-9a51-6f1f0c9b1d2a']) {
+      pathname = path
+      const { unmount } = renderNav({ isStaff: true })
+      expect(screen.getByRole('link', { name: 'Ad library' })).toHaveAttribute('aria-current', 'page')
+      expect(screen.getByRole('link', { name: 'Dashboard' })).not.toHaveAttribute('aria-current')
+      unmount()
+    }
+    pathname = '/w/w1/library'
+  })
+
+  it('hides Ad library from non-staff and external logins (ENG-1883)', () => {
+    const { unmount } = renderNav()
+    expect(screen.queryByRole('link', { name: 'Ad library' })).toBeNull()
+    unmount()
+    renderNav({ isStaff: true, isExternal: true })
+    expect(screen.queryByRole('link', { name: 'Ad library' })).toBeNull()
+  })
+
   it('hides Studio and Add client for external users, and keeps Dashboard', () => {
     renderNav({ isExternal: true })
     expect(screen.getByRole('link', { name: 'Dashboard' })).toHaveAttribute('href', '/mission-control')

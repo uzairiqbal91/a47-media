@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import { Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
+import { PlainButton } from '@/components/ui/plain-button'
 
 /**
  * ENG-1862 — "Take back approval" on an approved Library piece: it goes back to waiting for review,
@@ -47,14 +48,13 @@ export function TakeBackApprovalButton({
   }
 
   return (
-    <button
-      type="button"
+    <PlainButton
       disabled={busy}
       onClick={() => void takeBack()}
       className={`inline-flex min-h-[44px] items-center gap-1 text-xs font-semibold text-muted-foreground underline underline-offset-2 disabled:opacity-50 lg:min-h-0 ${className}`}
     >
       {busy && <Loader2 aria-hidden className="h-3 w-3 animate-spin" />}
       Take back approval
-    </button>
+    </PlainButton>
   )
 }

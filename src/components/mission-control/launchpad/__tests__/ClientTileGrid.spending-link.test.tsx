@@ -16,6 +16,11 @@ describe('launchpad "Spending" link (ENG-1242)', () => {
     expect(screen.getByRole('link', { name: 'Vendor costs' })).toBeInTheDocument()
   })
 
+  it('has no Ad library button: it moved to the sidebar, under Studio (ENG-1883)', () => {
+    render(<ClientTileGrid clients={[]} />)
+    expect(screen.queryByRole('link', { name: 'Ad library' })).toBeNull()
+  })
+
   it('never renders for other staff', () => {
     render(<ClientTileGrid clients={[]} />)
     expect(screen.queryByRole('link', { name: 'Spending' })).toBeNull()

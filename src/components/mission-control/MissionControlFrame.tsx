@@ -86,6 +86,7 @@ export function MissionControlFrame({
           clients={clients}
           studioNewCount={studioNewCount}
           isExternal={isExternal}
+          isStaff={isStaff}
         />
       )}
     >

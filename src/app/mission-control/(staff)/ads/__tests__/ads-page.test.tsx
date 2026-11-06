@@ -1,0 +1,186 @@
+import { render, screen } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const ID_A = '0f3c1a52-2b6e-4f1e-9a51-6f1f0c9b1d2a'
+const ID_B = '1a2b3c4d-2b6e-4f1e-9a51-6f1f0c9b1d2b'
+
+const mocks = vi.hoisted(() => ({
+  user: { value: null as null | { id: string } },
+  isStaff: { value: true as boolean | null, error: null as null | { message: string } },
+  rows: { value: [] as Record<string, unknown>[] },
+  breakdowns: { value: [] as Record<string, unknown>[], error: null as null | { message: string } },
+  createSignedUrls: vi.fn(),
+  writes: vi.fn(),
+  serviceCreated: vi.fn(),
+}))
+
+vi.mock('server-only', () => ({}))
+vi.mock('next/navigation', () => ({
+  redirect: (url: string) => {
+    throw new Error(`REDIRECT:${url}`)
+  },
+  notFound: () => {
+    throw new Error('NOT_FOUND')
+  },
+}))
+
+function query(table: string) {
+  const result = () =>
+    table === 'ad_library_items'
+      ? { data: mocks.rows.value, error: null }
+      : { data: mocks.breakdowns.error ? null : mocks.breakdowns.value, error: mocks.breakdowns.error }
+  const q: Record<string, unknown> = {}
+  for (const m of ['select', 'order', 'limit', 'eq']) q[m] = () => q
+  for (const m of ['insert', 'update', 'upsert', 'delete']) q[m] = (...args: unknown[]) => mocks.writes(table, m, args)
+  q.maybeSingle = async () => {
+    const r = result()
+    return { data: r.data?.[0] ?? null, error: r.error }
+  }
+  q.then = (resolve: (v: unknown) => unknown) => resolve(result())
+  return q
+}
+
+vi.mock('@/lib/supabase/server', () => ({
+  createClient: async () => ({
+    auth: { getUser: async () => ({ data: { user: mocks.user.value } }) },
+    rpc: async (name: string) => {
+      if (name !== 'is_staff') throw new Error(`unexpected rpc ${name}`)
+      return { data: mocks.isStaff.value, error: mocks.isStaff.error }
+    },
+  }),
+  createServiceClient: async () => {
+    mocks.serviceCreated()
+    return {
+      from: query,
+      storage: { from: (bucket: string) => ({ createSignedUrls: (p: string[], ttl: number) => mocks.createSignedUrls(bucket, p, ttl) }) },
+    }
+  },
+}))
+
+import AdsPage from '../page'
+import AdDetailPage from '../[adId]/page'
+
+const row = (over: Record<string, unknown>) => ({
+  category: 'coffee',
+  advertiser: 'dunkin',
+  source: 'tiktok_competitor_profile',
+  searched_for: null,
+  link: 'https://www.tiktok.com/@dunkin/video/1',
+  media_type: 'VIDEO',
+  text: 'she always answr',
+  cta: null,
+  started_at: new Date(Date.now() - 5 * 86_400_000).toISOString(),
+  days_running: 5,
+  versions: null,
+  length_seconds: 8,
+  plays: 100_000,
+  likes: 5_000,
+  comments: 100,
+  shares: 200,
+  saves: 300,
+  engagement_rate: 0.056,
+  storage_paths: ['coffee/tiktok_competitor_profile/1.mp4'],
+  unreadable_reason: null,
+  labels: { hook: { description: 'A glazed Munchkin on FaceTime', type: 'humour-meme' }, format: 'slideshow', trend: 'FaceTime call meme' },
+  pulled_at: '2026-11-04T00:00:00Z',
+  ctr: null,
+  language: 'en',
+  ...over,
+})
+
+describe('/mission-control/ads (ENG-1883)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.user.value = { id: 'staff-1' }
+    mocks.isStaff.value = true
+    mocks.isStaff.error = null
+    mocks.breakdowns.value = []
+    mocks.breakdowns.error = null
+    mocks.rows.value = [
+      row({ id: ID_A, plays: 900_000 }),
+      row({ id: ID_B, advertiser: 'starbucks', plays: 50_000, storage_paths: [], unreadable_reason: 'File over 50 MB' }),
+    ]
+    mocks.createSignedUrls.mockImplementation(async (_b: string, paths: string[]) => ({
+      data: paths.map((p) => ({ path: p, signedUrl: `https://stg.supabase.co/storage/v1/object/sign/ad-library/${p}?token=t`, error: null })),
+      error: null,
+    }))
+  })
+
+  it('sends a logged-out visitor to login before reading anything', async () => {
+    mocks.user.value = null
+    await expect(AdsPage({ searchParams: Promise.resolve({}) })).rejects.toThrow('REDIRECT:/auth/login')
+    expect(mocks.serviceCreated).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['is_staff is false', false, null],
+    ['is_staff is null', null, null],
+    ['the is_staff RPC errors', null, { message: 'boom' }],
+  ])('sends non-staff to /dashboard when %s, before any service-role read', async (_n, value, error) => {
+    mocks.isStaff.value = value
+    mocks.isStaff.error = error
+    await expect(AdsPage({ searchParams: Promise.resolve({}) })).rejects.toThrow('REDIRECT:/dashboard')
+    await expect(AdDetailPage({ params: Promise.resolve({ adId: ID_A }) })).rejects.toThrow('REDIRECT:/dashboard')
+    expect(mocks.serviceCreated).not.toHaveBeenCalled()
+  })
+
+  it('lists the ads for staff with thumbnails from 1-hour signed links on the private bucket', async () => {
+    render(await AdsPage({ searchParams: Promise.resolve({}) }))
+    expect(screen.getByRole('heading', { name: 'Ad library' })).toBeInTheDocument()
+    expect(screen.getByText('2 of 2 ads')).toBeInTheDocument()
+    expect(mocks.createSignedUrls).toHaveBeenCalledWith('ad-library', ['coffee/tiktok_competitor_profile/1.mp4'], 3600)
+    const links = screen.getAllByRole('link').filter((a) => a.getAttribute('href')?.startsWith('/mission-control/ads/'))
+    expect(links.map((a) => a.getAttribute('href')).sort()).toEqual([`/mission-control/ads/${ID_A}`, `/mission-control/ads/${ID_B}`])
+    expect(mocks.writes).not.toHaveBeenCalled()
+  })
+
+  it('filters by advertiser and search from the URL', async () => {
+    render(await AdsPage({ searchParams: Promise.resolve({ advertiser: 'starbucks' }) }))
+    expect(screen.getByText('1 of 2 ads')).toBeInTheDocument()
+    expect(screen.getByTestId(`ad-row-${ID_B}`)).toBeInTheDocument()
+  })
+
+  it('still lists ads when the recipe table is missing', async () => {
+    mocks.breakdowns.error = { message: 'relation "ad_breakdowns" does not exist' }
+    render(await AdsPage({ searchParams: Promise.resolve({}) }))
+    expect(screen.getByText('2 of 2 ads')).toBeInTheDocument()
+  })
+
+  it('shows one ad with its player, labels, checks and "No recipe yet"', async () => {
+    render(await AdDetailPage({ params: Promise.resolve({ adId: ID_A }) }))
+    expect(screen.getByRole('heading', { name: 'dunkin' })).toBeInTheDocument()
+    expect(screen.getByLabelText('dunkin video')).toHaveAttribute('src', expect.stringContaining('token='))
+    expect(screen.getByText(/A glazed Munchkin on FaceTime/)).toBeInTheDocument()
+    expect(screen.getByText('Can we make it?')).toBeInTheDocument()
+    expect(screen.getByText('No recipe yet.')).toBeInTheDocument()
+    expect(mocks.writes).not.toHaveBeenCalled()
+  })
+
+  it('shows the recipe when there is one', async () => {
+    mocks.breakdowns.value = [
+      {
+        summary: 'dunkin recipe summary',
+        recipe: { template: { name: 'Reveal', why: 'Builds up' }, shots: [{ n: 1, startSec: 0, endSec: 2, shows: 'Donut close-up' }], ourVersion: { oneLiner: 'Our bag revealed' } },
+        template_id: 'reveal',
+        template_confidence: 0.6,
+        copy_check_passed: true,
+        created_at: '2026-11-04T00:00:00Z',
+      },
+    ]
+    render(await AdDetailPage({ params: Promise.resolve({ adId: ID_A }) }))
+    expect(screen.getByText(/Reveal \(0\.60\)/)).toBeInTheDocument()
+    expect(screen.getByText(/Donut close-up/)).toBeInTheDocument()
+    expect(screen.getByText('Our bag revealed')).toBeInTheDocument()
+    expect(screen.queryByText('No recipe yet.')).toBeNull()
+  })
+
+  it('names an unreadable file instead of showing a player', async () => {
+    render(await AdDetailPage({ params: Promise.resolve({ adId: ID_B }) }))
+    expect(screen.getByText('File over 50 MB')).toBeInTheDocument()
+  })
+
+  it('404s an unknown or malformed id', async () => {
+    await expect(AdDetailPage({ params: Promise.resolve({ adId: 'not-a-uuid' }) })).rejects.toThrow('NOT_FOUND')
+    await expect(AdDetailPage({ params: Promise.resolve({ adId: '9f3c1a52-2b6e-4f1e-9a51-6f1f0c9b1d2a' }) })).rejects.toThrow('NOT_FOUND')
+  })
+})

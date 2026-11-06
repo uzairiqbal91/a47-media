@@ -164,7 +164,7 @@ export function TemplateGallery({ workspaceId }: { workspaceId: string }) {
         </ul>
       )}
       <Dialog open={Boolean(using)} onOpenChange={(open) => { if (!open) setUsing(null) }}>
-        <DialogContent>
+        <DialogContent className="theme-creator theme-a47">
           <DialogTitle>Use {using?.name} for this brand</DialogTitle>
           <DialogDescription>Stories with these topics get this template. With none, it is used only as the default or when someone asks for it.</DialogDescription>
           <TagPicker tags={tags} suggestions={[]} fixedTags={fixedTags} onChange={setTags} testId="template-tags" />
