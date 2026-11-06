@@ -1314,11 +1314,17 @@ function PhoneAwareArticleBody({ markdown, pieceId }: { markdown: string; pieceI
   // A different piece is a fresh decision; neither an expansion nor a stale clipboard message may
   // carry into it. `copyFailed` was left out of this reset and stranded a failure notice under the
   // next piece's control, where it described something that never happened to it.
-  useEffect(() => {
+  //
+  // ENG-1876 — reset while rendering, and only when the text actually changes. As a `useEffect` it
+  // also ran on MOUNT, after the first paint: a "Show the rest" tap that landed before that deferred
+  // effect flushed was undone by it (a loaded CI worker hit this window every few runs).
+  const [shownMarkdown, setShownMarkdown] = useState(markdown)
+  if (shownMarkdown !== markdown) {
+    setShownMarkdown(markdown)
     setExpanded(false)
     setCopied(false)
     setCopyFailed(false)
-  }, [markdown])
+  }
 
   if (!truncated) return <RichText className="text-sm">{markdown}</RichText>
 
