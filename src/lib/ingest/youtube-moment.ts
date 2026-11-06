@@ -756,6 +756,18 @@ export async function checkYouTubeCuttable(url: string, options: { waitMs: numbe
   return { cuttable: downloading !== null && downloading >= SLOW_DOWNLOAD_SECONDS ? false : null, ...paid }
 }
 
+/** ENG-1909 — what a section run stopped at our wait says: a time-bound reason the caller retries. */
+export const SECTION_TOOK_TOO_LONG = 'Its moment could not be downloaded: the download took too long.'
+
+/**
+ * ENG-1909 — a run the bounded runner stopped that then settled ABORTED or TIMED-OUT: a known end (no
+ * file, cost on the record), not an unknown one. A run still going, or one whose status could not be
+ * read, stays unknown and is escalated. PURE.
+ */
+export function sectionRanOutOfTime(run: { status: string; indeterminate?: boolean }): boolean {
+  return Boolean(run.indeterminate) && /^(ABORTED|TIMED-OUT)$/.test(run.status)
+}
+
 /**
  * ENG-1333 R4 — one part of a YouTube video, made by the section downloader but NOT fetched here: its
  * file's address, for a Vercel Sandbox to fetch and shrink beside the others. Asked again once when a run
@@ -790,6 +802,10 @@ export async function runYouTubeSection(url: string, window: Pick<YouTubeMoment,
     }, { timeoutSecs: Math.ceil((options.waitMs ?? 90_000) / 1000) + 10, waitMs: Math.min(options.waitMs ?? 90_000, left()), maxChargeUsd: cap, memoryMbytes: 1024, build: YOUTUBE_SECTION_BUILD }), YOUTUBE_SECTION_MAX_CHARGE_USD).catch(() => null)
     if (!run) { why = 'the download could not start'; continue }
     await recordApifyCost(options.sink, run, YOUTUBE_SECTION_OPERATION)
+    // ENG-1909 (prod, 6 Nov: reel 2796ef74 failed for good with "0 of 6 moments") — a run we stopped at
+    // our wait and that then SETTLED as aborted or timed out has a known end: no file, its cost recorded.
+    // It ran out of time, as a slow part does, so the caller tries it again in a later slot.
+    if (sectionRanOutOfTime(run)) return { ok: false, code: 'vendor_error', reason: SECTION_TOOK_TOO_LONG, runId: run.runId, costUsd: run.costUsd }
     // An unknown end is escalated, never retried blindly (critical invariants).
     if (run.indeterminate) return escalate(options.sink, run, 'section') as Promise<YouTubeDownload & { ok: false }>
     if (run.status !== 'SUCCEEDED' || !run.datasetId) { why = `the download ${run.status.toLowerCase()}`; continue }

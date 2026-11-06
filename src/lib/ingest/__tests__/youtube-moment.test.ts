@@ -447,3 +447,25 @@ describe('ENG-1820 — a still\'s section is short', () => {
     expect(sectionTimeframe({ startSeconds: 0, endSeconds: 2 }, 1)).toBe('00:00:00-00:00:03')
   })
 })
+
+describe('ENG-1909 — a section run stopped at our wait that settled aborted is time-bound, not unknown', () => {
+  it('ABORTED or TIMED-OUT after the abort: "took too long" (retried later), never escalated; a run still unknown is escalated', async () => {
+    const { runYouTubeSection, sectionRanOutOfTime, SECTION_TOOK_TOO_LONG } = await import('../youtube-moment')
+    expect(sectionRanOutOfTime({ status: 'ABORTED', indeterminate: true })).toBe(true)
+    expect(sectionRanOutOfTime({ status: 'TIMED-OUT', indeterminate: true })).toBe(true)
+    expect(sectionRanOutOfTime({ status: 'UNKNOWN', indeterminate: true })).toBe(false)
+    expect(sectionRanOutOfTime({ status: 'RUNNING', indeterminate: true })).toBe(false)
+    expect(sectionRanOutOfTime({ status: 'ABORTED', indeterminate: false })).toBe(false)
+    vi.mocked(reportOpsAlert).mockClear()
+    const window = { startSeconds: 117, endSeconds: 121 }
+    const aborted = vi.fn(async () => ({ status: 'ABORTED', datasetId: null, costUsd: 0.01, runId: 'run-slow', indeterminate: true }))
+    const slow = await runYouTubeSection('https://www.youtube.com/watch?v=D76BdIPTfGw', window, { deadline: Date.now() + 300_000, deps: { runActor: aborted as never } })
+    expect(slow).toMatchObject({ ok: false, reason: SECTION_TOOK_TOO_LONG, runId: 'run-slow' })
+    expect(aborted).toHaveBeenCalledTimes(1)
+    expect(reportOpsAlert).not.toHaveBeenCalled()
+    const unknown = vi.fn(async () => ({ status: 'UNKNOWN', datasetId: null, costUsd: null, runId: 'run-lost', indeterminate: true }))
+    const lost = await runYouTubeSection('https://www.youtube.com/watch?v=D76BdIPTfGw', window, { deadline: Date.now() + 300_000, sink: { service: {}, workspaceId: 'w' } as never, deps: { runActor: unknown as never } })
+    expect(lost).toMatchObject({ ok: false, reason: expect.stringMatching(/unknown state/) })
+    expect(reportOpsAlert).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ kind: 'youtube_download_indeterminate', dedupeKey: 'run-lost' }))
+  })
+})
