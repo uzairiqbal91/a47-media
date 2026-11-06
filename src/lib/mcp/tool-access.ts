@@ -1,7 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { EXPECTED_AGENT_TOOLS } from '@/lib/agent/tool-registry-types'
 import { createServiceClient } from '@/lib/supabase/server'
-import { getMcCapabilities, type McCapabilityKind } from '@/lib/workspace/mc-capabilities'
+import type { McCapabilityKind } from '@/lib/workspace/mc-capabilities'
 
 /**
  * Who may list and call a tool on the one a47 MCP server.
@@ -141,14 +141,24 @@ export function mcpToolRoleFromKind(kind: McCapabilityKind): McpToolRole {
   }
 }
 
+/**
+ * One lookup for OAuth access tokens and API keys.
+ * The caller passes the publisher id from the token subject.
+ * A missing row or a failed read denies staff.
+ */
 export async function mcpToolActorForPublisher(
   publisherId: string,
   client?: SupabaseClient,
 ): Promise<McpToolActor> {
   try {
     const supabase = client ?? await createServiceClient()
-    const capabilities = await getMcCapabilities(supabase, publisherId)
-    return { role: mcpToolRoleFromKind(capabilities.kind) }
+    const { data, error } = await supabase
+      .from('publishers')
+      .select('is_staff')
+      .eq('id', publisherId)
+      .maybeSingle()
+    if (error || data?.is_staff !== true) return { role: 'b2c' }
+    return { role: 'staff' }
   } catch (error) {
     console.error('[mcp/tool-access] role lookup failed', {
       publisherId,

@@ -3,8 +3,9 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { POST } from '@/app/api/mcp/route'
+import { signAccessToken } from '@/lib/mcp/oauth/crypto'
 import { MCP_PUBLIC_TOOLS } from '@/lib/mcp/public-tools'
-import { MCP_TOOL_ROLE_REFUSAL_SUFFIX } from '@/lib/mcp/tool-access'
+import { MCP_B2C_TOOL_NAMES, MCP_TOOL_ROLE_REFUSAL_SUFFIX } from '@/lib/mcp/tool-access'
 import { createServiceClient } from '@/lib/supabase/server'
 import { PUBLISHER_ID, makeChain } from '../v1/test-helpers'
 
@@ -14,9 +15,19 @@ vi.mock('@/lib/supabase/server', () => ({
 
 const RAW_KEY = 'personal-key-personal-key-personal'
 
-function installClient(staff: boolean, publisherId: string | null = PUBLISHER_ID) {
+function installClient(
+  staff: boolean,
+  publisherId: string | null = PUBLISHER_ID,
+  options?: { publisherMissing?: boolean },
+) {
   vi.mocked(createServiceClient).mockImplementation(async () => ({
     from: (name: string) => {
+      if (name === 'publishers') {
+        return makeChain({
+          data: options?.publisherMissing ? null : { is_staff: staff },
+          error: null,
+        })
+      }
       if (name === 'api_keys') {
         return makeChain({
           data: {
@@ -187,6 +198,61 @@ describe('POST /api/mcp tool access', () => {
     })
     expect(res.status).toBe(401)
     expect(await res.text()).not.toContain(MCP_TOOL_ROLE_REFUSAL_SUFFIX)
+  })
+
+  it('uses publishers.is_staff for an OAuth subject on list and call', async () => {
+    process.env.MCP_OAUTH_SIGNING_SECRET = 'mcp-oauth-test-secret-mcp-oauth-test-secret'
+    const bearerFor = async (publisherId: string) => {
+      const { token } = await signAccessToken({
+        publisherId,
+        clientId: 'oauth-client-not-the-publisher',
+        scopes: ['media:read', 'media:write'],
+        issuer: 'http://localhost:3000',
+        audience: 'http://localhost:3000/api/mcp',
+      })
+      return `Bearer ${token}`
+    }
+    const listNames = async (authorization: string) => {
+      const listed = await rpcPayload(await post(
+        { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} },
+        authorization,
+      ))
+      return (listed.result?.tools ?? []).map((tool) => tool.name)
+    }
+    const callResearchAd = async (authorization: string) => rpcPayload(await post({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: 'research_ad', arguments: {} },
+    }, authorization))
+
+    installClient(true)
+    const staffBearer = await bearerFor(PUBLISHER_ID)
+    const staffNames = await listNames(staffBearer)
+    expect(staffNames).toHaveLength(28)
+    expect(staffNames).toEqual(expect.arrayContaining([...MCP_B2C_TOOL_NAMES, 'research_ad']))
+    const staffCall = await callResearchAd(staffBearer)
+    expect(staffCall.result?.isError).not.toBe(true)
+    expect(staffCall.result?.content?.[0]?.text).toBe('Staff only. What makes an ad work, or what is trending.')
+
+    installClient(false)
+    const b2cBearer = await bearerFor('44444444-4444-4444-8444-444444444444')
+    const b2cNames = await listNames(b2cBearer)
+    expect(b2cNames).toHaveLength(24)
+    expect(b2cNames).toEqual(expect.arrayContaining([...MCP_B2C_TOOL_NAMES]))
+    expect(b2cNames).not.toContain('research_ad')
+    const b2cCall = await callResearchAd(b2cBearer)
+    expect(b2cCall.result?.isError).toBe(true)
+    expect(b2cCall.result?.content?.[0]?.text).toBe(`research_ad ${MCP_TOOL_ROLE_REFUSAL_SUFFIX}`)
+
+    installClient(true, PUBLISHER_ID, { publisherMissing: true })
+    const missingBearer = await bearerFor('55555555-5555-4555-8555-555555555555')
+    const missingNames = await listNames(missingBearer)
+    expect(missingNames).toHaveLength(24)
+    expect(missingNames).not.toContain('research_ad')
+    const missingCall = await callResearchAd(missingBearer)
+    expect(missingCall.result?.isError).toBe(true)
+    expect(missingCall.result?.content?.[0]?.text).toBe(`research_ad ${MCP_TOOL_ROLE_REFUSAL_SUFFIX}`)
   })
 
   it('does not answer an anonymous staff-tool call with the role refusal', async () => {

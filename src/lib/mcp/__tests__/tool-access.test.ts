@@ -152,19 +152,50 @@ describe('MCP tool access', () => {
     expect(mcpToolRoleFromKind('unknown')).toBe('b2c')
   })
 
-  it('reads staff from the Mission Control capability check', async () => {
+  it('reads publishers.is_staff and denies staff when the lookup fails', async () => {
     const publisherId = '33333333-3333-4333-8333-333333333333'
-    const staffClient = {
-      rpc: async (name: string) => {
-        expect(name).toBe('is_staff')
-        return { data: true, error: null }
+    const clientFor = (
+      result: { data: { is_staff: boolean } | null; error: { message: string } | null },
+    ) => ({
+      from: (table: string) => {
+        expect(table).toBe('publishers')
+        return {
+          select: (columns: string) => {
+            expect(columns).toBe('is_staff')
+            return {
+              eq: (column: string, value: string) => {
+                expect(column).toBe('id')
+                expect(value).toBe(publisherId)
+                return { maybeSingle: async () => result }
+              },
+            }
+          },
+        }
+      },
+    }) as unknown as SupabaseClient
+
+    await expect(mcpToolActorForPublisher(publisherId, clientFor({
+      data: { is_staff: true },
+      error: null,
+    }))).resolves.toEqual({ role: 'staff' })
+    await expect(mcpToolActorForPublisher(publisherId, clientFor({
+      data: { is_staff: false },
+      error: null,
+    }))).resolves.toEqual({ role: 'b2c' })
+    await expect(mcpToolActorForPublisher(publisherId, clientFor({
+      data: null,
+      error: null,
+    }))).resolves.toEqual({ role: 'b2c' })
+    await expect(mcpToolActorForPublisher(publisherId, clientFor({
+      data: null,
+      error: { message: 'down' },
+    }))).resolves.toEqual({ role: 'b2c' })
+
+    const exploded = {
+      from: () => {
+        throw new Error('down')
       },
     } as unknown as SupabaseClient
-    await expect(mcpToolActorForPublisher(publisherId, staffClient)).resolves.toEqual({ role: 'staff' })
-
-    const failed = {
-      rpc: async () => ({ data: null, error: { message: 'down' } }),
-    } as unknown as SupabaseClient
-    await expect(mcpToolActorForPublisher(publisherId, failed)).resolves.toEqual({ role: 'b2c' })
+    await expect(mcpToolActorForPublisher(publisherId, exploded)).resolves.toEqual({ role: 'b2c' })
   })
 })
