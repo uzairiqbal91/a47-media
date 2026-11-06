@@ -14,6 +14,7 @@ const SPEND_TOOL_NAMES = new Set([
   'start_sound_scene',
   'cancel_generation',
   'make_ad',
+  'check_ad',
 ])
 
 export function scopeQueryValue(params: URLSearchParams): string | null {

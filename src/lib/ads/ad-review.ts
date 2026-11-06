@@ -163,12 +163,35 @@ export interface ReviewAdVideoParams {
   callModel?: VideoCall
   /** Tests inject the duration; production probes the file. */
   probeDuration?: (path: string) => Promise<number | null>
+  /** Tests inject both facts. Production reads the file. A missing video stream is not a video. */
+  probeFile?: (path: string) => Promise<{ durationSeconds: number | null; isVideo: boolean }>
   /** Hears every completion, e.g. to write it to `workspace_cost_ledger`. */
   onCompletion?: (completion: OpenRouterCompletion) => Promise<void> | void
 }
 
-async function defaultProbe(path: string): Promise<number | null> {
-  return (await probeMedia(path)).durationSeconds
+export const AD_REVIEW_UNREADABLE = 'The video length could not be read, so this was not checked.'
+export const AD_REVIEW_NOT_VIDEO = 'That file is not a video, so this was not checked.'
+
+export class AdReviewUnreadable extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'AdReviewUnreadable'
+  }
+}
+
+async function defaultProbe(path: string): Promise<{ durationSeconds: number | null; isVideo: boolean }> {
+  const probed = await probeMedia(path)
+  const isVideo = probed.videoCodec != null && probed.width != null && probed.height != null
+  return { durationSeconds: probed.durationSeconds, isVideo }
+}
+
+async function probeFacts(params: ReviewAdVideoParams): Promise<{ durationSeconds: number | null; isVideo: boolean }> {
+  if (params.probeFile) return params.probeFile(params.videoPath)
+  if (params.probeDuration) {
+    const durationSeconds = await params.probeDuration(params.videoPath)
+    return { durationSeconds, isVideo: true }
+  }
+  return defaultProbe(params.videoPath)
 }
 
 async function videoBytes(path: string): Promise<Buffer> {
@@ -177,8 +200,46 @@ async function videoBytes(path: string): Promise<Buffer> {
 }
 
 export async function reviewAdVideo(params: ReviewAdVideoParams): Promise<AdReview> {
-  const durationSeconds = await (params.probeDuration ?? defaultProbe)(params.videoPath).catch(() => null)
-  const length = checkAdLength(durationSeconds, params.platform, params.lengthRanges)
+  const ranges = params.lengthRanges ?? DEFAULT_AD_LENGTH_RANGES
+  let facts: { durationSeconds: number | null; isVideo: boolean }
+  try {
+    facts = await probeFacts(params)
+  } catch {
+    throw new AdReviewUnreadable(AD_REVIEW_UNREADABLE)
+  }
+  if (!facts.isVideo) throw new AdReviewUnreadable(AD_REVIEW_NOT_VIDEO)
+  if (facts.durationSeconds == null || !Number.isFinite(facts.durationSeconds) || facts.durationSeconds <= 0) {
+    throw new AdReviewUnreadable(AD_REVIEW_UNREADABLE)
+  }
+  const durationSeconds = facts.durationSeconds
+  const length = checkAdLength(durationSeconds, params.platform, ranges)
+  const maxSeconds = ranges[params.platform].maxSeconds
+  if (durationSeconds > maxSeconds) {
+    const skipped: AdCheckResult = {
+      pass: false,
+      reason: `Not checked: the clip is longer than ${maxSeconds}s for ${params.platform}.`,
+    }
+    const checks: Record<AdCheckId, AdCheckResult> = {
+      brand: skipped,
+      hook: skipped,
+      offer: skipped,
+      cta: skipped,
+      length,
+      captions: skipped,
+    }
+    if (!params.brand.hasSavedLook) {
+      checks.brand = { pass: false, reason: `${params.brand.name} has no saved brand rules to check against.` }
+    }
+    return {
+      checks,
+      ...overallFromChecks(checks),
+      durationSeconds,
+      platform: params.platform,
+      costUsd: 0,
+      model: null,
+      attempts: 0,
+    }
+  }
   const video = (await videoBytes(params.videoPath)).toString('base64')
   const call = params.callModel ?? callOpenRouterVideoDetailed
   const userText = [

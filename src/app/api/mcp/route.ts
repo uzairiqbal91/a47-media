@@ -41,6 +41,7 @@ import { mcpOpenAiFileSchema } from '@/lib/mcp/chat-photo-file'
 import { CHAT_PHOTO_GUIDE, registerChatPhoto } from '@/lib/mcp/chat-photo-tools'
 import { mcpImageReferencesSchema } from '@/lib/mcp/image-references'
 import { listVoices, speechStartSchema, startSpeech } from '@/lib/mcp/speech'
+import { checkAd, checkAdInputSchema } from '@/lib/mcp/check-ad'
 import { registerMediaGallery } from '@/lib/mcp/gallery/register'
 import {
   myBrandInputSchema,
@@ -478,9 +479,37 @@ const handler = createMcpHandler(
         }
       },
     )
+    server.registerTool(
+      'check_ad',
+      {
+        title: 'Check an ad',
+        description: `Staff only. Is this ad good before you post it? Pass adId (a video in your workspace library) or mediaId (one video from your library). It checks brand, hook, offer, call to action, length and captions, and gives one short fix for each miss. platform is tiktok, reels, shorts or meta_feed. With no platform it uses tiktok. The first call returns a quoteId. Pass that quoteId to run the check. The same quoteId again returns the first result. What the check did not use comes back. ${MCP_REPLY_GUIDE}`,
+        inputSchema: checkAdInputSchema,
+        annotations: { readOnlyHint: false },
+      },
+      async (input, ctx) => {
+        const actor = actorFromAuth(ctx.http?.authInfo)
+        if (!actor) return serverError()
+        try {
+          const toolActor = await mcpToolActorForPublisher(actor.publisherId)
+          assertToolAllowed('check_ad', toolActor)
+          if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
+          if (await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
+          const result = await checkAd(actor.publisherId, input, { actor: toolActor })
+          if (result.error) return { isError: true as const, content: [{ type: 'text' as const, text: result.text }] }
+          return textResult(result.text)
+        } catch (error) {
+          if (error instanceof McpToolAccessError) {
+            return { isError: true as const, content: [{ type: 'text' as const, text: error.message }] }
+          }
+          console.error('[api/mcp] check_ad failed')
+          return serverError()
+        }
+      },
+    )
     const staffStubNames = (Object.keys(MCP_TOOL_ACCESS) as (keyof typeof MCP_TOOL_ACCESS)[])
-      .filter((name): name is Exclude<keyof typeof MCP_TOOL_ACCESS, 'setup_brand_from_store'> =>
-        name !== 'setup_brand_from_store')
+      .filter((name): name is Exclude<keyof typeof MCP_TOOL_ACCESS, 'check_ad' | 'setup_brand_from_store'> =>
+        name !== 'check_ad' && name !== 'setup_brand_from_store')
     for (const name of staffStubNames) {
       server.registerTool(
         name,

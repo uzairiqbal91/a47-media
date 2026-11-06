@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { POST } from '@/app/api/mcp/route'
 import { signAccessToken } from '@/lib/mcp/oauth/crypto'
 import { MCP_PUBLIC_TOOLS } from '@/lib/mcp/public-tools'
+import { LINK_NOT_FOUND } from '@/lib/mcp/b2c-media-links'
 import { MCP_B2C_TOOL_NAMES, MCP_TOOL_ROLE_REFUSAL_SUFFIX } from '@/lib/mcp/tool-access'
 import { createServiceClient } from '@/lib/supabase/server'
 import { PUBLISHER_ID, makeChain } from '../v1/test-helpers'
@@ -38,7 +39,7 @@ function installClient(
           error: null,
         })
       }
-      if (name === 'external_workspace_allowlist_block') {
+      if (name === 'external_workspace_allowlist_block' || name === 'ai_video_generations' || name === 'content_outputs') {
         return makeChain({ data: null, error: null })
       }
       throw new Error(`unexpected table ${name}`)
@@ -133,6 +134,18 @@ describe('POST /api/mcp tool access', () => {
       expect(refused.result?.content?.[0]?.text).toBe(`${name} ${MCP_TOOL_ROLE_REFUSAL_SUFFIX}`)
     }
 
+    const refusedWithId = await rpcPayload(await post({
+      jsonrpc: '2.0',
+      id: 6,
+      method: 'tools/call',
+      params: {
+        name: 'check_ad',
+        arguments: { mediaId: '99999999-9999-4999-8999-999999999999' },
+      },
+    }))
+    expect(refusedWithId.result?.isError).toBe(true)
+    expect(refusedWithId.result?.content?.[0]?.text).toBe(`check_ad ${MCP_TOOL_ROLE_REFUSAL_SUFFIX}`)
+
     const existing = await rpcPayload(await post({
       jsonrpc: '2.0',
       id: 3,
@@ -157,16 +170,30 @@ describe('POST /api/mcp tool access', () => {
     ]))
     expect(names).not.toContain('watch_video')
 
-    const called = await rpcPayload(await post({
+    const missing = await rpcPayload(await post({
       jsonrpc: '2.0',
       id: 4,
       method: 'tools/call',
       params: { name: 'check_ad', arguments: {} },
     }))
-    const text = called.result?.content?.map((part) => part.text).join('\n') ?? ''
-    expect(text).toBe('Staff only. Review an ad against the brand.')
-    expect(text).not.toContain(MCP_TOOL_ROLE_REFUSAL_SUFFIX)
-    expect(called.result?.isError).not.toBe(true)
+    const missingText = missing.result?.content?.map((part) => part.text).join('\n') ?? ''
+    expect(missing.result?.isError).toBe(true)
+    expect(missingText).toContain('media id')
+    expect(missingText).not.toContain(MCP_TOOL_ROLE_REFUSAL_SUFFIX)
+
+    const unknown = await rpcPayload(await post({
+      jsonrpc: '2.0',
+      id: 7,
+      method: 'tools/call',
+      params: {
+        name: 'check_ad',
+        arguments: { mediaId: '99999999-9999-4999-8999-999999999999' },
+      },
+    }))
+    const unknownText = unknown.result?.content?.map((part) => part.text).join('\n') ?? ''
+    expect(unknownText).toBe(LINK_NOT_FOUND)
+    expect(unknownText).not.toContain(MCP_TOOL_ROLE_REFUSAL_SUFFIX)
+    expect(unknown.result?.isError).not.toBe(true)
   })
 
   it('refuses a staff tool when the verified key has no uuid publisher id', async () => {
