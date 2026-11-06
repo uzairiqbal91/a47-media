@@ -6,6 +6,8 @@
  * Post for Me connections (`VALID_SOCIAL_PLATFORMS`); WordPress is not shown to clients.
  */
 
+import { alreadyOnPostformeMessageFromError } from '@/lib/social/connection-scope'
+
 /** A row of `GET /api/w/[workspaceId]/connectors/social`. */
 export interface SocialConnectionRow {
   platform: string
@@ -115,6 +117,8 @@ export function channelReturnMessage(params: URLSearchParams): ChannelReturnMess
     if (error === 'not_authenticated') {
       return { tone: 'error', message: 'You were signed out of A47. Sign in, then connect the channel again.' }
     }
+    const alreadyConnected = alreadyOnPostformeMessageFromError(error)
+    if (alreadyConnected) return { tone: 'error', message: alreadyConnected }
     return { tone: 'error', message: 'That channel didn’t connect. Try again, or ask A47 for help.' }
   }
   const connected = CHANNEL_PLATFORMS.find((p) => params.get(p.id) === 'connected')

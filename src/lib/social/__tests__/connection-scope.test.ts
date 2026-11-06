@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { SOCIAL_CONNECTION_CONFLICT } from '../connection-scope'
+import { SOCIAL_CONNECTION_CONFLICT, socialConnectionErrorMessage } from '../connection-scope'
 
 /**
  * The dead constraint name must not come back.
@@ -20,6 +20,16 @@ const ROUTES = [
   'src/app/api/linkedin/access-token/route.ts',
   'src/app/api/x/access-token/route.ts',
 ]
+
+describe('socialConnectionErrorMessage', () => {
+  it('names an account Post for Me already has, and keeps a plain failure generic', () => {
+    expect(socialConnectionErrorMessage('already_on_postforme_linkedin')).toBe(
+      'LinkedIn is already connected in Post for Me. Disconnect it there, then connect it here once.',
+    )
+    expect(socialConnectionErrorMessage('callback_failed')).toBe('Connection failed. Please try again.')
+    expect(socialConnectionErrorMessage('no_account_found')).toBe('Connection failed. Please try again.')
+  })
+})
 
 describe('SOCIAL_CONNECTION_CONFLICT', () => {
   it('names all three columns of the live unique index', () => {

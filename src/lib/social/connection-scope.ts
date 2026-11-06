@@ -56,6 +56,32 @@ export function singleDestinationErrorCode(platformId: string): string {
 
 const SINGLE_DESTINATION_ERROR_PREFIX = 'choose_one_destination_'
 
+const ALREADY_ON_POSTFORME_PREFIX = 'already_on_postforme_'
+
+const PLATFORM_LABELS: Record<string, string> = {
+  facebook: 'Facebook',
+  instagram: 'Instagram',
+  youtube: 'YouTube',
+  tiktok: 'TikTok',
+  x: 'X (Twitter)',
+  linkedin: 'LinkedIn',
+}
+
+/** Post for Me already has this account. The callback refused to save it again. */
+export function alreadyOnPostformeErrorCode(platformId: string): string {
+  return `${ALREADY_ON_POSTFORME_PREFIX}${platformId.toLowerCase()}`
+}
+
+export function alreadyOnPostformeMessage(platformId: string): string {
+  const name = PLATFORM_LABELS[platformId.toLowerCase()] ?? 'This channel'
+  return `${name} is already connected in Post for Me. Disconnect it there, then connect it here once.`
+}
+
+export function alreadyOnPostformeMessageFromError(errorCode: string): string | null {
+  if (!errorCode.startsWith(ALREADY_ON_POSTFORME_PREFIX)) return null
+  return alreadyOnPostformeMessage(errorCode.slice(ALREADY_ON_POSTFORME_PREFIX.length))
+}
+
 export function socialConnectionErrorMessage(errorCode: string): string {
   if (errorCode === FACEBOOK_CHOOSE_ONE_PAGE_ERROR) {
     return FACEBOOK_CHOOSE_ONE_PAGE_MESSAGE
@@ -64,6 +90,8 @@ export function socialConnectionErrorMessage(errorCode: string): string {
     const note = singleDestinationNote(errorCode.slice(SINGLE_DESTINATION_ERROR_PREFIX.length))
     if (note) return note
   }
+  const alreadyConnected = alreadyOnPostformeMessageFromError(errorCode)
+  if (alreadyConnected) return alreadyConnected
   return 'Connection failed. Please try again.'
 }
 
