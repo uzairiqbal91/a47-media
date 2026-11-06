@@ -1006,9 +1006,9 @@ describe('POST /api/mcp', () => {
       { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} },
     )
     expect(res.status).toBe(200)
-    expect(createServiceClient).not.toHaveBeenCalled()
     const tools = (await rpcPayload(res)).result?.tools ?? []
     expect(tools.map((tool) => tool.name)).toContain('list_library_links')
+    expect(tools.map((tool) => tool.name)).not.toContain('research_ad')
   })
 
   it('returns insufficient_scope when a read-only OAuth token calls a spend tool', async () => {

@@ -42,6 +42,19 @@ import { CHAT_PHOTO_GUIDE, registerChatPhoto } from '@/lib/mcp/chat-photo-tools'
 import { mcpImageReferencesSchema } from '@/lib/mcp/image-references'
 import { listVoices, speechStartSchema, startSpeech } from '@/lib/mcp/speech'
 import { registerMediaGallery } from '@/lib/mcp/gallery/register'
+import {
+  assertToolAllowed,
+  filterMcpToolsListBody,
+  MCP_TOOL_ACCESS,
+  mcpRequestListsTools,
+  mcpToolActorForPublisher,
+  mcpToolCalls,
+  mcpToolRefusalResponse,
+  mcpToolRequiresStaff,
+  McpToolAccessError,
+  toolsListBodyHasStaffTool,
+  type McpToolActor,
+} from '@/lib/mcp/tool-access'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 import {
   MCP_IMAGE_PRICE_LINE,
@@ -87,6 +100,18 @@ const FILE_ITEM_UI = {
   'openai/fileParams': ['photo'],
 }
 const ITEM_VIEW_LINE = 'App hosts show this file in the chat.'
+const STAFF_TOOL_TITLES = {
+  research_ad: 'Research an ad',
+  check_ad: 'Check an ad',
+  search_ad_library: 'Search the competitor ad library',
+  setup_brand_from_store: 'Set up a brand from a store link',
+} as const satisfies Record<keyof typeof MCP_TOOL_ACCESS, string>
+const STAFF_TOOL_LINES = {
+  research_ad: 'Staff only. What makes an ad work, or what is trending.',
+  check_ad: 'Staff only. Review an ad against the brand.',
+  search_ad_library: 'Staff only. Search the competitor ad library.',
+  setup_brand_from_store: 'Staff only. Set up a brand from a store link.',
+} as const satisfies Record<keyof typeof MCP_TOOL_ACCESS, string>
 /** start_image keeps the reply guide except the id line, which fights "Do not show an id". */
 const IMAGE_REPLY_GUIDE = MCP_REPLY_GUIDE.replace('Put the id on the next line. ', '')
 
@@ -361,6 +386,18 @@ const handler = createMcpHandler(
 
     registerMediaGallery(server)
     registerChatPhoto(server)
+    for (const name of Object.keys(MCP_TOOL_ACCESS) as (keyof typeof MCP_TOOL_ACCESS)[]) {
+      server.registerTool(
+        name,
+        {
+          title: STAFF_TOOL_TITLES[name],
+          description: STAFF_TOOL_LINES[name],
+          inputSchema: z.object({}),
+          annotations: { readOnlyHint: true },
+        },
+        async (_input, ctx) => staffToolResult(name, ctx.http?.authInfo),
+      )
+    }
   },
   {
     serverInfo: { name: 'a47', version: '0.1.0' },
@@ -390,6 +427,21 @@ function actorFromAuth(authInfo: AuthInfo | undefined): { publisherId: string; c
 
 function textResult(text: string) {
   return { content: [{ type: 'text' as const, text }] }
+}
+
+/** The route checks first. The handler checks again so a skipped gate cannot run the stub. */
+async function staffToolResult(name: keyof typeof STAFF_TOOL_LINES, authInfo: AuthInfo | undefined) {
+  try {
+    const publisherId = actorFromAuth(authInfo)?.publisherId
+    if (!publisherId) throw new McpToolAccessError(name)
+    assertToolAllowed(name, await mcpToolActorForPublisher(publisherId))
+  } catch (error) {
+    if (error instanceof McpToolAccessError) {
+      return { isError: true as const, content: [{ type: 'text' as const, text: error.message }] }
+    }
+    throw error
+  }
+  return textResult(STAFF_TOOL_LINES[name])
 }
 
 function serverError() {
@@ -494,10 +546,86 @@ async function spendScopeStepUp(req: Request): Promise<Response | null> {
   })
 }
 
+/**
+ * Every tools/call is checked here, before the tool handler runs.
+ * The list filter is not enough.
+ */
+async function refuseDisallowedToolCall(req: Request): Promise<Response | null> {
+  if (req.method !== 'POST') return null
+  let body: unknown
+  try {
+    body = await req.clone().json()
+  } catch {
+    return null
+  }
+  const calls = mcpToolCalls(body)
+  if (calls.length === 0) return null
+  let actor: McpToolActor | null = null
+  let authResolved = false
+  let publisherId: string | null = null
+  for (const call of calls) {
+    if (!mcpToolRequiresStaff(call.name)) {
+      assertToolAllowed(call.name, { role: 'b2c' })
+      continue
+    }
+    if (!authResolved) {
+      authResolved = true
+      const token = bearerToken(req)
+      if (!token) return null
+      const auth = await verifyToken(req, token)
+      if (!auth) return null
+      publisherId = publisherIdFromAuth(auth)
+      if (publisherId) actor = await mcpToolActorForPublisher(publisherId)
+    }
+    if (!publisherId || !actor) {
+      return mcpToolRefusalResponse(call.id, call.name, req.headers.get('accept'))
+    }
+    try {
+      assertToolAllowed(call.name, actor)
+    } catch (error) {
+      if (error instanceof McpToolAccessError) {
+        return mcpToolRefusalResponse(call.id, call.name, req.headers.get('accept'))
+      }
+      throw error
+    }
+  }
+  return null
+}
+
+async function filterListedTools(req: Request, response: Response): Promise<Response> {
+  if (req.method !== 'POST' || !response.ok) return response
+  const contentType = response.headers.get('content-type') ?? ''
+  if (!contentType.includes('text/event-stream') && !contentType.includes('json')) return response
+  let body: unknown
+  try {
+    body = await req.clone().json()
+  } catch {
+    return response
+  }
+  if (!mcpRequestListsTools(body)) return response
+  const raw = await response.text()
+  const headers = new Headers(response.headers)
+  headers.delete('content-length')
+  headers.delete('transfer-encoding')
+  let actor: McpToolActor = { role: 'b2c' }
+  if (toolsListBodyHasStaffTool(raw)) {
+    const publisherId = publisherIdFromAuth(await verifyToken(req, bearerToken(req)))
+    if (publisherId) actor = await mcpToolActorForPublisher(publisherId)
+  }
+  const next = filterMcpToolsListBody(raw, actor)
+  return new Response(next, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  })
+}
+
 async function mcpRoute(req: Request): Promise<Response> {
   const stepUp = await spendScopeStepUp(req)
   if (stepUp) return stepUp
-  return advertiseConnectorScopes(await authHandler(req))
+  const refused = await refuseDisallowedToolCall(req)
+  if (refused) return refused
+  return advertiseConnectorScopes(await filterListedTools(req, await authHandler(req)))
 }
 
 export { mcpRoute as GET, mcpRoute as POST }
