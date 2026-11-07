@@ -12,7 +12,7 @@ import { describe, expect, it, vi } from 'vitest'
 vi.mock('@/lib/ops/report-ops-alert', () => ({ reportOpsAlert: vi.fn(async () => ({ outcome: 'created' })) }))
 
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
-import { SECTION_RUN_MAX_WAIT_MS, chargeMinimumFrom, startWithChargeFloor, YOUTUBE_SECTION_MAX_CHARGE_USD, CHARGE_FLOOR_RETRY_MAX_USD, checkYouTubeCuttable, downloadSeconds, downloadYouTubeMoment, downloadYouTubeSection, spokenTrack, titleLanguage, linesToRead, momentPrompt, noMomentReason, wordStem, needsShrink, readMoment, readYouTubeTranscript, sectionRequests, sectionStartSeconds, sectionTimeframe, safeShrinkArgs, shrinkArgs, SOUND_ONLY_REASON, SOUND_ONLY_THEN_NOTHING_REASON, transcriptLines } from '../youtube-moment'
+import { SECTION_RUN_MAX_WAIT_MS, chargeMinimumFrom, startWithChargeFloor, YOUTUBE_SECTION_MAX_CHARGE_USD, CHARGE_FLOOR_RETRY_MAX_USD, checkYouTubeCuttable, downloadSeconds, downloadYouTubeMoment, downloadYouTubeSection, spokenTrack, titleLanguage, linesToRead, momentPrompt, noMomentReason, wordStem, needsShrink, readMoment, readYouTubeTranscript, sectionRequests, sectionStartSeconds, sectionTimeframe, safeShrinkArgs, shrinkArgs, SOUND_ONLY_REASON, SOUND_ONLY_THEN_NOTHING_REASON, transcriptLines, fallbackTranscriptLines, transcriptServiceFailed, TRANSCRIPT_SERVICE_DOWN_REASON } from '../youtube-moment'
 
 // The transcript actor's real shape (WWDC 2024, 13 Oct).
 const rows = [{ transcript: [
@@ -268,6 +268,35 @@ describe('ENG-1326 — the transcript and any part of the video, on their own', 
     const none = await readYouTubeTranscript('https://youtu.be/RXeOiIDNNek', { waitMs: 60_000, deps: { runActor: runActor as never, readDataset: (async () => [{ transcript: [] }]) as never } })
     expect(none).toMatchObject({ ok: false, failed: { code: 'unavailable', reason: 'It has no transcript to find the moment in.' } })
     expect(await readYouTubeTranscript('https://www.youtube.com/@channel', { waitMs: 60_000 })).toMatchObject({ ok: false, failed: { code: 'unavailable' } })
+  })
+  // ENG-1967 (prod, 7 Nov) — the first actor answered SUCCEEDED with status "error" /
+  // "all_proxies_exhausted" and an empty transcript; a second actor read the same video.
+  const proxiesDown = [{ status: 'error', error_category: 'all_proxies_exhausted', message: 'Service is temporarily unavailable. Please try again later.', title: 'Kenn Ricci: Private Jets, Managing Wealth & Finding Purpose', transcript: [] }]
+  const fallbackRows = [{ data: [{ start: '2.640', dur: '2.920', text: 'I just interrupted you before we started' }, { start: '5.560', dur: '2.040', text: 'recording. I wanted you brought up your' }, { start: '7.600', dur: '3.000', text: 'idea of the family meeting' }] }]
+  it('a transcript service outage falls back to the second actor (ENG-1967)', async () => {
+    const runActor = vi.fn(async (actor: string) => run(actor.startsWith('pintostudio') ? 'f' : 't'))
+    const readDataset = vi.fn(async (id: string) => (id === 'f' ? fallbackRows : proxiesDown))
+    const got = await readYouTubeTranscript('https://www.youtube.com/watch?v=D76BdIPTfGw', { waitMs: 60_000, deps: { runActor: runActor as never, readDataset: readDataset as never } })
+    expect(got.ok && got.lines).toHaveLength(3)
+    const first = got.ok ? got.lines[0] : null
+    expect(first?.start).toBeCloseTo(2.64)
+    expect(first?.end).toBeCloseTo(5.56)
+    expect(first?.text).toBe('I just interrupted you before we started')
+    expect(runActor.mock.calls.map(([a]) => a)).toEqual(['starvibe/youtube-video-transcript', 'pintostudio/youtube-transcript-scraper'])
+    expect((runActor.mock.calls[1] as unknown[])[1]).toEqual({ videoUrl: 'https://www.youtube.com/watch?v=D76BdIPTfGw', targetLanguage: 'en' })
+  })
+  it('both actors failing in an outage says the service is down, not that the video has no transcript (ENG-1967)', async () => {
+    const runActor = vi.fn(async (actor: string) => run(actor.startsWith('pintostudio') ? 'f' : 't'))
+    const readDataset = vi.fn(async (id: string) => (id === 'f' ? [{ data: [] }] : proxiesDown))
+    const got = await readYouTubeTranscript('https://www.youtube.com/watch?v=D76BdIPTfGw', { waitMs: 60_000, deps: { runActor: runActor as never, readDataset: readDataset as never } })
+    expect(got).toMatchObject({ ok: false, failed: { code: 'vendor_error', reason: TRANSCRIPT_SERVICE_DOWN_REASON } })
+  })
+  it('the fallback rows parse, and only a real service failure counts as an outage (ENG-1967)', () => {
+    expect(fallbackTranscriptLines(fallbackRows)).toHaveLength(3)
+    expect(fallbackTranscriptLines([{ data: [{ start: 'x', dur: '1', text: 'a' }] }])).toEqual([])
+    expect(transcriptServiceFailed(proxiesDown)).toBe(true)
+    expect(transcriptServiceFailed([{ status: 'error', error_category: 'transcript_disabled' }])).toBe(false)
+    expect(transcriptServiceFailed([{ transcript: [] }])).toBe(false)
   })
   it('downloads the window asked for with its margin; the file starts at the margin, never before 0', async () => {
     expect(sectionStartSeconds({ startSeconds: 3600 })).toBe(3592)

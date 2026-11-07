@@ -325,16 +325,50 @@ export async function photosForWindows(
   const windows = Math.max(1, windowBoxes.length)
   const perWindow = Array.from({ length: windows }, (_, index) => spots[index]?.panels?.length ?? 1)
   if (perWindow.every((count) => count === 1)) return photosPerWindow(photos, windows)
-  const dealt = photosPerWindow(photos, perWindow.reduce((sum, count) => sum + count, 0))
-  let next = 0
+  const dealt = dealPhotosToWindows(photos, perWindow)
   return Promise.all(perWindow.map(async (count, index) => {
-    const own = dealt.slice(next, next + count)
-    next += count
+    const own = dealt[index]
     const spot = spots[index]
     const box = windowBoxes[index]
     if (count === 1 || !spot?.panels || !box) return own[0]
-    return { photo: await stackedPanelPicture(own, spot, { width: box.x1 - box.x0, height: box.y1 - box.y0 }) }
+    return { photo: await stackedPanelPicture(own, { ...spot, panels: mergedPanels(spot.panels, own.length) }, { width: box.x1 - box.x0, height: box.y1 - box.y0 }) }
   }))
+}
+
+/**
+ * ENG-1893 (production 5e161ad3, 7 Nov: 2 photos for a 3-panel stack, so the third panel repeated the
+ * first frame) — the photos each window shows, dealt as `photosPerWindow` deals them across every panel,
+ * but a stacked window never shows one photo twice: a window short of photos keeps each once, and its
+ * stack is drawn with that many, larger panels (`mergedPanels`). Andre, 5 Nov: never the same frame twice
+ * on one slide. PURE.
+ */
+export function dealPhotosToWindows<T>(photos: readonly T[], perWindow: readonly number[]): T[][] {
+  const dealt = photosPerWindow(photos, perWindow.reduce((sum, count) => sum + count, 0))
+  let next = 0
+  return perWindow.map((count) => {
+    const own = dealt.slice(next, next + count)
+    next += count
+    return count > 1 ? [...new Set(own)] : own
+  })
+}
+
+/**
+ * ENG-1893 — a stack of `panels` drawn with `count` photos: neighbouring panels (top to bottom) are
+ * joined into `count` taller ones that still cover the whole stack. Unchanged when there are enough.
+ */
+export function mergedPanels<B extends NormalizedBox>(panels: readonly B[], count: number): B[] {
+  if (count <= 0 || count >= panels.length) return [...panels]
+  const byTop = [...panels].sort((a, b) => a.y - b.y)
+  return Array.from({ length: count }, (_, group) => {
+    const from = Math.floor((group * byTop.length) / count)
+    const to = Math.floor(((group + 1) * byTop.length) / count)
+    const part = byTop.slice(from, to)
+    const x = Math.min(...part.map((panel) => panel.x))
+    const y = Math.min(...part.map((panel) => panel.y))
+    const right = Math.max(...part.map((panel) => panel.x + panel.width))
+    const bottom = Math.max(...part.map((panel) => panel.y + panel.height))
+    return { ...part[0], x, y, width: right - x, height: bottom - y }
+  })
 }
 
 /** ENG-1893 — one further photo for one window of a several-panel slide. */

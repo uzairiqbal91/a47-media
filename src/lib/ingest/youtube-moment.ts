@@ -37,6 +37,18 @@ import { youtubeVideoId, type YouTubeDownload } from './youtube-clips'
 export { YOUTUBE_LONG_MAX_SECONDS } from './youtube-clips'
 
 export const YOUTUBE_TRANSCRIPT_ACTOR = 'starvibe/youtube-video-transcript'
+/**
+ * ENG-1967 (prod, 7 Nov 2026 from ~01:50 UTC) — the transcript actor answered SUCCEEDED with
+ * `status: "error"`, `error_category: "all_proxies_exhausted"` and an empty transcript for hours, so every
+ * YouTube reel and trailer failed at planning ("It has no transcript…"). A second transcript actor is
+ * asked when the first gives no usable transcript (~1¢ a run, measured 7 Nov: 2,410 lines for a 71-min
+ * podcast the first actor could not read).
+ */
+export const YOUTUBE_TRANSCRIPT_FALLBACK_ACTOR = 'pintostudio/youtube-transcript-scraper'
+/** The fallback actor takes one of these language codes; anything else is asked in English. */
+const FALLBACK_TRANSCRIPT_LANGUAGES = new Set(['en', 'ms', 'id', 'ar', 'fr', 'de', 'es', 'pt', 'it', 'ja', 'ko', 'zh', 'ru', 'hi', 'ta', 'ur', 'tr', 'vi', 'th', 'nl'])
+/** What the operator reads when the transcript services are down rather than the video having none. */
+export const TRANSCRIPT_SERVICE_DOWN_REASON = "YouTube's transcript service isn't answering right now, so its moments couldn't be found. Try again in a few minutes."
 export const YOUTUBE_SECTION_ACTOR = 'utils/youtube-video-downloader'
 /** The section downloader's build, measured 13 Oct. */
 export const YOUTUBE_SECTION_BUILD = '0.0.14'
@@ -119,6 +131,22 @@ export function transcriptLines(items: readonly unknown[]): TranscriptLine[] {
     const noise = /^[\s♪]*([[(](music|applause|laughter|cheering)[\])])?[\s♪]*$/i.test(text)
     return Number.isFinite(start) && Number.isFinite(end) && end > start && text && !noise ? [{ start, end, text }] : []
   })
+}
+
+/** ENG-1967 — the fallback actor's rows (`[{ data: [{ start, dur, text }] }]`, times as strings) → timed lines. PURE. */
+export function fallbackTranscriptLines(items: readonly unknown[]): TranscriptLine[] {
+  const row = items[0] as { data?: unknown } | undefined
+  const raw = Array.isArray(row?.data) ? row!.data as unknown[] : []
+  return transcriptLines([{ transcript: raw.map((part) => {
+    const p = part as { start?: unknown; dur?: unknown; text?: unknown }
+    return { start: p.start, duration: p.dur, text: p.text }
+  }) }])
+}
+
+/** ENG-1967 — the first actor's row says the service itself failed (not that the video has no captions). PURE. */
+export function transcriptServiceFailed(items: readonly unknown[]): boolean {
+  const row = items[0] as { status?: unknown; error_category?: unknown } | undefined
+  return row?.status === 'error' && typeof row.error_category === 'string' && !/no_transcript|transcript_disabled|not_available|language_not_available/i.test(row.error_category)
 }
 
 /** Seconds, as the model answers in them (an "m:ss" past an hour was misread, review of #1654). */
@@ -414,7 +442,31 @@ export async function readYouTubeTranscript(url: string, options: { waitMs: numb
     })
   if (run) await recordApifyCost(options.sink, run, operation)
   if (run?.indeterminate) return { ok: false, failed: await escalate(options.sink, run, 'transcript') as YouTubeDownload & { ok: false } }
-  if (!run?.datasetId || run.status !== 'SUCCEEDED') return { ok: false, failed: { ok: false, code: 'vendor_error', reason: 'Its transcript could not be read.' } }
+  // ENG-1967 — when the first actor gives no usable transcript, a second one is asked before giving up.
+  const fallback = async (firstItems: unknown[], firstRan: boolean): Promise<TranscriptRead> => {
+    const serviceDown = !firstRan || transcriptServiceFailed(firstItems)
+    if (left() > 15_000) {
+      const title = (firstItems[0] as { title?: unknown } | undefined)?.title
+      const guess = typeof title === 'string' ? titleLanguage(title) : null
+      const targetLanguage = guess && FALLBACK_TRANSCRIPT_LANGUAGES.has(guess) ? guess : 'en'
+      const second = await runActor(YOUTUBE_TRANSCRIPT_FALLBACK_ACTOR, { videoUrl: watchUrl, targetLanguage }, { timeoutSecs: 70, waitMs: Math.min(YOUTUBE_TRANSCRIPT_WAIT_MS.max, left() - 5_000), maxChargeUsd: 0.05, memoryMbytes: 512 })
+        .catch((error: unknown) => {
+          console.error('[youtube-moment] fallback transcript run did not start', { url: watchUrl, error: error instanceof Error ? error.message : String(error) })
+          return null
+        })
+      if (second) await recordApifyCost(options.sink, second, operation)
+      if (second?.indeterminate) return { ok: false, failed: await escalate(options.sink, second, 'transcript') as YouTubeDownload & { ok: false } }
+      if (second?.datasetId && second.status === 'SUCCEEDED') {
+        const read = await readDataset(second.datasetId).catch(() => [] as unknown[])
+        const lines = fallbackTranscriptLines(read)
+        console.warn('[youtube-moment] transcript from the fallback actor', { url: watchUrl, lines: lines.length, firstServiceDown: serviceDown })
+        if (lines.length >= 3) return { ok: true, lines }
+      }
+    }
+    if (serviceDown) return { ok: false, failed: { ok: false, code: 'vendor_error', reason: TRANSCRIPT_SERVICE_DOWN_REASON } }
+    return { ok: false, failed: { ok: false, code: 'unavailable', reason: 'It has no transcript to find the moment in.' } }
+  }
+  if (!run?.datasetId || run.status !== 'SUCCEEDED') return fallback([], false)
   let items = await readDataset(run.datasetId).catch(() => [] as unknown[])
   // Staging, 16 Oct — a video YouTube dubs into many languages lists its tracks A–Z, and the actor
   // takes the first: Karpathy's English keynote was read in Arabic. The track in the language of the
@@ -430,7 +482,7 @@ export async function readYouTubeTranscript(url: string, options: { waitMs: numb
     }
   }
   const lines = transcriptLines(items)
-  if (lines.length < 3) return { ok: false, failed: { ok: false, code: 'unavailable', reason: 'It has no transcript to find the moment in.' } }
+  if (lines.length < 3) return fallback(items, true)
   return { ok: true, lines }
 }
 

@@ -2,7 +2,7 @@ import sharp from 'sharp'
 import { describe, expect, it } from 'vitest'
 
 import { stackedPhotoPanels } from '@/lib/content/carousel-stacked-panels'
-import { decodeReferenceForReading, fullBleedCompositeApprovedPhoto, photosForWindows, planPhotoSlides, stackedPanelPicture, withPixelReadPhotoSpots } from '@/lib/content/carousel-photo-window-render'
+import { dealPhotosToWindows, decodeReferenceForReading, fullBleedCompositeApprovedPhoto, mergedPanels, photosForWindows, planPhotoSlides, stackedPanelPicture, withPixelReadPhotoSpots } from '@/lib/content/carousel-photo-window-render'
 import { photosForSpots, photoWindowSizes, referencePhotoSpots } from '@/lib/content/carousel-photo-spots'
 import { DEFAULT_CAROUSEL_STYLE_PROFILE, type CarouselStyleProfile } from '@/lib/content/carousel-style-profile'
 import type { CarouselRenderInput, CarouselRenderSlide } from '@/lib/content/carousel-render-contract'
@@ -310,6 +310,29 @@ describe('ENG-1893 — the render\'s pixel reading turns a stacked example\'s on
     expect(stacked).toHaveLength(1)
     const meta = await sharp(stacked[0].photo).metadata()
     expect([meta.width, meta.height]).toEqual([1080, 1215])
+  })
+
+  it('ENG-1893 (production 5e161ad3) — 2 photos for a 3-panel stack: two taller panels, never the first frame again in the third', async () => {
+    const solid = (r: number, g: number, b: number) => sharp({ create: { width: 640, height: 360, channels: 3, background: { r, g, b } } }).png().toBuffer()
+    const [red, green] = await Promise.all([solid(220, 20, 20), solid(20, 200, 40)])
+    const spot = { box: box(0, 0, 1, 0.9), panels: [box(0, 0, 1, 0.3), box(0, 0.3, 1, 0.3), box(0, 0.6, 1, 0.3)] }
+    const [stacked] = await photosForWindows([{ photo: red }, { photo: green }], [spot], [{ x0: 0, y0: 0, x1: 1080, y1: 1215 }])
+    const { data, info } = await sharp(stacked.photo).removeAlpha().raw().toBuffer({ resolveWithObject: true })
+    expect([info.width, info.height]).toEqual([1080, 1215])
+    const at = (y: number) => Array.from(data.subarray((y * info.width + 540) * 3, (y * info.width + 540) * 3 + 3))
+    expect(at(150)).toEqual([220, 20, 20])
+    // The bottom of the stack is the second photo, not the first again.
+    expect(at(1150)).toEqual([20, 200, 40])
+    // The record of what each panel shows lists each photo once.
+    expect(dealPhotosToWindows(['main', 'still-4'], [3])).toEqual([['main', 'still-4']])
+    expect(dealPhotosToWindows(['main', 'a', 'b'], [3])).toEqual([['main', 'a', 'b']])
+    expect(dealPhotosToWindows(['main'], [1, 1])).toEqual([['main'], ['main']])
+    const near = (got: Array<{ x: number; y: number; width: number; height: number }>, want: Array<{ x: number; y: number; width: number; height: number }>) => {
+      expect(got).toHaveLength(want.length)
+      got.forEach((panel, index) => (['x', 'y', 'width', 'height'] as const).forEach((key) => expect(panel[key]).toBeCloseTo(want[index][key], 6)))
+    }
+    near(mergedPanels(spot.panels, 2), [box(0, 0, 1, 0.3), box(0, 0.3, 1, 0.6)])
+    near(mergedPanels(spot.panels, 1), [box(0, 0, 1, 0.9)])
   })
 
   it("a brand's own set is never split, even when its photo stacks (only a look copied from chat is)", () => {

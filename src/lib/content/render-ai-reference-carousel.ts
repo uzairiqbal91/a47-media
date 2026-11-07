@@ -186,7 +186,7 @@ import { isFullBleedSpot } from '@/lib/content/carousel-photo-full-bleed'
 import {
   approvedPhotoBytes,
   extraWindowPhotos,
-  photosPerWindow,
+  dealPhotosToWindows,
   type WindowPhoto,
   checkPhotoWindow,
   anchorWithoutPlacedPhoto,
@@ -1004,12 +1004,16 @@ function slidePositionsWith(slides: Array<Record<string, unknown> | undefined>, 
 }
 
 /**
- * ENG-1893 — which photo each window of a several-window slide shows (`photosPerWindow`: the main
- * photo, each further one, then round again). Empty for one window.
+ * ENG-1893 — which photo each window (or each panel of a stacked window) of a several-window slide
+ * shows, as `photosForWindows` deals them: the main photo, each further one, then round again — but a
+ * stacked window lists each photo once (it is drawn with that many panels, never one frame twice;
+ * production 5e161ad3). Empty for one window.
  */
-function windowPhotosRecord(windows: number, slide: CarouselRenderSlide, more: readonly WindowPhoto[]): Record<string, unknown> {
-  if (windows < 2) return {}
-  return { window_photos: photosPerWindow([slide.asset?.candidateId ?? 'main', ...more.map((extra) => extra.candidateId)], windows) }
+function windowPhotosRecord(spots: readonly Pick<CarouselPhotoSpot, 'panels'>[], slide: CarouselRenderSlide, more: readonly WindowPhoto[]): Record<string, unknown> {
+  if (photosForSpots(spots) < 2) return {}
+  const ids = [slide.asset?.candidateId ?? 'main', ...more.map((extra) => extra.candidateId)]
+  const perWindow = spots.length ? spots.map((spot) => spot.panels?.length ?? 1) : [1]
+  return { window_photos: dealPhotosToWindows(ids, perWindow).flat() }
 }
 
 /**
@@ -3198,7 +3202,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           // A further spot the copy left no room in stays plain: its photo is not on the slide.
           const leftPlain = new Set(Array.isArray(spotFinish.record.spots_left_plain) ? spotFinish.record.spots_left_plain as number[] : [])
           placedExtraPhotos = spotPlan.more.filter((_, index) => !leftPlain.has(index + 1))
-          photoWindowRecord = { ...photoWindowRecord, outcome: 'spot_composite', ...spotFinish.record, ...windowPhotosRecord(photosForSpots(spotPlan.spots), slide, spotPlan.more) }
+          photoWindowRecord = { ...photoWindowRecord, outcome: 'spot_composite', ...spotFinish.record, ...windowPhotosRecord(spotPlan.spots, slide, spotPlan.more) }
         } else if (windowPlan && photoWindowRecord) {
           const chainStartedAt = Date.now()
           const treatment = await windowTreatmentOf(windowPlan.spots[0])
@@ -3471,7 +3475,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             chain_ms: Date.now() - chainStartedAt,
             ...(windowShort ? { window_short: windowShort } : {}),
             ...(windowFinish?.record ?? {}),
-            ...(outcome === 'full_bleed_composite' && !stackedWindow ? {} : windowPhotosRecord(photosForSpots(windowPlan.spots), slide, windowPlan.more)),
+            ...(outcome === 'full_bleed_composite' && !stackedWindow ? {} : windowPhotosRecord(windowPlan.spots, slide, windowPlan.more)),
           }
           // ENG-1938 (staging 00f3ea94, 6 Nov: the window came out short and the painter drew a made-up
           // man and woman under it, copying the example's look) — a window slide was never probed: "it

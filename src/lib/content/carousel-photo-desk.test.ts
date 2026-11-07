@@ -909,6 +909,45 @@ describe('ENG-1893 — a several-panel slide takes further photos the desk passe
     expect([...picks.values()].flat()).not.toContain('web-erau')
   })
 
+  it('ENG-1893 (production 5e161ad3) — 8 stills of ONE camera shot for 7 three-panel slides: every slide shows 3 different moments, never one frame twice', () => {
+    // A static podcast camera: every still is a dHash twin of every other (one `samePhoto` group), and
+    // every still is some slide's main photo or already in a panel — so the only further photos left are
+    // other moments of the same shot that other slides show.
+    const moments: Record<string, number> = { 'video-still-1': 117, 'video-still-2': 700, 'video-still-3': 1300, 'video-still-4': 1900, 'video-still-5': 2500, 'video-still-6': 3100, 'video-still-7': 3700, 'video-still-8': 4300 }
+    const stills = Object.keys(moments)
+    const oneShot = new Map(stills.map((id) => [id, 'video-still-1']))
+    const mains = ['video-still-8', 'video-still-1', 'video-still-5', 'video-still-3', 'video-still-5', 'video-still-6']
+    const trace = new Map()
+    const picks = pickExtraPanelPhotos({
+      ...base,
+      assignments: mains.map((candidateId, index) => ({ slidePosition: index + 1, candidateId })),
+      extraCount: () => 2,
+      verdicts: mains.flatMap((_, index) => stills.map((id) => verdict(index + 1, id))),
+      eligible: mains.flatMap((_, index) => stills.map((id) => score(index + 1, id, 0.8))),
+      samePhoto: oneShot,
+      deckGroups: oneShot,
+      momentOf: (id: string) => moments[id],
+      trace,
+    })
+    for (const [position, main] of mains.entries()) {
+      const panels = [main, ...(picks.get(position + 1) ?? [])]
+      expect(panels, `slide ${position + 1}`).toHaveLength(3)
+      expect(new Set(panels).size, `slide ${position + 1}`).toBe(3)
+      // Never within 10 s of another still on the slide.
+      const at = panels.map((id) => moments[id]).sort((a, b) => a - b)
+      for (let i = 1; i < at.length; i++) expect(at[i] - at[i - 1]).toBeGreaterThanOrEqual(10)
+    }
+    // The trace names the same-shot reuse, and no slide is short.
+    expect([...trace.values()].some((entry) => entry.reused_same_shot?.length)).toBe(true)
+    expect([...trace.values()].every((entry) => entry.short_by === undefined)).toBe(true)
+  })
+
+  it('ENG-1893 — still too few photos: the trace says how many panels are short (the stack draws fewer, larger panels)', () => {
+    const trace = new Map()
+    pickExtraPanelPhotos({ ...base, verdicts: [verdict(1, 'video-still-2')], eligible: [score(1, 'video-still-2', 0.8)], trace })
+    expect(trace.get(1)).toMatchObject({ want: 2, chosen: ['video-still-2'], short_by: 1 })
+  })
+
   it('one passing photo only: no further photo (the main one repeats in every panel); a photo one slide takes is off the next', () => {
     expect(pickExtraPanelPhotos({ ...base, verdicts: [verdict(1, 'video-still-1')], eligible: [score(1, 'video-still-1', 0.9)] }).size).toBe(0)
     const both = pickExtraPanelPhotos({

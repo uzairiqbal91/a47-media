@@ -970,9 +970,11 @@ describe('ENG-1893 — one real photo per panel', () => {
     const windowed = await compositeApprovedPhoto({ png: keyed, check, photo: red, morePhotos: [{ photo: green }, { photo: blue }], spots: STACK, treatment: none })
     expect(await Promise.all([0, 1, 2].map((index) => panelCentre(windowed.png, index)))).toEqual([RED, GREEN, BLUE])
     expect(windowed.record.placed_boxes).toHaveLength(1)
-    // Two stills for three panels: the main one again at the foot, never twice side by side.
+    // Two stills for three panels (production 5e161ad3, 7 Nov): two taller panels — the main still on
+    // top, the second filling the rest — never the main still again at the foot (Andre, 5 Nov: never
+    // the same frame twice on one slide).
     const two = await compositeApprovedPhoto({ png: keyed, check, photo: red, morePhotos: [{ photo: green }], spots: STACK, treatment: none })
-    expect(await Promise.all([0, 1, 2].map((index) => panelCentre(two.png, index)))).toEqual([RED, GREEN, RED])
+    expect(await Promise.all([0, 1, 2].map((index) => panelCentre(two.png, index)))).toEqual([RED, GREEN, GREEN])
     // Review — the painter left a SHORTER window (copy pushed it up): every panel still shows, in proportion.
     const shortRaw = Buffer.alloc(1080 * 1350 * 3)
     const shortFoot = Math.round((box.y + box.height * 0.8) * 1350)
