@@ -971,20 +971,32 @@ export function pickExtraPanelPhotos(params: {
     // OTHER_MOMENT_MIN_GAP_SECONDS from every still on this slide. Never a frame already on the slide,
     // never a web photo (one place or thing stays on one slide, ENG-1841).
     const reused: string[] = []
+    // ENG-1893 (production 5e161ad3, 7 Nov: 8 stills of ONE static camera shot for 7 three-panel slides —
+    // every still is a dHash twin of every other, so the reuse below found nothing "different" and each
+    // slide's third panel repeated its first frame) — a second pass may also reuse another slide's still
+    // of the SAME shot, as another moment ("other moments, same shot", Andre, 5 Nov), when its moment is
+    // known and at least OTHER_MOMENT_MIN_GAP_SECONDS from every still on the slide. Never the very
+    // frame already on the slide.
+    const reusedSameShot: string[] = []
     if (chosen.length < want) {
       const onSlideMoments = () => (momentOf ? [main.candidateId, ...chosen].map((id) => momentOf(id)).filter((at): at is number => at !== undefined) : [])
       const candidates = pool
-        .filter(({ id }) => params.isStill(id) && id !== main.candidateId && !chosen.includes(id) && !params.excluded?.has(id))
+        .filter(({ id }) => params.isStill(id) && id !== main.candidateId && !params.excluded?.has(id))
         .sort((a, b) => (uses.get(a.id) ?? 0) - (uses.get(b.id) ?? 0)
           || b.score - a.score
           || a.id.localeCompare(b.id))
-      for (const { id } of candidates) {
-        if (chosen.length >= want) break
-        if (onSlide.has(photoOf(id))) continue
-        const at = momentOf?.(id)
-        if (at !== undefined && onSlideMoments().some((other) => Math.abs(other - at) < OTHER_MOMENT_MIN_GAP_SECONDS)) continue
-        take(id)
-        reused.push(id)
+      for (const sameShotPass of [false, true]) {
+        for (const { id } of candidates) {
+          if (chosen.length >= want) break
+          if (chosen.includes(id)) continue
+          const at = momentOf?.(id)
+          const sameShot = onSlide.has(photoOf(id))
+          if (sameShot && (!sameShotPass || at === undefined)) continue
+          if (at !== undefined && onSlideMoments().some((other) => Math.abs(other - at) < OTHER_MOMENT_MIN_GAP_SECONDS)) continue
+          take(id)
+          reused.push(id)
+          if (sameShot) reusedSameShot.push(id)
+        }
       }
     }
     for (const id of chosen) uses.set(id, (uses.get(id) ?? 0) + 1)
@@ -997,6 +1009,8 @@ export function pickExtraPanelPhotos(params: {
       skipped,
       ...(otherMoments.length ? { other_moments: otherMoments } : {}),
       ...(reused.length ? { reused_from_other_slides: reused } : {}),
+      ...(reusedSameShot.length ? { reused_same_shot: reusedSameShot } : {}),
+      ...(chosen.length < want ? { short_by: want - chosen.length } : {}),
     })
   }
   return picks
@@ -1014,6 +1028,10 @@ export interface ExtraPanelTrace {
   other_moments?: string[]
   /** ENG-1893 — of `chosen`, real photos another slide also shows (no unused photo was left). */
   reused_from_other_slides?: string[]
+  /** ENG-1893 (5e161ad3) — of `reused_from_other_slides`, other moments of a shot already on this slide. */
+  reused_same_shot?: string[]
+  /** ENG-1893 — panels left without a photo: the stack shows fewer, larger panels instead of a repeat. */
+  short_by?: number
 }
 
 // ───────────────────────────── one scene, one slide (ENG-1841) ─────────────────────────────
