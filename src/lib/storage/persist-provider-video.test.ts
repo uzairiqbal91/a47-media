@@ -44,6 +44,10 @@ function memoryClient(initial: Row) {
         filters[col] = value
         return b
       }
+      b.is = (col: string, value: unknown) => {
+        filters[col] = value
+        return b
+      }
       const apply = () => {
         if (!payload || !matches()) return false
         row = { ...row, ...payload }
@@ -160,6 +164,60 @@ describe('persistProviderVideo', () => {
     expect(result).toEqual({ ok: false, reason: 'provider link expired' })
     expect(downloadAndUploadVideo).not.toHaveBeenCalled()
     expect(client.row().reupload_status).toBe('pending')
+  })
+
+  it('does not copy a failed clip unless asked', async () => {
+    const client = memoryClient(pendingRow({ reupload_status: 'failed' }))
+
+    const result = await persistProviderVideo(client as never, 'vid-1')
+
+    expect(result).toEqual({ ok: false, reason: 'not pending' })
+    expect(downloadAndUploadVideo).not.toHaveBeenCalled()
+  })
+
+  it('copies a failed clip past the window when asked, and a second copy does not upload', async () => {
+    const client = memoryClient(pendingRow({
+      reupload_status: 'failed',
+      completed_at: new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString(),
+      updated_at: new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString(),
+    }))
+    downloadAndUploadVideo.mockImplementation(async () => {
+      const again = await persistProviderVideo(client as never, 'vid-1', { pastWindow: true })
+      expect(again).toEqual({ ok: false, reason: 'in progress' })
+      return stored
+    })
+
+    const result = await persistProviderVideo(client as never, 'vid-1', { pastWindow: true })
+
+    expect(result.ok).toBe(true)
+    expect(downloadAndUploadVideo).toHaveBeenCalledOnce()
+    expect(client.row().reupload_status).toBe('completed')
+    expect(client.row().storage_path).toBe('user-1/vid-1.mp4')
+  })
+
+  it('copies a clip with no save state when asked', async () => {
+    const client = memoryClient(pendingRow({
+      reupload_status: null,
+      completed_at: new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString(),
+    }))
+
+    const result = await persistProviderVideo(client as never, 'vid-1', { pastWindow: true })
+
+    expect(result.ok).toBe(true)
+    expect(downloadAndUploadVideo).toHaveBeenCalledOnce()
+  })
+
+  it('refuses a saved row that has no file', async () => {
+    const client = memoryClient(pendingRow({
+      reupload_status: 'completed',
+      storage_path: null,
+      video_url: 'https://cdn.example/clip.mp4',
+    }))
+
+    const result = await persistProviderVideo(client as never, 'vid-1', { pastWindow: true })
+
+    expect(result).toEqual({ ok: false, reason: 'saved without a file' })
+    expect(downloadAndUploadVideo).not.toHaveBeenCalled()
   })
 
   it('downloads a clip past the save window when asked, including a playback url', async () => {

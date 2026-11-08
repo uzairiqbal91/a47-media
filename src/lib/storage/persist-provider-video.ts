@@ -171,10 +171,18 @@ function providerSourceUrl(row: PersistRow, pastWindow: boolean): string | null 
 
 export type PersistProviderVideoOptions = {
   /**
-   * Download even after the usual save window. Fal links can outlive that window.
-   * A link that no longer downloads still fails, with the download's own reason.
+   * Download even after the usual save window, including a row the reupload cron
+   * has already marked failed. A fresh copy stays in progress. A link that no
+   * longer downloads still fails, with the download's own reason.
    */
   pastWindow?: boolean
+}
+
+/** Pending is always copyable. Past the window, anything except saved or in progress is too. */
+function canCopyStatus(status: string | null, pastWindow: boolean): boolean {
+  if (status === 'pending') return true
+  if (!pastWindow) return false
+  return status !== 'completed' && status !== REUPLOAD_UPLOADING
 }
 
 /**
@@ -189,10 +197,12 @@ export async function persistProviderVideo(
   const row = await loadRow(serviceClient, rowId)
   if (!row) return { ok: false, reason: 'missing' }
 
+  const pastWindow = options.pastWindow === true
   if (row.reupload_status === 'completed' && row.storage_path && row.video_url) {
     return { ok: true, videoUrl: row.video_url, alreadyStored: true }
   }
 
+  let claimStatus = row.reupload_status
   if (row.reupload_status === REUPLOAD_UPLOADING) {
     const updatedMs = row.updated_at ? new Date(row.updated_at).getTime() : 0
     if (Date.now() - updatedMs < FRESH_UPLOAD_MS) {
@@ -203,11 +213,11 @@ export async function persistProviderVideo(
       .update({ reupload_status: 'pending' })
       .eq('id', rowId)
       .eq('reupload_status', REUPLOAD_UPLOADING)
-  } else if (row.reupload_status !== 'pending') {
-    return { ok: false, reason: 'not pending' }
+    claimStatus = 'pending'
+  } else if (!canCopyStatus(row.reupload_status, pastWindow)) {
+    return { ok: false, reason: row.reupload_status === 'completed' ? 'saved without a file' : 'not pending' }
   }
 
-  const pastWindow = options.pastWindow === true
   if (!pastWindow && !providerVideoStillSaveable(row.completed_at)) {
     return { ok: false, reason: 'provider link expired' }
   }
@@ -222,13 +232,13 @@ export async function persistProviderVideo(
     return { ok: false, reason: 'no provider video' }
   }
 
-  const { data: claimed } = await serviceClient
+  const claim = serviceClient
     .from('ai_video_generations')
-    .update({ reupload_status: REUPLOAD_UPLOADING })
+    .update({ reupload_status: REUPLOAD_UPLOADING, updated_at: new Date().toISOString() })
     .eq('id', rowId)
-    .eq('reupload_status', 'pending')
-    .select('id')
-    .maybeSingle()
+  const { data: claimed } = claimStatus == null
+    ? await claim.is('reupload_status', null).select('id').maybeSingle()
+    : await claim.eq('reupload_status', claimStatus).select('id').maybeSingle()
 
   if (!claimed) return { ok: false, reason: 'in progress' }
 

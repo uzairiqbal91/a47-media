@@ -194,6 +194,12 @@ function copyFailure(reason: string): string {
     return `The source link for this video has expired (HTTP ${http[1]}), so it cannot be copied into storage.`
   }
   if (reason === 'in progress') return 'This video is already being copied into storage.'
+  if (reason === 'saved without a file') {
+    return 'This video is marked saved, but the file is not in our storage.'
+  }
+  if (reason === 'not pending') {
+    return 'This video cannot be copied into storage from its current save state.'
+  }
   return `This video could not be copied into storage: ${reason}.`
 }
 
