@@ -77,7 +77,7 @@ import {
   finalStorySlidePosition,
   carouselWordCount,
   drawnCopyKeepsQuotation,
-  isQuotationHeadline,
+  holdsQuotation,
   type CarouselResolvedCopySlots,
   END_CARD_NARRATIVE_JOB,
   type CopyFitRefusalMemory,
@@ -571,6 +571,8 @@ export function selectCarouselSlideArchetype(
     'position' | 'kind' | 'headline' | 'body' | 'resolvedImageUrl' | 'styleArchetypeRole'
   >,
   totalSlides?: number,
+  /** ENG-1972 — the archetype the deck pass wrote this slide's words for (`copy_policy.archetype_id`). */
+  deckArchetypeId?: string,
 ): {
   id: string
   role: CarouselArchetypeRole
@@ -586,6 +588,26 @@ export function selectCarouselSlideArchetype(
   const referenceArchetype = reference
     ? available.find((candidate) => candidate.id === reference.archetypeId)
     : undefined
+
+  // ENG-1972 (production 884fe8dc, 8 Nov, slide 5) — the deck pass wrote "One last match" for a text
+  // layout (its slide 5 maps to no reference slide: the set has no closer), but this position match
+  // handed the slide the reference's photo-only layout, which has no headline or body box, and the
+  // slot rules then blanked both: the slide shipped with no words. A slide with words keeps the
+  // deck pass's layout when the matched reference slide has nowhere to put them.
+  const deckArchetype = deckArchetypeId ? available.find((candidate) => candidate.id === deckArchetypeId) : undefined
+  const hasWords = Boolean(slide.headline?.trim() || slide.body?.trim())
+  const forbidsText = (slots: { headline?: { presence: string }; body?: { presence: string } }) =>
+    slots.headline?.presence === 'forbidden' && slots.body?.presence === 'forbidden'
+  const referenceHasNoText = Boolean(referenceArchetype && forbidsText({
+    headline: reference?.layout?.headlineSlot ?? referenceArchetype.slots.headline,
+    body: reference?.layout?.bodySlot ?? referenceArchetype.slots.body,
+  }))
+  if (
+    deckArchetype && hasWords && referenceHasNoText && !forbidsText(deckArchetype.slots)
+    && slide.styleArchetypeRole !== 'close_cta' && deckArchetype.id !== referenceArchetype?.id
+  ) {
+    return { id: deckArchetype.id, role: deckArchetype.role, reason: 'deck_pass_text_layout' }
+  }
 
   // ENG-609 — a slide the copy pass persisted as the brand end card IS the closer, before any
   // position match or word-guessing: `hasClosingIntent` below reads follow/save/share words, which
@@ -2030,6 +2052,11 @@ export async function loadHtmlCarouselContext(
   const carouselCopy = (options.carouselCopyOverride ?? contentOutput?.carousel_copy ?? {}) as StoredCarouselCopy
   const storedSlides = carouselCopy.slides ?? []
   if (!contentOutput?.id || !storedSlides.length) return null
+  // ENG-1972 — the layout the deck pass wrote each slide's words for (`copy_policy.archetype_id`).
+  const deckArchetypeIdAt = (position: number): string | undefined => {
+    const id = (storedSlides[position - 1] as { copy_policy?: { archetype_id?: unknown } } | undefined)?.copy_policy?.archetype_id
+    return typeof id === 'string' && id ? id : undefined
+  }
 
   const newsValue = (run as { news?: RunNews | RunNews[] | null } | null)?.news
   const news = (Array.isArray(newsValue) ? newsValue[0] : newsValue) ?? {}
@@ -2596,7 +2623,7 @@ export async function loadHtmlCarouselContext(
             },
           }
         : slide
-      const archetype = selectCarouselSlideArchetype(styleProfile, resolved, slideDrafts.length)
+      const archetype = selectCarouselSlideArchetype(styleProfile, resolved, slideDrafts.length, deckArchetypeIdAt(slide.position))
       return {
         ...resolved,
         styleArchetypeId: archetype.id,
@@ -3382,7 +3409,7 @@ export async function loadHtmlCarouselContext(
         ? { ...picked, asset: { ...picked.asset, reasonCodes: [...(picked.asset.reasonCodes ?? []), noPhotoArtworkCode!] } }
         : picked),
     }
-    const archetype = selectCarouselSlideArchetype(styleProfile, resolved, slideDrafts.length)
+    const archetype = selectCarouselSlideArchetype(styleProfile, resolved, slideDrafts.length, deckArchetypeIdAt(slide.position))
     return {
       ...resolved,
       styleArchetypeId: archetype.id,
@@ -3819,7 +3846,8 @@ export async function composeHtmlFallbackSlide(params: {
   // not: merged into the headline, the copy-fit's planned headline replaced the merged words and the
   // slide shipped with no quote at all.
   const originalBody = slide.body
-  const quoteBody = isQuotationHeadline(slide.body)
+  // ENG-1972 — a body quoting mid-sentence counts too ("Ronaldo said it was time to “pass it on…”").
+  const quoteBody = holdsQuotation(slide.body)
   const keptBody = (params.keepBody || quoteBody) && slide.body?.trim() ? keptBodySlots(resolvedSlots) : null
   const copySlots = keptBody ?? resolvedSlots
   const slideTheme = resolveArchetypeRenderTheme(theme, copySlots.archetype)

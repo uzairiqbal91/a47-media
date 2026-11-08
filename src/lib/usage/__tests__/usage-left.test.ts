@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { weeklyLeftCents } from '../usage-left'
+import { usageLeftCents } from '@/lib/usage/usage-snapshot'
+import { usageSnapshotFromRead, usageWindowStart, weeklyLeftCents } from '../usage-left'
 
 const NOW = Date.parse('2026-10-07T12:00:00Z')
 
@@ -18,5 +19,48 @@ describe('weeklyLeftCents (mirror of SQL usage_remaining, display only)', () => 
 
   it('is zero without an allowance row (plan none)', () => {
     expect(weeklyLeftCents(null, NOW)).toBe(0)
+  })
+})
+
+describe('usageSnapshotFromRead', () => {
+  it('keeps a missing row as plan none and does not invent a free allowance', () => {
+    const view = usageSnapshotFromRead({ allowance: null, extraCents: 40, unlimited: false, emailVerified: true }, NOW)
+    expect(view).toMatchObject({
+      plan: 'none',
+      weeklyLimitCents: 0,
+      usedCents: 0,
+      resetsAt: null,
+      extraCents: 40,
+      isStaff: false,
+    })
+    expect(usageLeftCents(view)).toBe(40)
+  })
+
+  it('shows an ended week as the full allowance and the next reset, without changing the plan', () => {
+    const anchor = '2026-09-01T00:00:00.000Z'
+    const view = usageSnapshotFromRead({
+      allowance: {
+        plan: 'none',
+        weekly_limit_cents: 100,
+        used_cents: 80,
+        period_start: anchor,
+        anchor_at: anchor,
+      },
+      extraCents: 25,
+      unlimited: false,
+      emailVerified: true,
+    }, NOW)
+    const nextReset = usageWindowStart(Date.parse(anchor), NOW) + 7 * 24 * 60 * 60 * 1000
+    expect(view.plan).toBe('none')
+    expect(view.usedCents).toBe(0)
+    expect(view.weeklyLimitCents).toBe(100)
+    expect(view.extraCents).toBe(25)
+    expect(view.resetsAt).toBe(new Date(nextReset).toISOString())
+    expect(Date.parse(view.resetsAt ?? '')).toBeGreaterThan(NOW)
+    expect(usageLeftCents(view)).toBe(weeklyLeftCents({
+      weekly_limit_cents: 100,
+      used_cents: 80,
+      period_start: anchor,
+    }, NOW) + 25)
   })
 })

@@ -733,10 +733,24 @@ export function resolveCarouselSlideTextSlots(
   secondaryBody?: CarouselTextSlotContract
   source: 'reference_layout' | 'archetype'
 } {
-  const referenceEntry = resolveCarouselReferenceEntry(profile, slide)
-  const referenceArchetype = referenceEntry
-    ? profile.slideArchetypes.find((candidate) => candidate.id === referenceEntry.archetypeId)
+  const matchedEntry = resolveCarouselReferenceEntry(profile, slide)
+  const matchedArchetype = matchedEntry
+    ? profile.slideArchetypes.find((candidate) => candidate.id === matchedEntry.archetypeId)
     : undefined
+  // ENG-1972 (production 884fe8dc, 8 Nov, slide 5) — a photo-only reference slide (no headline or body
+  // box, its archetype forbidding both) never overrides the text layout the slide itself was given:
+  // it blanked "One last match" and the slide shipped with no words. The slide's own archetype answers.
+  const slideArchetype = slide.styleArchetypeId && matchedArchetype && slide.styleArchetypeId !== matchedArchetype.id
+    ? profile.slideArchetypes.find((candidate) => candidate.id === slide.styleArchetypeId)
+    : undefined
+  const forbids = (slot: { presence: string } | undefined) => !slot || slot.presence === 'forbidden'
+  const matchedHasNoText = Boolean(matchedArchetype)
+    && forbids(matchedEntry?.layout?.headlineSlot ?? matchedArchetype?.slots.headline)
+    && forbids(matchedEntry?.layout?.bodySlot ?? matchedArchetype?.slots.body)
+  const ownTextLayout = Boolean(matchedHasNoText && slideArchetype
+    && !(forbids(slideArchetype.slots.headline) && forbids(slideArchetype.slots.body)))
+  const referenceEntry = ownTextLayout ? undefined : matchedEntry
+  const referenceArchetype = ownTextLayout ? undefined : matchedArchetype
   // ENG-609 — an END CARD is a close_cta whatever slide it borrowed its geometry from. When the
   // deck has no classified closer the entry above is its last slide, and letting that slide's
   // archetype through would make the end card a photo explainer expecting complete prose, and

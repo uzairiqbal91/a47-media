@@ -29,6 +29,8 @@ vi.mock('@/lib/clip-reel/compose-seventy-thirty', () => ({
 }))
 
 import { FalKlingApiError } from '@/lib/ai/luma-reframe'
+import { ABSENT_JOB_GRACE_MS } from '@/lib/video/absent-job-grace'
+import { isRefundError } from '@/lib/video/refund-error'
 import { reconcileReframe, type ReframeRow } from '@/lib/video-reframe/reframe-service'
 import { fallbackFillPrompt } from '@/lib/video-reframe/reframe-look'
 
@@ -70,6 +72,11 @@ function fakeDb(initial: object) {
   const storage = { from: () => ({ remove }) }
   const client = { from: (t: string) => builder(t), rpc, storage } as unknown as SupabaseClient
   return { client, rpc, remove, row: () => tables.video_reframes[0], generations: () => tables.ai_video_generations }
+}
+
+function aged(row: ReframeRow, ageMs: number): ReframeRow {
+  const created = new Date(Date.now() - ageMs).toISOString()
+  return { ...row, created_at: created, updated_at: created }
 }
 
 const base: ReframeRow = {
@@ -115,21 +122,70 @@ describe('reconcileReframe', () => {
     expect(db.rpc).toHaveBeenCalledTimes(1)
   })
 
-  it('holds a job fal has no record of as checking with an alert, and never refunds it', async () => {
-    const db = fakeDb(base)
-    readLumaReframe.mockRejectedValue(new FalKlingApiError('not found', 'config', 404))
-    await expect(reconcileReframe(db.client, base)).resolves.toBe('checking')
-    expect(db.row().status).toBe('checking')
-    expect(reportOpsAlert).toHaveBeenCalledTimes(1)
+  it('moves a checking row fal is running back to processing', async () => {
+    const checking = { ...base, status: 'checking' }
+    const db = fakeDb(checking)
+    readLumaReframe.mockResolvedValue({ status: 'running' })
+    await expect(reconcileReframe(db.client, checking)).resolves.toBe('in_flight')
+    expect(db.row().status).toBe('processing')
     expect(db.rpc).not.toHaveBeenCalled()
   })
 
-  it('holds a job whose send was interrupted (no request id) without refunding', async () => {
-    const lost = { ...base, status: 'checking', fal_request_id: null }
-    const db = fakeDb(lost)
-    await expect(reconcileReframe(db.client, lost)).resolves.toBe('checking')
+  it('refunds a checking row once fal says the job failed', async () => {
+    const checking = { ...base, status: 'checking' }
+    const db = fakeDb(checking)
+    readLumaReframe.mockResolvedValue({ status: 'failed', errorMessage: '422 resolution not supported' })
+    await expect(reconcileReframe(db.client, checking)).resolves.toBe('failed')
+    expect(db.row().status).toBe('failed')
+    expect(db.rpc).toHaveBeenCalledWith('refund_video_reframe_credits', expect.objectContaining({ p_reframe_id: base.id }))
+  })
+
+  it('holds a fal 404 inside the grace window, and refunds it once after that', async () => {
+    const fresh = aged(base, ABSENT_JOB_GRACE_MS - 60_000)
+    const held = fakeDb(fresh)
+    readLumaReframe.mockRejectedValue(new FalKlingApiError('not found', 'config', 404))
+    await expect(reconcileReframe(held.client, fresh)).resolves.toBe('checking')
+    expect(held.row().status).toBe('checking')
+    expect(reportOpsAlert).toHaveBeenCalledTimes(1)
+    expect(held.rpc).not.toHaveBeenCalled()
+
+    const stale = aged(base, ABSENT_JOB_GRACE_MS)
+    const due = fakeDb(stale)
+    await expect(reconcileReframe(due.client, stale)).resolves.toBe('failed')
+    expect(due.row().status).toBe('failed')
+    expect(due.rpc).toHaveBeenCalledTimes(1)
+    expect(due.rpc).toHaveBeenCalledWith('refund_video_reframe_credits', expect.objectContaining({ p_reframe_id: base.id }))
+    await reconcileReframe(due.client, stale)
+    await reconcileReframe(due.client, { ...stale, status: 'failed' })
+    expect(due.rpc).toHaveBeenCalledTimes(1)
+  })
+
+  it('holds a missing fal request id inside the grace window, and refunds it once after that', async () => {
+    const fresh = aged({ ...base, status: 'checking', fal_request_id: null }, ABSENT_JOB_GRACE_MS - 60_000)
+    const held = fakeDb(fresh)
+    await expect(reconcileReframe(held.client, fresh)).resolves.toBe('checking')
     expect(readLumaReframe).not.toHaveBeenCalled()
-    expect(db.rpc).not.toHaveBeenCalled()
+    expect(held.rpc).not.toHaveBeenCalled()
+
+    const stale = aged({ ...base, status: 'checking', fal_request_id: null }, ABSENT_JOB_GRACE_MS)
+    const due = fakeDb(stale)
+    await expect(reconcileReframe(due.client, stale)).resolves.toBe('failed')
+    expect(readLumaReframe).not.toHaveBeenCalled()
+    expect(due.row().status).toBe('failed')
+    expect(due.rpc).toHaveBeenCalledTimes(1)
+    await reconcileReframe(due.client, stale)
+    expect(due.rpc).toHaveBeenCalledTimes(1)
+    expect(isRefundError(due.row().error_message)).toBe(false)
+  })
+
+  it('marks a refund error only when the refund call fails', async () => {
+    const stale = aged({ ...base, status: 'checking', fal_request_id: null }, ABSENT_JOB_GRACE_MS)
+    const db = fakeDb(stale)
+    db.rpc.mockRejectedValueOnce(new Error('rpc down'))
+    await expect(reconcileReframe(db.client, stale)).resolves.toBe('failed')
+    expect(db.row().status).toBe('failed')
+    expect(isRefundError(db.row().error_message)).toBe(true)
+    expect(db.rpc).toHaveBeenCalledTimes(1)
   })
 
   it('stores a finished clip in the library and records the fal cost', async () => {
@@ -181,11 +237,12 @@ describe('reconcileReframe', () => {
   })
 
   it('keeps the copy while the job runs or is held', async () => {
-    const db = fakeDb(base)
+    const fresh = aged(base, 60_000)
+    const db = fakeDb(fresh)
     readLumaReframe.mockResolvedValue({ status: 'running' })
-    await reconcileReframe(db.client, base)
+    await reconcileReframe(db.client, fresh)
     readLumaReframe.mockRejectedValue(new FalKlingApiError('not found', 'config', 404))
-    await reconcileReframe(db.client, base)
+    await reconcileReframe(db.client, fresh)
     expect(db.remove).not.toHaveBeenCalled()
   })
 })

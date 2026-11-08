@@ -530,6 +530,40 @@ describe('production agent turn', () => {
     expect(sent.enabledTools).toEqual([])
   })
 
+  it('ENG-1837. a clear carousel request is shown the carousel maker only', async () => {
+    const deps = runtime({
+      loadTask: vi.fn(async () => ({
+        id: taskId,
+        triggerType: 'chat',
+        workspaceId,
+        actorUserId,
+        conversationId,
+        input: { message: 'Make a carousel about tea' },
+        status: 'dispatching',
+      })),
+      buildSystemPrompt: vi.fn<ProductionAgentRuntime['buildSystemPrompt']>(async () => ({
+        prompt: 'System prompt',
+        enabledTools: [
+          'generate_full_pipeline',
+          'make_reel',
+          'make_slideshow',
+          'research_topic',
+          'search_articles',
+          'search_knowledge',
+          'scan_trending',
+          'publish_content',
+          'ask_operator',
+          'complete_task',
+        ],
+      })),
+    })
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    const sent = vi.mocked(deps.runAgentStream).mock.calls[0][0] as { enabledTools: string[] }
+    expect(sent.enabledTools).toEqual(['generate_full_pipeline', 'ask_operator', 'complete_task'])
+  })
+
   it('ENG-1260 — an unattended "hi" still loads the system prompt', async () => {
     const deps = runtime({
       loadTask: vi.fn(async () => ({

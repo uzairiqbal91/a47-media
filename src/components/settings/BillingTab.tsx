@@ -15,7 +15,7 @@
  * ENG-1637 (Andre, 24 Oct 2026): the week is a % bar, never a dollar amount — "$3.75 of usage a
  * week" reads as $15 of a $19 plan. Plans compare with Free instead ("About 4× the usage of Free").
  */
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
@@ -43,6 +43,33 @@ import { PlainButton } from '@/components/ui/plain-button'
 
 
 const PROMO_CODE_HINT = 'Have a promo code? You can enter it on the payment page.'
+const PLAN_LOAD_TIMEOUT_MS = 10_000
+
+type PlanLoadResult =
+  | { ok: true; data: BillingStatus }
+  | { ok: false; retryable: boolean }
+
+function planLoadFailed(error: unknown): PlanLoadResult {
+  const name = error instanceof DOMException ? error.name : ''
+  const retryable = name === 'TimeoutError' || name === 'AbortError' || error instanceof TypeError
+  return { ok: false, retryable }
+}
+
+async function loadPlanOnce(): Promise<PlanLoadResult> {
+  let response: Response
+  try {
+    response = await fetch('/api/billing', { signal: AbortSignal.timeout(PLAN_LOAD_TIMEOUT_MS) })
+  } catch (error) {
+    return planLoadFailed(error)
+  }
+  if (!response.ok) return { ok: false, retryable: response.status >= 500 }
+  try {
+    const data = await response.json() as BillingStatus
+    return { ok: true, data }
+  } catch {
+    return { ok: false, retryable: true }
+  }
+}
 
 function usd(cents: number): string {
   return cents % 100 === 0 ? `$${(cents / 100).toLocaleString('en-US')}` : formatUsageDollars(cents)
@@ -89,19 +116,24 @@ export function BillingTab() {
 
   const isStaff = usage?.isStaff === true || liveBalance === STAFF_UNLIMITED_BALANCE
   const extraCents = billing?.extraCents ?? usage?.extraCents ?? 0
+  const loadGeneration = useRef(0)
 
   const loadBilling = useCallback(async () => {
-    try {
-      const response = await fetch('/api/billing')
-      if (!response.ok) throw new Error(String(response.status))
-      const data = await response.json() as BillingStatus
-      setBilling(data)
-      setReloadOn(data.autoReload.enabled)
-      setCapUsd(String(Math.round(data.autoReload.monthlyCapCents / 100)))
-      setLoadError(false)
-    } catch {
-      setLoadError(true)
+    const generation = ++loadGeneration.current
+    setLoadError(false)
+    let result = await loadPlanOnce()
+    if (!result.ok && result.retryable && generation === loadGeneration.current) {
+      result = await loadPlanOnce()
     }
+    if (generation !== loadGeneration.current) return
+    if (!result.ok) {
+      setLoadError(true)
+      return
+    }
+    setBilling(result.data)
+    setReloadOn(result.data.autoReload.enabled)
+    setCapUsd(String(Math.round(result.data.autoReload.monthlyCapCents / 100)))
+    setLoadError(false)
   }, [])
 
   useEffect(() => { void loadBilling() }, [loadBilling])
@@ -174,7 +206,14 @@ export function BillingTab() {
       </Section>
 
       <Section id="plan-heading" title="Plan">
-        {loadError && <p role="alert" className="text-sm text-destructive">Couldn&apos;t load your plan. Refresh to try again.</p>}
+        {loadError && (
+          <div role="alert" className="flex flex-wrap items-center gap-3">
+            <p className="text-sm text-destructive">Couldn&apos;t load your plan.</p>
+            <Button type="button" variant="outline" className="min-h-11" onClick={() => void loadBilling()}>
+              Try again
+            </Button>
+          </div>
+        )}
         {!billing && !loadError ? (
           <p className="text-sm text-muted-foreground">Loading your plan…</p>
         ) : hasPlan && currentPlan ? (

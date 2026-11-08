@@ -164,6 +164,21 @@ function fill(text: string | undefined, values: Record<string, string>): string 
 }
 
 /**
+ * Brief captions, in one place. A claim is the hook caption for every hook pattern.
+ * A problem the brief did not give is left blank, never a stand-in.
+ */
+function briefCaption(
+  caption: string | undefined,
+  job: AdBeat['job'],
+  values: Record<string, string>,
+  problemGiven: boolean,
+): string | undefined {
+  const next = job === 'hook' && values.claim ? '{claim}' : caption
+  if (!problemGiven && next?.includes('{problem}')) return ''
+  return next
+}
+
+/**
  * Retimes the beats to the cut, keeping their proportions. A cut under 10 s keeps only the
  * `cutdown` beats, and its last beat carries the offer so the short cut still has one.
  */
@@ -292,6 +307,7 @@ export function planAd(brief: AdBrief): AdPlanResult {
     let caption = beat.job === 'hook' && fallsBack ? '{hook}' : beat.onScreen
     // Offer-first: the offer sits over the hook, so no later caption repeats it (it is still said).
     if (offerFirst && beat.job !== 'hook') caption = beat.job === 'offer' ? '' : caption?.replace('{offer}. ', '')
+    caption = briefCaption(caption, beat.job, values, Boolean(clean(brief.problem)))
     const onScreen = fill(caption, values)
     beats.push({
       startSec: beat.startSec,

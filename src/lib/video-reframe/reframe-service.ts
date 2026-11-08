@@ -10,8 +10,9 @@
  *   When fal refuses the prompt itself for content policy (a definite answer), the template prompt
  *   is sent once instead, on the same charge. The 24 fps source copy is deleted once the job ends.
  *
- * A job whose outcome at fal is unknown is `checking`. Only a status read (or fal's signed webhook)
- * moves it on; no timer fails or refunds it (critical-invariants: indeterminate is not failed).
+ * A job whose outcome at fal is unknown is `checking`. A network failure stays there. A row with
+ * no request id, or a fal 404, is refunded once and marked failed after ABSENT_JOB_GRACE_MS.
+ * Before that it stays `checking`. A job fal is still running goes back to processing.
  */
 import { randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
@@ -26,9 +27,12 @@ import { FalKlingApiError, lumaPromptRefused, lumaSubmitRejected, readLumaRefram
 import { recordVendorCost } from '@/lib/costs/record-vendor-cost'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
+import { ownedStoragePath, plainStoragePath } from '@/lib/storage/owned-storage-path'
 import { AI_VIDEO_BUCKET, studioSignedResponseUrl, videoObjectPathForSign, VIDEO_SIGNED_TTL_SECONDS } from '@/lib/storage/studio-signed-playback'
 import { uploadVideoToStorage } from '@/lib/storage/upload-video'
 import { lumaReframeCents, lumaReframeCostUsd } from '@/lib/usage/prices'
+import { absentJobGraceElapsed } from '@/lib/video/absent-job-grace'
+import { refundErrorMessage } from '@/lib/video/refund-error'
 import { fallbackFillPrompt, trackSubject, writeFillPrompt, type SampledFrame } from './reframe-look'
 import {
   closestLumaRatio,
@@ -91,6 +95,14 @@ export interface ReframeChoice {
   prompt: string | null
   /** Crop only: where the person dragged the box (its centre, fractions of the frame). */
   position: { x: number; y: number } | null
+}
+
+const FOREIGN_PATH = 'That file is not in this account.'
+
+export type RefundClaim = {
+  claimed: boolean
+  /** True only when this call returned the charge, or there was nothing to return. */
+  refunded: boolean
 }
 
 export class ReframeError extends Error {
@@ -227,16 +239,21 @@ export async function resolveReframeSource(
     .maybeSingle()
   if (!row) throw new ReframeError('Video not found', 404, 'not_found')
   if (row.status !== 'completed') throw new ReframeError('Wait until the video finishes', 409, 'not_ready')
+  const stored = typeof row.storage_path === 'string' ? row.storage_path : null
+  if (stored && !ownedStoragePath(userId, stored)) throw new ReframeError(FOREIGN_PATH, 403, 'foreign_path')
   const path = videoObjectPathForSign(row)
   if (!path) throw new ReframeError('This video is not in our storage yet. Try again in a minute.', 409, 'not_stored')
+  if (!ownedStoragePath(userId, path)) throw new ReframeError(FOREIGN_PATH, 403, 'foreign_path')
   return { storagePath: path, generationId: row.id }
 }
 
 /** Downloads the source once to read its real size, length and frame rate. Over 10 s is refused. */
 export async function inspectReframeSource(service: SupabaseClient, storagePath: string): Promise<ReframeSource> {
+  const plain = plainStoragePath(storagePath)
+  if (!plain) throw new ReframeError(FOREIGN_PATH, 403, 'foreign_path')
   let signedUrl: string
   try {
-    signedUrl = await studioSignedResponseUrl(service, AI_VIDEO_BUCKET, storagePath, VIDEO_SIGNED_TTL_SECONDS)
+    signedUrl = await studioSignedResponseUrl(service, AI_VIDEO_BUCKET, plain, VIDEO_SIGNED_TTL_SECONDS)
   } catch {
     throw new ReframeError('Video not found', 404, 'not_found')
   }
@@ -247,7 +264,7 @@ export async function inspectReframeSource(service: SupabaseClient, storagePath:
   const bytes = Buffer.from(await response.arrayBuffer())
   if (bytes.byteLength > MAX_SOURCE_BYTES) throw new ReframeError('This video file is too large to reframe', 413, 'too_large')
 
-  const container = /\.mov$/i.test(storagePath) ? 'mov' : 'mp4'
+  const container = /\.mov$/i.test(plain) ? 'mov' : 'mp4'
   return withTmp(async dir => {
     const file = join(dir, `source.${container}`)
     await writeFile(file, bytes)
@@ -371,7 +388,8 @@ export async function sourcePoster(source: ReframeSource): Promise<string | null
 
 export type StartReframeResult =
   | { kind: 'completed'; id: string; generationId: string }
-  | { kind: 'started'; id: string; status: 'processing' | 'checking'; cents: number }
+  | { kind: 'started'; id: string; status: 'processing'; cents: number }
+  | { kind: 'pending'; id: string; status: 'checking'; cents: number }
   | { kind: 'price_changed'; quote: ReframeQuote }
   | { kind: 'insufficient'; required: number }
   | { kind: 'cap_reached'; limit: number }
@@ -597,7 +615,10 @@ async function startAiFill(
     // The RPC may have committed before the error reached us. The refund only returns a charge
     // that exists, so it is safe either way.
     console.error('[video-reframe] deduct failed:', deductError.message)
-    await failAndRefund(service, id, 'charging', 'Could not charge for the reframe')
+    const refund = await failAndRefund(service, id, 'charging', 'Could not charge for the reframe')
+    if (refund.claimed && !refund.refunded) {
+      throw new ReframeError('Could not charge for the reframe. The refund did not go through, so the charge is still on your account.', 500, 'refund_failed')
+    }
     throw new ReframeError('Could not charge for the reframe', 500, 'charge_failed')
   }
   // -1: a deduction with this dedupe id already existed, so nothing was charged for this run. Never
@@ -622,8 +643,12 @@ async function startAiFill(
     fallbackPrompt: fallbackFillPrompt(quote.direction),
     retry: false,
   })
+  if (sent === 'refund_failed') {
+    throw new ReframeError('The AI fill did not start. The refund did not go through, so the charge is still on your account.', 502, 'refund_failed')
+  }
   if (sent === 'rejected') throw new ReframeError('The AI fill could not start. You were not charged.', 502, 'vendor_rejected')
-  return { kind: 'started', id, status: sent, cents: quote.cents }
+  if (sent === 'checking') return { kind: 'pending', id, status: 'checking', cents: quote.cents }
+  return { kind: 'started', id, status: 'processing', cents: quote.cents }
 }
 
 interface LumaSend {
@@ -665,7 +690,7 @@ async function markPromptRetry(service: SupabaseClient, id: string, from: string
  * for content policy is a definite answer (nothing ran), so the template prompt goes once instead,
  * on the same charge. Any other refusal fails and refunds; an unknown outcome holds the charge.
  */
-async function sendToLuma(service: SupabaseClient, send: LumaSend): Promise<'processing' | 'checking' | 'rejected'> {
+async function sendToLuma(service: SupabaseClient, send: LumaSend): Promise<'processing' | 'checking' | 'rejected' | 'refund_failed'> {
   const { id } = send
   let { prompt, retry } = send
   for (;;) {
@@ -687,8 +712,9 @@ async function sendToLuma(service: SupabaseClient, send: LumaSend): Promise<'pro
           retry = true
           continue
         }
-        await failAndRefund(service, id, 'submitting', refused ? 'fal refused the prompt (content policy)' : 'fal did not take the job')
-        return 'rejected'
+        const refund = await failAndRefund(service, id, 'submitting', refused ? 'fal refused the prompt (content policy)' : 'fal did not take the job')
+        if (!refund.claimed) return 'checking'
+        return refund.refunded ? 'rejected' : 'refund_failed'
       }
       // The POST may have reached fal. Hold the charge; the webhook (it carries our id) or a person decides.
       await service
@@ -705,14 +731,60 @@ async function sendToLuma(service: SupabaseClient, send: LumaSend): Promise<'pro
       return 'checking'
     }
 
-    const now = new Date().toISOString()
-    await service
-      .from('video_reframes')
-      .update({ status: 'processing', fal_request_id: requestId, processing_started_at: now, updated_at: now })
-      .eq('id', id)
-      .eq('status', 'submitting')
-    return 'processing'
+    return storeAcceptedReframe(service, send, requestId)
   }
+}
+
+/** Stores fal's request id before anyone is told the job started. A lost write stays `checking`. */
+async function storeAcceptedReframe(
+  service: SupabaseClient,
+  send: LumaSend,
+  requestId: string,
+): Promise<'processing' | 'checking'> {
+  const read = async () => {
+    const { data } = await service
+      .from('video_reframes')
+      .select('status, fal_request_id')
+      .eq('id', send.id)
+      .maybeSingle()
+    return data
+  }
+  const write = (status: 'processing' | 'checking') => {
+    const now = new Date().toISOString()
+    return service
+      .from('video_reframes')
+      .update({
+        status,
+        fal_request_id: requestId,
+        updated_at: now,
+        ...(status === 'processing'
+          ? { processing_started_at: now, error_message: null }
+          : { error_message: 'fal accepted the job but the processing write did not stick' }),
+      })
+      .eq('id', send.id)
+      .in('status', status === 'processing' ? ['submitting'] : ['submitting', 'checking'])
+      .select('status, fal_request_id')
+      .maybeSingle()
+  }
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const { data, error } = await write('processing')
+    if (!error && data?.fal_request_id === requestId && data.status === 'processing') return 'processing'
+    const current = await read()
+    if (current?.fal_request_id === requestId && current.status === 'processing') return 'processing'
+  }
+
+  const { data, error } = await write('checking')
+  const stored = !error && data?.fal_request_id === requestId
+  await reportOpsAlert(service, {
+    kind: 'video_reframe_unknown',
+    dedupeKey: send.id,
+    message: stored
+      ? `Video reframe ${send.id}: fal accepted request ${requestId} but the processing write did not stick. Charge held for reconcile.`
+      : `Video reframe ${send.id}: fal accepted request ${requestId} but the request id was not stored. Charge held for reconcile.`,
+    context: { reframeId: send.id, publisherId: send.publisherId, cents: send.cents, falRequestId: requestId },
+  })
+  return 'checking'
 }
 
 /** The link the template-prompt retry sends: the 24 fps copy when one was made, else the source. */
@@ -725,13 +797,13 @@ async function resendSourceUrl(service: SupabaseClient, row: ReframeRow): Promis
 
 // ── Refund ─────────────────────────────────────────────────────────────────────────────
 
-/** Moves `from` → failed, then refunds once. Never refunds a row another handler already moved. */
+/** Moves `from` → failed, then refunds once. The boolean says whether that refund landed. */
 export async function failAndRefund(
   service: SupabaseClient,
   id: string,
   from: string | string[],
   reason: string,
-): Promise<boolean> {
+): Promise<RefundClaim> {
   const states = Array.isArray(from) ? from : [from]
   const { data: claimed } = await service
     .from('video_reframes')
@@ -740,9 +812,9 @@ export async function failAndRefund(
     .in('status', states)
     .select('id, publisher_id, credit_cost')
     .maybeSingle()
-  if (!claimed) return false
+  if (!claimed) return { claimed: false, refunded: false }
   await removeLumaSourceCopy(service, claimed.publisher_id, id)
-  if (!(claimed.credit_cost > 0)) return true
+  if (!(claimed.credit_cost > 0)) return { claimed: true, refunded: true }
 
   try { // rpc-trycatch-ok: { error } checked below; try guards a network throw
     const { error } = await service.rpc('refund_video_reframe_credits', {
@@ -750,14 +822,19 @@ export async function failAndRefund(
       p_description: `Video reframe refund — ${reason} — ${claimed.credit_cost} cents`,
     })
     if (error) throw new Error(error.message)
+    return { claimed: true, refunded: true }
   } catch (error) {
     await reportRefundFailure(service, {
       dedupeKey: id,
       message: `Video reframe refund of ${claimed.credit_cost} cents failed — ${reason}`,
       context: { table: 'video_reframes', rpc: 'refund_video_reframe_credits', publisherId: claimed.publisher_id, amount: claimed.credit_cost, error: error instanceof Error ? error.message : String(error) },
     })
+    await service.from('video_reframes').update({
+      error_message: refundErrorMessage(reason),
+      updated_at: new Date().toISOString(),
+    }).eq('id', id)
+    return { claimed: true, refunded: false }
   }
-  return true
 }
 
 // ── Finish ─────────────────────────────────────────────────────────────────────────────
@@ -957,14 +1034,20 @@ export async function reconcileReframe(service: SupabaseClient, row: ReframeRow)
     return 'checking' as const
   }
 
-  // No request id: the send was interrupted. Unknown is not failed; only fal's webhook can tell.
-  if (!row.fal_request_id) return hold('there is no fal request id (the send was interrupted).')
+  // No request id, or fal has no such job: hold through the grace window, then refund once.
+  const releaseAbsent = async (why: string): Promise<'checking' | 'failed'> => {
+    if (!absentJobGraceElapsed(row.created_at)) return hold(why)
+    await failAndRefund(service, row.id, [row.status], why)
+    return 'failed'
+  }
+
+  if (!row.fal_request_id) return releaseAbsent('there is no fal request id (the send was interrupted).')
 
   let state
   try {
     state = await readLumaReframe(row.fal_request_id)
   } catch (error) {
-    if (error instanceof FalKlingApiError && error.httpStatus === 404) return hold(`fal has no record of request ${row.fal_request_id}.`)
+    if (error instanceof FalKlingApiError && error.httpStatus === 404) return releaseAbsent(`fal has no record of request ${row.fal_request_id}.`)
     return row.status === 'checking' ? 'checking' : 'in_flight'
   }
 

@@ -102,11 +102,26 @@ describe('startUpscale', () => {
     expect(db.rpc).toHaveBeenCalledWith('refund_video_upscale_credits', expect.objectContaining({ p_upscale_id: db.rows[0].id }))
   })
 
+  it('does not say the person was not charged when the refund fails', async () => {
+    const db = fakeDb({ error: null })
+    db.rpc.mockImplementation(async (name: string): Promise<{ data: number; error: { message: string } | null }> => {
+      if (name === 'refund_video_upscale_credits') return { data: 0, error: { message: 'rpc down' } }
+      if (name === 'deduct_credits') return { data: 100, error: null }
+      return { data: 1, error: null }
+    })
+    acceptTopazRequest.mockRejectedValue(new TopazApiError('no', 'rejected', 402))
+    await expect(startUpscale(db.client, 'user-1', ref, '4k', 219)).rejects.toMatchObject({
+      code: 'refund_failed',
+      message: expect.stringContaining('refund did not go through'),
+    })
+    expect(db.rows[0].status).toBe('failed')
+  })
+
   it('holds the charge as checking when Topaz’s answer is lost', async () => {
     const db = fakeDb({ error: null })
     acceptTopazRequest.mockRejectedValue(new TopazApiError('socket hang up', 'indeterminate'))
     const result = await startUpscale(db.client, 'user-1', ref, '4k', 219)
-    expect(result).toMatchObject({ kind: 'started', status: 'checking' })
+    expect(result).toMatchObject({ kind: 'pending', status: 'checking' })
     expect(db.rows[0].status).toBe('checking')
     expect(db.rpc.mock.calls.map((c) => c[0])).toEqual(['deduct_credits'])
   })

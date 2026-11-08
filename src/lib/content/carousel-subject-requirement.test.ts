@@ -515,6 +515,56 @@ describe('ENG-512 title-case headlines are not person names', () => {
   })
 })
 
+describe('ENG-1973 — a number in a title-case title does not glue a verb onto the cover\'s name', () => {
+  // Production, 8 Nov (variant 884fe8dc): the cover protected "Cristiano Ronaldo Ends" and
+  // "Portugal Career", so every real photo of Ronaldo failed the identity check.
+  const RONALDO = {
+    articleTitle: 'Cristiano Ronaldo Ends 23-Year Portugal Career',
+    articleSummary:
+      'Cristiano Ronaldo announced on November 5, 2026, that he had retired from international football, ending a Portugal career that began in August 2003. [Associated Press via ABC7 News] His departure leaves Portugal without its record appearance-maker and goalscorer.',
+    verifiedSources: [{
+      title: "Portugal's Ronaldo announces international retirement",
+      excerpt: 'Cristiano Ronaldo said on Wednesday he was retiring from international football.',
+    }],
+    slides: [{
+      position: 1,
+      headline: "Ronaldo hands back Portugal's No. 7",
+      body: "He's retiring from international football, ending his time in the Portugal shirt.",
+    }],
+  }
+
+  it('reads a title with a number in it as title case', () => {
+    expect(isTitleCaseCopy('Cristiano Ronaldo Ends 23-Year Portugal Career')).toBe(true)
+    expect(isTitleCaseCopy('Apple Unveils 2026 iPad Lineup')).toBe(false)
+    expect(isTitleCaseCopy('Anthony Loke opens 3 new terminals')).toBe(false)
+  })
+
+  it('protects the real name on the cover, not the name with the verb glued on', () => {
+    const [cover] = deriveCarouselSubjectRequirements(RONALDO)
+    expect(cover.kind).toBe('named_person')
+    expect(cover.protectedEntities).toEqual(['Cristiano Ronaldo'])
+    expect(cover.identityEntities).toEqual(['Cristiano Ronaldo'])
+  })
+
+  it('does not protect the summary\'s bracketed source credit on the cover', () => {
+    const [cover] = deriveCarouselSubjectRequirements(RONALDO)
+    expect(cover.protectedEntities).not.toContain('Associated Press')
+    expect(cover.protectedEntities).not.toContain('ABC7 News')
+    expect(carouselSubjectCandidatePhrases(RONALDO)).not.toContain('Associated Press')
+  })
+
+  it('lets a real photo of Ronaldo through the cover\'s gate', () => {
+    const [cover] = deriveCarouselSubjectRequirements(RONALDO)
+    const result = evaluateCarouselSubjectGate({
+      requirement: cover,
+      candidateId: 'verified-source-image-2',
+      analysis: { entities: ['Cristiano Ronaldo'], subjects: ['footballer'], depictsIdentifiablePeople: true, prominentPeople: 1 },
+      score: { entityMatch: 0.9, sameEvent: false },
+    })
+    expect(result.passed).toBe(true)
+  })
+})
+
 describe('entityNamesAlign', () => {
   it('aligns a fuller reading of the same name', () => {
     expect(entityNamesAlign('Anthony Loke', ['Anthony Loke Siew Fook'])).toBe(true)

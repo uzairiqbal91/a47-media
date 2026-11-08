@@ -29,6 +29,27 @@ export const MCP_IMAGE_PRICE_LINE = `Uses about ${formatUsageDollars(MCP_IMAGE_T
 export const MCP_VIDEO_PRICE_LINE = `Uses ${formatUsageDollars(MCP_VIDEO_CENTS)} of usage`
 export const MCP_SOUND_PRICE_LINE = `Uses ${formatUsageDollars(MCP_SOUND_CENTS)} of usage`
 
+/**
+ * Mission Control tools exposed on MCP (ENG-1867).
+ * `spends` matches the tool's maxCredits. A read key cannot call one that uses usage.
+ * This list is copy and spend metadata. Who may call a tool is `MCP_TOOL_ACCESS`.
+ */
+export const MCP_DESK_TOOLS = [
+  { name: 'watch_video', spends: true },
+  { name: 'read_social_account', spends: true },
+  { name: 'read_social_post', spends: false },
+  { name: 'scan_trending', spends: true },
+  { name: 'research_topic', spends: true },
+  { name: 'search_knowledge', spends: false },
+  { name: 'read_image_url', spends: true },
+  { name: 'read_attachment', spends: true },
+  { name: 'get_workspace_status', spends: false },
+  { name: 'list_content_feed', spends: false },
+  { name: 'search_articles', spends: false },
+] as const
+
+export type McpDeskToolName = (typeof MCP_DESK_TOOLS)[number]['name']
+
 /** Shown in Settings and in the downloadable skill. The MCP route must register these names. */
 export const MCP_PUBLIC_TOOLS = [
   { name: 'start_image', line: `Makes one image. A prompt alone uses the usual picture. ${MCP_IMAGE_PRICE_LINE}. Optional references are library image ids.` },
@@ -38,7 +59,9 @@ export const MCP_PUBLIC_TOOLS = [
   { name: 'list_ad_templates', line: 'Lists the nine hook patterns, the ad templates (one per format) and the styles they run in, tagged by category, audience and product needs. 9:16, 15 seconds by default, 6 to 20. Free.' },
   { name: 'plan_ad', line: 'Turns a template, a style, a hook pattern and a short brief into a prompt, the start_video arguments and the captions. Free, starts nothing.' },
   { name: 'make_ad', line: 'Makes one Seedance ad from a product link, or three. 9:16, 15 seconds unless you name a length. One quote covers the set. Pass confirmedUsageCents to start. Saves to your library. Nothing is posted.' },
+  { name: 'resize_ad', line: 'Reframes or sharpens an ad from make_ad. 9:16, 1:1, 16:9 or 4:5, and 1080p when you ask to upscale. An explicit shape is up to 10 seconds. With no options, a longer clip is sharpened (up to 60.5 seconds). One quote. Pass quoteId and confirmedUsageCents to start. Saves to your library. Nothing is posted.' },
   { name: 'my_brand', line: 'Reads this account\'s colours, logo, fonts, voice and chosen style. Pass colors, logoUrl or voice to change those. Free.' },
+  { name: 'usage_left', line: 'How much usage this account has left this week, and how much it has used. Free. This account only.' },
   { name: 'save_chat_photo', line: 'Opens a card for the photo attached in this turn, including the first message of a new chat. The card continues. Do not ask for an id. Free until a generation starts.' },
   { name: 'latest_chat_photo', line: 'The photo saved for one drop token. Never another library image. Do not show the token. Free.' },
   { name: 'pick_reference', line: 'Opens a card of recent library pictures. They tap one or drop a new photo, then Generate. If the card is not visible, pass the number as referenceChoice. Do not show an id. Free until Generate.' },
@@ -133,7 +156,8 @@ ${askCards(harness)}
 
 - Image: call \`start_image\` with the prompt. To use a picture already in this library, call \`pick_reference\` with kind image on that turn. If the card is not visible, pass the number as \`referenceChoice\`. A photo from the chat is \`photo\` on ChatGPT. On any other host, call \`save_chat_photo\` with kind image on that same turn. The card continues. Do not show an id. The call waits. Leave any picture visible.
 - Video: a prompt alone starts Kling 3.0, 3 seconds, 720p, 16:9, silent. For any other option, call \`estimate_video_cost\`, then \`start_video\` with that \`confirmedUsageCents\`. To use a picture already in this library, call \`pick_reference\` with kind video. If the card is not visible, pass \`referenceChoice\`. A chat photo becomes the first frame: pass \`photo\` on ChatGPT, or call \`save_chat_photo\` with kind video. The card shows progress and then the video. Do not show an id. Do not say the file is missing. Pass the same \`idempotencyKey\` on retry.
-- Ad: call \`make_ad\` with the product link. One ad, Seedance, 9:16, 15 seconds, unless they asked for three or a length. It quotes the whole set once. Pass \`confirmedUsageCents\` to start. The files land in the library. Nothing is posted. Pass the same \`idempotencyKey\` on retry.
+- Ad: call \`make_ad\` with the product link. One ad, Seedance, 9:16, 15 seconds, unless they asked for three or a length. It quotes the whole set once. Pass \`confirmedUsageCents\` to start. The files land in the library. Nothing is posted. Pass the same \`idempotencyKey\` on retry. To change the shape or sharpness of an ad already in the library, call \`resize_ad\` with its id. Pass \`quoteId\` and \`confirmedUsageCents\` from that quote. Nothing is posted.
+- Usage left: when they ask how much usage they have left, call \`usage_left\`. Free. This account only.
 - Voice: call \`start_speech\` with the text. It uses Maia unless they named a voice. Pass \`confirmedUsageCents\` from the one-line quote. Pass the same \`idempotencyKey\` on retry. A long script returns an id. Poll \`get_generation_link\` with kind \`voice\`.
 - Sound scene: show the Check link from the first reply. That opens the job in the app.
 - Cancel: if they say cancel, call \`cancel_generation\`. Pass the job id when you have it. With no id, it cancels the only unfinished job. A job that never started returns the usage. A job that has gone on too long is stopped and the usage stays. Do not show an id.

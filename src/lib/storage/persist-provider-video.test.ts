@@ -162,6 +162,22 @@ describe('persistProviderVideo', () => {
     expect(client.row().reupload_status).toBe('pending')
   })
 
+  it('downloads a clip past the save window when asked, including a playback url', async () => {
+    const client = memoryClient(pendingRow({
+      completed_at: new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString(),
+      provider_video_url: null,
+      video_url: 'https://cdn.example/fallback.mp4',
+    }))
+
+    const result = await persistProviderVideo(client as never, 'vid-1', { pastWindow: true })
+
+    expect(result.ok).toBe(true)
+    expect(downloadAndUploadVideo).toHaveBeenCalledWith(expect.objectContaining({
+      videoUrl: 'https://cdn.example/fallback.mp4',
+    }))
+    expect(client.row().storage_path).toBe('user-1/vid-1.mp4')
+  })
+
   it('does not start a second copy while one is already running', async () => {
     const client = memoryClient(pendingRow({ reupload_status: 'uploading' }))
 

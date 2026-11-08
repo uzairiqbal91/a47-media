@@ -171,6 +171,81 @@ describe('BillingTab — on a plan', () => {
   })
 })
 
+function signalThatTimesOut(): AbortSignal {
+  const controller = new AbortController()
+  queueMicrotask(() => {
+    controller.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError'))
+  })
+  return controller.signal
+}
+
+function stallUntilAbort(_url: string, init?: RequestInit): Promise<Response> {
+  const signal = init?.signal
+  return new Promise((_resolve, reject) => {
+    if (!signal) {
+      reject(new Error('missing abort signal'))
+      return
+    }
+    if (signal.aborted) {
+      reject(signal.reason)
+      return
+    }
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+  })
+}
+
+describe('BillingTab — plan load timeout', () => {
+  it('shows the plan after one timed-out attempt', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => signalThatTimesOut())
+    onTestFinished(() => timeout.mockRestore())
+    let attempts = 0
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      if (url !== '/api/billing') return json({ error: 'unexpected' }, 500)
+      attempts += 1
+      if (attempts === 1) return stallUntilAbort(url, init)
+      return json(status({
+        subscribedPlan: 'creator', planState: 'active', canBuyExtraUsage: true, currentPeriodEnd: '2026-12-08T00:00:00Z',
+      }))
+    })
+    render(<BillingTab />)
+    expect(await screen.findByText(/Renews on/)).toBeInTheDocument()
+    expect(attempts).toBe(2)
+    expect(timeout).toHaveBeenCalledTimes(2)
+    expect(timeout).toHaveBeenNthCalledWith(1, 10_000)
+    expect(timeout).toHaveBeenNthCalledWith(2, 10_000)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.queryByText('Loading your plan…')).not.toBeInTheDocument()
+  })
+
+  it('shows the plan error after the retry times out, and Try again loads the plan', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => signalThatTimesOut())
+    onTestFinished(() => timeout.mockRestore())
+    let attempts = 0
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      if (url !== '/api/billing') return json({ error: 'unexpected' }, 500)
+      attempts += 1
+      if (attempts < 3) return stallUntilAbort(url, init)
+      return json(status())
+    })
+    render(<BillingTab />)
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't load your plan")
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+    expect(screen.queryByText('Loading your plan…')).not.toBeInTheDocument()
+    expect(attempts).toBe(2)
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByRole('list', { name: 'Plans' })).toBeInTheDocument()
+    expect(attempts).toBe(3)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('does not retry a refused plan load', async () => {
+    fetchMock.mockImplementation((url: string) => json({ error: 'nope' }, url === '/api/billing' ? 401 : 500))
+    render(<BillingTab />)
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't load your plan")
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('BillingTab — returning from Stripe', () => {
   it('refreshes usage and the plan after checkout', async () => {
     search.value = 'success=plan'

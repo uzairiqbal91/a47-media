@@ -42,6 +42,8 @@ import { CHAT_PHOTO_GUIDE, registerChatPhoto } from '@/lib/mcp/chat-photo-tools'
 import { mcpImageReferencesSchema } from '@/lib/mcp/image-references'
 import { listVoices, speechStartSchema, startSpeech } from '@/lib/mcp/speech'
 import { checkAd, checkAdInputSchema } from '@/lib/mcp/check-ad'
+import { registerDeskTools } from '@/lib/mcp/desk-tools'
+import { resizeAd, resizeAdInputSchema } from '@/lib/mcp/resize-ad'
 import { registerMediaGallery } from '@/lib/mcp/gallery/register'
 import {
   myBrandInputSchema,
@@ -49,13 +51,14 @@ import {
   setupBrandFromStoreForActor,
   setupBrandFromStoreInputSchema,
 } from '@/lib/mcp/my-brand'
+import { readUsageLeft } from '@/lib/mcp/usage-left'
 import {
   assertToolAllowed,
   filterMcpToolsListBody,
-  MCP_TOOL_ACCESS,
   mcpRequestListsTools,
   mcpToolActorForPublisher,
   mcpToolCalls,
+  mcpToolsListMessage,
   mcpToolRefusalResponse,
   mcpToolRequiresStaff,
   McpToolAccessError,
@@ -109,18 +112,16 @@ const FILE_ITEM_UI = {
   'openai/fileParams': ['photo'],
 }
 const ITEM_VIEW_LINE = 'App hosts show this file in the chat.'
+const STAFF_STUB_NAMES = ['research_ad', 'search_ad_library'] as const
+type StaffStubName = (typeof STAFF_STUB_NAMES)[number]
 const STAFF_TOOL_TITLES = {
   research_ad: 'Research an ad',
-  check_ad: 'Check an ad',
   search_ad_library: 'Search the competitor ad library',
-  setup_brand_from_store: 'Set up a brand from a store link',
-} as const satisfies Record<keyof typeof MCP_TOOL_ACCESS, string>
+} as const satisfies Record<StaffStubName, string>
 const STAFF_TOOL_LINES = {
   research_ad: 'Staff only. What makes an ad work, or what is trending.',
-  check_ad: 'Staff only. Review an ad against the brand.',
   search_ad_library: 'Staff only. Search the competitor ad library.',
-  setup_brand_from_store: 'Staff only. Set up a brand from a store link.',
-} as const satisfies Record<keyof typeof MCP_TOOL_ACCESS, string>
+} as const satisfies Record<StaffStubName, string>
 /** start_image keeps the reply guide except the id line, which fights "Do not show an id". */
 const IMAGE_REPLY_GUIDE = MCP_REPLY_GUIDE.replace('Put the id on the next line. ', '')
 
@@ -251,7 +252,7 @@ const handler = createMcpHandler(
       'plan_ad',
       {
         title: 'Plan an ad',
-        description: `Turns one ad template, one style and a short brief into a Seedance 2.5 prompt, the exact start_video arguments, the beats and the captions to burn in after. Under 10 seconds it makes a cut-down with the hook, the product and the offer with the call to action. goal (awareness, sales or leads) sets the default call to action and the suggested hook patterns. hookPattern (H1–H9) swaps the template's opening; H2 puts the offer over the hook; H5 captions claim. styleSetId names the brand's reel style set for the captions; without it, this account's chosen reel style is used when they have saved one. Every claim, number, price, review line and comparison must come from the client's brief or product page, word for word, or be left out: never write one from your own knowledge. Pass prompt and startVideo to estimate_video_cost, then to start_video with confirmedUsageCents. If the person or product is a library image, set personImage or productImage and pass those ids as reference_image in that order. missing lists brief fields that got a stand-in. Free, starts nothing. ${MCP_REPLY_GUIDE}`,
+        description: `Turns one ad template, one style and a short brief into a Seedance 2.5 prompt, the exact start_video arguments, the beats and the captions to burn in after. Under 10 seconds it makes a cut-down with the hook, the product and the offer with the call to action. goal (awareness, sales or leads) sets the default call to action and the suggested hook patterns. hookPattern (H1–H9) swaps the template's opening; H2 puts the offer over the hook. A claim from the brief is the hook caption for every hook pattern. A problem the brief does not give is left off the captions. styleSetId names the brand's reel style set for the captions; without it, this account's chosen reel style is used when they have saved one. Every claim, number, price, review line and comparison must come from the client's brief or product page, word for word, or be left out: never write one from your own knowledge. Pass prompt and startVideo to estimate_video_cost, then to start_video with confirmedUsageCents. If the person or product is a library image, set personImage or productImage and pass those ids as reference_image in that order. missing lists brief fields that got a stand-in. Free, starts nothing. ${MCP_REPLY_GUIDE}`,
         inputSchema: adBriefSchema,
         annotations: { readOnlyHint: true },
       },
@@ -459,7 +460,7 @@ const handler = createMcpHandler(
     server.registerTool(
       'setup_brand_from_store',
       {
-        title: STAFF_TOOL_TITLES.setup_brand_from_store,
+        title: 'Set up a brand from a store link',
         description: 'Staff only. Reads one store link and saves its colours, logo and fonts onto this account\'s brand. Pass storeUrl. Nothing else.',
         inputSchema: setupBrandFromStoreInputSchema,
         annotations: { readOnlyHint: false },
@@ -507,10 +508,65 @@ const handler = createMcpHandler(
         }
       },
     )
-    const staffStubNames = (Object.keys(MCP_TOOL_ACCESS) as (keyof typeof MCP_TOOL_ACCESS)[])
-      .filter((name): name is Exclude<keyof typeof MCP_TOOL_ACCESS, 'check_ad' | 'setup_brand_from_store'> =>
-        name !== 'check_ad' && name !== 'setup_brand_from_store')
-    for (const name of staffStubNames) {
+    server.registerTool(
+      'usage_left',
+      {
+        title: 'Usage left',
+        description: `How much usage this account has left this week, and how much it has used. Free. It reads this account only. ${MCP_REPLY_GUIDE}`,
+        inputSchema: z.object({}),
+        annotations: { readOnlyHint: true },
+      },
+      async (_input, ctx) => {
+        const publisherId = publisherIdFromAuth(ctx.http?.authInfo)
+        if (!publisherId) return serverError()
+        try {
+          const actor = await mcpToolActorForPublisher(publisherId)
+          const outcome = await readUsageLeft(publisherId, actor)
+          if (!outcome.ok) {
+            return { isError: true as const, content: [{ type: 'text' as const, text: outcome.text }] }
+          }
+          return textResult(outcome.text)
+        } catch (error) {
+          if (error instanceof McpToolAccessError) {
+            return { isError: true as const, content: [{ type: 'text' as const, text: error.message }] }
+          }
+          console.error('[api/mcp] usage_left failed', error instanceof Error ? error.message : 'unknown')
+          return serverError()
+        }
+      },
+    )
+    server.registerTool(
+      'resize_ad',
+      {
+        title: 'Resize an ad',
+        description: `Reframes or sharpens an ad already in this library. Pass mediaId, the id from make_ad. aspectRatio is 9:16, 1:1, 16:9 or 4:5. An explicit shape reframes a clip of up to 10 seconds. Leave the shape out and a clip of 10 seconds or less that is not already 1:1 becomes 1:1. A longer clip is sharpened to 1080p (up to 60.5 seconds). The length is measured on the server. 720p reframe is 27 cents a started second, with no tax. upscale true sharpens to 1080p. The first call returns a quote. Pass that quoteId and confirmedUsageCents to start. One yes is enough. The new file saves to this library when it is ready. Nothing is posted. ${MCP_REPLY_GUIDE}`,
+        inputSchema: resizeAdInputSchema,
+        annotations: { readOnlyHint: false },
+      },
+      async (input, ctx) => {
+        const actor = actorFromAuth(ctx.http?.authInfo)
+        if (!actor) return serverError()
+        try {
+          const toolActor = await mcpToolActorForPublisher(actor.publisherId)
+          assertToolAllowed('resize_ad', toolActor)
+          if (input.quoteId !== undefined || input.confirmedUsageCents !== undefined) {
+            if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
+            if (await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
+          }
+          const result = await resizeAd(actor.publisherId, input, { actor: toolActor })
+          if (result.error) return { isError: true as const, content: [{ type: 'text' as const, text: result.text }] }
+          return textResult(result.text)
+        } catch (error) {
+          if (error instanceof McpToolAccessError) {
+            return { isError: true as const, content: [{ type: 'text' as const, text: error.message }] }
+          }
+          console.error('[api/mcp] resize_ad failed')
+          return serverError()
+        }
+      },
+    )
+    registerDeskTools(server, { actorFromAuth, externalSpendRefused })
+    for (const name of STAFF_STUB_NAMES) {
       server.registerTool(
         name,
         {
@@ -554,7 +610,7 @@ function textResult(text: string) {
 }
 
 /** The route checks first. The handler checks again so a skipped gate cannot run the stub. */
-async function staffToolResult(name: keyof typeof STAFF_TOOL_LINES, authInfo: AuthInfo | undefined) {
+async function staffToolResult(name: StaffStubName, authInfo: AuthInfo | undefined) {
   try {
     const publisherId = actorFromAuth(authInfo)?.publisherId
     if (!publisherId) throw new McpToolAccessError(name)
@@ -736,7 +792,7 @@ async function filterListedTools(req: Request, response: Response): Promise<Resp
     const publisherId = publisherIdFromAuth(await verifyToken(req, bearerToken(req)))
     if (publisherId) actor = await mcpToolActorForPublisher(publisherId)
   }
-  const next = filterMcpToolsListBody(raw, actor)
+  const next = filterMcpToolsListBody(raw, actor, mcpToolsListMessage(body))
   return new Response(next, {
     status: response.status,
     statusText: response.statusText,

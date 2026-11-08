@@ -27,9 +27,17 @@ import { fallbackFillPrompt } from '@/lib/video-reframe/reframe-look'
 
 type Row = Record<string, unknown>
 
-function fakeDb(deduct: { error: { message: string } | null; data?: number }, charges: Row[] = []) {
+function fakeDb(
+  deduct: { error: { message: string } | null; data?: number },
+  charges: Row[] = [],
+  options: { failProcessingWrite?: boolean; refundError?: string } = {},
+) {
   const rows: Row[] = []
-  const rpc = vi.fn(async (name: string) => (name === 'deduct_credits' ? { data: deduct.data ?? 100, error: deduct.error } : { data: 1, error: null }))
+  const rpc = vi.fn(async (name: string) => {
+    if (name === 'deduct_credits') return { data: deduct.data ?? 100, error: deduct.error }
+    if (name === 'refund_video_reframe_credits' && options.refundError) return { data: null, error: { message: options.refundError } }
+    return { data: 1, error: null }
+  })
   const builder = (table?: string) => {
     const store = table === 'credit_transactions' ? charges : rows
     let patch: Row | null = null
@@ -48,7 +56,12 @@ function fakeDb(deduct: { error: { message: string } | null; data?: number }, ch
       select() { return b },
       eq(c: string, v: unknown) { filters.push((r) => r[c] === v); return b },
       in(c: string, v: unknown[]) { filters.push((r) => v.includes(r[c])); return b },
-      async maybeSingle() { return { data: run()[0] ?? null, error: null } },
+      async maybeSingle() {
+        if (options.failProcessingWrite && patch?.status === 'processing') {
+          return { data: null, error: { message: 'write failed' } }
+        }
+        return { data: run()[0] ?? null, error: null }
+      },
       async limit(n: number) { return { data: run().slice(0, n), error: null } },
       then(resolve: (v: unknown) => void) { run(); resolve({ data: null, error: null }) },
     }
@@ -177,11 +190,42 @@ describe('startReframe (AI fill)', () => {
     expect(db.rpc).toHaveBeenCalledWith('refund_video_reframe_credits', expect.anything())
   })
 
+  it('tells the truth when the refund does not land', async () => {
+    const db = fakeDb({ error: null }, [], { refundError: 'rpc down' })
+    submitLumaReframe.mockRejectedValue(new FalKlingApiError('HTTP 422', 'config', 422))
+    await expect(startReframe(db.client, 'user-1', ref, choice, 216)).rejects.toMatchObject({
+      code: 'refund_failed',
+      message: expect.stringContaining('refund did not go through'),
+    })
+    expect(db.rows[0].status).toBe('failed')
+    expect(db.rows[0].status).not.toBe('quoted')
+  })
+
+  it('does not say started when the request id write does not stick', async () => {
+    const db = fakeDb({ error: null }, [], { failProcessingWrite: true })
+    submitLumaReframe.mockResolvedValue('req-kept')
+    const result = await startReframe(db.client, 'user-1', ref, choice, 216)
+    expect(result).toMatchObject({ kind: 'pending', status: 'checking' })
+    expect(result).not.toMatchObject({ kind: 'started' })
+    expect(db.rows[0].status).toBe('checking')
+    expect(db.rows[0].fal_request_id).toBe('req-kept')
+  })
+
+  it('refuses a .. path before any storage call', async () => {
+    const { inspectReframeSource } = await import('@/lib/video-reframe/reframe-service')
+    const { studioSignedResponseUrl } = await import('@/lib/storage/studio-signed-playback')
+    const db = fakeDb({ error: null })
+    await expect(inspectReframeSource(db.client, 'user-1/../other.mp4')).rejects.toMatchObject({ code: 'foreign_path' })
+    await expect(inspectReframeSource(db.client, 'user-1/%2e%2e/other.mp4')).rejects.toMatchObject({ code: 'foreign_path' })
+    await expect(inspectReframeSource(db.client, 'user-1\\clip.mp4')).rejects.toMatchObject({ code: 'foreign_path' })
+    expect(studioSignedResponseUrl).not.toHaveBeenCalled()
+  })
+
   it('holds the charge (checking, alert) when the send outcome is unknown', async () => {
     const db = fakeDb({ error: null })
     submitLumaReframe.mockRejectedValue(new FalKlingApiError('timeout', 'indeterminate'))
     const result = await startReframe(db.client, 'user-1', ref, choice, 216)
-    expect(result).toMatchObject({ kind: 'started', status: 'checking' })
+    expect(result).toMatchObject({ kind: 'pending', status: 'checking' })
     expect(db.rows[0].status).toBe('checking')
     expect(reportOpsAlert).toHaveBeenCalledTimes(1)
     expect(db.rpc).not.toHaveBeenCalledWith('refund_video_reframe_credits', expect.anything())
@@ -236,7 +280,7 @@ describe('startReframe (AI fill) when fal refuses the prompt', () => {
     const db = fakeDb({ error: null })
     submitLumaReframe.mockRejectedValueOnce(refused()).mockRejectedValueOnce(new FalKlingApiError('timeout', 'indeterminate'))
     const result = await startReframe(db.client, 'user-1', ref, choice, 216)
-    expect(result).toMatchObject({ kind: 'started', status: 'checking' })
+    expect(result).toMatchObject({ kind: 'pending', status: 'checking' })
     expect(db.rows[0]).toMatchObject({ status: 'checking', fal_request_id: null, provider_status: 'prompt_retry' })
     expect(reportOpsAlert).toHaveBeenCalledTimes(1)
     expect(db.rpc).not.toHaveBeenCalledWith('refund_video_reframe_credits', expect.anything())
