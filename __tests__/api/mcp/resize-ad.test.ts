@@ -12,7 +12,7 @@ import { createServiceClient } from '@/lib/supabase/server'
 import { lumaReframeCents, topazUpscaleCents } from '@/lib/usage/prices'
 import type { UpscaleSource } from '@/lib/ai/topaz-video-upscale'
 import { TopazApiError } from '@/lib/ai/topaz-video-upscale'
-import { ReframeError, type ReframeQuote, type ReframeSource } from '@/lib/video-reframe/reframe-service'
+import { ReframeError, resolveReframeSource, type ReframeQuote, type ReframeSource } from '@/lib/video-reframe/reframe-service'
 import { tooLongMessage } from '@/lib/video-reframe/reframe-shape'
 import { PUBLISHER_ID, makeChain } from '../v1/test-helpers'
 
@@ -410,6 +410,86 @@ describe('resize_ad quote', () => {
     expect(result).toEqual({ text: LINK_NOT_FOUND })
     expect(client.quotes).toHaveLength(0)
     expect(deps.resolveSource).not.toHaveBeenCalled()
+  })
+
+  it('copies a fal-only clip into storage, then quotes it', async () => {
+    const row: Row = {
+      ...video(),
+      status: 'completed',
+      storage_path: null,
+      storage_provider: 'supabase',
+      video_url: 'https://v3b.fal.media/files/clip.mp4',
+      provider_video_url: 'https://v3b.fal.media/files/clip.mp4',
+      reupload_status: 'pending',
+    }
+    const client = memory(row)
+    const persistVideo = vi.fn(async () => {
+      row.storage_path = `${CALLER}/${MEDIA}.mp4`
+      return { ok: true as const, videoUrl: 'https://stored.example/clip.mp4', alreadyStored: false }
+    })
+    const { result } = await quote(client, { mediaId: MEDIA, aspectRatio: '1:1' }, {
+      resolveSource: resolveReframeSource,
+      persistVideo,
+    })
+    const cents = lumaReframeCents('720p', 8)
+    expect(persistVideo).toHaveBeenCalledWith(expect.anything(), MEDIA, { pastWindow: true })
+    expect(result.text).toBe(resizeAdQuoteText(QUOTE, cents))
+    expect(client.quotes[0]).toMatchObject({ cents, reframe_cents: cents, upscale_cents: 0 })
+  })
+
+  it('says the source link expired instead of asking for a retry', async () => {
+    const row = {
+      ...video(),
+      status: 'completed',
+      storage_path: null,
+      storage_provider: 'supabase',
+      video_url: 'https://v3b.fal.media/files/expired.mp4',
+      provider_video_url: 'https://v3b.fal.media/files/expired.mp4',
+      reupload_status: 'pending',
+    }
+    const client = memory(row)
+    const persistVideo = vi.fn(async () => ({ ok: false as const, reason: 'Failed to download video (HTTP 403)' }))
+    const { result } = await quote(client, { mediaId: MEDIA, aspectRatio: '1:1' }, {
+      resolveSource: resolveReframeSource,
+      persistVideo,
+    })
+    expect(result).toEqual({
+      text: 'The source link for this video has expired (HTTP 403), so it cannot be copied into storage.',
+      error: true,
+    })
+    expect(result.text).not.toContain('Try again in a minute')
+    expect(client.quotes).toHaveLength(0)
+  })
+
+  it('does not copy a fal clip or a path the caller does not own', async () => {
+    const fal = {
+      ...video(OTHER),
+      status: 'completed',
+      storage_path: null,
+      storage_provider: 'supabase',
+      video_url: 'https://v3b.fal.media/files/clip.mp4',
+      provider_video_url: 'https://v3b.fal.media/files/clip.mp4',
+    }
+    const falClient = memory(fal)
+    const persistFal = vi.fn()
+    const hidden = await quote(falClient, { mediaId: MEDIA, aspectRatio: '1:1' }, {
+      resolveSource: resolveReframeSource,
+      persistVideo: persistFal,
+    })
+    expect(hidden.result).toEqual({ text: LINK_NOT_FOUND })
+    expect(persistFal).not.toHaveBeenCalled()
+    expect(falClient.quotes).toHaveLength(0)
+
+    const foreign = { ...video(), status: 'completed', storage_path: `${OTHER}/clip.mp4` }
+    const foreignClient = memory(foreign)
+    const persistForeign = vi.fn()
+    const refused = await quote(foreignClient, { mediaId: MEDIA, aspectRatio: '1:1' }, {
+      resolveSource: resolveReframeSource,
+      persistVideo: persistForeign,
+    })
+    expect(refused.result).toEqual({ text: 'That file is not in this account.', error: true })
+    expect(persistForeign).not.toHaveBeenCalled()
+    expect(foreignClient.quotes).toHaveLength(0)
   })
 
   it('does not start from a number alone', async () => {

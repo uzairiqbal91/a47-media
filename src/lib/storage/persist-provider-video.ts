@@ -162,6 +162,21 @@ async function loadRow(serviceClient: SupabaseClient, rowId: string): Promise<Pe
   return data as PersistRow
 }
 
+/** A provider URL this process is allowed to download. */
+function providerSourceUrl(row: PersistRow, pastWindow: boolean): string | null {
+  if (row.provider_video_url && isAllowedVideoUrl(row.provider_video_url)) return row.provider_video_url
+  if (!pastWindow || !row.video_url || !isAllowedVideoUrl(row.video_url)) return null
+  return row.video_url
+}
+
+export type PersistProviderVideoOptions = {
+  /**
+   * Download even after the usual save window. Fal links can outlive that window.
+   * A link that no longer downloads still fails, with the download's own reason.
+   */
+  pastWindow?: boolean
+}
+
 /**
  * Save one completed video into Supabase storage and point video_url at that file.
  * Safe to call more than once. A copy already in progress is left alone.
@@ -169,6 +184,7 @@ async function loadRow(serviceClient: SupabaseClient, rowId: string): Promise<Pe
 export async function persistProviderVideo(
   serviceClient: SupabaseClient,
   rowId: string,
+  options: PersistProviderVideoOptions = {},
 ): Promise<PersistProviderVideoResult> {
   const row = await loadRow(serviceClient, rowId)
   if (!row) return { ok: false, reason: 'missing' }
@@ -191,11 +207,13 @@ export async function persistProviderVideo(
     return { ok: false, reason: 'not pending' }
   }
 
-  if (!providerVideoStillSaveable(row.completed_at)) {
+  const pastWindow = options.pastWindow === true
+  if (!pastWindow && !providerVideoStillSaveable(row.completed_at)) {
     return { ok: false, reason: 'provider link expired' }
   }
 
-  if (!row.provider_video_url || !isAllowedVideoUrl(row.provider_video_url)) {
+  const source = providerSourceUrl(row, pastWindow)
+  if (!source) {
     await serviceClient
       .from('ai_video_generations')
       .update({ reupload_status: 'failed' })
@@ -216,7 +234,7 @@ export async function persistProviderVideo(
 
   try {
     const upload = await uploadHeldClip(serviceClient, {
-      videoUrl: row.provider_video_url,
+      videoUrl: source,
       publisherId: row.publisher_id,
       rowId: row.id,
     })

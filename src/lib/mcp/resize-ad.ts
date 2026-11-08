@@ -11,6 +11,7 @@ import { z } from 'zod'
 
 import { LINK_NOT_FOUND, LINK_NOT_READY, LINK_SERVER_ERROR } from '@/lib/mcp/b2c-media-links'
 import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
+import { persistProviderVideo, type PersistProviderVideoResult } from '@/lib/storage/persist-provider-video'
 import { assertToolAllowed, mcpToolActorForPublisher, type McpToolActor } from '@/lib/mcp/tool-access'
 import { createServiceClient } from '@/lib/supabase/server'
 import { formatUsageDollars } from '@/lib/usage/prices'
@@ -114,6 +115,11 @@ export type ResizeAdDeps = {
   startReframe?: typeof startReframe
   startUpscale?: typeof startUpscale
   resolveSource?: typeof resolveReframeSource
+  persistVideo?: (
+    client: SupabaseClient,
+    mediaId: string,
+    options: { pastWindow: true },
+  ) => Promise<PersistProviderVideoResult>
   reframeEnabled?: () => boolean
   upscaleEnabled?: () => boolean
   reconcileReframe?: typeof reconcileReframe
@@ -175,6 +181,31 @@ function reframeFailure(error: ReframeError): ResizeAdResult {
   return text(error.message, true)
 }
 
+/** Why a provider file could not be copied. Never a "try again" when the link is gone. */
+function copyFailure(reason: string): string {
+  if (reason === 'no provider video' || reason === 'missing') {
+    return 'This video has no source link to copy into storage.'
+  }
+  if (reason === 'provider link expired') {
+    return 'The source link for this video has expired, so it cannot be copied into storage.'
+  }
+  const http = /HTTP (\d+)/.exec(reason)
+  if (http && (http[1] === '401' || http[1] === '403' || http[1] === '404' || http[1] === '410')) {
+    return `The source link for this video has expired (HTTP ${http[1]}), so it cannot be copied into storage.`
+  }
+  if (reason === 'in progress') return 'This video is already being copied into storage.'
+  return `This video could not be copied into storage: ${reason}.`
+}
+
+async function resolveStored(
+  client: SupabaseClient,
+  publisherId: string,
+  mediaId: string,
+  deps: ResizeAdDeps,
+) {
+  return (deps.resolveSource ?? resolveReframeSource)(client, publisherId, { generationId: mediaId })
+}
+
 async function loadOwned(
   client: SupabaseClient,
   publisherId: string,
@@ -203,10 +234,29 @@ async function loadOwned(
     if (access === 'no') return { ok: false, result: text(LINK_NOT_FOUND) }
   }
   try {
-    const ref = await (deps.resolveSource ?? resolveReframeSource)(client, publisherId, { generationId: mediaId })
+    const ref = await resolveStored(client, publisherId, mediaId, deps)
     return { ok: true, ad: { mediaId, workspaceId, storagePath: ref.storagePath } }
   } catch (caught) {
-    if (caught instanceof ReframeError) return { ok: false, result: reframeFailure(caught) }
+    if (!(caught instanceof ReframeError)) {
+      console.error('[mcp/resize-ad] source lookup failed')
+      return { ok: false, result: text(LINK_SERVER_ERROR, true) }
+    }
+    if (caught.code !== 'not_stored') return { ok: false, result: reframeFailure(caught) }
+  }
+
+  const saved = await (deps.persistVideo ?? persistProviderVideo)(client, mediaId, { pastWindow: true })
+  if (!saved.ok) return { ok: false, result: text(copyFailure(saved.reason), true) }
+
+  try {
+    const ref = await resolveStored(client, publisherId, mediaId, deps)
+    return { ok: true, ad: { mediaId, workspaceId, storagePath: ref.storagePath } }
+  } catch (caught) {
+    if (caught instanceof ReframeError) {
+      if (caught.code === 'not_stored') {
+        return { ok: false, result: text('The copy finished, but this video is still not in our storage.', true) }
+      }
+      return { ok: false, result: reframeFailure(caught) }
+    }
     console.error('[mcp/resize-ad] source lookup failed')
     return { ok: false, result: text(LINK_SERVER_ERROR, true) }
   }
