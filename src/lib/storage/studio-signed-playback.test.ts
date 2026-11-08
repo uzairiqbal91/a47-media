@@ -80,6 +80,22 @@ describe('path extraction', () => {
     })).toBe(`${owner}/clip.mp4`)
   })
 
+  it('refuses a path that leaves the owner folder', () => {
+    for (const storage_path of [
+      `${owner}/../other.mp4`,
+      `${owner}/%2e%2e/other.mp4`,
+      `${owner}/./clip.mp4`,
+      `${owner}\\clip.mp4`,
+      `${owner}/%2e/clip.mp4`,
+    ]) {
+      expect(videoObjectPathForSign({
+        publisher_id: owner,
+        storage_path,
+        storage_provider: 'supabase',
+      })).toBeNull()
+    }
+  })
+
   it('does not sign TOS rows', () => {
     expect(videoObjectPathForSign({
       publisher_id: owner,

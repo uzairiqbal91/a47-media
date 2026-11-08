@@ -5,8 +5,10 @@
  * refunded only through `refund_video_upscale_credits`. The price is always a fresh Topaz quote
  * made on the server; a price from the browser is only compared, never charged.
  *
- * A job whose outcome at Topaz is unknown is `checking`. Only a status read moves it on; no timer
- * fails it or refunds it (critical-invariants: indeterminate is not failed).
+ * A job whose outcome at Topaz is unknown is `checking`. A network failure stays there. A status
+ * read that is HTTP 404 is refunded once and marked failed after ABSENT_JOB_GRACE_MS. Before that
+ * it stays `checking`. A status of `requested` is still refunded on the next read. A running job
+ * goes back to processing.
  */
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -30,9 +32,12 @@ import {
 import { recordVendorCost } from '@/lib/costs/record-vendor-cost'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
+import { ownedStoragePath, plainStoragePath } from '@/lib/storage/owned-storage-path'
 import { AI_VIDEO_BUCKET, studioSignedResponseUrl, videoObjectPathForSign, VIDEO_SIGNED_TTL_SECONDS } from '@/lib/storage/studio-signed-playback'
 import { uploadVideoToStorage } from '@/lib/storage/upload-video'
 import { topazCostUsd, topazUpscaleCents } from '@/lib/usage/prices'
+import { absentJobGraceElapsed } from '@/lib/video/absent-job-grace'
+import { refundErrorMessage } from '@/lib/video/refund-error'
 import { DEFAULT_TOPAZ_MODEL_ID, topazModelLabel, type TopazChoice } from '@/lib/ai/topaz-models'
 
 /** Off unless switched on: a new paid action, held off production until Andre's written OK. */
@@ -53,6 +58,14 @@ export type UpscaleSourceInput = { generationId: string } | { uploadUrl: string 
 export interface UpscaleSourceRef {
   storagePath: string
   generationId: string | null
+}
+
+const FOREIGN_PATH = 'That file is not in this account.'
+
+export type RefundClaim = {
+  claimed: boolean
+  /** True only when this call returned the charge, or there was nothing to return. */
+  refunded: boolean
 }
 
 export class UpscaleError extends Error {
@@ -122,8 +135,11 @@ export async function resolveUpscaleSource(
     .maybeSingle()
   if (!row) throw new UpscaleError('Video not found', 404, 'not_found')
   if (row.status !== 'completed') throw new UpscaleError('Wait until the video finishes', 409, 'not_ready')
+  const stored = typeof row.storage_path === 'string' ? row.storage_path : null
+  if (stored && !ownedStoragePath(userId, stored)) throw new UpscaleError(FOREIGN_PATH, 403, 'foreign_path')
   const path = videoObjectPathForSign(row)
   if (!path) throw new UpscaleError('This video is not in our storage yet. Try again in a minute.', 409, 'not_stored')
+  if (!ownedStoragePath(userId, path)) throw new UpscaleError(FOREIGN_PATH, 403, 'foreign_path')
   return { storagePath: path, generationId: row.id }
 }
 
@@ -137,7 +153,9 @@ async function signSource(service: SupabaseClient, storagePath: string): Promise
 
 /** Downloads the source once to read its real size, length, shape, frame rate and audio. */
 export async function inspectUpscaleSource(service: SupabaseClient, storagePath: string): Promise<UpscaleSource> {
-  const signedUrl = await signSource(service, storagePath)
+  const plain = plainStoragePath(storagePath)
+  if (!plain) throw new UpscaleError(FOREIGN_PATH, 403, 'foreign_path')
+  const signedUrl = await signSource(service, plain)
   const response = await fetch(signedUrl, { signal: AbortSignal.timeout(60_000) }).catch(() => null)
   if (!response?.ok) throw new UpscaleError('Could not read this video', 422, 'unreadable')
   const declared = Number(response.headers.get('content-length') ?? 0)
@@ -145,7 +163,7 @@ export async function inspectUpscaleSource(service: SupabaseClient, storagePath:
   const bytes = Buffer.from(await response.arrayBuffer())
   if (bytes.byteLength > MAX_SOURCE_BYTES) throw new UpscaleError('This video file is too large to upscale', 413, 'too_large')
 
-  const container = /\.mov$/i.test(storagePath) ? 'mov' : 'mp4'
+  const container = /\.mov$/i.test(plain) ? 'mov' : 'mp4'
   const dir = await mkdtemp(join(tmpdir(), 'upscale-'))
   try {
     const file = join(dir, `source.${container}`)
@@ -217,7 +235,8 @@ export async function quoteUpscale(
 // ── Start ──────────────────────────────────────────────────────────────────────────────
 
 export type StartUpscaleResult =
-  | { kind: 'started'; id: string; status: 'processing' | 'checking'; cents: number }
+  | { kind: 'started'; id: string; status: 'processing'; cents: number }
+  | { kind: 'pending'; id: string; status: 'checking'; cents: number }
   | { kind: 'price_changed'; quote: UpscaleQuote }
   | { kind: 'insufficient'; required: number }
 
@@ -277,7 +296,10 @@ export async function startUpscale(
     // The RPC may have committed before the error reached us. The refund only returns a charge
     // that exists, so it is safe either way.
     console.error('[video-upscale] deduct failed:', deductError.message)
-    await failAndRefund(service, id, 'charging', 'Could not charge for the upscale')
+    const refund = await failAndRefund(service, id, 'charging', 'Could not charge for the upscale')
+    if (refund.claimed && !refund.refunded) {
+      throw new UpscaleError('Could not charge for the upscale. The refund did not go through, so the charge is still on your account.', 500, 'refund_failed')
+    }
     throw new UpscaleError('Could not charge for the upscale', 500, 'charge_failed')
   }
 
@@ -287,7 +309,10 @@ export async function startUpscale(
     await acceptTopazRequest(quote.requestId)
   } catch (error) {
     if (error instanceof TopazApiError && (error.failureClass === 'rejected' || error.failureClass === 'config')) {
-      await failAndRefund(service, id, 'submitting', 'Topaz did not take the job')
+      const refund = await failAndRefund(service, id, 'submitting', 'Topaz did not take the job')
+      if (refund.claimed && !refund.refunded) {
+        throw new UpscaleError('Topaz did not take this video. The refund did not go through, so the charge is still on your account.', 502, 'refund_failed')
+      }
       throw new UpscaleError('Topaz could not take this video. You were not charged.', 502, 'vendor_rejected')
     }
     await service
@@ -295,27 +320,57 @@ export async function startUpscale(
       .update({ status: 'checking', error_message: error instanceof Error ? error.message.slice(0, 240) : 'accept outcome unknown', updated_at: new Date().toISOString() })
       .eq('id', id)
       .eq('status', 'submitting')
-    return { kind: 'started', id, status: 'checking', cents: quote.cents }
+    return { kind: 'pending', id, status: 'checking', cents: quote.cents }
   }
 
-  const now = new Date().toISOString()
+  const stored = await storeAcceptedUpscale(service, id, quote.requestId)
+  if (stored === 'checking') return { kind: 'pending', id, status: 'checking', cents: quote.cents }
+  return { kind: 'started', id, status: 'processing', cents: quote.cents }
+}
+
+/** The Topaz request id is already on the row. Do not say started until status is processing. */
+async function storeAcceptedUpscale(
+  service: SupabaseClient,
+  id: string,
+  requestId: string,
+): Promise<'processing' | 'checking'> {
+  const write = () => {
+    const now = new Date().toISOString()
+    return service
+      .from('video_upscales')
+      .update({ status: 'processing', processing_started_at: now, updated_at: now })
+      .eq('id', id)
+      .eq('topaz_request_id', requestId)
+      .eq('status', 'submitting')
+      .select('id, status, topaz_request_id')
+      .maybeSingle()
+  }
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const { data, error } = await write()
+    if (!error && data?.status === 'processing' && data.topaz_request_id === requestId) return 'processing'
+  }
   await service
     .from('video_upscales')
-    .update({ status: 'processing', processing_started_at: now, updated_at: now })
+    .update({
+      status: 'checking',
+      error_message: 'Topaz accepted the job but the processing write did not stick',
+      updated_at: new Date().toISOString(),
+    })
     .eq('id', id)
-    .eq('status', 'submitting')
-  return { kind: 'started', id, status: 'processing', cents: quote.cents }
+    .eq('topaz_request_id', requestId)
+    .in('status', ['submitting', 'processing'])
+  return 'checking'
 }
 
 // ── Refund ─────────────────────────────────────────────────────────────────────────────
 
-/** Moves `from` → failed, then refunds once. Never refunds a row another handler already moved. */
+/** Moves `from` → failed, then refunds once. The boolean says whether that refund landed. */
 export async function failAndRefund(
   service: SupabaseClient,
   id: string,
   from: string | string[],
   reason: string,
-): Promise<boolean> {
+): Promise<RefundClaim> {
   const states = Array.isArray(from) ? from : [from]
   const { data: claimed } = await service
     .from('video_upscales')
@@ -324,7 +379,7 @@ export async function failAndRefund(
     .in('status', states)
     .select('id, publisher_id, credit_cost')
     .maybeSingle()
-  if (!claimed) return false
+  if (!claimed) return { claimed: false, refunded: false }
 
   try { // rpc-trycatch-ok: { error } checked below; try guards a network throw
     const { error } = await service.rpc('refund_video_upscale_credits', {
@@ -332,14 +387,19 @@ export async function failAndRefund(
       p_description: `Video upscale refund — ${reason} — ${claimed.credit_cost} cents`,
     })
     if (error) throw new Error(error.message)
+    return { claimed: true, refunded: true }
   } catch (error) {
     await reportRefundFailure(service, {
       dedupeKey: id,
       message: `Video upscale refund of ${claimed.credit_cost} cents failed — ${reason}`,
       context: { table: 'video_upscales', rpc: 'refund_video_upscale_credits', publisherId: claimed.publisher_id, amount: claimed.credit_cost, error: error instanceof Error ? error.message : String(error) },
     })
+    await service.from('video_upscales').update({
+      error_message: refundErrorMessage(reason),
+      updated_at: new Date().toISOString(),
+    }).eq('id', id)
+    return { claimed: true, refunded: false }
   }
-  return true
 }
 
 // ── Finish ─────────────────────────────────────────────────────────────────────────────
@@ -445,15 +505,23 @@ export async function reconcileUpscale(service: SupabaseClient, row: UpscaleRow)
   try {
     status = await readTopazStatus(row.topaz_request_id)
   } catch (error) {
-    if (error instanceof TopazApiError && error.failureClass === 'rejected' && row.status !== 'checking') {
-      // Topaz says the job does not exist. Unknown is not failed: hold it for a person.
-      await touch({ status: 'checking', error_message: error.message.slice(0, 240) })
-      await reportOpsAlert(service, {
-        kind: 'video_upscale_unknown',
-        dedupeKey: row.id,
-        message: `Video upscale ${row.id}: Topaz has no record of request ${row.topaz_request_id}. Charge held; check Topaz before refunding.`,
-        context: { upscaleId: row.id, publisherId: row.publisher_id, cents: row.credit_cost },
-      })
+    if (error instanceof TopazApiError && error.httpStatus === 404) {
+      const why = `Topaz has no record of request ${row.topaz_request_id}.`
+      if (absentJobGraceElapsed(row.created_at)) {
+        await failAndRefund(service, row.id, [row.status], why)
+        return 'failed'
+      }
+      if (row.status !== 'checking') {
+        await touch({ status: 'checking', error_message: error.message.slice(0, 240) })
+        await reportOpsAlert(service, {
+          kind: 'video_upscale_unknown',
+          dedupeKey: row.id,
+          message: `Video upscale ${row.id}: ${why} Charge held; check Topaz before refunding.`,
+          context: { upscaleId: row.id, publisherId: row.publisher_id, cents: row.credit_cost },
+        })
+      } else {
+        await touch({})
+      }
       return 'checking'
     }
     return row.status === 'checking' ? 'checking' : 'in_flight'

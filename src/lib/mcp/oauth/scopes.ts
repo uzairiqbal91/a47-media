@@ -16,6 +16,7 @@ const SPEND_TOOL_NAMES = new Set<string>([
   'cancel_generation',
   'make_ad',
   'check_ad',
+  'resize_ad',
   ...MCP_DESK_TOOLS.filter((tool) => tool.spends).map((tool) => tool.name),
 ])
 

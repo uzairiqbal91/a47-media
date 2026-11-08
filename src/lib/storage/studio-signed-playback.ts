@@ -4,6 +4,7 @@ import { STORAGE_BUCKET as AI_IMAGE_BUCKET } from '@/lib/ai/ai-image-models'
 import { imageThumbnailPath } from './image-thumbnail-path'
 import { mcImageLinksDisabled, mcImageObjectOf } from './mc-image-object'
 import { durableDisplayLinks, projectOrigin, setOwn } from './durable-display-links'
+import { ownedStoragePath } from './owned-storage-path'
 
 export const AI_VIDEO_BUCKET = 'ai_videos'
 export const VIDEO_SIGNED_TTL_SECONDS = 3600
@@ -37,8 +38,9 @@ export function videoObjectPathForSign(row: {
 }): string | null {
   if (row.storage_provider === 'tos') return null
   const stored = row.storage_path?.trim()
-  if (stored && stored.split('/')[0] === row.publisher_id) return stored
-  return studioObjectPathFromPublicUrl(row.video_url, AI_VIDEO_BUCKET, row.publisher_id)
+  if (stored) return ownedStoragePath(row.publisher_id, stored)
+  const fromUrl = studioObjectPathFromPublicUrl(row.video_url, AI_VIDEO_BUCKET, row.publisher_id)
+  return fromUrl ? ownedStoragePath(row.publisher_id, fromUrl) : null
 }
 
 export function imageObjectPathForSign(row: {

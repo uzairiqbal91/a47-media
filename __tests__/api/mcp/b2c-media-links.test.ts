@@ -1020,7 +1020,7 @@ describe('POST /api/mcp', () => {
       issuer: 'http://localhost:3000',
       audience: 'http://localhost:3000/api/mcp',
     })
-    for (const name of ['start_image', 'start_video', 'start_speech', 'start_sound_scene', 'make_ad', 'check_ad'] as const) {
+    for (const name of ['start_image', 'start_video', 'start_speech', 'start_sound_scene', 'make_ad', 'check_ad', 'resize_ad'] as const) {
       const res = await post(
         {
           Authorization: `Bearer ${token}`,

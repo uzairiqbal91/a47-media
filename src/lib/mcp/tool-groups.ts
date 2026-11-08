@@ -10,6 +10,7 @@ import { messageToolOffer } from '@/lib/agent/tool-bundle'
 /** Ads tools on this server. Other names that are an ad tool join the same group. */
 export const MCP_AD_GROUP_NAMES = [
   'make_ad',
+  'resize_ad',
   'my_brand',
   'check_ad',
   'plan_ad',

@@ -24,6 +24,7 @@ const AD_TOOLS = [
   'list_ad_templates',
   'plan_ad',
   'make_ad',
+  'resize_ad',
   'my_brand',
   'check_ad',
   'research_ad',
@@ -88,6 +89,7 @@ describe('ENG-1900 MCP tool groups', () => {
       .map((tool) => tool.name)
     expect(mcpToolsForMessage('Make an ad for this tea', b2c)).toEqual([
       'make_ad',
+      'resize_ad',
       'my_brand',
       'plan_ad',
       'list_ad_templates',
@@ -97,6 +99,7 @@ describe('ENG-1900 MCP tool groups', () => {
       .map((tool) => tool.name)
     expect(mcpToolsForMessage('Make an ad for this tea', staff)).toEqual([
       'make_ad',
+      'resize_ad',
       'my_brand',
       'check_ad',
       'plan_ad',

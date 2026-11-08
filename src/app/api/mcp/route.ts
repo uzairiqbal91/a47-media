@@ -43,6 +43,7 @@ import { mcpImageReferencesSchema } from '@/lib/mcp/image-references'
 import { listVoices, speechStartSchema, startSpeech } from '@/lib/mcp/speech'
 import { checkAd, checkAdInputSchema } from '@/lib/mcp/check-ad'
 import { registerDeskTools } from '@/lib/mcp/desk-tools'
+import { resizeAd, resizeAdInputSchema } from '@/lib/mcp/resize-ad'
 import { registerMediaGallery } from '@/lib/mcp/gallery/register'
 import {
   myBrandInputSchema,
@@ -530,6 +531,36 @@ const handler = createMcpHandler(
             return { isError: true as const, content: [{ type: 'text' as const, text: error.message }] }
           }
           console.error('[api/mcp] usage_left failed', error instanceof Error ? error.message : 'unknown')
+          return serverError()
+        }
+      },
+    )
+    server.registerTool(
+      'resize_ad',
+      {
+        title: 'Resize an ad',
+        description: `Reframes or sharpens an ad already in this library. Pass mediaId, the id from make_ad. aspectRatio is 9:16, 1:1, 16:9 or 4:5. An explicit shape reframes a clip of up to 10 seconds. Leave the shape out and a clip of 10 seconds or less that is not already 1:1 becomes 1:1. A longer clip is sharpened to 1080p (up to 60.5 seconds). The length is measured on the server. 720p reframe is 27 cents a started second, with no tax. upscale true sharpens to 1080p. The first call returns a quote. Pass that quoteId and confirmedUsageCents to start. One yes is enough. The new file saves to this library when it is ready. Nothing is posted. ${MCP_REPLY_GUIDE}`,
+        inputSchema: resizeAdInputSchema,
+        annotations: { readOnlyHint: false },
+      },
+      async (input, ctx) => {
+        const actor = actorFromAuth(ctx.http?.authInfo)
+        if (!actor) return serverError()
+        try {
+          const toolActor = await mcpToolActorForPublisher(actor.publisherId)
+          assertToolAllowed('resize_ad', toolActor)
+          if (input.quoteId !== undefined || input.confirmedUsageCents !== undefined) {
+            if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
+            if (await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
+          }
+          const result = await resizeAd(actor.publisherId, input, { actor: toolActor })
+          if (result.error) return { isError: true as const, content: [{ type: 'text' as const, text: result.text }] }
+          return textResult(result.text)
+        } catch (error) {
+          if (error instanceof McpToolAccessError) {
+            return { isError: true as const, content: [{ type: 'text' as const, text: error.message }] }
+          }
+          console.error('[api/mcp] resize_ad failed')
           return serverError()
         }
       },

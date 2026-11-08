@@ -293,11 +293,12 @@ describe('POST /api/mcp tool access', () => {
     installClient(true)
     const staffBearer = await bearerFor(PUBLISHER_ID)
     const staffNames = await listNames(staffBearer)
-    expect(staffNames).toHaveLength(42)
+    expect(staffNames).toHaveLength(43)
     expect(staffNames).toEqual(expect.arrayContaining([
       ...MCP_B2C_TOOL_NAMES,
       'research_ad',
       'usage_left',
+      'resize_ad',
       ...MCP_DESK_TOOLS.map((tool) => tool.name),
     ]))
     expect(staffNames).not.toContain('publish_content')
@@ -308,7 +309,7 @@ describe('POST /api/mcp tool access', () => {
     installClient(false)
     const b2cBearer = await bearerFor('44444444-4444-4444-8444-444444444444')
     const b2cNames = await listNames(b2cBearer)
-    expect(b2cNames).toHaveLength(27)
+    expect(b2cNames).toHaveLength(28)
     expect(b2cNames).toEqual(expect.arrayContaining([...MCP_B2C_TOOL_NAMES]))
     expect(b2cNames).not.toContain('research_ad')
     const b2cCall = await callResearchAd(b2cBearer)
@@ -318,7 +319,7 @@ describe('POST /api/mcp tool access', () => {
     installClient(true, PUBLISHER_ID, { publisherMissing: true })
     const missingBearer = await bearerFor('55555555-5555-4555-8555-555555555555')
     const missingNames = await listNames(missingBearer)
-    expect(missingNames).toHaveLength(27)
+    expect(missingNames).toHaveLength(28)
     expect(missingNames).not.toContain('research_ad')
     const missingCall = await callResearchAd(missingBearer)
     expect(missingCall.result?.isError).toBe(true)

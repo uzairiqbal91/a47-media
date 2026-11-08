@@ -26,7 +26,10 @@ import { settleExactCost } from '@/lib/usage/settle-exact-cost'
 import { dedupeUsageRef } from '@/lib/usage/usage-ref'
 import { findPersonalWorkspaceId } from '@/lib/workspace/provision-personal-workspace'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
+import { fullyDecodePath, ownedStoragePath } from '@/lib/storage/owned-storage-path'
 import { DEFAULT_BRAND_COLORS } from '@/types/brand-kit'
+
+export { fullyDecodePath, ownedStoragePath } from '@/lib/storage/owned-storage-path'
 
 const VIDEO_BUCKET = 'ai_videos'
 const DOWNLOAD_CAP_BYTES = 80 * 1024 * 1024
@@ -152,40 +155,6 @@ function accountBrand(): AdReviewBrand {
     lookName: null,
     tone: null,
   }
-}
-
-/** Decode until the text stops changing. A broken escape or a leftover % is not a path. */
-export function fullyDecodePath(raw: string): string | null {
-  let current = raw
-  for (let i = 0; i < 8; i += 1) {
-    if (!current.includes('%')) return current
-    let next: string
-    try {
-      next = decodeURIComponent(current)
-    } catch {
-      return null
-    }
-    if (next === current) return current.includes('%') ? null : current
-    current = next
-  }
-  return current.includes('%') ? null : current
-}
-
-/**
- * The only storage path check_ad may read: the caller's own prefix, after decoding and normalizing.
- * A `.` or `..` segment, a leftover `%`, or any other first segment is refused.
- */
-export function ownedStoragePath(publisherId: string, storagePath: string | null): string | null {
-  if (!storagePath) return null
-  const decoded = fullyDecodePath(storagePath)
-  if (decoded == null) return null
-  if (decoded.includes('%') || decoded.includes('\\') || decoded.includes('\0')) return null
-  const trimmed = decoded.replace(/^\/+/, '').replace(/\/+$/, '')
-  if (!trimmed) return null
-  const segments = trimmed.split('/')
-  if (segments.some((segment) => segment === '' || segment === '.' || segment === '..')) return null
-  if (segments[0] !== publisherId) return null
-  return segments.join('/')
 }
 
 function classifyVideoUrl(
