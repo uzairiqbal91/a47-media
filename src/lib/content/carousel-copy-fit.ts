@@ -425,6 +425,17 @@ function quotedPassage(text: string | undefined): string {
 }
 
 /**
+ * ENG-1972 (production `884fe8dc`, 8 Nov, slide 4) — true when a body carries a speaker's words: it opens
+ * on a quotation mark (ENG-1955), or it quotes a passage of three or more words mid-sentence ("Ronaldo said
+ * it was time to “pass it on to the future.”"). The copy-fit cut that body to "Ronaldo said." because only
+ * an opening mark counted as a quote. Two-word scare quotes ("the “golden visa” scheme") are not a quote.
+ */
+export function holdsQuotation(text: string | undefined | null): boolean {
+  if (isQuotationHeadline(text)) return true
+  return quotedPassage(text ?? undefined).split(/\s+/).filter(Boolean).length >= 3
+}
+
+/**
  * ENG-1955 (production `a7eed298`, 6 Nov) — true when the quotation in `original` is still drawn, whole,
  * somewhere in `drawn` (its headline or body). True when `original` quotes nothing. A template rescue that
  * merged the quote into the headline and then swapped in the planned headline drew no quote at all.
@@ -2312,6 +2323,14 @@ export function carouselBodyFallbackCandidates(params: {
     candidates.push({ text: trimmed, fallback })
   }
   const current = params.current.body?.trim() ?? ''
+  // ENG-1972 — a body quoting mid-sentence is the speaker's words too: tried whole, never cut to an
+  // attribution stub ("Ronaldo said."). A planned body is offered only when it still holds that quote.
+  if (!isQuotationHeadline(current) && holdsQuotation(current)) {
+    return [current, ...params.planned.map((copy) => copy.body?.trim() ?? '')
+      .filter((body) => body && drawnCopyKeepsQuotation(current, { headline: '', body }))]
+      .filter((text, index, all) => all.indexOf(text) === index)
+      .map((text, index) => ({ text, fallback: index === 0 ? 'smaller_type' as const : 'planned_copy' as const }))
+  }
   // ENG-1955 — a quotation body ("“It's not about…” — Kenn Ricci, 1:10:01") is the speaker's words: tried
   // whole and set smaller, never cut to its leading sentences. Its attribution ends on a name or a time,
   // not a full stop, so the complete-prose rule (and the slot's caps, which the layout pass itself tests)
