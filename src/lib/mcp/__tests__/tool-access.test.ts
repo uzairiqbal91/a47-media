@@ -63,8 +63,9 @@ describe('MCP tool access', () => {
       expect(mcpToolRequiresStaff(name)).toBe(true)
     }
     for (const name of EXPECTED_AGENT_TOOLS) {
-      expect(MCP_TOOL_ACCESS[name as keyof typeof MCP_TOOL_ACCESS]).toBeUndefined()
+      expect(MCP_TOOL_ACCESS[name]).toEqual(['staff'])
       expect(mcpToolRequiresStaff(name)).toBe(true)
+      expect(MCP_B2C_TOOL_NAMES as readonly string[]).not.toContain(name)
       expect(() => assertToolAllowed(name, b2c)).toThrow(McpToolAccessError)
       expect(() => assertToolAllowed(name, staff)).not.toThrow()
     }
@@ -72,7 +73,7 @@ describe('MCP tool access', () => {
 
   it('fails closed for a name that is not on the B2C allowlist', () => {
     const deskName = EXPECTED_AGENT_TOOLS[0]
-    expect(MCP_TOOL_ACCESS[deskName as keyof typeof MCP_TOOL_ACCESS]).toBeUndefined()
+    expect(MCP_TOOL_ACCESS[deskName]).toEqual(['staff'])
     expect(() => assertToolAllowed(deskName, b2c)).toThrow(McpToolAccessError)
     expect(() => assertToolAllowed(deskName, staff)).not.toThrow()
 
@@ -122,6 +123,11 @@ describe('MCP tool access', () => {
     const b2cTools = JSON.parse(b2cList.split('data: ')[1]).result.tools.map((tool: { name: string }) => tool.name)
     expect(b2cTools).toEqual(['start_image', 'plan_ad'])
     expect(filterMcpToolsListBody(sse, staff)).toBe(sse)
+    const grouped = filterMcpToolsListBody(sse, staff, 'Make an ad for this tea')
+    const groupedNames = JSON.parse(grouped.split('data: ')[1]).result.tools.map((tool: { name: string }) => tool.name)
+    expect(groupedNames).toEqual(['check_ad', 'plan_ad', 'research_ad', 'search_ad_library'])
+    expect(groupedNames).not.toContain('watch_video')
+    expect(groupedNames).not.toContain('start_image')
     expect(toolsListBodyHasStaffTool(sse)).toBe(true)
     expect(toolsListBodyHasStaffTool('{"result":{"tools":[{"name":"start_image"}]}}')).toBe(false)
   })

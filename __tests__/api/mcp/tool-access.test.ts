@@ -4,7 +4,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { POST } from '@/app/api/mcp/route'
 import { signAccessToken } from '@/lib/mcp/oauth/crypto'
-import { MCP_PUBLIC_TOOLS } from '@/lib/mcp/public-tools'
+import { MCP_DESK_TOOLS, MCP_PUBLIC_TOOLS } from '@/lib/mcp/public-tools'
 import { LINK_NOT_FOUND } from '@/lib/mcp/b2c-media-links'
 import { MCP_B2C_TOOL_NAMES, MCP_TOOL_ROLE_REFUSAL_SUFFIX } from '@/lib/mcp/tool-access'
 import { createServiceClient } from '@/lib/supabase/server'
@@ -155,6 +155,20 @@ describe('POST /api/mcp tool access', () => {
     const text = existing.result?.content?.map((part) => part.text).join('\n') ?? ''
     expect(text).not.toContain(MCP_TOOL_ROLE_REFUSAL_SUFFIX)
     expect(text.length).toBeGreaterThan(0)
+
+    const grouped = await rpcPayload(await post({
+      jsonrpc: '2.0',
+      id: 8,
+      method: 'tools/list',
+      params: { message: 'Make an ad for this tea' },
+    }))
+    const groupedNames = (grouped.result?.tools ?? []).map((tool) => tool.name)
+    expect(groupedNames).toEqual(expect.arrayContaining(['make_ad', 'my_brand', 'plan_ad', 'list_ad_templates']))
+    expect(groupedNames).not.toContain('check_ad')
+    expect(groupedNames).not.toContain('watch_video')
+    expect(groupedNames).not.toContain('start_image')
+    expect(groupedNames).not.toContain('research_ad')
+    expect(groupedNames).not.toContain('usage_left')
   })
 
   it('lets a staff user call a staff-only tool name', async () => {
@@ -167,8 +181,31 @@ describe('POST /api/mcp tool access', () => {
       'check_ad',
       'search_ad_library',
       'setup_brand_from_store',
+      ...MCP_DESK_TOOLS.map((tool) => tool.name),
     ]))
-    expect(names).not.toContain('watch_video')
+    expect(names).not.toContain('publish_content')
+    expect(names).not.toContain('generate_full_pipeline')
+
+    const grouped = await rpcPayload(await post({
+      jsonrpc: '2.0',
+      id: 9,
+      method: 'tools/list',
+      params: { message: 'Make an ad for this tea' },
+    }))
+    const groupedNames = (grouped.result?.tools ?? []).map((tool) => tool.name)
+    expect(groupedNames).toEqual(expect.arrayContaining([
+      'make_ad',
+      'my_brand',
+      'check_ad',
+      'plan_ad',
+      'list_ad_templates',
+      'research_ad',
+      'search_ad_library',
+    ]))
+    expect(groupedNames).not.toContain('watch_video')
+    expect(groupedNames).not.toContain('start_image')
+    expect(groupedNames).not.toContain('setup_brand_from_store')
+    expect(groupedNames).not.toContain('usage_left')
 
     const missing = await rpcPayload(await post({
       jsonrpc: '2.0',
@@ -256,8 +293,14 @@ describe('POST /api/mcp tool access', () => {
     installClient(true)
     const staffBearer = await bearerFor(PUBLISHER_ID)
     const staffNames = await listNames(staffBearer)
-    expect(staffNames).toHaveLength(31)
-    expect(staffNames).toEqual(expect.arrayContaining([...MCP_B2C_TOOL_NAMES, 'research_ad']))
+    expect(staffNames).toHaveLength(42)
+    expect(staffNames).toEqual(expect.arrayContaining([
+      ...MCP_B2C_TOOL_NAMES,
+      'research_ad',
+      'usage_left',
+      ...MCP_DESK_TOOLS.map((tool) => tool.name),
+    ]))
+    expect(staffNames).not.toContain('publish_content')
     const staffCall = await callResearchAd(staffBearer)
     expect(staffCall.result?.isError).not.toBe(true)
     expect(staffCall.result?.content?.[0]?.text).toBe('Staff only. What makes an ad work, or what is trending.')

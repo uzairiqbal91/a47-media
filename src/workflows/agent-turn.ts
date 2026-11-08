@@ -5,6 +5,7 @@ import { start } from 'workflow/api'
 import { z } from 'zod'
 import { agentModelFor, executionPolicyFor, meterTagFor, previewStepBudget, assertWorkspaceExecutionTask, type AgentExecutionProfile } from '@/lib/agent/execution-profile'
 import { isStandaloneGreeting, shouldReplaceConversationTitle, usableGeneratedTitle } from '@/lib/agent/conversation-title'
+import { toolsShownForMessage } from '@/lib/agent/tool-bundle'
 
 import {
   AGENT_RUNTIME,
@@ -1977,6 +1978,11 @@ async function loadProductionAgentTurn(
     preview ? runtime.loadHistory(task.conversationId, policy.historyLimit) : runtime.loadHistory(task.conversationId),
   ])
   const systemPrompt = promptBundle.prompt
+  // ENG-1837. A clear chat message sees one group. Unclear messages, previews,
+  // greetings, and unattended runs keep the list they already have.
+  const enabledTools = greetingFastPath || preview || task.triggerType !== 'chat'
+    ? promptBundle.enabledTools
+    : [...toolsShownForMessage(persistedUserContent, promptBundle.enabledTools)]
   // `create_agent_turn` already inserts this turn's plain user row as `user:initial` before the
   // workflow starts. History therefore already contains it — drop that trailing row so we append
   // the (possibly attachment-enriched) modelInstruction exactly once. Without this the model saw
@@ -2013,7 +2019,7 @@ async function loadProductionAgentTurn(
   return {
     task,
     systemPrompt,
-    enabledTools: promptBundle.enabledTools,
+    enabledTools,
     messages,
     inputMessageCount: messages.length,
     userInstruction: persistedUserContent,

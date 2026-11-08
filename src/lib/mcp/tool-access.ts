@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { EXPECTED_AGENT_TOOLS } from '@/lib/agent/tool-registry-types'
+import { mcpToolsForMessage } from '@/lib/mcp/tool-groups'
 import { createServiceClient } from '@/lib/supabase/server'
 import type { McCapabilityKind } from '@/lib/workspace/mc-capabilities'
 
@@ -21,23 +22,32 @@ export type McpToolActor = {
 
 export const MCP_DEFAULT_TOOL_ROLES: readonly McpToolRole[] = ['b2c', 'staff']
 
-const STAFF_ONLY: readonly McpToolRole[] = ['staff']
+const STAFF_ONLY = ['staff'] as const
 
 /**
  * Upcoming ads tools.
  * `search_ad_library` is the competitor ad library (ENG-1880).
  * `setup_brand_from_store` is brand setup from a store link (ENG-1843).
  * `my_brand` is not here. It is on the B2C allowlist, so B2C can read and edit.
- * Mission Control names are not copied here. They are staff-only because
- * they are not on the B2C allowlist.
+ * Every Mission Control tool is registered here as staff-only. None of them
+ * are on the B2C allowlist. `MCP_DESK_TOOLS` is spend metadata, not this map.
  * `make_ad` and `usage_left` are not here. They are on `MCP_B2C_TOOL_NAMES`, open to B2C and staff.
  */
+function staffToolAccess<const T extends readonly string[]>(
+  names: T,
+): Record<T[number], typeof STAFF_ONLY> {
+  const access = {} as Record<T[number], typeof STAFF_ONLY>
+  for (const name of names) access[name as T[number]] = STAFF_ONLY
+  return access
+}
+
 export const MCP_TOOL_ACCESS = {
   research_ad: STAFF_ONLY,
   check_ad: STAFF_ONLY,
   search_ad_library: STAFF_ONLY,
   setup_brand_from_store: STAFF_ONLY,
-} as const satisfies Readonly<Record<string, readonly McpToolRole[]>>
+  ...staffToolAccess(EXPECTED_AGENT_TOOLS),
+} satisfies Readonly<Record<string, readonly McpToolRole[]>>
 
 /**
  * Every tool a B2C account may list and call today.
@@ -189,6 +199,16 @@ export function mcpRequestListsTools(body: unknown): boolean {
   return rpcMessages(body).some((message) => message.method === 'tools/list')
 }
 
+/** Optional sentence on tools/list. Grouping reads it after the role filter. */
+export function mcpToolsListMessage(body: unknown): string | null {
+  for (const message of rpcMessages(body)) {
+    if (message.method !== 'tools/list') continue
+    const params = message.params as { message?: unknown } | undefined
+    if (typeof params?.message === 'string' && params.message.trim()) return params.message.trim()
+  }
+  return null
+}
+
 /** Every tools/call in the body. The route checks each one. */
 export function mcpToolCalls(body: unknown): { id: unknown; name: string }[] {
   const calls: { id: unknown; name: string }[] = []
@@ -231,22 +251,48 @@ export function mcpToolRefusalResponse(id: unknown, name: string, accept: string
 
 type ListedTool = { name?: string }
 
-function toolVisibleToActor(name: string, actor: McpToolActor): boolean {
-  try {
-    return mcpToolAllowed(name, actor)
-  } catch (error) {
-    if (error instanceof McpToolAccessError) return false
-    throw error
-  }
+function filterToolArray(
+  tools: ListedTool[],
+  actor: McpToolActor,
+  message?: string | null,
+): { tools: ListedTool[]; removed: boolean } {
+  const named = tools.filter((tool): tool is ListedTool & { name: string } => typeof tool?.name === 'string')
+  const safeNamed = named.filter((tool) => {
+    try {
+      rolesForMcpTool(tool.name)
+      return true
+    } catch (error) {
+      if (error instanceof McpToolAccessError) return false
+      throw error
+    }
+  })
+  const allowed = filterMcpToolsForActor(safeNamed, actor)
+  const allowedNames = new Set(allowed.map((tool) => tool.name))
+  const roleKept = tools.filter((tool) => typeof tool?.name !== 'string' || allowedNames.has(tool.name))
+  const text = message?.trim()
+  if (!text) return { tools: roleKept, removed: roleKept.length !== tools.length }
+  const namedKept = roleKept.filter((tool): tool is ListedTool & { name: string } => typeof tool?.name === 'string')
+  const groupedNames = mcpToolsForMessage(text, namedKept.map((tool) => tool.name))
+  const byName = new Map(namedKept.map((tool) => [tool.name, tool]))
+  const grouped = groupedNames.flatMap((name) => {
+    const tool = byName.get(name)
+    return tool ? [tool] : []
+  })
+  const unnamed = roleKept.filter((tool) => typeof tool?.name !== 'string')
+  const next = [...unnamed, ...grouped]
+  const removed = next.length !== tools.length || next.some((tool, index) => tool !== tools[index])
+  return { tools: next, removed }
 }
 
-function filterToolArray(tools: ListedTool[], actor: McpToolActor): { tools: ListedTool[]; removed: boolean } {
-  const next = tools.filter((tool) => typeof tool?.name !== 'string' || toolVisibleToActor(tool.name, actor))
-  return { tools: next, removed: next.length !== tools.length }
-}
-
-/** Returns the body unchanged when this actor may see every listed tool. */
-export function filterMcpToolsListBody(raw: string, actor: McpToolActor): string {
+/**
+ * Role filter first (`filterMcpToolsForActor`), then an optional group.
+ * The group only keeps names that survived the role filter.
+ */
+export function filterMcpToolsListBody(
+  raw: string,
+  actor: McpToolActor,
+  message?: string | null,
+): string {
   let removed = false
   const lines = raw.split('\n')
   const nextLines = lines.map((line) => {
@@ -262,7 +308,7 @@ export function filterMcpToolsListBody(raw: string, actor: McpToolActor): string
       ? (parsed as { result?: { tools?: unknown } }).result
       : undefined
     if (!result || !Array.isArray(result.tools)) return line
-    const filtered = filterToolArray(result.tools as ListedTool[], actor)
+    const filtered = filterToolArray(result.tools as ListedTool[], actor, message)
     if (!filtered.removed) return line
     removed = true
     result.tools = filtered.tools
@@ -274,7 +320,7 @@ export function filterMcpToolsListBody(raw: string, actor: McpToolActor): string
   try {
     const parsed = JSON.parse(raw) as { result?: { tools?: unknown } }
     if (!parsed?.result || !Array.isArray(parsed.result.tools)) return raw
-    const filtered = filterToolArray(parsed.result.tools as ListedTool[], actor)
+    const filtered = filterToolArray(parsed.result.tools as ListedTool[], actor, message)
     if (!filtered.removed) return raw
     parsed.result.tools = filtered.tools
     return JSON.stringify(parsed)

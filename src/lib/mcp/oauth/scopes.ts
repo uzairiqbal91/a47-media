@@ -1,5 +1,6 @@
 import { MEDIA_READ_SCOPE, MEDIA_WRITE_SCOPE } from '@/lib/api/v1/api-key-auth'
 import { MCP_OAUTH_OFFLINE_SCOPE, MCP_OAUTH_SCOPES } from '@/lib/mcp/oauth/constants'
+import { MCP_DESK_TOOLS } from '@/lib/mcp/public-tools'
 
 /** Scope value Claude and ChatGPT copy from the 401 challenge and from discovery. */
 export const MCP_OAUTH_REQUESTED_SCOPE = MCP_OAUTH_SCOPES.join(' ')
@@ -7,7 +8,7 @@ export const MCP_OAUTH_REQUESTED_SCOPE = MCP_OAUTH_SCOPES.join(' ')
 /** Consent checkbox. On by default only when the client asked for write. */
 export const MCP_CONSENT_CREATE_LABEL = 'View and create media (uses usage)'
 
-const SPEND_TOOL_NAMES = new Set([
+const SPEND_TOOL_NAMES = new Set<string>([
   'start_image',
   'start_video',
   'start_speech',
@@ -15,6 +16,7 @@ const SPEND_TOOL_NAMES = new Set([
   'cancel_generation',
   'make_ad',
   'check_ad',
+  ...MCP_DESK_TOOLS.filter((tool) => tool.spends).map((tool) => tool.name),
 ])
 
 export function scopeQueryValue(params: URLSearchParams): string | null {

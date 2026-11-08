@@ -63,6 +63,8 @@ describe('MCP OAuth scopes', () => {
     expect(spendToolName({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'cancel_generation' } })).toBe('cancel_generation')
     expect(spendToolName({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'make_ad' } })).toBe('make_ad')
     expect(spendToolName({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'check_ad' } })).toBe('check_ad')
+    expect(spendToolName({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'research_topic' } })).toBe('research_topic')
+    expect(spendToolName({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'search_articles' } })).toBeNull()
     expect(spendToolName({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list_voices' } })).toBeNull()
     expect(spendToolName({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list_library_links' } })).toBeNull()
     expect(spendToolName({ jsonrpc: '2.0', id: 1, method: 'tools/list' })).toBeNull()

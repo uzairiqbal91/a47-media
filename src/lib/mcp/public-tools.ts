@@ -29,6 +29,27 @@ export const MCP_IMAGE_PRICE_LINE = `Uses about ${formatUsageDollars(MCP_IMAGE_T
 export const MCP_VIDEO_PRICE_LINE = `Uses ${formatUsageDollars(MCP_VIDEO_CENTS)} of usage`
 export const MCP_SOUND_PRICE_LINE = `Uses ${formatUsageDollars(MCP_SOUND_CENTS)} of usage`
 
+/**
+ * Mission Control tools exposed on MCP (ENG-1867).
+ * `spends` matches the tool's maxCredits. A read key cannot call one that uses usage.
+ * This list is copy and spend metadata. Who may call a tool is `MCP_TOOL_ACCESS`.
+ */
+export const MCP_DESK_TOOLS = [
+  { name: 'watch_video', spends: true },
+  { name: 'read_social_account', spends: true },
+  { name: 'read_social_post', spends: false },
+  { name: 'scan_trending', spends: true },
+  { name: 'research_topic', spends: true },
+  { name: 'search_knowledge', spends: false },
+  { name: 'read_image_url', spends: true },
+  { name: 'read_attachment', spends: true },
+  { name: 'get_workspace_status', spends: false },
+  { name: 'list_content_feed', spends: false },
+  { name: 'search_articles', spends: false },
+] as const
+
+export type McpDeskToolName = (typeof MCP_DESK_TOOLS)[number]['name']
+
 /** Shown in Settings and in the downloadable skill. The MCP route must register these names. */
 export const MCP_PUBLIC_TOOLS = [
   { name: 'start_image', line: `Makes one image. A prompt alone uses the usual picture. ${MCP_IMAGE_PRICE_LINE}. Optional references are library image ids.` },

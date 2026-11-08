@@ -42,6 +42,7 @@ import { CHAT_PHOTO_GUIDE, registerChatPhoto } from '@/lib/mcp/chat-photo-tools'
 import { mcpImageReferencesSchema } from '@/lib/mcp/image-references'
 import { listVoices, speechStartSchema, startSpeech } from '@/lib/mcp/speech'
 import { checkAd, checkAdInputSchema } from '@/lib/mcp/check-ad'
+import { registerDeskTools } from '@/lib/mcp/desk-tools'
 import { registerMediaGallery } from '@/lib/mcp/gallery/register'
 import {
   myBrandInputSchema,
@@ -53,10 +54,10 @@ import { readUsageLeft } from '@/lib/mcp/usage-left'
 import {
   assertToolAllowed,
   filterMcpToolsListBody,
-  MCP_TOOL_ACCESS,
   mcpRequestListsTools,
   mcpToolActorForPublisher,
   mcpToolCalls,
+  mcpToolsListMessage,
   mcpToolRefusalResponse,
   mcpToolRequiresStaff,
   McpToolAccessError,
@@ -110,18 +111,16 @@ const FILE_ITEM_UI = {
   'openai/fileParams': ['photo'],
 }
 const ITEM_VIEW_LINE = 'App hosts show this file in the chat.'
+const STAFF_STUB_NAMES = ['research_ad', 'search_ad_library'] as const
+type StaffStubName = (typeof STAFF_STUB_NAMES)[number]
 const STAFF_TOOL_TITLES = {
   research_ad: 'Research an ad',
-  check_ad: 'Check an ad',
   search_ad_library: 'Search the competitor ad library',
-  setup_brand_from_store: 'Set up a brand from a store link',
-} as const satisfies Record<keyof typeof MCP_TOOL_ACCESS, string>
+} as const satisfies Record<StaffStubName, string>
 const STAFF_TOOL_LINES = {
   research_ad: 'Staff only. What makes an ad work, or what is trending.',
-  check_ad: 'Staff only. Review an ad against the brand.',
   search_ad_library: 'Staff only. Search the competitor ad library.',
-  setup_brand_from_store: 'Staff only. Set up a brand from a store link.',
-} as const satisfies Record<keyof typeof MCP_TOOL_ACCESS, string>
+} as const satisfies Record<StaffStubName, string>
 /** start_image keeps the reply guide except the id line, which fights "Do not show an id". */
 const IMAGE_REPLY_GUIDE = MCP_REPLY_GUIDE.replace('Put the id on the next line. ', '')
 
@@ -460,7 +459,7 @@ const handler = createMcpHandler(
     server.registerTool(
       'setup_brand_from_store',
       {
-        title: STAFF_TOOL_TITLES.setup_brand_from_store,
+        title: 'Set up a brand from a store link',
         description: 'Staff only. Reads one store link and saves its colours, logo and fonts onto this account\'s brand. Pass storeUrl. Nothing else.',
         inputSchema: setupBrandFromStoreInputSchema,
         annotations: { readOnlyHint: false },
@@ -535,10 +534,8 @@ const handler = createMcpHandler(
         }
       },
     )
-    const staffStubNames = (Object.keys(MCP_TOOL_ACCESS) as (keyof typeof MCP_TOOL_ACCESS)[])
-      .filter((name): name is Exclude<keyof typeof MCP_TOOL_ACCESS, 'check_ad' | 'setup_brand_from_store'> =>
-        name !== 'check_ad' && name !== 'setup_brand_from_store')
-    for (const name of staffStubNames) {
+    registerDeskTools(server, { actorFromAuth, externalSpendRefused })
+    for (const name of STAFF_STUB_NAMES) {
       server.registerTool(
         name,
         {
@@ -582,7 +579,7 @@ function textResult(text: string) {
 }
 
 /** The route checks first. The handler checks again so a skipped gate cannot run the stub. */
-async function staffToolResult(name: keyof typeof STAFF_TOOL_LINES, authInfo: AuthInfo | undefined) {
+async function staffToolResult(name: StaffStubName, authInfo: AuthInfo | undefined) {
   try {
     const publisherId = actorFromAuth(authInfo)?.publisherId
     if (!publisherId) throw new McpToolAccessError(name)
@@ -764,7 +761,7 @@ async function filterListedTools(req: Request, response: Response): Promise<Resp
     const publisherId = publisherIdFromAuth(await verifyToken(req, bearerToken(req)))
     if (publisherId) actor = await mcpToolActorForPublisher(publisherId)
   }
-  const next = filterMcpToolsListBody(raw, actor)
+  const next = filterMcpToolsListBody(raw, actor, mcpToolsListMessage(body))
   return new Response(next, {
     status: response.status,
     statusText: response.statusText,

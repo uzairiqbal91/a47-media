@@ -1,0 +1,122 @@
+/**
+ * ENG-1900. A message on MCP is offered the same group as Mission Control,
+ * and only names already in the list passed in.
+ */
+import { describe, expect, it } from 'vitest'
+import { filterMcpToolsForActor } from '@/lib/mcp/tool-access'
+import { mcpToolsForMessage } from '@/lib/mcp/tool-groups'
+
+const REGISTERED = [
+  'start_video',
+  'plan_ad',
+  'watch_video',
+  'read_social_account',
+  'read_social_post',
+  'scan_trending',
+  'research_topic',
+  'generate_full_pipeline',
+  'make_reel',
+  'make_slideshow',
+  'publish_content',
+]
+
+const AD_TOOLS = [
+  'list_ad_templates',
+  'plan_ad',
+  'make_ad',
+  'my_brand',
+  'check_ad',
+  'research_ad',
+  'search_ad_library',
+  'setup_brand_from_store',
+  'start_image',
+  'read_attachment',
+]
+
+describe('ENG-1900 MCP tool groups', () => {
+  it('offers a greeting no tools', () => {
+    expect(mcpToolsForMessage('hi', REGISTERED)).toEqual([])
+    expect(mcpToolsForMessage('thanks', REGISTERED)).toEqual([])
+  })
+
+  it('offers one maker for a clear make request', () => {
+    expect(mcpToolsForMessage('Make a carousel about tea', REGISTERED)).toEqual([
+      'generate_full_pipeline',
+    ])
+    expect(mcpToolsForMessage('Make a reel about the port delay', REGISTERED)).toEqual([
+      'make_reel',
+    ])
+    expect(mcpToolsForMessage('Make a slideshow about the storm', REGISTERED)).toEqual([
+      'make_slideshow',
+    ])
+  })
+
+  it('offers one lookup pack', () => {
+    expect(mcpToolsForMessage('What is trending in shipping?', REGISTERED)).toEqual([
+      'scan_trending',
+    ])
+    expect(mcpToolsForMessage('Watch this https://www.youtube.com/watch?v=abc', REGISTERED)).toEqual([
+      'watch_video',
+      'read_social_account',
+      'read_social_post',
+    ])
+    expect(mcpToolsForMessage('Research the port delay and what is trending', REGISTERED)).toEqual([
+      'research_topic',
+      'scan_trending',
+    ])
+  })
+
+  it('keeps an unclear message on the full registered list', () => {
+    expect(mcpToolsForMessage('Research tea and make a carousel about it', REGISTERED)).toEqual(
+      REGISTERED,
+    )
+  })
+
+  it('offers publish only when that tool is registered', () => {
+    expect(mcpToolsForMessage('Post it', REGISTERED)).toEqual(['publish_content'])
+    const withoutPublish = REGISTERED.filter((name) => name !== 'publish_content')
+    expect(mcpToolsForMessage('Post it', withoutPublish)).toEqual([])
+  })
+
+  it('drops a maker the server has not registered', () => {
+    const withoutCarousel = REGISTERED.filter((name) => name !== 'generate_full_pipeline')
+    expect(mcpToolsForMessage('Make a carousel about tea', withoutCarousel)).toEqual([])
+  })
+
+  it('offers the ads group and never a tool that was not already allowed', () => {
+    const b2c = filterMcpToolsForActor(AD_TOOLS.map((name) => ({ name })), { role: 'b2c' })
+      .map((tool) => tool.name)
+    expect(mcpToolsForMessage('Make an ad for this tea', b2c)).toEqual([
+      'make_ad',
+      'my_brand',
+      'plan_ad',
+      'list_ad_templates',
+    ])
+
+    const staff = filterMcpToolsForActor(AD_TOOLS.map((name) => ({ name })), { role: 'staff' })
+      .map((tool) => tool.name)
+    expect(mcpToolsForMessage('Make an ad for this tea', staff)).toEqual([
+      'make_ad',
+      'my_brand',
+      'check_ad',
+      'plan_ad',
+      'list_ad_templates',
+      'research_ad',
+      'search_ad_library',
+    ])
+    expect(mcpToolsForMessage('Show my brand', staff)).not.toContain('setup_brand_from_store')
+    expect(mcpToolsForMessage('Show my brand', staff)).not.toContain('read_attachment')
+    expect(mcpToolsForMessage('Show my brand', staff)).not.toContain('start_image')
+  })
+
+  it('keeps the full allowed list when an ad ask is mixed with another job', () => {
+    const allowed = ['make_ad', 'plan_ad', 'generate_full_pipeline', 'start_image']
+    expect(mcpToolsForMessage('Make a carousel and an ad', allowed)).toEqual(allowed)
+  })
+
+  it('keeps usage_left with the account tools and out of the ads group', () => {
+    const allowed = ['make_ad', 'my_brand', 'usage_left', 'start_image']
+    expect(mcpToolsForMessage('Make an ad for this tea', allowed)).toEqual(['make_ad', 'my_brand'])
+    expect(mcpToolsForMessage('How much usage do I have left?', allowed)).toEqual(allowed)
+  })
+})
