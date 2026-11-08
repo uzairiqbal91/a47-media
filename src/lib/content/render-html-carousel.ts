@@ -180,6 +180,7 @@ import {
   photoUrlKey,
   pickExtraPanelPhotos,
   type ExtraPanelTrace,
+  placedPhotoOutlet,
   placedPhotoRecord,
   type CandidatePhotoMeasurement,
   type PhotoDeskRecord,
@@ -3180,7 +3181,8 @@ export async function loadHtmlCarouselContext(
             candidateId,
             ...(web ? { web: true as const } : {}),
           },
-          outlet: candidate.outlet,
+          // ENG-1978 — a cited panel photo is recorded with its site, as the main photo is.
+          outlet: placedPhotoOutlet(candidate, isOperatorPhotoCandidate(candidate)),
         }
       }))).filter((extra): extra is NonNullable<typeof extra> => extra !== null)
       if (extras.length === 0) return

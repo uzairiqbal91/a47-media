@@ -43,12 +43,11 @@ describe('ENG-845 — webPhotoCreditLines reads the server-owned render record',
       webLayered(5, 'Photo: HapaKenya.com'),
       layeredSlide(2, { type: 'real_photo', reasonCode: 'verified_source_relevant_image', credit: 'CNA', sourceUrl: 'https://cna.asia/x' }),
     ])
-    expect(webPhotoCreditLines(copy)).toEqual(['Photo: hapakenya.com', 'Photo: pulse.ug'])
+    expect(webPhotoCreditLines(copy)).toEqual(['Photo: hapakenya.com', 'Photo: CNA', 'Photo: pulse.ug'])
   })
 
-  it('a cited source photo, an operator photo or an illustration is never credited in the caption', () => {
+  it('an operator photo or an illustration is never credited in the caption', () => {
     const copy = carousel([
-      layeredSlide(1, { type: 'real_photo', reasonCode: 'verified_source_relevant_image', credit: 'Reuters', sourceUrl: 'https://reuters.com/a' }),
       layeredSlide(2, { type: 'real_photo', reasonCode: 'operator_upload_selected', credit: 'Operator' }, ['operator_supplied_photo']),
       layeredSlide(3, { type: 'ai_fallback', reasonCode: 'no_semantic_image_match' }, ['ai_fallback_used']),
     ])
@@ -162,8 +161,8 @@ describe('ENG-845 — applyCaptionSources prints the photo credit in the caption
     expect(r).toMatchObject({ caption: 'Caption.\n\nPhoto: a.com', blocked: false, omittedSources: true })
   })
 
-  it('no web photo → the caption is exactly what it was, and no credit field', () => {
-    const copy = carousel([layeredSlide(1, { type: 'real_photo', reasonCode: 'verified_source_relevant_image', credit: 'Reuters' })])
+  it('no outside photo → the caption is exactly what it was, and no credit field', () => {
+    const copy = carousel([layeredSlide(1, { type: 'real_photo', reasonCode: 'operator_upload_selected', credit: 'Operator' }, ['operator_supplied_photo'])])
     const creative: SourcedOutput = { content_class: 'creative', carousel_copy: copy }
     expect(applyCaptionSources(creative, 'Caption.', 'instagram')).toEqual({ caption: 'Caption.', blocked: false })
     const factual: SourcedOutput = { content_class: 'factual', sources: SOURCES, carousel_copy: copy }
@@ -241,7 +240,7 @@ describe('ENG-1358 — "Some images are AI-generated." once, when a shipped slid
     const creditOnly = applyCaptionSources(out, 'Caption.\n\nPhoto: a.com', 'instagram').caption
     expect(creditOnly).toBe('Caption.\n\nPhoto: a.com\nSome images are AI-generated.')
     // A re-render with no photo-style slide adds nothing.
-    const plain: SourcedOutput = { content_class: 'creative', carousel_copy: carousel([layeredSlide(1, { type: 'real_photo', reasonCode: 'verified_source_relevant_image' })]) }
+    const plain: SourcedOutput = { content_class: 'creative', carousel_copy: carousel([layeredSlide(1, { type: 'real_photo', reasonCode: 'operator_upload_selected' }, ['operator_supplied_photo'])]) }
     expect(applyCaptionSources(plain, 'Caption.', 'instagram')).toEqual({ caption: 'Caption.', blocked: false })
   })
 
@@ -276,5 +275,79 @@ describe('ENG-1893 — every web photo a several-panel slide shows is credited',
       },
     }] } } }
     expect(webPhotoCreditLines(copy)).toEqual(['Photo: thestar.com.my'])
+  })
+})
+
+describe('ENG-1978 — a news photo from a cited article is never silently uncredited', () => {
+  /** Prod variant 22c79ae2 slide 3, as saved: a Reuters photo from a cited cyprus-mail.com article, full-bleed. */
+  const cyprusMailSlide = {
+    position: 3,
+    status: 'needs_review',
+    reason_codes: ['ai_generated_whole_slide', 'photo_window', 'photo_full_bleed_composite', 'photo_window_gate_failed'],
+    photo_window: { mode: 'window', outcome: 'full_bleed_composite', reason: 'reference_has_photo_spot' },
+    photo_desk: { outcome: 'placed', candidate_id: 'verified-source-image-2', source_url: 'https://cyprus-mail.com/2026/11/05/portugals-ronaldo-announces-international-retirement' },
+    content_asset: {
+      credit: 'cyprus-mail.com',
+      asset_type: 'real_photo',
+      source_url: 'https://cyprus-mail.com/2026/11/05/portugals-ronaldo-announces-international-retirement',
+      reason_code: 'verified_source_relevant_image',
+      reason_codes: ['exact_named_entity_match', 'strong_semantic_match'],
+    },
+  }
+  const commons = (position: number, credit: string) => paintedSlide(position, {
+    asset_type: 'real_photo', reason_code: 'web_search_relevant_image', credit, source_url: 'https://commons.wikimedia.org/wiki/File:X.jpg', reason_codes: ['web_photo_placed'],
+  })
+
+  it('the prod deck: the full-bleed cited photo gets its line beside the Wikimedia credits', () => {
+    const copy = carousel([
+      commons(4, 'Photo: Liondartois / Wikimedia Commons, CC BY-SA 4.0'),
+      cyprusMailSlide,
+      paintedSlide(1, { asset_type: 'real_photo', reason_code: 'web_search_relevant_image', credit: 'Photo: A / Wikimedia Commons, CC BY-SA 3.0', rendered: false, reason_codes: ['web_photo_placed'] }),
+    ])
+    expect(webPhotoCreditLines(copy)).toEqual(['Photo: cyprus-mail.com', 'Photo: Liondartois / Wikimedia Commons, CC BY-SA 4.0'])
+  })
+
+  it('with no recorded credit, the article\'s site is named', () => {
+    const { credit: _credit, ...noCredit } = cyprusMailSlide.content_asset
+    expect(webPhotoCreditLines(carousel([{ ...cyprusMailSlide, content_asset: noCredit }]))).toEqual(['Photo: cyprus-mail.com'])
+    expect(webPhotoCreditLines(carousel([layeredSlide(2, { type: 'real_photo', reasonCode: 'verified_source_relevant_image', sourceUrl: 'https://www.reuters.com/a' })])))
+      .toEqual(['Photo: reuters.com'])
+  })
+
+  it('a pasted link\'s main photo, an unscored cited photo and a rights-check photo are credited too', () => {
+    const photo = (position: number, reasonCode: string, credit: string) => layeredSlide(position, { type: 'real_photo', reasonCode, credit, sourceUrl: 'https://x.example/a' })
+    expect(webPhotoCreditLines(carousel([
+      photo(1, 'operator_source_primary_image', 'The Star'),
+      photo(2, 'vision_matcher_unavailable', 'CNA'),
+      photo(3, 'rights_review_required', 'AP'),
+    ]))).toEqual(['Photo: The Star', 'Photo: CNA', 'Photo: AP'])
+  })
+
+  it('a further panel\'s cited photo is credited; the operator\'s own and a video still are not', () => {
+    const copy = { render_metadata: { qa_snapshot: { slides: [{
+      position: 1,
+      content_asset: {
+        asset_type: 'real_photo', reason_code: 'operator_upload_selected', credit: 'Operator-supplied photo',
+        extra_photos: [
+          { candidate_id: 'verified-source-image-1', source_url: 'https://www.cyprus-mail.com/a', credit: 'Cyprus Mail' },
+          { candidate_id: 'verified-source-image-2', source_url: 'https://www.cyprus-mail.com/b' },
+          { candidate_id: 'operator-photo-2', source_url: 'https://storage.example/p.jpg', credit: 'Operator-supplied photo' },
+          { candidate_id: 'video-still-1', source_url: 'https://youtu.be/v?t=2', credit: 'Still from Aurum Story (YouTube)' },
+        ],
+      },
+    }] } } }
+    expect(webPhotoCreditLines(copy)).toEqual(['Photo: Cyprus Mail', 'Photo: cyprus-mail.com'])
+  })
+
+  it('the caption that ships carries the line, even when the operator leaves the source list off', () => {
+    const out: SourcedOutput = {
+      content_class: 'factual',
+      sources: [{ url: 'https://cyprus-mail.com/2026/11/05/portugals-ronaldo-announces-international-retirement', source_name: 'cyprus-mail.com' }],
+      carousel_copy: carousel([cyprusMailSlide]),
+    }
+    expect(applyCaptionSources(out, 'Ronaldo retires.', 'instagram').caption)
+      .toBe('Ronaldo retires.\n\nSources: cyprus-mail.com\nPhoto: cyprus-mail.com')
+    expect(applyCaptionSources(out, 'Ronaldo retires.', 'instagram', { includeSources: false }).caption)
+      .toBe('Ronaldo retires.\n\nPhoto: cyprus-mail.com')
   })
 })

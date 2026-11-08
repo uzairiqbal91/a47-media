@@ -20,6 +20,13 @@
  * A record written before `credit` was persisted falls back to the photo page's host — the same
  * host `webPhotoCreditLine` would have printed.
  *
+ * ENG-1978 (prod 22c79ae2, 8 Nov: a Reuters photo from a cited cyprus-mail.com article went
+ * full-bleed through the photo window with no credit anywhere) — EVERY real photo on a shipped
+ * slide is credited, not only web-found ones: a photo from a cited article (or the main photo of a
+ * pasted link) names its outlet, falling back to the article's site. Left uncredited: a photo the
+ * operator supplied (it is theirs) and a still from the deck's own video (ENG-1893: the video is the
+ * piece's cited source, so its Sources line already names it).
+ *
  * Pure and dependency-free on purpose: the detail route and the publish gate both call it, and it
  * must never pull the renderer (and sharp) into a client bundle.
  */
@@ -65,6 +72,25 @@ interface WebPhotoSlide {
   kind: 'photo' | 'redraw'
 }
 
+/** A photo the operator supplied (`resolveOperatorAsset`): theirs, so never credited to an outlet. */
+const OPERATOR_UPLOAD_REASON = 'operator_upload_selected'
+/** The id prefix of an operator photo's candidate (`OPERATOR_PHOTO_ID_PREFIX` in render-html-carousel). */
+const OPERATOR_CANDIDATE_PREFIX = 'operator-photo-'
+/** The id prefix of a video still's candidate (`SOURCE_VIDEO_STILL_ID_PREFIX`). */
+const VIDEO_STILL_CANDIDATE_PREFIX = 'video-still-'
+/** A video still's credit as `source-video-stills.ts` writes it ("Still from X (YouTube)"). */
+const STILL_CREDIT = /^still from\s/i
+
+/**
+ * ENG-1978 — the credit of a real photo that is not web-found (a cited article's, a pasted link's
+ * main photo): the recorded credit, else the article's site, so a news photo is never silently
+ * uncredited. Null for a still from the deck's own video (see the header).
+ */
+function sourcePhotoCredit(position: number, credit: string, sourceUrl: string, candidateId = ''): WebPhotoSlide | null {
+  if (candidateId.startsWith(VIDEO_STILL_CANDIDATE_PREFIX) || STILL_CREDIT.test(credit.trim())) return null
+  return { position, outlet: outletOf(credit, sourceUrl) || 'web', kind: 'photo' }
+}
+
 /** ENG-891 — the painted record's reason code on a slide redrawn from an approved photo. */
 const REDRAWN_REASON = 'photo_redrawn_in_style'
 
@@ -90,9 +116,15 @@ function webPhotoOnSlide(value: unknown, index: number): WebPhotoSlide | null {
   if (Object.keys(asset).length > 0) {
     const web = asset.reasonCode === WEB_SEARCH_REASON || hasCode(slide.reasonCodes, WEB_PHOTO_PLACED)
     // `rendered: false` — the layout had no picture box, so the photo never reached the slide.
-    if (!web || asset.rendered === false) return null
-    const outlet = outletOf(stringOf(asset.credit), stringOf(asset.sourceUrl))
-    return { position, outlet: outlet || 'web', kind: 'photo' }
+    if (asset.rendered === false) return null
+    if (web) {
+      const outlet = outletOf(stringOf(asset.credit), stringOf(asset.sourceUrl))
+      return { position, outlet: outlet || 'web', kind: 'photo' }
+    }
+    if (asset.type === 'real_photo' && asset.reasonCode !== OPERATOR_UPLOAD_REASON) {
+      return sourcePhotoCredit(position, stringOf(asset.credit), stringOf(asset.sourceUrl), stringOf(asset.candidateId))
+    }
+    return null
   }
 
   // Painted snapshot (`render-ai-reference-carousel`'s per-slide record).
@@ -102,6 +134,10 @@ function webPhotoOnSlide(value: unknown, index: number): WebPhotoSlide | null {
   if (content.reason_code === WEB_SEARCH_REASON || hasCode(content.reason_codes, WEB_PHOTO_PLACED)) {
     const outlet = outletOf(stringOf(content.credit), stringOf(content.source_url))
     return { position, outlet: outlet || 'web', kind: 'photo' }
+  }
+  // ENG-1978 — a cited article's photo (here: placed full-bleed through the photo window) is credited too.
+  if (content.asset_type === 'real_photo' && content.reason_code !== OPERATOR_UPLOAD_REASON) {
+    return sourcePhotoCredit(position, stringOf(content.credit), stringOf(content.source_url))
   }
   // ENG-891 — a slide redrawn from a photo (web-found or cited): not the photo, but made from it.
   const redraw = record(content.redraw_source)
@@ -124,14 +160,21 @@ function extraWebPhotosOnSlide(value: unknown, index: number): WebPhotoSlide[] {
   if (content.rendered === false || !Array.isArray(content.extra_photos)) return []
   return content.extra_photos.flatMap((entry) => {
     const extra = record(entry)
-    if (extra.web_photo !== true) return []
-    return [{ position, outlet: outletOf(stringOf(extra.credit), stringOf(extra.source_url)) || 'web', kind: 'photo' as const }]
+    if (extra.web_photo === true) {
+      return [{ position, outlet: outletOf(stringOf(extra.credit), stringOf(extra.source_url)) || 'web', kind: 'photo' as const }]
+    }
+    // ENG-1978 — a further panel's cited photo is credited too; the operator's own is not.
+    if (stringOf(extra.candidate_id).startsWith(OPERATOR_CANDIDATE_PREFIX)) return []
+    if (!stringOf(extra.credit) && !stringOf(extra.source_url)) return []
+    const credit = sourcePhotoCredit(position, stringOf(extra.credit), stringOf(extra.source_url), stringOf(extra.candidate_id))
+    return credit ? [credit] : []
   })
 }
 
 /**
- * One "Photo: outlet" line per distinct outlet among the web-found photos on the carousel that
- * ships, in slide order (ENG-1893: every panel's photo) — and (ENG-891) one "Illustration based on a photo by/from …" line per
+ * One "Photo: outlet" line per distinct outlet among the real photos on the carousel that ships
+ * (ENG-1978: web-found and cited alike, not the operator's own), in slide order (ENG-1893: every
+ * panel's photo) — and (ENG-891) one "Illustration based on a photo by/from …" line per
  * distinct source of a slide the painter redrew from a web-found photo. Empty when the carousel used
  * no web-found photo (or is not a carousel).
  */
