@@ -49,6 +49,7 @@ import {
   setupBrandFromStoreForActor,
   setupBrandFromStoreInputSchema,
 } from '@/lib/mcp/my-brand'
+import { readUsageLeft } from '@/lib/mcp/usage-left'
 import {
   assertToolAllowed,
   filterMcpToolsListBody,
@@ -503,6 +504,33 @@ const handler = createMcpHandler(
             return { isError: true as const, content: [{ type: 'text' as const, text: error.message }] }
           }
           console.error('[api/mcp] check_ad failed')
+          return serverError()
+        }
+      },
+    )
+    server.registerTool(
+      'usage_left',
+      {
+        title: 'Usage left',
+        description: `How much usage this account has left this week, and how much it has used. Free. It reads this account only. ${MCP_REPLY_GUIDE}`,
+        inputSchema: z.object({}),
+        annotations: { readOnlyHint: true },
+      },
+      async (_input, ctx) => {
+        const publisherId = publisherIdFromAuth(ctx.http?.authInfo)
+        if (!publisherId) return serverError()
+        try {
+          const actor = await mcpToolActorForPublisher(publisherId)
+          const outcome = await readUsageLeft(publisherId, actor)
+          if (!outcome.ok) {
+            return { isError: true as const, content: [{ type: 'text' as const, text: outcome.text }] }
+          }
+          return textResult(outcome.text)
+        } catch (error) {
+          if (error instanceof McpToolAccessError) {
+            return { isError: true as const, content: [{ type: 'text' as const, text: error.message }] }
+          }
+          console.error('[api/mcp] usage_left failed', error instanceof Error ? error.message : 'unknown')
           return serverError()
         }
       },

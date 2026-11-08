@@ -30,7 +30,7 @@ const STAFF_ONLY: readonly McpToolRole[] = ['staff']
  * `my_brand` is not here. It is on the B2C allowlist, so B2C can read and edit.
  * Mission Control names are not copied here. They are staff-only because
  * they are not on the B2C allowlist.
- * `make_ad` is not here. It is on `MCP_B2C_TOOL_NAMES`, open to B2C and staff.
+ * `make_ad` and `usage_left` are not here. They are on `MCP_B2C_TOOL_NAMES`, open to B2C and staff.
  */
 export const MCP_TOOL_ACCESS = {
   research_ad: STAFF_ONLY,
@@ -52,6 +52,7 @@ export const MCP_B2C_TOOL_NAMES = [
   'plan_ad',
   'make_ad',
   'my_brand',
+  'usage_left',
   'save_chat_photo',
   'latest_chat_photo',
   'pick_reference',
