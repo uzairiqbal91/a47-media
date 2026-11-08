@@ -354,6 +354,9 @@ export function isTitleCaseCopy(value: string): boolean {
     const bare = word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')
     if (bare.length <= 1) continue
     if (STOP_CAPITALS.has(normalizeText(bare))) continue
+    // ENG-1973 — a number has no case: "Cristiano Ronaldo Ends 23-Year Portugal Career" is title
+    // case, and counting "23-Year" as lowercase cut the cover's names as "Cristiano Ronaldo Ends".
+    if (/^\p{N}/u.test(bare)) continue
     content.push(bare)
   }
   if (content.length < 3) return false
@@ -518,6 +521,15 @@ export function namedSubjects(value: string): string[] {
 function subjectPhrases(value: string): CutPhrase[] {
   if (!value || isTitleCaseCopy(value)) return []
   return cutProperNounPhrases(value)
+}
+
+/**
+ * ENG-1973 — the summary as a source of the cover's names: page chrome out, and its bracketed source
+ * credits too. "[Associated Press via ABC7 News]" says who reported the story, not who it is about,
+ * and a news agency protected on the cover is one more name no photo of the subject carries.
+ */
+function summarySubjectText(summary: string | undefined): string {
+  return stripPageBoilerplate((summary ?? '').replace(/\[[^\]]*\]/g, '.'))
 }
 
 function phraseWords(phrase: string): string[] {
@@ -691,7 +703,7 @@ export function carouselSubjectCandidatePhrases(params: CarouselSubjectInput): s
   return Array.from(new Set([
     ...params.slides.flatMap((slide) => [...subjectPhrases(slide.headline), ...subjectPhrases(slide.body ?? '')]),
     ...subjectPhrases(params.articleTitle),
-    ...subjectPhrases(stripPageBoilerplate(params.articleSummary ?? '')),
+    ...subjectPhrases(summarySubjectText(params.articleSummary)),
   ].map((cut) => cut.phrase)))
 }
 
@@ -723,7 +735,7 @@ export function deriveCarouselSubjectRequirements(params: CarouselSubjectInput &
   // named person".
   const coverSubjectPhrases = titlePhrases.length > 0
     ? titlePhrases
-    : subjectPhrases(stripPageBoilerplate(params.articleSummary ?? ''))
+    : subjectPhrases(summarySubjectText(params.articleSummary))
   // Where a role may stand beside a name: the whole story and every slide's copy.
   const evidenceTexts = [
     ...proseTexts,
