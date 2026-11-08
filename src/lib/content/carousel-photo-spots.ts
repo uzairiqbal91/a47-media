@@ -9,7 +9,11 @@ import {
   type CarouselStyleProfile,
 } from '@/lib/content/carousel-style-profile'
 import { buildRawCarouselReferenceManifests } from '@/lib/content/carousel-reference-manifest'
-import type { CarouselRenderInput } from '@/lib/content/carousel-render-contract'
+import {
+  CAROUSEL_RENDER_WIDTH,
+  LEGACY_CAROUSEL_RENDER_HEIGHT,
+  type CarouselRenderInput,
+} from '@/lib/content/carousel-render-contract'
 import { EDGE, type NormalizedBox } from '@/lib/content/carousel-photo-window-geometry'
 
 /**
@@ -208,9 +212,27 @@ export function referencePhotoSpots(profile: CarouselStyleProfile | undefined, p
  */
 export const PHOTO_SPACE_MIN_SIDE_SHARE = 0.15
 
-/** Is this photo space big enough to show a photo (`PHOTO_SPACE_MIN_SIDE_SHARE`)? */
+/**
+ * ENG-1977 (production 22c79ae2, 8 Nov) — the line above was measured on 4:5 slides, as 15% of 1350 px:
+ * 202 px. ENG-1591 made slides 3:4 (1080x1440), and the same share of the taller slide is 216 px, so a
+ * copied look's four 210x315 arches on its cover all fell under it: no window, and the cover went to a
+ * bare template. The slides only got taller, never wider, and a photo space is no smaller for that: the
+ * line stays the measured 202 px, scaled with the slide's WIDTH (a 4:5 slide keeps it exactly).
+ */
+const PHOTO_SPACE_MIN_SIDE_OF_WIDTH = PHOTO_SPACE_MIN_SIDE_SHARE * LEGACY_CAROUSEL_RENDER_HEIGHT / CAROUSEL_RENDER_WIDTH
+
+/** Is this photo space big enough to show a photo (`PHOTO_SPACE_MIN_SIDE_SHARE`, ENG-1977)? */
 export function isUsablePhotoSpace(box: NormalizedBox, slide: { width: number; height: number }): boolean {
-  return Math.min(box.width * slide.width, box.height * slide.height) >= PHOTO_SPACE_MIN_SIDE_SHARE * slide.height
+  return Math.min(box.width * slide.width, box.height * slide.height) >= PHOTO_SPACE_MIN_SIDE_OF_WIDTH * slide.width
+}
+
+/**
+ * ENG-1977 — the largest of a reference's photo spots: the one a photo goes in when none is big enough
+ * to show it (`planPhotoSlides`), so the slide keeps the copied look. The desk sizes for the same one.
+ */
+export function largestPhotoSpot<T extends Pick<CarouselPhotoSpot, 'box'>>(spots: readonly T[]): T | undefined {
+  return spots.reduce<T | undefined>((best, candidate) =>
+    !best || candidate.box.width * candidate.box.height > best.box.width * best.box.height ? candidate : best, undefined)
 }
 
 /**
@@ -250,7 +272,7 @@ export function photoWindowSizes(params: {
     // A strip slide's photo goes in the routed reference's box or the template (`planPhotoSlides`),
     // never another entry's box: only the routed one sizes it (review, round 1).
     const pictureBox = spots.length > 0 ? routed : routed ?? resolveCarouselReferenceEntry(input.styleProfile, slide)?.layout?.mediaBox
-    const box = spot ?? (spots.length === 0 || (pictureBox && isUsablePhotoSpace(pictureBox, input)) ? pictureBox : spots[0].box)
+    const box = spot ?? (spots.length === 0 || (pictureBox && isUsablePhotoSpace(pictureBox, input)) ? pictureBox : largestPhotoSpot(spots)?.box)
     if (!box) return
     sizes.set(slide.position, {
       width: Math.max(1, Math.round(box.width * input.width)),
