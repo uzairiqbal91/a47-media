@@ -195,19 +195,23 @@ ${topic} remains the focus of this timely report, with new verified developments
 The report keeps ${topic} as its subject while explaining what changed and why it matters now.`
 }
 
+/**
+ * ENG-335 — every `researchTopicToArticle` call now carries its caller's own absolute deadline. Two
+ * minutes out is generous enough that no unit test ever trips the ladder's budget stop by accident;
+ * the tests that DO exercise a stop set their own.
+ *
+ * ENG-1968 — reset per test, not once at file load: this file runs for ~2 minutes on a slow CI
+ * shard, so a load-time deadline had expired by the time the last tests ran.
+ */
+let TEST_DEADLINE_AT = Date.now() + 120_000
+
 beforeEach(() => {
+  TEST_DEADLINE_AT = Date.now() + 120_000
   vi.clearAllMocks()
   delete process.env.TAVILY_API_KEY // default: no Tavily key → the Grok fallback path
   verifierPassesAll() // default: all retrieved candidates verify (overridden in the U3 suite)
   gatePassesAll() // ENG-276 default: the quality gate keeps everything (overridden where it matters)
 })
-
-/**
- * ENG-335 — every `researchTopicToArticle` call now carries its caller's own absolute deadline. Two
- * minutes out is generous enough that no unit test ever trips the ladder's budget stop by accident;
- * the tests that DO exercise a stop set their own.
- */
-const TEST_DEADLINE_AT = Date.now() + 120_000
 
 describe('researchTopicToArticle — Grok fallback (no Tavily key)', () => {
   it('uses non-recency Grok fallback instructions for evergreen research', async () => {
