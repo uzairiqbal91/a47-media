@@ -21,7 +21,7 @@ import { factsFromPageTitle, factsFromUgcBrief, inferProductAdCategory, type AdP
 import { checkRateLimit } from '@/lib/api/rate-limit'
 import { createPastedLinkPageReader, type ProxiedPageRead } from '@/lib/ingest/proxied-page-read'
 import { readPageThroughJina } from '@/lib/ingest/jina-page-read'
-import { urlSafeToFetch } from '@/lib/net/safe-fetch'
+import { isSafeFetchRefusal, urlSafeToFetch } from '@/lib/net/safe-fetch'
 import { readProductMeta, type ProductPageMeta } from '@/lib/studio/link-reader'
 import { withoutCredentials } from '@/lib/studio/product-size'
 import { fetchPageHtml, pageText } from '@/lib/studio/product-size-reader'
@@ -43,6 +43,7 @@ export type ProductReadDeps = {
 type ProductCard = ProductPageMeta & { pageUrl: string; excerpt: string }
 
 export const NO_PRODUCT_IMAGE = 'This page had no product image, so the ad was not quoted. Nothing was charged.'
+export const PAGE_REFUSED = 'That page was refused, so the ad was not quoted. Nothing was charged.'
 
 function httpUrl(raw: string): string | null {
   const clean = withoutCredentials(raw.trim())
@@ -161,8 +162,16 @@ export async function readProductFacts(
     if (card.name && !named) named = card
     return null
   }
-  // A private address is refused above, before any reader. Vendors only see a URL that already passed.
-  let card = await consider(await fetchHtml(pageUrl))
+  // A safe-fetch refusal (private redirect, blocked port, connect-time private address) is final.
+  // Vendors run only after an ordinary miss, such as a 403, a timeout, or an empty page.
+  let direct: PageHtml | null = null
+  try {
+    direct = await fetchHtml(pageUrl)
+  } catch (error) {
+    if (isSafeFetchRefusal(error)) return { ok: false, message: PAGE_REFUSED }
+    throw error
+  }
+  let card = await consider(direct)
   if (!card) card = await consider(await pageFromRead(await scrape(pageUrl)))
   if (!card) card = await consider(await pageFromRead(await readJina(pageUrl)))
   card = card ?? named
