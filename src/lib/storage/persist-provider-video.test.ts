@@ -17,7 +17,14 @@ vi.mock('@/lib/ai/ai-video-providers', () => ({
 vi.mock('@/lib/agent/media-bridge', () => ({ syncGenerationFeedRow }))
 vi.mock('@/lib/ai/byteplus-library', () => ({ releaseVirtualPortraits }))
 
-import { persistProviderVideo, providerVideoStillSaveable } from './persist-provider-video'
+import { persistProviderVideo, providerVideoStillSaveable, SOURCE_EXPIRED } from './persist-provider-video'
+import {
+  commitReuploadRun,
+  dropOwnUpload,
+  REUPLOAD_CLAIM_STALE_MS,
+  releaseObservedStaleClaim,
+  releaseReuploadRun,
+} from './reupload-claim'
 
 type Row = Record<string, unknown> & { id: string; reupload_status: string | null }
 
@@ -83,6 +90,8 @@ function pendingRow(overrides: Partial<Row> = {}): Row {
     provider_video_url: 'https://cdn.example/clip.mp4',
     video_url: 'https://cdn.example/clip.mp4',
     reupload_status: 'pending',
+    reupload_claim_token: null,
+    error_message: null,
     storage_path: null,
     storage_provider: 'supabase',
     completed_at: new Date().toISOString(),
@@ -143,15 +152,22 @@ describe('persistProviderVideo', () => {
     expect(releaseVirtualPortraits).toHaveBeenCalledWith(client, 'user-1', 'vid-1', options, 1)
   })
 
-  it('leaves the clip pending when the provider link is already dead', async () => {
+  it('marks a dead provider link failed so the next call does not download it again', async () => {
     const client = memoryClient(pendingRow())
     downloadAndUploadVideo.mockResolvedValue({ ok: false, reason: 'Failed to download video (HTTP 403)' })
 
     const result = await persistProviderVideo(client as never, 'vid-1')
 
-    expect(result.ok).toBe(false)
-    expect(client.row().reupload_status).toBe('pending')
+    expect(result).toEqual({ ok: false, reason: SOURCE_EXPIRED })
+    expect(client.row().reupload_status).toBe('failed')
+    expect(client.row().error_message).toBe(SOURCE_EXPIRED)
     expect(client.row().video_url).toBe('https://cdn.example/clip.mp4')
+    downloadAndUploadVideo.mockClear()
+
+    const again = await persistProviderVideo(client as never, 'vid-1', { pastWindow: true })
+
+    expect(again).toEqual({ ok: false, reason: SOURCE_EXPIRED })
+    expect(downloadAndUploadVideo).not.toHaveBeenCalled()
   })
 
   it('does not download a clip past the save window', async () => {
@@ -245,10 +261,24 @@ describe('persistProviderVideo', () => {
     expect(downloadAndUploadVideo).not.toHaveBeenCalled()
   })
 
+  it('leaves a claim alone while it is still inside the caller limit', async () => {
+    const client = memoryClient(pendingRow({
+      reupload_status: 'uploading',
+      reupload_claim_token: '11111111-1111-4111-8111-111111111111',
+      updated_at: new Date(Date.now() - 5 * 60 * 1000).toISOString(),
+    }))
+
+    const result = await persistProviderVideo(client as never, 'vid-1')
+
+    expect(result).toEqual({ ok: false, reason: 'in progress' })
+    expect(downloadAndUploadVideo).not.toHaveBeenCalled()
+    expect(client.row().reupload_claim_token).toBe('11111111-1111-4111-8111-111111111111')
+  })
+
   it('retries a copy that stalled', async () => {
     const client = memoryClient(pendingRow({
       reupload_status: 'uploading',
-      updated_at: new Date(Date.now() - 5 * 60 * 1000).toISOString(),
+      updated_at: new Date(Date.now() - REUPLOAD_CLAIM_STALE_MS - 1_000).toISOString(),
     }))
 
     const result = await persistProviderVideo(client as never, 'vid-1')
@@ -355,6 +385,53 @@ describe('persistProviderVideo', () => {
 
     expect(result).toEqual({ ok: false, reason: 'lost claim' })
     expect(deleteVideoFromStorage).toHaveBeenCalledWith('user-1/vid-1.mp4', 'supabase', client)
+  })
+
+  it('a stale reset during a takeover does not drop the new file or clear the row', async () => {
+    const oldToken = '11111111-1111-4111-8111-111111111111'
+    const claimedAt = new Date(Date.now() - REUPLOAD_CLAIM_STALE_MS - 5_000).toISOString()
+    const client = memoryClient(pendingRow({
+      reupload_status: 'uploading',
+      reupload_claim_token: oldToken,
+      updated_at: claimedAt,
+    }))
+    const observed = { id: 'vid-1', token: oldToken, claimedAt }
+    downloadAndUploadVideo.mockImplementation(async (params: { objectName?: string }) => {
+      expect(await releaseObservedStaleClaim(client as never, observed)).toBe(false)
+      expect(await releaseReuploadRun(client as never, 'vid-1', oldToken, 'pending')).toBe(false)
+      expect(await releaseReuploadRun(client as never, 'vid-1', oldToken, 'failed')).toBe(false)
+      expect(client.row().reupload_status).toBe('uploading')
+      expect(client.row().storage_path).toBeNull()
+      const storagePath = `user-1/${params.objectName}.mp4`
+      return {
+        ok: true as const,
+        videoUrl: `https://example.supabase.co/storage/v1/object/public/ai_videos/${storagePath}`,
+        storagePath,
+        storageProvider: 'supabase' as const,
+        fileSizeBytes: 10,
+      }
+    })
+
+    const result = await persistProviderVideo(client as never, 'vid-1')
+
+    expect(result.ok).toBe(true)
+    expect(client.row().reupload_status).toBe('completed')
+    const winner = client.row().storage_path
+    expect(winner).toEqual(expect.stringMatching(/^user-1\/vid-1-/))
+    expect(winner).not.toContain(oldToken)
+    expect(deleteVideoFromStorage).not.toHaveBeenCalled()
+
+    const late = await commitReuploadRun(client as never, 'vid-1', oldToken, {
+      video_url: 'https://example.supabase.co/storage/v1/object/public/ai_videos/user-1/stale.mp4',
+      storage_path: 'user-1/stale.mp4',
+      storage_provider: 'supabase',
+    })
+    expect(late).toBe(false)
+    expect(client.row().storage_path).toBe(winner)
+    await dropOwnUpload(client as never, 'vid-1', { storagePath: 'user-1/stale.mp4', storageProvider: 'supabase' })
+    expect(deleteVideoFromStorage).toHaveBeenCalledTimes(1)
+    expect(deleteVideoFromStorage).toHaveBeenCalledWith('user-1/stale.mp4', 'supabase', client)
+    expect(deleteVideoFromStorage).not.toHaveBeenCalledWith(winner, 'supabase', client)
   })
 })
 

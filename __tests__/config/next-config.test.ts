@@ -53,6 +53,9 @@ describe('Next.js server package configuration', () => {
     const captionExcludes = config.outputFileTracingExcludes?.['/api/internal/ad-captions'] ?? []
     expect(captionExcludes.join(' ')).not.toContain('ttf')
     expect(captionExcludes).not.toContain('./node_modules/showcase-ffmpeg/ffmpeg')
+    expect(captionExcludes).toContain('./node_modules/ffmpeg-static/ffmpeg')
+    expect(captionExcludes).toContain('**/ffmpeg-static/**')
+    expect(captionExcludes).toContain('**/ffmpeg-static-*')
   })
 
   /**

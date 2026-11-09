@@ -320,6 +320,13 @@ export async function studioUrlForVendorFetchOptional(url: string | undefined): 
   return studioUrlForVendorFetch(url)
 }
 
+/**
+ * Signed life of a video file from get_generation_link and get_video_job_link.
+ * One hour dies before the next chat session. Seven days covers that paste.
+ * Every other caller keeps VIDEO_SIGNED_TTL_SECONDS.
+ */
+export const MCP_VIDEO_LINK_TTL_SECONDS = 7 * 24 * 60 * 60
+
 /** Signed URL for a new Studio HTTP response. Fail closed unless playback is rolled back. */
 export async function studioSignedResponseUrl(
   service: SupabaseClient,

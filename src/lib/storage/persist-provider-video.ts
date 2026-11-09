@@ -12,8 +12,21 @@ import { burnStoredAdCaptions } from '@/lib/ads/burn-ad-captions'
 import { isAllowedVideoUrl } from '@/lib/ai/ai-video-providers'
 import { releaseVirtualPortraits } from '@/lib/ai/byteplus-library'
 import { syncGenerationFeedRow } from '@/lib/agent/media-bridge'
-import { REUPLOAD_CLAIM_STALE_MS, REUPLOAD_UPLOADING } from '@/lib/storage/reupload-claim'
-import { deleteVideoFromStorage, downloadAndUploadVideo, type DownloadAndUploadResult } from '@/lib/storage/upload-video'
+import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
+import {
+  bindReuploadOwner,
+  claimIsFresh,
+  commitReuploadRun,
+  dropOwnUpload,
+  openReuploadRun,
+  releaseObservedStaleClaim,
+  releaseReuploadRun,
+  reuploadClaimFields,
+  REUPLOAD_COMPLETED,
+  REUPLOAD_UPLOADING,
+  type ReuploadRun,
+} from '@/lib/storage/reupload-claim'
+import { downloadAndUploadVideo, type DownloadAndUploadResult } from '@/lib/storage/upload-video'
 
 /** Provider links last 24h. Stop trying once that window is gone. */
 export const PROVIDER_VIDEO_SAVE_WINDOW_MS = 23 * 60 * 60 * 1000
@@ -24,6 +37,8 @@ type PersistRow = {
   provider_video_url: string | null
   video_url: string | null
   reupload_status: string | null
+  reupload_claim_token: string | null
+  error_message: string | null
   storage_path: string | null
   storage_provider: string | null
   completed_at: string | null
@@ -32,6 +47,13 @@ type PersistRow = {
   options: unknown
   /** BytePlus account that holds the job's portraits. Null for other vendors (position 0). */
   account_index: number | null
+}
+
+/** A 403 (or the saved marker) means the provider link is dead. Do not download it again. */
+export const SOURCE_EXPIRED = 'source expired'
+
+export function providerDownloadIsDead(reason: string): boolean {
+  return /\bHTTP 403\b/.test(reason)
 }
 
 export type PersistProviderVideoResult =
@@ -55,6 +77,7 @@ export async function adoptStoredCopy(
   serviceClient: SupabaseClient,
   rowId: string,
   publisherId: string,
+  token: string,
 ): Promise<string | null> {
   const { data } = await serviceClient
     .from('ai_video_generations')
@@ -62,19 +85,20 @@ export async function adoptStoredCopy(
     .eq('id', rowId)
     .maybeSingle()
   if (!data) return null
-  if (data.storage_path !== `${publisherId}/${rowId}.mp4`) return null
+  if (!ownedStoragePath(publisherId, data.storage_path)) return null
   if (!data.video_url || data.video_url === data.provider_video_url) return null
-  if (data.reupload_status === 'completed') return data.video_url
-  const { data: adopted } = await serviceClient
-    .from('ai_video_generations')
-    .update({
-      reupload_status: 'completed',
-      reupload_completed_at: data.reupload_completed_at ?? new Date().toISOString(),
-    })
-    .eq('id', rowId)
-    .eq('reupload_status', REUPLOAD_UPLOADING)
-    .select('id')
-    .maybeSingle()
+  if (data.reupload_status === REUPLOAD_COMPLETED) return data.video_url
+  const { data: adopted } = await bindReuploadOwner(
+    serviceClient
+      .from('ai_video_generations')
+      .update({
+        reupload_status: REUPLOAD_COMPLETED,
+        reupload_completed_at: data.reupload_completed_at ?? new Date().toISOString(),
+        reupload_claim_token: null,
+      })
+      .eq('id', rowId),
+    token,
+  ).select('id').maybeSingle()
   return adopted ? data.video_url : null
 }
 
@@ -112,15 +136,18 @@ export type HeldClipUpload =
  */
 export async function uploadHeldClip(
   serviceClient: SupabaseClient,
-  params: { videoUrl: string; publisherId: string; rowId: string },
+  params: { videoUrl: string; publisherId: string; rowId: string; run: ReuploadRun },
 ): Promise<HeldClipUpload> {
   let adopted: string | null = null
   try {
     const result = await downloadAndUploadVideo({
-      ...params,
+      videoUrl: params.videoUrl,
+      publisherId: params.publisherId,
+      rowId: params.rowId,
+      objectName: params.run.objectName,
       serviceClient,
       replaceExisting: async () => {
-        adopted = await adoptStoredCopy(serviceClient, params.rowId, params.publisherId)
+        adopted = await adoptStoredCopy(serviceClient, params.rowId, params.publisherId, params.run.token)
         return adopted === null
       },
     })
@@ -164,7 +191,7 @@ async function finishSave(serviceClient: SupabaseClient, row: PersistRow): Promi
 async function loadRow(serviceClient: SupabaseClient, rowId: string): Promise<PersistRow | null> {
   const { data, error } = await serviceClient
     .from('ai_video_generations')
-    .select('id, publisher_id, provider_video_url, video_url, reupload_status, storage_path, storage_provider, completed_at, updated_at, client_workspace_id, options, account_index')
+    .select('id, publisher_id, provider_video_url, video_url, reupload_status, reupload_claim_token, error_message, storage_path, storage_provider, completed_at, updated_at, client_workspace_id, options, account_index')
     .eq('id', rowId)
     .maybeSingle()
   if (error || !data) return null
@@ -210,18 +237,19 @@ export async function persistProviderVideo(
   if (row.reupload_status === 'completed' && row.storage_path && row.video_url) {
     return { ok: true, videoUrl: await captionedPlayback(serviceClient, rowId, row.video_url), alreadyStored: true }
   }
+  if (row.reupload_status === 'failed' && row.error_message === SOURCE_EXPIRED) {
+    return { ok: false, reason: SOURCE_EXPIRED }
+  }
 
   let claimStatus = row.reupload_status
   if (row.reupload_status === REUPLOAD_UPLOADING) {
-    const updatedMs = row.updated_at ? new Date(row.updated_at).getTime() : 0
-    if (Date.now() - updatedMs < REUPLOAD_CLAIM_STALE_MS) {
-      return { ok: false, reason: 'in progress' }
-    }
-    await serviceClient
-      .from('ai_video_generations')
-      .update({ reupload_status: 'pending' })
-      .eq('id', rowId)
-      .eq('reupload_status', REUPLOAD_UPLOADING)
+    if (claimIsFresh(row.updated_at)) return { ok: false, reason: 'in progress' }
+    const released = await releaseObservedStaleClaim(serviceClient, {
+      id: rowId,
+      token: row.reupload_claim_token,
+      claimedAt: row.updated_at ?? new Date(0).toISOString(),
+    })
+    if (!released) return { ok: false, reason: 'in progress' }
     claimStatus = 'pending'
   } else if (!canCopyStatus(row.reupload_status, pastWindow)) {
     return { ok: false, reason: row.reupload_status === 'completed' ? 'saved without a file' : 'not pending' }
@@ -241,9 +269,10 @@ export async function persistProviderVideo(
     return { ok: false, reason: 'no provider video' }
   }
 
+  const run = openReuploadRun(row.id)
   const claim = serviceClient
     .from('ai_video_generations')
-    .update({ reupload_status: REUPLOAD_UPLOADING, updated_at: new Date().toISOString() })
+    .update(reuploadClaimFields(run))
     .eq('id', rowId)
   const { data: claimed } = claimStatus == null
     ? await claim.is('reupload_status', null).select('id').maybeSingle()
@@ -256,6 +285,7 @@ export async function persistProviderVideo(
       videoUrl: source,
       publisherId: row.publisher_id,
       rowId: row.id,
+      run,
     })
     if (upload.kind === 'adopted') {
       await finishSave(serviceClient, row)
@@ -263,38 +293,29 @@ export async function persistProviderVideo(
     }
     const result = upload.result
     if (!result.ok) {
-      await serviceClient
-        .from('ai_video_generations')
-        .update({ reupload_status: 'pending' })
-        .eq('id', rowId)
-        .eq('reupload_status', REUPLOAD_UPLOADING)
-      return { ok: false, reason: result.reason }
+      const dead = providerDownloadIsDead(result.reason)
+      const released = await releaseReuploadRun(
+        serviceClient,
+        rowId,
+        run.token,
+        dead ? 'failed' : 'pending',
+        dead ? { error_message: SOURCE_EXPIRED } : {},
+      )
+      if (!released) return { ok: false, reason: 'lost claim' }
+      return { ok: false, reason: dead ? SOURCE_EXPIRED : result.reason }
     }
 
-    const { data: saved } = await serviceClient
-      .from('ai_video_generations')
-      .update({
-        video_url: result.videoUrl,
-        storage_path: result.storagePath,
-        storage_provider: result.storageProvider,
-        reupload_status: 'completed',
-        reupload_completed_at: new Date().toISOString(),
-      })
-      .eq('id', rowId)
-      .eq('reupload_status', REUPLOAD_UPLOADING)
-      .select('id')
-      .maybeSingle()
+    const saved = await commitReuploadRun(serviceClient, rowId, run.token, {
+      video_url: result.videoUrl,
+      storage_path: result.storagePath,
+      storage_provider: result.storageProvider,
+    })
 
     if (!saved) {
-      // Every copy of this clip writes the same path, so the row may already play this file.
-      const { data: current } = await serviceClient
-        .from('ai_video_generations')
-        .select('storage_path')
-        .eq('id', rowId)
-        .maybeSingle()
-      if (current?.storage_path !== result.storagePath) {
-        await deleteVideoFromStorage(result.storagePath, result.storageProvider, serviceClient)
-      }
+      await dropOwnUpload(serviceClient, rowId, {
+        storagePath: result.storagePath,
+        storageProvider: result.storageProvider,
+      })
       return { ok: false, reason: 'lost claim' }
     }
     await saveMeasuredDuration(serviceClient, rowId, result.durationSec)
@@ -304,11 +325,7 @@ export async function persistProviderVideo(
     console.log(`[persist-video] saved ${row.id}`)
     return { ok: true, videoUrl: await captionedPlayback(serviceClient, rowId, result.videoUrl), alreadyStored: false }
   } catch (error) {
-    await serviceClient
-      .from('ai_video_generations')
-      .update({ reupload_status: 'pending' })
-      .eq('id', rowId)
-      .eq('reupload_status', REUPLOAD_UPLOADING)
+    await releaseReuploadRun(serviceClient, rowId, run.token, 'pending')
     const message = error instanceof Error ? error.message : 'upload failed'
     console.error(`[persist-video] failed ${rowId}:`, message)
     return { ok: false, reason: message }

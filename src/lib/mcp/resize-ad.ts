@@ -186,7 +186,7 @@ function copyFailure(reason: string): string {
   if (reason === 'no provider video' || reason === 'missing') {
     return 'This video has no source link to copy into storage.'
   }
-  if (reason === 'provider link expired') {
+  if (reason === 'provider link expired' || reason === 'source expired') {
     return 'The source link for this video has expired, so it cannot be copied into storage.'
   }
   const http = /HTTP (\d+)/.exec(reason)

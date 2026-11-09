@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   AI_VIDEO_BUCKET,
+  MCP_VIDEO_LINK_TTL_SECONDS,
+  VIDEO_SIGNED_TTL_SECONDS,
   imageObjectPathForSign,
   studioDurablePointer,
   studioDurableValue,
@@ -151,6 +153,14 @@ describe('signStudioObjectUrls', () => {
       3600,
     )
     expect(signed.size).toBe(0)
+  })
+})
+
+describe('MCP video link lifetime', () => {
+  it('keeps the shared signer at one hour and the chat link at 7 days', () => {
+    expect(VIDEO_SIGNED_TTL_SECONDS).toBe(3600)
+    expect(MCP_VIDEO_LINK_TTL_SECONDS).toBe(7 * 24 * 60 * 60)
+    expect(MCP_VIDEO_LINK_TTL_SECONDS).toBeGreaterThan(VIDEO_SIGNED_TTL_SECONDS)
   })
 })
 

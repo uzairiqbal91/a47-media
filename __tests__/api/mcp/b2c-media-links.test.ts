@@ -4,6 +4,7 @@
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
+import { MCP_VIDEO_LINK_TTL_SECONDS } from '@/lib/storage/studio-signed-playback'
 import { createServiceClient } from '@/lib/supabase/server'
 import { POST } from '@/app/api/mcp/route'
 import { MEDIA_ITEM_URI } from '@/lib/mcp/gallery/constants'
@@ -19,6 +20,9 @@ import {
   LINK_NOT_FOUND,
   LINK_NOT_READY,
   LINK_SERVER_ERROR,
+  LINK_FILE_EXPIRES,
+  LINK_OPEN_FAILED,
+  LINK_SOURCE_EXPIRED,
   LINK_STILL_COPYING,
   listLibraryLinks,
   MCP_REPLY_GUIDE,
@@ -33,14 +37,22 @@ import {
   type Resolved,
 } from '../v1/test-helpers'
 
-const { persistProviderVideo } = vi.hoisted(() => ({ persistProviderVideo: vi.fn() }))
+const { persistProviderVideo, createServiceClientMock } = vi.hoisted(() => ({
+  persistProviderVideo: vi.fn(),
+  createServiceClientMock: vi.fn(),
+}))
 
 vi.mock('@/lib/supabase/server', () => ({
-  createServiceClient: vi.fn(),
+  createServiceClient: createServiceClientMock,
+}))
+
+vi.mock('@/lib/supabase/service', () => ({
+  createServiceClient: createServiceClientMock,
 }))
 
 vi.mock('@/lib/storage/persist-provider-video', () => ({
   persistProviderVideo: (...args: unknown[]) => persistProviderVideo(...args),
+  SOURCE_EXPIRED: 'source expired',
 }))
 
 vi.mock('@/app/api/v1/ai-images/route', () => ({
@@ -56,6 +68,12 @@ vi.mock('@/app/api/audio-scenes/route', () => ({
 }))
 
 const RAW_KEY = 'personal-key-personal-key-personal'
+/** This project's Supabase host. A stand-in host never reaches the second sign. */
+const PROJECT_SUPABASE_URL = (
+  process.env.NEXT_PUBLIC_SUPABASE_URL?.includes('proj.supabase.co')
+    ? 'https://tizwxetsanhgrwuzldim.supabase.co'
+    : process.env.NEXT_PUBLIC_SUPABASE_URL
+)?.replace(/\/$/, '') || 'https://tizwxetsanhgrwuzldim.supabase.co'
 const KEY_HASH = createHash('sha256').update(RAW_KEY).digest('hex')
 const OTHER_PUBLISHER = ACTOR_ID
 const IMAGE_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
@@ -823,6 +841,7 @@ describe('b2c media links', () => {
         const body = JSON.stringify(reply)
         expect(body).not.toMatch(/volces|bytepluses|byteplus/i)
         expect(reply.text).toBe(LINK_STILL_COPYING)
+        expect(reply.item?.status).toBe('copying')
         expect(reply.item?.src).toBeUndefined()
         expect(reply.item?.poster).toBeUndefined()
       }
@@ -857,10 +876,103 @@ describe('b2c media links', () => {
     const result = await getGenerationLink(PUBLISHER_ID, { kind: 'video', id: JOB_ID })
     const body = JSON.stringify(result)
     expect(body).not.toMatch(/volces|bytepluses|byteplus/i)
-    expect(result.text).toBe(LINK_STILL_COPYING)
+    expect(result.text).toBe(LINK_OPEN_FAILED)
     expect(result.text).not.toContain('Something went wrong')
+    expect(result.text).not.toContain('Still copying')
+    expect(result.item?.status).toBe('failed')
+    expect(result.item?.status).not.toBe('ready')
     expect(result.item?.src).toBeUndefined()
     expect(persistProviderVideo).not.toHaveBeenCalled()
+  })
+
+  it('signs generation and job video links for 7 days and says the Check link lasts', async () => {
+    delete process.env.STUDIO_SIGNED_PLAYBACK
+    process.env.NEXT_PUBLIC_SUPABASE_URL = PROJECT_SUPABASE_URL
+    const ttls: number[] = []
+    const storage = {
+      from: () => ({
+        createSignedUrls: async (paths: string[], ttl: number) => {
+          ttls.push(ttl)
+          const token = ttl === MCP_VIDEO_LINK_TTL_SECONDS ? 'week' : 'hour'
+          return {
+            data: paths.map((path) => ({
+              path,
+              signedUrl: `${PROJECT_SUPABASE_URL}/storage/v1/object/sign/ai_videos/${path}?token=${token}`,
+              error: null,
+            })),
+            error: null,
+          }
+        },
+      }),
+    }
+    installClient({
+      ai_video_generations: makeChain({
+        data: {
+          id: JOB_ID,
+          status: 'completed',
+          publisher_id: PUBLISHER_ID,
+          video_url: `https://proj.supabase.co/storage/v1/object/public/ai_videos/${PUBLISHER_ID}/${JOB_ID}.mp4`,
+          provider_video_url: null,
+          storage_path: `${PUBLISHER_ID}/${JOB_ID}.mp4`,
+          storage_provider: 'supabase',
+          options: null,
+          model: 'seedance',
+          provider: 'byteplus',
+          created_at: '2026-09-20T12:00:00Z',
+          completed_at: '2026-09-20T12:05:00Z',
+          error_message: null,
+        },
+        error: null,
+      }),
+    }, { data: null, error: null }, storage)
+
+    const generation = await getGenerationLink(PUBLISHER_ID, { kind: 'video', id: JOB_ID })
+    const job = await getVideoJobLink(PUBLISHER_ID, JOB_ID)
+
+    expect(ttls).toEqual([MCP_VIDEO_LINK_TTL_SECONDS, MCP_VIDEO_LINK_TTL_SECONDS])
+    expect(MCP_VIDEO_LINK_TTL_SECONDS).toBe(7 * 24 * 60 * 60)
+    expect(ttls).not.toContain(3600)
+    const signed = `${PROJECT_SUPABASE_URL}/storage/v1/object/sign/ai_videos/${PUBLISHER_ID}/${JOB_ID}.mp4?token=week`
+    for (const reply of [generation, job]) {
+      expect(reply.text).toContain(LINK_FILE_EXPIRES)
+      expect(reply.text).toContain('The Check link is the lasting link.')
+      expect(reply.text).toContain('expires in 7 days')
+      expect(reply.text).not.toContain('expires in 24 hours')
+      expect(reply.item?.src).toBe(signed)
+      expect(reply.item?.status).not.toBe('copying')
+    }
+  })
+
+  it('says the source link expired when the copy is dead and never returns the provider host', async () => {
+    const provider = 'https://ark.tos.volces.com/clip.mp4?X-Tos-Expires=86400'
+    persistProviderVideo.mockResolvedValue({ ok: false, reason: 'source expired' })
+    installClient({
+      ai_video_generations: makeChain({
+        data: {
+          id: JOB_ID,
+          status: 'completed',
+          publisher_id: PUBLISHER_ID,
+          video_url: provider,
+          provider_video_url: provider,
+          storage_path: null,
+          storage_provider: null,
+          options: null,
+          model: 'seedance',
+          provider: 'byteplus',
+          created_at: '2026-09-20T12:00:00Z',
+          completed_at: '2026-09-20T12:05:00Z',
+          error_message: null,
+        },
+        error: null,
+      }),
+    })
+    const result = await getGenerationLink(PUBLISHER_ID, { kind: 'video', id: JOB_ID })
+    const body = JSON.stringify(result)
+    expect(body).not.toMatch(/volces|bytepluses|byteplus/i)
+    expect(result.text).toBe(LINK_SOURCE_EXPIRED)
+    expect(result.text).not.toContain('Still copying')
+    expect(result.item?.status).toBe('expired')
+    expect(result.item?.src).toBeUndefined()
   })
 
   it('returns the stored file when a copy landed during a failed attempt', async () => {

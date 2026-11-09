@@ -185,7 +185,14 @@ const nextConfig = {
     // Do not exclude node_modules/showcase-ffmpeg — that is the binary this route burns with.
     '/api/internal/showcase-logo': SHOWCASE_LOGO_REPO_EXCLUDES,
     // Same repo drop as the logo route, except the caption face (ttf) stays.
+    // The staged binary is the one this route burns with. Drop the package copy
+    // and the external symlink Turbopack writes as ffmpeg-static-<hash>.
+    // Turbopack adds /api/** includes after excludes, so the build applies this
+    // list to the trace once the nft exists.
     '/api/internal/ad-captions': [
+      FFMPEG_BINARY,
+      '**/ffmpeg-static/**',
+      '**/ffmpeg-static-*',
       './public/**/*.{webp,jpg,jpeg,png,gif,svg,ico,avif,mp4,webm,mov,m4v,mp3,wav,ogg,woff,woff2,txt,zip,vtt,html,pdf}',
       './docs/**/*.{md,mdx,html,png,jpg,jpeg,webp,svg}',
       './src/**/*.{ts,tsx,css,md,png,ico,snap,sql}',

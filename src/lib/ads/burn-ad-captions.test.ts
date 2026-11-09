@@ -1,7 +1,7 @@
 /**
  * @vitest-environment node
  */
-import { writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const execFile = vi.hoisted(() => vi.fn())
@@ -25,6 +25,7 @@ vi.mock('@/lib/clip-reel/compose-seventy-thirty', () => ({
 import { planAd } from '@/lib/ads/plan-ad'
 import {
   CAPTION_CLAIM_STALE_MS,
+  CAPTION_SOURCE_MAX_BYTES,
   CAPTIONS_FAILED_NOTE,
   CAPTIONS_PENDING_NOTE,
   buildCaptionAss,
@@ -36,6 +37,7 @@ import {
   captionStorageTarget,
   type AdCaptionRecord,
 } from '@/lib/ads/burn-ad-captions'
+import { REUPLOAD_CLAIM_STALE_MS } from '@/lib/storage/reupload-claim'
 
 type Row = {
   id: string
@@ -55,9 +57,10 @@ function memory(initial: Row) {
       const filters: { col: string; op: string; value: unknown }[] = []
       let payload: Record<string, unknown> | null = null
       const current = (col: string) => {
-        const captions = row.options?.adCaptions as { status?: string; claimedAt?: string } | undefined
+        const captions = row.options?.adCaptions as { status?: string; claimedAt?: string; token?: string } | undefined
         if (col === 'options->adCaptions->>status') return captions?.status
         if (col === 'options->adCaptions->>claimedAt') return captions?.claimedAt
+        if (col === 'options->adCaptions->>token') return captions?.token
         return (row as Record<string, unknown>)[col]
       }
       const matches = () => filters.every((filter) => {
@@ -132,12 +135,21 @@ beforeEach(() => {
     if (typeof done === 'function') done(null, '', '')
   })
   deleteVideoFromStorage.mockReset()
+  deleteVideoFromStorage.mockResolvedValue(undefined)
   uploadVideoToStorage.mockReset()
-  uploadVideoToStorage.mockResolvedValue({
-    storagePath: 'user-1/vid-1-captions.mp4',
+  uploadVideoToStorage.mockImplementation(async (
+    _file: Buffer,
+    publisherId: string,
+    rowId: string,
+    _client: unknown,
+    _upsert?: boolean,
+    _container?: string,
+    objectName?: string,
+  ) => ({
+    storagePath: `${publisherId}/${objectName ?? rowId}.mp4`,
     videoUrl: 'https://cdn.example/captioned.mp4',
     storageProvider: 'supabase',
-  })
+  }))
 })
 
 describe('caption plan', () => {
@@ -236,8 +248,17 @@ describe('caption claim', () => {
     }), now, true)).toEqual({ action: 'wait' })
     expect(captionDecision(record({
       status: 'burning',
+      claimedAt: new Date(now - 300_000).toISOString(),
+    }), now, true)).toEqual({ action: 'wait' })
+    expect(captionDecision(record({
+      status: 'burning',
       claimedAt: new Date(now - CAPTION_CLAIM_STALE_MS - 1).toISOString(),
     }), now, true)).toEqual({ action: 'expire' })
+    expect(CAPTION_CLAIM_STALE_MS).toBe(REUPLOAD_CLAIM_STALE_MS)
+    const route = readFileSync('src/app/api/internal/ad-captions/route.ts', 'utf8')
+    const routeLimit = Number(route.match(/export const maxDuration = (\d+)/)?.[1]) * 1000
+    expect(routeLimit).toBe(300_000)
+    expect(CAPTION_CLAIM_STALE_MS).toBeGreaterThan(routeLimit)
     expect(captionLink({ adCaptions: record({ status: 'burning', claimedAt: new Date(now).toISOString() }) }).note).toBe(CAPTIONS_PENDING_NOTE)
     expect(captionLink({ adCaptions: record({ status: 'failed' }) }).note).toBe(CAPTIONS_FAILED_NOTE)
     expect(captionStorageTarget({
@@ -299,7 +320,9 @@ describe('caption claim', () => {
     expect(encodeCalls()).toHaveLength(1)
     const filter = (encodeCalls()[0]?.[1] as string[])[(encodeCalls()[0]?.[1] as string[]).indexOf('-vf') + 1]
     expect(filter).toContain('drawtext=')
-    expect(client.row().storage_path).toBe('user-1/vid-1-captions.mp4')
+    const objectName = uploadVideoToStorage.mock.calls[0]?.[6]
+    expect(objectName).toMatch(/^vid-1-captions-[0-9a-f-]{36}$/)
+    expect(client.row().storage_path).toBe(`user-1/${objectName}.mp4`)
     expect(client.row().video_url).toBe('https://cdn.example/captioned.mp4')
     const saved = client.row().options?.adCaptions as AdCaptionRecord
     expect(saved.status).toBe('ready')
@@ -309,6 +332,117 @@ describe('caption claim', () => {
     const second = await burnStoredAdCaptions(client as never, 'vid-1', now)
     expect(second.state).toBe('ready')
     expect(encodeCalls()).toHaveLength(1)
+  })
+
+  it('rejects a stale fail during the upload and keeps the new file', async () => {
+    const client = memory({
+      id: 'vid-1',
+      publisher_id: 'user-1',
+      video_url: 'https://cdn.example/plain.mp4',
+      storage_path: 'user-1/vid-1.mp4',
+      storage_provider: 'supabase',
+      options: { adCaptions: record() },
+    })
+    client.storage = {
+      from: () => ({
+        download: async () => {
+          const captions = client.row().options?.adCaptions as AdCaptionRecord
+          const query = client.from() as {
+            update: (next: Record<string, unknown>) => {
+              eq: (col: string, value: unknown) => {
+                filter: (col: string, op: string, value: unknown) => {
+                  filter: (col: string, op: string, value: unknown) => {
+                    select: (cols: string) => {
+                      maybeSingle: () => Promise<{ data: { id?: string } | null }>
+                    }
+                  }
+                }
+              }
+            }
+          }
+          const stale = await query
+            .update({
+              options: {
+                adCaptions: { ...captions, status: 'failed', token: undefined, failure: 'stale' },
+              },
+            })
+            .eq('id', 'vid-1')
+            .filter('options->adCaptions->>status', 'eq', 'burning')
+            .filter('options->adCaptions->>token', 'eq', 'old-token')
+            .select('id')
+            .maybeSingle()
+          expect(stale.data).toBeNull()
+          expect((client.row().options?.adCaptions as AdCaptionRecord).status).toBe('burning')
+          expect((client.row().options?.adCaptions as AdCaptionRecord).token).toBe(captions.token)
+          return { data: new Blob([Buffer.from('video')]), error: null }
+        },
+      }),
+    }
+    const result = await burnStoredAdCaptions(client as never, 'vid-1', now)
+    expect(result).toEqual({ state: 'ready', videoUrl: 'https://cdn.example/captioned.mp4' })
+    expect(deleteVideoFromStorage).not.toHaveBeenCalled()
+    expect(client.row().storage_path).toMatch(/^user-1\/vid-1-captions-/)
+    expect(client.row().storage_path).not.toContain('old-token')
+  })
+
+  it('deletes only the file this run uploaded when the claim was lost', async () => {
+    const client = memory({
+      id: 'vid-1',
+      publisher_id: 'user-1',
+      video_url: 'https://cdn.example/plain.mp4',
+      storage_path: 'user-1/vid-1.mp4',
+      storage_provider: 'supabase',
+      options: { adCaptions: record() },
+    })
+    client.storage = {
+      from: () => ({
+        download: async () => {
+          const current = client.row()
+          const captions = current.options?.adCaptions as AdCaptionRecord
+          current.options = { adCaptions: { ...captions, token: 'winner-token' } }
+          return { data: new Blob([Buffer.from('video')]), error: null }
+        },
+      }),
+    }
+    const result = await burnStoredAdCaptions(client as never, 'vid-1', now)
+    expect(result).toEqual({ state: 'busy' })
+    const objectName = uploadVideoToStorage.mock.calls[0]?.[6] as string
+    expect(objectName).toMatch(/^vid-1-captions-/)
+    expect(objectName).not.toContain('winner-token')
+    expect(deleteVideoFromStorage).toHaveBeenCalledTimes(1)
+    expect(deleteVideoFromStorage.mock.calls[0]?.[0]).toBe(`user-1/${objectName}.mp4`)
+    expect(client.row().storage_path).toBe('user-1/vid-1.mp4')
+    expect((client.row().options?.adCaptions as AdCaptionRecord).token).toBe('winner-token')
+  })
+
+  it('fails a source over the size cap and does not encode it', async () => {
+    const client = memory({
+      id: 'vid-1',
+      publisher_id: 'user-1',
+      video_url: 'https://cdn.example/plain.mp4',
+      storage_path: 'user-1/vid-1.mp4',
+      storage_provider: 'supabase',
+      options: { adCaptions: record() },
+    })
+    client.storage = {
+      from: () => ({
+        download: async () => ({
+          data: {
+            size: CAPTION_SOURCE_MAX_BYTES + 1,
+            stream: () => {
+              throw new Error('streamed')
+            },
+          } as unknown as Blob,
+          error: null,
+        }),
+      }),
+    }
+    const result = await burnStoredAdCaptions(client as never, 'vid-1', now)
+    expect(result).toEqual({ state: 'failed' })
+    expect(encodeCalls()).toHaveLength(0)
+    expect(uploadVideoToStorage).not.toHaveBeenCalled()
+    expect(client.row().storage_path).toBe('user-1/vid-1.mp4')
+    expect((client.row().options?.adCaptions as AdCaptionRecord).status).toBe('failed')
   })
 
   it('marks a stale burn failed and does not encode again', async () => {

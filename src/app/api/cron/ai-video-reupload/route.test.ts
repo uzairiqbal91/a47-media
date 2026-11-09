@@ -27,7 +27,7 @@ vi.mock('@/lib/ai/dashscope-video-provider', () => ({ pollWanJob }))
 vi.mock('@/lib/agent/media-bridge', () => ({ syncGenerationFeedRow }))
 vi.mock('@/lib/ai/byteplus-library', () => ({ releaseVirtualPortraits }))
 
-import { REUPLOAD_CLAIM_STALE_MS } from '@/lib/storage/reupload-claim'
+import { REUPLOAD_CALLER_MAX_DURATION_MS, REUPLOAD_CLAIM_STALE_MS } from '@/lib/storage/reupload-claim'
 import { GET } from './route'
 
 const SECRET = 'cron-sekret'
@@ -91,6 +91,10 @@ function makeClient(opts: {
         state.filters[col] = val
         return b
       }
+      b.is = (col: string, val: unknown) => {
+        state.filters[`is:${col}`] = val
+        return b
+      }
       b.lt = (col: string, val: unknown) => {
         state.filters[`lt:${col}`] = val
         return b
@@ -103,6 +107,10 @@ function makeClient(opts: {
         state.filters[`not:${col}`] = [op, val]
         return b
       }
+      b.filter = (col: string, op: string, val: unknown) => {
+        state.filters[`filter:${col}`] = [op, val]
+        return b
+      }
       b.in = (col: string, val: unknown) => {
         state.filters[`in:${col}`] = val
         return b
@@ -113,8 +121,8 @@ function makeClient(opts: {
       }
       b.limit = (n: number) => {
         state.filters.limit = n
-        // Terminal for SELECT chains that end at .limit()
-        return Promise.resolve().then(() => {
+        // Awaited by the reupload probes. Caption lookup continues to maybeSingle instead.
+        const settled = () => {
           record()
           const status = state.filters.reupload_status
           const inStatus = state.filters['in:reupload_status'] as string[] | undefined
@@ -126,7 +134,14 @@ function makeClient(opts: {
             return { data: hasWork ? [{ id: 'probe' }] : [], error: null }
           }
           if (state.mode === 'select' && status === 'uploading') {
-            return { data: (opts.staleIds ?? []).map((id) => ({ id })), error: null }
+            return {
+              data: (opts.staleIds ?? []).map((id) => ({
+                id,
+                reupload_claim_token: null,
+                updated_at: new Date(Date.now() - REUPLOAD_CLAIM_STALE_MS - 1_000).toISOString(),
+              })),
+              error: null,
+            }
           }
           if (state.mode === 'select' && status === 'pending' && state.filters['lt:completed_at']) {
             return { data: opts.expired ?? [], error: null }
@@ -144,7 +159,14 @@ function makeClient(opts: {
             return { data: opts.failedDashscope ?? [], error: null }
           }
           return { data: [], error: null }
-        })
+        }
+        return {
+          maybeSingle: async () => {
+            record()
+            return { data: null, error: null }
+          },
+          then: (resolve: (value: unknown) => unknown) => Promise.resolve(settled()).then(resolve),
+        }
       }
       b.maybeSingle = async () => {
         record()
@@ -208,7 +230,14 @@ describe('GET ai-video-reupload (ENG-622)', () => {
     expect(Number.isNaN(cutoff)).toBe(false)
     expect(Date.now() - cutoff).toBeGreaterThanOrEqual(REUPLOAD_CLAIM_STALE_MS - 5_000)
     expect(before - cutoff).toBeLessThanOrEqual(REUPLOAD_CLAIM_STALE_MS + 5_000)
-    expect(REUPLOAD_CLAIM_STALE_MS).toBe(2 * 60 * 1000)
+    expect(REUPLOAD_CLAIM_STALE_MS).toBe(REUPLOAD_CALLER_MAX_DURATION_MS + 60_000)
+    expect(REUPLOAD_CLAIM_STALE_MS).toBeGreaterThan(120_000)
+    const reset = ops.find(
+      (o) => o.op === 'update' && o.filters.id === 'old-1' && (o.payload as { reupload_status?: string }).reupload_status === 'pending',
+    )
+    expect(reset?.filters.reupload_status).toBe('uploading')
+    expect(reset?.filters['is:reupload_claim_token']).toBeNull()
+    expect(reset?.filters.updated_at).toEqual(expect.any(String))
   })
 
   it('issues no UPDATEs when the queue is empty', async () => {
@@ -220,8 +249,8 @@ describe('GET ai-video-reupload (ENG-622)', () => {
     await expect(res.json()).resolves.toEqual({ ok: true, processed: 0, skipped_idle: true })
 
     expect(ops.filter((o) => o.op === 'update')).toEqual([])
-    // ENG-624: two existence probes (active reupload + DashScope retry), then exit
-    expect(ops.filter((o) => o.op === 'select').length).toBe(2)
+    // Two reupload probes, then one select each for pending and burning captions.
+    expect(ops.filter((o) => o.op === 'select').length).toBe(4)
     expect(ops.every((o) => o.filters.limit === 1 || o.op === 'update')).toBe(true)
   })
 
@@ -367,8 +396,12 @@ describe('GET ai-video-reupload (ENG-622)', () => {
       await expect(res.json()).resolves.toMatchObject({ processed: 0, failed: 1 })
 
       const reset = updatesOf(ops).filter((o) => statusOf(o) === 'pending')
+      const claim = updatesOf(ops).find((o) => statusOf(o) === 'uploading')
       expect(reset).toHaveLength(1)
       expect(reset[0].filters.reupload_status).toBe('uploading')
+      expect(reset[0].filters.reupload_claim_token).toBe(
+        (claim?.payload as { reupload_claim_token?: string }).reupload_claim_token,
+      )
     })
 
     it('does not write the row when the upload claim was lost', async () => {
@@ -380,8 +413,12 @@ describe('GET ai-video-reupload (ENG-622)', () => {
       await expect(res.json()).resolves.toMatchObject({ processed: 0, failed: 0 })
 
       const completed = updatesOf(ops).filter((o) => statusOf(o) === 'completed')
+      const claim = updatesOf(ops).find((o) => statusOf(o) === 'uploading')
       expect(completed).toHaveLength(1)
       expect(completed[0].filters.reupload_status).toBe('uploading')
+      expect(completed[0].filters.reupload_claim_token).toBe(
+        (claim?.payload as { reupload_claim_token?: string }).reupload_claim_token,
+      )
       expect(syncGenerationFeedRow).not.toHaveBeenCalled()
       expect(releaseVirtualPortraits).not.toHaveBeenCalled()
     })

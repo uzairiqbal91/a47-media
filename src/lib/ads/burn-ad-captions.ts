@@ -15,7 +15,7 @@
  */
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -24,7 +24,13 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { AdPlanBeat } from '@/lib/ads/plan-ad'
 import { ffmpegBinaryPath, FFMPEG_TIMEOUT_MS } from '@/lib/clip-reel/compose-seventy-thirty'
 import { REEL_FRAME, REEL_SAFE_RECT } from '@/lib/clip-reel/reel-safe-zone'
-import { REUPLOAD_COMPLETED } from '@/lib/storage/reupload-claim'
+import {
+  claimIsFresh,
+  claimOwnedBy,
+  openClaim,
+  REUPLOAD_CLAIM_STALE_MS,
+  REUPLOAD_COMPLETED,
+} from '@/lib/storage/reupload-claim'
 import { AI_VIDEO_BUCKET } from '@/lib/storage/studio-signed-playback'
 import { buildTosPublicUrl } from '@/lib/storage/tos-client'
 import { deleteVideoFromStorage, uploadVideoToStorage } from '@/lib/storage/upload-video'
@@ -35,8 +41,15 @@ export const AD_CAPTIONS_KEY = 'adCaptions'
 export const CAPTIONS_PENDING_NOTE = 'Captions are still being added.'
 export const CAPTIONS_FAILED_NOTE = 'Captions could not be added. This is the video without them.'
 
-/** A running encode may use the whole ffmpeg timeout, plus a short gap before a retry. */
-export const CAPTION_CLAIM_STALE_MS = FFMPEG_TIMEOUT_MS + 30_000
+/**
+ * How long a caption burn may stay `burning`.
+ * The caption route runs for 300s, so this is the shared copy window, which sits
+ * one minute past that. A stale burn is failed and is not started again.
+ */
+export const CAPTION_CLAIM_STALE_MS = REUPLOAD_CLAIM_STALE_MS
+
+/** A source larger than this is failed instead of copied into the function. */
+export const CAPTION_SOURCE_MAX_BYTES = 200 * 1024 * 1024
 
 /** Text sits just above the bottom 35% Reels UI strip. See AD_CAPTION_SAFE_AREA. */
 export const CAPTION_Y_EXPR = 'h*0.62-text_h'
@@ -55,6 +68,8 @@ export type AdCaptionRecord = {
   status: AdCaptionStatus
   beats: AdCaptionBeat[]
   claimedAt?: string
+  /** Run that holds status burning. Compared on every later write. */
+  token?: string
   originalStoragePath?: string
   originalVideoUrl?: string
   captionedStoragePath?: string
@@ -135,6 +150,7 @@ export function readCaptionRecord(options: unknown): AdCaptionRecord | null {
     status: status as AdCaptionStatus,
     beats,
     claimedAt: textField('claimedAt'),
+    token: textField('token'),
     originalStoragePath: textField('originalStoragePath'),
     originalVideoUrl: textField('originalVideoUrl'),
     captionedStoragePath: textField('captionedStoragePath'),
@@ -150,11 +166,8 @@ export function captionDecision(record: AdCaptionRecord | null, nowMs: number, h
       return record.captionedStoragePath ? { action: 'done' } : { action: 'burn' }
     case 'failed':
       return { action: 'failed' }
-    case 'burning': {
-      const claimedMs = record.claimedAt ? Date.parse(record.claimedAt) : 0
-      if (Number.isFinite(claimedMs) && nowMs - claimedMs < CAPTION_CLAIM_STALE_MS) return { action: 'wait' }
-      return { action: 'expire' }
-    }
+    case 'burning':
+      return claimIsFresh(record.claimedAt, nowMs) ? { action: 'wait' } : { action: 'expire' }
     case 'pending':
       return hasFile ? { action: 'burn' } : { action: 'wait' }
     default: {
@@ -333,7 +346,7 @@ async function writeRecord(
   options: unknown,
   record: AdCaptionRecord,
   fromStatus: AdCaptionStatus,
-  claimedAt?: string,
+  owner?: { token?: string; claimedAt?: string },
   reuploadStatus?: string,
 ): Promise<boolean> {
   let query = client
@@ -341,7 +354,12 @@ async function writeRecord(
     .update({ options: withRecord(options, record) })
     .eq('id', id)
     .filter('options->adCaptions->>status', 'eq', fromStatus)
-  if (claimedAt) query = query.filter('options->adCaptions->>claimedAt', 'eq', claimedAt)
+  if (owner?.token) {
+    query = query.filter('options->adCaptions->>token', 'eq', owner.token)
+  } else if (owner) {
+    if (owner.claimedAt) query = query.filter('options->adCaptions->>claimedAt', 'eq', owner.claimedAt)
+    query = query.filter('options->adCaptions->>token', 'is', null)
+  }
   if (reuploadStatus) query = query.eq('reupload_status', reuploadStatus)
   const { data } = await query.select('id').maybeSingle()
   return Boolean(data)
@@ -366,7 +384,32 @@ export async function saveAdCaptionPlan(
     .eq('publisher_id', publisherId)
 }
 
-async function sourceFile(client: SupabaseClient, row: CaptionRow): Promise<Buffer> {
+async function writeBoundedBody(
+  body: ReadableStream<Uint8Array> | null,
+  dest: string,
+  sizeHint?: number,
+): Promise<void> {
+  if (typeof sizeHint === 'number' && sizeHint > CAPTION_SOURCE_MAX_BYTES) {
+    throw new Error('stored file is too large')
+  }
+  if (!body) throw new Error('stored file download failed')
+  const handle = await open(dest, 'w')
+  const reader = body.getReader()
+  let seen = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      seen += value.byteLength
+      if (seen > CAPTION_SOURCE_MAX_BYTES) throw new Error('stored file is too large')
+      await handle.write(value)
+    }
+  } finally {
+    await handle.close()
+  }
+}
+
+async function writeSourceFile(client: SupabaseClient, row: CaptionRow, dest: string): Promise<void> {
   const path = row.storage_path?.trim() ?? ''
   if (!path.startsWith(`${row.publisher_id}/`) || path.includes('..')) {
     throw new Error('stored file is not in this account')
@@ -374,11 +417,15 @@ async function sourceFile(client: SupabaseClient, row: CaptionRow): Promise<Buff
   if (row.storage_provider === 'tos') {
     const response = await fetch(buildTosPublicUrl(path), { signal: AbortSignal.timeout(120_000) })
     if (!response.ok) throw new Error(`stored file download failed (${response.status})`)
-    return Buffer.from(await response.arrayBuffer())
+    const length = Number(response.headers.get('content-length'))
+    await writeBoundedBody(response.body, dest, Number.isFinite(length) ? length : undefined)
+    return
   }
   const { data, error } = await client.storage.from(AI_VIDEO_BUCKET).download(path)
   if (error || !data) throw new Error(error?.message ?? 'stored file download failed')
-  return Buffer.from(await data.arrayBuffer())
+  const file = data as Blob
+  if (file.size > CAPTION_SOURCE_MAX_BYTES) throw new Error('stored file is too large')
+  await writeBoundedBody(file.stream(), dest, file.size)
 }
 
 function commandText(result: unknown): string {
@@ -422,12 +469,17 @@ async function captionFilter(binary: string, beats: readonly AdCaptionBeat[], di
   return `subtitles=${filterPath(assPath)}${fonts}`
 }
 
-async function drawCaptions(binary: string, input: Buffer, beats: readonly AdCaptionBeat[]): Promise<Buffer> {
+async function drawCaptions(
+  binary: string,
+  client: SupabaseClient,
+  row: CaptionRow,
+  beats: readonly AdCaptionBeat[],
+): Promise<Buffer> {
   const dir = await mkdtemp(join(tmpdir(), 'ad-captions-'))
   const source = join(dir, 'in.mp4')
   const dest = join(dir, 'out.mp4')
   try {
-    await writeFile(source, input)
+    await writeSourceFile(client, row, source)
     const filter = await captionFilter(binary, beats, dir)
     const args = [
       '-hide_banner', '-loglevel', 'error', '-y',
@@ -455,13 +507,23 @@ async function publishCaption(
   record: AdCaptionRecord,
   file: Buffer,
 ): Promise<AdCaptionRecord> {
-  const uploaded = await uploadVideoToStorage(file, row.publisher_id, `${row.id}-captions`, client, true)
+  if (!record.token) throw new Error('caption claim has no token')
+  const uploaded = await uploadVideoToStorage(
+    file,
+    row.publisher_id,
+    row.id,
+    client,
+    true,
+    'mp4',
+    `${row.id}-captions-${record.token}`,
+  )
   const originalStoragePath = record.originalStoragePath ?? row.storage_path ?? undefined
   const originalVideoUrl = record.originalVideoUrl ?? row.video_url ?? undefined
   const next: AdCaptionRecord = {
     ...record,
     status: 'ready',
     claimedAt: undefined,
+    token: undefined,
     failure: undefined,
     originalStoragePath,
     originalVideoUrl,
@@ -479,7 +541,7 @@ async function publishCaption(
     .eq('id', row.id)
     .eq('reupload_status', REUPLOAD_COMPLETED)
     .filter('options->adCaptions->>status', 'eq', 'burning')
-    .filter('options->adCaptions->>claimedAt', 'eq', record.claimedAt ?? '')
+    .filter('options->adCaptions->>token', 'eq', record.token)
     .select('id')
     .maybeSingle()
   if (!data) {
@@ -501,10 +563,14 @@ async function markFailed(
     ...record,
     status: 'failed',
     claimedAt: undefined,
+    token: undefined,
     originalStoragePath: record.originalStoragePath ?? row.storage_path ?? undefined,
     failure: failure.slice(0, 180),
   }
-  await writeRecord(client, row.id, row.options, next, 'burning', record.claimedAt)
+  await writeRecord(client, row.id, row.options, next, 'burning', {
+    token: record.token,
+    claimedAt: record.claimedAt,
+  })
 }
 
 /**
@@ -528,10 +594,14 @@ export async function burnStoredAdCaptions(
       ...record,
       status: 'failed',
       claimedAt: undefined,
+      token: undefined,
       originalStoragePath: record.originalStoragePath ?? row.storage_path ?? undefined,
       failure: 'caption burn did not finish',
     }
-    const marked = await writeRecord(client, row.id, row.options, expired, 'burning', record.claimedAt)
+    const marked = await writeRecord(client, row.id, row.options, expired, 'burning', {
+      token: record.token,
+      claimedAt: record.claimedAt,
+    })
     return marked ? { state: 'failed' } : { state: 'busy' }
   }
   switch (decision.action) {
@@ -559,25 +629,32 @@ export async function burnStoredAdCaptions(
     console.warn('[ad-captions] ffmpeg is not in this function', generationId)
     return { state: 'pending' }
   }
-  const claimedAt = new Date(nowMs).toISOString()
-  const burning: AdCaptionRecord = { ...record, status: 'burning', claimedAt, failure: undefined }
+  const claim = openClaim(nowMs)
+  const burning: AdCaptionRecord = {
+    ...record,
+    status: 'burning',
+    claimedAt: claim.claimedAt,
+    token: claim.token,
+    failure: undefined,
+  }
   const from: AdCaptionStatus = record.status === 'ready' ? 'ready' : 'pending'
-  const won = await writeRecord(client, row.id, row.options, burning, from, undefined, REUPLOAD_COMPLETED)
+  const won = await writeRecord(client, row.id, row.options, burning, from, {}, REUPLOAD_COMPLETED)
   if (!won) return { state: 'busy' }
   const held = { ...row, options: withRecord(row.options, burning) }
   try {
-    const source = await sourceFile(client, held)
-    const burned = await drawCaptions(ffmpeg, source, burning.beats)
+    const burned = await drawCaptions(ffmpeg, client, held, burning.beats)
     const ready = await publishCaption(client, held, burning, burned)
     return { state: 'ready', videoUrl: ready.captionedVideoUrl }
   } catch (error) {
     const message = error instanceof Error ? error.message : 'caption encode failed'
     if (message === 'lost caption claim') {
       const current = await loadRow(client, generationId)
-      const stillOurs = current ? readCaptionRecord(current.options)?.claimedAt === claimedAt : false
+      const stillOurs = current
+        ? claimOwnedBy(readCaptionRecord(current.options)?.token, claim.token)
+        : false
       if (stillOurs && current?.reupload_status !== REUPLOAD_COMPLETED) {
-        const released: AdCaptionRecord = { ...burning, status: 'pending', claimedAt: undefined }
-        await writeRecord(client, generationId, held.options, released, 'burning', claimedAt)
+        const released: AdCaptionRecord = { ...burning, status: 'pending', claimedAt: undefined, token: undefined }
+        await writeRecord(client, generationId, held.options, released, 'burning', { token: claim.token })
         return { state: 'pending' }
       }
       if (!stillOurs) return { state: 'busy' }
