@@ -14,6 +14,7 @@ import { pollWanJob } from '@/lib/ai/dashscope-video-provider'
 import { syncGenerationFeedRow } from '@/lib/agent/media-bridge'
 import { hasReuploadWork } from '@/lib/ai/video-generation-idle'
 import { releaseVirtualPortraits } from '@/lib/ai/byteplus-library'
+import { burnNextPendingAdCaption, burnStoredAdCaptions } from '@/lib/ads/burn-ad-captions'
 import { saveMeasuredDuration, uploadHeldClip } from '@/lib/storage/persist-provider-video'
 import { REUPLOAD_CLAIM_STALE_MS, REUPLOAD_UPLOADING } from '@/lib/storage/reupload-claim'
 
@@ -35,8 +36,12 @@ export async function GET(request: NextRequest) {
   const serviceClient = await createServiceClient()
 
   if (!(await hasReuploadWork(serviceClient))) {
-    console.log('[reupload] skipped_idle')
-    return NextResponse.json({ ok: true, processed: 0, skipped_idle: true })
+    const captions = await burnNextPendingAdCaption(serviceClient)
+    if (!captions) {
+      console.log('[reupload] skipped_idle')
+      return NextResponse.json({ ok: true, processed: 0, skipped_idle: true })
+    }
+    return NextResponse.json({ ok: true, processed: 0, captions: 1 })
   }
 
   // ENG-622: probe with SELECT before UPDATE. PostgREST still records an UPDATE in
@@ -185,6 +190,9 @@ export async function GET(request: NextRequest) {
             actorUserId: row.publisher_id as string,
           }).catch((e) => console.warn('[reupload] feed sync miss', row.id, e instanceof Error ? e.message : e))
         }
+        await burnStoredAdCaptions(serviceClient, row.id as string).catch((err) => {
+          console.error('[reupload] captions', row.id, err instanceof Error ? err.message : err)
+        })
         await releaseVirtualPortraits(serviceClient, row.publisher_id, row.id, row.options, row.account_index ?? 0)
           .catch(err => console.error('[reupload] virtual portrait release failed:', row.id, err instanceof Error ? err.message : err))
         processed++
@@ -244,6 +252,9 @@ export async function GET(request: NextRequest) {
           }).catch((e) => console.warn('[reupload] feed sync miss', row.id, e instanceof Error ? e.message : e))
         }
         processed++
+        await burnStoredAdCaptions(serviceClient, row.id as string).catch((err) => {
+          console.error('[reupload] captions', row.id, err instanceof Error ? err.message : err)
+        })
       }
       await releaseVirtualPortraits(serviceClient, row.publisher_id, row.id, row.options, row.account_index ?? 0)
         .catch(err => console.error('[reupload] virtual portrait release failed:', row.id, err instanceof Error ? err.message : err))

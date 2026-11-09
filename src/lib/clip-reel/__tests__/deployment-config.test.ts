@@ -83,6 +83,8 @@ describe('next.config.js — the clip compositor\'s deployment contract', () => 
     expect(stripsPackageBinary('/.well-known/workflow/v1/step')).toBe(true)
     const includes = config.outputFileTracingIncludes ?? {}
     expect(includes['/api/internal/showcase-logo']).toEqual(['./node_modules/showcase-ffmpeg/ffmpeg'])
+    expect(includes['/api/internal/ad-captions']).toContain('./node_modules/showcase-ffmpeg/ffmpeg')
+    expect(excludes['/api/internal/ad-captions'] ?? []).not.toContain('./node_modules/showcase-ffmpeg/ffmpeg')
     expect(includes['/dashboard/showcase-review']).toBeUndefined()
     // ENG-1520 (Ken, 21 Oct) — the repo is dropped by FILE TYPE, not whole folders: a bare `./src/**`
     // also matched `node_modules/debug/src` and the route 500'd. So public and source files are

@@ -150,7 +150,7 @@ const handler = createMcpHandler(
       'get_generation_link',
       {
         title: 'Get generation link',
-        description: `Return one image, video, or voice file for this account. A copied video returns the stored file. A finished video that is not stored yet is copied first. If that copy is still running or does not finish, the reply says to retry in a moment and includes no provider link. ${ITEM_VIEW_LINE} ${MCP_REPLY_GUIDE}`,
+        description: `Return one image, video, or voice file for this account. A copied video returns the stored file. A finished video that is not stored yet is copied first. If that copy is still running or does not finish, the reply says to retry in a moment and includes no provider link. A captioned ad returns that stored file. If captions are still being added, or could not be added, the reply says so and includes the stored file, or says to retry when that file is not stored yet. ${ITEM_VIEW_LINE} ${MCP_REPLY_GUIDE}`,
         inputSchema: z.object({
           kind: mediaTypeSchema,
           id: z.uuid(),
@@ -170,7 +170,7 @@ const handler = createMcpHandler(
       'get_video_job_link',
       {
         title: 'Get video job link',
-        description: `Return one video job file for this account. A copied video returns the stored file. A finished video that is not stored yet is copied first. If that copy is still running or does not finish, the reply says to retry in a moment and includes no provider link. ${ITEM_VIEW_LINE} ${MCP_REPLY_GUIDE}`,
+        description: `Return one video job file for this account. A copied video returns the stored file. A finished video that is not stored yet is copied first. If that copy is still running or does not finish, the reply says to retry in a moment and includes no provider link. A captioned ad returns that stored file. If captions are still being added, or could not be added, the reply says so and includes the stored file, or says to retry when that file is not stored yet. ${ITEM_VIEW_LINE} ${MCP_REPLY_GUIDE}`,
         inputSchema: z.object({
           id: z.uuid(),
         }),
@@ -282,7 +282,7 @@ const handler = createMcpHandler(
       'make_ad',
       {
         title: 'Make an ad',
-        description: `Makes one Seedance ad from a product link, or three when they ask. 9:16, 15 seconds unless they name a length from 6 to 20. Ask only if they were unclear about one ad or three. The first call quotes the whole set and returns confirmedUsageCents. Pass that same number to start. The ads save to this account's library. Nothing is posted. Pass the same idempotencyKey on retry. ${MCP_REPLY_GUIDE}`,
+        description: `Makes one Seedance ad from a product link, or three when they ask. 9:16, 15 seconds unless they name a length from 6 to 20. Ask only if they were unclear about one ad or three. The first call quotes the whole set and returns confirmedUsageCents. Pass that same number to start. The ads save to this account's library. On-screen captions from the plan are burned in after the file is saved. Nothing is posted. Pass the same idempotencyKey on retry. ${MCP_REPLY_GUIDE}`,
         inputSchema: z.object({
           productUrl: z.string().trim().min(1).max(2000),
           count: z.number().int().min(1).max(3).optional(),

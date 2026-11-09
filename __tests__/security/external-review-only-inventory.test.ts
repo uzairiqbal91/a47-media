@@ -130,6 +130,7 @@ const MACHINE: Record<string, string> = {
   'api/cron/editorial-reels/route.ts': 'internal cron hand-off (CRON_SECRET)',
   // PR 1518 — the showcase logo burn worker; CRON_SECRET bearer only, no user session.
   'api/internal/showcase-logo/route.ts': 'internal worker hand-off (CRON_SECRET)',
+  'api/internal/ad-captions/route.ts': 'internal caption burn (CRON_SECRET)',
   // ENG-1249 — Reframe's AI fill webhook; refused without fal's signature, then only a status read.
   'api/webhook/fal-reframe/route.ts': 'provider webhook (fal signature; only triggers a status read)',
   // ENG-947 — OAuth protocol calls from Claude/ChatGPT. No newsroom session to gate.

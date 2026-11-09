@@ -8,6 +8,7 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { burnStoredAdCaptions } from '@/lib/ads/burn-ad-captions'
 import { isAllowedVideoUrl } from '@/lib/ai/ai-video-providers'
 import { releaseVirtualPortraits } from '@/lib/ai/byteplus-library'
 import { syncGenerationFeedRow } from '@/lib/agent/media-bridge'
@@ -130,6 +131,18 @@ export async function uploadHeldClip(
   }
 }
 
+/** Captions ride along after the file is ours. A miss still leaves the uncaptioned file. */
+async function captionedPlayback(client: SupabaseClient, rowId: string, fallback: string): Promise<string> {
+  try {
+    const burned = await burnStoredAdCaptions(client, rowId)
+    if (burned.state === 'ready' && burned.videoUrl) return burned.videoUrl
+    return fallback
+  } catch (error) {
+    console.error('[persist-video] captions', rowId, error instanceof Error ? error.message : 'unknown')
+    return fallback
+  }
+}
+
 /** The feed card and any held virtual portraits follow a clip once its file is ours. */
 async function finishSave(serviceClient: SupabaseClient, row: PersistRow): Promise<void> {
   if (row.client_workspace_id) {
@@ -195,7 +208,7 @@ export async function persistProviderVideo(
 
   const pastWindow = options.pastWindow === true
   if (row.reupload_status === 'completed' && row.storage_path && row.video_url) {
-    return { ok: true, videoUrl: row.video_url, alreadyStored: true }
+    return { ok: true, videoUrl: await captionedPlayback(serviceClient, rowId, row.video_url), alreadyStored: true }
   }
 
   let claimStatus = row.reupload_status
@@ -289,7 +302,7 @@ export async function persistProviderVideo(
     await finishSave(serviceClient, row)
 
     console.log(`[persist-video] saved ${row.id}`)
-    return { ok: true, videoUrl: result.videoUrl, alreadyStored: false }
+    return { ok: true, videoUrl: await captionedPlayback(serviceClient, rowId, result.videoUrl), alreadyStored: false }
   } catch (error) {
     await serviceClient
       .from('ai_video_generations')

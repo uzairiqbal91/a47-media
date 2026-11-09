@@ -49,11 +49,12 @@ function centsFrom(text: string): number {
   return Number(match[1])
 }
 
-function deps(startOne: MakeAdDeps['startOne']): MakeAdDeps {
+function deps(startOne: MakeAdDeps['startOne'], saveCaptions: MakeAdDeps['saveCaptions'] = vi.fn(async () => {})): MakeAdDeps {
   return {
     readFacts: vi.fn(async () => ({ ok: true as const, facts: FACTS })),
     loadBrand: vi.fn(async () => ({ styleSetId: STYLE_SET, colours: COLOURS, claim: CLAIM })),
     startOne,
+    saveCaptions,
   }
 }
 
@@ -148,15 +149,20 @@ describe('make_ad quote and confirmation', () => {
     expect(wrong.error).toBe(true)
     expect(startOne).not.toHaveBeenCalled()
 
+    const saveCaptions = vi.fn(async (_publisherId: string, _id: string, _beats: { role: string; text: string }[]) => {})
     const started = await makeAd('publisher', {
       productUrl: PRODUCT_URL,
       confirmedUsageCents: cents,
-    }, deps(startOne))
+    }, deps(startOne, saveCaptions))
     expect(started.error).toBeUndefined()
     expect(started.text).toContain('Saved to your library')
     expect(started.text).toContain('Nothing was posted')
     expect(started.text).toContain('This used')
     expect(startOne).toHaveBeenCalledTimes(1)
+    const beats = saveCaptions.mock.calls[0]?.[2] ?? []
+    expect(beats.length).toBeGreaterThan(0)
+    expect(beats.every((beat) => beat.text.trim().length > 0)).toBe(true)
+    expect(beats.some((beat) => beat.role === 'hook' && beat.text.includes(CLAIM))).toBe(true)
     const input = startOne.mock.calls[0]?.[1]
     expect(input?.confirmedUsageCents).toBe(cents)
     expect(input?.model).toBe('seedance-2-5')

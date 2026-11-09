@@ -136,6 +136,7 @@ Put the id on the next line.
 If a picture appears in the tool result, leave it visible; still show the link and id.
 If audio appears in the tool result, leave it playable; still show the link and id.
 For a video, the picture is a poster (first frame or thumbnail), not a playable clip. Still show the video link.
+If the text says captions are still being added, or could not be added, say that and still show the video link.
 If the text says "Not ready", say the file is still being made and do not invent a link.
 If the text says "Still copying", say the file is still being saved and to retry in a moment, and do not invent a link.
 If the text says "Not found", say this account does not have that item.

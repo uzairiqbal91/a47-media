@@ -19,6 +19,8 @@ import {
   resolveVideoPosterUrl,
 } from '@/lib/mcp/video-preview'
 import { getRequestHost } from '@/lib/net/request-host'
+import { captionStorageTarget } from '@/lib/ads/burn-ad-captions'
+import { buildTosPublicUrl } from '@/lib/storage/tos-client'
 import { createServiceClient } from '@/lib/supabase/server'
 import { ITEM_META_KEY, MEDIA_ITEM_URI } from '@/lib/mcp/gallery/constants'
 import { isAllowedMediaPreviewUrl } from '@/lib/mcp/preview-fetch'
@@ -440,6 +442,44 @@ export async function listLibraryLinks(
   return textOnly(text)
 }
 
+type CaptionOwned =
+  | { kind: 'none' }
+  | { kind: 'retry' }
+  | { kind: 'file'; url: string; note: string | null }
+
+/** Caption rows use the stored file only. A missing copy says to retry and never uses video_url. */
+async function captionOwnedPlayback(
+  supabase: Awaited<ReturnType<typeof createServiceClient>>,
+  publisherId: string,
+  id: string,
+): Promise<CaptionOwned> {
+  const { data, error } = await supabase
+    .from('ai_video_generations')
+    .select('publisher_id, options, storage_provider, storage_path')
+    .eq('id', id)
+    .maybeSingle()
+  if (error || !data || data.publisher_id !== publisherId) return { kind: 'none' }
+  const target = captionStorageTarget(data.options, data.storage_path)
+  if (target.kind !== 'file') return target
+  if (data.storage_provider === 'tos') {
+    const url = buildTosPublicUrl(target.path)
+    if (!url || isAllowedVideoUrl(url)) return { kind: 'retry' }
+    return { kind: 'file', url, note: target.note }
+  }
+  try {
+    const url = await signOwnedVideo(supabase, publisherId, {
+      storage_path: target.path,
+      storage_provider: 'supabase',
+      video_url: null,
+    })
+    if (!url || isAllowedVideoUrl(url)) return { kind: 'retry' }
+    return { kind: 'file', url, note: target.note }
+  } catch (signError) {
+    console.error('[mcp] caption sign failed', signError instanceof Error ? signError.message : 'unknown')
+    return { kind: 'retry' }
+  }
+}
+
 export async function getGenerationLink(
   publisherId: string,
   input: { kind: string; id: string },
@@ -455,8 +495,8 @@ export async function getGenerationLink(
   let url = result.data.output_url?.trim() ?? ''
   let note: string | null = null
   if (input.kind === 'video') {
-    const playback = await ownedVideoPlaybackUrl(supabase, publisherId, input.id)
-    if (playback?.kind === 'retry') {
+    const captions = await captionOwnedPlayback(supabase, publisherId, input.id)
+    if (captions.kind === 'retry') {
       return {
         text: await withCheckLink(LINK_STILL_COPYING, input.id),
         item: generationViewItem({
@@ -467,9 +507,26 @@ export async function getGenerationLink(
         }),
       }
     }
-    if (playback?.kind === 'ready') {
-      url = playback.url
-      note = playback.note
+    if (captions.kind === 'file') {
+      url = captions.url
+      note = captions.note
+    } else {
+      const playback = await ownedVideoPlaybackUrl(supabase, publisherId, input.id)
+      if (playback?.kind === 'retry') {
+        return {
+          text: await withCheckLink(LINK_STILL_COPYING, input.id),
+          item: generationViewItem({
+            id: input.id,
+            type: 'video',
+            status: result.data.status,
+            title: typeLabel('video'),
+          }),
+        }
+      }
+      if (playback?.kind === 'ready') {
+        url = playback.url
+        note = playback.note
+      }
     }
   }
   if (!url && input.kind === 'voice') {
@@ -525,21 +582,30 @@ export async function getVideoJobLink(publisherId: string, id: string): Promise<
     return textOnly(LINK_NOT_FOUND)
   }
   if (result.data.publisher_id !== publisherId) return textOnly(LINK_NOT_FOUND)
-  let url = result.data.video_url?.trim() ?? ''
   const pending = generationViewItem({
     id,
     type: 'video',
     status: result.data.status,
     title: 'Video',
   })
+  let url = ''
   let note: string | null = null
-  const playback = await ownedVideoPlaybackUrl(supabase, publisherId, id)
-  if (playback?.kind === 'retry') {
+  const captions = await captionOwnedPlayback(supabase, publisherId, id)
+  if (captions.kind === 'retry') {
     return { text: await withCheckLink(LINK_STILL_COPYING, id), item: pending }
   }
-  if (playback?.kind === 'ready') {
-    url = playback.url
-    note = playback.note
+  if (captions.kind === 'file') {
+    url = captions.url
+    note = captions.note
+  } else {
+    const playback = await ownedVideoPlaybackUrl(supabase, publisherId, id)
+    if (playback?.kind === 'retry') {
+      return { text: await withCheckLink(LINK_STILL_COPYING, id), item: pending }
+    }
+    if (playback?.kind === 'ready') {
+      url = playback.url
+      note = playback.note
+    }
   }
   if (!url) return { text: await withCheckLink(LINK_NOT_READY, id), item: pending }
   const openUrl = await openable(url)

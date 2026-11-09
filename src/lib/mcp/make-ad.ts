@@ -7,6 +7,7 @@
  */
 
 import { createHash } from 'node:crypto'
+import { captionBeatsFromPlan, saveAdCaptionPlan, type AdCaptionBeat } from '@/lib/ads/burn-ad-captions'
 import {
   chargeInputsForAdSet,
   chooseAdBriefs,
@@ -40,11 +41,13 @@ export type MakeAdInput = {
 type FactRead = (url: string, publisherId: string) => Promise<{ ok: true; facts: AdProductFacts } | { ok: false; message: string }>
 type BrandRead = (publisherId: string) => Promise<AdBrandLook | null>
 type StartOne = (publisherId: string, input: McpVideoStartInput) => Promise<MediaLinkResult>
+type SaveCaptions = (publisherId: string, generationId: string, beats: AdCaptionBeat[]) => Promise<void>
 
 export type MakeAdDeps = {
   readFacts?: FactRead
   loadBrand?: BrandRead
   startOne?: StartOne
+  saveCaptions?: SaveCaptions
 }
 
 function brandColours(value: unknown): string[] {
@@ -105,6 +108,11 @@ function idempotencyBase(input: MakeAdInput, count: number, durationSec: number,
   return `make-ad.${hash}`
 }
 
+async function saveStartedCaptions(publisherId: string, generationId: string, beats: AdCaptionBeat[]): Promise<void> {
+  const service = await createServiceClient()
+  await saveAdCaptionPlan(service, publisherId, generationId, beats)
+}
+
 function failed(text: string): MediaLinkResult {
   return { text, error: true }
 }
@@ -120,6 +128,7 @@ export async function makeAd(
   const readFacts = deps.readFacts ?? readProductFacts
   const loadBrand = deps.loadBrand ?? loadAdBrand
   const startOne = deps.startOne ?? startVideo
+  const saveCaptions = deps.saveCaptions ?? saveStartedCaptions
 
   const [read, brand] = await Promise.all([
     readFacts(input.productUrl, publisherId),
@@ -164,6 +173,16 @@ export async function makeAd(
     if (result.error || !result.item) {
       if (started.length === 0) return result.error ? result : failed(result.text || 'The ad did not start.')
       break
+    }
+    const beats = captionBeatsFromPlan(coloured[index] ?? { beats: [] })
+    try {
+      await saveCaptions(publisherId, result.item.id, beats)
+    } catch (error) {
+      console.error('[mcp/make-ad] caption plan was not saved', {
+        publisherId,
+        id: result.item.id,
+        message: error instanceof Error ? error.message : 'unknown',
+      })
     }
     started.push({
       name: quote.jobs[index]?.templateName ?? 'Ad',

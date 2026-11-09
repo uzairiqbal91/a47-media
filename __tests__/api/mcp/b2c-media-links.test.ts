@@ -9,6 +9,7 @@ import { POST } from '@/app/api/mcp/route'
 import { MEDIA_ITEM_URI } from '@/lib/mcp/gallery/constants'
 import { authenticatePersonalApiKey } from '@/lib/api/v1/api-key-auth'
 import { signAccessToken } from '@/lib/mcp/oauth/crypto'
+import { CAPTIONS_FAILED_NOTE, CAPTIONS_PENDING_NOTE } from '@/lib/ads/burn-ad-captions'
 import { MCP_PUBLIC_TOOLS } from '@/lib/mcp/public-tools'
 import {
   getGenerationLink,
@@ -901,6 +902,77 @@ describe('b2c media links', () => {
     expect(result.text).not.toContain('volces.com')
     expect(result.text).not.toContain('expires in 24 hours')
     expect(result.item?.src).toBe(stored)
+  })
+
+  it('returns the stored original for a pending or failed caption and no provider host', async () => {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://proj.supabase.co'
+    const provider = 'https://ark.tos.volces.com/clip.mp4?X-Tos-Expires=86400'
+    const storedPath = `${PUBLISHER_ID}/${JOB_ID}.mp4`
+    const stored = `https://proj.supabase.co/storage/v1/object/public/ai_videos/${storedPath}`
+    const beats = [{ role: 'hook', startSec: 0, endSec: 3, text: 'Look at this glow' }]
+    for (const status of ['pending', 'failed'] as const) {
+      installClient({
+        ai_video_generations: makeChain({
+          data: {
+            id: JOB_ID,
+            status: 'completed',
+            publisher_id: PUBLISHER_ID,
+            video_url: provider,
+            provider_video_url: provider,
+            storage_path: storedPath,
+            storage_provider: 'supabase',
+            options: { adCaptions: { status, beats } },
+            model: 'seedance',
+            provider: 'byteplus',
+            created_at: '2026-09-20T12:00:00Z',
+            completed_at: '2026-09-20T12:05:00Z',
+            error_message: null,
+          },
+          error: null,
+        }),
+      })
+      const note = status === 'failed' ? CAPTIONS_FAILED_NOTE : CAPTIONS_PENDING_NOTE
+      for (const reply of [
+        await getGenerationLink(PUBLISHER_ID, { kind: 'video', id: JOB_ID }),
+        await getVideoJobLink(PUBLISHER_ID, JOB_ID),
+      ]) {
+        const body = JSON.stringify(reply)
+        expect(body).not.toMatch(/volces|bytepluses|byteplus/i)
+        expect(reply.text).toContain(note)
+        expect(reply.text).toContain(stored)
+        expect(reply.item?.src).toBe(stored)
+      }
+    }
+
+    installClient({
+      ai_video_generations: makeChain({
+        data: {
+          id: JOB_ID,
+          status: 'completed',
+          publisher_id: PUBLISHER_ID,
+          video_url: provider,
+          provider_video_url: provider,
+          storage_path: null,
+          storage_provider: null,
+          options: { adCaptions: { status: 'pending', beats } },
+          model: 'seedance',
+          provider: 'byteplus',
+          created_at: '2026-09-20T12:00:00Z',
+          completed_at: '2026-09-20T12:05:00Z',
+          error_message: null,
+        },
+        error: null,
+      }),
+    })
+    for (const reply of [
+      await getGenerationLink(PUBLISHER_ID, { kind: 'video', id: JOB_ID }),
+      await getVideoJobLink(PUBLISHER_ID, JOB_ID),
+    ]) {
+      const body = JSON.stringify(reply)
+      expect(body).not.toMatch(/volces|bytepluses|byteplus/i)
+      expect(reply.text).toBe(LINK_STILL_COPYING)
+      expect(reply.item?.src).toBeUndefined()
+    }
   })
 
   it('attaches a poster when listing one owned video', async () => {

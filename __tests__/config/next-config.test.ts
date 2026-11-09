@@ -45,7 +45,14 @@ describe('Next.js server package configuration', () => {
     expect(config.outputFileTracingExcludes?.['*']).toContain('./node_modules/ffmpeg-static/ffmpeg')
     expect(config.serverExternalPackages).toContain('showcase-ffmpeg')
     expect(config.outputFileTracingIncludes?.['/api/internal/showcase-logo']).toEqual(['./node_modules/showcase-ffmpeg/ffmpeg'])
+    expect(config.outputFileTracingIncludes?.['/api/internal/ad-captions']).toEqual([
+      './node_modules/showcase-ffmpeg/ffmpeg',
+      './public/fonts/catalog-static/inter-700.ttf',
+    ])
     expect(config.outputFileTracingExcludes?.['*']).not.toContain('./node_modules/showcase-ffmpeg/ffmpeg')
+    const captionExcludes = config.outputFileTracingExcludes?.['/api/internal/ad-captions'] ?? []
+    expect(captionExcludes.join(' ')).not.toContain('ttf')
+    expect(captionExcludes).not.toContain('./node_modules/showcase-ffmpeg/ffmpeg')
   })
 
   /**
