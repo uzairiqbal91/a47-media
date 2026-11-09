@@ -4,6 +4,7 @@ import { videoStillFromOptions } from '@/lib/ai/video-still'
 import { clipSecondsFromOptions, isGenerationStuck } from '@/lib/media/generation-stuck'
 import {
   generationViewItem,
+  isProviderMediaHost,
   type GenerationViewItem,
 } from '@/lib/mcp/b2c-media-links'
 import { isAllowedMediaPreviewUrl } from '@/lib/mcp/preview-fetch'
@@ -76,13 +77,15 @@ async function loadVideo(supabase: ServiceClient, publisherId: string, id: strin
   }
   const raw = typeof row.video_url === 'string' ? row.video_url.trim() : ''
   const posterRaw = videoStillFromOptions(row.options)
+  const clip = raw && !isProviderMediaHost(raw) ? raw : ''
+  const poster = posterRaw && !isProviderMediaHost(posterRaw) ? posterRaw : ''
   return generationViewItem({
     id,
     type: 'video',
     status: row.status,
     title: titleFrom(row.prompt, 'Video'),
-    ...(raw ? { src: await openable(raw) } : {}),
-    ...(posterRaw ? { poster: await openable(posterRaw) } : {}),
+    ...(clip ? { src: await openable(clip) } : {}),
+    ...(poster ? { poster: await openable(poster) } : {}),
     ...(isGenerationStuck({
       kind: 'video',
       status: row.status,

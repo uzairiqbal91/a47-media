@@ -10,7 +10,9 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { burnStoredAdCaptions } from '@/lib/ads/burn-ad-captions'
 import { isAllowedVideoUrl } from '@/lib/ai/ai-video-providers'
+import { readCaptionRecord } from '@/lib/ads/burn-ad-captions'
 import { releaseVirtualPortraits } from '@/lib/ai/byteplus-library'
+import { requestCaptionBurn } from '@/lib/storage/kick-owned-video'
 import { syncGenerationFeedRow } from '@/lib/agent/media-bridge'
 import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
 import {
@@ -49,11 +51,12 @@ type PersistRow = {
   account_index: number | null
 }
 
-/** A 403 (or the saved marker) means the provider link is dead. Do not download it again. */
+/** A gone source (or the saved marker) means the provider link is dead. Do not download it again. */
 export const SOURCE_EXPIRED = 'source expired'
 
+/** 403, 404, and 410 are a dead file. A 5xx, a timeout, or a storage error is not. */
 export function providerDownloadIsDead(reason: string): boolean {
-  return /\bHTTP 403\b/.test(reason)
+  return /\bHTTP (403|404|410)\b/.test(reason)
 }
 
 export type PersistProviderVideoResult =
@@ -168,6 +171,13 @@ async function captionedPlayback(client: SupabaseClient, rowId: string, fallback
     console.error('[persist-video] captions', rowId, error instanceof Error ? error.message : 'unknown')
     return fallback
   }
+}
+
+/** Start the caption encode on its own route. This does not wait for ffmpeg. */
+async function kickPendingCaptions(row: Pick<PersistRow, 'id' | 'options'>): Promise<void> {
+  const record = readCaptionRecord(row.options)
+  if (!record || record.status !== 'pending') return
+  await requestCaptionBurn(row.id)
 }
 
 /** The feed card and any held virtual portraits follow a clip once its file is ours. */
@@ -289,6 +299,7 @@ export async function persistProviderVideo(
     })
     if (upload.kind === 'adopted') {
       await finishSave(serviceClient, row)
+      await kickPendingCaptions(row)
       return { ok: true, videoUrl: upload.videoUrl, alreadyStored: true }
     }
     const result = upload.result
@@ -321,6 +332,7 @@ export async function persistProviderVideo(
     await saveMeasuredDuration(serviceClient, rowId, result.durationSec)
 
     await finishSave(serviceClient, row)
+    await kickPendingCaptions(row)
 
     console.log(`[persist-video] saved ${row.id}`)
     return { ok: true, videoUrl: await captionedPlayback(serviceClient, rowId, result.videoUrl), alreadyStored: false }

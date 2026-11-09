@@ -8,6 +8,8 @@ import { MCP_VIDEO_LINK_TTL_SECONDS } from '@/lib/storage/studio-signed-playback
 import { createServiceClient } from '@/lib/supabase/server'
 import { POST } from '@/app/api/mcp/route'
 import { MEDIA_ITEM_URI } from '@/lib/mcp/gallery/constants'
+import { loadGenerationViewItem } from '@/lib/mcp/gallery/item'
+import { loadGalleryPage, refreshGalleryUrls } from '@/lib/mcp/gallery/page'
 import { authenticatePersonalApiKey } from '@/lib/api/v1/api-key-auth'
 import { signAccessToken } from '@/lib/mcp/oauth/crypto'
 import { CAPTIONS_FAILED_NOTE, CAPTIONS_PENDING_NOTE } from '@/lib/ads/burn-ad-captions'
@@ -16,6 +18,7 @@ import {
   getGenerationLink,
   getVideoJobLink,
   libraryCheckUrl,
+  LINK_COPY_FAILED,
   LINK_NONE,
   LINK_NOT_FOUND,
   LINK_NOT_READY,
@@ -813,7 +816,13 @@ describe('b2c media links', () => {
 
   it('asks to retry when a copy fails and never returns the provider host', async () => {
     const provider = 'https://ark.tos.volces.com/clip.mp4?X-Tos-Expires=86400'
-    for (const reason of ['provider link expired', 'lost claim']) {
+    const cases = [
+      { reason: 'lost claim', text: LINK_STILL_COPYING, status: 'copying' },
+      { reason: 'provider link expired', text: LINK_STILL_COPYING, status: 'copying' },
+      { reason: 'Failed to download video (HTTP 500)', text: LINK_STILL_COPYING, status: 'copying' },
+      { reason: 'source expired', text: LINK_SOURCE_EXPIRED, status: 'expired' },
+    ]
+    for (const { reason, text, status } of cases) {
       persistProviderVideo.mockResolvedValue({ ok: false, reason })
       installClient({
         ai_video_generations: makeChain({
@@ -825,6 +834,7 @@ describe('b2c media links', () => {
             provider_video_url: provider,
             storage_path: null,
             storage_provider: null,
+            reupload_status: 'pending',
             options: null,
             model: 'seedance',
             provider: 'byteplus',
@@ -840,12 +850,177 @@ describe('b2c media links', () => {
       for (const reply of [result, job]) {
         const body = JSON.stringify(reply)
         expect(body).not.toMatch(/volces|bytepluses|byteplus/i)
-        expect(reply.text).toBe(LINK_STILL_COPYING)
-        expect(reply.item?.status).toBe('copying')
+        expect(reply.text).toBe(text)
+        expect(reply.item?.status).toBe(status)
         expect(reply.item?.src).toBeUndefined()
         expect(reply.item?.poster).toBeUndefined()
       }
     }
+  })
+
+  it('says the copy failed once the row is failed', async () => {
+    const provider = 'https://ark.tos.volces.com/clip.mp4?X-Tos-Expires=86400'
+    installClient({
+      ai_video_generations: makeChain({
+        data: {
+          id: JOB_ID,
+          status: 'completed',
+          publisher_id: PUBLISHER_ID,
+          video_url: provider,
+          provider_video_url: provider,
+          storage_path: null,
+          storage_provider: null,
+          reupload_status: 'failed',
+          updated_at: '2026-09-20T12:00:00Z',
+          options: { copyFailures: 2 },
+          created_at: '2026-09-20T12:00:00Z',
+          completed_at: '2026-09-20T12:05:00Z',
+          error_message: LINK_COPY_FAILED,
+        },
+        error: null,
+      }),
+    })
+    const result = await getGenerationLink(PUBLISHER_ID, { kind: 'video', id: JOB_ID })
+    expect(result.text).toBe(LINK_COPY_FAILED)
+    expect(JSON.stringify(result)).not.toMatch(/volces|bytepluses|byteplus/i)
+    expect(persistProviderVideo).not.toHaveBeenCalled()
+  })
+
+  it('shows the failed copy text in the gallery after the row has failed', async () => {
+    const provider = 'https://ark.tos.volces.com/clip.mp4?X-Tos-Expires=86400'
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      throw new Error('offline')
+    }))
+    installClient(libraryTables({
+      videos: [{
+        id: VIDEO_ID,
+        publisher_id: PUBLISHER_ID,
+        prompt: 'Futuredew',
+        negative_prompt: null,
+        options: null,
+        created_at: '2026-08-02T00:00:00Z',
+        status: 'completed',
+        video_url: provider,
+        storage_path: null,
+        storage_provider: null,
+        duration_sec: 5,
+        credits_refunded: false,
+        model: 'seedance-2-0',
+        source: null,
+        reupload_status: 'failed',
+        error_message: 'source expired',
+      }],
+    }))
+    const page = await loadGalleryPage(PUBLISHER_ID, { type: 'video', limit: 3 }, null)
+    expect(page.kind).toBe('ok')
+    if (page.kind !== 'ok') return
+    expect(page.text).toBe(LINK_SOURCE_EXPIRED)
+    expect(page.text).not.toContain('Still copying')
+    expect(JSON.stringify(page)).not.toMatch(/volces|bytepluses|byteplus/i)
+  })
+
+  it('hides the provider host on every link tool', async () => {
+    const provider = 'https://ark.tos.volces.com/clip.mp4?X-Tos-Expires=86400'
+    const row = {
+      id: JOB_ID,
+      status: 'completed',
+      publisher_id: PUBLISHER_ID,
+      prompt: 'Futuredew',
+      video_url: provider,
+      provider_video_url: provider,
+      storage_path: null,
+      storage_provider: null,
+      reupload_status: 'pending',
+      updated_at: new Date().toISOString(),
+      options: null,
+      model: 'seedance',
+      provider: 'byteplus',
+      created_at: '2026-09-20T12:00:00Z',
+      completed_at: '2026-09-20T12:05:00Z',
+      error_message: null,
+      duration_sec: 15,
+      credits_refunded: false,
+      source: null,
+      negative_prompt: null,
+    }
+    const chain = makeChain({ data: [row], error: null })
+    chain.maybeSingle = vi.fn(async () => ({ data: row, error: null }))
+    persistProviderVideo.mockResolvedValue({ ok: false, reason: 'in progress' })
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      throw new Error('offline')
+    }))
+    installClient({ ai_video_generations: chain })
+
+    const listed = await listLibraryLinks(PUBLISHER_ID, { type: 'video', limit: 3 })
+    const replies = [
+      listed,
+      await getGenerationLink(PUBLISHER_ID, { kind: 'video', id: JOB_ID }),
+      await getVideoJobLink(PUBLISHER_ID, JOB_ID),
+      await loadGalleryPage(PUBLISHER_ID, { type: 'video', limit: 3 }, null),
+      await refreshGalleryUrls(PUBLISHER_ID, [{ type: 'video', id: JOB_ID }], null),
+      await loadGenerationViewItem(await createServiceClient(), PUBLISHER_ID, { id: JOB_ID, type: 'video' }),
+    ]
+    for (const reply of replies) {
+      expect(JSON.stringify(reply)).not.toMatch(/volces|bytepluses|byteplus|bytedance/i)
+    }
+    expect(listed.text).toBe(LINK_STILL_COPYING)
+  })
+
+  it('logs a storage link or a clear failure for a pending, ready, and stale row', async () => {
+    const provider = 'https://ark.tos.volces.com/clip.mp4?X-Tos-Expires=86400'
+    const stored = `https://proj.supabase.co/storage/v1/object/public/ai_videos/${PUBLISHER_ID}/${JOB_ID}.mp4`
+    const base = {
+      id: JOB_ID,
+      status: 'completed',
+      publisher_id: PUBLISHER_ID,
+      video_url: provider,
+      provider_video_url: provider,
+      storage_provider: 'supabase',
+      options: null,
+      created_at: '2026-09-20T12:00:00Z',
+      completed_at: '2026-09-20T12:05:00Z',
+      error_message: null,
+    }
+
+    persistProviderVideo.mockResolvedValue({ ok: false, reason: 'in progress' })
+    installClient({
+      ai_video_generations: makeChain({
+        data: { ...base, storage_path: null, reupload_status: 'pending', updated_at: new Date().toISOString() },
+        error: null,
+      }),
+    })
+    const pending = await getGenerationLink(PUBLISHER_ID, { kind: 'video', id: JOB_ID })
+    console.log('[link-proof] pending', pending.text)
+    expect(pending.text).toBe(LINK_STILL_COPYING)
+    expect(pending.text).not.toMatch(/volces/i)
+
+    installClient({
+      ai_video_generations: makeChain({
+        data: { ...base, storage_path: `${PUBLISHER_ID}/${JOB_ID}.mp4`, video_url: stored, reupload_status: 'completed' },
+        error: null,
+      }),
+    })
+    const ready = await getGenerationLink(PUBLISHER_ID, { kind: 'video', id: JOB_ID })
+    console.log('[link-proof] ready', ready.text)
+    expect(ready.text).toContain(stored)
+    expect(ready.text).not.toMatch(/volces/i)
+
+    installClient({
+      ai_video_generations: makeChain({
+        data: {
+          ...base,
+          storage_path: null,
+          reupload_status: 'failed',
+          updated_at: '2026-09-20T11:00:00Z',
+          error_message: LINK_COPY_FAILED,
+        },
+        error: null,
+      }),
+    })
+    const stale = await getGenerationLink(PUBLISHER_ID, { kind: 'video', id: JOB_ID })
+    console.log('[link-proof] stale', stale.text)
+    expect(stale.text).toBe(LINK_COPY_FAILED)
+    expect(stale.text).not.toMatch(/volces/i)
   })
 
   it('asks to retry when signing the stored file fails', async () => {

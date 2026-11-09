@@ -8,6 +8,7 @@ import { AdReviewUnreadable, type AdReview, type AdReviewBrand } from '@/lib/ads
 import { LINK_NOT_FOUND, LINK_SERVER_ERROR } from '@/lib/mcp/b2c-media-links'
 import { McpToolAccessError } from '@/lib/mcp/tool-access'
 import {
+  adCheckData,
   checkAd,
   checkAdQuoteText,
   formatAdCheck,
@@ -212,20 +213,12 @@ function quoteIdFrom(text: string): string {
 
 const staff = { role: 'staff' as const }
 
-function adCheckBody(text: string): {
-  overall: string
-  checks: { check: string; pass?: boolean; status?: string; fix?: string; reason?: string }[]
-  usageCents?: number
-  platform?: string
-} {
-  return JSON.parse(text.slice(text.indexOf('{')))
-}
-
 describe('formatAdCheck', () => {
   it('names all six checks and keeps one fix on each miss', () => {
     const text = formatAdCheck(reviewFixture(), 3)
-    const body = adCheckBody(text)
-    expect(text.startsWith('This ad did not pass.\nhook: Open on a claim in the first 3 seconds.\n{')).toBe(true)
+    const body = adCheckData(reviewFixture(), 3)
+    expect(text.startsWith('This ad did not pass.\nhook: Open on a claim in the first 3 seconds.')).toBe(true)
+    expect(text).not.toContain('{')
     expect(body.overall).toBe('fail')
     expect(body.checks.map((check) => check.check)).toEqual([
       'brand',
@@ -252,8 +245,9 @@ describe('formatAdCheck', () => {
     review.overall = 'pass'
     review.reason = 'Passed. Brand was not checked: no saved brand rules.'
     const text = formatAdCheck(review, 3)
-    const body = adCheckBody(text)
+    const body = adCheckData(review, 3)
     expect(text.startsWith('This ad passed.\nThis account has no saved brand rules, so brand was not checked.')).toBe(true)
+    expect(text).not.toContain('{')
     expect(body.overall).toBe('pass')
     expect(body.checks.find((check) => check.check === 'brand')).toEqual({
       check: 'brand',
@@ -358,6 +352,8 @@ describe('checkAd', () => {
 
     const replay = await checkAd(CALLER, { mediaId: MEDIA, platform: 'tiktok', quoteId: freshId }, options)
     expect(replay.text).toBe(confirmed.text)
+    expect(replay.text).not.toContain('{')
+    expect(replay.structured).toEqual(confirmed.structured)
     expect(replay.error).toBeUndefined()
     expect(review).toHaveBeenCalledOnce()
     expect(client.rpcs.filter((name) => name === 'deduct_credits')).toHaveLength(1)
@@ -471,7 +467,8 @@ describe('checkAd', () => {
       { mediaId: MEDIA, platform: 'reels', quoteId: quoteIdFrom(mediaQuote.text) },
       { client: mediaClient as unknown as SupabaseClient, actor: staff, review, prepareVideo, loadBrand },
     )
-    const mediaBody = adCheckBody(media.text)
+    const mediaBody = media.structured
+    if (!mediaBody) throw new Error('missing ad check data')
     expect(media.error).toBeUndefined()
     expect(mediaBody.platform).toBe('reels')
     expect(mediaBody.checks).toHaveLength(6)
@@ -507,7 +504,8 @@ describe('checkAd', () => {
       { client: adClient as unknown as SupabaseClient, actor: staff, review, prepareVideo, loadBrand },
     )
     expect(ad.text.startsWith('This ad did not pass.')).toBe(true)
-    expect(adCheckBody(ad.text).overall).toBe('fail')
+    expect(ad.text).not.toContain('{')
+    expect(ad.structured?.overall).toBe('fail')
     expect(loadBrand).toHaveBeenCalledWith(expect.anything(), WORKSPACE)
     expect(review).toHaveBeenCalledWith(expect.objectContaining({
       platform: 'tiktok',
@@ -550,7 +548,9 @@ describe('checkAd', () => {
 
     const retried = await checkAd(CALLER, { mediaId: MEDIA, quoteId }, options)
     expect(retried.error).toBeUndefined()
-    expect(retried.text).toContain('"overall"')
+    expect(retried.text.startsWith('This ad did not pass.')).toBe(true)
+    expect(retried.text).not.toContain('{')
+    expect(retried.structured?.overall).toBe('fail')
     expect(review).toHaveBeenCalledOnce()
     expect(client.rpcs.filter((name) => name === 'deduct_credits')).toHaveLength(2)
     expect(client.quoteRows.find((row) => row.quote_id === quoteId)?.state).toBe('done')
@@ -584,7 +584,9 @@ describe('checkAd', () => {
 
     const retried = await checkAd(CALLER, { mediaId: MEDIA, quoteId }, options)
     expect(retried.error).toBeUndefined()
-    expect(retried.text).toContain('"overall"')
+    expect(retried.text.startsWith('This ad did not pass.')).toBe(true)
+    expect(retried.text).not.toContain('{')
+    expect(retried.structured?.overall).toBe('fail')
     expect(review).toHaveBeenCalledTimes(2)
     expect(client.rpcs.filter((name) => name === 'deduct_credits')).toHaveLength(2)
     expect(client.rpcs.filter((name) => name === 'refund_credits')).toHaveLength(1)
@@ -784,7 +786,8 @@ describe('checkAd', () => {
       checkAd(CALLER, { mediaId: MEDIA, quoteId }, options),
     ])
     const texts = [first.text, second.text]
-    expect(texts.some((value) => value.includes('"overall"'))).toBe(true)
+    expect([first, second].some((result) => result.text.startsWith('This ad did not pass.'))).toBe(true)
+    expect([first, second].some((result) => result.structured?.overall === 'fail')).toBe(true)
     expect(texts.some((value) => value.includes('already used') || value === texts[0])).toBe(true)
     expect(review).toHaveBeenCalledOnce()
     expect(client.rpcs.filter((name) => name === 'deduct_credits')).toHaveLength(1)
@@ -813,6 +816,8 @@ describe('checkAd', () => {
       { ...options, review: vi.fn(async () => reviewFixture()) },
     )
     expect(replay.text).toBe(first.text)
+    expect(replay.text).not.toContain('{')
+    expect(replay.structured).toEqual(first.structured)
     expect(replay.error).toBeUndefined()
     expect(client.rpcs.filter((name) => name === 'deduct_credits')).toHaveLength(1)
   })

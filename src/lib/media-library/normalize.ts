@@ -29,6 +29,7 @@ export const normalizeVideo = (row: Record<string, unknown>, metadata: MediaMeta
   provider: typeof row.provider === 'string' ? row.provider : null,
   queuePosition: typeof row.queue_position === 'number' ? row.queue_position : null,
   errorMessage: typeof row.error_message === 'string' ? row.error_message : null,
+  reuploadStatus: typeof row.reupload_status === 'string' ? row.reupload_status : null,
   negativePrompt: typeof row.negative_prompt === 'string' ? row.negative_prompt : null,
   videoOptions: row.options && typeof row.options === 'object' && !Array.isArray(row.options) ? row.options as Record<string, unknown> : null,
   posterUrl: videoStillFromOptions(row.options),

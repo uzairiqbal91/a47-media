@@ -67,6 +67,7 @@ export const mediaLibraryItemSchema = z.object({
   provider: z.string().nullable().optional(),
   queuePosition: z.number().nullable().optional(),
   errorMessage: z.string().nullable().optional(),
+  reuploadStatus: z.string().nullable().optional(),
   modelLabel: z.string().nullable().optional(),
   voiceLabel: z.string().nullable().optional(),
   negativePrompt: z.string().nullable().optional(),

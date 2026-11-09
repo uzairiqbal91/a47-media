@@ -170,6 +170,32 @@ describe('persistProviderVideo', () => {
     expect(downloadAndUploadVideo).not.toHaveBeenCalled()
   })
 
+  it.each([404, 410])('marks HTTP %s as a dead source on the first miss', async (status) => {
+    const client = memoryClient(pendingRow())
+    downloadAndUploadVideo.mockResolvedValue({ ok: false, reason: `Failed to download video (HTTP ${status})` })
+
+    const result = await persistProviderVideo(client as never, 'vid-1')
+
+    expect(result).toEqual({ ok: false, reason: SOURCE_EXPIRED })
+    expect(client.row().reupload_status).toBe('failed')
+    expect(client.row().error_message).toBe(SOURCE_EXPIRED)
+    expect(client.row().reupload_claim_token).toBeNull()
+  })
+
+  it('leaves a 500 pending so a later read can retry it', async () => {
+    const client = memoryClient(pendingRow())
+    downloadAndUploadVideo.mockResolvedValue({ ok: false, reason: 'Failed to download video (HTTP 500)' })
+
+    const first = await persistProviderVideo(client as never, 'vid-1')
+    const second = await persistProviderVideo(client as never, 'vid-1')
+
+    expect(first).toEqual({ ok: false, reason: 'Failed to download video (HTTP 500)' })
+    expect(second).toEqual({ ok: false, reason: 'Failed to download video (HTTP 500)' })
+    expect(client.row().reupload_status).toBe('pending')
+    expect(client.row().error_message).not.toBe(SOURCE_EXPIRED)
+    expect(downloadAndUploadVideo).toHaveBeenCalledTimes(2)
+  })
+
   it('does not download a clip past the save window', async () => {
     const client = memoryClient(pendingRow({
       completed_at: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(),
@@ -432,6 +458,33 @@ describe('persistProviderVideo', () => {
     expect(deleteVideoFromStorage).toHaveBeenCalledTimes(1)
     expect(deleteVideoFromStorage).toHaveBeenCalledWith('user-1/stale.mp4', 'supabase', client)
     expect(deleteVideoFromStorage).not.toHaveBeenCalledWith(winner, 'supabase', client)
+  })
+
+  it('a cron reset only releases the claim token it observed', async () => {
+    const token = '11111111-1111-4111-8111-111111111111'
+    const claimedAt = new Date(Date.now() - REUPLOAD_CLAIM_STALE_MS - 5_000).toISOString()
+    const client = memoryClient(pendingRow({
+      reupload_status: 'uploading',
+      reupload_claim_token: token,
+      updated_at: claimedAt,
+      storage_path: 'user-1/vid-1-current.mp4',
+    }))
+    const replaced = {
+      id: 'vid-1',
+      token: '22222222-2222-4222-8222-222222222222',
+      claimedAt,
+    }
+
+    expect(await releaseObservedStaleClaim(client as never, replaced)).toBe(false)
+    expect(client.row().reupload_status).toBe('uploading')
+    expect(client.row().storage_path).toBe('user-1/vid-1-current.mp4')
+    expect(deleteVideoFromStorage).not.toHaveBeenCalled()
+
+    expect(await releaseObservedStaleClaim(client as never, { id: 'vid-1', token, claimedAt })).toBe(true)
+    expect(client.row().reupload_status).toBe('pending')
+    expect(client.row().reupload_claim_token).toBeNull()
+    expect(client.row().storage_path).toBe('user-1/vid-1-current.mp4')
+    expect(deleteVideoFromStorage).not.toHaveBeenCalled()
   })
 })
 

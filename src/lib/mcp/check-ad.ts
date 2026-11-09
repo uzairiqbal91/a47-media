@@ -63,6 +63,8 @@ export type CheckAdInput = z.infer<typeof checkAdInputSchema>
 export type CheckAdResult = {
   text: string
   error?: boolean
+  /** Same checks as the summary. The text the person reads does not include this. */
+  structured?: AdCheckData
 }
 
 type OwnedClip = {
@@ -119,36 +121,77 @@ export function checkAdQuoteText(quoteId: string): string {
   return `This would use up to ${dollars}. Say yes to check it. quoteId: ${quoteId}. confirmedUsageCents: ${AD_REVIEW_HOLD_CENTS}. What it did not use comes back.`
 }
 
-export function formatAdCheck(review: AdReview, usageCents: number): string {
-  const checks = AD_CHECK_IDS.map((id) => {
-    const check = review.checks[id]
-    if (check.status === 'skipped') {
-      return { check: CHECK_NAMES[id], status: 'skipped' as const, reason: check.reason }
-    }
-    return {
-      check: CHECK_NAMES[id],
-      status: check.pass ? 'pass' as const : 'fail' as const,
-      pass: check.pass,
-      ...(check.pass ? {} : { fix: check.reason }),
-    }
-  })
-  const json = JSON.stringify({
+export type AdCheckData = {
+  overall: AdReview['overall']
+  platform: AdReview['platform']
+  durationSeconds: number | null
+  usageCents: number
+  checks: {
+    check: string
+    status: 'skipped' | 'pass' | 'fail'
+    reason?: string
+    pass?: boolean
+    fix?: string
+  }[]
+}
+
+export function adCheckData(review: AdReview, usageCents: number): AdCheckData {
+  return {
     overall: review.overall,
     platform: review.platform,
     durationSeconds: review.durationSeconds,
     usageCents,
-    checks,
-  })
+    checks: AD_CHECK_IDS.map((id) => {
+      const check = review.checks[id]
+      if (check.status === 'skipped') {
+        return { check: CHECK_NAMES[id], status: 'skipped' as const, reason: check.reason }
+      }
+      return {
+        check: CHECK_NAMES[id],
+        status: check.pass ? 'pass' as const : 'fail' as const,
+        pass: check.pass,
+        ...(check.pass ? {} : { fix: check.reason }),
+      }
+    }),
+  }
+}
+
+export function formatAdCheck(review: AdReview, _usageCents: number): string {
   const verdict = review.overall === 'pass' ? 'This ad passed.' : 'This ad did not pass.'
   const fixes = AD_CHECK_IDS
     .filter((id) => review.checks[id].status !== 'skipped' && !review.checks[id].pass)
     .map((id) => `${CHECK_NAMES[id]}: ${review.checks[id].reason}`)
   const skipped = review.checks.brand.status === 'skipped' ? [review.checks.brand.reason] : []
-  return [verdict, ...fixes, ...skipped, json].join('\n')
+  return [verdict, ...fixes, ...skipped].join('\n')
 }
 
-function text(text: string, error = false): CheckAdResult {
-  return error ? { text, error: true } : { text }
+function text(body: string, error = false, structured?: AdCheckData): CheckAdResult {
+  if (error) return { text: body, error: true }
+  return structured ? { text: body, structured } : { text: body }
+}
+
+function packStoredResult(body: string, structured?: AdCheckData): string {
+  if (!structured) return body
+  return JSON.stringify({ v: 1, text: body, data: structured })
+}
+
+function unpackStoredResult(stored: string): CheckAdResult {
+  if (!stored.startsWith('{"v":1,')) return text(stored)
+  try {
+    const parsed = JSON.parse(stored) as { v?: unknown; text?: unknown; data?: AdCheckData }
+    if (
+      parsed.v === 1
+      && typeof parsed.text === 'string'
+      && parsed.data
+      && typeof parsed.data.overall === 'string'
+      && Array.isArray(parsed.data.checks)
+    ) {
+      return text(parsed.text, false, parsed.data)
+    }
+  } catch {
+    // Older rows stored the plain summary on its own.
+  }
+  return text(stored)
 }
 
 function accountBrand(): AdReviewBrand {
@@ -505,7 +548,7 @@ async function takeQuote(
   // Expired wins over every state, including a claim left behind and a stored result.
   if (existing.expires_at <= nowIso) return { kind: 'reply', result: text(EXPIRED_QUOTE, true) }
   if (existing.state === 'done' && existing.result_text) {
-    return { kind: 'reply', result: text(existing.result_text) }
+    return { kind: 'reply', result: unpackStoredResult(existing.result_text) }
   }
   if (existing.state === 'claimed') return { kind: 'reply', result: text(REUSED_QUOTE, true) }
 
@@ -529,7 +572,9 @@ async function takeQuote(
   if (again === 'error') return { kind: 'reply', result: text(LINK_SERVER_ERROR, true) }
   if (!again) return { kind: 'reply', result: text(MISSING_QUOTE, true) }
   if (again.expires_at <= nowIso) return { kind: 'reply', result: text(EXPIRED_QUOTE, true) }
-  if (again.state === 'done' && again.result_text) return { kind: 'reply', result: text(again.result_text) }
+  if (again.state === 'done' && again.result_text) {
+    return { kind: 'reply', result: unpackStoredResult(again.result_text) }
+  }
   return { kind: 'reply', result: text(REUSED_QUOTE, true) }
 }
 
@@ -646,9 +691,9 @@ export async function checkAd(
       usageRef: dedupeUsageRef(dedupeId),
     })
     const resultText = formatAdCheck(review, settled.chargedCents)
-    await saveQuoteResult(client, quoteId, resultText)
+    await saveQuoteResult(client, quoteId, packStoredResult(resultText, adCheckData(review, settled.chargedCents)))
     finished = true
-    return text(resultText)
+    return text(resultText, false, adCheckData(review, settled.chargedCents))
   } catch (error) {
     if (error instanceof AdReviewUnreadable) unreadable = error
     else return text(LINK_SERVER_ERROR, true)

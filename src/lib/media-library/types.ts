@@ -21,6 +21,8 @@ export interface MediaLibraryItem {
   posterUrl?: string | null
   durationSeconds: number | null; prompt: string | null; model: string | null
   provider?: string | null; queuePosition?: number | null; errorMessage?: string | null
+  /** Copy state for a finished video. Pending still copies. Failed is final. */
+  reuploadStatus?: string | null
   modelLabel?: string | null; voiceLabel?: string | null
   negativePrompt?: string | null; videoOptions?: Record<string, unknown> | null
   /** Publisher who owns this video's uploads. Used only while preparing Refine. */

@@ -12,6 +12,7 @@ describe('reupload claim window', () => {
   it('stays strictly past every caller, including the 120s cron', () => {
     const callers = [
       'src/app/api/cron/ai-video-reupload/route.ts',
+      'src/app/api/internal/owned-video/route.ts',
       'src/app/api/mcp/route.ts',
       'src/app/api/v1/ai-videos/[id]/route.ts',
     ].map(maxDurationMs)

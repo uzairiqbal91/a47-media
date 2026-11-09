@@ -1,3 +1,4 @@
+import { after } from 'next/server'
 import { timingSafeEqual } from 'node:crypto'
 import { chmodSync, existsSync } from 'node:fs'
 import { NextResponse } from 'next/server'
@@ -71,13 +72,20 @@ export async function POST(request: Request) {
   if (!GENERATION_ID.test(id)) return NextResponse.json({ error: 'Invalid generation id' }, { status: 400 })
   const binary = captionFfmpegPath()
   if (!binary) return NextResponse.json({ error: 'ffmpeg is not available for captions' }, { status: 500 })
-  try {
-    const service = await createServiceClient()
-    const result = await burnStoredAdCaptions(service, id, Date.now(), binary)
-    return NextResponse.json(result)
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'Caption burn failed'
-    console.error('[ad-captions] burn failed', id, message)
-    return NextResponse.json({ error: message }, { status: 500 })
+  const burn = async () => {
+    try {
+      const service = await createServiceClient()
+      await burnStoredAdCaptions(service, id, Date.now(), binary)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Caption burn failed'
+      console.error('[ad-captions] burn failed', id, message)
+    }
   }
+  try {
+    after(burn)
+  } catch (error) {
+    console.error('[ad-captions] after() unavailable', error instanceof Error ? error.message : 'unknown')
+    await burn()
+  }
+  return NextResponse.json({ accepted: true }, { status: 202 })
 }

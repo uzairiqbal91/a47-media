@@ -14,8 +14,9 @@ import { pollWanJob } from '@/lib/ai/dashscope-video-provider'
 import { syncGenerationFeedRow } from '@/lib/agent/media-bridge'
 import { hasReuploadWork } from '@/lib/ai/video-generation-idle'
 import { releaseVirtualPortraits } from '@/lib/ai/byteplus-library'
-import { burnNextPendingAdCaption, burnStoredAdCaptions } from '@/lib/ads/burn-ad-captions'
-import { saveMeasuredDuration, uploadHeldClip } from '@/lib/storage/persist-provider-video'
+import { burnNextPendingAdCaption } from '@/lib/ads/burn-ad-captions'
+import { providerDownloadIsDead, saveMeasuredDuration, SOURCE_EXPIRED, uploadHeldClip } from '@/lib/storage/persist-provider-video'
+import { requestCaptionBurn } from '@/lib/storage/kick-owned-video'
 import {
   commitReuploadRun,
   dropOwnUpload,
@@ -187,9 +188,7 @@ export async function GET(request: NextRequest) {
             actorUserId: row.publisher_id as string,
           }).catch((e) => console.warn('[reupload] feed sync miss', row.id, e instanceof Error ? e.message : e))
         }
-        await burnStoredAdCaptions(serviceClient, row.id as string).catch((err) => {
-          console.error('[reupload] captions', row.id, err instanceof Error ? err.message : err)
-        })
+        await requestCaptionBurn(row.id as string)
         await releaseVirtualPortraits(serviceClient, row.publisher_id, row.id, row.options, row.account_index ?? 0)
           .catch(err => console.error('[reupload] virtual portrait release failed:', row.id, err instanceof Error ? err.message : err))
         processed++
@@ -198,6 +197,11 @@ export async function GET(request: NextRequest) {
       const result = upload.result
 
       if (!result.ok) {
+        if (providerDownloadIsDead(result.reason)) {
+          await releaseReuploadRun(serviceClient, row.id, run.token, 'failed', { error_message: SOURCE_EXPIRED })
+          failed++
+          continue
+        }
         throw new Error(result.reason || 'download+upload failed')
       }
 
@@ -245,9 +249,7 @@ export async function GET(request: NextRequest) {
           }).catch((e) => console.warn('[reupload] feed sync miss', row.id, e instanceof Error ? e.message : e))
         }
         processed++
-        await burnStoredAdCaptions(serviceClient, row.id as string).catch((err) => {
-          console.error('[reupload] captions', row.id, err instanceof Error ? err.message : err)
-        })
+        await requestCaptionBurn(row.id as string)
       }
       await releaseVirtualPortraits(serviceClient, row.publisher_id, row.id, row.options, row.account_index ?? 0)
         .catch(err => console.error('[reupload] virtual portrait release failed:', row.id, err instanceof Error ? err.message : err))
