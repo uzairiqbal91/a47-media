@@ -437,6 +437,65 @@ describe('resize_ad quote', () => {
     expect(client.quotes[0]).toMatchObject({ cents, reframe_cents: cents, upscale_cents: 0 })
   })
 
+  it('copies a failed fal-only clip into storage, then quotes it', async () => {
+    const row: Row = {
+      ...video(),
+      status: 'completed',
+      storage_path: null,
+      storage_provider: 'supabase',
+      video_url: 'https://v3b.fal.media/files/clip.mp4',
+      provider_video_url: 'https://v3b.fal.media/files/clip.mp4',
+      reupload_status: 'failed',
+    }
+    const client = memory(row)
+    const persistVideo = vi.fn(async () => {
+      row.storage_path = `${CALLER}/${MEDIA}.mp4`
+      return { ok: true as const, videoUrl: 'https://stored.example/clip.mp4', alreadyStored: false }
+    })
+    const { result } = await quote(client, { mediaId: MEDIA, aspectRatio: '1:1' }, {
+      resolveSource: resolveReframeSource,
+      persistVideo,
+    })
+    const cents = lumaReframeCents('720p', 8)
+    expect(persistVideo).toHaveBeenCalledWith(expect.anything(), MEDIA, { pastWindow: true })
+    expect(result.text).toBe(resizeAdQuoteText(QUOTE, cents))
+    expect(client.quotes[0]).toMatchObject({ cents, reframe_cents: cents, upscale_cents: 0 })
+  })
+
+  it('gives the real reason when a save state cannot be copied', async () => {
+    const row = {
+      ...video(),
+      status: 'completed',
+      storage_path: null,
+      storage_provider: 'supabase',
+      video_url: 'https://v3b.fal.media/files/clip.mp4',
+      provider_video_url: 'https://v3b.fal.media/files/clip.mp4',
+      reupload_status: 'completed',
+    }
+    const client = memory(row)
+    const persistVideo = vi.fn(async () => ({ ok: false as const, reason: 'saved without a file' }))
+    const saved = await quote(client, { mediaId: MEDIA, aspectRatio: '1:1' }, {
+      resolveSource: resolveReframeSource,
+      persistVideo,
+    })
+    expect(saved.result).toEqual({
+      text: 'This video is marked saved, but the file is not in our storage.',
+      error: true,
+    })
+    expect(saved.result.text).not.toContain('not pending')
+    expect(client.quotes).toHaveLength(0)
+
+    const refused = await quote(memory(row), { mediaId: MEDIA, aspectRatio: '1:1' }, {
+      resolveSource: resolveReframeSource,
+      persistVideo: vi.fn(async () => ({ ok: false as const, reason: 'not pending' })),
+    })
+    expect(refused.result).toEqual({
+      text: 'This video cannot be copied into storage from its current save state.',
+      error: true,
+    })
+    expect(refused.result.text).not.toContain('not pending')
+  })
+
   it('says the source link expired instead of asking for a retry', async () => {
     const row = {
       ...video(),

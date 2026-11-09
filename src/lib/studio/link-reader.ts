@@ -20,6 +20,7 @@ import { fetchExternalImageBytes } from '@/lib/agent/read-image-url'
 import { recordApifyCost, type CostSink } from '@/lib/clip-reel/fetch-instagram-clip'
 import { fetchXPost } from '@/lib/ai/x-post'
 import { looksLikeLogoUrl, parseOgImage } from '@/lib/content/source-image'
+import { validateExternalURL } from '@/lib/net/safe-fetch'
 import { apifyClient, hasApifyToken, runActorBounded } from '@/lib/ingest/apify'
 import { readPageThroughProxy } from '@/lib/ingest/proxied-page-read'
 import { isResolvableSocialPost, resolveSocialPostMedia, SOCIAL_READ_UNCONFIGURED, socialVendorsConfigured } from '@/lib/ingest/social-post-media'
@@ -121,6 +122,19 @@ interface ProductData {
   name: string | null
   images: string[]
   details: string[]
+  category: string | null
+}
+
+function asCategory(value: unknown): string | null {
+  if (typeof value === 'string') return clip(value, 120)
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const text = asCategory(item)
+      if (text) return text
+    }
+    return null
+  }
+  return clip(asText(value), 120)
 }
 
 /** The schema.org Product in a page's JSON-LD, which shops publish for search engines. */
@@ -151,7 +165,12 @@ export function parseProductJsonLd(html: string): ProductData | null {
         asText(o.material) ? `Material: ${asText(o.material)}` : null,
         clip(asText(o.description), 240) ? `Description: ${clip(asText(o.description), 240)}` : null,
       ].filter((d): d is string => d !== null)
-      return { name: clip(asText(o.name), 160), images: asImageList(o.image), details }
+      return {
+        name: clip(asText(o.name), 160),
+        images: asImageList(o.image),
+        details,
+        category: asCategory(o.category),
+      }
     }
   }
   return null
@@ -294,11 +313,47 @@ export function fullSizeImage(url: URL): string {
   return url.toString()
 }
 
+export type ProductPageMeta = {
+  name: string | null
+  imageUrl: string | null
+  categoryText: string | null
+  description: string | null
+}
+
+/** Name, category text and one product image from this page's own HTML. No shared cache. */
+export function readProductMeta(html: string, pageUrl: string): ProductPageMeta {
+  const product = parseProductJsonLd(html)
+  const meta = pageMeta(html)
+  const parsed = parsePage(html, pageUrl, pageUrl, '')
+  const name = product?.name ?? meta.title
+  const description = meta.description
+    ?? product?.details.find((line) => line.startsWith('Description: '))?.slice('Description: '.length)
+    ?? null
+  let imageUrl: string | null = parsed.ok ? parsed.imageUrls[0] ?? null : null
+  if (!imageUrl) {
+    const fromProduct = (product?.images ?? [])
+      .map((url) => absoluteImage(url, pageUrl))
+      .find((url): url is string => url !== null && !looksLikeLogoUrl(url))
+    const share = parseOgImage(html, pageUrl) ?? meta.namedShareImage
+    const shareUrl = share ? absoluteImage(share, pageUrl) : null
+    imageUrl = fromProduct ?? (shareUrl && !looksLikeLogoUrl(shareUrl) ? shareUrl : null)
+  }
+  return {
+    name: clip(name, 120),
+    imageUrl,
+    categoryText: product?.category ?? null,
+    description: clip(description, 500),
+  }
+}
+
 function absoluteImage(raw: string, base: string): string | null {
   try {
     const url = new URL(raw.trim(), base)
     // An inline `data:` picture is a page's filler, not a photo the item can be saved from.
-    return url.protocol === 'https:' || url.protocol === 'http:' ? fullSizeImage(url) : null
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return null
+    const absolute = fullSizeImage(url)
+    validateExternalURL(absolute)
+    return absolute
   } catch {
     return null
   }

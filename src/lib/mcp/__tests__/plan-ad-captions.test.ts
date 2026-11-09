@@ -38,4 +38,43 @@ describe('plan_ad captions', () => {
       expect(result.plan.beats.find((beat) => beat.job === 'proof')?.onScreen).toBe('For dry skin')
     }
   })
+
+  it('leaves the usual hassle out of prompts when the brief has no problem', () => {
+    const problem = planAd({
+      template: 'problem',
+      product: 'Dew Drop serum',
+      hook: 'Look',
+      offer: '20% off',
+      cta: 'Shop now.',
+    })
+    const h1 = planAd({
+      template: 'problem',
+      product: 'Dew Drop serum',
+      hook: 'Look',
+      offer: '20% off',
+      cta: 'Shop now.',
+      hookPattern: 'H1',
+      goal: 'awareness',
+    })
+    if (!problem.ok) throw new Error(problem.error)
+    if (!h1.ok) throw new Error(h1.error)
+    expect(problem.plan.prompt).not.toMatch(/usual hassle/i)
+    expect(h1.plan.prompt).not.toMatch(/usual hassle/i)
+    expect(problem.plan.prompt).toContain('Dew Drop serum')
+    expect(h1.plan.prompt).toContain('Dew Drop serum')
+  })
+
+  it('drops hook from missing when a claim fills the hook caption', () => {
+    const result = planAd({
+      template: 'texture',
+      product: 'Dew Drop serum',
+      claim: 'Dewy skin in one step',
+      offer: '20% off',
+      cta: 'Shop now.',
+    })
+    if (!result.ok) throw new Error(result.error)
+    expect(result.plan.captions[0]?.text).toBe('Dewy skin in one step')
+    expect(result.plan.missing).not.toContain('hook')
+    expect(result.plan.missing).toContain('problem')
+  })
 })

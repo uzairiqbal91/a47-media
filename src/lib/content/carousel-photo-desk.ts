@@ -631,10 +631,31 @@ export function applySubjectRepeatPenalty<S extends { slidePosition: number; can
     : score)
 }
 
+/**
+ * ENG-1978 — the outlet a placed photo is credited to: the search's outlet, else the cited source's
+ * name (minus a "Photo:" label), else the page's site. A photo from a cited article has no search
+ * outlet (prod 22c79ae2: a Reuters photo from cyprus-mail.com recorded `outlet: null`). The
+ * operator's own photo gets none: it is theirs (a kept web photo is still the web photo it was).
+ */
+export function placedPhotoOutlet(
+  candidate: Pick<CarouselImageCandidate, 'sourceUrl' | 'outlet' | 'sourceName' | 'kept'>,
+  operatorSupplied = false,
+): string | undefined {
+  if (candidate.outlet) return candidate.outlet
+  if (operatorSupplied && candidate.kept !== true) return undefined
+  const named = (candidate.sourceName ?? '').replace(/\s+/g, ' ').trim().replace(/^photo\s*:\s*/i, '').trim()
+  if (named) return named
+  try {
+    return new URL(candidate.sourceUrl).hostname.replace(/^www\./i, '') || undefined
+  } catch {
+    return undefined
+  }
+}
+
 /** The desk's record for a photo it placed (or the operator placed): source, why, and the checks. */
 export function placedPhotoRecord(params: {
   assignment: Pick<CarouselImageAssignment, 'candidateId' | 'totalScore' | 'semanticRelevance' | 'entityMatch' | 'sameEvent'>
-  candidate: Pick<CarouselImageCandidate, 'sourceUrl' | 'imageUrl' | 'outlet'>
+  candidate: Pick<CarouselImageCandidate, 'sourceUrl' | 'imageUrl' | 'outlet'> & Partial<Pick<CarouselImageCandidate, 'sourceName' | 'kept'>>
   verdict: PhotoDeskPairVerdict | undefined
   operatorSupplied?: boolean
   duplicates?: string[]
@@ -642,12 +663,13 @@ export function placedPhotoRecord(params: {
   reusedStill?: true | 'other_moment'
 }): PhotoDeskRecord {
   const { assignment, candidate, verdict } = params
+  const outlet = placedPhotoOutlet(candidate, params.operatorSupplied)
   return {
     outcome: 'placed',
     candidate_id: assignment.candidateId,
     source_url: candidate.sourceUrl,
     image_url: candidate.imageUrl,
-    ...(candidate.outlet ? { outlet: candidate.outlet } : {}),
+    ...(outlet ? { outlet } : {}),
     scores: {
       total: assignment.totalScore,
       semantic: assignment.semanticRelevance,

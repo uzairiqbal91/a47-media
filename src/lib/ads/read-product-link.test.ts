@@ -1,0 +1,159 @@
+/**
+ * @vitest-environment node
+ */
+import { describe, expect, it, vi } from 'vitest'
+import { readProductFacts } from '@/lib/ads/read-product-link'
+import type { ProxiedPageRead } from '@/lib/ingest/proxied-page-read'
+
+const ALLBIRDS = `<html><head>
+  <meta property="og:title" content="Men's Tree Runners">
+  <meta property="og:image" content="https://www.allbirds.com/tree-runners.jpg">
+  <script type="application/ld+json">{"@type":"Product","name":"Men's Tree Runners","category":"Shoes","image":"https://www.allbirds.com/tree-runners.jpg","description":"Light everyday sneakers."}</script>
+</head><body><p>Light everyday sneakers.</p></body></html>`
+
+const GLOSSIER = `<html><head>
+  <meta property="og:title" content="Futuredew">
+  <meta property="og:image" content="https://www.glossier.com/futuredew.jpg">
+  <script type="application/ld+json">{"@type":"Product","name":"Futuredew","category":"Skincare","image":"https://www.glossier.com/futuredew.jpg","description":"A face serum."}</script>
+</head><body><p>A face serum.</p></body></html>`
+
+const BLOCKED = '<html><head><title>Access denied</title></head><body>robot check</body></html>'
+
+const ADIDAS = `<html><head>
+  <meta property="og:title" content="Samba OG Shoes">
+  <meta property="og:image" content="https://www.adidas.com/samba.jpg">
+  <script type="application/ld+json">{"@type":"Product","name":"Samba OG Shoes","category":"Shoes","image":"https://www.adidas.com/samba.jpg"}</script>
+</head></html>`
+
+function page(html: string, url: string): ProxiedPageRead {
+  return { kind: 'page', html, finalUrl: url }
+}
+
+describe('readProductFacts', () => {
+  it('reads the product image from a browser fetch and does not scrape', async () => {
+    const scrape = vi.fn()
+    const read = await readProductFacts('https://www.allbirds.com/products/mens-tree-runners', 'publisher-a', {
+      fetchHtml: async () => ({ html: ALLBIRDS, url: 'https://www.allbirds.com/products/mens-tree-runners' }),
+      scrape,
+      readJina: vi.fn(),
+      writeBrief: async () => null,
+    })
+    expect(read.ok).toBe(true)
+    if (!read.ok) return
+    expect(read.facts.product).toBe("Men's Tree Runners")
+    expect(read.facts.category).toBe('footwear')
+    expect(read.facts.imageUrl).toBe('https://www.allbirds.com/tree-runners.jpg')
+    expect(scrape).not.toHaveBeenCalled()
+  })
+
+  it('uses the scrape HTML when the browser fetch has no product image', async () => {
+    const scrape = vi.fn(async () => page(ADIDAS, 'https://www.adidas.com/us/samba-og-shoes/B75806'))
+    const read = await readProductFacts('https://www.adidas.com/us/samba-og-shoes/B75806', 'publisher-b', {
+      fetchHtml: async () => ({ html: BLOCKED, url: 'https://www.adidas.com/us/samba-og-shoes/B75806' }),
+      scrape,
+      readJina: vi.fn(),
+      writeBrief: async () => null,
+    })
+    expect(scrape).toHaveBeenCalledOnce()
+    expect(read.ok).toBe(true)
+    if (!read.ok) return
+    expect(read.facts.product).toBe('Samba OG Shoes')
+    expect(read.facts.imageUrl).toBe('https://www.adidas.com/samba.jpg')
+    expect(read.facts.category).toBe('footwear')
+  })
+
+  it('uses Jina when the browser fetch and the scrape have no product', async () => {
+    const readJina = vi.fn(async () => page(GLOSSIER, 'https://www.glossier.com/products/futuredew'))
+    const read = await readProductFacts('https://www.glossier.com/products/futuredew', 'publisher-c', {
+      fetchHtml: async () => null,
+      scrape: async () => ({ kind: 'refused', httpStatus: 403 }),
+      readJina,
+      writeBrief: async () => null,
+    })
+    expect(readJina).toHaveBeenCalledOnce()
+    expect(read.ok).toBe(true)
+    if (!read.ok) return
+    expect(read.facts.product).toBe('Futuredew')
+    expect(read.facts.imageUrl).toBe('https://www.glossier.com/futuredew.jpg')
+    expect(read.facts.category).toBe('skincare')
+  })
+
+  it('does not reuse the previous page when the next product is read', async () => {
+    const fetchHtml = vi.fn()
+      .mockResolvedValueOnce({ html: ALLBIRDS, url: 'https://www.allbirds.com/products/mens-tree-runners' })
+      .mockResolvedValueOnce({ html: GLOSSIER, url: 'https://www.glossier.com/products/futuredew' })
+    const first = await readProductFacts('https://www.allbirds.com/products/mens-tree-runners', 'publisher-d', {
+      fetchHtml,
+      scrape: vi.fn(),
+      readJina: vi.fn(),
+      writeBrief: async () => null,
+    })
+    const second = await readProductFacts('https://www.glossier.com/products/futuredew', 'publisher-e', {
+      fetchHtml,
+      scrape: vi.fn(),
+      readJina: vi.fn(),
+      writeBrief: async () => null,
+    })
+    expect(first.ok && second.ok).toBe(true)
+    if (!first.ok || !second.ok) return
+    expect(first.facts.imageUrl).not.toBe(second.facts.imageUrl)
+    expect(first.facts.product).not.toBe(second.facts.product)
+    expect(second.facts.product).not.toContain('Tree')
+    expect(first.facts.product).not.toContain('Futuredew')
+  })
+
+  it('does not send a private address to the scrape or Jina readers', async () => {
+    const scrape = vi.fn()
+    const readJina = vi.fn()
+    const fetchHtml = vi.fn()
+    for (const url of ['http://127.0.0.1/latest', 'http://169.254.169.254/latest/meta-data']) {
+      const read = await readProductFacts(url, 'publisher-private', {
+        fetchHtml,
+        scrape,
+        readJina,
+        writeBrief: async () => null,
+      })
+      expect(read.ok).toBe(false)
+      if (read.ok) return
+      expect(read.message).toContain('Nothing else was searched')
+    }
+    expect(fetchHtml).not.toHaveBeenCalled()
+    expect(scrape).not.toHaveBeenCalled()
+    expect(readJina).not.toHaveBeenCalled()
+  })
+
+  it('drops a vendor page that lands on a private address', async () => {
+    const scrape = vi.fn(async () => page(ADIDAS, 'http://127.0.0.1/admin'))
+    const readJina = vi.fn(async () => page(ADIDAS, 'http://169.254.169.254/latest'))
+    const read = await readProductFacts('https://www.adidas.com/us/samba-og-shoes/B75806', 'publisher-land', {
+      fetchHtml: async () => null,
+      scrape,
+      readJina,
+      writeBrief: async () => null,
+    })
+    expect(scrape).toHaveBeenCalledOnce()
+    expect(readJina).toHaveBeenCalledOnce()
+    expect(read.ok).toBe(false)
+  })
+
+  it('does not keep a private product image', async () => {
+    const html = ALLBIRDS.replaceAll('https://www.allbirds.com/tree-runners.jpg', 'http://127.0.0.1/secret.jpg')
+    const scrape = vi.fn(async () => page(html, 'https://www.allbirds.com/products/mens-tree-runners'))
+    const readJina = vi.fn(async () => page(
+      html.replace('http://127.0.0.1/secret.jpg', 'http://169.254.169.254/latest.jpg'),
+      'https://www.allbirds.com/products/mens-tree-runners',
+    ))
+    const read = await readProductFacts('https://www.allbirds.com/products/mens-tree-runners', 'publisher-image', {
+      fetchHtml: async () => ({ html, url: 'https://www.allbirds.com/products/mens-tree-runners' }),
+      scrape,
+      readJina,
+      writeBrief: async () => null,
+    })
+    expect(read.ok).toBe(true)
+    if (!read.ok) return
+    expect(read.facts.product).toBe("Men's Tree Runners")
+    expect(read.facts.imageUrl).toBeUndefined()
+    expect(JSON.stringify(read)).not.toContain('127.0.0.1')
+    expect(JSON.stringify(read)).not.toContain('169.254.169.254')
+  })
+})

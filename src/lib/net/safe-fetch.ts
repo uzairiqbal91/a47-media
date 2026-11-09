@@ -109,23 +109,90 @@ export function isPrivateIpAddress(ip: string): boolean {
   return true
 }
 
+/** Why safeFetch stopped before completing a request. Ordinary HTTP failures are not this. */
+export type SafeFetchRefusalReason = 'private_address' | 'blocked_port' | 'connect_time'
+
+/**
+ * A URL safeFetch will not fetch and will not hand to another reader: a private host or
+ * resolved address, a blocked port, or a connect-time private address (a DNS rebind).
+ */
+export class SafeFetchRefusal extends Error {
+  readonly safeFetchRefusal = true as const
+  readonly name = 'SafeFetchRefusal'
+  constructor(message: string, readonly reason: SafeFetchRefusalReason) {
+    super(message)
+  }
+}
+
+export function isSafeFetchRefusal(error: unknown): error is SafeFetchRefusal {
+  let current: unknown = error
+  const seen = new Set<unknown>()
+  while (current && typeof current === 'object' && !seen.has(current)) {
+    seen.add(current)
+    if (current instanceof SafeFetchRefusal) return true
+    if ((current as { safeFetchRefusal?: unknown }).safeFetchRefusal === true) return true
+    const message = current instanceof Error ? current.message : ''
+    if (/private address at connect time/i.test(message)) return true
+    current = (current as { cause?: unknown }).cause
+  }
+  return false
+}
+
 /**
  * Validate a URL string AND its DNS resolution before a server-side fetch. Combines the sync
  * hostname-pattern check with a DNS lookup that rejects if ANY resolved address is private —
  * closing the `public-hostname → private-IP` bypass that `validateExternalURL` alone misses.
  */
 export async function assertUrlSafeToFetch(url: string): Promise<void> {
-  validateExternalURL(url)
+  try {
+    validateExternalURL(url)
+  } catch (error) {
+    throw new SafeFetchRefusal(
+      error instanceof Error ? error.message : 'Internal or private URLs are not allowed',
+      'private_address',
+    )
+  }
   const hostname = new URL(url).hostname.toLowerCase().replace(/^\[|\]$/g, '')
   let addresses: { address: string }[]
   try {
     addresses = await dns.lookup(hostname, { all: true })
   } catch {
-    throw new Error('Internal or private URLs are not allowed')
+    throw new SafeFetchRefusal('Internal or private URLs are not allowed', 'private_address')
   }
   if (addresses.length === 0 || addresses.some((a) => isPrivateIpAddress(a.address))) {
-    throw new Error('Internal or private URLs are not allowed')
+    throw new SafeFetchRefusal('Internal or private URLs are not allowed', 'private_address')
   }
+}
+
+/** True when the host and every resolved address are public. A refusal is not a URL to send onward. */
+export async function urlSafeToFetch(url: string): Promise<boolean> {
+  try {
+    await assertUrlSafeToFetch(url)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * True when this address is private, or DNS resolved it to a private address.
+ * A name that does not resolve is not itself a private address: the caller still
+ * must not treat a vendor's landing URL as safe without {@link urlSafeToFetch}.
+ */
+export async function isPrivateFetchTarget(url: string): Promise<boolean> {
+  try {
+    validateExternalURL(url)
+  } catch {
+    return true
+  }
+  const hostname = new URL(url).hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  let addresses: { address: string }[]
+  try {
+    addresses = await dns.lookup(hostname, { all: true })
+  } catch {
+    return false
+  }
+  return addresses.length === 0 || addresses.some((address) => isPrivateIpAddress(address.address))
 }
 
 /** Cap on redirect hops a safe fetch will follow (each re-validated). */
@@ -193,7 +260,7 @@ function connectTimeLookup(
       : [address as string]
     if (addrs.length === 0 || addrs.some((a) => isPrivateIpAddress(a))) {
       return callback(
-        new Error('Blocked: hostname resolved to a private address at connect time'),
+        new SafeFetchRefusal('Blocked: hostname resolved to a private address at connect time', 'connect_time'),
         [] as LookupAddress[],
         0,
       )
@@ -253,12 +320,22 @@ export async function safeFetch(
     if (options?.connectTimeIpCheck) {
       const port = (() => { try { return new URL(current).port } catch { return '' } })()
       if (port && port !== '80' && port !== '443') {
-        throw new Error('Blocked: disallowed port on a hostile-URL fetch (only 80/443 permitted)')
+        throw new SafeFetchRefusal('Blocked: disallowed port on a hostile-URL fetch (only 80/443 permitted)', 'blocked_port')
       }
     }
     const fetchInit: Record<string, unknown> = { ...init, redirect: 'manual' }
     if (dispatcher) fetchInit.dispatcher = dispatcher
-    const res = await fetch(current, fetchInit as RequestInit)
+    let res: Response
+    try {
+      res = await fetch(current, fetchInit as RequestInit)
+    } catch (error) {
+      if (isSafeFetchRefusal(error)) {
+        throw error instanceof SafeFetchRefusal
+          ? error
+          : new SafeFetchRefusal('Blocked: hostname resolved to a private address at connect time', 'connect_time')
+      }
+      throw error
+    }
     if (res.status >= 300 && res.status < 400) {
       const location = res.headers.get('location')
       if (!location) {

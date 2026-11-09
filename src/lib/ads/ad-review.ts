@@ -40,7 +40,7 @@ export const DEFAULT_AD_LENGTH_RANGES: Record<AdPlatform, AdLengthRange> = {
 /** The brand's saved look and tone, as the check reads it. */
 export interface AdReviewBrand {
   name: string
-  /** False when the workspace has no brand kit: the brand check then fails, it is never guessed. */
+  /** False when the workspace has no brand kit: the brand check is skipped, it is never guessed. */
   hasSavedLook: boolean
   colors: { background: string; foreground: string; accent: string; surface: string | null }
   fonts: { heading: string | null; body: string | null }
@@ -55,6 +55,8 @@ export type AdCheckId = (typeof AD_CHECK_IDS)[number]
 export interface AdCheckResult {
   pass: boolean
   reason: string
+  /** Set when this check is left out of the overall verdict. */
+  status?: 'skipped'
 }
 
 export interface AdReview {
@@ -86,7 +88,8 @@ plain-English sentence as the reason that names what you saw or heard (quote on-
 
 - brand: the colours, type and overall look on screen, and the tone of the words, match the BRAND
   block. Small differences in shade are fine; clearly different colours, a clashing look or a tone
-  the brand would not use fail. If the BRAND block says there are no saved rules, fail.
+  the brand would not use fail. If the BRAND block says there are no saved rules, still fill brand.
+  That check is skipped and is not a fail.
 - hook: something in the first 3 seconds grabs attention: a bold claim or question, on-screen text,
   a surprising image or fast motion. A slow logo or empty shot for the first 3 seconds fails.
 - offer: the ad makes clear what is being sold and why to buy it (a product benefit, price, deal or
@@ -138,9 +141,22 @@ const CHECK_LABELS: Record<AdCheckId, string> = {
   captions: 'Captions',
 }
 
+export function uncheckedBrand(name: string): AdCheckResult {
+  return {
+    pass: true,
+    status: 'skipped',
+    reason: `${name} has no saved brand rules, so brand was not checked.`,
+  }
+}
+
 export function overallFromChecks(checks: Record<AdCheckId, AdCheckResult>): Pick<AdReview, 'overall' | 'reason'> {
-  const failed = AD_CHECK_IDS.filter((id) => !checks[id].pass)
-  if (failed.length === 0) return { overall: 'pass', reason: 'All six checks passed.' }
+  const failed = AD_CHECK_IDS.filter((id) => checks[id].status !== 'skipped' && !checks[id].pass)
+  if (failed.length === 0) {
+    if (checks.brand.status === 'skipped') {
+      return { overall: 'pass', reason: 'Passed. Brand was not checked: no saved brand rules.' }
+    }
+    return { overall: 'pass', reason: 'All six checks passed.' }
+  }
   return {
     overall: 'fail',
     reason: `Failed ${failed.map((id) => CHECK_LABELS[id].toLowerCase()).join(', ')}: ${checks[failed[0]].reason}`,
@@ -227,9 +243,7 @@ export async function reviewAdVideo(params: ReviewAdVideoParams): Promise<AdRevi
       length,
       captions: skipped,
     }
-    if (!params.brand.hasSavedLook) {
-      checks.brand = { pass: false, reason: `${params.brand.name} has no saved brand rules to check against.` }
-    }
+    if (!params.brand.hasSavedLook) checks.brand = uncheckedBrand(params.brand.name)
     return {
       checks,
       ...overallFromChecks(checks),
@@ -295,9 +309,7 @@ export async function reviewAdVideo(params: ReviewAdVideoParams): Promise<AdRevi
     length,
     captions: reply?.captions ?? unjudged,
   }
-  if (!params.brand.hasSavedLook) {
-    checks.brand = { pass: false, reason: `${params.brand.name} has no saved brand rules to check against.` }
-  }
+  if (!params.brand.hasSavedLook) checks.brand = uncheckedBrand(params.brand.name)
   return {
     checks,
     ...overallFromChecks(checks),

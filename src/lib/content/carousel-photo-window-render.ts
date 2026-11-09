@@ -23,6 +23,7 @@ import {
 import {
   carouselSetHasPhotoSpot,
   isUsablePhotoSpace,
+  largestPhotoSpot,
   PHOTO_SPOT_MIN_AREA,
   PHOTO_SPOT_MIN_CONFIDENCE,
   photoSpotOverlayRoles,
@@ -487,7 +488,8 @@ export function planPhotoSlides(params: {
       reason,
       spots: windowsOf(windowSpots),
       // Review, round 1 — a strip left out is still a photograph STYLE shows: the painter keeps it plain.
-      extraSpots: windowsOf(windowSpots).length < windowSpots.length || referenceSpots.length > spots.length,
+      // ENG-1977 — any spot of the reference that is not one of this slide's windows.
+      extraSpots: referenceSpots.some((candidate) => !windowsOf(windowSpots).includes(candidate)),
       stylePosition: style!.position,
       styleUrl: style!.url,
       ...flags,
@@ -504,6 +506,12 @@ export function planPhotoSlides(params: {
       if (box && !boxTooSmall && style?.url) {
         return window([{ box, overlayRoles: [] }], spotTooSmall ? 'photo_spot_too_small_picture_box' : asked ? 'photo_ask_picture_box' : 'picture_box')
       }
+      // ENG-1977 (production 22c79ae2, 8 Nov) — every photo spot too small and no picture box to take
+      // the photo: the template drew a bare page in code (its own picture box was too small too, so the
+      // photo went as well) — neither the photo nor the copied look. The photo goes in the reference's
+      // largest spot instead, small but real, and the slide is painted in the copied look.
+      const largest = spotTooSmall ? largestPhotoSpot(referenceSpots) : undefined
+      if (largest && style?.url) return window([largest], 'photo_spot_small_window')
       return { mode: 'template' as const, reason: spotTooSmall || boxTooSmall ? 'photo_space_too_small' : 'real_photo_has_no_window', ...flags }
     }
     if (namedPersonWithPeople) return { mode: 'template' as const, reason: 'named_person_never_redrawn', ...flags }

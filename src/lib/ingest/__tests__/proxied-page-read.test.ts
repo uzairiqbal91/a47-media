@@ -51,6 +51,17 @@ describe('readPageThroughProxy', () => {
     )
   })
 
+  it('does not start a run for a private address, or keep a private landing', async () => {
+    expect(await readPageThroughProxy('http://127.0.0.1/latest', OPTS)).toEqual({ kind: 'refused', httpStatus: null })
+    expect(await readPageThroughProxy('http://169.254.169.254/latest/meta-data', OPTS)).toEqual({ kind: 'refused', httpStatus: null })
+    expect(deps.runActorBounded).not.toHaveBeenCalled()
+    deps.runActorBounded.mockResolvedValue({ status: 'SUCCEEDED', datasetId: 'ds', costUsd: 0.002, runId: 'r' })
+    deps.listItems.mockResolvedValue({
+      items: [{ crawl: { httpStatusCode: 200 }, html: '<h1>Story</h1>', metadata: { redirectedUrl: 'http://169.254.169.254/latest' } }],
+    })
+    expect(await readPageThroughProxy(URL_, OPTS)).toEqual({ kind: 'refused', httpStatus: 200 })
+  })
+
   it('no token: nothing is started and nothing is charged', async () => {
     deps.hasApifyToken.mockReturnValue(false)
     expect(await readPageThroughProxy(URL_, OPTS)).toEqual({ kind: 'unavailable' })

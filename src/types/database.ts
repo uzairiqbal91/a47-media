@@ -2506,6 +2506,7 @@ export type Database = {
           provider: string
           provider_video_url: string | null
           publisher_id: string
+          reupload_claim_token: string | null
           reupload_completed_at: string | null
           reupload_status: string | null
           source: string | null
@@ -2540,6 +2541,7 @@ export type Database = {
           provider?: string
           provider_video_url?: string | null
           publisher_id: string
+          reupload_claim_token?: string | null
           reupload_completed_at?: string | null
           reupload_status?: string | null
           source?: string | null
@@ -2574,6 +2576,7 @@ export type Database = {
           provider?: string
           provider_video_url?: string | null
           publisher_id?: string
+          reupload_claim_token?: string | null
           reupload_completed_at?: string | null
           reupload_status?: string | null
           source?: string | null

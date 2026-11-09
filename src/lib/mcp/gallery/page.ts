@@ -3,7 +3,16 @@ import { mediaLibraryFingerprint, readPublisherMediaLibrary } from '@/lib/api/v1
 import { decodeCursor } from '@/lib/media-library/query'
 import { normalizeImage, normalizeVideo, normalizeVoice } from '@/lib/media-library/normalize'
 import type { MediaLibraryItem, MediaType } from '@/lib/media-library/types'
-import { formatReadyFilesText, libraryCheckUrl, LINK_NONE, MediaLinkUnavailable } from '@/lib/mcp/b2c-media-links'
+import {
+  formatReadyFilesText,
+  isProviderMediaHost,
+  libraryCheckUrl,
+  LINK_COPY_FAILED,
+  LINK_NONE,
+  LINK_SOURCE_EXPIRED,
+  LINK_STILL_COPYING,
+  MediaLinkUnavailable,
+} from '@/lib/mcp/b2c-media-links'
 import {
   GALLERY_PAGE_DEFAULT,
   GALLERY_PAGE_MAX,
@@ -17,6 +26,7 @@ import {
 } from '@/lib/mcp/gallery/constants'
 import { videoFrameWebp } from '@/lib/mcp/gallery/poster'
 import { storeReachableProviderVideos } from '@/lib/mcp/gallery/store-video'
+import { SOURCE_EXPIRED } from '@/lib/storage/persist-provider-video'
 import { isAllowedMediaPreviewUrl, readAllowlistedPreview, type PreviewFetch } from '@/lib/mcp/preview-fetch'
 import { createServiceClient } from '@/lib/supabase/server'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
@@ -255,16 +265,34 @@ function processingCount(items: MediaLibraryItem[]): number {
   return items.filter((item) => item.status !== 'completed' && item.status !== 'failed' && item.status !== 'cancelled').length
 }
 
+function copyHold(item: MediaLibraryItem): string {
+  if (item.reuploadStatus !== 'failed') return LINK_STILL_COPYING
+  return item.errorMessage === SOURCE_EXPIRED ? LINK_SOURCE_EXPIRED : LINK_COPY_FAILED
+}
+
 async function readyText(items: MediaLibraryItem[]): Promise<string> {
   const files: { type: string; id: string; url: string }[] = []
+  const holds: string[] = []
   for (const item of items) {
     if (typeof item.mediaUrl !== 'string' || item.mediaUrl.trim().length === 0) continue
+    if (isProviderMediaHost(item.mediaUrl)) {
+      const hold = copyHold(item)
+      if (!holds.includes(hold)) holds.push(hold)
+      continue
+    }
     files.push({ type: item.type, id: item.id, url: await displayUrl(item.mediaUrl) })
   }
   const processing = processingCount(items)
-  if (files.length === 0) return processing > 0 ? stillProcessingLine(processing) : LINK_NONE
+  if (files.length === 0) {
+    if (holds.length > 0) return holds.join('\n')
+    return processing > 0 ? stillProcessingLine(processing) : LINK_NONE
+  }
   const ready = formatReadyFilesText(files)
-  return processing > 0 ? `${ready}\n${stillProcessingLine(processing)}` : ready
+  const extra = [
+    ...holds,
+    processing > 0 ? stillProcessingLine(processing) : '',
+  ].filter(Boolean)
+  return extra.length > 0 ? `${ready}\n${extra.join('\n')}` : ready
 }
 
 async function mapWithConcurrency<T, R>(items: T[], limit: number, run: (item: T) => Promise<R>): Promise<R[]> {
@@ -303,8 +331,11 @@ export async function loadGalleryPage(
   const supabase = await createServiceClient()
   let result = await readPublisherMediaLibrary(supabase, publisherId, params)
   if (result.ok) {
+    const hadProviderVideo = result.data.items.some((item) => (
+      item.type === 'video' && typeof item.mediaUrl === 'string' && isProviderMediaHost(item.mediaUrl)
+    ))
     const saved = await storeReachableProviderVideos(supabase, publisherId, result.data.items)
-    if (saved.length > 0) {
+    if (saved.length > 0 || hadProviderVideo) {
       const again = await readPublisherMediaLibrary(supabase, publisherId, params)
       if (again.ok) result = again
     }
@@ -366,7 +397,7 @@ async function refreshOwned(
       : Promise.resolve({ data: [], error: null }),
     videoIds.length
       ? supabase.from('ai_video_generations')
-        .select('id,publisher_id,prompt,negative_prompt,options,created_at,status,video_url,storage_path,storage_provider,duration_sec,credits_refunded,model,source')
+        .select('id,publisher_id,prompt,negative_prompt,options,created_at,status,video_url,storage_path,storage_provider,duration_sec,credits_refunded,model,source,reupload_status,error_message')
         .in('id', videoIds)
         .eq('publisher_id', publisherId)
       : Promise.resolve({ data: [], error: null }),

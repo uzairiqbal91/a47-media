@@ -13,7 +13,7 @@
     "dev:webpack": "concurrently -k -n app,workflow -c blue,magenta \"npm run dev:app:webpack\" \"npm run dev:workflow\"",
     "dev:staging": "tsx scripts/run-dev-staging.ts",
     "dev:staging:check": "tsx scripts/run-dev-staging.ts --check",
-    "build": "node scripts/build-mcp-gallery.mjs && node scripts/stage-showcase-ffmpeg.mjs && next build && npm run lint:server-traces",
+    "build": "node scripts/build-mcp-gallery.mjs && node scripts/stage-showcase-ffmpeg.mjs && next build && node scripts/lint/apply-caption-trace-excludes.mjs && npm run lint:server-traces",
     "start": "next start",
     "export": "next export",
     "test": "vitest",

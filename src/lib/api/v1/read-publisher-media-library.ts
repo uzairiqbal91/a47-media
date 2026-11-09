@@ -112,7 +112,7 @@ export async function readPublisherMediaLibrary(
       hideFailed((supabase
         .from('ai_video_generations')
         .select(
-          'id,publisher_id,prompt,negative_prompt,options,created_at,status,video_url,storage_path,storage_provider,duration_sec,credits_refunded,model,source',
+          'id,publisher_id,prompt,negative_prompt,options,created_at,status,video_url,storage_path,storage_provider,duration_sec,credits_refunded,model,source,reupload_status,error_message',
         )
         .eq('publisher_id', publisherId) as unknown as LibraryQuery)),
     )

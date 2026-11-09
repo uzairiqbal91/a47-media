@@ -11,7 +11,7 @@ import { z } from 'zod'
 
 import { LINK_NOT_FOUND, LINK_NOT_READY, LINK_SERVER_ERROR } from '@/lib/mcp/b2c-media-links'
 import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
-import { persistProviderVideo, type PersistProviderVideoResult } from '@/lib/storage/persist-provider-video'
+import { COPY_NOT_SAVED, persistProviderVideo, type PersistProviderVideoResult } from '@/lib/storage/persist-provider-video'
 import { assertToolAllowed, mcpToolActorForPublisher, type McpToolActor } from '@/lib/mcp/tool-access'
 import { createServiceClient } from '@/lib/supabase/server'
 import { formatUsageDollars } from '@/lib/usage/prices'
@@ -186,7 +186,7 @@ function copyFailure(reason: string): string {
   if (reason === 'no provider video' || reason === 'missing') {
     return 'This video has no source link to copy into storage.'
   }
-  if (reason === 'provider link expired') {
+  if (reason === 'provider link expired' || reason === 'source expired') {
     return 'The source link for this video has expired, so it cannot be copied into storage.'
   }
   const http = /HTTP (\d+)/.exec(reason)
@@ -194,6 +194,13 @@ function copyFailure(reason: string): string {
     return `The source link for this video has expired (HTTP ${http[1]}), so it cannot be copied into storage.`
   }
   if (reason === 'in progress') return 'This video is already being copied into storage.'
+  if (reason === 'saved without a file') {
+    return 'This video is marked saved, but the file is not in our storage.'
+  }
+  if (reason === 'not pending') {
+    return 'This video cannot be copied into storage from its current save state.'
+  }
+  if (reason === COPY_NOT_SAVED) return COPY_NOT_SAVED
   return `This video could not be copied into storage: ${reason}.`
 }
 

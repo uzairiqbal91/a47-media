@@ -1,6 +1,6 @@
 import { callOpenRouterVision } from '@/lib/ai/openrouter'
 import { BROWSER_UA, decodeEntities } from '@/lib/content/source-image'
-import { safeFetch, validateExternalURL } from '@/lib/net/safe-fetch'
+import { isSafeFetchRefusal, safeFetch, validateExternalURL } from '@/lib/net/safe-fetch'
 import { coerceProductSize, parseProductSizeText, withoutCredentials, type ProductSize } from '@/lib/studio/product-size'
 
 /**
@@ -63,7 +63,10 @@ export async function fetchPageHtml(pageUrl: string): Promise<{ html: string; ur
     await reader.cancel().catch(() => undefined)
     const landed = withoutCredentials(finalUrl)
     return isPublicHttpUrl(landed) ? { html, url: landed } : null
-  } catch {
+  } catch (error) {
+    // A private redirect, a blocked port, or a connect-time private address is a refusal.
+    // Callers that fall back to another reader must see it, not an empty page.
+    if (isSafeFetchRefusal(error)) throw error
     return null
   }
 }
@@ -172,7 +175,12 @@ async function readSizePhotos(urls: string[]): Promise<ProductSize | null> {
 }
 
 export async function readProductSize(pageUrl: string, fallbackText = ''): Promise<ProductSize | null> {
-  const page = await fetchPageHtml(pageUrl)
+  let page: { html: string; url: string } | null = null
+  try {
+    page = await fetchPageHtml(pageUrl)
+  } catch (error) {
+    if (!isSafeFetchRefusal(error)) throw error
+  }
   if (page) {
     const size =
       productSizeFromJsonLd(page.html) ??

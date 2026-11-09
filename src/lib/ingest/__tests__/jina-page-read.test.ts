@@ -43,6 +43,23 @@ describe('ENG-1131 review — where Jina actually landed', () => {
     expect(await readPageThroughJina('https://aka.ms/vscode')).toMatchObject({ kind: 'page', finalUrl: 'https://code.visualstudio.com/' })
   })
 
+  it('refuses a landing on a private address and does not request it', async () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    expect(await readPageThroughJina('http://127.0.0.1/latest')).toEqual({ kind: 'refused', httpStatus: null })
+    expect(await readPageThroughJina('http://169.254.169.254/latest/meta-data')).toEqual({ kind: 'refused', httpStatus: null })
+    expect(fetchMock).not.toHaveBeenCalled()
+    jinaAnswers({
+      data: {
+        url: URL_,
+        html: '<html><body>Article</body></html>',
+        httpStatus: 200,
+        metadata: { 'og:url': 'http://169.254.169.254/latest' },
+      },
+    })
+    expect(await readPageThroughJina(URL_)).toEqual({ kind: 'refused', httpStatus: 200 })
+  })
+
   it('falls back to the canonical link, and refuses a page that names no address of its own', async () => {
     jinaAnswers({ data: { url: URL_, html: `<html><head><link rel="canonical" href="${URL_}"></head><body>A</body></html>`, httpStatus: 200 } })
     expect(await readPageThroughJina(URL_)).toMatchObject({ kind: 'page', finalUrl: URL_ })

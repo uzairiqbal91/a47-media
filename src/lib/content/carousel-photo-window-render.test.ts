@@ -41,7 +41,7 @@ import {
   spotBoxClearOfCopy,
   withPixelReadPhotoSpots,
 } from '@/lib/content/carousel-photo-window-render'
-import { photoWindowSizes, referencePhotoSpots } from '@/lib/content/carousel-photo-spots'
+import { isUsablePhotoSpace, photoWindowSizes, referencePhotoSpots } from '@/lib/content/carousel-photo-spots'
 import {
   fitPhotoToWindow,
   PHOTO_DESK_ARTWORK_RULE,
@@ -354,10 +354,12 @@ describe('ENG-891 — each slide\'s photo mode', () => {
     // The desk sizes the same place: the column, and the slide still needs a real photo.
     expect(photoWindowSizes({ input: input(design5, slides), styleCount: 1 }).get(1)).toEqual({ width: 352, height: 713, photoSpot: true, spotCount: 0 })
 
-    // No picture box, or one that is a strip too (Aurum's 272x46): the template places it, real pixels.
+    // No picture box, or one that is a strip too (Aurum's 272x46): ENG-1977 — the photo goes in the strip
+    // itself, real pixels in the copied look, never the bare template page.
     for (const styleProfile of [profile({ 1: [strip] }), withBox(profile({ 1: [strip] }), { x: 0.1, y: 0.8, width: 0.252, height: 0.034 })]) {
-      const template = planPhotoSlides({ input: input(styleProfile, [operatorSlide(1)]), manifests: [manifest(1, 1)], analyses: [], requirements: [] })
-      expect(template.map((plan) => [plan.mode, plan.reason, plan.keepReal])).toEqual([['template', 'photo_space_too_small', true]])
+      const small = planPhotoSlides({ input: input(styleProfile, [operatorSlide(1)]), manifests: [manifest(1, 1)], analyses: [], requirements: [] })
+      expect(small.map((plan) => [plan.mode, plan.reason, plan.keepReal])).toEqual([['window', 'photo_spot_small_window', true]])
+      expect(small[0]).toMatchObject({ spots: [strip], extraSpots: false, styleUrl: 'https://set/1.png' })
       // The desk's size check keeps the strip's size, as before: there is no better window to size for.
       expect(photoWindowSizes({ input: input(styleProfile, [operatorSlide(1)]), styleCount: 1 }).get(1)).toEqual({ width: 1080, height: 108, photoSpot: true, spotCount: 0 })
     }
@@ -375,6 +377,57 @@ describe('ENG-891 — each slide\'s photo mode', () => {
     const smallBox = withBox(profile({ 1: [] }), { x: 0.5, y: 0.5, width: 242 / 1080, height: 235 / 1350 })
     expect(planPhotoSlides({ input: input(smallBox, [operatorSlide(1)]), manifests: [manifest(1, 1)], analyses: [], requirements: [] })[0])
       .toMatchObject({ mode: 'window', reason: 'photo_ask_picture_box' })
+  })
+
+  it('ENG-1977 — a 3:4 cover with four small arch photo spots windows the real photo in every arch (production 22c79ae2)', () => {
+    // The copied "@trans.paperitem" look as production stores it: four 0.194 x 0.219 arches side by side,
+    // 210x315 on the 1080x1440 slide, the picture box the first arch. Under the old 216 px line (15% of
+    // 1440) every arch was "too small" and the cover went to the bare template.
+    const arch = (x: number) => ({ box: { x, y: 0.563, width: 0.194, height: 0.219 }, overlayRoles: [], shape: 'arch' as const })
+    const arches = [arch(0.096), arch(0.3), arch(0.505), arch(0.709)]
+    const paper: CarouselStyleProfile = {
+      ...profile({ 1: arches }),
+      referenceSequence: profile({ 1: arches }).referenceSequence.map((entry) => ({ ...entry, layout: { ...entry.layout!, mediaBox: arches[0].box } })),
+    }
+    const tall = (slides: CarouselRenderSlide[]) => ({ ...input(paper, slides), height: 1440 }) as CarouselRenderInput
+    const slides = [photoSlide(1), photoSlide(2)]
+    const plans = planPhotoSlides({ input: tall(slides), manifests: [manifest(1, 1), manifest(2, 1)], analyses: [], requirements: [] })
+    expect(plans.map((plan) => [plan.mode, plan.reason, plan.keepReal])).toEqual([
+      ['window', 'reference_has_photo_spot', true],
+      ['window', 'reference_has_photo_spot', true],
+    ])
+    // Every arch is a window (cut to its arch shape), none left a plain panel.
+    expect(plans[0]).toMatchObject({ spots: arches, extraSpots: false, styleUrl: 'https://set/1.png' })
+    expect(plans[0].spots?.map((candidate) => candidate.shape)).toEqual(['arch', 'arch', 'arch', 'arch'])
+    // The desk sizes each photo for one arch and asks for a photo per arch.
+    expect(photoWindowSizes({ input: tall(slides), styleCount: 1 }).get(1)).toEqual({ width: 210, height: 315, photoSpot: true, spotCount: 4 })
+    // The line is the measured 202 px on either canvas: a strip stays a strip at 3:4 too.
+    expect(isUsablePhotoSpace({ x: 0, y: 0, width: 0.194, height: 0.219 }, { width: 1080, height: 1440 })).toBe(true)
+    expect(isUsablePhotoSpace({ x: 0, y: 0, width: 0.194, height: 0.219 }, { width: 1080, height: 1350 })).toBe(true)
+    expect(isUsablePhotoSpace({ x: 0, y: 0, width: 1, height: 0.0797 }, { width: 1080, height: 1440 })).toBe(false)
+    expect(isUsablePhotoSpace({ x: 0, y: 0, width: 200 / 1080, height: 0.3 }, { width: 1080, height: 1440 })).toBe(false)
+  })
+
+  it('ENG-1977 — when no photo spot can fit the photo and there is no picture box, it goes in the largest spot in the copied look, never the bare template', () => {
+    // Four arches too small to show a photo (130 px wide), and the picture box is one of them.
+    const arch = (x: number, width: number) => ({ box: { x, y: 0.6, width, height: 0.15 }, overlayRoles: [], shape: 'arch' as const })
+    const arches = [arch(0.1, 0.12), arch(0.3, 0.12), arch(0.5, 0.125), arch(0.7, 0.12)]
+    const paper: CarouselStyleProfile = {
+      ...profile({ 1: arches }),
+      referenceSequence: profile({ 1: arches }).referenceSequence.map((entry) => ({ ...entry, layout: { ...entry.layout!, mediaBox: arches[0].box } })),
+    }
+    const tall = (slides: CarouselRenderSlide[]) => ({ ...input(paper, slides), height: 1440 }) as CarouselRenderInput
+    const plans = planPhotoSlides({ input: tall([photoSlide(1)]), manifests: [manifest(1, 1)], analyses: [], requirements: [] })
+    expect(plans[0]).toMatchObject({ mode: 'window', reason: 'photo_spot_small_window', keepReal: true, stylePosition: 1, styleUrl: 'https://set/1.png' })
+    // The largest arch takes the photo; the other arches are photographs STYLE shows: kept plain panels.
+    expect(plans[0].spots).toEqual([arches[2]])
+    expect(plans[0].extraSpots).toBe(true)
+    // The desk checks the photo at that arch's size, one photo.
+    expect(photoWindowSizes({ input: tall([photoSlide(1)]), styleCount: 1 }).get(1)).toEqual({ width: 135, height: 216, photoSpot: true, spotCount: 0 })
+    // With no STYLE reference to paint the look from, the template still places it (real pixels).
+    const unrouted: CarouselReferenceManifest = { version: 1, slidePosition: 1, entries: [] }
+    expect(planPhotoSlides({ input: tall([photoSlide(1)]), manifests: [unrouted], analyses: [], requirements: [] })[0])
+      .toMatchObject({ mode: 'template', reason: 'real_photo_has_no_window' })
   })
 
   it('structured mode keeps an asked-for or operator photo real (the template); other slides paint as before', () => {

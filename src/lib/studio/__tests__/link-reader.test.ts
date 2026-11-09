@@ -14,7 +14,10 @@ const deps = vi.hoisted(() => ({
   listItems: vi.fn(),
 }))
 
-vi.mock('@/lib/net/safe-fetch', () => ({ safeFetch: deps.safeFetch }))
+vi.mock('@/lib/net/safe-fetch', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/net/safe-fetch')>()),
+  safeFetch: deps.safeFetch,
+}))
 vi.mock('@/lib/ai/x-post', () => ({ fetchXPost: deps.fetchXPost }))
 vi.mock('@/lib/ingest/social-post-media', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/ingest/social-post-media')>()),
@@ -33,7 +36,7 @@ vi.mock('@/lib/ingest/apify', () => ({
 }))
 
 import { extractLinks } from '../links'
-import { parseProductJsonLd, proxyCountryFor, readLink } from '../link-reader'
+import { parseProductJsonLd, proxyCountryFor, readLink, readProductMeta } from '../link-reader'
 
 describe('proxyCountryFor', () => {
   it('takes the shopper’s country from the link', () => {
@@ -84,7 +87,42 @@ describe('parseProductJsonLd', () => {
       name: 'Linen Midi Dress',
       images: ['https://shop.example/dress-front.jpg', 'https://shop.example/dress-back.jpg'],
       details: ['Brand: Maison', 'Colour: Beige', 'Material: 100% linen', 'Description: A relaxed midi dress.'],
+      category: null,
     })
+  })
+
+  it('reads og:title, og:image and a JSON-LD category from one page only', () => {
+    const samba = `<html><head>
+      <meta property="og:title" content="Samba OG Shoes">
+      <meta property="og:image" content="https://assets.example/samba.jpg">
+      <script type="application/ld+json">{"@type":"Product","name":"Samba OG Shoes","category":"Shoes","image":"https://assets.example/samba.jpg"}</script>
+    </head></html>`
+    const pegasus = `<html><head>
+      <meta property="og:title" content="Pegasus 41">
+      <meta property="og:image" content="https://assets.example/pegasus.jpg">
+    </head></html>`
+    const first = readProductMeta(samba, 'https://www.adidas.com/us/samba-og-shoes/B75806')
+    const second = readProductMeta(pegasus, 'https://www.nike.com/t/pegasus-41')
+    expect(first).toMatchObject({
+      name: 'Samba OG Shoes',
+      imageUrl: 'https://assets.example/samba.jpg',
+      categoryText: 'Shoes',
+    })
+    expect(second).toMatchObject({
+      name: 'Pegasus 41',
+      imageUrl: 'https://assets.example/pegasus.jpg',
+    })
+    expect(second.imageUrl).not.toBe(first.imageUrl)
+    expect(second.name).not.toContain('Samba')
+  })
+
+  it('does not take a product image on a private address', () => {
+    const html = `<html><head>
+      <meta property="og:title" content="Samba OG Shoes">
+      <meta property="og:image" content="http://169.254.169.254/latest">
+      <script type="application/ld+json">{"@type":"Product","name":"Samba OG Shoes","image":"http://127.0.0.1/secret.jpg"}</script>
+    </head></html>`
+    expect(readProductMeta(html, 'https://www.adidas.com/us/samba-og-shoes/B75806').imageUrl).toBeNull()
   })
 
   it('returns null when a page has no product data', () => {

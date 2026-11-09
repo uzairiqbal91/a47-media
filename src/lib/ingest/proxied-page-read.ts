@@ -13,6 +13,7 @@
 
 import { recordApifyCost, type CostSink } from '@/lib/clip-reel/fetch-instagram-clip'
 import { apifyClient, hasApifyToken, runActorBounded } from '@/lib/ingest/apify'
+import { isPrivateFetchTarget, urlSafeToFetch } from '@/lib/net/safe-fetch'
 import type { OperatorBlockedPageReader } from '@/lib/ai/read-operator-url'
 import { FEED_ARTICLE_FETCH_TIMEOUT_MS, readArticleFromPublisherFeed } from './feed-article-read'
 import { JINA_READ_TIMEOUT_MS, readPageThroughJina } from './jina-page-read'
@@ -88,6 +89,7 @@ export interface ProxiedPageReadOptions {
 /** Read one page through the residential proxy. Never throws. */
 export async function readPageThroughProxy(pageUrl: string, opts: ProxiedPageReadOptions): Promise<ProxiedPageRead> {
   if (!hasApifyToken()) return { kind: 'unavailable' }
+  if (await isPrivateFetchTarget(pageUrl)) return { kind: 'refused', httpStatus: null }
   const country = proxyCountryFor(pageUrl) ?? opts.defaultCountry ?? null
   let item: { html?: unknown; crawl?: { httpStatusCode?: unknown }; metadata?: { redirectedUrl?: unknown } }
   try {
@@ -124,6 +126,7 @@ export async function readPageThroughProxy(pageUrl: string, opts: ProxiedPageRea
   if (status === 404 || status === 410) return { kind: 'not_found' }
   if (typeof item.html !== 'string' || !item.html || status !== 200) return { kind: 'refused', httpStatus: status }
   const finalUrl = typeof item.metadata?.redirectedUrl === 'string' ? item.metadata.redirectedUrl : pageUrl
+  if (!(await urlSafeToFetch(finalUrl))) return { kind: 'refused', httpStatus: status }
   return { kind: 'page', html: item.html, finalUrl }
 }
 

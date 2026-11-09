@@ -3,6 +3,7 @@ import { readPublisherMediaJob } from '@/lib/api/v1/desk-reads'
 import { readPublisherGeneration } from '@/lib/api/v1/generation-status'
 import { readPublisherMediaLibrary } from '@/lib/api/v1/read-publisher-media-library'
 import { STORAGE_BUCKET as AI_IMAGE_BUCKET } from '@/lib/ai/ai-image-models'
+import { isAllowedVideoUrl } from '@/lib/ai/ai-video-providers'
 import { AI_VOICE_BUCKET } from '@/lib/ai/ai-voice-models'
 import type { MediaType } from '@/lib/media-library/types'
 import {
@@ -18,13 +19,28 @@ import {
   resolveVideoPosterUrl,
 } from '@/lib/mcp/video-preview'
 import { getRequestHost } from '@/lib/net/request-host'
+import { captionStorageTarget, CAPTIONS_PENDING_NOTE } from '@/lib/ads/burn-ad-captions'
+import { buildTosPublicUrl } from '@/lib/storage/tos-client'
 import { createServiceClient } from '@/lib/supabase/server'
 import { ITEM_META_KEY, MEDIA_ITEM_URI } from '@/lib/mcp/gallery/constants'
 import { isAllowedMediaPreviewUrl } from '@/lib/mcp/preview-fetch'
-import { studioUrlForVendorFetch } from '@/lib/storage/studio-signed-playback'
+import { requestCaptionBurn } from '@/lib/storage/kick-owned-video'
+import { persistProviderVideo, SOURCE_EXPIRED } from '@/lib/storage/persist-provider-video'
+import {
+  AI_VIDEO_BUCKET,
+  MCP_VIDEO_LINK_TTL_SECONDS,
+  studioSignedResponseUrl,
+  studioUrlForVendorFetch,
+  videoObjectPathForSign,
+} from '@/lib/storage/studio-signed-playback'
 
 export const LINK_NOT_FOUND = 'Not found. This account has no item with that id.'
 export const LINK_NOT_READY = 'Not ready. The file is not available yet.'
+export const LINK_STILL_COPYING = 'Still copying. Retry in a moment.'
+export const LINK_SOURCE_EXPIRED = "This clip's source link has expired and it could not be saved."
+export const LINK_COPY_FAILED = 'The video could not be saved.'
+export const LINK_OPEN_FAILED = 'Could not open this clip right now. Try again in a moment.'
+export const LINK_FILE_EXPIRES = 'The Check link is the lasting link. This file link expires in 7 days.'
 export const LINK_NONE = 'No ready files.'
 export const LINK_SERVER_ERROR = 'Something went wrong. Try again.'
 
@@ -120,9 +136,14 @@ export const MCP_REPLY_GUIDE = [
   'If audio appears in the tool result, leave it playable; still show the link and id.',
   'For a video, the picture is a poster (first frame or thumbnail), not a playable clip. Still show the video link.',
   'If the text says "Not ready", say the file is still being made and do not invent a link.',
+  'If the text says "Still copying", say the file is still being saved and to retry in a moment, and do not invent a link.',
+  'If the text says the source link has expired, say that and do not invent a link.',
+  'If the text says "could not be saved", say that in one sentence and do not invent a link.',
+  'If the text says "Could not open", say the clip could not be opened and to try again in a moment, and do not invent a link.',
   'If the text says "Not found", say this account does not have that item.',
   'If the text says "No ready files", say that in one sentence.',
   'If the text has a Check link, show that link so the person can open the job in the app.',
+  'If the text says the file link expires in 7 days, show the Check link as the lasting link and say the file link expires in 7 days.',
   'Do not paste the tool text as a code block.',
 ].join(' ')
 
@@ -174,9 +195,10 @@ export async function withCheckLink(text: string, id: string): Promise<string> {
   }
 }
 
-function formatFile(type: string, id: string, url: string, readyWord: boolean): string {
+function formatFile(type: string, id: string, url: string, readyWord: boolean, note?: string | null): string {
   const title = readyWord ? `${typeLabel(type)} ready` : typeLabel(type)
-  return `${title}\n${url}\nid: ${id}`
+  const extra = note ? `\n${note}` : ''
+  return `${title}${extra}\n${url}\nid: ${id}`
 }
 
 /** Same text `list_library_links` returns for a page of ready files. */
@@ -184,6 +206,150 @@ export function formatReadyFilesText(files: { type: string; id: string; url: str
   if (files.length === 0) return LINK_NONE
   const blocks = files.map((file) => formatFile(file.type, file.id, file.url, false))
   return `Ready files: ${blocks.length}\n\n${blocks.join('\n\n')}`
+}
+
+/** Set only on a signed storage file. A rolled-back public URL does not expire in 7 days. */
+function signedStorageNote(): string | null {
+  if (process.env.STUDIO_SIGNED_PLAYBACK === '0') return null
+  return LINK_FILE_EXPIRES
+}
+
+type VideoPlaybackRow = {
+  publisher_id: string
+  status: string
+  video_url: string | null
+  provider_video_url: string | null
+  storage_path: string | null
+  storage_provider: string | null
+  reupload_status: string | null
+  error_message: string | null
+}
+
+async function loadVideoPlaybackRow(
+  supabase: Awaited<ReturnType<typeof createServiceClient>>,
+  id: string,
+): Promise<VideoPlaybackRow | null> {
+  const { data, error } = await supabase
+    .from('ai_video_generations')
+    .select('publisher_id, status, video_url, provider_video_url, storage_path, storage_provider, reupload_status, error_message')
+    .eq('id', id)
+    .maybeSingle()
+  if (error || !data) return null
+  return data as VideoPlaybackRow
+}
+
+async function signOwnedVideo(
+  supabase: Awaited<ReturnType<typeof createServiceClient>>,
+  publisherId: string,
+  row: Pick<VideoPlaybackRow, 'storage_path' | 'storage_provider' | 'video_url'>,
+): Promise<string | null> {
+  const path = videoObjectPathForSign({ publisher_id: publisherId, ...row })
+  if (!path) return null
+  return studioSignedResponseUrl(supabase, AI_VIDEO_BUCKET, path, MCP_VIDEO_LINK_TTL_SECONDS)
+}
+
+/** A provider host is for the server to download. It is never a link we hand back. */
+export function isProviderMediaHost(url: string): boolean {
+  return isAllowedVideoUrl(url)
+}
+
+type OwnedPlayback =
+  | { kind: 'ready'; url: string; note: string | null }
+  | { kind: 'copying' }
+  | { kind: 'expired' }
+  | { kind: 'failed' }
+  | { kind: 'unavailable' }
+
+function holdReply(kind: 'copying' | 'expired' | 'failed' | 'unavailable'): { text: string; status: string } {
+  switch (kind) {
+    case 'copying':
+      return { text: LINK_STILL_COPYING, status: 'copying' }
+    case 'expired':
+      return { text: LINK_SOURCE_EXPIRED, status: 'expired' }
+    case 'failed':
+      return { text: LINK_COPY_FAILED, status: 'failed' }
+    case 'unavailable':
+      return { text: LINK_OPEN_FAILED, status: 'failed' }
+    default: {
+      const neverKind: never = kind
+      return neverKind
+    }
+  }
+}
+
+/** Storage link when the clip is copied. A copy still running returns no provider URL. */
+async function signedOwnedVideo(
+  supabase: Awaited<ReturnType<typeof createServiceClient>>,
+  publisherId: string,
+  row: Pick<VideoPlaybackRow, 'storage_path' | 'storage_provider' | 'video_url'>,
+): Promise<{ url: string } | { failed: true } | null> {
+  try {
+    const url = await signOwnedVideo(supabase, publisherId, row)
+    return url ? { url } : null
+  } catch (error) {
+    console.error('[mcp] video sign failed', error instanceof Error ? error.message : 'unknown')
+    return { failed: true }
+  }
+}
+
+async function ownedVideoPlaybackUrl(
+  supabase: Awaited<ReturnType<typeof createServiceClient>>,
+  publisherId: string,
+  id: string,
+): Promise<OwnedPlayback | null> {
+  const row = await loadVideoPlaybackRow(supabase, id)
+  if (!row || row.publisher_id !== publisherId) return null
+  const stored = await signedOwnedVideo(supabase, publisherId, row)
+  if (stored && 'failed' in stored) return { kind: 'unavailable' }
+  if (stored && 'url' in stored && !isProviderMediaHost(stored.url)) {
+    return { kind: 'ready', url: stored.url, note: signedStorageNote() }
+  }
+  if (row.reupload_status === 'failed') {
+    return { kind: row.error_message === SOURCE_EXPIRED ? 'expired' : 'failed' }
+  }
+  if (row.status === 'completed') {
+    let copyMissed = false
+    let deadSource = false
+    try {
+      const saved = await persistProviderVideo(supabase, id, { pastWindow: true })
+      if (saved.ok) {
+        const copied = await signedOwnedVideo(supabase, publisherId, {
+          storage_path: null,
+          storage_provider: null,
+          video_url: saved.videoUrl,
+        })
+        if (copied && 'failed' in copied) return { kind: 'unavailable' }
+        if (copied && 'url' in copied && !isProviderMediaHost(copied.url)) {
+          return { kind: 'ready', url: copied.url, note: signedStorageNote() }
+        }
+        copyMissed = true
+      } else if (saved.reason === SOURCE_EXPIRED) {
+        deadSource = true
+      } else {
+        copyMissed = true
+      }
+    } catch (error) {
+      console.error('[mcp] video copy failed', id, error instanceof Error ? error.message : 'unknown')
+      copyMissed = true
+    }
+    // A copy may have landed even when this attempt did not sign it.
+    const again = await loadVideoPlaybackRow(supabase, id)
+    if (again && again.publisher_id === publisherId) {
+      const recovered = await signedOwnedVideo(supabase, publisherId, again)
+      if (recovered && 'failed' in recovered) return { kind: 'unavailable' }
+      if (recovered && 'url' in recovered && !isProviderMediaHost(recovered.url)) {
+        return { kind: 'ready', url: recovered.url, note: signedStorageNote() }
+      }
+      if (again.reupload_status === 'failed') {
+        return { kind: again.error_message === SOURCE_EXPIRED ? 'expired' : 'failed' }
+      }
+    }
+    if (deadSource) return { kind: 'expired' }
+    if (copyMissed) return { kind: 'copying' }
+  }
+  const plain = row.video_url?.trim() ?? ''
+  if (plain && !isProviderMediaHost(plain)) return { kind: 'ready', url: plain, note: null }
+  return null
 }
 
 async function openable(url: string): Promise<string> {
@@ -295,28 +461,78 @@ export async function listLibraryLinks(
     (item) => typeof item.mediaUrl === 'string' && item.mediaUrl.trim().length > 0,
   )
   if (!ready.length) return textOnly(LINK_NONE)
-  const urls = await Promise.all(ready.map(async (item) => ({
-    item,
-    url: await openable(item.mediaUrl as string),
-  })))
-  const text = formatReadyFilesText(urls.map(({ item, url }) => ({
+  const files: { item: (typeof ready)[number]; url: string }[] = []
+  const holds: string[] = []
+  for (const item of ready) {
+    const raw = item.mediaUrl as string
+    if (item.type === 'video' && isProviderMediaHost(raw)) {
+      const hold = item.reuploadStatus === 'failed'
+        ? (item.errorMessage === SOURCE_EXPIRED ? LINK_SOURCE_EXPIRED : LINK_COPY_FAILED)
+        : LINK_STILL_COPYING
+      if (!holds.includes(hold)) holds.push(hold)
+      continue
+    }
+    files.push({ item, url: await openable(raw) })
+  }
+  if (!files.length) return textOnly(holds[0] ?? LINK_NONE)
+  const listed = formatReadyFilesText(files.map(({ item, url }) => ({
     type: item.type,
     id: item.id,
     url,
   })))
+  const text = holds.length > 0 ? `${listed}\n${holds.join('\n')}` : listed
 
   // One owned file only. Never fan out base64 for a multi-item list.
-  if (limit === 1 && urls.length === 1 && urls[0].item.type === 'image' && input.type === 'image') {
-    return withOwnedImagePreview(text, urls[0].url)
+  if (limit === 1 && files.length === 1 && files[0].item.type === 'image' && input.type === 'image') {
+    return withOwnedImagePreview(text, files[0].url)
   }
-  if (limit === 1 && urls.length === 1 && urls[0].item.type === 'voice' && input.type === 'voice') {
-    return withOwnedAudioPreview(text, urls[0].url)
+  if (limit === 1 && files.length === 1 && files[0].item.type === 'voice' && input.type === 'voice') {
+    return withOwnedAudioPreview(text, files[0].url)
   }
-  if (limit === 1 && urls.length === 1 && urls[0].item.type === 'video' && input.type === 'video') {
-    const item = urls[0].item
+  if (limit === 1 && files.length === 1 && files[0].item.type === 'video' && input.type === 'video') {
+    const item = files[0].item
     return withOwnedVideoPoster(text, item.videoOptions ?? null, item.posterUrl)
   }
   return textOnly(text)
+}
+
+type CaptionOwned =
+  | { kind: 'none' }
+  | { kind: 'retry' }
+  | { kind: 'unavailable' }
+  | { kind: 'file'; url: string; note: string | null }
+
+/** Caption rows use the stored file only. A missing copy says to retry and never uses video_url. */
+async function captionOwnedPlayback(
+  supabase: Awaited<ReturnType<typeof createServiceClient>>,
+  publisherId: string,
+  id: string,
+): Promise<CaptionOwned> {
+  const { data, error } = await supabase
+    .from('ai_video_generations')
+    .select('publisher_id, options, storage_provider, storage_path')
+    .eq('id', id)
+    .maybeSingle()
+  if (error || !data || data.publisher_id !== publisherId) return { kind: 'none' }
+  const target = captionStorageTarget(data.options, data.storage_path)
+  if (target.kind !== 'file') return target
+  if (data.storage_provider === 'tos') {
+    const url = buildTosPublicUrl(target.path)
+    if (!url || isAllowedVideoUrl(url)) return { kind: 'retry' }
+    return { kind: 'file', url, note: target.note }
+  }
+  try {
+    const url = await signOwnedVideo(supabase, publisherId, {
+      storage_path: target.path,
+      storage_provider: 'supabase',
+      video_url: null,
+    })
+    if (!url || isAllowedVideoUrl(url)) return { kind: 'retry' }
+    return { kind: 'file', url, note: target.note ?? signedStorageNote() }
+  } catch (signError) {
+    console.error('[mcp] caption sign failed', signError instanceof Error ? signError.message : 'unknown')
+    return { kind: 'unavailable' }
+  }
 }
 
 export async function getGenerationLink(
@@ -332,6 +548,45 @@ export async function getGenerationLink(
   if (result.data.publisher_id !== publisherId) return textOnly(LINK_NOT_FOUND)
   const kind = input.kind === 'image' || input.kind === 'video' || input.kind === 'voice' ? input.kind : null
   let url = result.data.output_url?.trim() ?? ''
+  let note: string | null = null
+  if (input.kind === 'video') {
+    const captions = await captionOwnedPlayback(supabase, publisherId, input.id)
+    if (captions.kind === 'unavailable') {
+      const held = holdReply('unavailable')
+      return {
+        text: await withCheckLink(held.text, input.id),
+        item: generationViewItem({
+          id: input.id,
+          type: 'video',
+          status: held.status,
+          title: typeLabel('video'),
+        }),
+      }
+    }
+    if (captions.kind === 'file') {
+      url = captions.url
+      note = captions.note
+      if (note === CAPTIONS_PENDING_NOTE) await requestCaptionBurn(input.id)
+    } else {
+      const playback = await ownedVideoPlaybackUrl(supabase, publisherId, input.id)
+      if (playback && playback.kind !== 'ready') {
+        const held = holdReply(playback.kind)
+        return {
+          text: await withCheckLink(held.text, input.id),
+          item: generationViewItem({
+            id: input.id,
+            type: 'video',
+            status: held.status,
+            title: typeLabel('video'),
+          }),
+        }
+      }
+      if (playback?.kind === 'ready') {
+        url = playback.url
+        note = playback.note
+      }
+    }
+  }
   if (!url && input.kind === 'voice') {
     url = (await voiceStorageUrl(supabase, publisherId, input.id)) ?? ''
   }
@@ -350,8 +605,9 @@ export async function getGenerationLink(
       }),
     }
   }
-  const openUrl = await openable(url)
-  const text = await withCheckLink(formatFile(input.kind, input.id, openUrl, true), input.id)
+  // Video links are already signed for 7 days. openable signs again for 1 hour.
+  const openUrl = input.kind === 'video' ? url : await openable(url)
+  const text = await withCheckLink(formatFile(input.kind, input.id, openUrl, true, note), input.id)
   const item = generationViewItem({
     id: input.id,
     type: kind,
@@ -385,16 +641,44 @@ export async function getVideoJobLink(publisherId: string, id: string): Promise<
     return textOnly(LINK_NOT_FOUND)
   }
   if (result.data.publisher_id !== publisherId) return textOnly(LINK_NOT_FOUND)
-  const url = result.data.video_url?.trim() ?? ''
   const pending = generationViewItem({
     id,
     type: 'video',
     status: result.data.status,
     title: 'Video',
   })
+  let url = ''
+  let note: string | null = null
+  const captions = await captionOwnedPlayback(supabase, publisherId, id)
+  if (captions.kind === 'unavailable') {
+    const held = holdReply('unavailable')
+    return {
+      text: await withCheckLink(held.text, id),
+      item: generationViewItem({ ...pending, status: held.status }),
+    }
+  }
+  if (captions.kind === 'file') {
+    url = captions.url
+    note = captions.note
+    if (note === CAPTIONS_PENDING_NOTE) await requestCaptionBurn(id)
+  } else {
+    const playback = await ownedVideoPlaybackUrl(supabase, publisherId, id)
+    if (playback && playback.kind !== 'ready') {
+      const held = holdReply(playback.kind)
+      return {
+        text: await withCheckLink(held.text, id),
+        item: generationViewItem({ ...pending, status: held.status }),
+      }
+    }
+    if (playback?.kind === 'ready') {
+      url = playback.url
+      note = playback.note
+    }
+  }
   if (!url) return { text: await withCheckLink(LINK_NOT_READY, id), item: pending }
-  const openUrl = await openable(url)
-  const text = await withCheckLink(formatFile('video', id, openUrl, true), id)
+  // Already signed for 7 days. openable would sign this again for 1 hour.
+  const openUrl = url
+  const text = await withCheckLink(formatFile('video', id, openUrl, true, note), id)
   const source = await ownedVideoPosterSource(supabase, publisherId, id)
   const poster = source ? resolveVideoPosterUrl(source.options, source.posterUrl) : null
   const item = generationViewItem({

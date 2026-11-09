@@ -23,6 +23,8 @@ import {
   type CandidatePhotoMeasurement,
   type FindPhotoRepeats,
   pickExtraPanelPhotos,
+  placedPhotoOutlet,
+  placedPhotoRecord,
 } from '@/lib/content/carousel-photo-desk'
 import type { CarouselImageAnalysis, CarouselImageCandidate, CarouselSlideImageScore } from '@/lib/content/carousel-image-matcher'
 import type { CarouselSubjectRequirement } from '@/lib/content/carousel-subject-requirement'
@@ -958,5 +960,31 @@ describe('ENG-1893 — a several-panel slide takes further photos the desk passe
     })
     expect(both.get(1)).toEqual(['video-still-3'])
     expect(both.get(2)).toEqual(['video-still-4'])
+  })
+})
+
+describe('ENG-1978 — a placed photo always records the outlet it is credited to', () => {
+  const assignment = { candidateId: 'verified-source-image-2', totalScore: 0.71, semanticRelevance: 0.8, entityMatch: 1, sameEvent: false }
+  const cited = {
+    sourceUrl: 'https://cyprus-mail.com/2026/11/05/portugals-ronaldo-announces-international-retirement',
+    imageUrl: 'https://cyprus-mail.com/wp-content/uploads/2026/11/RONALDO.jpg',
+    sourceName: 'cyprus-mail.com',
+  }
+  const outletOf = (deskRecord: ReturnType<typeof placedPhotoRecord>) => (deskRecord.outcome === 'placed' ? deskRecord.outlet : 'not placed')
+
+  it('a cited article photo (prod 22c79ae2: outlet was null) records the source name, else the site', () => {
+    expect(outletOf(placedPhotoRecord({ assignment, candidate: cited, verdict: undefined }))).toBe('cyprus-mail.com')
+    expect(placedPhotoOutlet({ ...cited, sourceName: 'Photo: Cyprus Mail' })).toBe('Cyprus Mail')
+    expect(placedPhotoOutlet({ ...cited, sourceName: undefined, sourceUrl: 'https://www.cyprus-mail.com/a' })).toBe('cyprus-mail.com')
+  })
+
+  it('the search\'s outlet wins; the operator\'s own photo records none unless it is a kept web photo', () => {
+    expect(placedPhotoOutlet({ ...cited, outlet: 'A / Wikimedia Commons, CC BY 2.0' })).toBe('A / Wikimedia Commons, CC BY 2.0')
+    expect(outletOf(placedPhotoRecord({ assignment, candidate: { ...cited, sourceName: 'Operator-supplied photo' }, verdict: undefined, operatorSupplied: true }))).toBeUndefined()
+    expect(placedPhotoOutlet({ ...cited, sourceName: 'Photo: thestar.com.my', kept: true }, true)).toBe('thestar.com.my')
+  })
+
+  it('no name and an unreadable page address → no outlet rather than a made-up one', () => {
+    expect(placedPhotoOutlet({ sourceUrl: 'not a url', sourceName: '  ' })).toBeUndefined()
   })
 })

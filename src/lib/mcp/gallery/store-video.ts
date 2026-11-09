@@ -1,7 +1,8 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { isAllowedClientVideoDownloadUrl } from '@/lib/ai/ai-video-providers'
 import { isAllowedMediaPreviewUrl } from '@/lib/mcp/preview-fetch'
-import { downloadAndUploadVideo } from '@/lib/storage/upload-video'
+import { persistProviderVideo } from '@/lib/storage/persist-provider-video'
+import { reuploadRetryOpen } from '@/lib/storage/reupload-claim'
 
 /**
  * Provider CDNs are temporary. Volces signatures last about a day, and DashScope
@@ -39,43 +40,34 @@ async function copyOne(
 ): Promise<boolean> {
   const { data, error } = await supabase
     .from('ai_video_generations')
-    .select('id,publisher_id,status,video_url,provider_video_url,storage_path,reupload_status')
+    .select('id,publisher_id,status,video_url,provider_video_url,storage_path,completed_at')
     .eq('id', id)
     .eq('publisher_id', publisherId)
     .maybeSingle()
   if (error || !data || data.status !== 'completed') return false
-  // The reupload cron or the status check is copying this clip now (ENG-1497).
-  if (data.reupload_status === 'uploading') return false
   const storagePath = typeof data.storage_path === 'string' ? data.storage_path : ''
   if (storagePath.startsWith(`${publisherId}/`)) return false
+
+  const completedAt = typeof data.completed_at === 'string' ? data.completed_at : null
+  if (!reuploadRetryOpen(completedAt)) {
+    await persistProviderVideo(supabase, id, { pastWindow: true })
+    return false
+  }
 
   const candidates = [data.provider_video_url, data.video_url].filter(
     (url): url is string => typeof url === 'string' && isAllowedClientVideoDownloadUrl(url),
   )
+  let reachable = false
   for (const url of candidates) {
-    if (!(await stillVideo(url))) continue
-    const result = await downloadAndUploadVideo({
-      videoUrl: url,
-      publisherId,
-      rowId: id,
-      serviceClient: supabase,
-      upsert: true,
-    })
-    if (!result.ok) continue
-    const { error: updateError } = await supabase
-      .from('ai_video_generations')
-      .update({
-        video_url: result.videoUrl,
-        storage_path: result.storagePath,
-        storage_provider: result.storageProvider,
-        reupload_status: 'completed',
-        reupload_completed_at: new Date().toISOString(),
-      })
-      .eq('id', id)
-      .eq('publisher_id', publisherId)
-    if (!updateError) return true
+    if (await stillVideo(url)) {
+      reachable = true
+      break
+    }
   }
-  return false
+  if (!reachable) return false
+
+  const saved = await persistProviderVideo(supabase, id, { pastWindow: true })
+  return saved.ok && !saved.alreadyStored
 }
 
 export async function storeReachableProviderVideos(

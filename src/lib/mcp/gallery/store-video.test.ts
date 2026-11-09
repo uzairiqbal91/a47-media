@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { downloadAndUploadVideo } = vi.hoisted(() => ({ downloadAndUploadVideo: vi.fn() }))
+const { persistProviderVideo } = vi.hoisted(() => ({ persistProviderVideo: vi.fn() }))
 
-vi.mock('@/lib/storage/upload-video', () => ({ downloadAndUploadVideo }))
+vi.mock('@/lib/storage/persist-provider-video', () => ({
+  persistProviderVideo: (...args: unknown[]) => persistProviderVideo(...args),
+}))
 vi.mock('@/lib/ai/ai-video-providers', () => ({
   isAllowedClientVideoDownloadUrl: (url: string) => url.startsWith('https://cdn.example/'),
 }))
@@ -11,17 +13,12 @@ vi.mock('@/lib/mcp/preview-fetch', () => ({ isAllowedMediaPreviewUrl: () => fals
 import { storeReachableProviderVideos } from './store-video'
 
 function client(row: Record<string, unknown>) {
-  const updates: unknown[] = []
   const b: Record<string, unknown> = {}
   b.from = () => b
   b.select = () => b
   b.eq = () => b
   b.maybeSingle = async () => ({ data: row, error: null })
-  b.update = (payload: unknown) => {
-    updates.push(payload)
-    return { eq: () => ({ eq: async () => ({ error: null }) }) }
-  }
-  return { client: b, updates }
+  return b
 }
 
 const item = { id: 'v1', type: 'video', status: 'completed', mediaUrl: 'https://cdn.example/v.mp4' }
@@ -44,13 +41,7 @@ beforeEach(() => {
     status: 206,
     headers: { 'content-type': 'video/mp4' },
   })))
-  downloadAndUploadVideo.mockResolvedValue({
-    ok: true,
-    videoUrl: 'https://x.supabase.co/storage/v1/object/public/ai_videos/u1/v1.mp4',
-    storagePath: 'u1/v1.mp4',
-    storageProvider: 'supabase',
-    fileSizeBytes: 10,
-  })
+  persistProviderVideo.mockResolvedValue({ ok: false, reason: 'in progress' })
 })
 
 afterEach(() => {
@@ -58,23 +49,50 @@ afterEach(() => {
 })
 
 describe('storeReachableProviderVideos', () => {
-  it('ENG-1497: leaves a clip alone while the reupload cron or status check is copying it', async () => {
-    const { client: supabase, updates } = client(videoRow('uploading'))
-
-    const saved = await storeReachableProviderVideos(supabase as never, 'u1', [item])
+  it('copies through the shared claim and reports nothing while that claim is busy', async () => {
+    const saved = await storeReachableProviderVideos(client(videoRow('uploading')) as never, 'u1', [item])
 
     expect(saved).toEqual([])
-    expect(downloadAndUploadVideo).not.toHaveBeenCalled()
-    expect(updates).toEqual([])
+    expect(persistProviderVideo).toHaveBeenCalledWith(expect.anything(), 'v1', { pastWindow: true })
   })
 
-  it('copies a finished clip nobody is copying', async () => {
-    const { client: supabase, updates } = client(videoRow('pending'))
+  it('reports a clip the claim path stored', async () => {
+    persistProviderVideo.mockResolvedValue({
+      ok: true,
+      videoUrl: 'https://x.supabase.co/storage/v1/object/public/ai_videos/u1/v1.mp4',
+      alreadyStored: false,
+    })
 
-    const saved = await storeReachableProviderVideos(supabase as never, 'u1', [item])
+    const saved = await storeReachableProviderVideos(client(videoRow('pending')) as never, 'u1', [item])
 
     expect(saved).toEqual(['v1'])
-    expect(downloadAndUploadVideo).toHaveBeenCalledTimes(1)
-    expect(updates).toEqual([expect.objectContaining({ reupload_status: 'completed', storage_path: 'u1/v1.mp4' })])
+    expect(persistProviderVideo).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not report a clip that was already stored', async () => {
+    persistProviderVideo.mockResolvedValue({
+      ok: true,
+      videoUrl: 'https://x.supabase.co/storage/v1/object/public/ai_videos/u1/v1.mp4',
+      alreadyStored: true,
+    })
+
+    const saved = await storeReachableProviderVideos(client(videoRow('completed')) as never, 'u1', [item])
+
+    expect(saved).toEqual([])
+  })
+
+  it('does not fetch a provider file once the retry window has passed', async () => {
+    const fetchSpy = vi.fn(async () => new Response(null, { status: 206, headers: { 'content-type': 'video/mp4' } }))
+    vi.stubGlobal('fetch', fetchSpy)
+    const row = {
+      ...videoRow('pending'),
+      completed_at: new Date(Date.now() - 13 * 60 * 60 * 1000).toISOString(),
+    }
+
+    const saved = await storeReachableProviderVideos(client(row) as never, 'u1', [item])
+
+    expect(saved).toEqual([])
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(persistProviderVideo).toHaveBeenCalledWith(expect.anything(), 'v1', { pastWindow: true })
   })
 })

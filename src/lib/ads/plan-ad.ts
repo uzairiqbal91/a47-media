@@ -178,6 +178,18 @@ function briefCaption(
   return next
 }
 
+/** Prompt text. A problem the brief did not give is left out, never a stand-in. */
+function promptFill(text: string | undefined, values: Record<string, string>, problemGiven: boolean): string {
+  let source = text
+  if (!problemGiven && source?.includes('{problem}')) {
+    source = source
+      .replace(/:\s*\{problem\}\.\s*/g, '. ')
+      .replace(/\s+(with|for)\s+\{problem\}/gi, '')
+      .replace(/\{problem\}/g, '')
+  }
+  return fill(source, values)
+}
+
 /**
  * Retimes the beats to the cut, keeping their proportions. A cut under 10 s keeps only the
  * `cutdown` beats, and its last beat carries the offer so the short cut still has one.
@@ -276,6 +288,11 @@ export function planAd(brief: AdBrief): AdPlanResult {
     claim: clean(brief.claim),
   }
   if (!values.offer) missing.push('offer')
+  // A claim is the hook caption, so a missing hook line is not a gap.
+  if (values.claim) {
+    const hookAt = missing.indexOf('hook')
+    if (hookAt >= 0) missing.splice(hookAt, 1)
+  }
   const notes: string[] = []
   // H5 with no claim captions the hook line instead, never a claim of its own.
   if (pattern?.id === 'H5' && !values.claim) {
@@ -301,13 +318,14 @@ export function planAd(brief: AdBrief): AdPlanResult {
   const timeline: string[] = []
   // H2 with no offer falls back to the hook line; `missing` already flags the offer.
   const offerFirst = pattern?.id === 'H2' && Boolean(values.offer)
+  const problemGiven = Boolean(clean(brief.problem))
   for (const beat of timeBeats(withHookPattern(template, pattern), durationSec)) {
-    const line = spoken ? sentence(fill(beat.line, values).replace(/^["']|["']$/g, '')) : ''
+    const line = spoken ? sentence(promptFill(beat.line, values, problemGiven).replace(/^["']|["']$/g, '')) : ''
     const fallsBack = (pattern?.id === 'H2' && !offerFirst) || (pattern?.id === 'H5' && !values.claim)
     let caption = beat.job === 'hook' && fallsBack ? '{hook}' : beat.onScreen
     // Offer-first: the offer sits over the hook, so no later caption repeats it (it is still said).
     if (offerFirst && beat.job !== 'hook') caption = beat.job === 'offer' ? '' : caption?.replace('{offer}. ', '')
-    caption = briefCaption(caption, beat.job, values, Boolean(clean(brief.problem)))
+    caption = briefCaption(caption, beat.job, values, problemGiven)
     const onScreen = fill(caption, values)
     beats.push({
       startSec: beat.startSec,
@@ -317,7 +335,7 @@ export function planAd(brief: AdBrief): AdPlanResult {
       ...(onScreen ? { onScreen } : {}),
     })
     const said = line ? ` They say: "${line}"` : ''
-    timeline.push(`${beat.startSec}-${beat.endSec}s: ${sentence(fill(beat.camera, values))} ${sentence(fill(beat.action, values))}${said}`)
+    timeline.push(`${beat.startSec}-${beat.endSec}s: ${sentence(promptFill(beat.camera, values, problemGiven))} ${sentence(promptFill(beat.action, values, problemGiven))}${said}`)
   }
 
   const prompt = [

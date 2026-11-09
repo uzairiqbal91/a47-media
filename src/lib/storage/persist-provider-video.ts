@@ -4,19 +4,33 @@
  * The provider link dies after about a day. The reupload cron does this copy on the
  * live site, but that timer does not run on staging, so a clip finished there never
  * gets a lasting file. The status check saves the one clip it just finished, and
- * saves it again on the next open while the provider link is still alive.
+ * a link or gallery open can save it again. Both stop after the same 12 hour
+ * retry window the cron uses. Past that, the row is failed and no download starts.
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { burnStoredAdCaptions } from '@/lib/ads/burn-ad-captions'
 import { isAllowedVideoUrl } from '@/lib/ai/ai-video-providers'
+import { readCaptionRecord } from '@/lib/ads/burn-ad-captions'
 import { releaseVirtualPortraits } from '@/lib/ai/byteplus-library'
+import { requestCaptionBurn } from '@/lib/storage/kick-owned-video'
 import { syncGenerationFeedRow } from '@/lib/agent/media-bridge'
-import { deleteVideoFromStorage, downloadAndUploadVideo, type DownloadAndUploadResult } from '@/lib/storage/upload-video'
-
-const REUPLOAD_UPLOADING = 'uploading' as const
-
-/** A second request must not start another download while the first is still copying. */
-const FRESH_UPLOAD_MS = 2 * 60 * 1000
+import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
+import {
+  bindReuploadOwner,
+  claimIsFresh,
+  commitReuploadRun,
+  dropOwnUpload,
+  openReuploadRun,
+  releaseObservedStaleClaim,
+  releaseReuploadRun,
+  reuploadClaimFields,
+  reuploadRetryOpen,
+  REUPLOAD_COMPLETED,
+  REUPLOAD_UPLOADING,
+  type ReuploadRun,
+} from '@/lib/storage/reupload-claim'
+import { downloadAndUploadVideo, type DownloadAndUploadResult } from '@/lib/storage/upload-video'
 
 /** Provider links last 24h. Stop trying once that window is gone. */
 export const PROVIDER_VIDEO_SAVE_WINDOW_MS = 23 * 60 * 60 * 1000
@@ -27,6 +41,8 @@ type PersistRow = {
   provider_video_url: string | null
   video_url: string | null
   reupload_status: string | null
+  reupload_claim_token: string | null
+  error_message: string | null
   storage_path: string | null
   storage_provider: string | null
   completed_at: string | null
@@ -35,6 +51,17 @@ type PersistRow = {
   options: unknown
   /** BytePlus account that holds the job's portraits. Null for other vendors (position 0). */
   account_index: number | null
+}
+
+/** A gone source (or the saved marker) means the provider link is dead. Do not download it again. */
+export const SOURCE_EXPIRED = 'source expired'
+
+/** Stored once the shared retry window has passed. The link text uses the same words. */
+export const COPY_NOT_SAVED = 'The video could not be saved.'
+
+/** 403, 404, and 410 are a dead file. A 5xx, a timeout, or a storage error is not. */
+export function providerDownloadIsDead(reason: string): boolean {
+  return /\bHTTP (403|404|410)\b/.test(reason)
 }
 
 export type PersistProviderVideoResult =
@@ -49,8 +76,8 @@ export function providerVideoStillSaveable(completedAt: string | null, now = Dat
 }
 
 /**
- * Another request stored this clip while we held the claim (the MCP gallery copies without
- * one), so our own upload hit "already exists". When the row already plays our file, the save
+ * Another request stored this clip while we held the claim, so our own upload hit
+ * "already exists". When the row already plays our file, the save
  * is done: finish our claim as completed instead of putting the clip back in the queue, where
  * every later try would hit the same file (ENG-1497). Returns the stored link, or null.
  */
@@ -58,6 +85,7 @@ export async function adoptStoredCopy(
   serviceClient: SupabaseClient,
   rowId: string,
   publisherId: string,
+  token: string,
 ): Promise<string | null> {
   const { data } = await serviceClient
     .from('ai_video_generations')
@@ -65,19 +93,20 @@ export async function adoptStoredCopy(
     .eq('id', rowId)
     .maybeSingle()
   if (!data) return null
-  if (data.storage_path !== `${publisherId}/${rowId}.mp4`) return null
+  if (!ownedStoragePath(publisherId, data.storage_path)) return null
   if (!data.video_url || data.video_url === data.provider_video_url) return null
-  if (data.reupload_status === 'completed') return data.video_url
-  const { data: adopted } = await serviceClient
-    .from('ai_video_generations')
-    .update({
-      reupload_status: 'completed',
-      reupload_completed_at: data.reupload_completed_at ?? new Date().toISOString(),
-    })
-    .eq('id', rowId)
-    .eq('reupload_status', REUPLOAD_UPLOADING)
-    .select('id')
-    .maybeSingle()
+  if (data.reupload_status === REUPLOAD_COMPLETED) return data.video_url
+  const { data: adopted } = await bindReuploadOwner(
+    serviceClient
+      .from('ai_video_generations')
+      .update({
+        reupload_status: REUPLOAD_COMPLETED,
+        reupload_completed_at: data.reupload_completed_at ?? new Date().toISOString(),
+        reupload_claim_token: null,
+      })
+      .eq('id', rowId),
+    token,
+  ).select('id').maybeSingle()
   return adopted ? data.video_url : null
 }
 
@@ -115,15 +144,18 @@ export type HeldClipUpload =
  */
 export async function uploadHeldClip(
   serviceClient: SupabaseClient,
-  params: { videoUrl: string; publisherId: string; rowId: string },
+  params: { videoUrl: string; publisherId: string; rowId: string; run: ReuploadRun },
 ): Promise<HeldClipUpload> {
   let adopted: string | null = null
   try {
     const result = await downloadAndUploadVideo({
-      ...params,
+      videoUrl: params.videoUrl,
+      publisherId: params.publisherId,
+      rowId: params.rowId,
+      objectName: params.run.objectName,
       serviceClient,
       replaceExisting: async () => {
-        adopted = await adoptStoredCopy(serviceClient, params.rowId, params.publisherId)
+        adopted = await adoptStoredCopy(serviceClient, params.rowId, params.publisherId, params.run.token)
         return adopted === null
       },
     })
@@ -132,6 +164,25 @@ export async function uploadHeldClip(
     if (adopted) return { kind: 'adopted', videoUrl: adopted }
     throw error
   }
+}
+
+/** Captions ride along after the file is ours. A miss still leaves the uncaptioned file. */
+async function captionedPlayback(client: SupabaseClient, rowId: string, fallback: string): Promise<string> {
+  try {
+    const burned = await burnStoredAdCaptions(client, rowId)
+    if (burned.state === 'ready' && burned.videoUrl) return burned.videoUrl
+    return fallback
+  } catch (error) {
+    console.error('[persist-video] captions', rowId, error instanceof Error ? error.message : 'unknown')
+    return fallback
+  }
+}
+
+/** Start the caption encode on its own route. This does not wait for ffmpeg. */
+async function kickPendingCaptions(row: Pick<PersistRow, 'id' | 'options'>): Promise<void> {
+  const record = readCaptionRecord(row.options)
+  if (!record || record.status !== 'pending') return
+  await requestCaptionBurn(row.id)
 }
 
 /** The feed card and any held virtual portraits follow a clip once its file is ours. */
@@ -155,11 +206,36 @@ async function finishSave(serviceClient: SupabaseClient, row: PersistRow): Promi
 async function loadRow(serviceClient: SupabaseClient, rowId: string): Promise<PersistRow | null> {
   const { data, error } = await serviceClient
     .from('ai_video_generations')
-    .select('id, publisher_id, provider_video_url, video_url, reupload_status, storage_path, storage_provider, completed_at, updated_at, client_workspace_id, options, account_index')
+    .select('id, publisher_id, provider_video_url, video_url, reupload_status, reupload_claim_token, error_message, storage_path, storage_provider, completed_at, updated_at, client_workspace_id, options, account_index')
     .eq('id', rowId)
     .maybeSingle()
   if (error || !data) return null
   return data as PersistRow
+}
+
+/**
+ * The retry window is over. Claim the row, then fail that claim, so a newer
+ * run is left alone. No download.
+ */
+async function closeExpiredRetry(
+  serviceClient: SupabaseClient,
+  rowId: string,
+  claimStatus: string | null,
+): Promise<PersistProviderVideoResult> {
+  const run = openReuploadRun(rowId)
+  const claim = serviceClient
+    .from('ai_video_generations')
+    .update(reuploadClaimFields(run))
+    .eq('id', rowId)
+  const { data: claimed } = claimStatus == null
+    ? await claim.is('reupload_status', null).select('id').maybeSingle()
+    : await claim.eq('reupload_status', claimStatus).select('id').maybeSingle()
+  if (!claimed) return { ok: false, reason: 'in progress' }
+  const released = await releaseReuploadRun(serviceClient, rowId, run.token, 'failed', {
+    error_message: COPY_NOT_SAVED,
+  })
+  if (!released) return { ok: false, reason: 'lost claim' }
+  return { ok: false, reason: COPY_NOT_SAVED }
 }
 
 /** A provider URL this process is allowed to download. */
@@ -171,10 +247,19 @@ function providerSourceUrl(row: PersistRow, pastWindow: boolean): string | null 
 
 export type PersistProviderVideoOptions = {
   /**
-   * Download even after the usual save window. Fal links can outlive that window.
+   * Copy a row the usual status check would skip, including one already marked
+   * failed, and allow the playback url when the provider url is gone.
+   * The 12 hour retry window still applies. A fresh copy stays in progress.
    * A link that no longer downloads still fails, with the download's own reason.
    */
   pastWindow?: boolean
+}
+
+/** Pending is always copyable. Past the window, anything except saved or in progress is too. */
+function canCopyStatus(status: string | null, pastWindow: boolean): boolean {
+  if (status === 'pending') return true
+  if (!pastWindow) return false
+  return status !== 'completed' && status !== REUPLOAD_UPLOADING
 }
 
 /**
@@ -189,25 +274,33 @@ export async function persistProviderVideo(
   const row = await loadRow(serviceClient, rowId)
   if (!row) return { ok: false, reason: 'missing' }
 
-  if (row.reupload_status === 'completed' && row.storage_path && row.video_url) {
-    return { ok: true, videoUrl: row.video_url, alreadyStored: true }
-  }
-
-  if (row.reupload_status === REUPLOAD_UPLOADING) {
-    const updatedMs = row.updated_at ? new Date(row.updated_at).getTime() : 0
-    if (Date.now() - updatedMs < FRESH_UPLOAD_MS) {
-      return { ok: false, reason: 'in progress' }
-    }
-    await serviceClient
-      .from('ai_video_generations')
-      .update({ reupload_status: 'pending' })
-      .eq('id', rowId)
-      .eq('reupload_status', REUPLOAD_UPLOADING)
-  } else if (row.reupload_status !== 'pending') {
-    return { ok: false, reason: 'not pending' }
-  }
-
   const pastWindow = options.pastWindow === true
+  if (row.reupload_status === 'completed' && row.storage_path && row.video_url) {
+    return { ok: true, videoUrl: await captionedPlayback(serviceClient, rowId, row.video_url), alreadyStored: true }
+  }
+  if (row.reupload_status === 'failed' && row.error_message === SOURCE_EXPIRED) {
+    return { ok: false, reason: SOURCE_EXPIRED }
+  }
+
+  let claimStatus = row.reupload_status
+  if (row.reupload_status === REUPLOAD_UPLOADING) {
+    if (claimIsFresh(row.updated_at)) return { ok: false, reason: 'in progress' }
+    const released = await releaseObservedStaleClaim(serviceClient, {
+      id: rowId,
+      token: row.reupload_claim_token,
+      claimedAt: row.updated_at ?? new Date(0).toISOString(),
+    })
+    if (!released) return { ok: false, reason: 'in progress' }
+    claimStatus = 'pending'
+  } else if (!canCopyStatus(row.reupload_status, pastWindow)) {
+    return { ok: false, reason: row.reupload_status === 'completed' ? 'saved without a file' : 'not pending' }
+  }
+
+  if (!reuploadRetryOpen(row.completed_at)) {
+    if (claimStatus === 'failed') return { ok: false, reason: COPY_NOT_SAVED }
+    return closeExpiredRetry(serviceClient, rowId, claimStatus)
+  }
+
   if (!pastWindow && !providerVideoStillSaveable(row.completed_at)) {
     return { ok: false, reason: 'provider link expired' }
   }
@@ -222,13 +315,14 @@ export async function persistProviderVideo(
     return { ok: false, reason: 'no provider video' }
   }
 
-  const { data: claimed } = await serviceClient
+  const run = openReuploadRun(row.id)
+  const claim = serviceClient
     .from('ai_video_generations')
-    .update({ reupload_status: REUPLOAD_UPLOADING })
+    .update(reuploadClaimFields(run))
     .eq('id', rowId)
-    .eq('reupload_status', 'pending')
-    .select('id')
-    .maybeSingle()
+  const { data: claimed } = claimStatus == null
+    ? await claim.is('reupload_status', null).select('id').maybeSingle()
+    : await claim.eq('reupload_status', claimStatus).select('id').maybeSingle()
 
   if (!claimed) return { ok: false, reason: 'in progress' }
 
@@ -237,59 +331,49 @@ export async function persistProviderVideo(
       videoUrl: source,
       publisherId: row.publisher_id,
       rowId: row.id,
+      run,
     })
     if (upload.kind === 'adopted') {
       await finishSave(serviceClient, row)
+      await kickPendingCaptions(row)
       return { ok: true, videoUrl: upload.videoUrl, alreadyStored: true }
     }
     const result = upload.result
     if (!result.ok) {
-      await serviceClient
-        .from('ai_video_generations')
-        .update({ reupload_status: 'pending' })
-        .eq('id', rowId)
-        .eq('reupload_status', REUPLOAD_UPLOADING)
-      return { ok: false, reason: result.reason }
+      const dead = providerDownloadIsDead(result.reason)
+      const released = await releaseReuploadRun(
+        serviceClient,
+        rowId,
+        run.token,
+        dead ? 'failed' : 'pending',
+        dead ? { error_message: SOURCE_EXPIRED } : {},
+      )
+      if (!released) return { ok: false, reason: 'lost claim' }
+      return { ok: false, reason: dead ? SOURCE_EXPIRED : result.reason }
     }
 
-    const { data: saved } = await serviceClient
-      .from('ai_video_generations')
-      .update({
-        video_url: result.videoUrl,
-        storage_path: result.storagePath,
-        storage_provider: result.storageProvider,
-        reupload_status: 'completed',
-        reupload_completed_at: new Date().toISOString(),
-      })
-      .eq('id', rowId)
-      .eq('reupload_status', REUPLOAD_UPLOADING)
-      .select('id')
-      .maybeSingle()
+    const saved = await commitReuploadRun(serviceClient, rowId, run.token, {
+      video_url: result.videoUrl,
+      storage_path: result.storagePath,
+      storage_provider: result.storageProvider,
+    })
 
     if (!saved) {
-      // Every copy of this clip writes the same path, so the row may already play this file.
-      const { data: current } = await serviceClient
-        .from('ai_video_generations')
-        .select('storage_path')
-        .eq('id', rowId)
-        .maybeSingle()
-      if (current?.storage_path !== result.storagePath) {
-        await deleteVideoFromStorage(result.storagePath, result.storageProvider, serviceClient)
-      }
+      await dropOwnUpload(serviceClient, rowId, {
+        storagePath: result.storagePath,
+        storageProvider: result.storageProvider,
+      })
       return { ok: false, reason: 'lost claim' }
     }
     await saveMeasuredDuration(serviceClient, rowId, result.durationSec)
 
     await finishSave(serviceClient, row)
+    await kickPendingCaptions(row)
 
     console.log(`[persist-video] saved ${row.id}`)
-    return { ok: true, videoUrl: result.videoUrl, alreadyStored: false }
+    return { ok: true, videoUrl: await captionedPlayback(serviceClient, rowId, result.videoUrl), alreadyStored: false }
   } catch (error) {
-    await serviceClient
-      .from('ai_video_generations')
-      .update({ reupload_status: 'pending' })
-      .eq('id', rowId)
-      .eq('reupload_status', REUPLOAD_UPLOADING)
+    await releaseReuploadRun(serviceClient, rowId, run.token, 'pending')
     const message = error instanceof Error ? error.message : 'upload failed'
     console.error(`[persist-video] failed ${rowId}:`, message)
     return { ok: false, reason: message }

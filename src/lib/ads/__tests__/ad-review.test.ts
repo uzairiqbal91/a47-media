@@ -129,12 +129,15 @@ describe('reviewAdVideo', () => {
     expect(review.checks.length.pass).toBe(true)
   })
 
-  it('fails the brand check when the brand has no saved rules, whatever the model says', async () => {
+  it('skips the brand check when the brand has no saved rules, and that does not fail the ad', async () => {
     const review = await reviewAdVideo({
       videoPath: video, brand: { ...brand, hasSavedLook: false }, platform: 'tiktok', probeDuration: async () => 12,
       callModel: vi.fn().mockResolvedValue(completion(JSON.stringify(allPass))),
     })
-    expect(review.checks.brand.pass).toBe(false)
+    expect(review.checks.brand.status).toBe('skipped')
+    expect(review.checks.brand.reason).toContain('no saved brand rules')
+    expect(review.overall).toBe('pass')
+    expect(review.reason).toBe('Passed. Brand was not checked: no saved brand rules.')
     expect(adReviewBrandBlock({ ...brand, hasSavedLook: false })).toContain('no saved brand rules')
   })
 })

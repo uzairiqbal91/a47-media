@@ -33,9 +33,11 @@ export async function uploadVideoToStorage(
   upsert = false,
   /** WebM keeps transparency (ENG-1495 background removal); everything else is MP4. */
   container: 'mp4' | 'webm' = 'mp4',
+  /** Overrides the filename stem. A copy claim passes its own token so two runs do not share a key. */
+  objectName?: string,
 ): Promise<UploadResult> {
   const provider = getStorageProvider()
-  const storagePath = `${publisherId}/${rowId}.${container}`
+  const storagePath = `${publisherId}/${objectName ?? rowId}.${container}`
   const contentType = container === 'webm' ? 'video/webm' : 'video/mp4'
 
   if (provider === 'tos') {
@@ -106,6 +108,8 @@ export interface DownloadAndUploadParams {
    * downloaded, so the provider is never fetched twice (ENG-1497).
    */
   replaceExisting?: () => Promise<boolean>
+  /** Filename stem. Defaults to `rowId`. A reupload claim passes a per-run name. */
+  objectName?: string
 }
 
 export type DownloadAndUploadResult =
@@ -150,10 +154,14 @@ export async function downloadAndUploadVideo(
 
   let result: UploadResult
   try {
-    result = await uploadVideoToStorage(videoBuffer, publisherId, rowId, serviceClient, params.upsert === true)
+    result = await uploadVideoToStorage(
+      videoBuffer, publisherId, rowId, serviceClient, params.upsert === true, 'mp4', params.objectName,
+    )
   } catch (error) {
     if (!params.replaceExisting || !isAlreadyStoredError(error) || !(await params.replaceExisting())) throw error
-    result = await uploadVideoToStorage(videoBuffer, publisherId, rowId, serviceClient, true)
+    result = await uploadVideoToStorage(
+      videoBuffer, publisherId, rowId, serviceClient, true, 'mp4', params.objectName,
+    )
   }
   return { ok: true, ...result, fileSizeBytes: videoBuffer.byteLength, durationSec: mp4DurationSeconds(videoBuffer) }
 }

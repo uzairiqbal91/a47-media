@@ -533,8 +533,11 @@ export async function startVideo(
   const id = ids[0]
   if (!id) return startText('The video did not start.', true)
   const jobStatus = body?.status === 'completed' ? 'completed' : 'processing'
+  const readyText = `Video started. This used ${usagePhrase(quote.usageCents)}. The card shows it when it is ready.\n${LINK_NOT_READY}\nid: ${id}`
+  const linked = await withCheckLink(readyText, id)
+  const text = linked.includes('\nCheck:') ? linked : `${readyText}\nCheck: /dashboard/library?item=${id}`
   return {
-    text: `Video started. This used ${usagePhrase(quote.usageCents)}. The card shows it when it is ready.`,
+    text,
     item: generationViewItem({ id, type: 'video', status: jobStatus, title: input.prompt }),
   }
 }

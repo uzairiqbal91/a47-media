@@ -10,6 +10,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { isAllowedVideoUrl } from '@/lib/ai/ai-video-providers'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { recordVideoGenerationCost } from '@/lib/costs/video-cost'
+import { handOffOwnedVideo } from '@/lib/storage/kick-owned-video'
 
 export type VideoCompletionResult =
   | { success: true; videoUrl: string; source: 'cdn' }
@@ -73,6 +74,10 @@ export async function handleVideoCompletion(
   // ENG-1141 — the vendor's cost, recorded once by the handler that won the completion. BytePlus
   // rows are recorded by their token reconcile instead, which knows what the job really used.
   recordVideoGenerationCost(serviceClient, row.id, {}, { skipProvider: 'byteplus' })
+  // Staging does not run Vercel crons. Hand the copy to the long internal route.
+  // This request only waits for that route to accept the job. The link read
+  // copies again if this handoff does not finish. The reupload cron stays the backstop.
+  await handOffOwnedVideo(row.id)
 
   return { success: true, videoUrl, source: 'cdn' }
 }

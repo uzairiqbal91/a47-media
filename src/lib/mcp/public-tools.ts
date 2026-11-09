@@ -58,7 +58,7 @@ export const MCP_PUBLIC_TOOLS = [
   { name: 'start_video', line: `A prompt alone is Kling 3.0, ${MCP_VIDEO.seconds}s, 720p, 16:9, silent. ${MCP_VIDEO_PRICE_LINE}. Any other option needs confirmedUsageCents.` },
   { name: 'list_ad_templates', line: 'Lists the nine hook patterns, the ad templates (one per format) and the styles they run in, tagged by category, audience and product needs. 9:16, 15 seconds by default, 6 to 20. Free.' },
   { name: 'plan_ad', line: 'Turns a template, a style, a hook pattern and a short brief into a prompt, the start_video arguments and the captions. Free, starts nothing.' },
-  { name: 'make_ad', line: 'Makes one Seedance ad from a product link, or three. 9:16, 15 seconds unless you name a length. One quote covers the set. Pass confirmedUsageCents to start. Saves to your library. Nothing is posted.' },
+  { name: 'make_ad', line: 'Makes one Seedance 2.5 ad from a product link, or three. 9:16, 15 seconds unless you name a length. Optional template and style, the same names as plan_ad. Footwear and apparel default to reveal. Skincare and beauty default to talking head. One quote names the product, the image and the template. Pass confirmedUsageCents to start. Saves to your library. Nothing is posted.' },
   { name: 'resize_ad', line: 'Reframes or sharpens an ad from make_ad. 9:16, 1:1, 16:9 or 4:5, and 1080p when you ask to upscale. An explicit shape is up to 10 seconds. With no options, a longer clip is sharpened (up to 60.5 seconds). One quote. Pass quoteId and confirmedUsageCents to start. Saves to your library. Nothing is posted.' },
   { name: 'my_brand', line: 'Reads this account\'s colours, logo, fonts, voice and chosen style. Pass colors, logoUrl or voice to change those. Free.' },
   { name: 'usage_left', line: 'How much usage this account has left this week, and how much it has used. Free. This account only.' },
@@ -130,16 +130,23 @@ When they ask to see their library, call \`show_media_gallery\`. claude.ai, Clau
 ## How to answer
 
 Lead with one plain sentence.
+Ad check: use the tool's one-sentence verdict, then each short fix. A skipped brand check is not a fail.
 Show each file as a clickable link, with its type (Image, Video, Voice, or Sound scene) as the label.
 Put the id on the next line.
 If a picture appears in the tool result, leave it visible; still show the link and id.
 If audio appears in the tool result, leave it playable; still show the link and id.
 For a video, the picture is a poster (first frame or thumbnail), not a playable clip. Still show the video link.
+If the text says captions are still being added, or could not be added, say that and still show the video link.
 If the text says "Not ready", say the file is still being made and do not invent a link.
+If the text says "Still copying", say the file is still being saved and to retry in a moment, and do not invent a link.
+If the text says the source link has expired, say that and do not invent a link.
+If the text says "could not be saved", say that in one sentence and do not invent a link.
+If the text says "Could not open", say the clip could not be opened and to try again in a moment, and do not invent a link.
 If the text says "Not found", say this account does not have that item.
 If the text says "No ready files", say that in one sentence.
 If the text says this key cannot spend usage, say that in one sentence.
 If the text has a Check link, show that link so the person can open the job in the app.
+If the text says the file link expires in 7 days, show the Check link as the lasting link and say the file link expires in 7 days.
 Do not paste the tool text as a code block.
 
 ## When they ask for more than one
@@ -155,8 +162,8 @@ ${askCards(harness)}
 ## After you start something
 
 - Image: call \`start_image\` with the prompt. To use a picture already in this library, call \`pick_reference\` with kind image on that turn. If the card is not visible, pass the number as \`referenceChoice\`. A photo from the chat is \`photo\` on ChatGPT. On any other host, call \`save_chat_photo\` with kind image on that same turn. The card continues. Do not show an id. The call waits. Leave any picture visible.
-- Video: a prompt alone starts Kling 3.0, 3 seconds, 720p, 16:9, silent. For any other option, call \`estimate_video_cost\`, then \`start_video\` with that \`confirmedUsageCents\`. To use a picture already in this library, call \`pick_reference\` with kind video. If the card is not visible, pass \`referenceChoice\`. A chat photo becomes the first frame: pass \`photo\` on ChatGPT, or call \`save_chat_photo\` with kind video. The card shows progress and then the video. Do not show an id. Do not say the file is missing. Pass the same \`idempotencyKey\` on retry.
-- Ad: call \`make_ad\` with the product link. One ad, Seedance, 9:16, 15 seconds, unless they asked for three or a length. It quotes the whole set once. Pass \`confirmedUsageCents\` to start. The files land in the library. Nothing is posted. Pass the same \`idempotencyKey\` on retry. To change the shape or sharpness of an ad already in the library, call \`resize_ad\` with its id. Pass \`quoteId\` and \`confirmedUsageCents\` from that quote. Nothing is posted.
+- Video: a prompt alone starts Kling 3.0, 3 seconds, 720p, 16:9, silent. For any other option, call \`estimate_video_cost\`, then \`start_video\` with that \`confirmedUsageCents\`. To use a picture already in this library, call \`pick_reference\` with kind video. If the card is not visible, pass \`referenceChoice\`. A chat photo becomes the first frame: pass \`photo\` on ChatGPT, or call \`save_chat_photo\` with kind video. The card shows progress and then the video. The tool text includes the generation id and a Check link. Show both when the card is not visible. When the card is visible, do not repeat the id. Do not say the file is missing. Pass the same \`idempotencyKey\` on retry.
+- Ad: call \`make_ad\` with the product link. One ad, Seedance 2.5, 9:16, 15 seconds, unless they asked for three or a length. Optional template and style use the same names as plan_ad. When they are left out, footwear and apparel use reveal, and skincare and beauty use talking head. The quote names the product, the image from that page, and the template. If the page had no product image, nothing is quoted. Pass \`confirmedUsageCents\` to start. The files land in the library. Nothing is posted. Pass the same \`idempotencyKey\` on retry. To change the shape or sharpness of an ad already in the library, call \`resize_ad\` with its id. Pass \`quoteId\` and \`confirmedUsageCents\` from that quote. Nothing is posted.
 - Usage left: when they ask how much usage they have left, call \`usage_left\`. Free. This account only.
 - Voice: call \`start_speech\` with the text. It uses Maia unless they named a voice. Pass \`confirmedUsageCents\` from the one-line quote. Pass the same \`idempotencyKey\` on retry. A long script returns an id. Poll \`get_generation_link\` with kind \`voice\`.
 - Sound scene: show the Check link from the first reply. That opens the job in the app.

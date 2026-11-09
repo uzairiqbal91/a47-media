@@ -14,15 +14,24 @@ import { pollWanJob } from '@/lib/ai/dashscope-video-provider'
 import { syncGenerationFeedRow } from '@/lib/agent/media-bridge'
 import { hasReuploadWork } from '@/lib/ai/video-generation-idle'
 import { releaseVirtualPortraits } from '@/lib/ai/byteplus-library'
-import { saveMeasuredDuration, uploadHeldClip } from '@/lib/storage/persist-provider-video'
+import { burnNextPendingAdCaption } from '@/lib/ads/burn-ad-captions'
+import { providerDownloadIsDead, saveMeasuredDuration, SOURCE_EXPIRED, uploadHeldClip } from '@/lib/storage/persist-provider-video'
+import { requestCaptionBurn } from '@/lib/storage/kick-owned-video'
+import {
+  commitReuploadRun,
+  dropOwnUpload,
+  listStaleReuploadClaims,
+  openReuploadRun,
+  releaseObservedStaleClaim,
+  releaseReuploadRun,
+  reuploadClaimFields,
+  REUPLOAD_FAILED,
+  REUPLOAD_RETRY_WINDOW_MS,
+} from '@/lib/storage/reupload-claim'
 
 export const maxDuration = 120
 
-// Typed constant for intermediate status (prevents ghost-status typo bugs)
-const REUPLOAD_UPLOADING = 'uploading' as const
-
-// CDN URLs expire after 24h. Stop retrying after 12h to avoid wasting cron cycles.
-const MAX_REUPLOAD_AGE_MS = 12 * 60 * 60 * 1000
+// Same cutoff as the read path. Past it, a pending row is failed and not retried.
 
 export async function GET(request: NextRequest) {
   const cronStartMs = Date.now()
@@ -37,38 +46,26 @@ export async function GET(request: NextRequest) {
   const serviceClient = await createServiceClient()
 
   if (!(await hasReuploadWork(serviceClient))) {
-    console.log('[reupload] skipped_idle')
-    return NextResponse.json({ ok: true, processed: 0, skipped_idle: true })
+    const captions = await burnNextPendingAdCaption(serviceClient)
+    if (!captions) {
+      console.log('[reupload] skipped_idle')
+      return NextResponse.json({ ok: true, processed: 0, skipped_idle: true })
+    }
+    return NextResponse.json({ ok: true, processed: 0, captions: 1 })
   }
 
   // ENG-622: probe with SELECT before UPDATE. PostgREST still records an UPDATE in
   // pg_stat_statements when zero rows match — every empty cron tick was paying that tax twice.
-  const staleCutoff = new Date(Date.now() - 10 * 60 * 1000).toISOString()
-  const { data: staleCandidates } = await serviceClient
-    .from('ai_video_generations')
-    .select('id')
-    .eq('reupload_status', REUPLOAD_UPLOADING)
-    .lt('updated_at', staleCutoff)
-    .limit(50)
-
-  if (staleCandidates?.length) {
-    const { data: staleRows } = await serviceClient
-      .from('ai_video_generations')
-      .update({ reupload_status: 'pending' })
-      .in(
-        'id',
-        staleCandidates.map((r) => r.id),
-      )
-      .eq('reupload_status', REUPLOAD_UPLOADING)
-      .select('id')
-
-    if (staleRows?.length) {
-      console.log(`[reupload] stale_reset: ${staleRows.length}`)
-    }
+  // Each reset matches the token we just read, so a takeover that replaced it is left alone.
+  const staleCandidates = await listStaleReuploadClaims(serviceClient)
+  let staleReset = 0
+  for (const stale of staleCandidates) {
+    if (await releaseObservedStaleClaim(serviceClient, stale)) staleReset += 1
   }
+  if (staleReset > 0) console.log(`[reupload] stale_reset: ${staleReset}`)
 
   // Expire old pending reuploads — CDN URLs are stale after 12h, no point retrying
-  const reuploadCutoff = new Date(Date.now() - MAX_REUPLOAD_AGE_MS).toISOString()
+  const reuploadCutoff = new Date(Date.now() - REUPLOAD_RETRY_WINDOW_MS).toISOString()
   const { data: expiredCandidates } = await serviceClient
     .from('ai_video_generations')
     .select('id, publisher_id, client_workspace_id')
@@ -88,7 +85,7 @@ export async function GET(request: NextRequest) {
       .select('id, publisher_id, client_workspace_id')
 
     if (expiredRows?.length) {
-      console.warn(`[reupload] expired: ${expiredRows.length} rows past ${MAX_REUPLOAD_AGE_MS / 3600000}h cutoff`)
+      console.warn(`[reupload] expired: ${expiredRows.length} rows past ${REUPLOAD_RETRY_WINDOW_MS / 3600000}h cutoff`)
       // The render completed but the permanent-storage reupload gave up → the deliverable is lost.
       // Mark the agent feed row + its anchor run terminally failed (markFailed) so it can't sit at
       // 'processing' forever (the run was created 'processing' and only a sync advances it).
@@ -132,6 +129,7 @@ export async function GET(request: NextRequest) {
         .from('ai_video_generations')
         .update({ reupload_status: 'failed' })
         .eq('id', row.id)
+        .eq('reupload_status', 'pending')
       skipped++
       continue
     }
@@ -142,14 +140,16 @@ export async function GET(request: NextRequest) {
         .from('ai_video_generations')
         .update({ reupload_status: 'failed' })
         .eq('id', row.id)
+        .eq('reupload_status', 'pending')
       skipped++
       continue
     }
 
-    // CAS: pending → uploading
+    // CAS: pending → uploading, named by this run's token.
+    const run = openReuploadRun(row.id)
     const { data: claimed, error: casError } = await serviceClient
       .from('ai_video_generations')
-      .update({ reupload_status: REUPLOAD_UPLOADING })
+      .update(reuploadClaimFields(run))
       .eq('id', row.id)
       .eq('reupload_status', 'pending')
       .select('id')
@@ -172,6 +172,7 @@ export async function GET(request: NextRequest) {
         videoUrl: row.provider_video_url,
         publisherId: row.publisher_id,
         rowId: row.id,
+        run,
       })
       const elapsed = Date.now() - t0
 
@@ -187,6 +188,7 @@ export async function GET(request: NextRequest) {
             actorUserId: row.publisher_id as string,
           }).catch((e) => console.warn('[reupload] feed sync miss', row.id, e instanceof Error ? e.message : e))
         }
+        await requestCaptionBurn(row.id as string)
         await releaseVirtualPortraits(serviceClient, row.publisher_id, row.id, row.options, row.account_index ?? 0)
           .catch(err => console.error('[reupload] virtual portrait release failed:', row.id, err instanceof Error ? err.message : err))
         processed++
@@ -195,22 +197,31 @@ export async function GET(request: NextRequest) {
       const result = upload.result
 
       if (!result.ok) {
+        if (providerDownloadIsDead(result.reason)) {
+          await releaseReuploadRun(serviceClient, row.id, run.token, 'failed', { error_message: SOURCE_EXPIRED })
+          failed++
+          continue
+        }
         throw new Error(result.reason || 'download+upload failed')
       }
 
       console.log(`[reupload] ${row.id}: ${elapsed}ms, ${result.fileSizeBytes}bytes`)
 
-      // Success: swap video_url to permanent Supabase URL
-      await serviceClient
-        .from('ai_video_generations')
-        .update({
-          video_url: result.videoUrl,
-          storage_path: result.storagePath,
-          storage_provider: result.storageProvider,
-          reupload_status: 'completed',
-          reupload_completed_at: new Date().toISOString(),
+      // Success: swap video_url to permanent Supabase URL, only while we still hold the claim.
+      const saved = await commitReuploadRun(serviceClient, row.id, run.token, {
+        video_url: result.videoUrl,
+        storage_path: result.storagePath,
+        storage_provider: result.storageProvider,
+      })
+
+      if (!saved) {
+        console.warn(`[reupload] ${row.id}: lost claim`)
+        await dropOwnUpload(serviceClient, row.id, {
+          storagePath: result.storagePath,
+          storageProvider: result.storageProvider,
         })
-        .eq('id', row.id)
+        continue
+      }
 
       await saveMeasuredDuration(serviceClient, row.id, result.durationSec)
 
@@ -238,6 +249,7 @@ export async function GET(request: NextRequest) {
           }).catch((e) => console.warn('[reupload] feed sync miss', row.id, e instanceof Error ? e.message : e))
         }
         processed++
+        await requestCaptionBurn(row.id as string)
       }
       await releaseVirtualPortraits(serviceClient, row.publisher_id, row.id, row.options, row.account_index ?? 0)
         .catch(err => console.error('[reupload] virtual portrait release failed:', row.id, err instanceof Error ? err.message : err))
@@ -247,11 +259,7 @@ export async function GET(request: NextRequest) {
 
       // Reset to pending for retry (the 12h cutoff above prevents infinite loops). Only while
       // we still hold the claim: a save another request finished must not be undone.
-      await serviceClient
-        .from('ai_video_generations')
-        .update({ reupload_status: 'pending' })
-        .eq('id', row.id)
-        .eq('reupload_status', REUPLOAD_UPLOADING)
+      await releaseReuploadRun(serviceClient, row.id, run.token, 'pending')
 
       failed++
     }
@@ -296,11 +304,12 @@ export async function GET(request: NextRequest) {
         continue
       }
 
+      const retryRun = openReuploadRun(row.id)
       const { data: claimed } = await serviceClient
         .from('ai_video_generations')
-        .update({ reupload_status: REUPLOAD_UPLOADING })
+        .update(reuploadClaimFields(retryRun))
         .eq('id', row.id)
-        .eq('reupload_status', 'failed')
+        .eq('reupload_status', REUPLOAD_FAILED)
         .select('id')
         .maybeSingle()
 
@@ -311,34 +320,38 @@ export async function GET(request: NextRequest) {
           videoUrl: pollResult.videoUrl,
           publisherId: row.publisher_id,
           rowId: row.id,
+          objectName: retryRun.objectName,
           serviceClient,
         })
 
         if (!result.ok) {
           console.log(`[reupload] retry ${row.id}: download failed — ${result.reason}`)
-          await serviceClient.from('ai_video_generations').update({ reupload_status: 'failed' }).eq('id', row.id)
+          await releaseReuploadRun(serviceClient, row.id, retryRun.token, 'failed')
           continue
         }
 
-        await serviceClient
-          .from('ai_video_generations')
-          .update({
-            video_url: result.videoUrl,
-            provider_video_url: pollResult.videoUrl,
-            storage_path: result.storagePath,
-            storage_provider: result.storageProvider,
-            reupload_status: 'completed',
-            reupload_completed_at: new Date().toISOString(),
+        const saved = await commitReuploadRun(serviceClient, row.id, retryRun.token, {
+          video_url: result.videoUrl,
+          provider_video_url: pollResult.videoUrl,
+          storage_path: result.storagePath,
+          storage_provider: result.storageProvider,
+        })
+        if (!saved) {
+          console.warn(`[reupload] retry ${row.id}: lost claim`)
+          await dropOwnUpload(serviceClient, row.id, {
+            storagePath: result.storagePath,
+            storageProvider: result.storageProvider,
           })
-          .eq('id', row.id)
+          continue
+        }
 
         await saveMeasuredDuration(serviceClient, row.id, result.durationSec)
         console.log(`[reupload] retry RECOVERED ${row.id}`)
         retryRecovered++
       } catch (err) {
         console.error(`[reupload] retry ${row.id} error:`, err instanceof Error ? err.message : err)
-        // We claimed uploading — restore failed so the next cycle can try again.
-        await serviceClient.from('ai_video_generations').update({ reupload_status: 'failed' }).eq('id', row.id)
+        // We claimed uploading. Restore failed only while this run still holds the token.
+        await releaseReuploadRun(serviceClient, row.id, retryRun.token, 'failed')
       }
     }
   } else {

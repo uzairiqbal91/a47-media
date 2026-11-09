@@ -131,7 +131,7 @@ const handler = createMcpHandler(
       'list_library_links',
       {
         title: 'List library links',
-        description: `List this person's newest image, video, and voice files. Filter name is type (image, video, or voice). Limit is 1 to 10. The gallery uses the same type filter and shows up to 12. Items without a file are skipped. ${MCP_REPLY_GUIDE}`,
+        description: `List this person's newest image, video, and voice files. Filter name is type (image, video, or voice). Limit is 1 to 10. The gallery uses the same type filter and shows up to 12. Items without a file are skipped. A video still on the provider host is left out. The reply says it is still copying, that the source link expired, or that it could not be saved. ${MCP_REPLY_GUIDE}`,
         inputSchema: z.object({
           type: mediaTypeSchema.optional(),
           limit: z.number().int().min(1).max(10).optional(),
@@ -150,7 +150,7 @@ const handler = createMcpHandler(
       'get_generation_link',
       {
         title: 'Get generation link',
-        description: `Return one image, video, or voice file for this account. ${ITEM_VIEW_LINE} ${MCP_REPLY_GUIDE}`,
+        description: `Return one image, video, or voice file for this account. A copied video returns the stored file. A finished video that is not stored yet is copied first. If that copy is still running or does not finish, the reply says to retry in a moment and includes no provider link. A dead source link says the link expired and includes no provider link. A copy that already failed, or that is still unfinished after 12 hours, says the video could not be saved and is not downloaded again. If the stored file cannot be opened, the reply says to try again in a moment. A stored video file link expires in 7 days. The Check link is the lasting link. A captioned ad returns that stored file. If captions are still being added, or could not be added, the reply says so and includes the stored file, or says to retry when that file is not stored yet. ${ITEM_VIEW_LINE} ${MCP_REPLY_GUIDE}`,
         inputSchema: z.object({
           kind: mediaTypeSchema,
           id: z.uuid(),
@@ -170,7 +170,7 @@ const handler = createMcpHandler(
       'get_video_job_link',
       {
         title: 'Get video job link',
-        description: `Return one video job file for this account. ${ITEM_VIEW_LINE} ${MCP_REPLY_GUIDE}`,
+        description: `Return one video job file for this account. A copied video returns the stored file. A finished video that is not stored yet is copied first. If that copy is still running or does not finish, the reply says to retry in a moment and includes no provider link. A dead source link says the link expired and includes no provider link. A copy that already failed, or that is still unfinished after 12 hours, says the video could not be saved and is not downloaded again. If the stored file cannot be opened, the reply says to try again in a moment. A stored video file link expires in 7 days. The Check link is the lasting link. A captioned ad returns that stored file. If captions are still being added, or could not be added, the reply says so and includes the stored file, or says to retry when that file is not stored yet. ${ITEM_VIEW_LINE} ${MCP_REPLY_GUIDE}`,
         inputSchema: z.object({
           id: z.uuid(),
         }),
@@ -252,7 +252,7 @@ const handler = createMcpHandler(
       'plan_ad',
       {
         title: 'Plan an ad',
-        description: `Turns one ad template, one style and a short brief into a Seedance 2.5 prompt, the exact start_video arguments, the beats and the captions to burn in after. Under 10 seconds it makes a cut-down with the hook, the product and the offer with the call to action. goal (awareness, sales or leads) sets the default call to action and the suggested hook patterns. hookPattern (H1–H9) swaps the template's opening; H2 puts the offer over the hook. A claim from the brief is the hook caption for every hook pattern. A problem the brief does not give is left off the captions. styleSetId names the brand's reel style set for the captions; without it, this account's chosen reel style is used when they have saved one. Every claim, number, price, review line and comparison must come from the client's brief or product page, word for word, or be left out: never write one from your own knowledge. Pass prompt and startVideo to estimate_video_cost, then to start_video with confirmedUsageCents. If the person or product is a library image, set personImage or productImage and pass those ids as reference_image in that order. missing lists brief fields that got a stand-in. Free, starts nothing. ${MCP_REPLY_GUIDE}`,
+        description: `Turns one ad template, one style and a short brief into a Seedance 2.5 prompt, the exact start_video arguments, the beats and the captions to burn in after. Under 10 seconds it makes a cut-down with the hook, the product and the offer with the call to action. goal (awareness, sales or leads) sets the default call to action and the suggested hook patterns. hookPattern (H1–H9) swaps the template's opening; H2 puts the offer over the hook. A claim from the brief is the hook caption for every hook pattern, and hook is then left out of missing. A problem the brief does not give is left off the captions and the prompt. styleSetId names the brand's reel style set for the captions; without it, this account's chosen reel style is used when they have saved one. Every claim, number, price, review line and comparison must come from the client's brief or product page, word for word, or be left out: never write one from your own knowledge. Pass prompt and startVideo to estimate_video_cost, then to start_video with confirmedUsageCents. If the person or product is a library image, set personImage or productImage and pass those ids as reference_image in that order. missing lists brief fields that got a stand-in. Free, starts nothing. ${MCP_REPLY_GUIDE}`,
         inputSchema: adBriefSchema,
         annotations: { readOnlyHint: true },
       },
@@ -282,11 +282,13 @@ const handler = createMcpHandler(
       'make_ad',
       {
         title: 'Make an ad',
-        description: `Makes one Seedance ad from a product link, or three when they ask. 9:16, 15 seconds unless they name a length from 6 to 20. Ask only if they were unclear about one ad or three. The first call quotes the whole set and returns confirmedUsageCents. Pass that same number to start. The ads save to this account's library. Nothing is posted. Pass the same idempotencyKey on retry. ${MCP_REPLY_GUIDE}`,
+        description: `Makes one Seedance 2.5 ad from a product link, or three when they ask. Optional template and style use the same names as plan_ad, such as reveal and bold-motion. When you leave them out, footwear and apparel use reveal, and skincare and beauty use talking head. 9:16, 15 seconds unless they name a length from 6 to 20. Ask only if they were unclear about one ad or three. The page's own product image is required. If none was read, nothing is quoted. The first call quotes the whole set, names the product, the image and the template, and returns confirmedUsageCents. Pass that same number to start. The ads save to this account's library. On-screen captions from the plan are burned in after the file is saved. Nothing is posted. Pass the same idempotencyKey on retry. ${MCP_REPLY_GUIDE}`,
         inputSchema: z.object({
           productUrl: z.string().trim().min(1).max(2000),
           count: z.number().int().min(1).max(3).optional(),
           durationSec: z.number().int().min(AD_DURATION_MIN).max(AD_DURATION_MAX).optional(),
+          template: z.string().trim().min(1).max(40).optional(),
+          style: z.string().trim().min(1).max(40).optional(),
           confirmedUsageCents: z.number().int().min(0).max(1_000_000).optional(),
           idempotencyKey: z.string().trim().min(8).max(180).regex(/^[A-Za-z0-9_.:-]+$/).optional(),
         }),
@@ -325,7 +327,7 @@ const handler = createMcpHandler(
       'start_video',
       {
         title: 'Start a video',
-        description: `A prompt alone is Kling 3.0, ${MCP_VIDEO.seconds}s, 720p, 16:9, silent. ${MCP_VIDEO_PRICE_LINE}. Do not offer a menu. Offer 2 or 3 priced choices only when the ask is ambiguous or a named option costs notably more. Any other option needs confirmedUsageCents from estimate_video_cost. References are library ids. A dropped photo is photoToken from save_chat_photo, never another library image. ${CHAT_PHOTO_GUIDE} The card shows progress and then the video. Do not poll. Do not show an id. Do not say the file is missing. ${ITEM_VIEW_LINE}`,
+        description: `A prompt alone is Kling 3.0, ${MCP_VIDEO.seconds}s, 720p, 16:9, silent. ${MCP_VIDEO_PRICE_LINE}. Do not offer a menu. Offer 2 or 3 priced choices only when the ask is ambiguous or a named option costs notably more. Any other option needs confirmedUsageCents from estimate_video_cost. References are library ids. A dropped photo is photoToken from save_chat_photo, never another library image. ${CHAT_PHOTO_GUIDE} The card shows progress and then the video. The tool text includes the generation id and a Check link. Do not poll. Do not show an id when the card is visible. Do not say the file is missing. ${ITEM_VIEW_LINE}`,
         inputSchema: mcpVideoStartSchema,
         annotations: { readOnlyHint: false },
         _meta: FILE_ITEM_UI,
@@ -484,7 +486,7 @@ const handler = createMcpHandler(
       'check_ad',
       {
         title: 'Check an ad',
-        description: `Staff only. Is this ad good before you post it? Pass adId (a video in your workspace library) or mediaId (one video from your library). It checks brand, hook, offer, call to action, length and captions, and gives one short fix for each miss. platform is tiktok, reels, shorts or meta_feed. With no platform it uses tiktok. The first call returns a quoteId. Pass that quoteId to run the check. The same quoteId again returns the first result. What the check did not use comes back. ${MCP_REPLY_GUIDE}`,
+        description: `Staff only. Is this ad good before you post it? Pass adId (a video in your workspace library) or mediaId (one video from your library). It checks brand, hook, offer, call to action, length and captions, and gives one short fix for each miss. The result leads with one sentence, pass or fail, then those fixes. A brand with no saved rules is skipped and does not fail the ad. platform is tiktok, reels, shorts or meta_feed. With no platform it uses tiktok. The first call returns a quoteId. Pass that quoteId to run the check. The same quoteId again returns the first result. What the check did not use comes back. ${MCP_REPLY_GUIDE}`,
         inputSchema: checkAdInputSchema,
         annotations: { readOnlyHint: false },
       },
@@ -498,7 +500,7 @@ const handler = createMcpHandler(
           if (await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
           const result = await checkAd(actor.publisherId, input, { actor: toolActor })
           if (result.error) return { isError: true as const, content: [{ type: 'text' as const, text: result.text }] }
-          return textResult(result.text)
+          return textResult(result.text, result.structured)
         } catch (error) {
           if (error instanceof McpToolAccessError) {
             return { isError: true as const, content: [{ type: 'text' as const, text: error.message }] }
@@ -605,8 +607,9 @@ function actorFromAuth(authInfo: AuthInfo | undefined): { publisherId: string; c
   }
 }
 
-function textResult(text: string) {
-  return { content: [{ type: 'text' as const, text }] }
+function textResult(text: string, structuredContent?: object) {
+  if (!structuredContent) return { content: [{ type: 'text' as const, text }] }
+  return { content: [{ type: 'text' as const, text }], structuredContent }
 }
 
 /** The route checks first. The handler checks again so a skipped gate cannot run the stub. */

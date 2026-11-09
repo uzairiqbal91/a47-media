@@ -7,20 +7,26 @@
  */
 
 import { createHash } from 'node:crypto'
+import { captionBeatsFromPlan, saveAdCaptionPlan, type AdCaptionBeat } from '@/lib/ads/burn-ad-captions'
 import {
+  adLookFor,
+  adSetQuoteText,
   chargeInputsForAdSet,
   chooseAdBriefs,
   planAdSet,
   quoteAdPlans,
   resolveMakeAdRequest,
   withBrandColours,
+  withProductAnchor,
   type AdBrandLook,
   type AdProductFacts,
 } from '@/lib/ads/ads-from-product-link'
-import { readProductFacts } from '@/lib/ads/read-product-link'
+import { NO_PRODUCT_IMAGE, readProductFacts } from '@/lib/ads/read-product-link'
 import { resolvePersonalBrandKit } from '@/lib/brand/personal-brand-kit'
 import { resolveVideoKit } from '@/lib/clip-reel/video-kit-store'
 import type { MediaLinkResult } from '@/lib/mcp/b2c-media-links'
+import { saveProductReference } from '@/lib/mcp/product-reference'
+import { urlSafeToFetch } from '@/lib/net/safe-fetch'
 import { startVideo } from '@/lib/mcp/start-media'
 import type { McpVideoStartInput } from '@/lib/mcp/video-catalog'
 import { createServiceClient } from '@/lib/supabase/server'
@@ -33,6 +39,8 @@ export type MakeAdInput = {
   productUrl: string
   count?: number
   durationSec?: number
+  template?: string
+  style?: string
   confirmedUsageCents?: number
   idempotencyKey?: string
 }
@@ -40,11 +48,15 @@ export type MakeAdInput = {
 type FactRead = (url: string, publisherId: string) => Promise<{ ok: true; facts: AdProductFacts } | { ok: false; message: string }>
 type BrandRead = (publisherId: string) => Promise<AdBrandLook | null>
 type StartOne = (publisherId: string, input: McpVideoStartInput) => Promise<MediaLinkResult>
+type SaveCaptions = (publisherId: string, generationId: string, beats: AdCaptionBeat[]) => Promise<void>
+type SaveProductImage = (publisherId: string, imageUrl: string) => Promise<{ ok: true; id: string } | { ok: false; message: string }>
 
 export type MakeAdDeps = {
   readFacts?: FactRead
   loadBrand?: BrandRead
   startOne?: StartOne
+  saveCaptions?: SaveCaptions
+  saveProductImage?: SaveProductImage
 }
 
 function brandColours(value: unknown): string[] {
@@ -95,14 +107,36 @@ export async function loadAdBrand(publisherId: string): Promise<AdBrandLook | nu
   }
 }
 
-function idempotencyBase(input: MakeAdInput, count: number, durationSec: number, usageCents: number): string {
-  const given = input.idempotencyKey?.trim()
-  if (given && KEY.test(given)) return given
-  const hash = createHash('sha256')
-    .update(`${input.productUrl}|${count}|${durationSec}|${usageCents}`)
+function idempotencyBase(
+  input: MakeAdInput,
+  count: number,
+  durationSec: number,
+  usageCents: number,
+  imageUrl: string,
+  prompts: readonly string[],
+): string {
+  // Seedance 2.5 prices reveal and talking-head the same, so the price alone cannot tell them apart.
+  // The key binds the plan that will actually be sent: template, style, and each final prompt.
+  const scope = createHash('sha256')
+    .update(JSON.stringify({
+      productUrl: input.productUrl,
+      imageUrl,
+      count,
+      durationSec,
+      usageCents,
+      template: input.template?.trim() ?? '',
+      style: input.style?.trim() ?? '',
+      prompts,
+    }))
     .digest('hex')
-    .slice(0, 32)
-  return `make-ad.${hash}`
+  const given = input.idempotencyKey?.trim()
+  if (given && KEY.test(given)) return `${given}.${scope.slice(0, 16)}`
+  return `make-ad.${scope.slice(0, 32)}`
+}
+
+async function saveStartedCaptions(publisherId: string, generationId: string, beats: AdCaptionBeat[]): Promise<void> {
+  const service = await createServiceClient()
+  await saveAdCaptionPlan(service, publisherId, generationId, beats)
 }
 
 function failed(text: string): MediaLinkResult {
@@ -120,12 +154,18 @@ export async function makeAd(
   const readFacts = deps.readFacts ?? readProductFacts
   const loadBrand = deps.loadBrand ?? loadAdBrand
   const startOne = deps.startOne ?? startVideo
+  const saveCaptions = deps.saveCaptions ?? saveStartedCaptions
+  const saveImage = deps.saveProductImage ?? saveProductReference
+  const look = adLookFor({ template: input.template, style: input.style })
+  if ('error' in look) return failed(look.error)
 
   const [read, brand] = await Promise.all([
     readFacts(input.productUrl, publisherId),
     loadBrand(publisherId),
   ])
   if (!read.ok) return failed(read.message)
+  const imageUrl = read.facts.imageUrl
+  if (!imageUrl || !(await urlSafeToFetch(imageUrl))) return failed(NO_PRODUCT_IMAGE)
 
   const briefs = chooseAdBriefs({
     count: request.count,
@@ -133,26 +173,40 @@ export async function makeAd(
     facts: read.facts,
     styleSetId: brand?.styleSetId,
     claim: brand?.claim,
+    template: input.template,
+    style: input.style,
   })
+  if (!Array.isArray(briefs)) return failed(briefs.error)
   const planned = planAdSet(briefs)
   if (!planned.ok) return failed(planned.error)
 
-  const coloured = planned.plans.map((plan) => withBrandColours(plan, brand?.colours ?? []))
+  const coloured = planned.plans.map((plan) => withProductAnchor(withBrandColours(plan, brand?.colours ?? []), read.facts))
   const quote = quoteAdPlans(coloured)
   if (!quote.ok) return failed(quote.message)
 
   const charge = chargeInputsForAdSet(
     quote,
     input.confirmedUsageCents,
-    idempotencyBase(input, request.count, request.durationSec, quote.usageCents),
+    idempotencyBase(input, request.count, request.durationSec, quote.usageCents, imageUrl, coloured.map((plan) => plan.prompt)),
   )
-  if (!charge.ready) return failed(charge.text)
+  if (!charge.ready) {
+    return failed(adSetQuoteText(quote, {
+      product: read.facts.product,
+      category: read.facts.category,
+      imageUrl,
+      style: briefs[0]?.style,
+    }))
+  }
+
+  const saved = await saveImage(publisherId, imageUrl)
+  if (!saved.ok) return failed(saved.message)
+  const reference = { id: saved.id, role: 'reference_image' as const }
 
   const started: { name: string; id: string; cents: number; item: NonNullable<MediaLinkResult['item']> }[] = []
   for (const [index, video] of charge.inputs.entries()) {
     let result: MediaLinkResult
     try {
-      result = await startOne(publisherId, video)
+      result = await startOne(publisherId, { ...video, references: [reference] })
     } catch (error) {
       console.error('[mcp/make-ad] start failed', {
         publisherId,
@@ -164,6 +218,16 @@ export async function makeAd(
     if (result.error || !result.item) {
       if (started.length === 0) return result.error ? result : failed(result.text || 'The ad did not start.')
       break
+    }
+    const beats = captionBeatsFromPlan(coloured[index] ?? { beats: [] })
+    try {
+      await saveCaptions(publisherId, result.item.id, beats)
+    } catch (error) {
+      console.error('[mcp/make-ad] caption plan was not saved', {
+        publisherId,
+        id: result.item.id,
+        message: error instanceof Error ? error.message : 'unknown',
+      })
     }
     started.push({
       name: quote.jobs[index]?.templateName ?? 'Ad',
