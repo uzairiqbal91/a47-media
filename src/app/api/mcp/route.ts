@@ -150,7 +150,7 @@ const handler = createMcpHandler(
       'get_generation_link',
       {
         title: 'Get generation link',
-        description: `Return one image, video, or voice file for this account. ${ITEM_VIEW_LINE} ${MCP_REPLY_GUIDE}`,
+        description: `Return one image, video, or voice file for this account. A copied video returns the stored file. A finished video that is not stored yet is copied first. If that copy is still running or does not finish, the reply says to retry in a moment and includes no provider link. ${ITEM_VIEW_LINE} ${MCP_REPLY_GUIDE}`,
         inputSchema: z.object({
           kind: mediaTypeSchema,
           id: z.uuid(),
@@ -170,7 +170,7 @@ const handler = createMcpHandler(
       'get_video_job_link',
       {
         title: 'Get video job link',
-        description: `Return one video job file for this account. ${ITEM_VIEW_LINE} ${MCP_REPLY_GUIDE}`,
+        description: `Return one video job file for this account. A copied video returns the stored file. A finished video that is not stored yet is copied first. If that copy is still running or does not finish, the reply says to retry in a moment and includes no provider link. ${ITEM_VIEW_LINE} ${MCP_REPLY_GUIDE}`,
         inputSchema: z.object({
           id: z.uuid(),
         }),
@@ -484,7 +484,7 @@ const handler = createMcpHandler(
       'check_ad',
       {
         title: 'Check an ad',
-        description: `Staff only. Is this ad good before you post it? Pass adId (a video in your workspace library) or mediaId (one video from your library). It checks brand, hook, offer, call to action, length and captions, and gives one short fix for each miss. platform is tiktok, reels, shorts or meta_feed. With no platform it uses tiktok. The first call returns a quoteId. Pass that quoteId to run the check. The same quoteId again returns the first result. What the check did not use comes back. ${MCP_REPLY_GUIDE}`,
+        description: `Staff only. Is this ad good before you post it? Pass adId (a video in your workspace library) or mediaId (one video from your library). It checks brand, hook, offer, call to action, length and captions, and gives one short fix for each miss. The result leads with one sentence, pass or fail, then those fixes, then the same result as JSON. A brand with no saved rules is skipped and does not fail the ad. platform is tiktok, reels, shorts or meta_feed. With no platform it uses tiktok. The first call returns a quoteId. Pass that quoteId to run the check. The same quoteId again returns the first result. What the check did not use comes back. ${MCP_REPLY_GUIDE}`,
         inputSchema: checkAdInputSchema,
         annotations: { readOnlyHint: false },
       },

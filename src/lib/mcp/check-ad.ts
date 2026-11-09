@@ -122,19 +122,29 @@ export function checkAdQuoteText(quoteId: string): string {
 export function formatAdCheck(review: AdReview, usageCents: number): string {
   const checks = AD_CHECK_IDS.map((id) => {
     const check = review.checks[id]
+    if (check.status === 'skipped') {
+      return { check: CHECK_NAMES[id], status: 'skipped' as const, reason: check.reason }
+    }
     return {
       check: CHECK_NAMES[id],
+      status: check.pass ? 'pass' as const : 'fail' as const,
       pass: check.pass,
       ...(check.pass ? {} : { fix: check.reason }),
     }
   })
-  return JSON.stringify({
+  const json = JSON.stringify({
     overall: review.overall,
     platform: review.platform,
     durationSeconds: review.durationSeconds,
     usageCents,
     checks,
   })
+  const verdict = review.overall === 'pass' ? 'This ad passed.' : 'This ad did not pass.'
+  const fixes = AD_CHECK_IDS
+    .filter((id) => review.checks[id].status !== 'skipped' && !review.checks[id].pass)
+    .map((id) => `${CHECK_NAMES[id]}: ${review.checks[id].reason}`)
+  const skipped = review.checks.brand.status === 'skipped' ? [review.checks.brand.reason] : []
+  return [verdict, ...fixes, ...skipped, json].join('\n')
 }
 
 function text(text: string, error = false): CheckAdResult {

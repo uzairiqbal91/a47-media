@@ -15,11 +15,9 @@ import { syncGenerationFeedRow } from '@/lib/agent/media-bridge'
 import { hasReuploadWork } from '@/lib/ai/video-generation-idle'
 import { releaseVirtualPortraits } from '@/lib/ai/byteplus-library'
 import { saveMeasuredDuration, uploadHeldClip } from '@/lib/storage/persist-provider-video'
+import { REUPLOAD_CLAIM_STALE_MS, REUPLOAD_UPLOADING } from '@/lib/storage/reupload-claim'
 
 export const maxDuration = 120
-
-// Typed constant for intermediate status (prevents ghost-status typo bugs)
-const REUPLOAD_UPLOADING = 'uploading' as const
 
 // CDN URLs expire after 24h. Stop retrying after 12h to avoid wasting cron cycles.
 const MAX_REUPLOAD_AGE_MS = 12 * 60 * 60 * 1000
@@ -43,7 +41,7 @@ export async function GET(request: NextRequest) {
 
   // ENG-622: probe with SELECT before UPDATE. PostgREST still records an UPDATE in
   // pg_stat_statements when zero rows match — every empty cron tick was paying that tax twice.
-  const staleCutoff = new Date(Date.now() - 10 * 60 * 1000).toISOString()
+  const staleCutoff = new Date(Date.now() - REUPLOAD_CLAIM_STALE_MS).toISOString()
   const { data: staleCandidates } = await serviceClient
     .from('ai_video_generations')
     .select('id')
@@ -201,7 +199,7 @@ export async function GET(request: NextRequest) {
       console.log(`[reupload] ${row.id}: ${elapsed}ms, ${result.fileSizeBytes}bytes`)
 
       // Success: swap video_url to permanent Supabase URL
-      await serviceClient
+      const { data: saved } = await serviceClient
         .from('ai_video_generations')
         .update({
           video_url: result.videoUrl,
@@ -211,6 +209,14 @@ export async function GET(request: NextRequest) {
           reupload_completed_at: new Date().toISOString(),
         })
         .eq('id', row.id)
+        .eq('reupload_status', REUPLOAD_UPLOADING)
+        .select('id')
+        .maybeSingle()
+
+      if (!saved) {
+        console.warn(`[reupload] ${row.id}: lost claim`)
+        continue
+      }
 
       await saveMeasuredDuration(serviceClient, row.id, result.durationSec)
 
@@ -316,11 +322,15 @@ export async function GET(request: NextRequest) {
 
         if (!result.ok) {
           console.log(`[reupload] retry ${row.id}: download failed — ${result.reason}`)
-          await serviceClient.from('ai_video_generations').update({ reupload_status: 'failed' }).eq('id', row.id)
+          await serviceClient
+            .from('ai_video_generations')
+            .update({ reupload_status: 'failed' })
+            .eq('id', row.id)
+            .eq('reupload_status', REUPLOAD_UPLOADING)
           continue
         }
 
-        await serviceClient
+        const { data: saved } = await serviceClient
           .from('ai_video_generations')
           .update({
             video_url: result.videoUrl,
@@ -331,6 +341,13 @@ export async function GET(request: NextRequest) {
             reupload_completed_at: new Date().toISOString(),
           })
           .eq('id', row.id)
+          .eq('reupload_status', REUPLOAD_UPLOADING)
+          .select('id')
+          .maybeSingle()
+        if (!saved) {
+          console.warn(`[reupload] retry ${row.id}: lost claim`)
+          continue
+        }
 
         await saveMeasuredDuration(serviceClient, row.id, result.durationSec)
         console.log(`[reupload] retry RECOVERED ${row.id}`)
@@ -338,7 +355,11 @@ export async function GET(request: NextRequest) {
       } catch (err) {
         console.error(`[reupload] retry ${row.id} error:`, err instanceof Error ? err.message : err)
         // We claimed uploading — restore failed so the next cycle can try again.
-        await serviceClient.from('ai_video_generations').update({ reupload_status: 'failed' }).eq('id', row.id)
+        await serviceClient
+          .from('ai_video_generations')
+          .update({ reupload_status: 'failed' })
+          .eq('id', row.id)
+          .eq('reupload_status', REUPLOAD_UPLOADING)
       }
     }
   } else {

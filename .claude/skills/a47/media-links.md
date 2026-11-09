@@ -33,6 +33,7 @@ If a picture appears in the tool result, leave it visible; still show the link a
 If audio appears in the tool result, leave it playable; still show the link and id.
 For a video, the picture is a poster (first frame or thumbnail), not a playable clip. Still show the video link.
 If the text says "Not ready", say the file is still being made and do not invent a link.
+If the text says "Still copying", say the file is still being saved and to retry in a moment, and do not invent a link.
 If the text says "Not found", say this account does not have that item.
 If the text says "No ready files", say that in one sentence.
 If the text has a Check link, show that link so the person can open the job in the app.

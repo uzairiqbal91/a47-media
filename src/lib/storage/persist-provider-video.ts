@@ -11,12 +11,8 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { isAllowedVideoUrl } from '@/lib/ai/ai-video-providers'
 import { releaseVirtualPortraits } from '@/lib/ai/byteplus-library'
 import { syncGenerationFeedRow } from '@/lib/agent/media-bridge'
+import { REUPLOAD_CLAIM_STALE_MS, REUPLOAD_UPLOADING } from '@/lib/storage/reupload-claim'
 import { deleteVideoFromStorage, downloadAndUploadVideo, type DownloadAndUploadResult } from '@/lib/storage/upload-video'
-
-const REUPLOAD_UPLOADING = 'uploading' as const
-
-/** A second request must not start another download while the first is still copying. */
-const FRESH_UPLOAD_MS = 2 * 60 * 1000
 
 /** Provider links last 24h. Stop trying once that window is gone. */
 export const PROVIDER_VIDEO_SAVE_WINDOW_MS = 23 * 60 * 60 * 1000
@@ -49,8 +45,8 @@ export function providerVideoStillSaveable(completedAt: string | null, now = Dat
 }
 
 /**
- * Another request stored this clip while we held the claim (the MCP gallery copies without
- * one), so our own upload hit "already exists". When the row already plays our file, the save
+ * Another request stored this clip while we held the claim, so our own upload hit
+ * "already exists". When the row already plays our file, the save
  * is done: finish our claim as completed instead of putting the clip back in the queue, where
  * every later try would hit the same file (ENG-1497). Returns the stored link, or null.
  */
@@ -205,7 +201,7 @@ export async function persistProviderVideo(
   let claimStatus = row.reupload_status
   if (row.reupload_status === REUPLOAD_UPLOADING) {
     const updatedMs = row.updated_at ? new Date(row.updated_at).getTime() : 0
-    if (Date.now() - updatedMs < FRESH_UPLOAD_MS) {
+    if (Date.now() - updatedMs < REUPLOAD_CLAIM_STALE_MS) {
       return { ok: false, reason: 'in progress' }
     }
     await serviceClient

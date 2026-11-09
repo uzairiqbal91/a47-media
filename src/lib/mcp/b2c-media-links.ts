@@ -3,6 +3,7 @@ import { readPublisherMediaJob } from '@/lib/api/v1/desk-reads'
 import { readPublisherGeneration } from '@/lib/api/v1/generation-status'
 import { readPublisherMediaLibrary } from '@/lib/api/v1/read-publisher-media-library'
 import { STORAGE_BUCKET as AI_IMAGE_BUCKET } from '@/lib/ai/ai-image-models'
+import { isAllowedVideoUrl } from '@/lib/ai/ai-video-providers'
 import { AI_VOICE_BUCKET } from '@/lib/ai/ai-voice-models'
 import type { MediaType } from '@/lib/media-library/types'
 import {
@@ -21,10 +22,18 @@ import { getRequestHost } from '@/lib/net/request-host'
 import { createServiceClient } from '@/lib/supabase/server'
 import { ITEM_META_KEY, MEDIA_ITEM_URI } from '@/lib/mcp/gallery/constants'
 import { isAllowedMediaPreviewUrl } from '@/lib/mcp/preview-fetch'
-import { studioUrlForVendorFetch } from '@/lib/storage/studio-signed-playback'
+import { persistProviderVideo } from '@/lib/storage/persist-provider-video'
+import {
+  AI_VIDEO_BUCKET,
+  VIDEO_SIGNED_TTL_SECONDS,
+  studioSignedResponseUrl,
+  studioUrlForVendorFetch,
+  videoObjectPathForSign,
+} from '@/lib/storage/studio-signed-playback'
 
 export const LINK_NOT_FOUND = 'Not found. This account has no item with that id.'
 export const LINK_NOT_READY = 'Not ready. The file is not available yet.'
+export const LINK_STILL_COPYING = 'Still copying. Retry in a moment.'
 export const LINK_NONE = 'No ready files.'
 export const LINK_SERVER_ERROR = 'Something went wrong. Try again.'
 
@@ -120,6 +129,7 @@ export const MCP_REPLY_GUIDE = [
   'If audio appears in the tool result, leave it playable; still show the link and id.',
   'For a video, the picture is a poster (first frame or thumbnail), not a playable clip. Still show the video link.',
   'If the text says "Not ready", say the file is still being made and do not invent a link.',
+  'If the text says "Still copying", say the file is still being saved and to retry in a moment, and do not invent a link.',
   'If the text says "Not found", say this account does not have that item.',
   'If the text says "No ready files", say that in one sentence.',
   'If the text has a Check link, show that link so the person can open the job in the app.',
@@ -174,9 +184,10 @@ export async function withCheckLink(text: string, id: string): Promise<string> {
   }
 }
 
-function formatFile(type: string, id: string, url: string, readyWord: boolean): string {
+function formatFile(type: string, id: string, url: string, readyWord: boolean, note?: string | null): string {
   const title = readyWord ? `${typeLabel(type)} ready` : typeLabel(type)
-  return `${title}\n${url}\nid: ${id}`
+  const extra = note ? `\n${note}` : ''
+  return `${title}${extra}\n${url}\nid: ${id}`
 }
 
 /** Same text `list_library_links` returns for a page of ready files. */
@@ -184,6 +195,116 @@ export function formatReadyFilesText(files: { type: string; id: string; url: str
   if (files.length === 0) return LINK_NONE
   const blocks = files.map((file) => formatFile(file.type, file.id, file.url, false))
   return `Ready files: ${blocks.length}\n\n${blocks.join('\n\n')}`
+}
+
+const PROVIDER_LINK_NOTE = 'This provider link expires in 24 hours.'
+
+type VideoPlaybackRow = {
+  publisher_id: string
+  status: string
+  video_url: string | null
+  provider_video_url: string | null
+  storage_path: string | null
+  storage_provider: string | null
+}
+
+async function loadVideoPlaybackRow(
+  supabase: Awaited<ReturnType<typeof createServiceClient>>,
+  id: string,
+): Promise<VideoPlaybackRow | null> {
+  const { data, error } = await supabase
+    .from('ai_video_generations')
+    .select('publisher_id, status, video_url, provider_video_url, storage_path, storage_provider')
+    .eq('id', id)
+    .maybeSingle()
+  if (error || !data) return null
+  return data as VideoPlaybackRow
+}
+
+async function signOwnedVideo(
+  supabase: Awaited<ReturnType<typeof createServiceClient>>,
+  publisherId: string,
+  row: Pick<VideoPlaybackRow, 'storage_path' | 'storage_provider' | 'video_url'>,
+): Promise<string | null> {
+  const path = videoObjectPathForSign({ publisher_id: publisherId, ...row })
+  if (!path) return null
+  return studioSignedResponseUrl(supabase, AI_VIDEO_BUCKET, path, VIDEO_SIGNED_TTL_SECONDS)
+}
+
+function providerPlaybackUrl(publisherId: string, row: VideoPlaybackRow): string | null {
+  const candidates = [row.provider_video_url, row.video_url]
+  for (const candidate of candidates) {
+    const url = candidate?.trim() ?? ''
+    if (!url || !isAllowedVideoUrl(url)) continue
+    if (videoObjectPathForSign({ publisher_id: publisherId, video_url: url })) continue
+    return url
+  }
+  return null
+}
+
+type OwnedPlayback =
+  | { kind: 'ready'; url: string; note: string | null }
+  | { kind: 'retry' }
+
+/** Storage link when the clip is copied. A copy still running returns no provider URL. */
+async function signedOwnedVideo(
+  supabase: Awaited<ReturnType<typeof createServiceClient>>,
+  publisherId: string,
+  row: Pick<VideoPlaybackRow, 'storage_path' | 'storage_provider' | 'video_url'>,
+): Promise<{ url: string } | { failed: true } | null> {
+  try {
+    const url = await signOwnedVideo(supabase, publisherId, row)
+    return url ? { url } : null
+  } catch (error) {
+    console.error('[mcp] video sign failed', error instanceof Error ? error.message : 'unknown')
+    return { failed: true }
+  }
+}
+
+async function ownedVideoPlaybackUrl(
+  supabase: Awaited<ReturnType<typeof createServiceClient>>,
+  publisherId: string,
+  id: string,
+): Promise<OwnedPlayback | null> {
+  const row = await loadVideoPlaybackRow(supabase, id)
+  if (!row || row.publisher_id !== publisherId) return null
+  const stored = await signedOwnedVideo(supabase, publisherId, row)
+  if (stored && 'failed' in stored) return { kind: 'retry' }
+  if (stored && 'url' in stored) return { kind: 'ready', url: stored.url, note: null }
+  if (row.status === 'completed') {
+    let copyMissed = false
+    try {
+      const saved = await persistProviderVideo(supabase, id, { pastWindow: true })
+      if (saved.ok) {
+        const copied = await signedOwnedVideo(supabase, publisherId, {
+          storage_path: null,
+          storage_provider: null,
+          video_url: saved.videoUrl,
+        })
+        if (copied && 'failed' in copied) return { kind: 'retry' }
+        if (copied && 'url' in copied) return { kind: 'ready', url: copied.url, note: null }
+        copyMissed = true
+      } else {
+        copyMissed = true
+      }
+    } catch (error) {
+      console.error('[mcp] video copy failed', id, error instanceof Error ? error.message : 'unknown')
+      copyMissed = true
+    }
+    // A copy may have landed even when this attempt did not sign it.
+    const again = await loadVideoPlaybackRow(supabase, id)
+    if (again && again.publisher_id === publisherId) {
+      const recovered = await signedOwnedVideo(supabase, publisherId, again)
+      if (recovered && 'failed' in recovered) return { kind: 'retry' }
+      if (recovered && 'url' in recovered) return { kind: 'ready', url: recovered.url, note: null }
+    }
+    if (copyMissed) return { kind: 'retry' }
+  }
+  const provider = providerPlaybackUrl(publisherId, row)
+  if (provider) return { kind: 'ready', url: provider, note: PROVIDER_LINK_NOTE }
+  const plain = row.video_url?.trim() ?? ''
+  if (plain) return { kind: 'ready', url: plain, note: null }
+  return null
 }
 
 async function openable(url: string): Promise<string> {
@@ -332,6 +453,25 @@ export async function getGenerationLink(
   if (result.data.publisher_id !== publisherId) return textOnly(LINK_NOT_FOUND)
   const kind = input.kind === 'image' || input.kind === 'video' || input.kind === 'voice' ? input.kind : null
   let url = result.data.output_url?.trim() ?? ''
+  let note: string | null = null
+  if (input.kind === 'video') {
+    const playback = await ownedVideoPlaybackUrl(supabase, publisherId, input.id)
+    if (playback?.kind === 'retry') {
+      return {
+        text: await withCheckLink(LINK_STILL_COPYING, input.id),
+        item: generationViewItem({
+          id: input.id,
+          type: 'video',
+          status: result.data.status,
+          title: typeLabel('video'),
+        }),
+      }
+    }
+    if (playback?.kind === 'ready') {
+      url = playback.url
+      note = playback.note
+    }
+  }
   if (!url && input.kind === 'voice') {
     url = (await voiceStorageUrl(supabase, publisherId, input.id)) ?? ''
   }
@@ -351,7 +491,7 @@ export async function getGenerationLink(
     }
   }
   const openUrl = await openable(url)
-  const text = await withCheckLink(formatFile(input.kind, input.id, openUrl, true), input.id)
+  const text = await withCheckLink(formatFile(input.kind, input.id, openUrl, true, note), input.id)
   const item = generationViewItem({
     id: input.id,
     type: kind,
@@ -385,16 +525,25 @@ export async function getVideoJobLink(publisherId: string, id: string): Promise<
     return textOnly(LINK_NOT_FOUND)
   }
   if (result.data.publisher_id !== publisherId) return textOnly(LINK_NOT_FOUND)
-  const url = result.data.video_url?.trim() ?? ''
+  let url = result.data.video_url?.trim() ?? ''
   const pending = generationViewItem({
     id,
     type: 'video',
     status: result.data.status,
     title: 'Video',
   })
+  let note: string | null = null
+  const playback = await ownedVideoPlaybackUrl(supabase, publisherId, id)
+  if (playback?.kind === 'retry') {
+    return { text: await withCheckLink(LINK_STILL_COPYING, id), item: pending }
+  }
+  if (playback?.kind === 'ready') {
+    url = playback.url
+    note = playback.note
+  }
   if (!url) return { text: await withCheckLink(LINK_NOT_READY, id), item: pending }
   const openUrl = await openable(url)
-  const text = await withCheckLink(formatFile('video', id, openUrl, true), id)
+  const text = await withCheckLink(formatFile('video', id, openUrl, true, note), id)
   const source = await ownedVideoPosterSource(supabase, publisherId, id)
   const poster = source ? resolveVideoPosterUrl(source.options, source.posterUrl) : null
   const item = generationViewItem({

@@ -212,12 +212,20 @@ function quoteIdFrom(text: string): string {
 
 const staff = { role: 'staff' as const }
 
+function adCheckBody(text: string): {
+  overall: string
+  checks: { check: string; pass?: boolean; status?: string; fix?: string; reason?: string }[]
+  usageCents?: number
+  platform?: string
+} {
+  return JSON.parse(text.slice(text.indexOf('{')))
+}
+
 describe('formatAdCheck', () => {
   it('names all six checks and keeps one fix on each miss', () => {
-    const body = JSON.parse(formatAdCheck(reviewFixture(), 3)) as {
-      overall: string
-      checks: { check: string; pass: boolean; fix?: string }[]
-    }
+    const text = formatAdCheck(reviewFixture(), 3)
+    const body = adCheckBody(text)
+    expect(text.startsWith('This ad did not pass.\nhook: Open on a claim in the first 3 seconds.\n{')).toBe(true)
     expect(body.overall).toBe('fail')
     expect(body.checks.map((check) => check.check)).toEqual([
       'brand',
@@ -227,10 +235,31 @@ describe('formatAdCheck', () => {
       'length',
       'captions',
     ])
-    expect(body.checks.filter((check) => !check.pass)).toEqual([
-      { check: 'hook', pass: false, fix: 'Open on a claim in the first 3 seconds.' },
+    expect(body.checks.filter((check) => check.pass === false)).toEqual([
+      { check: 'hook', status: 'fail', pass: false, fix: 'Open on a claim in the first 3 seconds.' },
     ])
     expect(body.checks.find((check) => check.check === 'brand')?.fix).toBeUndefined()
+  })
+
+  it('marks a missing brand as skipped and leaves it out of the verdict', () => {
+    const review = reviewFixture()
+    review.checks.hook = { pass: true, reason: 'Fine.' }
+    review.checks.brand = {
+      pass: true,
+      status: 'skipped',
+      reason: 'This account has no saved brand rules, so brand was not checked.',
+    }
+    review.overall = 'pass'
+    review.reason = 'Passed. Brand was not checked: no saved brand rules.'
+    const text = formatAdCheck(review, 3)
+    const body = adCheckBody(text)
+    expect(text.startsWith('This ad passed.\nThis account has no saved brand rules, so brand was not checked.')).toBe(true)
+    expect(body.overall).toBe('pass')
+    expect(body.checks.find((check) => check.check === 'brand')).toEqual({
+      check: 'brand',
+      status: 'skipped',
+      reason: 'This account has no saved brand rules, so brand was not checked.',
+    })
   })
 })
 
@@ -442,7 +471,7 @@ describe('checkAd', () => {
       { mediaId: MEDIA, platform: 'reels', quoteId: quoteIdFrom(mediaQuote.text) },
       { client: mediaClient as unknown as SupabaseClient, actor: staff, review, prepareVideo, loadBrand },
     )
-    const mediaBody = JSON.parse(media.text) as { checks: { check: string; pass: boolean; fix?: string }[]; usageCents: number; platform: string }
+    const mediaBody = adCheckBody(media.text)
     expect(media.error).toBeUndefined()
     expect(mediaBody.platform).toBe('reels')
     expect(mediaBody.checks).toHaveLength(6)
@@ -477,7 +506,8 @@ describe('checkAd', () => {
       { adId: AD, quoteId: quoteIdFrom(adQuote.text) },
       { client: adClient as unknown as SupabaseClient, actor: staff, review, prepareVideo, loadBrand },
     )
-    expect(JSON.parse(ad.text).overall).toBe('fail')
+    expect(ad.text.startsWith('This ad did not pass.')).toBe(true)
+    expect(adCheckBody(ad.text).overall).toBe('fail')
     expect(loadBrand).toHaveBeenCalledWith(expect.anything(), WORKSPACE)
     expect(review).toHaveBeenCalledWith(expect.objectContaining({
       platform: 'tiktok',

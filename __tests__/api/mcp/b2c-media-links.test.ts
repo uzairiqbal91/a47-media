@@ -18,6 +18,7 @@ import {
   LINK_NOT_FOUND,
   LINK_NOT_READY,
   LINK_SERVER_ERROR,
+  LINK_STILL_COPYING,
   listLibraryLinks,
   MCP_REPLY_GUIDE,
   MediaLinkUnavailable,
@@ -31,8 +32,14 @@ import {
   type Resolved,
 } from '../v1/test-helpers'
 
+const { persistProviderVideo } = vi.hoisted(() => ({ persistProviderVideo: vi.fn() }))
+
 vi.mock('@/lib/supabase/server', () => ({
   createServiceClient: vi.fn(),
+}))
+
+vi.mock('@/lib/storage/persist-provider-video', () => ({
+  persistProviderVideo: (...args: unknown[]) => persistProviderVideo(...args),
 }))
 
 vi.mock('@/app/api/v1/ai-images/route', () => ({
@@ -69,6 +76,7 @@ function signedStorage() {
 function installClient(
   tables: Record<string, ReturnType<typeof makeChain>>,
   rpcResult: { data: null; error: unknown } = { data: null, error: null },
+  storage: unknown = signedStorage(),
 ) {
   const rpc = vi.fn(async () => rpcResult)
   vi.mocked(createServiceClient).mockImplementation(async () => ({
@@ -78,7 +86,7 @@ function installClient(
       return chain
     },
     rpc,
-    storage: signedStorage(),
+    storage,
   }) as never)
   return { rpc }
 }
@@ -100,6 +108,8 @@ beforeEach(() => {
   vi.unstubAllGlobals()
   delete process.env.MASTER_LENS_EXPORT_TOKEN
   process.env.STUDIO_SIGNED_PLAYBACK = '0'
+  process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://proj.supabase.co'
+  persistProviderVideo.mockResolvedValue({ ok: false, reason: 'not asked' })
 })
 
 afterEach(() => {
@@ -547,7 +557,7 @@ describe('b2c media links', () => {
           id: JOB_ID,
           status: 'completed',
           publisher_id: PUBLISHER_ID,
-          video_url: 'https://cdn.example/video.mp4',
+          video_url: 'https://proj.supabase.co/storage/v1/object/public/ai_videos/33333333-3333-4333-8333-333333333333/22222222-2222-4222-8222-222222222222.mp4',
           options: { duration: 3, ratio: '16:9' },
           created_at: '2026-09-20T12:00:00Z',
           completed_at: '2026-09-20T12:05:00Z',
@@ -559,13 +569,13 @@ describe('b2c media links', () => {
       }),
     })
     await expect(getVideoJobLink(PUBLISHER_ID, JOB_ID)).resolves.toEqual({
-      text: `Video ready\nhttps://cdn.example/video.mp4\nid: ${JOB_ID}`,
+      text: `Video ready\nhttps://proj.supabase.co/storage/v1/object/public/ai_videos/33333333-3333-4333-8333-333333333333/22222222-2222-4222-8222-222222222222.mp4\nid: ${JOB_ID}`,
       item: {
         id: JOB_ID,
         type: 'video',
         status: 'completed',
         title: 'Video',
-        src: 'https://cdn.example/video.mp4',
+        src: 'https://proj.supabase.co/storage/v1/object/public/ai_videos/33333333-3333-4333-8333-333333333333/22222222-2222-4222-8222-222222222222.mp4',
       },
     })
     expect(fetchImpl).not.toHaveBeenCalled()
@@ -585,7 +595,7 @@ describe('b2c media links', () => {
           id: JOB_ID,
           status: 'completed',
           publisher_id: PUBLISHER_ID,
-          video_url: 'https://cdn.example/video.mp4',
+          video_url: 'https://proj.supabase.co/storage/v1/object/public/ai_videos/33333333-3333-4333-8333-333333333333/22222222-2222-4222-8222-222222222222.mp4',
           options: { firstFrameUrl: 'https://proj.supabase.co/owned/frame.png', duration: 3 },
           created_at: '2026-09-20T12:00:00Z',
           completed_at: '2026-09-20T12:05:00Z',
@@ -597,14 +607,14 @@ describe('b2c media links', () => {
       }),
     })
     await expect(getVideoJobLink(PUBLISHER_ID, JOB_ID)).resolves.toEqual({
-      text: `Video ready\nhttps://cdn.example/video.mp4\nid: ${JOB_ID}`,
+      text: `Video ready\nhttps://proj.supabase.co/storage/v1/object/public/ai_videos/33333333-3333-4333-8333-333333333333/22222222-2222-4222-8222-222222222222.mp4\nid: ${JOB_ID}`,
       image: { data: poster.toString('base64'), mimeType: 'image/png' },
       item: {
         id: JOB_ID,
         type: 'video',
         status: 'completed',
         title: 'Video',
-        src: 'https://cdn.example/video.mp4',
+        src: 'https://proj.supabase.co/storage/v1/object/public/ai_videos/33333333-3333-4333-8333-333333333333/22222222-2222-4222-8222-222222222222.mp4',
         poster: 'https://proj.supabase.co/owned/frame.png',
       },
     })
@@ -648,7 +658,7 @@ describe('b2c media links', () => {
           id: JOB_ID,
           status: 'completed',
           publisher_id: PUBLISHER_ID,
-          video_url: 'https://cdn.example/video.mp4',
+          video_url: 'https://proj.supabase.co/storage/v1/object/public/ai_videos/33333333-3333-4333-8333-333333333333/22222222-2222-4222-8222-222222222222.mp4',
           options: { firstFrameUrl: 'https://cdn.example/frame.png' },
           created_at: '2026-09-20T12:00:00Z',
           completed_at: '2026-09-20T12:05:00Z',
@@ -660,13 +670,13 @@ describe('b2c media links', () => {
       }),
     })
     await expect(getVideoJobLink(PUBLISHER_ID, JOB_ID)).resolves.toEqual({
-      text: `Video ready\nhttps://cdn.example/video.mp4\nid: ${JOB_ID}`,
+      text: `Video ready\nhttps://proj.supabase.co/storage/v1/object/public/ai_videos/33333333-3333-4333-8333-333333333333/22222222-2222-4222-8222-222222222222.mp4\nid: ${JOB_ID}`,
       item: {
         id: JOB_ID,
         type: 'video',
         status: 'completed',
         title: 'Video',
-        src: 'https://cdn.example/video.mp4',
+        src: 'https://proj.supabase.co/storage/v1/object/public/ai_videos/33333333-3333-4333-8333-333333333333/22222222-2222-4222-8222-222222222222.mp4',
         poster: 'https://cdn.example/frame.png',
       },
     })
@@ -689,7 +699,7 @@ describe('b2c media links', () => {
           id: JOB_ID,
           status: 'completed',
           publisher_id: PUBLISHER_ID,
-          video_url: 'https://cdn.example/video.mp4',
+          video_url: 'https://proj.supabase.co/storage/v1/object/public/ai_videos/33333333-3333-4333-8333-333333333333/22222222-2222-4222-8222-222222222222.mp4',
           options: { firstFrameUrl: 'https://proj.supabase.co/owned/frame.png' },
           created_at: '2026-09-20T12:00:00Z',
           completed_at: '2026-09-20T12:05:00Z',
@@ -701,14 +711,14 @@ describe('b2c media links', () => {
       }),
     })
     await expect(getGenerationLink(PUBLISHER_ID, { kind: 'video', id: JOB_ID })).resolves.toEqual({
-      text: `Video ready\nhttps://cdn.example/video.mp4\nid: ${JOB_ID}`,
+      text: `Video ready\nhttps://proj.supabase.co/storage/v1/object/public/ai_videos/33333333-3333-4333-8333-333333333333/22222222-2222-4222-8222-222222222222.mp4\nid: ${JOB_ID}`,
       image: { data: poster.toString('base64'), mimeType: 'image/png' },
       item: {
         id: JOB_ID,
         type: 'video',
         status: 'ready',
         title: 'Video',
-        src: 'https://cdn.example/video.mp4',
+        src: 'https://proj.supabase.co/storage/v1/object/public/ai_videos/33333333-3333-4333-8333-333333333333/22222222-2222-4222-8222-222222222222.mp4',
         poster: 'https://proj.supabase.co/owned/frame.png',
       },
     })
@@ -716,6 +726,181 @@ describe('b2c media links', () => {
       'https://proj.supabase.co/owned/frame.png',
       expect.objectContaining({ redirect: 'manual' }),
     )
+  })
+
+  it('returns the storage file instead of a provider link', async () => {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://proj.supabase.co'
+    const provider = 'https://ark.tos.volces.com/clip.mp4?X-Tos-Expires=86400'
+    const stored = `https://proj.supabase.co/storage/v1/object/public/ai_videos/${PUBLISHER_ID}/${JOB_ID}.mp4`
+    installClient({
+      ai_video_generations: makeChain({
+        data: {
+          id: JOB_ID,
+          status: 'completed',
+          publisher_id: PUBLISHER_ID,
+          video_url: provider,
+          provider_video_url: provider,
+          storage_path: `${PUBLISHER_ID}/${JOB_ID}.mp4`,
+          storage_provider: 'supabase',
+          options: null,
+          model: 'seedance',
+          provider: 'byteplus',
+          created_at: '2026-09-20T12:00:00Z',
+          completed_at: '2026-09-20T12:05:00Z',
+          error_message: null,
+        },
+        error: null,
+      }),
+    })
+    const result = await getGenerationLink(PUBLISHER_ID, { kind: 'video', id: JOB_ID })
+    expect(result.text).toContain(stored)
+    expect(result.text).not.toContain('volces.com')
+    expect(result.item?.src).toBe(stored)
+    expect(persistProviderVideo).not.toHaveBeenCalled()
+    const job = await getVideoJobLink(PUBLISHER_ID, JOB_ID)
+    expect(job.text).toContain(stored)
+    expect(job.text).not.toContain('volces.com')
+  })
+
+  it('copies a provider-only clip, then returns the storage file', async () => {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://proj.supabase.co'
+    const provider = 'https://ark.tos.volces.com/clip.mp4?X-Tos-Expires=86400'
+    const stored = `https://proj.supabase.co/storage/v1/object/public/ai_videos/${PUBLISHER_ID}/${JOB_ID}.mp4`
+    persistProviderVideo.mockResolvedValue({ ok: true, videoUrl: stored, alreadyStored: false })
+    installClient({
+      ai_video_generations: makeChain({
+        data: {
+          id: JOB_ID,
+          status: 'completed',
+          publisher_id: PUBLISHER_ID,
+          video_url: provider,
+          provider_video_url: provider,
+          storage_path: null,
+          storage_provider: null,
+          options: null,
+          created_at: '2026-09-20T12:00:00Z',
+          completed_at: '2026-09-20T12:05:00Z',
+          error_message: null,
+        },
+        error: null,
+      }),
+    })
+    const result = await getGenerationLink(PUBLISHER_ID, { kind: 'video', id: JOB_ID })
+    expect(persistProviderVideo).toHaveBeenCalledWith(expect.anything(), JOB_ID, { pastWindow: true })
+    expect(result.text).toContain(stored)
+    expect(result.text).not.toContain('volces.com')
+    expect(result.item?.src).toBe(stored)
+  })
+
+  it('asks to retry when a copy fails and never returns the provider host', async () => {
+    const provider = 'https://ark.tos.volces.com/clip.mp4?X-Tos-Expires=86400'
+    for (const reason of ['provider link expired', 'lost claim']) {
+      persistProviderVideo.mockResolvedValue({ ok: false, reason })
+      installClient({
+        ai_video_generations: makeChain({
+          data: {
+            id: JOB_ID,
+            status: 'completed',
+            publisher_id: PUBLISHER_ID,
+            video_url: provider,
+            provider_video_url: provider,
+            storage_path: null,
+            storage_provider: null,
+            options: null,
+            model: 'seedance',
+            provider: 'byteplus',
+            created_at: '2026-09-20T12:00:00Z',
+            completed_at: '2026-09-20T12:05:00Z',
+            error_message: null,
+          },
+          error: null,
+        }),
+      })
+      const result = await getGenerationLink(PUBLISHER_ID, { kind: 'video', id: JOB_ID })
+      const job = await getVideoJobLink(PUBLISHER_ID, JOB_ID)
+      for (const reply of [result, job]) {
+        const body = JSON.stringify(reply)
+        expect(body).not.toMatch(/volces|bytepluses|byteplus/i)
+        expect(reply.text).toBe(LINK_STILL_COPYING)
+        expect(reply.item?.src).toBeUndefined()
+        expect(reply.item?.poster).toBeUndefined()
+      }
+    }
+  })
+
+  it('asks to retry when signing the stored file fails', async () => {
+    delete process.env.STUDIO_SIGNED_PLAYBACK
+    const provider = 'https://ark.tos.volces.com/clip.mp4?X-Tos-Expires=86400'
+    installClient({
+      ai_video_generations: makeChain({
+        data: {
+          id: JOB_ID,
+          status: 'completed',
+          publisher_id: PUBLISHER_ID,
+          video_url: provider,
+          provider_video_url: provider,
+          storage_path: `${PUBLISHER_ID}/${JOB_ID}.mp4`,
+          storage_provider: 'supabase',
+          options: null,
+          created_at: '2026-09-20T12:00:00Z',
+          completed_at: '2026-09-20T12:05:00Z',
+          error_message: null,
+        },
+        error: null,
+      }),
+    }, { data: null, error: null }, {
+      from: () => ({
+        createSignedUrls: async () => ({ data: null, error: { message: 'storage down' } }),
+      }),
+    })
+    const result = await getGenerationLink(PUBLISHER_ID, { kind: 'video', id: JOB_ID })
+    const body = JSON.stringify(result)
+    expect(body).not.toMatch(/volces|bytepluses|byteplus/i)
+    expect(result.text).toBe(LINK_STILL_COPYING)
+    expect(result.text).not.toContain('Something went wrong')
+    expect(result.item?.src).toBeUndefined()
+    expect(persistProviderVideo).not.toHaveBeenCalled()
+  })
+
+  it('returns the stored file when a copy landed during a failed attempt', async () => {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://proj.supabase.co'
+    const provider = 'https://ark.tos.volces.com/clip.mp4?X-Tos-Expires=86400'
+    const storedPath = `${PUBLISHER_ID}/${JOB_ID}.mp4`
+    const stored = `https://proj.supabase.co/storage/v1/object/public/ai_videos/${storedPath}`
+    persistProviderVideo.mockResolvedValue({ ok: false, reason: 'lost claim' })
+    const pending = {
+      id: JOB_ID,
+      status: 'completed',
+      publisher_id: PUBLISHER_ID,
+      video_url: provider,
+      provider_video_url: provider,
+      storage_path: null,
+      storage_provider: null,
+      options: null,
+      model: 'seedance',
+      provider: 'byteplus',
+      created_at: '2026-09-20T12:00:00Z',
+      completed_at: '2026-09-20T12:05:00Z',
+      error_message: null,
+    }
+    const chain = makeChain({ data: pending, error: null })
+    let reads = 0
+    chain.maybeSingle = vi.fn(async () => {
+      reads += 1
+      if (reads >= 3) {
+        return {
+          data: { ...pending, video_url: stored, storage_path: storedPath, storage_provider: 'supabase' },
+          error: null,
+        }
+      }
+      return { data: pending, error: null }
+    })
+    installClient({ ai_video_generations: chain })
+    const result = await getGenerationLink(PUBLISHER_ID, { kind: 'video', id: JOB_ID })
+    expect(result.text).toContain(stored)
+    expect(result.text).not.toContain('volces.com')
+    expect(result.text).not.toContain('expires in 24 hours')
+    expect(result.item?.src).toBe(stored)
   })
 
   it('attaches a poster when listing one owned video', async () => {
@@ -917,7 +1102,7 @@ describe('POST /api/mcp', () => {
           id: JOB_ID,
           status: 'completed',
           publisher_id: PUBLISHER_ID,
-          video_url: 'https://cdn.example/video.mp4',
+          video_url: 'https://proj.supabase.co/storage/v1/object/public/ai_videos/33333333-3333-4333-8333-333333333333/22222222-2222-4222-8222-222222222222.mp4',
           created_at: '2026-09-20T12:00:00Z',
           completed_at: '2026-09-20T12:05:00Z',
           error_message: null,
@@ -936,7 +1121,7 @@ describe('POST /api/mcp', () => {
       toolCall('get_video_job_link', { id: JOB_ID }),
     )
     expect(res.status).toBe(200)
-    await expect(toolText(res)).resolves.toBe(`Video ready\nhttps://cdn.example/video.mp4\nid: ${JOB_ID}`)
+    await expect(toolText(res)).resolves.toBe(`Video ready\nhttps://proj.supabase.co/storage/v1/object/public/ai_videos/33333333-3333-4333-8333-333333333333/22222222-2222-4222-8222-222222222222.mp4\nid: ${JOB_ID}`)
   })
 
   it('includes an MCP image poster block on get_video_job_link when a first frame exists', async () => {
@@ -954,7 +1139,7 @@ describe('POST /api/mcp', () => {
           id: JOB_ID,
           status: 'completed',
           publisher_id: PUBLISHER_ID,
-          video_url: 'https://cdn.example/video.mp4',
+          video_url: 'https://proj.supabase.co/storage/v1/object/public/ai_videos/33333333-3333-4333-8333-333333333333/22222222-2222-4222-8222-222222222222.mp4',
           options: { firstFrameUrl: 'https://proj.supabase.co/owned/frame.png' },
           created_at: '2026-09-20T12:00:00Z',
           completed_at: '2026-09-20T12:05:00Z',
@@ -974,11 +1159,13 @@ describe('POST /api/mcp', () => {
     const result = await toolContent(res)
     expect(result?.structuredContent).toBeUndefined()
     expect(result?.content).toEqual([
-      { type: 'text', text: `Video ready\nhttps://cdn.example/video.mp4\nid: ${JOB_ID}` },
+      { type: 'text', text: `Video ready\nhttps://proj.supabase.co/storage/v1/object/public/ai_videos/33333333-3333-4333-8333-333333333333/22222222-2222-4222-8222-222222222222.mp4\nid: ${JOB_ID}` },
       { type: 'image', data: poster.toString('base64'), mimeType: 'image/png' },
     ])
     expect(result?._meta?.ui?.resourceUri).toBe(MEDIA_ITEM_URI)
-    expect(result?._meta?.['a47/item']?.src).toBeUndefined()
+    expect(result?._meta?.['a47/item']?.src).toBe(
+      'https://proj.supabase.co/storage/v1/object/public/ai_videos/33333333-3333-4333-8333-333333333333/22222222-2222-4222-8222-222222222222.mp4',
+    )
     expect(result?._meta?.['a47/item']?.poster).toBe('https://proj.supabase.co/owned/frame.png')
     expect(JSON.stringify(result?._meta)).not.toContain('cdn.example')
     expect(fetchMock).toHaveBeenCalledWith(

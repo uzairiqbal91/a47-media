@@ -27,6 +27,7 @@ vi.mock('@/lib/ai/dashscope-video-provider', () => ({ pollWanJob }))
 vi.mock('@/lib/agent/media-bridge', () => ({ syncGenerationFeedRow }))
 vi.mock('@/lib/ai/byteplus-library', () => ({ releaseVirtualPortraits }))
 
+import { REUPLOAD_CLAIM_STALE_MS } from '@/lib/storage/reupload-claim'
 import { GET } from './route'
 
 const SECRET = 'cron-sekret'
@@ -52,6 +53,8 @@ function makeClient(opts: {
   }>
   /** ENG-1497: the pending claim succeeds, and the adopt re-read sees this row. */
   claim?: boolean
+  /** The completed write matches no row because another request took the claim. */
+  loseClaim?: boolean
   stored?: Record<string, unknown> | null
 }) {
   const ops: Op[] = []
@@ -146,6 +149,9 @@ function makeClient(opts: {
       b.maybeSingle = async () => {
         record()
         const next = (state.payload as { reupload_status?: string } | undefined)?.reupload_status
+        if (opts.loseClaim && state.mode === 'update' && next === 'completed') {
+          return { data: null, error: null }
+        }
         if (opts.claim && state.mode === 'update' && (next === 'uploading' || next === 'completed')) {
           return { data: { id: state.filters.id }, error: null }
         }
@@ -189,6 +195,22 @@ afterEach(() => {
 })
 
 describe('GET ai-video-reupload (ENG-622)', () => {
+  it('treats an uploading claim as stale on the same window as a link copy', async () => {
+    const before = Date.now()
+    const { client, ops } = makeClient({ staleIds: ['old-1'] })
+    createServiceClient.mockResolvedValue(client)
+
+    const res = await GET(req(`Bearer ${SECRET}`))
+    expect(res.status).toBe(200)
+
+    const stale = ops.find((o) => o.op === 'select' && o.filters.reupload_status === 'uploading')
+    const cutoff = Date.parse(String(stale?.filters['lt:updated_at']))
+    expect(Number.isNaN(cutoff)).toBe(false)
+    expect(Date.now() - cutoff).toBeGreaterThanOrEqual(REUPLOAD_CLAIM_STALE_MS - 5_000)
+    expect(before - cutoff).toBeLessThanOrEqual(REUPLOAD_CLAIM_STALE_MS + 5_000)
+    expect(REUPLOAD_CLAIM_STALE_MS).toBe(2 * 60 * 1000)
+  })
+
   it('issues no UPDATEs when the queue is empty', async () => {
     const { client, ops } = makeClient({})
     createServiceClient.mockResolvedValue(client)
@@ -347,6 +369,21 @@ describe('GET ai-video-reupload (ENG-622)', () => {
       const reset = updatesOf(ops).filter((o) => statusOf(o) === 'pending')
       expect(reset).toHaveLength(1)
       expect(reset[0].filters.reupload_status).toBe('uploading')
+    })
+
+    it('does not write the row when the upload claim was lost', async () => {
+      const { client, ops } = makeClient({ pending, claim: true, loseClaim: true })
+      createServiceClient.mockResolvedValue(client)
+      downloadAndUploadVideo.mockResolvedValue(uploaded)
+
+      const res = await GET(req(`Bearer ${SECRET}`))
+      await expect(res.json()).resolves.toMatchObject({ processed: 0, failed: 0 })
+
+      const completed = updatesOf(ops).filter((o) => statusOf(o) === 'completed')
+      expect(completed).toHaveLength(1)
+      expect(completed[0].filters.reupload_status).toBe('uploading')
+      expect(syncGenerationFeedRow).not.toHaveBeenCalled()
+      expect(releaseVirtualPortraits).not.toHaveBeenCalled()
     })
 
     it('does not adopt a row whose file is not this clip\'s own path', async () => {
