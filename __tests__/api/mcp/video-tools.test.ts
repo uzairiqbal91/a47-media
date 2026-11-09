@@ -138,8 +138,8 @@ describe('estimate and start_video quotes', () => {
     const result = await startVideo(PUBLISHER_ID, 'a red paper boat')
     expect(result.error).toBeUndefined()
     expect(result.text).toContain('The card shows it when it is ready.')
-    expect(result.text).not.toContain(VIDEO_ID)
-    expect(result.text).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i)
+    expect(result.text).toContain(`id: ${VIDEO_ID}`)
+    expect(result.text).toContain(`/dashboard/library?item=${VIDEO_ID}`)
     const request = vi.mocked(runPublisherVideoPost).mock.calls[0]?.[0]
     await expect(request?.json()).resolves.toEqual({
       prompt: 'a red paper boat',
@@ -875,7 +875,8 @@ describe('chat photo on start_video', () => {
     })
     expect(started.error).toBeUndefined()
     expect(started.text).toContain('The card shows it when it is ready.')
-    expect(started.text).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i)
+    expect(started.text).toContain('id: ')
+    expect(started.text).toContain('Check:')
     const body = await vi.mocked(runPublisherVideoPost).mock.calls[0]?.[0]?.json()
     expect(body.idempotencyKey).toBe(IMAGE_ID)
     expect(body.photoToken).toBeUndefined()
@@ -1003,7 +1004,9 @@ describe('referenceChoice', () => {
       confirmedUsageCents: MCP_VIDEO_CENTS,
     })
     expect(started.error).toBeUndefined()
-    expect(started.text).not.toMatch(UUID)
+    expect(started.text).toContain(`id: ${VIDEO_ID}`)
+    expect(started.text).toContain(`/dashboard/library?item=${VIDEO_ID}`)
+    expect(started.text).not.toContain(IMAGE_ID)
     const body = await vi.mocked(runPublisherVideoPost).mock.calls[0]?.[0]?.json()
     expect(body.idempotencyKey).toBe(IMAGE_ID)
     expect(body.options.firstFrameUrl).toContain(IMAGE_ID)

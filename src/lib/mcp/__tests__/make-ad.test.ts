@@ -4,8 +4,10 @@
 import { describe, expect, it, vi } from 'vitest'
 import { AD_RATIO } from '@/lib/ads/ad-templates'
 import {
+  adLookFor,
   chargeInputsForAdSet,
   chooseAdBriefs,
+  inferProductAdCategory,
   planAdSet,
   quoteAdPlans,
   requoteChargeInput,
@@ -16,9 +18,14 @@ import {
 import { AD_VIDEO_MODEL, AD_VIDEO_RESOLUTION } from '@/lib/ads/plan-ad'
 import { makeAd, type MakeAdDeps } from '@/lib/mcp/make-ad'
 import type { McpVideoStartInput } from '@/lib/mcp/video-catalog'
+import { prepareMcpVideoQuote } from '@/lib/mcp/video-quote'
+
+const PRODUCT_IMAGE = 'https://www.allbirds.com/cedar.jpg'
+const PRODUCT_IMAGE_ID = '22222222-2222-4222-8222-222222222222'
 
 const FACTS: AdProductFacts = {
   product: 'Cedar soap',
+  imageUrl: PRODUCT_IMAGE,
   problem: 'dry hands after washing',
   hook: 'Look at this bar.',
   offer: 'A free tin this week.',
@@ -38,6 +45,7 @@ function planned(count: 1 | 3, durationSec = 15) {
     styleSetId: STYLE_SET,
     claim: CLAIM,
   })
+  if (!Array.isArray(briefs)) throw new Error(briefs.error)
   const result = planAdSet(briefs)
   if (!result.ok) throw new Error(result.error)
   return result.plans.map((plan) => withBrandColours(plan, COLOURS))
@@ -55,6 +63,7 @@ function deps(startOne: MakeAdDeps['startOne'], saveCaptions: MakeAdDeps['saveCa
     loadBrand: vi.fn(async () => ({ styleSetId: STYLE_SET, colours: COLOURS, claim: CLAIM })),
     startOne,
     saveCaptions,
+    saveProductImage: vi.fn(async () => ({ ok: true as const, id: PRODUCT_IMAGE_ID })),
   }
 }
 
@@ -124,6 +133,18 @@ describe('make_ad quote and confirmation', () => {
       charged += input.confirmedUsageCents ?? 0
     })
     expect(charged).toBe(quote.usageCents)
+
+    const withImage = prepareMcpVideoQuote(ready.inputs[0] as McpVideoStartInput, {
+      references: [{
+        type: 'image',
+        url: 'https://proj.supabase.co/storage/v1/object/public/ai_videos/publisher/uploads/product.jpg',
+        role: 'reference_image',
+        fileName: 'product.jpg',
+      }],
+    })
+    expect(withImage.ok).toBe(true)
+    if (!withImage.ok) return
+    expect(withImage.usageCents).toBe(ready.inputs[0]?.confirmedUsageCents)
   })
 
   it('does not start until the quoted cents come back, then starts the set into the library', async () => {
@@ -216,5 +237,196 @@ describe('make_ad quote and confirmation', () => {
     expect(asked.text).toContain('Pick one ad or three')
     expect(readFacts).not.toHaveBeenCalled()
     expect(startOne).not.toHaveBeenCalled()
+  })
+
+  it('refuses before quoting when the product image is on a private address', async () => {
+    const startOne = vi.fn()
+    const refused = await makeAd('publisher', { productUrl: PRODUCT_URL }, {
+      readFacts: vi.fn(async () => ({
+        ok: true as const,
+        facts: { product: 'Cedar soap', imageUrl: 'http://169.254.169.254/latest/meta-data' },
+      })),
+      loadBrand: vi.fn(async () => null),
+      startOne,
+    })
+    expect(refused.error).toBe(true)
+    expect(refused.text).toContain('no product image')
+    expect(refused.text).not.toContain('confirmedUsageCents')
+    expect(startOne).not.toHaveBeenCalled()
+  })
+
+  it('refuses before quoting when the page had no product image', async () => {
+    const startOne = vi.fn()
+    const saveProductImage = vi.fn()
+    const refused = await makeAd('publisher', { productUrl: PRODUCT_URL }, {
+      readFacts: vi.fn(async () => ({ ok: true as const, facts: { product: 'Cedar soap' } })),
+      loadBrand: vi.fn(async () => null),
+      startOne,
+      saveProductImage,
+    })
+    expect(refused.error).toBe(true)
+    expect(refused.text).toContain('no product image')
+    expect(refused.text).not.toContain('confirmedUsageCents')
+    expect(startOne).not.toHaveBeenCalled()
+    expect(saveProductImage).not.toHaveBeenCalled()
+  })
+
+  it('uses a passed template and style instead of the category default', async () => {
+    const startOne = vi.fn()
+    const quoted = await makeAd('publisher', {
+      productUrl: 'https://www.allbirds.com/products/mens-tree-runners',
+      template: 'motion',
+      style: 'bold-motion',
+    }, {
+      readFacts: vi.fn(async () => ({
+        ok: true as const,
+        facts: { product: "Men's Tree Runners", category: 'footwear' as const, imageUrl: 'https://www.allbirds.com/runners.jpg' },
+      })),
+      loadBrand: vi.fn(async () => null),
+      startOne,
+    })
+    expect(quoted.text).toContain('Template: motion.')
+    expect(quoted.text).toContain('Style: bold-motion.')
+    expect(quoted.text).toContain("Men's Tree Runners")
+    expect(startOne).not.toHaveBeenCalled()
+  })
+})
+
+describe('make_ad does not carry one product into the next', () => {
+  it('keeps each call on its own product text and reference image', async () => {
+    const shoes = {
+      product: "Men's Tree Runners",
+      category: 'footwear' as const,
+      imageUrl: 'https://www.allbirds.com/tree-runners.jpg',
+    }
+    const serum = {
+      product: 'Futuredew',
+      category: 'beauty' as const,
+      imageUrl: 'https://www.glossier.com/futuredew.jpg',
+    }
+    const shoeId = '33333333-3333-4333-8333-333333333333'
+    const serumId = '44444444-4444-4444-8444-444444444444'
+    const pages = [shoes, serum]
+    let cursor = 0
+    const startOne = vi.fn(async (_publisherId: string, input: McpVideoStartInput) => ({
+      text: 'started',
+      item: {
+        id: `55555555-5555-4555-8555-55555555555${input.idempotencyKey?.slice(-1) ?? '1'}`,
+        type: 'video' as const,
+        status: 'processing',
+        title: input.prompt,
+      },
+    }))
+    const saveProductImage = vi.fn(async (_publisherId: string, imageUrl: string) => ({
+      ok: true as const,
+      id: imageUrl.includes('tree-runners') ? shoeId : serumId,
+    }))
+    const readFacts = vi.fn(async () => ({ ok: true as const, facts: pages[cursor++] ?? serum }))
+    const shared: MakeAdDeps = {
+      readFacts,
+      loadBrand: vi.fn(async () => null),
+      startOne,
+      saveProductImage,
+    }
+
+    const first = await makeAd('publisher', { productUrl: 'https://www.allbirds.com/products/mens-tree-runners' }, shared)
+    const second = await makeAd('publisher', { productUrl: 'https://www.glossier.com/products/futuredew' }, shared)
+    expect(first.text).toContain("Men's Tree Runners")
+    expect(first.text).toContain('https://www.allbirds.com/tree-runners.jpg')
+    expect(first.text).toContain('Template: reveal.')
+    expect(first.text).toContain('Category: footwear.')
+    expect(first.text).not.toContain('Futuredew')
+    expect(first.text).not.toContain('futuredew.jpg')
+    expect(second.text).toContain('Futuredew')
+    expect(second.text).toContain('https://www.glossier.com/futuredew.jpg')
+    expect(second.text).toContain('Template: talking-head.')
+    expect(second.text).toContain('Category: beauty.')
+    expect(second.text).not.toContain('Tree Runners')
+    expect(second.text).not.toContain('tree-runners.jpg')
+    expect(saveProductImage).not.toHaveBeenCalled()
+
+    cursor = 0
+    const firstCents = centsFrom(first.text ?? '')
+    const secondCents = centsFrom(second.text ?? '')
+    await makeAd('publisher', {
+      productUrl: 'https://www.allbirds.com/products/mens-tree-runners',
+      confirmedUsageCents: firstCents,
+    }, shared)
+    await makeAd('publisher', {
+      productUrl: 'https://www.glossier.com/products/futuredew',
+      confirmedUsageCents: secondCents,
+    }, shared)
+
+    const [shoeCall, serumCall] = startOne.mock.calls
+    expect(shoeCall?.[1].prompt).toContain("Men's Tree Runners")
+    expect(shoeCall?.[1].prompt).toContain('Category: footwear.')
+    expect(shoeCall?.[1].prompt).not.toContain('Futuredew')
+    expect(shoeCall?.[1].references).toEqual([{ id: shoeId, role: 'reference_image' }])
+    expect(serumCall?.[1].prompt).toContain('Futuredew')
+    expect(serumCall?.[1].prompt).toContain('Category: beauty.')
+    expect(serumCall?.[1].prompt).not.toContain('Tree Runners')
+    expect(serumCall?.[1].references).toEqual([{ id: serumId, role: 'reference_image' }])
+    expect(shoeCall?.[1].references?.[0]?.id).not.toBe(serumCall?.[1].references?.[0]?.id)
+    expect(saveProductImage.mock.calls.map((call) => call[1])).toEqual([shoes.imageUrl, serum.imageUrl])
+  })
+})
+
+describe('make_ad retry key', () => {
+  async function startedKey(extra: { template?: string; style?: string; durationSec?: number; idempotencyKey?: string }): Promise<string> {
+    const startOne = vi.fn(async (_publisherId: string, input: McpVideoStartInput) => ({
+      text: 'started',
+      item: {
+        id: '55555555-5555-4555-8555-555555555551',
+        type: 'video' as const,
+        status: 'processing' as const,
+        title: input.prompt,
+      },
+    }))
+    const quoted = await makeAd('publisher', { productUrl: PRODUCT_URL, ...extra }, deps(startOne))
+    const started = await makeAd('publisher', {
+      productUrl: PRODUCT_URL,
+      ...extra,
+      confirmedUsageCents: centsFrom(quoted.text ?? ''),
+    }, deps(startOne))
+    expect(started.error).toBeUndefined()
+    const key = startOne.mock.calls[0]?.[1].idempotencyKey
+    if (!key) throw new Error('no retry key')
+    return key
+  }
+
+  it('changes the key when the template or style changes, including a client key', async () => {
+    const reveal = await startedKey({ template: 'reveal', style: 'bold-motion' })
+    const talking = await startedKey({ template: 'talking-head', style: 'phone-ugc' })
+    const otherStyle = await startedKey({ template: 'reveal', style: 'clean-studio' })
+    const shorter = await startedKey({ template: 'reveal', style: 'bold-motion', durationSec: 8 })
+    expect(reveal.startsWith('make-ad.')).toBe(true)
+    expect(reveal).not.toBe(talking)
+    expect(reveal).not.toBe(otherStyle)
+    expect(reveal).not.toBe(shorter)
+
+    const clientReveal = await startedKey({ template: 'reveal', style: 'bold-motion', idempotencyKey: 'same-client-key' })
+    const clientTalking = await startedKey({ template: 'talking-head', style: 'phone-ugc', idempotencyKey: 'same-client-key' })
+    expect(clientReveal.startsWith('same-client-key.')).toBe(true)
+    expect(clientTalking.startsWith('same-client-key.')).toBe(true)
+    expect(clientReveal).not.toBe(clientTalking)
+  })
+})
+
+describe('ad category defaults', () => {
+  it('maps footwear and apparel to reveal, and skincare and beauty to talking head', () => {
+    expect(inferProductAdCategory("Men's Tree Runners https://www.allbirds.com/products/mens-tree-runners")).toBe('footwear')
+    expect(inferProductAdCategory('Samba OG Shoes')).toBe('footwear')
+    expect(inferProductAdCategory('linen shirt')).toBe('apparel')
+    expect(inferProductAdCategory('daily serum')).toBe('skincare')
+    expect(inferProductAdCategory('Futuredew serum')).toBe('skincare')
+    expect(inferProductAdCategory('soft glam makeup')).toBe('beauty')
+    expect(adLookFor({ category: 'footwear' })).toMatchObject({ template: 'reveal', style: 'bold-motion' })
+    expect(adLookFor({ category: 'apparel' })).toMatchObject({ template: 'reveal', style: 'bold-motion' })
+    expect(adLookFor({ category: 'skincare' })).toMatchObject({ template: 'talking-head', style: 'phone-ugc' })
+    expect(adLookFor({ category: 'beauty' })).toMatchObject({ template: 'talking-head', style: 'phone-ugc' })
+    expect(adLookFor({ category: 'footwear', template: 'motion', style: 'bold-motion' })).toMatchObject({
+      template: 'motion',
+      style: 'bold-motion',
+    })
   })
 })

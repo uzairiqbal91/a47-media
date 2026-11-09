@@ -128,6 +128,37 @@ export async function assertUrlSafeToFetch(url: string): Promise<void> {
   }
 }
 
+/** True when the host and every resolved address are public. A refusal is not a URL to send onward. */
+export async function urlSafeToFetch(url: string): Promise<boolean> {
+  try {
+    await assertUrlSafeToFetch(url)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * True when this address is private, or DNS resolved it to a private address.
+ * A name that does not resolve is not itself a private address: the caller still
+ * must not treat a vendor's landing URL as safe without {@link urlSafeToFetch}.
+ */
+export async function isPrivateFetchTarget(url: string): Promise<boolean> {
+  try {
+    validateExternalURL(url)
+  } catch {
+    return true
+  }
+  const hostname = new URL(url).hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  let addresses: { address: string }[]
+  try {
+    addresses = await dns.lookup(hostname, { all: true })
+  } catch {
+    return false
+  }
+  return addresses.length === 0 || addresses.some((address) => isPrivateIpAddress(address.address))
+}
+
 /** Cap on redirect hops a safe fetch will follow (each re-validated). */
 const MAX_SAFE_REDIRECTS = 8
 

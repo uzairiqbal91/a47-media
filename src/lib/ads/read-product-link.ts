@@ -1,10 +1,11 @@
 /**
- * Reads one product link into ad facts. Same page reader and brief writer as
- * `/api/ai-videos/ugc-brief`. The photo copy stays on that route.
+ * Reads one product link into ad facts. A normal browser fetch comes first
+ * (og:title, og:image, JSON-LD Product). A shop that blocks that fetch is read
+ * again by the existing scrape reader, then Jina. The brief writer matches
+ * `/api/ai-videos/ugc-brief`. Nothing here is kept for the next call.
  */
 
 import { callOpenRouter } from '@/lib/ai/openrouter'
-import { readOperatorUrl } from '@/lib/ai/read-operator-url'
 import { buildSeedanceEnhanceSystemPrompt } from '@/lib/ai/seedance-enhance-prompt'
 import { PROMPT_ENHANCER_MODEL } from '@/lib/ai/text-models'
 import {
@@ -16,17 +17,32 @@ import {
   ugcReadFailureMessage,
   type UgcAdBrief,
 } from '@/lib/ai/ugc-ad-brief'
-import { factsFromPageTitle, factsFromUgcBrief, type AdProductFacts } from '@/lib/ads/ads-from-product-link'
+import { factsFromPageTitle, factsFromUgcBrief, inferProductAdCategory, type AdProductFacts } from '@/lib/ads/ads-from-product-link'
 import { checkRateLimit } from '@/lib/api/rate-limit'
-import { createPastedLinkPageReader } from '@/lib/ingest/proxied-page-read'
+import { createPastedLinkPageReader, type ProxiedPageRead } from '@/lib/ingest/proxied-page-read'
+import { readPageThroughJina } from '@/lib/ingest/jina-page-read'
+import { urlSafeToFetch } from '@/lib/net/safe-fetch'
+import { readProductMeta, type ProductPageMeta } from '@/lib/studio/link-reader'
 import { withoutCredentials } from '@/lib/studio/product-size'
+import { fetchPageHtml, pageText } from '@/lib/studio/product-size-reader'
 import { createServiceClient } from '@/lib/supabase/server'
 
-const DIRECT_READ_TIMEOUT_MS = 15_000
-const READ_BUDGET_MS = 60_000
 const REPAIR_LATEST_MS = 60_000
 
 export type ProductFactsResult = { ok: true; facts: AdProductFacts } | { ok: false; message: string }
+
+type PageHtml = { html: string; url: string }
+
+export type ProductReadDeps = {
+  fetchHtml?: (url: string) => Promise<PageHtml | null>
+  scrape?: (url: string) => Promise<ProxiedPageRead>
+  readJina?: (url: string) => Promise<ProxiedPageRead>
+  writeBrief?: (page: { title: string; excerpt: string }) => Promise<string | null>
+}
+
+type ProductCard = ProductPageMeta & { pageUrl: string; excerpt: string }
+
+export const NO_PRODUCT_IMAGE = 'This page had no product image, so the ad was not quoted. Nothing was charged.'
 
 function httpUrl(raw: string): string | null {
   const clean = withoutCredentials(raw.trim())
@@ -34,14 +50,97 @@ function httpUrl(raw: string): string | null {
   try {
     const parsed = new URL(clean)
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
-    return clean
+    return parsed.toString()
   } catch {
     return null
   }
 }
 
-export async function readProductFacts(url: string, publisherId: string): Promise<ProductFactsResult> {
-  const pageUrl = httpUrl(url)
+/** Host and resolved addresses must be public before this URL is fetched or handed to a vendor. */
+async function publicHttpUrl(raw: string): Promise<string | null> {
+  const pageUrl = httpUrl(raw)
+  if (!pageUrl || !(await urlSafeToFetch(pageUrl))) return null
+  return pageUrl
+}
+
+function cardFrom(page: PageHtml): ProductCard {
+  const meta = readProductMeta(page.html, page.url)
+  const text = pageText(page.html).replace(/\s+/g, ' ').trim().slice(0, 3500)
+  const excerpt = [meta.description, text].filter(Boolean).join('\n').slice(0, 4000)
+  return { ...meta, pageUrl: page.url, excerpt }
+}
+
+function complete(card: ProductCard | null): boolean {
+  return Boolean(card?.name && card.imageUrl)
+}
+
+/** The first page in this call that has a name and an image. A later page cannot replace it. */
+export function pickProductCard(pages: readonly PageHtml[]): ProductCard | null {
+  let named: ProductCard | null = null
+  for (const page of pages) {
+    const card = cardFrom(page)
+    if (complete(card)) return card
+    if (card.name && !named) named = card
+  }
+  return named
+}
+
+async function defaultScrape(url: string, publisherId: string): Promise<ProxiedPageRead> {
+  const service = await createServiceClient()
+  const reader = createPastedLinkPageReader(
+    { service, workspaceId: null, actorUserId: publisherId },
+    'ugc_link_page_read',
+  )
+  return reader.read(url)
+}
+
+async function pageFromRead(read: ProxiedPageRead): Promise<PageHtml | null> {
+  if (read.kind !== 'page') return null
+  const landed = await publicHttpUrl(read.finalUrl)
+  if (!landed) return null
+  return { html: read.html, url: landed }
+}
+
+/** A product photo on a private host or address is not an image we can quote. */
+async function publicImage(card: ProductCard): Promise<ProductCard> {
+  if (!card.imageUrl || !(await urlSafeToFetch(card.imageUrl))) return { ...card, imageUrl: null }
+  return card
+}
+
+async function briefFromPage(
+  page: { title: string; excerpt: string },
+  startedAt: number,
+  writeBrief: ProductReadDeps['writeBrief'],
+): Promise<UgcAdBrief | null> {
+  const write = writeBrief ?? (async (next: { title: string; excerpt: string }) => {
+    const system = ugcBriefSystemPrompt(buildSeedanceEnhanceSystemPrompt('2.5'))
+    const call = (user: string) => callOpenRouter(system, user, {
+      model: PROMPT_ENHANCER_MODEL,
+      temperature: 0.2,
+      maxTokens: 1800,
+      timeout: 30_000,
+      tag: 'ugc.brief',
+    })
+    let raw = await call(ugcBriefUserPrompt(next))
+    if (!parseUgcAdBrief(raw) && Date.now() - startedAt < REPAIR_LATEST_MS) {
+      raw = await call(ugcBriefRepairUserPrompt(next, raw, ugcBriefRejectionReason(raw)))
+    }
+    return raw
+  })
+  try {
+    const raw = await write(page)
+    return raw ? parseUgcAdBrief(raw) : null
+  } catch {
+    return null
+  }
+}
+
+export async function readProductFacts(
+  url: string,
+  publisherId: string,
+  deps: ProductReadDeps = {},
+): Promise<ProductFactsResult> {
+  const pageUrl = await publicHttpUrl(url)
   if (!pageUrl) return { ok: false, message: ugcReadFailureMessage('invalid_url') }
 
   const rateLimit = checkRateLimit(`mcp:make-ad:${publisherId}`, 8, 60_000)
@@ -49,54 +148,45 @@ export async function readProductFacts(url: string, publisherId: string): Promis
     return { ok: false, message: `Too many page reads. Try again in ${rateLimit.retryAfterSec} seconds. Nothing was charged.` }
   }
 
-  const startedAt = Date.now()
-  const service = await createServiceClient()
-  const pageReader = createPastedLinkPageReader(
-    { service, workspaceId: null, actorUserId: publisherId },
-    'ugc_link_page_read',
-  )
-  const read = await readOperatorUrl(pageUrl, {
-    trust: 'search',
-    productPage: true,
-    blockedPageReader: pageReader,
-    timeoutMs: DIRECT_READ_TIMEOUT_MS,
-    deadlineAt: Date.now() + READ_BUDGET_MS,
-  })
-  if (!read.ok) return { ok: false, message: ugcReadFailureMessage(read.reason, read.directReason) }
-
-  const excerpt = read.source.excerpt?.trim() ?? ''
-  if (!excerpt) return { ok: false, message: ugcReadFailureMessage('empty_body') }
-
-  const title = read.source.candidate.title || read.source.candidate.source_name || 'Product page'
-  const page = { title, excerpt }
-  const system = ugcBriefSystemPrompt(buildSeedanceEnhanceSystemPrompt('2.5'))
-  const write = (user: string) => callOpenRouter(system, user, {
-    model: PROMPT_ENHANCER_MODEL,
-    temperature: 0.2,
-    maxTokens: 1800,
-    timeout: 30_000,
-    tag: 'ugc.brief',
-  })
-
-  let brief: UgcAdBrief | null = null
-  try {
-    let raw = await write(ugcBriefUserPrompt(page))
-    brief = parseUgcAdBrief(raw)
-    if (!brief && Date.now() - startedAt < REPAIR_LATEST_MS) {
-      raw = await write(ugcBriefRepairUserPrompt(page, raw, ugcBriefRejectionReason(raw)))
-      brief = parseUgcAdBrief(raw)
-    }
-  } catch {
-    brief = null
+  const fetchHtml = deps.fetchHtml ?? fetchPageHtml
+  const scrape = deps.scrape ?? ((target: string) => defaultScrape(target, publisherId))
+  const readJina = deps.readJina ?? readPageThroughJina
+  let named: ProductCard | null = null
+  const consider = async (page: PageHtml | null): Promise<ProductCard | null> => {
+    if (!page) return null
+    const landed = await publicHttpUrl(page.url)
+    if (!landed) return null
+    const card = await publicImage(cardFrom({ ...page, url: landed }))
+    if (complete(card)) return card
+    if (card.name && !named) named = card
+    return null
+  }
+  // A private address is refused above, before any reader. Vendors only see a URL that already passed.
+  let card = await consider(await fetchHtml(pageUrl))
+  if (!card) card = await consider(await pageFromRead(await scrape(pageUrl)))
+  if (!card) card = await consider(await pageFromRead(await readJina(pageUrl)))
+  card = card ?? named
+  if (!card?.name) {
+    return { ok: false, message: ugcReadFailureMessage('blocked_both_readers', 'fetch_failed') }
   }
 
-  if (brief) {
-    const facts = factsFromUgcBrief(brief)
-    if (facts) return { ok: true, facts }
+  const category = inferProductAdCategory(`${card.categoryText ?? ''} ${card.name} ${card.pageUrl}`)
+  let facts: AdProductFacts | null = null
+  if (card.excerpt) {
+    const brief = await briefFromPage({ title: card.name, excerpt: card.excerpt }, Date.now(), deps.writeBrief)
+    if (brief) facts = factsFromUgcBrief(brief)
   }
-  const fromTitle = factsFromPageTitle(title)
-  if (!fromTitle) {
+  if (!facts) facts = factsFromPageTitle(card.name)
+  if (!facts) {
     return { ok: false, message: 'The page was read, but it had no product name. Nothing was charged.' }
   }
-  return { ok: true, facts: fromTitle }
+  return {
+    ok: true,
+    facts: {
+      ...facts,
+      product: card.name,
+      ...(category ? { category } : {}),
+      ...(card.imageUrl ? { imageUrl: card.imageUrl } : {}),
+    },
+  }
 }

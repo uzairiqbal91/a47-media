@@ -199,16 +199,17 @@ describe('start media', () => {
     expect(deterministicAutoImagePlan).toHaveBeenCalledTimes(3)
   })
 
-  it('returns the video id without a link', async () => {
+  it('returns the video id and a Check link', async () => {
     vi.mocked(runPublisherVideoPost).mockResolvedValue(NextResponse.json(
       { ids: [VIDEO_ID], status: 'pending' },
       { status: 202 },
     ))
     const result = await startVideo(PUBLISHER_ID, 'a red paper boat')
     expect(result.text).toContain(`Video started. This used ${formatUsageDollars(videoUsageCents({ model: 'kling-3-0', durationSec: 3, resolution: '720p', generateAudio: false }))} of usage.`)
-    expect(result.text).not.toContain(VIDEO_ID)
+    expect(result.text).toContain(`id: ${VIDEO_ID}`)
     expect(result.text).toContain('The card shows it when it is ready.')
-    expect(result.text).not.toContain('http')
+    expect(result.text).toContain(`Check:`)
+    expect(result.text).toContain(`/dashboard/library?item=${VIDEO_ID}`)
     expect(result.item).toEqual({
       id: VIDEO_ID,
       type: 'video',

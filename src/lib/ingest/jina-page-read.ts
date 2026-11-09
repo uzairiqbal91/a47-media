@@ -10,6 +10,7 @@
  * nothing more.
  */
 
+import { isPrivateFetchTarget, urlSafeToFetch } from '@/lib/net/safe-fetch'
 import type { ProxiedPageRead } from './proxied-page-read'
 
 const JINA_READER_BASE = 'https://r.jina.ai/'
@@ -36,6 +37,7 @@ export function jinaLanding(html: string, metadata: Record<string, unknown> | nu
 
 /** Read one page through Jina Reader. Never throws, never charges. */
 export async function readPageThroughJina(pageUrl: string): Promise<ProxiedPageRead> {
+  if (await isPrivateFetchTarget(pageUrl)) return { kind: 'refused', httpStatus: null }
   let body: JinaResponse
   try {
     const res = await fetch(`${JINA_READER_BASE}${pageUrl}`, {
@@ -63,8 +65,8 @@ export async function readPageThroughJina(pageUrl: string): Promise<ProxiedPageR
   const html = body.data?.html
   if (typeof html !== 'string' || !html || status !== 200) return { kind: 'refused', httpStatus: status }
   const finalUrl = jinaLanding(html, body.data?.metadata)
-  if (!finalUrl) {
-    console.warn('[jina-page-read] page names no address of its own; landing unknown', { url: pageUrl })
+  if (!finalUrl || !(await urlSafeToFetch(finalUrl))) {
+    console.warn('[jina-page-read] page names no public address of its own; landing unknown', { url: pageUrl })
     return { kind: 'refused', httpStatus: status }
   }
   return { kind: 'page', html, finalUrl }

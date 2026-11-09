@@ -7,9 +7,11 @@
 
 import {
   AD_DURATION_DEFAULT,
+  findAdTemplate,
   type AdFormatId,
 } from '@/lib/ads/ad-templates'
 import { AD_HOOK_PATTERNS, type AdGoal, type AdHookPatternId } from '@/lib/ads/ad-hooks'
+import { findAdStyle } from '@/lib/ads/ad-styles'
 import { clampAdDuration, planAd, type AdBrief, type AdPlan } from '@/lib/ads/plan-ad'
 import type { UgcAdBrief } from '@/lib/ai/ugc-ad-brief'
 import { prepareMcpVideoQuote, type McpVideoQuote } from '@/lib/mcp/video-quote'
@@ -21,18 +23,70 @@ export type AdSetCount = (typeof AD_SET_COUNTS)[number]
 
 const PROMPT_MAX = 5000
 
-const ONE_AD: readonly { template: AdFormatId; hookPattern: AdHookPatternId }[] = [
+const ONE_AD: readonly AdSlot[] = [
   { template: 'talking-head', hookPattern: 'H2' },
 ]
 
-const THREE_ADS: readonly { template: AdFormatId; hookPattern: AdHookPatternId }[] = [
+const THREE_ADS: readonly AdSlot[] = [
   { template: 'talking-head', hookPattern: 'H2' },
   { template: 'problem', hookPattern: 'H4' },
   { template: 'reveal', hookPattern: 'H5' },
 ]
 
+/** One map from product category to the ad plan_ad already knows. Footwear and apparel show the product. Skincare and beauty talk to the camera. */
+export const AD_CATEGORY_LOOK = {
+  footwear: { template: 'reveal', style: 'bold-motion' },
+  apparel: { template: 'reveal', style: 'bold-motion' },
+  skincare: { template: 'talking-head', style: 'phone-ugc' },
+  beauty: { template: 'talking-head', style: 'phone-ugc' },
+} as const
+
+export type ProductAdCategory = keyof typeof AD_CATEGORY_LOOK
+
+const FOOTWEAR = /\b(shoe|shoes|sneaker|sneakers|runner|runners|boot|boots|sandal|sandals|footwear|cleat|cleats|loafer|loafers|trainer|trainers|slipper|slippers)\b/i
+const APPAREL = /\b(apparel|clothing|shirt|shirts|hoodie|hoodies|jacket|jackets|pants|shorts|dress|dresses|skirt|skirts|sock|socks|t-shirt|tee|jeans|sweater|sweatshirt)\b/i
+const SKINCARE = /\b(skincare|skin care|serum|moisturizer|moisturiser|cleanser|sunscreen|retinol|toner|lotion|cream|balm)\b/i
+const BEAUTY = /\b(beauty|makeup|make-up|lipstick|mascara|foundation|cosmetic|cosmetics|fragrance|perfume|gloss)\b/i
+
+export function inferProductAdCategory(text: string): ProductAdCategory | null {
+  if (FOOTWEAR.test(text)) return 'footwear'
+  if (APPAREL.test(text)) return 'apparel'
+  if (SKINCARE.test(text)) return 'skincare'
+  if (BEAUTY.test(text)) return 'beauty'
+  return null
+}
+
+export type AdLook = {
+  template: AdFormatId
+  style?: string
+  explicitTemplate: boolean
+}
+
+export function adLookFor(input: {
+  category?: ProductAdCategory | null
+  template?: string
+  style?: string
+}): AdLook | { error: string } {
+  const chosen = input.template ? findAdTemplate(input.template) : null
+  if (input.template && !chosen) {
+    return { error: `No template called "${input.template.trim()}". Call list_ad_templates.` }
+  }
+  const style = input.style ? findAdStyle(input.style) : null
+  if (input.style && !style) {
+    return { error: `No style called "${input.style.trim()}". Call list_ad_templates.` }
+  }
+  const mapped = input.category ? AD_CATEGORY_LOOK[input.category] : null
+  const template = chosen?.id ?? mapped?.template ?? 'talking-head'
+  const styleId = style?.id ?? (chosen ? undefined : mapped?.style)
+  return { template, ...(styleId ? { style: styleId } : {}), explicitTemplate: Boolean(chosen) }
+}
+
+type AdSlot = { template: AdFormatId; hookPattern?: AdHookPatternId }
+
 export type AdProductFacts = {
   product: string
+  category?: ProductAdCategory | null
+  imageUrl?: string
   problem?: string
   hook?: string
   offer?: string
@@ -99,14 +153,42 @@ export function factsFromUgcBrief(brief: UgcAdBrief): AdProductFacts | null {
   }
 }
 
-function slotsFor(count: AdSetCount): readonly { template: AdFormatId; hookPattern: AdHookPatternId }[] {
-  switch (count) {
-    case 1:
-      return ONE_AD
-    case 3:
-      return THREE_ADS
+function hookFor(template: AdFormatId): AdHookPatternId | undefined {
+  return AD_HOOK_PATTERNS.find((item) => item.pairsWith.includes(template))?.id
+}
+
+function slotsFor(count: AdSetCount, look: AdLook, category: ProductAdCategory | null): readonly AdSlot[] {
+  if (count === 1) {
+    const hookPattern = look.template === ONE_AD[0]?.template && !look.explicitTemplate && !category
+      ? ONE_AD[0]?.hookPattern
+      : hookFor(look.template)
+    return [{ template: look.template, ...(hookPattern ? { hookPattern } : {}) }]
+  }
+  if (look.explicitTemplate) {
+    const hooks = AD_HOOK_PATTERNS.filter((item) => item.pairsWith.includes(look.template))
+    return [0, 1, 2].map((index) => {
+      const hookPattern = hooks[index]?.id
+      return { template: look.template, ...(hookPattern ? { hookPattern } : {}) }
+    })
+  }
+  if (!category) return THREE_ADS
+  switch (category) {
+    case 'footwear':
+    case 'apparel':
+      return [
+        { template: 'reveal', hookPattern: 'H5' },
+        { template: 'motion', hookPattern: 'H2' },
+        { template: 'unboxing', hookPattern: 'H6' },
+      ]
+    case 'skincare':
+    case 'beauty':
+      return [
+        { template: 'talking-head', hookPattern: 'H2' },
+        { template: 'texture', hookPattern: 'H6' },
+        { template: 'before-and-after', hookPattern: 'H3' },
+      ]
     default: {
-      const _exhaustive: never = count
+      const _exhaustive: never = category
       return _exhaustive
     }
   }
@@ -119,18 +201,29 @@ export function chooseAdBriefs(input: {
   goal?: AdGoal
   styleSetId?: string | null
   claim?: string
-}): AdBrief[] {
+  template?: string
+  style?: string
+}): AdBrief[] | { error: string } {
+  const look = adLookFor({
+    category: input.facts.category,
+    template: input.template,
+    style: input.style,
+  })
+  if ('error' in look) return look
   const goal = input.goal ?? 'sales'
   const claim = optional(input.facts.claim ?? input.claim, 200)
-  return slotsFor(input.count).map((slot) => {
-    const pattern = AD_HOOK_PATTERNS.find((item) => item.id === slot.hookPattern)
+  const productImage = Boolean(input.facts.imageUrl)
+  return slotsFor(input.count, look, input.facts.category ?? null).map((slot) => {
+    const pattern = slot.hookPattern ? AD_HOOK_PATTERNS.find((item) => item.id === slot.hookPattern) : undefined
     const hookFits = pattern?.goals.includes(goal) && pattern.pairsWith.includes(slot.template)
     return {
       template: slot.template,
-      ...(hookFits ? { hookPattern: slot.hookPattern } : {}),
+      ...(look.style ? { style: look.style } : {}),
+      ...(hookFits && slot.hookPattern ? { hookPattern: slot.hookPattern } : {}),
       product: clip(input.facts.product, 120),
       goal,
       durationSec: input.durationSec,
+      ...(productImage ? { productImage: true } : {}),
       ...(optional(input.facts.problem, 200) ? { problem: optional(input.facts.problem, 200) } : {}),
       ...(optional(input.facts.hook, 200) ? { hook: optional(input.facts.hook, 200) } : {}),
       ...(optional(input.facts.offer, 200) ? { offer: optional(input.facts.offer, 200) } : {}),
@@ -140,6 +233,13 @@ export function chooseAdBriefs(input: {
       ...(input.styleSetId ? { styleSetId: input.styleSetId } : {}),
     }
   })
+}
+
+export function withProductAnchor(plan: AdPlan, facts: AdProductFacts): AdPlan {
+  const category = facts.category ? ` Category: ${facts.category}.` : ''
+  const line = `The product is ${clip(facts.product, 120)}.${category} Show this product from the reference image. Do not replace it with a different product.`
+  if (plan.prompt.includes(line) || plan.prompt.length + 1 + line.length > PROMPT_MAX) return plan
+  return { ...plan, prompt: `${plan.prompt} ${line}` }
 }
 
 export function planAdSet(briefs: readonly AdBrief[]): { ok: true; plans: AdPlan[] } | { ok: false; error: string } {
@@ -187,10 +287,22 @@ export function quoteAdPlans(plans: readonly AdPlan[]): AdSetQuote | { ok: false
   return { ok: true, usageCents, usageDollars: formatUsageDollars(usageCents), jobs }
 }
 
-export function adSetQuoteText(quote: Pick<AdSetQuote, 'usageCents' | 'usageDollars' | 'jobs'>): string {
+export function adSetQuoteText(
+  quote: Pick<AdSetQuote, 'usageCents' | 'usageDollars' | 'jobs'>,
+  detail?: { product: string; category?: ProductAdCategory | null; imageUrl?: string; style?: string },
+): string {
   const count = quote.jobs.length
   const what = count === 1 ? 'This ad would use' : `These ${count} ads would use`
-  return `${what} ${quote.usageDollars}. Say yes to start. confirmedUsageCents: ${quote.usageCents}. Nothing is posted.`
+  const price = `${what} ${quote.usageDollars}. Say yes to start. confirmedUsageCents: ${quote.usageCents}. Nothing is posted.`
+  if (!detail) return price
+  const identity = [
+    `Product: ${detail.product}.`,
+    `Category: ${detail.category ?? 'unknown'}.`,
+    detail.imageUrl ? `Image: ${detail.imageUrl}.` : '',
+    `Template: ${quote.jobs.map((job) => job.templateId).join(', ')}.`,
+    detail.style ? `Style: ${detail.style}.` : '',
+  ].filter(Boolean).join(' ')
+  return `${identity} ${price}`
 }
 
 export function chargeInputsForAdSet(

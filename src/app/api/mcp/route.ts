@@ -282,11 +282,13 @@ const handler = createMcpHandler(
       'make_ad',
       {
         title: 'Make an ad',
-        description: `Makes one Seedance ad from a product link, or three when they ask. 9:16, 15 seconds unless they name a length from 6 to 20. Ask only if they were unclear about one ad or three. The first call quotes the whole set and returns confirmedUsageCents. Pass that same number to start. The ads save to this account's library. On-screen captions from the plan are burned in after the file is saved. Nothing is posted. Pass the same idempotencyKey on retry. ${MCP_REPLY_GUIDE}`,
+        description: `Makes one Seedance 2.5 ad from a product link, or three when they ask. Optional template and style use the same names as plan_ad, such as reveal and bold-motion. When you leave them out, footwear and apparel use reveal, and skincare and beauty use talking head. 9:16, 15 seconds unless they name a length from 6 to 20. Ask only if they were unclear about one ad or three. The page's own product image is required. If none was read, nothing is quoted. The first call quotes the whole set, names the product, the image and the template, and returns confirmedUsageCents. Pass that same number to start. The ads save to this account's library. On-screen captions from the plan are burned in after the file is saved. Nothing is posted. Pass the same idempotencyKey on retry. ${MCP_REPLY_GUIDE}`,
         inputSchema: z.object({
           productUrl: z.string().trim().min(1).max(2000),
           count: z.number().int().min(1).max(3).optional(),
           durationSec: z.number().int().min(AD_DURATION_MIN).max(AD_DURATION_MAX).optional(),
+          template: z.string().trim().min(1).max(40).optional(),
+          style: z.string().trim().min(1).max(40).optional(),
           confirmedUsageCents: z.number().int().min(0).max(1_000_000).optional(),
           idempotencyKey: z.string().trim().min(8).max(180).regex(/^[A-Za-z0-9_.:-]+$/).optional(),
         }),
@@ -325,7 +327,7 @@ const handler = createMcpHandler(
       'start_video',
       {
         title: 'Start a video',
-        description: `A prompt alone is Kling 3.0, ${MCP_VIDEO.seconds}s, 720p, 16:9, silent. ${MCP_VIDEO_PRICE_LINE}. Do not offer a menu. Offer 2 or 3 priced choices only when the ask is ambiguous or a named option costs notably more. Any other option needs confirmedUsageCents from estimate_video_cost. References are library ids. A dropped photo is photoToken from save_chat_photo, never another library image. ${CHAT_PHOTO_GUIDE} The card shows progress and then the video. Do not poll. Do not show an id. Do not say the file is missing. ${ITEM_VIEW_LINE}`,
+        description: `A prompt alone is Kling 3.0, ${MCP_VIDEO.seconds}s, 720p, 16:9, silent. ${MCP_VIDEO_PRICE_LINE}. Do not offer a menu. Offer 2 or 3 priced choices only when the ask is ambiguous or a named option costs notably more. Any other option needs confirmedUsageCents from estimate_video_cost. References are library ids. A dropped photo is photoToken from save_chat_photo, never another library image. ${CHAT_PHOTO_GUIDE} The card shows progress and then the video. The tool text includes the generation id and a Check link. Do not poll. Do not show an id when the card is visible. Do not say the file is missing. ${ITEM_VIEW_LINE}`,
         inputSchema: mcpVideoStartSchema,
         annotations: { readOnlyHint: false },
         _meta: FILE_ITEM_UI,
