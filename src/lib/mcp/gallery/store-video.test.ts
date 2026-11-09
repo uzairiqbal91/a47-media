@@ -80,4 +80,19 @@ describe('storeReachableProviderVideos', () => {
 
     expect(saved).toEqual([])
   })
+
+  it('does not fetch a provider file once the retry window has passed', async () => {
+    const fetchSpy = vi.fn(async () => new Response(null, { status: 206, headers: { 'content-type': 'video/mp4' } }))
+    vi.stubGlobal('fetch', fetchSpy)
+    const row = {
+      ...videoRow('pending'),
+      completed_at: new Date(Date.now() - 13 * 60 * 60 * 1000).toISOString(),
+    }
+
+    const saved = await storeReachableProviderVideos(client(row) as never, 'u1', [item])
+
+    expect(saved).toEqual([])
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(persistProviderVideo).toHaveBeenCalledWith(expect.anything(), 'v1', { pastWindow: true })
+  })
 })

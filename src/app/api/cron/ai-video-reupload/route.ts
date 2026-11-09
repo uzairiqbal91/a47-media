@@ -26,12 +26,12 @@ import {
   releaseReuploadRun,
   reuploadClaimFields,
   REUPLOAD_FAILED,
+  REUPLOAD_RETRY_WINDOW_MS,
 } from '@/lib/storage/reupload-claim'
 
 export const maxDuration = 120
 
-// CDN URLs expire after 24h. Stop retrying after 12h to avoid wasting cron cycles.
-const MAX_REUPLOAD_AGE_MS = 12 * 60 * 60 * 1000
+// Same cutoff as the read path. Past it, a pending row is failed and not retried.
 
 export async function GET(request: NextRequest) {
   const cronStartMs = Date.now()
@@ -65,7 +65,7 @@ export async function GET(request: NextRequest) {
   if (staleReset > 0) console.log(`[reupload] stale_reset: ${staleReset}`)
 
   // Expire old pending reuploads — CDN URLs are stale after 12h, no point retrying
-  const reuploadCutoff = new Date(Date.now() - MAX_REUPLOAD_AGE_MS).toISOString()
+  const reuploadCutoff = new Date(Date.now() - REUPLOAD_RETRY_WINDOW_MS).toISOString()
   const { data: expiredCandidates } = await serviceClient
     .from('ai_video_generations')
     .select('id, publisher_id, client_workspace_id')
@@ -85,7 +85,7 @@ export async function GET(request: NextRequest) {
       .select('id, publisher_id, client_workspace_id')
 
     if (expiredRows?.length) {
-      console.warn(`[reupload] expired: ${expiredRows.length} rows past ${MAX_REUPLOAD_AGE_MS / 3600000}h cutoff`)
+      console.warn(`[reupload] expired: ${expiredRows.length} rows past ${REUPLOAD_RETRY_WINDOW_MS / 3600000}h cutoff`)
       // The render completed but the permanent-storage reupload gave up → the deliverable is lost.
       // Mark the agent feed row + its anchor run terminally failed (markFailed) so it can't sit at
       // 'processing' forever (the run was created 'processing' and only a sync advances it).

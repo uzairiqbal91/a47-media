@@ -1,17 +1,26 @@
-import { callbackUrl } from '@/lib/net/public-base-url'
-
 const ACCEPT_MS = 20_000
 const GENERATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/** This app's own origin. The public app URL wins. A deployment host is the fallback. */
+export function internalAppUrl(path: string): string | null {
+  const configured = process.env.NEXT_PUBLIC_APP_URL?.trim().replace(/\/$/, '')
+  const vercelHost = process.env.VERCEL_URL?.trim().replace(/\/$/, '')
+  const vercel = vercelHost
+    ? (vercelHost.startsWith('http://') || vercelHost.startsWith('https://') ? vercelHost : `https://${vercelHost}`)
+    : ''
+  const origin = configured || vercel
+  if (!origin) return null
+  const suffix = path.startsWith('/') ? path : `/${path}`
+  return `${origin}${suffix}`
+}
 
 async function postInternal(path: string, id: string): Promise<void> {
   if (!GENERATION_ID.test(id)) return
   const secret = process.env.CRON_SECRET
   if (!secret) return
-  let url: string
-  try {
-    url = callbackUrl(path)
-  } catch (error) {
-    console.error('[owned-video] no callback', path, error instanceof Error ? error.message : 'unknown')
+  const url = internalAppUrl(path)
+  if (!url) {
+    console.error('[owned-video] no app url', path)
     return
   }
   try {

@@ -23,6 +23,20 @@ export const REUPLOAD_CALLER_MAX_DURATION_MS = 300_000
  */
 export const REUPLOAD_CLAIM_STALE_MS = REUPLOAD_CALLER_MAX_DURATION_MS + 60_000
 
+/**
+ * How long a finished video may still be copied from the provider.
+ * The reupload cron and every read path share this. Past it, the row is failed
+ * and no download starts.
+ */
+export const REUPLOAD_RETRY_WINDOW_MS = 12 * 60 * 60 * 1000
+
+export function reuploadRetryOpen(completedAt: string | null | undefined, now = Date.now()): boolean {
+  if (!completedAt) return true
+  const completedMs = new Date(completedAt).getTime()
+  if (Number.isNaN(completedMs)) return true
+  return now - completedMs < REUPLOAD_RETRY_WINDOW_MS
+}
+
 export const REUPLOAD_UPLOADING = 'uploading' as const
 export const REUPLOAD_COMPLETED = 'completed' as const
 export const REUPLOAD_PENDING = 'pending' as const

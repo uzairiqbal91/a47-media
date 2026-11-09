@@ -4,7 +4,8 @@
  * The provider link dies after about a day. The reupload cron does this copy on the
  * live site, but that timer does not run on staging, so a clip finished there never
  * gets a lasting file. The status check saves the one clip it just finished, and
- * saves it again on the next open while the provider link is still alive.
+ * a link or gallery open can save it again. Both stop after the same 12 hour
+ * retry window the cron uses. Past that, the row is failed and no download starts.
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
@@ -24,6 +25,7 @@ import {
   releaseObservedStaleClaim,
   releaseReuploadRun,
   reuploadClaimFields,
+  reuploadRetryOpen,
   REUPLOAD_COMPLETED,
   REUPLOAD_UPLOADING,
   type ReuploadRun,
@@ -53,6 +55,9 @@ type PersistRow = {
 
 /** A gone source (or the saved marker) means the provider link is dead. Do not download it again. */
 export const SOURCE_EXPIRED = 'source expired'
+
+/** Stored once the shared retry window has passed. The link text uses the same words. */
+export const COPY_NOT_SAVED = 'The video could not be saved.'
 
 /** 403, 404, and 410 are a dead file. A 5xx, a timeout, or a storage error is not. */
 export function providerDownloadIsDead(reason: string): boolean {
@@ -208,6 +213,31 @@ async function loadRow(serviceClient: SupabaseClient, rowId: string): Promise<Pe
   return data as PersistRow
 }
 
+/**
+ * The retry window is over. Claim the row, then fail that claim, so a newer
+ * run is left alone. No download.
+ */
+async function closeExpiredRetry(
+  serviceClient: SupabaseClient,
+  rowId: string,
+  claimStatus: string | null,
+): Promise<PersistProviderVideoResult> {
+  const run = openReuploadRun(rowId)
+  const claim = serviceClient
+    .from('ai_video_generations')
+    .update(reuploadClaimFields(run))
+    .eq('id', rowId)
+  const { data: claimed } = claimStatus == null
+    ? await claim.is('reupload_status', null).select('id').maybeSingle()
+    : await claim.eq('reupload_status', claimStatus).select('id').maybeSingle()
+  if (!claimed) return { ok: false, reason: 'in progress' }
+  const released = await releaseReuploadRun(serviceClient, rowId, run.token, 'failed', {
+    error_message: COPY_NOT_SAVED,
+  })
+  if (!released) return { ok: false, reason: 'lost claim' }
+  return { ok: false, reason: COPY_NOT_SAVED }
+}
+
 /** A provider URL this process is allowed to download. */
 function providerSourceUrl(row: PersistRow, pastWindow: boolean): string | null {
   if (row.provider_video_url && isAllowedVideoUrl(row.provider_video_url)) return row.provider_video_url
@@ -217,9 +247,10 @@ function providerSourceUrl(row: PersistRow, pastWindow: boolean): string | null 
 
 export type PersistProviderVideoOptions = {
   /**
-   * Download even after the usual save window, including a row the reupload cron
-   * has already marked failed. A fresh copy stays in progress. A link that no
-   * longer downloads still fails, with the download's own reason.
+   * Copy a row the usual status check would skip, including one already marked
+   * failed, and allow the playback url when the provider url is gone.
+   * The 12 hour retry window still applies. A fresh copy stays in progress.
+   * A link that no longer downloads still fails, with the download's own reason.
    */
   pastWindow?: boolean
 }
@@ -263,6 +294,11 @@ export async function persistProviderVideo(
     claimStatus = 'pending'
   } else if (!canCopyStatus(row.reupload_status, pastWindow)) {
     return { ok: false, reason: row.reupload_status === 'completed' ? 'saved without a file' : 'not pending' }
+  }
+
+  if (!reuploadRetryOpen(row.completed_at)) {
+    if (claimStatus === 'failed') return { ok: false, reason: COPY_NOT_SAVED }
+    return closeExpiredRetry(serviceClient, rowId, claimStatus)
   }
 
   if (!pastWindow && !providerVideoStillSaveable(row.completed_at)) {

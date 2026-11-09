@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { REUPLOAD_CALLER_MAX_DURATION_MS, REUPLOAD_CLAIM_STALE_MS, claimIsFresh, claimOwnedBy } from './reupload-claim'
+import { REUPLOAD_CALLER_MAX_DURATION_MS, REUPLOAD_CLAIM_STALE_MS, REUPLOAD_RETRY_WINDOW_MS, claimIsFresh, claimOwnedBy, reuploadRetryOpen } from './reupload-claim'
 
 function maxDurationMs(path: string): number {
   const match = readFileSync(path, 'utf8').match(/export const maxDuration = (\d+)/)
@@ -21,6 +21,16 @@ describe('reupload claim window', () => {
       expect(REUPLOAD_CLAIM_STALE_MS).toBeGreaterThan(caller)
     }
     expect(Math.max(...callers)).toBe(REUPLOAD_CALLER_MAX_DURATION_MS)
+  })
+
+  it('shares the 12 hour retry cutoff with the reupload cron', () => {
+    const cron = readFileSync('src/app/api/cron/ai-video-reupload/route.ts', 'utf8')
+    expect(REUPLOAD_RETRY_WINDOW_MS).toBe(12 * 60 * 60 * 1000)
+    expect(cron).toContain('REUPLOAD_RETRY_WINDOW_MS')
+    expect(cron).not.toContain('MAX_REUPLOAD_AGE_MS')
+    expect(reuploadRetryOpen(new Date().toISOString())).toBe(true)
+    expect(reuploadRetryOpen(new Date(Date.now() - REUPLOAD_RETRY_WINDOW_MS - 1).toISOString())).toBe(false)
+    expect(reuploadRetryOpen(null)).toBe(true)
   })
 
   it('treats a claim inside the window as fresh and a missing token as unowned', () => {

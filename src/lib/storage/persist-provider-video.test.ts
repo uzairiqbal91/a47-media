@@ -17,7 +17,7 @@ vi.mock('@/lib/ai/ai-video-providers', () => ({
 vi.mock('@/lib/agent/media-bridge', () => ({ syncGenerationFeedRow }))
 vi.mock('@/lib/ai/byteplus-library', () => ({ releaseVirtualPortraits }))
 
-import { persistProviderVideo, providerVideoStillSaveable, SOURCE_EXPIRED } from './persist-provider-video'
+import { COPY_NOT_SAVED, persistProviderVideo, providerVideoStillSaveable, SOURCE_EXPIRED } from './persist-provider-video'
 import {
   commitReuploadRun,
   dropOwnUpload,
@@ -203,9 +203,41 @@ describe('persistProviderVideo', () => {
 
     const result = await persistProviderVideo(client as never, 'vid-1')
 
-    expect(result).toEqual({ ok: false, reason: 'provider link expired' })
+    expect(result).toEqual({ ok: false, reason: COPY_NOT_SAVED })
     expect(downloadAndUploadVideo).not.toHaveBeenCalled()
-    expect(client.row().reupload_status).toBe('pending')
+    expect(client.row().reupload_status).toBe('failed')
+    expect(client.row().error_message).toBe(COPY_NOT_SAVED)
+  })
+
+  it('fails a pending row past the retry window and does not fetch', async () => {
+    const client = memoryClient(pendingRow({
+      completed_at: new Date(Date.now() - 13 * 60 * 60 * 1000).toISOString(),
+    }))
+
+    const result = await persistProviderVideo(client as never, 'vid-1', { pastWindow: true })
+
+    expect(result).toEqual({ ok: false, reason: COPY_NOT_SAVED })
+    expect(downloadAndUploadVideo).not.toHaveBeenCalled()
+    expect(client.row().reupload_status).toBe('failed')
+    expect(client.row().error_message).toBe(COPY_NOT_SAVED)
+    expect(client.row().reupload_claim_token).toBeNull()
+
+    const again = await persistProviderVideo(client as never, 'vid-1', { pastWindow: true })
+
+    expect(again).toEqual({ ok: false, reason: COPY_NOT_SAVED })
+    expect(downloadAndUploadVideo).not.toHaveBeenCalled()
+  })
+
+  it('copies a row that is still inside the retry window', async () => {
+    const client = memoryClient(pendingRow({
+      completed_at: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+    }))
+
+    const result = await persistProviderVideo(client as never, 'vid-1', { pastWindow: true })
+
+    expect(result.ok).toBe(true)
+    expect(downloadAndUploadVideo).toHaveBeenCalledOnce()
+    expect(client.row().reupload_status).toBe('completed')
   })
 
   it('does not copy a failed clip unless asked', async () => {
@@ -217,11 +249,11 @@ describe('persistProviderVideo', () => {
     expect(downloadAndUploadVideo).not.toHaveBeenCalled()
   })
 
-  it('copies a failed clip past the window when asked, and a second copy does not upload', async () => {
+  it('copies a failed clip when asked, and a second copy does not upload', async () => {
     const client = memoryClient(pendingRow({
       reupload_status: 'failed',
-      completed_at: new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString(),
-      updated_at: new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString(),
+      completed_at: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
+      updated_at: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
     }))
     downloadAndUploadVideo.mockImplementation(async () => {
       const again = await persistProviderVideo(client as never, 'vid-1', { pastWindow: true })
@@ -240,7 +272,7 @@ describe('persistProviderVideo', () => {
   it('copies a clip with no save state when asked', async () => {
     const client = memoryClient(pendingRow({
       reupload_status: null,
-      completed_at: new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString(),
+      completed_at: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
     }))
 
     const result = await persistProviderVideo(client as never, 'vid-1', { pastWindow: true })
@@ -262,9 +294,9 @@ describe('persistProviderVideo', () => {
     expect(downloadAndUploadVideo).not.toHaveBeenCalled()
   })
 
-  it('downloads a clip past the save window when asked, including a playback url', async () => {
+  it('downloads the playback url when the provider url is missing', async () => {
     const client = memoryClient(pendingRow({
-      completed_at: new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString(),
+      completed_at: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
       provider_video_url: null,
       video_url: 'https://cdn.example/fallback.mp4',
     }))

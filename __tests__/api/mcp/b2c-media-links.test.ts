@@ -271,6 +271,7 @@ describe('b2c media links', () => {
     }))
 
     const result = await listLibraryLinks(PUBLISHER_ID, {})
+    expect(persistProviderVideo).not.toHaveBeenCalled()
     expect(result).toEqual({
       text: [
         'Ready files: 3',
@@ -282,6 +283,44 @@ describe('b2c media links', () => {
     expect(result.text).not.toContain(EMPTY_IMAGE_ID)
     expect(result.image).toBeUndefined()
     expect(result.audio).toBeUndefined()
+  })
+
+  it('does not download old uncopied videos when listing the library', async () => {
+    const provider = 'https://ark.tos.volces.com/clip.mp4?X-Tos-Expires=86400'
+    const fetchSpy = vi.fn(async () => {
+      throw new Error('offline')
+    })
+    vi.stubGlobal('fetch', fetchSpy)
+    const old = new Date(Date.now() - 13 * 60 * 60 * 1000).toISOString()
+    const secondId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
+    installClient(libraryTables({
+      videos: [VIDEO_ID, secondId].map((id) => ({
+        id,
+        publisher_id: PUBLISHER_ID,
+        prompt: 'Futuredew',
+        negative_prompt: null,
+        options: null,
+        created_at: old,
+        completed_at: old,
+        status: 'completed',
+        video_url: provider,
+        provider_video_url: provider,
+        storage_path: null,
+        storage_provider: null,
+        duration_sec: 5,
+        credits_refunded: false,
+        model: 'seedance-2-0',
+        source: null,
+        reupload_status: 'pending',
+        error_message: null,
+      })),
+    }))
+
+    const listed = await listLibraryLinks(PUBLISHER_ID, { type: 'video', limit: 10 })
+
+    expect(persistProviderVideo).not.toHaveBeenCalled()
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(JSON.stringify(listed)).not.toMatch(/volces|bytepluses|byteplus/i)
   })
 
   it('returns none when every url is empty', async () => {

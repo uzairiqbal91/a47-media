@@ -11,7 +11,7 @@ import { z } from 'zod'
 
 import { LINK_NOT_FOUND, LINK_NOT_READY, LINK_SERVER_ERROR } from '@/lib/mcp/b2c-media-links'
 import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
-import { persistProviderVideo, type PersistProviderVideoResult } from '@/lib/storage/persist-provider-video'
+import { COPY_NOT_SAVED, persistProviderVideo, type PersistProviderVideoResult } from '@/lib/storage/persist-provider-video'
 import { assertToolAllowed, mcpToolActorForPublisher, type McpToolActor } from '@/lib/mcp/tool-access'
 import { createServiceClient } from '@/lib/supabase/server'
 import { formatUsageDollars } from '@/lib/usage/prices'
@@ -200,6 +200,7 @@ function copyFailure(reason: string): string {
   if (reason === 'not pending') {
     return 'This video cannot be copied into storage from its current save state.'
   }
+  if (reason === COPY_NOT_SAVED) return COPY_NOT_SAVED
   return `This video could not be copied into storage: ${reason}.`
 }
 
