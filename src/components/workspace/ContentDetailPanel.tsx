@@ -81,6 +81,8 @@ import {
   slideEditReadyCopy,
   type SlideEditApply,
   type SlideEditQueuedDetail,
+  failedEditCopy,
+  UNKNOWN_EDIT_COPY,
 } from '@/lib/content/slide-edit-card'
 import {
   CAROUSEL_EXPORT_BLOCKING_ISSUES,
@@ -404,23 +406,8 @@ function seedreamEditStatusCopy(edit: SeedreamSavedEdit, apply: SlideEditApply |
     const copy = slideEditReadyCopy(apply, edit.source_slide_number)
     return { tone: apply?.status === 'kept' ? 'warning' as const : 'success' as const, ...copy }
   }
-  if (edit.status === 'provider_unknown') {
-    return {
-      tone: 'warning' as const,
-      title: 'Provider outcome needs review',
-      message: 'BytePlus may have accepted the request, so the usage reserved for it stays held and this edit will not retry automatically.',
-    }
-  }
-  if (edit.status === 'failed' || edit.status === 'expired') {
-    const policyBlock = /SensitiveContentDetected|PolicyViolation|copyright|content (?:safety|policy)|moderation/i.test(edit.error_message ?? '')
-    return {
-      tone: 'danger' as const,
-      title: policyBlock ? 'BytePlus blocked this edit' : 'Targeted edit failed',
-      message: policyBlock
-        ? 'The source or generated result was flagged by BytePlus’s content or copyright policy. The source was not changed and the reserved usage was returned.'
-        : 'No edited result was saved. The source was not changed and the reserved usage was returned.',
-    }
-  }
+  if (edit.status === 'provider_unknown') return { tone: 'warning' as const, ...UNKNOWN_EDIT_COPY }
+  if (edit.status === 'failed' || edit.status === 'expired') return { tone: 'danger' as const, ...failedEditCopy(edit.error_message) }
   return {
     tone: 'working' as const,
     title: edit.status === 'persistence_incomplete' ? 'Saving the edited result…' : 'Creating the edited result…',

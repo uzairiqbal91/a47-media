@@ -21,6 +21,8 @@
  * against a different vendor until one agrees is provider-shopping: it turns a policy decision into
  * a latency problem and produces exactly the image the first provider refused. Only transport and
  * availability failures fall through.
+ * One written exception, for EDITS only (ENG-2027, Andre 11 Nov 2026): a slide or picture edit
+ * Seedream refuses on content grounds goes on to `image-edit-fallback.ts`. This ladder is unchanged.
  *
  * ── Provider split, and the convention it amends ──
  * This repo's rule is "all AI via OpenRouter". Image generation now carries TWO written exceptions,

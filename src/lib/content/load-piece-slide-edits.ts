@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-import { readSlideEditApply, type SlideEditCard } from './slide-edit-card'
+import { ALL_EDITORS_REFUSED_PREFIX, readSlideEditApply, type SlideEditCard } from './slide-edit-card'
 
 /**
  * ENG-2010 — the Library card's slide-edit line for each piece: an edit still running, or how the last
@@ -23,6 +23,8 @@ export interface SlideEditRow {
   result_variant_id: string | null
   created_at: string
   completed_at: string | null
+  /** ENG-2027 — why a failed edit failed; only its plain start is read. */
+  error_message?: string | null
 }
 
 export interface SlideEditVariantRow {
@@ -59,7 +61,11 @@ export function slideEditCardFor(
     // No outcome: an edit finished before edits were switched in on their own. Nothing to say.
     return null
   }
-  if (last.status === 'failed' || last.status === 'expired') return { state: 'failed', slides, at }
+  if (last.status === 'failed' || last.status === 'expired') {
+    return last.error_message?.startsWith(ALL_EDITORS_REFUSED_PREFIX)
+      ? { state: 'failed', slides, at, reason: 'refused' }
+      : { state: 'failed', slides, at }
+  }
   if (last.status === 'provider_unknown') return { state: 'stuck', slides, at }
   return null
 }
@@ -97,7 +103,7 @@ export async function loadPieceSlideEdits(
   if (contentOutputIds.length === 0) return cards
   try {
     const { data: editRows, error } = await client.from('seedream_image_edits')
-      .select('id,status,source_variant_id,source_slide_number,result_variant_id,created_at,completed_at')
+      .select('id,status,source_variant_id,source_slide_number,result_variant_id,created_at,completed_at,error_message')
       .eq('workspace_id', workspaceId)
       .eq('source_kind', 'carousel_slide')
       .gte('created_at', new Date(now - WINDOW_MS).toISOString())

@@ -30,7 +30,14 @@ export async function persistSeedreamCarouselEditResult(params: {
   protectedAreas?: SeedreamBoundingBoxSelection[]
   resultUrl: string
   source?: CarouselRenderVariant
+  /**
+   * ENG-2027 — the editor that ACTUALLY made the picture, when Seedream refused and a fallback
+   * editor made it. Absent = Seedream 5.0 Pro, as before.
+   */
+  editor?: { id: string; label: string }
 }): Promise<CarouselRenderVariant> {
+  const editorId = params.editor?.id ?? 'seedream-pro'
+  const editorLabel = params.editor?.label ?? 'Seedream 5.0 Pro'
   const selection = seedreamEditSelectionSchema.parse(params.selection)
   const instruction = params.instruction.trim().slice(0, 1_000)
   if (instruction.length < 3) throw new Error('Edit instruction must be at least 3 characters.')
@@ -86,14 +93,14 @@ export async function persistSeedreamCarouselEditResult(params: {
       variantId: variant.id,
       status: 'needs_review',
       imageUrls,
-      model: 'seedream-pro',
+      model: editorId,
       qaSnapshot: {
         version: 1,
         status: 'needs_review',
         renderedCount: imageUrls.filter(Boolean).length,
         expectedCount: imageUrls.length,
         reasonCodes: ['seedream_targeted_edit', 'human_review_required'],
-        safeSummary: `Slide ${params.slideIndex + 1} was edited with Seedream 5.0 Pro. Compare it with the source before selecting.`,
+        safeSummary: `Slide ${params.slideIndex + 1} was edited with ${editorLabel}. Compare it with the source before selecting.`,
       },
       renderMetadata: {
         ...source.renderMetadata,
@@ -113,8 +120,9 @@ export async function persistSeedreamCarouselEditResult(params: {
         selection,
         protected_areas: params.protectedAreas ?? [],
         instruction,
-        model: 'seedream-pro',
-        model_id: SEEDREAM_PRO_MODEL,
+        model: editorId,
+        model_id: params.editor ? params.editor.id : SEEDREAM_PRO_MODEL,
+        ...(params.editor ? { fell_back_from: 'seedream-pro' } : {}),
         prompt_version: PROMPT_VERSION,
         flattened_output: true,
       },
@@ -126,7 +134,7 @@ export async function persistSeedreamCarouselEditResult(params: {
       variantId: variant.id,
       status: 'failed',
       imageUrls: source.imageUrls,
-      model: 'seedream-pro',
+      model: editorId,
       qaSnapshot: {
         version: 1,
         status: 'failed',

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { ALL_EDITORS_REFUSED_PREFIX, BACKUPS_FAILED_PREFIX, failedEditCopy } from './slide-edit-card'
 
 import { readSlideEditApply, slideEditLine, slideEditReadyCopy } from './slide-edit-card'
 
@@ -17,6 +18,18 @@ describe('slideEditLine (ENG-2010)', () => {
   it('names why a finished edit was kept aside', () => {
     expect(slideEditLine({ reviewStatus: 'draft', slideEdit: { state: 'kept', slides: [4], at, reason: 'slide_changed' } }))
       .toBe('Slide 4 edit is ready but not in use: that slide changed while it was being edited. Open the piece to use it.')
+  })
+
+  it('ENG-2027 — says why when every image AI declined', () => {
+    const line = slideEditLine({ reviewStatus: 'pending_review', slideEdit: { state: 'failed', slides: [2], at, reason: 'refused' } })
+    expect(line).toBe('Slide 2 edit failed: the image AIs would not make this change (this often happens with real photos of famous people). Nothing was changed. Try Fix slides to swap the picture.')
+  })
+
+  it('ENG-2027 — the editor copy tells "declined" from "could not be reached"', () => {
+    expect(failedEditCopy(`${ALL_EDITORS_REFUSED_PREFIX}. Seedream: copyright`).title).toBe('The image AIs would not make this edit')
+    expect(failedEditCopy(`${BACKUPS_FAILED_PREFIX} make it. Seedream: OutputImageSensitiveContentDetected`).title).toBe('This edit could not be made')
+    expect(failedEditCopy('Seedream targeted edit error 400: PolicyViolation').title).toBe('This edit was blocked')
+    expect(failedEditCopy(null).title).toBe('Targeted edit failed')
   })
 
   it('says a failed edit changed nothing', () => {
