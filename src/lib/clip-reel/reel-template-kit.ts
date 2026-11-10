@@ -248,3 +248,19 @@ export function kitFromTemplateRead(read: ReelTemplateRead): VideoKit {
   }
   return videoKitSchema.parse(kit)
 }
+
+/** "What we learned", in plain words for the staff list. PURE. */
+export function describeRead(read: ReelTemplateRead): string[] {
+  const SCREEN: Record<string, string> = { title: 'Title over the footage', name_card: 'Name card', video: 'Main video screen', two_up: 'Two clips at once', photo: 'Photo page', end_card: 'End card', other: 'Other screen' }
+  const lines: string[] = []
+  const opening = read.pace.opening.map((o) => `${SCREEN[o.kind] ?? o.kind} (${o.seconds.toFixed(1)} s)`).join(' → ')
+  if (opening) lines.push(`Opens with: ${opening}`)
+  for (const s of read.screens) {
+    if (s.kind === 'title' || s.kind === 'name_card') continue
+    lines.push(`${SCREEN[s.kind] ?? s.kind}: ${s.summary || 'as in the example'}`)
+  }
+  if (read.subtitles) lines.push(`Subtitles: ${read.subtitles.case === 'upper' ? 'capitals' : 'as spoken'}, ${read.subtitles.onBox ? 'on a box' : 'no box'}, ${Math.round(read.subtitles.box.y * 100)}% down the screen`)
+  lines.push(`Pace: a cut every ${read.pace.averageShotSeconds.toFixed(1)} s${read.pace.endCardSeconds ? `, end card ${read.pace.endCardSeconds.toFixed(1)} s` : ''}`)
+  if (read.wideFit.note) lines.push(`Landscape footage: ${read.wideFit.note}`)
+  return lines.slice(0, 10).map((l) => l.slice(0, 240))
+}

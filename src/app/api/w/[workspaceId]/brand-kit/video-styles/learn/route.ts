@@ -6,13 +6,15 @@ import { checkRateLimit } from '@/lib/api/rate-limit'
 import { PICTURE_MAX_PIXELS, formatOfPicture, groundColourOf, kitFromPicture } from '@/lib/clip-reel/video-kit-learn'
 import { VIDEO_CANVAS } from '@/lib/clip-reel/video-kit'
 import { saveLearnedVideoKit, startLearningVideoKit } from '@/lib/clip-reel/video-kit-store'
-import { VIDEO_STYLE_EXAMPLES_MAX, VIDEO_STYLE_EXAMPLES_MIN, VIDEO_STYLE_LEARN_OPERATION, learnVideoKitFromLinks } from '@/lib/clip-reel/video-kit-learn-links'
+import { VIDEO_STYLE_EXAMPLES_MAX, VIDEO_STYLE_EXAMPLES_MIN, VIDEO_STYLE_LEARN_OPERATION, failReelLearning, learnVideoKitFromLinks } from '@/lib/clip-reel/video-kit-learn-links'
 import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
 import { classifyReelSourceUrl, isResolvableSocialPost } from '@/lib/ingest/social-post-media'
 import { analyseReferenceSlide } from '@/lib/content/eval/carousel-reference-analysis'
 import { createClient } from '@/lib/supabase/server'
+import { enqueueWorkflowRun } from '@/lib/workflow/enqueue'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
+import { learnReelLookWorkflow } from '@/workflows/learn-reel-look'
 
 /**
  * ENG-1274 (V10) — learn a video style from a template picture (multipart `file`, optional `name`).
@@ -54,12 +56,14 @@ function linkKey(url: string): string {
 const REEL_PLATFORMS = new Set(['instagram', 'tiktok', 'x'])
 
 /**
- * ENG-1274 part 2 — JSON { format, links[2..6], name? }: learn from example posts in the background.
- * Carousels: Instagram carousel posts; reels: Instagram, TikTok or X video posts.
+ * ENG-1274 part 2 — JSON { format, links, name? }: learn from example posts in the background.
+ * Carousels: 2 to 6 Instagram carousel posts, which agree on the look. Reels (ENG-2018): ONE
+ * Instagram, TikTok or X reel, read across the whole video in a durable job, so the look is that
+ * reel's and never a blend of several.
  */
 async function learnFromLinks(req: NextRequest, workspaceId: string, userId: string, client: Parameters<typeof startLearningVideoKit>[0]) {
   const body = linksSchema.safeParse(await req.json().catch(() => null))
-  if (!body.success) return NextResponse.json({ error: 'Paste 2 to 6 links, one per line.' }, { status: 400 })
+  if (!body.success) return NextResponse.json({ error: 'Paste the links, one per line.' }, { status: 400 })
   const seen = new Set<string>()
   const links = body.data.links.filter((l) => !seen.has(linkKey(l)) && Boolean(seen.add(linkKey(l))))
   const wrong = links.filter((l) => (body.data.format === 'carousel'
@@ -70,14 +74,28 @@ async function learnFromLinks(req: NextRequest, workspaceId: string, userId: str
       ? `These are not Instagram carousel posts: ${wrong.join(', ')}`
       : `These are not Instagram, TikTok or X video posts: ${wrong.join(', ')}` }, { status: 422 })
   }
-  if (links.length < VIDEO_STYLE_EXAMPLES_MIN || links.length > VIDEO_STYLE_EXAMPLES_MAX) {
+  if (body.data.format === 'reel' && links.length !== 1) {
+    return NextResponse.json({ error: 'Paste one reel. The look is copied from that reel, so it comes out just like it.' }, { status: 422 })
+  }
+  if (body.data.format === 'carousel' && (links.length < VIDEO_STYLE_EXAMPLES_MIN || links.length > VIDEO_STYLE_EXAMPLES_MAX)) {
     return NextResponse.json({ error: `Use ${VIDEO_STYLE_EXAMPLES_MIN} to ${VIDEO_STYLE_EXAMPLES_MAX} different examples (3 or more works best).` }, { status: 422 })
   }
   const limit = checkRateLimit(`video-style-learn:${userId}`, LEARN_PER_HOUR, 3_600_000)
   if (!limit.allowed) return NextResponse.json({ error: 'Too many styles learned this hour. Try again later.' }, { status: 429 })
-  const name = body.data.name?.trim() || (body.data.format === 'reel' ? 'Reel from your examples' : 'Carousel from your examples')
+  const name = body.data.name?.trim() || (body.data.format === 'reel' ? 'Reel from your example' : 'Carousel from your examples')
   const started = await startLearningVideoKit(client, workspaceId, { name, format: body.data.format, links })
   if (!started.ok) return NextResponse.json({ error: started.error }, { status: started.status })
+  if (body.data.format === 'reel') {
+    const run = await enqueueWorkflowRun(learnReelLookWorkflow, { styleId: started.styleId!, workspaceId, actorUserId: userId }, {
+      label: '[learn-reel-look]',
+      context: { styleId: started.styleId, workspaceId },
+    })
+    if (!run.started) {
+      await failReelLearning(client, started.styleId!, 'The job did not start. Try again.')
+      return NextResponse.json({ error: 'The job did not start. Try again.' }, { status: 503 })
+    }
+    return NextResponse.json({ styleId: started.styleId, format: body.data.format, name }, { status: 202 })
+  }
   // In the background: the card shows "Learning…" and picks up the result.
   after(() => learnVideoKitFromLinks(client, started.styleId!, userId).then(() => undefined, () => undefined))
   return NextResponse.json({ styleId: started.styleId, format: body.data.format, name }, { status: 202 })

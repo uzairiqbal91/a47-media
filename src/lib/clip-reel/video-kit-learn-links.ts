@@ -28,6 +28,8 @@ import { ffmpegBinaryPath } from './compose-seventy-thirty'
 import type { CostSink } from './fetch-instagram-clip'
 import { VIDEO_CANVAS, videoKitSchema, type VideoFormat } from './video-kit'
 import type { ReelCostRef } from './reel-watch'
+import { describeRead, kitFromTemplateRead } from './reel-template-kit'
+import { readReelTemplateFromLink } from './reel-template-reader'
 import { groundColourOf, inBrandColours, kitFromPages, luminance } from './video-kit-learn'
 
 const execFileAsync = promisify(execFile)
@@ -41,6 +43,7 @@ function visionDown(a: ReferenceSlideAnalysis): boolean {
   return a.warnings.some((w) => /^vision_(unavailable|failed)/.test(w))
 }
 
+/** Carousels: example posts agree on the look. A reel look is copied from ONE reel (ENG-2018). */
 export const VIDEO_STYLE_EXAMPLES_MIN = 2
 export const VIDEO_STYLE_EXAMPLES_MAX = 6
 const INSIDE_PER_POST = 2
@@ -204,4 +207,66 @@ export async function learnVideoKitFromLinks(
   }).eq('id', styleId).eq('status', 'learning')
   if (error) return fail('The style could not be saved.')
   return 'ready'
+}
+
+/**
+ * ENG-2018 — a reel look from ONE example reel, read across the whole video by the reel reader
+ * (ENG-1851) and built into a template (ENG-1852): its title, name card, main screen, end card,
+ * subtitles and pace, not one still frame. Several reels are never blended (Andre, 10 Nov: examples
+ * that disagree make a look none of them has; production, 9 Nov: A47 News's photo-over-video reels
+ * came out as video over an empty block). Runs in a durable step: the read takes about a minute, at
+ * worst about 15. Saved waiting for a person's check; the reads are recorded, never charged.
+ * Never throws: the row ends `ready` or `failed` with a plain reason.
+ */
+export async function learnReelKitFromLink(
+  service: SupabaseClient,
+  job: { styleId: string; workspaceId: string; actorUserId: string },
+  deps: { read?: typeof readReelTemplateFromLink } = {},
+): Promise<'ready' | 'failed'> {
+  const { styleId, workspaceId, actorUserId } = job
+  const { data, error: readError } = await service.from('brand_reel_styles').select('id, client_workspace_id, format, examples, status').eq('id', styleId).eq('client_workspace_id', workspaceId).maybeSingle()
+  // A database blip is not the reel's fault: the workflow marks the style failed and says to try again.
+  if (readError) throw new Error(`the style could not be loaded: ${readError.message}`)
+  const row = data as { id: string; client_workspace_id: string; format: VideoFormat; examples: VideoStyleExample[] | null; status: string } | null
+  if (!row || row.status !== 'learning' || row.format !== 'reel') return 'failed'
+  const url = row.examples?.[0]?.url
+  const fail = async (reason: string, examples: VideoStyleExample[] = row.examples ?? []) => {
+    await service.from('brand_reel_styles').update({ status: 'failed', error: reason.slice(0, 500), examples, updated_at: new Date().toISOString() }).eq('id', styleId).eq('status', 'learning')
+    return 'failed' as const
+  }
+  if (!url) return fail('Paste the link of one reel to copy.')
+  const onCompletion: OnCompletion = async (completion) => {
+    await recordOpenRouterCost(service, { workspaceId: row.client_workspace_id, actorUserId, operation: VIDEO_STYLE_LEARN_OPERATION, completion }).catch(() => undefined)
+  }
+  const sink = { service, workspaceId: row.client_workspace_id, actorUserId }
+  // A video call that failed after it may have been billed is named for ops, never taken as free.
+  const onUnknownCost = () => console.warn('[learn-reel-look] a read may have been billed but its cost is unknown', { styleId, workspaceId })
+  const result = await (deps.read ?? readReelTemplateFromLink)(url, sink, {}, onCompletion, onUnknownCost).catch(() => ({ ok: false as const, error: 'could not be read', busy: false }))
+  if (!result.ok) {
+    return result.busy
+      ? fail('The reel could not be read just now. Try again in a minute.', [{ url }])
+      : fail(`This reel ${result.error}. Try another one.`, [{ url, error: `This reel ${result.error}.` }])
+  }
+  let kit
+  try {
+    kit = kitFromTemplateRead(result.read)
+  } catch {
+    return fail('This reel has no screen that footage could play on. Try another one.', [{ url, error: 'This reel has no screen that footage could play on.' }])
+  }
+  const { data: saved, error } = await service.from('brand_reel_styles').update({
+    status: 'ready',
+    kit,
+    description: describeRead(result.read).join(' · ').slice(0, 500),
+    examples: [{ url }],
+    error: null,
+    updated_at: new Date().toISOString(),
+  }).eq('id', styleId).eq('status', 'learning').select('id').maybeSingle()
+  if (error) return fail('The style could not be saved.', [{ url }])
+  // Removed, or already given up on, while the reel was read: nothing was saved, so it is not ready.
+  return saved ? 'ready' : 'failed'
+}
+
+/** ENG-2018 — the background job never ran, or ran out of retries: the card says so instead of "Learning…" forever. */
+export async function failReelLearning(service: SupabaseClient, styleId: string, reason: string): Promise<void> {
+  await service.from('brand_reel_styles').update({ status: 'failed', error: reason.slice(0, 500), updated_at: new Date().toISOString() }).eq('id', styleId).eq('status', 'learning')
 }

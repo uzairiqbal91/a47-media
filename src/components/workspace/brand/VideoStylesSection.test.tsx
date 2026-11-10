@@ -56,3 +56,34 @@ describe('VideoStylesSection — a style learned from a picture', () => {
     expect(screen.getByRole('button', { name: 'Discard' })).toBeTruthy()
   })
 })
+
+describe('VideoStylesSection — ENG-2018 a reel look is copied from ONE reel', () => {
+  it('asks for one reel link, sends just that link, and still takes several carousel posts', async () => {
+    const fetchMock = vi.fn(async (_u: string, init?: RequestInit) => new Response(JSON.stringify(init?.method === 'POST' ? { styleId: 'n-1' } : styles), { status: init?.method === 'POST' ? 202 : 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    render(<VideoStylesSection workspaceId="ws-1" canEdit />)
+    await screen.findAllByText('Evolving AI reel')
+    fireEvent.click(screen.getAllByRole('button', { name: 'Learn a look' })[0])
+    fireEvent.click(screen.getByRole('button', { name: 'Or copy a look from a link' }))
+    fireEvent.click(screen.getByRole('radio', { name: /Reels/ }))
+    const field = screen.getByRole('textbox', { name: 'Example reel link' })
+    expect(field.tagName).toBe('INPUT')
+    expect(screen.getByText(/copied from this one reel/)).toBeTruthy()
+    fireEvent.change(field, { target: { value: 'https://www.instagram.com/reel/A/' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Learn this look' }))
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u, i]) => String(u).endsWith('/video-styles/learn') && i?.method === 'POST')).toBe(true))
+    const post = fetchMock.mock.calls.find(([u]) => String(u).endsWith('/video-styles/learn'))!
+    expect(JSON.parse(String(post[1]!.body))).toEqual({ format: 'reel', links: ['https://www.instagram.com/reel/A/'] })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Or copy a look from a link' }))
+    fireEvent.click(screen.getByRole('radio', { name: /Instagram carousels/ }))
+    expect(screen.getByRole('textbox', { name: 'Example links' }).tagName).toBe('TEXTAREA')
+  })
+
+  it('says a reel style is read from the example reel', async () => {
+    const reading = { ...styles, saved: [{ id: 'l-2', name: 'Reel from your example', format: 'reel', origin: 'learned', isDefault: false, subtitles: true, preview: null, learning: true }] }
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(reading), { status: 200 })))
+    render(<VideoStylesSection workspaceId="ws-1" canEdit />)
+    expect(await screen.findByText('Reading your example reel…')).toBeTruthy()
+  })
+})

@@ -284,6 +284,18 @@ export async function confirmVideoKit(service: SupabaseClient, workspaceId: stri
 }
 
 /**
+ * ENG-1274 / ENG-2018 — why a style still learning has died with its job, or null while it may still finish.
+ * A reel is read across the whole video in a durable job (about 15 minutes at worst), so it gets 20;
+ * carousel posts are read in the request's own background (5 minutes at most), so they get 6. PURE.
+ */
+export function staleLearningError(row: { status: string; format: VideoFormat | null; updated_at?: string | null; created_at: string }, now: number): string | null {
+  if (row.status !== 'learning') return null
+  const reel = row.format === 'reel'
+  if (Date.parse(row.updated_at ?? row.created_at) >= now - (reel ? 20 : 6) * 60_000) return null
+  return reel ? 'Reading the reel took too long. Try again.' : 'Learning took too long. Try again with fewer examples.'
+}
+
+/**
  * ENG-1274 part 2 — a style learned from example links starts as a row learning in the background.
  * It carries the ready-made look meanwhile (a kit row always has a kit); the learner replaces it.
  */
@@ -301,7 +313,7 @@ export async function startLearningVideoKit(service: SupabaseClient, workspaceId
     format: input.format,
     origin: input.origin ?? 'learned',
     examples: input.links.map((url) => ({ url })),
-    description: `Learning from ${input.links.length} examples.`,
+    description: `Learning from ${input.links.length} example${input.links.length === 1 ? '' : 's'}.`,
   }).select('id').single()
   if (error || !data) return { ok: false, status: 503, error: 'The style could not be started. Try again.' }
   return { ok: true, styleId: (data as { id: string }).id }

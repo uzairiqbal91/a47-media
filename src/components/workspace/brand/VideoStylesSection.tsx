@@ -85,7 +85,7 @@ export function VideoStylesSection({ workspaceId, canEdit, layout = 'tile', boar
     setLinkFormat('reel')
   }, [canEdit])
 
-  // ENG-1274 part 2 — 2 to 6 example posts, learned in the background.
+  // ENG-1274 part 2 — 2 to 6 carousel posts, or (ENG-2018) ONE reel, learned in the background.
   async function learnFromLinks() {
     const links = linksText.split(/\s+/).map((l) => l.trim()).filter(Boolean)
     setLearning('links')
@@ -93,7 +93,7 @@ export function VideoStylesSection({ workspaceId, canEdit, layout = 'tile', boar
       const res = await fetch(`/api/w/${workspaceId}/brand-kit/video-styles/learn`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ format: linkFormat, links }) })
       const json = await res.json().catch(() => ({}))
       if (!res.ok) { toast.error(json.error ?? 'Those examples could not be used.'); return }
-      toast.success('Learning from your examples. It shows here in a minute or two.')
+      toast.success(linkFormat === 'reel' ? 'Reading your reel. It shows here in a few minutes.' : 'Learning from your examples. It shows here in a minute or two.')
       setLinksText('')
       setLinksOpen(false)
       await load()
@@ -314,7 +314,7 @@ export function VideoStylesSection({ workspaceId, canEdit, layout = 'tile', boar
         </label>
         <div className="space-y-2">
           <button type="button" className="text-sm underline underline-offset-2" onClick={() => setLinksOpen((v) => !v)}>
-            {linksOpen ? 'Close' : 'Or learn a look from example posts (2 to 6 links)'}
+            {linksOpen ? 'Close' : 'Or copy a look from a link'}
           </button>
           {linksOpen && (
             <div className="space-y-2 rounded-lg border p-3">
@@ -326,7 +326,17 @@ export function VideoStylesSection({ workspaceId, canEdit, layout = 'tile', boar
                   </label>
                 ))}
               </div>
-              <textarea id="video-style-links" className="w-full rounded border px-2 py-1 text-sm" rows={4} placeholder="Paste links, one per line" value={linksText} onChange={(e) => setLinksText(e.target.value)} aria-label="Example links" />
+              {linkFormat === 'reel' ? (
+                <>
+                  <input id="video-style-links" type="url" className="w-full rounded border px-2 py-1 text-sm" placeholder="Paste one reel link" value={linksText} onChange={(e) => setLinksText(e.target.value)} aria-label="Example reel link" />
+                  <p className="text-xs text-muted-foreground">The look is copied from this one reel: its title, name card, main screen, end card and subtitles, in your brand's colours. Reading it takes a few minutes.</p>
+                </>
+              ) : (
+                <>
+                  <textarea id="video-style-links" className="w-full rounded border px-2 py-1 text-sm" rows={4} placeholder="Paste 2 to 6 carousel posts, one per line" value={linksText} onChange={(e) => setLinksText(e.target.value)} aria-label="Example links" />
+                  <p className="text-xs text-muted-foreground">The posts agree on the look. 3 or more works best.</p>
+                </>
+              )}
               <button type="button" disabled={learning !== null || !linksText.trim()} onClick={() => void learnFromLinks()} className="rounded bg-foreground px-3 py-1.5 text-xs font-medium text-background disabled:opacity-50">
                 {learning === 'links' ? 'Reading your example links…' : 'Learn this look'}
               </button>
@@ -389,7 +399,7 @@ export function VideoStylesSection({ workspaceId, canEdit, layout = 'tile', boar
                   key={s.id}
                   format={format}
                   name={s.name}
-                  line={s.learning ? 'Learning from your examples…' : s.failed ? `Could not be learned. ${s.failed}` : s.waiting ? `${s.origin === 'learned' ? 'Learned from your examples.' : 'Learned from your picture.'} The grey box is where the video plays: is that right?${s.skipped ? ` Not used: ${s.skipped}` : ''}` : s.origin === 'learned' ? 'Learned from your examples.' : s.origin === 'template_image' ? 'Learned from your picture.' : s.origin === 'chat_reference' ? 'Saved from a reference in chat.' : 'Your saved style.'}
+                  line={s.learning ? (format === 'reel' ? 'Reading your example reel…' : 'Learning from your examples…') : s.failed ? `Could not be learned. ${s.failed}` : s.waiting ? `${s.origin === 'learned' ? learnedFrom(format) : 'Learned from your picture.'} The grey box is where the video plays: is that right?${s.skipped ? ` Not used: ${s.skipped}` : ''}` : s.origin === 'learned' ? learnedFrom(format) : s.origin === 'template_image' ? 'Learned from your picture.' : s.origin === 'chat_reference' ? 'Saved from a reference in chat.' : 'Your saved style.'}
                   waiting={s.waiting ? { onConfirm: () => void change(`confirm-${s.id}`, { action: 'confirm', styleId: s.id }, 'Saved. You can use it now.') } : undefined}
                   pending={s.learning ? 'learning' : s.failed ? 'failed' : undefined}
                   preview={s.preview}
@@ -477,7 +487,7 @@ function StyleCard(props: {
           ? <Button type="button" variant="ghost" onClick={props.onTags} className="mt-1.5 h-auto self-start justify-start p-0 text-left hover:bg-transparent" aria-label={`Edit tags of ${props.name}`} data-testid={`look-tags-${props.name}`}><TagChipRow tags={props.tags} /></Button>
           : <Button type="button" variant="ghost" onClick={props.onTags} className="mt-1.5 h-auto self-start rounded-full border border-dashed border-muted-foreground/60 px-2 py-0 type-micro leading-4 text-muted-foreground hover:border-foreground hover:bg-transparent hover:text-foreground" data-testid={`look-add-tags-${props.name}`}>+ Add tags</Button>
       )}
-      {props.pending === 'learning' && <p className="mt-1 flex items-center gap-1 text-xs text-muted-foreground"><Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />This takes a minute or two.</p>}
+      {props.pending === 'learning' && <p className="mt-1 flex items-center gap-1 text-xs text-muted-foreground"><Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />{props.format === 'reel' ? 'This takes a few minutes.' : 'This takes a minute or two.'}</p>}
       {props.canEdit && props.pending === 'failed' && props.onDelete && (
         <div className="mt-auto pt-2"><PlainButton disabled={props.disabled} onClick={props.onDelete} className="rounded border px-2 py-1 text-xs">Remove</PlainButton></div>
       )}
@@ -512,4 +522,9 @@ function StyleCard(props: {
       )}
     </div>
   )
+}
+
+/** ENG-2018 — a reel look is copied from one example reel; a carousel look from several posts. */
+function learnedFrom(format: Format): string {
+  return format === 'reel' ? 'Copied from your example reel.' : 'Learned from your examples.'
 }

@@ -6,15 +6,7 @@ import { loadReelBranding } from '@/lib/clip-reel/reel-brand'
 import { videoKitSchema, type VideoFormat } from '@/lib/clip-reel/video-kit'
 import { reelHasNoPhotoLook, renderVideoKitPreview } from '@/lib/clip-reel/video-kit-preview'
 import { DEFAULT_VIDEO_PRESET, VIDEO_PRESET_IDS, VIDEO_PRESET_NAMES, presetRef, videoPreset } from '@/lib/clip-reel/video-kit-presets'
-import {
-  clearVideoKitDefault,
-  confirmVideoKit,
-  deleteVideoKit,
-  listVideoKits,
-  renameVideoKit,
-  setVideoKitDefault,
-  setVideoKitSubtitles,
-} from '@/lib/clip-reel/video-kit-store'
+import { clearVideoKitDefault, confirmVideoKit, deleteVideoKit, listVideoKits, renameVideoKit, setVideoKitDefault, setVideoKitSubtitles, staleLearningError } from '@/lib/clip-reel/video-kit-store'
 import { createClient } from '@/lib/supabase/server'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
@@ -90,13 +82,14 @@ export async function GET(req: NextRequest, { params }: Params) {
   }
 
   // ENG-1274 — learned styles still learning, waiting for a person's check, or failed are listed too.
-  // One that has been learning for 6 minutes died with its function: it is failed, never left spinning.
-  const staleBefore = Date.now() - 6 * 60_000
+  // One that has been learning past its limit died with its function: it is failed, never left spinning.
+  const now = Date.now()
   for (const r of rows) {
-    if (r.status === 'learning' && Date.parse(r.updated_at ?? r.created_at) < staleBefore) {
-      await client.from('brand_reel_styles').update({ status: 'failed', error: 'Learning took too long. Try again with fewer examples.' }).eq('id', r.id).eq('status', 'learning')
+    const error = staleLearningError(r, now)
+    if (error) {
+      await client.from('brand_reel_styles').update({ status: 'failed', error }).eq('id', r.id).eq('status', 'learning')
       r.status = 'failed'
-      r.error = 'Learning took too long. Try again with fewer examples.'
+      r.error = error
     }
   }
   const saved = rows.filter((r) => r.status === 'confirmed' || (r.origin !== 'preset' && ['ready', 'learning', 'failed'].includes(r.status)))
