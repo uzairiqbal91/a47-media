@@ -80,7 +80,9 @@ function fakeClient(): SupabaseClient {
         update: (payload: { input: Record<string, unknown> }) => {
           dbState.saved = payload.input.turnState as Record<string, unknown>
           dbState.turnState = dbState.saved
-          return { eq: () => ({ eq: async () => ({ error: null }) }) }
+          // ENG-1928 — the save is guarded on the stored watch count; one caller always wins.
+          const written = { select: async () => ({ data: [{ id: 'task' }], error: null }) }
+          return { eq: () => ({ eq: () => ({ is: () => written, eq: () => written }) }) }
         },
       }
     },

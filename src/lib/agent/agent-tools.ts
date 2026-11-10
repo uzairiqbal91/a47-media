@@ -355,6 +355,11 @@ export interface TurnUrlState {
   urls: TrackedUrl[]
   /** ENG-83 — `watch_video` charges this turn, against `MAX_WATCH_VIDEO_PER_TURN`. */
   watchVideoCalls?: number
+  /**
+   * ENG-1928 — effect keys that already hold a slot. A durable retry uses the same key and must
+   * not be refused once the cap is full, or the first attempt's charge is left with no result.
+   */
+  watchVideoClaims?: string[]
   /** ENG-1936 — `find_video_stills` charges this turn: one per message. */
   videoStillsCalls?: number
   /**
@@ -836,6 +841,12 @@ export interface AgentToolContext {
    * search's date floor. Absent for non-loop callers, which fall back to the posture default.
    */
   recency?: TurnRecencyState
+  /**
+   * ENG-1928 — takes one of this turn's `watch_video` slots in the database, atomically. Set by the
+   * durable inspection handler, whose parallel steps each hold their own copy of `urls`; without it
+   * the ceiling is counted on `urls.watchVideoCalls` alone, which is right for a single caller.
+   */
+  claimWatchVideoSlot?: (max: number) => Promise<{ claimed: boolean; count: number }>
 }
 
 // `isRegulatedWorkspace` moved to `@/lib/compliance/regulated` (imported above) so the human review
@@ -4940,8 +4951,15 @@ export async function executeWatchVideo(
 
   // 1b. ENG-83 — a per-turn ceiling. Any pasted link can now trigger a 3-credit read, so a looping
   //     model is bounded here, before the charge, at the same shape as the attachment cap.
-  const watchedSoFar = context?.urls?.watchVideoCalls ?? 0
-  if (watchedSoFar >= MAX_WATCH_VIDEO_PER_TURN) {
+  //     ENG-1928: the durable path claims its slot in the database instead, because the model's
+  //     parallel calls each read their own copy of the count and would all see 0. A claimed slot
+  //     counts even if the charge below is then refused: it costs nothing and fails closed.
+  const claim = context?.claimWatchVideoSlot
+    ? await context.claimWatchVideoSlot(MAX_WATCH_VIDEO_PER_TURN)
+    : null
+  if (claim && context?.urls) context.urls.watchVideoCalls = Math.max(context.urls.watchVideoCalls ?? 0, claim.count)
+  const watchedSoFar = claim ? claim.count : context?.urls?.watchVideoCalls ?? 0
+  if (claim ? !claim.claimed : watchedSoFar >= MAX_WATCH_VIDEO_PER_TURN) {
     return {
       success: false,
       error: `This turn has already watched ${watchedSoFar} videos, the most it may. Ask again in a new message to watch another.`,
@@ -4974,7 +4992,7 @@ export async function executeWatchVideo(
 
   // The charge landed; count it against the turn's ceiling whatever happens next. A refunded
   // attempt still counts — the cap bounds attempts, and an attempt cost a vendor round trip.
-  if (context?.urls) context.urls.watchVideoCalls = watchedSoFar + 1
+  if (!claim && context?.urls) context.urls.watchVideoCalls = watchedSoFar + 1
 
   // 3. Watch it. The ENTIRE post-charge region is refund-guarded in ONE try/catch: an unavailable
   //    video, a vendor error, a too-large clip, or a timeout all refund the just-charged credits.
