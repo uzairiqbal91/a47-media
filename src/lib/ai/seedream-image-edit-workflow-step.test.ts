@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   submitSeedreamTargetedEdit: vi.fn(),
   persistSeedreamCarouselEditResult: vi.fn(),
   persistSeedreamAiImageEditResult: vi.fn(),
+  applySeedreamCarouselEdit: vi.fn(),
 }))
 
 vi.mock('@/lib/supabase/service', () => ({ createServiceClient: mocks.createServiceClient }))
@@ -14,6 +15,9 @@ vi.mock('./seedream-targeted-edit', async (original) => {
 })
 vi.mock('@/lib/content/edit-seedream-carousel-variant', () => ({
   persistSeedreamCarouselEditResult: mocks.persistSeedreamCarouselEditResult,
+}))
+vi.mock('@/lib/content/apply-seedream-carousel-edit', () => ({
+  applySeedreamCarouselEdit: mocks.applySeedreamCarouselEdit,
 }))
 vi.mock('./persist-seedream-ai-image-edit', () => ({
   persistSeedreamAiImageEditResult: mocks.persistSeedreamAiImageEditResult,
@@ -103,6 +107,20 @@ describe('processSeedreamImageEditStep', () => {
       p_edit_id: job.id,
       p_claim_token: 'claim-1',
     })
+  })
+
+  it('ENG-2010 — puts the edited slide in use before the edit reads ready', async () => {
+    const state = clientFor()
+    mocks.createServiceClient.mockResolvedValue(state.client)
+    const order: string[] = []
+    mocks.applySeedreamCarouselEdit.mockImplementation(async () => { order.push('apply'); return { status: 'applied', variant_id: 'result-variant', at: '' } })
+    const rpc = state.rpc.getMockImplementation()!
+    state.rpc.mockImplementation(async (name: string) => { order.push(name); return rpc(name) })
+
+    await processSeedreamImageEditStep({ editId: job.id, workflowRunId: 'workflow-1' })
+
+    expect(mocks.applySeedreamCarouselEdit).toHaveBeenCalledWith(state.client, { editId: job.id, resultVariantId: 'result-variant', actorUserId: job.publisher_id })
+    expect(order.indexOf('apply')).toBeLessThan(order.indexOf('settle_seedream_image_edit'))
   })
 
   it('releases the reservation only for a definitive provider rejection', async () => {

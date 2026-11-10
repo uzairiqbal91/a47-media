@@ -36,6 +36,8 @@ export type SeedreamTargetedEditJob = {
   protectedAreas: SeedreamBoundingBoxSelection[]
   resultUrl?: string | null
   errorMessage?: string | null
+  /** ENG-2010 — what a finished edit says when the caller knows more (a carousel slide switched in). */
+  readyCopy?: { title: string; message: string; tone?: 'success' | 'warning' } | null
 }
 
 const ACTIVE_STATUSES = new Set<SeedreamTargetedEditJob['status']>([
@@ -48,6 +50,9 @@ const ACTIVE_STATUSES = new Set<SeedreamTargetedEditJob['status']>([
 type StatusTone = 'success' | 'warning' | 'danger' | 'working'
 
 function statusCopy(job: SeedreamTargetedEditJob) {
+  if (job.status === 'ready' && job.readyCopy) {
+    return { tone: job.readyCopy.tone ?? 'success' as const, title: job.readyCopy.title, message: job.readyCopy.message }
+  }
   if (job.status === 'ready') {
     return {
       tone: 'success' as const,

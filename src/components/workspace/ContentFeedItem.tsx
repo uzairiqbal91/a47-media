@@ -6,6 +6,8 @@ import { FileText, Palette } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { PieceFixCard } from '@/lib/content/staff-fix-rules'
 import { FixChatLink, fixLine, isFixing } from './PieceFixLine'
+import { SlideEditNote } from './SlideEditNote'
+import type { SlideEditCard } from '@/lib/content/slide-edit-card'
 import { Button } from '@/components/ui/button'
 import { initials } from '@/lib/format/initials'
 import type { FeedRenderStatus } from '@/lib/content/feed-image-status'
@@ -176,6 +178,8 @@ export interface FeedItem {
   brokenLessons?: string[]
   /** ENG-2009 — "Reject & fix it" on this piece: running, or what came of it. */
   fix?: PieceFixCard | null
+  /** ENG-2010 — a single-slide picture edit running on this piece, or how the last one ended. */
+  slideEdit?: SlideEditCard | null
   /**
    * ENG-370 R6 — the standing-rules check was EXPECTED to judge this piece and never came back.
    *
@@ -691,6 +695,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
             <div className="text-xs text-muted-foreground line-clamp-2">
               {fixText ?? (item.rejectionReason ? `Rejected — ${item.rejectionReason}` : item.summary || item.formatName)}
             </div>
+            <SlideEditNote item={item} className="mt-1" />
             <ItemFooterMeta item={item} className="mt-1" />
           </div>
         </button>
@@ -790,6 +795,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
             ? `Rejected — ${item.rejectionReason}`
             : item.summary || item.formatName)}
         </div>
+        <SlideEditNote item={item} className="mb-1" />
         <ItemFooterMeta item={item} />
         </div>
       </button>

@@ -1,0 +1,51 @@
+import { describe, expect, it } from 'vitest'
+
+import { slideEditCardFor, type SlideEditRow, type SlideEditVariantRow } from './load-piece-slide-edits'
+
+const now = Date.parse('2026-11-10T08:00:00.000Z')
+const edit = (over: Partial<SlideEditRow>): SlideEditRow => ({
+  id: 'e1', status: 'ready', source_variant_id: 's', source_slide_number: 2, result_variant_id: 'r',
+  created_at: '2026-11-10T07:50:00.000Z', completed_at: '2026-11-10T07:52:00.000Z', ...over,
+})
+const variants = (metadata: unknown) => new Map<string, SlideEditVariantRow>([['r', { id: 'r', content_output_id: 'p', render_metadata: metadata }]])
+
+describe('slideEditCardFor (ENG-2010)', () => {
+  it('is working while any edit on the piece runs, naming every slide', () => {
+    const card = slideEditCardFor([
+      edit({ id: 'e2', status: 'processing', source_slide_number: 3 }),
+      edit({ id: 'e1', status: 'queued', source_slide_number: 1 }),
+      edit({ id: 'e0', status: 'ready' }),
+    ], variants({}), now)
+    expect(card).toMatchObject({ state: 'working', slides: [1, 3] })
+  })
+
+  it('reads the last finished edit’s recorded outcome', () => {
+    expect(slideEditCardFor([edit({})], variants({ edit_apply: { status: 'applied', variant_id: 'r', at: '', edit_id: 'e1' } }), now)).toMatchObject({ state: 'applied', slides: [2] })
+    expect(slideEditCardFor([edit({})], variants({ edit_apply: { status: 'kept', reason: 'busy', at: '', edit_id: 'e1' } }), now)).toMatchObject({ state: 'kept', reason: 'busy' })
+  })
+
+  it('treats a ready edit with no outcome as still switching in, then says nothing (an edit from before ENG-2010)', () => {
+    expect(slideEditCardFor([edit({ completed_at: '2026-11-10T07:59:30.000Z' })], variants({}), now)).toMatchObject({ state: 'working' })
+    expect(slideEditCardFor([edit({})], variants({}), now)).toBeNull()
+  })
+
+  it('ignores an outcome copied from the version the edit started from (review r1)', () => {
+    expect(slideEditCardFor([edit({})], variants({ edit_apply: { status: 'applied', variant_id: 'older', at: '', edit_id: 'e0' } }), now)).toBeNull()
+  })
+
+  it('does not say "showing" once another version was chosen (review r1)', () => {
+    const rows = new Map<string, SlideEditVariantRow>([
+      ['r', { id: 'r', content_output_id: 'p', is_selected: false, render_metadata: { edit_apply: { status: 'applied', variant_id: 'r', at: '', edit_id: 'e1' } } }],
+    ])
+    expect(slideEditCardFor([edit({})], rows, now)).toBeNull()
+  })
+
+  it('says failed and stuck', () => {
+    expect(slideEditCardFor([edit({ status: 'failed', result_variant_id: null })], variants({}), now)).toMatchObject({ state: 'failed' })
+    expect(slideEditCardFor([edit({ status: 'provider_unknown', result_variant_id: null })], variants({}), now)).toMatchObject({ state: 'stuck' })
+  })
+
+  it('has nothing to say with no edits', () => {
+    expect(slideEditCardFor([], variants({}), now)).toBeNull()
+  })
+})

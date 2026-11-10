@@ -17,6 +17,7 @@ import {
 import { ContentDetailPanel } from './ContentDetailPanel'
 import { RejectDialog } from './RejectDialog'
 import { useFixStatusPoll } from './useFixStatusPoll'
+import { useSlideEditStatusPoll } from './useSlideEditStatusPoll'
 import { MAX_FIXES_PER_PIECE } from '@/lib/content/staff-fix-rules'
 import { RetractDialog } from './RetractDialog'
 import { PublishDialog } from './PublishDialog'
@@ -791,6 +792,15 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
 
   // ENG-2009 — cards showing "Fixing…" are asked about on their own until the fix is done.
   useFixStatusPoll({
+    workspaceId: workspace.id,
+    items,
+    setItems,
+    reviewEpochRef,
+    onSettled: refreshWorkspaceStats,
+  })
+
+  // ENG-2010 — cards saying "Changing slide …" are asked about on their own until the edit is done.
+  useSlideEditStatusPoll({
     workspaceId: workspace.id,
     items,
     setItems,

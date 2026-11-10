@@ -197,7 +197,10 @@ export async function queueAiImageSeedreamEdit(input: {
 
 export async function listCarouselSeedreamImageEdits(client: SupabaseClient, sourceVariantId: string, slideNumber: number) {
   const { data, error } = await client.from('seedream_image_edits')
-    .select('id,status,instruction,selection,protected_areas,result_variant_id,error_code,error_message,created_at,completed_at')
+    // ENG-2010 — the source fields are part of the answer: the editor files each edit under its
+    // source and slide, and without them its next check asked about slide "undefined" and never
+    // saw the edit finish (stuck on "Creating…" until a reload, staging 10 Nov).
+    .select('id,status,instruction,selection,protected_areas,source_variant_id,source_slide_number,result_variant_id,error_code,error_message,created_at,completed_at')
     .eq('source_kind', 'carousel_slide').eq('source_variant_id', sourceVariantId).eq('source_slide_number', slideNumber)
     .order('created_at', { ascending: false }).limit(20)
   if (error) throw new Error(`Could not read saved edits: ${error.message}`)

@@ -31,6 +31,7 @@ import { resolveFeedThumbnailUrl } from '@/lib/content/feed-image-status'
 import { videoCarouselOf, videoCarouselSourceRunIds } from '@/lib/clip-reel/video-carousel-source'
 import { loadContentLogsById, withFeedVersionPictures } from '@/lib/content/content-log'
 import { loadPieceFixes } from '@/lib/content/staff-fix'
+import { loadPieceSlideEdits } from '@/lib/content/load-piece-slide-edits'
 import {
   applyCreatedAtIdKeysetDesc,
   decodeCreatedAtIdCursor,
@@ -531,6 +532,8 @@ export async function GET(req: NextRequest) {
   // ENG-2009 — "Reject & fix it": which cards are being fixed, or came back from a fix. A turn that
   // already ended is settled here, so its card is back in review on this very page.
   const pieceFixes = await loadPieceFixes(actor.client, actor.client, workspaceId, feedItems.map((item) => item.id))
+  // ENG-2010 — a slide edit running on a card, or how the last one ended.
+  const slideEdits = await loadPieceSlideEdits(actor.client, workspaceId, feedItems.map((item) => item.id))
 
   // Format response
   const formatted = feedItems.map((item) => {
@@ -587,6 +590,7 @@ export async function GET(req: NextRequest) {
       reviewStatus: (pieceFixes.get(item.id)?.settledNow && item.review_status === 'rejected' ? 'pending_review' : item.review_status) ?? 'draft',
       // The team's fix state, and only for the team (an external reviewer reads this feed too).
       fix: staffViewer ? pieceFixes.get(item.id) ?? null : null,
+      slideEdit: slideEdits.get(item.id) ?? null,
       // ENG-552 item 3 — whether this piece is LIVE on a social account, which `review_status`
       // does not say and was never going to. Only resolved when the Published filter is on, so the
       // card falls back to `reviewStatus` on the ordinary feed rather than claiming "not published"
