@@ -48,7 +48,7 @@ export function staffFixInstruction(pieceId: string, note: string): string {
     `Piece id: ${pieceId}.`,
     'Fix this same piece. Do not make a new piece.',
     'Change only what the note below asks for. Keep every other slide, word, picture and scene exactly as it is.',
-    'If part of the note cannot be done, do the rest and then say plainly, in one or two sentences, what you could not do and why.',
+    'If part of the note cannot be done, do the rest. Then START your reply with what you could not do and why, in one or two plain sentences, before saying what you changed.',
     '',
     `The note: ${note.trim().slice(0, NOTE_LIMIT)}`,
   ].join('\n')
@@ -186,7 +186,14 @@ async function changePieceLog(
   return Boolean(final && done(parseContentLog(final.contentLog)))
 }
 
-/** One or two sentences of the agent's reply, without markdown. PURE. */
+/** A sentence that says what the agent could not do. These are what the reviewer most needs. */
+const COULD_NOT = /\b(could not|couldn['’]t|cannot|can['’]t|unable|was not able|wasn['’]t able|not able|did not|didn['’]t|no (?:photo|picture|image|source))\b/i
+
+/**
+ * The agent's reply, short enough for the card, without markdown. When it is too long, the sentences
+ * saying what could NOT be done come first: they are the reason the line exists, and agents tend to
+ * put them last (staging, 10 Nov: the "could not verify the photo" sentence was cut off). PURE.
+ */
 export function shortenReply(reply: string | null | undefined): string | null {
   if (!reply) return null
   const plain = reply
@@ -196,9 +203,17 @@ export function shortenReply(reply: string | null | undefined): string | null {
     .trim()
   if (!plain) return null
   if (plain.length <= REPLY_LIMIT) return plain
-  const cut = plain.slice(0, REPLY_LIMIT)
-  const sentenceEnd = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('! '), cut.lastIndexOf('? '))
-  return sentenceEnd > 80 ? cut.slice(0, sentenceEnd + 1) : `${cut.replace(/\s+\S*$/, '')}…`
+  const sentences = plain.match(/[^.!?]+[.!?]+(?=\s|$)|[^.!?]+$/g)?.map((sentence) => sentence.trim()).filter(Boolean) ?? [plain]
+  const ordered = [...sentences.filter((s) => COULD_NOT.test(s)), ...sentences.filter((s) => !COULD_NOT.test(s))]
+  let kept = ''
+  for (const sentence of ordered) {
+    const next = kept ? `${kept} ${sentence}` : sentence
+    if (next.length > REPLY_LIMIT) break
+    kept = next
+  }
+  if (kept) return kept
+  const cut = ordered[0].slice(0, REPLY_LIMIT)
+  return `${cut.replace(/\s+\S*$/, '')}…`
 }
 
 export type StaffFixStart =

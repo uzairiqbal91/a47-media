@@ -105,6 +105,17 @@ describe('the log', () => {
     expect(short.endsWith('.')).toBe(true)
     expect(shortenReply('   ')).toBeNull()
   })
+
+  it('keeps what could not be done when the reply is too long (staging, 10 Nov)', () => {
+    const reply = 'Slide 2 has been redone in the **same piece** using a real photo found through a new search. Every other slide remains unchanged, and the new version is selected for review.\n\nI could not verify that the photo came from Ronaldo’s own phone or private family collection; the photo found was published by *Repubblica*.'
+    const short = shortenReply(reply)!
+    expect(short.startsWith('I could not verify that the photo came from Ronaldo’s own phone')).toBe(true)
+    expect(short.length).toBeLessThanOrEqual(280)
+  })
+
+  it('asks the agent to lead with what it could not do', () => {
+    expect(staffFixInstruction(PIECE, 'x')).toMatch(/START your reply with what you could not do/)
+  })
 })
 
 type Row = Record<string, unknown>
