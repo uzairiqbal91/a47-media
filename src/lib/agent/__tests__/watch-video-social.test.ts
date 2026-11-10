@@ -52,6 +52,12 @@ vi.mock('@/lib/agent/prepare-video', () => ({
 }))
 // ENG-778 — never touch youtube.com from a unit test; "length unknown" keeps the old path.
 vi.mock('@/lib/ingest/youtube-metadata', () => ({ fetchYouTubeVideoInfo: async () => null }))
+// ENG-1930 — the YouTube caption read for the hint; "no captions" by default.
+const captionReadMock = vi.fn(async (..._args: unknown[]): Promise<unknown> => ({ ok: false, failed: { ok: false, code: 'unavailable', reason: 'none' } }))
+vi.mock('@/lib/ingest/youtube-moment', async (orig) => {
+  const actual = await orig<typeof import('@/lib/ingest/youtube-moment')>()
+  return { ...actual, readYouTubeTranscript: (...a: unknown[]) => captionReadMock(...a) }
+})
 vi.mock('@/lib/workspace/resolve-workspace-actor', async (orig) => {
   const actual = await orig<typeof import('@/lib/workspace/resolve-workspace-actor')>()
   return { ...actual, resolveWorkspaceActor: vi.fn() }
@@ -64,6 +70,7 @@ vi.mock('@/lib/agent/tool-policy', async (orig) => {
 import { executeAgentTool, createTurnUrlState, type AgentToolContext } from '@/lib/agent/agent-tools'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { MAX_WATCH_VIDEO_PER_TURN, SHRINK_ABOVE_BYTES, WatchVideoError, WATCH_VIDEO_CREDIT_COST } from '@/lib/agent/watch-video'
+import { CAPTION_HINT_OPERATION } from '@/lib/agent/watch-video-run'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 const WS = '11111111-1111-1111-1111-111111111111'
@@ -356,6 +363,34 @@ describe('YouTube is unchanged: watched by URL, nothing acquired', () => {
     expect(acquireMock).not.toHaveBeenCalled()
     expect(youtubeMock).toHaveBeenCalledTimes(1)
     expect(youtubeTranscriptMock).not.toHaveBeenCalled()
+  })
+
+  it('ENG-1930: no captions, the watch is exactly as before (no hint passed)', async () => {
+    const res = await executeAgentTool('watch_video', { url: 'https://youtu.be/jNQXAC9IVRw' }, WS, USER, client)
+    expect(res.success).toBe(true)
+    const [, , opts] = youtubeMock.mock.calls[0] as [string, unknown, Record<string, unknown>]
+    expect(opts).not.toHaveProperty('seedTranscript')
+  })
+
+  it('ENG-1930: the video\'s own captions reach the watch as the hint, timed, on their own ledger line', async () => {
+    captionReadMock.mockResolvedValueOnce({ ok: true, language: 'en', spoken: 'en', lines: [
+      { start: 1, end: 3, text: 'Alright, so here we are' },
+      { start: 65, end: 68, text: 'in front of the elephants' },
+    ] })
+    const res = await executeAgentTool('watch_video', { url: 'https://youtu.be/jNQXAC9IVRw' }, WS, USER, client)
+    expect(res.success).toBe(true)
+    const [, , opts] = youtubeMock.mock.calls[0] as [string, unknown, { seedTranscript?: string }]
+    expect(opts.seedTranscript).toBe('[0:01] Alright, so here we are\n[1:05] in front of the elephants')
+    const [, readOpts] = captionReadMock.mock.calls[0] as [string, { operation: string; sink: { workspaceId: string } }]
+    expect(readOpts.operation).toBe(CAPTION_HINT_OPERATION)
+    expect(readOpts.sink.workspaceId).toBe(WS)
+  })
+
+  it('ENG-1930: a broken caption read never fails the watch', async () => {
+    captionReadMock.mockRejectedValueOnce(new Error('Apify 500'))
+    const res = await executeAgentTool('watch_video', { url: 'https://youtu.be/jNQXAC9IVRw' }, WS, USER, client)
+    expect(res.success).toBe(true)
+    expect(youtubeMock).toHaveBeenCalledTimes(1)
   })
 
   it('falls back to a Monid transcript when Gemini cannot fetch the video', async () => {

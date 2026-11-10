@@ -33,12 +33,14 @@ import {
   type WatchTarget,
 } from '@/lib/ingest/social-post-media'
 import { fetchYouTubeVideoInfo } from '@/lib/ingest/youtube-metadata'
+import { readYouTubeTranscript, type TranscriptLine } from '@/lib/ingest/youtube-moment'
 import {
   analyzeVideoBytes,
   analyzeYouTubeVideo,
   decideVideoTransport,
   markCutAtLimit,
   MAX_SOURCE_VIDEO_BYTES,
+  MAX_YOUTUBE_SECONDS,
   WatchVideoError,
   type WatchVideoAnalysis,
 } from './watch-video'
@@ -94,6 +96,62 @@ function captionOnlyAnalysis(caption: string, model: string): WatchVideoAnalysis
   }
 }
 
+/**
+ * ENG-1930 — how long a YouTube watch waits for the video's own captions before it goes ahead
+ * without them. The read itself may run on (its own bound is the transcript actor's, and its cost is
+ * still recorded); the watch simply stops waiting. The read starts beside the free length check, so
+ * the wait overlaps that check. A video over the limit is not waited on. 30 s, not 20: a video whose
+ * first track is in another language is read twice (about 10 s each, measured 6 Nov), and the second
+ * read is the useful one.
+ */
+export const CAPTION_HINT_WAIT_MS = 30_000
+/** The read's own bound: the transcript actor's usual wait, so it settles (and records its cost) normally. */
+const CAPTION_READ_WAIT_MS = 60_000
+/** Its line on the cost ledger, apart from research's quote bank and the reel path. */
+export const CAPTION_HINT_OPERATION = 'watch_video_captions'
+
+/** Timed caption lines → `[m:ss] words` text for the hint. PURE. */
+export function captionHintText(lines: readonly TranscriptLine[]): string {
+  const stamp = (seconds: number) => {
+    const total = Math.max(0, Math.floor(seconds))
+    const h = Math.floor(total / 3600)
+    const m = Math.floor((total % 3600) / 60)
+    const sec = String(total % 60).padStart(2, '0')
+    return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`
+  }
+  return lines
+    .map((l) => ({ at: l.start, text: l.text.replace(/\s+/g, ' ').trim() }))
+    .filter((l) => l.text)
+    .map((l) => `[${stamp(l.at)}] ${l.text}`)
+    .join('\n')
+}
+
+/**
+ * ENG-1930 — a YouTube video's own captions, as text for the watch to check names and numbers
+ * against. Never throws and never holds the watch past `waitMs`: no captions, no Apify key, a slow or
+ * broken read are all `null`, and the watch runs exactly as it did before.
+ */
+export async function readYouTubeCaptionHint(
+  url: string,
+  sink: { service: SupabaseClient; workspaceId: string; actorUserId: string },
+  options: { waitMs?: number; read?: typeof readYouTubeTranscript } = {},
+): Promise<string | null> {
+  const read = (options.read ?? readYouTubeTranscript)(url, { waitMs: CAPTION_READ_WAIT_MS, sink, operation: CAPTION_HINT_OPERATION })
+    // Only a track in the language the video is spoken in: another language's captions are no help
+    // with names and numbers (ENG-1935: Steve Jobs' speech came back in Arabic). No match, no hint.
+    .then((r) => (r.ok && r.spoken && r.language === r.spoken ? captionHintText(r.lines) || null : null))
+    .catch(() => null)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const gaveUp = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), options.waitMs ?? CAPTION_HINT_WAIT_MS)
+  })
+  try {
+    return await Promise.race([read, gaveUp])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 async function facebookCaptionFallback(
   url: string,
   sink: { service: SupabaseClient; workspaceId: string; actorUserId: string },
@@ -121,6 +179,14 @@ export async function watchVideoTarget(
 ): Promise<WatchedVideo> {
   const deadline = opts.deadline ?? startWatchDeadline()
   if (target.platform === 'youtube') {
+    // ENG-1930 — captions start beside the free length check, so the wait overlaps it. A video over
+    // the limit is not waited on and is not given the hint. Fail-open: no captions, the watch is
+    // exactly what it was.
+    const captions = readYouTubeCaptionHint(target.url, {
+      service: opts.serviceClient,
+      workspaceId: opts.workspaceId,
+      actorUserId: opts.actorUserId,
+    })
     // ENG-778 — a free look at the length first, so a four-hour video is refused by name instead of
     // dying as a bare 400 after the charge. Fail-open: an unreadable page means "length unknown"
     // and the watch proceeds exactly as before.
@@ -130,7 +196,9 @@ export async function watchVideoTarget(
     // ENG-1118 — if Gemini cannot fetch the URL, Monid captions are a transcript-only fallback.
     let analysis: WatchVideoAnalysis
     try {
-      analysis = await analyzeYouTubeVideo(target.url, opts.focus, { durationSeconds, deadline })
+      const tooLong = durationSeconds !== null && durationSeconds > MAX_YOUTUBE_SECONDS
+      const seedTranscript = tooLong ? null : await captions
+      analysis = await analyzeYouTubeVideo(target.url, opts.focus, { durationSeconds, deadline, ...(seedTranscript ? { seedTranscript } : {}) })
     } catch (e) {
       if (!(e instanceof WatchVideoError) || (e.code !== 'vendor_error' && e.code !== 'unavailable')) throw e
       const transcript = await fetchYouTubeTranscriptViaMonid(target.url, { deadlineAt: deadline.at })

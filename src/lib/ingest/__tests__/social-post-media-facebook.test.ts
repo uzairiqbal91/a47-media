@@ -250,7 +250,32 @@ describe('resolveSocialPostMedia — a Facebook post in the Instagram shape', ()
       pageName: 'NASA',
       hasVideo: true,
       images: ['https://scontent.xx.fbcdn.net/thumb.jpg'],
+      spokenCaptions: 'Hello Moon',
     })
+  })
+
+  it('ENG-1930: keeps the spoken subtitles beside a written caption, in the post\'s language', () => {
+    const post = parseFacebookPostItem({
+      text: 'How the crew will fly to the moon and back',
+      videoId: '1',
+      video_available_captions_locales: [
+        { locale: 'id_ID', captions_text: '1\n00:00:00,000 --> 00:00:01,000\nKomandan Reid Wiseman\n' },
+        { locale: 'en_US', captions_text: '1\n00:00:00,000 --> 00:00:02,000\nCommander Reid Wiseman leads the crew\n' },
+      ],
+    }, POST)
+    expect(post?.text).toBe('How the crew will fly to the moon and back')
+    expect(post?.spokenCaptions).toBe('Commander Reid Wiseman leads the crew')
+    // Two tracks and a post we cannot place: no English translation is used as the hint.
+    const foreign = parseFacebookPostItem({
+      text: 'Komandan Reid Wiseman',
+      videoId: '1',
+      video_available_captions_locales: [
+        { locale: 'id_ID', captions_text: '1\n00:00:00,000 --> 00:00:01,000\nKomandan Reid Wiseman\n' },
+        { locale: 'en_US', captions_text: '1\n00:00:00,000 --> 00:00:02,000\nCommander Reid Wiseman leads the crew\n' },
+      ],
+    }, POST)
+    expect(foreign?.spokenCaptions).toBeUndefined()
+    expect(parseFacebookPostItem({ text: 'A post with no subtitles at all', videoId: '1' }, POST)?.spokenCaptions).toBeUndefined()
   })
 
   it('a failed Apify run falls through to Monid', async () => {
@@ -356,6 +381,18 @@ describe('acquireSocialVideo — Facebook', () => {
     expect(url).toMatch(/fbcdn\.net/)
     expect(opts.allowHostSuffixes).toBe(FACEBOOK_MEDIA_HOST_SUFFIXES)
     expect(opts.connectTimeIpCheck).toBe(true)
+  })
+
+  it('ENG-1930: the post\'s spoken subtitles become the watch\'s caption hint; none, no hint', async () => {
+    const subtitled = { ...(REEL_ROW as Record<string, unknown>), video_available_captions_locales: [{ locale: 'en_US', captions_text: '1\n00:00:00,000 --> 00:00:02,000\nAdministrator Sean Duffy said 2027\n' }] }
+    itemsMock.mockResolvedValueOnce([VIDEO_ROW]).mockResolvedValueOnce([subtitled])
+    const acquired = await acquireSocialVideo(target, options)
+    expect(acquired.ok && acquired.seedTranscript).toBe('Administrator Sean Duffy said 2027')
+
+    itemsMock.mockResolvedValueOnce([VIDEO_ROW]).mockResolvedValueOnce([REEL_ROW])
+    const plain = await acquireSocialVideo(target, options)
+    expect(plain.ok).toBe(true)
+    if (plain.ok) expect(plain.seedTranscript).toBeUndefined()
   })
 
   it('a photo post pasted to the watch path is refused by name BEFORE the video actor runs', async () => {

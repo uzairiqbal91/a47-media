@@ -40,6 +40,12 @@ vi.mock('@/lib/ai/openrouter', async (orig) => {
 // ENG-778 — the free length pre-check. Unit tests never touch youtube.com; "unknown" by default.
 const infoMock = vi.fn(async (..._a: unknown[]): Promise<unknown> => null)
 vi.mock('@/lib/ingest/youtube-metadata', () => ({ fetchYouTubeVideoInfo: (...a: unknown[]) => infoMock(...a) }))
+// ENG-1930 — the paid caption read (~0.5¢). Never reaches Apify from a unit test; "no captions" by default.
+const captionReadMock = vi.fn(async (..._a: unknown[]): Promise<unknown> => ({ ok: false, failed: { ok: false, code: 'unavailable', reason: 'none' } }))
+vi.mock('@/lib/ingest/youtube-moment', async (orig) => {
+  const actual = await orig<typeof import('@/lib/ingest/youtube-moment')>()
+  return { ...actual, readYouTubeTranscript: (...a: unknown[]) => captionReadMock(...a) }
+})
 vi.mock('@/lib/workspace/resolve-workspace-actor', async (orig) => {
   const actual = await orig<typeof import('@/lib/workspace/resolve-workspace-actor')>()
   return { ...actual, resolveWorkspaceActor: vi.fn() }
@@ -476,9 +482,15 @@ describe('ENG-778 — long videos', () => {
     expect(asked.urls?.urls[0].state).toBe('reference_routed')
   })
 
-  it('a YouTube video over the ceiling is refused BY NAME with no vendor call, and the charge is returned', async () => {
+  it('a YouTube video over the ceiling is refused BY NAME with no model call, and the charge is returned', async () => {
     infoMock.mockResolvedValueOnce({ durationSeconds: 4 * 3600 + 18 * 60 + 22, title: 'Lex #496' })
+    // The caption read starts beside the length check. A slow one must not hold the refusal.
+    captionReadMock.mockImplementationOnce(() => new Promise((resolve) => {
+      setTimeout(() => resolve({ ok: false, failed: { ok: false, code: 'unavailable', reason: 'none' } }), 500)
+    }))
+    const started = Date.now()
     const res = await executeAgentTool('watch_video', { url: OK_URL }, WS, USER, currentClient)
+    expect(Date.now() - started).toBeLessThan(400)
     expect(res.success).toBe(false)
     expect(res.error).toMatch(/4 h 18 m/)
     expect(res.error).toMatch(/up to about 2 h 30 m/)
@@ -492,6 +504,7 @@ describe('ENG-778 — long videos', () => {
     const res = await executeAgentTool('watch_video', { url: OK_URL }, WS, USER, currentClient)
     expect(res.success).toBe(true)
     expect(videoMock).toHaveBeenCalledTimes(1)
+    expect(captionReadMock).toHaveBeenCalledTimes(1)
   })
 
   it('the instruction ALWAYS states the word budget and the condense-to-the-end rule, and names the length when known', async () => {

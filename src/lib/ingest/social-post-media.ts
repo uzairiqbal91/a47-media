@@ -37,6 +37,7 @@ import { safeFetch } from '@/lib/net/safe-fetch'
 import { downloadBoundedVideo } from '@/lib/net/download-bounded-video'
 import { APIFY_SETTLE_RESERVE_MS, MONID_RESERVE_MS, paidRunBudget, stageBudgetMs } from '@/lib/net/stage-deadline'
 import { withSeparateAudio } from './instagram-audio'
+import { titleLanguage } from './youtube-moment'
 import {
   fetchInstagramPostClip,
   INSTAGRAM_MEDIA_HOST_SUFFIXES,
@@ -143,6 +144,11 @@ export interface FacebookPost {
   /** True when the row carries a video id — the posts actor cannot play it, the video actor can. */
   hasVideo: boolean
   postUrl: string
+  /**
+   * ENG-1930 — the video's spoken subtitles (`video_available_captions_locales`, English first), as
+   * plain text. A hint for the watch to check names and numbers against the audio, never a caption.
+   */
+  spokenCaptions?: string
 }
 
 /** Actor rows sometimes label a reel as the page (`pageName: "reel"`). Those are not authors. */
@@ -212,6 +218,45 @@ function facebookLocaleIsEnglish(locale: Record<string, unknown>): boolean {
   return /\ben(?:[-_]|$|\s)|english/i.test(blob)
 }
 
+function facebookLocaleCode(loc: Record<string, unknown>): string | null {
+  const blob = [loc.locale, loc.localized_language, loc.language, loc.lang]
+    .filter((value): value is string => typeof value === 'string')
+    .join(' ')
+  if (/\benglish\b/i.test(blob)) return 'en'
+  const code = blob.match(/\b([a-z]{2})(?:[-_][a-zA-Z]{2})?\b/)
+  return code ? code[1].toLowerCase() : null
+}
+
+/** Spoken tracks with a language code, for the watch hint. The post text uses {@link facebookSpokenCaption}. */
+function facebookSpokenTracks(r: Record<string, unknown>): Array<{ code: string | null; text: string }> {
+  const locales = Array.isArray(r.video_available_captions_locales) ? r.video_available_captions_locales : []
+  const tracks: Array<{ code: string | null; text: string }> = []
+  for (const locale of locales) {
+    if (!locale || typeof locale !== 'object') continue
+    const loc = locale as Record<string, unknown>
+    const captions = loc.captions_text
+    if (typeof captions !== 'string' || !captions.trim()) continue
+    const spoken = facebookCaptionFromSrt(captions)
+    if (spoken && !isThinFacebookCaption(spoken)) tracks.push({ code: facebookLocaleCode(loc), text: spoken })
+  }
+  return tracks
+}
+
+/**
+ * ENG-1930 — the spoken captions to hand the watch. One track is that video's. Several tracks are
+ * used only when the written post is in one of those languages. Anything else is left off: an
+ * English translation of a post we cannot read would be the wrong hint.
+ */
+function facebookSpokenHint(r: Record<string, unknown>): string {
+  const tracks = facebookSpokenTracks(r)
+  if (tracks.length === 0) return ''
+  if (tracks.length === 1) return tracks[0].text
+  const written = facebookWrittenCaption(r)
+  const wanted = written ? titleLanguage(written) : null
+  if (!wanted) return ''
+  return tracks.find((track) => track.code === wanted)?.text ?? ''
+}
+
 function facebookSpokenCaption(r: Record<string, unknown>, englishOnly: boolean): string {
   const locales = Array.isArray(r.video_available_captions_locales) ? r.video_available_captions_locales : []
   for (const locale of locales) {
@@ -268,8 +313,10 @@ export function parseFacebookPostItem(row: unknown, requestedUrl: string): Faceb
   else if (typeof r.publish_time === 'number' && Number.isFinite(r.publish_time)) postedAt = new Date(r.publish_time * 1000).toISOString()
   if (!text && images.length === 0 && !hasVideo) return null
   const postUrl = facebookHttpsUrl(r.facebookUrl) ?? requestedUrl
+  const spokenCaptions = facebookSpokenHint(r)
   return {
     ...(text ? { text: text.slice(0, 2_000) } : {}),
+    ...(spokenCaptions ? { spokenCaptions: spokenCaptions.slice(0, 20_000) } : {}),
     ...(pageName ? { pageName } : {}),
     ...(postedAt ? { postedAt } : {}),
     images,
@@ -1579,12 +1626,13 @@ export async function acquireSocialVideo(target: WatchTarget & { ok: true }, opt
       ...(post?.text ? { caption: post.text } : fetched.video.title ? { caption: fetched.video.title } : {}),
       ...(fetched.video.durationSeconds ? { durationSeconds: fetched.video.durationSeconds } : {}),
       ...(post?.postedAt ? { postedAt: post.postedAt } : {}),
+      ...(post?.spokenCaptions ? { seedTranscript: post.spokenCaptions } : {}),
       runId: fetched.runId,
       costUsd: fetched.costUsd,
     }
   }
 
-  // Instagram. `fetchInstagramPostClip` is deliberately ungated: the clearance list is for
+  // Instagram. ENG-1930 — the reel scraper's rows carry no subtitles, so no hint is passed. `fetchInstagramPostClip` is deliberately ungated: the clearance list is for
   // PUBLISHING footage, and looking at a reel is not using it.
   const fetched = await fetchInstagramPostClip({ postUrl: target.url }, options.sink)
   if (fetched.ok) {

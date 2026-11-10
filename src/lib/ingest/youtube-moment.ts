@@ -419,7 +419,16 @@ export const YOUTUBE_TRANSCRIPT_WAIT_MS = { min: TRANSCRIPT_MIN_WAIT_MS, max: 60
 /** The least one section needs, run to file (download, shrink). */
 export const YOUTUBE_SECTION_NEEDS_MS = SECTION_NEEDS_MS
 
-type TranscriptRead = { ok: true; lines: TranscriptLine[] } | { ok: false; failed: YouTubeDownload & { ok: false } }
+type TranscriptRead =
+  | {
+      ok: true
+      lines: TranscriptLine[]
+      /** ENG-1930 — the language of the track that was read (ISO 639-1), when the row names it. */
+      language?: string | null
+      /** ENG-1930 — the language the video is spoken in, as {@link spokenLanguage} tells it; null when unclear. */
+      spoken?: string | null
+    }
+  | { ok: false; failed: YouTubeDownload & { ok: false } }
 
 /**
  * ENG-1326 — a YouTube video's timed transcript, in its own language (staging, 15 Oct: a KiniTV talk
@@ -483,7 +492,7 @@ export async function readYouTubeTranscript(url: string, options: { waitMs: numb
   }
   const lines = transcriptLines(items)
   if (lines.length < 3) return fallback(items, true)
-  return { ok: true, lines }
+  return { ok: true, lines, language: trackLanguage(items[0]), spoken: spokenLanguage(items[0]) }
 }
 
 /** Common words of the title languages told apart (Latin script). */
@@ -494,7 +503,11 @@ const TITLE_WORDS: Record<string, readonly string[]> = {
 }
 /** Scripts that name their language outright. */
 const TITLE_SCRIPTS: Array<[RegExp, string]> = [[/\p{Script=Arabic}/u, 'ar'], [/\p{Script=Han}/u, 'zh'], [/\p{Script=Hiragana}|\p{Script=Katakana}/u, 'ja'], [/\p{Script=Hangul}/u, 'ko'], [/\p{Script=Tamil}/u, 'ta'], [/\p{Script=Devanagari}/u, 'hi'], [/\p{Script=Thai}/u, 'th']]
-const LANGUAGE_NAMES: Record<string, string> = { en: 'English', ms: 'Malay', id: 'Indonesian', ar: 'Arabic', zh: 'Chinese', ja: 'Japanese', ko: 'Korean', ta: 'Tamil', hi: 'Hindi', th: 'Thai' }
+const LANGUAGE_NAMES: Record<string, string> = {
+  en: 'English', ms: 'Malay', id: 'Indonesian', ar: 'Arabic', zh: 'Chinese', ja: 'Japanese', ko: 'Korean', ta: 'Tamil', hi: 'Hindi', th: 'Thai',
+  // ENG-1930 — only to name an auto-generated track's language; the title is never read as these.
+  fr: 'French', es: 'Spanish', de: 'German', pt: 'Portuguese', it: 'Italian', ru: 'Russian', tr: 'Turkish', vi: 'Vietnamese', nl: 'Dutch', ur: 'Urdu', bn: 'Bengali',
+}
 
 /** The language a title is written in (ISO 639-1), when it is clear; else null. PURE. */
 export function titleLanguage(title: string): string | null {
@@ -509,16 +522,52 @@ export function titleLanguage(title: string): string | null {
 }
 
 /**
- * The track to ask for instead of the actor's pick: the title's language, when the actor read another
- * and that language is among the video's tracks. Null: keep what was read. PURE.
+ * The track to ask for instead of the actor's pick: the language the video is spoken in
+ * ({@link spokenLanguage}), when the actor read another. Null: keep what was read. PURE.
  */
 export function spokenTrack(row: unknown): string | null {
-  const r = (row ?? {}) as { title?: unknown; language?: unknown; available_languages?: unknown }
-  const wanted = typeof r.title === 'string' ? titleLanguage(r.title) : null
-  if (!wanted || r.language === wanted) return null
-  const name = LANGUAGE_NAMES[wanted]
+  const wanted = spokenLanguage(row)
+  return wanted && trackLanguage(row) !== wanted ? wanted : null
+}
+
+/** The language code of the track a row holds (`en-US` → `en`), or null. PURE. */
+export function trackLanguage(row: unknown): string | null {
+  const language = (row as { language?: unknown } | null)?.language
+  return typeof language === 'string' && language.trim() ? language.trim().toLowerCase().split(/[-_]/)[0] : null
+}
+
+const AUTO_TRACK = /\(auto-generated\)\s*$/i
+
+/** Whether a track name ("English - English", "Portuguese (Brazil)") is in that language; never "Malayalam" for Malay. PURE. */
+function isTrackIn(track: string, code: string): boolean {
+  const name = LANGUAGE_NAMES[code]
+  return Boolean(name) && track.startsWith(name) && !/^\p{L}/u.test(track.slice(name.length))
+}
+
+/**
+ * ENG-1930 — the language a video is SPOKEN in, from its transcript row; null when it cannot be told.
+ * The actor reads the first track A–Z by itself (Steve Jobs' Stanford speech, English, came back in
+ * Arabic: 9 tracks, ENG-1935), so its pick says nothing. In order:
+ *  1. the title's language, when the video has a track in it (a Malay podcast's one auto track can be
+ *     English: the 16 Oct Tun Daim case);
+ *  2. the language of its ONE auto-generated track: YouTube makes that track from the audio. Several
+ *     auto tracks are machine dubs (Karpathy, 16 Oct), and say nothing.
+ * An English track is not a fallback. A French video that also has an English translation would
+ * otherwise be quoted in English. Unknown stays unknown, and the actor's own track is kept.
+ * PURE.
+ */
+export function spokenLanguage(row: unknown): string | null {
+  const r = (row ?? {}) as { title?: unknown; available_languages?: unknown }
   const tracks = Array.isArray(r.available_languages) ? r.available_languages.filter((t): t is string => typeof t === 'string') : []
-  return name && tracks.some((t) => t.startsWith(name)) ? wanted : null
+  const has = (code: string) => tracks.some((t) => isTrackIn(t, code))
+  const titled = typeof r.title === 'string' ? titleLanguage(r.title) : null
+  if (titled && has(titled)) return titled
+  const auto = tracks.filter((t) => AUTO_TRACK.test(t))
+  if (auto.length === 1) {
+    const named = Object.keys(LANGUAGE_NAMES).find((code) => isTrackIn(auto[0], code))
+    if (named) return named
+  }
+  return null
 }
 
 /**
