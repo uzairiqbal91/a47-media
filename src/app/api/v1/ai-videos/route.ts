@@ -44,9 +44,8 @@ import { autoVideoInputsSchema, autoVideoPlanSchema } from '@/lib/ai/ai-video-au
 import { getAutoVideoModelAvailability, submissionDraftFromAutoPlan } from '@/lib/ai/ai-video-auto-plan'
 import { verifyAutoVideoUploads, verifyHappyHorseR2VImages } from '@/lib/ai/ai-video-auto-media'
 import { checkRateLimit } from '@/lib/api/rate-limit'
-import { previewMp4Buffer } from '@/lib/ops/preview-media-fixtures'
 import { previewVendorsMustMock } from '@/lib/ops/preview-vendor-safety'
-import { uploadVideoToStorage } from '@/lib/storage/upload-video'
+import { completePreviewMockRows, previewMockHttpResult, previewMockWriteShouldFail, PREVIEW_MOCK_OPTION } from '@/lib/ai/preview-mock-video-start'
 import { existingPortraitAccount, prepareStaffSeedanceReferences } from '@/lib/ai/byteplus-library'
 import { registerDetectedFacePortraits, retrySeedanceReferencesAsPortraits, uploadScannedPortraits, waitForAssetPool } from '@/lib/ai/seedance-face-portrait'
 import { claimSeedanceFaceSlot, falSeedanceOverflowCredits, overflowVendorWhenByteplusFull, releaseSeedanceFaceClaim } from '@/lib/ai/seedance-face-route'
@@ -1261,6 +1260,8 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   }
   // ENG-1334: the hold taken, kept because settlement rewrites credit_cost to the final charge.
   if (model === 'seedance-2-5') providerOpts = { ...providerOpts, [HELD_USAGE_CENTS_OPTION]: perVideoCost }
+  // ENG-1956: a preview row never reaches a vendor; the queue drain skips this flag.
+  if (previewVendorsMustMock()) providerOpts = { ...providerOpts, [PREVIEW_MOCK_OPTION]: true }
   if (higgsfieldJob) {
     providerOpts = {
       ...providerOpts,
@@ -1340,27 +1341,14 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   }
 
   if (previewVendorsMustMock()) {
-    await Promise.all(rowIds.map(async (rowId) => {
-      const uploaded = await uploadVideoToStorage(previewMp4Buffer(), publisherId, rowId, client)
-      const { error: completeErr } = await client
-        .from('ai_video_generations')
-        .update({
-          status: 'completed',
-          video_url: uploaded.videoUrl,
-          provider_video_url: uploaded.videoUrl,
-          storage_path: uploaded.storagePath,
-          storage_provider: uploaded.storageProvider,
-          reupload_status: 'completed',
-          completed_at: new Date().toISOString(),
-          completed_via: 'sync',
-        })
-        .eq('id', rowId)
-        .eq('status', 'pending')
-      if (completeErr) {
-        console.error('[ai-videos] Preview mock completion write failed for row', rowId, ':', completeErr)
-      }
-    }))
-    return NextResponse.json({ ids: rowIds, status: 'completed' })
+    const mocked = await completePreviewMockRows(client, {
+      rowIds,
+      publisherId,
+      perVideoCost,
+      forceWriteFailure: previewMockWriteShouldFail(req.headers),
+    })
+    const http = previewMockHttpResult(mocked)
+    return NextResponse.json(http.body, { status: http.httpStatus })
   }
 
   // Submit to provider
