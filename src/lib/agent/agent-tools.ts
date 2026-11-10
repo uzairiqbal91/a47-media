@@ -1601,6 +1601,9 @@ async function executeResearchTopic(
   // PR #1247 review, round 3 finding 14 — the article this turn's research made BEFORE this call.
   const earlierArticleId = context?.research?.articleId ?? null
   const now = new Date()
+  // The ladder's ceiling is THIS tool's registered timeout, read from the registry rather than
+  // retyped — the two must not be able to disagree about how long the tool may run.
+  const researchDeadlineAt = now.getTime() + researchDeadlineMs()
   const result = await researchTopicToArticle({
     topic,
     sourceUrls,
@@ -1617,9 +1620,7 @@ async function executeResearchTopic(
     // ENG-1141 — the research's cost is charged to this agent task.
     ...(context?.agentTaskId ? { attribution: { taskId: context.agentTaskId } } : {}),
     posture: researchPosture,
-    // The ladder's ceiling is THIS tool's registered timeout, read from the registry rather than
-    // retyped — the two must not be able to disagree about how long the tool may run.
-    deadlineAt: now.getTime() + researchDeadlineMs(),
+    deadlineAt: researchDeadlineAt,
     recency: {
       requestedDays: requestedWindowDays,
       effectiveDays: effectiveWindowDays,
@@ -1651,6 +1652,8 @@ async function executeResearchTopic(
       // watches were reached. Without this the reader's cap is per research CALL and the agent loop
       // can make many of them in one message.
       ...(context?.urls ? { turnUrls: context.urls } : {}),
+      // ENG-1929 — the same deadline: a watch still shrinking then is cancelled, not left running.
+      deadlineAt: researchDeadlineAt,
     }),
     // ENG-792 — the thread cache `read_social_post` fills, so a pinned X URL it already read this
     // turn is not scraped a second time here.

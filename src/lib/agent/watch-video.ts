@@ -390,7 +390,7 @@ const SAFETY_BLOCKED_MESSAGE =
   "The video model's safety filter blocked this video, twice. Nothing about it was read. Try again in a minute, or attach the file to the chat instead of the link."
 
 async function runWatch(
-  video: { url: string } | { base64: string; mimeType?: string },
+  video: { url: string } | { bytes: Buffer; mimeType?: string },
   userText: string,
   provider: OpenRouterProviderRouting,
   timeout = 200_000,
@@ -676,7 +676,8 @@ export async function analyzeVideoBytes(input: VideoBytesInput, focus?: string):
   let result: WatchReply
   try {
     result = await runWatch(
-      { base64: bytes.toString('base64'), mimeType: input.mimeType || 'video/mp4' },
+      // ENG-1929 — the raw bytes: the request encodes them as it streams, never as one string.
+      { bytes, mimeType: input.mimeType || 'video/mp4' },
       userText,
       { only: [OPENROUTER_PROVIDER_GOOGLE_VERTEX], allow_fallbacks: false },
     )

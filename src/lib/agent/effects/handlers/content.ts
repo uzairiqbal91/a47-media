@@ -2235,6 +2235,7 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       // R4 — the SAME clamp the inline producer uses: `max(server, widenToken)`.
       const effectiveWindowDays = clampWindowDays(requestedWindowDays, widenGuard.widen)
       const now = new Date()
+      const researchDeadlineAt = now.getTime() + researchDeadlineMs()
       const result = await researchTopicToArticle({
         topic: input.topic,
         userId: input.context.actorUserId,
@@ -2252,7 +2253,7 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         // ENG-1218 — only the pasted links are read and cited: no corroboration search, no reuse.
         ...(sourcesOnly.pastedOnly ? { pastedSourcesOnly: true } : {}),
         posture: researchPosture,
-        deadlineAt: now.getTime() + researchDeadlineMs(),
+        deadlineAt: researchDeadlineAt,
         recency: {
           requestedDays: requestedWindowDays,
           effectiveDays: effectiveWindowDays,
@@ -2283,6 +2284,8 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
           // The turn's shared video budget, the same field `watch_video` increments. `turnState` is
           // saved after this handler returns, so the increment persists for the rest of the turn.
           turnUrls: turnState.urls,
+          // ENG-1929 — the same deadline: a watch still shrinking then is cancelled, not left running.
+          deadlineAt: researchDeadlineAt,
         }),
         // ENG-792 — the same cache `read_social_post` fills; saved with `turnState` after this handler.
         threadCache: threadCacheFor(turnState.urls),

@@ -39,6 +39,8 @@ vi.mock('@/lib/agent/carousel-slide-read', () => ({
 import {
   createOperatorVideoReader,
   MAX_VIDEO_SOURCES_PER_RESEARCH,
+  atMostAtOnce,
+  CLIPS_HELD_AT_ONCE,
 } from '@/lib/agent/operator-video-source'
 import { WatchVideoError, WATCH_VIDEO_CREDIT_COST } from '@/lib/agent/watch-video'
 import { READ_SOCIAL_POST_CENTS } from '@/lib/usage/prices'
@@ -423,5 +425,100 @@ describe('ENG-1820 — a dubbed video\'s other-language caption track is never q
     const en = { startSeconds: 88, quote: 'Good morning. Welcome to Apple Park, it is great to have you here.', speaker: 'Tim Cook' }
     const got = await createOperatorVideoReader({ serviceClient: client, workspaceId: WS, actorUserId: USER, idempotencyKey: KEY, buildQuoteBank: vi.fn(async () => ({ bank: [zh, en] })) }).read(YT)
     expect(got.ok && got.video.quotes).toEqual([en])
+  })
+})
+
+describe('ENG-1929 — at most two clips in memory at a time', () => {
+  /** A task that waits until the test lets it finish, so overlap is decided by the gate, not by timing. */
+  function heldTask(gate: ReturnType<typeof atMostAtOnce>, name: string, log: string[], fail = false) {
+    let finish!: () => void
+    const released = new Promise<void>((r) => { finish = r })
+    const done = gate(async () => {
+      log.push(`start ${name}`)
+      await released
+      log.push(`end ${name}`)
+      if (fail) throw new Error(name)
+      return name
+    })
+    return { done, finish }
+  }
+  const tick = () => new Promise((r) => setTimeout(r, 0))
+
+  it('research holds two clips at once', () => {
+    expect(CLIPS_HELD_AT_ONCE).toBe(2)
+  })
+
+  it('two sends overlap and the third waits until one of them ends', async () => {
+    const gate = atMostAtOnce(2)
+    const log: string[] = []
+    const a = heldTask(gate, 'a', log)
+    const b = heldTask(gate, 'b', log)
+    const c = heldTask(gate, 'c', log)
+    await tick()
+    expect(log).toEqual(['start a', 'start b'])
+    b.finish()
+    await b.done
+    await tick()
+    expect(log).toEqual(['start a', 'start b', 'end b', 'start c'])
+    a.finish()
+    c.finish()
+    await expect(Promise.all([a.done, c.done])).resolves.toEqual(['a', 'c'])
+  })
+
+  it('a failed send frees its slot for the next one', async () => {
+    const gate = atMostAtOnce(2)
+    const log: string[] = []
+    const a = heldTask(gate, 'a', log)
+    const b = heldTask(gate, 'b', log, true)
+    const c = heldTask(gate, 'c', log)
+    const d = heldTask(gate, 'd', log)
+    await tick()
+    b.finish()
+    await expect(b.done).rejects.toThrow('b')
+    await tick()
+    expect(log).toEqual(['start a', 'start b', 'end b', 'start c'])
+    a.finish()
+    await a.done
+    await tick()
+    expect(log.at(-1)).toBe('start d')
+    c.finish()
+    d.finish()
+    await Promise.all([c.done, d.done])
+  })
+
+  it('every watch in one research call shares the same gate; a new research call gets its own', async () => {
+    const reader = makeReader()
+    await reader.read(TIKTOK)
+    await reader.read(TIKTOK_2)
+    await makeReader().read(TIKTOK)
+    const gates = watchMock.mock.calls.map((c) => (c[1] as { holdingBytes?: unknown }).holdingBytes)
+    expect(typeof gates[0]).toBe('function')
+    expect(gates[1]).toBe(gates[0])
+    expect(gates[2]).not.toBe(gates[0])
+  })
+})
+
+describe('ENG-1929 — research\'s deadline cancels its watches', () => {
+  it('each watch gets a signal that fires at the research deadline, and the cancelled read is refunded', async () => {
+    let seen: AbortSignal | undefined
+    watchMock.mockImplementationOnce(async (_target: unknown, opts: { signal?: AbortSignal }) => {
+      seen = opts.signal
+      // What the real watch does: ffmpeg is killed and the watch rethrows the signal's reason.
+      await new Promise((_, reject) => opts.signal!.addEventListener('abort', () => reject(opts.signal!.reason), { once: true }))
+    })
+    const started = Date.now()
+    const got = await makeReader({ deadlineAt: started + 50 }).read(TIKTOK)
+    expect(seen).toBeInstanceOf(AbortSignal)
+    expect(seen!.aborted).toBe(true)
+    expect(Date.now() - started).toBeLessThan(2_000)
+    expect(got).toEqual({ ok: false, reason: 'fetch_failed' })
+    // The usual failed-watch refund, exactly as any other failed watch.
+    expect(calls.map((c) => c.fn)).toEqual(['deduct_credits', 'refund_credits'])
+    expect(calls[1].args.p_amount).toBe(WATCH_VIDEO_CREDIT_COST)
+  })
+
+  it('with no deadline, no signal is passed (callers outside research are unchanged)', async () => {
+    await makeReader().read(TIKTOK)
+    expect((watchMock.mock.calls[0][1] as { signal?: unknown }).signal).toBeUndefined()
   })
 })

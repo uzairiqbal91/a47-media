@@ -280,6 +280,51 @@ export function attemptBudget(requested: number, tag?: string | null): number {
   return 1
 }
 
+/** ENG-1929 — raw bytes to splice, base64-encoded, where `placeholder` sits in the JSON body. */
+interface InlineBytes {
+  placeholder: string
+  bytes: Uint8Array
+}
+
+/** Bytes encoded per chunk; a multiple of 3, so each chunk's base64 has no padding mid-stream. */
+const INLINE_CHUNK_BYTES = 3 * 256 * 1024
+
+/**
+ * ENG-1929 — the JSON body with one large base64 field, encoded a chunk at a time as fetch reads it.
+ *
+ * A 40 MB clip used to sit in memory about six times while it was sent: the bytes, their base64
+ * string, the data URL, the JSON string, and fetch's encoded copy (measured: ~274 MB above the
+ * bytes). Streaming the same body holds the bytes plus one chunk. The body is byte-for-byte what
+ * `JSON.stringify` produced before, and its exact length goes in Content-Length so the vendor is
+ * sent an ordinary request, not a chunked one. Exported for the test that pins that equality.
+ */
+export function jsonBodyWithInlineBytes(json: string, inline: InlineBytes): { body: ReadableStream<Uint8Array>; length: number } {
+  const at = json.indexOf(inline.placeholder)
+  if (at < 0 || json.indexOf(inline.placeholder, at + 1) >= 0) throw new Error('inline media placeholder must appear exactly once')
+  const encoder = new TextEncoder()
+  const head = encoder.encode(json.slice(0, at))
+  const tail = encoder.encode(json.slice(at + inline.placeholder.length))
+  const bytes = Buffer.from(inline.bytes.buffer, inline.bytes.byteOffset, inline.bytes.byteLength)
+  let offset = 0
+  let stage: 'head' | 'bytes' | 'tail' = 'head'
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (stage === 'head') {
+        controller.enqueue(head)
+        stage = 'bytes'
+      } else if (stage === 'bytes' && offset < bytes.length) {
+        const end = Math.min(offset + INLINE_CHUNK_BYTES, bytes.length)
+        controller.enqueue(new Uint8Array(Buffer.from(bytes.toString('base64', offset, end), 'latin1')))
+        offset = end
+      } else {
+        controller.enqueue(tail)
+        controller.close()
+      }
+    },
+  }, { highWaterMark: 0 })
+  return { body, length: head.length + 4 * Math.ceil(bytes.length / 3) + tail.length }
+}
+
 /**
  * The same call, returning the completion WITH its finish_reason (ENG-250 review F6).
  *
@@ -295,6 +340,7 @@ async function callOpenRouterBaseDetailed(
   requestedAttempts: number = MAX_RETRIES,
   tag?: string | null,
   attribution?: CostAttribution,
+  inline?: InlineBytes,
 ): Promise<OpenRouterCompletion> {
   const maxRetries = attemptBudget(requestedAttempts, tag)
   let lastError: Error | null = null
@@ -327,6 +373,10 @@ async function callOpenRouterBaseDetailed(
       })
     }
     try {
+      // `usage.include` asks the gateway to return its own cost figure with the token counts.
+      const json = JSON.stringify({ ...OPENROUTER_USAGE_ACCOUNTING, ...payload })
+      // ENG-1929 — a fresh stream per attempt: a stream body can be read once.
+      const streamed = inline ? jsonBodyWithInlineBytes(json, inline) : null
       const response = await fetch(OPENROUTER_API_URL, {
         method: 'POST',
         headers: {
@@ -334,11 +384,13 @@ async function callOpenRouterBaseDetailed(
           'Content-Type': 'application/json',
           'HTTP-Referer': process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3000',
           'X-Title': 'Publisher Lens',
+          // A stream body is sent chunked unless its length is given; the vendor sees the same request.
+          ...(streamed ? { 'Content-Length': String(streamed.length) } : {}),
         },
-        // `usage.include` asks the gateway to return its own cost figure with the token counts.
-        body: JSON.stringify({ ...OPENROUTER_USAGE_ACCOUNTING, ...payload }),
+        body: streamed ? streamed.body : json,
+        ...(streamed ? { duplex: 'half' } : {}),
         signal: AbortSignal.timeout(timeout),
-      })
+      } as RequestInit)
 
       if (!response.ok) {
         const err = new SafeOpenRouterError(
@@ -1522,12 +1574,18 @@ export async function callOpenRouterPdf(
  */
 export async function callOpenRouterVideo(
   systemPrompt: string,
-  video: { url: string } | { base64: string; mimeType?: string },
+  video: OpenRouterVideoInput,
   userText: string,
   options: CallOpenRouterVideoOptions = {}
 ): Promise<string> {
   return (await callOpenRouterVideoDetailed(systemPrompt, video, userText, options)).content
 }
+
+/** A public URL, a base64 clip, or (ENG-1929) the clip's raw bytes, streamed into the body. */
+export type OpenRouterVideoInput =
+  | { url: string }
+  | { base64: string; mimeType?: string }
+  | { bytes: Uint8Array; mimeType?: string }
 
 export interface CallOpenRouterVideoOptions {
   temperature?: number
@@ -1559,15 +1617,24 @@ export interface CallOpenRouterVideoOptions {
  */
 export async function callOpenRouterVideoDetailed(
   systemPrompt: string,
-  video: { url: string } | { base64: string; mimeType?: string },
+  video: OpenRouterVideoInput,
   userText: string,
   options: CallOpenRouterVideoOptions = {}
 ): Promise<OpenRouterCompletion> {
   const { temperature = 0.3, maxTokens = 4096, model, timeout = 240_000, provider, maxRetries = 1, reasoning, tag, workspaceId, attribution } = options
 
-  const videoPart: VisionContentPart = 'url' in video
-    ? { type: 'video_url' as const, video_url: { url: video.url } }
-    : { type: 'video_url' as const, video_url: { url: `data:${video.mimeType || 'video/mp4'};base64,${video.base64}` } }
+  // ENG-1929 — raw bytes are encoded into the body as it streams, never held as one big string.
+  let inline: InlineBytes | undefined
+  let videoUrl: string
+  if ('url' in video) {
+    videoUrl = video.url
+  } else if ('bytes' in video) {
+    inline = { placeholder: `a47-inline-video-${crypto.randomUUID()}`, bytes: video.bytes }
+    videoUrl = `data:${video.mimeType || 'video/mp4'};base64,${inline.placeholder}`
+  } else {
+    videoUrl = `data:${video.mimeType || 'video/mp4'};base64,${video.base64}`
+  }
+  const videoPart: VisionContentPart = { type: 'video_url' as const, video_url: { url: videoUrl } }
 
   const messages: OpenRouterVisionMessage[] = [
     { role: 'system', content: systemPrompt },
@@ -1584,5 +1651,5 @@ export async function callOpenRouterVideoDetailed(
     ...(reasoning && { reasoning }),
   }
 
-  return callOpenRouterBaseDetailed(payload, timeout, 'Video API', maxRetries, tag, withWorkspace(attribution, workspaceId))
+  return callOpenRouterBaseDetailed(payload, timeout, 'Video API', maxRetries, tag, withWorkspace(attribution, workspaceId), inline)
 }

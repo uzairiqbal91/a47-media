@@ -8,14 +8,11 @@
  * fetched (same host allowlist, byte cap and connect-time IP check) and joined to the picture
  * without re-encoding. Anything going wrong leaves the file as it was: never worse than before.
  */
-import { execFile } from 'node:child_process'
 import { rename, stat, unlink } from 'node:fs/promises'
-import { promisify } from 'node:util'
 
-import { ffmpegBinaryPath, probeMedia } from '@/lib/clip-reel/compose-seventy-thirty'
+import { execFfmpeg, ffmpegBinaryPath, probeMedia } from '@/lib/clip-reel/compose-seventy-thirty'
 import { downloadBoundedVideo } from '@/lib/net/download-bounded-video'
 
-const execFileAsync = promisify(execFile)
 const MUX_TIMEOUT_MS = 60_000
 
 /** The ffmpeg arguments that put the sound file under the picture, both copied as they are. PURE. */
@@ -36,7 +33,8 @@ export interface JoinAudioDeps {
 export async function withSeparateAudio(
   videoPath: string,
   audioUrl: string | undefined,
-  options: { maxBytes: number; allowHostSuffixes: readonly string[] },
+  /** ENG-1929 — `signal` stops the ffmpeg join when the watch is cancelled. */
+  options: { maxBytes: number; allowHostSuffixes: readonly string[]; signal?: AbortSignal },
   deps: JoinAudioDeps = {},
 ): Promise<{ joined: boolean; bytes: number | null }> {
   if (!audioUrl) return { joined: false, bytes: null }
@@ -55,12 +53,14 @@ export async function withSeparateAudio(
       acceptTypes: ['audio/', 'video/'],
     })
     if (!got.ok) return { joined: false, bytes: null }
-    await (deps.run ?? ((args: string[]) => execFileAsync(binary, args, { timeout: MUX_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 })))(muxAudioArgs(videoPath, audioPath, outPath))
+    await (deps.run ?? ((args: string[]) => execFfmpeg(binary, args, { timeout: MUX_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024, signal: options.signal })))(muxAudioArgs(videoPath, audioPath, outPath))
     const joined = await (deps.probe ?? probeMedia)(outPath)
     if (!joined.hasAudio || joined.durationSeconds == null) return { joined: false, bytes: null }
     await rename(outPath, videoPath)
     return { joined: true, bytes: (await stat(videoPath)).size }
   } catch (error) {
+    // A cancelled watch stops here, rather than going on to send a silent clip.
+    if (options.signal?.aborted) throw options.signal.reason ?? error
     console.warn('[instagram-audio] the separate sound could not be joined; the clip stays silent', { error: (error as Error).message })
     return { joined: false, bytes: null }
   } finally {

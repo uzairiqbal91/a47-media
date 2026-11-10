@@ -46,7 +46,7 @@ import {
   OPENROUTER_PROVIDER_GOOGLE_VERTEX,
 } from '@/lib/ai/openrouter'
 
-type VideoCall = [string, { url?: string; base64?: string; mimeType?: string }, string, { provider: unknown; model: string; maxTokens: number }]
+type VideoCall = [string, { url?: string; bytes?: Buffer; mimeType?: string }, string, { provider: unknown; model: string; maxTokens: number }]
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -62,7 +62,7 @@ describe('the re-pin', () => {
 })
 
 describe('analyzeVideoBytes — transport contract', () => {
-  it('base64-encodes the bytes, pins google-vertex with fallbacks off, and reports the answering model', async () => {
+  it('hands over the raw bytes (ENG-1929: encoded as the body streams), pins google-vertex with fallbacks off, and reports the answering model', async () => {
     const bytes = Buffer.from('not really an mp4 but bytes are bytes')
     const out = await analyzeVideoBytes({ bytes, mimeType: 'video/mp4' })
 
@@ -72,7 +72,9 @@ describe('analyzeVideoBytes — transport contract', () => {
 
     expect(videoMock).toHaveBeenCalledTimes(1)
     const call = videoMock.mock.calls[0] as VideoCall
-    expect(call[1]).toEqual({ base64: bytes.toString('base64'), mimeType: 'video/mp4' })
+    // ENG-1929 — the same Buffer, never a base64 copy of it.
+    expect(call[1]).toEqual({ bytes, mimeType: 'video/mp4' })
+    expect((call[1] as { bytes: Buffer }).bytes).toBe(bytes)
     expect(call[3].provider).toEqual({ only: [OPENROUTER_PROVIDER_GOOGLE_VERTEX], allow_fallbacks: false })
     expect(call[3].model).toBe(GEMINI_VIDEO_MODEL)
     expect(call[3].maxTokens).toBeGreaterThanOrEqual(8192)

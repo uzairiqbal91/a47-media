@@ -3,9 +3,11 @@
  * fail SILENTLY are pinned without a binary: a missing `+faststart`, an odd frame dimension libx264
  * refuses, stereo audio doubling the bytes, a shell-string invocation.
  */
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { execFile } from 'node:child_process'
+import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { promisify } from 'node:util'
 import { describe, it, expect } from 'vitest'
 import { ffmpegBinaryPath, probeMedia } from '@/lib/clip-reel/compose-seventy-thirty'
 import { frameSaturation, makeHlgClip } from '@/lib/clip-reel/__tests__/hdr-fixture'
@@ -18,6 +20,8 @@ import {
   PREPARED_MAX_EDGE,
 } from '@/lib/agent/prepare-video'
 import { MAX_VIDEO_SECONDS } from '@/lib/agent/watch-video'
+
+const execFileAsync = promisify(execFile)
 
 const INPUT = 'https://projectref.supabase.co/storage/v1/object/sign/agent-chat-video/ws/clip.mp4?token=abc'
 
@@ -114,6 +118,41 @@ describe('an iPhone HDR clip reaches Gemini with its colours intact (ENG-839)', 
       await writeFile(out, prepared.bytes)
       expect((await probeMedia(out)).colorTransfer).toBe('bt709')
       expect(await frameSaturation(ffmpeg!, out)).toBeGreaterThan(0.85)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  }, 60_000)
+})
+
+describe('ENG-1929 — a cancelled watch stops ffmpeg', () => {
+  const ffmpeg = ffmpegBinaryPath()
+  it.skipIf(!ffmpeg)('rejects with the cancel reason, leaves no ffmpeg running and no temp folder behind', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'eng-1929-cancel-'))
+    try {
+      // Long enough at 1080p that the shrink cannot finish before the cancel lands.
+      const clip = join(dir, 'long.mp4')
+      await execFileAsync(ffmpeg!, ['-hide_banner', '-nostdin', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=1920x1080:rate=30:duration=60', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '40', clip])
+      const controller = new AbortController()
+      const reason = new Error('watch cancelled')
+      const started = Date.now()
+      const watch = prepareVideoForAnalysis(clip, undefined, { signal: controller.signal })
+      // The folder THIS ffmpeg writes into, read off its command line (other test files make their own).
+      let outDir: string | null = null
+      while (!outDir && Date.now() - started < 10_000) {
+        const { stdout } = await execFileAsync('ps', ['-eo', 'args='])
+        const line = stdout.split('\n').find((l) => l.includes(clip) && l.includes('prepared.mp4'))
+        outDir = line ? dirname(line.trim().split(' ').pop()!) : null
+        if (!outDir) await new Promise((r) => setTimeout(r, 50))
+      }
+      expect(outDir).toMatch(/a47-watch-/)
+      controller.abort(reason)
+      await expect(watch).rejects.toBe(reason)
+      expect(Date.now() - started).toBeLessThan(20_000)
+      // No ffmpeg still reading this clip the moment the cancel is reported, and its folder is gone.
+      const { stdout } = await execFileAsync('ps', ['-eo', 'stat=,args='])
+      const running = stdout.split('\n').filter((line) => line.includes(clip) && !line.trim().startsWith('Z'))
+      expect(running).toEqual([])
+      await expect(stat(outDir!)).rejects.toThrow()
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

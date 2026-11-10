@@ -20,16 +20,12 @@
  * signed storage URL streams straight into ffmpeg with no disk copy of the source. Only the small
  * output touches `/tmp`.
  */
-import { execFile } from 'node:child_process'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import { promisify } from 'node:util'
 
-import { FFMPEG_TIMEOUT_MS, ffmpegBinaryPath, hdrSource, probeMedia, redactUrls, toneMapSteps, withToneMapFallback, type HdrSource, type ProbedMedia } from '@/lib/clip-reel/compose-seventy-thirty'
+import { execFfmpeg, FFMPEG_TIMEOUT_MS, ffmpegBinaryPath, hdrSource, probeMedia, redactUrls, toneMapSteps, withToneMapFallback, type HdrSource, type ProbedMedia } from '@/lib/clip-reel/compose-seventy-thirty'
 import { MAX_VIDEO_SECONDS, WatchVideoError } from './watch-video'
-
-const execFileAsync = promisify(execFile)
+import { makeWatchTempDir } from './watch-temp-dir'
 
 /** Longest edge after shrinking. 854 is 480p's long side; portrait clips get 854 tall. */
 export const PREPARED_MAX_EDGE = 854
@@ -139,8 +135,17 @@ async function probeWithinDuration(input: string): Promise<ProbedMedia> {
  * Probe, refuse anything over the agreed length BEFORE spending compute, then transcode to the
  * analysis shape. Throws {@link WatchVideoError} so the executor maps every failure to a refund
  * and a sentence the operator can act on.
+ *
+ * ENG-1929 — `options.signal` stops ffmpeg the moment the watch is cancelled, instead of letting it
+ * run on to its own two-minute limit; a cancelled watch rethrows the signal's reason. An options
+ * object, not a bare argument, so later options (a time limit) sit beside it.
  */
-export async function prepareVideoForAnalysis(input: string, known?: { hdr: HdrSource | null }): Promise<PreparedVideo> {
+export async function prepareVideoForAnalysis(
+  input: string,
+  known?: { hdr: HdrSource | null },
+  options: { signal?: AbortSignal } = {},
+): Promise<PreparedVideo> {
+  const { signal } = options
   const binary = ffmpegBinaryPath()
   if (!binary) throw new WatchVideoError('vendor_error', 'The video converter is not available on this server.')
 
@@ -149,12 +154,12 @@ export async function prepareVideoForAnalysis(input: string, known?: { hdr: HdrS
   // must not shrink it without its tone map.
   const hdr = known ? known.hdr : hdrSource(probed)
 
-  const dir = await mkdtemp(join(tmpdir(), 'a47-watch-'))
+  const dir = await makeWatchTempDir()
   const outPath = join(dir, 'prepared.mp4')
   try {
     await withToneMapFallback(
       hdr,
-      (toneMap) => execFileAsync(binary, buildPrepareArgs({ input, outPath, hdr: toneMap }), { timeout: FFMPEG_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 }),
+      (toneMap) => execFfmpeg(binary, buildPrepareArgs({ input, outPath, hdr: toneMap }), { timeout: FFMPEG_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024, signal }),
       'watch-video',
     )
     const bytes = await readFile(outPath)
@@ -162,6 +167,7 @@ export async function prepareVideoForAnalysis(input: string, known?: { hdr: HdrS
     return { bytes, durationSeconds: probed.durationSeconds }
   } catch (error) {
     if (error instanceof WatchVideoError) throw error
+    if (signal?.aborted) throw signal.reason ?? error
     const stderr = (error as { stderr?: string }).stderr ?? ''
     const killed = (error as { killed?: boolean }).killed === true
     throw new WatchVideoError(

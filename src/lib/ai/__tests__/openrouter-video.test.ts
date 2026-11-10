@@ -7,6 +7,7 @@ import {
   callOpenRouterVision,
   callOpenRouterWithMessages,
   GEMINI_VIDEO_MODEL,
+  jsonBodyWithInlineBytes,
   OPENROUTER_PROVIDER_GOOGLE_AI_STUDIO,
   OPENROUTER_PROVIDER_GOOGLE_VERTEX,
 } from '@/lib/ai/openrouter'
@@ -229,5 +230,54 @@ describe('provider routing plumbed through existing helpers', () => {
       responseFormat: { type: 'json_object' },
     })
     expect(firstPayload(fetchMock).response_format).toEqual({ type: 'json_object' })
+  })
+})
+
+describe('ENG-1929 — raw video bytes stream into the body', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    delete process.env.OPENROUTER_API_KEY
+  })
+
+  // Not a multiple of three, and longer than one encode chunk, so padding and chunk joins are both exercised.
+  const bytes = Buffer.from(Array.from({ length: 3 * 256 * 1024 * 2 + 5 }, (_, i) => (i * 131) % 256))
+
+  it('sends exactly the body the base64 path sends, with its length declared', async () => {
+    const bodies: string[] = []
+    const lengths: (string | null)[] = []
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+      bodies.push(typeof init.body === 'string' ? init.body : await new Response(init.body).text())
+      lengths.push(new Headers(init.headers).get('content-length'))
+      return okResponse()
+    }))
+    process.env.OPENROUTER_API_KEY = 'test-key'
+
+    await callOpenRouterVideoDetailed('sys', { base64: bytes.toString('base64'), mimeType: 'video/mp4' }, 'go')
+    await callOpenRouterVideoDetailed('sys', { bytes, mimeType: 'video/mp4' }, 'go')
+
+    expect(bodies[1]).toBe(bodies[0])
+    expect(lengths[0]).toBeNull()
+    expect(Number(lengths[1])).toBe(Buffer.byteLength(bodies[0]))
+  })
+
+  it('builds a fresh stream for a retry (a stream body can be read once)', async () => {
+    const bodies: string[] = []
+    let calls = 0
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+      bodies.push(await new Response(init.body).text())
+      calls += 1
+      return calls === 1 ? new Response('busy', { status: 503 }) : okResponse()
+    }))
+    process.env.OPENROUTER_API_KEY = 'test-key'
+
+    await callOpenRouterVideoDetailed('sys', { bytes, mimeType: 'video/mp4' }, 'go', { maxRetries: 2 })
+    expect(bodies).toHaveLength(2)
+    expect(bodies[1]).toBe(bodies[0])
+    expect(JSON.parse(bodies[0]).messages[1].content[0].video_url.url).toBe(`data:video/mp4;base64,${bytes.toString('base64')}`)
+  })
+
+  it('refuses a placeholder that is missing or appears twice', () => {
+    expect(() => jsonBodyWithInlineBytes('{"a":"x"}', { placeholder: 'P', bytes })).toThrow()
+    expect(() => jsonBodyWithInlineBytes('{"a":"P","b":"P"}', { placeholder: 'P', bytes })).toThrow()
   })
 })
