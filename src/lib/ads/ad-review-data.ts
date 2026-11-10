@@ -1,7 +1,15 @@
 import 'server-only'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { formatPublisherDisplayName } from '@/lib/clients/publisher-display-name'
-import { AI_VIDEO_BUCKET, VIDEO_SIGNED_TTL_SECONDS, signStudioObjectUrls, videoObjectPathForSign } from '@/lib/storage/studio-signed-playback'
+import { STORAGE_BUCKET as AI_IMAGE_BUCKET } from '@/lib/ai/ai-image-models'
+import {
+  AI_VIDEO_BUCKET,
+  VIDEO_SIGNED_TTL_SECONDS,
+  signStudioObjectUrls,
+  studioObjectPathFromPublicUrl,
+  videoObjectPathForSign,
+} from '@/lib/storage/studio-signed-playback'
+import { buildHowItWasMade, type HowItWasMade, type MadeClip } from './ad-review-made'
 import { AD_REVIEW_BRANDS, AD_VERDICTS, type AdReviewBrandCategory, type AdReviewRecord, type AdTestVideo, type AdVerdict } from './ad-review-view'
 
 /**
@@ -12,6 +20,7 @@ import { AD_REVIEW_BRANDS, AD_VERDICTS, type AdReviewBrandCategory, type AdRevie
 
 const VIDEO_COLUMNS = [
   'id',
+  'video_generation_id',
   'client_workspace_id',
   'brand_category',
   'template',
@@ -25,6 +34,9 @@ const VIDEO_COLUMNS = [
   'generation:ai_video_generations(publisher_id, storage_path, storage_provider, video_url, duration_sec)',
 ].join(',')
 
+/** The detail page also reads the saved plan (ENG-1959); the list page doesn't need it. */
+const DETAIL_COLUMNS = `${VIDEO_COLUMNS},plan`
+
 /** 9 videos are planned; far above that, the page still reads the whole set. */
 const MAX_VIDEOS = 500
 
@@ -33,6 +45,8 @@ const one = <T>(v: One<T>): T | null => (Array.isArray(v) ? (v[0] ?? null) : v)
 
 interface DbVideo {
   id: string
+  video_generation_id: string | null
+  plan?: unknown
   client_workspace_id: string
   brand_category: string
   template: string
@@ -75,6 +89,8 @@ function toVideo(r: DbVideo): AdTestVideo | null {
     createdAt: r.created_at,
     videoPath: gen ? videoObjectPathForSign(gen) : null,
     durationSec: num(gen?.duration_sec),
+    videoGenerationId: r.video_generation_id ?? null,
+    plan: r.plan ?? null,
   }
 }
 
@@ -89,9 +105,13 @@ export async function loadTestVideos(service: SupabaseClient): Promise<AdTestVid
 }
 
 export async function loadTestVideo(service: SupabaseClient, id: string): Promise<AdTestVideo | null> {
-  const { data, error } = await service.from('ad_test_videos').select(VIDEO_COLUMNS).eq('id', id).maybeSingle()
-  if (error) throw new Error(`ad_test_videos: ${error.message}`)
-  return data ? toVideo(data as unknown as DbVideo) : null
+  const detailed = await service.from('ad_test_videos').select(DETAIL_COLUMNS).eq('id', id).maybeSingle()
+  if (!detailed.error) return detailed.data ? toVideo(detailed.data as unknown as DbVideo) : null
+  // A missing `plan` column, or any other failure of that select, must not take the page down.
+  console.error('[ad-review] plan read failed, showing the video without it:', detailed.error.message)
+  const plain = await service.from('ad_test_videos').select(VIDEO_COLUMNS).eq('id', id).maybeSingle()
+  if (plain.error) throw new Error(`ad_test_videos: ${plain.error.message}`)
+  return plain.data ? toVideo(plain.data as unknown as DbVideo) : null
 }
 
 interface DbReview {
@@ -150,4 +170,107 @@ export function latestReviewByVideo(reviews: Array<AdReviewRecord & { videoId: s
 export function signTestVideos(service: SupabaseClient, videos: AdTestVideo[]): Promise<Map<string, string>> {
   const paths = videos.map((v) => v.videoPath).filter((p): p is string => Boolean(p))
   return signStudioObjectUrls(service, AI_VIDEO_BUCKET, paths, VIDEO_SIGNED_TTL_SECONDS)
+}
+
+const CLIP_COLUMNS = 'id, publisher_id, parent_video_id, model, provider, prompt, negative_prompt, options, credit_cost'
+
+interface DbClip {
+  id: string
+  publisher_id: string
+  parent_video_id: string | null
+  model: string | null
+  provider: string | null
+  prompt: string | null
+  negative_prompt: string | null
+  options: unknown
+  credit_cost: number | null
+}
+
+async function loadClip(service: SupabaseClient, id: string): Promise<DbClip | null> {
+  const { data, error } = await service.from('ai_video_generations').select(CLIP_COLUMNS).eq('id', id).maybeSingle()
+  if (error) {
+    console.error('[ad-review] clip read failed:', error.message)
+    return null
+  }
+  return (data as DbClip | null) ?? null
+}
+
+async function vendorCost(service: SupabaseClient, clipId: string): Promise<{ usd: number | null; provider: string | null }> {
+  const { data, error } = await service
+    .from('workspace_cost_ledger')
+    .select('cost_usd, provider')
+    .eq('external_id', clipId)
+    .eq('operation', 'video_generation')
+  if (error) {
+    console.error('[ad-review] cost read failed:', error.message)
+    return { usd: null, provider: null }
+  }
+  const rows = (data ?? []) as Array<{ cost_usd: number | string | null; provider: string | null }>
+  const costs = rows.map((r) => num(r.cost_usd))
+  const usd = rows.length > 0 && costs.every((c) => c != null) ? (costs as number[]).reduce((a, b) => a + b, 0) : null
+  return { usd, provider: rows[0]?.provider ?? null }
+}
+
+/**
+ * Reference images are stored as public-bucket URLs, but `ai_videos` is private. Only an object in
+ * the clip owner's own folder, in a studio bucket, is signed and shown; any other URL (another
+ * folder, another host) is never loaded and shows as "can't be shown".
+ */
+async function signReferences(service: SupabaseClient, clip: DbClip): Promise<Array<string | null>> {
+  const refs = (clip.options as { references?: unknown } | null)?.references
+  if (!Array.isArray(refs)) return []
+  const items = refs.map((r) => {
+    const url = r && typeof r === 'object' ? (r as { url?: unknown }).url : null
+    if (typeof url !== 'string') return null
+    const video = studioObjectPathFromPublicUrl(url, AI_VIDEO_BUCKET, clip.publisher_id)
+    if (video) return { bucket: AI_VIDEO_BUCKET, path: video }
+    const image = studioObjectPathFromPublicUrl(url, AI_IMAGE_BUCKET, clip.publisher_id)
+    return image ? { bucket: AI_IMAGE_BUCKET, path: image } : null
+  })
+  const paths = (bucket: string) => items.filter((i) => i?.bucket === bucket).map((i) => i!.path)
+  const [videos, images] = await Promise.all([
+    signStudioObjectUrls(service, AI_VIDEO_BUCKET, paths(AI_VIDEO_BUCKET), VIDEO_SIGNED_TTL_SECONDS),
+    signStudioObjectUrls(service, AI_IMAGE_BUCKET, paths(AI_IMAGE_BUCKET), VIDEO_SIGNED_TTL_SECONDS),
+  ])
+  return items.map((i) => (i ? ((i.bucket === AI_VIDEO_BUCKET ? videos : images).get(i.path) ?? null) : null))
+}
+
+const toMadeClip = (c: DbClip): MadeClip => ({
+  id: c.id,
+  model: c.model,
+  provider: c.provider,
+  prompt: c.prompt,
+  negativePrompt: c.negative_prompt,
+  options: c.options,
+  creditCost: num(c.credit_cost),
+})
+
+/**
+ * ENG-1959 — "How it was made". The prompt, settings and references come from the clean clip: the
+ * saved file's `parent_video_id` when it has one (the captioned file), else the saved file itself.
+ */
+export async function loadHowItWasMade(service: SupabaseClient, video: AdTestVideo): Promise<HowItWasMade> {
+  const saved = video.videoGenerationId ? await loadClip(service, video.videoGenerationId) : null
+  const parent = saved?.parent_video_id ? await loadClip(service, saved.parent_video_id) : null
+  const clip = parent ?? saved
+  let cost: { usd: number | null; provider: string | null } = { usd: null, provider: null }
+  let referenceUrls: Array<string | null> = []
+  if (clip) {
+    try {
+      ;[cost, referenceUrls] = await Promise.all([vendorCost(service, clip.id), signReferences(service, clip)])
+    } catch (error) {
+      console.error('[ad-review] how-it-was-made read failed:', error instanceof Error ? error.message : error)
+    }
+  }
+  return buildHowItWasMade({
+    clip: clip ? toMadeClip(clip) : null,
+    fromParent: Boolean(parent),
+    parentMissing: Boolean(saved?.parent_video_id && !parent),
+    captionedOptions: saved?.options ?? null,
+    plan: video.plan,
+    vendorCostUsd: cost.usd,
+    vendorProvider: cost.provider,
+    referenceUrls,
+    aiCheck: video.aiCheck,
+  })
 }

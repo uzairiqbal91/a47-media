@@ -62,6 +62,10 @@ export interface AdTestVideo {
   /** Path inside the private `ai_videos` bucket, or null when the file can't be signed. */
   videoPath: string | null
   durationSec: number | null
+  /** The saved `ai_video_generations` row (the captioned file when there is one). */
+  videoGenerationId: string | null
+  /** ENG-1959 — the `plan_ad` output saved with the row. Only the detail page reads it. */
+  plan: unknown
 }
 
 export interface ParsedAiCheck {

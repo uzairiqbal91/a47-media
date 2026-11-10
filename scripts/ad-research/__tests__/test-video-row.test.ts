@@ -3,7 +3,9 @@ import { describe, expect, it, vi } from 'vitest'
 import type { AdReview } from '../../../src/lib/ads/ad-review'
 import {
   adTestVideoRow,
+  costGenerationId,
   generationCostFromLedger,
+  parsePlanJson,
   saveTestVideo,
   totalCostUsd,
   type SaveTestVideoDeps,
@@ -74,7 +76,13 @@ describe('adTestVideoRow', () => {
       hook: 'The bag opens on a cold brew pour',
       ai_check: check,
       cost_usd: 3.746,
+      plan: null,
     })
+  })
+
+  it('saves the --plan object with the row', () => {
+    const plan = { brief: { shots: [] }, prompts: { plan: 'p', enhanced: 'e' } }
+    expect(adTestVideoRow({ ...input, plan }, null, null).plan).toEqual(plan)
   })
 
   it('refuses an empty or over-long hook, as the table does', () => {
@@ -163,5 +171,41 @@ describe('generationCostFromLedger', () => {
   it('is null when nothing was recorded or the figure is not a cost', () => {
     expect(generationCostFromLedger([])).toBeNull()
     expect(generationCostFromLedger([{ cost_usd: null, basis: 'reported', provider: 'byteplus' }])).toBeNull()
+  })
+})
+
+describe('the cost of a captioned file', () => {
+  const CLEAN = '11e15fae-4d96-4235-8736-0c8cd8270ec9'
+
+  it('takes the generation cost from the parent clip when there is one', () => {
+    expect(costGenerationId({ id: VIDEO, parent_video_id: CLEAN })).toBe(CLEAN)
+    expect(costGenerationId({ id: VIDEO, parent_video_id: null })).toBe(VIDEO)
+  })
+
+  it('looks the cost up on the clean clip, not on the captioned file', async () => {
+    const d = deps({ generationCostUsd: vi.fn(async (id: string) => (id === CLEAN ? 3.751 : null)) })
+    const result = await saveTestVideo(d, { ...input, costVideoGenerationId: CLEAN, captionCostUsd: 0 })
+    expect(d.generationCostUsd).toHaveBeenCalledWith(CLEAN)
+    expect(result.outcome === 'saved' && result.row.cost_usd).toBe(3.757)
+  })
+
+  it('adds the plan when it fills in the check on an earlier row', async () => {
+    const plan = { brief: {} }
+    const d = deps({ findSaved: vi.fn(async () => ({ id: 'row-1', ai_check: null, cost_usd: null })) })
+    await saveTestVideo(d, { ...input, plan })
+    expect(d.updateCheck).toHaveBeenCalledWith('row-1', { ai_check: review(0.006), cost_usd: 3.746, plan })
+  })
+})
+
+describe('parsePlanJson (--plan)', () => {
+  it('reads one JSON object', () => {
+    expect(parsePlanJson('{"brief":{"hook":"x"}}')).toEqual({ brief: { hook: 'x' } })
+  })
+
+  it('refuses bad JSON, an array, a bare value and an oversized file', () => {
+    expect(() => parsePlanJson('{nope')).toThrow(/valid JSON/)
+    expect(() => parsePlanJson('[]')).toThrow(/one JSON object/)
+    expect(() => parsePlanJson('null')).toThrow(/one JSON object/)
+    expect(() => parsePlanJson(JSON.stringify({ x: 'a'.repeat(300_000) }))).toThrow(/256 KB/)
   })
 })

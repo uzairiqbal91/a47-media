@@ -22,6 +22,13 @@ export type SaveTestVideoInput = {
    * `null` when it ran but its cost is unknown.
    */
   captionCostUsd?: number | null
+  /**
+   * ENG-1959 — the generation that carries the vendor cost. A captioned file has no ledger row of its
+   * own; its cost sits on the clean clip (`parent_video_id`). Defaults to `videoGenerationId`.
+   */
+  costVideoGenerationId?: string
+  /** ENG-1959 — the `plan_ad` output (brief, shots, captions, spoken lines, both prompts). */
+  plan?: Record<string, unknown> | null
 }
 
 export type AdTestVideoRow = {
@@ -33,6 +40,7 @@ export type AdTestVideoRow = {
   hook: string
   ai_check: AdReview | null
   cost_usd: number | null
+  plan: Record<string, unknown> | null
 }
 
 export type SavedTestVideo = { id: string; ai_check: unknown; cost_usd: number | string | null }
@@ -49,7 +57,7 @@ export type SaveTestVideoDeps = {
    * Fills in the check on a row that still has none. Returns false when no row changed
    * (another run stored a check first, or the row is gone).
    */
-  updateCheck: (id: string, patch: Pick<AdTestVideoRow, 'ai_check' | 'cost_usd'>) => Promise<boolean>
+  updateCheck: (id: string, patch: Partial<Pick<AdTestVideoRow, 'ai_check' | 'cost_usd' | 'plan'>>) => Promise<boolean>
 }
 
 export type SaveTestVideoResult =
@@ -120,7 +128,28 @@ export function adTestVideoRow(input: SaveTestVideoInput, check: AdReview | null
     hook,
     ai_check: check,
     cost_usd: costUsd,
+    plan: input.plan ?? null,
   }
+}
+
+/** The generation whose ledger row holds the vendor cost: the parent (clean clip) when there is one. */
+export function costGenerationId(generation: { id: string; parent_video_id?: string | null }): string {
+  return generation.parent_video_id || generation.id
+}
+
+const PLAN_MAX_BYTES = 256 * 1024
+
+/** `--plan <plan.json>`: one JSON object, at most 256 KB. */
+export function parsePlanJson(text: string): Record<string, unknown> {
+  if (Buffer.byteLength(text, 'utf8') > PLAN_MAX_BYTES) throw new Error('The plan file is over 256 KB.')
+  let value: unknown
+  try {
+    value = JSON.parse(text)
+  } catch {
+    throw new Error('The plan file is not valid JSON.')
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('The plan file must hold one JSON object.')
+  return value as Record<string, unknown>
 }
 
 export async function saveTestVideo(deps: SaveTestVideoDeps, input: SaveTestVideoInput): Promise<SaveTestVideoResult> {
@@ -130,7 +159,7 @@ export async function saveTestVideo(deps: SaveTestVideoDeps, input: SaveTestVide
 
   // The check is the paid call. A cost-lookup failure must not throw that result away.
   const [costResult, checkResult] = await Promise.allSettled([
-    deps.generationCostUsd(input.videoGenerationId),
+    deps.generationCostUsd(input.costVideoGenerationId ?? input.videoGenerationId),
     deps.runCheck(),
   ])
   if (checkResult.status === 'rejected') throw checkResult.reason
@@ -140,7 +169,11 @@ export async function saveTestVideo(deps: SaveTestVideoDeps, input: SaveTestVide
   const row = adTestVideoRow(input, check, cost)
 
   if (saved) {
-    const updated = await deps.updateCheck(saved.id, { ai_check: row.ai_check, cost_usd: row.cost_usd })
+    const updated = await deps.updateCheck(saved.id, {
+      ai_check: row.ai_check,
+      cost_usd: row.cost_usd,
+      ...(input.plan ? { plan: input.plan } : {}),
+    })
     if (!updated) return { outcome: 'check_not_stored', id: saved.id }
     return { outcome: 'check_added', id: saved.id, row }
   }

@@ -18,6 +18,8 @@ const video = (over: Partial<AdTestVideo>): AdTestVideo => ({
   createdAt: '2026-11-05T10:00:00Z',
   videoPath: null,
   durationSec: null,
+  videoGenerationId: null,
+  plan: null,
   ...over,
 })
 

@@ -4,7 +4,8 @@ import { ArrowLeft } from 'lucide-react'
 import { createServiceClient } from '@/lib/supabase/server'
 import { AiCheckBadge, PassFailBadge, VerdictBadge } from '@/components/mission-control/ads/AdBits'
 import { AdReviewForm } from '@/components/mission-control/ads/AdReviewForm'
-import { loadReviews, loadTestVideo, signTestVideos } from '@/lib/ads/ad-review-data'
+import { HowItWasMade } from '@/components/mission-control/ads/HowItWasMade'
+import { loadHowItWasMade, loadReviews, loadTestVideo, signTestVideos } from '@/lib/ads/ad-review-data'
 import { AD_REVIEW_BRAND_LABELS, fmtUsd, parseAiCheck } from '@/lib/ads/ad-review-view'
 import { requireStaff } from '../../require-staff'
 import { saveAdReview } from './actions'
@@ -13,6 +14,7 @@ import { saveAdReview } from './actions'
  * `/mission-control/ads/review/[videoId]` — ENG-1891, staff only: one test ad video. It plays through
  * a signed link on the private `ai_videos` bucket that expires within an hour, made here on the
  * server. Shows the six ENG-1832 checks with their reasons, the cost, the competitor ad it copied,
+ * how it was made (ENG-1959: prompt, settings, references, shots and captions),
  * Andre's form, and every saved review, newest first.
  */
 export const dynamic = 'force-dynamic'
@@ -40,7 +42,7 @@ export default async function MissionControlAdReviewVideoPage({ params }: { para
   const [video, reviews] = await Promise.all([loadTestVideo(service, videoId), loadReviews(service, videoId)])
   if (!video) notFound()
 
-  const urls = await signTestVideos(service, [video])
+  const [urls, made] = await Promise.all([signTestVideos(service, [video]), loadHowItWasMade(service, video)])
   const url = video.videoPath ? (urls.get(video.videoPath) ?? null) : null
   const check = parseAiCheck(video.aiCheck)
 
@@ -82,7 +84,7 @@ export default async function MissionControlAdReviewVideoPage({ params }: { para
               <p className="text-sm text-destructive">This video couldn&apos;t be loaded.</p>
             )}
             <p className="text-xs text-muted-foreground">
-              No captions yet. The link to the video expires within an hour. Reload the page for a new one.
+              The link to the video expires within an hour. Reload the page for a new one.
             </p>
           </div>
 
@@ -127,6 +129,10 @@ export default async function MissionControlAdReviewVideoPage({ params }: { para
             </Section>
           </div>
         </div>
+
+        <Section title="How it was made">
+          <HowItWasMade made={made} />
+        </Section>
 
         <Section title="Your review">
           <AdReviewForm videoId={video.id} action={saveAdReview} />

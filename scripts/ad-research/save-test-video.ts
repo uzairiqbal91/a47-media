@@ -4,17 +4,19 @@
  *   npx tsx -r ./scripts/model-bakeoff/server-only-shim.cjs scripts/ad-research/save-test-video.ts \
  *     --video <ai_video_generations.id> --brand <w45-test-ember-roast | w45-test-stride | w45-test-lumen-dew> \
  *     --source-ad <ad_library_items.id> --template "Reveal" --hook "The bag opens on a cold brew pour" \
- *     [--platform tiktok] [--caption-cost-usd 0.01 | --caption-cost-usd unknown] [--apply]
+ *     [--platform tiktok] [--caption-cost-usd 0.01 | --caption-cost-usd unknown] [--plan plan.json] [--apply]
  *
  * Without `--apply` it checks everything it can for free and prints the row it would save. It does
  * not run the AI check (that is the paid part) or write anything.
  *
  * With `--apply` it runs the AI check (`reviewAdVideo`, about $0.005) and inserts one `ad_test_videos`
- * row. Cost = the generation's vendor cost (`workspace_cost_ledger`) + the check + the captions step
+ * row. `--plan` saves the `plan_ad` output (brief, shots, captions, spoken lines, both prompts) with it
+ * (ENG-1959). Cost = the generation's vendor cost (`workspace_cost_ledger`; for a captioned file, its
+ * clean clip's, through `parent_video_id`) + the check + the captions step
  * when there was one; null when any part is unknown, never 0. Running it again for the same video
  * does nothing: no second row and no second check. Staging only.
  */
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
@@ -25,7 +27,9 @@ import { findAdTemplate } from '../../src/lib/ads/ad-templates'
 import { WEEK45_TEST_BRANDS, assertStagingUrl } from './test-brands'
 import {
   adTestVideoRow,
+  costGenerationId,
   generationCostFromLedger,
+  parsePlanJson,
   saveTestVideo,
   type AdTestVideoRow,
   type GenerationCostRow,
@@ -48,6 +52,13 @@ function requiredUuid(name: string): string {
   return value
 }
 
+async function planFile(): Promise<Record<string, unknown> | undefined> {
+  const path = arg('plan')
+  if (path === undefined && !process.argv.includes('--plan')) return undefined
+  if (!path || path.startsWith('--')) throw new Error('Pass --plan <plan.json>.')
+  return parsePlanJson(await readFile(path, 'utf8'))
+}
+
 function captionCost(): number | null | undefined {
   const raw = arg('caption-cost-usd')
   if (raw === undefined) return undefined
@@ -59,6 +70,7 @@ function captionCost(): number | null | undefined {
 
 type Generation = {
   id: string
+  parent_video_id: string | null
   publisher_id: string
   status: string
   storage_provider: string | null
@@ -69,7 +81,7 @@ type Generation = {
 async function loadGeneration(service: SupabaseClient, id: string): Promise<Generation> {
   const { data, error } = await service
     .from('ai_video_generations')
-    .select('id, publisher_id, status, storage_provider, storage_path, client_workspace_id')
+    .select('id, parent_video_id, publisher_id, status, storage_provider, storage_path, client_workspace_id')
     .eq('id', id)
     .maybeSingle()
   if (error) throw new Error(`Video lookup failed: ${error.message}`)
@@ -162,15 +174,18 @@ async function main() {
     template: template.name,
     hook,
     captionCostUsd: captionCost(),
+    costVideoGenerationId: costGenerationId(generation),
+    plan: await planFile(),
   }
   const saved = await findSaved(service, videoGenerationId)
 
   if (!apply) {
-    const generationUsd = await generationCostUsd(service, videoGenerationId)
+    const costId = input.costVideoGenerationId ?? videoGenerationId
+    const generationUsd = await generationCostUsd(service, costId)
     console.log(saved
       ? `Already saved as ${saved.id}${saved.ai_check == null ? ' (no AI check yet; --apply adds it)' : '. --apply would do nothing.'}`
       : 'DRY RUN. --apply would run the AI check (about $0.005) and save this row:')
-    console.log(JSON.stringify({ ...adTestVideoRow(input, null, null), ai_check: '(from the check)', cost_usd: `generation $${generationUsd ?? 'unknown'} + check + captions` }, null, 2))
+    console.log(JSON.stringify({ ...adTestVideoRow(input, null, null), ai_check: '(from the check)', plan: input.plan ? '(from --plan)' : null, cost_usd: `generation $${generationUsd ?? 'unknown'} (ledger of ${costId}) + check + captions` }, null, 2))
     return
   }
 
