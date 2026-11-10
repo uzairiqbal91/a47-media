@@ -76,6 +76,13 @@ import type { CarouselTypographyResolution } from '@/lib/content/carousel-typogr
 import { DEFAULT_CAROUSEL_RENDER_METHOD } from '@/lib/content/format-intent'
 import { variantCanvasAspect } from '@/lib/content/variant-canvas'
 import {
+  readSlideEditApply,
+  SLIDE_EDIT_QUEUED_EVENT,
+  slideEditReadyCopy,
+  type SlideEditApply,
+  type SlideEditQueuedDetail,
+} from '@/lib/content/slide-edit-card'
+import {
   CAROUSEL_EXPORT_BLOCKING_ISSUES,
   type CarouselExportSlideIssue,
   type CarouselExportSlideIssues,
@@ -391,13 +398,11 @@ function seedreamEditRefreshError(error: unknown): string {
   return error instanceof Error ? error.message : SEEDREAM_EDIT_REFRESH_ERROR
 }
 
-function seedreamEditStatusCopy(edit: SeedreamSavedEdit) {
+/** ENG-2010 — a finished slide edit is switched in on its own; `apply` says whether it was. */
+function seedreamEditStatusCopy(edit: SeedreamSavedEdit, apply: SlideEditApply | null) {
   if (edit.status === 'ready') {
-    return {
-      tone: 'success' as const,
-      title: 'Edited result ready',
-      message: 'A new AI + selected references attempt is ready for review. The source remains unchanged.',
-    }
+    const copy = slideEditReadyCopy(apply, edit.source_slide_number)
+    return { tone: apply?.status === 'kept' ? 'warning' as const : 'success' as const, ...copy }
   }
   if (edit.status === 'provider_unknown') {
     return {
@@ -2378,6 +2383,19 @@ function useCarouselSeedreamEdits({
     ?? null
   )
 
+  /** The recorded outcome of a finished edit, read off the version it made. */
+  const applyForEdit = (edit: SeedreamSavedEdit | null): SlideEditApply | null => {
+    if (!edit?.result_variant_id) return null
+    return readSlideEditApply(allVariants.find((variant) => variant.id === edit.result_variant_id)?.renderMetadata, edit.id)
+  }
+
+  /** A slide whose last edit was switched in is edited from the version now showing, so edits stack. */
+  const stackedSource = (variantId: string, slideNumber: number): CarouselRenderVariant | null => {
+    const apply = applyForEdit(savedEditForVariant(variantId, slideNumber))
+    if (apply?.status !== 'applied' || apply.variant_id === variantId) return null
+    return allVariants.find((variant) => variant.id === apply.variant_id) ?? null
+  }
+
   const loadSavedEdits = useCallback(async () => {
     if (activeEditSources.length === 0) return
     const results = await Promise.all(activeEditSources.map(async (source) => {
@@ -2491,14 +2509,19 @@ function useCarouselSeedreamEdits({
     setSavedEdits((current) => ({ ...current, [key]: body.edit! }))
     setEditTarget((current) => current ? { ...current, mode: 'status' } : current)
     setEditStatusTarget({ variantId: editTarget.variantId, slideNumber: editTarget.slideNumber })
-    toast.success('Seedream edit queued. You can leave this page while it runs.')
+    // ENG-2010 — the open Library marks the card "Changing slide …" before any reload.
+    window.dispatchEvent(new CustomEvent<SlideEditQueuedDetail>(SLIDE_EDIT_QUEUED_EVENT, {
+      detail: { contentOutputId: contentId, slideNumber: editTarget.slideNumber },
+    }))
+    toast.success('Edit started. The slide is switched in when it is done; you can leave this page.')
   }
 
   const composeEdit = (variant: CarouselRenderVariant, slideNumber: number, url: string) => {
+    const showing = stackedSource(variant.id, slideNumber)
     setEditTarget({
-      variantId: variant.id,
+      variantId: showing?.id ?? variant.id,
       slideNumber,
-      imageUrl: url,
+      imageUrl: showing?.imageUrls[slideNumber - 1] ?? url,
       mode: 'compose',
     })
   }
@@ -2523,6 +2546,8 @@ function useCarouselSeedreamEdits({
     <SeedreamTargetedEditDialog
       open
       title={`Edit slide ${editTarget.slideNumber}`}
+      wholeLabel="Whole slide"
+      resultNote="When it is done, the edited slide goes into the carousel on its own. The earlier version is kept in the versions list."
       sourceUrl={editTarget.imageUrl}
       sourceAlt={`Source slide ${editTarget.slideNumber}`}
       job={(() => {
@@ -2532,6 +2557,7 @@ function useCarouselSeedreamEdits({
         const resultVariant = savedEdit.result_variant_id
           ? allVariants.find((variant) => variant.id === savedEdit.result_variant_id)
           : null
+        const apply = applyForEdit(savedEdit)
         return {
           id: savedEdit.id,
           status: savedEdit.status,
@@ -2540,18 +2566,26 @@ function useCarouselSeedreamEdits({
           protectedAreas: savedEdit.protected_areas,
           resultUrl: resultVariant?.imageUrls[editTarget.slideNumber - 1] ?? null,
           errorMessage: savedEdit.error_message,
+          readyCopy: { ...slideEditReadyCopy(apply, editTarget.slideNumber), tone: apply?.status === 'kept' ? 'warning' as const : 'success' as const },
         }
       })()}
       onOpenChange={(open) => { if (!open) setEditTarget(null) }}
       onSubmit={queueEdit}
-      onStartNew={() => setEditTarget((current) => current ? { ...current, mode: 'compose' } : current)}
+      onStartNew={() => setEditTarget((current) => {
+        if (!current) return current
+        const showing = stackedSource(current.variantId, current.slideNumber)
+        return showing
+          ? { variantId: showing.id, slideNumber: current.slideNumber, imageUrl: showing.imageUrls[current.slideNumber - 1] ?? current.imageUrl, mode: 'compose' }
+          : { ...current, mode: 'compose' }
+      })}
       onUseResult={(() => {
         if (editTarget.mode !== 'status') return undefined
         const savedEdit = savedEdits[`${editTarget.variantId}:${editTarget.slideNumber}`]
         const resultVariant = savedEdit?.result_variant_id
           ? allVariants.find((variant) => variant.id === savedEdit.result_variant_id)
           : null
-        if (!resultVariant) return undefined
+        // ENG-2010 — an edit already switched in has nothing left to use.
+        if (!resultVariant || applyForEdit(savedEdit ?? null)?.status === 'applied') return undefined
         return async () => {
           await onSelect(resultVariant)
           setEditTarget(null)
@@ -2566,6 +2600,7 @@ function useCarouselSeedreamEdits({
     setLayerTarget,
     editStatusTarget,
     savedEditForVariant,
+    applyForEdit,
     editRefreshErrors,
     refreshReadyEditCarousel,
     openEdit,
@@ -2598,7 +2633,7 @@ function CarouselSlideSeedreamControls({
     && seedream.editStatusTarget.slideNumber === slideNumber
     ? savedEdit
     : null
-  const visibleEditCopy = visibleEdit ? seedreamEditStatusCopy(visibleEdit) : null
+  const visibleEditCopy = visibleEdit ? seedreamEditStatusCopy(visibleEdit, seedream.applyForEdit(visibleEdit)) : null
   const visibleEditRefreshError = visibleEdit
     ? seedream.editRefreshErrors[seedreamEditSourceKey(visibleEdit)] ?? null
     : null

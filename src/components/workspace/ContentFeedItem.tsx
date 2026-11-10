@@ -4,6 +4,10 @@ import React from 'react'
 import Link from 'next/link'
 import { FileText, Palette } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import type { PieceFixCard } from '@/lib/content/staff-fix-rules'
+import { FixChatLink, fixLine, isFixing } from './PieceFixLine'
+import { SlideEditNote } from './SlideEditNote'
+import type { SlideEditCard } from '@/lib/content/slide-edit-card'
 import { Button } from '@/components/ui/button'
 import { initials } from '@/lib/format/initials'
 import type { FeedRenderStatus } from '@/lib/content/feed-image-status'
@@ -172,6 +176,10 @@ export interface FeedItem {
    * the reviewer reads for it instead of finding it only after opening the piece.
    */
   brokenLessons?: string[]
+  /** ENG-2009 — "Reject & fix it" on this piece: running, or what came of it. */
+  fix?: PieceFixCard | null
+  /** ENG-2010 — a single-slide picture edit running on this piece, or how the last one ended. */
+  slideEdit?: SlideEditCard | null
   /**
    * ENG-370 R6 — the standing-rules check was EXPECTED to judge this piece and never came back.
    *
@@ -253,6 +261,8 @@ const STATUS_LABELS: Record<string, { text: string; className: string }> = {
   pending_review: { text: 'Review needed', className: 'text-warning' },
   approved: { text: 'Approved', className: 'text-teal-600' },
   rejected: { text: 'Rejected', className: 'text-destructive' },
+  // ENG-2009 — rejected with "Reject & fix it", and the fix is still running.
+  fixing: { text: 'Fixing…', className: 'text-warning' },
   published: { text: 'Published', className: 'text-teal-600' },
   // ENG-1498 — marked published by hand, and no social post of it went out.
   marked_published: { text: 'Marked published (not posted)', className: 'text-muted-foreground' },
@@ -262,6 +272,7 @@ const BORDER_STYLES: Record<string, string> = {
   pending_review: 'border-l-[3px] border-l-warning',
   published: 'border-l-[3px] border-l-teal-600',
   rejected: 'border-l-[3px] border-l-destructive opacity-70',
+  fixing: 'border-l-[3px] border-l-warning',
 }
 
 function FormatThumbnailFallback({
@@ -379,7 +390,7 @@ function VersionChip({ version }: { version?: number }) {
 /** Timestamp + creator mark — shared by the list and grid footers (mirrors ItemActions). */
 function ItemFooterMeta({ item, className }: { item: FeedItem; className?: string }) {
   return (
-    <div className={cn('type-micro flex items-center gap-1.5 flex-wrap', item.reviewStatus === 'rejected' ? 'text-destructive' : 'text-muted-foreground', className)}>
+    <div className={cn('type-micro flex items-center gap-1.5 flex-wrap', item.reviewStatus === 'rejected' && !isFixing(item) ? 'text-destructive' : 'text-muted-foreground', className)}>
       {item.awaitingGuidelineClearance && (
         <span className="flex flex-col gap-0.5">
           {/* The `title` STAYS — it is the desktop hover, and it is what the existing badge tests
@@ -616,9 +627,13 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
       ? 'published'
       : item.reviewStatus === 'published' && item.sociallyPublished === false && item.compliancePieceStatus !== 'retracted'
         ? 'marked_published'
-        : item.reviewStatus
+        : isFixing(item)
+          ? 'fixing'
+          : item.reviewStatus
   const statusLabel = STATUS_LABELS[displayStatus] ?? STATUS_LABELS.draft
   const borderStyle = BORDER_STYLES[displayStatus] ?? ''
+  const struck = item.reviewStatus === 'rejected' && !isFixing(item)
+  const fixText = fixLine(item)
 
   // ─── Grid variant — vertical card, thumbnail on top ───
   if (variant === 'grid') {
@@ -673,18 +688,22 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
                   Automation
                 </span>
               )}
-              <span className={cn('font-semibold text-sm truncate', item.reviewStatus === 'rejected' && 'line-through')}>
+              <span className={cn('font-semibold text-sm truncate', struck && 'line-through')}>
                 {item.title}
               </span>
             </div>
             <div className="text-xs text-muted-foreground line-clamp-2">
-              {item.rejectionReason ? `Rejected — ${item.rejectionReason}` : item.summary || item.formatName}
+              {fixText ?? (item.rejectionReason ? `Rejected — ${item.rejectionReason}` : item.summary || item.formatName)}
             </div>
+            <SlideEditNote item={item} className="mt-1" />
             <ItemFooterMeta item={item} className="mt-1" />
           </div>
         </button>
         <div className="px-3 pb-3 mt-auto flex items-center justify-between gap-2">
-          <span className={cn('type-micro', statusLabel.className)}>{statusLabel.text}</span>
+          <span className="flex flex-col gap-0.5">
+            <span className={cn('type-micro', statusLabel.className)}>{statusLabel.text}</span>
+            {fixText && <FixChatLink workspaceId={workspaceId} item={item} />}
+          </span>
           <ItemActions item={item} workspaceId={workspaceId} regulated={regulated} onApprove={onApprove} onReject={onReject} onRetract={onRetract} canRetract={canRetract} onPublish={onPublish} hasConnectedDestination={hasConnectedDestination} isActioning={isActioning} viewOnly={viewOnly} onOpen={onOpen} onTakenBack={onTakenBack} />
         </div>
       </div>
@@ -765,17 +784,18 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
           <span
             className={cn(
               'font-semibold text-sm',
-              item.reviewStatus === 'rejected' && 'line-through'
+              struck && 'line-through'
             )}
           >
             {item.title}
           </span>
         </div>
-        <div className="text-xs text-muted-foreground mb-1 truncate">
-          {item.rejectionReason
+        <div className={cn('text-xs text-muted-foreground mb-1', fixText ? 'line-clamp-2' : 'truncate')}>
+          {fixText ?? (item.rejectionReason
             ? `Rejected — ${item.rejectionReason}`
-            : item.summary || item.formatName}
+            : item.summary || item.formatName)}
         </div>
+        <SlideEditNote item={item} className="mb-1" />
         <ItemFooterMeta item={item} />
         </div>
       </button>
@@ -787,6 +807,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
         <div className={cn('type-micro', statusLabel.className)}>
           {statusLabel.text}
         </div>
+        {fixText && <FixChatLink workspaceId={workspaceId} item={item} />}
         <ItemActions
           item={item}
           workspaceId={workspaceId}

@@ -105,6 +105,12 @@ export function pageFromScreen(screen: ReelScreen): KitPage {
   // clip played on top with the headline over it and the bottom 56% was left empty.
   const wanted = screen.kind === 'photo' ? 'photo' : 'video'
   const media = screen.media.find((m) => m.role === wanted) ?? screen.media[0]
+  // ENG-2018 (staging, 10 Nov) — the photo beside that footage is the page's still spot, which every reel
+  // renderer fills with the story's photo (or folds away when there is none, ENG-1906). Without it, A47
+  // News's photo-over-clip reel was copied with a plain black block where its photo sits.
+  const photo = wanted === 'video' && media?.role === 'video'
+    ? screen.media.find((m) => m.role === 'photo' && !overlapsMuch(m.box, media.box))
+    : undefined
   const texts: KitTextSlot[] = []
   let logo: KitPage['logo']
   for (const t of screen.text) {
@@ -146,9 +152,17 @@ export function pageFromScreen(screen: ReelScreen): KitPage {
       : onPage ? {} : { media: { box: FULL, radiusPx: 0 } }),
     scrims: [],
     rules: [],
+    ...(photo ? { still: { box: toBox(photo.box), radiusPx: 0 } } : {}),
     ...(logo ? { logo } : {}),
     texts: texts.slice(0, 12),
   }
+}
+
+/** Two boxes share more than a tenth of the smaller one: a photo laid over the footage, not beside it. PURE. */
+function overlapsMuch(a: ReelBox, b: ReelBox): boolean {
+  const w = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)
+  const h = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y)
+  return w > 0 && h > 0 && w * h > 0.1 * Math.min(a.w * a.h, b.w * b.h)
 }
 
 const WIDE_FIT_FROM_READ: Partial<Record<ReelTemplateRead['wideFit']['fit'], KitWideFit>> = {
@@ -247,4 +261,20 @@ export function kitFromTemplateRead(read: ReelTemplateRead): VideoKit {
     pacing: { minSeconds: 5, maxSeconds: 60 },
   }
   return videoKitSchema.parse(kit)
+}
+
+/** "What we learned", in plain words for the staff list. PURE. */
+export function describeRead(read: ReelTemplateRead): string[] {
+  const SCREEN: Record<string, string> = { title: 'Title over the footage', name_card: 'Name card', video: 'Main video screen', two_up: 'Two clips at once', photo: 'Photo page', end_card: 'End card', other: 'Other screen' }
+  const lines: string[] = []
+  const opening = read.pace.opening.map((o) => `${SCREEN[o.kind] ?? o.kind} (${o.seconds.toFixed(1)} s)`).join(' → ')
+  if (opening) lines.push(`Opens with: ${opening}`)
+  for (const s of read.screens) {
+    if (s.kind === 'title' || s.kind === 'name_card') continue
+    lines.push(`${SCREEN[s.kind] ?? s.kind}: ${s.summary || 'as in the example'}`)
+  }
+  if (read.subtitles) lines.push(`Subtitles: ${read.subtitles.case === 'upper' ? 'capitals' : 'as spoken'}, ${read.subtitles.onBox ? 'on a box' : 'no box'}, ${Math.round(read.subtitles.box.y * 100)}% down the screen`)
+  lines.push(`Pace: a cut every ${read.pace.averageShotSeconds.toFixed(1)} s${read.pace.endCardSeconds ? `, end card ${read.pace.endCardSeconds.toFixed(1)} s` : ''}`)
+  if (read.wideFit.note) lines.push(`Landscape footage: ${read.wideFit.note}`)
+  return lines.slice(0, 10).map((l) => l.slice(0, 240))
 }

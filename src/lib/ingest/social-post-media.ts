@@ -1367,6 +1367,8 @@ export interface AcquireSocialVideoOptions {
   maxBytes: number
   /** Where Apify dollars are recorded. */
   sink?: CostSink
+  /** ENG-1929 — stops this read's ffmpeg work (Instagram's sound join) when the watch is cancelled. */
+  signal?: AbortSignal
   /**
    * ENG-1272 — download a YouTube video (paid, per second; at most a few minutes long). Only the
    * style-matched clip hunt passes it: every other caller keeps watching YouTube by URL.
@@ -1539,7 +1541,7 @@ export async function acquireSocialVideo(target: WatchTarget & { ok: true }, opt
     })
     if (!download.ok) return { ok: false, code: /limit/i.test(download.reason) ? 'too_large' : 'vendor_error', reason: download.reason, ...runOf(fetched) }
     // ENG-1212 — a post whose sound is a separate file: joined, so the clip is not skipped as silent.
-    const withSound = await withSeparateAudio(download.path, fetched.clip.audioUrl, { maxBytes: options.maxBytes, allowHostSuffixes: INSTAGRAM_MEDIA_HOST_SUFFIXES })
+    const withSound = await withSeparateAudio(download.path, fetched.clip.audioUrl, { maxBytes: options.maxBytes, allowHostSuffixes: INSTAGRAM_MEDIA_HOST_SUFFIXES, signal: options.signal })
     return {
       ok: true,
       platform: 'instagram',

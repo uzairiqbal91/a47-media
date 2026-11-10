@@ -7,9 +7,14 @@ import { RecipeDialogFrame } from '@/components/creation/recipe-dialog'
 import { DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
-import type {
-  SeedreamBoundingBoxSelection,
-  SeedreamEditSelection,
+import {
+  SEEDREAM_EDIT_INSTRUCTION_MAX,
+  SEEDREAM_EDIT_MAX_AREAS,
+  composeSeedreamAreaInstruction,
+  seedreamEditAreas,
+  type SeedreamAreaSelection,
+  type SeedreamBoundingBoxSelection,
+  type SeedreamEditSelection,
 } from '@/lib/content/carousel-seedream-edit'
 
 import { SeedreamSelectionCanvas } from './SeedreamSelectionCanvas'
@@ -31,6 +36,8 @@ export type SeedreamTargetedEditJob = {
   protectedAreas: SeedreamBoundingBoxSelection[]
   resultUrl?: string | null
   errorMessage?: string | null
+  /** ENG-2010 — what a finished edit says when the caller knows more (a carousel slide switched in). */
+  readyCopy?: { title: string; message: string; tone?: 'success' | 'warning' } | null
 }
 
 const ACTIVE_STATUSES = new Set<SeedreamTargetedEditJob['status']>([
@@ -43,6 +50,9 @@ const ACTIVE_STATUSES = new Set<SeedreamTargetedEditJob['status']>([
 type StatusTone = 'success' | 'warning' | 'danger' | 'working'
 
 function statusCopy(job: SeedreamTargetedEditJob) {
+  if (job.status === 'ready' && job.readyCopy) {
+    return { tone: job.readyCopy.tone ?? 'success' as const, title: job.readyCopy.title, message: job.readyCopy.message }
+  }
   if (job.status === 'ready') {
     return {
       tone: 'success' as const,
@@ -96,10 +106,40 @@ function statusToneClass(tone: StatusTone): string {
   }
 }
 
-function coordinateSummary(selection: SeedreamEditSelection | null): string {
+function coordinateSummary(selection: SeedreamEditSelection | null, wholeLabel: string): string {
   if (!selection) return 'No target selected'
+  if (selection.type === 'whole') return wholeLabel
+  if (selection.type === 'areas') {
+    return selection.areas.length === 1 ? areaKind(selection.areas[0].target) : `${selection.areas.length} areas`
+  }
   if (selection.type === 'point') return `Point · ${selection.x}, ${selection.y}`
   return `Box · ${selection.x1}, ${selection.y1} → ${selection.x2}, ${selection.y2}`
+}
+
+function areaKind(area: SeedreamAreaSelection): string {
+  return area.type === 'point' ? 'Point' : 'Box'
+}
+
+type DraftArea = { key: number; target: SeedreamAreaSelection; note: string }
+
+/**
+ * ENG-2012 — the request for what is on screen. One marked area keeps the original single-area
+ * shape (so it runs exactly as before); several become one multi-area edit; Whole targets it all.
+ * Null while something is still missing.
+ */
+function draftRequest(input: { wholeImage: boolean; wholeInstruction: string; areas: DraftArea[] }):
+  { selection: SeedreamEditSelection; instruction: string } | null {
+  if (input.wholeImage) {
+    const instruction = input.wholeInstruction.trim()
+    return instruction.length >= 3 ? { selection: { type: 'whole' }, instruction } : null
+  }
+  if (input.areas.length === 0) return null
+  const areas = input.areas.map((area) => ({ target: area.target, note: area.note.trim() }))
+  if (areas.some((area) => area.note.length < 3)) return null
+  const instruction = composeSeedreamAreaInstruction(areas)
+  if (instruction.length > SEEDREAM_EDIT_INSTRUCTION_MAX) return null
+  if (areas.length === 1) return { selection: areas[0].target, instruction }
+  return { selection: { type: 'areas', areas }, instruction }
 }
 
 function protectedAreasSummary(count: number): string {
@@ -119,6 +159,8 @@ export function SeedreamTargetedEditDialog({
   onStartNew,
   onUseResult,
   resultActionLabel = 'Use edited result',
+  wholeLabel = 'Whole image',
+  resultNote = 'The source image and any saved layers remain unchanged. You will review the new result before using it.',
 }: {
   open: boolean
   title: string
@@ -130,10 +172,16 @@ export function SeedreamTargetedEditDialog({
   onStartNew?: () => void
   onUseResult?: () => Promise<void> | void
   resultActionLabel?: string
+  /** What the Whole tool is called: "Whole slide" on a carousel, "Whole image" elsewhere. */
+  wholeLabel?: string
+  /** ENG-2010 — what happens to the result: a carousel slide is switched in on its own. */
+  resultNote?: string
 }) {
-  const [selection, setSelection] = useState<SeedreamEditSelection | null>(null)
+  const [areas, setAreas] = useState<DraftArea[]>([])
+  const [wholeImage, setWholeImage] = useState(false)
   const [protectedAreas, setProtectedAreas] = useState<SeedreamBoundingBoxSelection[]>([])
   const [instruction, setInstruction] = useState('')
+  const nextAreaKey = useRef(1)
   const [confirmed, setConfirmed] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [usingResult, setUsingResult] = useState(false)
@@ -148,7 +196,8 @@ export function SeedreamTargetedEditDialog({
       setUsingResult(false)
       setSubmittedReceipt(null)
       if (!job) {
-        setSelection(null)
+        setAreas([])
+        setWholeImage(false)
         setProtectedAreas([])
         setInstruction('')
         setConfirmed(false)
@@ -159,7 +208,8 @@ export function SeedreamTargetedEditDialog({
   }, [job, open])
 
   const reset = () => {
-    setSelection(null)
+    setAreas([])
+    setWholeImage(false)
     setProtectedAreas([])
     setInstruction('')
     setConfirmed(false)
@@ -168,14 +218,30 @@ export function SeedreamTargetedEditDialog({
     requestKey.current = crypto.randomUUID()
   }
 
+  const addArea = (target: SeedreamAreaSelection) => {
+    setAreas((current) => current.length >= SEEDREAM_EDIT_MAX_AREAS
+      ? current
+      : [...current, { key: nextAreaKey.current++, target, note: '' }])
+  }
+
+  const removeArea = (key: number) => setAreas((current) => current.filter((area) => area.key !== key))
+
+  const updateNote = (key: number, note: string) => {
+    setAreas((current) => current.map((area) => (area.key === key ? { ...area, note } : area)))
+  }
+
+  const draft = draftRequest({ wholeImage, wholeInstruction: instruction, areas })
+  // Nothing typed yet reads 0, not the length of the bare "1. 2. 3." numbering.
+  const notesLength = areas.some((area) => area.note.trim()) ? composeSeedreamAreaInstruction(areas).length : 0
+
   const submit = async () => {
-    if (!selection || instruction.trim().length < 3 || !confirmed || submitting) return
+    if (!draft || !confirmed || submitting) return
     setSubmitting(true)
     setError(null)
     try {
       const request = {
-        instruction: instruction.trim(),
-        selection,
+        instruction: draft.instruction,
+        selection: draft.selection,
         protectedAreas,
         requestKey: requestKey.current,
       }
@@ -213,10 +279,11 @@ export function SeedreamTargetedEditDialog({
   }
 
   const visibleJob = job ?? submittedReceipt
-  const visibleSelection = visibleJob?.selection ?? selection
+  const visibleAreas = visibleJob ? seedreamEditAreas(visibleJob.selection) : areas.map((area) => area.target)
+  const visibleWholeImage = visibleJob ? visibleJob.selection.type === 'whole' : wholeImage
   const visibleProtectedAreas = visibleJob?.protectedAreas ?? protectedAreas
   const copy = visibleJob ? statusCopy(visibleJob) : null
-  const targetSummary = coordinateSummary(visibleSelection)
+  const targetSummary = visibleJob ? coordinateSummary(visibleJob.selection, wholeLabel) : ''
 
   return (
     // The one fullscreen frame (design system Phase 3, Dialog step two) with a light panel; the title and
@@ -247,9 +314,12 @@ export function SeedreamTargetedEditDialog({
             <SeedreamSelectionCanvas
               imageUrl={sourceUrl}
               imageAlt={sourceAlt}
-              selection={visibleSelection}
+              areas={visibleAreas}
+              wholeImage={visibleWholeImage}
+              wholeLabel={wholeLabel}
               protectedAreas={visibleProtectedAreas}
-              onSelectionChange={setSelection}
+              onAreaAdd={addArea}
+              onWholeImageChange={setWholeImage}
               onProtectedAreasChange={setProtectedAreas}
             />
           </div>
@@ -279,7 +349,7 @@ export function SeedreamTargetedEditDialog({
             <div>
               <p className="text-xs font-semibold uppercase tracking-[0.16em] text-muted-foreground">Submitted edit</p>
               <p className="mt-2 text-sm font-medium">{targetSummary}</p>
-              <p className="mt-2 rounded-[14px] border border-border bg-muted/30 p-3 text-sm leading-6">{visibleJob.instruction}</p>
+              <p className="mt-2 whitespace-pre-line rounded-[14px] border border-border bg-muted/30 p-3 text-sm leading-6">{visibleJob.instruction}</p>
               <p className="mt-2 text-xs text-muted-foreground">
                 {protectedAreasSummary(visibleJob.protectedAreas.length)}
               </p>
@@ -303,32 +373,95 @@ export function SeedreamTargetedEditDialog({
           </div>
         ) : (
           <div className="space-y-5">
-            <div>
-              <p className="text-xs font-semibold uppercase tracking-[0.16em] text-muted-foreground">Target</p>
-              <p className="mt-2 text-sm font-medium">{targetSummary}</p>
-              <p className="mt-1 text-xs leading-5 text-muted-foreground">Choose Point for an object or Box for an exact area. Green boxes ask Seedream to keep those areas unchanged as a best effort.</p>
-            </div>
+            {wholeImage ? (
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-[0.16em] text-muted-foreground">Target</p>
+                <p className="mt-2 text-sm font-medium">{wholeLabel}</p>
+                <p className="mt-1 text-xs leading-5 text-muted-foreground">The change applies to the whole picture. Choose Point or Box to mark spots instead.</p>
+                {areas.length > 0 && (
+                  <p className="mt-2 rounded-[14px] border border-border bg-muted/45 p-3 text-xs leading-5">
+                    {`Your ${areas.length} marked ${areas.length === 1 ? 'area is' : 'areas are'} set aside and won't be sent. Choose Point or Box to go back to ${areas.length === 1 ? 'it' : 'them'}.`}
+                  </p>
+                )}
+                <label htmlFor="seedream-edit-instruction" className="mt-4 block text-sm font-semibold">What should change?</label>
+                <Textarea
+                  id="seedream-edit-instruction"
+                  value={instruction}
+                  maxLength={SEEDREAM_EDIT_INSTRUCTION_MAX}
+                  onChange={(event) => setInstruction(event.target.value)}
+                  placeholder="For example: Make the colours warmer and brighter."
+                  className="mt-2 min-h-32 rounded-[14px]"
+                />
+                <p className="mt-1 text-right text-xs text-muted-foreground">{instruction.length}/1,000</p>
+              </div>
+            ) : (
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-[0.16em] text-muted-foreground">
+                  Areas to change · {areas.length}/{SEEDREAM_EDIT_MAX_AREAS}
+                </p>
+                <p className="mt-1 text-xs leading-5 text-muted-foreground">
+                  {areas.length >= SEEDREAM_EDIT_MAX_AREAS
+                    ? `That's the most for one edit. Remove an area to mark a different one.`
+                    : 'Tap a Point or draw a Box for each thing to fix. Each one gets its own note, and all of them are done in one edit.'}
+                </p>
+                {areas.length === 0 ? (
+                  <p className="mt-3 rounded-[14px] border border-dashed border-border p-3 text-sm text-muted-foreground">
+                    No areas yet. Mark one on the picture, or choose {wholeLabel}.
+                  </p>
+                ) : (
+                  <ol className="mt-3 space-y-3">
+                    {areas.map((area, index) => (
+                      <li key={area.key} className="rounded-[14px] border border-border p-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span className="grid h-5 min-w-5 place-items-center bg-primary px-1 type-micro font-semibold leading-none text-primary-foreground" aria-hidden="true">{index + 1}</span>
+                            <label htmlFor={`seedream-edit-note-${area.key}`} className="text-sm font-semibold">
+                              {`Area ${index + 1} · ${areaKind(area.target)}`}
+                            </label>
+                          </div>
+                          <Button
+                            type="button"
+                            size="icon"
+                            variant="ghost"
+                            aria-label={`Remove area ${index + 1}`}
+                            onClick={() => removeArea(area.key)}
+                            className="h-9 w-9 rounded-control"
+                          >
+                            <X className="h-4 w-4" />
+                          </Button>
+                        </div>
+                        <Textarea
+                          id={`seedream-edit-note-${area.key}`}
+                          value={area.note}
+                          maxLength={SEEDREAM_EDIT_INSTRUCTION_MAX}
+                          onChange={(event) => updateNote(area.key, event.target.value)}
+                          placeholder={index === 0 ? 'What should change here? For example: Remove the dark box behind the logo.' : 'What should change here?'}
+                          className="mt-2 min-h-20 rounded-[14px]"
+                        />
+                      </li>
+                    ))}
+                  </ol>
+                )}
+                {areas.length > 0 && (
+                  <p className={`mt-1 text-right text-xs ${notesLength > SEEDREAM_EDIT_INSTRUCTION_MAX ? 'text-destructive' : 'text-muted-foreground'}`}>
+                    {notesLength.toLocaleString('en-US')}/1,000{areas.length > 1 ? ' across all notes' : ''}
+                  </p>
+                )}
+                {notesLength > SEEDREAM_EDIT_INSTRUCTION_MAX && (
+                  <p role="status" className="mt-1 text-xs text-destructive">The notes are too long together. Shorten them to 1,000 characters or fewer.</p>
+                )}
+              </div>
+            )}
+            <p className="text-xs leading-5 text-muted-foreground">Green boxes (Keep unchanged) ask Seedream to leave those areas alone as a best effort.</p>
             {protectedAreas.length > 0 && (
               <Button type="button" variant="outline" onClick={() => setProtectedAreas([])} className="min-h-11 w-full rounded-[14px]">
                 <ShieldX className="h-4 w-4" /> Clear keep-unchanged areas
               </Button>
             )}
-            <div>
-              <label htmlFor="seedream-edit-instruction" className="text-sm font-semibold">What should change?</label>
-              <Textarea
-                id="seedream-edit-instruction"
-                value={instruction}
-                maxLength={1000}
-                onChange={(event) => setInstruction(event.target.value)}
-                placeholder="For example: Replace the selected chart with a simple upward line graph."
-                className="mt-2 min-h-32 rounded-[14px]"
-              />
-              <p className="mt-1 text-right text-xs text-muted-foreground">{instruction.length}/1,000</p>
-            </div>
             <div className="rounded-[14px] border border-border bg-muted/45 p-4 text-sm leading-6">
               <p className="font-semibold">New flattened result · {formatUsageDollars(SEEDREAM_EDIT_CENTS)} of usage</p>
               <UsageCostHint cents={SEEDREAM_EDIT_CENTS} className="text-sm" />
-              <p className="mt-1 text-muted-foreground">The source image and any saved layers remain unchanged. You will review the new result before using it.</p>
+              <p className="mt-1 text-muted-foreground">{resultNote}</p>
             </div>
             <label className="flex cursor-pointer items-start gap-3 rounded-[14px] border border-border p-3 text-sm leading-5">
               <input
@@ -343,7 +476,7 @@ export function SeedreamTargetedEditDialog({
             {error && <p role="alert" className="rounded-[14px] border border-destructive/20 bg-destructive/5 p-3 text-sm text-destructive">{error}</p>}
             <div className="grid gap-2 sm:grid-cols-2">
               <Button type="button" variant="outline" onClick={reset} disabled={submitting} className="min-h-11 rounded-[14px]"><RotateCcw className="h-4 w-4" /> Reset</Button>
-              <Button type="button" onClick={() => void submit()} disabled={!selection || instruction.trim().length < 3 || !confirmed || submitting} className="min-h-11 rounded-[14px]">
+              <Button type="button" onClick={() => void submit()} disabled={!draft || !confirmed || submitting} className="min-h-11 rounded-[14px]">
                 {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
                 {submitting ? 'Queueing…' : 'Create edit'}
               </Button>

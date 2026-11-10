@@ -68,6 +68,7 @@ import {
   WATCH_VIDEO_TAG,
 } from '@/lib/agent/watch-video'
 import { OPENROUTER_PROVIDER_GOOGLE_AI_STUDIO, GEMINI_VIDEO_MODEL } from '@/lib/ai/openrouter'
+import { WATCH_VIDEO_SYSTEM } from '@/lib/ai/youtube-prompts'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 const WS = '11111111-1111-1111-1111-111111111111'
@@ -300,6 +301,53 @@ describe('splitAnalysis', () => {
     // No `## BREAKDOWN` means the answer ended before it finished: never a silent success.
     expect(data.partial).toBe(true)
     expect(data.note).toMatch(/^INCOMPLETE: the model's answer ended before it finished/)
+  })
+})
+
+// ENG-1931 — the breakdown names what the video SOUNDS like and how it FEELS, not only the words.
+// Both sub-headings sit inside BREAKDOWN so the three-way split is unchanged.
+describe('ENG-1931 — Sound and Tone in the breakdown', () => {
+  it('the instruction asks for Sound and Tone inside BREAKDOWN, before Overall', () => {
+    const breakdownPart = WATCH_VIDEO_SYSTEM.slice(WATCH_VIDEO_SYSTEM.indexOf('## BREAKDOWN'))
+    const sound = breakdownPart.indexOf('**Sound:**')
+    const tone = breakdownPart.indexOf('**Tone:**')
+    expect(sound).toBeGreaterThan(0)
+    expect(tone).toBeGreaterThan(sound)
+    expect(breakdownPart.indexOf('**Overall:**')).toBeGreaterThan(tone)
+    expect(breakdownPart).toMatch(/music/i)
+    expect(breakdownPart).toMatch(/sound effects/i)
+  })
+
+  it('a silent video is told to say "(no audio)" rather than invent sound', () => {
+    expect(WATCH_VIDEO_SYSTEM).toContain('"(no audio)"')
+    expect(WATCH_VIDEO_SYSTEM).toMatch(/never invent music or sounds/i)
+  })
+
+  it('Sound and Tone stay in the breakdown and never leak into the transcript or on-screen words', () => {
+    const raw = [
+      '## TRANSCRIPT',
+      'welcome back',
+      '',
+      '## ON-SCREEN TEXT',
+      'Day 3',
+      '',
+      '## BREAKDOWN',
+      '**Hook:** a door slams',
+      '**Sound:** upbeat lo-fi beat; a whoosh on every cut',
+      '**Tone:** playful, turns earnest at the end',
+      '**Overall:** a vlog',
+    ].join('\n')
+    const { transcript, onScreenText, breakdown } = splitAnalysis(raw)
+    expect(transcript).toBe('welcome back')
+    expect(onScreenText).toBe('Day 3')
+    expect(breakdown).toContain('**Sound:** upbeat lo-fi beat')
+    expect(breakdown).toContain('**Tone:** playful')
+  })
+
+  it('the agent-facing description names the Sound and Tone sections', () => {
+    const tool = AGENT_TOOL_DEFINITIONS.find((d) => d.function.name === 'watch_video')
+    expect(tool?.function.description).toMatch(/SOUND/)
+    expect(tool?.function.description).toMatch(/TONE/)
   })
 })
 

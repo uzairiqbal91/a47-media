@@ -779,8 +779,11 @@ export interface CarouselDeckConstants {
   source: 'brand_theme' | 'attached_reference'
   /** `family` only when the brand set its heading font by hand. */
   heading: { family?: string; weight?: number; case: 'uppercase' | 'as_written' }
-  /** `family` only when the brand set its body font by hand. */
-  body: { family?: string }
+  /**
+   * `family` only when the brand set its body font by hand. `case` (ENG-2011): body text as written
+   * unless the set's own body text is measured upper case; absent on blocks stored before it.
+   */
+  body: { family?: string; case?: 'uppercase' | 'as_written' }
   /** The brand's own colours, set by hand: used exactly. */
   brandColors: Array<{ role: 'background' | 'text' | 'accent'; hex: string }>
   /** The style set's palette, read across its slides: kept to where compatible with STYLE. */
@@ -862,6 +865,19 @@ function headingCase(profile: StyleProfileInput): 'uppercase' | 'as_written' {
   return profile && profile.referenceKind !== 'none' && profile.heading.uppercase ? 'uppercase' : 'as_written'
 }
 
+/**
+ * ENG-2011 (A47 News, 10 Nov: "the body copy is in uppercase, which goes against the template") — body
+ * text is set as written. Upper case only when most of the set's own analysed body text is measured
+ * upper case; never from a default, so a brand whose examples show sentence case gets sentence case.
+ */
+function bodyCase(profile: StyleProfileInput): 'uppercase' | 'as_written' {
+  const bodies = analysedSetSlides(profile).flatMap((slide) => slide.components
+    .filter((component) => component.role === 'body' && typeof component.uppercase === 'boolean'))
+  return bodies.length > 0 && bodies.filter((component) => component.uppercase).length * 2 > bodies.length
+    ? 'uppercase'
+    : 'as_written'
+}
+
 export function buildCarouselDeckConstants(input: CarouselRenderInput): CarouselDeckConstants {
   const profile = input.styleProfile ?? DEFAULT_CAROUSEL_STYLE_PROFILE
   const referenceLed = input.referenceLed === true
@@ -895,7 +911,8 @@ export function buildCarouselDeckConstants(input: CarouselRenderInput): Carousel
       ...(hardHeading && headingFont ? { family: headingFont.family, weight: headingFont.weight } : {}),
       case: headingCase(input.styleProfile),
     },
-    body: hardBody && bodyFont ? { family: bodyFont.family } : {},
+    // An operator's attached example decides its own type, case included: no body case is imposed.
+    body: { ...(hardBody && bodyFont ? { family: bodyFont.family } : {}), ...(referenceLed ? {} : { case: bodyCase(input.styleProfile) }) },
     brandColors,
     setPalette: referenceLed ? [] : setPalette(profile),
     backgroundAlternates: !brandPalette && new Set(setBackgrounds(profile)).size >= 2,
@@ -916,7 +933,11 @@ export function formatCarouselDeckConstants(constants: CarouselDeckConstants): s
   return [
     'DECK CONSTANTS — the same on every slide of this carousel:',
     `- Headline typeface: ${headingFace}, ${caseRule}. Every headline in the deck uses one typeface, weight and case.`,
-    `- Body typeface: ${bodyFace}, the same on every slide.`,
+    `- Body typeface: ${bodyFace}, the same on every slide.${constants.body.case === 'uppercase'
+      ? ' Body text is set in ALL CAPS, as the style set shows.'
+      : constants.body.case === 'as_written'
+        ? ' Body text is set exactly in the case the copy is written in (normal sentence case): never ALL CAPS, even where STYLE or a reference shows capitals.'
+        : ''}`,
     ...(constants.brandColors.length
       ? [`- Brand colours, set by the brand — use them exactly: ${constants.brandColors.map((color) => `${color.role} ${color.hex}`).join(', ')}.`]
       : []),
@@ -946,7 +967,7 @@ export const DECK_ANCHOR_RULE = '- DECK ANCHOR: the reference labelled DECK ANCH
  * ENG-1877 (prod, 4 Nov: a Fix-slides repaint under a cover with no body text set slide 2's body in
  * the cover's condensed all-caps HEADLINE face) — the body face, from a kept slide that shows one.
  */
-export const BODY_TYPE_RULE = '- BODY TYPE: the reference labelled BODY TYPE is another slide of this carousel, already painted. Set this slide\'s body text (the smaller running text under the headline) in exactly its body typeface: the same family, width, case and weight. Never set the body in the headline\'s display face. The headline still follows the DECK ANCHOR. Never copy its words, logo, picture, layout, colours or decorative marks.'
+export const BODY_TYPE_RULE = '- BODY TYPE: the reference labelled BODY TYPE is another slide of this carousel, already painted. Set this slide\'s body text (the smaller running text under the headline) in exactly its body typeface: the same family, width and weight, and its case unless DECK CONSTANTS say how body text is cased (they win). Never set the body in the headline\'s display face. The headline still follows the DECK ANCHOR. Never copy its words, logo, picture, layout, colours or decorative marks.'
 
 /** At most this many corrections, this long each and in all, reach the painter. */
 const CLIENT_CORRECTIONS_CAP = 8

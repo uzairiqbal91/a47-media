@@ -99,6 +99,12 @@ export async function persistSeedreamCarouselEditResult(params: {
         ...source.renderMetadata,
         // ENG-976 — a slide change in flight holds the SOURCE render, never its edit.
         slide_change_claim: null,
+        // ENG-2010 — how the SOURCE was put in use (and what it was stacked from, and an artwork repaint
+        // holding it) describes the source, never this edit: an inherited `edit_apply` read as "already
+        // applied" and the edit was never switched in.
+        edit_apply: null,
+        stacked_from_variant_id: null,
+        no_photo_claim: null,
         renderer: 'seedream_targeted_edit',
         version: 1,
         parent_variant_id: source.id,

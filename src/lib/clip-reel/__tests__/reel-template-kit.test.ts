@@ -106,6 +106,16 @@ describe('ENG-1879 — a split screen keeps its clip where the example played it
     expect(reel.media!.box.y + reel.media!.box.height).toBeCloseTo(1)
   })
 
+  it('ENG-2018 — the photo above the clip becomes the story photo spot, never a plain block', () => {
+    const reel = kitFromTemplateRead(splitScreen).pages.reel!
+    expect(reel.still).toEqual({ box: { x: 0, y: 0, width: 1, height: 0.444 }, radiusPx: 0 })
+  })
+
+  it('ENG-2018 — a photo laid over the footage is not a photo spot', () => {
+    const overlay = { ...splitScreen.screens[0], media: [splitScreen.screens[0].media[1], { ...splitScreen.screens[0].media[0], box: { x: 0.1, y: 0.5, w: 0.4, h: 0.3 } }] }
+    expect(kitFromTemplateRead({ ...splitScreen, screens: [overlay] }).pages.reel!.still).toBeUndefined()
+  })
+
   it('a photo page still takes its photo when the reader also listed a video box', () => {
     const photoScreen = { ...splitScreen.screens[0], id: 's2', kind: 'photo' as const, media: [...splitScreen.screens[0].media].reverse() }
     const kit = kitFromTemplateRead({ ...splitScreen, shots: [...splitScreen.shots, { start: 56.6, end: 60, screen: 's2' }], screens: [...splitScreen.screens, { ...photoScreen, shots: [1] }] })

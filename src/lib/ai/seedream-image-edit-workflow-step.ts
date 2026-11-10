@@ -1,6 +1,7 @@
 import { createServiceClient } from '@/lib/supabase/service'
 import { buildSeedreamCarouselEditPrompt, seedreamEditSelectionSchema, seedreamBoundingBoxSelectionSchema } from '@/lib/content/carousel-seedream-edit'
 import { persistSeedreamCarouselEditResult } from '@/lib/content/edit-seedream-carousel-variant'
+import { applySeedreamCarouselEdit } from '@/lib/content/apply-seedream-carousel-edit'
 import { persistSeedreamAiImageEditResult } from './persist-seedream-ai-image-edit'
 import { seedreamEditSourceForVendor, submitSeedreamTargetedEdit, SeedreamTargetedEditError } from './seedream-targeted-edit'
 import { assertSeedreamLayerRuntimeSafe, seedreamLayerProviderConcurrency } from './seedream-layer-runtime'
@@ -104,6 +105,12 @@ export async function processSeedreamImageEditStep(input: { editId: string; work
     })
       .eq('id', job.id).eq('claim_token', job.claim_token).eq('status', 'persisting').select('id').maybeSingle()
     if (resultError || !resultCheckpoint) throw new Error(`Edit result checkpoint failed: ${resultError?.message ?? 'claim lost'}`)
+    // ENG-2010 — put the edited slide in use (stacked on the version showing) BEFORE the edit reads
+    // `ready`, so whoever sees it ready also sees whether it is showing. Never throws: the edit is
+    // made either way, and a version kept aside says why.
+    if (resultVariantId) {
+      await applySeedreamCarouselEdit(client, { editId: job.id, resultVariantId, actorUserId: job.publisher_id ?? null })
+    }
     const { error: settleError } = await client.rpc('settle_seedream_image_edit', { p_edit_id: job.id, p_claim_token: job.claim_token })
     if (settleError) throw new Error(`Edit settlement failed: ${settleError.message}`)
     return { editId: job.id, status: 'ready', resultVariantId, resultImageGenerationId }

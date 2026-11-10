@@ -1163,6 +1163,8 @@ export interface LogoBackingPlate {
   color: string
   /** Share of the logo's ink under 3:1 against the slide where it was stamped. */
   low_ink_share: number
+  /** ENG-2011 — a soft halo around the logo's own shape; before, a rounded box behind it. */
+  style?: 'shadow'
 }
 
 /**
@@ -1222,25 +1224,63 @@ export async function logoBackingPlate(
     const y1 = (box.y + box.height) * canvas.height + fullPad
     return x0 < fitted.left + fitted.width && x1 > fitted.left && y0 < fitted.top + fitted.height && y1 > fitted.top
   })
-  // A plate that would reach a word hugs the logo instead (2 px), so it never covers copy.
-  const pad = overlapsText ? 2 : fullPad
+  // ENG-2011 (Andre, 10 Nov: "remove the black box from around my logo", on every slide) — no box: a
+  // soft halo that follows the logo's own shape, dark behind a light logo and light behind a dark one.
+  // A halo that would reach a word stays tight (3 px), so it never clouds copy.
+  const pad = overlapsText ? 3 : fullPad
+  const color = LOGO_PLATE_COLOURS[best]
+  const input = await logoHalo(logo, fitted, pad, color.rgb)
+  // Kept on the canvas: the part of the halo past an edge is cut off, the logo never moves.
   const left = Math.max(0, fitted.left - pad)
   const top = Math.max(0, fitted.top - pad)
   const right = Math.min(canvas.width, fitted.left + fitted.width + pad)
   const bottom = Math.min(canvas.height, fitted.top + fitted.height + pad)
-  const plateWidth = right - left
-  const plateHeight = bottom - top
-  const radius = Math.min(24, Math.round(plateHeight * 0.3))
-  const color = LOGO_PLATE_COLOURS[best].hex
-  const svg = Buffer.from(
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${plateWidth}" height="${plateHeight}">`
-    + `<rect x="0" y="0" width="${plateWidth}" height="${plateHeight}" rx="${radius}" ry="${radius}" fill="${color}" fill-opacity="0.92"/></svg>`,
-  )
-  const input = await sharp(svg)
-    .composite([{ input: logo, left: fitted.left - left, top: fitted.top - top }])
+  const kept = await sharp(input)
+    .extract({ left: left - (fitted.left - pad), top: top - (fitted.top - pad), width: right - left, height: bottom - top })
     .png()
     .toBuffer()
-  return { input, left, top, plate: { color, low_ink_share: Math.round(lowShare * 100) / 100 } }
+  return { input: kept, left, top, plate: { color: color.hex, low_ink_share: Math.round(lowShare * 100) / 100, style: 'shadow' } }
+}
+
+/**
+ * ENG-2011 — the logo over a blurred, strengthened copy of its own silhouette in `rgb`, padded by `pad`
+ * on every side. The halo is strongest right at the logo's edge and fades out by `pad`.
+ */
+const HALO_GAIN = 2.6
+const HALO_MAX_ALPHA = 225
+
+async function logoHalo(
+  logo: Buffer,
+  fitted: { width: number; height: number },
+  pad: number,
+  rgb: readonly [number, number, number],
+): Promise<Buffer> {
+  const width = fitted.width + pad * 2
+  const height = fitted.height + pad * 2
+  const sigma = Math.max(1.5, pad / 2.5)
+  // The logo on a transparent canvas of the padded size, then its alpha: padding is empty, never filled.
+  const padded = await sharp({ create: { width, height, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
+    .composite([{ input: logo, left: pad, top: pad }])
+    .png()
+    .toBuffer()
+  const alpha = await sharp(padded)
+    .extractChannel(3)
+    .blur(sigma)
+    .raw()
+    .toBuffer({ resolveWithObject: true })
+  const halo = Buffer.alloc(width * height * 4)
+  for (let pixel = 0; pixel < width * height; pixel += 1) {
+    halo[pixel * 4] = rgb[0]
+    halo[pixel * 4 + 1] = rgb[1]
+    halo[pixel * 4 + 2] = rgb[2]
+    // Strengthen the blurred edge so the halo reads, then cap it: soft, never a solid fill. Done here,
+    // after the blur: sharp runs `linear` BEFORE `blur` whatever the chain order (review r1).
+    halo[pixel * 4 + 3] = Math.min(HALO_MAX_ALPHA, Math.round(alpha.data[pixel * alpha.info.channels] * HALO_GAIN))
+  }
+  return sharp(halo, { raw: { width, height, channels: 4 } })
+    .composite([{ input: logo, left: pad, top: pad }])
+    .png()
+    .toBuffer()
 }
 
 export async function composeSatoriCarouselSlide(params: ComposeSatoriSlideParams): Promise<ComposeSatoriSlideResult> {

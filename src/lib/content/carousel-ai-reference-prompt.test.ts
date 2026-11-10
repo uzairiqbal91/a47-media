@@ -1025,10 +1025,31 @@ describe('ENG-889 — deck constants: one type, case and palette on every slide'
     ...overrides,
   }) as never
 
+  it('ENG-2011 — body text is set as written unless the set’s own body text is measured upper case', () => {
+    const body = (uppercase: boolean) => ({ role: 'body', box: { x: 0.1, y: 0.4, width: 0.8, height: 0.1 }, evidence: { confidence: 0.9 }, uppercase })
+    const withBodies = (cases: boolean[]) => {
+      const base = input() as unknown as { styleProfile: { referenceAnalysis: { slides: Array<{ components: unknown[] }> } } }
+      base.styleProfile.referenceAnalysis.slides.forEach((slide, index) => {
+        if (index < cases.length) slide.components = [...slide.components, body(cases[index])]
+      })
+      return base as never
+    }
+    // No measured body text (the house default says capitals): as written.
+    const plain = buildCarouselDeckConstants(input())
+    expect(plain.body.case).toBe('as_written')
+    expect(formatCarouselDeckConstants(plain)).toContain('Body text is set exactly in the case the copy is written in (normal sentence case): never ALL CAPS')
+    // The set's own body text is mostly capitals: capitals.
+    const caps = buildCarouselDeckConstants(withBodies([true, true, false]))
+    expect(caps.body.case).toBe('uppercase')
+    expect(formatCarouselDeckConstants(caps)).toContain('Body text is set in ALL CAPS, as the style set shows.')
+    // Mostly sentence case: as written.
+    expect(buildCarouselDeckConstants(withBodies([true, false, false])).body.case).toBe('as_written')
+  })
+
   it('imposes only what the brand set by hand; a guessed font or a house colour is never named', () => {
     const constants = buildCarouselDeckConstants(input())
     expect(constants.heading).toEqual({ case: 'uppercase' })
-    expect(constants.body).toEqual({ family: 'Inter' })
+    expect(constants.body).toEqual({ family: 'Inter', case: 'as_written' })
     expect(constants.brandColors).toEqual([{ role: 'accent', hex: '#ff5a1f' }])
     expect(constants.recurringDetails).toEqual(['thin divider rules in #ff5a1f'])
     const block = formatCarouselDeckConstants(constants)
@@ -1077,7 +1098,7 @@ describe('ENG-889 — deck constants: one type, case and palette on every slide'
       },
     }))
     expect(picked.heading).toEqual({ family: 'Fraunces', weight: 800, case: 'uppercase' })
-    expect(picked.body).toEqual({ family: 'Archivo' })
+    expect(picked.body).toEqual({ family: 'Archivo', case: 'as_written' })
     const block = formatCarouselDeckConstants(picked)
     expect(block).toContain('- Headline typeface: Fraunces, weight 800 (the brand\'s own font — use it exactly)')
     expect(block).toContain('- Body typeface: Archivo (the brand\'s own font — use it exactly)')
@@ -1193,6 +1214,8 @@ describe('ENG-1877 — a kept slide as the BODY TYPE reference, when the kept co
     expect(prompt).toContain('Reference 4: STYLE — BODY TYPE (another slide of this carousel, already painted; its body lettering only)')
     expect(prompt).toContain(BODY_TYPE_RULE)
     expect(BODY_TYPE_RULE).toContain('Never set the body in the headline\'s display face')
+    // ENG-2011 review r1 — the deck's body case wins over a kept slide's (no clash on a Fix-slides repaint).
+    expect(BODY_TYPE_RULE).toContain('its case unless DECK CONSTANTS say how body text is cased (they win)')
     expect(BODY_TYPE_RULE).toContain('The headline still follows the DECK ANCHOR')
     expect(BODY_TYPE_RULE).toContain('Never copy its words, logo, picture, layout, colours or decorative marks')
   })

@@ -45,9 +45,10 @@ vi.mock('@/lib/agent/watch-video', async (orig) => {
 })
 const prepareMock = vi.fn()
 const hdrMock = vi.fn(async () => false)
+const noAudioMock = vi.fn(() => false)
 vi.mock('@/lib/agent/prepare-video', () => ({
   prepareVideoForAnalysis: (...a: unknown[]) => prepareMock(...a),
-  isHdrVideo: (...a: unknown[]) => hdrMock(...(a as [])),
+  probeSmallClipForWatch: async (...a: unknown[]) => ({ hdr: await hdrMock(...(a as [])), noAudioTrack: noAudioMock() }),
 }))
 // ENG-778 — never touch youtube.com from a unit test; "length unknown" keeps the old path.
 vi.mock('@/lib/ingest/youtube-metadata', () => ({ fetchYouTubeVideoInfo: async () => null }))
@@ -166,6 +167,32 @@ describe('TikTok: acquire, then watch as bytes', () => {
     expect(prepareMock).toHaveBeenCalledTimes(1)
     const [input] = bytesMock.mock.calls[0] as [{ bytes: Buffer }]
     expect(input.bytes.length).toBe(512)
+  })
+
+  it('a clip with no audio track is watched as such, from the one probe it already gets (ENG-1931)', async () => {
+    acquireMock.mockResolvedValueOnce(await acquiredFile(2048))
+    noAudioMock.mockReturnValueOnce(true)
+    const res = await executeAgentTool('watch_video', { url: TIKTOK }, WS, USER, client)
+    expect(res.success).toBe(true)
+    expect(hdrMock).toHaveBeenCalledTimes(1)
+    const [input] = bytesMock.mock.calls[0] as [{ noAudioTrack?: boolean }]
+    expect(input.noAudioTrack).toBe(true)
+  })
+
+  it('a clip with audio is watched exactly as before (ENG-1931)', async () => {
+    acquireMock.mockResolvedValueOnce(await acquiredFile(2048))
+    await executeAgentTool('watch_video', { url: TIKTOK }, WS, USER, client)
+    const [input] = bytesMock.mock.calls[0] as [{ noAudioTrack?: boolean }]
+    expect(input.noAudioTrack).toBe(false)
+  })
+
+  it('a shrunk clip takes the no-audio answer from the shrink’s own probe, not a second one (ENG-1931)', async () => {
+    acquireMock.mockResolvedValueOnce(await acquiredFile(SHRINK_ABOVE_BYTES + 1))
+    prepareMock.mockResolvedValueOnce({ bytes: Buffer.alloc(512, 2), durationSeconds: 56, noAudioTrack: true })
+    await executeAgentTool('watch_video', { url: TIKTOK }, WS, USER, client)
+    expect(hdrMock).not.toHaveBeenCalled()
+    const [input] = bytesMock.mock.calls[0] as [{ noAudioTrack?: boolean }]
+    expect(input.noAudioTrack).toBe(true)
   })
 
   it('a large source goes through the ffmpeg shrink (dynamic import) before the model', async () => {

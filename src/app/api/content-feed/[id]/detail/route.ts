@@ -506,7 +506,8 @@ export async function GET(
     formatCategory: fmt?.format ?? '',
     reviewStatus: row.review_status ?? 'draft',
     rejectionReason: row.rejection_reason ?? null,
-    contentLog,
+    // ENG-2009 — a fix request (the team's chat, who asked) stays off the piece screen, which clients read.
+    contentLog: contentLog.map(({ fixes: _fixes, ...entry }) => entry),
     content: pictures.content,
     carouselCopy: pictures.carouselCopy,
     carouselQa,

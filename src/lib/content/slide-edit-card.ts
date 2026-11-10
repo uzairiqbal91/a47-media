@@ -1,0 +1,119 @@
+/**
+ * ENG-2010 — what a Library card says about single-slide picture edits ("Edit slide" in a carousel).
+ *
+ * Before, the card said nothing: an edit ran, finished and sat unused, and the person who asked for it
+ * came back to a card that still read "Review needed" (production, 10 Nov). PURE: safe in the browser.
+ */
+
+/** On the edited version: whether it was put in use, and why not. */
+export const SLIDE_EDIT_APPLY_KEY = 'edit_apply'
+
+export type SlideEditKeptReason = 'published' | 'busy' | 'slide_changed' | 'error'
+
+/** `edit_id` — the edit this outcome is about: a version copied from another carries a stale one. */
+export type SlideEditApply =
+  | { status: 'applied'; variant_id: string; at: string; edit_id?: string }
+  | { status: 'kept'; reason: SlideEditKeptReason; at: string; edit_id?: string }
+
+/**
+ * - `working` — at least one slide edit is still being made.
+ * - `applied` — the last one finished and is the version showing.
+ * - `kept` — it finished but is not showing; `reason` says why.
+ * - `failed` — nothing was made; the usage held for it was returned.
+ * - `stuck` — the picture maker did not say whether it made it; nothing changed and the hold stays.
+ */
+export type SlideEditCardState = 'working' | 'applied' | 'kept' | 'failed' | 'stuck'
+
+export interface SlideEditCard {
+  state: SlideEditCardState
+  /** Slide numbers (1-based): the ones being edited while working, else the last one finished. */
+  slides: number[]
+  at: string
+  reason?: SlideEditKeptReason | 'unknown'
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+}
+
+/**
+ * The recorded outcome on an edited version, or null. With `editId`, only an outcome recorded for that
+ * edit counts (review r1: an edit made from an applied version copied its `edit_apply`). PURE.
+ */
+export function readSlideEditApply(renderMetadata: unknown, editId?: string): SlideEditApply | null {
+  const raw = asRecord(asRecord(renderMetadata)[SLIDE_EDIT_APPLY_KEY])
+  const at = typeof raw.at === 'string' ? raw.at : ''
+  const forEdit = typeof raw.edit_id === 'string' ? raw.edit_id : undefined
+  if (editId !== undefined && forEdit !== editId) return null
+  const tag = forEdit ? { edit_id: forEdit } : {}
+  if (raw.status === 'applied' && typeof raw.variant_id === 'string') return { status: 'applied', variant_id: raw.variant_id, at, ...tag }
+  if (raw.status === 'kept' && typeof raw.reason === 'string') return { status: 'kept', reason: raw.reason as SlideEditKeptReason, at, ...tag }
+  return null
+}
+
+/** The editor tells the open Library a slide edit was asked for, so the card shows it before a reload. */
+export const SLIDE_EDIT_QUEUED_EVENT = 'a47:slide-edit-queued'
+export interface SlideEditQueuedDetail { contentOutputId: string; slideNumber: number }
+
+/** `slide 2`, `slides 1 and 3`. PURE. */
+function slidesLabel(slides: readonly number[]): string {
+  const sorted = [...new Set(slides)].sort((a, b) => a - b)
+  if (sorted.length === 0) return 'a slide'
+  if (sorted.length === 1) return `slide ${sorted[0]}`
+  return `slides ${sorted.slice(0, -1).join(', ')} and ${sorted[sorted.length - 1]}`
+}
+
+function capitalised(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1)
+}
+
+const KEPT_WHY: Record<SlideEditKeptReason | 'unknown', string> = {
+  published: 'the piece was already published',
+  busy: 'another change to this carousel was being made',
+  slide_changed: 'that slide changed while it was being edited',
+  error: 'it could not be switched in',
+  unknown: 'it could not be switched in',
+}
+
+type SlideEditedItem = { reviewStatus: string; slideEdit?: SlideEditCard | null }
+
+export function isSlideEditWorking(item: SlideEditedItem): boolean {
+  return item.slideEdit?.state === 'working'
+}
+
+/**
+ * The one line the card shows, or null. A finished edit stops being news once the piece is decided
+ * (approved, rejected, published): that decision is the news then. PURE.
+ */
+export function slideEditLine(item: SlideEditedItem): string | null {
+  const edit = item.slideEdit
+  if (!edit) return null
+  const named = slidesLabel(edit.slides)
+  if (edit.state === 'working') return `Changing ${named}…`
+  if (!['pending_review', 'draft'].includes(item.reviewStatus)) return null
+  if (edit.state === 'applied') return `${capitalised(named)} changed — the new version is showing.`
+  if (edit.state === 'kept') return `${capitalised(named)} edit is ready but not in use: ${KEPT_WHY[edit.reason ?? 'unknown']}. Open the piece to use it.`
+  if (edit.state === 'failed') return `${capitalised(named)} edit failed. Nothing was changed.`
+  return `${capitalised(named)} edit is waiting on a check. Nothing was changed yet.`
+}
+
+/** What the editor says about a finished edit, from its recorded outcome. PURE. */
+export function slideEditReadyCopy(apply: SlideEditApply | null, slideNumber: number): { title: string; message: string } {
+  if (apply?.status === 'applied') {
+    return {
+      title: `Slide ${slideNumber} changed`,
+      message: 'The edited slide is now showing in the carousel. The earlier version is kept in the versions list.',
+    }
+  }
+  if (apply?.status === 'kept') {
+    return {
+      title: 'Edited result ready, not in use',
+      message: `It was not switched in because ${KEPT_WHY[apply.reason]}. Compare it with the source, then use it if it is right.`,
+    }
+  }
+  // No outcome: an edit made before edits were switched in on their own (ENG-2010).
+  return {
+    title: 'Edited result ready',
+    message: 'Compare it with the source, then use it if it is right. The source is unchanged.',
+  }
+}

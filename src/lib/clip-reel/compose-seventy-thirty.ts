@@ -70,6 +70,34 @@ export const DEFAULT_MIN_SECONDS = 10
 /** One compose must finish well inside a Vercel Node function's 300s, alongside I/O. */
 export const FFMPEG_TIMEOUT_MS = 120_000
 
+/**
+ * ENG-1929 — run ffmpeg and SIGKILL it the moment `signal` fires, resolving only once it has exited.
+ *
+ * Not `execFile`'s own `signal` option: that sends SIGTERM whatever `killSignal` says (measured on
+ * Node 22), and ffmpeg treats SIGTERM as "finish the file" and keeps running. A cancelled run
+ * rejects with the signal's reason.
+ */
+export async function execFfmpeg(
+  binary: string,
+  args: string[],
+  options: { timeout: number; maxBuffer: number; signal?: AbortSignal },
+): Promise<{ stdout: string; stderr: string }> {
+  const { signal, ...rest } = options
+  signal?.throwIfAborted()
+  const run = execFileAsync(binary, args, { ...rest, killSignal: 'SIGKILL' })
+  if (!signal) return run
+  const kill = () => run.child.kill('SIGKILL')
+  signal.addEventListener('abort', kill, { once: true })
+  try {
+    return await run
+  } catch (error) {
+    if (signal.aborted) throw signal.reason ?? error
+    throw error
+  } finally {
+    signal.removeEventListener('abort', kill)
+  }
+}
+
 /** ffmpeg wants `0xRRGGBB`; the palette is spelled once, in the geometry module. */
 export const PILLARBOX_COLOR = `0x${BRAND_CHARCOAL_HEX.replace('#', '')}`
 

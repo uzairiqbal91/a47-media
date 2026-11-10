@@ -25,9 +25,10 @@ const prepareMock = vi.fn()
 const durationMock = vi.fn()
 const HLG = { transfer: 'arib-std-b67', range: 'tv', primaries: 'bt2020', matrix: 'bt2020nc' }
 const hdrMock = vi.fn((): typeof HLG | null => null)
+const noAudioMock = vi.fn(() => false)
 vi.mock('@/lib/agent/prepare-video', () => ({
   prepareVideoForAnalysis: (...a: unknown[]) => prepareMock(...a),
-  probeForWatch: async (...a: unknown[]) => ({ durationSeconds: await durationMock(...a), hdr: hdrMock() }),
+  probeForWatch: async (...a: unknown[]) => ({ durationSeconds: await durationMock(...a), hdr: hdrMock(), noAudioTrack: noAudioMock() }),
 }))
 const acquireMock = vi.fn()
 vi.mock('@/lib/ingest/social-post-media', async (orig) => {

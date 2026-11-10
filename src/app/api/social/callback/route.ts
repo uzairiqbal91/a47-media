@@ -6,6 +6,7 @@ import {
   FACEBOOK_CHOOSE_ONE_PAGE_ERROR,
   SOCIAL_CONNECTION_CONFLICT,
   alreadyOnPostformeErrorCode,
+  alreadyOnPostformeErrorFromProvider,
   singleDestinationErrorCode,
   singleDestinationNote,
 } from '@/lib/social/connection-scope'
@@ -86,10 +87,6 @@ export async function GET(req: NextRequest) {
 
     const callbackSucceeded = req.nextUrl.searchParams.get('isSuccess')
     const callbackError = req.nextUrl.searchParams.get('error')
-    if (callbackSucceeded === 'false' || callbackError) {
-      settingsUrl.searchParams.set('error', callbackError || 'connection_cancelled')
-      return redirectAndClear(settingsUrl)
-    }
 
     let workspaceOwnerId: string | null = null
     let externalId = user.id
@@ -115,6 +112,31 @@ export async function GET(req: NextRequest) {
     const expectedPlatform = connectContext?.platform ?? providerPlatform
     const accountIds = readCallbackAccountIds(req.nextUrl.searchParams, 'accountIds')
     const failedAccountIds = readCallbackAccountIds(req.nextUrl.searchParams, 'failedAccountIds')
+    // Post for Me sometimes reports an already-linked page as a failure, or as
+    // isSuccess=false, instead of as the account we asked for. Look those ids up
+    // before any generic "connection failed" so the operator hears why.
+    const genericFailure = callbackSucceeded === 'false'
+      || !!callbackError
+      || !expectedPlatform
+      || !accountIds
+      || !failedAccountIds
+      || accountIds.length === 0
+      || failedAccountIds.length > 0
+    if (genericFailure && expectedPlatform) {
+      const namedIds = [...new Set([...(accountIds ?? []), ...(failedAccountIds ?? [])])]
+      if (await findAlreadyOnPostforme(namedIds, expectedPlatform, externalId)) {
+        settingsUrl.searchParams.set('error', alreadyOnPostformeErrorCode(expectedPlatform))
+        return redirectAndClear(settingsUrl)
+      }
+    }
+
+    if (callbackSucceeded === 'false' || callbackError) {
+      const alreadyConnected = callbackError
+        ? alreadyOnPostformeErrorFromProvider(callbackError, expectedPlatform)
+        : null
+      settingsUrl.searchParams.set('error', alreadyConnected || callbackError || 'connection_cancelled')
+      return redirectAndClear(settingsUrl)
+    }
 
     if (!expectedPlatform || !accountIds || !failedAccountIds || accountIds.length === 0) {
       settingsUrl.searchParams.set('error', 'no_account_found')
@@ -230,6 +252,27 @@ function singleDestinationRefusal(platform: string): string | null {
 }
 
 /** Map Post for Me platform names to our internal platform IDs. */
+async function findAlreadyOnPostforme(
+  ids: string[],
+  expectedPlatform: string,
+  externalId: string,
+): Promise<boolean> {
+  if (ids.length === 0) return false
+  const fetched = await Promise.all(ids.map(async (id) => {
+    try {
+      return await getAccount(id)
+    } catch {
+      return null
+    }
+  }))
+  return fetched.some((account, index) => {
+    if (!account || account.id !== ids[index]) return false
+    if (account.status === 'disconnected') return false
+    if (mapPfmPlatform(account.platform) !== expectedPlatform) return false
+    return account.external_id !== externalId
+  })
+}
+
 function mapPfmPlatform(pfmPlatform: string): string | null {
   const map: Record<string, string> = {
     youtube: 'youtube',

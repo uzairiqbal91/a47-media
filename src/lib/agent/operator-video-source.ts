@@ -81,7 +81,24 @@ export interface OperatorVideoReaderDeps {
   buildQuoteBank?: typeof buildYouTubeQuoteBank
   /** The per-TURN ceiling, shared with `watch_video`. */
   maxPerTurn?: number
+  /**
+   * ENG-1929 — the research call's own `deadlineAt` (epoch ms), the time its pasted links must be
+   * read by. A watch still shrinking or waiting for its turn then is cancelled: ffmpeg is killed,
+   * the temp folder removed, and the read fails like any other failed watch. A send already with
+   * the model is not cut off.
+   */
+  deadlineAt?: number
 }
+
+/**
+ * ENG-1929 — how many pasted clips one research call may hold in memory at once.
+ *
+ * Measured on a 40 MB clip: one send held ~310 MB before ENG-1929 and ~113 MB after. Research used
+ * to send its three videos together (~930 MB). Two at a time peaks near ~230 MB, still under one
+ * old send. Each send takes ~30–45 s, so three links finish in two rounds (~60–90 s), inside
+ * research's 120 s read budget; one at a time (~90–135 s plus any shrink) did not.
+ */
+export const CLIPS_HELD_AT_ONCE = 2
 
 /** A pasted list is not a licence to spend: three watches (or post reads) is the ceiling. */
 export { MAX_VIDEO_SOURCES_PER_RESEARCH } from './tool-costs'
@@ -118,6 +135,13 @@ function reasonFor(error: unknown): 'unsupported_target' | 'empty_body' | 'fetch
 export function createOperatorVideoReader(deps: OperatorVideoReaderDeps): OperatorVideoReader {
   const cap = deps.maxVideos ?? MAX_VIDEO_SOURCES_PER_RESEARCH
   let watched = 0
+  // ENG-1929 — research reads pasted links four at a time, so all three clips (each held two to
+  // three times over while it is shrunk and sent) used to sit in memory together. Now at most
+  // CLIPS_HELD_AT_ONCE hold their bytes; downloads, YouTube watches (the model fetches those itself)
+  // and text links all stay parallel.
+  const holdingBytes = atMostAtOnce(CLIPS_HELD_AT_ONCE)
+  // ENG-1929 — research's own deadline cancels a watch's ffmpeg work (see `deadlineAt`).
+  const signal = deps.deadlineAt === undefined ? undefined : AbortSignal.timeout(Math.max(0, deps.deadlineAt - Date.now()))
 
   return {
     // Pure and free. Decided before any spend, and before `readOperatorUrl` issues any request.
@@ -197,6 +221,8 @@ export function createOperatorVideoReader(deps: OperatorVideoReaderDeps): Operat
           serviceClient: deps.serviceClient,
           workspaceId: deps.workspaceId,
           actorUserId: deps.actorUserId,
+          holdingBytes,
+          ...(signal ? { signal } : {}),
         })
         // A dubbed video's captions can be another language's track: only the spoken one is quoted.
         const quotes = quoteBank ? quotesInSpokenLanguage((await quoteBank).bank, result.analysis.transcript) : []
@@ -229,6 +255,27 @@ export function createOperatorVideoReader(deps: OperatorVideoReaderDeps): Operat
         return { ok: false, reason: reasonFor(error) }
       }
     },
+  }
+}
+
+/**
+ * ENG-1929 — a gate that runs at most `limit` tasks at once; the rest start in arrival order as
+ * slots free up. A failure frees its slot like a success.
+ */
+export function atMostAtOnce(limit: number): <T>(run: () => Promise<T>) => Promise<T> {
+  let running = 0
+  const waiting: Array<() => void> = []
+  return async <T>(run: () => Promise<T>) => {
+    if (running >= limit) await new Promise<void>((resolve) => waiting.push(resolve))
+    else running += 1
+    try {
+      return await run()
+    } finally {
+      // Hand the slot straight to the next waiter, so `running` never drops below what is in flight.
+      const next = waiting.shift()
+      if (next) next()
+      else running -= 1
+    }
   }
 }
 

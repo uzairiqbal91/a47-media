@@ -610,7 +610,7 @@ describe('ContentDetailPanel carousel review', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Create another edit' }))
     expect(await screen.findByRole('dialog', { name: 'Edit slide 1' })).toBeInTheDocument()
-    expect(screen.getByLabelText('What should change?')).toBeInTheDocument()
+    expect(screen.getByText('Areas to change · 0/5')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Use edited carousel' })).not.toBeInTheDocument()
     expect(screen.getByAltText('Source slide 1')).toHaveAttribute('src', 'https://example.com/result-1.png')
   })

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { SOCIAL_CONNECTION_CONFLICT, socialConnectionErrorMessage } from '../connection-scope'
+import { SOCIAL_CONNECTION_CONFLICT, alreadyOnPostformeErrorFromProvider, socialConnectionErrorMessage } from '../connection-scope'
 
 /**
  * The dead constraint name must not come back.
@@ -28,6 +28,13 @@ describe('socialConnectionErrorMessage', () => {
     )
     expect(socialConnectionErrorMessage('callback_failed')).toBe('Connection failed. Please try again.')
     expect(socialConnectionErrorMessage('no_account_found')).toBe('Connection failed. Please try again.')
+    expect(socialConnectionErrorMessage('External Id already exists for account spc_1|No valid accounts found')).toBe(
+      'Connection failed. Please try again.',
+    )
+    expect(alreadyOnPostformeErrorFromProvider(
+      'External Id already exists for account spc_1|No valid accounts found',
+      'facebook',
+    )).toBe('already_on_postforme_facebook')
   })
 })
 

@@ -19,9 +19,7 @@
  * Node-only (temp files, ffmpeg by dynamic import). Reached from `agent-tools.ts`, never from the
  * workflow-safe registry.
  */
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { readFile, rm } from 'node:fs/promises'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import {
@@ -41,6 +39,7 @@ import {
   WatchVideoError,
   type WatchVideoAnalysis,
 } from './watch-video'
+import { makeWatchTempDir } from './watch-temp-dir'
 
 export interface WatchedVideo {
   analysis: WatchVideoAnalysis
@@ -63,6 +62,13 @@ export interface WatchVideoRunOptions {
   actorUserId: string
   /** Optional steer for the analysis prompt. */
   focus?: string
+  /** ENG-1929 — cancels the watch's ffmpeg runs (the shrink and Instagram's sound join) and a wait for `holdingBytes`. */
+  signal?: AbortSignal
+  /**
+   * ENG-1929 — runs the part that holds the clip in memory (shrink, read, send). Research passes a
+   * gate that lets only a couple of pasted videos sit in memory together; downloads stay parallel.
+   */
+  holdingBytes?: <T>(run: () => Promise<T>) => Promise<T>
 }
 
 function captionOnlyAnalysis(caption: string, model: string): WatchVideoAnalysis {
@@ -138,13 +144,14 @@ export async function watchVideoTarget(
     }
   }
 
-  const tmpDir = await mkdtemp(join(tmpdir(), 'a47-watch-'))
+  const tmpDir = await makeWatchTempDir()
   const sink = { service: opts.serviceClient, workspaceId: opts.workspaceId, actorUserId: opts.actorUserId }
   try {
     const acquired = await acquireSocialVideo(target, {
       destDir: tmpDir,
       maxBytes: MAX_SOURCE_VIDEO_BYTES,
       sink,
+      ...(opts.signal ? { signal: opts.signal } : {}),
     })
     if (!acquired.ok) {
       // `indeterminate` is the APIFY RUN's state, not ours. The acquisition module has already
@@ -174,23 +181,39 @@ export async function watchVideoTarget(
     let transport = decideVideoTransport(acquired.bytes, acquired.durationSeconds ?? null)
     if (transport.kind === 'refuse') throw new WatchVideoError(transport.code, transport.message)
 
-    let bytes: Buffer
     // Node-only module (ffmpeg), reached by dynamic import so the workflow-safe registry's static
     // graph never sees it — the same port shape `clip-reel-port.ts` uses. A small clip is checked
     // for HDR, which decides its route too (ENG-839); the check fails open, so it can refuse nothing.
-    const { prepareVideoForAnalysis, isHdrVideo } = await import('./prepare-video')
-    if (transport.kind === 'inline' && (await isHdrVideo(acquired.path))) {
+    // The same probe says whether the clip has no audio track at all (ENG-1931).
+    const { prepareVideoForAnalysis, probeSmallClipForWatch } = await import('./prepare-video')
+    const small = transport.kind === 'inline' ? await probeSmallClipForWatch(acquired.path) : null
+    if (small?.hdr) {
       transport = decideVideoTransport(acquired.bytes, acquired.durationSeconds ?? null, true)
     }
-    if (transport.kind === 'shrink') {
-      bytes = (await prepareVideoForAnalysis(acquired.path)).bytes
-    } else {
-      bytes = await readFile(acquired.path)
-    }
-    let analysis: WatchVideoAnalysis
-    try {
-      analysis = await analyzeVideoBytes({ bytes, seedTranscript: acquired.seedTranscript }, opts.focus)
-    } catch (e) {
+    const shrink = transport.kind === 'shrink'
+    // ENG-1929 — the clip is in memory only inside this gate; the Facebook fallback below is not.
+    const holding = opts.holdingBytes ?? (<T>(run: () => Promise<T>) => run())
+    let analysisError: unknown = null
+    const analysis = await holding(async () => {
+      // A watch cancelled while it waited for its turn never loads its clip at all.
+      opts.signal?.throwIfAborted()
+      // ENG-1931 — a small clip's no-audio answer is the probe above; a shrunk clip's is the shrink's own probe.
+      let noAudioTrack = small?.noAudioTrack === true
+      let bytes: Buffer
+      if (shrink) {
+        const prepared = await prepareVideoForAnalysis(acquired.path, undefined, { signal: opts.signal })
+        bytes = prepared.bytes
+        noAudioTrack = prepared.noAudioTrack === true
+      } else {
+        bytes = await readFile(acquired.path)
+      }
+      return analyzeVideoBytes({ bytes, seedTranscript: acquired.seedTranscript, noAudioTrack }, opts.focus).catch((e: unknown) => {
+        analysisError = e
+        return null
+      })
+    })
+    if (!analysis) {
+      const e = analysisError
       if (target.platform === 'facebook') {
         const existing = acquired.caption?.trim()
         const captioned = existing

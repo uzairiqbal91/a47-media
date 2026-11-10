@@ -48,8 +48,7 @@ import type { KitVideoClip } from '@/lib/clip-reel/kit-video-page'
 import { fetchKeptSource } from '@/lib/clip-reel/prepare-reel'
 import { loadReelBranding } from '@/lib/clip-reel/reel-brand'
 import type { SpokenWord } from '@/lib/clip-reel/reel-subtitles'
-import { kitFromTemplateRead } from '@/lib/clip-reel/reel-template-kit'
-import type { ReelTemplateRead } from '@/lib/clip-reel/reel-template-read-contract'
+import { describeRead, kitFromTemplateRead } from '@/lib/clip-reel/reel-template-kit'
 import { appSiteUrl } from '@/lib/clip-reel/reel-template-preview'
 import { readReelTemplateFromLink, REEL_TEMPLATE_READ_OPERATION } from '@/lib/clip-reel/reel-template-reader'
 import { archiveReelTemplate, saveReelTemplate, useTemplateForBrand } from '@/lib/clip-reel/reel-template-store'
@@ -336,21 +335,6 @@ export async function closeUnstartedReelRound(service: Service, workspaceId: str
 
 // ── Reading the example ──────────────────────────────────────────────────────────────────────────
 
-/** "What we learned", in plain words for the staff list. PURE. */
-export function describeRead(read: ReelTemplateRead): string[] {
-  const SCREEN: Record<string, string> = { title: 'Title over the footage', name_card: 'Name card', video: 'Main video screen', two_up: 'Two clips at once', photo: 'Photo page', end_card: 'End card', other: 'Other screen' }
-  const lines: string[] = []
-  const opening = read.pace.opening.map((o) => `${SCREEN[o.kind] ?? o.kind} (${o.seconds.toFixed(1)} s)`).join(' → ')
-  if (opening) lines.push(`Opens with: ${opening}`)
-  for (const s of read.screens) {
-    if (s.kind === 'title' || s.kind === 'name_card') continue
-    lines.push(`${SCREEN[s.kind] ?? s.kind}: ${s.summary || 'as in the example'}`)
-  }
-  if (read.subtitles) lines.push(`Subtitles: ${read.subtitles.case === 'upper' ? 'capitals' : 'as spoken'}, ${read.subtitles.onBox ? 'on a box' : 'no box'}, ${Math.round(read.subtitles.box.y * 100)}% down the screen`)
-  lines.push(`Pace: a cut every ${read.pace.averageShotSeconds.toFixed(1)} s${read.pace.endCardSeconds ? `, end card ${read.pace.endCardSeconds.toFixed(1)} s` : ''}`)
-  if (read.wideFit.note) lines.push(`Landscape footage: ${read.wideFit.note}`)
-  return lines.slice(0, 10).map((l) => l.slice(0, 240))
-}
 
 /** Read the one example; learn look A from it. Free when it fails: nothing is held yet. */
 export async function readReelExamples(service: Service, job: StyleGenerationJob, deps: ReaderDeps = {}): Promise<{ continue: boolean }> {
@@ -415,7 +399,8 @@ export function framedPage(page: KitPage): KitPage {
   const header = page.texts.filter((t) => t.box.y < 0.5).reduce((bottom, t) => Math.max(bottom, t.box.y + t.box.height), 0)
   const y = Math.round(Math.max(0.2, header + 0.03) * 1000) / 1000
   const height = Math.round(Math.min(0.56, 0.95 - y) * 1000) / 1000
-  return { ...page, background: { kind: 'solid', colours: ['ground'] }, media: { box: { x: 0.06, y, width: 0.88, height }, radiusPx: 24 }, scrims: [] }
+  // The framed look boxes the clip on the page colour on its own: an example's photo spot is not part of it.
+  return { ...page, background: { kind: 'solid', colours: ['ground'] }, media: { box: { x: 0.06, y, width: 0.88, height }, radiusPx: 24 }, scrims: [], still: undefined }
 }
 
 /**
@@ -1080,3 +1065,6 @@ export function reelLookLetter(value: string): StyleLetter {
   if (!(STYLE_LETTERS as readonly string[]).includes(letter)) throw new StyleRoundRefusal('A look is a letter from A to C.', 400)
   return letter as StyleLetter
 }
+
+// ENG-2018 — moved beside the template builder, which the one-link reel learner shares.
+export { describeRead }

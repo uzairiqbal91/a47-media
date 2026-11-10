@@ -4,6 +4,7 @@ import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
 import {
   buildSeedreamCarouselEditPrompt,
   seedreamBoundingBoxSelectionSchema,
+  seedreamEditInstruction,
   seedreamEditSelectionSchema,
   type SeedreamBoundingBoxSelection,
   type SeedreamEditSelection,
@@ -14,6 +15,18 @@ import { clientOutOfUsageError, resolveWorkspaceMediaPayer } from '@/lib/usage/w
 import { dispatchSeedreamImageEditSafely } from './seedream-image-edit-dispatch'
 import { assertSeedreamLayerRuntimeSafe } from './seedream-layer-runtime'
 import { requireSeedreamTargetedEditApiKey } from './seedream-targeted-edit'
+
+/**
+ * ENG-2012 — a multi-area edit stores its notes, numbered, as the instruction; every other edit
+ * stores the instruction it was given. Checked here so a bad request fails before any usage hold.
+ */
+function storedSeedreamEditInstruction(selection: SeedreamEditSelection, requested: string): string {
+  const instruction = seedreamEditInstruction(selection, requested)
+  if (instruction.length < 3 || instruction.length > 1_000) {
+    throw new Error('Edit instruction must be between 3 and 1,000 characters.')
+  }
+  return instruction
+}
 
 type AiImageEditResultImage = Pick<AiImageGeneration, 'id' | 'image_url'>
 
@@ -73,6 +86,7 @@ export async function queueCarouselSeedreamImageEdit(input: {
   assertSeedreamLayerRuntimeSafe()
   requireSeedreamTargetedEditApiKey()
   const selection = seedreamEditSelectionSchema.parse(input.selection)
+  const instruction = storedSeedreamEditInstruction(selection, input.instruction)
   const protectedAreas = input.protectedAreas.map(area => seedreamBoundingBoxSelectionSchema.parse(area))
   const variant = await resolveEditableCarouselVariant(input.client, {
     workspaceId: input.workspaceId,
@@ -81,7 +95,7 @@ export async function queueCarouselSeedreamImageEdit(input: {
   })
   const sourceUrl = Array.isArray(variant.image_urls) ? variant.image_urls[input.slideNumber - 1] : null
   if (typeof sourceUrl !== 'string' || !sourceUrl) throw new Error(`Slide ${input.slideNumber} has no editable image.`)
-  const prompt = buildSeedreamCarouselEditPrompt({ selection, instruction: input.instruction, protectedAreas })
+  const prompt = buildSeedreamCarouselEditPrompt({ selection, instruction, protectedAreas })
   // ENG-1152 — the edit stays owned by the acting human; the workspace's client account pays when
   // it is the one paying (ENG-1144). Omitted when the owner pays, so that call is unchanged.
   const payer = await resolveWorkspaceMediaPayer(input.client, {
@@ -98,7 +112,7 @@ export async function queueCarouselSeedreamImageEdit(input: {
     p_source_variant_id: input.sourceVariantId,
     p_source_slide_number: input.slideNumber,
     p_source_image_url: sourceUrl,
-    p_instruction: input.instruction.trim(),
+    p_instruction: instruction,
     p_selection: selection,
     p_protected_areas: protectedAreas,
     // ENG-708 — the size is the picture's own canvas: a 1:1 or 9:16 Graphic edited at 1080x1350
@@ -114,7 +128,7 @@ export async function queueCarouselSeedreamImageEdit(input: {
     ...row,
     source_variant_id: input.sourceVariantId,
     source_slide_number: input.slideNumber,
-    instruction: input.instruction.trim(),
+    instruction,
     selection,
     protected_areas: protectedAreas,
     result_variant_id: null,
@@ -137,6 +151,7 @@ export async function queueAiImageSeedreamEdit(input: {
   assertSeedreamLayerRuntimeSafe()
   requireSeedreamTargetedEditApiKey()
   const selection = seedreamEditSelectionSchema.parse(input.selection)
+  const instruction = storedSeedreamEditInstruction(selection, input.instruction)
   const protectedAreas = input.protectedAreas.map((area) => seedreamBoundingBoxSelectionSchema.parse(area))
   const { data: source, error } = await input.client.from('ai_image_generations')
     .select('id,status,image_url')
@@ -147,7 +162,7 @@ export async function queueAiImageSeedreamEdit(input: {
     .maybeSingle()
   if (error) throw new Error(`Could not verify the source image: ${error.message}`)
   if (!source?.image_url) throw new Error('Only a completed image you own can be edited.')
-  const prompt = buildSeedreamCarouselEditPrompt({ selection, instruction: input.instruction, protectedAreas })
+  const prompt = buildSeedreamCarouselEditPrompt({ selection, instruction, protectedAreas })
   const { data, error: queueError } = await input.client.rpc('queue_seedream_image_edit', {
     p_publisher_id: input.publisherId,
     p_workspace_id: null,
@@ -156,7 +171,7 @@ export async function queueAiImageSeedreamEdit(input: {
     p_source_variant_id: null,
     p_source_slide_number: null,
     p_source_image_url: source.image_url,
-    p_instruction: input.instruction.trim(),
+    p_instruction: instruction,
     p_selection: selection,
     p_protected_areas: protectedAreas,
     p_size: '2K',
@@ -169,7 +184,7 @@ export async function queueAiImageSeedreamEdit(input: {
   return {
     ...row,
     source_image_generation_id: input.sourceImageGenerationId,
-    instruction: input.instruction.trim(),
+    instruction,
     selection,
     protected_areas: protectedAreas,
     result_image_generation_id: null,
@@ -182,7 +197,10 @@ export async function queueAiImageSeedreamEdit(input: {
 
 export async function listCarouselSeedreamImageEdits(client: SupabaseClient, sourceVariantId: string, slideNumber: number) {
   const { data, error } = await client.from('seedream_image_edits')
-    .select('id,status,instruction,selection,protected_areas,result_variant_id,error_code,error_message,created_at,completed_at')
+    // ENG-2010 — the source fields are part of the answer: the editor files each edit under its
+    // source and slide, and without them its next check asked about slide "undefined" and never
+    // saw the edit finish (stuck on "Creating…" until a reload, staging 10 Nov).
+    .select('id,status,instruction,selection,protected_areas,source_variant_id,source_slide_number,result_variant_id,error_code,error_message,created_at,completed_at')
     .eq('source_kind', 'carousel_slide').eq('source_variant_id', sourceVariantId).eq('source_slide_number', slideNumber)
     .order('created_at', { ascending: false }).limit(20)
   if (error) throw new Error(`Could not read saved edits: ${error.message}`)
