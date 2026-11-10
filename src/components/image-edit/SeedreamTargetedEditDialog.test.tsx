@@ -4,12 +4,15 @@ import { describe, expect, it, vi } from 'vitest'
 import { SeedreamTargetedEditDialog } from './SeedreamTargetedEditDialog'
 
 vi.mock('./SeedreamSelectionCanvas', () => ({
-  SeedreamSelectionCanvas: ({ onSelectionChange }: {
-    onSelectionChange: (selection: { type: 'point'; x: number; y: number }) => void
+  SeedreamSelectionCanvas: ({ onAreaAdd, onWholeImageChange }: {
+    onAreaAdd: (area: { type: 'point'; x: number; y: number } | { type: 'bbox'; x1: number; y1: number; x2: number; y2: number }) => void
+    onWholeImageChange: (wholeImage: boolean) => void
   }) => (
-    <button type="button" onClick={() => onSelectionChange({ type: 'point', x: 500, y: 250 })}>
-      Select target
-    </button>
+    <>
+      <button type="button" onClick={() => onAreaAdd({ type: 'point', x: 500, y: 250 })}>Select target</button>
+      <button type="button" onClick={() => onAreaAdd({ type: 'bbox', x1: 10, y1: 20, x2: 300, y2: 400 })}>Select box</button>
+      <button type="button" onClick={() => onWholeImageChange(true)}>Pick whole</button>
+    </>
   ),
 }))
 
@@ -31,7 +34,7 @@ describe('SeedreamTargetedEditDialog', () => {
     const submit = screen.getByRole('button', { name: 'Create edit' })
     expect(submit).toBeDisabled()
     fireEvent.click(screen.getByRole('button', { name: 'Select target' }))
-    fireEvent.change(screen.getByLabelText('What should change?'), { target: { value: 'Add a crown' } })
+    fireEvent.change(screen.getByLabelText('Area 1 · Point'), { target: { value: 'Add a crown' } })
     expect(submit).toBeDisabled()
     fireEvent.click(screen.getByLabelText('Confirm targeted edit'))
     expect(submit).toBeEnabled()
@@ -66,7 +69,7 @@ describe('SeedreamTargetedEditDialog', () => {
 
     const submitEdit = async (instruction: string) => {
       fireEvent.click(screen.getByRole('button', { name: 'Select target' }))
-      fireEvent.change(screen.getByLabelText('What should change?'), { target: { value: instruction } })
+      fireEvent.change(screen.getByLabelText('Area 1 · Point'), { target: { value: instruction } })
       fireEvent.click(screen.getByLabelText('Confirm targeted edit'))
       fireEvent.click(screen.getByRole('button', { name: 'Create edit' }))
       await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(instruction === 'First edit' ? 1 : 2))
@@ -143,9 +146,97 @@ describe('SeedreamTargetedEditDialog', () => {
       />,
     )
     fireEvent.click(screen.getByRole('button', { name: 'Select target' }))
-    fireEvent.change(screen.getByLabelText('What should change?'), { target: { value: 'Remove the sign' } })
+    fireEvent.change(screen.getByLabelText('Area 1 · Point'), { target: { value: 'Remove the sign' } })
     fireEvent.click(screen.getByLabelText('Confirm targeted edit'))
     fireEvent.click(screen.getByRole('button', { name: 'Create edit' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('The source was not changed')
+  })
+
+  const openEditor = (onSubmit = vi.fn().mockResolvedValue(undefined)) => {
+    render(
+      <SeedreamTargetedEditDialog
+        open
+        title="Edit slide 1"
+        wholeLabel="Whole slide"
+        sourceUrl="https://example.com/source.png"
+        sourceAlt="Source"
+        onOpenChange={vi.fn()}
+        onSubmit={onSubmit}
+      />,
+    )
+    return onSubmit
+  }
+
+  it('sends several marked areas, each with its own note, as one edit (ENG-2012)', async () => {
+    const onSubmit = openEditor()
+    fireEvent.click(screen.getByRole('button', { name: 'Select box' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Select target' }))
+    expect(screen.getByText('Areas to change · 2/5')).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Area 1 · Box'), { target: { value: 'Remove the dark box behind the logo' } })
+    fireEvent.click(screen.getByLabelText('Confirm targeted edit'))
+    const submit = screen.getByRole('button', { name: 'Create edit' })
+    expect(submit).toBeDisabled()
+    fireEvent.change(screen.getByLabelText('Area 2 · Point'), { target: { value: ' Remove the dark panel behind the text ' } })
+    expect(submit).toBeEnabled()
+    fireEvent.click(submit)
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+    expect(onSubmit.mock.calls[0][0]).toMatchObject({
+      instruction: '1. Remove the dark box behind the logo\n2. Remove the dark panel behind the text',
+      selection: {
+        type: 'areas',
+        areas: [
+          { target: { type: 'bbox', x1: 10, y1: 20, x2: 300, y2: 400 }, note: 'Remove the dark box behind the logo' },
+          { target: { type: 'point', x: 500, y: 250 }, note: 'Remove the dark panel behind the text' },
+        ],
+      },
+    })
+    expect(await screen.findByText('2 areas')).toBeInTheDocument()
+  })
+
+  it('removes one area and keeps the others with their notes', () => {
+    openEditor()
+    fireEvent.click(screen.getByRole('button', { name: 'Select box' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Select target' }))
+    fireEvent.change(screen.getByLabelText('Area 2 · Point'), { target: { value: 'Keep this note' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Remove area 1' }))
+    expect(screen.getByText('Areas to change · 1/5')).toBeInTheDocument()
+    expect(screen.getByLabelText('Area 1 · Point')).toHaveValue('Keep this note')
+  })
+
+  it('stops at five areas', () => {
+    openEditor()
+    for (let index = 0; index < 7; index += 1) fireEvent.click(screen.getByRole('button', { name: 'Select target' }))
+    expect(screen.getByText('Areas to change · 5/5')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Area 6 · Point')).not.toBeInTheDocument()
+  })
+
+  it('says marked areas are set aside while Whole slide is on', () => {
+    openEditor()
+    fireEvent.click(screen.getByRole('button', { name: 'Select target' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Pick whole' }))
+    expect(screen.getByText(/Your 1 marked area is set aside/)).toBeInTheDocument()
+  })
+
+  it('explains when the notes together are too long', () => {
+    openEditor()
+    fireEvent.click(screen.getByRole('button', { name: 'Select target' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Select target' }))
+    fireEvent.change(screen.getByLabelText('Area 1 · Point'), { target: { value: 'x'.repeat(600) } })
+    fireEvent.change(screen.getByLabelText('Area 2 · Point'), { target: { value: 'y'.repeat(600) } })
+    fireEvent.click(screen.getByLabelText('Confirm targeted edit'))
+    expect(screen.getByText(/The notes are too long together/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Create edit' })).toBeDisabled()
+  })
+
+  it('edits the whole slide with one note and no area', async () => {
+    const onSubmit = openEditor()
+    fireEvent.click(screen.getByRole('button', { name: 'Pick whole' }))
+    fireEvent.change(screen.getByLabelText('What should change?'), { target: { value: 'Make the colours warmer' } })
+    fireEvent.click(screen.getByLabelText('Confirm targeted edit'))
+    fireEvent.click(screen.getByRole('button', { name: 'Create edit' }))
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+    expect(onSubmit.mock.calls[0][0]).toMatchObject({ instruction: 'Make the colours warmer', selection: { type: 'whole' } })
+    expect(await screen.findByText('Whole slide')).toBeInTheDocument()
   })
 })

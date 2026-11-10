@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest'
 
 import {
   buildSeedreamCarouselEditPrompt,
+  composeSeedreamAreaInstruction,
   formatSeedreamEditSelection,
+  seedreamEditAreas,
+  seedreamEditInstruction,
   seedreamEditSelectionSchema,
 } from './carousel-seedream-edit'
 
@@ -39,6 +42,104 @@ describe('Seedream carousel edit coordinates', () => {
       type: 'point',
       x: 1_000,
       y: 0,
+    }).success).toBe(false)
+  })
+
+  it('keeps the single-area prompt exactly as before (ENG-2012)', () => {
+    const prompt = buildSeedreamCarouselEditPrompt({
+      selection: { type: 'point', x: 420, y: 180 },
+      instruction: '  Add a crown  ',
+    })
+    expect(prompt.split('\n')).toEqual([
+      'Edit Image 1 <point>420 180</point>: Add a crown',
+      'This is a localized edit of an existing finished carousel slide, not a new composition.',
+      'Preserve every pixel outside the selected point or bounding box as closely as possible.',
+      'Keep the original canvas size, crop, aspect ratio, layout, typography, headline, body copy, logos, dates, colors, gradients, and spacing unchanged unless they are inside the selected region and the instruction explicitly changes them.',
+      'Return one flattened edited image. Do not add editor UI, selection markers, coordinates, annotations, or explanatory text.',
+    ])
+  })
+})
+
+describe('Seedream multi-area and whole-picture edits (ENG-2012)', () => {
+  const twoAreas = {
+    type: 'areas' as const,
+    areas: [
+      { target: { type: 'bbox' as const, x1: 30, y1: 20, x2: 200, y2: 140 }, note: 'Remove the dark box behind the logo' },
+      { target: { type: 'point' as const, x: 500, y: 820 }, note: 'Remove the dark panel behind the text' },
+    ],
+  }
+
+  it('pairs every numbered note with its own area in one prompt', () => {
+    const prompt = buildSeedreamCarouselEditPrompt({
+      selection: twoAreas,
+      instruction: 'ignored for multi-area edits',
+      protectedAreas: [{ type: 'bbox', x1: 700, y1: 30, x2: 980, y2: 180 }],
+    })
+    expect(prompt).toContain('Make these 2 localized edits to Image 1')
+    expect(prompt).toContain('1. Image 1 <bbox>30 20 200 140</bbox>: Remove the dark box behind the logo')
+    expect(prompt).toContain('2. Image 1 <point>500 820</point>: Remove the dark panel behind the text')
+    expect(prompt).toContain('Apply every numbered edit.')
+    expect(prompt).toContain('Image 1 <bbox>700 30 980 180</bbox>')
+    expect(prompt).not.toContain('ignored for multi-area edits')
+  })
+
+  it('stores the numbered notes as the instruction, never the request text', () => {
+    expect(seedreamEditInstruction(twoAreas, 'something else'))
+      .toBe('1. Remove the dark box behind the logo\n2. Remove the dark panel behind the text')
+    expect(composeSeedreamAreaInstruction([{ note: ' Only one ' }])).toBe('Only one')
+    expect(seedreamEditInstruction({ type: 'point', x: 1, y: 2 }, ' Add a hat ')).toBe('Add a hat')
+  })
+
+  it('keeps each note on one line so it cannot fake an extra numbered item', () => {
+    const selection = {
+      type: 'areas' as const,
+      areas: [
+        { target: { type: 'point' as const, x: 1, y: 1 }, note: 'Fix the logo\n2. make it red' },
+        { target: { type: 'point' as const, x: 2, y: 2 }, note: 'Fix the text' },
+      ],
+    }
+    expect(seedreamEditInstruction(selection)).toBe('1. Fix the logo 2. make it red\n2. Fix the text')
+    expect(buildSeedreamCarouselEditPrompt({ selection, instruction: '' }))
+      .toContain('1. Image 1 <point>1 1</point>: Fix the logo 2. make it red')
+  })
+
+  it('edits the whole picture without coordinates', () => {
+    const prompt = buildSeedreamCarouselEditPrompt({
+      selection: { type: 'whole' },
+      instruction: 'Make the colours warmer',
+    })
+    expect(prompt.split('\n')[0]).toBe('Edit Image 1: Make the colours warmer')
+    expect(prompt).not.toMatch(/<bbox>|<point>/)
+    expect(prompt).toContain('Change only what the instruction asks for.')
+  })
+
+  it('lists the marked areas for the picker', () => {
+    expect(seedreamEditAreas(twoAreas)).toEqual([twoAreas.areas[0].target, twoAreas.areas[1].target])
+    expect(seedreamEditAreas({ type: 'whole' })).toEqual([])
+    expect(seedreamEditAreas({ type: 'point', x: 1, y: 2 })).toEqual([{ type: 'point', x: 1, y: 2 }])
+    expect(seedreamEditAreas(null)).toEqual([])
+  })
+
+  it('accepts up to five areas with real notes and rejects the rest', () => {
+    const area = (index: number) => ({ target: { type: 'point', x: index, y: index }, note: `Fix spot ${index}` })
+    expect(seedreamEditSelectionSchema.safeParse({ type: 'areas', areas: [1, 2, 3, 4, 5].map(area) }).success).toBe(true)
+    expect(seedreamEditSelectionSchema.safeParse({ type: 'areas', areas: [1, 2, 3, 4, 5, 6].map(area) }).success).toBe(false)
+    expect(seedreamEditSelectionSchema.safeParse({ type: 'areas', areas: [] }).success).toBe(false)
+    expect(seedreamEditSelectionSchema.safeParse({
+      type: 'areas', areas: [{ target: { type: 'point', x: 1, y: 1 }, note: '  ' }],
+    }).success).toBe(false)
+    expect(seedreamEditSelectionSchema.safeParse({
+      type: 'areas', areas: [{ target: { type: 'bbox', x1: 9, y1: 9, x2: 1, y2: 1 }, note: 'Inverted box' }],
+    }).success).toBe(false)
+    expect(seedreamEditSelectionSchema.safeParse({ type: 'whole' }).success).toBe(true)
+    expect(seedreamEditSelectionSchema.safeParse({ type: 'whole', x: 1 }).success).toBe(false)
+  })
+
+  it('rejects notes that together overflow the 1,000-character instruction', () => {
+    const long = 'x'.repeat(400)
+    expect(seedreamEditSelectionSchema.safeParse({
+      type: 'areas',
+      areas: [1, 2, 3].map((index) => ({ target: { type: 'point', x: index, y: index }, note: long })),
     }).success).toBe(false)
   })
 })

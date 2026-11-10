@@ -1,6 +1,6 @@
 import type {
   SeedreamBoundingBoxSelection,
-  SeedreamEditSelection,
+  SeedreamAreaSelection,
 } from '@/lib/content/carousel-seedream-edit'
 
 export type Point = { x: number; y: number }
@@ -70,7 +70,7 @@ export function normalizeBox(
   }
 }
 
-export function selectionStyle(selection: SeedreamEditSelection): Record<string, string> {
+export function selectionStyle(selection: SeedreamAreaSelection): Record<string, string> {
   if (selection.type === 'point') {
     return { left: `${selection.x / 9.99}%`, top: `${selection.y / 9.99}%` }
   }

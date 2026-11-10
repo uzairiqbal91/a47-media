@@ -2523,6 +2523,7 @@ function useCarouselSeedreamEdits({
     <SeedreamTargetedEditDialog
       open
       title={`Edit slide ${editTarget.slideNumber}`}
+      wholeLabel="Whole slide"
       sourceUrl={editTarget.imageUrl}
       sourceAlt={`Source slide ${editTarget.slideNumber}`}
       job={(() => {
