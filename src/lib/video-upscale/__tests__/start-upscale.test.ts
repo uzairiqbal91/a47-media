@@ -126,6 +126,58 @@ describe('startUpscale', () => {
     expect(db.rpc.mock.calls.map((c) => c[0])).toEqual(['deduct_credits'])
   })
 
+  // ENG-1984: the browser picks the id, so a start resent after a lost reply is the same run.
+  const clientId = '33333333-3333-4333-8333-333333333333'
+
+  it('replays a resent start with the same client id: one quote, one charge, one accept', async () => {
+    const db = fakeDb({ error: null })
+    acceptTopazRequest.mockResolvedValue(undefined)
+    const first = await startUpscale(db.client, 'user-1', ref, '4k', 219, undefined, clientId)
+    const again = await startUpscale(db.client, 'user-1', ref, '4k', 219, undefined, clientId)
+    expect(first).toEqual({ kind: 'started', id: clientId, status: 'processing', cents: 219 })
+    expect(again).toEqual({ kind: 'started', id: clientId, status: 'processing', cents: 219 })
+    expect(db.rpc.mock.calls.filter((c) => c[0] === 'deduct_credits')).toHaveLength(1)
+    expect(db.rpc).toHaveBeenCalledWith('deduct_credits', expect.objectContaining({ p_dedupe_id: clientId }))
+    expect(createTopazQuote).toHaveBeenCalledTimes(1)
+    expect(acceptTopazRequest).toHaveBeenCalledTimes(1)
+    expect(db.rows).toHaveLength(1)
+  })
+
+  it('replays a run whose accept answer was lost as pending, never charging again', async () => {
+    const db = fakeDb({ error: null })
+    acceptTopazRequest.mockRejectedValue(new TopazApiError('socket hang up', 'indeterminate'))
+    await startUpscale(db.client, 'user-1', ref, '4k', 219, undefined, clientId)
+    const again = await startUpscale(db.client, 'user-1', ref, '4k', 219, undefined, clientId)
+    expect(again).toEqual({ kind: 'pending', id: clientId, status: 'checking', cents: 219 })
+    expect(db.rpc.mock.calls.filter((c) => c[0] === 'deduct_credits')).toHaveLength(1)
+  })
+
+  it("refuses an id that names someone else's upscale", async () => {
+    const db = fakeDb({ error: null })
+    db.rows.push({ id: clientId, publisher_id: 'user-2', status: 'processing', credit_cost: 50 })
+    await expect(startUpscale(db.client, 'user-1', ref, '4k', 219, undefined, clientId)).rejects.toMatchObject({ code: 'id_taken', status: 409 })
+    expect(db.rpc).not.toHaveBeenCalled()
+    expect(createTopazQuote).not.toHaveBeenCalled()
+  })
+
+  it('never runs free on an id that already names another charge, and never refunds it', async () => {
+    const db = fakeDb({ error: null })
+    db.rpc.mockImplementation(async (name: string) => (name === 'deduct_credits' ? { data: -1, error: null } : { data: 1, error: null }))
+    await expect(startUpscale(db.client, 'user-1', ref, '4k', 219, undefined, clientId)).rejects.toMatchObject({ code: 'id_taken' })
+    expect(acceptTopazRequest).not.toHaveBeenCalled()
+    expect(db.rpc).not.toHaveBeenCalledWith('refund_video_upscale_credits', expect.anything())
+    expect(db.rows).toHaveLength(0)
+  })
+
+  it('still makes its own id when the caller sends none (MCP resize_ad), so the same clip can be upscaled twice', async () => {
+    const db = fakeDb({ error: null })
+    acceptTopazRequest.mockResolvedValue(undefined)
+    const a = await startUpscale(db.client, 'user-1', ref, '4k', 219)
+    const b = await startUpscale(db.client, 'user-1', ref, '4k', 219)
+    expect(a.kind === 'started' && b.kind === 'started' && a.id !== b.id).toBe(true)
+    expect(db.rpc.mock.calls.filter((c) => c[0] === 'deduct_credits')).toHaveLength(2)
+  })
+
   it('refuses a clip over 60 seconds before any quote', async () => {
     const { probeMedia } = await import('@/lib/clip-reel/compose-seventy-thirty')
     vi.mocked(probeMedia).mockResolvedValueOnce({ durationSeconds: 61, width: 1280, height: 720, frameRate: 30, hasAudio: true } as never)

@@ -10,7 +10,13 @@ describe('parseRemovalBody', () => {
       source: { kind: 'image', generationId: ID },
       choice: { subject: 'product', quality: 'standard' },
       shownCents: null,
+      removalId: null,
     })
+  })
+
+  it('reads the job id the browser picked, and drops a bad one (ENG-1984)', () => {
+    expect(parseRemovalBody({ kind: 'image', generationId: ID, removalId: ID.toUpperCase() })?.removalId).toBe(ID)
+    expect(parseRemovalBody({ kind: 'image', generationId: ID, removalId: 'nope' })?.removalId).toBeNull()
   })
 
   it('reads an uploaded video with settings and the price shown', () => {

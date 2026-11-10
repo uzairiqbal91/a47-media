@@ -13,9 +13,11 @@ export interface ParsedUpscaleBody {
   target: UpscaleTarget
   choice: TopazChoice
   shownCents: number | null
+  /** ENG-1984: the id the browser picked for this run, so a resent start replays it. */
+  upscaleId: string | null
 }
 
-/** `{ generationId | uploadUrl, target, model?, settings?, shownCents? }` from a request body, or null. */
+/** `{ generationId | uploadUrl, target, model?, settings?, shownCents?, upscaleId? }` from a request body, or null. */
 export function parseUpscaleBody(body: unknown): ParsedUpscaleBody | null {
   if (!body || typeof body !== 'object') return null
   const b = body as Record<string, unknown>
@@ -27,7 +29,8 @@ export function parseUpscaleBody(body: unknown): ParsedUpscaleBody | null {
   const choice = parseTopazChoice(b.model, b.settings)
   if (!choice) return null
   const shownCents = typeof b.shownCents === 'number' && Number.isInteger(b.shownCents) && b.shownCents > 0 ? b.shownCents : null
-  return { source, target: b.target, choice, shownCents }
+  const upscaleId = typeof b.upscaleId === 'string' && UUID.test(b.upscaleId) ? b.upscaleId.toLowerCase() : null
+  return { source, target: b.target, choice, shownCents, upscaleId }
 }
 
 export function upscaleErrorResponse(error: unknown, tag: string): NextResponse {

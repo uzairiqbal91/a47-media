@@ -990,6 +990,13 @@ type PollRow = {
   error_message?: string | null
 }
 
+/** ENG-1984 — the longest wait between status checks while the network is down. */
+const NETWORK_RETRY_MAX_MS = 60_000
+
+function isAbortError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && (error as { name?: unknown }).name === 'AbortError'
+}
+
 async function pollOneVideo(
   generationId: string,
   fetchImpl: typeof fetch,
@@ -997,8 +1004,22 @@ async function pollOneVideo(
   intervalMs: number,
   maxAttempts: number,
 ): Promise<{ ok: true; url: string } | { ok: false; message: string; code?: 'lost' }> {
+  let networkFailures = 0
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    const poll = await fetchImpl(`/api/v1/ai-videos/${generationId}`)
+    // ENG-1984: a check that never reached the server says nothing about the job. Unknown is not
+    // failed: keep the ids and check again, backing off, until the network is back. These checks do
+    // not use up attempts. A cancelled check (AbortError) still stops the loop.
+    let poll: Response
+    try {
+      poll = await fetchImpl(`/api/v1/ai-videos/${generationId}`)
+    } catch (error) {
+      if (isAbortError(error)) throw error
+      networkFailures += 1
+      attempt -= 1
+      await sleep(Math.min(intervalMs * 2 ** Math.min(networkFailures - 1, 6), NETWORK_RETRY_MAX_MS))
+      continue
+    }
+    networkFailures = 0
     if (poll.status === 401) {
       return { ok: false, message: 'Session expired. Sign in again.' }
     }

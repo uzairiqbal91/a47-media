@@ -103,8 +103,11 @@ import {
   imageRunErrorMessage,
   resolveImageRunRequest,
   resolvePromptForNode,
-  runImageGeneration,
+  imageSubmitKeysFor,
+  runImageGenerationUntilSettled,
   uploadImageReference,
+  withImageSubmitKeys,
+  withoutImageSubmitKeys,
 } from './power-studio-run-image'
 import {
   resolveVideoRunRequest,
@@ -3499,19 +3502,37 @@ export function PowerStudioCanvas({
         return
       }
 
+      // ENG-1984: the submit keys are saved on the block first. A run that is still being made, or
+      // whose answer was lost, keeps them, so Run again replays it instead of charging twice.
+      const submitKeys = imageSubmitKeysFor(target.data.options, resolved.request)
+      const keyedOptions = withImageSubmitKeys(target.data.options, submitKeys, resolved.request)
       patchNode(nodeId, {
         status: 'running',
         runStartedAt: new Date().toISOString(),
         runProblem: null,
+        options: keyedOptions,
       })
-      const result = await runImageGeneration(resolved.request)
+      let result: Awaited<ReturnType<typeof runImageGenerationUntilSettled>>
+      try {
+        result = await runImageGenerationUntilSettled(resolved.request, submitKeys)
+      } catch {
+        result = { ok: false, message: 'Lost contact while making this image.', code: 'unreachable' }
+      }
       if (!result.ok) {
         if (result.code === 'insufficient_credits') {
-          patchNode(nodeId, { status: 'idle', runStartedAt: null, runProblem: null })
+          patchNode(nodeId, { status: 'idle', runStartedAt: null, runProblem: null, options: withoutImageSubmitKeys(keyedOptions) })
           noteCreditShortfall(target, result.required)
           return
         }
-        patchNode(nodeId, { status: 'error', runStartedAt: null, runProblem: 'failed' })
+        if (result.code === 'processing' || result.code === 'unreachable') {
+          // Not failed: keep the keys. Run again asks for the same picture and is not charged.
+          patchNode(nodeId, { status: target.data.outputVersions.length > 0 ? 'done' : 'idle', runStartedAt: null, runProblem: null })
+          toast.message('This image is still on its way', {
+            description: 'Press Run again to pick it up. You will not be charged twice. It will also appear in your library.',
+          })
+          return
+        }
+        patchNode(nodeId, { status: 'error', runStartedAt: null, runProblem: 'failed', options: withoutImageSubmitKeys(keyedOptions) })
         toast.error(result.message)
         return
       }
@@ -3527,9 +3548,9 @@ export function PowerStudioCanvas({
         activeOutputRunId: activeRunId,
         runStartedAt: null,
         // ENG-1191 — keep what the chart drew on the block, so the video's reference line matches it.
-        ...(drawn
-          ? { options: { ...withProductSizeOptions(target.data.options, drawn.size), productName: drawn.productName } }
-          : {}),
+        options: drawn
+          ? { ...withProductSizeOptions(withoutImageSubmitKeys(keyedOptions), drawn.size), productName: drawn.productName }
+          : withoutImageSubmitKeys(keyedOptions),
       })
       toast.success('Image ready', {
         description: 'This take is in Library too.',
@@ -3546,6 +3567,8 @@ export function PowerStudioCanvas({
       if (!target || target.data.kind !== 'videoGen') return
       if (target.data.status === 'running' || videoRunLockRef.current.has(nodeId)) return
       videoRunLockRef.current.add(nodeId)
+      // Set once the start reply has job ids. A throw after that must not mark the block idle.
+      let submitted = false
 
       // Lock the cube immediately so bridge/duration prep cannot be double-clicked into
       // multiple charged Runs.
@@ -3608,6 +3631,7 @@ export function PowerStudioCanvas({
 
       const result = await runVideoGeneration(bridged.request, {
         onStarted: generationIds => {
+          submitted = true
           // Persist job ids before polling so a refresh can resume / attach finished clips.
           patchNode(nodeId, {
             status: 'running',
@@ -3671,6 +3695,14 @@ export function PowerStudioCanvas({
         },
       )
       void refreshBalance()
+      } catch {
+        if (submitted) {
+          // The job was sent and charged. Leave it running with its ids. A reload resumes it.
+          return
+        }
+        // Preparing the run broke before any job was sent, so nothing was charged.
+        patchNode(nodeId, { status: 'idle', runStartedAt: null })
+        toast.error('Could not start this video. Try again.')
       } finally {
         videoRunLockRef.current.delete(nodeId)
       }
@@ -3732,6 +3764,9 @@ export function PowerStudioCanvas({
             action: { label: 'View in Library', onClick: () => window.location.assign('/dashboard/library') },
           })
           void refreshBalance()
+        } catch {
+          // ENG-1984: the check itself broke, not the job. Keep the ids and let a later pass resume.
+          resumePendingKeysRef.current.delete(key)
         } finally {
           videoRunLockRef.current.delete(nodeId)
         }

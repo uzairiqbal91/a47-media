@@ -24,7 +24,7 @@ export async function POST(request: Request) {
 
   try {
     const ref = await resolveUpscaleSource(service, user.id, parsed.source)
-    const result = await startUpscale(service, user.id, ref, parsed.target, parsed.shownCents, parsed.choice)
+    const result = await startUpscale(service, user.id, ref, parsed.target, parsed.shownCents, parsed.choice, parsed.upscaleId)
     if (result.kind === 'price_changed') {
       return NextResponse.json(
         { error: 'The price changed. Check the new price and confirm again.', code: 'price_changed', cents: result.quote.cents },

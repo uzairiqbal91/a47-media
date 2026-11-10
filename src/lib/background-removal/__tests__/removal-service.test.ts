@@ -38,7 +38,11 @@ import {
 type Row = Record<string, unknown>
 
 /** Just enough of supabase-js for the service: filtered update / select / insert / delete, and rpc. */
-function fakeDb(initial: RemovalRow | null, rpcImpl?: (name: string) => { data: unknown; error: { message: string } | null }) {
+function fakeDb(
+  initial: RemovalRow | null,
+  rpcImpl?: (name: string) => { data: unknown; error: { message: string } | null },
+  beforeInsert?: (rows: Row[]) => void,
+) {
   const tables: Record<string, Row[]> = {
     background_removals: initial ? [{ ...initial } as Row] : [],
     ai_image_generations: [],
@@ -51,9 +55,13 @@ function fakeDb(initial: RemovalRow | null, rpcImpl?: (name: string) => { data: 
     let inserted: Row | null = null
     let removing = false
     const filters: ((r: Row) => boolean)[] = []
+    let conflict = false
     const run = () => {
       if (inserted) {
-        tables[table].push(inserted)
+        beforeInsert?.(tables[table])
+        const row = inserted
+        if (tables[table].some((r) => r.id === row.id)) conflict = true
+        else tables[table].push(row)
         return []
       }
       const hits = tables[table].filter((r) => filters.every((f) => f(r)))
@@ -74,7 +82,10 @@ function fakeDb(initial: RemovalRow | null, rpcImpl?: (name: string) => { data: 
         return b
       },
       async maybeSingle() { return { data: run()[0] ?? null, error: null } },
-      then(resolve: (v: unknown) => void) { run(); resolve({ data: null, error: null }) },
+      then(resolve: (v: unknown) => void) {
+        run()
+        resolve({ data: null, error: conflict ? { code: '23505', message: 'duplicate key value violates unique constraint' } : null })
+      },
     }
     return b
   }
@@ -171,6 +182,48 @@ describe('startRemoval', () => {
     sharpMetadata.mockResolvedValue({ format: 'gif', width: 100, height: 100 })
     await expect(startRemoval(db.client, 'user-1', photoRef, { subject: 'product', quality: 'standard' }, 1)).rejects.toMatchObject({ code: 'unsupported_format' })
     expect(db.rpc).not.toHaveBeenCalled()
+  })
+
+  // ENG-1984: the browser picks the id, so a start resent after a lost reply is the same run.
+  const clientId = '22222222-2222-4222-8222-222222222222'
+
+  it('replays a resent start with the same client id: one charge, one fal submit', async () => {
+    const db = fakeDb(null)
+    submitBirefnet.mockResolvedValue('req-9')
+    const choice = { subject: 'product' as const, quality: 'standard' as const }
+    const first = await startRemoval(db.client, 'user-1', photoRef, choice, 1, clientId)
+    const again = await startRemoval(db.client, 'user-1', photoRef, choice, 1, clientId)
+    expect(first).toEqual({ kind: 'started', id: clientId, status: 'processing', cents: 1 })
+    expect(again).toEqual({ kind: 'started', id: clientId, status: 'processing', cents: 1 })
+    expect(db.rpc.mock.calls.filter(([name]) => name === 'deduct_credits')).toHaveLength(1)
+    expect(db.rpc).toHaveBeenCalledWith('deduct_credits', expect.objectContaining({ p_dedupe_id: clientId }))
+    expect(submitBirefnet).toHaveBeenCalledTimes(1)
+    expect(db.row()).toMatchObject({ id: clientId, status: 'processing' })
+  })
+
+  it('answers a start that lost the race for the same id with the first run, uncharged', async () => {
+    const racer = { ...base, id: clientId, status: 'charging' }
+    const db = fakeDb(null, undefined, (rows) => {
+      if (!rows.some((r) => r.id === clientId)) rows.push({ ...racer })
+    })
+    const result = await startRemoval(db.client, 'user-1', photoRef, { subject: 'product', quality: 'standard' }, 1, clientId)
+    expect(result).toEqual({ kind: 'started', id: clientId, status: 'charging', cents: 1 })
+    expect(db.rpc).not.toHaveBeenCalled()
+    expect(submitBirefnet).not.toHaveBeenCalled()
+  })
+
+  it("refuses an id that names someone else's run", async () => {
+    const db = fakeDb({ ...base, id: clientId, publisher_id: 'user-2' })
+    await expect(startRemoval(db.client, 'user-1', photoRef, { subject: 'product', quality: 'standard' }, 1, clientId)).rejects.toMatchObject({ code: 'id_taken', status: 409 })
+    expect(db.rpc).not.toHaveBeenCalled()
+  })
+
+  it('never runs free on an id that already names another charge, and never refunds it', async () => {
+    const db = fakeDb(null, (name) => (name === 'deduct_credits' ? { data: -1, error: null } : { data: 1, error: null }))
+    await expect(startRemoval(db.client, 'user-1', photoRef, { subject: 'product', quality: 'standard' }, 1, clientId)).rejects.toMatchObject({ code: 'id_taken' })
+    expect(submitBirefnet).not.toHaveBeenCalled()
+    expect(db.rpc).not.toHaveBeenCalledWith('refund_background_removal_credits', expect.anything())
+    expect(db.row()).toBeUndefined()
   })
 
   it('refuses on a branch preview before any charge', async () => {
