@@ -82,6 +82,15 @@ export function alreadyOnPostformeMessageFromError(errorCode: string): string | 
   return alreadyOnPostformeMessage(errorCode.slice(ALREADY_ON_POSTFORME_PREFIX.length))
 }
 
+const EXTERNAL_ID_ALREADY_EXISTS = /external id already exists/i
+
+/** Post for Me's own refusal when this page is already saved under another id. */
+export function alreadyOnPostformeErrorFromProvider(errorText: string, platformId: string | null): string | null {
+  if (!EXTERNAL_ID_ALREADY_EXISTS.test(errorText)) return null
+  const platform = platformId?.trim() ? platformId : 'channel'
+  return alreadyOnPostformeErrorCode(platform)
+}
+
 export function socialConnectionErrorMessage(errorCode: string): string {
   if (errorCode === FACEBOOK_CHOOSE_ONE_PAGE_ERROR) {
     return FACEBOOK_CHOOSE_ONE_PAGE_MESSAGE

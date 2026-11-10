@@ -192,7 +192,11 @@ describe('Post for Me social callback account selection', () => {
   it('does NOT tell an X user to pick one destination — X never offered a choice', async () => {
     // A platform with no multi-select consent screen keeps the generic incomplete path. Telling an
     // operator to "select one Page" on a provider that has no Pages sends them looking for a
-    // control that does not exist.
+    // control that does not exist. The failed id is still looked up, so an account Post for Me
+    // already saved for someone else can say so instead of "connection failed".
+    mocks.getAccount.mockImplementation(async (id: string) =>
+      facebookAccount(id, { platform: 'x' }),
+    )
     const response = await GET(request(
       'isSuccess=true&provider=x&accountIds=spc_x_1&failedAccountIds=spc_x_2',
     ))
@@ -202,12 +206,73 @@ describe('Post for Me social callback account selection', () => {
   })
 
   it('reports a partial Facebook connection as incomplete without writing', async () => {
+    mocks.getAccount.mockImplementation(async (id: string) => facebookAccount(id))
     const response = await GET(request(
       'isSuccess=true&provider=facebook&accountIds=spc_page_1&failedAccountIds=spc_page_2',
     ))
 
     expect(response.headers.get('location')).toContain('error=facebook_choose_one_page')
+    expect(mocks.getAccount).toHaveBeenCalled()
+    expect(mocks.createServiceClient).not.toHaveBeenCalled()
+  })
+
+  it('says the page is already in Post for Me when that page comes back as a failed account', async () => {
+    mocks.readWorkspaceConnectContext.mockReturnValue({
+      workspaceId: 'ws-torchlight',
+      platform: 'facebook',
+      returnTo: '/w/ws-torchlight/connectors',
+      createdAt: Date.now(),
+    })
+    mocks.resolveWorkspaceActor.mockResolvedValue({
+      ok: true,
+      workspace: { created_by: 'owner-1' },
+      actorUserId: USER_ID,
+    })
+    mocks.getAccount.mockResolvedValue(facebookAccount('spc_tiny', {
+      external_id: 'workspace:ws-other',
+      username: 'Tiny Crew World',
+    }))
+
+    const response = await GET(request(
+      'isSuccess=true&provider=facebook&failedAccountIds=spc_tiny',
+    ))
+
+    expect(response.headers.get('location')).toContain('error=already_on_postforme_facebook')
+    expect(mocks.createServiceClient).not.toHaveBeenCalled()
+  })
+
+  it('turns Post for Me\'s "External Id already exists" into the already-connected sentence', async () => {
+    mocks.readWorkspaceConnectContext.mockReturnValue({
+      workspaceId: 'ws-torchlight',
+      platform: 'facebook',
+      returnTo: '/w/ws-torchlight/connectors',
+      createdAt: Date.now(),
+    })
+    mocks.resolveWorkspaceActor.mockResolvedValue({
+      ok: true,
+      workspace: { created_by: 'owner-1' },
+      actorUserId: USER_ID,
+    })
+
+    const response = await GET(request(
+      'isSuccess=false&error=External+Id+already+exists+for+account+spc_oniErfhV5KlLjaPoQvogR%7CNo+valid+accounts+found',
+    ))
+
+    expect(response.headers.get('location')).toContain('error=already_on_postforme_facebook')
     expect(mocks.getAccount).not.toHaveBeenCalled()
+    expect(mocks.createServiceClient).not.toHaveBeenCalled()
+  })
+
+  it('says the page is already in Post for Me when Post for Me marks the attempt unsuccessful', async () => {
+    mocks.getAccount.mockResolvedValue(facebookAccount('spc_foreign', {
+      external_id: 'other-user',
+    }))
+
+    const response = await GET(request(
+      'isSuccess=false&provider=facebook&accountIds=spc_foreign',
+    ))
+
+    expect(response.headers.get('location')).toContain('error=already_on_postforme_facebook')
     expect(mocks.createServiceClient).not.toHaveBeenCalled()
   })
 })
