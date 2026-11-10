@@ -171,7 +171,7 @@ describe('start media', () => {
     })
     const planned = vi.mocked(runPublisherImagePost).mock.calls[1][0] as NextRequest
     await expect(planned.json()).resolves.toMatchObject({
-      model: 'gpt-image-2.5-sunburst',
+      model: 'gpt-image-2.5-flare',
       gpt_size: '9:16',
       quality: 'medium',
     })
@@ -192,7 +192,7 @@ describe('start media', () => {
     await startImage(PUBLISHER_ID, 'a red paper boat')
     const omitted = vi.mocked(runPublisherImagePost).mock.calls[3][0] as NextRequest
     await expect(omitted.json()).resolves.toMatchObject({
-      model: 'gpt-image-2.5-sunburst',
+      model: 'gpt-image-2.5-flare',
       gpt_size: '16:9',
       quality: 'medium',
     })

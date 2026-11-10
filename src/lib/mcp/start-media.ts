@@ -173,7 +173,15 @@ function planReferenceUrls(publisherId: string, count: number): string[] {
   )
 }
 
-function imageRequest(input: ImageStart, publisherId = ''): { error: string } | { body: Record<string, unknown> } {
+/**
+ * ENG-2021: a plain picture is the shared GPT default (Flare). The Studio's Auto order puts Sunburst
+ * first; here it only decides when a request needs another family (a batch, or many references).
+ */
+function usualImageModel(planned: ImageModelId): ImageModelId {
+  return isGptImageModelId(planned) ? IMAGE_MODEL : planned
+}
+
+export function imageRequest(input: ImageStart, publisherId = ''): { error: string } | { body: Record<string, unknown> } {
   // References can change which Auto model fits. An empty list stays on the original request below.
   if ((input.references?.length ?? 0) > 0) return imageRequestWithReferences(input, publisherId)
   const count = Math.min(4, Math.max(1, Math.floor(input.count ?? 1)))
@@ -201,7 +209,7 @@ function imageRequest(input: ImageStart, publisherId = ''): { error: string } | 
         { prompt: input.prompt, referenceImages: [], imageCount: count },
         imageAvailability(),
       )
-      if (!askedModel.model) model = plan.model
+      if (!askedModel.model) model = usualImageModel(plan.model)
       if (shape.value === null && listed(plan.aspectRatio, VALID_GPT_SIZES)) gptSize = plan.aspectRatio
       if (quality.value === null && listed(plan.quality, VALID_GPT_QUALITIES)) gptQuality = plan.quality
     } catch {
@@ -265,7 +273,7 @@ function imageRequestWithReferences(
           availability,
         )
       }
-      if (!askedModel.model) model = plan.model
+      if (!askedModel.model) model = usualImageModel(plan.model)
       if (shape.value === null && listed(plan.aspectRatio, VALID_GPT_SIZES)) gptSize = plan.aspectRatio
       if (quality.value === null && listed(plan.quality, VALID_GPT_QUALITIES)) gptQuality = plan.quality
     } catch {

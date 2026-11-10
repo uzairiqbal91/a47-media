@@ -86,7 +86,7 @@ describe('start_image references', () => {
     const empty = await postedBody(1)
     const today = {
       prompt: PROMPT,
-      model: 'gpt-image-2.5-sunburst',
+      model: 'gpt-image-2.5-flare',
       count: 1,
       gpt_size: '16:9',
       quality: 'medium',
@@ -120,7 +120,7 @@ describe('start_image references', () => {
     expect(isOwnStudioImageReferenceUrl(url, PUBLISHER_ID)).toBe(true)
     await expect(postedBody()).resolves.toEqual({
       prompt: PROMPT,
-      model: 'gpt-image-2.5-sunburst',
+      model: 'gpt-image-2.5-flare',
       count: 1,
       gpt_size: '16:9',
       quality: 'medium',
@@ -178,7 +178,7 @@ describe('start_image references', () => {
       references: referenceIds(11),
     })
     expect(result).toEqual({
-      text: 'GPT Image 2.5 Sunburst allows 10 reference images.',
+      text: 'GPT Image 2.5 Flare allows 10 reference images.',
       error: true,
     })
     expect(createServiceClient).not.toHaveBeenCalled()
