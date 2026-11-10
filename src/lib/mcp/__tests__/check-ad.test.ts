@@ -50,6 +50,7 @@ function reviewFixture(over: Partial<AdReview['checks']['hook']> = {}): AdReview
     overall: 'fail',
     reason: 'Failed hook.',
     durationSeconds: 14.2,
+    hasAudio: true,
     platform: 'tiktok',
     costUsd: 0.012,
     model: 'google/gemini-4-argon',
@@ -232,6 +233,16 @@ describe('formatAdCheck', () => {
       { check: 'hook', status: 'fail', pass: false, fix: 'Open on a claim in the first 3 seconds.' },
     ])
     expect(body.checks.find((check) => check.check === 'brand')?.fix).toBeUndefined()
+    expect(body).not.toHaveProperty('note')
+  })
+
+  it('adds a "No sound" note for a file with no audio track, without a seventh check (ENG-1960)', () => {
+    const review = { ...reviewFixture(), hasAudio: false }
+    const body = adCheckData(review, 3)
+    expect(body.note).toBe('No sound: this video has no audio track.')
+    expect(body.checks).toHaveLength(6)
+    const text = formatAdCheck(review, 3)
+    expect(text.endsWith('\nNo sound: this video has no audio track.')).toBe(true)
   })
 
   it('marks a missing brand as skipped and leaves it out of the verdict', () => {

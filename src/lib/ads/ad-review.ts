@@ -4,6 +4,8 @@
  *
  * Five checks are judged by the video model (brand look, hook, offer, call to action, captions).
  * Length is measured, never judged: the file's own duration against the platform's range.
+ * Sound is measured too (ENG-1960): a file with no audio track is told so, and any reason that still
+ * describes speech is thrown out rather than trusted. "No sound" is a note, not a seventh check.
  * The brand comes from `loadAdReviewBrand` (the brand's saved, current look), or a fixture.
  */
 import { readFile, stat } from 'node:fs/promises'
@@ -64,6 +66,8 @@ export interface AdReview {
   overall: 'pass' | 'fail'
   reason: string
   durationSeconds: number | null
+  /** Measured from the file: false when it has no audio track, null when it was not measured. */
+  hasAudio: boolean | null
   platform: AdPlatform
   /** The check's own model spend. Null when any attempt's cost was not reported: unknown, never 0. */
   costUsd: number | null
@@ -83,8 +87,11 @@ export const adReviewReplySchema = z.object({
 export type AdReviewReply = z.infer<typeof adReviewReplySchema>
 
 export const AD_REVIEW_SYSTEM = `You review short vertical video ads before a person sees them.
-Watch the whole video and listen to the audio. Judge five things, each pass or fail, with ONE short
-plain-English sentence as the reason that names what you saw or heard (quote on-screen text when it decides).
+Watch the whole video and listen to its audio, if it has any. The user message says whether the file
+has an audio track. When it says there is none, nothing in the video is spoken or heard: judge only
+what is on screen, and never describe or quote a voiceover, narration, speech or dialogue.
+Judge five things, each pass or fail, with ONE short plain-English sentence as the reason that names
+what you saw or heard (quote on-screen text when it decides).
 
 - brand: the colours, type and overall look on screen, and the tone of the words, match the BRAND
   block. Small differences in shade are fine; clearly different colours, a clashing look or a tone
@@ -141,6 +148,10 @@ const CHECK_LABELS: Record<AdCheckId, string> = {
   captions: 'Captions',
 }
 
+/** The note a silent file carries in its overall reason and in `check_ad`. */
+export const AD_REVIEW_NO_SOUND = 'No sound: this video has no audio track.'
+export const AD_REVIEW_HEARD_ON_SILENT = 'Not checked: the model described speech in a video that has no sound.'
+
 export function uncheckedBrand(name: string): AdCheckResult {
   return {
     pass: true,
@@ -149,18 +160,36 @@ export function uncheckedBrand(name: string): AdCheckResult {
   }
 }
 
-export function overallFromChecks(checks: Record<AdCheckId, AdCheckResult>): Pick<AdReview, 'overall' | 'reason'> {
+export function overallFromChecks(
+  checks: Record<AdCheckId, AdCheckResult>,
+  hasAudio: boolean | null = null,
+): Pick<AdReview, 'overall' | 'reason'> {
   const failed = AD_CHECK_IDS.filter((id) => checks[id].status !== 'skipped' && !checks[id].pass)
+  const note = hasAudio === false ? ` ${AD_REVIEW_NO_SOUND}` : ''
   if (failed.length === 0) {
     if (checks.brand.status === 'skipped') {
-      return { overall: 'pass', reason: 'Passed. Brand was not checked: no saved brand rules.' }
+      return { overall: 'pass', reason: `Passed. Brand was not checked: no saved brand rules.${note}` }
     }
-    return { overall: 'pass', reason: 'All six checks passed.' }
+    return { overall: 'pass', reason: `All six checks passed.${note}` }
   }
   return {
     overall: 'fail',
-    reason: `Failed ${failed.map((id) => CHECK_LABELS[id].toLowerCase()).join(', ')}: ${checks[failed[0]].reason}`,
+    reason: `Failed ${failed.map((id) => CHECK_LABELS[id].toLowerCase()).join(', ')}: ${checks[failed[0]].reason}${note}`,
   }
+}
+
+const JUDGED_IDS = ['brand', 'hook', 'offer', 'cta', 'captions'] as const satisfies readonly AdCheckId[]
+/** "No voiceover", "without any narration": a reason may say what is absent. */
+const SOUND_DENIED = /\b(?:no|without(?: any)?|not any|lacks?(?: a| any)?|there is no|there's no)\s+(?:\w+\s+){0,2}?(?:voice[- ]?over|narration|narrator|speech|spoken (?:words?|lines?)|dialogue)s?\b|\bno one speaks\b|\bnobody (?:is )?heard\b/gi
+const SOUND_CLAIMED = /\b(?:voice[- ]?overs?|narrat\w*|spoken|speak(?:s|ing)?|heard|hear|dialogue|says? (?:out loud|aloud))\b/i
+const QUOTED_ON_SCREEN = /"[^"]*"|“[^”]*”/g
+
+/** Judged checks whose reason describes speech or sound. Quoted on-screen text is not speech, and a "no voiceover" is not either. */
+export function checksDescribingSpeech(reply: AdReviewReply): AdCheckId[] {
+  return JUDGED_IDS.filter((id) => {
+    const reason = reply[id].reason.replace(QUOTED_ON_SCREEN, ' ').replace(SOUND_DENIED, '')
+    return SOUND_CLAIMED.test(reason)
+  })
 }
 
 type VideoCall = typeof callOpenRouterVideoDetailed
@@ -179,8 +208,8 @@ export interface ReviewAdVideoParams {
   callModel?: VideoCall
   /** Tests inject the duration; production probes the file. */
   probeDuration?: (path: string) => Promise<number | null>
-  /** Tests inject both facts. Production reads the file. A missing video stream is not a video. */
-  probeFile?: (path: string) => Promise<{ durationSeconds: number | null; isVideo: boolean }>
+  /** Tests inject the facts. Production reads the file. A missing video stream is not a video. */
+  probeFile?: (path: string) => Promise<ProbedAdFile>
   /** Hears every completion, e.g. to write it to `workspace_cost_ledger`. */
   onCompletion?: (completion: OpenRouterCompletion) => Promise<void> | void
 }
@@ -195,19 +224,33 @@ export class AdReviewUnreadable extends Error {
   }
 }
 
-async function defaultProbe(path: string): Promise<{ durationSeconds: number | null; isVideo: boolean }> {
-  const probed = await probeMedia(path)
-  const isVideo = probed.videoCodec != null && probed.width != null && probed.height != null
-  return { durationSeconds: probed.durationSeconds, isVideo }
+export interface ProbedAdFile {
+  durationSeconds: number | null
+  isVideo: boolean
+  /** Whether the file has an audio stream. Left out or null when it was not measured. */
+  hasAudio?: boolean | null
 }
 
-async function probeFacts(params: ReviewAdVideoParams): Promise<{ durationSeconds: number | null; isVideo: boolean }> {
+async function defaultProbe(path: string): Promise<ProbedAdFile> {
+  const probed = await probeMedia(path)
+  const isVideo = probed.videoCodec != null && probed.width != null && probed.height != null
+  return { durationSeconds: probed.durationSeconds, isVideo, hasAudio: probed.hasAudio }
+}
+
+async function probeFacts(params: ReviewAdVideoParams): Promise<ProbedAdFile> {
   if (params.probeFile) return params.probeFile(params.videoPath)
   if (params.probeDuration) {
     const durationSeconds = await params.probeDuration(params.videoPath)
-    return { durationSeconds, isVideo: true }
+    return { durationSeconds, isVideo: true, hasAudio: null }
   }
   return defaultProbe(params.videoPath)
+}
+
+function soundFact(hasAudio: boolean | null): string {
+  if (hasAudio === false) {
+    return 'SOUND: measured from the file, this video has NO audio track. Nothing in it is spoken or heard. Judge hook, offer and call to action from what is on screen only. Never describe a voiceover, narration, speech or dialogue.'
+  }
+  return hasAudio === true ? 'SOUND: the video has an audio track.' : ''
 }
 
 async function videoBytes(path: string): Promise<Buffer> {
@@ -217,7 +260,7 @@ async function videoBytes(path: string): Promise<Buffer> {
 
 export async function reviewAdVideo(params: ReviewAdVideoParams): Promise<AdReview> {
   const ranges = params.lengthRanges ?? DEFAULT_AD_LENGTH_RANGES
-  let facts: { durationSeconds: number | null; isVideo: boolean }
+  let facts: ProbedAdFile
   try {
     facts = await probeFacts(params)
   } catch {
@@ -228,6 +271,7 @@ export async function reviewAdVideo(params: ReviewAdVideoParams): Promise<AdRevi
     throw new AdReviewUnreadable(AD_REVIEW_UNREADABLE)
   }
   const durationSeconds = facts.durationSeconds
+  const hasAudio = facts.hasAudio ?? null
   const length = checkAdLength(durationSeconds, params.platform, ranges)
   const maxSeconds = ranges[params.platform].maxSeconds
   if (durationSeconds > maxSeconds) {
@@ -246,8 +290,9 @@ export async function reviewAdVideo(params: ReviewAdVideoParams): Promise<AdRevi
     if (!params.brand.hasSavedLook) checks.brand = uncheckedBrand(params.brand.name)
     return {
       checks,
-      ...overallFromChecks(checks),
+      ...overallFromChecks(checks, hasAudio),
       durationSeconds,
+      hasAudio,
       platform: params.platform,
       costUsd: 0,
       model: null,
@@ -260,14 +305,17 @@ export async function reviewAdVideo(params: ReviewAdVideoParams): Promise<AdRevi
     adReviewBrandBlock(params.brand),
     `Platform: ${params.platform}.`,
     durationSeconds != null ? `The video is ${durationSeconds.toFixed(1)} seconds long.` : '',
+    soundFact(hasAudio),
   ].filter(Boolean).join('\n')
 
   let attempts = 0
   let costUsd: number | null = 0
   let model: string | null = null
   let reply: AdReviewReply | null = null
+  // On a silent file, checks whose reason still describes speech: asked again once, then not trusted.
+  let heardOnSilent: AdCheckId[] = []
   let lastError = 'the model gave no answer'
-  while (attempts < AD_REVIEW_ATTEMPTS && !reply) {
+  while (attempts < AD_REVIEW_ATTEMPTS && (!reply || heardOnSilent.length > 0)) {
     attempts += 1
     let completion: OpenRouterCompletion
     try {
@@ -296,8 +344,10 @@ export async function reviewAdVideo(params: ReviewAdVideoParams): Promise<AdRevi
       continue
     }
     const parsed = adReviewReplySchema.safeParse(parseAIResponse(completion.content))
-    if (parsed.success) reply = parsed.data
-    else lastError = `unusable answer: ${parsed.error.issues[0]?.message ?? 'not JSON'}`
+    if (parsed.success) {
+      reply = parsed.data
+      heardOnSilent = hasAudio === false ? checksDescribingSpeech(reply) : []
+    } else lastError = `unusable answer: ${parsed.error.issues[0]?.message ?? 'not JSON'}`
   }
 
   const unjudged: AdCheckResult = { pass: false, reason: `Not checked: ${lastError}.` }
@@ -309,11 +359,13 @@ export async function reviewAdVideo(params: ReviewAdVideoParams): Promise<AdRevi
     length,
     captions: reply?.captions ?? unjudged,
   }
+  for (const id of heardOnSilent) checks[id] = { pass: false, reason: AD_REVIEW_HEARD_ON_SILENT }
   if (!params.brand.hasSavedLook) checks.brand = uncheckedBrand(params.brand.name)
   return {
     checks,
-    ...overallFromChecks(checks),
+    ...overallFromChecks(checks, hasAudio),
     durationSeconds,
+    hasAudio,
     platform: params.platform,
     costUsd: costUsd != null ? Math.round(costUsd * 1_000_000) / 1_000_000 : null,
     model,

@@ -35,6 +35,7 @@ const review = (costUsd: number | null): AdReview => ({
   costUsd,
   model: 'google/gemini',
   attempts: 1,
+  hasAudio: null,
 })
 
 function deps(overrides: Partial<SaveTestVideoDeps> = {}): SaveTestVideoDeps {
