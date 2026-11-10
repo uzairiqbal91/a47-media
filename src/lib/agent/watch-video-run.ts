@@ -184,8 +184,10 @@ export async function watchVideoTarget(
     // Node-only module (ffmpeg), reached by dynamic import so the workflow-safe registry's static
     // graph never sees it — the same port shape `clip-reel-port.ts` uses. A small clip is checked
     // for HDR, which decides its route too (ENG-839); the check fails open, so it can refuse nothing.
-    const { prepareVideoForAnalysis, isHdrVideo } = await import('./prepare-video')
-    if (transport.kind === 'inline' && (await isHdrVideo(acquired.path))) {
+    // The same probe says whether the clip has no audio track at all (ENG-1931).
+    const { prepareVideoForAnalysis, probeSmallClipForWatch } = await import('./prepare-video')
+    const small = transport.kind === 'inline' ? await probeSmallClipForWatch(acquired.path) : null
+    if (small?.hdr) {
       transport = decideVideoTransport(acquired.bytes, acquired.durationSeconds ?? null, true)
     }
     const shrink = transport.kind === 'shrink'
@@ -195,8 +197,17 @@ export async function watchVideoTarget(
     const analysis = await holding(async () => {
       // A watch cancelled while it waited for its turn never loads its clip at all.
       opts.signal?.throwIfAborted()
-      const bytes = shrink ? (await prepareVideoForAnalysis(acquired.path, undefined, { signal: opts.signal })).bytes : await readFile(acquired.path)
-      return analyzeVideoBytes({ bytes, seedTranscript: acquired.seedTranscript }, opts.focus).catch((e: unknown) => {
+      // ENG-1931 — a small clip's no-audio answer is the probe above; a shrunk clip's is the shrink's own probe.
+      let noAudioTrack = small?.noAudioTrack === true
+      let bytes: Buffer
+      if (shrink) {
+        const prepared = await prepareVideoForAnalysis(acquired.path, undefined, { signal: opts.signal })
+        bytes = prepared.bytes
+        noAudioTrack = prepared.noAudioTrack === true
+      } else {
+        bytes = await readFile(acquired.path)
+      }
+      return analyzeVideoBytes({ bytes, seedTranscript: acquired.seedTranscript, noAudioTrack }, opts.focus).catch((e: unknown) => {
         analysisError = e
         return null
       })

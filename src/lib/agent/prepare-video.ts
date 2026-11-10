@@ -81,6 +81,17 @@ export interface PreparedVideo {
   bytes: Buffer
   /** From the source's container, when ffmpeg could read one. */
   durationSeconds: number | null
+  /** ENG-1931 — the source has a picture and no audio stream at all (see {@link hasNoAudioTrack}). */
+  noAudioTrack?: boolean
+}
+
+/**
+ * ENG-1931 — true only when the probe READ the file (it found a video stream) and found no audio
+ * stream in it. An unreadable banner also has no audio line, so it must answer false: a probe that
+ * learnt nothing changes nothing.
+ */
+export function hasNoAudioTrack(probed: ProbedMedia): boolean {
+  return probed.videoCodec !== null && !probed.hasAudio
 }
 
 export { redactUrls }
@@ -101,9 +112,9 @@ export { redactUrls }
  * It also says whether the clip is HDR: a clip small enough to go to Gemini as it is still goes
  * through {@link prepareVideoForAnalysis} when it is, or its colours reach the model washed out.
  */
-export async function probeForWatch(input: string): Promise<{ durationSeconds: number | null; hdr: HdrSource | null }> {
+export async function probeForWatch(input: string): Promise<{ durationSeconds: number | null; hdr: HdrSource | null; noAudioTrack: boolean }> {
   const probed = await probeWithinDuration(input)
-  return { durationSeconds: probed.durationSeconds, hdr: hdrSource(probed) }
+  return { durationSeconds: probed.durationSeconds, hdr: hdrSource(probed), noAudioTrack: hasNoAudioTrack(probed) }
 }
 
 /**
@@ -116,6 +127,20 @@ export async function isHdrVideo(input: string): Promise<boolean> {
     return hdrSource(await probeMedia(input)) !== null
   } catch {
     return false
+  }
+}
+
+/**
+ * {@link isHdrVideo} plus whether the clip has no audio track (ENG-1931), from the same single probe.
+ * It fails open the same way: a probe that cannot run answers "not HDR, has audio", so the watch
+ * runs exactly as it did before.
+ */
+export async function probeSmallClipForWatch(input: string): Promise<{ hdr: boolean; noAudioTrack: boolean }> {
+  try {
+    const probed = await probeMedia(input)
+    return { hdr: hdrSource(probed) !== null, noAudioTrack: hasNoAudioTrack(probed) }
+  } catch {
+    return { hdr: false, noAudioTrack: false }
   }
 }
 
@@ -164,7 +189,7 @@ export async function prepareVideoForAnalysis(
     )
     const bytes = await readFile(outPath)
     if (bytes.length === 0) throw new WatchVideoError('vendor_error', 'The video converter produced an empty file.')
-    return { bytes, durationSeconds: probed.durationSeconds }
+    return { bytes, durationSeconds: probed.durationSeconds, noAudioTrack: hasNoAudioTrack(probed) }
   } catch (error) {
     if (error instanceof WatchVideoError) throw error
     if (signal?.aborted) throw signal.reason ?? error

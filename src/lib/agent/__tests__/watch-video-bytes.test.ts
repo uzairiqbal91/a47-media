@@ -36,8 +36,10 @@ import {
   MAX_INLINE_VIDEO_BYTES,
   MAX_SOURCE_VIDEO_BYTES,
   MAX_VIDEO_SECONDS,
+  NO_AUDIO_TRACK_INSTRUCTION,
   SHRINK_ABOVE_BYTES,
   WatchVideoError,
+  withNoAudioSound,
 } from '@/lib/agent/watch-video'
 import {
   GEMINI_VIDEO_FALLBACK_MODEL,
@@ -202,5 +204,46 @@ describe('decideVideoTransport — the free decision before any spend', () => {
     expect(SHRINK_ABOVE_BYTES).toBeLessThan(MAX_INLINE_VIDEO_BYTES)
     // 74 MiB of base64 is ~98.7 MB — under Vertex's measured 100,000,000-byte body cap.
     expect(Math.ceil((MAX_INLINE_VIDEO_BYTES / 3) * 4)).toBeLessThan(100_000_000)
+  })
+})
+
+// ENG-1931 / ENG-1957 — a silent Caminandes upload with NO audio stream came back with an invented
+// orchestral score, 2 runs of 2. When the probe found no audio track, the model is told so and the
+// Sound section is ours to state.
+describe('analyzeVideoBytes — a file with no audio track (ENG-1931)', () => {
+  const INVENTED =
+    '## TRANSCRIPT\n(no spoken words)\n\n## BREAKDOWN\n**Hook:** a llama on a hill.\n' +
+    '**Sound:** A lively acoustic guitar score,\nwith a heavenly choir chord at 0:34.\n**Tone:** playful slapstick.'
+
+  it('tells the model there is no audio track, and Sound says "(no audio)" with no invented sound', async () => {
+    videoMock.mockResolvedValueOnce(INVENTED)
+    const out = await analyzeVideoBytes({ bytes: Buffer.from('x'), noAudioTrack: true })
+    const call = videoMock.mock.calls[0] as VideoCall
+    expect(call[2]).toContain(NO_AUDIO_TRACK_INSTRUCTION)
+    expect(out.breakdown).toContain('**Sound:** (no audio)')
+    expect(out.breakdown).not.toMatch(/guitar|choir/)
+    expect(out.breakdown).toContain('**Hook:** a llama on a hill.')
+    expect(out.breakdown).toContain('**Tone:** playful slapstick.')
+  })
+
+  it('keeps the captions hint after the no-audio line', async () => {
+    await analyzeVideoBytes({ bytes: Buffer.from('x'), noAudioTrack: true, seedTranscript: 'Hi there' })
+    const text = (videoMock.mock.calls[0] as VideoCall)[2]
+    expect(text.indexOf(NO_AUDIO_TRACK_INSTRUCTION)).toBeLessThan(text.indexOf('Captions supplied by the platform'))
+  })
+
+  it('a file with audio (or a probe that learnt nothing) is unchanged', async () => {
+    videoMock.mockResolvedValueOnce(INVENTED)
+    const out = await analyzeVideoBytes({ bytes: Buffer.from('x') })
+    videoMock.mockResolvedValueOnce(INVENTED)
+    const withFalse = await analyzeVideoBytes({ bytes: Buffer.from('x'), noAudioTrack: false })
+    for (const call of videoMock.mock.calls as VideoCall[]) expect(call[2]).not.toContain(NO_AUDIO_TRACK_INSTRUCTION)
+    expect(out.breakdown).toContain('acoustic guitar score')
+    expect(withFalse.breakdown).toBe(out.breakdown)
+  })
+
+  it('withNoAudioSound adds a Sound line when the model wrote none', () => {
+    expect(withNoAudioSound('## BREAKDOWN\n**Hook:** x.')).toBe('## BREAKDOWN\n**Hook:** x.\n**Sound:** (no audio)')
+    expect(withNoAudioSound('## BREAKDOWN\n**Sound:** (no audio)\n**Tone:** calm.')).toBe('## BREAKDOWN\n**Sound:** (no audio)\n**Tone:** calm.')
   })
 })

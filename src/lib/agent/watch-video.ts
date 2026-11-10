@@ -243,7 +243,7 @@ export function decideVideoTransport(bytes: number, durationSeconds?: number | n
 export interface WatchVideoAnalysis {
   /** The spoken-word transcript (empty string if the model omitted the sentinel — see splitAnalysis). */
   transcript: string
-  /** The structural/style breakdown (Hook / Pacing / On-screen text style / Composition / Overall). */
+  /** The structural/style breakdown (Hook / Pacing / On-screen text style / Composition / Sound / Tone / Overall). */
   breakdown: string
   /**
    * ENG-577 — the words shown ON SCREEN, verbatim, one per line. Empty when the video shows none,
@@ -648,6 +648,31 @@ export interface VideoBytesInput {
    * numbers, which are exactly what a newsroom quotes.
    */
   seedTranscript?: string
+  /**
+   * ENG-1931 — the file has no audio stream at all, as the probe the caller already ran found it.
+   * Only `true` changes anything; absent or false (including a probe that could not run) is today's
+   * watch, unchanged.
+   */
+  noAudioTrack?: boolean
+}
+
+/** ENG-1931 — said to the model when the file itself has no audio stream. */
+export const NO_AUDIO_TRACK_INSTRUCTION =
+  'This video has no audio track. Under Sound write exactly "(no audio)". Do not describe music or sound effects anywhere in your answer.'
+
+/** The `**Sound:**` sub-heading of the BREAKDOWN, up to the next `**Heading:**` line or the end. */
+const SOUND_SECTION = /^\*\*Sound:\*\*[^\n]*(?:\n(?!\*\*[A-Z][^*\n]*:\*\*)[^\n]*)*/m
+
+/**
+ * ENG-1931 — a file with no audio stream has nothing to hear, so its Sound section is ours to state,
+ * not the model's: on a well-known film (Caminandes) Gemini described the soundtrack from memory
+ * despite the prompt's own "(no audio)" rule, 2 runs of 2. Pure; a breakdown with no Sound heading
+ * gets one at the end.
+ */
+export function withNoAudioSound(breakdown: string): string {
+  const line = '**Sound:** (no audio)'
+  if (SOUND_SECTION.test(breakdown)) return breakdown.replace(SOUND_SECTION, line)
+  return `${breakdown.trimEnd()}\n${line}`
 }
 
 /**
@@ -669,9 +694,10 @@ export async function analyzeVideoBytes(input: VideoBytesInput, focus?: string):
   }
 
   const seed = (input.seedTranscript ?? '').trim().slice(0, MAX_SEED_TRANSCRIPT_CHARS)
+  const instruction = input.noAudioTrack ? `${watchInstruction(focus)}\n\n${NO_AUDIO_TRACK_INSTRUCTION}` : watchInstruction(focus)
   const userText = seed
-    ? `${watchInstruction(focus)}\n\nCaptions supplied by the platform (machine-generated; verify them against the audio and correct them in the transcript):\n${seed}`
-    : watchInstruction(focus)
+    ? `${instruction}\n\nCaptions supplied by the platform (machine-generated; verify them against the audio and correct them in the transcript):\n${seed}`
+    : instruction
 
   let result: WatchReply
   try {
@@ -689,5 +715,6 @@ export async function analyzeVideoBytes(input: VideoBytesInput, focus?: string):
     }
     throw new WatchVideoError('vendor_error', msg || 'The video analysis failed.')
   }
-  return finishAnalysis(result)
+  const analysis = finishAnalysis(result)
+  return input.noAudioTrack ? { ...analysis, breakdown: withNoAudioSound(analysis.breakdown) } : analysis
 }
