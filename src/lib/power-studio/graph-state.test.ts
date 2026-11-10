@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import { createPowerNodeData } from '@/components/power-studio/power-studio-graph'
+import { REFRAME_PROMPT_MAX_CHARS } from '@/lib/video-reframe/reframe-shape'
 import {
   DEFAULT_GRAPH_STATE,
   GRAPH_STATE_MAX_BYTES,
@@ -8,10 +10,19 @@ import {
   parseStoredGraphStateInput,
   serializeGraphState,
   withForeignGraph,
+  withPendingVideoJobs,
   type PowerGraphState,
 } from './graph-state'
 
 describe('power-studio graph_state helpers', () => {
+  it('keeps a started video job id on the block that was running', () => {
+    const next = withPendingVideoJobs(DEFAULT_GRAPH_STATE, 'videoGen-1', [' job-1 ', 'job-1', 'job-2'])
+    const video = next.nodes.find(node => node.id === 'videoGen-1')
+    expect(video?.data).toMatchObject({ status: 'running', pendingGenerationIds: ['job-1', 'job-2'] })
+    expect(next.nodes).toHaveLength(DEFAULT_GRAPH_STATE.nodes.length)
+    expect(withPendingVideoJobs(DEFAULT_GRAPH_STATE, 'missing', ['job-1'])).toBe(DEFAULT_GRAPH_STATE)
+  })
+
   it('round-trips default starter graph', () => {
     const { nodes, edges } = deserializeGraphState(DEFAULT_GRAPH_STATE)
     const again = serializeGraphState(nodes, edges)
@@ -336,7 +347,58 @@ describe('power-studio graph_state helpers', () => {
       const broken = { ...video, id: 'videoGen-9', data: { ...video.data, status: 'exploded' } }
       const { nodes, foreign } = deserializeGraphState({ ...saved, nodes: [...saved.nodes, broken] })
       expect(nodes.map(node => node.id)).toEqual(['prompt-1', 'videoGen-4'])
-      expect(foreign.nodes.map(node => node.id)).toEqual(['lipsync-5'])
+      expect(foreign.nodes.map(node => node.id)).toEqual(['lipsync-5', 'videoGen-9'])
+    })
+
+    // ENG-1985 — a known block this build can't read used to be dropped on load, so the next
+    // autosave deleted it. It is now kept verbatim, like a block from a newer build.
+    it('keeps a malformed known block, and its wire, through load and save', () => {
+      const broken = { ...video, id: 'videoGen-9', data: { ...video.data, status: 'exploded' } }
+      const wire = { id: 'e-broken', source: 'prompt-1', target: 'videoGen-9', sourceHandle: 'text', targetHandle: 'text' }
+      const { nodes, edges, foreign } = deserializeGraphState({
+        ...saved,
+        nodes: [...saved.nodes, broken],
+        edges: [...saved.edges, wire],
+      })
+      expect(foreign.nodes).toContainEqual(broken)
+      expect(foreign.edges.map(edge => edge.id)).toContain('e-broken')
+
+      const next = withForeignGraph(serializeGraphState(nodes, edges), foreign)
+      expect(next.nodes.find(node => node.id === 'videoGen-9')).toEqual(broken)
+      expect(next.edges.map(edge => edge.id)).toContain('e-broken')
+
+      const stored = parseStoredGraphStateInput(next)
+      expect(stored.ok).toBe(true)
+      if (stored.ok) expect(stored.state.nodes.find(node => node.id === 'videoGen-9')).toEqual(broken)
+    })
+
+    it('saves a kept malformed block with durable media pointers, never a signed link (ENG-691)', () => {
+      const previousSupabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
+      process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://proj.supabase.co'
+      try {
+        const signed = 'https://proj.supabase.co/storage/v1/object/sign/ai_videos/user-1/out.mp4?token=fresh'
+        const pointer = 'https://proj.supabase.co/storage/v1/object/public/ai_videos/user-1/out.mp4'
+        const broken = {
+          ...video,
+          id: 'videoGen-9',
+          data: {
+            ...video.data,
+            status: 'exploded',
+            previewUrl: signed,
+            outputVersions: [{ generationId: 'gen-1', url: signed }],
+          },
+        }
+        const { nodes, edges, foreign } = deserializeGraphState({ ...saved, nodes: [...saved.nodes, broken] })
+        const stored = parseStoredGraphStateInput(withForeignGraph(serializeGraphState(nodes, edges), foreign))
+        expect(stored.ok).toBe(true)
+        if (!stored.ok) return
+        const kept = stored.state.nodes.find(node => node.id === 'videoGen-9')
+        expect(kept?.data).toMatchObject({ status: 'exploded', previewUrl: pointer })
+        expect(JSON.stringify(stored.state)).not.toContain('token=')
+      } finally {
+        if (previousSupabaseUrl === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL
+        else process.env.NEXT_PUBLIC_SUPABASE_URL = previousSupabaseUrl
+      }
     })
 
     it('still falls back to the starter for an unreadable graph', () => {
@@ -347,9 +409,18 @@ describe('power-studio graph_state helpers', () => {
       }
     })
 
-    it('saving a project still rejects a malformed known block', () => {
+    it('saving a project keeps a malformed known block verbatim, but known-only parsing rejects it', () => {
       const broken = { ...video, data: { ...video.data, status: 'exploded' } }
-      expect(parseStoredGraphStateInput({ ...DEFAULT_GRAPH_STATE, nodes: [broken] }).ok).toBe(false)
+      const stored = parseStoredGraphStateInput({ ...DEFAULT_GRAPH_STATE, nodes: [broken] })
+      expect(stored.ok).toBe(true)
+      if (stored.ok) expect(stored.state.nodes).toEqual([broken])
+      expect(parseGraphStateInput({ ...DEFAULT_GRAPH_STATE, nodes: [broken] }).ok).toBe(false)
+    })
+
+    it('still rejects a block without an id or position', () => {
+      const { id: _id, ...noId } = video
+      expect(parseStoredGraphStateInput({ ...DEFAULT_GRAPH_STATE, nodes: [noId] }).ok).toBe(false)
+      expect(parseStoredGraphStateInput({ ...DEFAULT_GRAPH_STATE, nodes: [{ ...video, position: null }] }).ok).toBe(false)
     })
 
     it('known-only parsing (extend board, showcase) still rejects unknown blocks', () => {
@@ -408,6 +479,41 @@ describe('power-studio graph_state helpers', () => {
         topazCreativity: 0.2,
       })
       expect(parseStoredGraphStateInput(graph).ok).toBe(true)
+    })
+  })
+
+  // ENG-1985 — the reframe prompt box allows 6000 characters, but every option was capped at 500,
+  // so one long prompt made the whole project refuse to save.
+  describe('long reframe prompts', () => {
+    const reframe = (prompt: string, key = 'reframePrompt') => ({
+      ...DEFAULT_GRAPH_STATE,
+      nodes: [
+        {
+          id: 'reframe-1',
+          type: 'reframe' as const,
+          position: { x: 0, y: 0 },
+          data: { ...createPowerNodeData('reframe'), options: { [key]: prompt } },
+        },
+      ],
+    })
+
+    it('saves a 6000-character reframe prompt', () => {
+      const prompt = 'p'.repeat(REFRAME_PROMPT_MAX_CHARS)
+      const stored = parseStoredGraphStateInput(reframe(prompt))
+      expect(stored.ok).toBe(true)
+      if (stored.ok) expect(stored.state.nodes[0]?.data.options).toEqual({ reframePrompt: prompt })
+      const { nodes } = deserializeGraphState(reframe(prompt))
+      expect(nodes[0]?.data.options.reframePrompt).toBe(prompt)
+    })
+
+    it('a prompt past its box limit, or another option past 500, is not a readable block', () => {
+      expect(parseGraphStateInput(reframe('p'.repeat(REFRAME_PROMPT_MAX_CHARS + 1))).ok).toBe(false)
+      expect(parseGraphStateInput(reframe('p'.repeat(501), 'reframeFollow')).ok).toBe(false)
+      expect(parseGraphStateInput(reframe('p'.repeat(500), 'reframeFollow')).ok).toBe(true)
+      // Still never deleted: it is kept verbatim on load and save.
+      const { nodes, foreign } = deserializeGraphState(reframe('p'.repeat(501), 'reframeFollow'))
+      expect(nodes).toEqual([])
+      expect(foreign.nodes.map(node => node.id)).toEqual(['reframe-1'])
     })
   })
 })

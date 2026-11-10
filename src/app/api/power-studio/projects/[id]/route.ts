@@ -12,6 +12,14 @@ const patchProjectSchema = z
   .object({
     name: z.string().trim().min(1).max(100).optional(),
     graphState: z.unknown().optional(),
+    /**
+     * The `updatedAt` this tab last saw. When given, an out-of-date save gets 409 instead of overwriting (ENG-1985).
+     * GET, resign-previews, and video playback checks do not write this row, so they do not change this value.
+     */
+    expectedUpdatedAt: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:?\d{2})?$/)
+      .optional(),
   })
   .refine(body => body.name !== undefined || body.graphState !== undefined, {
     message: 'Nothing to update',
@@ -95,11 +103,10 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     update.graph_state = graph.state
   }
 
-  const { data, error } = await supabase
-    .from('power_studio_projects')
-    .update(update)
-    .eq('id', id)
-    .eq('publisher_id', user.id)
+  const expectedUpdatedAt = parsed.data.expectedUpdatedAt
+  let query = supabase.from('power_studio_projects').update(update).eq('id', id).eq('publisher_id', user.id)
+  if (expectedUpdatedAt !== undefined) query = query.eq('updated_at', expectedUpdatedAt)
+  const { data, error } = await query
     .select('id, name, template_id, graph_state, created_at, updated_at')
     .maybeSingle()
 
@@ -107,7 +114,25 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     console.error('[power-studio] patch project failed:', error)
     return NextResponse.json({ error: 'Failed to update project' }, { status: 500 })
   }
-  if (!data) return NextResponse.json({ error: 'Project not found' }, { status: 404 })
+  if (!data) {
+    if (expectedUpdatedAt === undefined) return NextResponse.json({ error: 'Project not found' }, { status: 404 })
+    // No row matched: either the project is gone, or another tab saved since this one loaded.
+    const { data: current, error: currentError } = await supabase
+      .from('power_studio_projects')
+      .select('updated_at')
+      .eq('id', id)
+      .eq('publisher_id', user.id)
+      .maybeSingle()
+    if (currentError) {
+      console.error('[power-studio] patch project conflict check failed:', currentError)
+      return NextResponse.json({ error: 'Failed to update project' }, { status: 500 })
+    }
+    if (!current) return NextResponse.json({ error: 'Project not found' }, { status: 404 })
+    return NextResponse.json(
+      { error: 'This project changed somewhere else', code: 'project_changed', updatedAt: current.updated_at },
+      { status: 409 },
+    )
+  }
 
   return NextResponse.json({ project: projectJson(data) })
 }

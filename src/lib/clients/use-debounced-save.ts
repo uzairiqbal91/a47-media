@@ -36,7 +36,19 @@ import { useEffect, useRef } from 'react'
  * POST-blob-only and our savers are generic. Best-effort is acceptable
  * here; the next mount re-reads from server state so a missed flush
  * surfaces as the AM seeing slightly stale data, not silent corruption.
+ *
+ * ─── One save at a time (ENG-1985) ───
+ *
+ * A save that returns a promise is awaited before the next one starts, so a
+ * slow save can never land after a newer one. Values that come due while a
+ * save is in flight collapse to the latest, which is sent when it settles.
+ * The unmount flush joins the same queue, so it also waits its turn.
+ * A save that never settles is given up after `DEBOUNCED_SAVE_WAIT_MS`, so
+ * later saves on this screen (and only this screen) can run.
  */
+/** How long one save may hold the queue. After this, the next value is sent. */
+export const DEBOUNCED_SAVE_WAIT_MS = 60_000
+
 export function useDebouncedSave<T>(
   value: T,
   saver: (v: T) => void | Promise<void>,
@@ -53,6 +65,41 @@ export function useDebouncedSave<T>(
   const lastSavedValueRef = useRef<T>(value)
   const hasPendingRef = useRef<boolean>(false)
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const inFlightRef = useRef<boolean>(false)
+  const queuedRef = useRef<{ value: T } | null>(null)
+  const generationRef = useRef(0)
+
+  // Stable for the hook's lifetime: it reads everything through refs.
+  const runSaveRef = useRef((next: T): void => {
+    if (inFlightRef.current) {
+      queuedRef.current = { value: next }
+      return
+    }
+    inFlightRef.current = true
+    const generation = ++generationRef.current
+    let result: void | Promise<void>
+    try {
+      result = saverRef.current(next)
+    } catch {
+      result = undefined
+    }
+    let settled = false
+    const settle = () => {
+      if (settled || generationRef.current !== generation) return
+      settled = true
+      clearTimeout(timer)
+      inFlightRef.current = false
+      const queued = queuedRef.current
+      queuedRef.current = null
+      if (queued) runSaveRef.current(queued.value)
+    }
+    const timer = setTimeout(settle, DEBOUNCED_SAVE_WAIT_MS)
+    void Promise.resolve(result)
+      .catch(() => {
+        // The saver reports its own failures; the queue must keep moving.
+      })
+      .finally(settle)
+  })
 
   useEffect(() => {
     if (isFirstRender.current) {
@@ -75,7 +122,7 @@ export function useDebouncedSave<T>(
       hasPendingRef.current = false
       lastSavedValueRef.current = fired
       timerRef.current = null
-      void saverRef.current(fired)
+      runSaveRef.current(fired)
     }, delayMs)
 
     return () => {
@@ -101,8 +148,9 @@ export function useDebouncedSave<T>(
         lastSavedValueRef.current = fired
         // Fire-and-forget; we cannot await in a synchronous cleanup.
         // Browsers keep the fetch alive briefly after unload/navigation
-        // (best-effort — see the JSDoc above).
-        void saverRef.current(fired)
+        // (best-effort — see the JSDoc above). Queued behind any save
+        // still in flight.
+        runSaveRef.current(fired)
       }
     }
     // Empty deps — only fire on the genuine unmount, not on every

@@ -26,6 +26,7 @@ import {
   type PowerStudioNode,
 } from '@/components/power-studio/power-studio-graph'
 import { studioDurablePointer, studioDurableValue } from '@/lib/storage/studio-signed-playback'
+import { REFRAME_PROMPT_MAX_CHARS } from '@/lib/video-reframe/reframe-shape'
 
 /** Matches DB CHECK pg_column_size(graph_state) < 524288 */
 export const GRAPH_STATE_MAX_BYTES = 524_288
@@ -34,7 +35,24 @@ export const GRAPH_STATE_VERSION = 1 as const
 
 const powerNodeKindSchema = z.enum(['prompt', 'uploadImage', 'uploadVideo', 'imageGen', 'videoGen', 'upscale', 'reframe', 'removeBgImage', 'removeBgVideo'])
 const powerNodeStatusSchema = z.enum(['idle', 'running', 'done', 'error'])
-const optionValueSchema = z.union([z.string().max(500), z.number().finite(), z.boolean()])
+const OPTION_STRING_MAX_CHARS = 500
+/** Options that hold a person's own prompt; their text box allows more than the 500 of other options (ENG-1985). */
+const LONG_TEXT_OPTION_MAX_CHARS: Readonly<Record<string, number>> = {
+  reframePrompt: REFRAME_PROMPT_MAX_CHARS,
+}
+const optionsSchema = z
+  .record(z.string().max(64), z.union([z.string(), z.number().finite(), z.boolean()]))
+  .superRefine((options, ctx) => {
+    for (const [key, value] of Object.entries(options)) {
+      if (typeof value !== 'string') continue
+      const max = Object.hasOwn(LONG_TEXT_OPTION_MAX_CHARS, key)
+        ? LONG_TEXT_OPTION_MAX_CHARS[key]!
+        : OPTION_STRING_MAX_CHARS
+      if (value.length > max) {
+        ctx.addIssue({ code: 'custom', path: [key], message: `Option ${key} is longer than ${max} characters` })
+      }
+    }
+  })
 
 const nodeDataSchema = z.object({
   kind: powerNodeKindSchema,
@@ -79,7 +97,7 @@ const nodeDataSchema = z.object({
   runStartedAt: z.string().max(40).nullable().optional().default(null),
   runProblem: z.enum(['lost', 'failed']).nullable().optional().default(null),
   uploadError: z.string().max(180).nullable().optional().default(null),
-  options: z.record(z.string().max(64), optionValueSchema).optional().default({}),
+  options: optionsSchema.optional().default({}),
   mode: z.string().max(40).nullable().optional().default(null),
   catalogId: z.string().max(80).nullable().optional().default(null),
   referenceSlotCount: z.number().int().min(0).max(20).optional(),
@@ -141,13 +159,31 @@ const foreignNodeSchema = z
   })
   .passthrough()
 
-export type ForeignGraphNode = z.infer<typeof foreignNodeSchema>
+/**
+ * A block of a kind this build knows, but whose saved fields it can't read (a newer build added
+ * or widened a field, say). Kept verbatim like a foreign block, so the next save never deletes it
+ * (ENG-1985). Its media links still go through `studioDurableValue` on save.
+ */
+const unreadableKnownNodeSchema = z
+  .object({
+    id: z.string().min(1).max(80),
+    type: powerNodeKindSchema,
+    position: z.object({
+      x: z.number().finite(),
+      y: z.number().finite(),
+    }),
+    data: z.record(z.string(), z.unknown()),
+  })
+  .passthrough()
+
+/** A block carried through load → save untouched: an unknown kind, or a known kind this build can't read. */
+export type ForeignGraphNode = z.infer<typeof foreignNodeSchema> | z.infer<typeof unreadableKnownNodeSchema>
 export type PersistedGraphEdge = PowerGraphState['edges'][number]
 
-/** What the DB may hold: known blocks plus blocks from a newer build. */
+/** What the DB may hold: known blocks plus blocks kept verbatim (newer kinds, or fields this build can't read). */
 const storedGraphStateSchema = z.object({
   version: z.literal(GRAPH_STATE_VERSION),
-  nodes: z.array(z.union([persistedNodeSchema, foreignNodeSchema])).max(200),
+  nodes: z.array(z.union([persistedNodeSchema, foreignNodeSchema, unreadableKnownNodeSchema])).max(200),
   edges: z.array(persistedEdgeSchema).max(400),
 })
 
@@ -473,7 +509,12 @@ export function deserializeGraphState(raw: unknown): {
       continue
     }
     const foreignNode = foreignNodeSchema.safeParse(rawNode)
-    if (foreignNode.success) foreignNodes.push(foreignNode.data)
+    if (foreignNode.success) {
+      foreignNodes.push(foreignNode.data)
+      continue
+    }
+    const unreadable = unreadableKnownNodeSchema.safeParse(rawNode)
+    if (unreadable.success) foreignNodes.push(unreadable.data)
   }
   const knownIds = new Set(known.map(node => node.id))
   const foreignIds = new Set(foreignNodes.map(node => node.id))
@@ -516,6 +557,30 @@ function toFlowEdge(edge: PowerGraphState['edges'][number]): Edge {
 
 export function graphStateByteLength(state: PowerGraphState): number {
   return new TextEncoder().encode(JSON.stringify(state)).length
+}
+
+/** Write job ids onto one block so a leave during start can still be resumed. */
+export function withPendingVideoJobs(
+  graph: StoredGraphState,
+  nodeId: string,
+  generationIds: string[],
+): StoredGraphState {
+  const ids = [...new Set(generationIds.map(id => id.trim()).filter(id => id.length > 0 && id.length <= 80))].slice(0, 8)
+  if (!nodeId || ids.length === 0) return graph
+  let changed = false
+  const nodes = graph.nodes.map(node => {
+    if (node.id !== nodeId) return node
+    changed = true
+    return {
+      ...node,
+      data: {
+        ...node.data,
+        status: 'running',
+        pendingGenerationIds: ids,
+      },
+    } as StoredGraphState['nodes'][number]
+  })
+  return changed ? { ...graph, nodes } : graph
 }
 
 export function assertGraphStateSize(state: PowerGraphState): { ok: true } | { ok: false; bytes: number } {

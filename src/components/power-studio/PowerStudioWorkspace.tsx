@@ -12,10 +12,16 @@ import {
   deserializeGraphState,
   serializeGraphState,
   withForeignGraph,
+  withPendingVideoJobs,
   type ForeignGraphPart,
   type PowerGraphState,
   type StoredGraphState,
 } from '@/lib/power-studio/graph-state'
+import {
+  PROJECT_SAVE_TIMEOUT_MS,
+  isRequestTimeout,
+  recoverProjectSave,
+} from '@/lib/power-studio/project-save-recovery'
 import { hydrateNodePreviews } from '@/lib/power-studio/hydrate-previews'
 import { EXTEND_TEMPLATE_ID, UGC_AD_GRAPH_STATE } from '@/lib/power-studio/templates'
 import { cn } from '@/lib/utils'
@@ -63,102 +69,42 @@ type ProjectPayload = {
   updatedAt: string
 }
 
-type SaveStatus = 'idle' | 'saving' | 'saved' | 'error'
+type SaveStatus = 'idle' | 'saving' | 'saved' | 'error' | 'conflict'
 
 function sameGraph(a: StoredGraphState | null, b: StoredGraphState): boolean {
   return a !== null && JSON.stringify(a) === JSON.stringify(b)
 }
 
-type ProjectSavedPatch = {
-  updatedAt: string
-  name?: string
-}
+type ProjectPatchBody = { graphState: StoredGraphState } | { name: string }
+
+/** Every save for one project, run one at a time through the workspace's queue. */
+type PatchProject = (body: ProjectPatchBody) => Promise<void>
 
 /** Mounted only after load so the hydrated graph is the debounce "first" value (no spurious PATCH). */
-function GraphAutosave({
-  projectId,
-  snapshot,
-  onStatus,
-  onSaved,
-}: {
-  projectId: string
-  snapshot: StoredGraphState
-  onStatus: (status: SaveStatus) => void
-  onSaved: (patch: ProjectSavedPatch) => void
-}) {
-  const saveGraph = useCallback(
-    async (state: StoredGraphState) => {
-      onStatus('saving')
-      try {
-        const res = await fetch(`/api/power-studio/projects/${projectId}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ graphState: state }),
-        })
-        if (!res.ok) {
-          onStatus('error')
-          return
-        }
-        const body = (await res.json()) as { project: ProjectPayload }
-        onSaved({ updatedAt: body.project.updatedAt })
-        onStatus('saved')
-      } catch {
-        onStatus('error')
-      }
-    },
-    [projectId, onSaved, onStatus],
-  )
-
-  useDebouncedSave(snapshot, state => {
-    void saveGraph(state)
-  }, AUTOSAVE_MS)
-
+function GraphAutosave({ snapshot, patchProject }: { snapshot: StoredGraphState; patchProject: PatchProject }) {
+  useDebouncedSave(snapshot, state => patchProject({ graphState: state }), AUTOSAVE_MS)
   return null
 }
 
-/** Debounced rename — same PATCH route as graph autosave, name only. */
+/** Debounced rename — same PATCH route and queue as graph autosave, name only. */
 function NameAutosave({
-  projectId,
   name,
   fallbackName,
-  onStatus,
-  onSaved,
+  patchProject,
 }: {
-  projectId: string
   name: string
   fallbackName: string
-  onStatus: (status: SaveStatus) => void
-  onSaved: (patch: ProjectSavedPatch) => void
+  patchProject: PatchProject
 }) {
-  const saveName = useCallback(
-    async (raw: string) => {
+  useDebouncedSave(
+    name,
+    raw => {
       const trimmed = raw.trim().slice(0, 100)
       if (!trimmed || trimmed === fallbackName) return
-      onStatus('saving')
-      try {
-        const res = await fetch(`/api/power-studio/projects/${projectId}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name: trimmed }),
-        })
-        if (!res.ok) {
-          onStatus('error')
-          return
-        }
-        const body = (await res.json()) as { project: ProjectPayload }
-        onSaved({ updatedAt: body.project.updatedAt, name: body.project.name })
-        onStatus('saved')
-      } catch {
-        onStatus('error')
-      }
+      return patchProject({ name: trimmed })
     },
-    [fallbackName, onSaved, onStatus, projectId],
+    AUTOSAVE_MS,
   )
-
-  useDebouncedSave(name, value => {
-    void saveName(value)
-  }, AUTOSAVE_MS)
-
   return null
 }
 
@@ -197,6 +143,12 @@ export function PowerStudioWorkspace({
   const [foreignCount, setForeignCount] = useState(0)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle')
+  // ENG-1985 — the `updatedAt` this tab last saw. Each save sends it; a 409 means another tab saved first.
+  const updatedAtRef = useRef<string | null>(null)
+  const graphRef = useRef<StoredGraphState | null>(null)
+  const saveQueueRef = useRef<Promise<void>>(Promise.resolve())
+  const conflictRef = useRef(false)
+  graphRef.current = graphSnapshot
 
   useEffect(() => {
     if (!projectId) return
@@ -211,6 +163,8 @@ export function PowerStudioWorkspace({
       foreignRef.current = EMPTY_FOREIGN_GRAPH
       setForeignCount(0)
       setSaveStatus('idle')
+      updatedAtRef.current = null
+      conflictRef.current = false
       const res = await fetch(`/api/power-studio/projects/${projectId}`)
       if (!res.ok) {
         if (!cancelled) {
@@ -225,6 +179,7 @@ export function PowerStudioWorkspace({
       if (cancelled) return
       foreignRef.current = foreign
       setForeignCount(foreign.nodes.length)
+      updatedAtRef.current = body.project.updatedAt
       setProject(body.project)
       setDraftName(body.project.name)
       setInitialNodes(hydrated)
@@ -237,17 +192,84 @@ export function PowerStudioWorkspace({
     }
   }, [projectId])
 
-  const onSaved = useCallback((patch: ProjectSavedPatch) => {
-    setProject(prev => {
-      if (!prev) return prev
-      return {
-        ...prev,
-        updatedAt: patch.updatedAt,
-        ...(patch.name !== undefined ? { name: patch.name } : {}),
+  const patchProject = useCallback<PatchProject>(
+    body => {
+      const noteTimedOutSave = async (sent: ProjectPatchBody) => {
+        try {
+          const check = await fetch(`/api/power-studio/projects/${projectId}`, {
+            signal: AbortSignal.timeout(15_000),
+          })
+          if (!check.ok) {
+            setSaveStatus('error')
+            return
+          }
+          const { project: current } = (await check.json()) as { project: ProjectPayload }
+          const recovery = recoverProjectSave(updatedAtRef.current, sent, current)
+          if (recovery.kind === 'landed') {
+            updatedAtRef.current = recovery.updatedAt
+            setProject(prev => (prev ? { ...prev, updatedAt: recovery.updatedAt, name: current.name } : prev))
+            if ('name' in sent) setDraftName(current.name)
+            setSaveStatus('saved')
+            return
+          }
+          if (recovery.kind === 'conflict') {
+            conflictRef.current = true
+            setSaveStatus('conflict')
+            return
+          }
+          setSaveStatus('error')
+        } catch {
+          setSaveStatus('error')
+        }
       }
-    })
-    if (patch.name !== undefined) setDraftName(patch.name)
-  }, [])
+      const send = async () => {
+        // After a conflict nothing more is sent: this tab's copy is out of date until a reload.
+        if (!projectId || conflictRef.current) return
+        setSaveStatus('saving')
+        try {
+          const res = await fetch(`/api/power-studio/projects/${projectId}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ...body, expectedUpdatedAt: updatedAtRef.current ?? undefined }),
+            signal: AbortSignal.timeout(PROJECT_SAVE_TIMEOUT_MS),
+          })
+          if (res.status === 409) {
+            conflictRef.current = true
+            setSaveStatus('conflict')
+            return
+          }
+          if (!res.ok) {
+            setSaveStatus('error')
+            return
+          }
+          const saved = (await res.json()) as { project: ProjectPayload }
+          updatedAtRef.current = saved.project.updatedAt
+          setProject(prev => (prev ? { ...prev, updatedAt: saved.project.updatedAt, name: saved.project.name } : prev))
+          if ('name' in body) setDraftName(saved.project.name)
+          setSaveStatus('saved')
+        } catch (error) {
+          if (isRequestTimeout(error)) {
+            await noteTimedOutSave(body)
+            return
+          }
+          setSaveStatus('error')
+        }
+      }
+      // One PATCH at a time across name and graph saves, so each sends the `updatedAt` the last one got back.
+      const next = saveQueueRef.current.then(send)
+      saveQueueRef.current = next.catch(() => {})
+      return next
+    },
+    [projectId],
+  )
+
+  const persistVideoJobs = useCallback((nodeId: string, generationIds: string[]) => {
+    const current = graphRef.current
+    if (!current) return
+    const next = withPendingVideoJobs(current, nodeId, generationIds)
+    graphRef.current = next
+    void patchProject({ graphState: next })
+  }, [patchProject])
 
   const onGraphChange = useCallback((nodes: PowerStudioNode[], edges: Edge[]) => {
     const next = withForeignGraph(serializeGraphState(nodes, edges), foreignRef.current)
@@ -309,13 +331,28 @@ export function PowerStudioWorkspace({
           )}
           aria-live="polite"
         >
-          {saveStatus === 'error' ? null : <Check className="h-4 w-4" aria-hidden />}
+          {saveStatus === 'error' || saveStatus === 'conflict' ? null : <Check className="h-4 w-4" aria-hidden />}
           {saveStatus === 'saving' && 'Saving…'}
           {saveStatus === 'saved' && 'Saved'}
-          {saveStatus === 'error' && "Couldn't save. We'll keep trying."}
+          {saveStatus === 'error' && "Couldn't save. We'll try again on your next change."}
+          {saveStatus === 'conflict' && 'Not saved'}
           {saveStatus === 'idle' && 'Saved'}
         </p>
       </header>
+      {saveStatus === 'conflict' ? (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center gap-3 border-b border-border bg-destructive/10 px-4 py-2 lg:px-6"
+        >
+          <p className="type-label-sm text-destructive">
+            This project changed in another tab or window. Reload to get the latest version. Changes made here since
+            then are not saved.
+          </p>
+          <Button type="button" kind="secondary" size="sm" onClick={() => window.location.reload()}>
+            Reload
+          </Button>
+        </div>
+      ) : null}
       <PhoneExplainer />
       {foreignCount > 0 ? (
         <p role="status" className="type-label-sm border-b border-border bg-muted px-4 py-2 text-muted-foreground lg:px-6">
@@ -326,19 +363,11 @@ export function PowerStudioWorkspace({
       ) : null}
       <NameAutosave
         key={`${projectId}-name`}
-        projectId={projectId}
         name={draftName}
         fallbackName={project.name}
-        onStatus={setSaveStatus}
-        onSaved={onSaved}
+        patchProject={patchProject}
       />
-      <GraphAutosave
-        key={`${projectId}-graph`}
-        projectId={projectId}
-        snapshot={graphSnapshot}
-        onStatus={setSaveStatus}
-        onSaved={onSaved}
-      />
+      <GraphAutosave key={`${projectId}-graph`} snapshot={graphSnapshot} patchProject={patchProject} />
       <div className="hidden min-h-0 flex-1 flex-col lg:flex lg:overflow-hidden">
       {project.templateId === EXTEND_TEMPLATE_ID ? (
         <PowerStudioExtend
@@ -347,12 +376,14 @@ export function PowerStudioWorkspace({
           initialNodes={initialNodes}
           initialEdges={initialEdges}
           onGraphChange={onGraphChange}
+          onVideoJobsStarted={persistVideoJobs}
         />
       ) : (
         <PowerStudioCanvas
           initialNodes={initialNodes}
           initialEdges={initialEdges}
           onGraphChange={onGraphChange}
+          onVideoJobsStarted={persistVideoJobs}
           templateId={project.templateId}
         />
       )}

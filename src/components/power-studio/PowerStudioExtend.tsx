@@ -80,6 +80,7 @@ export function PowerStudioExtend({
   initialNodes,
   initialEdges,
   onGraphChange,
+  onVideoJobsStarted,
 }: {
   projectId?: string
   /** Project page already shows the name and Saved line. */
@@ -87,6 +88,7 @@ export function PowerStudioExtend({
   initialNodes?: PowerStudioNode[]
   initialEdges?: Edge[]
   onGraphChange?: (nodes: PowerStudioNode[], edges: Edge[]) => void
+  onVideoJobsStarted?: (nodeId: string, generationIds: string[]) => void
 } = {}) {
   const [seed] = useState(() => railFromNodes(initialNodes))
   const [projectClips, setProjectClips] = useState(() => uploadedClips(initialNodes))
@@ -310,6 +312,7 @@ export function PowerStudioExtend({
             boardSync={boardSync}
             catalogAdd={catalogAdd}
             runRequest={projectId ? { token: runToken } : null}
+            onVideoJobsStarted={onVideoJobsStarted}
             onGraphChange={(nodes, edges) => {
               const nextClips = uploadedClips(nodes)
               setProjectClips(prev => (JSON.stringify(prev) === JSON.stringify(nextClips) ? prev : nextClips))

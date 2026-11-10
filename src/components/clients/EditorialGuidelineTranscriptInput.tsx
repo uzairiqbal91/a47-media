@@ -86,6 +86,7 @@ export function EditorialGuidelineTranscriptInput({
               expected_version: versionRef.current,
               edit_source: 'am_inline',
             }),
+            signal: AbortSignal.timeout(45_000),
           }
         )
 

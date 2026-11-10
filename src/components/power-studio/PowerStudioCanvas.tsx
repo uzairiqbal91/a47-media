@@ -2665,6 +2665,7 @@ export function PowerStudioCanvas({
   initialNodes,
   initialEdges,
   onGraphChange,
+  onVideoJobsStarted,
   templateId = null,
   hideRail = false,
   boardSync = null,
@@ -2675,6 +2676,8 @@ export function PowerStudioCanvas({
   initialNodes?: PowerStudioNode[]
   initialEdges?: Edge[]
   onGraphChange?: (nodes: PowerStudioNode[], edges: Edge[]) => void
+  /** Fired when a video start returns ids after this canvas has gone away, so they are still saved. */
+  onVideoJobsStarted?: (nodeId: string, generationIds: string[]) => void
   templateId?: string | null
   /** Extend draws its own fill-in rail, so the catalog rail stays off. */
   hideRail?: boolean
@@ -2763,6 +2766,10 @@ export function PowerStudioCanvas({
   } | null>(null)
   const clipboardRef = useRef<PowerStudioClipboard | null>(null)
   const videoRunLockRef = useRef(new Set<string>())
+  // ENG-1985 — one controller per block whose video status is being checked; aborted when the
+  // canvas unmounts or the block is deleted, so no checks outlive the page.
+  const videoPollsRef = useRef(new Map<string, AbortController>())
+  const mountedRef = useRef(false)
   const flowApiRef = useRef<FlowApi | null>(null)
   const paneRef = useRef<HTMLDivElement>(null)
   /** React Flow fires a pane click after connect-end; keep the add menu open. */
@@ -3629,9 +3636,18 @@ export function PowerStudioCanvas({
         return
       }
 
+      const poll = new AbortController()
+      videoPollsRef.current.get(nodeId)?.abort()
+      videoPollsRef.current.set(nodeId, poll)
       const result = await runVideoGeneration(bridged.request, {
+        signal: poll.signal,
         onStarted: generationIds => {
           submitted = true
+          if (!mountedRef.current) {
+            // The canvas is gone, so a state update would not reach autosave.
+            onVideoJobsStarted?.(nodeId, generationIds)
+            return
+          }
           // Persist job ids before polling so a refresh can resume / attach finished clips.
           patchNode(nodeId, {
             status: 'running',
@@ -3639,6 +3655,9 @@ export function PowerStudioCanvas({
           })
         },
       })
+      if (videoPollsRef.current.get(nodeId) === poll) videoPollsRef.current.delete(nodeId)
+      // Left the canvas or deleted the block: the job ids are saved, so coming back picks it up.
+      if (!mountedRef.current || poll.signal.aborted || (!result.ok && result.code === 'aborted')) return
       if (!result.ok) {
         if (result.code === 'insufficient_credits') {
           patchNode(nodeId, { status: 'idle', pendingGenerationIds: [], runStartedAt: null, runProblem: null })
@@ -3707,7 +3726,7 @@ export function PowerStudioCanvas({
         videoRunLockRef.current.delete(nodeId)
       }
     },
-    [edges, nodes, noteCreditShortfall, patchNode],
+    [edges, nodes, noteCreditShortfall, onVideoJobsStarted, patchNode],
   )
 
   /** After refresh: finish polling any job ids saved in pendingGenerationIds. */
@@ -3726,9 +3745,13 @@ export function PowerStudioCanvas({
       const nodeId = node.id
       const priorRuns = node.data.outputRuns ?? []
       const priorLayout = node.data.outputLayout
+      const poll = new AbortController()
+      videoPollsRef.current.get(nodeId)?.abort()
+      videoPollsRef.current.set(nodeId, poll)
       void (async () => {
         try {
-          const result = await pollVideoGenerationIds(pending)
+          const result = await pollVideoGenerationIds(pending, { signal: poll.signal })
+          if (!mountedRef.current || poll.signal.aborted || (!result.ok && result.code === 'aborted')) return
           if (!result.ok) {
             const keepDone =
               result.code !== 'lost' && (priorRuns.length > 0 || (node.data.outputVersions?.length ?? 0) > 0)
@@ -3768,11 +3791,37 @@ export function PowerStudioCanvas({
           // ENG-1984: the check itself broke, not the job. Keep the ids and let a later pass resume.
           resumePendingKeysRef.current.delete(key)
         } finally {
+          if (videoPollsRef.current.get(nodeId) === poll) videoPollsRef.current.delete(nodeId)
           videoRunLockRef.current.delete(nodeId)
         }
       })()
     }
   }, [nodes, patchNode])
+
+  // A deleted block stops its checks. Forgetting its resume key lets Undo pick the job up again.
+  useEffect(() => {
+    const ids = new Set(nodes.map(node => node.id))
+    for (const [nodeId, poll] of videoPollsRef.current) {
+      if (ids.has(nodeId)) continue
+      poll.abort()
+      videoPollsRef.current.delete(nodeId)
+      videoRunLockRef.current.delete(nodeId)
+      for (const key of resumePendingKeysRef.current) {
+        if (key.startsWith(`${nodeId}:`)) resumePendingKeysRef.current.delete(key)
+      }
+    }
+  }, [nodes])
+
+  // Leaving the canvas stops every check. A remount resumes each running block exactly once.
+  useEffect(() => {
+    mountedRef.current = true
+    const polls = videoPollsRef.current
+    return () => {
+      mountedRef.current = false
+      for (const poll of polls.values()) poll.abort()
+      polls.clear()
+    }
+  }, [])
 
   const runRequestSeen = useRef(0)
   const runVideoNodeRef = useRef(runVideoNode)
