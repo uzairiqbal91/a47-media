@@ -2547,6 +2547,7 @@ function useCarouselSeedreamEdits({
       open
       title={`Edit slide ${editTarget.slideNumber}`}
       wholeLabel="Whole slide"
+      resultNote="When it is done, the edited slide goes into the carousel on its own. The earlier version is kept in the versions list."
       sourceUrl={editTarget.imageUrl}
       sourceAlt={`Source slide ${editTarget.slideNumber}`}
       job={(() => {

@@ -51,7 +51,8 @@ export function slideEditCardFor(
     const apply = last.result_variant_id ? readSlideEditApply(variants.get(last.result_variant_id)?.render_metadata, last.id) : null
     if (apply?.status === 'applied') {
       // Review r1 — another version was chosen since: "is showing" would be untrue.
-      return variants.get(apply.variant_id)?.is_selected === false ? null : { state: 'applied', slides, at }
+      if (variants.get(apply.variant_id)?.is_selected === false) return null
+      return { state: 'applied', slides: appliedRound(edits, variants, Date.parse(at)), at }
     }
     if (apply?.status === 'kept') return { state: 'kept', slides, at, reason: apply.reason }
     if (now - Date.parse(at) < APPLY_GRACE_MS) return { state: 'working', slides, at }
@@ -61,6 +62,23 @@ export function slideEditCardFor(
   if (last.status === 'failed' || last.status === 'expired') return { state: 'failed', slides, at }
   if (last.status === 'provider_unknown') return { state: 'stuck', slides, at }
   return null
+}
+
+/** Edits finished this close together are one round of fixes: the card names all their slides. */
+const ROUND_MS = 30 * 60 * 1_000
+
+/** The slides of the switched-in edits in the last round, newest first in `edits`. PURE. */
+function appliedRound(edits: readonly SlideEditRow[], variants: ReadonlyMap<string, SlideEditVariantRow>, lastAt: number): number[] {
+  const slides = new Set<number>()
+  for (const edit of edits) {
+    if (edit.status !== 'ready' || !edit.result_variant_id) continue
+    const doneAt = Date.parse(edit.completed_at ?? edit.created_at)
+    if (lastAt - doneAt > ROUND_MS) break
+    if (readSlideEditApply(variants.get(edit.result_variant_id)?.render_metadata, edit.id)?.status === 'applied') {
+      slides.add(edit.source_slide_number ?? 0)
+    }
+  }
+  return [...slides].sort((a, b) => a - b)
 }
 
 function chunks<T>(items: readonly T[], size: number): T[][] {

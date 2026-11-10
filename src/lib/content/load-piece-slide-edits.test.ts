@@ -24,6 +24,20 @@ describe('slideEditCardFor (ENG-2010)', () => {
     expect(slideEditCardFor([edit({})], variants({ edit_apply: { status: 'kept', reason: 'busy', at: '', edit_id: 'e1' } }), now)).toMatchObject({ state: 'kept', reason: 'busy' })
   })
 
+  it('names every slide switched in during the same round', () => {
+    const rows = new Map<string, SlideEditVariantRow>([
+      ['r3', { id: 'r3', content_output_id: 'p', render_metadata: { edit_apply: { status: 'applied', variant_id: 'stack', at: '', edit_id: 'e3' } } }],
+      ['r2', { id: 'r2', content_output_id: 'p', render_metadata: { edit_apply: { status: 'applied', variant_id: 'r2', at: '', edit_id: 'e2' } } }],
+      ['r1', { id: 'r1', content_output_id: 'p', render_metadata: { edit_apply: { status: 'applied', variant_id: 'r1', at: '', edit_id: 'e1' } } }],
+    ])
+    const card = slideEditCardFor([
+      edit({ id: 'e3', result_variant_id: 'r3', source_slide_number: 3, completed_at: '2026-11-10T07:52:00.000Z' }),
+      edit({ id: 'e2', result_variant_id: 'r2', source_slide_number: 2, completed_at: '2026-11-10T07:51:00.000Z' }),
+      edit({ id: 'e1', result_variant_id: 'r1', source_slide_number: 1, completed_at: '2026-11-10T06:00:00.000Z' }),
+    ], rows, now)
+    expect(card).toMatchObject({ state: 'applied', slides: [2, 3] })
+  })
+
   it('treats a ready edit with no outcome as still switching in, then says nothing (an edit from before ENG-2010)', () => {
     expect(slideEditCardFor([edit({ completed_at: '2026-11-10T07:59:30.000Z' })], variants({}), now)).toMatchObject({ state: 'working' })
     expect(slideEditCardFor([edit({})], variants({}), now)).toBeNull()

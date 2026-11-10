@@ -160,6 +160,7 @@ export function SeedreamTargetedEditDialog({
   onUseResult,
   resultActionLabel = 'Use edited result',
   wholeLabel = 'Whole image',
+  resultNote = 'The source image and any saved layers remain unchanged. You will review the new result before using it.',
 }: {
   open: boolean
   title: string
@@ -173,6 +174,8 @@ export function SeedreamTargetedEditDialog({
   resultActionLabel?: string
   /** What the Whole tool is called: "Whole slide" on a carousel, "Whole image" elsewhere. */
   wholeLabel?: string
+  /** ENG-2010 — what happens to the result: a carousel slide is switched in on its own. */
+  resultNote?: string
 }) {
   const [areas, setAreas] = useState<DraftArea[]>([])
   const [wholeImage, setWholeImage] = useState(false)
@@ -458,7 +461,7 @@ export function SeedreamTargetedEditDialog({
             <div className="rounded-[14px] border border-border bg-muted/45 p-4 text-sm leading-6">
               <p className="font-semibold">New flattened result · {formatUsageDollars(SEEDREAM_EDIT_CENTS)} of usage</p>
               <UsageCostHint cents={SEEDREAM_EDIT_CENTS} className="text-sm" />
-              <p className="mt-1 text-muted-foreground">The source image and any saved layers remain unchanged. You will review the new result before using it.</p>
+              <p className="mt-1 text-muted-foreground">{resultNote}</p>
             </div>
             <label className="flex cursor-pointer items-start gap-3 rounded-[14px] border border-border p-3 text-sm leading-5">
               <input
