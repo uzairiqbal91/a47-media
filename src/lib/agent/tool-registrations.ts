@@ -1177,9 +1177,10 @@ export function createAgentToolRegistry(
     register({
       name: 'watch_video',
       // ENG-83 widened the input from YouTube-only to three platforms; ENG-566 added `path` and made
-      // `url` optional; ENG-773 added Facebook to the output's `platform`. Bumped each time so an
-      // effect recorded under an older shape is never replayed against this one.
-      version: 4,
+      // `url` optional; ENG-773 added Facebook to the output's `platform`; ENG-1932 added
+      // `brand_check`. Bumped each time so an effect recorded under an older shape is never replayed
+      // against this one.
+      version: 5,
       label: 'Watching the video',
       description:
         'Watch a video and return an ephemeral transcript plus a breakdown — hook, pacing, on-screen text style, composition, SOUND (music, sound effects, voice delivery, silence; a silent video says "(no audio)") and TONE (mood and sentiment, and where it shifts) — with the platform caption and author when known. Pass `url` for a public video — a YouTube link, a TikTok video link, an Instagram reel/video post link, or a Facebook reel/video link (facebook.com/reel/…, /<page>/videos/…, /watch?v=…) — or `path` for a video the operator ATTACHED in this chat (copy it exactly from the attachment manifest). If both are passed, a real attached path wins; a dummy path is ignored and the public url is used. 3 credits. Not for profiles, hashtags or photo posts; an attached IMAGE goes to read_attachment instead. '
@@ -1199,7 +1200,9 @@ export function createAgentToolRegistry(
         + 'generate_full_pipeline requires. Never call generate_full_pipeline straight off a watch '
         + 'result; it has no article and will refuse. Note that research watches the video again at the '
         + 'same 3 credits, so when the operator wants BOTH an analysis and a piece of content, one '
-        + 'research_topic call can serve both — you do not have to watch it here first.',
+        + 'research_topic call can serve both — you do not have to watch it here first. '
+        // ENG-1932 — the brand guide is too long for `focus`; this loads the workspace's own.
+        + 'BRAND CHECK: when the operator asks whether a video fits their brand ("check it against our brand", "is this on brand?"), pass brand_check: true. The breakdown then ends in a **Brand fit:** part (what matches, what clashes, what to change) judged against this workspace\'s saved brand guidelines; repeat its points rather than adding your own. If it says no guidelines are set, tell the operator that and do not judge the brand yourself.',
       // Two optional inputs rather than a union: the SDK's AJV rejects top-level composition.
       // Neither is refused. A real attached path wins over a dummy url (ENG-1119).
       // A path that is not an attached video is dropped so the public url is watched.
@@ -1208,6 +1211,8 @@ export function createAgentToolRegistry(
         path: z.string().trim().min(1).max(4_000).optional()
           .describe('The exact workspace path of a video the operator attached in this chat.'),
         focus: z.string().trim().max(500).optional().describe('Optional analysis focus.'),
+        brand_check: z.boolean().optional()
+          .describe('true ONLY when the operator asked to check the video against their brand. Adds a Brand fit part judged against this workspace\'s saved brand guidelines. Leave it out otherwise.'),
       }),
       executionClass: 'external_effect', approval: 'never', availability: 'default',
       // ENG-83/565 put an Apify run (up to 100s), a bounded download (up to 90s) and an ffmpeg

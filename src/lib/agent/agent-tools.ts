@@ -182,6 +182,7 @@ import {
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import { downloadSlideParts, readCarouselSlides, type CarouselRead, type SlidePart } from './carousel-slide-read'
 import { watchVideoTarget } from './watch-video-run'
+import { brandFitInstruction, brandFitWasWatched, loadWatchBrandGuide, withBrandFitSection } from './watch-video-brand'
 import { MIN_MODEL_ATTEMPT_MS, startWatchDeadline, watchTimedOut } from './watch-deadline'
 import { executeReadSocialPost } from './read-social-post'
 import { loadStoredDocumentText } from './chat-documents'
@@ -4922,6 +4923,8 @@ export async function executeWatchVideo(
     else rawPath = ''
   }
   const focus = String(args.focus ?? args.question ?? '').trim().slice(0, 500)
+  // ENG-1932 — opt-in only: without it the prompt and the result are exactly as before.
+  const brandCheck = args.brand_check === true
 
   // 1. Decide WHAT is being watched, for free, before any spend.
   //
@@ -4972,6 +4975,14 @@ export async function executeWatchVideo(
   // ENG-1927 — the watch's one clock, started before the charge so the refund after it still lands
   //    inside the tool's own timeout and the ledger lease. Every stage below gets what is left of it.
   const deadline = startWatchDeadline()
+  // ENG-1932 — the brand guide, free and before the charge: THIS turn's workspace only, and only
+  //     once the acting human is re-authorized for it (`loadWatchBrandGuide`). Never a model value.
+  const brandGuide = brandCheck
+    ? await loadWatchBrandGuide(serviceClient, { workspaceId: scoped.workspaceId, actorUserId: scoped.actorUserId })
+    : null
+  const brandInstruction = brandGuide?.status === 'loaded'
+    ? brandFitInstruction(brandGuide.brandName, brandGuide.guide)
+    : undefined
 
   // 2. Meter BEFORE the vendor call (KTD4/R22). ENG-1144: billed to whoever pays for the workspace,
   //    never the acting human. A refusal means NO charge landed (no refund needed).
@@ -5046,7 +5057,7 @@ export async function executeWatchVideo(
       }
       // ENG-1931 — a file with no audio stream is told so, and its Sound section says "(no audio)".
       if (!deadline.allows(MIN_MODEL_ATTEMPT_MS)) throw watchTimedOut()
-      analysis = await analyzeVideoBytes({ bytes, noAudioTrack }, focus, deadline)
+      analysis = await analyzeVideoBytes({ bytes, noAudioTrack }, focus, deadline, brandInstruction)
       // ENG-1926 — a length the probe could not read was cut at 15 minutes by the shrink; say so.
       if (cutAtLimit) analysis = markCutAtLimit(analysis)
     } else {
@@ -5058,6 +5069,7 @@ export async function executeWatchVideo(
         workspaceId: scoped.workspaceId,
         actorUserId: scoped.actorUserId,
         ...(focus ? { focus } : {}),
+        ...(brandInstruction ? { brandInstruction } : {}),
         deadline,
       })
       analysis = watched.analysis
@@ -5087,7 +5099,11 @@ export async function executeWatchVideo(
       success: true,
       data: {
         transcript: analysis.transcript,
-        breakdown: analysis.breakdown,
+        // ENG-1932 — with brand_check, the breakdown ends in a Brand fit part, or a sentence saying
+        // why there is none (no guide set, guide unreadable, video not watched).
+        breakdown: brandGuide
+          ? withBrandFitSection(analysis.breakdown, brandGuide, brandFitWasWatched(analysis.partialReason))
+          : analysis.breakdown,
         // ENG-577 — the words on screen, verbatim and apart from the breakdown's description of how
         // they look. For a silent video this is most of what the video actually says, and the model
         // could previously only reach it mixed into a paragraph about typography.
@@ -5143,7 +5159,7 @@ function watchVideoNote(analysis: Pick<WatchVideoAnalysis, 'partial' | 'partialR
       ? `the video's length could not be read, so only its first ${MAX_VIDEO_SECONDS / 60} minutes were sent to the model (the ${MAX_VIDEO_SECONDS / 60}-minute cut)`
       : analysis.partialReason === 'oversize'
       ? 'the transcript was longer than this chat can carry and was cut at a sentence end'
-      : analysis.partialReason === 'no_breakdown'
+      : analysis.partialReason === 'no_breakdown' || analysis.partialReason === 'not_watched'
         ? 'the model\'s answer ended before it finished'
         : 'the model\'s answer was cut off by the provider before it reached the end of the video'
   return (

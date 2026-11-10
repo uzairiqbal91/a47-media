@@ -285,7 +285,7 @@ export interface WatchVideoAnalysis {
    */
   partial: boolean
   /** Why `partial` is true; absent when it is false. */
-  partialReason?: 'finish_reason' | 'no_breakdown' | 'oversize' | 'duration_cap'
+  partialReason?: 'finish_reason' | 'no_breakdown' | 'not_watched' | 'oversize' | 'duration_cap'
   /**
    * ENG-1926 — the clip's sound is a separate file that could not be joined, so the model watched
    * it silent. An empty or "(no spoken words)" transcript then means "not heard", not "nobody spoke".
@@ -357,7 +357,7 @@ export function detectTranscriptMode(transcript: string): 'verbatim' | 'condense
   return markers && markers.length >= 3 ? 'condensed' : 'verbatim'
 }
 
-export function watchInstruction(focus?: string, durationSeconds?: number | null): string {
+export function watchInstruction(focus?: string, durationSeconds?: number | null, brandInstruction?: string): string {
   const trimmedFocus = (focus ?? '').trim()
   const base = trimmedFocus
     ? `Watch this video. Pay special attention to: ${trimmedFocus}. Still return BOTH the "## TRANSCRIPT" and "## BREAKDOWN" sections in full.`
@@ -375,7 +375,9 @@ export function watchInstruction(focus?: string, durationSeconds?: number | null
     'If the spoken content is longer than that (roughly anything over eight minutes of speech), do NOT stop early: ' +
     'condense it into timestamped passages ([mm:ss] or [h:mm:ss]) that cover the WHOLE video from the first minute ' +
     'to the last, quoting verbatim where the exact words matter (names, numbers, claims, the closing remarks). ' +
-    'Never stop before the video ends, and never fill in anything you did not watch.'
+    'Never stop before the video ends, and never fill in anything you did not watch.' +
+    // ENG-1932 — only with `brand_check` and a loaded guide; without it the prompt is unchanged.
+    (brandInstruction ? `\n\n${brandInstruction}` : '')
   )
 }
 
@@ -615,6 +617,8 @@ export async function analyzeYouTubeVideo(
      * (`null`/`undefined`) proceeds as before and relies on `finish_reason`.
      */
     durationSeconds?: number | null
+    /** ENG-1932 — the Brand fit instruction (`brandFitInstruction`), when `brand_check` loaded a guide. */
+    brandInstruction?: string
     /** ENG-1930 — the video's own captions, as a hint to check names and numbers against the audio. */
     seedTranscript?: string | null
     /** ENG-1927 — the watch's one clock; absent, the call keeps its own fixed limit. */
@@ -630,7 +634,7 @@ export async function analyzeYouTubeVideo(
   }
   let result: WatchReply
   try {
-    result = await runWatch({ url }, withCaptionHint(watchInstruction(focus, duration), opts.seedTranscript), {
+    result = await runWatch({ url }, withCaptionHint(watchInstruction(focus, duration, opts.brandInstruction), opts.seedTranscript), {
       // Pin to the one provider that accepts a YouTube URL; no silent reroute (U1/KTD1).
       only: [OPENROUTER_PROVIDER_GOOGLE_AI_STUDIO],
       allow_fallbacks: false,
@@ -717,7 +721,13 @@ export function withNoAudioSound(breakdown: string): string {
  * {@link MAX_INLINE_VIDEO_BYTES} before any call — a 413 after the charge landed is the failure
  * this guard exists to make impossible.
  */
-export async function analyzeVideoBytes(input: VideoBytesInput, focus?: string, deadline?: WatchDeadline): Promise<WatchVideoAnalysis> {
+export async function analyzeVideoBytes(
+  input: VideoBytesInput,
+  focus?: string,
+  deadline?: WatchDeadline,
+  /** ENG-1932 — the Brand fit instruction, when `brand_check` loaded a guide. */
+  brandInstruction?: string,
+): Promise<WatchVideoAnalysis> {
   const { bytes } = input
   if (!bytes || bytes.length === 0) {
     throw new WatchVideoError('vendor_error', 'The video file was empty.')
@@ -729,7 +739,8 @@ export async function analyzeVideoBytes(input: VideoBytesInput, focus?: string, 
     )
   }
 
-  const instruction = input.noAudioTrack ? `${watchInstruction(focus)}\n\n${NO_AUDIO_TRACK_INSTRUCTION}` : watchInstruction(focus)
+  const base = watchInstruction(focus, undefined, brandInstruction)
+  const instruction = input.noAudioTrack ? `${base}\n\n${NO_AUDIO_TRACK_INSTRUCTION}` : base
   const userText = withCaptionHint(instruction, input.seedTranscript)
 
   let result: WatchReply

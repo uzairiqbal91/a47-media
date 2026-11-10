@@ -68,6 +68,8 @@ export interface WatchVideoRunOptions {
   actorUserId: string
   /** Optional steer for the analysis prompt. */
   focus?: string
+  /** ENG-1932 — the Brand fit instruction, when `watch_video` ran with `brand_check` and a guide. */
+  brandInstruction?: string
   /** ENG-1929 — cancels the watch's ffmpeg runs (the shrink and Instagram's sound join) and a wait for `holdingBytes`. */
   signal?: AbortSignal
   /**
@@ -198,7 +200,12 @@ export async function watchVideoTarget(
     try {
       const tooLong = durationSeconds !== null && durationSeconds > MAX_YOUTUBE_SECONDS
       const seedTranscript = tooLong ? null : await captions
-      analysis = await analyzeYouTubeVideo(target.url, opts.focus, { durationSeconds, deadline, ...(seedTranscript ? { seedTranscript } : {}) })
+      analysis = await analyzeYouTubeVideo(target.url, opts.focus, {
+        durationSeconds,
+        deadline,
+        ...(seedTranscript ? { seedTranscript } : {}),
+        ...(opts.brandInstruction ? { brandInstruction: opts.brandInstruction } : {}),
+      })
     } catch (e) {
       if (!(e instanceof WatchVideoError) || (e.code !== 'vendor_error' && e.code !== 'unavailable')) throw e
       const transcript = await fetchYouTubeTranscriptViaMonid(target.url, { deadlineAt: deadline.at })
@@ -305,7 +312,12 @@ export async function watchVideoTarget(
       }
       // Not enough time left for the model: stop here, before its call is paid for.
       if (!deadline.allows(MIN_MODEL_ATTEMPT_MS)) throw watchTimedOut()
-      return analyzeVideoBytes({ bytes, seedTranscript: acquired.seedTranscript, noAudioTrack }, opts.focus, deadline).catch((e: unknown) => {
+      return analyzeVideoBytes(
+        { bytes, seedTranscript: acquired.seedTranscript, noAudioTrack },
+        opts.focus,
+        deadline,
+        opts.brandInstruction,
+      ).catch((e: unknown) => {
         analysisError = e
         return null
       })
