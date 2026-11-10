@@ -22,7 +22,11 @@ vi.mock('@/lib/supabase/server', () => ({
 
 vi.mock('@/lib/ai/read-operator-url', () => ({ readOperatorUrl: mocks.read }))
 vi.mock('@/lib/ai/openrouter', () => ({ callOpenRouter: mocks.chat }))
-vi.mock('@/lib/net/safe-fetch', () => ({ safeFetch: mocks.fetchImage }))
+// Keep validateExternalURL. parsePage uses it to drop a non-public photo URL (#2416).
+vi.mock('@/lib/net/safe-fetch', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/net/safe-fetch')>()),
+  safeFetch: mocks.fetchImage,
+}))
 vi.mock('@/lib/studio/product-size-reader', () => ({
   readProductSize: mocks.size,
   fetchPageHtml: mocks.page,
