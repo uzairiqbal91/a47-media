@@ -223,7 +223,8 @@ export function SeedreamTargetedEditDialog({
   }
 
   const draft = draftRequest({ wholeImage, wholeInstruction: instruction, areas })
-  const notesLength = composeSeedreamAreaInstruction(areas).length
+  // Nothing typed yet reads 0, not the length of the bare "1. 2. 3." numbering.
+  const notesLength = areas.some((area) => area.note.trim()) ? composeSeedreamAreaInstruction(areas).length : 0
 
   const submit = async () => {
     if (!draft || !confirmed || submitting) return

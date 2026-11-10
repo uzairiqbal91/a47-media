@@ -172,6 +172,7 @@ describe('SeedreamTargetedEditDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Select box' }))
     fireEvent.click(screen.getByRole('button', { name: 'Select target' }))
     expect(screen.getByText('Areas to change · 2/5')).toBeInTheDocument()
+    expect(screen.getByText('0/1,000 across all notes')).toBeInTheDocument()
     fireEvent.change(screen.getByLabelText('Area 1 · Box'), { target: { value: 'Remove the dark box behind the logo' } })
     fireEvent.click(screen.getByLabelText('Confirm targeted edit'))
     const submit = screen.getByRole('button', { name: 'Create edit' })
