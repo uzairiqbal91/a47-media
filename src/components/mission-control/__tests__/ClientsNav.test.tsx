@@ -77,6 +77,32 @@ describe('ClientsNav (ENG-1486)', () => {
     expect(screen.queryByRole('link', { name: 'Ad library' })).toBeNull()
   })
 
+  it('shows Ad review directly under Ad library for staff, current only on the review pages (ENG-1891)', () => {
+    pathname = '/mission-control/ads'
+    const first = renderNav({ isStaff: true })
+    const links = screen.getAllByRole('link').map((link) => link.getAttribute('aria-label'))
+    expect(links.indexOf('Ad review')).toBe(links.indexOf('Ad library') + 1)
+    expect(screen.getByRole('link', { name: 'Ad review' })).toHaveAttribute('href', '/mission-control/ads/review')
+    expect(screen.getByRole('link', { name: 'Ad review' })).not.toHaveAttribute('aria-current')
+    first.unmount()
+    for (const path of ['/mission-control/ads/review', '/mission-control/ads/review/0f3c1a52-2b6e-4f1e-9a51-6f1f0c9b1d2a']) {
+      pathname = path
+      const { unmount } = renderNav({ isStaff: true })
+      expect(screen.getByRole('link', { name: 'Ad review' })).toHaveAttribute('aria-current', 'page')
+      expect(screen.getByRole('link', { name: 'Ad library' })).not.toHaveAttribute('aria-current')
+      unmount()
+    }
+    pathname = '/w/w1/library'
+  })
+
+  it('hides Ad review from non-staff and external logins (ENG-1891)', () => {
+    const { unmount } = renderNav()
+    expect(screen.queryByRole('link', { name: 'Ad review' })).toBeNull()
+    unmount()
+    renderNav({ isStaff: true, isExternal: true })
+    expect(screen.queryByRole('link', { name: 'Ad review' })).toBeNull()
+  })
+
   it('hides Studio and Add client for external users, and keeps Dashboard', () => {
     renderNav({ isExternal: true })
     expect(screen.getByRole('link', { name: 'Dashboard' })).toHaveAttribute('href', '/mission-control')

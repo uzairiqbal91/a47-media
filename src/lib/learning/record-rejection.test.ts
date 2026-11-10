@@ -248,6 +248,33 @@ describe('recordRejectionLearning (ENG-892)', () => {
     await recordRejectionLearning({ ...baseParams(client), contentOutputId: null })
     expect(mocks.distillRejectionToLessons).not.toHaveBeenCalled()
   })
+
+  describe('a rejection with no content row (ENG-1891 ad test videos)', () => {
+    const AD_PIECE = { caption: '', slides: [], snippet: 'A coffee test ad video. Template: Reveal. Hook: The bag opens' }
+    const adParams = (client: never) => ({
+      ...baseParams(client),
+      contentOutputId: null,
+      piece: AD_PIECE,
+      rejectionKey: 'ad-review:review-1',
+    })
+
+    it('teaches from the given piece, keyed on the caller\'s key, without reading content_outputs', async () => {
+      const client = { rpc: async () => ({ data: true, error: null }), from: () => { throw new Error('no table read expected') } } as never
+      await recordRejectionLearning(adParams(client))
+      expect(mocks.distillRejectionToLessons).toHaveBeenCalledWith(expect.objectContaining({ piece: AD_PIECE, reviewerIsStaff: true }))
+      expect(mocks.learnedFromRejection).toHaveBeenCalledWith(client, WORKSPACE_ID, 'ad-review:review-1')
+      expect(mocks.saveLesson).toHaveBeenCalledTimes(2)
+      expect(mocks.saveLesson.mock.calls[0][1]).toMatchObject({ workspaceId: WORKSPACE_ID, contentOutputId: null, rejectionKey: 'ad-review:review-1' })
+      expect(mocks.recordPlatformLearningSignal).toHaveBeenCalledWith(expect.objectContaining({ sourceWorkspaceId: WORKSPACE_ID, contentOutputId: null }))
+    })
+
+    it('does nothing with a piece but no key of its own', async () => {
+      const { client } = clientReturning(CAROUSEL_ROW)
+      await recordRejectionLearning({ ...adParams(client), rejectionKey: '  ' })
+      await recordRejectionLearning({ ...adParams(client), rejectionKey: undefined })
+      expect(mocks.distillRejectionToLessons).not.toHaveBeenCalled()
+    })
+  })
 })
 
 describe('rejectedPieceContext', () => {

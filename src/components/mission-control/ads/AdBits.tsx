@@ -1,6 +1,7 @@
 import { ImageOff } from 'lucide-react'
 import { adKindOf, adTypeOf } from '@/lib/ads/ad-library-score'
 import { AD_TAG_HELP, AD_TYPE_LABELS } from '@/lib/ads/ad-library-view'
+import { AD_VERDICT_LABELS, type AdVerdict, type ParsedAiCheck } from '@/lib/ads/ad-review-view'
 import { cn } from '@/lib/utils'
 
 /**
@@ -117,4 +118,39 @@ export function fmtCount(n: number | null): string {
 
 export function fmtRate(r: number | null): string {
   return r == null ? '–' : `${(r * 100).toFixed(1)}%`
+}
+
+/** ENG-1891: green for pass and keep. The brand colour is red in the A47 theme, so it would read as a failure. */
+const PASS_CLASS = 'bg-success/10 text-success'
+const FAIL_CLASS = 'bg-destructive/10 text-destructive'
+
+const VERDICT_CLASS: Record<AdVerdict, string> = {
+  keep: PASS_CLASS,
+  fix: 'bg-warning/15 text-foreground',
+  drop: FAIL_CLASS,
+}
+
+/** ENG-1891 — Andre's keep / fix / drop, or "Not reviewed" when there is none yet. */
+export function VerdictBadge({ verdict }: { verdict: AdVerdict | null }) {
+  if (!verdict) {
+    return <span className={cn(TAG_CLASS, 'border text-muted-foreground')}>Not reviewed</span>
+  }
+  return <span className={cn(TAG_CLASS, VERDICT_CLASS[verdict])}>{AD_VERDICT_LABELS[verdict]}</span>
+}
+
+/** ENG-1891 — the ENG-1832 AI check: pass or fail with how many of the six passed. */
+export function AiCheckBadge({ check }: { check: ParsedAiCheck | null }) {
+  if (!check) return <span className={cn(TAG_CLASS, 'border text-muted-foreground')}>Not checked</span>
+  return (
+    <span className={cn(TAG_CLASS, check.overall === 'pass' ? PASS_CLASS : FAIL_CLASS)}>
+      AI check {check.overall === 'pass' ? 'pass' : 'fail'} · {check.passed}/{check.checks.length}
+    </span>
+  )
+}
+
+/** ENG-1891 — one AI check's result. */
+export function PassFailBadge({ pass, className }: { pass: boolean; className?: string }) {
+  return (
+    <span className={cn(TAG_CLASS, pass ? PASS_CLASS : FAIL_CLASS, className)}>{pass ? 'Pass' : 'Fail'}</span>
+  )
 }
