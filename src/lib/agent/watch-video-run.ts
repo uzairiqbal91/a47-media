@@ -32,6 +32,7 @@ import {
   type WatchPlatform,
   type WatchTarget,
 } from '@/lib/ingest/social-post-media'
+import { readXPost, X_POST_NO_VIDEO_REASON } from '@/lib/ingest/x-video'
 import { fetchYouTubeVideoInfo } from '@/lib/ingest/youtube-metadata'
 import { readYouTubeTranscript, type TranscriptLine } from '@/lib/ingest/youtube-moment'
 import {
@@ -40,6 +41,7 @@ import {
   decideVideoTransport,
   markCutAtLimit,
   MAX_SOURCE_VIDEO_BYTES,
+  MAX_VIDEO_SECONDS,
   MAX_YOUTUBE_SECONDS,
   WatchVideoError,
   type WatchVideoAnalysis,
@@ -169,10 +171,30 @@ async function facebookCaptionFallback(
 }
 
 /**
+ * ENG-1924 — an X link names a POST, and most X posts are text. Read it FREE (X's public embed
+ * endpoint) before `watch_video` charges, so a text post, a missing post, a shared video or one over
+ * fifteen minutes is refused by name with nothing charged. Null means: go ahead and charge.
+ */
+export async function xWatchRefusal(url: string): Promise<string | null> {
+  const post = await readXPost(url, { maxBytes: MAX_SOURCE_VIDEO_BYTES })
+  if (!post.ok) {
+    if (post.reason === X_POST_NO_VIDEO_REASON) {
+      return 'That X post has no video, so there is nothing to watch. Nothing was charged. To read what the post says, call read_social_post with the same link.'
+    }
+    return `${post.reason} Nothing was charged.`
+  }
+  const seconds = post.video.durationSeconds
+  if (seconds != null && seconds > MAX_VIDEO_SECONDS) {
+    return `That X video is ${Math.round(seconds / 60)} minutes long; the agent can watch up to ${MAX_VIDEO_SECONDS / 60} minutes. Nothing was charged.`
+  }
+  return null
+}
+
+/**
  * Watch a classified video URL and return its analysis plus what the platform says about it.
  *
  * Throws {@link WatchVideoError} for every refusal, so a caller's single refund guard covers all of
- * them. YouTube is fetched BY GEMINI from the URL; TikTok, Instagram and Facebook bytes are fetched by us,
+ * them. YouTube is fetched BY GEMINI from the URL; TikTok, Instagram, Facebook and X bytes are fetched by us,
  * shrunk when large, and sent inline. The temp directory is always removed.
  */
 export async function watchVideoTarget(

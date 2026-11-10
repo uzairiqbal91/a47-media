@@ -33,6 +33,12 @@ vi.mock('@/lib/ingest/social-post-media', async (orig) => {
     fetchFacebookPostViaMonid: (...a: unknown[]) => facebookPostMonidMock(...a),
   }
 })
+// ENG-1924 — the free X post read that runs before the charge.
+const readXPostMock = vi.fn()
+vi.mock('@/lib/ingest/x-video', async (orig) => {
+  const actual = await orig<typeof import('@/lib/ingest/x-video')>()
+  return { ...actual, readXPost: (...a: unknown[]) => readXPostMock(...a) }
+})
 const bytesMock = vi.fn()
 const youtubeMock = vi.fn()
 vi.mock('@/lib/agent/watch-video', async (orig) => {
@@ -352,6 +358,75 @@ describe('Instagram reel', () => {
     const data = res.data as Record<string, unknown>
     expect(data.note).toMatch(/^SOUND MISSING: the sound could not be loaded, so the transcript is missing\./)
     expect(callLog).toEqual(['rpc:deduct_credits'])
+  })
+})
+
+describe('X post with a video (ENG-1924)', () => {
+  const X_POST = 'https://twitter.com/GulfNews/status/1843567890123456789?s=20'
+  const X_CANONICAL = 'https://x.com/GulfNews/status/1843567890123456789'
+  const xVideo = (durationSeconds: number | null) => ({ ok: true, video: { videoUrl: 'https://video.twimg.com/a.mp4', durationSeconds, text: 'Breaking', authorHandle: '@GulfNews' } })
+
+  it('reads the post free, charges once, and returns the watch with platform x', async () => {
+    readXPostMock.mockResolvedValueOnce(xVideo(42))
+    acquireMock.mockResolvedValueOnce(await acquiredFile(2048, { platform: 'x', sourceUrl: X_CANONICAL, authorHandle: '@GulfNews', caption: 'Breaking', durationSeconds: 42, seedTranscript: undefined }))
+    const res = await executeAgentTool('watch_video', { url: X_POST }, WS, USER, client)
+    expect(res.success).toBe(true)
+    const data = res.data as Record<string, unknown>
+    expect(data.platform).toBe('x')
+    expect(data.source_url).toBe(X_CANONICAL)
+    expect(data.author).toBe('@GulfNews')
+    expect(data.transcript).toContain('Katy Perry')
+    expect(data.breakdown).toContain('BREAKDOWN')
+    expect(readXPostMock).toHaveBeenCalledWith(X_CANONICAL, expect.objectContaining({ maxBytes: 200 * 1024 * 1024 }))
+    expect(acquireMock.mock.calls[0][0]).toMatchObject({ platform: 'x', url: X_CANONICAL })
+    expect(callLog).toEqual(['rpc:deduct_credits'])
+  })
+
+  it('a text-only X post is refused by name, pointed at read_social_post, and nothing is charged', async () => {
+    readXPostMock.mockResolvedValueOnce({ ok: false, code: 'unsupported_post', reason: 'That X post has no video.' })
+    const res = await executeAgentTool('watch_video', { url: X_POST }, WS, USER, client)
+    expect(res.success).toBe(false)
+    expect(res.error).toMatch(/has no video/)
+    expect(res.error).toMatch(/read_social_post/)
+    expect(res.error).toMatch(/Nothing was charged/)
+    expect(callLog).toHaveLength(0)
+    expect(acquireMock).not.toHaveBeenCalled()
+  })
+
+  it('an X video over fifteen minutes is refused before any charge', async () => {
+    readXPostMock.mockResolvedValueOnce(xVideo(16 * 60))
+    const res = await executeAgentTool('watch_video', { url: X_POST }, WS, USER, client)
+    expect(res.success).toBe(false)
+    expect(res.error).toMatch(/16 minutes long/)
+    expect(res.error).toMatch(/15 minutes/)
+    expect(callLog).toHaveLength(0)
+    expect(acquireMock).not.toHaveBeenCalled()
+  })
+
+  it('a missing or shared-video X post is refused free with its reason', async () => {
+    readXPostMock.mockResolvedValueOnce({ ok: false, code: 'unavailable', reason: 'That X post could not be found: it may be private or deleted.' })
+    const res = await executeAgentTool('watch_video', { url: X_POST }, WS, USER, client)
+    expect(res.success).toBe(false)
+    expect(res.error).toMatch(/could not be found.*Nothing was charged/)
+    expect(callLog).toHaveLength(0)
+  })
+
+  it('an X video with no reported length is charged, and a failed download is refunded', async () => {
+    readXPostMock.mockResolvedValueOnce(xVideo(null))
+    acquireMock.mockResolvedValueOnce({ ok: false, code: 'vendor_error', reason: 'The X video could not be downloaded.' })
+    const res = await executeAgentTool('watch_video', { url: X_POST }, WS, USER, client)
+    expect(res.success).toBe(false)
+    expect(res.error).toMatch(/refunded/)
+    expect(callLog).toEqual(['rpc:deduct_credits', 'rpc:refund_credits'])
+    expect(bytesMock).not.toHaveBeenCalled()
+  })
+
+  it('an X profile is refused free without reading anything', async () => {
+    const res = await executeAgentTool('watch_video', { url: 'https://x.com/GulfNews' }, WS, USER, client)
+    expect(res.success).toBe(false)
+    expect(res.error).toMatch(/X profile or page/)
+    expect(readXPostMock).not.toHaveBeenCalled()
+    expect(callLog).toHaveLength(0)
   })
 })
 

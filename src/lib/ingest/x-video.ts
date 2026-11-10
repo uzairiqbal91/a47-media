@@ -18,6 +18,8 @@ export const X_VIDEO_HOST_SUFFIXES = ['video.twimg.com'] as const
 const SYNDICATION_URL = 'https://cdn.syndication.twimg.com/tweet-result'
 const SYNDICATION_TIMEOUT_MS = 15_000
 const SYNDICATION_MAX_BYTES = 2 * 1024 * 1024
+/** ENG-1924 — `readXPost`'s refusal for a post with no video, so a caller can tell it from a bad link. */
+export const X_POST_NO_VIDEO_REASON = 'That X post has no video.'
 
 /** `/<handle>/status/<id>` (also `/i/status/<id>` and `/i/web/status/<id>`). The id, or null. */
 export function xStatusId(url: string): string | null {
@@ -183,7 +185,7 @@ export async function readXPost(postUrl: string, options: { maxBytes?: number } 
   }
 
   const video = parseSyndicationVideo(json, options.maxBytes)
-  if (!video) return { ok: false, code: 'unsupported_post', reason: 'That X post has no video.' }
+  if (!video) return { ok: false, code: 'unsupported_post', reason: X_POST_NO_VIDEO_REASON }
   // A post that shares someone else's video is not that video's creator: crediting it would be false.
   if (video.sharedFromStatusId) {
     return { ok: false, code: 'unsupported_post', reason: `That X post shares someone else's video. Use the original post: https://x.com/i/status/${video.sharedFromStatusId}` }

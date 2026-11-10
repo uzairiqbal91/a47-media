@@ -1137,7 +1137,7 @@ export function createAgentToolRegistry(
         + 'Takes an X (x.com / twitter.com) post link (an x.com/<user>/status/<id> URL) or a Threads post link (threads.com/@user/post/<code>). Use it when the operator wants a post READ, quoted, summarised or explained — "what does this tweet say?" — and for nothing more. '
         + 'What it returns is context for THIS CONVERSATION and is never a citable source. TO MAKE CONTENT *ABOUT* A POST, call research_topic with the same URL in `source_urls`: research reads the post as a source, follows its link, and returns the article_id generation needs. '
         + 'Also takes a Threads (threads.com) post link: text, author and its photo URLs (describe the photos with read_image_url on the same URL). '
-        + 'Never send an X link to read_image_url (it is a page, not an image). Instagram and Facebook posts go to read_image_url (caption + photos), videos to watch_video, accounts to read_social_account.',
+        + 'Never send an X link to read_image_url (it is a page, not an image). Instagram and Facebook photo posts go to read_image_url (caption + photos). Instagram and Facebook videos go to watch_video. Accounts go to read_social_account. An X post that HAS A VIDEO the operator wants watched ("watch this", what is said or shown in it) goes to watch_video with the same link; this tool reads only the post\'s words.',
       inputSchema: z.object({
         url: workflowHttpUrl('The public link to ONE post — an x.com or twitter.com status URL').max(2_048),
       }),
@@ -1177,17 +1177,17 @@ export function createAgentToolRegistry(
     register({
       name: 'watch_video',
       // ENG-83 widened the input from YouTube-only to three platforms; ENG-566 added `path` and made
-      // `url` optional; ENG-773 added Facebook to the output's `platform`; ENG-1932 added
-      // `brand_check`. Bumped each time so an effect recorded under an older shape is never replayed
+      // `url` optional; ENG-773 added Facebook; ENG-1932 added `brand_check` (version 5); ENG-1924
+      // added X. Bumped each time so an effect recorded under an older shape is never replayed
       // against this one.
-      version: 5,
+      version: 6,
       label: 'Watching the video',
       description:
-        'Watch a video and return an ephemeral transcript plus a breakdown — hook, pacing, on-screen text style, composition, SOUND (music, sound effects, voice delivery, silence; a silent video says "(no audio)") and TONE (mood and sentiment, and where it shifts) — with the platform caption and author when known. Pass `url` for a public video — a YouTube link, a TikTok video link, an Instagram reel/video post link, or a Facebook reel/video link (facebook.com/reel/…, /<page>/videos/…, /watch?v=…) — or `path` for a video the operator ATTACHED in this chat (copy it exactly from the attachment manifest). If both are passed, a real attached path wins; a dummy path is ignored and the public url is used. 3 credits. Not for profiles, hashtags or photo posts; an attached IMAGE goes to read_attachment instead. '
+        'Watch a video and return an ephemeral transcript plus a breakdown — hook, pacing, on-screen text style, composition, SOUND (music, sound effects, voice delivery, silence; a silent video says "(no audio)") and TONE (mood and sentiment, and where it shifts) — with the platform caption and author when known. Pass `url` for a public video — a YouTube link, a TikTok video link, an Instagram reel/video post link, a Facebook reel/video link (facebook.com/reel/…, /<page>/videos/…, /watch?v=…), or an X (x.com / twitter.com) post link whose post has a video — or `path` for a video the operator ATTACHED in this chat (copy it exactly from the attachment manifest). If both are passed, a real attached path wins; a dummy path is ignored and the public url is used. 3 credits. Not for profiles, hashtags or photo posts; an X post with no video is refused free (read it with read_social_post); an attached IMAGE goes to read_attachment instead. '
         // ENG-778 — the ceilings and the cut-off flag, stated where the model reads them. A video the
         // tool cannot take is refused by name before any charge; a result it could only half write
         // says so in `partial`, and the model must repeat that rather than invent the ending.
-        + 'LIMITS: YouTube up to about 2½ hours; TikTok, Instagram, Facebook and attached videos up to 15 minutes — longer is refused by name, nothing is charged. The transcript is capped at about 1,000 words: for anything over ~8 minutes of speech it comes back as timestamped condensed passages covering the whole video (`transcript_mode: condensed`) rather than verbatim. If the result says `partial: true`, the answer was cut off and the transcript covers only the opening of the video: say so to the operator and NEVER describe or guess at what comes after it. '
+        + 'LIMITS: YouTube up to about 2½ hours; TikTok, Instagram, Facebook, X and attached videos up to 15 minutes — longer is refused by name, nothing is charged. The transcript is capped at about 1,000 words: for anything over ~8 minutes of speech it comes back as timestamped condensed passages covering the whole video (`transcript_mode: condensed`) rather than verbatim. If the result says `partial: true`, the answer was cut off and the transcript covers only the opening of the video: say so to the operator and NEVER describe or guess at what comes after it. '
         // ENG-577 — the dead end this sentence used to be. It said only what a watch is NOT, so a
         // model asked to "watch this reel and make a carousel about it" read the whole job as
         // impossible, called generate_full_pipeline with no article, and retried the refusal three
@@ -1207,7 +1207,7 @@ export function createAgentToolRegistry(
       // Neither is refused. A real attached path wins over a dummy url (ENG-1119).
       // A path that is not an attached video is dropped so the public url is watched.
       inputSchema: z.object({
-        url: workflowHttpUrl('The public YouTube, TikTok, Instagram or Facebook video URL').max(2_048).optional(),
+        url: workflowHttpUrl('The public YouTube, TikTok, Instagram, Facebook or X video URL').max(2_048).optional(),
         path: z.string().trim().min(1).max(4_000).optional()
           .describe('The exact workspace path of a video the operator attached in this chat.'),
         focus: z.string().trim().max(500).optional().describe('Optional analysis focus.'),

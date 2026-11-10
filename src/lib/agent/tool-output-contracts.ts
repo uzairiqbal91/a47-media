@@ -537,7 +537,7 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     source_url: z.string(),
     // ENG-83 — declared HERE and in the safe half below, or the model sees neither. Optional because
     // a durable replay of a version-1 result carries none of them.
-    platform: z.enum(['youtube', 'tiktok', 'instagram', 'facebook', 'upload']).optional(),
+    platform: z.enum(['youtube', 'tiktok', 'instagram', 'facebook', 'x', 'upload']).optional(),
     author: z.string().optional(),
     caption: z.string().optional(),
     duration_seconds: z.number().int().nonnegative().optional(),
@@ -1311,7 +1311,7 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     breakdown: safeText,
     source_url: safeUrl,
     /** ENG-83 — the strict twin of the four fields above. */
-    platform: safeOptional(safeValue(z.enum(['youtube', 'tiktok', 'instagram', 'facebook', 'upload']))),
+    platform: safeOptional(safeValue(z.enum(['youtube', 'tiktok', 'instagram', 'facebook', 'x', 'upload']))),
     author: safeOptional(safeStatus),
     caption: safeOptional(safeText),
     /** ENG-577 — declared in BOTH layers or the model never sees it. */

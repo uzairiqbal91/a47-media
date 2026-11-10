@@ -174,6 +174,7 @@ import {
   socialVendorsConfigured,
   SOCIAL_READ_UNCONFIGURED,
   classifyWatchUrl,
+  classifyWatchVideoUrl,
   type SocialPostMedia,
   type SocialPostSlide,
   type WatchPlatform,
@@ -181,7 +182,7 @@ import {
 } from '@/lib/ingest/social-post-media'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import { downloadSlideParts, readCarouselSlides, type CarouselRead, type SlidePart } from './carousel-slide-read'
-import { watchVideoTarget } from './watch-video-run'
+import { watchVideoTarget, xWatchRefusal } from './watch-video-run'
 import { brandFitInstruction, brandFitWasWatched, loadWatchBrandGuide, withBrandFitSection } from './watch-video-brand'
 import { MIN_MODEL_ATTEMPT_MS, startWatchDeadline, watchTimedOut } from './watch-deadline'
 import { executeReadSocialPost } from './read-social-post'
@@ -4910,7 +4911,7 @@ export async function executeWatchVideo(
   if (!rawUrl && !rawPath) {
     return {
       success: false,
-      error: 'Pass either url — a public YouTube, TikTok, Instagram or Facebook video link — or path, the exact path of a video the operator attached in this chat.',
+      error: 'Pass either url — a public YouTube, TikTok, Instagram, Facebook or X video link — or path, the exact path of a video the operator attached in this chat.',
     }
   }
   // ENG-1119 — models often fill both optional fields. A REAL attached path wins over a dummy url.
@@ -4950,7 +4951,8 @@ export async function executeWatchVideo(
     if (!resolved.ok) return { success: false, error: resolved.error }
     uploaded = { path: `${checked.ref.bucket}/${checked.ref.path}`, signedUrl: resolved.signedUrl, bytes: resolved.bytes }
   } else {
-    const classified = classifyWatchUrl(rawUrl)
+    // ENG-1924 — X-aware here only; the shared `classifyWatchUrl` keeps X out (see its warning).
+    const classified = classifyWatchVideoUrl(rawUrl)
     if (!classified.ok) return { success: false, error: classified.message }
     target = classified
   }
@@ -4972,6 +4974,11 @@ export async function executeWatchVideo(
     }
   }
 
+  // ENG-1924 — an X link is a post, usually text: read it free and refuse before the charge.
+  if (target?.platform === 'x') {
+    const refusal = await xWatchRefusal(target.url)
+    if (refusal) return { success: false, error: refusal }
+  }
   // ENG-1927 — the watch's one clock, started before the charge so the refund after it still lands
   //    inside the tool's own timeout and the ledger lease. Every stage below gets what is left of it.
   const deadline = startWatchDeadline()

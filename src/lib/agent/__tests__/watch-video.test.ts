@@ -155,7 +155,7 @@ describe('AE5 — validateYouTubeUrl', () => {
   it('a non-YouTube host is refused through the tool with NO charge and NO vendor call', async () => {
     const res = await executeAgentTool('watch_video', { url: 'https://vimeo.com/12345' }, WS, USER, currentClient)
     expect(res.success).toBe(false)
-    expect(res.error).toMatch(/Only YouTube, TikTok, Instagram and Facebook/)
+    expect(res.error).toMatch(/Only YouTube, TikTok, Instagram, Facebook and X/)
     expect(callLog).toHaveLength(0) // never metered
     expect(videoMock).not.toHaveBeenCalled() // never reached Gemini
   })

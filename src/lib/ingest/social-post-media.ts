@@ -47,7 +47,7 @@ import {
 } from '@/lib/clip-reel/fetch-instagram-clip'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { validateYouTubeUrl } from '@/lib/agent/watch-video'
-import { canonicalXStatusUrl, downloadXVideoFile, readXPost } from './x-video'
+import { canonicalXStatusUrl, downloadXVideoFile, readXPost, X_HOSTS } from './x-video'
 import type { ReelCostRef } from '@/lib/clip-reel/reel-watch'
 import { fetchThreadsPost, isThreadsHost, threadsPostRef } from '@/lib/ai/threads-post'
 
@@ -1029,11 +1029,11 @@ export function classifyWatchUrl(raw: string): WatchTarget {
       message: 'That is a Facebook page, group or short link, not one post or video. Paste the link to a single Facebook reel, video or post (fb.watch short links are not supported yet).',
     }
   }
-  return {
-    ok: false,
-    code: 'bad_host',
-    message: `Only YouTube, TikTok, Instagram and Facebook video links can be watched right now (got "${host}").`,
-  }
+  return { ok: false, code: 'bad_host', message: unwatchableHostMessage('YouTube, TikTok, Instagram and Facebook', host) }
+}
+
+function unwatchableHostMessage(platforms: string, host: string): string {
+  return `Only ${platforms} video links can be watched right now (got "${host}").`
 }
 
 /**
@@ -1043,13 +1043,44 @@ export function classifyWatchUrl(raw: string): WatchTarget {
  * ⚠ X is deliberately NOT in `classifyWatchUrl`. That function is also "can chat and research watch
  * this paste", and claiming X there would send every pasted X post — mostly text news — to the paid
  * video reader ahead of the X text adapter, and re-route bare X pastes in chat. Only the reel
- * pipeline (morning top-ups, swaps, chat reels) reads X posts as video.
+ * pipeline (morning top-ups, swaps, chat reels) and `watch_video` ({@link classifyWatchVideoUrl},
+ * ENG-1924) read X posts as video.
  */
 export function classifyReelSourceUrl(raw: string): WatchTarget {
   const trimmed = (raw ?? '').trim()
   const x = canonicalXStatusUrl(trimmed)
   if (x) return { ok: true, platform: 'x', url: x }
   return classifyWatchUrl(trimmed)
+}
+
+/**
+ * ENG-1924 — what `watch_video` itself may watch: {@link classifyWatchUrl} plus ONE X post. Like
+ * {@link classifyReelSourceUrl} it keeps X out of the shared classifier (see the warning above), so a
+ * pasted X text post in chat or research still goes to the X text reader. Whether the post actually
+ * HAS a video is not known from the link; the caller reads the post, free, before any charge.
+ */
+export function classifyWatchVideoUrl(raw: string): WatchTarget {
+  const trimmed = (raw ?? '').trim()
+  const x = canonicalXStatusUrl(trimmed)
+  if (x) return { ok: true, platform: 'x', url: x }
+  let host = ''
+  try {
+    host = new URL(trimmed).hostname.toLowerCase().replace(/\.$/, '')
+  } catch {
+    return classifyWatchUrl(trimmed)
+  }
+  if (X_HOSTS.has(host)) {
+    return {
+      ok: false,
+      code: 'bad_host',
+      message: 'That is an X profile or page, not one post. Paste the link to a single X post that has a video.',
+    }
+  }
+  const classified = classifyWatchUrl(trimmed)
+  if (!classified.ok && classified.message === unwatchableHostMessage('YouTube, TikTok, Instagram and Facebook', host)) {
+    return { ...classified, message: unwatchableHostMessage('YouTube, TikTok, Instagram, Facebook and X', host) }
+  }
+  return classified
 }
 
 const BROWSER_UA =
