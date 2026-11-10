@@ -45,6 +45,26 @@ export interface ContentLogEntry {
    * Json on the log. Later parses keep it.
    */
   feedbackConversationId?: string
+  /**
+   * ENG-2009 — "Reject & fix it" requests made on this version, oldest first. Each runs in a staff
+   * chat; its `outcome` is written once that turn has ended. A fix that changed nothing leaves the
+   * version as it was, so one version can carry several. Json on the log. Later parses keep it.
+   */
+  fixes?: ContentLogFix[]
+}
+
+export interface ContentLogFix {
+  taskId: string
+  conversationId: string
+  note: string
+  requestedAt: string
+  requestedBy: string
+  /** A hash of the piece's words and media when the fix was asked for. */
+  before?: string
+  /** `changed` when the piece differs from `before` or a newer version followed, otherwise `unchanged`. Absent while it runs. */
+  outcome?: 'changed' | 'unchanged'
+  /** The agent's last reply in that turn, shortened. What it did, or why it could not. */
+  reply?: string
 }
 
 export interface ContentLogSource {
@@ -173,6 +193,27 @@ function readFeedbackConversationId(value: unknown): string | undefined {
   return typeof value === 'string' && FEEDBACK_CONVERSATION_ID.test(value) ? value : undefined
 }
 
+/** A stored fix request. Anything missing an id, a note or a time is dropped, never repaired. */
+function readFix(value: unknown): ContentLogFix | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const row = value as Record<string, unknown>
+  const taskId = readFeedbackConversationId(row.taskId)
+  const conversationId = readFeedbackConversationId(row.conversationId)
+  const note = typeof row.note === 'string' ? row.note.trim() : ''
+  const requestedAt = typeof row.requestedAt === 'string' ? row.requestedAt : ''
+  const requestedBy = readFeedbackConversationId(row.requestedBy)
+  if (!taskId || !conversationId || !note || !requestedAt || !requestedBy) return undefined
+  const outcome = row.outcome === 'changed' || row.outcome === 'unchanged' ? row.outcome : undefined
+  const reply = typeof row.reply === 'string' && row.reply.trim() ? row.reply.trim() : undefined
+  const before = typeof row.before === 'string' && row.before ? row.before : undefined
+  return {
+    taskId, conversationId, note, requestedAt, requestedBy,
+    ...(before ? { before } : {}),
+    ...(outcome ? { outcome } : {}),
+    ...(reply ? { reply } : {}),
+  }
+}
+
 /** The feedback chat already stored for this piece, newest version first. */
 export function storedFeedbackConversationId(entries: ContentLogEntry[]): string | null {
   for (let i = entries.length - 1; i >= 0; i -= 1) {
@@ -268,6 +309,7 @@ export function parseContentLog(raw: unknown): ContentLogEntry[] {
       ? row.variantId.trim()
       : variantIdFromLogKey(typeof row.key === 'string' ? row.key : undefined)
     const feedbackConversationId = readFeedbackConversationId(row.feedbackConversationId)
+    const fixes = Array.isArray(row.fixes) ? row.fixes.flatMap((item) => readFix(item) ?? []) : []
     entries.push({
       version,
       generatedAt: typeof row.generatedAt === 'string' ? row.generatedAt : null,
@@ -280,6 +322,7 @@ export function parseContentLog(raw: unknown): ContentLogEntry[] {
       ...(variantId ? { variantId } : {}),
       ...(typeof row.key === 'string' && row.key ? { key: row.key } : {}),
       ...(feedbackConversationId ? { feedbackConversationId } : {}),
+      ...(fixes.length > 0 ? { fixes } : {}),
     })
   }
   return entries.sort((a, b) => a.version - b.version)

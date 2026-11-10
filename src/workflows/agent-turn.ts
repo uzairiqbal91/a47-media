@@ -1304,6 +1304,13 @@ async function chargeTurnUsageFromStep(input: ChargeTurnUsageInput): Promise<unk
   return { status: result.status }
 }
 
+/** ENG-2009 — a "Reject & fix it" turn puts its piece back in review when it ends. A no-op otherwise. */
+async function settleStaffFixFromStep(taskId: string): Promise<void> {
+  'use step'
+  const { settleStaffFixForTask } = await import('@/lib/content/staff-fix')
+  await settleStaffFixForTask(await createServiceClient(), taskId)
+}
+
 async function markTaskTerminalFromStep(
   input: MarkTaskTerminalInput,
 ): Promise<boolean> {
@@ -2668,5 +2675,9 @@ export async function agentTurnWorkflow(
     }
   }
   const writable = getWritable<ModelCallStreamPart>()
-  return await runProductionAgent({ taskId: parsed.taskId, writable })
+  const result = await runProductionAgent({ taskId: parsed.taskId, writable })
+  // After the terminal write, on every returned outcome (done, failed, stopped). Not in a `finally`:
+  // a thrown turn is settled by the feed instead (`loadPieceFixes`). The step never throws.
+  await settleStaffFixFromStep(parsed.taskId)
+  return result
 }

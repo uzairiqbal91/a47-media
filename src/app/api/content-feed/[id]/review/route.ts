@@ -17,7 +17,9 @@ import { startClientFeedbackTurn } from '@/lib/content/client-feedback'
 import { cleanApprovalNote } from '@/lib/learning/approval-notes'
 import { clearTakenBackOnApprove } from '@/lib/editorial/take-back-approval'
 import { durableDisplayLinks } from '@/lib/storage/durable-display-links'
-import { recordVersionRejection } from '@/lib/content/content-log'
+import { parseContentLog, readPieceLogSnapshot, recordVersionRejection } from '@/lib/content/content-log'
+import { FIX_LIMIT_MESSAGE, MAX_FIXES_PER_PIECE, fixCount, fixRunning, startStaffFixTurn, type StaffFixStart } from '@/lib/content/staff-fix'
+import { isStaffActor } from '@/lib/workspace/resolve-workspace-actor'
 
 type RouteParams = { params: Promise<{ id: string }> }
 
@@ -29,6 +31,8 @@ type RouteParams = { params: Promise<{ id: string }> }
  * Body:
  *   action: 'approve' | 'reject'
  *   rejection_reason?: string (required when action is 'reject')
+ *   fix?: true — ENG-2009 "Reject & fix it": after the reject is stored, a staff turn fixes this same
+ *     piece from the note and puts it back in review. Team only; at most three per piece.
  */
 export async function POST(req: NextRequest, { params }: RouteParams) {
   const { id } = await params
@@ -57,6 +61,8 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       { status: 400 }
     )
   }
+
+  const wantsFix = action === 'reject' && body.fix === true
 
   // Fetch via the SERVICE client. `content_outputs_{select,update}_own` are owner-only (run publisher
   // = auth.uid(), no is_staff arm), so the RLS user client would 0-row a STAFFER reviewing a client's
@@ -127,6 +133,26 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       if (body.checked !== true) return NextResponse.json({ error: 'Tick "I\'ve checked this" before approving.' }, { status: 422 })
       const externalDenial = await forbidIfExternal(serviceClient, user.id)
       if (externalDenial) return externalDenial
+    }
+  }
+
+  // ENG-2009 — refused BEFORE the reject is stored, so a reviewer who asked for a fix never ends up
+  // with a plain reject they did not choose. Clients have their own "Request changes" (ENG-1258).
+  if (wantsFix) {
+    if (!contentOutput.client_workspace_id || !(await isStaffActor(serviceClient, user.id))) {
+      return NextResponse.json({ error: 'Only the A47 team can ask for a fix. Use Reject instead.' }, { status: 403 })
+    }
+    if (contentOutput.review_status === 'rejected') {
+      return NextResponse.json({ error: 'This piece is already rejected or being fixed. Wait for the fix to finish.' }, { status: 409 })
+    }
+    const log = parseContentLog((await readPieceLogSnapshot(serviceClient, id))?.contentLog)
+    if (fixCount(log) >= MAX_FIXES_PER_PIECE) {
+      return NextResponse.json({ error: FIX_LIMIT_MESSAGE, code: 'fix_limit' }, { status: 409 })
+    }
+    // One fix at a time: the agent's render can leave the piece `draft` mid-fix, which the check above
+    // does not see.
+    if (fixRunning(log)) {
+      return NextResponse.json({ error: 'A fix is still running on this piece. Wait for it to come back.', code: 'fix_running' }, { status: 409 })
     }
   }
 
@@ -242,9 +268,19 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
   if (action === 'approve') startAcceptedSlideshowAfterResponse(serviceClient, id)
   if (withVideo.kind === 'with_carousel') startAcceptedSlideshowAfterResponse(serviceClient, withVideo.carouselId)
 
+  let fix: StaffFixStart | null = null
   if (action === 'reject') {
     const reason = String(rejection_reason)
     await recordVersionRejection(serviceClient, id, reason)
+    if (wantsFix && contentOutput.client_workspace_id) {
+      fix = await startStaffFixTurn({
+        client: serviceClient,
+        requesterId: user.id,
+        workspaceId: contentOutput.client_workspace_id as string,
+        pieceId: id,
+        note: reason,
+      })
+    }
     // A client's request starts the staff desk on this same piece. A staff reject does not.
     // A failed start must not undo the reject.
     if (contentOutput.client_workspace_id) {
@@ -287,5 +323,9 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     )
   }
 
-  return NextResponse.json({ contentOutput: updated, ...(withVideo.kind === 'with_carousel' ? { alsoApproved: [withVideo.carouselId] } : {}) })
+  return NextResponse.json({
+    contentOutput: updated,
+    ...(withVideo.kind === 'with_carousel' ? { alsoApproved: [withVideo.carouselId] } : {}),
+    ...(fix ? { fix: fix.started ? { started: true, conversationId: fix.conversationId } : { started: false } } : {}),
+  })
 }

@@ -16,6 +16,8 @@ import {
 } from '@/lib/content/feed-image-status'
 import { ContentDetailPanel } from './ContentDetailPanel'
 import { RejectDialog } from './RejectDialog'
+import { useFixStatusPoll } from './useFixStatusPoll'
+import { MAX_FIXES_PER_PIECE } from '@/lib/content/staff-fix-rules'
 import { RetractDialog } from './RetractDialog'
 import { PublishDialog } from './PublishDialog'
 import { Loader2 } from 'lucide-react'
@@ -225,6 +227,8 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
   // Approve/Reject, so hide those buttons feed-wide. One value for the whole (workspace-scoped) feed.
   const [regulated, setRegulated] = useState(false)
   const [canRetract, setCanRetract] = useState(false)
+  // ENG-2009 — the server says whether this viewer may "Reject & fix it" (the team only).
+  const [canFixWithNote, setCanFixWithNote] = useState(false)
   const [retractingId, setRetractingId] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadingMore, setLoadingMore] = useState(false)
@@ -379,7 +383,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
       if (Number.isFinite(serverDate)) clockSkewMsRef.current = Date.now() - serverDate
       // ENG-588 — one signed link per picture across refreshes, so cards do not re-download. A link
       // refresh takes every fresh link, so all loaded pages then share one expiry.
-      return keepSignedLinks(await res.json(), Date.now() - clockSkewMsRef.current, renewLinks ? RENEW_ALL_WITHIN_MS : undefined) as { items: FeedItem[]; nextCursor: string | null; hasMore: boolean; regulated?: boolean; canRetract?: boolean }
+      return keepSignedLinks(await res.json(), Date.now() - clockSkewMsRef.current, renewLinks ? RENEW_ALL_WITHIN_MS : undefined) as { items: FeedItem[]; nextCursor: string | null; hasMore: boolean; regulated?: boolean; canRetract?: boolean; canFixWithNote?: boolean }
     },
     [workspace.id, statusFilter, formatFilter, sourceFilter, scoped, conversationId]
   )
@@ -459,6 +463,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
       hasMore: page.hasMore,
       regulated: first.regulated,
       canRetract: first.canRetract,
+      canFixWithNote: first.canFixWithNote,
       tail,
       coversTail: target !== null && (reached() || !page.hasMore),
     }
@@ -489,6 +494,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
         tailPositionRef.current = positionOf(data.items.at(-1))
         setRegulated(data.regulated ?? false)
         setCanRetract(data.canRetract ?? false)
+        setCanFixWithNote(data.canFixWithNote ?? false)
       })
       .catch(() => {
         if (!cancelled) toast.error('Failed to load content feed')
@@ -621,6 +627,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
         }
         setRegulated(data.regulated ?? false)
         setCanRetract(data.canRetract ?? false)
+        setCanFixWithNote(data.canFixWithNote ?? false)
       })
       .catch(() => {
         // Relinquish this fetch's generation claim: had it kept it, a still-in-flight older
@@ -782,6 +789,15 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
     )
   }, [refreshWorkspaceStats])
 
+  // ENG-2009 — cards showing "Fixing…" are asked about on their own until the fix is done.
+  useFixStatusPoll({
+    workspaceId: workspace.id,
+    items,
+    setItems,
+    reviewEpochRef,
+    onSettled: refreshWorkspaceStats,
+  })
+
   const handleApprove = useCallback(
     async (id: string) => {
       setActioningId(id)
@@ -939,28 +955,42 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
    * the sheet, and only an accepted rejection closes it.
    */
   const handleRejectConfirm = useCallback(
-    async (reason: string): Promise<SubmitResult> => {
+    async (reason: string, options?: { fix: boolean }): Promise<SubmitResult> => {
       if (!rejectingId) return submitRefused('Nothing is selected to reject.')
       const id = rejectingId
+      const wantsFix = options?.fix === true
       setActioningId(id)
 
       try {
         const res = await fetch(`/api/content-feed/${id}/review`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'reject', rejection_reason: reason }),
+          body: JSON.stringify({ action: 'reject', rejection_reason: reason, ...(wantsFix ? { fix: true } : {}) }),
         })
         if (!res.ok) {
           const data = await res.json().catch(() => ({}))
           return submitRefused(data.error || 'Failed to reject')
         }
+        const accepted = (await res.json().catch(() => ({}))) as { fix?: { started?: boolean; conversationId?: string } }
         setRejectingId(null)
         // The sheet can be opened from INSIDE an open piece (the pinned phone decision bar), and a
         // rejected piece has nothing left to show there — so an accepted rejection returns to the
         // feed. Only on the accepted path: a refusal must leave the piece exactly where it was.
         setOpenId(null)
         applyReviewResult(id, 'rejected', reason)
-        toast.success('Content rejected')
+        // ENG-2009 — the card says "Fixing…" at once; the poll below brings it back when it is done.
+        const started = wantsFix && accepted.fix?.started === true && typeof accepted.fix.conversationId === 'string'
+        if (started) {
+          const conversationId = accepted.fix!.conversationId as string
+          setItems((prev) => prev.map((item) => (item.id === id
+            ? { ...item, fix: { state: 'fixing', note: reason, reply: null, conversationId, count: (item.fix?.count ?? 0) + 1 } }
+            : item)))
+          toast.success('Fixing it from your note. It comes back for review when it’s done.')
+        } else if (wantsFix) {
+          toast.error('Rejected, but the fix could not start. Ask for it in chat instead.')
+        } else {
+          toast.success('Content rejected')
+        }
         return submitAccepted()
       } catch {
         return submitRefused('Could not reach the server. Check your connection and try again.')
@@ -1493,6 +1523,9 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
       open={!!rejectingId}
       onOpenChange={(open) => !open && setRejectingId(null)}
       onConfirm={handleRejectConfirm}
+      fixOption={canFixWithNote
+        ? { usedUp: (items.find((item) => item.id === rejectingId)?.fix?.count ?? 0) >= MAX_FIXES_PER_PIECE }
+        : null}
     />
   )
 

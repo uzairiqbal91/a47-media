@@ -31,8 +31,16 @@ interface RejectDialogProps {
    * open, and on a phone the toast corner is exactly where the keyboard and the tab bar are. So the
    * reason travels back here and renders inside the sheet, where nothing can cover it.
    */
-  onConfirm: (reason: string) => Promise<SubmitResult>
+  onConfirm: (reason: string, options?: { fix: boolean }) => Promise<SubmitResult>
+  /**
+   * ENG-2009 — offer "Reject & fix it" beside "Just reject" (team only). `usedUp` greys it out once
+   * the piece has had its three fixes. Absent: the one "Reject piece" button, as before.
+   */
+  fixOption?: { usedUp: boolean } | null
 }
+
+const FIX_HINT = 'Reject & fix it keeps the story: the AI changes only what you wrote here, and the piece comes back for review.'
+const FIX_USED_UP = 'This piece has been fixed 3 times. Try chat for bigger changes.'
 
 /**
  * Why a piece was rejected — one component, two presentations (ENG-439 U11, R18/R19/R27).
@@ -48,11 +56,11 @@ interface RejectDialogProps {
  * textarea therefore must NOT autofocus below `lg` — the old one did, which raised the on-screen
  * keyboard the instant Reject was tapped, over the very chips that exist to avoid typing.
  */
-export function RejectDialog({ open, onOpenChange, onConfirm }: RejectDialogProps) {
+export function RejectDialog({ open, onOpenChange, onConfirm, fixOption = null }: RejectDialogProps) {
   const isPhone = useIsPhoneViewport()
   const [reasonId, setReasonId] = useState<string | null>(null)
   const [detail, setDetail] = useState('')
-  const [submitting, setSubmitting] = useState(false)
+  const [submitting, setSubmitting] = useState<false | 'reject' | 'fix'>(false)
   const [refusal, setRefusal] = useState<string | null>(null)
 
   // A fresh sheet is a fresh decision — a reason or a refusal must not survive into the next piece.
@@ -83,13 +91,14 @@ export function RejectDialog({ open, onOpenChange, onConfirm }: RejectDialogProp
   const needsDetail = Boolean(selected?.requiresDetail) && !detail.trim()
   const canSubmit = canSubmitRejection(reasonId, detail) && !needsDetail && !submitting
 
-  async function submit() {
+  async function submit(fix = false) {
     if (!canSubmit) return
     const token = requestToken.current
-    setSubmitting(true)
+    setSubmitting(fix ? 'fix' : 'reject')
     setRefusal(null)
     try {
-      const result = await onConfirm(composeRejectionReason(reasonId, detail))
+      const reason = composeRejectionReason(reasonId, detail)
+      const result = fixOption ? await onConfirm(reason, { fix }) : await onConfirm(reason)
       // The sheet moved on while this was in flight — the answer belongs to a piece that is no
       // longer on screen, so it is dropped rather than written into whatever is.
       if (requestToken.current !== token) return
@@ -164,11 +173,16 @@ export function RejectDialog({ open, onOpenChange, onConfirm }: RejectDialogProp
           </p>
         )}
       </div>
+      {fixOption && (
+        <p className="type-micro text-muted-foreground" data-testid="reject-fix-hint">
+          {fixOption.usedUp ? FIX_USED_UP : FIX_HINT}
+        </p>
+      )}
     </div>
   )
 
   const actions = (
-    <div className="flex justify-end gap-2">
+    <div className="flex flex-wrap justify-end gap-2">
       {/* NOT disabled while a rejection is in flight. `BottomSheet` and `Dialog` both pass the same
           ungated `onOpenChange` to Radix, so an overlay tap and Escape stayed open regardless — the
           lock removed the one honest exit and left two undiscoverable ones, which on a hung request
@@ -178,15 +192,37 @@ export function RejectDialog({ open, onOpenChange, onConfirm }: RejectDialogProp
       <Button type="button" variant="outline" onClick={() => onOpenChange(false)} className="min-h-[44px] type-label-sm lg:min-h-0">
         Cancel
       </Button>
-      <Button
-        type="button"
-        variant="destructive"
-        disabled={!canSubmit}
-        onClick={submit}
-        className="min-h-[44px] type-label-sm lg:min-h-0"
-      >
-        {submitting ? 'Rejecting…' : 'Reject piece'}
-      </Button>
+      {fixOption ? (
+        <>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={!canSubmit}
+            onClick={() => submit(false)}
+            className="min-h-[44px] type-label-sm text-destructive lg:min-h-0"
+          >
+            {submitting === 'reject' ? 'Rejecting…' : 'Just reject'}
+          </Button>
+          <Button
+            type="button"
+            disabled={!canSubmit || fixOption.usedUp}
+            onClick={() => submit(true)}
+            className="min-h-[44px] type-label-sm lg:min-h-0"
+          >
+            {submitting === 'fix' ? 'Starting the fix…' : 'Reject & fix it'}
+          </Button>
+        </>
+      ) : (
+        <Button
+          type="button"
+          variant="destructive"
+          disabled={!canSubmit}
+          onClick={() => submit()}
+          className="min-h-[44px] type-label-sm lg:min-h-0"
+        >
+          {submitting ? 'Rejecting…' : 'Reject piece'}
+        </Button>
+      )}
     </div>
   )
 
