@@ -421,6 +421,40 @@ const SAFETY_BLOCKED_MESSAGE =
 const SAFETY_BLOCKED_NO_TIME_MESSAGE =
   "The video model's safety filter blocked this video, and there was not enough time left to try again. Nothing about it was read. Try again in a minute, or attach the file to the chat instead of the link."
 
+/** ENG-1952 — the tag on the retry after an errored, empty answer, so its rate can be counted. */
+export const ERROR_RETRY_TAG = 'watch.error_retry'
+
+/** ENG-1952 — what the operator reads when the model errored out twice with nothing usable. */
+export const MODEL_COULD_NOT_READ_MESSAGE =
+  'The video model could not read this video: it stopped with an error before writing a transcript or a breakdown, twice.'
+
+/** What the instruction tells the model to write when nobody speaks. Not a transcript. */
+const NO_SPOKEN_WORDS = /^\(?\s*(?:no spoken words|no speech|no dialogue|none)\s*\)?\.?$/i
+
+/**
+ * ENG-1952 — pure: true when the provider stopped the answer early (`finish_reason` other than
+ * `stop`; a null finish is a provider that did not say, and is trusted) AND the reply holds nothing
+ * a reader can use — no `## BREAKDOWN` with content, and no spoken words in the transcript section.
+ *
+ * Measured (ENG-1935): the CHARGE film came back `finish_reason: error` three times out of three
+ * with "(no spoken words)" and a few on-screen titles, and was charged as a success each time. An
+ * errored answer that DID get a real transcript (Tears of Steel, same study) is usable and stays a
+ * charged, partial result: never throw away paid work a reader can quote.
+ */
+export function isUnusableErroredReply(reply: { raw: unknown; finishReason: string | null }): boolean {
+  if (reply.finishReason === null || reply.finishReason === 'stop') return false
+  if (typeof reply.raw !== 'string') return true
+  const raw = reply.raw
+  const breakdownIdx = raw.indexOf(BREAKDOWN_SENTINEL)
+  if (breakdownIdx !== -1 && raw.slice(breakdownIdx + BREAKDOWN_SENTINEL.length).trim()) return false
+  const head = breakdownIdx === -1 ? raw : raw.slice(0, breakdownIdx)
+  const onScreenIdx = head.indexOf(ON_SCREEN_TEXT_SENTINEL)
+  const transcript = (onScreenIdx === -1 ? head : head.slice(0, onScreenIdx))
+    .replace(/^\s*#{1,6}\s*TRANSCRIPT\s*/i, '')
+    .trim()
+  return !transcript || NO_SPOKEN_WORDS.test(transcript)
+}
+
 async function runWatch(
   video: { url: string } | { bytes: Buffer; mimeType?: string },
   userText: string,
@@ -462,6 +496,19 @@ async function runWatch(
     console.warn(`[watch_video] ${reply.model} safety filter blocked the video (finish_reason=${reply.finishReason}); retrying once`)
     reply = await attempt(reply.model, SAFETY_RETRY_TAG)
     if (isSafetyBlocked(reply)) throw new WatchVideoError('safety_blocked', SAFETY_BLOCKED_MESSAGE)
+  }
+  // ENG-1952 — the model stopped with an error and left nothing usable: one retry on the SAME
+  // model, on the watch's one clock (ENG-1927), then a named failure. The caller's refund guard
+  // returns the charge. A YouTube `vendor_error` can still fall back to captions, which keep the
+  // caption-only price instead of a full refund.
+  if (isUnusableErroredReply(reply)) {
+    if (deadline && !deadline.allows(MIN_MODEL_ATTEMPT_MS)) {
+      console.warn(`[watch_video] ${reply.model} errored with nothing usable (finish_reason=${reply.finishReason}); no time left to retry`)
+      throw new WatchVideoError('vendor_error', MODEL_COULD_NOT_READ_MESSAGE)
+    }
+    console.warn(`[watch_video] ${reply.model} errored with nothing usable (finish_reason=${reply.finishReason}); retrying once`)
+    reply = await attempt(reply.model, ERROR_RETRY_TAG)
+    if (isSafetyBlocked(reply) || isUnusableErroredReply(reply)) throw new WatchVideoError('vendor_error', MODEL_COULD_NOT_READ_MESSAGE)
   }
   return reply
 }
