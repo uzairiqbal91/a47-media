@@ -62,13 +62,19 @@ export function grantedMediaScopes(requested: readonly string[], createMedia: bo
   return [...approved, MEDIA_WRITE_SCOPE]
 }
 
+/** Free unless the call confirms a quote: `plan_ad` quotes its Enhance with media:read and charges only with confirmedUsageCents (ENG-1945). */
+const SPEND_WHEN_CONFIRMED_TOOL_NAMES = new Set(['plan_ad'])
+
 export function spendToolName(body: unknown): string | null {
   if (!body || typeof body !== 'object') return null
-  const message = body as { method?: unknown; params?: { name?: unknown } }
+  const message = body as { method?: unknown; params?: { name?: unknown; arguments?: unknown } }
   if (message.method !== 'tools/call') return null
   const name = message.params?.name
-  if (typeof name !== 'string' || !SPEND_TOOL_NAMES.has(name)) return null
-  return name
+  if (typeof name !== 'string') return null
+  if (SPEND_TOOL_NAMES.has(name)) return name
+  const args = message.params?.arguments
+  const confirms = !!args && typeof args === 'object' && (args as { confirmedUsageCents?: unknown }).confirmedUsageCents !== undefined
+  return SPEND_WHEN_CONFIRMED_TOOL_NAMES.has(name) && confirms ? name : null
 }
 
 /** MCP authorization spec scope step-up. Clients re-authorize with this scope set. */

@@ -1,0 +1,100 @@
+/**
+ * @vitest-environment node
+ */
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { POST } from '@/app/api/mcp/route'
+import { planAd } from '@/lib/ads/plan-ad'
+import { PLAN_AD_ENHANCE_QUOTE_CENTS } from '@/lib/mcp/plan-ad-enhance'
+import { createServiceClient } from '@/lib/supabase/server'
+import { PUBLISHER_ID, makeChain } from '../v1/test-helpers'
+
+vi.mock('@/lib/supabase/server', () => ({ createServiceClient: vi.fn() }))
+vi.mock('@/lib/ai/openrouter', async (original) => ({
+  ...(await original<typeof import('@/lib/ai/openrouter')>()),
+  callOpenRouter: vi.fn(async () => { throw new Error('no model call expected') }),
+}))
+
+const RAW_KEY = 'personal-key-personal-key-personal'
+const rpcCalls: string[] = []
+
+function installClient(scopes: string[] = ['media:read', 'media:write']) {
+  vi.mocked(createServiceClient).mockImplementation(async () => ({
+    from: (name: string) => {
+      if (name === 'api_keys') return makeChain({ data: { publisher_id: PUBLISHER_ID, scopes, revoked_at: null }, error: null })
+      if (name === 'external_workspace_allowlist_block') return makeChain({ data: null, error: null })
+      if (name === 'plan_ad_enhance_quotes') return makeChain({ data: null, error: null })
+      throw new Error(`unexpected table ${name}`)
+    },
+    rpc: async (name: string) => {
+      rpcCalls.push(name)
+      if (name === 'is_staff') return { data: false, error: null }
+      if (name === 'get_allowlisted_workspaces') return { data: [], error: null }
+      return { data: null, error: null }
+    },
+    auth: { admin: { getUserById: async () => ({ data: { user: { id: PUBLISHER_ID, email: 'person@gmail.com', email_confirmed_at: '2026-01-01T00:00:00Z' } }, error: null }) } },
+  }) as never)
+}
+
+function callPlanAd(args: Record<string, unknown>) {
+  return POST(new Request('http://localhost:3000/api/mcp', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${RAW_KEY}`, host: 'localhost:3000' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'plan_ad', arguments: args } }),
+  }))
+}
+
+async function toolResult(res: Response) {
+  const raw = await res.text()
+  const line = raw.split('\n').filter((l) => l.startsWith('data:')).map((l) => l.slice(5).trim()).at(-1) ?? raw
+  const payload = JSON.parse(line) as { result?: { isError?: boolean; content?: { text?: string }[] } }
+  return { isError: payload.result?.isError === true, text: payload.result?.content?.[0]?.text ?? '' }
+}
+
+const BRIEF = { template: 'unboxing', product: 'Glow Serum', goal: 'sales' as const }
+const CHARGE_RPCS = ['deduct_credits', 'refund_credits', 'refund_usage_difference']
+
+describe('MCP plan_ad enhance charge', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    rpcCalls.length = 0
+  })
+
+  it('enhance: false returns the plain plan, unchanged, with no quote and no charge', async () => {
+    installClient()
+    const result = await toolResult(await callPlanAd({ ...BRIEF, enhance: false }))
+    const plan = planAd(BRIEF)
+    expect(plan.ok).toBe(true)
+    expect(result.isError).toBe(false)
+    expect(result.text).toBe(JSON.stringify(plan.ok && plan.plan))
+    expect(result.text).not.toContain('enhanced')
+    expect(rpcCalls.filter((name) => CHARGE_RPCS.includes(name))).toEqual([])
+  })
+
+  it('by default returns the plan plus the enhance quote, and charges nothing', async () => {
+    installClient()
+    const result = await toolResult(await callPlanAd(BRIEF))
+    const body = JSON.parse(result.text)
+    const plan = planAd(BRIEF)
+    expect(body.prompt).toBe(plan.ok && plan.plan.prompt)
+    expect(body.enhanced).toMatchObject({ prompt: body.prompt, source: 'plan', usage: { quotedCents: PLAN_AD_ENHANCE_QUOTE_CENTS, chargedCents: 0 } })
+    expect(body.enhanced.usage.note).toContain(`confirmedUsageCents: ${PLAN_AD_ENHANCE_QUOTE_CENTS}`)
+    expect(rpcCalls.filter((name) => CHARGE_RPCS.includes(name))).toEqual([])
+  })
+
+  it('refuses a wrong confirmedUsageCents with no charge', async () => {
+    installClient()
+    const result = await toolResult(await callPlanAd({ ...BRIEF, confirmedUsageCents: PLAN_AD_ENHANCE_QUOTE_CENTS + 1 }))
+    expect(result.isError).toBe(true)
+    expect(result.text).toContain('does not match the quote')
+    expect(rpcCalls.filter((name) => CHARGE_RPCS.includes(name))).toEqual([])
+  })
+
+  it('a read-only key gets the quote but must step up to confirm it', async () => {
+    installClient(['media:read'])
+    const quote = await toolResult(await callPlanAd(BRIEF))
+    expect(JSON.parse(quote.text).enhanced.usage.chargedCents).toBe(0)
+    const confirm = await callPlanAd({ ...BRIEF, confirmedUsageCents: PLAN_AD_ENHANCE_QUOTE_CENTS })
+    expect(confirm.status).toBe(403)
+    expect(rpcCalls.filter((name) => CHARGE_RPCS.includes(name))).toEqual([])
+  })
+})

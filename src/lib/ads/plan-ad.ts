@@ -59,6 +59,17 @@ export const AD_CAPTION_LOOK_RULE = 'Styles are the footage look. Captions take 
 export const AD_CLAIM_RULE =
   'Every claim, number, price, review line and comparison in the ad comes from the client’s brief or product page, or it is left out.'
 
+/**
+ * Prompt lines the ENG-1945 enhancer must keep word for word: the no-text line, the claim lines and the sound line.
+ * `enhance-ad-prompt.ts` checks the rewrite for them and falls back to the plan's prompt without them.
+ */
+export const AD_PROMPT_NO_TEXT = 'No subtitles or on-screen text.'
+export const AD_PROMPT_SPOKEN_CLAIMS = 'They say only the lines written here, word for word. No other claims, numbers, prices, ratings or reviews.'
+export const AD_PROMPT_SILENT_CLAIMS = 'No claims, numbers, prices, ratings or reviews anywhere in the video.'
+/** The sound line, also kept word for word by the enhancer: with someone speaking, and without. */
+export const AD_PROMPT_SOUND_SPOKEN = 'Only their voice and room tone. No background music.'
+export const AD_PROMPT_SOUND_SILENT = 'No speech and no music. Music is added after.'
+
 /** The call to action when the brief has none. */
 export const AD_GOAL_CTA: Record<AdGoal, string> = {
   awareness: 'Learn more.',
@@ -513,11 +524,9 @@ export function planAd(brief: AdBrief): AdPlanResult {
     ...castLines(template, person, brief),
     jumpCuts ? 'Quick jump cuts: a hard cut at every shot change below, no slow transitions.' : '',
     ...timeline,
-    spoken ? 'Only their voice and room tone. No background music.' : 'No speech and no music. Music is added after.',
-    'No subtitles or on-screen text. No logos other than the product’s own. No floating product.',
-    spoken
-      ? 'They say only the lines written here, word for word. No other claims, numbers, prices, ratings or reviews.'
-      : 'No claims, numbers, prices, ratings or reviews anywhere in the video.',
+    spoken ? AD_PROMPT_SOUND_SPOKEN : AD_PROMPT_SOUND_SILENT,
+    `${AD_PROMPT_NO_TEXT} No logos other than the product’s own. No floating product.`,
+    spoken ? AD_PROMPT_SPOKEN_CLAIMS : AD_PROMPT_SILENT_CLAIMS,
   ].filter(Boolean).join(' ')
 
   return {

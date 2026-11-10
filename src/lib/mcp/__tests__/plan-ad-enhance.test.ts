@@ -1,0 +1,240 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const mocks = vi.hoisted(() => ({
+  rateLimit: vi.fn(),
+  workspace: vi.fn(),
+  brand: vi.fn(),
+  mock: vi.fn(),
+  rpc: vi.fn(),
+  alert: vi.fn(),
+  quotes: [] as Array<Record<string, unknown>>,
+  measuredCost: { costUsd: 0.02, calls: 1, complete: true },
+}))
+vi.mock('@/lib/ai/enhance-rate-limit', () => ({ enforceEnhanceRateLimit: mocks.rateLimit }))
+vi.mock('@/lib/workspace/provision-personal-workspace', () => ({ findPersonalWorkspaceId: mocks.workspace }))
+vi.mock('@/lib/ads/ad-review-brand', () => ({ loadAdReviewBrand: mocks.brand }))
+vi.mock('@/lib/ops/preview-vendor-safety', () => ({ previewVendorsMustMock: mocks.mock }))
+vi.mock('@/lib/ops/report-refund-failure', () => ({ reportRefundFailure: mocks.alert }))
+vi.mock('@/lib/supabase/server', () => ({
+  createServiceClient: async () => ({
+    rpc: mocks.rpc,
+    from: () => {
+      const filters: Array<{ col: string; val: unknown; op: 'eq' | 'gt' }> = []
+      let patch: Record<string, unknown> | null = null
+      const apply = () => {
+        const rows = mocks.quotes.filter((row) => filters.every((filter) => (
+          filter.op === 'gt' ? String(row[filter.col]) > String(filter.val) : row[filter.col] === filter.val
+        )))
+        if (patch) {
+          if (rows.length !== 1) return { data: null, error: null }
+          Object.assign(rows[0], patch)
+          return { data: { ...rows[0] }, error: null }
+        }
+        return { data: rows[0] ? { ...rows[0] } : null, error: null }
+      }
+      const api = {
+        insert(row: Record<string, unknown>) {
+          mocks.quotes.push({ ...row })
+          return Promise.resolve({ error: null })
+        },
+        select() { return api },
+        update(next: Record<string, unknown>) { patch = next; return api },
+        eq(col: string, val: unknown) { filters.push({ col, val, op: 'eq' }); return api },
+        gt(col: string, val: unknown) { filters.push({ col, val, op: 'gt' }); return api },
+        maybeSingle() { return Promise.resolve(apply()) },
+        then(resolve: (value: { data: unknown; error: null }) => unknown, reject: (reason: unknown) => unknown) {
+          return Promise.resolve(apply()).then(resolve, reject)
+        },
+      }
+      return api
+    },
+  }),
+}))
+vi.mock('@/lib/ai/openrouter', () => ({ callOpenRouter: vi.fn(async () => { throw new Error('no network in tests') }) }))
+vi.mock('@/lib/usage/cost-scope', async (original) => ({
+  ...(await original<typeof import('@/lib/usage/cost-scope')>()),
+  measureAiCost: async <T,>(fn: () => Promise<T>) => ({ value: await fn(), ...mocks.measuredCost }),
+}))
+
+import { enhancePlanForPublisher, PLAN_AD_ENHANCE_QUOTE_CENTS } from '@/lib/mcp/plan-ad-enhance'
+import { VIDEO_ENHANCE_CREDIT_COST } from '@/lib/ai/text-models'
+import { usageCents } from '@/lib/usage/prices'
+
+const PLAN = {
+  prompt: 'Vertical 9:16, exactly 6 seconds. Motion ad for X. 0-6s: Close-up. X spins. No subtitles or on-screen text. No claims, numbers, prices, ratings or reviews anywhere in the video.',
+  durationSec: 6,
+  startVideo: { generateAudio: false },
+} as Parameters<typeof enhancePlanForPublisher>[1]
+const GOOD = PLAN.prompt.replace('Close-up.', 'Slow orbit close-up, #ff0000 rim light.')
+const QUOTE = PLAN_AD_ENHANCE_QUOTE_CENTS
+
+const rpcNames = () => mocks.rpc.mock.calls.map(([name]) => name)
+
+describe('enhancePlanForPublisher', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.rateLimit.mockResolvedValue(null)
+    mocks.workspace.mockResolvedValue('ws-1')
+    mocks.brand.mockResolvedValue({ name: 'X Co', hasSavedLook: true, colors: { background: '#ffffff', foreground: '#000000', accent: '#ff0000', surface: null }, fonts: { heading: null, body: null }, lookName: null, tone: null })
+    mocks.mock.mockReturnValue(false)
+    mocks.rpc.mockResolvedValue({ data: null, error: null })
+    mocks.alert.mockResolvedValue(undefined)
+    mocks.quotes.length = 0
+    Object.assign(mocks.measuredCost, { costUsd: 0.02, calls: 1, complete: true })
+  })
+
+  async function quoteFor(product = 'X') {
+    const outcome = await enhancePlanForPublisher('user-1', PLAN, product, undefined)
+    if (!outcome.ok) throw new Error('quote failed')
+    const quoteId = /quoteId: ([0-9a-f-]{36})/.exec(outcome.enhanced.usage.note)?.[1]
+    if (!quoteId) throw new Error(outcome.enhanced.usage.note)
+    return quoteId
+  }
+
+  it('quotes the Enhance button’s own hold', () => {
+    expect(QUOTE).toBe(VIDEO_ENHANCE_CREDIT_COST)
+  })
+
+  it('without confirmedUsageCents: returns the plan’s prompt and the quote, charges nothing, calls no model', async () => {
+    const call = vi.fn(async () => GOOD)
+    const outcome = await enhancePlanForPublisher('user-1', PLAN, 'X', undefined, { call })
+    expect(outcome).toMatchObject({ ok: true, enhanced: { prompt: PLAN.prompt, source: 'plan', lost: [], usage: { quotedCents: QUOTE, chargedCents: 0 } } })
+    if (outcome.ok) {
+      expect(outcome.enhanced.usage.note).toContain(`confirmedUsageCents: ${QUOTE}`)
+      expect(outcome.enhanced.usage.note).toContain('quoteId:')
+    }
+    expect(call).not.toHaveBeenCalled()
+    expect(mocks.rpc).not.toHaveBeenCalled()
+    expect(mocks.rateLimit).not.toHaveBeenCalled()
+  })
+
+  it('refuses a confirm that has no quoteId, with no charge', async () => {
+    const outcome = await enhancePlanForPublisher('user-1', PLAN, 'X', QUOTE)
+    expect(outcome.ok).toBe(false)
+    if (!outcome.ok) expect(outcome.message).toContain('quoteId')
+    expect(mocks.rpc).not.toHaveBeenCalled()
+  })
+
+  it('refuses a confirmedUsageCents that is not the quote, with no charge', async () => {
+    const call = vi.fn(async () => GOOD)
+    const outcome = await enhancePlanForPublisher('user-1', PLAN, 'X', QUOTE - 1, { call })
+    expect(outcome.ok).toBe(false)
+    if (!outcome.ok) expect(outcome.message).toContain(`confirmedUsageCents: ${QUOTE}`)
+    expect(call).not.toHaveBeenCalled()
+    expect(mocks.rpc).not.toHaveBeenCalled()
+  })
+
+  it('confirmed: holds the quote, loads the caller’s own brand, enhances once and settles to the exact cost', async () => {
+    const call = vi.fn(async () => GOOD)
+    const quoteId = await quoteFor(' X ')
+    const outcome = await enhancePlanForPublisher('user-1', PLAN, ' X ', QUOTE, { call, quoteId })
+    expect(mocks.rpc).toHaveBeenNthCalledWith(1, 'deduct_credits', expect.objectContaining({ p_publisher_id: 'user-1', p_amount: QUOTE }))
+    const dedupeId = mocks.rpc.mock.calls[0][1].p_dedupe_id
+    const exact = usageCents(0.02)
+    expect(mocks.rpc).toHaveBeenNthCalledWith(2, 'refund_usage_difference', expect.objectContaining({ p_publisher_id: 'user-1', p_dedupe_id: dedupeId, p_amount: QUOTE - exact }))
+    expect(rpcNames()).not.toContain('refund_credits')
+    expect(mocks.workspace).toHaveBeenCalledWith(expect.anything(), 'user-1')
+    expect(mocks.brand).toHaveBeenCalledWith(expect.anything(), 'ws-1')
+    expect(call).toHaveBeenCalledTimes(1)
+    expect(outcome).toMatchObject({ ok: true, enhanced: { prompt: GOOD, source: 'enhancer', lost: [], usage: { quotedCents: QUOTE, chargedCents: exact } } })
+    if (outcome.ok) expect(outcome.enhanced.brandLook).toContain('The product is X:')
+    mocks.rpc.mockClear()
+    const replay = await enhancePlanForPublisher('user-1', PLAN, ' X ', QUOTE, { call, quoteId })
+    expect(mocks.rpc).not.toHaveBeenCalled()
+    expect(call).toHaveBeenCalledTimes(1)
+    expect(replay).toEqual(outcome)
+  })
+
+  it('confirmed with an unpriced call: keeps the hold, never charges above it', async () => {
+    Object.assign(mocks.measuredCost, { costUsd: 0, calls: 1, complete: false })
+    const quoteId = await quoteFor()
+    const outcome = await enhancePlanForPublisher('user-1', PLAN, 'X', QUOTE, { quoteId, call: vi.fn(async () => GOOD) })
+    expect(rpcNames()).toEqual(['deduct_credits'])
+    expect(outcome).toMatchObject({ ok: true, enhanced: { usage: { chargedCents: QUOTE } } })
+  })
+
+  it('confirmed, then the enhancer fails: refunds the whole hold under the same charge ref', async () => {
+    const call = vi.fn(async () => { throw new Error('timeout') })
+    const quoteId = await quoteFor()
+    const outcome = await enhancePlanForPublisher('user-1', PLAN, 'X', QUOTE, { call, quoteId })
+    const dedupeId = mocks.rpc.mock.calls[0][1].p_dedupe_id
+    expect(rpcNames()).toEqual(['deduct_credits', 'refund_credits'])
+    expect(mocks.rpc).toHaveBeenLastCalledWith('refund_credits', expect.objectContaining({ p_publisher_id: 'user-1', p_amount: QUOTE, p_usage_ref: `dd:${dedupeId}` }))
+    expect(outcome).toMatchObject({ ok: true, enhanced: { prompt: PLAN.prompt, source: 'plan', usage: { chargedCents: 0 } } })
+    if (outcome.ok) expect(outcome.enhanced.lost[0]).toContain('the enhancer failed')
+  })
+
+  it('confirmed, then a lock is lost: returns the plan’s prompt, says why, refunds the hold', async () => {
+    const call = vi.fn(async () => PLAN.prompt.replace('0-6s:', '0-5s:'))
+    const quoteId = await quoteFor()
+    const outcome = await enhancePlanForPublisher('user-1', PLAN, 'X', QUOTE, { call, quoteId })
+    expect(rpcNames()).toEqual(['deduct_credits', 'refund_credits'])
+    expect(outcome).toMatchObject({ ok: true, enhanced: { prompt: PLAN.prompt, source: 'plan', usage: { chargedCents: 0 } } })
+    if (outcome.ok) expect(outcome.enhanced.lost.join(' ')).toContain('timeline changed')
+  })
+
+  it('confirmed, then the rewrite adds a voiceover: returns the plan’s prompt and refunds the hold the same way', async () => {
+    const call = vi.fn(async () => `${GOOD} A voiceover says: "It changed my life."`)
+    const quoteId = await quoteFor()
+    const outcome = await enhancePlanForPublisher('user-1', PLAN, 'X', QUOTE, { call, quoteId })
+    const dedupeId = mocks.rpc.mock.calls[0][1].p_dedupe_id
+    expect(rpcNames()).toEqual(['deduct_credits', 'refund_credits'])
+    expect(mocks.rpc).toHaveBeenLastCalledWith('refund_credits', expect.objectContaining({ p_amount: QUOTE, p_usage_ref: `dd:${dedupeId}` }))
+    expect(outcome).toMatchObject({ ok: true, enhanced: { prompt: PLAN.prompt, source: 'plan', usage: { chargedCents: 0 } } })
+    if (outcome.ok) expect(outcome.enhanced.lost.join(' ')).toContain('adds speech')
+  })
+
+  it('a failed refund raises a staff alert and is not retried', async () => {
+    mocks.rpc.mockResolvedValueOnce({ data: null, error: null }).mockResolvedValueOnce({ data: null, error: { message: 'boom' } })
+    const quoteId = await quoteFor()
+    await enhancePlanForPublisher('user-1', PLAN, 'X', QUOTE, { quoteId, call: vi.fn(async () => { throw new Error('timeout') }) })
+    expect(rpcNames()).toEqual(['deduct_credits', 'refund_credits'])
+    expect(mocks.alert).toHaveBeenCalledTimes(1)
+  })
+
+  it('a hold whose outcome is unknown is never refunded automatically: it alerts staff', async () => {
+    mocks.rpc.mockRejectedValueOnce(new Error('network reset'))
+    const call = vi.fn(async () => GOOD)
+    const quoteId = await quoteFor()
+    const outcome = await enhancePlanForPublisher('user-1', PLAN, 'X', QUOTE, { call, quoteId })
+    expect(rpcNames()).toEqual(['deduct_credits'])
+    expect(call).not.toHaveBeenCalled()
+    mocks.rpc.mockClear()
+    const replay = await enhancePlanForPublisher('user-1', PLAN, 'X', QUOTE, { call, quoteId })
+    expect(mocks.rpc).not.toHaveBeenCalled()
+    expect(replay.ok).toBe(false)
+    if (!replay.ok) expect(replay.message).toContain('already running')
+    expect(mocks.alert).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ context: expect.objectContaining({ rpc: 'deduct_credits' }) }))
+    expect(outcome).toMatchObject({ ok: true, enhanced: { prompt: PLAN.prompt, source: 'plan', usage: { chargedCents: 0 } } })
+  })
+
+  it('not enough usage: no enhance, says so', async () => {
+    mocks.rpc.mockResolvedValueOnce({ data: null, error: { message: 'Insufficient credits' } })
+    const call = vi.fn(async () => GOOD)
+    const quoteId = await quoteFor()
+    const outcome = await enhancePlanForPublisher('user-1', PLAN, 'X', QUOTE, { call, quoteId })
+    expect(call).not.toHaveBeenCalled()
+    expect(rpcNames()).toEqual(['deduct_credits'])
+    expect(outcome).toMatchObject({ ok: true, enhanced: { source: 'plan', lost: ['not enough usage'], usage: { chargedCents: 0 } } })
+  })
+
+  it('enhances without a brand look when the caller has no workspace', async () => {
+    mocks.workspace.mockResolvedValue(null)
+    const quoteId = await quoteFor()
+    const outcome = await enhancePlanForPublisher('user-1', PLAN, 'X', QUOTE, { quoteId, call: vi.fn(async () => GOOD) })
+    expect(mocks.brand).not.toHaveBeenCalled()
+    expect(outcome).toMatchObject({ ok: true, enhanced: { source: 'enhancer', brandLook: null } })
+  })
+
+  it('makes no call and no charge when rate limited or on a preview deployment', async () => {
+    const call = vi.fn(async () => GOOD)
+    const quoteId = await quoteFor()
+    mocks.rateLimit.mockResolvedValueOnce({ status: 429 })
+    expect(await enhancePlanForPublisher('user-1', PLAN, 'X', QUOTE, { call, quoteId })).toMatchObject({ ok: true, enhanced: { source: 'plan', prompt: PLAN.prompt, usage: { chargedCents: 0 } } })
+    mocks.mock.mockReturnValueOnce(true)
+    const preview = await enhancePlanForPublisher('user-1', PLAN, 'X', QUOTE, { call })
+    expect(preview.ok && preview.enhanced.lost).toEqual(['enhancing is off on preview deployments'])
+    expect(call).not.toHaveBeenCalled()
+    expect(mocks.rpc).not.toHaveBeenCalled()
+  })
+})

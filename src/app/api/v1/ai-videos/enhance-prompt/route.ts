@@ -2,7 +2,6 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { callOpenRouter, callOpenRouterVision, GEMINI_FLASH_MODEL } from '@/lib/ai/openrouter'
 import { VIDEO_ENHANCE_CREDIT_COST, VIDEO_PROMPT_ENHANCER_MODEL } from '@/lib/ai/text-models'
-import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 import { buildHappyHorseEnhanceSystemPrompt } from '@/lib/ai/happyhorse-enhance-prompt'
 import { buildKlingEnhanceSystemPrompt } from '@/lib/ai/kling-enhance-prompt'
 import { buildSeedanceEnhanceSystemPrompt } from '@/lib/ai/seedance-enhance-prompt'
@@ -20,50 +19,12 @@ import { studioUrlForVendorFetch } from '@/lib/storage/studio-signed-playback'
 import { measureAiCost, type MeasuredCost } from '@/lib/usage/cost-scope'
 import { formatUsageDollars } from '@/lib/usage/prices'
 import { settleExactCost } from '@/lib/usage/settle-exact-cost'
-import { dedupeUsageRef } from '@/lib/usage/usage-ref'
+import { refundVideoEnhanceCredit } from '@/lib/usage/video-enhance-charge'
 import { enforceEnhanceRateLimit } from '@/lib/ai/enhance-rate-limit'
 
 export const maxDuration = 60
 
 const INSUFFICIENT_CREDITS_ERROR = 'Insufficient credits'
-
-async function refundVideoEnhanceCredit(
-  serviceClient: Awaited<ReturnType<typeof createServiceClient>>,
-  userId: string,
-  dedupeId: string,
-): Promise<void> {
-  try { // rpc-trycatch-ok: best-effort refund — { error } checked below; try guards a network throw
-    const { error: refundError } = await serviceClient.rpc('refund_credits', {
-      p_publisher_id: userId,
-      p_amount: VIDEO_ENHANCE_CREDIT_COST,
-      p_description: `Video Enhance refund — rewrite failed — ${VIDEO_ENHANCE_CREDIT_COST} cents`,
-      p_related_id: undefined,
-      p_video_gen_id: undefined,
-      p_media_request_id: undefined,
-      p_usage_ref: dedupeUsageRef(dedupeId),
-    })
-    if (refundError) {
-      console.error('[enhance-video] refund failed:', refundError)
-      await reportRefundFailure(serviceClient, {
-        dedupeKey: dedupeId,
-        message: `Video Enhance refund of ${VIDEO_ENHANCE_CREDIT_COST} cents FAILED`,
-        context: { rpc: 'refund_credits', publisherId: userId, amount: VIDEO_ENHANCE_CREDIT_COST, error: refundError.message },
-      })
-    }
-  } catch (refundErr) {
-    console.error('[enhance-video] refund threw:', refundErr)
-    await reportRefundFailure(serviceClient, {
-      dedupeKey: dedupeId,
-      message: `Video Enhance refund of ${VIDEO_ENHANCE_CREDIT_COST} cents THREW`,
-      context: {
-        rpc: 'refund_credits',
-        publisherId: userId,
-        amount: VIDEO_ENHANCE_CREDIT_COST,
-        error: refundErr instanceof Error ? refundErr.message : String(refundErr),
-      },
-    })
-  }
-}
 
 function isValidImageUrl(url: string | undefined, userId: string): boolean {
   return !url || isOwnSupabaseUpload(url, userId)

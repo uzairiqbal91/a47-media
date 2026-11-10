@@ -3,6 +3,7 @@ import { registerAppTool } from '@modelcontextprotocol/ext-apps/server'
 import { createMcpHandler, withMcpAuth } from 'mcp-handler'
 import { headers } from 'next/headers'
 import { z } from 'zod'
+import { formatUsageDollars } from '@/lib/usage/prices'
 import { authenticatePersonalApiKey, MEDIA_READ_SCOPE, MEDIA_WRITE_SCOPE } from '@/lib/api/v1/api-key-auth'
 import { cancelOwnedGeneration } from '@/lib/media/cancel-generation'
 import { createServiceClient } from '@/lib/supabase/server'
@@ -74,6 +75,7 @@ import {
   MCP_VIDEO_PRICE_LINE,
 } from '@/lib/mcp/public-tools'
 import { mcpVideoStartSchema } from '@/lib/mcp/video-catalog'
+import { enhancePlanForPublisher, PLAN_AD_ENHANCE_QUOTE_CENTS } from '@/lib/mcp/plan-ad-enhance'
 import { applyBrandToAdBrief, loadPersonalBrand } from '@/lib/brand/load-personal-brand'
 import { AD_SHOTS_MAX, listAdLibrary, planAd } from '@/lib/ads/plan-ad'
 import { makeAd } from '@/lib/mcp/make-ad'
@@ -114,6 +116,9 @@ const adBriefSchema = z.object({
     .min(1)
     .max(AD_SHOTS_MAX)
     .optional(),
+  enhance: z.boolean().optional(),
+  quoteId: z.string().uuid().optional(),
+  confirmedUsageCents: z.number().int().min(0).max(1_000_000).optional(),
 })
 const ITEM_UI = {
   ui: {
@@ -266,11 +271,11 @@ const handler = createMcpHandler(
       'plan_ad',
       {
         title: 'Plan an ad',
-        description: `Turns one ad template, one style and a short brief into a Seedance 2.5 prompt, the exact start_video arguments, the beats and the captions to burn in after. Under 10 seconds it makes a cut-down with the hook, the product and the offer with the call to action. goal (awareness, sales or leads) sets the default call to action and the suggested hook patterns. hookPattern (H1–H9) swaps the template's opening; H2 puts the offer over the hook. A claim from the brief is the hook caption for every hook pattern, and hook is then left out of missing. A problem the brief does not give is left off the captions and the prompt. styleSetId names the brand's reel style set for the captions; without it, this account's chosen reel style is used when they have saved one. Every claim, number, price, review line and comparison must come from the client's brief or product page, word for word, or be left out: never write one from your own knowledge. Pass prompt and startVideo to estimate_video_cost, then to start_video with confirmedUsageCents. If the person or product is a library image, set personImage or productImage and pass those ids as reference_image in that order. missing lists brief fields that got a stand-in. shots (a competitor ad's measured shots: startSec, endSec, action, camera, onScreen, image) replace the template's timing, fitted to durationSec; the first shot needs on-screen text, the product or result by 3 s, and the last shot shows the product. If they break a rule, the template's beats are used and notes says why. Free, starts nothing. ${MCP_REPLY_GUIDE}`,
+        description: `Turns one ad template, one style and a short brief into a Seedance 2.5 prompt, the exact start_video arguments, the beats and the captions to burn in after. Under 10 seconds it makes a cut-down with the hook, the product and the offer with the call to action. goal (awareness, sales or leads) sets the default call to action and the suggested hook patterns. hookPattern (H1–H9) swaps the template's opening; H2 puts the offer over the hook. A claim from the brief is the hook caption for every hook pattern, and hook is then left out of missing. A problem the brief does not give is left off the captions and the prompt. styleSetId names the brand's reel style set for the captions; without it, this account's chosen reel style is used when they have saved one. Every claim, number, price, review line and comparison must come from the client's brief or product page, word for word, or be left out: never write one from your own knowledge. Pass prompt and startVideo to estimate_video_cost, then to start_video with confirmedUsageCents. If the person or product is a library image, set personImage or productImage and pass those ids as reference_image in that order. missing lists brief fields that got a stand-in. shots (a competitor ad's measured shots: startSec, endSec, action, camera, onScreen, image) replace the template's timing, fitted to durationSec; the first shot needs on-screen text, the product or result by 3 s, and the last shot shows the product. If they break a rule, the template's beats are used and notes says why. Enhance is on unless enhance: false. Without confirmedUsageCents, enhanced.usage quotes it (it holds up to ${formatUsageDollars(PLAN_AD_ENHANCE_QUOTE_CENTS)} and keeps only what the rewrite costs) and nothing is charged; ask once, then call plan_ad again with the same arguments, that quoteId, and that confirmedUsageCents. The same quoteId again returns the first result and does not charge again. Then enhanced.prompt is the prompt reworded by our Seedance enhancer with the brand's colours, setting and tone, keeping every time, @Image reference and rule; if anything was lost, enhanced.prompt is the plan's prompt, enhanced.lost says why and the usage is returned. Show both prompts and let the person choose. The plan itself is free and starts nothing. ${MCP_REPLY_GUIDE}`,
         inputSchema: adBriefSchema,
-        annotations: { readOnlyHint: true },
+        annotations: { readOnlyHint: false },
       },
-      async (input, ctx) => {
+      async ({ enhance = true, confirmedUsageCents, quoteId, ...input }, ctx) => {
         const publisherId = publisherIdFromAuth(ctx.http?.authInfo)
         if (!publisherId) return serverError()
         let brief = input
@@ -287,7 +292,10 @@ const handler = createMcpHandler(
         }
         const result = planAd(brief)
         if (!result.ok) return { isError: true as const, content: [{ type: 'text' as const, text: result.error }] }
-        return textResult(JSON.stringify(result.plan))
+        if (!enhance) return textResult(JSON.stringify(result.plan))
+        const outcome = await enhancePlanForPublisher(publisherId, result.plan, input.product, confirmedUsageCents, { quoteId })
+        if (!outcome.ok) return { isError: true as const, content: [{ type: 'text' as const, text: outcome.message }] }
+        return textResult(JSON.stringify({ ...result.plan, enhanced: outcome.enhanced }))
       },
     )
 
