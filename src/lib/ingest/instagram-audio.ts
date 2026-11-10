@@ -32,7 +32,9 @@ export interface JoinAudioDeps {
 
 /**
  * Give a silent downloaded video its separate sound. Returns the file's size afterwards (the same
- * file path either way), and whether sound was added.
+ * file path either way), whether sound was added, and — ENG-1926 — `soundLost`: the clip is KNOWN
+ * to be silent, has a separate sound file, and the join failed. A watcher must then say the sound
+ * is missing instead of reporting a silent video.
  */
 export async function withSeparateAudio(
   videoPath: string,
@@ -43,10 +45,10 @@ export async function withSeparateAudio(
    */
   options: { maxBytes: number; allowHostSuffixes: readonly string[]; signal?: AbortSignal; deadlineAt?: number },
   deps: JoinAudioDeps = {},
-): Promise<{ joined: boolean; bytes: number | null }> {
-  if (!audioUrl) return { joined: false, bytes: null }
+): Promise<{ joined: boolean; bytes: number | null; soundLost: boolean }> {
+  if (!audioUrl) return { joined: false, bytes: null, soundLost: false }
   const binary = ffmpegBinaryPath()
-  if (!binary) return { joined: false, bytes: null }
+  if (!binary) return { joined: false, bytes: null, soundLost: false }
   const audioPath = `${videoPath}.audio.m4a`
   const outPath = `${videoPath}.joined.mp4`
   // Out of time: no step is started, and the clip stays as it was.
@@ -55,9 +57,11 @@ export async function withSeparateAudio(
     if (ms === null) throw new Error('no time left to join the sound')
     return ms
   }
+  let silent = false
   try {
     const probed = await (deps.probe ?? probeMedia)(videoPath, undefined, within(PROBE_TIMEOUT_MS))
-    if (probed.hasAudio) return { joined: false, bytes: null }
+    if (probed.hasAudio) return { joined: false, bytes: null, soundLost: false }
+    silent = true
     const got = await (deps.download ?? downloadBoundedVideo)(audioUrl, {
       destPath: audioPath,
       maxBytes: options.maxBytes,
@@ -66,18 +70,18 @@ export async function withSeparateAudio(
       acceptTypes: ['audio/', 'video/'],
       timeoutMs: within(DOWNLOAD_TIMEOUT_MS),
     })
-    if (!got.ok) return { joined: false, bytes: null }
+    if (!got.ok) return { joined: false, bytes: null, soundLost: true }
     const muxMs = within(MUX_TIMEOUT_MS)
     await (deps.run ?? ((args: string[]) => execFfmpeg(binary, args, { timeout: muxMs, maxBuffer: 8 * 1024 * 1024, signal: options.signal })))(muxAudioArgs(videoPath, audioPath, outPath))
     const joined = await (deps.probe ?? probeMedia)(outPath, undefined, within(PROBE_TIMEOUT_MS))
-    if (!joined.hasAudio || joined.durationSeconds == null) return { joined: false, bytes: null }
+    if (!joined.hasAudio || joined.durationSeconds == null) return { joined: false, bytes: null, soundLost: true }
     await rename(outPath, videoPath)
-    return { joined: true, bytes: (await stat(videoPath)).size }
+    return { joined: true, bytes: (await stat(videoPath)).size, soundLost: false }
   } catch (error) {
     // A cancelled watch stops here, rather than going on to send a silent clip.
     if (options.signal?.aborted) throw options.signal.reason ?? error
     console.warn('[instagram-audio] the separate sound could not be joined; the clip stays silent', { error: (error as Error).message })
-    return { joined: false, bytes: null }
+    return { joined: false, bytes: null, soundLost: silent }
   } finally {
     await unlink(audioPath).catch(() => undefined)
     await unlink(outPath).catch(() => undefined)

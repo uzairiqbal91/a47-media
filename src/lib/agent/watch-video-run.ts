@@ -22,6 +22,8 @@
 import { readFile, rm } from 'node:fs/promises'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
+import type { HdrSource } from '@/lib/clip-reel/compose-seventy-thirty'
+
 import {
   acquireSocialVideo,
   fetchFacebookPost,
@@ -35,6 +37,7 @@ import {
   analyzeVideoBytes,
   analyzeYouTubeVideo,
   decideVideoTransport,
+  markCutAtLimit,
   MAX_SOURCE_VIDEO_BYTES,
   WatchVideoError,
   type WatchVideoAnalysis,
@@ -195,28 +198,40 @@ export async function watchVideoTarget(
     if (transport.kind === 'refuse') throw new WatchVideoError(transport.code, transport.message)
 
     // Node-only module (ffmpeg), reached by dynamic import so the workflow-safe registry's static
-    // graph never sees it — the same port shape `clip-reel-port.ts` uses. A small clip is checked
-    // for HDR, which decides its route too (ENG-839); the check fails open, so it can refuse nothing.
-    // The same probe says whether the clip has no audio track at all (ENG-1931).
-    const { prepareVideoForAnalysis, probeSmallClipForWatch } = await import('./prepare-video')
-    const small = transport.kind === 'inline' ? await probeSmallClipForWatch(acquired.path, deadline) : null
-    if (small?.hdr) {
-      transport = decideVideoTransport(acquired.bytes, acquired.durationSeconds ?? null, true)
+    // graph never sees it — the same port shape `clip-reel-port.ts` uses.
+    const { prepareVideoForAnalysis, probeForWatch } = await import('./prepare-video')
+    let known: { hdr: HdrSource | null } | undefined
+    let noAudioFromProbe = false
+    if (transport.kind === 'inline') {
+      // ENG-1926 — length and HDR in one read. Over the limit throws `too_long` (the caller refunds).
+      // A probe that cannot run fails open, so the clip keeps its old route. ENG-1931 — the same
+      // read says whether the clip has no audio track.
+      const probe = await probeForWatch(acquired.path, deadline).catch((e: unknown) => {
+        if (e instanceof WatchVideoError) throw e
+        return null
+      })
+      if (probe) {
+        known = { hdr: probe.hdr }
+        noAudioFromProbe = probe.noAudioTrack
+        transport = decideVideoTransport(acquired.bytes, probe.durationSeconds ?? acquired.durationSeconds ?? null, probe.hdr !== null)
+        if (transport.kind === 'refuse') throw new WatchVideoError(transport.code, transport.message)
+      }
     }
     const shrink = transport.kind === 'shrink'
     // ENG-1929 — the clip is in memory only inside this gate; the Facebook fallback below is not.
     const holding = opts.holdingBytes ?? (<T>(run: () => Promise<T>) => run())
     let analysisError: unknown = null
-    const analysis = await holding(async () => {
+    let cutAtLimit = false
+    let analysis = await holding(async () => {
       // A watch cancelled while it waited for its turn never loads its clip at all.
       opts.signal?.throwIfAborted()
-      // ENG-1931 — a small clip's no-audio answer is the probe above; a shrunk clip's is the shrink's own probe.
-      let noAudioTrack = small?.noAudioTrack === true
+      let noAudioTrack = noAudioFromProbe
       let bytes: Buffer
       if (shrink) {
-        const prepared = await prepareVideoForAnalysis(acquired.path, undefined, { signal: opts.signal, deadline })
+        const prepared = await prepareVideoForAnalysis(acquired.path, known, { signal: opts.signal, deadline })
         bytes = prepared.bytes
         noAudioTrack = prepared.noAudioTrack === true
+        cutAtLimit = prepared.cutAtLimit
       } else {
         bytes = await readFile(acquired.path)
       }
@@ -248,6 +263,9 @@ export async function watchVideoTarget(
       }
       throw e
     }
+    // ENG-1926 — say what the model did NOT get, instead of letting it describe "the video".
+    if (cutAtLimit) analysis = markCutAtLimit(analysis)
+    if (acquired.soundMissing) analysis = { ...analysis, soundMissing: true }
     return {
       analysis,
       sourceUrl: acquired.sourceUrl,

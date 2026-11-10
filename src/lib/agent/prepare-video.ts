@@ -87,6 +87,12 @@ export interface PreparedVideo {
   durationSeconds: number | null
   /** ENG-1931 — the source has a picture and no audio stream at all (see {@link hasNoAudioTrack}). */
   noAudioTrack?: boolean
+  /**
+   * ENG-1926 — true when the source's length could not be read and the `-t` trim cut the output at
+   * the 15-minute limit. The probe could not refuse it as too long, so the model sees only the
+   * opening and every reader must be told.
+   */
+  cutAtLimit: boolean
 }
 
 /**
@@ -96,6 +102,17 @@ export interface PreparedVideo {
  */
 export function hasNoAudioTrack(probed: ProbedMedia): boolean {
   return probed.videoCodec !== null && !probed.hasAudio
+}
+
+/**
+ * ENG-1926 — whether the hard `-t` trim cut the video. Only a source with NO readable length can
+ * reach the trim (a readable one over the limit was refused first), so the output's own length is
+ * the only evidence: an output that runs to the limit was cut there. An unreadable output says
+ * nothing, and a false "only the first 15 minutes" on a short clip would be its own lie. PURE.
+ */
+export function wasCutAtLimit(sourceSeconds: number | null, outputSeconds: number | null, maxSeconds = MAX_VIDEO_SECONDS): boolean {
+  if (sourceSeconds != null || outputSeconds == null) return false
+  return outputSeconds >= maxSeconds - 1
 }
 
 export { redactUrls }
@@ -203,7 +220,19 @@ export async function prepareVideoForAnalysis(
     )
     const bytes = await readFile(outPath)
     if (bytes.length === 0) throw new WatchVideoError('vendor_error', 'The video converter produced an empty file.')
-    return { bytes, durationSeconds: probed.durationSeconds, noAudioTrack: hasNoAudioTrack(probed) }
+    // A throw from the output-length probe must not fail a transcode that already worked.
+    let outputSeconds: number | null = null
+    if (probed.durationSeconds == null) {
+      const timeout = deadline ? deadline.stageMs(PROBE_TIMEOUT_MS) : PROBE_TIMEOUT_MS
+      const output = await probeMedia(outPath, undefined, timeout).catch(() => null)
+      outputSeconds = output?.durationSeconds ?? null
+    }
+    return {
+      bytes,
+      durationSeconds: probed.durationSeconds,
+      noAudioTrack: hasNoAudioTrack(probed),
+      cutAtLimit: wasCutAtLimit(probed.durationSeconds, outputSeconds),
+    }
   } catch (error) {
     if (error instanceof WatchVideoError) throw error
     if (signal?.aborted) throw signal.reason ?? error

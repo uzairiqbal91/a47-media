@@ -1356,6 +1356,8 @@ export type AcquiredSocialVideo =
       postedAt?: string
       /** Platform captions to seed the transcript, when the platform published any. */
       seedTranscript?: string
+      /** ENG-1926 — an Instagram clip whose separate sound file could not be joined: it is silent. */
+      soundMissing?: boolean
       runId?: string
       costUsd?: number | null
       /** ENG-1382 — what a long X video's moment cost (its speech read), already in the ledger. */
@@ -1605,6 +1607,7 @@ export async function acquireSocialVideo(target: WatchTarget & { ok: true }, opt
       caption: fetched.clip.caption,
       durationSeconds: fetched.clip.durationSeconds,
       postedAt: fetched.clip.postedAt,
+      ...(withSound.soundLost ? { soundMissing: true } : {}),
       runId: fetched.runId,
       costUsd: fetched.costUsd,
     }

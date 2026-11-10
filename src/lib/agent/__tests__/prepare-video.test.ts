@@ -17,6 +17,7 @@ import {
   prepareVideoForAnalysis,
   probeSmallClipForWatch,
   redactUrls,
+  wasCutAtLimit,
   PREPARED_AUDIO_BITRATE,
   PREPARED_FPS,
   PREPARED_MAX_EDGE,
@@ -198,4 +199,18 @@ describe('ENG-1929 — a cancelled watch stops ffmpeg', () => {
       await rm(dir, { recursive: true, force: true })
     }
   }, 60_000)
+})
+
+describe('ENG-1926 — a shrink that cut an unknown-length video at 15 minutes says so', () => {
+  it('an unreadable source length whose output runs to the limit was cut', () => {
+    expect(wasCutAtLimit(null, MAX_VIDEO_SECONDS)).toBe(true)
+    expect(wasCutAtLimit(null, MAX_VIDEO_SECONDS - 0.4)).toBe(true) // frame rounding at the cut
+  })
+
+  it('a short output, a readable source length, or an unreadable output claims nothing', () => {
+    expect(wasCutAtLimit(null, 95)).toBe(false)
+    // A readable length reached the transcode only because it was within the limit.
+    expect(wasCutAtLimit(MAX_VIDEO_SECONDS, MAX_VIDEO_SECONDS)).toBe(false)
+    expect(wasCutAtLimit(null, null)).toBe(false)
+  })
 })

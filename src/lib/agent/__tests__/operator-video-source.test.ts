@@ -152,6 +152,34 @@ describe('read — charge, watch, and what comes back', () => {
     expect(calls[0].args.p_dedupe_id).toMatch(/^[0-9a-f-]{36}$/)
   })
 
+  it('ENG-1926: a 15-minute cut is cited as the opening, and a missing sound is not cited as speech', async () => {
+    watchMock.mockResolvedValueOnce({
+      ...WATCHED,
+      analysis: {
+        ...WATCHED.analysis,
+        transcript: 'The fee drops in October.',
+        onScreenText: 'October',
+        partial: true,
+        partialReason: 'duration_cap',
+      },
+    })
+    const cut = await makeReader().read(TIKTOK)
+    expect(cut.ok).toBe(true)
+    if (!cut.ok) return
+    expect(cut.video.transcript).toMatch(/^Only the first 15 minutes were watched\. The fee drops/)
+    expect(cut.video.onScreenText).toMatch(/^Only the first 15 minutes were watched\. October/)
+
+    watchMock.mockResolvedValueOnce({
+      ...WATCHED,
+      analysis: { ...WATCHED.analysis, transcript: 'I think they said the fee drops.', soundMissing: true },
+    })
+    const silent = await makeReader().read(TIKTOK_2)
+    expect(silent.ok).toBe(true)
+    if (!silent.ok) return
+    expect(silent.video.transcript).toBe('')
+    expect(silent.video.caption).toBe('Everything changing')
+  })
+
   it('charges ONCE PER VIDEO, with a different dedupe id for each', async () => {
     const r = makeReader()
     await r.read(TIKTOK)

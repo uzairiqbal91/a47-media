@@ -44,11 +44,11 @@ vi.mock('@/lib/agent/watch-video', async (orig) => {
   }
 })
 const prepareMock = vi.fn()
-const hdrMock = vi.fn(async () => false)
-const noAudioMock = vi.fn(() => false)
+// ENG-1926 — a small clip is probed for length, HDR and no-audio in one read (`probeForWatch`).
+const probeMock = vi.fn(async (..._a: unknown[]): Promise<{ durationSeconds: number | null; hdr: unknown; noAudioTrack: boolean }> => ({ durationSeconds: 56, hdr: null, noAudioTrack: false }))
 vi.mock('@/lib/agent/prepare-video', () => ({
   prepareVideoForAnalysis: (...a: unknown[]) => prepareMock(...a),
-  probeSmallClipForWatch: async (...a: unknown[]) => ({ hdr: await hdrMock(...(a as [])), noAudioTrack: noAudioMock() }),
+  probeForWatch: (...a: unknown[]) => probeMock(...a),
 }))
 // ENG-778 — never touch youtube.com from a unit test; "length unknown" keeps the old path.
 vi.mock('@/lib/ingest/youtube-metadata', () => ({ fetchYouTubeVideoInfo: async () => null }))
@@ -120,7 +120,7 @@ beforeEach(async () => {
   vi.mocked(resolveWorkspaceActor).mockResolvedValue({ ok: true, client, actorUserId: USER, workspaceId: WS, via: 'owner' } as never)
   bytesMock.mockResolvedValue(ANALYSIS)
   youtubeMock.mockResolvedValue(ANALYSIS)
-  prepareMock.mockResolvedValue({ bytes: Buffer.alloc(512, 2), durationSeconds: 56 })
+  prepareMock.mockResolvedValue({ bytes: Buffer.alloc(512, 2), durationSeconds: 56, cutAtLimit: false })
   scratch = await mkdtemp(join(tmpdir(), 'a47-watch-social-test-'))
 })
 
@@ -161,20 +161,23 @@ describe('TikTok: acquire, then watch as bytes', () => {
 
   it('a small HDR source goes through the shrink too, so its colours reach the model intact (ENG-839)', async () => {
     acquireMock.mockResolvedValueOnce(await acquiredFile(2048))
-    hdrMock.mockResolvedValueOnce(true)
+    const hdr = { transfer: 'arib-std-b67', range: 'tv', primaries: 'bt2020', matrix: 'bt2020nc' }
+    probeMock.mockResolvedValueOnce({ durationSeconds: 56, hdr, noAudioTrack: false })
     const res = await executeAgentTool('watch_video', { url: TIKTOK }, WS, USER, client)
     expect(res.success).toBe(true)
     expect(prepareMock).toHaveBeenCalledTimes(1)
+    // The probe's HDR answer travels with it, so the shrink never re-reads it as plain.
+    expect(prepareMock.mock.calls[0][1]).toEqual({ hdr })
     const [input] = bytesMock.mock.calls[0] as [{ bytes: Buffer }]
     expect(input.bytes.length).toBe(512)
   })
 
   it('a clip with no audio track is watched as such, from the one probe it already gets (ENG-1931)', async () => {
     acquireMock.mockResolvedValueOnce(await acquiredFile(2048))
-    noAudioMock.mockReturnValueOnce(true)
+    probeMock.mockResolvedValueOnce({ durationSeconds: 56, hdr: null, noAudioTrack: true })
     const res = await executeAgentTool('watch_video', { url: TIKTOK }, WS, USER, client)
     expect(res.success).toBe(true)
-    expect(hdrMock).toHaveBeenCalledTimes(1)
+    expect(probeMock).toHaveBeenCalledTimes(1)
     const [input] = bytesMock.mock.calls[0] as [{ noAudioTrack?: boolean }]
     expect(input.noAudioTrack).toBe(true)
   })
@@ -190,7 +193,7 @@ describe('TikTok: acquire, then watch as bytes', () => {
     acquireMock.mockResolvedValueOnce(await acquiredFile(SHRINK_ABOVE_BYTES + 1))
     prepareMock.mockResolvedValueOnce({ bytes: Buffer.alloc(512, 2), durationSeconds: 56, noAudioTrack: true })
     await executeAgentTool('watch_video', { url: TIKTOK }, WS, USER, client)
-    expect(hdrMock).not.toHaveBeenCalled()
+    expect(probeMock).not.toHaveBeenCalled()
     const [input] = bytesMock.mock.calls[0] as [{ noAudioTrack?: boolean }]
     expect(input.noAudioTrack).toBe(true)
   })
@@ -227,6 +230,47 @@ describe('TikTok: acquire, then watch as bytes', () => {
     expect(res.error).toMatch(/refunded/)
     expect(callLog).toEqual(['rpc:deduct_credits', 'rpc:refund_credits'])
     expect(bytesMock).not.toHaveBeenCalled()
+  })
+
+  it('ENG-1926: a small clip whose file runs 20 minutes is refused as too long before the model, and refunded', async () => {
+    // The platform reported no length; the 2 KB file is under the shrink threshold.
+    acquireMock.mockResolvedValueOnce(await acquiredFile(2048, { durationSeconds: undefined }))
+    probeMock.mockRejectedValueOnce(new WatchVideoError('too_long', 'That video is 20 minutes long; the agent can watch up to 15 minutes.'))
+    const res = await executeAgentTool('watch_video', { url: TIKTOK }, WS, USER, client)
+    expect(res.success).toBe(false)
+    expect(res.error).toMatch(/20 minutes long/)
+    expect(res.error).toMatch(/refunded/)
+    expect(bytesMock).not.toHaveBeenCalled()
+    expect(prepareMock).not.toHaveBeenCalled()
+    expect(callLog).toEqual(['rpc:deduct_credits', 'rpc:refund_credits'])
+  })
+
+  it('ENG-1926: a small clip whose probe cannot run keeps its old inline route', async () => {
+    acquireMock.mockResolvedValueOnce(await acquiredFile(2048))
+    probeMock.mockRejectedValueOnce(new Error('ffmpeg binary is unavailable'))
+    const res = await executeAgentTool('watch_video', { url: TIKTOK }, WS, USER, client)
+    expect(res.success).toBe(true)
+    expect(prepareMock).not.toHaveBeenCalled()
+    expect(callLog).toEqual(['rpc:deduct_credits'])
+  })
+
+  it('ENG-1926: a large clip of unreadable length cut at 15 minutes comes back partial, naming the cut', async () => {
+    acquireMock.mockResolvedValueOnce(await acquiredFile(SHRINK_ABOVE_BYTES + 1, { durationSeconds: undefined }))
+    prepareMock.mockResolvedValueOnce({ bytes: Buffer.alloc(512, 2), durationSeconds: null, cutAtLimit: true })
+    const res = await executeAgentTool('watch_video', { url: TIKTOK }, WS, USER, client)
+    expect(res.success).toBe(true)
+    const data = res.data as Record<string, unknown>
+    expect(data.partial).toBe(true)
+    expect(data.note).toMatch(/^INCOMPLETE: .*first 15 minutes/)
+    expect(callLog).toEqual(['rpc:deduct_credits'])
+  })
+
+  it('ENG-1926: a clip that fits needs no cut and is not partial', async () => {
+    acquireMock.mockResolvedValueOnce(await acquiredFile(SHRINK_ABOVE_BYTES + 1))
+    const res = await executeAgentTool('watch_video', { url: TIKTOK }, WS, USER, client)
+    const data = res.data as Record<string, unknown>
+    expect(data.partial).toBeFalsy()
+    expect(data.note).not.toMatch(/INCOMPLETE|SOUND MISSING/)
   })
 
   it('a model failure after acquisition refunds too', async () => {
@@ -290,6 +334,17 @@ describe('Instagram reel', () => {
     expect(data.platform).toBe('instagram')
     expect(data.author).toBe('@a47news.ai')
     expect(data.source_url).toBe(REEL)
+    expect(data.note).not.toMatch(/SOUND MISSING/)
+  })
+
+  it('ENG-1926: a reel whose separate sound could not be joined says the sound is missing, not that the video is silent', async () => {
+    acquireMock.mockResolvedValueOnce(await acquiredFile(4096, { platform: 'instagram', sourceUrl: REEL, seedTranscript: undefined, soundMissing: true }))
+    bytesMock.mockResolvedValueOnce({ ...ANALYSIS, transcript: '(no spoken words)' })
+    const res = await executeAgentTool('watch_video', { url: REEL }, WS, USER, client)
+    expect(res.success).toBe(true)
+    const data = res.data as Record<string, unknown>
+    expect(data.note).toMatch(/^SOUND MISSING: the sound could not be loaded, so the transcript is missing\./)
+    expect(callLog).toEqual(['rpc:deduct_credits'])
   })
 })
 

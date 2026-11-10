@@ -196,6 +196,16 @@ describe('watching an attached video', () => {
     expect((res.data as Record<string, unknown>).duration_seconds).toBe(61)
   })
 
+  it('ENG-1926: a large upload of unreadable length, cut at 15 minutes, comes back partial naming the cut', async () => {
+    useClient({ size: SHRINK_ABOVE_BYTES + 1 })
+    prepareMock.mockResolvedValueOnce({ bytes: Buffer.alloc(512, 2), durationSeconds: null, cutAtLimit: true })
+    const res = await executeAgentTool('watch_video', { path: VIDEO_PATH }, WS, USER, client)
+    expect(res.success).toBe(true)
+    const data = res.data as Record<string, unknown>
+    expect(data.partial).toBe(true)
+    expect(data.note).toMatch(/^INCOMPLETE: .*first 15 minutes/)
+  })
+
   it('refuses an upload over the source cap after the charge, and refunds', async () => {
     useClient({ size: 300 * 1024 * 1024 })
     const res = await executeAgentTool('watch_video', { path: VIDEO_PATH }, WS, USER, client)

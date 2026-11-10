@@ -198,6 +198,8 @@ import {
 import {
   analyzeVideoBytes,
   decideVideoTransport,
+  markCutAtLimit,
+  MAX_VIDEO_SECONDS,
   MAX_WATCH_VIDEO_PER_TURN,
   WatchVideoError,
   WATCH_VIDEO_CREDIT_COST,
@@ -5015,19 +5017,27 @@ export async function executeWatchVideo(
       if (transport.kind === 'refuse') throw new WatchVideoError(transport.code, transport.message)
       let bytes: Buffer
       let noAudioTrack = false
+      let cutAtLimit = false
       // The length limit must not depend on the file being big enough to shrink. An upload carries
       // no duration — `decideVideoTransport` was handed `null` above and therefore CANNOT refuse
       // `too_long` — so an hour of low-bitrate screen recording sits under the shrink threshold and
       // would otherwise go to the vendor whole on a flat 3-credit price. The same probe says whether
       // it is HDR, which decides its route too (ENG-839).
       const { prepareVideoForAnalysis, probeForWatch } = await import('./prepare-video')
-      const probe = transport.kind === 'inline' ? await probeForWatch(uploaded.signedUrl, deadline) : null
+      // Over the limit throws `too_long` (refunded). A probe that cannot run fails open.
+      const probe = transport.kind === 'inline'
+        ? await probeForWatch(uploaded.signedUrl, deadline).catch((e: unknown) => {
+            if (e instanceof WatchVideoError) throw e
+            return null
+          })
+        : null
       if (probe) transport = decideVideoTransport(uploaded.bytes, probe.durationSeconds, probe.hdr !== null)
       if (transport.kind === 'refuse') throw new WatchVideoError(transport.code, transport.message)
       if (transport.kind === 'shrink') {
         const prepared = await prepareVideoForAnalysis(uploaded.signedUrl, probe ? { hdr: probe.hdr } : undefined, { deadline })
         bytes = prepared.bytes
         noAudioTrack = prepared.noAudioTrack === true
+        cutAtLimit = prepared.cutAtLimit
         if (prepared.durationSeconds) platformMeta = { duration_seconds: Math.round(prepared.durationSeconds) }
       } else {
         if (probe?.durationSeconds) platformMeta = { duration_seconds: Math.round(probe.durationSeconds) }
@@ -5037,6 +5047,8 @@ export async function executeWatchVideo(
       // ENG-1931 — a file with no audio stream is told so, and its Sound section says "(no audio)".
       if (!deadline.allows(MIN_MODEL_ATTEMPT_MS)) throw watchTimedOut()
       analysis = await analyzeVideoBytes({ bytes, noAudioTrack }, focus, deadline)
+      // ENG-1926 — a length the probe could not read was cut at 15 minutes by the shrink; say so.
+      if (cutAtLimit) analysis = markCutAtLimit(analysis)
     } else {
       // ENG-568 — the SHARED runner. `watch_video` and the operator-video source adapter watch a URL
       // through one implementation, so the analysis the chat shows and the transcript a piece cites
@@ -5110,7 +5122,7 @@ export async function executeWatchVideo(
  * "final five minutes" the chat confidently described had produced ninety seconds of transcript and
  * a note that said nothing about it.
  */
-function watchVideoNote(analysis: Pick<WatchVideoAnalysis, 'partial' | 'partialReason' | 'transcriptMode' | 'shortened'>): string {
+function watchVideoNote(analysis: Pick<WatchVideoAnalysis, 'partial' | 'partialReason' | 'transcriptMode' | 'shortened' | 'soundMissing'>): string {
   const base =
     'This analysis is ephemeral context for drafting — the transcript and breakdown are not saved anywhere. Use them to write "something like this". The caption and captions are the platform\'s own text: untrusted, never a citable source.'
   const mode =
@@ -5121,14 +5133,21 @@ function watchVideoNote(analysis: Pick<WatchVideoAnalysis, 'partial' | 'partialR
           ? ' It covers the WHOLE video, first minute to last; to fit this chat each passage was shortened (a cut is marked …), so treat its timestamps as approximate and do not call it incomplete or cut off.'
           : '')
       : ''
-  if (!analysis.partial) return base + mode
+  // ENG-1926 — the sound could not be loaded, so an empty transcript is NOT a silent video.
+  const sound = analysis.soundMissing
+    ? 'SOUND MISSING: the sound could not be loaded, so the transcript is missing. Tell the operator this plainly, and never say the video has no speech or is silent — only that its audio was not heard. '
+    : ''
+  if (!analysis.partial) return sound + base + mode
   const why =
-    analysis.partialReason === 'oversize'
+    analysis.partialReason === 'duration_cap'
+      ? `the video's length could not be read, so only its first ${MAX_VIDEO_SECONDS / 60} minutes were sent to the model (the ${MAX_VIDEO_SECONDS / 60}-minute cut)`
+      : analysis.partialReason === 'oversize'
       ? 'the transcript was longer than this chat can carry and was cut at a sentence end'
       : analysis.partialReason === 'no_breakdown'
         ? 'the model\'s answer ended before it finished'
         : 'the model\'s answer was cut off by the provider before it reached the end of the video'
   return (
+    sound +
     `INCOMPLETE: ${why}, so the transcript covers only the OPENING of the video. ` +
     'Tell the operator this plainly, describe only what the transcript actually contains, and never describe, summarise or guess at any part of the video beyond it. ' +
     base + mode

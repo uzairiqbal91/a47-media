@@ -269,7 +269,12 @@ export interface WatchVideoAnalysis {
    */
   partial: boolean
   /** Why `partial` is true; absent when it is false. */
-  partialReason?: 'finish_reason' | 'no_breakdown' | 'oversize'
+  partialReason?: 'finish_reason' | 'no_breakdown' | 'oversize' | 'duration_cap'
+  /**
+   * ENG-1926 — the clip's sound is a separate file that could not be joined, so the model watched
+   * it silent. An empty or "(no spoken words)" transcript then means "not heard", not "nobody spoke".
+   */
+  soundMissing?: boolean
   /** OpenRouter's normalised finish_reason, or null when the provider omitted it. */
   finishReason: string | null
   /**
@@ -733,4 +738,13 @@ export async function analyzeVideoBytes(input: VideoBytesInput, focus?: string, 
   }
   const analysis = finishAnalysis(result)
   return input.noAudioTrack ? { ...analysis, breakdown: withNoAudioSound(analysis.breakdown) } : analysis
+}
+
+/**
+ * ENG-1926 — the shrink cut a video whose length could not be read at the 15-minute limit, so the
+ * model saw only its opening. The answer is partial whatever the model said; this reason wins over
+ * any other, because it is the one that names how much of the video is missing. PURE.
+ */
+export function markCutAtLimit(analysis: WatchVideoAnalysis): WatchVideoAnalysis {
+  return { ...analysis, partial: true, partialReason: 'duration_cap' }
 }
