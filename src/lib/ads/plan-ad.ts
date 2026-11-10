@@ -52,6 +52,16 @@ export const AD_CAPTION_PLACEMENT =
 export const AD_CAPTION_LOOK_RULE = 'Styles are the footage look. Captions take the brand’s reel style set.'
 
 /**
+ * The sound line in every ad prompt (ENG-1960). Andre's 9 Nov review of the Week 45 test ads asked for
+ * background music on most of them and a sound effect on a wordless hook. Instrumental only, so the
+ * music never adds words or claims.
+ */
+export const AD_SOUND_SPOKEN =
+  'Their voice is clear and in front. Soft instrumental background music that fits the ad plays low under the voice, never louder than the words. No singing.'
+export const AD_SOUND_WORDLESS =
+  'Instrumental background music that fits the ad, with the natural sound of the product and the room. A short, punchy sound effect lands on the opening hook. No speech, no voiceover and no singing.'
+
+/**
  * The no-invented-claims rule. A made-up rating, price, statistic or "clinically proven" is a Meta
  * rejection or a client complaint. plan_ad only states what the brief gives it; its own lines never
  * state a fact about the product. The prompt tells Seedance the same.
@@ -67,8 +77,8 @@ export const AD_PROMPT_NO_TEXT = 'No subtitles or on-screen text.'
 export const AD_PROMPT_SPOKEN_CLAIMS = 'They say only the lines written here, word for word. No other claims, numbers, prices, ratings or reviews.'
 export const AD_PROMPT_SILENT_CLAIMS = 'No claims, numbers, prices, ratings or reviews anywhere in the video.'
 /** The sound line, also kept word for word by the enhancer: with someone speaking, and without. */
-export const AD_PROMPT_SOUND_SPOKEN = 'Only their voice and room tone. No background music.'
-export const AD_PROMPT_SOUND_SILENT = 'No speech and no music. Music is added after.'
+export const AD_PROMPT_SOUND_SPOKEN = AD_SOUND_SPOKEN
+export const AD_PROMPT_SOUND_SILENT = AD_SOUND_WORDLESS
 
 /** The call to action when the brief has none. */
 export const AD_GOAL_CTA: Record<AdGoal, string> = {
@@ -547,7 +557,8 @@ export function planAd(brief: AdBrief): AdPlanResult {
         duration: durationSec,
         ratio: AD_RATIO,
         resolution: AD_VIDEO_RESOLUTION,
-        generateAudio: spoken,
+        // Always on: nothing adds sound later, and Seedance 2.5 costs the same either way (ENG-1960).
+        generateAudio: true,
       },
       beats,
       captions: beats.filter((beat) => beat.onScreen).map((beat) => ({ startSec: beat.startSec, endSec: beat.endSec, text: beat.onScreen as string })),

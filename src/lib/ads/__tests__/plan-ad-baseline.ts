@@ -1,7 +1,7 @@
 /**
  * ENG-1944: every plan_ad brief we can build without `shots`, hashed per template and style.
- * `plan-ad-baseline.json` was written from `staging` before `shots` existed. The test compares
- * against it, so a plan without `shots` stays exactly what it was.
+ * `plan-ad-baseline.json` is the hash of every plan without `shots`. It moved once for the
+ * ENG-1960 sound lines (music is always on). A later prompt change has to update it on purpose.
  */
 import { createHash } from 'node:crypto'
 import { AD_TEMPLATES } from '@/lib/ads/ad-templates'

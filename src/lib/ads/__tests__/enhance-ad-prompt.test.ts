@@ -104,7 +104,7 @@ describe('enhancedPromptLosses', () => {
     expect(enhancedPromptLosses(plan.prompt, `${reword(plan.prompt)} Narrator: a better morning starts here.`).join()).toContain('adds speech cues: narrator')
     expect(enhancedPromptLosses(plan.prompt, `${reword(plan.prompt)} She whispers “so smooth”.`).join()).toContain('adds speech')
     const silent = silentPlan()
-    expect(silent.startVideo.generateAudio).toBe(false)
+    expect(silent.startVideo.generateAudio).toBe(true)
     expect(enhancedPromptLosses(silent.prompt, `${silent.prompt} Voice-over: Your skin, but better.`).join()).toContain('adds speech cues: voiceover')
   })
 

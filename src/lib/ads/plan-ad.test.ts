@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { AD_AUDIENCES, AD_CATEGORIES, AD_FORMAT_IDS, AD_PRODUCT_NEEDS, AD_TEMPLATES, findAdTemplate } from '@/lib/ads/ad-templates'
 import { AD_STYLES, findAdStyle } from '@/lib/ads/ad-styles'
 import { AD_GOALS, AD_HOOK_PATTERN_IDS, AD_HOOK_PATTERNS, findAdHookPattern } from '@/lib/ads/ad-hooks'
-import { AD_CAPTION_LOOK_RULE, AD_CAPTION_SAFE_AREA, AD_CLAIM_RULE, listAdLibrary, planAd } from '@/lib/ads/plan-ad'
+import { AD_CAPTION_LOOK_RULE, AD_CAPTION_SAFE_AREA, AD_CLAIM_RULE, AD_SOUND_SPOKEN, AD_SOUND_WORDLESS, listAdLibrary, planAd } from '@/lib/ads/plan-ad'
 
 describe('ad template library', () => {
   it('has one template per ENG-1829 format, in the same order', () => {
@@ -182,11 +182,15 @@ describe('planAd', () => {
     expect(result.plan.prompt).toContain('exactly 20 seconds')
   })
 
-  it('keeps product-only templates silent, with no person and no lines', () => {
+  it('keeps product-only templates wordless, with no person and no lines, but with natural sound', () => {
     const result = planAd({ template: 'motion', product: 'Cold brew can', offer: 'Free shipping' })
     if (!result.ok) throw new Error(result.error)
     expect(result.plan.style.id).toBe('bold-motion')
-    expect(result.plan.startVideo.generateAudio).toBe(false)
+    // ENG-1960: nothing adds sound after, so a sound-off clip ships silent.
+    expect(result.plan.startVideo.generateAudio).toBe(true)
+    expect(result.plan.prompt).toContain(AD_SOUND_WORDLESS)
+    expect(result.plan.prompt).toContain('sound effect lands on the opening hook')
+    expect(result.plan.prompt).not.toContain('Music is added after')
     expect(result.plan.prompt).toContain('No people.')
     expect(result.plan.prompt).not.toContain('They say')
     expect(result.plan.missing).toEqual(['hook', 'problem', 'cta'])
@@ -255,6 +259,19 @@ describe('planAd', () => {
     if (!result.ok) throw new Error(result.error)
     expect(result.plan.startVideo.generateAudio).toBe(true)
     expect(result.plan.prompt).toContain('They say: "One: it fixes dry skin by noon."')
+  })
+
+  it('turns sound and background music on for every template, spoken or not (ENG-1960)', () => {
+    for (const template of AD_TEMPLATES) {
+      const result = planAd({ ...brief, template: template.id })
+      if (!result.ok) throw new Error(`${template.id}: ${result.error}`)
+      expect(result.plan.startVideo.generateAudio, template.id).toBe(true)
+      const spoken = result.plan.beats.some((beat) => beat.line)
+      expect(result.plan.prompt, template.id).toContain(spoken ? AD_SOUND_SPOKEN : AD_SOUND_WORDLESS)
+      // Andre, 9 Nov: every ad gets background music, never a "no music" instruction.
+      expect(result.plan.prompt, template.id).toContain('background music')
+      expect(result.plan.prompt, template.id).not.toMatch(/No background music|no music/i)
+    }
   })
 
   it('returns the caption style and placement', () => {
