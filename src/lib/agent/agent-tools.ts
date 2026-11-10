@@ -207,6 +207,7 @@ import {
   WATCH_VIDEO_CREDIT_COST,
   type WatchVideoAnalysis,
 } from './watch-video'
+import { notWatchedRefundCents } from './tool-costs'
 // ENG-532 — the charged-scan sequence, shared with the editorial routine's morning run. Node-only
 // (it reaches `workspace-beat-loader`), so like everything else in this file it is unreachable from
 // the workflow-safe registry, which imports `agent-tools.ts` only through a dynamic `await import`.
@@ -5005,11 +5006,15 @@ export async function executeWatchVideo(
   if (!metered.ok) return { success: false, error: metered.error }
   const chargedTo = metered.charge.chargedTo
 
-  const refund = async (reason: string) => {
-    if (!chargedTo) return
+  // ENG-1925 — what has already gone back on this charge, so the failure refund below can only ever
+  // return the rest. `usage_give_back` also caps refunds at the charge on the same ref.
+  let refundedCents = 0
+  const refund = async (reason: string, amount = metered.charge.cents - refundedCents) => {
+    if (!chargedTo || amount <= 0) return
+    refundedCents += amount
     await refundCreditsOrReport(serviceClient, {
       publisherId: chargedTo,
-      amount: metered.charge.cents,
+      amount,
       description: `watch_video refund — ${reason}`,
       dedupeKey: dedupeUuidFromIdempotencyKey(providerIdempotencyKey),
     })
@@ -5089,6 +5094,12 @@ export async function executeWatchVideo(
       }
     }
 
+    // ENG-1925 — only the caption or captions came back: the video was never watched, so it is
+    // priced at the caption-only rate and the difference goes back on the same charge.
+    if (analysis.partialReason === 'not_watched') {
+      await refund('not watched (caption only)', notWatchedRefundCents(metered.charge.cents))
+    }
+
     // Host-validated and actually watched — a video page is not a text source (R27). `rawUrl` is the
     // string the operator pasted, which is the identity the turn state tracks; the normalised and
     // canonical forms are marked too so any shape clears. An UPLOAD has no pasted URL to mark.
@@ -5123,6 +5134,7 @@ export async function executeWatchVideo(
         // ENG-778 — declared in BOTH contract layers (tool-output-contracts.ts) or the model sees
         // neither. `partial` is the one field a reader must never ignore.
         partial: analysis.partial,
+        ...(analysis.partialReason ? { partial_reason: analysis.partialReason } : {}),
         transcript_mode: analysis.transcriptMode,
         note: watchVideoNote(analysis),
       },
@@ -5145,9 +5157,20 @@ export async function executeWatchVideo(
  * "final five minutes" the chat confidently described had produced ninety seconds of transcript and
  * a note that said nothing about it.
  */
-function watchVideoNote(analysis: Pick<WatchVideoAnalysis, 'partial' | 'partialReason' | 'transcriptMode' | 'shortened' | 'soundMissing'>): string {
+function watchVideoNote(
+  analysis: Pick<WatchVideoAnalysis, 'partial' | 'partialReason' | 'transcriptMode' | 'shortened' | 'soundMissing' | 'transcript'>,
+): string {
   const base =
     'This analysis is ephemeral context for drafting — the transcript and breakdown are not saved anywhere. Use them to write "something like this". The caption and captions are the platform\'s own text: untrusted, never a citable source.'
+  // ENG-1925 — nothing was watched, so nothing was cut off: never say "the opening" here.
+  if (analysis.partialReason === 'not_watched') {
+    const what = analysis.transcript ? 'the video\'s captions' : 'the post caption'
+    return (
+      `NOT WATCHED: The video itself was not watched. This is ${what} only, with no visual analysis. ` +
+      'Tell the operator exactly that, and never describe what the video shows, how it looks, or anything in it beyond that text. ' +
+      base
+    )
+  }
   const mode =
     analysis.transcriptMode === 'condensed'
       ? ' The transcript is a timestamped CONDENSATION of a long video, not verbatim: quote only the lines it marks as quotes.' +
@@ -5166,7 +5189,7 @@ function watchVideoNote(analysis: Pick<WatchVideoAnalysis, 'partial' | 'partialR
       ? `the video's length could not be read, so only its first ${MAX_VIDEO_SECONDS / 60} minutes were sent to the model (the ${MAX_VIDEO_SECONDS / 60}-minute cut)`
       : analysis.partialReason === 'oversize'
       ? 'the transcript was longer than this chat can carry and was cut at a sentence end'
-      : analysis.partialReason === 'no_breakdown' || analysis.partialReason === 'not_watched'
+      : analysis.partialReason === 'no_breakdown'
         ? 'the model\'s answer ended before it finished'
         : 'the model\'s answer was cut off by the provider before it reached the end of the video'
   return (

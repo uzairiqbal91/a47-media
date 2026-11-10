@@ -44,6 +44,7 @@ import {
 } from '@/lib/agent/operator-video-source'
 import { WatchVideoError, WATCH_VIDEO_CREDIT_COST } from '@/lib/agent/watch-video'
 import { READ_SOCIAL_POST_CENTS } from '@/lib/usage/prices'
+import { WATCH_VIDEO_NOT_WATCHED_CREDIT_COST } from '@/lib/agent/tool-costs'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 const WS = '11111111-1111-1111-1111-111111111111'
@@ -214,6 +215,31 @@ describe('read — charge, watch, and what comes back', () => {
     const out = await makeReader().read(TIKTOK)
     expect(out.ok).toBe(false)
     expect(watchMock).not.toHaveBeenCalled()
+    expect(calls.map((c) => c.fn)).toEqual(['deduct_credits'])
+  })
+})
+
+describe('ENG-1925 — a caption-only result is priced as caption-only', () => {
+  const NOT_WATCHED = {
+    ...WATCHED,
+    analysis: { ...WATCHED.analysis, partial: true, partialReason: 'not_watched' as const },
+  }
+
+  it('refunds the difference on the same dedupe key, once', async () => {
+    watchMock.mockResolvedValueOnce(NOT_WATCHED)
+    const out = await makeReader().read(TIKTOK)
+    expect(out.ok).toBe(true)
+    expect(calls.map((c) => c.fn)).toEqual(['deduct_credits', 'refund_credits'])
+    expect(calls[0].args.p_amount).toBe(WATCH_VIDEO_CREDIT_COST)
+    expect(calls[1].args.p_amount).toBe(WATCH_VIDEO_CREDIT_COST - WATCH_VIDEO_NOT_WATCHED_CREDIT_COST)
+    // Same charge ref as the deduction, so the refund returns to the bucket it came from and the
+    // usage ledger caps it at what was charged.
+    expect(calls[1].args.p_usage_ref).toBe(`dd:${calls[0].args.p_dedupe_id}`)
+  })
+
+  it('a watched video is still charged in full, with no refund', async () => {
+    const out = await makeReader().read(TIKTOK)
+    expect(out.ok).toBe(true)
     expect(calls.map((c) => c.fn)).toEqual(['deduct_credits'])
   })
 })

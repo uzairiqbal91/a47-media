@@ -506,6 +506,14 @@ export const VIDEO_STILLS_CENTS = usageCents(0.4)
  * the video's transcript is read and the part found first (~10–30¢ on a long video). $1.50 for 6.
  */
 export const VIDEO_STILLS_TOPIC_CENTS = usageCents(2 / 3)
+/**
+ * ENG-1925 — a watch that fell back to TEXT ONLY (a Facebook post caption, or a YouTube video's
+ * captions from Monid): the video itself was never watched. Charged at the full watch price up
+ * front like every watch, then the difference is refunded on the same charge ref.
+ * Andre, 10 Nov ("Proceed with C: 21¢"): the ~9¢ caption fallback cost (Facebook scraper fees)
+ * at the usual markup, so 21¢ is kept and 13¢ of the 34¢ watch is refunded.
+ */
+export const WATCH_VIDEO_NOT_WATCHED_CENTS = usageCents(0.09)
 /** Read an image or attachment: ~0.5¢ of vision. */
 export const READ_IMAGE_CENTS = usageCents(0.005)
 /** Research a topic, asked for on its own: ~10¢ of search. */

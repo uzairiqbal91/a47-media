@@ -12,6 +12,7 @@ import {
   VIDEO_STILLS_CENTS,
   VIDEO_STILLS_TOPIC_CENTS,
   WATCH_VIDEO_CENTS,
+  WATCH_VIDEO_NOT_WATCHED_CENTS,
 } from '@/lib/usage/prices'
 
 export const READ_IMAGE_URL_CREDIT_COST = READ_IMAGE_CENTS
@@ -24,6 +25,16 @@ export const FIND_VIDEO_STILLS_CREDIT_COST = VIDEO_STILLS_CENTS
 export const FIND_VIDEO_STILLS_TOPIC_CREDIT_COST = VIDEO_STILLS_TOPIC_CENTS
 /** ENG-1936 — the most stills one `find_video_stills` call returns (and what its price buys). */
 export const MAX_CHAT_VIDEO_STILLS = 6
+/** ENG-1925 — the price of a caption-only result (`partialReason: 'not_watched'`). */
+export const WATCH_VIDEO_NOT_WATCHED_CREDIT_COST = WATCH_VIDEO_NOT_WATCHED_CENTS
+
+/**
+ * ENG-1925 — how much of a watch charge goes back when the video was not watched. Never negative
+ * and never more than was charged, so a later price above the charge cannot turn into a top-up.
+ */
+export function notWatchedRefundCents(chargedCents: number): number {
+  return Math.max(0, chargedCents - Math.min(chargedCents, WATCH_VIDEO_NOT_WATCHED_CREDIT_COST))
+}
 /** `research_topic`'s own search leg, before any video it watches. */
 export const RESEARCH_TOPIC_CREDIT_COST = RESEARCH_TOPIC_CENTS
 

@@ -40,7 +40,7 @@ import {
 import { dedupeUuidFromIdempotencyKey } from '@/lib/agent/durable/canonical-effect-args'
 import { refundCreditsOrReport } from '@/lib/ops/report-refund-failure'
 import { MAX_VIDEO_SECONDS, MAX_WATCH_VIDEO_PER_TURN, WATCH_VIDEO_CREDIT_COST, WatchVideoError, type WatchVideoAnalysis } from './watch-video'
-import { MAX_VIDEO_SOURCES_PER_RESEARCH } from './tool-costs'
+import { MAX_VIDEO_SOURCES_PER_RESEARCH, notWatchedRefundCents } from './tool-costs'
 import { READ_SOCIAL_POST_CENTS } from '@/lib/usage/prices'
 import { chargeAgentTool } from '@/lib/usage/workspace-billing'
 import { watchVideoTarget } from './watch-video-run'
@@ -236,6 +236,8 @@ export function createOperatorVideoReader(deps: OperatorVideoReaderDeps): Operat
           }).catch(() => ({ bank: [] }))
         : null
 
+      // ENG-1925 — what already went back on this charge; the failure refund returns only the rest.
+      let refundedCents = 0
       try {
         const result = await watchVideoTarget(target, {
           serviceClient: deps.serviceClient,
@@ -244,6 +246,20 @@ export function createOperatorVideoReader(deps: OperatorVideoReaderDeps): Operat
           holdingBytes,
           ...(signal ? { signal } : {}),
         })
+        // ENG-1925 — caption/captions only, nothing watched: the same lower price as `watch_video`,
+        // the difference refunded on this video's own charge ref.
+        if (result.analysis.partialReason === 'not_watched' && metered.charge.chargedTo) {
+          const back = notWatchedRefundCents(metered.charge.cents)
+          if (back > 0) {
+            refundedCents = back
+            await refundCreditsOrReport(deps.serviceClient, {
+              publisherId: metered.charge.chargedTo,
+              amount: back,
+              description: 'video source read refund — not watched (caption only)',
+              dedupeKey: dedupeId,
+            })
+          }
+        }
         // A dubbed video's captions can be another language's track: only the spoken one is quoted.
         const quotes = quoteBank ? quotesInSpokenLanguage((await quoteBank).bank, result.analysis.transcript) : []
         // ENG-1926 — a 15-minute cut is not the whole video, and a missing sound was never heard.
@@ -268,10 +284,11 @@ export function createOperatorVideoReader(deps: OperatorVideoReaderDeps): Operat
       } catch (error) {
         // Refund the whole post-charge region in ONE place, exactly as the tool does: an unavailable
         // video, a vendor error and a timeout all give the credits back.
-        if (metered.charge.chargedTo) {
+        const rest = metered.charge.cents - refundedCents
+        if (metered.charge.chargedTo && rest > 0) {
           await refundCreditsOrReport(deps.serviceClient, {
             publisherId: metered.charge.chargedTo,
-            amount: metered.charge.cents,
+            amount: rest,
             description: 'video source read refund',
             dedupeKey: dedupeId,
           })

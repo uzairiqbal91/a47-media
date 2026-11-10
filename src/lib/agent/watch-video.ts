@@ -284,7 +284,10 @@ export interface WatchVideoAnalysis {
    * must say so instead of presenting an ending it never received.
    */
   partial: boolean
-  /** Why `partial` is true; absent when it is false. */
+  /**
+   * Why `partial` is true; absent when it is false. ENG-1925 — `not_watched`: the video itself was
+   * never watched; this is the post caption or the video's captions only, priced lower.
+   */
   partialReason?: 'finish_reason' | 'no_breakdown' | 'not_watched' | 'oversize' | 'duration_cap'
   /**
    * ENG-1926 — the clip's sound is a separate file that could not be joined, so the model watched

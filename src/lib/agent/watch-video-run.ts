@@ -11,7 +11,8 @@
  * This codebase has been bitten by exactly that shape before: two producers, one contract, one of
  * them quietly missing a field.
  *
- * It does NOT meter, and it does NOT refund. Both callers charge before they get here and refund on
+ * It does NOT meter, and it does NOT refund. A text-only fallback is marked `partialReason:
+ * 'not_watched'` (ENG-1925), which both callers price lower. Both callers charge before they get here and refund on
  * a throw, because they bill different things: the tool charges per call, the source adapter charges
  * per video inside one research call. Keeping the money out of this function is what lets it be the
  * shared half.
@@ -94,7 +95,7 @@ function captionOnlyAnalysis(caption: string, model: string): WatchVideoAnalysis
     raw: caption,
     model,
     partial: true,
-    partialReason: 'no_breakdown',
+    partialReason: 'not_watched',
     finishReason: null,
     transcriptMode: 'verbatim',
   }
@@ -239,7 +240,7 @@ export async function watchVideoTarget(
         raw: transcript,
         model: 'monid/starvibe/youtube-video-transcript',
         partial: true,
-        partialReason: 'no_breakdown',
+        partialReason: 'not_watched',
         finishReason: null,
         transcriptMode: 'verbatim',
       }

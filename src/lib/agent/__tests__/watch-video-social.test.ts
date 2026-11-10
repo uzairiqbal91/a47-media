@@ -76,6 +76,7 @@ vi.mock('@/lib/agent/tool-policy', async (orig) => {
 import { executeAgentTool, createTurnUrlState, type AgentToolContext } from '@/lib/agent/agent-tools'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { MAX_WATCH_VIDEO_PER_TURN, SHRINK_ABOVE_BYTES, WatchVideoError, WATCH_VIDEO_CREDIT_COST } from '@/lib/agent/watch-video'
+import { WATCH_VIDEO_NOT_WATCHED_CREDIT_COST } from '@/lib/agent/tool-costs'
 import { CAPTION_HINT_OPERATION } from '@/lib/agent/watch-video-run'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
@@ -92,6 +93,7 @@ const ANALYSIS = {
 }
 
 let callLog: string[]
+let refundAmounts: number[]
 let client: SupabaseClient
 let scratch: string
 
@@ -99,6 +101,7 @@ function makeClient(opts?: { insufficientCredits?: boolean }) {
   return {
     rpc: async (fn: string, args: Record<string, unknown>) => {
       callLog.push(`rpc:${fn}`)
+      if (fn === 'refund_credits') refundAmounts.push(args.p_amount as number)
       if (fn === 'deduct_credits') {
         if (opts?.insufficientCredits) return { data: null, error: { message: 'Insufficient credits' } }
         if (args.p_amount !== WATCH_VIDEO_CREDIT_COST) throw new Error(`unexpected amount ${args.p_amount}`)
@@ -129,6 +132,7 @@ async function acquiredFile(bytes: number, extra: Record<string, unknown> = {}) 
 beforeEach(async () => {
   vi.clearAllMocks()
   callLog = []
+  refundAmounts = []
   client = makeClient()
   vi.mocked(resolveWorkspaceActor).mockResolvedValue({ ok: true, client, actorUserId: USER, workspaceId: WS, via: 'owner' } as never)
   bytesMock.mockResolvedValue(ANALYSIS)
@@ -316,7 +320,15 @@ describe('Facebook reel caption fallback', () => {
     expect(data.author).toBe('NASA')
     expect(data.caption).toMatch(/not just a phase/)
     expect(data.partial).toBe(true)
-    expect(callLog).toEqual(['rpc:deduct_credits'])
+    // ENG-1925 — labelled honestly and priced as caption-only: the difference goes back.
+    expect(data.partial_reason).toBe('not_watched')
+    expect(data.note).toMatch(/^NOT WATCHED: The video itself was not watched\. This is the post caption only, with no visual analysis\./)
+    expect(data.note).not.toMatch(/OPENING|ended before it finished/)
+    expect(callLog).toEqual(['rpc:deduct_credits', 'rpc:refund_credits'])
+    expect(refundAmounts).toEqual([WATCH_VIDEO_CREDIT_COST - WATCH_VIDEO_NOT_WATCHED_CREDIT_COST])
+    // Andre, 10 Nov: 21¢ is kept, so 13¢ of the 34¢ watch goes back.
+    expect(WATCH_VIDEO_NOT_WATCHED_CREDIT_COST).toBe(21)
+    expect(refundAmounts).toEqual([13])
     expect(bytesMock).not.toHaveBeenCalled()
   })
 
@@ -334,7 +346,9 @@ describe('Facebook reel caption fallback', () => {
     const data = res.data as Record<string, unknown>
     expect(data.caption).toBe("It's not just a phase")
     expect(data.partial).toBe(true)
-    expect(callLog).toEqual(['rpc:deduct_credits'])
+    expect(data.partial_reason).toBe('not_watched')
+    expect(callLog).toEqual(['rpc:deduct_credits', 'rpc:refund_credits'])
+    expect(refundAmounts).toEqual([WATCH_VIDEO_CREDIT_COST - WATCH_VIDEO_NOT_WATCHED_CREDIT_COST])
   })
 })
 
@@ -477,6 +491,21 @@ describe('YouTube is unchanged: watched by URL, nothing acquired', () => {
     expect(data.platform).toBe('youtube')
     expect(data.transcript).toBe('Spoken words from captions.')
     expect(data.partial).toBe(true)
+    // ENG-1925 — captions only: the new label, its own sentence, and the caption-only price.
+    expect(data.partial_reason).toBe('not_watched')
+    expect(data.note).toMatch(/^NOT WATCHED: The video itself was not watched\. This is the video's captions only, with no visual analysis\./)
+    expect(callLog).toEqual(['rpc:deduct_credits', 'rpc:refund_credits'])
+    expect(refundAmounts).toEqual([WATCH_VIDEO_CREDIT_COST - WATCH_VIDEO_NOT_WATCHED_CREDIT_COST])
+  })
+
+  it('ENG-1925 — a normal YouTube watch keeps the full price: one charge, no refund, no label', async () => {
+    const res = await executeAgentTool('watch_video', { url: 'https://youtu.be/jNQXAC9IVRw' }, WS, USER, client)
+    expect(res.success).toBe(true)
+    const data = res.data as Record<string, unknown>
+    expect(data.partial_reason).toBeUndefined()
+    expect(data.note).not.toMatch(/NOT WATCHED/)
+    expect(callLog).toEqual(['rpc:deduct_credits'])
+    expect(refundAmounts).toEqual([])
   })
 })
 

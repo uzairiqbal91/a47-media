@@ -545,6 +545,8 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     // ENG-778 — optional for the durable-replay reason above: a result recorded before the flag
     // existed carries neither, and an absent `partial` reads as "not known to be cut off".
     partial: z.boolean().optional(),
+    // ENG-1925 — why `partial` is true; `not_watched` means caption/captions only, nothing watched.
+    partial_reason: z.enum(['finish_reason', 'no_breakdown', 'oversize', 'not_watched', 'duration_cap']).optional(),
     transcript_mode: z.enum(['verbatim', 'condensed']).optional(),
     note: z.string(),
   })),
@@ -1320,6 +1322,8 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     model: safeStatus,
     /** ENG-778 — the strict twin; both layers or the model never sees the cut-off flag. */
     partial: safeOptional(safeBoolean),
+    /** ENG-1925 — the strict twin of `partial_reason`. */
+    partial_reason: safeOptional(safeValue(z.enum(['finish_reason', 'no_breakdown', 'oversize', 'not_watched', 'duration_cap']))),
     transcript_mode: safeOptional(safeValue(z.enum(['verbatim', 'condensed']))),
     note: safeText,
   })),
