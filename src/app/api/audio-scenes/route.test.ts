@@ -125,7 +125,9 @@ it('retains snapshots when acceptance outcome is unknown', async () => {
 })
 it('returns existing owned submissions without a second charge and conflicts on changed input', async () => {
   mocks.store.tables.audio_scene_generations = [row()]
-  expect((await post()).status).toBe(200)
+  const replay = await post()
+  expect(replay.status).toBe(200)
+  expect((await replay.json()).replayed).toBe(true)
   expect((await post(body({ requestedDurationSeconds: 60 }))).status).toBe(409)
   expect(mocks.snapshot).not.toHaveBeenCalled(); expect(mocks.rpc).not.toHaveBeenCalled(); expect(mocks.dispatch).not.toHaveBeenCalled()
 })

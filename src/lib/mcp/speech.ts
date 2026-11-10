@@ -230,26 +230,24 @@ export async function startSpeech(
     title: quote.body.text,
   })
 
-  if (quote.body.text.length > MCP_SPEECH_DEFER_AFTER_CHARS) {
-    const body = quote.body
-    schedule(async () => {
-      try {
-        await runPublisherVoicePost(requestFor(body), publisherId)
-      } catch {
-        console.error('[mcp-speech] voice start failed')
-      }
-    })
-    return {
-      text: await withCheckLink(startedText(quote.usageCents, quote.generationId), quote.generationId),
-      item: voiceItem(quote.generationId, 'processing'),
-    }
-  }
-
-  const started = await runPublisherVoicePost(requestFor(quote.body), publisherId)
+  // A long script waits only for the vendor. Checks, the row and the charge answer now, so a 402
+  // or 429 reaches the person instead of being dropped in the background (ENG-1983).
+  const defer = quote.body.text.length > MCP_SPEECH_DEFER_AFTER_CHARS
+  const started = await runPublisherVoicePost(
+    requestFor(quote.body),
+    publisherId,
+    defer ? { deferSynthesis: schedule } : {},
+  )
   const { status, body } = await readResponse(started)
   if (status >= 400) return failed(errorText(body) ?? 'The voice did not start.')
   const row = generationFrom(body)
   if (!row || row.status === 'failed') return failed(errorText(body) ?? 'The voice did not start.')
+  if (body?.outcome === 'pending') {
+    return {
+      text: await withCheckLink(`This voice already started. No new charge.\n${LINK_NOT_READY}\nid: ${row.id}`, row.id),
+      item: voiceItem(row.id, row.status),
+    }
+  }
 
   const completed = row.status === 'completed' || body?.outcome === 'completed'
   const audioUrl = completed && typeof body?.audioUrl === 'string' ? body.audioUrl.trim() : ''

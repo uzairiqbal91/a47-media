@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { NextRequest, NextResponse } from 'next/server'
 import { runPublisherAudioScenePost } from '@/app/api/audio-scenes/route'
 import { runPublisherImagePost } from '@/app/api/v1/ai-images/route'
@@ -46,6 +46,7 @@ import { resolveMcpVideoReferences } from '@/lib/mcp/video-references'
 import { estimateQuoteText, freshQuoteText, prepareMcpVideoQuote } from '@/lib/mcp/video-quote'
 import { isMcpV1VideoModel, listVideoModelsText, validateReferenceRoles, type McpVideoStartInput } from '@/lib/mcp/video-catalog'
 import { createServiceClient } from '@/lib/supabase/server'
+import { lookupMediaIdempotency, parseIdempotencyKey, replayFromLookup } from '@/lib/ai/media-request-claim'
 
 export const CANNOT_SPEND = 'This key can look up files but cannot spend usage.'
 export const RECONNECT_FOR_WRITE = 'This connection can view files but cannot create them. Reconnect and allow creating media.'
@@ -534,25 +535,105 @@ export async function startVideo(
   const confirmed = input.confirmedUsageCents
   const mustMatch = !quote.historicalDefault || confirmed !== undefined
   if (mustMatch && confirmed !== quote.usageCents) return startText(freshQuoteText(quote), true)
+  // ENG-1983: the route answers a replay and a fresh start with the same body, so the key's claim
+  // is read first. A key that is already claimed is a replay: it reports that job, never a charge.
+  const key = parseIdempotencyKey(quote.body.idempotencyKey)
+  const prior = typeof key === 'string' ? await priorVideoClaim(publisherId, key) : null
+  if (prior?.replay) return replayedVideo(prior.replay.ids[0], prior.replay.status, input.prompt)
   const started = await runPublisherVideoPost(requestFor(quote.body), publisherId)
   const { status, body } = await readResponse(started)
   if (status >= 400) return startText(errorText(body) ?? 'The video did not start.', true)
   const ids = Array.isArray(body?.ids) ? body.ids.filter((id): id is string => typeof id === 'string') : []
   const id = ids[0]
   if (!id) return startText('The video did not start.', true)
-  const jobStatus = body?.status === 'completed' ? 'completed' : 'processing'
-  const readyText = `Video started. This used ${usagePhrase(quote.usageCents)}. The card shows it when it is ready.\n${LINK_NOT_READY}\nid: ${id}`
-  const linked = await withCheckLink(readyText, id)
-  const text = linked.includes('\nCheck:') ? linked : `${readyText}\nCheck: /dashboard/library?item=${id}`
+  const replyStatus = typeof body?.status === 'string' ? body.status : 'pending'
+  if (prior) return replayedVideo(id, replyStatus, input.prompt)
+  if (replyStatus === 'failed') {
+    return {
+      text: await videoReplyText('The video did not start.', id),
+      item: generationViewItem({ id, type: 'video', status: 'failed', title: input.prompt }),
+      error: true,
+    }
+  }
+  const jobStatus = replyStatus === 'completed' ? 'completed' : 'processing'
+  const text = await videoReplyText(
+    `Video started. This used ${usagePhrase(quote.usageCents)}. The card shows it when it is ready.\n${LINK_NOT_READY}`,
+    id,
+  )
   return {
     text,
     item: generationViewItem({ id, type: 'video', status: jobStatus, title: input.prompt }),
   }
 }
 
-export async function startSoundScene(publisherId: string, prompt: string): Promise<MediaLinkResult> {
+/** The claim already made with this key, or null for a first start (or an unreadable lookup). */
+async function priorVideoClaim(
+  publisherId: string,
+  key: string,
+): Promise<{ replay: ReturnType<typeof replayFromLookup> } | null> {
+  try {
+    const supabase = await createServiceClient()
+    const found = await lookupMediaIdempotency(supabase, 'video', publisherId, key)
+    // A claim with no job yet is still starting: the route waits for it and replays it.
+    return found ? { replay: replayFromLookup(found) } : null
+  } catch {
+    // The route still replays this key without a second charge; only the wording falls back.
+    return null
+  }
+}
+
+/** Id plus a Check link, including when the request has no host header. */
+async function videoReplyText(text: string, id: string): Promise<string> {
+  const withId = `${text}\nid: ${id}`
+  const linked = await withCheckLink(withId, id)
+  return linked.includes('\nCheck:') ? linked : `${withId}\nCheck: /dashboard/library?item=${id}`
+}
+
+/** A retry of a start that already ran. It never says "This used": nothing new was charged. */
+async function replayedVideo(id: string, status: string, title: string): Promise<MediaLinkResult> {
+  if (status === 'failed' || status === 'cancelled') {
+    return {
+      text: await videoReplyText(
+        'This video failed. No new charge. To try again, start a new video without this idempotencyKey.',
+        id,
+      ),
+      item: generationViewItem({ id, type: 'video', status: 'failed', title }),
+      error: true,
+    }
+  }
+  if (status === 'completed') {
+    return {
+      text: await videoReplyText('This video is already done. No new charge. The card shows it.', id),
+      item: generationViewItem({ id, type: 'video', status: 'completed', title }),
+    }
+  }
+  return {
+    text: await videoReplyText(
+      'This video already started. No new charge. The card shows it when it is ready.',
+      id,
+    ),
+    item: generationViewItem({ id, type: 'video', status: 'processing', title }),
+  }
+}
+
+/**
+ * The sound route replays by generation id, so a caller key maps to one fixed id per account
+ * (ENG-1983). A retry after a 503 then returns the first scene instead of charging again.
+ */
+export function soundSceneIdFor(publisherId: string, idempotencyKey: string): string {
+  const hex = createHash('sha256').update(`mcp-sound-scene:${publisherId}:${idempotencyKey}`).digest('hex')
+  const variant = ((parseInt(hex[16], 16) & 0x3) | 0x8).toString(16)
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`
+}
+
+export async function startSoundScene(
+  publisherId: string,
+  prompt: string,
+  idempotencyKey?: string,
+): Promise<MediaLinkResult> {
   const credits = MCP_SOUND_CENTS
-  const generationId = randomUUID()
+  const key = idempotencyKey?.trim()
+  const generationId = key ? soundSceneIdFor(publisherId, key) : randomUUID()
   const started = await runPublisherAudioScenePost(requestFor({
     generationId,
     sourceMode: 'text',
@@ -568,6 +649,24 @@ export async function startSoundScene(publisherId: string, prompt: string): Prom
   const generation = body?.generation
   const id = generation && typeof generation === 'object' ? (generation as { id?: unknown }).id : null
   if (typeof id !== 'string') return startText('The sound scene did not start.', true)
+  // The route sets replayed only when this id already existed. A fresh 200 is still a new charge.
+  if (body?.replayed === true) {
+    const sceneStatus = (generation as { status?: unknown }).status
+    if (sceneStatus === 'failed' || sceneStatus === 'cancelled') {
+      return {
+        text: await withCheckLink(`This sound scene failed. No new charge.\nid: ${id}`, id),
+        item: generationViewItem({ id, type: 'voice', status: 'failed', title: prompt }),
+        error: true,
+      }
+    }
+    const done = sceneStatus === 'completed'
+    return {
+      text: await withCheckLink(done
+        ? `This sound scene is already done. No new charge. Poll get_sound_scene_link for the file.\nid: ${id}`
+        : `This sound scene already started. No new charge.\n${LINK_NOT_READY}\nid: ${id}`, id),
+      item: generationViewItem({ id, type: 'voice', status: done ? 'completed' : 'processing', title: prompt }),
+    }
+  }
   return {
     text: await withCheckLink(`Sound scene started. This used ${usagePhrase(credits)}.\n${LINK_NOT_READY}\nid: ${id}`, id),
     item: generationViewItem({ id, type: 'voice', status: 'processing', title: prompt }),

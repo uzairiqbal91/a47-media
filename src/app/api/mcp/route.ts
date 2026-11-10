@@ -380,17 +380,20 @@ const handler = createMcpHandler(
       'start_sound_scene',
       {
         title: 'Start a sound scene',
-        description: `${MCP_SOUND_PRICE_LINE}. Starts a ${MCP_SOUND_SECONDS}-second sound scene for this account. The file is not ready in this reply. Poll get_sound_scene_link with the id. ${ITEM_VIEW_LINE} ${MCP_REPLY_GUIDE}`,
-        inputSchema: z.object({ prompt: z.string().trim().min(1).max(3000) }),
+        description: `${MCP_SOUND_PRICE_LINE}. Starts a ${MCP_SOUND_SECONDS}-second sound scene for this account. The file is not ready in this reply. Poll get_sound_scene_link with the id. Pass the same idempotencyKey on retry. ${ITEM_VIEW_LINE} ${MCP_REPLY_GUIDE}`,
+        inputSchema: z.object({
+          prompt: z.string().trim().min(1).max(3000),
+          idempotencyKey: z.string().trim().min(8).max(200).regex(/^[A-Za-z0-9_.:-]+$/).optional(),
+        }),
         annotations: { readOnlyHint: false },
         _meta: ITEM_UI,
       },
-      async ({ prompt }, ctx) => {
+      async ({ prompt, idempotencyKey }, ctx) => {
         const actor = actorFromAuth(ctx.http?.authInfo)
         if (!actor) return serverError()
         if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
         if (await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
-        return readMedia(startSoundScene(actor.publisherId, prompt), ctx)
+        return readMedia(startSoundScene(actor.publisherId, prompt, idempotencyKey), ctx)
       },
     )
 

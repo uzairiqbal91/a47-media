@@ -235,6 +235,128 @@ describe('start media', () => {
     })
   })
 
+  describe('ENG-1983 replays never say "This used"', () => {
+    const KEY = 'retry-key-0001'
+
+    function claimedKey(generations: Array<{ id: string; status: string }> | null) {
+      vi.mocked(createServiceClient).mockResolvedValue({
+        from: (table: string) => table === 'media_generation_requests'
+          ? makeChain({ data: generations ? { id: 'request-1' } : null, error: null })
+          : makeChain({ data: generations ?? [], error: null }),
+      } as never)
+    }
+
+    it('says a replayed failed video failed, with no new charge and no second submit', async () => {
+      claimedKey([{ id: VIDEO_ID, status: 'failed' }])
+      const result = await startVideo(PUBLISHER_ID, { prompt: 'a red paper boat', idempotencyKey: KEY })
+      expect(result.text).toContain('This video failed. No new charge.')
+      expect(result.text).toContain(`id: ${VIDEO_ID}`)
+      expect(result.text).toContain(`Check: /dashboard/library?item=${VIDEO_ID}`)
+      expect(result.text).not.toContain('This used')
+      expect(result.error).toBe(true)
+      expect(result.item).toMatchObject({ id: VIDEO_ID, status: 'failed' })
+      expect(runPublisherVideoPost).not.toHaveBeenCalled()
+    })
+
+    it('says a replayed running video already started, with no new charge', async () => {
+      claimedKey([{ id: VIDEO_ID, status: 'processing' }])
+      const result = await startVideo(PUBLISHER_ID, { prompt: 'a red paper boat', idempotencyKey: KEY })
+      expect(result.text).toContain('This video already started. No new charge. The card shows it when it is ready.')
+      expect(result.text).toContain(`id: ${VIDEO_ID}`)
+      expect(result.text).toContain(`Check: /dashboard/library?item=${VIDEO_ID}`)
+      expect(result.error).toBeUndefined()
+      expect(result.item).toMatchObject({ id: VIDEO_ID, status: 'processing' })
+      expect(runPublisherVideoPost).not.toHaveBeenCalled()
+    })
+
+    it('treats a key still being claimed as a replay of what the route returns', async () => {
+      claimedKey([])
+      vi.mocked(runPublisherVideoPost).mockResolvedValue(NextResponse.json(
+        { ids: [VIDEO_ID], status: 'pending' },
+        { status: 202 },
+      ))
+      const result = await startVideo(PUBLISHER_ID, { prompt: 'a red paper boat', idempotencyKey: KEY })
+      expect(runPublisherVideoPost).toHaveBeenCalledTimes(1)
+      expect(result.text).toContain('This video already started. No new charge.')
+      expect(result.text).toContain(`id: ${VIDEO_ID}`)
+      expect(result.text).toContain(`Check: /dashboard/library?item=${VIDEO_ID}`)
+      expect(result.text).not.toContain('This used')
+    })
+
+    it('still reports the charge for a first start with a new key', async () => {
+      claimedKey(null)
+      vi.mocked(runPublisherVideoPost).mockResolvedValue(NextResponse.json(
+        { ids: [VIDEO_ID], status: 'pending' },
+        { status: 202 },
+      ))
+      const result = await startVideo(PUBLISHER_ID, { prompt: 'a red paper boat', idempotencyKey: KEY })
+      expect(result.text).toContain('Video started. This used')
+    })
+
+    it('does not report a charge for a fresh start the route already failed', async () => {
+      vi.mocked(runPublisherVideoPost).mockResolvedValue(NextResponse.json(
+        { ids: [VIDEO_ID], status: 'failed' },
+        { status: 202 },
+      ))
+      const result = await startVideo(PUBLISHER_ID, 'a red paper boat')
+      expect(result.text).toContain('The video did not start.')
+      expect(result.text).toContain(`id: ${VIDEO_ID}`)
+      expect(result.text).toContain(`Check: /dashboard/library?item=${VIDEO_ID}`)
+      expect(result.error).toBe(true)
+    })
+
+    it('charges a sound scene once when it is retried with the same key', async () => {
+      const charged = new Set<string>()
+      const ids: string[] = []
+      vi.mocked(runPublisherAudioScenePost).mockImplementation(async (request) => {
+        const { generationId } = await request.json() as { generationId: string }
+        ids.push(generationId)
+        if (charged.has(generationId)) {
+          return NextResponse.json({ generation: { id: generationId, status: 'processing' }, replayed: true })
+        }
+        charged.add(generationId)
+        return NextResponse.json({ generation: { id: generationId, status: 'queued' } }, { status: 202 })
+      })
+      const first = await startSoundScene(PUBLISHER_ID, 'rain on a tin roof', KEY)
+      const retry = await startSoundScene(PUBLISHER_ID, 'rain on a tin roof', KEY)
+      expect(ids[0]).toBe(ids[1])
+      expect(ids[0]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+      expect(charged.size).toBe(1)
+      expect(first.text).toContain('Sound scene started. This used')
+      expect(retry.text).toContain('This sound scene already started. No new charge.')
+      expect(retry.text).not.toContain('This used')
+
+      await startSoundScene(PUBLISHER_ID, 'rain on a tin roof', 'another-key-01')
+      await startSoundScene(PUBLISHER_ID, 'rain on a tin roof')
+      expect(new Set(ids).size).toBe(3)
+    })
+
+    it('scopes the sound scene id to the account', async () => {
+      const { soundSceneIdFor } = await import('@/lib/mcp/start-media')
+      expect(soundSceneIdFor(PUBLISHER_ID, KEY)).toBe(soundSceneIdFor(PUBLISHER_ID, KEY))
+      expect(soundSceneIdFor(PUBLISHER_ID, KEY)).not.toBe(soundSceneIdFor('someone-else', KEY))
+    })
+
+    it('treats a fresh 200 as a new charge, not a replay', async () => {
+      vi.mocked(runPublisherAudioScenePost).mockResolvedValue(NextResponse.json(
+        { generation: { id: SCENE_ID, status: 'completed' } },
+        { status: 200 },
+      ))
+      const result = await startSoundScene(PUBLISHER_ID, 'rain on a tin roof', KEY)
+      expect(result.text).toContain('Sound scene started. This used')
+      expect(result.text).not.toContain('No new charge')
+    })
+
+    it('says a replayed failed sound scene failed', async () => {
+      vi.mocked(runPublisherAudioScenePost).mockResolvedValue(NextResponse.json(
+        { generation: { id: SCENE_ID, status: 'failed' }, replayed: true },
+      ))
+      const result = await startSoundScene(PUBLISHER_ID, 'rain on a tin roof', KEY)
+      expect(result.text).toContain('This sound scene failed. No new charge.')
+      expect(result.error).toBe(true)
+    })
+  })
+
   it('returns a ready sound scene link with an MCP audio block for the owner', async () => {
     const mp3 = Buffer.from([0xff, 0xfb, 0x90, 0x00, 0x00, 0x00, 0x00, 0x00])
     vi.stubGlobal('fetch', vi.fn(async () => new Response(mp3, {

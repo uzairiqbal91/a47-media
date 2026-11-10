@@ -167,7 +167,7 @@ vi.mock('@/lib/ops/report-provider-quota', () => ({
   reportProviderQuotaExhausted: (...args: unknown[]) => mockQuotaAlert(...args),
 }))
 
-import { POST, GET } from '../route'
+import { POST, GET, runPublisherVoicePost } from '../route'
 import {
   AI_VOICE_MODELS,
   DASHSCOPE_FLASH_TTS_MODEL,
@@ -814,6 +814,47 @@ describe('POST /api/ai-voice', () => {
     expect(body.audioUrl).toContain('https://signed.example')
     expect(mockRpc).toHaveBeenCalledWith('deduct_credits', expect.objectContaining({ p_amount: 1, p_dedupe_id: STOCK.generationId, p_related_id: null }))
     expect(mockRefund).not.toHaveBeenCalled()
+  })
+
+  // ENG-1983: a long MCP reading defers only the vendor call; checks, row and charge answer now.
+  describe('deferSynthesis', () => {
+    function deferred() {
+      const queued: Array<() => Promise<void>> = []
+      return { queued, deferSynthesis: (work: () => Promise<void>) => { queued.push(work) } }
+    }
+
+    it('returns a 402 to the caller and defers nothing', async () => {
+      mockRpc.mockResolvedValue({ data: null, error: { message: 'Insufficient credits' } })
+      const later = deferred()
+      const res = await runPublisherVoicePost(req(STOCK), 'user-1', later)
+      expect(res.status).toBe(402)
+      expect(later.queued).toHaveLength(0)
+      expect(mockStudioSynthesis).not.toHaveBeenCalled()
+    })
+
+    it('returns a 429 to the caller before charging and defers nothing', async () => {
+      insertResult = { data: null, error: { code: 'P0001', message: 'Voice concurrency limit reached' } }
+      const later = deferred()
+      const res = await runPublisherVoicePost(req(STOCK), 'user-1', later)
+      expect(res.status).toBe(429)
+      expect(mockRpc).not.toHaveBeenCalled()
+      expect(later.queued).toHaveLength(0)
+    })
+
+    it('charges now, answers 202, and only then runs the vendor call', async () => {
+      const later = deferred()
+      const res = await runPublisherVoicePost(req(STOCK), 'user-1', later)
+      expect(res.status).toBe(202)
+      const body = await res.json()
+      expect(body.outcome).toBe('started')
+      expect(body.generation.id).toBe(STOCK.generationId)
+      expect(mockRpc).toHaveBeenCalledWith('deduct_credits', expect.objectContaining({ p_dedupe_id: STOCK.generationId }))
+      expect(mockStudioSynthesis).not.toHaveBeenCalled()
+      expect(later.queued).toHaveLength(1)
+      await later.queued[0]?.()
+      expect(mockStudioSynthesis).toHaveBeenCalledTimes(1)
+      expect(mockUpload).toHaveBeenCalled()
+    })
   })
 
   // --- the finalize-UPDATE branch (previously unreachable in these mocks) ----
