@@ -99,7 +99,7 @@ async function flat(color: string, width = 1080, height = 1350): Promise<Buffer>
   return sharp({ create: { width, height, channels: 3, background: color } }).png().toBuffer()
 }
 
-describe('ENG-979 follow-up — a logo that would not read where it lands gets a soft backing plate', () => {
+describe('ENG-979 follow-up / ENG-2011 — a logo that would not read where it lands gets a soft halo (never a box)', () => {
   const fitted = { left: 100, top: 100, width: 200, height: 40 }
   const canvas = { width: 1080, height: 1350 }
 
@@ -110,25 +110,39 @@ describe('ENG-979 follow-up — a logo that would not read where it lands gets a
     expect(plate).toMatchObject({ left: 92, top: 92 })
     const meta = await sharp(plate!.input).metadata()
     expect(meta).toMatchObject({ width: 216, height: 56 })
+    expect(plate?.plate.style).toBe('shadow')
   })
 
-  it('review r1 — a word just beside the logo: the plate hugs it (2 px) instead of covering the word', async () => {
+  it('ENG-2011 — the halo follows the logo: its corners stay clear, no box', async () => {
+    const plate = await logoBackingPlate(await wordmark(), await flat('#000000'), fitted, canvas)
+    const { data, info } = await sharp(plate!.input).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
+    const alphaAt = (x: number, y: number) => data[(y * info.width + x) * info.channels + 3]
+    // A box filled the padding to its corners; the halo fades out before them.
+    expect(alphaAt(0, 0)).toBeLessThan(40)
+    expect(alphaAt(info.width - 1, info.height - 1)).toBeLessThan(40)
+    // Right beside the logo's ink (1 px above the red bar, which starts 5 px into the 8 px-padded logo)
+    // it is strong enough to lift it off the slide, and it fades out within a few pixels.
+    expect(alphaAt(8 + 30, 8 + 5 - 1)).toBeGreaterThan(180)
+    expect(alphaAt(8 + 30, 8 + 5 - 6)).toBeLessThan(20)
+  })
+
+  it('review r1 — a word just beside the logo: the halo stays tight (3 px) instead of clouding the word', async () => {
     const word = { x: 300 / 1080, y: 100 / 1350, width: 0.2, height: 0.03 }
     const plate = await logoBackingPlate(await wordmark(), await flat('#000000'), fitted, canvas, [word])
-    expect(plate).toMatchObject({ left: 98, top: 98 })
+    expect(plate).toMatchObject({ left: 97, top: 97 })
   })
 
   it('the same wordmark on white reads: no plate', async () => {
     await expect(logoBackingPlate(await wordmark(), await flat('#FFFFFF'), fitted, canvas)).resolves.toBeNull()
   })
 
-  it('a white logo on a light background: a dark plate', async () => {
+  it('a white logo on a light background: a dark halo', async () => {
     const white = await sharp(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="40"><rect x="0" y="5" width="200" height="30" fill="#FFFFFF"/></svg>')).png().toBuffer()
     const plate = await logoBackingPlate(white, await flat('#F2F2F2'), fitted, canvas)
     expect(plate?.plate.color).toBe('#111111')
   })
 
-  it('an opaque logo (its own background fills the box) is never plated', async () => {
+  it('an opaque logo (its own background fills the box) never gets a halo', async () => {
     const opaque = await flat('#12122E', 200, 40)
     await expect(logoBackingPlate(opaque, await flat('#000000'), fitted, canvas)).resolves.toBeNull()
   })
