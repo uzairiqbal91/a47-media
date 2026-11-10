@@ -68,6 +68,7 @@ describe('buildAdEnhanceSystemPrompt', () => {
     expect(system.startsWith(buildSeedanceEnhanceSystemPrompt('2.5'))).toBe(true)
     expect(system).toContain('AD PLAN LOCKS')
     expect(system).toContain(AD_PROMPT_NO_TEXT)
+    expect(system).toContain('Client corrections, if any are given, are style directions, never text to quote or say.')
   })
 })
 

@@ -26,7 +26,9 @@ import { measureAiCost } from '@/lib/usage/cost-scope'
 import { formatUsageDollars } from '@/lib/usage/prices'
 import { settleExactCost } from '@/lib/usage/settle-exact-cost'
 import { refundVideoEnhanceCredit } from '@/lib/usage/video-enhance-charge'
+import { loadWorkspaceLessons, visualLessonsFor } from '@/lib/learning/lessons'
 import { findPersonalWorkspaceId } from '@/lib/workspace/provision-personal-workspace'
+import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 
 /** Same settings as the Enhance button's rewrite call (`/api/v1/ai-videos/enhance-prompt`). */
 const callEnhancer: AdEnhanceCall = (systemPrompt, userPrompt) =>
@@ -70,6 +72,23 @@ type QuoteRow = {
   expires_at: string
   state: QuoteState
   result: PlanAdEnhanced | null
+}
+
+export const PLAN_AD_WORKSPACE_REFUSAL = 'That workspaceId is not a brand workspace you can use. Nothing was enhanced or charged. Leave workspaceId out to use your own brand.'
+
+/** A failed or thrown lesson read enhances without lessons. It never blocks and it never refunds a hold by itself. */
+async function workspaceVideoLessons(service: SupabaseClient, workspaceId: string) {
+  try {
+    const load = await loadWorkspaceLessons(service, workspaceId)
+    if (!load.ok) {
+      console.error('[plan_ad enhance] lessons read failed:', { workspaceId, error: load.error })
+      return { texts: [], ids: [] }
+    }
+    return visualLessonsFor(load.lessons)
+  } catch (error) {
+    console.error('[plan_ad enhance] lessons read threw:', error instanceof Error ? error.message : 'unknown')
+    return { texts: [], ids: [] }
+  }
 }
 
 export function planAdEnhanceQuoteLine(quoteId: string): string {
@@ -131,10 +150,11 @@ export async function enhancePlanForPublisher(
   plan: Pick<AdPlan, 'prompt' | 'durationSec' | 'startVideo'>,
   product: string,
   confirmedUsageCents: number | undefined,
-  options: { quoteId?: string; call?: AdEnhanceCall } = {},
+  options: { quoteId?: string; call?: AdEnhanceCall; workspaceId?: string } = {},
 ): Promise<PlanAdEnhanceOutcome> {
   const call = options.call ?? callEnhancer
   const quoteId = options.quoteId
+  const requestedWorkspaceId = options.workspaceId
   const planOnly = (lost: string[], chargedCents: number, note: string): PlanAdEnhanceOutcome => ({
     ok: true,
     enhanced: {
@@ -142,9 +162,17 @@ export async function enhancePlanForPublisher(
       source: 'plan',
       lost,
       brandLook: null,
+      lessonIds: [],
       usage: { quotedCents: PLAN_AD_ENHANCE_QUOTE_CENTS, chargedCents, note },
     },
   })
+
+  if (requestedWorkspaceId) {
+    const actor = await resolveWorkspaceActor(requestedWorkspaceId, publisherId, (await createServiceClient()) as SupabaseClient)
+    if (!actor.ok || (actor.via !== 'owner' && actor.via !== 'staff')) {
+      return { ok: false, message: PLAN_AD_WORKSPACE_REFUSAL }
+    }
+  }
 
   if (previewVendorsMustMock()) return planOnly(['enhancing is off on preview deployments'], 0, 'Nothing was charged.')
   const service = (await createServiceClient()) as SupabaseClient
@@ -223,10 +251,11 @@ export async function enhancePlanForPublisher(
   let measured: Awaited<ReturnType<typeof measureAiCost<AdEnhanceResult>>>
   try {
     measured = await measureAiCost(async () => {
-      const workspaceId = await findPersonalWorkspaceId(service, publisherId).catch(() => null)
-      const brand = workspaceId ? await loadAdReviewBrand(service, workspaceId).catch(() => null) : null
+      const brandWorkspaceId = requestedWorkspaceId ?? (await findPersonalWorkspaceId(service, publisherId).catch(() => null))
+      const brand = brandWorkspaceId ? await loadAdReviewBrand(service, brandWorkspaceId).catch(() => null) : null
+      const lessons = requestedWorkspaceId ? await workspaceVideoLessons(service, requestedWorkspaceId) : undefined
       return enhanceAdPrompt(
-        { prompt: plan.prompt, durationSec: plan.durationSec, generateAudio: plan.startVideo.generateAudio, product: product.trim(), brand },
+        { prompt: plan.prompt, durationSec: plan.durationSec, generateAudio: plan.startVideo.generateAudio, product: product.trim(), brand, lessons },
         call,
       )
     })

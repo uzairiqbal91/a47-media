@@ -7,11 +7,18 @@ const mocks = vi.hoisted(() => ({
   mock: vi.fn(),
   rpc: vi.fn(),
   alert: vi.fn(),
+  actor: vi.fn(),
+  lessons: vi.fn(),
   quotes: [] as Array<Record<string, unknown>>,
   measuredCost: { costUsd: 0.02, calls: 1, complete: true },
 }))
 vi.mock('@/lib/ai/enhance-rate-limit', () => ({ enforceEnhanceRateLimit: mocks.rateLimit }))
 vi.mock('@/lib/workspace/provision-personal-workspace', () => ({ findPersonalWorkspaceId: mocks.workspace }))
+vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({ resolveWorkspaceActor: mocks.actor }))
+vi.mock('@/lib/learning/lessons', async (original) => ({
+  ...(await original<typeof import('@/lib/learning/lessons')>()),
+  loadWorkspaceLessons: mocks.lessons,
+}))
 vi.mock('@/lib/ads/ad-review-brand', () => ({ loadAdReviewBrand: mocks.brand }))
 vi.mock('@/lib/ops/preview-vendor-safety', () => ({ previewVendorsMustMock: mocks.mock }))
 vi.mock('@/lib/ops/report-refund-failure', () => ({ reportRefundFailure: mocks.alert }))
@@ -56,7 +63,8 @@ vi.mock('@/lib/usage/cost-scope', async (original) => ({
   measureAiCost: async <T,>(fn: () => Promise<T>) => ({ value: await fn(), ...mocks.measuredCost }),
 }))
 
-import { enhancePlanForPublisher, PLAN_AD_ENHANCE_QUOTE_CENTS } from '@/lib/mcp/plan-ad-enhance'
+import type { AdEnhanceCall } from '@/lib/ads/enhance-ad-prompt'
+import { enhancePlanForPublisher, PLAN_AD_ENHANCE_QUOTE_CENTS, PLAN_AD_WORKSPACE_REFUSAL } from '@/lib/mcp/plan-ad-enhance'
 import { VIDEO_ENHANCE_CREDIT_COST } from '@/lib/ai/text-models'
 import { usageCents } from '@/lib/usage/prices'
 
@@ -67,6 +75,17 @@ const PLAN = {
 } as Parameters<typeof enhancePlanForPublisher>[1]
 const GOOD = PLAN.prompt.replace('Close-up.', 'Slow orbit close-up, #ff0000 rim light.')
 const QUOTE = PLAN_AD_ENHANCE_QUOTE_CENTS
+const lesson = (id: string, text: string, targets: string[], hitCount = 1) =>
+  ({ id, text, targets, bans: [], realPhotosOnly: false, failureSignature: '', hitCount })
+const LESSONS: Record<string, ReturnType<typeof lesson>[]> = {
+  'ws-brand': [
+    lesson('l-zoom', 'Use a focus zoom on the problem area the narration names.', ['visual'], 3),
+    lesson('l-copy', 'Write narration that sounds conversational.', ['copy'], 2),
+    lesson('l-hands', 'Show every action the way the narration describes it.', ['visual', 'copy']),
+  ],
+  'ws-other': [lesson('l-other', 'Always shoot on a beach at sunset.', ['visual'], 9)],
+}
+const userPromptOf = (call: ReturnType<typeof vi.fn>) => String(call.mock.calls.at(-1)?.[1] ?? '')
 
 const rpcNames = () => mocks.rpc.mock.calls.map(([name]) => name)
 
@@ -80,6 +99,8 @@ describe('enhancePlanForPublisher', () => {
     mocks.rpc.mockResolvedValue({ data: null, error: null })
     mocks.alert.mockResolvedValue(undefined)
     mocks.quotes.length = 0
+    mocks.actor.mockResolvedValue({ ok: true, via: 'owner' })
+    mocks.lessons.mockImplementation(async (_client: unknown, id: string) => ({ ok: true, lessons: LESSONS[id] ?? [] }))
     Object.assign(mocks.measuredCost, { costUsd: 0.02, calls: 1, complete: true })
   })
 
@@ -236,5 +257,58 @@ describe('enhancePlanForPublisher', () => {
     expect(preview.ok && preview.enhanced.lost).toEqual(['enhancing is off on preview deployments'])
     expect(call).not.toHaveBeenCalled()
     expect(mocks.rpc).not.toHaveBeenCalled()
+  })
+
+  describe('a brand workspace and its lessons', () => {
+    async function confirm(publisherId: string, call: ReturnType<typeof vi.fn>, workspaceId?: string) {
+      const quoted = await enhancePlanForPublisher(publisherId, PLAN, 'X', undefined, { workspaceId })
+      if (!quoted.ok) throw new Error(quoted.message)
+      const quoteId = /quoteId: ([0-9a-f-]{36})/.exec(quoted.enhanced.usage.note)?.[1]
+      if (!quoteId) throw new Error(quoted.enhanced.usage.note)
+      return enhancePlanForPublisher(publisherId, PLAN, 'X', QUOTE, { call: call as AdEnhanceCall, quoteId, workspaceId })
+    }
+
+    it('gives the enhancer that brand’s visual lessons, most repeated first, and returns their ids', async () => {
+      const call = vi.fn(async () => GOOD)
+      const outcome = await confirm('user-1', call, 'ws-brand')
+      expect(mocks.actor).toHaveBeenCalledWith('ws-brand', 'user-1', expect.anything())
+      expect(mocks.lessons).toHaveBeenCalledWith(expect.anything(), 'ws-brand')
+      expect(mocks.brand).toHaveBeenCalledWith(expect.anything(), 'ws-brand')
+      const prompt = userPromptOf(call)
+      expect(prompt).toContain('Client corrections')
+      expect(prompt.indexOf('focus zoom')).toBeLessThan(prompt.indexOf('Show every action'))
+      expect(prompt).not.toContain('conversational')
+      expect(outcome).toMatchObject({ ok: true, enhanced: { source: 'enhancer', prompt: GOOD, lessonIds: ['l-zoom', 'l-hands'] } })
+    })
+
+    it('refuses a workspace the caller neither owns nor staffs, before any quote or charge', async () => {
+      const call = vi.fn(async () => GOOD)
+      for (const refused of [{ ok: false, reason: 'not_authorized' }, { ok: false, reason: 'workspace_not_found' }, { ok: false, reason: 'infra_error', error: 'down' }, { ok: true, via: 'allowlist' }]) {
+        mocks.actor.mockResolvedValue(refused)
+        for (const confirmed of [undefined, QUOTE]) {
+          expect(await enhancePlanForPublisher('user-2', PLAN, 'X', confirmed, { call, workspaceId: 'ws-brand' })).toEqual({ ok: false, message: PLAN_AD_WORKSPACE_REFUSAL })
+        }
+      }
+      expect(call).not.toHaveBeenCalled()
+      expect(mocks.rpc).not.toHaveBeenCalled()
+      expect(mocks.lessons).not.toHaveBeenCalled()
+    })
+
+    it('a thrown lesson read still enhances, without lessons, and settles the one hold', async () => {
+      mocks.lessons.mockRejectedValueOnce(new Error('lessons down'))
+      const call = vi.fn(async () => GOOD)
+      const outcome = await confirm('user-1', call, 'ws-brand')
+      expect(userPromptOf(call)).not.toContain('Client corrections')
+      expect(rpcNames()).toEqual(['deduct_credits', 'refund_usage_difference'])
+      expect(outcome).toMatchObject({ ok: true, enhanced: { source: 'enhancer', lessonIds: [] } })
+    })
+
+    it('a failed lesson read still enhances, without lessons', async () => {
+      mocks.lessons.mockResolvedValueOnce({ ok: false, error: 'down' })
+      const call = vi.fn(async () => GOOD)
+      const outcome = await confirm('user-1', call, 'ws-brand')
+      expect(userPromptOf(call)).not.toContain('Client corrections')
+      expect(outcome).toMatchObject({ ok: true, enhanced: { source: 'enhancer', lessonIds: [] } })
+    })
   })
 })
