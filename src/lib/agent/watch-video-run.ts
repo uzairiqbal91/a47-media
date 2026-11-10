@@ -40,6 +40,7 @@ import {
   type WatchVideoAnalysis,
 } from './watch-video'
 import { makeWatchTempDir } from './watch-temp-dir'
+import { MIN_MODEL_ATTEMPT_MS, MIN_STAGE_MS, startWatchDeadline, watchTimedOut, type WatchDeadline } from './watch-deadline'
 
 export interface WatchedVideo {
   analysis: WatchVideoAnalysis
@@ -69,6 +70,11 @@ export interface WatchVideoRunOptions {
    * gate that lets only a couple of pasted videos sit in memory together; downloads stay parallel.
    */
   holdingBytes?: <T>(run: () => Promise<T>) => Promise<T>
+  /**
+   * ENG-1927 — the watch's one clock. `watch_video` starts it before its charge; absent, the watch
+   * starts its own here. Every stage gets what is left of it.
+   */
+  deadline?: WatchDeadline
 }
 
 function captionOnlyAnalysis(caption: string, model: string): WatchVideoAnalysis {
@@ -88,8 +94,10 @@ function captionOnlyAnalysis(caption: string, model: string): WatchVideoAnalysis
 async function facebookCaptionFallback(
   url: string,
   sink: { service: SupabaseClient; workspaceId: string; actorUserId: string },
+  deadline: WatchDeadline,
 ): Promise<{ text: string; pageName?: string; postedAt?: string } | null> {
-  const post = (await fetchFacebookPost(url, sink)) ?? (await fetchFacebookPostViaMonid(url))
+  const within = { deadlineAt: deadline.at }
+  const post = (await fetchFacebookPost(url, sink, within)) ?? (await fetchFacebookPostViaMonid(url, within))
   const text = post?.text?.trim()
   // Neither Apify nor Monid returned a caption (unset keys, a private post, or an empty row).
   // Callers keep the original watch error and refund; there is nothing to show instead.
@@ -108,6 +116,7 @@ export async function watchVideoTarget(
   target: WatchTarget & { ok: true },
   opts: WatchVideoRunOptions,
 ): Promise<WatchedVideo> {
+  const deadline = opts.deadline ?? startWatchDeadline()
   if (target.platform === 'youtube') {
     // ENG-778 — a free look at the length first, so a four-hour video is refused by name instead of
     // dying as a bare 400 after the charge. Fail-open: an unreadable page means "length unknown"
@@ -118,10 +127,10 @@ export async function watchVideoTarget(
     // ENG-1118 — if Gemini cannot fetch the URL, Monid captions are a transcript-only fallback.
     let analysis: WatchVideoAnalysis
     try {
-      analysis = await analyzeYouTubeVideo(target.url, opts.focus, { durationSeconds })
+      analysis = await analyzeYouTubeVideo(target.url, opts.focus, { durationSeconds, deadline })
     } catch (e) {
       if (!(e instanceof WatchVideoError) || (e.code !== 'vendor_error' && e.code !== 'unavailable')) throw e
-      const transcript = await fetchYouTubeTranscriptViaMonid(target.url)
+      const transcript = await fetchYouTubeTranscriptViaMonid(target.url, { deadlineAt: deadline.at })
       if (!transcript) throw e
       analysis = {
         transcript,
@@ -151,6 +160,7 @@ export async function watchVideoTarget(
       destDir: tmpDir,
       maxBytes: MAX_SOURCE_VIDEO_BYTES,
       sink,
+      deadlineAt: deadline.at,
       ...(opts.signal ? { signal: opts.signal } : {}),
     })
     if (!acquired.ok) {
@@ -164,7 +174,7 @@ export async function watchVideoTarget(
         && acquired.code !== 'unsupported_post'
         && acquired.code !== 'indeterminate'
       ) {
-        const captioned = await facebookCaptionFallback(target.url, sink)
+        const captioned = await facebookCaptionFallback(target.url, sink, deadline)
         if (captioned) {
           return {
             analysis: captionOnlyAnalysis(captioned.text, 'facebook/caption-fallback'),
@@ -176,6 +186,9 @@ export async function watchVideoTarget(
           }
         }
       }
+      // ENG-1927 — a stage cut short by the clock fails as a plain download or lookup error; name
+      // it. An unknown Apify run keeps its own words: that one has been escalated for review.
+      if (acquired.code !== 'indeterminate' && !deadline.allows(MIN_STAGE_MS)) throw watchTimedOut()
       throw new WatchVideoError(acquired.code === 'indeterminate' ? 'vendor_error' : acquired.code, acquired.reason)
     }
     let transport = decideVideoTransport(acquired.bytes, acquired.durationSeconds ?? null)
@@ -186,7 +199,7 @@ export async function watchVideoTarget(
     // for HDR, which decides its route too (ENG-839); the check fails open, so it can refuse nothing.
     // The same probe says whether the clip has no audio track at all (ENG-1931).
     const { prepareVideoForAnalysis, probeSmallClipForWatch } = await import('./prepare-video')
-    const small = transport.kind === 'inline' ? await probeSmallClipForWatch(acquired.path) : null
+    const small = transport.kind === 'inline' ? await probeSmallClipForWatch(acquired.path, deadline) : null
     if (small?.hdr) {
       transport = decideVideoTransport(acquired.bytes, acquired.durationSeconds ?? null, true)
     }
@@ -201,13 +214,15 @@ export async function watchVideoTarget(
       let noAudioTrack = small?.noAudioTrack === true
       let bytes: Buffer
       if (shrink) {
-        const prepared = await prepareVideoForAnalysis(acquired.path, undefined, { signal: opts.signal })
+        const prepared = await prepareVideoForAnalysis(acquired.path, undefined, { signal: opts.signal, deadline })
         bytes = prepared.bytes
         noAudioTrack = prepared.noAudioTrack === true
       } else {
         bytes = await readFile(acquired.path)
       }
-      return analyzeVideoBytes({ bytes, seedTranscript: acquired.seedTranscript, noAudioTrack }, opts.focus).catch((e: unknown) => {
+      // Not enough time left for the model: stop here, before its call is paid for.
+      if (!deadline.allows(MIN_MODEL_ATTEMPT_MS)) throw watchTimedOut()
+      return analyzeVideoBytes({ bytes, seedTranscript: acquired.seedTranscript, noAudioTrack }, opts.focus, deadline).catch((e: unknown) => {
         analysisError = e
         return null
       })
@@ -218,7 +233,7 @@ export async function watchVideoTarget(
         const existing = acquired.caption?.trim()
         const captioned = existing
           ? { text: existing, pageName: acquired.authorHandle, postedAt: acquired.postedAt }
-          : await facebookCaptionFallback(target.url, sink)
+          : await facebookCaptionFallback(target.url, sink, deadline)
         if (captioned?.text) {
           return {
             analysis: captionOnlyAnalysis(captioned.text, 'facebook/caption-fallback'),

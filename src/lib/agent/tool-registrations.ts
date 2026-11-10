@@ -24,6 +24,7 @@ import {
   FIND_VIDEO_STILLS_TOPIC_CREDIT_COST,
   MAX_CHAT_VIDEO_STILLS,
 } from '@/lib/agent/tool-costs'
+import { WATCH_VIDEO_TOOL_TIMEOUT_MS } from '@/lib/agent/watch-video-limits'
 // ENG-1142: every `maxCredits` below is a quote in US cents of usage. `prices.ts` has no imports,
 // so the workflow-safe registry can reach it.
 import { CHAT_REEL_MAX_CENTS, STYLED_VIDEO_MAX_CENTS, PIECE_MAX_QUOTE_CENTS, SEEDREAM_EDIT_CENTS, SEEDREAM_LAYER_RESERVE_CENTS, imageUsageCents } from '@/lib/usage/prices'
@@ -1215,7 +1216,8 @@ export function createAgentToolRegistry(
       // TikTok watch aborts mid-flight AFTER the 3 credits are deducted, and the abort kills the
       // very catch block that refunds them — the stranded-charge shape this repo has been bitten
       // by before. 300s is the executor's own ceiling (`effects/client.ts`).
-      maxCredits: WATCH_VIDEO_CREDIT_COST, timeoutMs: 300_000,
+      // ENG-1927 — the watch's own clock (`WATCH_DEADLINE_MS`) is sized under this and the lease.
+      maxCredits: WATCH_VIDEO_CREDIT_COST, timeoutMs: WATCH_VIDEO_TOOL_TIMEOUT_MS,
       retry: 'proven_pre_submit_only', operationKeys: ['analyze_video'],
     }),
     register({

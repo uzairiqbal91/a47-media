@@ -343,6 +343,41 @@ describe('acquireSocialVideo — TikTok', () => {
     expect(opts.maxBytes).toBe(200 * 1024 * 1024)
   })
 
+  it('a deadline with no time left does not start the download or a paid lookup', async () => {
+    const past = Date.now() - 1_000
+    const res = await acquireSocialVideo(
+      { ok: true, platform: 'tiktok', url: POST },
+      { destDir: '/tmp/x', maxBytes: 1, deadlineAt: past },
+    )
+    expect(res).toMatchObject({ ok: false, code: 'vendor_error' })
+    expect(runMock).not.toHaveBeenCalled()
+    expect(downloadMock).not.toHaveBeenCalled()
+  })
+
+  it('a deadline with time left passes a positive download timeout, and the actor timeout ends before the wait', async () => {
+    const res = await acquireSocialVideo(
+      { ok: true, platform: 'tiktok', url: POST },
+      { destDir: '/tmp/x', maxBytes: 200 * 1024 * 1024, deadlineAt: Date.now() + 270_000 },
+    )
+    expect(res.ok).toBe(true)
+    const runOpts = runMock.mock.calls[0][2] as { timeoutSecs: number; waitMs: number }
+    expect(runOpts.timeoutSecs * 1000).toBeLessThan(runOpts.waitMs)
+    expect(runOpts.timeoutSecs).toBeGreaterThan(0)
+    const downloadOpts = downloadMock.mock.calls[0][1] as { timeoutMs?: number }
+    expect(downloadOpts.timeoutMs).toBeGreaterThan(0)
+  })
+
+  it('a few seconds left does not start a paid lookup, and does not download with a zero timer', async () => {
+    const deadlineAt = Date.now() + 18_000
+    const res = await acquireSocialVideo(
+      { ok: true, platform: 'tiktok', url: POST },
+      { destDir: '/tmp/x', maxBytes: 1, deadlineAt },
+    )
+    expect(res).toMatchObject({ ok: false, code: 'vendor_error' })
+    expect(runMock).not.toHaveBeenCalled()
+    expect(downloadMock).not.toHaveBeenCalled()
+  })
+
   it('an over-cap download is too_large; any other download failure is a vendor error', async () => {
     downloadMock.mockResolvedValueOnce({ ok: false, reason: 'That clip is over the 200 MB limit.' })
     expect(await acquireSocialVideo({ ok: true, platform: 'tiktok', url: POST }, { destDir: '/tmp/x', maxBytes: 1 }))

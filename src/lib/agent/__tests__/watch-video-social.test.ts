@@ -349,3 +349,58 @@ describe('free refusals, before any charge', () => {
     expect(acquireMock).not.toHaveBeenCalled()
   })
 })
+
+// ENG-1927 — one clock for the whole watch. A stage that eats the time ends the watch with a named,
+// refunded error BEFORE the model is paid for, and the result is a clean failure (never a lease
+// expiry that would run the paid watch a second time).
+describe('ENG-1927 — a watch that runs out of time', () => {
+  it('hands the acquisition its deadline, and a slow acquisition stops the watch before Gemini, refunded once', async () => {
+    // Stay near the real clock. A watch's temp sweep deletes `a47-watch-*` folders older than 10
+    // minutes, and this test's scratch folder uses that prefix.
+    let clock = Date.now()
+    const now = vi.spyOn(Date, 'now').mockImplementation(() => clock)
+    try {
+      acquireMock.mockImplementationOnce(async (_target: unknown, options: { deadlineAt?: number }) => {
+        expect(options.deadlineAt).toBe(clock + 270_000)
+        clock += 250_000 // scraper, backup scraper and download, every one at its limit
+        return acquiredFile(2048)
+      })
+      const res = await executeAgentTool('watch_video', { url: TIKTOK }, WS, USER, client)
+      expect(res.success).toBe(false)
+      expect(res.error).toMatch(/took too long/)
+      expect(res.error).toMatch(/never run twice/)
+      expect(res.error).toMatch(/refunded/)
+      expect(bytesMock).not.toHaveBeenCalled()
+      expect(acquireMock).toHaveBeenCalledTimes(1)
+      expect(callLog).toEqual(['rpc:deduct_credits', 'rpc:refund_credits'])
+    } finally {
+      now.mockRestore()
+    }
+  })
+
+  it('a download cut short by the clock is named as out of time, not as a vendor error', async () => {
+    let clock = Date.now()
+    const now = vi.spyOn(Date, 'now').mockImplementation(() => clock)
+    try {
+      acquireMock.mockImplementationOnce(async () => {
+        clock += 269_000
+        return { ok: false, code: 'vendor_error', reason: 'The download timed out.' }
+      })
+      const res = await executeAgentTool('watch_video', { url: TIKTOK }, WS, USER, client)
+      expect(res.success).toBe(false)
+      expect(res.error).toMatch(/took too long/)
+      expect(callLog).toEqual(['rpc:deduct_credits', 'rpc:refund_credits'])
+    } finally {
+      now.mockRestore()
+    }
+  })
+
+  it('a fast watch passes the same clock to the model and succeeds as before', async () => {
+    acquireMock.mockResolvedValueOnce(await acquiredFile(2048))
+    const res = await executeAgentTool('watch_video', { url: TIKTOK }, WS, USER, client)
+    expect(res.success).toBe(true)
+    const deadline = bytesMock.mock.calls[0][2] as { at: number; remainingMs: () => number }
+    expect(deadline.remainingMs()).toBeGreaterThan(260_000)
+    expect(callLog).toEqual(['rpc:deduct_credits'])
+  })
+})

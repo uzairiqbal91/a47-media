@@ -35,6 +35,7 @@ import { monidRows, runMonidJson, SOCIAL_READ_UNCONFIGURED, socialVendorsConfigu
 import { FACEBOOK_CDN_HOST_SUFFIXES, hostMatchesSuffixes, isFacebookCdnHost, isSocialHost } from '@/lib/net/social-hosts'
 import { safeFetch } from '@/lib/net/safe-fetch'
 import { downloadBoundedVideo } from '@/lib/net/download-bounded-video'
+import { APIFY_SETTLE_RESERVE_MS, MONID_RESERVE_MS, paidRunBudget, stageBudgetMs } from '@/lib/net/stage-deadline'
 import { withSeparateAudio } from './instagram-audio'
 import {
   fetchInstagramPostClip,
@@ -281,13 +282,15 @@ export function parseFacebookPostItem(row: unknown, requestedUrl: string): Faceb
  * Fetch ONE Facebook post's row through the posts actor. Null on any failure — the caller's honest
  * refusal is the floor. The spend is recorded BEFORE the rows are judged.
  */
-export async function fetchFacebookPost(url: string, sink?: CostSink): Promise<FacebookPost | null> {
+export async function fetchFacebookPost(url: string, sink?: CostSink, deadline: StageDeadline = {}): Promise<FacebookPost | null> {
   if (!isApifyConfigured()) return null
+  const budget = paidRunBudget(RESOLVE_WAIT_SECS * 1000, RESOLVE_WAIT_SECS, deadline.deadlineAt, APIFY_SETTLE_RESERVE_MS)
+  if (!budget) return null
   try {
     const run = await runActorBounded(
       FACEBOOK_POST_ACTOR,
       { startUrls: [{ url }], resultsLimit: 1, captionText: true },
-      { timeoutSecs: RESOLVE_WAIT_SECS, waitMs: RESOLVE_WAIT_SECS * 1000, maxChargeUsd: SINGLE_POST_MAX_CHARGE_USD },
+      { timeoutSecs: budget.timeoutSecs, waitMs: budget.waitMs, maxChargeUsd: SINGLE_POST_MAX_CHARGE_USD },
     )
     await recordApifyCost(sink, run, 'facebook_post_fetch')
     if (!run.datasetId || run.status !== 'SUCCEEDED') {
@@ -305,17 +308,31 @@ export async function fetchFacebookPost(url: string, sink?: CostSink): Promise<F
 }
 
 const MONID_WAIT_MS = 45_000
+/** `downloadBoundedVideo`'s own limit, which a deadline only ever shortens. */
+const VIDEO_DOWNLOAD_CAP_MS = 90_000
+
+/** ENG-1927 — a watch's one deadline (epoch ms). Absent, every stage keeps its own fixed limit. */
+export interface StageDeadline {
+  deadlineAt?: number
+}
+
+/** A backup read through Monid: its wait cut to the deadline, or `null` (not started) when too little is left. */
+function monidWaitMs(deadline: StageDeadline): number | null {
+  return stageBudgetMs(MONID_WAIT_MS, deadline.deadlineAt, MONID_RESERVE_MS)
+}
 
 /**
  * ENG-1118 — second source after Apify. Comments-scraper is the Facebook-by-URL endpoint Monid
  * lists; we only keep a row that parses as the post itself.
  */
-export async function fetchFacebookPostViaMonid(url: string): Promise<FacebookPost | null> {
+export async function fetchFacebookPostViaMonid(url: string, deadline: StageDeadline = {}): Promise<FacebookPost | null> {
+  const waitMs = monidWaitMs(deadline)
+  if (waitMs === null) return null
   const output = await runMonidJson({
     provider: 'apify',
     endpoint: '/apify/facebook-comments-scraper',
     input: { body: { startUrls: [{ url }], resultsLimit: 1, includeNestedComments: false } },
-    waitMs: MONID_WAIT_MS,
+    waitMs,
     label: 'facebook',
   })
   if (!output) return null
@@ -455,12 +472,14 @@ export function parseInstagramMonidVideo(output: unknown, requestedUrl: string):
   }
 }
 
-async function fetchInstagramVideoViaMonid(url: string): Promise<InstagramMonidVideo | null> {
+async function fetchInstagramVideoViaMonid(url: string, deadline: StageDeadline = {}): Promise<InstagramMonidVideo | null> {
+  const waitMs = monidWaitMs(deadline)
+  if (waitMs === null) return null
   const output = await runMonidJson({
     provider: 'tikhub',
     endpoint: '/api/v1/instagram/v1/fetch_post_by_url',
     input: { query: { post_url: url } },
-    waitMs: MONID_WAIT_MS,
+    waitMs,
     label: 'instagram-video',
   })
   if (!output) return null
@@ -545,12 +564,14 @@ export function parseTikTokMonidVideo(output: unknown, requestedUrl: string): Ti
  * ENG-1368 — the backup reader is TikHub (0.1¢ a read). MrScraper's `/tiktok/video` ran out of
  * quota on 16 Oct ("token limit 302126/300000") and production's last read through it failed.
  */
-export async function fetchTikTokPostViaMonid(url: string): Promise<TikTokVideo | null> {
+export async function fetchTikTokPostViaMonid(url: string, deadline: StageDeadline = {}): Promise<TikTokVideo | null> {
+  const waitMs = monidWaitMs(deadline)
+  if (waitMs === null) return null
   const output = await runMonidJson({
     provider: 'tikhub',
     endpoint: '/api/v1/tiktok/app/v3/fetch_one_video_by_share_url',
     input: { query: { share_url: url } },
-    waitMs: MONID_WAIT_MS,
+    waitMs,
     label: 'tiktok',
   })
   if (!output) return null
@@ -592,12 +613,14 @@ export function youtubeTranscriptFromMonid(output: unknown): string | null {
   return joined ? joined.slice(0, 20_000) : null
 }
 
-export async function fetchYouTubeTranscriptViaMonid(url: string): Promise<string | null> {
+export async function fetchYouTubeTranscriptViaMonid(url: string, deadline: StageDeadline = {}): Promise<string | null> {
+  const waitMs = monidWaitMs(deadline)
+  if (waitMs === null) return null
   const output = await runMonidJson({
     provider: 'apify',
     endpoint: '/starvibe/youtube-video-transcript',
     input: { body: { youtube_url: url, language: 'en' } },
-    waitMs: MONID_WAIT_MS,
+    waitMs,
     label: 'youtube',
   })
   if (!output) return null
@@ -1088,14 +1111,14 @@ export function parseTikTokItem(row: unknown): { video: TikTokVideo } | { slides
  * Fetch ONE TikTok post's video location, caption and captions through Apify. Does not download
  * the bytes — {@link acquireSocialVideo} does, behind the host allowlist.
  */
-async function tiktokViaMonidOr(postUrl: string, prior: TikTokFetchResult): Promise<TikTokFetchResult> {
+async function tiktokViaMonidOr(postUrl: string, prior: TikTokFetchResult, deadline: StageDeadline = {}): Promise<TikTokFetchResult> {
   if (prior.ok) return prior
   if (prior.code === 'indeterminate' || prior.code === 'unsupported_post') return prior
-  const video = await fetchTikTokPostViaMonid(postUrl)
+  const video = await fetchTikTokPostViaMonid(postUrl, deadline)
   return video ? { ok: true, video, runId: 'monid', costUsd: null } : prior
 }
 
-export async function fetchTikTokPostVideo(postUrl: string, sink?: CostSink): Promise<TikTokFetchResult> {
+export async function fetchTikTokPostVideo(postUrl: string, sink?: CostSink, deadline: StageDeadline = {}): Promise<TikTokFetchResult> {
   if (!isTikTokPostUrl(postUrl)) {
     return { ok: false, code: 'unavailable', reason: 'That is not a link to one TikTok video.' }
   }
@@ -1106,9 +1129,11 @@ export async function fetchTikTokPostVideo(postUrl: string, sink?: CostSink): Pr
       reason: socialVendorsConfigured()
         ? 'Video fetching is not configured (APIFY_TOKEN is unset).'
         : SOCIAL_READ_UNCONFIGURED,
-    })
+    }, deadline)
   }
 
+  const budget = paidRunBudget(TIKTOK_WAIT_MS, TIKTOK_RUN_TIMEOUT_SECS, deadline.deadlineAt, APIFY_SETTLE_RESERVE_MS)
+  if (!budget) return { ok: false, code: 'vendor_error', reason: 'There was no time left to look the TikTok up.' }
   let run
   try {
     run = await runActorBounded(
@@ -1120,10 +1145,10 @@ export async function fetchTikTokPostVideo(postUrl: string, sink?: CostSink): Pr
         shouldDownloadSubtitles: true,
         shouldDownloadCovers: false,
       },
-      { timeoutSecs: TIKTOK_RUN_TIMEOUT_SECS, waitMs: TIKTOK_WAIT_MS, maxChargeUsd: TIKTOK_RUN_MAX_CHARGE_USD },
+      { timeoutSecs: budget.timeoutSecs, waitMs: budget.waitMs, maxChargeUsd: TIKTOK_RUN_MAX_CHARGE_USD },
     )
   } catch (error) {
-    return tiktokViaMonidOr(postUrl, { ok: false, code: 'vendor_error', reason: error instanceof Error ? error.message : 'TikTok lookup failed' })
+    return tiktokViaMonidOr(postUrl, { ok: false, code: 'vendor_error', reason: error instanceof Error ? error.message : 'TikTok lookup failed' }, deadline)
   }
   // Record the spend BEFORE judging the rows: a run that produced nothing usable still billed.
   await recordApifyCost(sink, run, 'tiktok_post_fetch')
@@ -1150,30 +1175,32 @@ export async function fetchTikTokPostVideo(postUrl: string, sink?: CostSink): Pr
     }
   }
   if (run.status !== 'SUCCEEDED' || !run.datasetId) {
-    return tiktokViaMonidOr(postUrl, { ok: false, code: 'vendor_error', reason: `TikTok lookup ${run.status.toLowerCase()}.`, runId: run.runId, costUsd: run.costUsd })
+    return tiktokViaMonidOr(postUrl, { ok: false, code: 'vendor_error', reason: `TikTok lookup ${run.status.toLowerCase()}.`, runId: run.runId, costUsd: run.costUsd }, deadline)
   }
 
   const items = await fetchDatasetItems(run.datasetId)
   if (items.length === 0) {
     // The actor answers a private, removed or geo-blocked post with an EMPTY dataset, not an error.
-    return tiktokViaMonidOr(postUrl, { ok: false, code: 'unavailable', reason: 'That TikTok could not be read — it may be private, removed, or region-locked.', runId: run.runId, costUsd: run.costUsd })
+    return tiktokViaMonidOr(postUrl, { ok: false, code: 'unavailable', reason: 'That TikTok could not be read — it may be private, removed, or region-locked.', runId: run.runId, costUsd: run.costUsd }, deadline)
   }
   const parsed = parseTikTokItem(items[0])
   if (parsed && 'slideshow' in parsed) {
     return { ok: false, code: 'unsupported_post', reason: 'That TikTok is a photo slideshow, which the agent cannot watch yet.', runId: run.runId, costUsd: run.costUsd }
   }
   if (!parsed) {
-    return tiktokViaMonidOr(postUrl, { ok: false, code: 'unavailable', reason: 'That TikTok has no downloadable video.', runId: run.runId, costUsd: run.costUsd })
+    return tiktokViaMonidOr(postUrl, { ok: false, code: 'unavailable', reason: 'That TikTok has no downloadable video.', runId: run.runId, costUsd: run.costUsd }, deadline)
   }
   return { ok: true, video: parsed.video, runId: run.runId, costUsd: run.costUsd }
 }
 
 /** Fetch TikTok's own captions. Best-effort: null on anything but a small `WEBVTT` body. */
-export async function fetchTikTokCaptions(captionsUrl: string): Promise<string | null> {
+export async function fetchTikTokCaptions(captionsUrl: string, deadline: StageDeadline = {}): Promise<string | null> {
+  const timeoutMs = stageBudgetMs(15_000, deadline.deadlineAt)
+  if (timeoutMs === null) return null
   try {
     const res = await safeFetch(
       captionsUrl,
-      { headers: { 'user-agent': BROWSER_UA }, signal: AbortSignal.timeout(15_000) },
+      { headers: { 'user-agent': BROWSER_UA }, signal: AbortSignal.timeout(timeoutMs) },
       { connectTimeIpCheck: true, maxRedirects: 0 },
     )
     if (!res.ok) {
@@ -1253,7 +1280,7 @@ export function parseFacebookVideoItem(row: unknown): FacebookVideo | null {
  * {@link acquireSocialVideo} does, behind the host allowlist. Mirrors {@link fetchTikTokPostVideo}:
  * spend recorded before judging rows, an unsettled run escalated (never treated as failed).
  */
-export async function fetchFacebookVideo(videoUrl: string, sink?: CostSink): Promise<FacebookVideoFetchResult> {
+export async function fetchFacebookVideo(videoUrl: string, sink?: CostSink, deadline: StageDeadline = {}): Promise<FacebookVideoFetchResult> {
   if (!isApifyConfigured()) {
     return {
       ok: false,
@@ -1263,14 +1290,16 @@ export async function fetchFacebookVideo(videoUrl: string, sink?: CostSink): Pro
         : SOCIAL_READ_UNCONFIGURED,
     }
   }
+  const budget = paidRunBudget(FACEBOOK_VIDEO_WAIT_MS, FACEBOOK_VIDEO_TIMEOUT_SECS, deadline.deadlineAt, APIFY_SETTLE_RESERVE_MS)
+  if (!budget) return { ok: false, code: 'vendor_error', reason: 'There was no time left to look the Facebook video up.' }
   let run
   try {
     run = await runActorBounded(
       FACEBOOK_VIDEO_ACTOR,
       { url: videoUrl },
       {
-        timeoutSecs: FACEBOOK_VIDEO_TIMEOUT_SECS,
-        waitMs: FACEBOOK_VIDEO_WAIT_MS,
+        timeoutSecs: budget.timeoutSecs,
+        waitMs: budget.waitMs,
         maxChargeUsd: FACEBOOK_VIDEO_MAX_CHARGE_USD,
         memoryMbytes: FACEBOOK_VIDEO_MEMORY_MBYTES,
       },
@@ -1383,6 +1412,12 @@ export interface AcquireSocialVideoOptions {
    * operator asked, and the post's words); shorter ones are downloaded whole, as before.
    */
   xMoment?: { story: string; overSeconds: number; waitMs?: number }
+  /**
+   * ENG-1927 — the caller's deadline (epoch ms). Every stage that can start late (a backup scraper,
+   * the download, the captions, the sound join) is cut to it, and one with no time left is not
+   * started. Absent, every stage keeps its own limit.
+   */
+  deadlineAt?: number
 }
 
 /**
@@ -1392,6 +1427,31 @@ export interface AcquireSocialVideoOptions {
  */
 export async function acquireSocialVideo(target: WatchTarget & { ok: true }, options: AcquireSocialVideoOptions): Promise<AcquiredSocialVideo> {
   const destPath = join(options.destDir, 'source.mp4')
+  const deadline: StageDeadline = { deadlineAt: options.deadlineAt }
+  // No deadline: the downloader's own 90 s limit, exactly as before. With a deadline and nothing
+  // useful left, the download is not started. `timeoutMs: 0` is never passed: the downloader treats
+  // a missing timeout as that 90 s default (`timeoutMs ?? DEFAULT`), so a zero would be unsafe if
+  // that check ever used `||`, and it would still open the request.
+  const downloadClip = async (
+    url: string,
+    allowHostSuffixes: readonly string[],
+    headers?: Record<string, string>,
+  ): Promise<{ ok: true; path: string; bytes: number } | { ok: false; reason: string }> => {
+    let timeoutMs: number | undefined
+    if (options.deadlineAt !== undefined) {
+      const budget = stageBudgetMs(VIDEO_DOWNLOAD_CAP_MS, options.deadlineAt)
+      if (budget === null) return { ok: false, reason: 'There was no time left to download the video.' }
+      timeoutMs = budget
+    }
+    return downloadBoundedVideo(url, {
+      destPath,
+      maxBytes: options.maxBytes,
+      allowHostSuffixes,
+      connectTimeIpCheck: true,
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
+      ...(headers ? { headers } : {}),
+    })
+  }
   if (target.platform === 'youtube') {
     if (!options.allowYouTube) return { ok: false, code: 'vendor_error', reason: 'YouTube is watched by URL, not downloaded.' }
     const fetched = options.youtubeMomentFor
@@ -1453,21 +1513,19 @@ export async function acquireSocialVideo(target: WatchTarget & { ok: true }, opt
     if (!postUrl) {
       return { ok: false, code: 'unavailable', reason: 'That TikTok short link did not lead to a video.' }
     }
-    const fetched = await fetchTikTokPostVideo(postUrl, options.sink)
+    const fetched = await fetchTikTokPostVideo(postUrl, options.sink, deadline)
     if (!fetched.ok) return { ok: false, code: fetched.code, reason: fetched.reason, ...runOf(fetched) }
 
     const fromApifyStore = hostMatchesSuffixes(fetched.video.videoUrl, APIFY_MEDIA_HOST_SUFFIXES, { httpsOnly: true })
     const token = fromApifyStore ? (process.env.APIFY_TOKEN?.trim()) : undefined
-    const download = await downloadBoundedVideo(fetched.video.videoUrl, {
-      destPath,
-      maxBytes: options.maxBytes,
-      allowHostSuffixes: fromApifyStore ? APIFY_MEDIA_HOST_SUFFIXES : TIKTOK_CDN_HOST_SUFFIXES,
-      connectTimeIpCheck: true,
-      ...(token ? { headers: { authorization: `Bearer ${token}` } } : {}),
-    })
+    const download = await downloadClip(
+      fetched.video.videoUrl,
+      fromApifyStore ? APIFY_MEDIA_HOST_SUFFIXES : TIKTOK_CDN_HOST_SUFFIXES,
+      token ? { authorization: `Bearer ${token}` } : undefined,
+    )
     if (!download.ok) return { ok: false, code: /limit/i.test(download.reason) ? 'too_large' : 'vendor_error', reason: download.reason, ...runOf(fetched) }
 
-    const seed = fetched.video.captionsUrl ? await fetchTikTokCaptions(fetched.video.captionsUrl) : null
+    const seed = fetched.video.captionsUrl ? await fetchTikTokCaptions(fetched.video.captionsUrl, deadline) : null
     return {
       ok: true,
       platform: 'tiktok',
@@ -1490,9 +1548,9 @@ export async function acquireSocialVideo(target: WatchTarget & { ok: true }, opt
   if (target.platform === 'facebook') {
     let post: FacebookPost | null = null
     if (isFacebookPostUrl(target.url)) {
-      post = await fetchFacebookPost(target.url, options.sink)
+      post = await fetchFacebookPost(target.url, options.sink, deadline)
       if (!post || (!post.text && post.images.length === 0 && !post.hasVideo)) {
-        post = await fetchFacebookPostViaMonid(target.url) ?? post
+        post = await fetchFacebookPostViaMonid(target.url, deadline) ?? post
       }
       if (!post) {
         if (!socialVendorsConfigured()) {
@@ -1504,16 +1562,11 @@ export async function acquireSocialVideo(target: WatchTarget & { ok: true }, opt
         return { ok: false, code: 'unsupported_post', reason: 'That is a Facebook photo or text post, not a video — read it with read_image_url, or pass it to research as a source.' }
       }
     }
-    const fetched = await fetchFacebookVideo(target.url, options.sink)
+    const fetched = await fetchFacebookVideo(target.url, options.sink, deadline)
     if (!fetched.ok) return { ok: false, code: fetched.code, reason: fetched.reason, ...runOf(fetched) }
-    const download = await downloadBoundedVideo(fetched.video.videoUrl, {
-      destPath,
-      maxBytes: options.maxBytes,
-      allowHostSuffixes: FACEBOOK_MEDIA_HOST_SUFFIXES,
-      connectTimeIpCheck: true,
-    })
+    const download = await downloadClip(fetched.video.videoUrl, FACEBOOK_MEDIA_HOST_SUFFIXES)
     if (!download.ok) return { ok: false, code: /limit/i.test(download.reason) ? 'too_large' : 'vendor_error', reason: download.reason, ...runOf(fetched) }
-    if (!post) post = await fetchFacebookPost(target.url, options.sink)
+    if (!post) post = await fetchFacebookPost(target.url, options.sink, deadline)
     return {
       ok: true,
       platform: 'facebook',
@@ -1533,15 +1586,15 @@ export async function acquireSocialVideo(target: WatchTarget & { ok: true }, opt
   // PUBLISHING footage, and looking at a reel is not using it.
   const fetched = await fetchInstagramPostClip({ postUrl: target.url }, options.sink)
   if (fetched.ok) {
-    const download = await downloadBoundedVideo(fetched.clip.videoUrl, {
-      destPath,
-      maxBytes: options.maxBytes,
-      allowHostSuffixes: INSTAGRAM_MEDIA_HOST_SUFFIXES,
-      connectTimeIpCheck: true,
-    })
+    const download = await downloadClip(fetched.clip.videoUrl, INSTAGRAM_MEDIA_HOST_SUFFIXES)
     if (!download.ok) return { ok: false, code: /limit/i.test(download.reason) ? 'too_large' : 'vendor_error', reason: download.reason, ...runOf(fetched) }
     // ENG-1212 — a post whose sound is a separate file: joined, so the clip is not skipped as silent.
-    const withSound = await withSeparateAudio(download.path, fetched.clip.audioUrl, { maxBytes: options.maxBytes, allowHostSuffixes: INSTAGRAM_MEDIA_HOST_SUFFIXES, signal: options.signal })
+    const withSound = await withSeparateAudio(download.path, fetched.clip.audioUrl, {
+      maxBytes: options.maxBytes,
+      allowHostSuffixes: INSTAGRAM_MEDIA_HOST_SUFFIXES,
+      signal: options.signal,
+      deadlineAt: options.deadlineAt,
+    })
     return {
       ok: true,
       platform: 'instagram',
@@ -1560,14 +1613,9 @@ export async function acquireSocialVideo(target: WatchTarget & { ok: true }, opt
   // A clip over the length limit fails the same way every time: never worth a second paid run.
   if (/too long to use/i.test(fetched.reason)) return { ok: false, code: 'unsupported_post', reason: fetched.reason, ...runOf(fetched) }
 
-  const viaMonid = await fetchInstagramVideoViaMonid(target.url)
+  const viaMonid = await fetchInstagramVideoViaMonid(target.url, deadline)
   if (viaMonid) {
-    const download = await downloadBoundedVideo(viaMonid.videoUrl, {
-      destPath,
-      maxBytes: options.maxBytes,
-      allowHostSuffixes: INSTAGRAM_MEDIA_HOST_SUFFIXES,
-      connectTimeIpCheck: true,
-    })
+    const download = await downloadClip(viaMonid.videoUrl, INSTAGRAM_MEDIA_HOST_SUFFIXES)
     if (!download.ok) return { ok: false, code: /limit/i.test(download.reason) ? 'too_large' : 'vendor_error', reason: download.reason, ...runOf(fetched) }
     return {
       ok: true,

@@ -182,6 +182,7 @@ import {
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import { downloadSlideParts, readCarouselSlides, type CarouselRead, type SlidePart } from './carousel-slide-read'
 import { watchVideoTarget } from './watch-video-run'
+import { MIN_MODEL_ATTEMPT_MS, startWatchDeadline, watchTimedOut } from './watch-deadline'
 import { executeReadSocialPost } from './read-social-post'
 import { loadStoredDocumentText } from './chat-documents'
 import { CHAT_DOCUMENT_MAX_PAGES, CHAT_DOCUMENT_TEXT_LIMIT_LABEL } from './chat-attachments'
@@ -4966,6 +4967,10 @@ export async function executeWatchVideo(
     }
   }
 
+  // ENG-1927 — the watch's one clock, started before the charge so the refund after it still lands
+  //    inside the tool's own timeout and the ledger lease. Every stage below gets what is left of it.
+  const deadline = startWatchDeadline()
+
   // 2. Meter BEFORE the vendor call (KTD4/R22). ENG-1144: billed to whoever pays for the workspace,
   //    never the acting human. A refusal means NO charge landed (no refund needed).
   const metered = await chargeAgentTool(serviceClient, {
@@ -5016,11 +5021,11 @@ export async function executeWatchVideo(
       // would otherwise go to the vendor whole on a flat 3-credit price. The same probe says whether
       // it is HDR, which decides its route too (ENG-839).
       const { prepareVideoForAnalysis, probeForWatch } = await import('./prepare-video')
-      const probe = transport.kind === 'inline' ? await probeForWatch(uploaded.signedUrl) : null
+      const probe = transport.kind === 'inline' ? await probeForWatch(uploaded.signedUrl, deadline) : null
       if (probe) transport = decideVideoTransport(uploaded.bytes, probe.durationSeconds, probe.hdr !== null)
       if (transport.kind === 'refuse') throw new WatchVideoError(transport.code, transport.message)
       if (transport.kind === 'shrink') {
-        const prepared = await prepareVideoForAnalysis(uploaded.signedUrl, probe ? { hdr: probe.hdr } : undefined)
+        const prepared = await prepareVideoForAnalysis(uploaded.signedUrl, probe ? { hdr: probe.hdr } : undefined, { deadline })
         bytes = prepared.bytes
         noAudioTrack = prepared.noAudioTrack === true
         if (prepared.durationSeconds) platformMeta = { duration_seconds: Math.round(prepared.durationSeconds) }
@@ -5030,7 +5035,8 @@ export async function executeWatchVideo(
         bytes = await downloadUploadedVideo(serviceClient, uploaded.path)
       }
       // ENG-1931 — a file with no audio stream is told so, and its Sound section says "(no audio)".
-      analysis = await analyzeVideoBytes({ bytes, noAudioTrack }, focus)
+      if (!deadline.allows(MIN_MODEL_ATTEMPT_MS)) throw watchTimedOut()
+      analysis = await analyzeVideoBytes({ bytes, noAudioTrack }, focus, deadline)
     } else {
       // ENG-568 — the SHARED runner. `watch_video` and the operator-video source adapter watch a URL
       // through one implementation, so the analysis the chat shows and the transcript a piece cites
@@ -5040,6 +5046,7 @@ export async function executeWatchVideo(
         workspaceId: scoped.workspaceId,
         actorUserId: scoped.actorUserId,
         ...(focus ? { focus } : {}),
+        deadline,
       })
       analysis = watched.analysis
       sourceUrl = watched.sourceUrl

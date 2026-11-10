@@ -33,6 +33,7 @@ import {
   type OpenRouterProviderRouting,
 } from '@/lib/ai/openrouter'
 import { WATCH_VIDEO_CREDIT_COST } from './tool-costs'
+import { MIN_MODEL_ATTEMPT_MS, MIN_STAGE_MS, watchTimedOut, type WatchDeadline } from './watch-deadline'
 import { WATCH_VIDEO_SYSTEM } from '@/lib/ai/youtube-prompts'
 
 /** Metered per call, before the vendor request (KTD4/R22). A native-video read is heavier than a
@@ -98,7 +99,8 @@ export const WATCH_VIDEO_MAX_TOKENS = 8_192
 /**
  * ENG-778 — the YouTube leg's vendor timeout. Nothing runs in front of the model call on this leg
  * (no Apify run, no download, no shrink), so it may take nearly all of the executor's 300 s
- * ceiling; the clip legs keep 200 s because their acquisition steps spend the rest.
+ * ceiling; the clip legs keep 200 s because their acquisition steps spend the rest. ENG-1927: both
+ * are ceilings under the watch's one clock (`watch-deadline.ts`), which cuts them to what is left.
  */
 export const YOUTUBE_WATCH_TIMEOUT_MS = 270_000
 
@@ -159,6 +161,7 @@ export type WatchVideoErrorCode =
   | 'unsupported_post' // a post shape we do not read (a TikTok photo slideshow, a carousel here)
   | 'safety_blocked' // ENG-779: the model's safety filter refused the video, twice
   | 'vendor_error' // any other failure from the video call
+  | 'timed_out' // ENG-1927: the watch ran out of its own time limit and was stopped, never re-run
 
 export class WatchVideoError extends Error {
   constructor(
@@ -389,12 +392,19 @@ export const WATCH_VIDEO_TAG = 'watch.video'
 const SAFETY_BLOCKED_MESSAGE =
   "The video model's safety filter blocked this video, twice. Nothing about it was read. Try again in a minute, or attach the file to the chat instead of the link."
 
+const SAFETY_BLOCKED_NO_TIME_MESSAGE =
+  "The video model's safety filter blocked this video, and there was not enough time left to try again. Nothing about it was read. Try again in a minute, or attach the file to the chat instead of the link."
+
 async function runWatch(
   video: { url: string } | { bytes: Buffer; mimeType?: string },
   userText: string,
   provider: OpenRouterProviderRouting,
   timeout = 200_000,
+  // ENG-1927 — the watch's one clock. Each attempt gets what is left of it (never more than
+  // `timeout`), and a backup attempt with too little left is not started.
+  deadline?: WatchDeadline,
 ): Promise<WatchReply> {
+  const attemptMs = () => (deadline ? deadline.stageMs(timeout, { minMs: MIN_MODEL_ATTEMPT_MS }) : timeout)
   const options = {
     provider,
     // ENG-778 — the budget the model's thinking AND its answer share; see WATCH_VIDEO_MAX_TOKENS.
@@ -402,13 +412,11 @@ async function runWatch(
     // ENG-778 — think less, transcribe more. `none` is refused by this model (HTTP 400); `low` is
     // the floor it honours.
     reasoning: { effort: 'low' as const },
-    // Leave headroom under the executor's 300s ceiling for whatever ran before this call.
-    timeout,
     // Single attempt: a 200s video-ingest timeout can't be usefully retried in a serverless window.
     maxRetries: 1,
   }
   const attempt = async (model: string, tag?: string): Promise<WatchReply> => {
-    const reply = await callOpenRouterVideoDetailed(WATCH_VIDEO_SYSTEM, video, userText, { ...options, model, tag: tag ?? WATCH_VIDEO_TAG })
+    const reply = await callOpenRouterVideoDetailed(WATCH_VIDEO_SYSTEM, video, userText, { ...options, timeout: attemptMs(), model, tag: tag ?? WATCH_VIDEO_TAG })
     return { raw: reply.content, model, finishReason: reply.finishReason }
   }
   let reply: WatchReply
@@ -424,6 +432,7 @@ async function runWatch(
   // standing rule here), then a named refusal. Measured: the filter fired on 1 of 3 watches of a
   // harmless NASA reel, so a single retry recovers most of them; the tag makes the rest countable.
   if (isSafetyBlocked(reply)) {
+    if (deadline && !deadline.allows(MIN_MODEL_ATTEMPT_MS)) throw new WatchVideoError('safety_blocked', SAFETY_BLOCKED_NO_TIME_MESSAGE)
     console.warn(`[watch_video] ${reply.model} safety filter blocked the video (finish_reason=${reply.finishReason}); retrying once`)
     reply = await attempt(reply.model, SAFETY_RETRY_TAG)
     if (isSafetyBlocked(reply)) throw new WatchVideoError('safety_blocked', SAFETY_BLOCKED_MESSAGE)
@@ -585,6 +594,8 @@ export async function analyzeYouTubeVideo(
      * (`null`/`undefined`) proceeds as before and relies on `finish_reason`.
      */
     durationSeconds?: number | null
+    /** ENG-1927 — the watch's one clock; absent, the call keeps its own fixed limit. */
+    deadline?: WatchDeadline
   } = {},
 ): Promise<WatchVideoAnalysis> {
   const duration = opts.durationSeconds
@@ -600,9 +611,11 @@ export async function analyzeYouTubeVideo(
       // Pin to the one provider that accepts a YouTube URL; no silent reroute (U1/KTD1).
       only: [OPENROUTER_PROVIDER_GOOGLE_AI_STUDIO],
       allow_fallbacks: false,
-    }, YOUTUBE_WATCH_TIMEOUT_MS)
+    }, YOUTUBE_WATCH_TIMEOUT_MS, opts.deadline)
   } catch (e) {
     if (e instanceof WatchVideoError) throw e // ENG-779 — a named refusal keeps its name
+    // ENG-1927 — the call was cut off by the watch's own clock: say so, and start no fallback.
+    if (opts.deadline && !opts.deadline.allows(MIN_STAGE_MS)) throw watchTimedOut()
     const msg = (e as Error).message || ''
     // With AI Studio pinned and the dead-pin class already handled by the fallback, a 404 here
     // means YouTube itself refused the fetch (private / removed / age- or region-restricted).
@@ -681,7 +694,7 @@ export function withNoAudioSound(breakdown: string): string {
  * {@link MAX_INLINE_VIDEO_BYTES} before any call — a 413 after the charge landed is the failure
  * this guard exists to make impossible.
  */
-export async function analyzeVideoBytes(input: VideoBytesInput, focus?: string): Promise<WatchVideoAnalysis> {
+export async function analyzeVideoBytes(input: VideoBytesInput, focus?: string, deadline?: WatchDeadline): Promise<WatchVideoAnalysis> {
   const { bytes } = input
   if (!bytes || bytes.length === 0) {
     throw new WatchVideoError('vendor_error', 'The video file was empty.')
@@ -706,9 +719,12 @@ export async function analyzeVideoBytes(input: VideoBytesInput, focus?: string):
       { bytes, mimeType: input.mimeType || 'video/mp4' },
       userText,
       { only: [OPENROUTER_PROVIDER_GOOGLE_VERTEX], allow_fallbacks: false },
+      undefined,
+      deadline,
     )
   } catch (e) {
     if (e instanceof WatchVideoError) throw e // ENG-779 — a named refusal keeps its name
+    if (deadline && !deadline.allows(MIN_STAGE_MS)) throw watchTimedOut()
     const msg = (e as Error).message || ''
     if (/\b413\b/.test(msg) || /exceeds the provider maximum size|Request Entity Too Large/i.test(msg)) {
       throw new WatchVideoError('too_large', 'That video is too large to send to the model in one piece.')

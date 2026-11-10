@@ -365,7 +365,9 @@ describe('ENG-778 — long videos', () => {
     const opts = videoMock.mock.calls[0][3] as { maxTokens: number; reasoning?: { effort: string }; timeout: number }
     expect(opts.maxTokens).toBe(WATCH_VIDEO_MAX_TOKENS)
     expect(opts.reasoning).toEqual({ effort: 'low' })
-    expect(opts.timeout).toBe(YOUTUBE_WATCH_TIMEOUT_MS)
+    // ENG-1927 — the long limit, cut only by what the watch's one clock has already spent.
+    expect(opts.timeout).toBeLessThanOrEqual(YOUTUBE_WATCH_TIMEOUT_MS)
+    expect(opts.timeout).toBeGreaterThan(YOUTUBE_WATCH_TIMEOUT_MS - 5_000)
     expect(opts.timeout).toBeGreaterThan(200_000)
     expect(opts.timeout).toBeLessThan(300_000)
   })
@@ -569,6 +571,46 @@ describe('ENG-778 — long videos', () => {
     expect(res.error).not.toMatch(/trim|TypeError|null/)
     expect(videoMock).toHaveBeenCalledTimes(2)
     expect(callLog).toEqual(['rpc:deduct_credits', 'rpc:refund_credits'])
+  })
+
+  // ENG-1927 — the retry is a second full model call. With too little of the watch's clock left
+  // it is not started: a named refusal and a refund, never a call cut off by the lease.
+  it('blocked once with too little time left → no retry, a named refusal, refunded', async () => {
+    let clock = 1_800_000_000_000
+    const now = vi.spyOn(Date, 'now').mockImplementation(() => clock)
+    try {
+      videoMock.mockImplementationOnce(async () => {
+        clock += 240_000 // the first attempt took nearly the whole clock
+        return { content: null, finishReason: 'content_filter', model: null, usage: null }
+      })
+      const res = await executeAgentTool('watch_video', { url: OK_URL }, WS, USER, currentClient)
+      expect(res.success).toBe(false)
+      expect(res.error).toMatch(/safety filter blocked this video, and there was not enough time left/)
+      expect(res.error).toMatch(/refunded/)
+      expect(videoMock).toHaveBeenCalledTimes(1)
+      expect(callLog).toEqual(['rpc:deduct_credits', 'rpc:refund_credits'])
+    } finally {
+      now.mockRestore()
+    }
+  })
+
+  it('a model call cut off by the clock is named as out of time and starts no caption fallback', async () => {
+    let clock = 1_800_000_000_000
+    const now = vi.spyOn(Date, 'now').mockImplementation(() => clock)
+    try {
+      videoMock.mockImplementationOnce(async () => {
+        clock += 270_000
+        throw new Error('OpenRouter Video API timed out')
+      })
+      const res = await executeAgentTool('watch_video', { url: OK_URL }, WS, USER, currentClient)
+      expect(res.success).toBe(false)
+      expect(res.error).toMatch(/took too long/)
+      expect(res.error).toMatch(/refunded/)
+      expect(videoMock).toHaveBeenCalledTimes(1)
+      expect(callLog).toEqual(['rpc:deduct_credits', 'rpc:refund_credits'])
+    } finally {
+      now.mockRestore()
+    }
   })
 
   it('a null content with any other finish is treated as blocked too, never .trim()ed', async () => {
