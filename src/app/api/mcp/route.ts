@@ -75,7 +75,7 @@ import {
 } from '@/lib/mcp/public-tools'
 import { mcpVideoStartSchema } from '@/lib/mcp/video-catalog'
 import { applyBrandToAdBrief, loadPersonalBrand } from '@/lib/brand/load-personal-brand'
-import { listAdLibrary, planAd } from '@/lib/ads/plan-ad'
+import { AD_SHOTS_MAX, listAdLibrary, planAd } from '@/lib/ads/plan-ad'
 import { makeAd } from '@/lib/mcp/make-ad'
 import { AD_GOALS, AD_HOOK_PATTERN_IDS } from '@/lib/ads/ad-hooks'
 import { AD_AUDIENCES, AD_CATEGORIES, AD_DURATION_MAX, AD_DURATION_MIN, AD_PRODUCT_NEEDS } from '@/lib/ads/ad-templates'
@@ -100,6 +100,20 @@ const adBriefSchema = z.object({
   hookPattern: z.enum(AD_HOOK_PATTERN_IDS).optional(),
   personImage: z.boolean().optional(),
   productImage: z.boolean().optional(),
+  shots: z
+    .array(
+      z.object({
+        startSec: z.number().min(0).max(120),
+        endSec: z.number().min(0).max(120),
+        action: z.string().trim().min(1).max(300),
+        camera: z.string().trim().min(1).max(120),
+        onScreen: z.string().trim().max(120).optional(),
+        image: z.enum(['person', 'product']).optional(),
+      }),
+    )
+    .min(1)
+    .max(AD_SHOTS_MAX)
+    .optional(),
 })
 const ITEM_UI = {
   ui: {
@@ -252,7 +266,7 @@ const handler = createMcpHandler(
       'plan_ad',
       {
         title: 'Plan an ad',
-        description: `Turns one ad template, one style and a short brief into a Seedance 2.5 prompt, the exact start_video arguments, the beats and the captions to burn in after. Under 10 seconds it makes a cut-down with the hook, the product and the offer with the call to action. goal (awareness, sales or leads) sets the default call to action and the suggested hook patterns. hookPattern (H1–H9) swaps the template's opening; H2 puts the offer over the hook. A claim from the brief is the hook caption for every hook pattern, and hook is then left out of missing. A problem the brief does not give is left off the captions and the prompt. styleSetId names the brand's reel style set for the captions; without it, this account's chosen reel style is used when they have saved one. Every claim, number, price, review line and comparison must come from the client's brief or product page, word for word, or be left out: never write one from your own knowledge. Pass prompt and startVideo to estimate_video_cost, then to start_video with confirmedUsageCents. If the person or product is a library image, set personImage or productImage and pass those ids as reference_image in that order. missing lists brief fields that got a stand-in. Free, starts nothing. ${MCP_REPLY_GUIDE}`,
+        description: `Turns one ad template, one style and a short brief into a Seedance 2.5 prompt, the exact start_video arguments, the beats and the captions to burn in after. Under 10 seconds it makes a cut-down with the hook, the product and the offer with the call to action. goal (awareness, sales or leads) sets the default call to action and the suggested hook patterns. hookPattern (H1–H9) swaps the template's opening; H2 puts the offer over the hook. A claim from the brief is the hook caption for every hook pattern, and hook is then left out of missing. A problem the brief does not give is left off the captions and the prompt. styleSetId names the brand's reel style set for the captions; without it, this account's chosen reel style is used when they have saved one. Every claim, number, price, review line and comparison must come from the client's brief or product page, word for word, or be left out: never write one from your own knowledge. Pass prompt and startVideo to estimate_video_cost, then to start_video with confirmedUsageCents. If the person or product is a library image, set personImage or productImage and pass those ids as reference_image in that order. missing lists brief fields that got a stand-in. shots (a competitor ad's measured shots: startSec, endSec, action, camera, onScreen, image) replace the template's timing, fitted to durationSec; the first shot needs on-screen text, the product or result by 3 s, and the last shot shows the product. If they break a rule, the template's beats are used and notes says why. Free, starts nothing. ${MCP_REPLY_GUIDE}`,
         inputSchema: adBriefSchema,
         annotations: { readOnlyHint: true },
       },

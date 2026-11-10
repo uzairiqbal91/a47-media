@@ -1,0 +1,52 @@
+/**
+ * ENG-1944: every plan_ad brief we can build without `shots`, hashed per template and style.
+ * `plan-ad-baseline.json` was written from `staging` before `shots` existed. The test compares
+ * against it, so a plan without `shots` stays exactly what it was.
+ */
+import { createHash } from 'node:crypto'
+import { AD_TEMPLATES } from '@/lib/ads/ad-templates'
+import { AD_GOALS, AD_HOOK_PATTERN_IDS } from '@/lib/ads/ad-hooks'
+import { planAd, type AdBrief } from '@/lib/ads/plan-ad'
+
+const FULL = {
+  product: 'Glow Serum',
+  problem: 'dull skin',
+  hook: 'pov: my skin finally glows',
+  offer: '20% off this week',
+  cta: 'Tap to shop',
+  claim: 'Made with vitamin C',
+  person: 'A woman in her thirties, short dark hair',
+  styleSetId: '00000000-0000-4000-8000-000000000001',
+} as const
+
+export function planAdBaselineDigests(): Record<string, string> {
+  const digests: Record<string, string> = {}
+  for (const template of AD_TEMPLATES) {
+    for (const style of template.styles) {
+      const hash = createHash('sha256')
+      for (const hookPattern of [undefined, ...AD_HOOK_PATTERN_IDS]) {
+        for (const durationSec of [undefined, 6, 9, 10, 15, 20]) {
+          for (const goal of [undefined, ...AD_GOALS]) {
+            for (const full of [true, false]) {
+              for (const images of [false, true]) {
+                const brief: AdBrief = {
+                  template: template.id,
+                  style,
+                  product: FULL.product,
+                  ...(full ? FULL : {}),
+                  ...(goal ? { goal } : {}),
+                  ...(hookPattern ? { hookPattern } : {}),
+                  ...(durationSec ? { durationSec } : {}),
+                  ...(images ? { personImage: true, productImage: true } : {}),
+                }
+                hash.update(JSON.stringify(planAd(brief)))
+              }
+            }
+          }
+        }
+      }
+      digests[`${template.id}/${style}`] = hash.digest('hex').slice(0, 32)
+    }
+  }
+  return digests
+}
