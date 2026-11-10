@@ -399,7 +399,8 @@ export function framedPage(page: KitPage): KitPage {
   const header = page.texts.filter((t) => t.box.y < 0.5).reduce((bottom, t) => Math.max(bottom, t.box.y + t.box.height), 0)
   const y = Math.round(Math.max(0.2, header + 0.03) * 1000) / 1000
   const height = Math.round(Math.min(0.56, 0.95 - y) * 1000) / 1000
-  return { ...page, background: { kind: 'solid', colours: ['ground'] }, media: { box: { x: 0.06, y, width: 0.88, height }, radiusPx: 24 }, scrims: [] }
+  // The framed look boxes the clip on the page colour on its own: an example's photo spot is not part of it.
+  return { ...page, background: { kind: 'solid', colours: ['ground'] }, media: { box: { x: 0.06, y, width: 0.88, height }, radiusPx: 24 }, scrims: [], still: undefined }
 }
 
 /**

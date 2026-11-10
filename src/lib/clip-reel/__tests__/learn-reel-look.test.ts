@@ -60,7 +60,7 @@ const job = { styleId: 's1', workspaceId: 'ws', actorUserId: 'u1' }
 const learning = (extra: Row = {}): Row => ({ id: 's1', client_workspace_id: 'ws', format: 'reel', status: 'learning', examples: [{ url: 'https://www.instagram.com/reel/A/' }], ...extra })
 
 describe('ENG-2018 — a reel look copied from ONE example reel, read across the whole video', () => {
-  it('copies a two-part reel with the clip where the example plays it, never an empty block', async () => {
+  it('copies a two-part reel: the clip where the example plays it, the story photo where its photo sits', async () => {
     const row = learning()
     const read = vi.fn(async (_url: string) => ({ ok: true as const, read: TWO_PART }))
     expect(await learnReelKitFromLink(fake(row) as never, job, { read: read as never })).toBe('ready')
@@ -69,6 +69,9 @@ describe('ENG-2018 — a reel look copied from ONE example reel, read across the
     const media = (row.kit as { pages: { reel: { media: { box: { y: number; height: number } } } } }).pages.reel.media.box
     expect(media.y).toBeCloseTo(0.57, 2)
     expect(media.y + media.height).toBeCloseTo(1, 2)
+    // ...and the story photo goes where the example's photo sits, never a plain block (staging, 10 Nov).
+    const still = (row.kit as { pages: { reel: { still?: { box: { y: number; height: number } } } } }).pages.reel.still
+    expect(still?.box).toMatchObject({ y: 0, height: 0.57 })
     expect(row).toMatchObject({ status: 'ready', error: null, examples: [{ url: 'https://www.instagram.com/reel/A/' }] })
     expect(String(row.description)).toMatch(/Main video screen/)
   })
