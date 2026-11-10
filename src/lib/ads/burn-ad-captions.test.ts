@@ -164,6 +164,7 @@ describe('caption plan', () => {
     })
     expect(withProblem.ok).toBe(true)
     if (!withProblem.ok) return
+    if (withProblem.plan.medium !== 'video') throw new Error('image plan')
     const kept = captionBeatsFromPlan(withProblem.plan)
     expect(kept.map((beat) => beat.role)).toEqual(['hook', 'proof', 'offer', 'cta'])
     expect(kept.find((beat) => beat.role === 'proof')?.text).toBe('Made for dull skin')
@@ -178,6 +179,7 @@ describe('caption plan', () => {
     })
     expect(noProblem.ok).toBe(true)
     if (!noProblem.ok) return
+    if (noProblem.plan.medium !== 'video') throw new Error('image plan')
     const skipped = captionBeatsFromPlan(noProblem.plan)
     expect(skipped.map((beat) => beat.role)).not.toContain('proof')
     expect(skipped.some((beat) => /usual hassle/i.test(beat.text))).toBe(false)

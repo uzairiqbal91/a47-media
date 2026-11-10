@@ -35,6 +35,7 @@ const COFFEE_1: AdBrief = {
 function plan(brief: AdBrief) {
   const result = planAd(brief)
   if (!result.ok) throw new Error(result.error)
+  if (result.plan.medium !== 'video') throw new Error('image plan')
   return result.plan
 }
 

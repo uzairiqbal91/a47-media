@@ -30,13 +30,15 @@ function coffeePlan() {
     shots: SHOTS,
   })
   if (!result.ok) throw new Error(result.error)
+  if (result.plan.medium !== 'video') throw new Error('image plan')
   return result.plan
 }
 
-/** A plan with no one speaking: motion, silent. */
+/** A plan with no one speaking: motion, wordless. */
 function silentPlan() {
   const result = planAd({ template: 'motion', product: 'Glow Serum', goal: 'sales', hook: 'Glow by noon', productImage: true })
   if (!result.ok) throw new Error(result.error)
+  if (result.plan.medium !== 'video') throw new Error('image plan')
   return result.plan
 }
 

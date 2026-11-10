@@ -19,14 +19,25 @@ export const AD_FORMAT_IDS = [
   'reveal',
   'pov',
   'texture',
+  'slideshow',
+  'image',
 ] as const
 
 export type AdFormatId = (typeof AD_FORMAT_IDS)[number]
 
-/** Brands cut one concept to 6–7 s, about 15 s and longer (research §3). Seedance 2.5 takes 4–30 s. */
+/**
+ * Brands cut one concept to 6–7 s, about 15 s and longer (research §3). Seedance 2.5 renders one clip
+ * of 4–30 s, so 30 s is the most any template plans (ENG-1951). Most templates stop at 20 s; a template
+ * with a `long` beat list (talking head, presenter) goes to 30 s, the length of the strongest skincare
+ * ads in Ken's ENG-1881 pull. A longer ask is planned at 30 s. Nothing is stitched on.
+ */
 export const AD_DURATION_MIN = 6
-export const AD_DURATION_MAX = 20
+export const AD_DURATION_MAX = 30
 export const AD_DURATION_DEFAULT = 15
+/** The cap for a template with no `long` beat list. */
+export const AD_TEMPLATE_MAX_DEFAULT = 20
+/** Above this, a template with a `long` beat list uses it instead of stretching the 15 s beats. */
+export const AD_LONG_OVER = 20
 /** Below this, a template keeps only its `cutdown` beats. */
 export const AD_CUTDOWN_UNDER = 10
 export const AD_RATIO = '9:16' as const
@@ -85,7 +96,39 @@ export type AdTemplate = {
   evidence: string
   tags: AdTemplateTags
   beats: readonly AdBeat[]
+  /**
+   * The beats for a cut over 20 s, timed for 30 s (ENG-1951). A template without one stops at 20 s.
+   * Same rules as `beats`: hook first, cta last, no fixed line states a fact about the product.
+   */
+  long?: readonly AdBeat[]
+  /** One rule for the whole prompt, after the beats. The slideshow uses it to forbid motion. */
+  rule?: string
+  /** Replaces the style's camera line when the template cannot move the camera (the slideshow, the image). */
+  camera?: string
+  /** `image` plans one still through start_image instead of a video (ENG-1951). Unset means video. */
+  medium?: 'image'
+  /** The one frame of an image template: what is in it, and the captions laid over it after. */
+  still?: {
+    action: string
+    captions: readonly { slot: 'headline' | 'offer' | 'cta'; text: string }[]
+  }
 }
+
+/**
+ * Detector labels (ENG-1829) that are not formats of their own. `ugc-creator` is a creator talking to
+ * their phone, which is the talking head in the phone UGC style. plan_ad says what it mapped to.
+ */
+export const AD_FORMAT_ALIASES: Readonly<Record<string, { template: AdFormatId; style: string; note: string }>> = {
+  'ugc-creator': {
+    template: 'talking-head',
+    style: 'phone-ugc',
+    note: 'ugc-creator is the detector’s label for a creator talking to their phone. Planned as talking-head in phone-ugc.',
+  },
+}
+
+/** Image ads keep the library's 9:16 (Stories, Reels). Square is the feed crop: pass shape Square to start_image. */
+export const AD_IMAGE_SHAPE = 'Portrait' as const
+export const AD_IMAGE_QUALITY = 'High' as const
 
 export const AD_TEMPLATES: readonly AdTemplate[] = [
   {
@@ -103,6 +146,16 @@ export const AD_TEMPLATES: readonly AdTemplate[] = [
       { startSec: 6, endSec: 10, job: 'demo', camera: 'Close-up on their hands.', action: 'They use {product} once.', line: 'This fixed it.', cutdown: true },
       { startSec: 10, endSec: 13, job: 'offer', camera: 'Medium shot.', action: 'They smile, product still in hand.', line: '{offer}', onScreen: '{offer}' },
       { startSec: 13, endSec: 15, job: 'cta', camera: 'Close-up.', action: 'They hold {product} out to the camera.', line: '{cta}', onScreen: '{cta}', cutdown: true },
+    ],
+    // The 30 s testimonial shape from Ken's ENG-1881 pull (skincare testimonial pick 45 s, medicube 56 s): the story gets room, the claims do not.
+    long: [
+      { startSec: 0, endSec: 3, job: 'hook', camera: 'Handheld close-up.', action: 'They hold {product} up beside their face and lean into the camera.', line: '{hook}', onScreen: '{hook}', cutdown: true },
+      { startSec: 3, endSec: 7, job: 'problem', camera: 'Handheld medium shot.', action: 'They name the problem with a small shrug.', line: 'I was so done with {problem}. I had tried everything I could think of.' },
+      { startSec: 7, endSec: 12, job: 'demo', camera: 'Close-up on their hands.', action: 'They open {product} and use it once, slowly.', line: 'Then I started using this. Here’s exactly how I use it.', cutdown: true },
+      { startSec: 12, endSec: 17, job: 'demo', camera: 'Medium shot, calm.', action: 'They keep going with {product}, talking to the camera as they do.', line: 'Morning, and again at night. That’s the whole routine.' },
+      { startSec: 17, endSec: 22, job: 'proof', camera: 'Close-up, good light.', action: 'They turn {product} to the camera and show the label.', line: 'I’ve used it every day since. This is the one I keep coming back to.' },
+      { startSec: 22, endSec: 26, job: 'offer', camera: 'Medium shot.', action: 'They smile, product still in hand.', line: '{offer}', onScreen: '{offer}' },
+      { startSec: 26, endSec: 30, job: 'cta', camera: 'Close-up.', action: 'They hold {product} out to the camera.', line: '{cta}', onScreen: '{cta}', cutdown: true },
     ],
   },
   {
@@ -171,6 +224,16 @@ export const AD_TEMPLATES: readonly AdTemplate[] = [
       { startSec: 6, endSec: 9, job: 'demo', camera: 'Turn the product to a second detail.', action: 'They show another side of it.', line: 'Two: {claim|look at this}.' },
       { startSec: 9, endSec: 12, job: 'offer', camera: 'Back to the medium shot.', action: 'They hold up three fingers.', line: 'Three: {offer}.', onScreen: '{offer}' },
       { startSec: 12, endSec: 15, job: 'cta', camera: 'Push-in to a close-up.', action: 'They hold {product} out to the camera.', line: '{cta}', onScreen: '{cta}', cutdown: true },
+    ],
+    // The 30 s show-and-tell shape (Allbirds 34 s review): three reasons with time to show each, then the offer.
+    long: [
+      { startSec: 0, endSec: 3, job: 'hook', camera: 'Medium shot, eye level.', action: 'They hold {product} close to the lens.', line: '{hook}', onScreen: '{hook}', cutdown: true },
+      { startSec: 3, endSec: 8, job: 'demo', camera: 'Close-up on the product in their hands.', action: 'They point at one detail and turn it to the light.', line: 'One: it fixes {problem}. Let me show you.', cutdown: true },
+      { startSec: 8, endSec: 13, job: 'demo', camera: 'Turn the product to a second detail.', action: 'They show another side of it, slowly.', line: 'Two: {claim|look at this}.' },
+      { startSec: 13, endSec: 18, job: 'demo', camera: 'Close-up on their hands.', action: 'They use {product} once, so the camera sees how.', line: 'Three: this is how you use it. That’s all there is to it.' },
+      { startSec: 18, endSec: 22, job: 'proof', camera: 'Back to the medium shot.', action: 'They hold {product} up and nod.', line: 'Those are my three. Simple.' },
+      { startSec: 22, endSec: 26, job: 'offer', camera: 'Medium shot.', action: 'They hold up three fingers, then the product.', line: 'And right now, {offer}.', onScreen: '{offer}' },
+      { startSec: 26, endSec: 30, job: 'cta', camera: 'Push-in to a close-up.', action: 'They hold {product} out to the camera.', line: '{cta}', onScreen: '{cta}', cutdown: true },
     ],
   },
   {
@@ -275,14 +338,74 @@ export const AD_TEMPLATES: readonly AdTemplate[] = [
       { startSec: 13, endSec: 15, job: 'cta', camera: 'Hold on the pack.', action: 'A hand picks up {product}.', onScreen: '{cta}', cutdown: true },
     ],
   },
+  {
+    id: 'slideshow',
+    name: 'Slideshow',
+    bestFor: 'Five still photographs with hard cuts and a headline on each. The image ad as a video. No person, no motion.',
+    cast: 'none',
+    basedOn: 'product_hero',
+    styles: ['clean-studio', 'desk-flatlay', 'bold-motion'],
+    evidence: 'Ken’s ENG-1881 count (4 Nov 2026): 12 photo slideshows and 34 image ads of 220 pulled, every one of Death Wish Coffee’s Meta ads among them. The ENG-1829 detector labels these "slideshow". No slideshow watched frame by frame.',
+    tags: { category: ['any'], audience: ['cold', 'warm'], needs: ['look-good'] },
+    camera: 'Locked-off camera on a tripod. Each shot is one still photograph, framed like a product photo.',
+    rule: 'Every shot is a still photograph: no camera movement, nothing moves inside the frame, hard cuts only, no transitions.',
+    beats: [
+      { startSec: 0, endSec: 3, job: 'hook', camera: 'Still photograph, hard cut in.', action: '{product} centred on a plain surface, held still, room above it for a headline.', onScreen: '{hook}', cutdown: true },
+      { startSec: 3, endSec: 6, job: 'demo', camera: 'Hard cut to a second still.', action: '{product} from another angle, closer, the label readable.', cutdown: true },
+      { startSec: 6, endSec: 9, job: 'proof', camera: 'Hard cut to a third still.', action: '{product} beside what it is for, in use but frozen.', onScreen: 'For {problem}' },
+      { startSec: 9, endSec: 12, job: 'offer', camera: 'Hard cut to a fourth still.', action: '{product} centred again with clear space for the offer.', onScreen: '{offer}' },
+      { startSec: 12, endSec: 15, job: 'cta', camera: 'Hold the last still.', action: '{product} alone on the surface, nothing else in frame.', onScreen: '{cta}', cutdown: true },
+    ],
+  },
+  {
+    id: 'image',
+    name: 'Image',
+    medium: 'image',
+    bestFor: 'One still: the product, a headline, the offer and the call to action. The feed image ad, as 34 of the 220 pulled ads are. No motion, no person.',
+    cast: 'none',
+    basedOn: 'product_hero',
+    styles: ['clean-studio', 'desk-flatlay', 'bold-motion'],
+    evidence: 'Ken’s ENG-1881 count (4 Nov 2026): 34 image ads of 220 pulled, Death Wish Coffee’s Meta ads among them. The ENG-1829 detector labels these "image". No image ad studied for layout.',
+    tags: { category: ['any'], audience: ['cold', 'warm'], needs: ['look-good'] },
+    camera: 'One still photograph, framed like a product photo. Locked-off camera.',
+    rule: 'A single still image, nothing in motion. Clear space above and below the product for the headline, the offer and the call to action, which are laid over it after.',
+    beats: [],
+    still: {
+      action: '{product} centred on the surface, sharp, the label readable, lit as the hero. Nothing else competes with it.',
+      captions: [
+        { slot: 'headline', text: '{hook}' },
+        { slot: 'offer', text: '{offer}' },
+        { slot: 'cta', text: '{cta}' },
+      ],
+    },
+  },
 ]
+
+/** The templates that plan a video. The image template plans a still and has no beats. */
+export const AD_VIDEO_TEMPLATES: readonly AdTemplate[] = AD_TEMPLATES.filter((template) => template.medium !== 'image')
 
 export function isAdFormatId(value: string): value is AdFormatId {
   return (AD_FORMAT_IDS as readonly string[]).includes(value)
 }
 
-/** Takes the id or the name, in any case, with spaces or dashes. */
+/** The most a template plans in one render: 30 s with a `long` beat list, 20 s without. */
+export function adTemplateMaxSec(template: Pick<AdTemplate, 'long'>): number {
+  return template.long ? AD_DURATION_MAX : AD_TEMPLATE_MAX_DEFAULT
+}
+
+function templateKey(idOrName: string): string {
+  return idOrName.trim().toLowerCase().replace(/[\s_]+/g, '-')
+}
+
+/** The alias a detector label resolves through, or null when the name is a template of its own. */
+export function findAdFormatAlias(idOrName: string): (typeof AD_FORMAT_ALIASES)[string] | null {
+  return AD_FORMAT_ALIASES[templateKey(idOrName)] ?? null
+}
+
+/** Takes the id or the name, in any case, with spaces or dashes. A detector alias (`ugc-creator`) resolves to its template. */
 export function findAdTemplate(idOrName: string): AdTemplate | null {
-  const key = idOrName.trim().toLowerCase().replace(/[\s_]+/g, '-')
-  return AD_TEMPLATES.find((template) => template.id === key || template.name.toLowerCase().replace(/\s+/g, '-') === key) ?? null
+  const key = templateKey(idOrName)
+  const alias = AD_FORMAT_ALIASES[key]
+  const id = alias ? alias.template : key
+  return AD_TEMPLATES.find((template) => template.id === id || template.name.toLowerCase().replace(/\s+/g, '-') === id) ?? null
 }
