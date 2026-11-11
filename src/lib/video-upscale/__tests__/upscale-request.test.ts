@@ -6,8 +6,8 @@ describe('parseUpscaleBody', () => {
   const id = '11111111-1111-4111-8111-111111111111'
 
   it('takes a generation or an upload, a target, and a shown price', () => {
-    expect(parseUpscaleBody({ generationId: id, target: '4k', shownCents: 219 })).toEqual({ source: { generationId: id }, target: '4k', choice: { modelId: 'prob-4', settings: {} }, shownCents: 219 })
-    expect(parseUpscaleBody({ uploadUrl: 'https://x.test/a.mp4', target: '1080p' })).toEqual({ source: { uploadUrl: 'https://x.test/a.mp4' }, target: '1080p', choice: { modelId: 'prob-4', settings: {} }, shownCents: null })
+    expect(parseUpscaleBody({ generationId: id, target: '4k', shownCents: 219 })).toEqual({ source: { generationId: id }, target: '4k', choice: { modelId: 'prob-4', settings: {} }, shownCents: 219, upscaleId: null })
+    expect(parseUpscaleBody({ uploadUrl: 'https://x.test/a.mp4', target: '1080p' })).toEqual({ source: { uploadUrl: 'https://x.test/a.mp4' }, target: '1080p', choice: { modelId: 'prob-4', settings: {} }, shownCents: null, upscaleId: null })
   })
 
   it('takes a Topaz model and keeps only the settings that model uses', () => {
@@ -17,6 +17,11 @@ describe('parseUpscaleBody', () => {
 
   it('refuses a model that is not on the list', () => {
     expect(parseUpscaleBody({ generationId: id, target: '4k', model: 'nyx-3' })).toBeNull()
+  })
+
+  it('reads the job id the browser picked, and drops a bad one (ENG-1984)', () => {
+    expect(parseUpscaleBody({ generationId: id, target: '4k', upscaleId: id })?.upscaleId).toBe(id)
+    expect(parseUpscaleBody({ generationId: id, target: '4k', upscaleId: 'x' })?.upscaleId).toBeNull()
   })
 
   it('refuses anything else', () => {

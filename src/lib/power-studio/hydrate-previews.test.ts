@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createPowerNodeData, type PowerStudioNode } from '@/components/power-studio/power-studio-graph'
-import { hydrateNodePreviews, requestSignedPreviewUrls } from './hydrate-previews'
+import { hydrateNodePreviews, requestSignedPreviewUrls, resetStrandedRun } from './hydrate-previews'
 
 function node(
   id: string,
@@ -337,5 +337,45 @@ describe('hydrateNodePreviews', () => {
     expect(result[40]?.data.previewUrl).toBe(
       'https://proj.supabase.co/storage/v1/object/public/ai-generated-images/user-1/40.jpg?token=1',
     )
+  })
+})
+
+describe('resetStrandedRun (ENG-1984)', () => {
+  const stuck = (kind: 'imageGen' | 'uploadImage' | 'uploadVideo' | 'videoGen', data: Partial<PowerStudioNode['data']> = {}): PowerStudioNode => ({
+    id: kind,
+    type: kind,
+    position: { x: 0, y: 0 },
+    data: { ...createPowerNodeData(kind), status: 'running', runStartedAt: '2026-11-09T08:00:00Z', ...data },
+  })
+
+  it('puts an image block saved mid-run back to idle, keeping its submit key for a free replay', () => {
+    const node = resetStrandedRun(stuck('imageGen', { previewUrl: null, options: { imageSubmitKeys: 'k|f' } }))
+    expect(node.data).toMatchObject({ status: 'idle', runStartedAt: null, options: { imageSubmitKeys: 'k|f' } })
+  })
+
+  it('puts an image block with an earlier take back to done', () => {
+    const node = resetStrandedRun(stuck('imageGen', { previewUrl: 'https://cdn/1.png' }))
+    expect(node.data.status).toBe('done')
+  })
+
+  it('drops the dead local preview of an upload cut off by the reload', () => {
+    const node = resetStrandedRun(stuck('uploadImage', { previewUrl: 'blob:https://app/123' }))
+    expect(node.data).toMatchObject({ status: 'idle', previewUrl: null, runStartedAt: null })
+    expect(resetStrandedRun(stuck('uploadVideo', { previewUrl: 'https://cdn/v.mp4' })).data.status).toBe('done')
+  })
+
+  it('leaves video blocks to the pending-id resume', () => {
+    const node = stuck('videoGen')
+    expect(resetStrandedRun(node)).toBe(node)
+  })
+
+  it('runs on load, so no image or upload block spins forever', async () => {
+    const fetchImpl = vi.fn(async () => ({ ok: true, json: async () => ({ urls: {}, images: [] }) }))
+    const [image, upload] = await hydrateNodePreviews(
+      [stuck('imageGen', { previewUrl: null }), stuck('uploadImage', { previewUrl: 'blob:https://app/1' })],
+      fetchImpl as unknown as typeof fetch,
+    )
+    expect(image.data.status).toBe('idle')
+    expect(upload.data.status).toBe('idle')
   })
 })

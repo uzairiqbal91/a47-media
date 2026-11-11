@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { ALL_EDITORS_REFUSED_PREFIX } from './slide-edit-card'
 
 import { slideEditCardFor, type SlideEditRow, type SlideEditVariantRow } from './load-piece-slide-edits'
 
@@ -57,6 +58,13 @@ describe('slideEditCardFor (ENG-2010)', () => {
   it('says failed and stuck', () => {
     expect(slideEditCardFor([edit({ status: 'failed', result_variant_id: null })], variants({}), now)).toMatchObject({ state: 'failed' })
     expect(slideEditCardFor([edit({ status: 'provider_unknown', result_variant_id: null })], variants({}), now)).toMatchObject({ state: 'stuck' })
+  })
+
+  it('ENG-2027 — a failed edit every editor declined reads as refused; any other failure does not', () => {
+    expect(slideEditCardFor([edit({ status: 'failed', result_variant_id: null, error_message: `${ALL_EDITORS_REFUSED_PREFIX}. Seedream: copyright` })], variants({}), now))
+      .toMatchObject({ state: 'failed', reason: 'refused' })
+    expect(slideEditCardFor([edit({ status: 'failed', result_variant_id: null, error_message: 'Seedream targeted edit error 400: bad size' })], variants({}), now))
+      .toEqual(expect.not.objectContaining({ reason: 'refused' }))
   })
 
   it('has nothing to say with no edits', () => {

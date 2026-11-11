@@ -8,6 +8,7 @@ import { Loader2 } from 'lucide-react'
 import { useOptionalCreditBalance } from '@/components/credits/credit-balance-context'
 import { USAGE_BILLING_HREF } from '@/components/usage/UsageMeter'
 import { formatUsageDollars } from '@/lib/usage/prices'
+import { encodePendingStart, pendingStartId, pendingStartIdFor } from '@/lib/power-studio/pending-start'
 import {
   NODE_OUTPUT_KIND,
   prependOutputRun,
@@ -18,6 +19,8 @@ import {
 
 /** ENG-1495 — saved on the block: the run in flight (a reload resumes it) and the two settings. */
 const JOB_OPTION = 'removeBgJobId'
+/** ENG-1984 — the id picked for a start whose reply has not come back (see pending-start.ts). */
+const START_OPTION = 'removeBgStartId'
 const SUBJECT_OPTION = 'removeBgSubject'
 const QUALITY_OPTION = 'removeBgQuality'
 
@@ -67,9 +70,18 @@ export function removeBgSourceForNode(
 }
 
 function withoutJob(options: Record<string, PowerNodeOptionValue>): Record<string, PowerNodeOptionValue> {
-  const { [JOB_OPTION]: _job, ...rest } = options
+  const { [JOB_OPTION]: _job, [START_OPTION]: _start, ...rest } = options
   return rest
 }
+
+function withoutStart(options: Record<string, PowerNodeOptionValue>): Record<string, PowerNodeOptionValue> {
+  const { [START_OPTION]: _start, ...rest } = options
+  return rest
+}
+
+/** After a lost start reply: how often, and how many times, to look for the run on the server. */
+const ADOPT_POLL_MS = 10_000
+const ADOPT_TRIES = 12
 
 type Quote = { cents: number; kind: 'image' | 'video'; usageLeftCents: number | null; durationSec: number | null; key: string }
 
@@ -149,17 +161,47 @@ export function RemoveBackgroundBlockControls({
     }
   }
 
+  // The block's run as the server knows it: saved first, so it is never started twice.
+  const adopt = (id: string, status: string) => {
+    const { data: current, onPatch: patch } = latest.current
+    patch({
+      status: 'running',
+      runStartedAt: new Date().toISOString(),
+      runProblem: null,
+      options: { ...withoutStart(current.options), [JOB_OPTION]: id },
+    })
+    setError(null)
+    setPhase({ kind: 'running', id, status })
+  }
+
   const confirm = async (quote: Quote) => {
     if (!source) return
     setError(null)
     setPhase({ kind: 'starting', quote })
+    // ENG-1984: the id is picked and saved before the call. If the reply is lost, Start again sends
+    // the same id and the server answers with the first run instead of charging twice.
+    const removalId = pendingStartIdFor(latest.current.data.options[START_OPTION], quote.key) ?? crypto.randomUUID()
+    onPatch({ options: { ...latest.current.data.options, [START_OPTION]: encodePendingStart(removalId, quote.key) } })
+    let res: Response
     try {
-      const res = await fetch('/api/v1/background-removals', {
+      res = await fetch('/api/v1/background-removals', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...source, subject, quality, shownCents: quote.cents }),
+        body: JSON.stringify({ ...source, subject, quality, shownCents: quote.cents, removalId }),
       })
+    } catch {
+      // No answer: the run may have started and been charged. Keep the id; the block looks for it.
+      setPhase({ kind: 'quoted', quote })
+      setError('Lost contact while starting. Press Start again: you will not be charged twice.')
+      return
+    }
+    try {
       const body = await readJson(res)
+      if (res.status < 500 && (!res.ok || typeof body.id !== 'string')) {
+        // A refusal (price, usage, bad request) started nothing on this id: the next Start picks a
+        // new one. A 5xx may have come after the charge, so that keeps the id and replays.
+        onPatch({ options: withoutStart(latest.current.data.options) })
+      }
       if (res.status === 409 && typeof body.cents === 'number') {
         setPhase({ kind: 'quoted', quote: { ...quote, cents: body.cents } })
         setError('The price changed. Check it and confirm again.')
@@ -176,18 +218,47 @@ export function RemoveBackgroundBlockControls({
         return
       }
       void credit?.refresh()
-      onPatch({
-        status: 'running',
-        runStartedAt: new Date().toISOString(),
-        runProblem: null,
-        options: { ...data.options, [JOB_OPTION]: body.id },
-      })
-      setPhase({ kind: 'running', id: body.id, status: String(body.status ?? 'processing') })
+      adopt(body.id, String(body.status ?? 'processing'))
     } catch {
       setPhase({ kind: 'quoted', quote })
       setError('Could not start.')
     }
   }
+
+  // ENG-1984: a start whose reply was lost (or a reload before it came back) may still have begun.
+  // Look it up by the saved id; if the server has it, the block shows that run.
+  const savedStartId = pendingStartId(data.options[START_OPTION])
+  const lookForStart = savedStartId && phase.kind !== 'running' && phase.kind !== 'starting' ? savedStartId : null
+  useEffect(() => {
+    if (!lookForStart) return
+    let stopped = false
+    let tries = 0
+    const look = async () => {
+      tries += 1
+      try {
+        const res = await fetch(`/api/v1/background-removals/${lookForStart}`)
+        const body = await readJson(res)
+        if (stopped) return
+        if (res.ok) {
+          stopped = true
+          adopt(lookForStart, String(body.status ?? 'processing'))
+        }
+      } catch {
+        // Still offline; the next look tries again.
+      }
+      if (tries >= ADOPT_TRIES) stopped = true
+    }
+    void look()
+    const timer = setInterval(() => {
+      if (!stopped) void look()
+    }, ADOPT_POLL_MS)
+    return () => {
+      stopped = true
+      clearInterval(timer)
+    }
+    // adopt reads the latest block through a ref.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lookForStart])
 
   const runningId = phase.kind === 'running' ? phase.id : null
   useEffect(() => {

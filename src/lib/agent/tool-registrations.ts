@@ -24,6 +24,7 @@ import {
   FIND_VIDEO_STILLS_TOPIC_CREDIT_COST,
   MAX_CHAT_VIDEO_STILLS,
 } from '@/lib/agent/tool-costs'
+import { WATCH_VIDEO_TOOL_TIMEOUT_MS } from '@/lib/agent/watch-video-limits'
 // ENG-1142: every `maxCredits` below is a quote in US cents of usage. `prices.ts` has no imports,
 // so the workflow-safe registry can reach it.
 import { CHAT_REEL_MAX_CENTS, STYLED_VIDEO_MAX_CENTS, PIECE_MAX_QUOTE_CENTS, SEEDREAM_EDIT_CENTS, SEEDREAM_LAYER_RESERVE_CENTS, imageUsageCents } from '@/lib/usage/prices'
@@ -1136,7 +1137,7 @@ export function createAgentToolRegistry(
         + 'Takes an X (x.com / twitter.com) post link (an x.com/<user>/status/<id> URL) or a Threads post link (threads.com/@user/post/<code>). Use it when the operator wants a post READ, quoted, summarised or explained — "what does this tweet say?" — and for nothing more. '
         + 'What it returns is context for THIS CONVERSATION and is never a citable source. TO MAKE CONTENT *ABOUT* A POST, call research_topic with the same URL in `source_urls`: research reads the post as a source, follows its link, and returns the article_id generation needs. '
         + 'Also takes a Threads (threads.com) post link: text, author and its photo URLs (describe the photos with read_image_url on the same URL). '
-        + 'Never send an X link to read_image_url (it is a page, not an image). Instagram and Facebook posts go to read_image_url (caption + photos), videos to watch_video, accounts to read_social_account.',
+        + 'Never send an X link to read_image_url (it is a page, not an image). Instagram and Facebook photo posts go to read_image_url (caption + photos). Instagram and Facebook videos go to watch_video. Accounts go to read_social_account. An X post that HAS A VIDEO the operator wants watched ("watch this", what is said or shown in it) goes to watch_video with the same link; this tool reads only the post\'s words.',
       inputSchema: z.object({
         url: workflowHttpUrl('The public link to ONE post — an x.com or twitter.com status URL').max(2_048),
       }),
@@ -1176,16 +1177,17 @@ export function createAgentToolRegistry(
     register({
       name: 'watch_video',
       // ENG-83 widened the input from YouTube-only to three platforms; ENG-566 added `path` and made
-      // `url` optional; ENG-773 added Facebook to the output's `platform`. Bumped each time so an
-      // effect recorded under an older shape is never replayed against this one.
-      version: 4,
+      // `url` optional; ENG-773 added Facebook; ENG-1932 added `brand_check` (version 5); ENG-1924
+      // added X. Bumped each time so an effect recorded under an older shape is never replayed
+      // against this one.
+      version: 6,
       label: 'Watching the video',
       description:
-        'Watch a video and return an ephemeral transcript plus a breakdown — hook, pacing, on-screen text style, composition, SOUND (music, sound effects, voice delivery, silence; a silent video says "(no audio)") and TONE (mood and sentiment, and where it shifts) — with the platform caption and author when known. Pass `url` for a public video — a YouTube link, a TikTok video link, an Instagram reel/video post link, or a Facebook reel/video link (facebook.com/reel/…, /<page>/videos/…, /watch?v=…) — or `path` for a video the operator ATTACHED in this chat (copy it exactly from the attachment manifest). If both are passed, a real attached path wins; a dummy path is ignored and the public url is used. 3 credits. Not for profiles, hashtags or photo posts; an attached IMAGE goes to read_attachment instead. '
+        'Watch a video and return an ephemeral transcript plus a breakdown — hook, pacing, on-screen text style, composition, SOUND (music, sound effects, voice delivery, silence; a silent video says "(no audio)") and TONE (mood and sentiment, and where it shifts) — with the platform caption and author when known. Pass `url` for a public video — a YouTube link, a TikTok video link, an Instagram reel/video post link, a Facebook reel/video link (facebook.com/reel/…, /<page>/videos/…, /watch?v=…), or an X (x.com / twitter.com) post link whose post has a video — or `path` for a video the operator ATTACHED in this chat (copy it exactly from the attachment manifest). If both are passed, a real attached path wins; a dummy path is ignored and the public url is used. 3 credits; a result that is only the caption or captions (`partial_reason: not_watched`, the video itself was not watched) keeps 21 cents and refunds the rest. Not for profiles, hashtags or photo posts; an X post with no video is refused free (read it with read_social_post); an attached IMAGE goes to read_attachment instead. '
         // ENG-778 — the ceilings and the cut-off flag, stated where the model reads them. A video the
         // tool cannot take is refused by name before any charge; a result it could only half write
         // says so in `partial`, and the model must repeat that rather than invent the ending.
-        + 'LIMITS: YouTube up to about 2½ hours; TikTok, Instagram, Facebook and attached videos up to 15 minutes — longer is refused by name, nothing is charged. The transcript is capped at about 1,000 words: for anything over ~8 minutes of speech it comes back as timestamped condensed passages covering the whole video (`transcript_mode: condensed`) rather than verbatim. If the result says `partial: true`, the answer was cut off and the transcript covers only the opening of the video: say so to the operator and NEVER describe or guess at what comes after it. '
+        + 'LIMITS: YouTube up to about 2½ hours; TikTok, Instagram, Facebook, X and attached videos up to 15 minutes — longer is refused by name, nothing is charged. The transcript is capped at about 1,000 words: for anything over ~8 minutes of speech it comes back as timestamped condensed passages covering the whole video (`transcript_mode: condensed`) rather than verbatim. If `partial_reason` is `not_watched`, nothing was watched: say that, and never describe the video. Any other `partial: true` means the answer was cut off and the transcript covers only the opening of the video: say so to the operator and NEVER describe or guess at what comes after it. '
         // ENG-577 — the dead end this sentence used to be. It said only what a watch is NOT, so a
         // model asked to "watch this reel and make a carousel about it" read the whole job as
         // impossible, called generate_full_pipeline with no article, and retried the refusal three
@@ -1198,15 +1200,19 @@ export function createAgentToolRegistry(
         + 'generate_full_pipeline requires. Never call generate_full_pipeline straight off a watch '
         + 'result; it has no article and will refuse. Note that research watches the video again at the '
         + 'same 3 credits, so when the operator wants BOTH an analysis and a piece of content, one '
-        + 'research_topic call can serve both — you do not have to watch it here first.',
+        + 'research_topic call can serve both — you do not have to watch it here first. '
+        // ENG-1932 — the brand guide is too long for `focus`; this loads the workspace's own.
+        + 'BRAND CHECK: when the operator asks whether a video fits their brand ("check it against our brand", "is this on brand?"), pass brand_check: true. The breakdown then ends in a **Brand fit:** part (what matches, what clashes, what to change) judged against this workspace\'s saved brand guidelines; repeat its points rather than adding your own. If it says no guidelines are set, tell the operator that and do not judge the brand yourself.',
       // Two optional inputs rather than a union: the SDK's AJV rejects top-level composition.
       // Neither is refused. A real attached path wins over a dummy url (ENG-1119).
       // A path that is not an attached video is dropped so the public url is watched.
       inputSchema: z.object({
-        url: workflowHttpUrl('The public YouTube, TikTok, Instagram or Facebook video URL').max(2_048).optional(),
+        url: workflowHttpUrl('The public YouTube, TikTok, Instagram, Facebook or X video URL').max(2_048).optional(),
         path: z.string().trim().min(1).max(4_000).optional()
           .describe('The exact workspace path of a video the operator attached in this chat.'),
         focus: z.string().trim().max(500).optional().describe('Optional analysis focus.'),
+        brand_check: z.boolean().optional()
+          .describe('true ONLY when the operator asked to check the video against their brand. Adds a Brand fit part judged against this workspace\'s saved brand guidelines. Leave it out otherwise.'),
       }),
       executionClass: 'external_effect', approval: 'never', availability: 'default',
       // ENG-83/565 put an Apify run (up to 100s), a bounded download (up to 90s) and an ffmpeg
@@ -1215,7 +1221,8 @@ export function createAgentToolRegistry(
       // TikTok watch aborts mid-flight AFTER the 3 credits are deducted, and the abort kills the
       // very catch block that refunds them — the stranded-charge shape this repo has been bitten
       // by before. 300s is the executor's own ceiling (`effects/client.ts`).
-      maxCredits: WATCH_VIDEO_CREDIT_COST, timeoutMs: 300_000,
+      // ENG-1927 — the watch's own clock (`WATCH_DEADLINE_MS`) is sized under this and the lease.
+      maxCredits: WATCH_VIDEO_CREDIT_COST, timeoutMs: WATCH_VIDEO_TOOL_TIMEOUT_MS,
       retry: 'proven_pre_submit_only', operationKeys: ['analyze_video'],
     }),
     register({

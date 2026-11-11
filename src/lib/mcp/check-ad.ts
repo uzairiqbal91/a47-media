@@ -8,6 +8,7 @@ import { z } from 'zod'
 import {
   AD_CHECK_IDS,
   AD_REVIEW_LEDGER_OPERATION,
+  AD_REVIEW_NO_SOUND,
   AdReviewUnreadable,
   reviewAdVideo,
   type AdCheckId,
@@ -133,6 +134,7 @@ export type AdCheckData = {
     pass?: boolean
     fix?: string
   }[]
+  note?: string
 }
 
 export function adCheckData(review: AdReview, usageCents: number): AdCheckData {
@@ -153,6 +155,7 @@ export function adCheckData(review: AdReview, usageCents: number): AdCheckData {
         ...(check.pass ? {} : { fix: check.reason }),
       }
     }),
+    ...(review.hasAudio === false ? { note: AD_REVIEW_NO_SOUND } : {}),
   }
 }
 
@@ -162,7 +165,8 @@ export function formatAdCheck(review: AdReview, _usageCents: number): string {
     .filter((id) => review.checks[id].status !== 'skipped' && !review.checks[id].pass)
     .map((id) => `${CHECK_NAMES[id]}: ${review.checks[id].reason}`)
   const skipped = review.checks.brand.status === 'skipped' ? [review.checks.brand.reason] : []
-  return [verdict, ...fixes, ...skipped].join('\n')
+  const sound = review.hasAudio === false ? [AD_REVIEW_NO_SOUND] : []
+  return [verdict, ...fixes, ...skipped, ...sound].join('\n')
 }
 
 function text(body: string, error = false, structured?: AdCheckData): CheckAdResult {

@@ -45,9 +45,19 @@ async function readJson(res: Response): Promise<Record<string, unknown>> {
  * ENG-1250 — quote → confirm → poll one Topaz upscale. The price shown is a fresh Topaz quote; the
  * server quotes again on confirm and answers 409 with the new price if it went up.
  */
+/** What one start is for: the same key may resend the same job id (ENG-1984). */
+export function upscaleStartKey(source: UpscaleSourceProp, quote: Pick<UpscaleQuote, "target" | "choice">): string {
+  // An upload's signed link gets a new token after a reload; the file is the same.
+  const what = "generationId" in source ? source.generationId : source.uploadUrl.split("?")[0];
+  return JSON.stringify([what, quote.target, quote.choice ?? null]);
+}
+
 export function useUpscaleJob({
   source,
   resumeId,
+  savedStartId,
+  onStartIdPicked,
+  onStartIdDropped,
   onStarted,
   onFinished,
   onFailed,
@@ -55,6 +65,15 @@ export function useUpscaleJob({
   source: UpscaleSourceProp | null;
   /** An upscale already in flight (saved by the caller); polling resumes on it. */
   resumeId?: string | null;
+  /**
+   * ENG-1984 — a job id the caller saved for a start whose reply never came back, for `key`.
+   * Confirming the same key sends it again, so the server replays the first run.
+   */
+  savedStartId?: (key: string) => string | null;
+  /** The id picked for this start, before the call, so the caller can save it. */
+  onStartIdPicked?: (upscaleId: string, key: string) => void;
+  /** The server refused the start, so nothing runs on the saved id. */
+  onStartIdDropped?: () => void;
   /** Called once the upscale is charged and submitted, so a caller can save its id. */
   onStarted?: (upscaleId: string, quote: UpscaleQuote) => void;
   /** Called with the new library video's id once the upscale is stored. */
@@ -70,6 +89,8 @@ export function useUpscaleJob({
   finishedRef.current = onFinished;
   const failedRef = useRef(onFailed);
   failedRef.current = onFailed;
+  // Without a caller that saves it, the id lives here for as long as the panel is open.
+  const startRef = useRef<{ id: string; key: string } | null>(null);
 
   const getQuote = async (target: UpscaleTarget, choice?: UpscaleModelChoice) => {
     if (!source) return;
@@ -98,13 +119,35 @@ export function useUpscaleJob({
     if (!source) return;
     setError(null);
     setPhase({ kind: "starting", quote });
+    // ENG-1984: pick the id before the call. If the reply is lost, confirming again sends the same
+    // id and the server answers with the first run instead of charging twice.
+    const key = upscaleStartKey(source, quote);
+    const upscaleId =
+      savedStartId?.(key) ?? (startRef.current?.key === key ? startRef.current.id : null) ?? crypto.randomUUID();
+    startRef.current = { id: upscaleId, key };
+    onStartIdPicked?.(upscaleId, key);
+    let res: Response;
     try {
-      const res = await fetch("/api/v1/video-upscales", {
+      res = await fetch("/api/v1/video-upscales", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...source, target: quote.target, ...quote.choice, shownCents: quote.cents }),
+        body: JSON.stringify({ ...source, target: quote.target, ...quote.choice, shownCents: quote.cents, upscaleId }),
       });
+    } catch {
+      // No answer: the upscale may have started and been charged. Keep the id for the next try.
+      setPhase({ kind: "quoted", quote });
+      setError("Lost contact while starting. Confirm again: you will not be charged twice.");
+      return;
+    }
+    try {
       const body = await readJson(res);
+      if (res.ok && typeof body.id === "string") {
+        startRef.current = null;
+      } else if (res.status < 500) {
+        // A refusal started nothing on this id. A 5xx may have come after the charge: keep it.
+        startRef.current = null;
+        onStartIdDropped?.();
+      }
       if (res.status === 409 && typeof body.cents === "number") {
         setPhase({ kind: "quoted", quote: { ...quote, cents: body.cents } });
         setError("The price changed. Check it and confirm again.");

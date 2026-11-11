@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { ALL_EDITORS_REFUSED_PREFIX } from './slide-edit-card'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { queueCarouselSeedreamImageEdit } from '@/lib/ai/seedream-image-edit-jobs'
@@ -644,9 +645,15 @@ async function continueFix(client: SupabaseClient, variant: CarouselRenderVarian
             ...current,
             status: 'blocked',
             errorDetail: detail,
-            error: reason === 'unprocessable'
-              ? 'Seedream blocked the redraw for copyright. Edit the slide or export it with GPT Image 2.5 Flare.'
-              : 'Seedream also blocked the automatic fix for copyright. Edit the slide or export it with GPT Image 2.5 Flare.',
+            // ENG-2027 — the redraw went on to GPT Image 2.5 Flare and Nano Banana Pro; say "the image
+            // AIs" only when they declined too.
+            error: detail.startsWith(ALL_EDITORS_REFUSED_PREFIX)
+              ? (reason === 'unprocessable'
+                  ? 'The image AIs blocked the redraw for copyright. Edit the slide by hand in Canva.'
+                  : 'The image AIs also blocked the automatic fix for copyright. Edit the slide by hand in Canva.')
+              : (reason === 'unprocessable'
+                  ? 'Seedream blocked the redraw for copyright, and the backup image AIs could not be reached. Try again in a few minutes.'
+                  : 'Seedream also blocked the automatic fix for copyright, and the backup image AIs could not be reached. Try again in a few minutes.'),
           }
         : { ...current, status: 'failed', error: SEEDREAM_CANVA_UNEXPECTED_MESSAGE, errorKind: 'unexpected', errorDetail: detail }
     ))

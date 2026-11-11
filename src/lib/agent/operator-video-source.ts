@@ -39,8 +39,8 @@ import {
 } from '@/lib/ingest/social-post-media'
 import { dedupeUuidFromIdempotencyKey } from '@/lib/agent/durable/canonical-effect-args'
 import { refundCreditsOrReport } from '@/lib/ops/report-refund-failure'
-import { MAX_WATCH_VIDEO_PER_TURN, WATCH_VIDEO_CREDIT_COST, WatchVideoError } from './watch-video'
-import { MAX_VIDEO_SOURCES_PER_RESEARCH } from './tool-costs'
+import { MAX_VIDEO_SECONDS, MAX_WATCH_VIDEO_PER_TURN, WATCH_VIDEO_CREDIT_COST, WatchVideoError, type WatchVideoAnalysis } from './watch-video'
+import { MAX_VIDEO_SOURCES_PER_RESEARCH, notWatchedRefundCents } from './tool-costs'
 import { READ_SOCIAL_POST_CENTS } from '@/lib/usage/prices'
 import { chargeAgentTool } from '@/lib/usage/workspace-billing'
 import { watchVideoTarget } from './watch-video-run'
@@ -102,6 +102,26 @@ export const CLIPS_HELD_AT_ONCE = 2
 
 /** A pasted list is not a licence to spend: three watches (or post reads) is the ceiling. */
 export { MAX_VIDEO_SOURCES_PER_RESEARCH } from './tool-costs'
+
+/**
+ * ENG-1926 — what research may cite from a watch.
+ *
+ * A 15-minute cut is the opening, not the video. A missing sound was never heard, so the model's
+ * transcript of that silent file is not cited. The poster's caption and on-screen text still are.
+ */
+function citedWatch(analysis: WatchVideoAnalysis): { transcript: string; onScreenText?: string } {
+  const cut = analysis.partialReason === 'duration_cap'
+  const limit = `Only the first ${MAX_VIDEO_SECONDS / 60} minutes were watched.`
+  const transcript = analysis.soundMissing
+    ? ''
+    : cut
+      ? `${limit} ${analysis.transcript}`.trim()
+      : analysis.transcript
+  const onScreen = analysis.onScreenText?.trim()
+    ? (cut ? `${limit} ${analysis.onScreenText}` : analysis.onScreenText)
+    : analysis.onScreenText
+  return { transcript, ...(onScreen !== undefined ? { onScreenText: onScreen } : {}) }
+}
 
 /**
  * Map a watch failure onto the vocabulary `readOperatorUrl` already speaks, so the operator gets one
@@ -216,6 +236,8 @@ export function createOperatorVideoReader(deps: OperatorVideoReaderDeps): Operat
           }).catch(() => ({ bank: [] }))
         : null
 
+      // ENG-1925 — what already went back on this charge; the failure refund returns only the rest.
+      let refundedCents = 0
       try {
         const result = await watchVideoTarget(target, {
           serviceClient: deps.serviceClient,
@@ -224,16 +246,34 @@ export function createOperatorVideoReader(deps: OperatorVideoReaderDeps): Operat
           holdingBytes,
           ...(signal ? { signal } : {}),
         })
+        // ENG-1925 — caption/captions only, nothing watched: the same lower price as `watch_video`,
+        // the difference refunded on this video's own charge ref.
+        if (result.analysis.partialReason === 'not_watched' && metered.charge.chargedTo) {
+          const back = notWatchedRefundCents(metered.charge.cents)
+          if (back > 0) {
+            refundedCents = back
+            await refundCreditsOrReport(deps.serviceClient, {
+              publisherId: metered.charge.chargedTo,
+              amount: back,
+              description: 'video source read refund — not watched (caption only)',
+              dedupeKey: dedupeId,
+            })
+          }
+        }
         // A dubbed video's captions can be another language's track: only the spoken one is quoted.
         const quotes = quoteBank ? quotesInSpokenLanguage((await quoteBank).bank, result.analysis.transcript) : []
+        // ENG-1926 — a 15-minute cut is not the whole video, and a missing sound was never heard.
+        // The model's transcript of a silent file is not cited; the poster's caption and on-screen
+        // text still are.
+        const cited = citedWatch(result.analysis)
         return {
           ok: true,
           video: {
-            transcript: result.analysis.transcript,
+            transcript: cited.transcript,
             ...(quotes.length > 0 ? { quotes } : {}),
             // ENG-577 — carried so a SILENT video still has the poster's own words to cite. Verbatim
             // on-screen text only; the breakdown's style description is ours and is never a source.
-            onScreenText: result.analysis.onScreenText,
+            onScreenText: cited.onScreenText,
             platform: result.platform,
             canonicalUrl: result.sourceUrl,
             ...(result.author ? { author: result.author } : {}),
@@ -244,10 +284,11 @@ export function createOperatorVideoReader(deps: OperatorVideoReaderDeps): Operat
       } catch (error) {
         // Refund the whole post-charge region in ONE place, exactly as the tool does: an unavailable
         // video, a vendor error and a timeout all give the credits back.
-        if (metered.charge.chargedTo) {
+        const rest = metered.charge.cents - refundedCents
+        if (metered.charge.chargedTo && rest > 0) {
           await refundCreditsOrReport(deps.serviceClient, {
             publisherId: metered.charge.chargedTo,
-            amount: metered.charge.cents,
+            amount: rest,
             description: 'video source read refund',
             dedupeKey: dedupeId,
           })

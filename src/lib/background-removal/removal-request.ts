@@ -8,9 +8,11 @@ export interface ParsedRemovalBody {
   source: RemovalSourceInput
   choice: RemovalChoice
   shownCents: number | null
+  /** ENG-1984: the id the browser picked for this run, so a resent start replays it. */
+  removalId: string | null
 }
 
-/** `{ kind, generationId | uploadUrl, subject?, quality?, shownCents? }` from a request body, or null. */
+/** `{ kind, generationId | uploadUrl, subject?, quality?, shownCents?, removalId? }` from a request body, or null. */
 export function parseRemovalBody(body: unknown): ParsedRemovalBody | null {
   if (!body || typeof body !== 'object') return null
   const b = body as Record<string, unknown>
@@ -23,7 +25,8 @@ export function parseRemovalBody(body: unknown): ParsedRemovalBody | null {
   const quality = b.quality ?? 'standard'
   if (!isBackgroundRemovalSubject(subject) || !isBackgroundRemovalQuality(quality)) return null
   const shownCents = typeof b.shownCents === 'number' && Number.isInteger(b.shownCents) && b.shownCents > 0 ? b.shownCents : null
-  return { source, choice: { subject, quality }, shownCents }
+  const removalId = typeof b.removalId === 'string' && UUID.test(b.removalId) ? b.removalId.toLowerCase() : null
+  return { source, choice: { subject, quality }, shownCents, removalId }
 }
 
 export function removalErrorResponse(error: unknown, tag: string): NextResponse {

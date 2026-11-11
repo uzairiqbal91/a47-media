@@ -24,6 +24,7 @@ import { submitKlingJob, classifyKlingFailure, klingSubmitOptionsFromStored, typ
 import { FalKlingApiError, falCallbackUrlForRow, falKlingEndpointFromStored, getKlingTransport, submitFalKlingJob, type FalKlingEndpointId } from '@/lib/ai/fal-kling-video-provider'
 import { minimaxH3OptionsFromStored, resolveMinimaxH3Endpoint, submitFalMinimaxH3Job } from '@/lib/ai/fal-minimax-h3-video'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
+import { PREVIEW_MOCK_FILTER_COLUMN } from '@/lib/ai/preview-mock-video-flag'
 import { callbackUrlForRow, isIndeterminateSubmitError, isSubmitIndeterminate, markSubmitIndeterminate } from '@/lib/ai/submit-indeterminate'
 import { reportBrokenVideoAccount } from '@/lib/ops/report-provider-quota'
 import { attemptModerationFallback, type FallbackRow } from '@/lib/ai/moderation-fallback'
@@ -201,6 +202,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
     .select(pendingColumns)
     .eq('status', 'pending')
     .is('external_task_id', null)
+    .is(PREVIEW_MOCK_FILTER_COLUMN, null)
     .or(`options->>portraitPoolRetryAt.is.null,options->>portraitPoolRetryAt.lt.${new Date().toISOString()}`)
     .order('created_at', { ascending: true })
     .limit(Math.min(totalSlots, 50))
@@ -220,6 +222,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
       .eq('status', 'pending')
       .eq('provider', provider)
       .is('external_task_id', null)
+      .is(PREVIEW_MOCK_FILTER_COLUMN, null)
       .order('created_at', { ascending: true })
       .limit(room)
     if (overflowError || !overflowPending) continue
@@ -238,6 +241,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
       .eq('status', 'pending')
       .eq('provider', 'fal')
       .is('external_task_id', null)
+      .is(PREVIEW_MOCK_FILTER_COLUMN, null)
       .order('created_at', { ascending: true })
       .limit(room)
     const { data: overflowPending, error: overflowError } = await (

@@ -88,7 +88,11 @@ export async function runPublisherAudioScenePost(
     if (lookupError) throw new Error('Lookup failed')
     if (existing) {
       if (existing.publisher_id !== publisherId || !sameSubmission(existing as AudioSceneRow, input, references)) throw new AudioSceneRequestError('That generation ID is already in use.', 409)
-      return audioSceneResponse({ generation: await publicAudioScene(service, publisherId, existing as AudioSceneRow), balance: await balance(service, publisherId) })
+      return audioSceneResponse({
+        generation: await publicAudioScene(service, publisherId, existing as AudioSceneRow),
+        balance: await balance(service, publisherId),
+        replayed: true,
+      })
     }
     const snapshots = await resolveAndSnapshotAudioSceneInputs({ userId: publisherId, generationId: input.generationId, sourceMode: input.sourceMode, references, imageAssetId: input.imageAssetId, actorAlreadyAuthorized: options?.actorAlreadyAuthorized === true })
     const labels = z.array(z.object({ referenceKey: z.string().optional(), label: z.string().max(255) })).safeParse(snapshots.safeManifest)

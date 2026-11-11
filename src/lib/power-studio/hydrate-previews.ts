@@ -238,6 +238,28 @@ async function resolvePendingVideoNode(
 }
 
 /**
+ * ENG-1984 — an image or upload block saved mid-run has no job to resume on load: an image run is
+ * one request the closed tab was waiting on, and an upload's file was in that tab. Left `running`,
+ * the block spins forever and Run stays blocked. Put it back to its last result, or to idle. An
+ * image block keeps its saved submit key, so Run sends the same key and the server answers with the
+ * first run's picture instead of charging again.
+ */
+export function resetStrandedRun(node: PowerStudioNode): PowerStudioNode {
+  if (node.data.status !== 'running') return node
+  const kind = node.data.kind
+  if (kind === 'imageGen') {
+    const hasResult = (node.data.outputVersions?.length ?? 0) > 0 || Boolean(node.data.previewUrl)
+    return { ...node, data: { ...node.data, status: hasResult ? 'done' : 'idle', runStartedAt: null } }
+  }
+  if (kind === 'uploadImage' || kind === 'uploadVideo') {
+    const local = node.data.previewUrl?.startsWith('blob:') ?? false
+    const previewUrl = local ? null : node.data.previewUrl
+    return { ...node, data: { ...node.data, previewUrl, status: previewUrl ? 'done' : 'idle', runStartedAt: null } }
+  }
+  return node
+}
+
+/**
  * Refresh play links after reopen. Saved takes keep a lasting address, and the
  * player reads those takes, so every take has to be refreshed — not only previewUrl.
  * 1) pendingGenerationIds → resume / attach finished video jobs
@@ -249,7 +271,7 @@ export async function hydrateNodePreviews(
   fetchImpl: FetchImpl = fetch,
 ): Promise<PowerStudioNode[]> {
   const withPending = await Promise.all(
-    nodes.map(node => resolvePendingVideoNode(node, fetchImpl).catch(() => node)),
+    nodes.map(node => resolvePendingVideoNode(resetStrandedRun(node), fetchImpl).catch(() => resetStrandedRun(node))),
   )
 
   const signedByOriginal = await requestSignedPreviewUrls(

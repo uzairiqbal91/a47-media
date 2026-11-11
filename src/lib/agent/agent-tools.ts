@@ -174,6 +174,7 @@ import {
   socialVendorsConfigured,
   SOCIAL_READ_UNCONFIGURED,
   classifyWatchUrl,
+  classifyWatchVideoUrl,
   type SocialPostMedia,
   type SocialPostSlide,
   type WatchPlatform,
@@ -181,7 +182,9 @@ import {
 } from '@/lib/ingest/social-post-media'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import { downloadSlideParts, readCarouselSlides, type CarouselRead, type SlidePart } from './carousel-slide-read'
-import { watchVideoTarget } from './watch-video-run'
+import { watchVideoTarget, xWatchRefusal } from './watch-video-run'
+import { brandFitInstruction, brandFitWasWatched, loadWatchBrandGuide, withBrandFitSection } from './watch-video-brand'
+import { MIN_MODEL_ATTEMPT_MS, startWatchDeadline, watchTimedOut } from './watch-deadline'
 import { executeReadSocialPost } from './read-social-post'
 import { loadStoredDocumentText } from './chat-documents'
 import { CHAT_DOCUMENT_MAX_PAGES, CHAT_DOCUMENT_TEXT_LIMIT_LABEL } from './chat-attachments'
@@ -197,11 +200,14 @@ import {
 import {
   analyzeVideoBytes,
   decideVideoTransport,
+  markCutAtLimit,
+  MAX_VIDEO_SECONDS,
   MAX_WATCH_VIDEO_PER_TURN,
   WatchVideoError,
   WATCH_VIDEO_CREDIT_COST,
   type WatchVideoAnalysis,
 } from './watch-video'
+import { notWatchedRefundCents } from './tool-costs'
 // ENG-532 — the charged-scan sequence, shared with the editorial routine's morning run. Node-only
 // (it reaches `workspace-beat-loader`), so like everything else in this file it is unreachable from
 // the workflow-safe registry, which imports `agent-tools.ts` only through a dynamic `await import`.
@@ -355,6 +361,11 @@ export interface TurnUrlState {
   urls: TrackedUrl[]
   /** ENG-83 — `watch_video` charges this turn, against `MAX_WATCH_VIDEO_PER_TURN`. */
   watchVideoCalls?: number
+  /**
+   * ENG-1928 — effect keys that already hold a slot. A durable retry uses the same key and must
+   * not be refused once the cap is full, or the first attempt's charge is left with no result.
+   */
+  watchVideoClaims?: string[]
   /** ENG-1936 — `find_video_stills` charges this turn: one per message. */
   videoStillsCalls?: number
   /**
@@ -836,6 +847,12 @@ export interface AgentToolContext {
    * search's date floor. Absent for non-loop callers, which fall back to the posture default.
    */
   recency?: TurnRecencyState
+  /**
+   * ENG-1928 — takes one of this turn's `watch_video` slots in the database, atomically. Set by the
+   * durable inspection handler, whose parallel steps each hold their own copy of `urls`; without it
+   * the ceiling is counted on `urls.watchVideoCalls` alone, which is right for a single caller.
+   */
+  claimWatchVideoSlot?: (max: number) => Promise<{ claimed: boolean; count: number }>
 }
 
 // `isRegulatedWorkspace` moved to `@/lib/compliance/regulated` (imported above) so the human review
@@ -4895,7 +4912,7 @@ export async function executeWatchVideo(
   if (!rawUrl && !rawPath) {
     return {
       success: false,
-      error: 'Pass either url — a public YouTube, TikTok, Instagram or Facebook video link — or path, the exact path of a video the operator attached in this chat.',
+      error: 'Pass either url — a public YouTube, TikTok, Instagram, Facebook or X video link — or path, the exact path of a video the operator attached in this chat.',
     }
   }
   // ENG-1119 — models often fill both optional fields. A REAL attached path wins over a dummy url.
@@ -4908,6 +4925,8 @@ export async function executeWatchVideo(
     else rawPath = ''
   }
   const focus = String(args.focus ?? args.question ?? '').trim().slice(0, 500)
+  // ENG-1932 — opt-in only: without it the prompt and the result are exactly as before.
+  const brandCheck = args.brand_check === true
 
   // 1. Decide WHAT is being watched, for free, before any spend.
   //
@@ -4933,20 +4952,45 @@ export async function executeWatchVideo(
     if (!resolved.ok) return { success: false, error: resolved.error }
     uploaded = { path: `${checked.ref.bucket}/${checked.ref.path}`, signedUrl: resolved.signedUrl, bytes: resolved.bytes }
   } else {
-    const classified = classifyWatchUrl(rawUrl)
+    // ENG-1924 — X-aware here only; the shared `classifyWatchUrl` keeps X out (see its warning).
+    const classified = classifyWatchVideoUrl(rawUrl)
     if (!classified.ok) return { success: false, error: classified.message }
     target = classified
   }
 
   // 1b. ENG-83 — a per-turn ceiling. Any pasted link can now trigger a 3-credit read, so a looping
   //     model is bounded here, before the charge, at the same shape as the attachment cap.
-  const watchedSoFar = context?.urls?.watchVideoCalls ?? 0
-  if (watchedSoFar >= MAX_WATCH_VIDEO_PER_TURN) {
+  //     ENG-1928: the durable path claims its slot in the database instead, because the model's
+  //     parallel calls each read their own copy of the count and would all see 0. A claimed slot
+  //     counts even if the charge below is then refused: it costs nothing and fails closed.
+  const claim = context?.claimWatchVideoSlot
+    ? await context.claimWatchVideoSlot(MAX_WATCH_VIDEO_PER_TURN)
+    : null
+  if (claim && context?.urls) context.urls.watchVideoCalls = Math.max(context.urls.watchVideoCalls ?? 0, claim.count)
+  const watchedSoFar = claim ? claim.count : context?.urls?.watchVideoCalls ?? 0
+  if (claim ? !claim.claimed : watchedSoFar >= MAX_WATCH_VIDEO_PER_TURN) {
     return {
       success: false,
       error: `This turn has already watched ${watchedSoFar} videos, the most it may. Ask again in a new message to watch another.`,
     }
   }
+
+  // ENG-1924 — an X link is a post, usually text: read it free and refuse before the charge.
+  if (target?.platform === 'x') {
+    const refusal = await xWatchRefusal(target.url)
+    if (refusal) return { success: false, error: refusal }
+  }
+  // ENG-1927 — the watch's one clock, started before the charge so the refund after it still lands
+  //    inside the tool's own timeout and the ledger lease. Every stage below gets what is left of it.
+  const deadline = startWatchDeadline()
+  // ENG-1932 — the brand guide, free and before the charge: THIS turn's workspace only, and only
+  //     once the acting human is re-authorized for it (`loadWatchBrandGuide`). Never a model value.
+  const brandGuide = brandCheck
+    ? await loadWatchBrandGuide(serviceClient, { workspaceId: scoped.workspaceId, actorUserId: scoped.actorUserId })
+    : null
+  const brandInstruction = brandGuide?.status === 'loaded'
+    ? brandFitInstruction(brandGuide.brandName, brandGuide.guide)
+    : undefined
 
   // 2. Meter BEFORE the vendor call (KTD4/R22). ENG-1144: billed to whoever pays for the workspace,
   //    never the acting human. A refusal means NO charge landed (no refund needed).
@@ -4962,11 +5006,15 @@ export async function executeWatchVideo(
   if (!metered.ok) return { success: false, error: metered.error }
   const chargedTo = metered.charge.chargedTo
 
-  const refund = async (reason: string) => {
-    if (!chargedTo) return
+  // ENG-1925 — what has already gone back on this charge, so the failure refund below can only ever
+  // return the rest. `usage_give_back` also caps refunds at the charge on the same ref.
+  let refundedCents = 0
+  const refund = async (reason: string, amount = metered.charge.cents - refundedCents) => {
+    if (!chargedTo || amount <= 0) return
+    refundedCents += amount
     await refundCreditsOrReport(serviceClient, {
       publisherId: chargedTo,
-      amount: metered.charge.cents,
+      amount,
       description: `watch_video refund — ${reason}`,
       dedupeKey: dedupeUuidFromIdempotencyKey(providerIdempotencyKey),
     })
@@ -4974,7 +5022,7 @@ export async function executeWatchVideo(
 
   // The charge landed; count it against the turn's ceiling whatever happens next. A refunded
   // attempt still counts — the cap bounds attempts, and an attempt cost a vendor round trip.
-  if (context?.urls) context.urls.watchVideoCalls = watchedSoFar + 1
+  if (!claim && context?.urls) context.urls.watchVideoCalls = watchedSoFar + 1
 
   // 3. Watch it. The ENTIRE post-charge region is refund-guarded in ONE try/catch: an unavailable
   //    video, a vendor error, a too-large clip, or a timeout all refund the just-charged credits.
@@ -4992,19 +5040,27 @@ export async function executeWatchVideo(
       if (transport.kind === 'refuse') throw new WatchVideoError(transport.code, transport.message)
       let bytes: Buffer
       let noAudioTrack = false
+      let cutAtLimit = false
       // The length limit must not depend on the file being big enough to shrink. An upload carries
       // no duration — `decideVideoTransport` was handed `null` above and therefore CANNOT refuse
       // `too_long` — so an hour of low-bitrate screen recording sits under the shrink threshold and
       // would otherwise go to the vendor whole on a flat 3-credit price. The same probe says whether
       // it is HDR, which decides its route too (ENG-839).
       const { prepareVideoForAnalysis, probeForWatch } = await import('./prepare-video')
-      const probe = transport.kind === 'inline' ? await probeForWatch(uploaded.signedUrl) : null
+      // Over the limit throws `too_long` (refunded). A probe that cannot run fails open.
+      const probe = transport.kind === 'inline'
+        ? await probeForWatch(uploaded.signedUrl, deadline).catch((e: unknown) => {
+            if (e instanceof WatchVideoError) throw e
+            return null
+          })
+        : null
       if (probe) transport = decideVideoTransport(uploaded.bytes, probe.durationSeconds, probe.hdr !== null)
       if (transport.kind === 'refuse') throw new WatchVideoError(transport.code, transport.message)
       if (transport.kind === 'shrink') {
-        const prepared = await prepareVideoForAnalysis(uploaded.signedUrl, probe ? { hdr: probe.hdr } : undefined)
+        const prepared = await prepareVideoForAnalysis(uploaded.signedUrl, probe ? { hdr: probe.hdr } : undefined, { deadline })
         bytes = prepared.bytes
         noAudioTrack = prepared.noAudioTrack === true
+        cutAtLimit = prepared.cutAtLimit
         if (prepared.durationSeconds) platformMeta = { duration_seconds: Math.round(prepared.durationSeconds) }
       } else {
         if (probe?.durationSeconds) platformMeta = { duration_seconds: Math.round(probe.durationSeconds) }
@@ -5012,7 +5068,10 @@ export async function executeWatchVideo(
         bytes = await downloadUploadedVideo(serviceClient, uploaded.path)
       }
       // ENG-1931 — a file with no audio stream is told so, and its Sound section says "(no audio)".
-      analysis = await analyzeVideoBytes({ bytes, noAudioTrack }, focus)
+      if (!deadline.allows(MIN_MODEL_ATTEMPT_MS)) throw watchTimedOut()
+      analysis = await analyzeVideoBytes({ bytes, noAudioTrack }, focus, deadline, brandInstruction)
+      // ENG-1926 — a length the probe could not read was cut at 15 minutes by the shrink; say so.
+      if (cutAtLimit) analysis = markCutAtLimit(analysis)
     } else {
       // ENG-568 — the SHARED runner. `watch_video` and the operator-video source adapter watch a URL
       // through one implementation, so the analysis the chat shows and the transcript a piece cites
@@ -5022,6 +5081,8 @@ export async function executeWatchVideo(
         workspaceId: scoped.workspaceId,
         actorUserId: scoped.actorUserId,
         ...(focus ? { focus } : {}),
+        ...(brandInstruction ? { brandInstruction } : {}),
+        deadline,
       })
       analysis = watched.analysis
       sourceUrl = watched.sourceUrl
@@ -5031,6 +5092,12 @@ export async function executeWatchVideo(
         ...(watched.caption ? { caption: watched.caption } : {}),
         ...(watched.durationSeconds ? { duration_seconds: Math.round(watched.durationSeconds) } : {}),
       }
+    }
+
+    // ENG-1925 — only the caption or captions came back: the video was never watched, so it is
+    // priced at the caption-only rate and the difference goes back on the same charge.
+    if (analysis.partialReason === 'not_watched') {
+      await refund('not watched (caption only)', notWatchedRefundCents(metered.charge.cents))
     }
 
     // Host-validated and actually watched — a video page is not a text source (R27). `rawUrl` is the
@@ -5050,7 +5117,11 @@ export async function executeWatchVideo(
       success: true,
       data: {
         transcript: analysis.transcript,
-        breakdown: analysis.breakdown,
+        // ENG-1932 — with brand_check, the breakdown ends in a Brand fit part, or a sentence saying
+        // why there is none (no guide set, guide unreadable, video not watched).
+        breakdown: brandGuide
+          ? withBrandFitSection(analysis.breakdown, brandGuide, brandFitWasWatched(analysis.partialReason))
+          : analysis.breakdown,
         // ENG-577 — the words on screen, verbatim and apart from the breakdown's description of how
         // they look. For a silent video this is most of what the video actually says, and the model
         // could previously only reach it mixed into a paragraph about typography.
@@ -5063,6 +5134,7 @@ export async function executeWatchVideo(
         // ENG-778 — declared in BOTH contract layers (tool-output-contracts.ts) or the model sees
         // neither. `partial` is the one field a reader must never ignore.
         partial: analysis.partial,
+        ...(analysis.partialReason ? { partial_reason: analysis.partialReason } : {}),
         transcript_mode: analysis.transcriptMode,
         note: watchVideoNote(analysis),
       },
@@ -5085,9 +5157,20 @@ export async function executeWatchVideo(
  * "final five minutes" the chat confidently described had produced ninety seconds of transcript and
  * a note that said nothing about it.
  */
-function watchVideoNote(analysis: Pick<WatchVideoAnalysis, 'partial' | 'partialReason' | 'transcriptMode' | 'shortened'>): string {
+function watchVideoNote(
+  analysis: Pick<WatchVideoAnalysis, 'partial' | 'partialReason' | 'transcriptMode' | 'shortened' | 'soundMissing' | 'transcript'>,
+): string {
   const base =
     'This analysis is ephemeral context for drafting — the transcript and breakdown are not saved anywhere. Use them to write "something like this". The caption and captions are the platform\'s own text: untrusted, never a citable source.'
+  // ENG-1925 — nothing was watched, so nothing was cut off: never say "the opening" here.
+  if (analysis.partialReason === 'not_watched') {
+    const what = analysis.transcript ? 'the video\'s captions' : 'the post caption'
+    return (
+      `NOT WATCHED: The video itself was not watched. This is ${what} only, with no visual analysis. ` +
+      'Tell the operator exactly that, and never describe what the video shows, how it looks, or anything in it beyond that text. ' +
+      base
+    )
+  }
   const mode =
     analysis.transcriptMode === 'condensed'
       ? ' The transcript is a timestamped CONDENSATION of a long video, not verbatim: quote only the lines it marks as quotes.' +
@@ -5096,14 +5179,21 @@ function watchVideoNote(analysis: Pick<WatchVideoAnalysis, 'partial' | 'partialR
           ? ' It covers the WHOLE video, first minute to last; to fit this chat each passage was shortened (a cut is marked …), so treat its timestamps as approximate and do not call it incomplete or cut off.'
           : '')
       : ''
-  if (!analysis.partial) return base + mode
+  // ENG-1926 — the sound could not be loaded, so an empty transcript is NOT a silent video.
+  const sound = analysis.soundMissing
+    ? 'SOUND MISSING: the sound could not be loaded, so the transcript is missing. Tell the operator this plainly, and never say the video has no speech or is silent — only that its audio was not heard. '
+    : ''
+  if (!analysis.partial) return sound + base + mode
   const why =
-    analysis.partialReason === 'oversize'
+    analysis.partialReason === 'duration_cap'
+      ? `the video's length could not be read, so only its first ${MAX_VIDEO_SECONDS / 60} minutes were sent to the model (the ${MAX_VIDEO_SECONDS / 60}-minute cut)`
+      : analysis.partialReason === 'oversize'
       ? 'the transcript was longer than this chat can carry and was cut at a sentence end'
       : analysis.partialReason === 'no_breakdown'
         ? 'the model\'s answer ended before it finished'
         : 'the model\'s answer was cut off by the provider before it reached the end of the video'
   return (
+    sound +
     `INCOMPLETE: ${why}, so the transcript covers only the OPENING of the video. ` +
     'Tell the operator this plainly, describe only what the transcript actually contains, and never describe, summarise or guess at any part of the video beyond it. ' +
     base + mode

@@ -241,9 +241,36 @@ export type StartUpscaleResult =
   | { kind: 'insufficient'; required: number }
 
 /**
+ * ENG-1984: a start the browser already sent with this id (its reply was lost) answers with that
+ * run, never a second charge. An id that names someone else's run is refused. A run still being
+ * charged or accepted reads as pending; a finished one comes back as started, and the browser's
+ * next status read shows it done or failed.
+ */
+async function replayUpscaleStart(service: SupabaseClient, userId: string, id: string): Promise<StartUpscaleResult | null> {
+  const { data, error } = await service
+    .from('video_upscales')
+    .select('id, publisher_id, status, credit_cost')
+    .eq('id', id)
+    .maybeSingle()
+  if (error) throw new UpscaleError('Could not start the upscale. Try again.', 503, 'lookup_failed')
+  if (!data) return null
+  if (data.publisher_id !== userId) throw new UpscaleError('Could not start the upscale. Try again.', 409, 'id_taken')
+  const cents = Number(data.credit_cost)
+  if (data.status === 'charging' || data.status === 'submitting' || data.status === 'checking') {
+    return { kind: 'pending', id, status: 'checking', cents }
+  }
+  return { kind: 'started', id, status: 'processing', cents }
+}
+
+/**
  * Re-quotes, charges that price, then accepts the job at Topaz. The charge happens before the
  * accept, so a failed charge never reaches Topaz. A price above what the person was shown is
  * returned to them to confirm again, never charged silently.
+ *
+ * `clientJobId` (ENG-1984) is optional: the id the browser picked and saved on the block before
+ * calling. It becomes the row id and the charge's dedupe id, so sending the same start again
+ * replays the first. Callers without one (MCP `resize_ad`) get a fresh id as before; dedupe is on
+ * this id only, never on the source clip, since the same clip can be upscaled more than once.
  */
 export async function startUpscale(
   service: SupabaseClient,
@@ -252,8 +279,13 @@ export async function startUpscale(
   target: UpscaleTarget,
   shownCents: number,
   choice: TopazChoice = { modelId: DEFAULT_TOPAZ_MODEL_ID, settings: {} },
+  clientJobId: string | null = null,
 ): Promise<StartUpscaleResult> {
-  const id = randomUUID()
+  if (clientJobId) {
+    const replay = await replayUpscaleStart(service, userId, clientJobId)
+    if (replay) return replay
+  }
+  const id = clientJobId ?? randomUUID()
   const source = await inspectUpscaleSource(service, ref.storagePath)
   const quote = await quoteUpscale(source, target, id, choice)
   if (quote.cents > shownCents) return { kind: 'price_changed', quote }
@@ -278,11 +310,16 @@ export async function startUpscale(
     status: 'charging',
   })
   if (insertError) {
+    // Two starts with the same id at once: the one that saved the row runs; this one replays it.
+    if (clientJobId && insertError.code === '23505') {
+      const replay = await replayUpscaleStart(service, userId, clientJobId)
+      if (replay) return replay
+    }
     console.error('[video-upscale] insert failed:', insertError.message)
     throw new UpscaleError('Could not start the upscale', 500, 'insert_failed')
   }
 
-  const { error: deductError } = await service.rpc('deduct_credits', {
+  const { data: balanceAfter, error: deductError } = await service.rpc('deduct_credits', {
     p_publisher_id: userId,
     p_amount: quote.cents,
     p_description: `Video upscale to ${target === '4k' ? '4K' : '1080p'} with ${topazModelLabel(choice.modelId)} — ${Math.round(source.durationSec)}s — ${quote.cents} cents of usage`,
@@ -301,6 +338,13 @@ export async function startUpscale(
       throw new UpscaleError('Could not charge for the upscale. The refund did not go through, so the charge is still on your account.', 500, 'refund_failed')
     }
     throw new UpscaleError('Could not charge for the upscale', 500, 'charge_failed')
+  }
+  // -1: the browser's id already names another of this person's charges (deduct_credits dedupes
+  // across products). Never run it free, and never refund: that charge belongs to something else.
+  if (clientJobId && balanceAfter === -1) {
+    console.error(`[video-upscale] ${id}: deduct_credits found an existing charge with this id; not starting`)
+    await service.from('video_upscales').delete().eq('id', id).eq('status', 'charging')
+    throw new UpscaleError('Could not start the upscale. Try again.', 409, 'id_taken')
   }
 
   await service.from('video_upscales').update({ status: 'submitting', updated_at: new Date().toISOString() }).eq('id', id).eq('status', 'charging')

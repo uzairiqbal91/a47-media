@@ -24,7 +24,7 @@ export async function POST(request: Request) {
 
   try {
     const ref = await resolveRemovalSource(service, user.id, parsed.source)
-    const result = await startRemoval(service, user.id, ref, parsed.choice, parsed.shownCents)
+    const result = await startRemoval(service, user.id, ref, parsed.choice, parsed.shownCents, parsed.removalId)
     if (result.kind === 'price_changed') {
       return NextResponse.json(
         { error: 'The price changed. Check the new price and confirm again.', code: 'price_changed', cents: result.cents },

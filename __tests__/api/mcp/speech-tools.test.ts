@@ -235,7 +235,7 @@ describe('startSpeech', () => {
     await expect(request?.json()).resolves.toEqual(quote.body)
   })
 
-  it('schedules a long script and returns the id without awaiting the route', async () => {
+  it('charges a long script now and defers only the vendor call', async () => {
     expect(MCP_SPEECH_DEFER_AFTER_CHARS).toBe(280)
     const key = randomUUID()
     const long = 'a'.repeat(MCP_SPEECH_DEFER_AFTER_CHARS + 1)
@@ -248,26 +248,58 @@ describe('startSpeech', () => {
     expect(quote.ok).toBe(true)
     if (!quote.ok) return
     expect(long.length).toBeLessThanOrEqual(maxCharsFor(DASHSCOPE_FLASH_TTS_MODEL))
-    const { schedule, queued } = recordScheduler()
+    const { schedule } = recordScheduler()
+    vi.mocked(runPublisherVoicePost).mockResolvedValue(NextResponse.json(
+      { generation: { id: key, status: 'pending' }, outcome: 'started' },
+      { status: 202 },
+    ))
     const result = await startSpeech(PUBLISHER_ID, {
       text: long,
       confirmedUsageCents: quote.usageCents,
       idempotencyKey: key,
     }, schedule)
-    expect(runPublisherVoicePost).not.toHaveBeenCalled()
-    expect(queued).toHaveLength(1)
-    expect(result.error).toBeUndefined()
-    expect(result.text).toBe(`Voice started. This used ${quote.usageDollars}.\n${LINK_NOT_READY}\nid: ${key}`)
-    expect(result.item).toMatchObject({ id: key, type: 'voice', status: 'processing' })
-
-    await queued[0]?.()
     expect(runPublisherVoicePost).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(runPublisherVoicePost).mock.calls[0]?.[2]).toEqual({ deferSynthesis: schedule })
     const request = vi.mocked(runPublisherVoicePost).mock.calls[0]?.[0]
     await expect(request?.json()).resolves.toEqual({
       text: long,
       voice: { type: 'stock', model: 'qwen3-tts-flash', voiceId: 'Maia' },
       generationId: key,
     })
+    expect(result.error).toBeUndefined()
+    expect(result.text).toBe(`Voice started. This used ${quote.usageDollars}.\n${LINK_NOT_READY}\nid: ${key}`)
+    expect(result.item).toMatchObject({ id: key, type: 'voice', status: 'pending' })
+  })
+
+  it.each([
+    [402, 'Not enough usage left. This generation needs $0.10.'],
+    [429, 'Three voiceovers are already generating. Wait for one to finish.'],
+  ])('shows a %i on a long script to the person', async (status, message) => {
+    const long = 'c'.repeat(MCP_SPEECH_DEFER_AFTER_CHARS + 1)
+    const quote = prepareMcpSpeechQuote({ text: long, voiceId: 'Maia' })
+    expect(quote.ok).toBe(true)
+    if (!quote.ok) return
+    const { schedule, queued } = recordScheduler()
+    vi.mocked(runPublisherVoicePost).mockResolvedValue(NextResponse.json({ error: message }, { status }))
+    const result = await startSpeech(PUBLISHER_ID, { text: long, confirmedUsageCents: quote.usageCents }, schedule)
+    expect(result).toEqual({ text: message, error: true })
+    expect(queued).toHaveLength(0)
+  })
+
+  it('says a retried reading already started and adds no charge', async () => {
+    const key = randomUUID()
+    const text = 'd'.repeat(MCP_SPEECH_DEFER_AFTER_CHARS + 1)
+    const quote = prepareMcpSpeechQuote({ text, voiceId: 'Maia', idempotencyKey: key })
+    expect(quote.ok).toBe(true)
+    if (!quote.ok) return
+    vi.mocked(runPublisherVoicePost).mockResolvedValue(NextResponse.json(
+      { generation: { id: key, status: 'processing' }, outcome: 'pending', error: 'still being processed' },
+      { status: 202 },
+    ))
+    const result = await startSpeech(PUBLISHER_ID, { text, confirmedUsageCents: quote.usageCents, idempotencyKey: key })
+    expect(result.text).toContain('This voice already started. No new charge.')
+    expect(result.text).not.toContain('This used')
+    expect(result.item).toMatchObject({ id: key, status: 'processing' })
   })
 
   it('awaits a script at the defer threshold', async () => {

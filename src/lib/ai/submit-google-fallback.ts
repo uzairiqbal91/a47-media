@@ -13,6 +13,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { generateGeminiVideo } from '@/lib/ai/gemini-video-provider'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
+import { PREVIEW_MOCK_FILTER_COLUMN } from '@/lib/ai/preview-mock-video-flag'
 import { isIndeterminateSubmitError, markSubmitIndeterminate } from '@/lib/ai/submit-indeterminate'
 import { attemptModerationFallback, type FallbackRow } from '@/lib/ai/moderation-fallback'
 import { recordVideoGenerationCost } from '@/lib/costs/video-cost'
@@ -32,6 +33,7 @@ export async function submitGoogleFallbackJobs(
     .eq('status', 'pending')
     .gte('fallback_stage', 2)
     .is('external_task_id', null)
+    .is(PREVIEW_MOCK_FILTER_COLUMN, null)
     .order('created_at', { ascending: true })
     .limit(MAX_GOOGLE_FALLBACK_PER_RUN)
 

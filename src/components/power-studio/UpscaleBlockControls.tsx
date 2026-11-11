@@ -1,7 +1,7 @@
 'use client'
 
 import { PlainButton } from '@/components/ui/plain-button'
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import Link from 'next/link'
 import type { Edge } from '@xyflow/react'
 import { Loader2 } from 'lucide-react'
@@ -24,10 +24,13 @@ import {
   type TopazModel,
 } from '@/lib/ai/topaz-models'
 import { formatUsageDollars } from '@/lib/usage/prices'
+import { encodePendingStart, pendingStartIdFor } from '@/lib/power-studio/pending-start'
 import { prependOutputRun, type PowerNodeData, type PowerNodeOptionValue } from './power-studio-graph'
 
 /** ENG-1250 — saved on the Upscale block: the job in flight (a reload resumes it) and the last sizes. */
 const JOB_OPTION = 'upscaleJobId'
+/** ENG-1984 — the id picked for a start whose reply has not come back (see pending-start.ts). */
+const START_OPTION = 'upscaleStartId'
 const TARGET_OPTION = 'upscaleTarget'
 const FROM_OPTION = 'upscaleFrom'
 const TO_OPTION = 'upscaleTo'
@@ -83,7 +86,7 @@ export function upscaleSourceForNode(
 }
 
 function withoutJob(options: Record<string, PowerNodeOptionValue>): Record<string, PowerNodeOptionValue> {
-  const { [JOB_OPTION]: _job, ...rest } = options
+  const { [JOB_OPTION]: _job, [START_OPTION]: _start, ...rest } = options
   return rest
 }
 
@@ -116,15 +119,25 @@ export function UpscaleBlockControls({
   const choice = topazChoiceOf(data)
   const choiceKey = JSON.stringify(choice)
   const jobId = typeof data.options[JOB_OPTION] === 'string' ? (data.options[JOB_OPTION] as string) : null
+  // The hook calls back after the network; read the block as it is then, not as it was at Start.
+  const latest = useRef(data)
+  latest.current = data
   const { phase, error, getQuote, confirm, reset } = useUpscaleJob({
     source,
     resumeId: jobId,
+    savedStartId: key => pendingStartIdFor(latest.current.options[START_OPTION], key),
+    onStartIdPicked: (id, key) =>
+      onPatch({ options: { ...latest.current.options, [START_OPTION]: encodePendingStart(id, key) } }),
+    onStartIdDropped: () => {
+      const { [START_OPTION]: _start, ...rest } = latest.current.options
+      onPatch({ options: rest })
+    },
     onStarted: (id, quote) =>
       onPatch({
         status: 'running',
         runStartedAt: new Date().toISOString(),
         options: {
-          ...data.options,
+          ...withoutJob(latest.current.options),
           [JOB_OPTION]: id,
           [FROM_OPTION]: size(quote.source),
           [TO_OPTION]: size(quote.output),

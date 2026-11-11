@@ -10,6 +10,52 @@ export const SLIDE_EDIT_APPLY_KEY = 'edit_apply'
 
 export type SlideEditKeptReason = 'published' | 'busy' | 'slide_changed' | 'error'
 
+/**
+ * ENG-2027 — how a release reason starts when Seedream AND every fallback editor declined the edit.
+ * The card reads it to say why in plain words.
+ */
+export const ALL_EDITORS_REFUSED_PREFIX = 'Every image editor declined this edit'
+/** ENG-2027 — Seedream declined and the backup editors failed (an outage, a timeout), not declined. */
+export const BACKUPS_FAILED_PREFIX = 'Seedream declined this edit and the backup editors could not'
+
+const POLICY_BLOCK = /SensitiveContentDetected|PolicyViolation|copyright|content (?:safety|policy)|moderation/i
+
+/**
+ * What the editor and the opened piece say about an edit that made nothing (ENG-2027: Seedream's
+ * refusal now goes on to backup editors, so "BytePlus blocked it" is no longer the whole story). PURE.
+ */
+export function failedEditCopy(errorMessage: string | null | undefined): { title: string; message: string } {
+  const detail = errorMessage ?? ''
+  if (detail.startsWith(ALL_EDITORS_REFUSED_PREFIX)) {
+    return {
+      title: 'The image AIs would not make this edit',
+      message: 'Seedream and the backup image AIs all declined it. This often happens with real photos of famous people. The source was not changed and the reserved usage was returned.',
+    }
+  }
+  if (detail.startsWith(BACKUPS_FAILED_PREFIX)) {
+    return {
+      title: 'This edit could not be made',
+      message: 'Seedream declined it and the backup image AIs could not be reached in time. The source was not changed and the reserved usage was returned. Try again in a few minutes.',
+    }
+  }
+  if (POLICY_BLOCK.test(detail)) {
+    return {
+      title: 'This edit was blocked',
+      message: 'The image AI flagged the source or the result under its content or copyright rules. The source was not changed and the reserved usage was returned.',
+    }
+  }
+  return {
+    title: 'Targeted edit failed',
+    message: 'No edited result was saved. The source was not changed and the reserved usage was returned.',
+  }
+}
+
+/** An edit whose outcome the image AI never confirmed: the hold stays until someone checks. */
+export const UNKNOWN_EDIT_COPY = {
+  title: 'Provider outcome needs review',
+  message: 'The image AI may have accepted the request. The usage reserved for it stays held and this edit will not retry automatically.',
+}
+
 /** `edit_id` — the edit this outcome is about: a version copied from another carries a stale one. */
 export type SlideEditApply =
   | { status: 'applied'; variant_id: string; at: string; edit_id?: string }
@@ -29,7 +75,8 @@ export interface SlideEditCard {
   /** Slide numbers (1-based): the ones being edited while working, else the last one finished. */
   slides: number[]
   at: string
-  reason?: SlideEditKeptReason | 'unknown'
+  /** `refused` (failed only, ENG-2027): every image editor declined the change. */
+  reason?: SlideEditKeptReason | 'unknown' | 'refused'
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -92,7 +139,10 @@ export function slideEditLine(item: SlideEditedItem): string | null {
   if (edit.state === 'working') return `Changing ${named}…`
   if (!['pending_review', 'draft'].includes(item.reviewStatus)) return null
   if (edit.state === 'applied') return `${capitalised(named)} changed — the new version is showing.`
-  if (edit.state === 'kept') return `${capitalised(named)} edit is ready but not in use: ${KEPT_WHY[edit.reason ?? 'unknown']}. Open the piece to use it.`
+  if (edit.state === 'kept') return `${capitalised(named)} edit is ready but not in use: ${KEPT_WHY[edit.reason === 'refused' || !edit.reason ? 'unknown' : edit.reason]}. Open the piece to use it.`
+  if (edit.state === 'failed' && edit.reason === 'refused') {
+    return `${capitalised(named)} edit failed: the image AIs would not make this change (this often happens with real photos of famous people). Nothing was changed. Try Fix slides to swap the picture.`
+  }
   if (edit.state === 'failed') return `${capitalised(named)} edit failed. Nothing was changed.`
   return `${capitalised(named)} edit is waiting on a check. Nothing was changed yet.`
 }

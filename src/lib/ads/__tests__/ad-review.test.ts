@@ -7,7 +7,15 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { BrandIdentity } from '@/lib/brand/brand-identity'
 import type { OpenRouterCompletion } from '@/lib/ai/openrouter'
 
-import { adReviewBrandBlock, checkAdLength, reviewAdVideo, type AdReviewBrand } from '../ad-review'
+import {
+  AD_REVIEW_HEARD_ON_SILENT,
+  AD_REVIEW_NO_SOUND,
+  adReviewBrandBlock,
+  checkAdLength,
+  checksDescribingSpeech,
+  reviewAdVideo,
+  type AdReviewBrand,
+} from '../ad-review'
 import { adReviewBrandFrom } from '../ad-review-brand'
 
 const brand: AdReviewBrand = {
@@ -139,6 +147,104 @@ describe('reviewAdVideo', () => {
     expect(review.overall).toBe('pass')
     expect(review.reason).toBe('Passed. Brand was not checked: no saved brand rules.')
     expect(adReviewBrandBlock({ ...brand, hasSavedLook: false })).toContain('no saved brand rules')
+  })
+})
+
+describe('reviewAdVideo on a file with no sound (ENG-1960)', () => {
+  const silent = async () => ({ durationSeconds: 14, isVideo: true, hasAudio: false })
+  const voiced = async () => ({ durationSeconds: 14, isVideo: true, hasAudio: true })
+  // What Gemini wrote on two silent Week 45 test videos (S1, K2) before this fix.
+  const madeUpVoice = {
+    ...allPass,
+    offer: { pass: true, reason: "The voiceover says 'Shop now with free returns'." },
+    cta: { pass: true, reason: 'Both the voiceover and the end card tell the viewer to "Explore the serum".' },
+  }
+  const voiceWords = /voice[- ]?over|narrat|spoken|\bspeak|\bheard\b|dialogue/i
+
+  it('tells the model the file has no audio track, and notes "No sound" without a seventh check', async () => {
+    const callModel = vi.fn().mockResolvedValue(completion(JSON.stringify(allPass)))
+    const review = await reviewAdVideo({ videoPath: video, brand, platform: 'tiktok', callModel, probeFile: silent })
+    const [system, , userText] = callModel.mock.calls[0]
+    expect(userText).toContain('this video has NO audio track')
+    expect(userText).toContain('Never describe a voiceover')
+    expect(system).toContain('never describe or quote a voiceover')
+    expect(review.hasAudio).toBe(false)
+    expect(review.overall).toBe('pass')
+    expect(review.reason).toBe(`All six checks passed. ${AD_REVIEW_NO_SOUND}`)
+    expect(Object.keys(review.checks)).toHaveLength(6)
+  })
+
+  it('never returns a reason that mentions a voiceover for a silent file', async () => {
+    const callModel = vi.fn().mockResolvedValue(completion(JSON.stringify(madeUpVoice)))
+    const review = await reviewAdVideo({ videoPath: video, brand, platform: 'tiktok', callModel, probeFile: silent })
+    expect(callModel).toHaveBeenCalledTimes(2)
+    for (const check of Object.values(review.checks)) expect(check.reason).not.toMatch(voiceWords)
+    expect(review.reason).not.toMatch(voiceWords)
+    expect(review.checks.offer).toEqual({ pass: false, reason: AD_REVIEW_HEARD_ON_SILENT })
+    expect(review.checks.cta).toEqual({ pass: false, reason: AD_REVIEW_HEARD_ON_SILENT })
+    expect(review.checks.hook.pass).toBe(true)
+    expect(review.overall).toBe('fail')
+    expect(review.costUsd).toBe(0.024)
+  })
+
+  it('keeps the second answer when the re-ask stops describing speech', async () => {
+    const callModel = vi.fn()
+      .mockResolvedValueOnce(completion(JSON.stringify(madeUpVoice)))
+      .mockResolvedValueOnce(completion(JSON.stringify(allPass)))
+    const review = await reviewAdVideo({ videoPath: video, brand, platform: 'tiktok', callModel, probeFile: silent })
+    expect(review.attempts).toBe(2)
+    expect(review.overall).toBe('pass')
+    expect(review.checks.offer.pass).toBe(true)
+  })
+
+  it('trusts speech in the reasons when the file has sound, and adds no note', async () => {
+    const callModel = vi.fn().mockResolvedValue(completion(JSON.stringify(madeUpVoice)))
+    const review = await reviewAdVideo({ videoPath: video, brand, platform: 'tiktok', callModel, probeFile: voiced })
+    expect(callModel).toHaveBeenCalledOnce()
+    expect(review.hasAudio).toBe(true)
+    expect(review.checks.offer.pass).toBe(true)
+    expect(review.reason).toBe('All six checks passed.')
+    const [, , userText] = callModel.mock.calls[0]
+    expect(userText).toContain('the video has an audio track')
+  })
+
+  it('leaves sound unmeasured when only the length was probed', async () => {
+    const callModel = vi.fn().mockResolvedValue(completion(JSON.stringify(madeUpVoice)))
+    const review = await reviewAdVideo({ videoPath: video, brand, platform: 'tiktok', callModel, probeDuration: async () => 14 })
+    expect(review.hasAudio).toBeNull()
+    const [, , userText] = callModel.mock.calls[0]
+    expect(userText).not.toContain('SOUND:')
+  })
+
+  it('notes "No sound" on a silent clip that is too long to check', async () => {
+    const callModel = vi.fn()
+    const review = await reviewAdVideo({
+      videoPath: video, brand, platform: 'reels', callModel,
+      probeFile: async () => ({ durationSeconds: 70, isVideo: true, hasAudio: false }),
+    })
+    expect(callModel).not.toHaveBeenCalled()
+    expect(review.reason).toContain(AD_REVIEW_NO_SOUND)
+  })
+})
+
+describe('checksDescribingSpeech', () => {
+  const reply = (reason: string) => ({ ...allPass, cta: { pass: true, reason } })
+  it('flags reasons that describe speech', () => {
+    expect(checksDescribingSpeech(reply('The voiceover says "Shop now".'))).toEqual(['cta'])
+    expect(checksDescribingSpeech(reply('The narrator asks you to order.'))).toEqual(['cta'])
+    expect(checksDescribingSpeech(reply('She speaks the offer to camera.'))).toEqual(['cta'])
+    expect(checksDescribingSpeech(reply('"Order today" is heard at the end.'))).toEqual(['cta'])
+  })
+  it('lets a reason say what is absent, quote on-screen text, or mention tone of voice', () => {
+    expect(checksDescribingSpeech(reply('There is no voiceover; the end card says "Shop the drop".'))).toEqual([])
+    expect(checksDescribingSpeech(reply('Without any narration, the caption reads "Order now".'))).toEqual([])
+    expect(checksDescribingSpeech({ ...allPass, brand: { pass: true, reason: 'Colours and tone of voice match.' } })).toEqual([])
+    expect(checksDescribingSpeech(reply('Captions carry it with the sound off.'))).toEqual([])
+    expect(checksDescribingSpeech(reply('Shows the speaker with "20% off".'))).toEqual([])
+    expect(checksDescribingSpeech(reply('The caption reads "Hear the difference".'))).toEqual([])
+    expect(checksDescribingSpeech(reply('On-screen text: “Spoken for”.'))).toEqual([])
+    expect(checksDescribingSpeech(reply('No one speaks. The pack is on the table.'))).toEqual([])
+    expect(checksDescribingSpeech(reply('Nobody is heard. Music only.'))).toEqual([])
   })
 })
 

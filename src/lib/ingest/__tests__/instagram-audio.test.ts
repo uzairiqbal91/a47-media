@@ -31,16 +31,24 @@ describe('the separate sound', () => {
     const probe = vi.fn().mockResolvedValueOnce(silent).mockResolvedValueOnce(sound)
     const download = vi.fn(async () => ({ ok: true as const, path: '/v.mp4.audio.m4a', bytes: 10, contentType: 'audio/mp4' }))
     const run = vi.fn(async () => undefined)
-    expect(await withSeparateAudio('/v.mp4', 'https://x.cdninstagram.com/a.mp4', opts, { probe: probe as never, download: download as never, run })).toEqual({ joined: true, bytes: 1234 })
+    expect(await withSeparateAudio('/v.mp4', 'https://x.cdninstagram.com/a.mp4', opts, { probe: probe as never, download: download as never, run })).toEqual({ joined: true, bytes: 1234, soundLost: false })
     expect(download).toHaveBeenCalledWith('https://x.cdninstagram.com/a.mp4', expect.objectContaining({ acceptTypes: ['audio/', 'video/'], allowHostSuffixes: ['cdninstagram.com'], connectTimeIpCheck: true }))
   })
 
   it('nothing changes: no sound file, a video that already has sound, a failed fetch, or a join with no sound', async () => {
     const run = vi.fn(async () => undefined)
-    expect(await withSeparateAudio('/v.mp4', undefined, opts, { run })).toEqual({ joined: false, bytes: null })
-    expect(await withSeparateAudio('/v.mp4', 'u', opts, { probe: vi.fn(async () => sound) as never, run })).toEqual({ joined: false, bytes: null })
-    expect(await withSeparateAudio('/v.mp4', 'u', opts, { probe: vi.fn(async () => silent) as never, download: vi.fn(async () => ({ ok: false as const, reason: 'x' })) as never, run })).toEqual({ joined: false, bytes: null })
+    expect(await withSeparateAudio('/v.mp4', undefined, opts, { run })).toEqual({ joined: false, bytes: null, soundLost: false })
+    expect(await withSeparateAudio('/v.mp4', 'u', opts, { probe: vi.fn(async () => sound) as never, run })).toEqual({ joined: false, bytes: null, soundLost: false })
+    expect(await withSeparateAudio('/v.mp4', 'u', opts, { probe: vi.fn(async () => silent) as never, download: vi.fn(async () => ({ ok: false as const, reason: 'x' })) as never, run })).toEqual({ joined: false, bytes: null, soundLost: true })
     expect(run).not.toHaveBeenCalled()
-    expect(await withSeparateAudio('/v.mp4', 'u', opts, { probe: vi.fn(async () => silent) as never, download: vi.fn(async () => ({ ok: true as const, path: 'a', bytes: 1, contentType: 'audio/mp4' })) as never, run })).toEqual({ joined: false, bytes: null })
+    expect(await withSeparateAudio('/v.mp4', 'u', opts, { probe: vi.fn(async () => silent) as never, download: vi.fn(async () => ({ ok: true as const, path: 'a', bytes: 1, contentType: 'audio/mp4' })) as never, run })).toEqual({ joined: false, bytes: null, soundLost: true })
+  })
+
+  it('ENG-1926: a silent clip whose join throws reports the sound as lost; a probe that throws does not', async () => {
+    const download = vi.fn(async () => ({ ok: true as const, path: 'a', bytes: 1, contentType: 'audio/mp4' }))
+    const run = vi.fn(async () => { throw new Error('mux failed') })
+    expect(await withSeparateAudio('/v.mp4', 'u', opts, { probe: vi.fn(async () => silent) as never, download: download as never, run })).toEqual({ joined: false, bytes: null, soundLost: true })
+    // Never probed: whether the clip had sound is unknown, so nothing is claimed.
+    expect(await withSeparateAudio('/v.mp4', 'u', opts, { probe: vi.fn(async () => { throw new Error('no probe') }) as never, run })).toEqual({ joined: false, bytes: null, soundLost: false })
   })
 })

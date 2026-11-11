@@ -26,6 +26,10 @@ import { join } from 'node:path'
 import { execFfmpeg, FFMPEG_TIMEOUT_MS, ffmpegBinaryPath, hdrSource, probeMedia, redactUrls, toneMapSteps, withToneMapFallback, type HdrSource, type ProbedMedia } from '@/lib/clip-reel/compose-seventy-thirty'
 import { MAX_VIDEO_SECONDS, WatchVideoError } from './watch-video'
 import { makeWatchTempDir } from './watch-temp-dir'
+import { MIN_STAGE_MS, watchTimedOut, type WatchDeadline } from './watch-deadline'
+
+/** ENG-1927 — ffmpeg's banner probe: its own 30 s, or what is left of the watch's clock. */
+const PROBE_TIMEOUT_MS = 30_000
 
 /** Longest edge after shrinking. 854 is 480p's long side; portrait clips get 854 tall. */
 export const PREPARED_MAX_EDGE = 854
@@ -83,6 +87,12 @@ export interface PreparedVideo {
   durationSeconds: number | null
   /** ENG-1931 — the source has a picture and no audio stream at all (see {@link hasNoAudioTrack}). */
   noAudioTrack?: boolean
+  /**
+   * ENG-1926 — true when the source's length could not be read and the `-t` trim cut the output at
+   * the 15-minute limit. The probe could not refuse it as too long, so the model sees only the
+   * opening and every reader must be told.
+   */
+  cutAtLimit: boolean
 }
 
 /**
@@ -92,6 +102,17 @@ export interface PreparedVideo {
  */
 export function hasNoAudioTrack(probed: ProbedMedia): boolean {
   return probed.videoCodec !== null && !probed.hasAudio
+}
+
+/**
+ * ENG-1926 — whether the hard `-t` trim cut the video. Only a source with NO readable length can
+ * reach the trim (a readable one over the limit was refused first), so the output's own length is
+ * the only evidence: an output that runs to the limit was cut there. An unreadable output says
+ * nothing, and a false "only the first 15 minutes" on a short clip would be its own lie. PURE.
+ */
+export function wasCutAtLimit(sourceSeconds: number | null, outputSeconds: number | null, maxSeconds = MAX_VIDEO_SECONDS): boolean {
+  if (sourceSeconds != null || outputSeconds == null) return false
+  return outputSeconds >= maxSeconds - 1
 }
 
 export { redactUrls }
@@ -112,8 +133,8 @@ export { redactUrls }
  * It also says whether the clip is HDR: a clip small enough to go to Gemini as it is still goes
  * through {@link prepareVideoForAnalysis} when it is, or its colours reach the model washed out.
  */
-export async function probeForWatch(input: string): Promise<{ durationSeconds: number | null; hdr: HdrSource | null; noAudioTrack: boolean }> {
-  const probed = await probeWithinDuration(input)
+export async function probeForWatch(input: string, deadline?: WatchDeadline): Promise<{ durationSeconds: number | null; hdr: HdrSource | null; noAudioTrack: boolean }> {
+  const probed = await probeWithinDuration(input, deadline)
   return { durationSeconds: probed.durationSeconds, hdr: hdrSource(probed), noAudioTrack: hasNoAudioTrack(probed) }
 }
 
@@ -122,10 +143,11 @@ export async function probeForWatch(input: string): Promise<{ durationSeconds: n
  * a probe that cannot run answers "no", so the clip keeps its old route and nothing new can refuse
  * it (ENG-839).
  */
-export async function isHdrVideo(input: string): Promise<boolean> {
+export async function isHdrVideo(input: string, deadline?: WatchDeadline): Promise<boolean> {
   try {
-    return hdrSource(await probeMedia(input)) !== null
-  } catch {
+    return hdrSource(await probeMedia(input, undefined, deadline ? deadline.stageMs(PROBE_TIMEOUT_MS) : PROBE_TIMEOUT_MS)) !== null
+  } catch (error) {
+    if (error instanceof WatchVideoError) throw error
     return false
   }
 }
@@ -135,18 +157,20 @@ export async function isHdrVideo(input: string): Promise<boolean> {
  * It fails open the same way: a probe that cannot run answers "not HDR, has audio", so the watch
  * runs exactly as it did before.
  */
-export async function probeSmallClipForWatch(input: string): Promise<{ hdr: boolean; noAudioTrack: boolean }> {
+export async function probeSmallClipForWatch(input: string, deadline?: WatchDeadline): Promise<{ hdr: boolean; noAudioTrack: boolean }> {
   try {
-    const probed = await probeMedia(input)
+    const timeout = deadline ? deadline.stageMs(PROBE_TIMEOUT_MS) : PROBE_TIMEOUT_MS
+    const probed = await probeMedia(input, undefined, timeout)
     return { hdr: hdrSource(probed) !== null, noAudioTrack: hasNoAudioTrack(probed) }
-  } catch {
+  } catch (error) {
+    if (error instanceof WatchVideoError) throw error
     return { hdr: false, noAudioTrack: false }
   }
 }
 
 /** The probe behind {@link probeForWatch}, kept whole for the transcode that follows it. */
-async function probeWithinDuration(input: string): Promise<ProbedMedia> {
-  const probed = await probeMedia(input)
+async function probeWithinDuration(input: string, deadline?: WatchDeadline): Promise<ProbedMedia> {
+  const probed = await probeMedia(input, undefined, deadline ? deadline.stageMs(PROBE_TIMEOUT_MS) : PROBE_TIMEOUT_MS)
   if (probed.durationSeconds != null && probed.durationSeconds > MAX_VIDEO_SECONDS) {
     throw new WatchVideoError(
       'too_long',
@@ -168,13 +192,13 @@ async function probeWithinDuration(input: string): Promise<ProbedMedia> {
 export async function prepareVideoForAnalysis(
   input: string,
   known?: { hdr: HdrSource | null },
-  options: { signal?: AbortSignal } = {},
+  options: { signal?: AbortSignal; deadline?: WatchDeadline } = {},
 ): Promise<PreparedVideo> {
-  const { signal } = options
+  const { signal, deadline } = options
   const binary = ffmpegBinaryPath()
   if (!binary) throw new WatchVideoError('vendor_error', 'The video converter is not available on this server.')
 
-  const probed = await probeWithinDuration(input)
+  const probed = await probeWithinDuration(input, deadline)
   // A clip routed here because it is HDR keeps that answer: a second read that came back empty
   // must not shrink it without its tone map.
   const hdr = known ? known.hdr : hdrSource(probed)
@@ -184,17 +208,37 @@ export async function prepareVideoForAnalysis(
   try {
     await withToneMapFallback(
       hdr,
-      (toneMap) => execFfmpeg(binary, buildPrepareArgs({ input, outPath, hdr: toneMap }), { timeout: FFMPEG_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024, signal }),
+      // ENG-1927 — each attempt (the tone-mapped one and its plain fallback) gets what is left of
+      // the watch's clock, never more than its own 120 s; with too little left it is not started.
+      // ENG-1929 — `signal` stops ffmpeg the moment the watch is cancelled.
+      (toneMap) => execFfmpeg(binary, buildPrepareArgs({ input, outPath, hdr: toneMap }), {
+        timeout: deadline ? deadline.stageMs(FFMPEG_TIMEOUT_MS) : FFMPEG_TIMEOUT_MS,
+        maxBuffer: 8 * 1024 * 1024,
+        signal,
+      }),
       'watch-video',
     )
     const bytes = await readFile(outPath)
     if (bytes.length === 0) throw new WatchVideoError('vendor_error', 'The video converter produced an empty file.')
-    return { bytes, durationSeconds: probed.durationSeconds, noAudioTrack: hasNoAudioTrack(probed) }
+    // A throw from the output-length probe must not fail a transcode that already worked.
+    let outputSeconds: number | null = null
+    if (probed.durationSeconds == null) {
+      const timeout = deadline ? deadline.stageMs(PROBE_TIMEOUT_MS) : PROBE_TIMEOUT_MS
+      const output = await probeMedia(outPath, undefined, timeout).catch(() => null)
+      outputSeconds = output?.durationSeconds ?? null
+    }
+    return {
+      bytes,
+      durationSeconds: probed.durationSeconds,
+      noAudioTrack: hasNoAudioTrack(probed),
+      cutAtLimit: wasCutAtLimit(probed.durationSeconds, outputSeconds),
+    }
   } catch (error) {
     if (error instanceof WatchVideoError) throw error
     if (signal?.aborted) throw signal.reason ?? error
     const stderr = (error as { stderr?: string }).stderr ?? ''
     const killed = (error as { killed?: boolean }).killed === true
+    if (killed && deadline && !deadline.allows(MIN_STAGE_MS)) throw watchTimedOut()
     throw new WatchVideoError(
       'vendor_error',
       killed

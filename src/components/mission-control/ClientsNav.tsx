@@ -2,13 +2,14 @@
 
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
-import { Clapperboard, House, Megaphone, Plus } from 'lucide-react'
+import { Clapperboard, House, ListChecks, Megaphone, Plus } from 'lucide-react'
 import { Named, ShellDivider } from '@/components/shell/sidebar'
 import { initials } from '@/lib/format/initials'
 import { cn } from '@/lib/utils'
 
 /**
  * ENG-1486 — Mission Control's rows in the creator sidebar: Dashboard, Studio, Ad library (staff, ENG-1883),
+ * Ad review (staff, ENG-1891),
  * the client list and Add client. In `product="mission-control"` mode the sidebar shows no creator items, so this IS the list.
  * Dashboard is the launchpad (`/mission-control`, every client). Fish dropped it on 22 Oct as redundant
  * with the logo and the product switcher, then brought it back on 28 Oct: from inside a client nobody
@@ -35,7 +36,7 @@ export interface ClientsNavProps {
   studioNewCount?: number
   /** ENG-885: external users see no Studio and no Add client. */
   isExternal?: boolean
-  /** ENG-1883: staff see the Ad library row under Studio. The page also gates on `is_staff` itself. */
+  /** ENG-1883 / ENG-1891: staff see the Ad library and Ad review rows under Studio. The pages also gate on `is_staff` themselves. */
   isStaff?: boolean
 }
 
@@ -109,8 +110,11 @@ export function ClientsNav({ open, onNavigate, clients, studioNewCount = 0, isEx
   const pathname = usePathname()
   const studioActive = pathname?.startsWith('/mission-control/studio') ?? false
   const dashboardActive = pathname ? DASHBOARD_PATHS.includes(pathname) : false
-  // ENG-1883: the list and one ad's page (`/mission-control/ads/[adId]`).
-  const adsActive = pathname === '/mission-control/ads' || (pathname?.startsWith('/mission-control/ads/') ?? false)
+  // ENG-1891: the review list and one test video's page. Checked first: these are under `/ads/` too.
+  const reviewActive = pathname === '/mission-control/ads/review' || (pathname?.startsWith('/mission-control/ads/review/') ?? false)
+  // ENG-1883: the list and one ad's page (`/mission-control/ads/[adId]`), never the review pages.
+  const adsActive =
+    !reviewActive && (pathname === '/mission-control/ads' || (pathname?.startsWith('/mission-control/ads/') ?? false))
 
   return (
     <div className="flex flex-col gap-2" data-testid="clients-nav">
@@ -145,6 +149,18 @@ export function ClientsNav({ open, onNavigate, clients, studioNewCount = 0, isEx
             active={adsActive}
             onNavigate={onNavigate}
             tile={<Megaphone className="size-5" strokeWidth={1.75} />}
+          />
+        </Named>
+      )}
+
+      {isStaff && !isExternal && (
+        <Named open={open} label="Ad review">
+          <Row
+            href="/mission-control/ads/review"
+            label="Ad review"
+            active={reviewActive}
+            onNavigate={onNavigate}
+            tile={<ListChecks className="size-5" strokeWidth={1.75} />}
           />
         </Named>
       )}

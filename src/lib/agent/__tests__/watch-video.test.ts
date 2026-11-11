@@ -40,6 +40,12 @@ vi.mock('@/lib/ai/openrouter', async (orig) => {
 // ENG-778 — the free length pre-check. Unit tests never touch youtube.com; "unknown" by default.
 const infoMock = vi.fn(async (..._a: unknown[]): Promise<unknown> => null)
 vi.mock('@/lib/ingest/youtube-metadata', () => ({ fetchYouTubeVideoInfo: (...a: unknown[]) => infoMock(...a) }))
+// ENG-1930 — the paid caption read (~0.5¢). Never reaches Apify from a unit test; "no captions" by default.
+const captionReadMock = vi.fn(async (..._a: unknown[]): Promise<unknown> => ({ ok: false, failed: { ok: false, code: 'unavailable', reason: 'none' } }))
+vi.mock('@/lib/ingest/youtube-moment', async (orig) => {
+  const actual = await orig<typeof import('@/lib/ingest/youtube-moment')>()
+  return { ...actual, readYouTubeTranscript: (...a: unknown[]) => captionReadMock(...a) }
+})
 vi.mock('@/lib/workspace/resolve-workspace-actor', async (orig) => {
   const actual = await orig<typeof import('@/lib/workspace/resolve-workspace-actor')>()
   return { ...actual, resolveWorkspaceActor: vi.fn() }
@@ -149,7 +155,7 @@ describe('AE5 — validateYouTubeUrl', () => {
   it('a non-YouTube host is refused through the tool with NO charge and NO vendor call', async () => {
     const res = await executeAgentTool('watch_video', { url: 'https://vimeo.com/12345' }, WS, USER, currentClient)
     expect(res.success).toBe(false)
-    expect(res.error).toMatch(/Only YouTube, TikTok, Instagram and Facebook/)
+    expect(res.error).toMatch(/Only YouTube, TikTok, Instagram, Facebook and X/)
     expect(callLog).toHaveLength(0) // never metered
     expect(videoMock).not.toHaveBeenCalled() // never reached Gemini
   })
@@ -365,7 +371,9 @@ describe('ENG-778 — long videos', () => {
     const opts = videoMock.mock.calls[0][3] as { maxTokens: number; reasoning?: { effort: string }; timeout: number }
     expect(opts.maxTokens).toBe(WATCH_VIDEO_MAX_TOKENS)
     expect(opts.reasoning).toEqual({ effort: 'low' })
-    expect(opts.timeout).toBe(YOUTUBE_WATCH_TIMEOUT_MS)
+    // ENG-1927 — the long limit, cut only by what the watch's one clock has already spent.
+    expect(opts.timeout).toBeLessThanOrEqual(YOUTUBE_WATCH_TIMEOUT_MS)
+    expect(opts.timeout).toBeGreaterThan(YOUTUBE_WATCH_TIMEOUT_MS - 5_000)
     expect(opts.timeout).toBeGreaterThan(200_000)
     expect(opts.timeout).toBeLessThan(300_000)
   })
@@ -474,9 +482,15 @@ describe('ENG-778 — long videos', () => {
     expect(asked.urls?.urls[0].state).toBe('reference_routed')
   })
 
-  it('a YouTube video over the ceiling is refused BY NAME with no vendor call, and the charge is returned', async () => {
+  it('a YouTube video over the ceiling is refused BY NAME with no model call, and the charge is returned', async () => {
     infoMock.mockResolvedValueOnce({ durationSeconds: 4 * 3600 + 18 * 60 + 22, title: 'Lex #496' })
+    // The caption read starts beside the length check. A slow one must not hold the refusal.
+    captionReadMock.mockImplementationOnce(() => new Promise((resolve) => {
+      setTimeout(() => resolve({ ok: false, failed: { ok: false, code: 'unavailable', reason: 'none' } }), 500)
+    }))
+    const started = Date.now()
     const res = await executeAgentTool('watch_video', { url: OK_URL }, WS, USER, currentClient)
+    expect(Date.now() - started).toBeLessThan(400)
     expect(res.success).toBe(false)
     expect(res.error).toMatch(/4 h 18 m/)
     expect(res.error).toMatch(/up to about 2 h 30 m/)
@@ -490,6 +504,7 @@ describe('ENG-778 — long videos', () => {
     const res = await executeAgentTool('watch_video', { url: OK_URL }, WS, USER, currentClient)
     expect(res.success).toBe(true)
     expect(videoMock).toHaveBeenCalledTimes(1)
+    expect(captionReadMock).toHaveBeenCalledTimes(1)
   })
 
   it('the instruction ALWAYS states the word budget and the condense-to-the-end rule, and names the length when known', async () => {
@@ -569,6 +584,46 @@ describe('ENG-778 — long videos', () => {
     expect(res.error).not.toMatch(/trim|TypeError|null/)
     expect(videoMock).toHaveBeenCalledTimes(2)
     expect(callLog).toEqual(['rpc:deduct_credits', 'rpc:refund_credits'])
+  })
+
+  // ENG-1927 — the retry is a second full model call. With too little of the watch's clock left
+  // it is not started: a named refusal and a refund, never a call cut off by the lease.
+  it('blocked once with too little time left → no retry, a named refusal, refunded', async () => {
+    let clock = 1_800_000_000_000
+    const now = vi.spyOn(Date, 'now').mockImplementation(() => clock)
+    try {
+      videoMock.mockImplementationOnce(async () => {
+        clock += 240_000 // the first attempt took nearly the whole clock
+        return { content: null, finishReason: 'content_filter', model: null, usage: null }
+      })
+      const res = await executeAgentTool('watch_video', { url: OK_URL }, WS, USER, currentClient)
+      expect(res.success).toBe(false)
+      expect(res.error).toMatch(/safety filter blocked this video, and there was not enough time left/)
+      expect(res.error).toMatch(/refunded/)
+      expect(videoMock).toHaveBeenCalledTimes(1)
+      expect(callLog).toEqual(['rpc:deduct_credits', 'rpc:refund_credits'])
+    } finally {
+      now.mockRestore()
+    }
+  })
+
+  it('a model call cut off by the clock is named as out of time and starts no caption fallback', async () => {
+    let clock = 1_800_000_000_000
+    const now = vi.spyOn(Date, 'now').mockImplementation(() => clock)
+    try {
+      videoMock.mockImplementationOnce(async () => {
+        clock += 270_000
+        throw new Error('OpenRouter Video API timed out')
+      })
+      const res = await executeAgentTool('watch_video', { url: OK_URL }, WS, USER, currentClient)
+      expect(res.success).toBe(false)
+      expect(res.error).toMatch(/took too long/)
+      expect(res.error).toMatch(/refunded/)
+      expect(videoMock).toHaveBeenCalledTimes(1)
+      expect(callLog).toEqual(['rpc:deduct_credits', 'rpc:refund_credits'])
+    } finally {
+      now.mockRestore()
+    }
   })
 
   it('a null content with any other finish is treated as blocked too, never .trim()ed', async () => {

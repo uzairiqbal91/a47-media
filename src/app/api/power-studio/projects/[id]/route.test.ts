@@ -220,4 +220,110 @@ describe('/api/power-studio/projects/[id]', () => {
     const res = await DELETE(getReq(), { params: Promise.resolve({ id: OTHER_ID }) })
     expect(res.status).toBe(404)
   })
+
+  // ENG-1985 — a save from a tab that loaded an older copy must not overwrite a newer save.
+  describe('PATCH with expectedUpdatedAt', () => {
+    const SEEN = '2026-11-09T07:00:00.123456+00:00'
+    const row = {
+      id: PROJECT_ID,
+      name: 'Canvas',
+      template_id: null,
+      graph_state: DEFAULT_GRAPH_STATE,
+      created_at: '2026-11-01T00:00:00Z',
+      updated_at: '2026-11-09T07:01:00.000001+00:00',
+    }
+
+    /** update().eq()…select().maybeSingle(), then (on a miss) select().eq().eq().maybeSingle(). */
+    function stubDb(updated: unknown, current: unknown) {
+      const updateEq = vi.fn()
+      const updateChain = {
+        eq: updateEq,
+        select: vi.fn(() => ({ maybeSingle: vi.fn(async () => ({ data: updated, error: null })) })),
+      }
+      updateEq.mockReturnValue(updateChain)
+      const update = vi.fn(() => updateChain)
+      const selectChain = { eq: vi.fn(), maybeSingle: vi.fn(async () => ({ data: current, error: null })) }
+      selectChain.eq.mockReturnValue(selectChain)
+      mocks.from.mockReturnValue({ update, select: vi.fn(() => selectChain) })
+      return { update, updateEq }
+    }
+
+    it('only updates the row the tab last saw', async () => {
+      mocks.getUser.mockResolvedValue({ data: { user: { id: 'pub-1' } } })
+      const { update, updateEq } = stubDb(row, null)
+      const res = await PATCH(patchReq({ graphState: DEFAULT_GRAPH_STATE, expectedUpdatedAt: SEEN }), {
+        params: Promise.resolve({ id: PROJECT_ID }),
+      })
+      expect(res.status).toBe(200)
+      expect(updateEq).toHaveBeenCalledWith('id', PROJECT_ID)
+      expect(updateEq).toHaveBeenCalledWith('publisher_id', 'pub-1')
+      expect(updateEq).toHaveBeenCalledWith('updated_at', SEEN)
+      expect(update).toHaveBeenCalledWith({ graph_state: DEFAULT_GRAPH_STATE })
+      expect((await res.json()).project.updatedAt).toBe(row.updated_at)
+    })
+
+    it('answers 409 when another tab saved since', async () => {
+      mocks.getUser.mockResolvedValue({ data: { user: { id: 'pub-1' } } })
+      stubDb(null, { updated_at: row.updated_at })
+      const res = await PATCH(patchReq({ name: 'Old tab', expectedUpdatedAt: SEEN }), {
+        params: Promise.resolve({ id: PROJECT_ID }),
+      })
+      expect(res.status).toBe(409)
+      expect(await res.json()).toMatchObject({ code: 'project_changed', updatedAt: row.updated_at })
+    })
+
+    it('still answers 404 when the project is gone', async () => {
+      mocks.getUser.mockResolvedValue({ data: { user: { id: 'pub-1' } } })
+      stubDb(null, null)
+      const res = await PATCH(patchReq({ name: 'Gone', expectedUpdatedAt: SEEN }), {
+        params: Promise.resolve({ id: PROJECT_ID }),
+      })
+      expect(res.status).toBe(404)
+    })
+
+    it('answers 400 when expectedUpdatedAt is not a timestamp', async () => {
+      mocks.getUser.mockResolvedValue({ data: { user: { id: 'pub-1' } } })
+      const res = await PATCH(patchReq({ name: 'Canvas', expectedUpdatedAt: 'nope' }), {
+        params: Promise.resolve({ id: PROJECT_ID }),
+      })
+      expect(res.status).toBe(400)
+      expect(mocks.from).not.toHaveBeenCalled()
+    })
+
+    it('without it, saves as before (no updated_at filter)', async () => {
+      mocks.getUser.mockResolvedValue({ data: { user: { id: 'pub-1' } } })
+      const { updateEq } = stubDb(row, null)
+      const res = await PATCH(patchReq({ name: 'Canvas' }), { params: Promise.resolve({ id: PROJECT_ID }) })
+      expect(res.status).toBe(200)
+      expect(updateEq).not.toHaveBeenCalledWith('updated_at', expect.anything())
+    })
+
+    it('still stores durable pointers, never a signed link (ENG-691)', async () => {
+      const previousSupabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
+      process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://proj.supabase.co'
+      try {
+        mocks.getUser.mockResolvedValue({ data: { user: { id: 'pub-1' } } })
+        const { update } = stubDb(row, null)
+        const signed = 'https://proj.supabase.co/storage/v1/object/sign/ai_videos/user-1/out.mp4?token=fresh'
+        const graphState = {
+          ...DEFAULT_GRAPH_STATE,
+          nodes: DEFAULT_GRAPH_STATE.nodes.map(node =>
+            node.id === 'videoGen-1'
+              ? { ...node, data: { ...node.data, previewUrl: signed, status: 'exploded' } }
+              : node,
+          ),
+        }
+        const res = await PATCH(patchReq({ graphState, expectedUpdatedAt: SEEN }), {
+          params: Promise.resolve({ id: PROJECT_ID }),
+        })
+        expect(res.status).toBe(200)
+        const written = JSON.stringify((update.mock.calls as unknown[][])[0]?.[0])
+        expect(written).toContain('/object/public/ai_videos/user-1/out.mp4')
+        expect(written).not.toContain('token=')
+      } finally {
+        if (previousSupabaseUrl === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL
+        else process.env.NEXT_PUBLIC_SUPABASE_URL = previousSupabaseUrl
+      }
+    })
+  })
 })

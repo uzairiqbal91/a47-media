@@ -44,7 +44,9 @@ function taskClient(input: Record<string, unknown>) {
         }),
         update: (payload: { input: Record<string, unknown> }) => {
           state.input = payload.input
-          return { eq: () => ({ eq: async () => ({ error: null }) }) }
+          // ENG-1928 — the save is guarded on the stored watch count; one caller always wins.
+          const written = { select: async () => ({ data: [{ id: 'task' }], error: null }) }
+          return { eq: () => ({ eq: () => ({ is: () => written, eq: () => written }) }) }
         },
       }
     },
@@ -305,5 +307,70 @@ describe('persisted turn state — a headline that names an old year (ENG-1021)'
 
     await expect(saveAgentTurnState(client, TASK_ID, WORKSPACE_ID, loaded)).resolves.toBeUndefined()
     expect((state.input.turnState as PersistedAgentTurnState).recency.requestedDays).toBeNull()
+  })
+})
+
+describe('persisted turn state — a lost watch-count race (ENG-1928)', () => {
+  it('still saves after eight lost races instead of throwing', async () => {
+    const row = {
+      input: {
+        message: 'hello',
+        turnState: {
+          urls: { urls: [], watchVideoCalls: 1, watchVideoClaims: ['effect-a'] },
+          research: { outcome: null, articleId: null },
+          recency: { timeWordsPresent: false, requestedDays: null, matchedPhrase: null, timezone: 'UTC' },
+        },
+      } as Record<string, unknown>,
+    }
+    let casAttempts = 0
+    const client = {
+      from() {
+        return {
+          select: () => ({
+            eq: () => ({
+              eq: () => ({
+                single: async () => ({ data: { input: structuredClone(row.input) }, error: null }),
+              }),
+            }),
+          }),
+          update: (payload: { input: Record<string, unknown> }) => {
+            const filters: { column: string }[] = []
+            const run = async () => {
+              if (filters.some((filter) => filter.column.includes('watchVideoCalls'))) {
+                casAttempts += 1
+                return { data: [], error: null }
+              }
+              row.input = payload.input
+              return { data: [{ id: TASK_ID }], error: null }
+            }
+            const builder: {
+              eq: (column: string, value: unknown) => typeof builder
+              is: (column: string, value: unknown) => typeof builder
+              select: () => Promise<{ data: { id: string }[]; error: null }>
+              then: (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) => Promise<unknown>
+            } = {
+              eq: (column) => { filters.push({ column }); return builder },
+              is: (column) => { filters.push({ column }); return builder },
+              select: () => run(),
+              then: (resolve, reject) => run().then(resolve, reject),
+            }
+            return builder
+          },
+        }
+      },
+    }
+
+    await expect(saveAgentTurnState(client as unknown as SupabaseClient, TASK_ID, WORKSPACE_ID, {
+      urls: { urls: [] },
+      research: { outcome: 'factual', articleId: ARTICLE_ID },
+      recency: { timeWordsPresent: false, requestedDays: null, matchedPhrase: null, timezone: 'UTC' },
+    })).resolves.toBeUndefined()
+
+    expect(casAttempts).toBe(8)
+    const saved = row.input.turnState as PersistedAgentTurnState
+    expect(saved.research.outcome).toBe('factual')
+    expect(saved.research.articleId).toBe(ARTICLE_ID)
+    expect(saved.urls.watchVideoCalls).toBe(1)
+    expect(saved.urls.watchVideoClaims).toEqual(['effect-a'])
   })
 })

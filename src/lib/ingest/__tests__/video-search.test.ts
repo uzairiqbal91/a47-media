@@ -12,7 +12,7 @@ vi.mock('@/lib/clip-reel/fetch-instagram-clip', async (orig) => ({
   recordApifyCost: async (_sink: unknown, run: { runId: string; costUsd: number | null }, operation: string) => { recorded.push({ runId: run.runId, costUsd: run.costUsd, operation }) },
 }))
 
-import { classifyReelSourceUrl, classifyWatchUrl } from '../social-post-media'
+import { classifyReelSourceUrl, classifyWatchUrl, classifyWatchVideoUrl } from '../social-post-media'
 import { parseTikTokSearchItem, parseXItem, searchTopicVideos, X_SEARCH_ACTOR } from '../video-search'
 
 const NOW = new Date('2026-10-09T06:00:00.000Z')
@@ -140,5 +140,33 @@ describe('reel source links', () => {
     expect(classifyReelSourceUrl('https://x.com/GulfNews/status/1843567890123456789')).toEqual({ ok: true, platform: 'x', url: 'https://x.com/GulfNews/status/1843567890123456789' })
     expect(classifyWatchUrl('https://x.com/GulfNews/status/1843567890123456789').ok).toBe(false)
     expect(classifyReelSourceUrl('https://www.instagram.com/reel/abc/')).toMatchObject({ ok: true, platform: 'instagram' })
+  })
+})
+
+describe('ENG-1924 — watch_video reads X; the shared classifier still does not', () => {
+  const X_POST = 'https://twitter.com/GulfNews/status/1843567890123456789?s=20'
+
+  it('watch_video claims one X post, canonicalised', () => {
+    expect(classifyWatchVideoUrl(X_POST)).toEqual({ ok: true, platform: 'x', url: 'https://x.com/GulfNews/status/1843567890123456789' })
+    expect(classifyWatchVideoUrl('https://x.com/i/status/1843567890123456789')).toMatchObject({ ok: true, platform: 'x' })
+  })
+
+  it('the shared classifier still refuses X, so a pasted X post in chat or research goes to the X text reader', () => {
+    expect(classifyWatchUrl(X_POST).ok).toBe(false)
+  })
+
+  it('an X profile is refused by name; an unknown host names X among what can be watched', () => {
+    const profile = classifyWatchVideoUrl('https://x.com/GulfNews')
+    expect(profile).toMatchObject({ ok: false, code: 'bad_host' })
+    if (!profile.ok) expect(profile.message).toMatch(/X profile or page/)
+    const vimeo = classifyWatchVideoUrl('https://vimeo.com/1')
+    if (!vimeo.ok) expect(vimeo.message).toMatch(/Only YouTube, TikTok, Instagram, Facebook and X/)
+    expect(vimeo.ok).toBe(false)
+  })
+
+  it('every other platform is classified exactly as the shared classifier does', () => {
+    for (const url of ['https://www.youtube.com/watch?v=jNQXAC9IVRw', 'https://www.instagram.com/reel/abc/', 'https://www.tiktok.com/@tiktok', 'not a url']) {
+      expect(classifyWatchVideoUrl(url)).toEqual(classifyWatchUrl(url))
+    }
   })
 })

@@ -20,6 +20,7 @@ import {
 import { SeedreamSelectionCanvas } from './SeedreamSelectionCanvas'
 import { SEEDREAM_EDIT_CENTS, formatUsageDollars } from '@/lib/usage/prices'
 import { UsageCostHint } from '@/components/usage/UsageCostHint'
+import { failedEditCopy, UNKNOWN_EDIT_COPY } from '@/lib/content/slide-edit-card'
 
 export type SeedreamTargetedEditRequest = {
   instruction: string
@@ -62,23 +63,8 @@ function statusCopy(job: SeedreamTargetedEditJob) {
         : 'The result is saved. Its preview is loading now.',
     }
   }
-  if (job.status === 'provider_unknown') {
-    return {
-      tone: 'warning' as const,
-      title: 'Provider outcome needs review',
-      message: 'BytePlus may have accepted the request. The usage reserved for it stays held and this edit will not retry automatically.',
-    }
-  }
-  if (job.status === 'failed' || job.status === 'expired') {
-    const policyBlock = /SensitiveContentDetected|PolicyViolation|copyright|content (?:safety|policy)|moderation/i.test(job.errorMessage ?? '')
-    return {
-      tone: 'danger' as const,
-      title: policyBlock ? 'BytePlus blocked this edit' : 'Targeted edit failed',
-      message: policyBlock
-        ? 'The source or result was flagged by BytePlus’s content or copyright policy. The source was not changed and the reserved usage was returned.'
-        : 'No edited result was saved. The source was not changed and the reserved usage was returned.',
-    }
-  }
+  if (job.status === 'provider_unknown') return { tone: 'warning' as const, ...UNKNOWN_EDIT_COPY }
+  if (job.status === 'failed' || job.status === 'expired') return { tone: 'danger' as const, ...failedEditCopy(job.errorMessage) }
   if (job.status === 'persisting' || job.status === 'persistence_incomplete') {
     return {
       tone: 'working' as const,

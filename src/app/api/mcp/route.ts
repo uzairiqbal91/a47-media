@@ -3,6 +3,7 @@ import { registerAppTool } from '@modelcontextprotocol/ext-apps/server'
 import { createMcpHandler, withMcpAuth } from 'mcp-handler'
 import { headers } from 'next/headers'
 import { z } from 'zod'
+import { formatUsageDollars } from '@/lib/usage/prices'
 import { authenticatePersonalApiKey, MEDIA_READ_SCOPE, MEDIA_WRITE_SCOPE } from '@/lib/api/v1/api-key-auth'
 import { cancelOwnedGeneration } from '@/lib/media/cancel-generation'
 import { createServiceClient } from '@/lib/supabase/server'
@@ -74,8 +75,9 @@ import {
   MCP_VIDEO_PRICE_LINE,
 } from '@/lib/mcp/public-tools'
 import { mcpVideoStartSchema } from '@/lib/mcp/video-catalog'
+import { enhancePlanForPublisher, PLAN_AD_ENHANCE_QUOTE_CENTS } from '@/lib/mcp/plan-ad-enhance'
 import { applyBrandToAdBrief, loadPersonalBrand } from '@/lib/brand/load-personal-brand'
-import { listAdLibrary, planAd } from '@/lib/ads/plan-ad'
+import { AD_SHOTS_MAX, listAdLibrary, planAd } from '@/lib/ads/plan-ad'
 import { makeAd } from '@/lib/mcp/make-ad'
 import { AD_GOALS, AD_HOOK_PATTERN_IDS } from '@/lib/ads/ad-hooks'
 import { AD_AUDIENCES, AD_CATEGORIES, AD_DURATION_MAX, AD_DURATION_MIN, AD_PRODUCT_NEEDS } from '@/lib/ads/ad-templates'
@@ -96,10 +98,29 @@ const adBriefSchema = z.object({
   goal: z.enum(AD_GOALS),
   styleSetId: z.string().trim().uuid().optional(),
   person: z.string().trim().max(300).optional(),
-  durationSec: z.number().int().min(AD_DURATION_MIN).max(AD_DURATION_MAX).optional(),
+  // A longer ask is accepted so plan_ad can clamp it and say so. The render never goes past AD_DURATION_MAX.
+  durationSec: z.number().int().min(AD_DURATION_MIN).max(120).optional(),
   hookPattern: z.enum(AD_HOOK_PATTERN_IDS).optional(),
   personImage: z.boolean().optional(),
   productImage: z.boolean().optional(),
+  shots: z
+    .array(
+      z.object({
+        startSec: z.number().min(0).max(120),
+        endSec: z.number().min(0).max(120),
+        action: z.string().trim().min(1).max(300),
+        camera: z.string().trim().min(1).max(120),
+        onScreen: z.string().trim().max(120).optional(),
+        image: z.enum(['person', 'product']).optional(),
+      }),
+    )
+    .min(1)
+    .max(AD_SHOTS_MAX)
+    .optional(),
+  enhance: z.boolean().optional(),
+  quoteId: z.string().uuid().optional(),
+  confirmedUsageCents: z.number().int().min(0).max(1_000_000).optional(),
+  workspaceId: z.string().trim().uuid().optional(),
 })
 const ITEM_UI = {
   ui: {
@@ -233,7 +254,7 @@ const handler = createMcpHandler(
       'list_ad_templates',
       {
         title: 'List ad templates',
-        description: `Lists the nine hook patterns (H1–H9, the kinds of opening), the ad templates (one per format: talking head, unboxing, reaction, before and after, presenter, motion, versus, problem, reveal, POV, texture) and the styles they run in, with the real ad each is modelled on and tags for category, audience and what the product needs. Filter by goal (awareness, sales, leads), category, audience or needs. Styles are the footage look. Captions take the brand's reel style set. Every ad is 9:16, 15 seconds by default, 6 to 20. Free. Call plan_ad next. ${MCP_REPLY_GUIDE}`,
+        description: `Lists the nine hook patterns (H1–H9, the kinds of opening), the ad templates (one per format: talking head, unboxing, reaction, before and after, presenter, motion, versus, problem, reveal, POV, texture, slideshow, image) and the styles they run in, with the real ad each is modelled on and tags for category, audience and what the product needs. Filter by goal (awareness, sales, leads), category, audience or needs. Styles are the footage look. Captions take the brand's reel style set. Every ad is 9:16, 15 seconds by default, 6 to 20; talking head and presenter go to 30 (maxSec on each template). The image template is one still through start_image. The detector label ugc-creator is talking head in phone UGC. Free. Call plan_ad next. ${MCP_REPLY_GUIDE}`,
         inputSchema: z.object({
           goal: z.enum(AD_GOALS).optional(),
           category: z.enum(AD_CATEGORIES).optional(),
@@ -252,11 +273,11 @@ const handler = createMcpHandler(
       'plan_ad',
       {
         title: 'Plan an ad',
-        description: `Turns one ad template, one style and a short brief into a Seedance 2.5 prompt, the exact start_video arguments, the beats and the captions to burn in after. Under 10 seconds it makes a cut-down with the hook, the product and the offer with the call to action. goal (awareness, sales or leads) sets the default call to action and the suggested hook patterns. hookPattern (H1–H9) swaps the template's opening; H2 puts the offer over the hook. A claim from the brief is the hook caption for every hook pattern, and hook is then left out of missing. A problem the brief does not give is left off the captions and the prompt. styleSetId names the brand's reel style set for the captions; without it, this account's chosen reel style is used when they have saved one. Every claim, number, price, review line and comparison must come from the client's brief or product page, word for word, or be left out: never write one from your own knowledge. Pass prompt and startVideo to estimate_video_cost, then to start_video with confirmedUsageCents. If the person or product is a library image, set personImage or productImage and pass those ids as reference_image in that order. missing lists brief fields that got a stand-in. Free, starts nothing. ${MCP_REPLY_GUIDE}`,
+        description: `Turns one ad template, one style and a short brief into a Seedance 2.5 prompt, the exact start_video arguments, the beats and the captions to burn in after. Under 10 seconds it makes a cut-down with the hook, the product and the offer with the call to action. Over 20 seconds, talking head and presenter use their 30 second beat list; other templates stop at 20, and a longer ask is clamped with a note. A length over 30 seconds is planned at 30 seconds. Nothing is stitched on. notes also says when the hook pattern or style does not suit the template. The image template returns startImage (shape Portrait, quality High) and three captions instead of startVideo and beats, and it is not enhanced: pass prompt and startImage to start_image. goal (awareness, sales or leads) sets the default call to action and the suggested hook patterns. hookPattern (H1–H9) swaps the template's opening; H2 puts the offer over the hook. A slideshow keeps its still photographs, so a hook pattern changes the caption only. A claim from the brief is the hook caption for every hook pattern, and hook is then left out of missing. A problem the brief does not give is left off the captions and the prompt. styleSetId names the brand's reel style set for the captions; without it, this account's chosen reel style is used when they have saved one. Every claim, number, price, review line and comparison must come from the client's brief or product page, word for word, or be left out: never write one from your own knowledge. Pass prompt and startVideo to estimate_video_cost, then to start_video with confirmedUsageCents. If the person or product is a library image, set personImage or productImage and pass those ids as reference_image in that order. missing lists brief fields that got a stand-in. shots (a competitor ad's measured shots: startSec, endSec, action, camera, onScreen, image) replace the template's timing, fitted to durationSec; the first shot needs on-screen text, the product or result by 3 s, and the last shot shows the product. If they break a rule, the template's beats are used and notes says why. Enhance is on unless enhance: false. Without confirmedUsageCents, enhanced.usage quotes it (it holds up to ${formatUsageDollars(PLAN_AD_ENHANCE_QUOTE_CENTS)} and keeps only what the rewrite costs) and nothing is charged; ask once, then call plan_ad again with the same arguments, that quoteId, and that confirmedUsageCents. The same quoteId again returns the first result and does not charge again. workspaceId (a brand workspace you own or, for staff, any) makes Enhance use that brand's look and the lessons from its ad reviews, and enhanced.lessonIds lists the lessons applied; without it Enhance uses your own brand. A workspace you cannot use is refused before any quote or charge. Then enhanced.prompt is the prompt reworded by our Seedance enhancer with the brand's colours, setting and tone, keeping every time, @Image reference and rule; if anything was lost, enhanced.prompt is the plan's prompt, enhanced.lost says why and the usage is returned. Show both prompts and let the person choose. The plan itself is free and starts nothing. ${MCP_REPLY_GUIDE}`,
         inputSchema: adBriefSchema,
-        annotations: { readOnlyHint: true },
+        annotations: { readOnlyHint: false },
       },
-      async (input, ctx) => {
+      async ({ enhance = true, confirmedUsageCents, quoteId, workspaceId, ...input }, ctx) => {
         const publisherId = publisherIdFromAuth(ctx.http?.authInfo)
         if (!publisherId) return serverError()
         let brief = input
@@ -273,7 +294,10 @@ const handler = createMcpHandler(
         }
         const result = planAd(brief)
         if (!result.ok) return { isError: true as const, content: [{ type: 'text' as const, text: result.error }] }
-        return textResult(JSON.stringify(result.plan))
+        if (!enhance || result.plan.medium === 'image') return textResult(JSON.stringify(result.plan))
+        const outcome = await enhancePlanForPublisher(publisherId, result.plan, input.product, confirmedUsageCents, { quoteId, workspaceId })
+        if (!outcome.ok) return { isError: true as const, content: [{ type: 'text' as const, text: outcome.message }] }
+        return textResult(JSON.stringify({ ...result.plan, enhanced: outcome.enhanced }))
       },
     )
 
@@ -282,7 +306,7 @@ const handler = createMcpHandler(
       'make_ad',
       {
         title: 'Make an ad',
-        description: `Makes one Seedance 2.5 ad from a product link, or three when they ask. Optional template and style use the same names as plan_ad, such as reveal and bold-motion. When you leave them out, footwear and apparel use reveal, and skincare and beauty use talking head. 9:16, 15 seconds unless they name a length from 6 to 20. Ask only if they were unclear about one ad or three. The page's own product image is required. If none was read, nothing is quoted. The first call quotes the whole set, names the product, the image and the template, and returns confirmedUsageCents. Pass that same number to start. The ads save to this account's library. On-screen captions from the plan are burned in after the file is saved. Nothing is posted. Pass the same idempotencyKey on retry. ${MCP_REPLY_GUIDE}`,
+        description: `Makes one Seedance 2.5 ad from a product link, or three when they ask. Optional template and style use the same names as plan_ad, such as reveal and bold-motion. When you leave them out, footwear and apparel use reveal, and skincare and beauty use talking head. 9:16, 15 seconds unless they name a length from 6 to 30. Ask only if they were unclear about one ad or three. The page's own product image is required. If none was read, nothing is quoted. The first call quotes the whole set, names the product, the image and the template, and returns confirmedUsageCents. Pass that same number to start. The ads save to this account's library. On-screen captions from the plan are burned in after the file is saved. Nothing is posted. Pass the same idempotencyKey on retry. ${MCP_REPLY_GUIDE}`,
         inputSchema: z.object({
           productUrl: z.string().trim().min(1).max(2000),
           count: z.number().int().min(1).max(3).optional(),
@@ -380,17 +404,20 @@ const handler = createMcpHandler(
       'start_sound_scene',
       {
         title: 'Start a sound scene',
-        description: `${MCP_SOUND_PRICE_LINE}. Starts a ${MCP_SOUND_SECONDS}-second sound scene for this account. The file is not ready in this reply. Poll get_sound_scene_link with the id. ${ITEM_VIEW_LINE} ${MCP_REPLY_GUIDE}`,
-        inputSchema: z.object({ prompt: z.string().trim().min(1).max(3000) }),
+        description: `${MCP_SOUND_PRICE_LINE}. Starts a ${MCP_SOUND_SECONDS}-second sound scene for this account. The file is not ready in this reply. Poll get_sound_scene_link with the id. Pass the same idempotencyKey on retry. ${ITEM_VIEW_LINE} ${MCP_REPLY_GUIDE}`,
+        inputSchema: z.object({
+          prompt: z.string().trim().min(1).max(3000),
+          idempotencyKey: z.string().trim().min(8).max(200).regex(/^[A-Za-z0-9_.:-]+$/).optional(),
+        }),
         annotations: { readOnlyHint: false },
         _meta: ITEM_UI,
       },
-      async ({ prompt }, ctx) => {
+      async ({ prompt, idempotencyKey }, ctx) => {
         const actor = actorFromAuth(ctx.http?.authInfo)
         if (!actor) return serverError()
         if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
         if (await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
-        return readMedia(startSoundScene(actor.publisherId, prompt), ctx)
+        return readMedia(startSoundScene(actor.publisherId, prompt, idempotencyKey), ctx)
       },
     )
 

@@ -16,6 +16,12 @@ export interface RecordRejectionParams {
   /** The row's `content`, when the caller already holds it — the fallback if the re-read fails. */
   content?: unknown
   /**
+   * ENG-1891 — a rejection of something that is not a `content_outputs` row (an ad test video): what
+   * the reviewer saw. Used only when `contentOutputId` is null, and then `rejectionKey` is required.
+   * The caller must have read it from a row it already scoped to `workspaceId`.
+   */
+  piece?: RejectedPieceContext
+  /**
    * Rebuild the workspace's consolidated lesson sheet afterwards (one more model call). Off on the
    * agent path, whose durable step has a 30 s ceiling; a stale sheet only means the next run's
    * lessons are compacted instead of merged.
@@ -42,7 +48,7 @@ const SHEET_REFRESH_MIN_MS = 10_000
 const SHEET_REFRESH_TIMEOUT_MS = 30_000
 
 /** The rejection's failure class to the platform store. Never throws. */
-async function recordSignal(failureSignature: string | undefined, workspaceId: string, contentOutputId: string): Promise<void> {
+async function recordSignal(failureSignature: string | undefined, workspaceId: string, contentOutputId: string | null): Promise<void> {
   try {
     await recordPlatformLearningSignal({
       signalType: 'content_rejection',
@@ -99,26 +105,39 @@ export function rejectedPieceContext(row: { content?: unknown; carousel_copy?: u
  * Never throws — the review action must succeed even if learning fails.
  *
  * The piece is re-read scoped to the workspace, so a caller can never teach one workspace from
- * another's piece; a piece that is not this workspace's teaches nothing.
+ * another's piece; a piece that is not this workspace's teaches nothing. A rejection with no content
+ * row (ENG-1891's ad test videos) passes `piece` and its own `rejectionKey` instead.
  */
 export async function recordRejectionLearning(params: RecordRejectionParams): Promise<void> {
   const { client, workspaceId, contentOutputId, createdBy, rejectionReason } = params
   const deadlineAt = params.deadlineAt ?? Date.now() + LEARNING_BUDGET_MS
 
   const reason = rejectionReason.trim()
-  if (!reason || !contentOutputId) return
+  if (!reason) return
+  const standalone = !contentOutputId && params.piece && params.rejectionKey?.trim()
+    ? { piece: params.piece, rejectionKey: params.rejectionKey.trim() }
+    : null
+  if (!contentOutputId && !standalone) return
 
   try {
-    const { data: row, error: readError } = await client
-      .from('content_outputs')
-      .select('content, carousel_copy')
-      .eq('id', contentOutputId)
-      .eq('client_workspace_id', workspaceId)
-      .maybeSingle()
-    if (!readError && !row) return
-    const piece = rejectedPieceContext(readError ? { content: params.content } : row)
-
-    const rejectionKey = params.rejectionKey ?? defaultRejectionKey(contentOutputId, reason)
+    let piece: RejectedPieceContext
+    let rejectionKey: string
+    if (contentOutputId) {
+      const { data: row, error: readError } = await client
+        .from('content_outputs')
+        .select('content, carousel_copy')
+        .eq('id', contentOutputId)
+        .eq('client_workspace_id', workspaceId)
+        .maybeSingle()
+      if (!readError && !row) return
+      piece = rejectedPieceContext(readError ? { content: params.content } : row)
+      rejectionKey = params.rejectionKey ?? defaultRejectionKey(contentOutputId, reason)
+    } else if (standalone) {
+      piece = standalone.piece
+      rejectionKey = standalone.rejectionKey
+    } else {
+      return
+    }
     const learned = await learnedFromRejection(client, workspaceId, rejectionKey)
     if (learned.complete) {
       // The run that completed this capture may have stopped before its signal; the store keeps one

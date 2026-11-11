@@ -270,14 +270,34 @@ export function assertRemovalVendorReachable(): void {
 // ── Start ──────────────────────────────────────────────────────────────────────────────
 
 export type StartRemovalResult =
-  | { kind: 'started'; id: string; status: 'processing' | 'checking'; cents: number }
+  /** `status` is the row's: a replayed start can already be completed or failed. */
+  | { kind: 'started'; id: string; status: string; cents: number }
   | { kind: 'price_changed'; cents: number }
   | { kind: 'insufficient'; required: number }
+
+/**
+ * ENG-1984: a start the browser already sent with this id (its reply was lost) answers with that
+ * run, never a second charge. An id that names someone else's run is refused.
+ */
+async function replayRemovalStart(service: SupabaseClient, userId: string, id: string): Promise<StartRemovalResult | null> {
+  const { data, error } = await service
+    .from('background_removals')
+    .select('id, publisher_id, status, credit_cost')
+    .eq('id', id)
+    .maybeSingle()
+  if (error) throw new RemovalError('Could not start the background removal. Try again.', 503, 'lookup_failed')
+  if (!data) return null
+  if (data.publisher_id !== userId) throw new RemovalError('Could not start the background removal. Try again.', 409, 'id_taken')
+  return { kind: 'started', id, status: String(data.status), cents: Number(data.credit_cost) }
+}
 
 /**
  * Re-checks the source and price, charges, then submits to fal. The charge happens before the
  * submit, so a failed charge never reaches fal. A price above what the person was shown is
  * returned to them to confirm again, never charged silently.
+ *
+ * `clientJobId` (ENG-1984) is the id the browser picked and saved on the block before calling. It
+ * becomes the row id and the charge's dedupe id, so sending the same start again replays the first.
  */
 export async function startRemoval(
   service: SupabaseClient,
@@ -285,9 +305,14 @@ export async function startRemoval(
   ref: RemovalSourceRef,
   choice: RemovalChoice,
   shownCents: number,
+  clientJobId: string | null = null,
 ): Promise<StartRemovalResult> {
   assertRemovalVendorReachable()
-  const id = randomUUID()
+  if (clientJobId) {
+    const replay = await replayRemovalStart(service, userId, clientJobId)
+    if (replay) return replay
+  }
+  const id = clientJobId ?? randomUUID()
   const source = await inspectRemovalSource(service, ref)
   const cents = quoteRemovalCents(ref.kind, choice.quality, source)
   if (cents > shownCents) return { kind: 'price_changed', cents }
@@ -311,12 +336,17 @@ export async function startRemoval(
     status: 'charging',
   })
   if (insertError) {
+    // Two starts with the same id at once: the one that saved the row runs; this one replays it.
+    if (clientJobId && insertError.code === '23505') {
+      const replay = await replayRemovalStart(service, userId, clientJobId)
+      if (replay) return replay
+    }
     console.error('[background-removal] insert failed:', insertError.message)
     throw new RemovalError('Could not start the background removal', 500, 'insert_failed')
   }
 
   const what = ref.kind === 'image' ? 'photo' : `${Math.round(source.durationSec ?? 0)}s video`
-  const { error: deductError } = await service.rpc('deduct_credits', {
+  const { data: balanceAfter, error: deductError } = await service.rpc('deduct_credits', {
     p_publisher_id: userId,
     p_amount: cents,
     p_description: `Background removal — ${what}, ${choice.quality} — ${cents} cents of usage`,
@@ -332,6 +362,13 @@ export async function startRemoval(
     console.error('[background-removal] deduct failed:', deductError.message)
     await failAndRefund(service, id, 'charging', 'Could not charge for the background removal')
     throw new RemovalError('Could not charge for the background removal', 500, 'charge_failed')
+  }
+  // -1: the browser's id already names another of this person's charges (deduct_credits dedupes
+  // across products). Never run it free, and never refund: that charge belongs to something else.
+  if (clientJobId && balanceAfter === -1) {
+    console.error(`[background-removal] ${id}: deduct_credits found an existing charge with this id; not starting`)
+    await service.from('background_removals').delete().eq('id', id).eq('status', 'charging')
+    throw new RemovalError('Could not start the background removal. Try again.', 409, 'id_taken')
   }
 
   await service.from('background_removals').update({ status: 'submitting', updated_at: new Date().toISOString() }).eq('id', id).eq('status', 'charging')

@@ -4,6 +4,8 @@
  * estimate_video_cost and start_video, so the price shown is the price charged.
  * Caption rules are from `02_Research/Ad-Formats_Research_v1_2026-11-03.md` §1. A hook pattern
  * (`ad-hooks.ts`) swaps the template's opening for one of the nine picked openings.
+ * ENG-1944: optional `shots` (a competitor ad's measured cuts, from the ENG-1881 recipe) replace
+ * the template's beat timings, as long as they keep the same rules. Without `shots` nothing changes.
  */
 
 import {
@@ -11,8 +13,15 @@ import {
   AD_DURATION_DEFAULT,
   AD_DURATION_MAX,
   AD_DURATION_MIN,
+  AD_FORMAT_ALIASES,
+  AD_IMAGE_QUALITY,
+  AD_IMAGE_SHAPE,
+  AD_LONG_OVER,
   AD_RATIO,
+  AD_TEMPLATE_MAX_DEFAULT,
   AD_TEMPLATES,
+  adTemplateMaxSec,
+  findAdFormatAlias,
   findAdTemplate,
   type AdAudience,
   type AdBeat,
@@ -42,12 +51,26 @@ export const AD_CAPTION_SAFE_AREA = {
 export const AD_CAPTION_PLACEMENT =
   'Inside REEL_SAFE_RECT, centred: keep the top 14%, the bottom 35% and 6% each side clear. 5 to 10 words a second at most.'
 
+/** An image ad's three captions share one frame: the headline at the top of the safe box, the offer and the call to action at the bottom. */
+export const AD_IMAGE_CAPTION_PLACEMENT =
+  'Inside REEL_SAFE_RECT: the headline at the top of the box, the offer and the call to action at the bottom, 6% each side clear. For the feed, start the image again with shape Square and keep the captions inside the middle square.'
+
 /**
  * The two layers of an ad's look. An ad style is the footage (camera, light, setting). The captions
  * take the brand's reel style set (kind `reel`): font, weight, case, colours and layout. plan_ad
  * loads no style set: it passes the id through to the burn-in step (ENG-1882) and the AI check (ENG-1832).
  */
 export const AD_CAPTION_LOOK_RULE = 'Styles are the footage look. Captions take the brand’s reel style set.'
+
+/**
+ * The sound line in every ad prompt (ENG-1960). Andre's 9 Nov review of the Week 45 test ads asked for
+ * background music on most of them and a sound effect on a wordless hook. Instrumental only, so the
+ * music never adds words or claims.
+ */
+export const AD_SOUND_SPOKEN =
+  'Their voice is clear and in front. Soft instrumental background music that fits the ad plays low under the voice, never louder than the words. No singing.'
+export const AD_SOUND_WORDLESS =
+  'Instrumental background music that fits the ad, with the natural sound of the product and the room. A short, punchy sound effect lands on the opening hook. No speech, no voiceover and no singing.'
 
 /**
  * The no-invented-claims rule. A made-up rating, price, statistic or "clinically proven" is a Meta
@@ -57,11 +80,51 @@ export const AD_CAPTION_LOOK_RULE = 'Styles are the footage look. Captions take 
 export const AD_CLAIM_RULE =
   'Every claim, number, price, review line and comparison in the ad comes from the client’s brief or product page, or it is left out.'
 
+/**
+ * Prompt lines the ENG-1945 enhancer must keep word for word: the no-text line, the claim lines and the sound line.
+ * `enhance-ad-prompt.ts` checks the rewrite for them and falls back to the plan's prompt without them.
+ */
+export const AD_PROMPT_NO_TEXT = 'No subtitles or on-screen text.'
+export const AD_PROMPT_SPOKEN_CLAIMS = 'They say only the lines written here, word for word. No other claims, numbers, prices, ratings or reviews.'
+export const AD_PROMPT_SILENT_CLAIMS = 'No claims, numbers, prices, ratings or reviews anywhere in the video.'
+/** The sound line, also kept word for word by the enhancer: with someone speaking, and without. */
+export const AD_PROMPT_SOUND_SPOKEN = AD_SOUND_SPOKEN
+export const AD_PROMPT_SOUND_SILENT = AD_SOUND_WORDLESS
+
 /** The call to action when the brief has none. */
 export const AD_GOAL_CTA: Record<AdGoal, string> = {
   awareness: 'Learn more.',
   sales: 'Shop now.',
   leads: 'Sign up now.',
+}
+
+/** A recipe that cuts faster than once every 1.5 s asks Seedance for quick jump cuts. */
+export const AD_JUMP_CUT_UNDER_SEC = 1.5
+/** A shot shorter than this once fitted to the plan's length is too quick to read. Same floor as the ENG-1881 cut finder. */
+export const AD_SHOT_MIN_SEC = 0.4
+export const AD_SHOTS_MAX = 40
+
+/**
+ * Words that state a fact about the product: a number, price, rating or proof word. Same list as
+ * the ENG-1881 recipe's `INVENTED_CLAIM`. A shot's own text may not carry one; the brief's offer and
+ * claim reach a shot only through the `{offer}` and `{claim}` placeholders. Each word starts at a
+ * word boundary, so "hydrated", "hydrating" and "preview" are not claims; "top-rated" still is.
+ */
+const SHOT_CLAIM = /\d|%|\$|£|€|\bstars?\b|\breview|\brated\b|\bratings?\b|\bclinically\b|\bproven\b|\bguarantee|#1|\bbest\b|\bpercent|\bdoctor|\bdermatologist/i
+
+/**
+ * One measured shot of the competitor ad (ENG-1944). Times are the source ad's own; plan_ad fits
+ * them to the plan's length. `action`, `camera` and `onScreen` take the same placeholders as a beat.
+ * `image` says which reference image the shot uses.
+ */
+export type AdShot = {
+  startSec: number
+  endSec: number
+  action: string
+  camera: string
+  /** The on-screen text cue. It becomes this shot's caption, burned in after the render. */
+  onScreen?: string
+  image?: 'person' | 'product'
 }
 
 export type AdBrief = {
@@ -72,7 +135,7 @@ export type AdBrief = {
   hook?: string
   offer?: string
   cta?: string
-  /** One claim taken word for word from the brief or the product page. H5 Bold claim captions it. */
+  /** One claim taken word for word from the brief or the product page. It is the hook caption (video) or the headline (image) for every hook pattern. */
   claim?: string
   /** What the ad is for. Sets the default call to action and which hook patterns fit. Default `sales`. */
   goal?: AdGoal
@@ -86,6 +149,8 @@ export type AdBrief = {
   /** Which library images will go in as references, in this order: person, then product. */
   personImage?: boolean
   productImage?: boolean
+  /** The competitor ad's measured shots. Used for the timeline when they keep plan_ad's rules. */
+  shots?: AdShot[]
 }
 
 export type AdPlanBeat = {
@@ -97,13 +162,17 @@ export type AdPlanBeat = {
 }
 
 export type AdPlan = {
+  medium: 'video'
   template: { id: string; name: string; evidence: string }
   style: { id: string; name: string }
   hookPattern: { id: string; name: string } | null
   goal: AdGoal
   /** Hook patterns that pair with this template and suit the goal. */
   suggestedHookPatterns: string[]
-  /** Things to look at before rendering, such as a hook pattern picked for another goal. */
+  /**
+   * Things to look at before rendering: a hook pattern or style that does not suit the template, a
+   * length clamped to the template's cap, an alias that was mapped (ENG-1951).
+   */
   notes: string[]
   claimRule: typeof AD_CLAIM_RULE
   durationSec: number
@@ -128,6 +197,32 @@ export type AdPlan = {
   captionLook: { styleSetId: string | null; source: 'style set' | 'brand default'; note: string }
   /** Brief fields the plan filled with a stand-in. The AI check (ENG-1832) fails an ad with no offer or cta. */
   missing: string[]
+  /**
+   * Only when the brief has `shots`. `source` says whether the timeline follows them or fell back to
+   * the template's beats (`notes` says why). `averageShotSec` is the source ad's measured pace.
+   */
+  timing?: { source: 'shots' | 'template'; shotCount: number; averageShotSec: number; jumpCuts: boolean }
+}
+
+/**
+ * The plan for the image template (ENG-1951): one still through start_image, no beats and no length.
+ * The three captions are laid over the still after, the way video captions are burned in after.
+ */
+export type AdImagePlan = {
+  medium: 'image'
+  template: { id: string; name: string; evidence: string }
+  style: { id: string; name: string }
+  goal: AdGoal
+  notes: string[]
+  claimRule: typeof AD_CLAIM_RULE
+  prompt: string
+  /** Pass with `prompt` to start_image. No model: Auto picks. A library product image goes in `references`. */
+  startImage: { shape: typeof AD_IMAGE_SHAPE; quality: typeof AD_IMAGE_QUALITY; count: 1 }
+  captions: { slot: 'headline' | 'offer' | 'cta'; text: string }[]
+  captionStyle: 'headline'
+  captionPlacement: typeof AD_IMAGE_CAPTION_PLACEMENT
+  captionLook: AdPlan['captionLook']
+  missing: string[]
 }
 
 const DEFAULTS = {
@@ -146,10 +241,11 @@ function sentence(value: string): string {
   return /[.!?"]$/.test(trimmed) ? trimmed : `${trimmed}.`
 }
 
-export function clampAdDuration(durationSec: number | undefined): number {
+/** Rounds and clamps to the library's range, or to a template's own cap when one is given. */
+export function clampAdDuration(durationSec: number | undefined, maxSec: number = AD_DURATION_MAX): number {
   const rounded = Math.round(durationSec ?? AD_DURATION_DEFAULT)
   if (!Number.isFinite(rounded)) return AD_DURATION_DEFAULT
-  return Math.min(AD_DURATION_MAX, Math.max(AD_DURATION_MIN, rounded))
+  return Math.min(Math.min(maxSec, AD_DURATION_MAX), Math.max(AD_DURATION_MIN, rounded))
 }
 
 function fill(text: string | undefined, values: Record<string, string>): string {
@@ -161,6 +257,11 @@ function fill(text: string | undefined, values: Record<string, string>): string 
     .replace(/(^|[.!?] )([a-z])/g, (_, before: string, letter: string) => before + letter.toUpperCase())
     // A "pov:" caption stays lower case and never doubles when the hook already starts with it.
     .replace(/^pov:\s*(pov:\s*)?/i, 'pov: ')
+}
+
+/** The beat list a cut starts from: the 30 s `long` list over 20 s when the template has one, else the 15 s beats. */
+function baseBeats(template: AdTemplate, durationSec: number): readonly AdBeat[] {
+  return durationSec > AD_LONG_OVER && template.long ? template.long : template.beats
 }
 
 /**
@@ -192,11 +293,13 @@ function promptFill(text: string | undefined, values: Record<string, string>, pr
 
 /**
  * Retimes the beats to the cut, keeping their proportions. A cut under 10 s keeps only the
- * `cutdown` beats, and its last beat carries the offer so the short cut still has one.
+ * `cutdown` beats, and its last beat carries the offer so the short cut still has one. A cut over
+ * 20 s starts from the template's `long` list, so a 30 s ad gets more beats, not thinner ones.
  */
 function timeBeats(template: AdTemplate, durationSec: number): AdBeat[] {
   const cutdown = durationSec < AD_CUTDOWN_UNDER
-  const kept = cutdown ? template.beats.filter((beat) => beat.cutdown) : template.beats
+  const base = baseBeats(template, durationSec)
+  const kept = cutdown ? base.filter((beat) => beat.cutdown) : base
   const total = kept.reduce((sum, beat) => sum + (beat.endSec - beat.startSec), 0)
   let elapsed = 0
   return kept.map((beat, index) => {
@@ -217,13 +320,24 @@ function timeBeats(template: AdTemplate, durationSec: number): AdBeat[] {
 /** Swaps the template's hook beat for the pattern's opening, keeping its timing and cut-down mark. */
 function withHookPattern(template: AdTemplate, pattern: AdHookPattern | null): AdTemplate {
   if (!pattern) return template
-  return {
-    ...template,
-    beats: template.beats.map((beat) => {
+  const stills = template.id === 'slideshow'
+  const swap = (beats: readonly AdBeat[]) =>
+    beats.map((beat) => {
       if (beat.job !== 'hook') return beat
       const line = pattern.hook.line === undefined ? beat.line : pattern.hook.line ?? undefined
+      // A slideshow is still photographs. The pattern may change the caption, not the camera.
+      if (stills) return { ...beat, onScreen: pattern.hook.onScreen, line }
       return { ...beat, camera: pattern.hook.camera, action: pattern.hook.action, onScreen: pattern.hook.onScreen, line }
-    }),
+    })
+  return { ...template, beats: swap(template.beats), ...(template.long ? { long: swap(template.long) } : {}) }
+}
+
+/** The `@Image N` numbers: the person first (when the template shows a face), then the product. */
+function imageNumbers(template: AdTemplate, brief: AdBrief): { person?: number; product?: number } {
+  const person = Boolean(brief.personImage && template.cast !== 'none' && template.cast !== 'hands only')
+  return {
+    ...(person ? { person: 1 } : {}),
+    ...(brief.productImage ? { product: person ? 2 : 1 } : {}),
   }
 }
 
@@ -238,30 +352,154 @@ function castLines(template: AdTemplate, person: string, brief: AdBrief): string
   } else {
     lines.push('No people.')
   }
-  let image = 1
-  if (brief.personImage && template.cast !== 'none' && template.cast !== 'hands only') {
-    lines.push(`@Image ${image} supplies the person’s face and clothes.`)
-    image += 1
+  const images = imageNumbers(template, brief)
+  if (images.person) {
+    lines.push(`@Image ${images.person} supplies the person’s face and clothes.`)
   }
-  if (brief.productImage) {
-    lines.push(`@Image ${image} (${clean(brief.product)}) supplies the product. Keep its exact packaging, label, colours and proportions.`)
+  if (images.product) {
+    lines.push(`@Image ${images.product} (${clean(brief.product)}) supplies the product. Keep its exact packaging, label, colours and proportions.`)
   }
   return lines
 }
 
-export type AdPlanResult = { ok: true; plan: AdPlan } | { ok: false; error: string }
+export type AdPlanResult = { ok: true; plan: AdPlan | AdImagePlan } | { ok: false; error: string }
+
+function captionLook(styleSetId: string | undefined): AdPlan['captionLook'] {
+  const id = clean(styleSetId)
+  return id
+    ? { styleSetId: id, source: 'style set', note: `Captions take reel style set ${id}: its font, colours and layout.` }
+    : { styleSetId: null, source: 'brand default', note: 'Captions take the brand’s default reel look: its font, colours and layout.' }
+}
+
+/** The image template: one still, three captions, start_image arguments. Shares the brief, the styles, the claim rule and the notes. */
+function planImageAd(brief: AdBrief, template: AdTemplate, style: AdStyle, alias: ReturnType<typeof findAdFormatAlias>): AdPlanResult {
+  const product = clean(brief.product)
+  const goal: AdGoal = brief.goal ?? 'sales'
+  const missing: string[] = []
+  const notes: string[] = []
+  if (alias) {
+    notes.push(style.id === alias.style
+      ? alias.note
+      : `${alias.note.replace(/ in [\w-]+\.$/, '')} in ${style.id}.`)
+  }
+  const pattern = brief.hookPattern ? findAdHookPattern(brief.hookPattern) : null
+  if (brief.hookPattern && !pattern) {
+    return { ok: false, error: `No hook pattern called "${clean(brief.hookPattern)}". Call list_ad_templates.` }
+  }
+  const claim = clean(brief.claim)
+  if (pattern && pattern.id !== 'H5') notes.push(`${pattern.id} ${pattern.name} times an opening shot. A still has none, so it was not used.`)
+  if (pattern?.id === 'H5' && !claim) {
+    missing.push('claim')
+    notes.push('H5 Bold claim had no claim from the brief, so the hook line is the headline.')
+  }
+  if (brief.durationSec !== undefined) notes.push('An image has no length; durationSec was not used.')
+  if (!template.styles.includes(style.id)) {
+    notes.push(`${style.name} is not a style ${template.name} lists (${template.styles.join(', ')}). It runs, but check the look fits.`)
+  }
+  const hook = clean(brief.hook)
+  // A claim is the headline, so a missing hook line is not a gap.
+  if (!hook && !claim) missing.push('hook')
+  const cta = clean(brief.cta)
+  if (!cta) missing.push('cta')
+  const offer = clean(brief.offer)
+  if (!offer) missing.push('offer')
+  const values: Record<string, string> = {
+    product,
+    hook: claim || hook || DEFAULTS.hook,
+    offer,
+    cta: cta || AD_GOAL_CTA[goal],
+    claim,
+  }
+  const captions = (template.still?.captions ?? [])
+    .map((caption) => ({ slot: caption.slot, text: fill(caption.text, values) }))
+    .filter((caption) => caption.text)
+  const prompt = [
+    `Portrait ${AD_RATIO} still image. ${template.name} ad for ${product}.`,
+    `${sentence(template.camera ?? style.camera)} ${sentence(style.texture)}`,
+    `Setting: ${sentence(style.setting)}`,
+    ...castLines(template, '', brief),
+    sentence(fill(template.still?.action, values)),
+    template.rule ?? '',
+    'No text, captions or logos other than the product’s own. No floating product.',
+    'No claims, numbers, prices, ratings or reviews anywhere in the image.',
+  ].filter(Boolean).join(' ')
+  return {
+    ok: true,
+    plan: {
+      medium: 'image',
+      template: { id: template.id, name: template.name, evidence: template.evidence },
+      style: { id: style.id, name: style.name },
+      goal,
+      notes,
+      claimRule: AD_CLAIM_RULE,
+      prompt,
+      startImage: { shape: AD_IMAGE_SHAPE, quality: AD_IMAGE_QUALITY, count: 1 },
+      captions,
+      captionStyle: 'headline',
+      captionPlacement: AD_IMAGE_CAPTION_PLACEMENT,
+      captionLook: captionLook(brief.styleSetId),
+      missing,
+    },
+  }
+}
+
+const tenths = (value: number) => Math.round(value * 10) / 10
+
+type FittedShot = AdShot & { n: number }
+
+/**
+ * Fits the measured shots to the plan's length and checks plan_ad's rules on the result. Returns the
+ * fitted shots, or why they cannot be used (then the template's beats are used instead).
+ */
+function fitShots(
+  shots: readonly AdShot[],
+  durationSec: number,
+  shows: { product: (shot: AdShot) => boolean; result: (shot: AdShot) => boolean; caption: (shot: AdShot) => string; claim: (shot: AdShot) => boolean },
+): { ok: true; shots: FittedShot[] } | { ok: false; why: string } {
+  if (shots.length === 0) return { ok: false, why: 'the shot list is empty' }
+  if (shots.length > AD_SHOTS_MAX) return { ok: false, why: `${shots.length} shots is more than ${AD_SHOTS_MAX}` }
+  if (Math.abs(shots[0].startSec) > 0.1) return { ok: false, why: `the first shot starts at ${shots[0].startSec}s, and the hook starts at 0s` }
+  for (let i = 0; i < shots.length; i += 1) {
+    if (!(shots[i].endSec > shots[i].startSec)) return { ok: false, why: `shot ${i + 1} ends before it starts` }
+    if (i > 0 && Math.abs(shots[i].startSec - shots[i - 1].endSec) > 0.1) {
+      return { ok: false, why: `shots ${i} and ${i + 1} leave a gap or overlap` }
+    }
+  }
+  // Keep every cut where it falls in proportion. The last shot ends on the plan's length.
+  const scale = durationSec / shots[shots.length - 1].endSec
+  const fitted = shots.map((shot, i) => ({
+    ...shot,
+    n: i + 1,
+    startSec: i === 0 ? 0 : tenths(shot.startSec * scale),
+    endSec: i === shots.length - 1 ? durationSec : tenths(shots[i + 1].startSec * scale),
+  }))
+  const quick = fitted.find((shot) => shot.endSec - shot.startSec < AD_SHOT_MIN_SEC)
+  if (quick) return { ok: false, why: `shot ${quick.n} would last under ${AD_SHOT_MIN_SEC}s at ${durationSec}s` }
+  if (!fitted.some((shot) => shot.startSec < 3 && (shows.product(shot) || shows.result(shot)))) {
+    return { ok: false, why: 'no shot in the first 3 seconds shows the product or the result' }
+  }
+  if (!shows.caption(fitted[0])) return { ok: false, why: 'the first shot has no on-screen text, so the hook has no caption' }
+  if (!shows.product(fitted[fitted.length - 1])) return { ok: false, why: 'the last shot does not show the product' }
+  const claim = fitted.find((shot) => shows.claim(shot))
+  if (claim) {
+    return { ok: false, why: `shot ${claim.n} states a number, price, rating or proof word that is not from the brief` }
+  }
+  return { ok: true, shots: fitted }
+}
 
 export function planAd(brief: AdBrief): AdPlanResult {
   const template = findAdTemplate(brief.template)
   if (!template) {
     return { ok: false, error: `No template called "${clean(brief.template)}". Call list_ad_templates.` }
   }
-  const style: AdStyle | null = brief.style ? findAdStyle(brief.style) : findAdStyle(template.styles[0])
+  const alias = findAdFormatAlias(brief.template)
+  const style: AdStyle | null = brief.style ? findAdStyle(brief.style) : findAdStyle(alias?.style ?? template.styles[0])
   if (!style) {
     return { ok: false, error: `No style called "${clean(brief.style)}". Call list_ad_templates.` }
   }
   const product = clean(brief.product)
   if (!product) return { ok: false, error: 'Name the product.' }
+  if (template.medium === 'image') return planImageAd(brief, template, style, alias)
   const pattern = brief.hookPattern ? findAdHookPattern(brief.hookPattern) : null
   if (brief.hookPattern && !pattern) {
     return { ok: false, error: `No hook pattern called "${clean(brief.hookPattern)}". Call list_ad_templates.` }
@@ -294,6 +532,11 @@ export function planAd(brief: AdBrief): AdPlanResult {
     if (hookAt >= 0) missing.splice(hookAt, 1)
   }
   const notes: string[] = []
+  if (alias) {
+    notes.push(style.id === alias.style
+      ? alias.note
+      : `${alias.note.replace(/ in [\w-]+\.$/, '')} in ${style.id}.`)
+  }
   // H5 with no claim captions the hook line instead, never a claim of its own.
   if (pattern?.id === 'H5' && !values.claim) {
     missing.push('claim')
@@ -301,6 +544,13 @@ export function planAd(brief: AdBrief): AdPlanResult {
   }
   if (pattern && !pattern.goals.includes(goal)) {
     notes.push(`${pattern.id} ${pattern.name} suits ${pattern.goals.join(' and ')} ads; this one is for ${goal}.`)
+  }
+  // Advice, not a rule (ENG-1951): a pattern or style the template does not list still runs, with a note.
+  if (pattern && !pattern.pairsWith.includes(template.id)) {
+    notes.push(`${pattern.id} ${pattern.name} pairs with ${pattern.pairsWith.join(', ')}, not ${template.id}. It runs, but check the opening fits.`)
+  }
+  if (!template.styles.includes(style.id)) {
+    notes.push(`${style.name} is not a style ${template.name} lists (${template.styles.join(', ')}). It runs, but check the look fits.`)
   }
   const suggestedHookPatterns = AD_HOOK_PATTERNS.filter(
     (candidate) =>
@@ -310,16 +560,58 @@ export function planAd(brief: AdBrief): AdPlanResult {
   ).map((candidate) => candidate.id)
   const person = template.cast === 'one person' || template.cast === 'two people' ? pick('person') : ''
 
-  const durationSec = clampAdDuration(brief.durationSec)
+  const maxSec = adTemplateMaxSec(template)
+  const asked = Math.round(brief.durationSec ?? AD_DURATION_DEFAULT)
+  const durationSec = clampAdDuration(brief.durationSec, maxSec)
+  if (Number.isFinite(asked) && asked > maxSec) {
+    notes.push(
+      maxSec >= AD_DURATION_MAX
+        ? `${asked} s is longer than one Seedance 2.5 render (${AD_DURATION_MAX} s). Planned at ${durationSec} s. Nothing is stitched on.`
+        : `${template.name} plans up to ${maxSec} s. Planned at ${durationSec} s; talking-head and presenter go to ${AD_DURATION_MAX} s.`,
+    )
+  }
   const cutdown = durationSec < AD_CUTDOWN_UNDER
+  const timed = timeBeats(withHookPattern(template, pattern), durationSec)
   // A template with someone on camera always speaks its lines; a style's sound only matters without one.
-  const spoken = (template.cast === 'one person' || template.cast === 'two people') && template.beats.some((beat) => beat.line)
+  const spoken = (template.cast === 'one person' || template.cast === 'two people') && timed.some((beat) => beat.line)
+  // A listed silent style under a talker is deliberate (presenter in a clean studio); an unlisted one gets a note.
+  if (spoken && style.sound === 'silent' && !template.styles.includes(style.id)) {
+    notes.push(`${style.name} is a silent style, but ${template.name} has someone talking, so the lines are spoken.`)
+  }
   const beats: AdPlanBeat[] = []
   const timeline: string[] = []
   // H2 with no offer falls back to the hook line; `missing` already flags the offer.
   const offerFirst = pattern?.id === 'H2' && Boolean(values.offer)
   const problemGiven = Boolean(clean(brief.problem))
-  for (const beat of timeBeats(withHookPattern(template, pattern), durationSec)) {
+  // A shot shows the product when it uses the product image or names it. The brief's own words
+  // (product, hook, offer, claim, cta, problem) are taken out before the claim check.
+  const briefWords = Object.values(values).filter(Boolean).map((word) => word.toLowerCase()).sort((a, b) => b.length - a.length)
+  const withoutBriefWords = (text: string) => briefWords.reduce((rest, word) => rest.split(word).join(' '), text.toLowerCase())
+  const planShots = (shots: readonly AdShot[]) =>
+    fitShots(shots, durationSec, {
+      product: (shot) => shot.image === 'product' || /\{product\}/.test(shot.action) || fill(shot.action, values).toLowerCase().includes(product.toLowerCase()),
+      result: (shot) => /\bresult\b/i.test(shot.action),
+      // Only asked of the first shot: the hook caption, as the beats below will show it.
+      caption: (shot) => fill(briefCaption(shot.onScreen, 'hook', values, problemGiven), values),
+      // "Step 2" in a how-to counts steps; it says nothing about the product.
+      // The offer and the claim may arrive only through {offer} and {claim}. Typing them out is a claim.
+      // Camera is part of the Seedance prompt, so it is checked too.
+      claim: (shot) => {
+        const raw = `${shot.camera} ${shot.action} ${shot.onScreen ?? ''}`
+        const typedOut = (key: 'offer' | 'claim') => {
+          const value = values[key]
+          if (!value) return false
+          return raw.replaceAll(`{${key}}`, ' ').toLowerCase().includes(value.toLowerCase())
+        }
+        if (typedOut('offer') || typedOut('claim')) return true
+        return SHOT_CLAIM.test(withoutBriefWords(fill(raw, values)).replace(/\bstep \d+\b/g, ' '))
+      },
+    })
+  const shotPlan = brief.shots ? planShots(brief.shots) : null
+  if (shotPlan && !shotPlan.ok) notes.push(`Used ${template.name}’s own beats, not the ${brief.shots?.length ?? 0} shots: ${shotPlan.why}.`)
+  if (shotPlan?.ok && pattern) notes.push(`The shots set the opening, so ${pattern.id} ${pattern.name} only sets the hook caption style.`)
+  const templateBeats = shotPlan?.ok ? [] : timeBeats(withHookPattern(template, pattern), durationSec)
+  for (const beat of templateBeats) {
     const line = spoken ? sentence(promptFill(beat.line, values, problemGiven).replace(/^["']|["']$/g, '')) : ''
     const fallsBack = (pattern?.id === 'H2' && !offerFirst) || (pattern?.id === 'H5' && !values.claim)
     let caption = beat.job === 'hook' && fallsBack ? '{hook}' : beat.onScreen
@@ -337,23 +629,74 @@ export function planAd(brief: AdBrief): AdPlanResult {
     const said = line ? ` They say: "${line}"` : ''
     timeline.push(`${beat.startSec}-${beat.endSec}s: ${sentence(promptFill(beat.camera, values, problemGiven))} ${sentence(promptFill(beat.action, values, problemGiven))}${said}`)
   }
+  if (shotPlan?.ok) {
+    const images = imageNumbers(template, brief)
+    // The template's spoken lines still carry the hook, the offer and the call to action. The hook
+    // is said over the first shot and the closing line over the last; the rest where their beat starts.
+    const said = new Map<number, string[]>()
+    if (spoken) {
+      const lineBeats = timeBeats(withHookPattern(template, pattern), durationSec)
+      const lastShot = shotPlan.shots[shotPlan.shots.length - 1]
+      lineBeats.forEach((beat, index) => {
+        const line = sentence(promptFill(beat.line, values, problemGiven).replace(/^["']|["']$/g, ''))
+        if (!line) return
+        const shot =
+          index === 0
+            ? shotPlan.shots[0]
+            : index === lineBeats.length - 1
+              ? lastShot
+              : (shotPlan.shots.find((candidate) => beat.startSec >= candidate.startSec && beat.startSec < candidate.endSec) ?? lastShot)
+        said.set(shot.n, [...(said.get(shot.n) ?? []), line])
+      })
+    }
+    for (const shot of shotPlan.shots) {
+      const last = shot.n === shotPlan.shots.length
+      const line = (said.get(shot.n) ?? []).join(' ')
+      const job: AdBeat['job'] = shot.n === 1 ? 'hook' : last ? 'cta' : 'demo'
+      // The same brief captions and prompt text as the template's beats: the claim captions the hook,
+      // and a problem the brief did not give is left out.
+      const onScreen = fill(briefCaption(shot.onScreen, job, values, problemGiven), values)
+      beats.push({
+        startSec: shot.startSec,
+        endSec: shot.endSec,
+        job,
+        ...(line ? { line } : {}),
+        ...(onScreen ? { onScreen } : {}),
+      })
+      const imageNumber = shot.image ? images[shot.image] : undefined
+      if (shot.image && !imageNumber) notes.push(`Shot ${shot.n} uses the ${shot.image} image, but no ${shot.image} image is passed, so it has no @Image reference.`)
+      const uses = imageNumber ? ` Uses @Image ${imageNumber}.` : ''
+      const spokenHere = line ? ` They say: "${line}"` : ''
+      timeline.push(`${shot.startSec}-${shot.endSec}s: ${sentence(promptFill(shot.camera, values, problemGiven))} ${sentence(promptFill(shot.action, values, problemGiven))}${uses}${spokenHere}`)
+    }
+  }
+  // Jump cuts follow the fitted pace. A 40 s source squeezed into 15 s is fast even when the source was not.
+  const paceOf = (shots: readonly { startSec: number; endSec: number }[]) =>
+    shots.length === 0 ? 0 : Math.round((shots.reduce((sum, shot) => sum + (shot.endSec - shot.startSec), 0) / shots.length) * 100) / 100
+  const averageShotSec = shotPlan?.ok
+    ? paceOf(shotPlan.shots)
+    : brief.shots?.length
+      ? Math.round(((brief.shots[brief.shots.length - 1].endSec - brief.shots[0].startSec) / brief.shots.length) * 100) / 100
+      : 0
+  const jumpCuts = Boolean(shotPlan?.ok && shotPlan.shots.length > 1 && averageShotSec < AD_JUMP_CUT_UNDER_SEC)
 
   const prompt = [
     `Vertical ${AD_RATIO}, exactly ${durationSec} seconds. ${template.name} ad for ${product}.`,
-    `${sentence(style.camera)} ${sentence(style.texture)}`,
+    `${sentence(template.camera ?? style.camera)} ${sentence(style.texture)}`,
     `Setting: ${sentence(style.setting)}`,
     ...castLines(template, person, brief),
+    jumpCuts ? 'Quick jump cuts: a hard cut at every shot change below, no slow transitions.' : '',
     ...timeline,
-    spoken ? 'Only their voice and room tone. No background music.' : 'No speech and no music. Music is added after.',
-    'No subtitles or on-screen text. No logos other than the product’s own. No floating product.',
-    spoken
-      ? 'They say only the lines written here, word for word. No other claims, numbers, prices, ratings or reviews.'
-      : 'No claims, numbers, prices, ratings or reviews anywhere in the video.',
+    template.rule ?? '',
+    spoken ? AD_PROMPT_SOUND_SPOKEN : AD_PROMPT_SOUND_SILENT,
+    `${AD_PROMPT_NO_TEXT} No logos other than the product’s own. No floating product.`,
+    spoken ? AD_PROMPT_SPOKEN_CLAIMS : AD_PROMPT_SILENT_CLAIMS,
   ].filter(Boolean).join(' ')
 
   return {
     ok: true,
     plan: {
+      medium: 'video',
       template: { id: template.id, name: template.name, evidence: template.evidence },
       style: { id: style.id, name: style.name },
       hookPattern: pattern ? { id: pattern.id, name: pattern.name } : null,
@@ -362,24 +705,26 @@ export function planAd(brief: AdBrief): AdPlanResult {
       notes,
       claimRule: AD_CLAIM_RULE,
       durationSec,
-      cutdown,
+      cutdown: cutdown && !shotPlan?.ok,
       prompt,
       startVideo: {
         model: AD_VIDEO_MODEL,
         duration: durationSec,
         ratio: AD_RATIO,
         resolution: AD_VIDEO_RESOLUTION,
-        generateAudio: spoken,
+        // Always on: nothing adds sound later, and Seedance 2.5 costs the same either way (ENG-1960).
+        generateAudio: true,
       },
       beats,
       captions: beats.filter((beat) => beat.onScreen).map((beat) => ({ startSec: beat.startSec, endSec: beat.endSec, text: beat.onScreen as string })),
       captionStyle: style.captions,
       hookCaptionStyle: pattern?.hookCaptions ?? style.captions,
       captionPlacement: AD_CAPTION_PLACEMENT,
-      captionLook: clean(brief.styleSetId)
-        ? { styleSetId: clean(brief.styleSetId), source: 'style set', note: `Captions take reel style set ${clean(brief.styleSetId)}: its font, colours and layout.` }
-        : { styleSetId: null, source: 'brand default', note: 'Captions take the brand’s default reel look: its font, colours and layout.' },
+      captionLook: captionLook(brief.styleSetId),
       missing,
+      ...(brief.shots
+        ? { timing: { source: shotPlan?.ok ? ('shots' as const) : ('template' as const), shotCount: brief.shots.length, averageShotSec, jumpCuts } }
+        : {}),
     },
   }
 }
@@ -409,9 +754,16 @@ export function listAdLibrary(filter: AdLibraryFilter = {}) {
   return {
     shape: {
       ratio: AD_RATIO,
-      durationSec: { min: AD_DURATION_MIN, max: AD_DURATION_MAX, default: AD_DURATION_DEFAULT, cutdownUnder: AD_CUTDOWN_UNDER },
+      durationSec: {
+        min: AD_DURATION_MIN,
+        max: AD_DURATION_MAX,
+        default: AD_DURATION_DEFAULT,
+        cutdownUnder: AD_CUTDOWN_UNDER,
+        note: `Most templates plan up to ${AD_TEMPLATE_MAX_DEFAULT} s. Templates with maxSec ${AD_DURATION_MAX} go to one full Seedance 2.5 render. A longer ask is planned at ${AD_DURATION_MAX} s and nothing is stitched on. The image template has no length: plan_ad returns start_image arguments for it.`,
+      },
       model: AD_VIDEO_MODEL,
     },
+    aliases: Object.fromEntries(Object.entries(AD_FORMAT_ALIASES).map(([label, alias]) => [label, { template: alias.template, style: alias.style, note: alias.note }])),
     ...(filter.goal || filter.category || filter.audience || filter.needs ? { filter } : {}),
     claimRule: AD_CLAIM_RULE,
     captionLook: AD_CAPTION_LOOK_RULE,
@@ -433,6 +785,8 @@ export function listAdLibrary(filter: AdLibraryFilter = {}) {
       name: template.name,
       bestFor: template.bestFor,
       cast: template.cast,
+      medium: template.medium ?? 'video',
+      maxSec: template.medium === 'image' ? null : adTemplateMaxSec(template),
       tags: { category: [...template.tags.category], audience: [...template.tags.audience], needs: [...template.tags.needs] },
       styles: [...template.styles],
       hookPatterns: AD_HOOK_PATTERNS.filter((pattern) => pattern.pairsWith.includes(template.id) && (!filter.goal || pattern.goals.includes(filter.goal))).map((pattern) => pattern.id),

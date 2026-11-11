@@ -2,10 +2,22 @@ import { SEEDREAM_ENDPOINT, SEEDREAM_PRO_MODEL, isAllowedImageHost } from './ai-
 import { studioUrlForVendorFetch } from '@/lib/storage/studio-signed-playback'
 
 export class SeedreamTargetedEditError extends Error {
-  constructor(message: string, readonly outcome: 'rejected' | 'unknown') {
+  /**
+   * ENG-2027 — `contentRefused`: Seedream answered and declined on content grounds (its
+   * `…SensitiveContentDetected` / policy codes, e.g. a copyright filter on a real news photo).
+   * Only these edits go on to the fallback editors; every other refusal ends the edit as before.
+   */
+  constructor(message: string, readonly outcome: 'rejected' | 'unknown', readonly contentRefused = false) {
     super(message)
     this.name = 'SeedreamTargetedEditError'
   }
+}
+
+/** ENG-2027 — BytePlus's content-policy refusal codes (input or output picture, or the prompt). */
+const SEEDREAM_CONTENT_REFUSAL = /SensitiveContentDetected|PolicyViolation/
+
+export function isSeedreamContentRefusal(status: number, detail: string): boolean {
+  return status === 400 && SEEDREAM_CONTENT_REFUSAL.test(detail)
 }
 
 export function requireSeedreamTargetedEditApiKey(
@@ -69,6 +81,7 @@ export async function submitSeedreamTargetedEdit(input: {
     throw new SeedreamTargetedEditError(
       `Seedream targeted edit error ${response.status}: ${detail.slice(0, 300)}`,
       definitive ? 'rejected' : 'unknown',
+      definitive && isSeedreamContentRefusal(response.status, detail),
     )
   }
   const body = await response.json() as { data?: Array<{ url?: string }>; model?: string }

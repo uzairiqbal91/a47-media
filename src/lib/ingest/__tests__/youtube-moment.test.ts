@@ -12,7 +12,7 @@ import { describe, expect, it, vi } from 'vitest'
 vi.mock('@/lib/ops/report-ops-alert', () => ({ reportOpsAlert: vi.fn(async () => ({ outcome: 'created' })) }))
 
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
-import { SECTION_RUN_MAX_WAIT_MS, chargeMinimumFrom, startWithChargeFloor, YOUTUBE_SECTION_MAX_CHARGE_USD, CHARGE_FLOOR_RETRY_MAX_USD, checkYouTubeCuttable, downloadSeconds, downloadYouTubeMoment, downloadYouTubeSection, spokenTrack, titleLanguage, linesToRead, momentPrompt, noMomentReason, wordStem, needsShrink, readMoment, readYouTubeTranscript, sectionRequests, sectionStartSeconds, sectionTimeframe, safeShrinkArgs, shrinkArgs, SOUND_ONLY_REASON, SOUND_ONLY_THEN_NOTHING_REASON, transcriptLines, fallbackTranscriptLines, transcriptServiceFailed, TRANSCRIPT_SERVICE_DOWN_REASON } from '../youtube-moment'
+import { SECTION_RUN_MAX_WAIT_MS, chargeMinimumFrom, startWithChargeFloor, YOUTUBE_SECTION_MAX_CHARGE_USD, CHARGE_FLOOR_RETRY_MAX_USD, checkYouTubeCuttable, downloadSeconds, downloadYouTubeMoment, downloadYouTubeSection, spokenLanguage, spokenTrack, titleLanguage, trackLanguage, linesToRead, momentPrompt, noMomentReason, wordStem, needsShrink, readMoment, readYouTubeTranscript, sectionRequests, sectionStartSeconds, sectionTimeframe, safeShrinkArgs, shrinkArgs, SOUND_ONLY_REASON, SOUND_ONLY_THEN_NOTHING_REASON, transcriptLines, fallbackTranscriptLines, transcriptServiceFailed, TRANSCRIPT_SERVICE_DOWN_REASON } from '../youtube-moment'
 
 // The transcript actor's real shape (WWDC 2024, 13 Oct).
 const rows = [{ transcript: [
@@ -284,6 +284,9 @@ describe('ENG-1326 — the transcript and any part of the video, on their own', 
     expect(first?.text).toBe('I just interrupted you before we started')
     expect(runActor.mock.calls.map(([a]) => a)).toEqual(['starvibe/youtube-video-transcript', 'pintostudio/youtube-transcript-scraper'])
     expect((runActor.mock.calls[1] as unknown[])[1]).toEqual({ videoUrl: 'https://www.youtube.com/watch?v=D76BdIPTfGw', targetLanguage: 'en' })
+    // ENG-1930 — the second actor names no track language, so its lines give the watch no caption hint.
+    expect(got.ok && got.language).toBeFalsy()
+    expect(got.ok && got.spoken).toBeFalsy()
   })
   it('both actors failing in an outage says the service is down, not that the video has no transcript (ENG-1967)', async () => {
     const runActor = vi.fn(async (actor: string) => run(actor.startsWith('pintostudio') ? 'f' : 't'))
@@ -333,6 +336,42 @@ describe('staging, 16 Oct — the transcript in the language the video is spoken
     expect(spokenTrack({ ...dubbed, language: 'en' })).toBeNull()
     expect(spokenTrack({ ...dubbed, available_languages: ['Arabic (auto-generated)'] })).toBeNull()
     expect(spokenTrack({ title: 'EP177 | Tun Daim: Perjalanan Hidup & Legasi, Hubungan Anwar', language: 'en', available_languages: ['English', 'Malay', 'English (auto-generated)'] })).toBe('ms')
+  })
+  it('ENG-1930: Steve Jobs at Stanford (9 tracks, Arabic read first, one English auto track) is English', () => {
+    const jobs = {
+      title: "Steve Jobs' 2005 Stanford Commencement Address",
+      language: 'ar',
+      available_languages: ['Arabic', 'English - English', 'Italian', 'Japanese', 'Khmer', 'Portuguese (Brazil)', 'Spanish - Spanish', 'Spanish (Spain)', 'English (auto-generated)'],
+    }
+    expect(titleLanguage(jobs.title)).toBeNull()
+    expect(spokenLanguage(jobs)).toBe('en')
+    expect(spokenTrack(jobs)).toBe('en')
+    expect(spokenTrack({ ...jobs, language: 'en' })).toBeNull()
+  })
+  it('ENG-1930: the spoken language — title, then the ONE auto track; never an English guess', () => {
+    // Only a foreign track and nothing saying what is spoken: unknown.
+    expect(spokenLanguage({ title: 'Elon', language: 'ar', available_languages: ['Arabic'] })).toBeNull()
+    // Arabic and English, and nothing saying which is spoken: not the English translation.
+    expect(spokenLanguage({ title: 'Elon', language: 'ar', available_languages: ['Arabic', 'English'] })).toBeNull()
+    expect(spokenLanguage({ title: 'Les images', language: 'fr', available_languages: ['English', 'French'] })).toBeNull()
+    // One auto track names the audio, even with no English at all.
+    expect(spokenLanguage({ title: 'Elon', language: 'en', available_languages: ['English', 'Malay (auto-generated)'] })).toBe('ms')
+    // Several auto tracks are machine dubs: they say nothing.
+    expect(spokenLanguage({ title: 'Elon', language: 'ar', available_languages: ['Arabic (auto-generated)', 'French (France) (auto-generated)'] })).toBeNull()
+    // "Malayalam" is not Malay.
+    expect(spokenLanguage({ title: 'Elon', language: 'ml', available_languages: ['Malayalam (auto-generated)'] })).toBeNull()
+    expect(trackLanguage({ language: 'en-US' })).toBe('en')
+  })
+  it('ENG-1930: the read says which track it holds and what is spoken', async () => {
+    const runActor = vi.fn(async (_a: string, input: { language?: string }) => ({ status: 'SUCCEEDED', datasetId: input.language ?? 'ar', costUsd: 0.005, runId: 'r', indeterminate: false }))
+    const lines = (word: string) => Array.from({ length: 5 }, (_, i) => ({ start: i, end: i + 1, text: `${word} ${i}` }))
+    const tracks = ['Arabic', 'English - English', 'English (auto-generated)']
+    const readDataset = vi.fn(async (id: string) => [{ title: "Steve Jobs' 2005 Stanford Commencement Address", language: id, available_languages: tracks, transcript: lines(id === 'en' ? 'hello' : 'مرحبا') }])
+    const got = await readYouTubeTranscript('https://youtu.be/UF8uR6Z6KLc', { waitMs: 60_000, deps: { runActor: runActor as never, readDataset: readDataset as never } })
+    expect(got).toMatchObject({ ok: true, language: 'en', spoken: 'en' })
+    expect(got.ok && got.lines[0].text).toBe('hello 0')
+    // The manual English track is the one asked for by language; the actor serves it ahead of the auto one.
+    expect((runActor.mock.calls[1] as unknown[])[1]).toEqual({ youtube_url: 'https://www.youtube.com/watch?v=UF8uR6Z6KLc', language: 'en' })
   })
   it('a dubbed video is read again in its own language', async () => {
     const runActor = vi.fn(async (_a: string, input: { language?: string }) => ({ status: 'SUCCEEDED', datasetId: input.language ? 'en' : 'ar', costUsd: 0.005, runId: 'r', indeterminate: false }))

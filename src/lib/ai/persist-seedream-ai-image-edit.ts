@@ -1,11 +1,20 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-import { SEEDREAM_PRO_MODEL, STORAGE_BUCKET, type AiImageGeneration } from '@/lib/ai/ai-image-models'
+import { NANO_BANANA_PRO_MODEL, SEEDREAM_PRO_MODEL, STORAGE_BUCKET, type AiImageGeneration } from '@/lib/ai/ai-image-models'
 import { safeFetch } from '@/lib/net/safe-fetch'
 import { studioDurablePointer } from '@/lib/storage/studio-signed-playback'
 import { uploadImageThumbnail } from './image-storage'
 
 const MAX_EDITED_IMAGE_BYTES = 30 * 1024 * 1024
+
+/**
+ * ENG-2027 — `ai_image_generations.model` holds VENDOR model ids (`ai_image_generations_model_check`):
+ * a fallback editor is stored under its vendor id, never the app's short name.
+ */
+const EDITOR_MODEL_COLUMN: Record<'gpt-image-2.5-flare' | 'nano-banana-pro', string> = {
+  'gpt-image-2.5-flare': 'gpt-image-2.5-flare',
+  'nano-banana-pro': NANO_BANANA_PRO_MODEL,
+}
 
 /**
  * Persist one flattened Seedream edit as a separate AI Images generation.
@@ -21,6 +30,8 @@ export async function persistSeedreamAiImageEditResult(params: {
   source: AiImageGeneration
   instruction: string
   resultUrl: string
+  /** ENG-2027 — the fallback editor that made it when Seedream refused. Absent = Seedream 5.0 Pro. */
+  editorModel?: 'gpt-image-2.5-flare' | 'nano-banana-pro'
 }): Promise<AiImageGeneration> {
   const { data: existing, error: existingError } = await params.client
     .from('ai_image_generations')
@@ -44,7 +55,7 @@ export async function persistSeedreamAiImageEditResult(params: {
       prompt: params.instruction.trim(),
       negative_prompt: null,
       size: '2K',
-      model: SEEDREAM_PRO_MODEL,
+      model: params.editorModel ? EDITOR_MODEL_COLUMN[params.editorModel] : SEEDREAM_PRO_MODEL,
       status: 'processing',
       reference_image_url: JSON.stringify([studioDurablePointer(sourceImageUrl)]),
       media_request_id: null,

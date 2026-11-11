@@ -173,6 +173,9 @@ function makeClient(scenario: Scenario) {
           if (typeof state.eqs.provider === 'string') {
             rows = rows.filter(row => row.provider === state.eqs.provider)
           }
+          if ('options->>previewMock' in state.eqs) {
+            rows = rows.filter(row => (row.options as { previewMock?: unknown } | null)?.previewMock == null)
+          }
           if (state.retryCutoff) {
             const cutoff = state.retryCutoff
             rows = rows.filter(row => {
@@ -290,6 +293,18 @@ afterEach(() => {
 })
 
 describe('drainPendingJobs — provider-scoped admission (KTD1)', () => {
+  it('never sends a pending row a branch preview made to a vendor (ENG-1956)', async () => {
+    const previewRow = klingRow('preview-1', { options: { ...klingRow('x').options, previewMock: true } })
+    const { client, updates } = makeClient({ active: [], pending: [previewRow, klingRow('k2')] })
+
+    const result = await drainPendingJobs(client)
+
+    expect(submitKlingJob).toHaveBeenCalledTimes(1)
+    expect(updates.some(update => update.eqs.id === 'preview-1')).toBe(false)
+    expect(updates.find(update => update.payload.status === 'processing')?.eqs.id).toBe('k2')
+    expect(result.submitted).toBe(1)
+  })
+
   it.each(['auto', 'manual'])('uses the saved %s receipt on a Seedance face-block', async (routingMode) => {
     const row = {
       ...seedanceRow('s1'),

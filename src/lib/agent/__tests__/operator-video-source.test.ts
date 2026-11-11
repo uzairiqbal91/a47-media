@@ -44,6 +44,7 @@ import {
 } from '@/lib/agent/operator-video-source'
 import { WatchVideoError, WATCH_VIDEO_CREDIT_COST } from '@/lib/agent/watch-video'
 import { READ_SOCIAL_POST_CENTS } from '@/lib/usage/prices'
+import { WATCH_VIDEO_NOT_WATCHED_CREDIT_COST } from '@/lib/agent/tool-costs'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 const WS = '11111111-1111-1111-1111-111111111111'
@@ -152,6 +153,34 @@ describe('read — charge, watch, and what comes back', () => {
     expect(calls[0].args.p_dedupe_id).toMatch(/^[0-9a-f-]{36}$/)
   })
 
+  it('ENG-1926: a 15-minute cut is cited as the opening, and a missing sound is not cited as speech', async () => {
+    watchMock.mockResolvedValueOnce({
+      ...WATCHED,
+      analysis: {
+        ...WATCHED.analysis,
+        transcript: 'The fee drops in October.',
+        onScreenText: 'October',
+        partial: true,
+        partialReason: 'duration_cap',
+      },
+    })
+    const cut = await makeReader().read(TIKTOK)
+    expect(cut.ok).toBe(true)
+    if (!cut.ok) return
+    expect(cut.video.transcript).toMatch(/^Only the first 15 minutes were watched\. The fee drops/)
+    expect(cut.video.onScreenText).toMatch(/^Only the first 15 minutes were watched\. October/)
+
+    watchMock.mockResolvedValueOnce({
+      ...WATCHED,
+      analysis: { ...WATCHED.analysis, transcript: 'I think they said the fee drops.', soundMissing: true },
+    })
+    const silent = await makeReader().read(TIKTOK_2)
+    expect(silent.ok).toBe(true)
+    if (!silent.ok) return
+    expect(silent.video.transcript).toBe('')
+    expect(silent.video.caption).toBe('Everything changing')
+  })
+
   it('charges ONCE PER VIDEO, with a different dedupe id for each', async () => {
     const r = makeReader()
     await r.read(TIKTOK)
@@ -186,6 +215,31 @@ describe('read — charge, watch, and what comes back', () => {
     const out = await makeReader().read(TIKTOK)
     expect(out.ok).toBe(false)
     expect(watchMock).not.toHaveBeenCalled()
+    expect(calls.map((c) => c.fn)).toEqual(['deduct_credits'])
+  })
+})
+
+describe('ENG-1925 — a caption-only result is priced as caption-only', () => {
+  const NOT_WATCHED = {
+    ...WATCHED,
+    analysis: { ...WATCHED.analysis, partial: true, partialReason: 'not_watched' as const },
+  }
+
+  it('refunds the difference on the same dedupe key, once', async () => {
+    watchMock.mockResolvedValueOnce(NOT_WATCHED)
+    const out = await makeReader().read(TIKTOK)
+    expect(out.ok).toBe(true)
+    expect(calls.map((c) => c.fn)).toEqual(['deduct_credits', 'refund_credits'])
+    expect(calls[0].args.p_amount).toBe(WATCH_VIDEO_CREDIT_COST)
+    expect(calls[1].args.p_amount).toBe(WATCH_VIDEO_CREDIT_COST - WATCH_VIDEO_NOT_WATCHED_CREDIT_COST)
+    // Same charge ref as the deduction, so the refund returns to the bucket it came from and the
+    // usage ledger caps it at what was charged.
+    expect(calls[1].args.p_usage_ref).toBe(`dd:${calls[0].args.p_dedupe_id}`)
+  })
+
+  it('a watched video is still charged in full, with no refund', async () => {
+    const out = await makeReader().read(TIKTOK)
+    expect(out.ok).toBe(true)
     expect(calls.map((c) => c.fn)).toEqual(['deduct_credits'])
   })
 })

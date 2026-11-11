@@ -13,6 +13,7 @@ describe('plan_ad captions', () => {
         cta: 'Shop now.',
       })
       if (!result.ok) throw new Error(result.error)
+      if (result.plan.medium !== 'video') throw new Error('image plan')
       expect(result.plan.missing).toContain('problem')
       expect(result.plan.beats.find((beat) => beat.job === 'proof')?.onScreen).toBeUndefined()
       expect(result.plan.captions.map((caption) => caption.text).join(' ')).not.toMatch(/usual hassle/i)
@@ -32,6 +33,7 @@ describe('plan_ad captions', () => {
         claim,
       })
       if (!result.ok) throw new Error(result.error)
+      if (result.plan.medium !== 'video') throw new Error('image plan')
       expect(result.plan.hookPattern).toBeNull()
       expect(result.plan.captions[0].text).toBe(claim)
       expect(result.plan.missing).not.toContain('claim')
@@ -73,6 +75,7 @@ describe('plan_ad captions', () => {
       cta: 'Shop now.',
     })
     if (!result.ok) throw new Error(result.error)
+    if (result.plan.medium !== 'video') throw new Error('image plan')
     expect(result.plan.captions[0]?.text).toBe('Dewy skin in one step')
     expect(result.plan.missing).not.toContain('hook')
     expect(result.plan.missing).toContain('problem')

@@ -247,6 +247,7 @@ export function planAdSet(briefs: readonly AdBrief[]): { ok: true; plans: AdPlan
   for (const brief of briefs) {
     const result = planAd(brief)
     if (!result.ok) return result
+    if (result.plan.medium !== 'video') return { ok: false, error: 'make_ad makes a video. The image template is a still: use plan_ad, then start_image.' }
     plans.push(result.plan)
   }
   return { ok: true, plans }

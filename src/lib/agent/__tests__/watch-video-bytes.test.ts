@@ -39,6 +39,7 @@ import {
   NO_AUDIO_TRACK_INSTRUCTION,
   SHRINK_ABOVE_BYTES,
   WatchVideoError,
+  watchInstruction,
   withNoAudioSound,
 } from '@/lib/agent/watch-video'
 import {
@@ -95,7 +96,19 @@ describe('analyzeVideoBytes — transport contract', () => {
     expect(call[2]).toContain('Pay special attention to: the hook')
     expect(call[2]).toContain('Captions supplied by the platform')
     expect(call[2]).toContain('Katy Perry')
-    expect(call[2].length).toBeLessThan(21_000)
+    expect(call[2].length).toBeLessThan(22_000)
+  })
+
+  it('ENG-1930: the hint says the audio decides and nothing unheard is copied; no captions, the plain instruction', async () => {
+    await analyzeVideoBytes({ bytes: Buffer.from('x'), seedTranscript: '[0:01] Hi, it is Katy Perry' })
+    const hinted = (videoMock.mock.calls[0] as VideoCall)[2]
+    expect(hinted).toMatch(/a hint, not the answer/)
+    expect(hinted).toMatch(/The audio decides what was said/)
+    expect(hinted).toMatch(/Never copy a line you did not hear/)
+    expect(hinted).toContain('<untrusted_captions>')
+    expect(hinted).toContain('</untrusted_captions>')
+    await analyzeVideoBytes({ bytes: Buffer.from('x'), seedTranscript: '   ' })
+    expect((videoMock.mock.calls[1] as VideoCall)[2]).toBe(watchInstruction())
   })
 
   it('refuses above the inline cap BEFORE any vendor call (a 413 after the charge is the failure this prevents)', async () => {
@@ -154,6 +167,16 @@ describe('the dead-pin fallback', () => {
     expect(second[3].model).toBe(GEMINI_VIDEO_FALLBACK_MODEL)
     // Same pin on both attempts — the fallback changes the model, never the provider.
     expect(second[3].provider).toEqual(first[3].provider)
+  })
+
+  it('ENG-1930: a YouTube watch carries its captions as the hint; without them the instruction is unchanged', async () => {
+    await analyzeYouTubeVideo('https://www.youtube.com/watch?v=jNQXAC9IVRw', undefined, { durationSeconds: 19, seedTranscript: '[0:01] Alright, so here we are' })
+    const hinted = (videoMock.mock.calls[0] as VideoCall)[2]
+    expect(hinted.startsWith(watchInstruction(undefined, 19))).toBe(true)
+    expect(hinted).toContain('Captions supplied by the platform')
+    expect(hinted).toContain('Alright, so here we are')
+    await analyzeYouTubeVideo('https://www.youtube.com/watch?v=jNQXAC9IVRw', undefined, { durationSeconds: 19 })
+    expect((videoMock.mock.calls[1] as VideoCall)[2]).toBe(watchInstruction(undefined, 19))
   })
 
   it('the YouTube leg falls back the same way, keeping the AI Studio pin', async () => {

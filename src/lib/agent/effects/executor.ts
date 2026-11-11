@@ -43,6 +43,7 @@ import {
   type AgentEffectSuccessResponse,
 } from './command-contracts'
 import { reportStrippedCheckpointKeys } from './report-stripped-checkpoint-keys'
+import { WATCH_VIDEO_LEASE_SECONDS } from '../watch-video-limits'
 
 export type AgentEffectExecutorErrorCode =
   | 'INVALID_COMMAND'
@@ -855,8 +856,9 @@ export async function executeAgentEffectCommand(
     // downloads the bytes and may shrink them with ffmpeg BEFORE that call. A lease that expires
     // mid-watch lets the step be re-claimed and the whole paid sequence run a second time, while
     // the first invocation is still holding the charge it can no longer refund. Nothing outside
-    // this line is sized on it — a watch leaves no row a reaper fences — so it stays a literal.
-    ...(command.toolName === 'watch_video' ? { leaseSeconds: 330 } : {}),
+    // this line is sized on it — a watch leaves no row a reaper fences. ENG-1927: the watch itself
+    // now runs on one clock sized under this lease (`watch-deadline.ts`, pinned by a test).
+    ...(command.toolName === 'watch_video' ? { leaseSeconds: WATCH_VIDEO_LEASE_SECONDS } : {}),
     // ENG-1936 — the same reason: up to 300 s of sections, so the default 120 s lease would expire
     // and the step be claimed again and paid twice.
     ...(command.toolName === 'find_video_stills' ? { leaseSeconds: 330 } : {}),

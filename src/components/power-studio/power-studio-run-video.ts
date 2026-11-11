@@ -965,7 +965,7 @@ export type RunVideoGenerationResult =
       generationId: string
       versions: Array<{ generationId: string; url: string }>
     }
-  | { ok: false; message: string; code?: 'insufficient_credits' | 'lost'; required?: number }
+  | { ok: false; message: string; code?: 'insufficient_credits' | 'lost' | 'aborted'; required?: number }
 
 export type VideoPollDeps = {
   fetchImpl?: typeof fetch
@@ -974,6 +974,26 @@ export type VideoPollDeps = {
   maxAttempts?: number
   /** Fired as soon as /api/v1/ai-videos returns job ids — persist these before polling. */
   onStarted?: (generationIds: string[]) => void
+  /** ENG-1985 — stops the status checks (canvas left, block deleted). The job itself keeps running. */
+  signal?: AbortSignal
+}
+
+const ABORTED = { ok: false, message: 'Stopped checking', code: 'aborted' } as const
+
+/** A wait that ends early when the checks are stopped. */
+function abortableSleep(sleep: (ms: number) => Promise<void>, signal: AbortSignal | undefined) {
+  if (!signal) return sleep
+  return (ms: number) =>
+    signal.aborted
+      ? Promise.resolve()
+      : new Promise<void>(resolve => {
+          const done = () => {
+            signal.removeEventListener('abort', done)
+            resolve()
+          }
+          signal.addEventListener('abort', done)
+          void sleep(ms).then(done, done)
+        })
 }
 
 const DEFAULT_POLL_MS = 5_000
@@ -990,15 +1010,40 @@ type PollRow = {
   error_message?: string | null
 }
 
+/** ENG-1984 — the longest wait between status checks while the network is down. */
+const NETWORK_RETRY_MAX_MS = 60_000
+
+function isAbortError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && (error as { name?: unknown }).name === 'AbortError'
+}
+
 async function pollOneVideo(
   generationId: string,
   fetchImpl: typeof fetch,
   sleep: (ms: number) => Promise<void>,
   intervalMs: number,
   maxAttempts: number,
-): Promise<{ ok: true; url: string } | { ok: false; message: string; code?: 'lost' }> {
+  signal?: AbortSignal,
+): Promise<{ ok: true; url: string } | { ok: false; message: string; code?: 'lost' | 'aborted' }> {
+  let networkFailures = 0
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    const poll = await fetchImpl(`/api/v1/ai-videos/${generationId}`)
+    if (signal?.aborted) return ABORTED
+    // ENG-1984: a check that never reached the server says nothing about the job. Unknown is not
+    // failed: keep the ids and check again, backing off, until the network is back. These checks do
+    // not use up attempts. A cancelled check (AbortError) still stops the loop.
+    let poll: Response
+    try {
+      poll = await fetchImpl(`/api/v1/ai-videos/${generationId}`)
+    } catch (error) {
+      if (isAbortError(error)) throw error
+      if (signal?.aborted) return ABORTED
+      networkFailures += 1
+      attempt -= 1
+      await sleep(Math.min(intervalMs * 2 ** Math.min(networkFailures - 1, 6), NETWORK_RETRY_MAX_MS))
+      continue
+    }
+    if (signal?.aborted) return ABORTED
+    networkFailures = 0
     if (poll.status === 401) {
       return { ok: false, message: 'Session expired. Sign in again.' }
     }
@@ -1040,7 +1085,7 @@ export async function pollVideoGenerationIds(
   deps: VideoPollDeps = {},
 ): Promise<RunVideoGenerationResult> {
   const fetchImpl = deps.fetchImpl ?? fetch
-  const sleep = deps.sleep ?? defaultSleep
+  const sleep = abortableSleep(deps.sleep ?? defaultSleep, deps.signal)
   const intervalMs = deps.intervalMs ?? DEFAULT_POLL_MS
   const maxAttempts = deps.maxAttempts ?? DEFAULT_MAX_ATTEMPTS
   const ids = generationIds.map(id => id.trim()).filter(Boolean)
@@ -1052,7 +1097,8 @@ export async function pollVideoGenerationIds(
   let lastError = 'Video generation failed'
   let lastCode: 'lost' | undefined
   for (const generationId of ids) {
-    const polled = await pollOneVideo(generationId, fetchImpl, sleep, intervalMs, maxAttempts)
+    const polled = await pollOneVideo(generationId, fetchImpl, sleep, intervalMs, maxAttempts, deps.signal)
+    if (!polled.ok && polled.code === 'aborted') return ABORTED
     if (!polled.ok) {
       lastError = polled.message
       if (polled.code === 'lost') lastCode = 'lost'

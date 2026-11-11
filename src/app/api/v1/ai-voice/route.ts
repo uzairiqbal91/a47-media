@@ -224,7 +224,12 @@ export async function POST(request: NextRequest) {
 }
 
 /** Shared by the cookie route and Bearer `/api/v1`. `publisherId` is the human who is charged. */
-export async function runPublisherVoicePost(request: NextRequest, publisherId: string) {
+export type VoicePostOptions = {
+  /** Runs the vendor call later. Validation, the row insert and the charge still answer now. */
+  deferSynthesis?: (work: () => Promise<void>) => void
+}
+
+export async function runPublisherVoicePost(request: NextRequest, publisherId: string, options: VoicePostOptions = {}) {
   // Anchored once, at the top of the invocation, because every downstream budget
   // is measured against the platform ceiling — not against when the provider call
   // happened to start.
@@ -525,185 +530,201 @@ export async function runPublisherVoicePost(request: NextRequest, publisherId: s
     }
 
     // ---- Charged from here on: every failure path must refund -------------
-    // Tracked so a failure AFTER the object landed can remove it. Without this a
-    // failed finalize leaves a paid-for orphan in a private bucket that no row
-    // points at, so nothing can ever find or clean it.
-    let uploadedPath: string | null = null
-    /**
-     * ENG-1644 — the answer for a reading someone cancelled, or null when it was not cancelled.
-     * The cancel returns the usage only for a reading that never started; one stopped while it was
-     * being made is left to this request's failure path, so it is refunded HERE (`refundVoiceCredits`
-     * is idempotent per generation). "Returned" is said only when the row records it.
-     */
-    const cancelledAnswer = async (): Promise<NextResponse | null> => {
-      const readRow = async () => (await serviceClient.from('ai_voice_generations')
-        .select('status, credits_refunded')
-        .eq('id', row.id)
-        .maybeSingle()).data as { status?: string | null; credits_refunded?: boolean | null } | null
-      const current = await readRow()
-      if (current?.status !== 'cancelled') return null
-      const refunded = current.credits_refunded === true
-        || await refundVoiceCredits(serviceClient, row.id, publisherId, row.credits_charged ?? creditCost, 'cancelled while being made')
-        || (await readRow())?.credits_refunded === true
-      return NextResponse.json({
-        error: refunded
-          ? 'This reading was cancelled. The usage was returned.'
-          : 'This reading was cancelled. We could not return your usage automatically — our team has been notified.',
-        refunded,
-      })
-    }
-    try {
-      const { data: claimed, error: processingError } = await serviceClient.from('ai_voice_generations')
-        .update({ status: 'processing' })
-        .eq('id', row.id)
-        .eq('status', 'pending')
-        .select('id')
-        .maybeSingle()
-      if (processingError) {
-        console.error(`[ai-voice] failed to mark ${row.id} processing:`, processingError)
-        throw new Error('Could not start the reading.')
+    const finish = async (): Promise<NextResponse> => {
+      // Tracked so a failure AFTER the object landed can remove it. Without this a
+      // failed finalize leaves a paid-for orphan in a private bucket that no row
+      // points at, so nothing can ever find or clean it.
+      let uploadedPath: string | null = null
+      /**
+       * ENG-1644 — the answer for a reading someone cancelled, or null when it was not cancelled.
+       * The cancel returns the usage only for a reading that never started; one stopped while it was
+       * being made is left to this request's failure path, so it is refunded HERE (`refundVoiceCredits`
+       * is idempotent per generation). "Returned" is said only when the row records it.
+       */
+      const cancelledAnswer = async (): Promise<NextResponse | null> => {
+        const readRow = async () => (await serviceClient.from('ai_voice_generations')
+          .select('status, credits_refunded')
+          .eq('id', row.id)
+          .maybeSingle()).data as { status?: string | null; credits_refunded?: boolean | null } | null
+        const current = await readRow()
+        if (current?.status !== 'cancelled') return null
+        const refunded = current.credits_refunded === true
+          || await refundVoiceCredits(serviceClient, row.id, publisherId, row.credits_charged ?? creditCost, 'cancelled while being made')
+          || (await readRow())?.credits_refunded === true
+        return NextResponse.json({
+          error: refunded
+            ? 'This reading was cancelled. The usage was returned.'
+            : 'This reading was cancelled. We could not return your usage automatically — our team has been notified.',
+          refunded,
+        })
       }
-      if (!claimed) {
+      try {
+        const { data: claimed, error: processingError } = await serviceClient.from('ai_voice_generations')
+          .update({ status: 'processing' })
+          .eq('id', row.id)
+          .eq('status', 'pending')
+          .select('id')
+          .maybeSingle()
+        if (processingError) {
+          console.error(`[ai-voice] failed to mark ${row.id} processing:`, processingError)
+          throw new Error('Could not start the reading.')
+        }
+        if (!claimed) {
+          const cancelled = await cancelledAnswer()
+          if (cancelled) return cancelled
+          throw new Error('Could not start the reading.')
+        }
+
+        // The provider gets the remaining budget, not a fresh per-attempt timeout.
+        const synthesis = await synthesizeStudioVoice(text, resolvedVoice, deadlineMs)
+        if (synthesis.audio.byteLength > AI_VOICE_MAX_OUTPUT_BYTES) {
+          throw new StudioVoiceSynthesisError('OUTPUT_LIMIT')
+        }
+
+        const storagePath = `${publisherId}/${row.id}.${synthesis.extension}`
+        const { error: uploadError } = await serviceClient.storage
+          .from(AI_VOICE_BUCKET)
+          .upload(storagePath, synthesis.audio, { contentType: synthesis.contentType, upsert: true })
+        if (uploadError) {
+          throw new Error(`Storage upload failed: ${uploadError.message}`)
+        }
+        uploadedPath = storagePath
+
+        const durationSec = synthesis.durationSec
+          ?? Math.round((synthesis.audio.byteLength / MP3_BYTES_PER_SECOND) * 10) / 10
+        const { data: completed, error: completeError } = await serviceClient
+          .from('ai_voice_generations')
+          .update({
+            status: 'completed',
+            storage_path: storagePath,
+            duration_sec: durationSec > 0 ? durationSec : null,
+            completed_at: new Date().toISOString(),
+          })
+          .eq('id', row.id)
+          // CAS, mirroring the cron's mark-failed: never overwrite a terminal status
+          // another writer already set. Without it a sweep that just failed-and-
+          // refunded this row would be overwritten back to `completed`, delivering the
+          // audio AND keeping the refund.
+          .in('status', ['pending', 'processing'])
+          // Same narrowed column list GET uses — a bare .select() returned every
+          // column, so the two endpoints described the same resource differently.
+          .select(AI_VOICE_SELECT_COLUMNS)
+          .single()
+        if (completeError || !completed) {
+          throw new Error(`Failed to finalize generation record: ${completeError?.message ?? 'no row'}`)
+        }
+
+        /**
+         * A failed signed URL must NOT undo a finished generation.
+         *
+         * supabase-storage-js re-throws anything that is not a StorageError, so an
+         * unwrapped throw here would land in the catch below — which removes the
+         * object, flips the completed row to failed and refunds. The audio exists and
+         * is paid for; the worst honest outcome is a row the library re-signs on the
+         * next load.
+         */
+        let signedUrl: string | null = null
+        try {
+          const { data: signed } = await serviceClient.storage
+            .from(AI_VOICE_BUCKET)
+            .createSignedUrl(storagePath, SIGNED_URL_TTL_SECONDS)
+          signedUrl = signed?.signedUrl ?? null
+        } catch (signError) {
+          console.error(`[ai-voice] signed URL mint failed for ${storagePath}:`, signError)
+        }
+
+        return NextResponse.json({ generation: publicGeneration(completed as Record<string, unknown>), audioUrl: signedUrl })
+      } catch (error) {
+        const errorCode = classifyError(error)
+        const safeError = userFacingError(error, errorCode)
+        if (error instanceof StudioVoiceSynthesisError && error.code === 'INVALID_AUDIO') {
+          console.error(`[ai-voice] generation ${row.id} failed (${errorCode})`, {
+            stage: 'audio-validation', status: null, code: error.code, requestId: null,
+          })
+        } else if (error instanceof StudioVoiceSynthesisError && error.diagnostic) {
+          console.error(`[ai-voice] generation ${row.id} failed (${errorCode})`, error.diagnostic)
+        } else if (selection.type === 'clone' && errorCode === 'provider') {
+          // The adapter received no structured DashScope response (for example a
+          // DNS/TLS connection failure). Keep the terminal trace useful without
+          // emitting the raw error, which may echo script text or a provider voice ID.
+          console.error(`[ai-voice] generation ${row.id} failed (${errorCode})`, {
+            stage: 'transport', status: null, code: null, requestId: null,
+          })
+        } else {
+          console.error(`[ai-voice] generation ${row.id} failed (${errorCode})`)
+        }
+
+        // The object outlived the row's usefulness — drop it before we mark the row
+        // failed, so a paid-for orphan is not left behind in a private bucket.
+        if (uploadedPath) {
+          const { error: orphanError } = await serviceClient.storage.from(AI_VOICE_BUCKET).remove([uploadedPath])
+          if (orphanError) {
+            console.error(`[ai-voice] failed to remove orphaned object ${uploadedPath}:`, orphanError)
+          }
+        }
+
+        // An empty prepaid pool fails everyone at once — one deduped ops alert (R18),
+        // never one per user; the user-facing message stays generic.
+        if (errorCode === 'quota') {
+          await reportProviderQuotaExhausted(serviceClient, 'ilmu', safeError)
+        }
+
+        // The RETURN VALUE is load-bearing. `refundVoiceCredits` resolves false for a
+        // failed RPC, a missing credits row, the 100,000-credit balance ceiling, and
+        // for the "already refunded" sentinel a concurrent DELETE produces. Telling
+        // the user their credits came back in any of those cases is the one lie this
+        // path must never tell — they have no other way to find out.
+        // The amount is read back from the ROW, never recomputed: `refund-voice-credits`
+        // states that invariant because the per-model rate is config-driven and can
+        // drift between the charge and the refund.
         const cancelled = await cancelledAnswer()
         if (cancelled) return cancelled
-        throw new Error('Could not start the reading.')
-      }
 
-      // The provider gets the remaining budget, not a fresh per-attempt timeout.
-      const synthesis = await synthesizeStudioVoice(text, resolvedVoice, deadlineMs)
-      if (synthesis.audio.byteLength > AI_VOICE_MAX_OUTPUT_BYTES) {
-        throw new StudioVoiceSynthesisError('OUTPUT_LIMIT')
-      }
+        const refunded = await refundVoiceCredits(serviceClient, row.id, publisherId, row.credits_charged ?? creditCost, errorCode)
 
-      const storagePath = `${publisherId}/${row.id}.${synthesis.extension}`
-      const { error: uploadError } = await serviceClient.storage
-        .from(AI_VOICE_BUCKET)
-        .upload(storagePath, synthesis.audio, { contentType: synthesis.contentType, upsert: true })
-      if (uploadError) {
-        throw new Error(`Storage upload failed: ${uploadError.message}`)
-      }
-      uploadedPath = storagePath
+        const refundNote = refunded
+          ? 'Your usage has been returned.'
+          : 'We could not return your usage automatically — our team has been notified.'
 
-      const durationSec = synthesis.durationSec
-        ?? Math.round((synthesis.audio.byteLength / MP3_BYTES_PER_SECOND) * 10) / 10
-      const { data: completed, error: completeError } = await serviceClient
-        .from('ai_voice_generations')
-        .update({
-          status: 'completed',
-          storage_path: storagePath,
-          duration_sec: durationSec > 0 ? durationSec : null,
-          completed_at: new Date().toISOString(),
-        })
-        .eq('id', row.id)
-        // CAS, mirroring the cron's mark-failed: never overwrite a terminal status
-        // another writer already set. Without it a sweep that just failed-and-
-        // refunded this row would be overwritten back to `completed`, delivering the
-        // audio AND keeping the refund.
-        .in('status', ['pending', 'processing'])
-        // Same narrowed column list GET uses — a bare .select() returned every
-        // column, so the two endpoints described the same resource differently.
-        .select(AI_VOICE_SELECT_COLUMNS)
-        .single()
-      if (completeError || !completed) {
-        throw new Error(`Failed to finalize generation record: ${completeError?.message ?? 'no row'}`)
-      }
-
-      /**
-       * A failed signed URL must NOT undo a finished generation.
-       *
-       * supabase-storage-js re-throws anything that is not a StorageError, so an
-       * unwrapped throw here would land in the catch below — which removes the
-       * object, flips the completed row to failed and refunds. The audio exists and
-       * is paid for; the worst honest outcome is a row the library re-signs on the
-       * next load.
-       */
-      let signedUrl: string | null = null
-      try {
-        const { data: signed } = await serviceClient.storage
-          .from(AI_VOICE_BUCKET)
-          .createSignedUrl(storagePath, SIGNED_URL_TTL_SECONDS)
-        signedUrl = signed?.signedUrl ?? null
-      } catch (signError) {
-        console.error(`[ai-voice] signed URL mint failed for ${storagePath}:`, signError)
-      }
-
-      return NextResponse.json({ generation: publicGeneration(completed as Record<string, unknown>), audioUrl: signedUrl })
-    } catch (error) {
-      const errorCode = classifyError(error)
-      const safeError = userFacingError(error, errorCode)
-      if (error instanceof StudioVoiceSynthesisError && error.code === 'INVALID_AUDIO') {
-        console.error(`[ai-voice] generation ${row.id} failed (${errorCode})`, {
-          stage: 'audio-validation', status: null, code: error.code, requestId: null,
-        })
-      } else if (error instanceof StudioVoiceSynthesisError && error.diagnostic) {
-        console.error(`[ai-voice] generation ${row.id} failed (${errorCode})`, error.diagnostic)
-      } else if (selection.type === 'clone' && errorCode === 'provider') {
-        // The adapter received no structured DashScope response (for example a
-        // DNS/TLS connection failure). Keep the terminal trace useful without
-        // emitting the raw error, which may echo script text or a provider voice ID.
-        console.error(`[ai-voice] generation ${row.id} failed (${errorCode})`, {
-          stage: 'transport', status: null, code: null, requestId: null,
-        })
-      } else {
-        console.error(`[ai-voice] generation ${row.id} failed (${errorCode})`)
-      }
-
-      // The object outlived the row's usefulness — drop it before we mark the row
-      // failed, so a paid-for orphan is not left behind in a private bucket.
-      if (uploadedPath) {
-        const { error: orphanError } = await serviceClient.storage.from(AI_VOICE_BUCKET).remove([uploadedPath])
-        if (orphanError) {
-          console.error(`[ai-voice] failed to remove orphaned object ${uploadedPath}:`, orphanError)
+        const { error: failedWriteError } = await serviceClient.from('ai_voice_generations')
+          .update({
+            status: 'failed',
+            error_code: errorCode,
+            // The FAILURE REASON only — no refund verdict. `credits_refunded` is the
+            // single renderer of refund state (VoiceHistoryList reads that column), and
+            // freezing a verdict here would both duplicate that sentence in the UI and
+            // keep asserting "not refunded" forever after an operator remediates.
+            error_message: safeError.slice(0, 500),
+          })
+          .eq('id', row.id)
+          .in('status', ['pending', 'processing'])
+        if (failedWriteError) {
+          // Loud: the row is now charged-and-refunded (or charged-and-not) while
+          // still reading as in-flight, which is exactly what the stranded-row sweep
+          // has to clean up later.
+          console.error(`[ai-voice] failed to mark ${row.id} failed:`, failedWriteError)
         }
+
+        return NextResponse.json(
+          { error: `${safeError} ${refundNote}`, refunded },
+          { status: 502 }
+        )
       }
-
-      // An empty prepaid pool fails everyone at once — one deduped ops alert (R18),
-      // never one per user; the user-facing message stays generic.
-      if (errorCode === 'quota') {
-        await reportProviderQuotaExhausted(serviceClient, 'ilmu', safeError)
-      }
-
-      // The RETURN VALUE is load-bearing. `refundVoiceCredits` resolves false for a
-      // failed RPC, a missing credits row, the 100,000-credit balance ceiling, and
-      // for the "already refunded" sentinel a concurrent DELETE produces. Telling
-      // the user their credits came back in any of those cases is the one lie this
-      // path must never tell — they have no other way to find out.
-      // The amount is read back from the ROW, never recomputed: `refund-voice-credits`
-      // states that invariant because the per-model rate is config-driven and can
-      // drift between the charge and the refund.
-      const cancelled = await cancelledAnswer()
-      if (cancelled) return cancelled
-
-      const refunded = await refundVoiceCredits(serviceClient, row.id, publisherId, row.credits_charged ?? creditCost, errorCode)
-
-      const refundNote = refunded
-        ? 'Your usage has been returned.'
-        : 'We could not return your usage automatically — our team has been notified.'
-
-      const { error: failedWriteError } = await serviceClient.from('ai_voice_generations')
-        .update({
-          status: 'failed',
-          error_code: errorCode,
-          // The FAILURE REASON only — no refund verdict. `credits_refunded` is the
-          // single renderer of refund state (VoiceHistoryList reads that column), and
-          // freezing a verdict here would both duplicate that sentence in the UI and
-          // keep asserting "not refunded" forever after an operator remediates.
-          error_message: safeError.slice(0, 500),
-        })
-        .eq('id', row.id)
-        .in('status', ['pending', 'processing'])
-      if (failedWriteError) {
-        // Loud: the row is now charged-and-refunded (or charged-and-not) while
-        // still reading as in-flight, which is exactly what the stranded-row sweep
-        // has to clean up later.
-        console.error(`[ai-voice] failed to mark ${row.id} failed:`, failedWriteError)
-      }
-
-      return NextResponse.json(
-        { error: `${safeError} ${refundNote}`, refunded },
-        { status: 502 }
-      )
     }
+
+    // ENG-1983: the checks, the row and the charge above already answered synchronously; only the
+    // vendor call waits. A long MCP reading returns here so a 402 or 429 still reached the caller.
+    if (options.deferSynthesis) {
+      options.deferSynthesis(async () => {
+        try {
+          await finish()
+        } catch {
+          console.error(`[ai-voice] deferred reading ${row.id} failed outside its own error path`)
+        }
+      })
+      return NextResponse.json({ generation: publicGeneration(row as Record<string, unknown>), outcome: 'started' }, { status: 202 })
+    }
+    return await finish()
   } catch (error) {
     console.error('[ai-voice] unhandled error:', error)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })

@@ -30,6 +30,7 @@ import {
 } from '@/lib/studio/character-lock'
 import type { Edge } from '@xyflow/react'
 import { newSubmitKey, postGenerationSubmit } from '@/lib/media/submit-generation'
+import { encodePendingStart, pendingStartIdFor } from '@/lib/power-studio/pending-start'
 import { isCharacterLockData, isScaleChartData } from './power-studio-catalog'
 import { SCALE_CHART_PERSON_HANDLE, SCALE_CHART_PRODUCT_HANDLE } from './power-studio-scale-chart'
 import {
@@ -37,6 +38,7 @@ import {
   NODE_OUTPUT_KIND,
   type PowerNodeData,
   type PowerNodeKind,
+  type PowerNodeOptionValue,
 } from './power-studio-graph'
 
 export type PowerStudioImageNode = {
@@ -252,7 +254,67 @@ export type ImageGenerationApiResult = {
 
 export type RunImageGenerationResult =
   | { ok: true; imageUrl: string; generationId: string; images: Array<{ url: string; generationId: string }> }
-  | { ok: false; message: string; code?: 'insufficient_credits'; required?: number }
+  /**
+   * `processing`: the server has the run and is still making it. `unreachable`: no answer came
+   * back, so it may have started. Neither is a failure (ENG-1984): ask again with the same keys.
+   */
+  | { ok: false; message: string; code?: 'insufficient_credits' | 'processing' | 'unreachable'; required?: number }
+
+/** How many requests (and so submit keys) one run of this cube sends. */
+export function imageRequestCount(request: Pick<ResolvedImageRun, 'count' | 'model'>): number {
+  const perRequest = Math.min(request.count, maxBatchFor(request.model))
+  return Math.max(1, Math.ceil(request.count / Math.max(perRequest, 1)))
+}
+
+/** A signed link's token changes on reload. The path is the same file. */
+function stableReferenceUrl(url: string): string {
+  return url.split('?')[0]?.split('#')[0] ?? url
+}
+
+/** A short fingerprint of what a run asks for, so a saved key is only reused for the same run. */
+export function imageRunFingerprint(request: ResolvedImageRun): string {
+  const text = JSON.stringify({
+    ...request,
+    reference_image_urls: request.reference_image_urls.map(stableReferenceUrl),
+  })
+  let hash = 0x811c9dc5
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  return (hash >>> 0).toString(36)
+}
+
+/**
+ * ENG-1984 — saved on an image cube: the submit keys of a run whose answer is not known yet, with
+ * the fingerprint of what it asked for. Run again for the same thing reuses them (replayed, never
+ * charged twice); anything else makes new keys.
+ */
+export const IMAGE_SUBMIT_KEYS_OPTION = 'imageSubmitKeys'
+
+/** The keys for this run: the saved ones when they were for this same run, else new ones. */
+export function imageSubmitKeysFor(options: Record<string, PowerNodeOptionValue>, request: ResolvedImageRun): string[] {
+  const count = imageRequestCount(request)
+  const saved = pendingStartIdFor(options[IMAGE_SUBMIT_KEYS_OPTION], imageRunFingerprint(request))?.split(',') ?? []
+  return saved.length === count && saved.every(Boolean) ? saved : Array.from({ length: count }, newSubmitKey)
+}
+
+export function withImageSubmitKeys(
+  options: Record<string, PowerNodeOptionValue>,
+  keys: string[],
+  request: ResolvedImageRun,
+): Record<string, PowerNodeOptionValue> {
+  return { ...options, [IMAGE_SUBMIT_KEYS_OPTION]: encodePendingStart(keys.join(','), imageRunFingerprint(request)) }
+}
+
+export function withoutImageSubmitKeys(options: Record<string, PowerNodeOptionValue>): Record<string, PowerNodeOptionValue> {
+  const { [IMAGE_SUBMIT_KEYS_OPTION]: _keys, ...rest } = options
+  return rest
+}
+
+function stillUnknown(result: RunImageGenerationResult): boolean {
+  return !result.ok && (result.code === 'processing' || result.code === 'unreachable')
+}
 
 /**
  * POST /api/v1/ai-images for one Power Studio image cube. The route makes at most `maxBatchFor` images
@@ -263,22 +325,55 @@ export type RunImageGenerationResult =
 export async function runImageGeneration(
   request: ResolvedImageRun,
   fetchImpl: typeof fetch = fetch,
+  submitKeys?: string[],
 ): Promise<RunImageGenerationResult> {
   const perRequest = Math.min(request.count, maxBatchFor(request.model))
-  if (request.count <= perRequest) return postImageGeneration(request, fetchImpl)
+  const keyAt = (i: number) => submitKeys?.[i] ?? newSubmitKey()
+  if (request.count <= perRequest) return postImageGeneration(request, fetchImpl, keyAt(0))
   const results = await Promise.all(
     Array.from({ length: Math.ceil(request.count / perRequest) }, (_, i) =>
-      postImageGeneration({ ...request, count: Math.min(perRequest, request.count - i * perRequest) }, fetchImpl),
+      postImageGeneration({ ...request, count: Math.min(perRequest, request.count - i * perRequest) }, fetchImpl, keyAt(i)),
     ),
   )
   const images = results.flatMap(result => (result.ok ? result.images : []))
   if (images.length) return { ok: true, imageUrl: images[0].url, generationId: images[0].generationId, images }
-  return results.find(result => !result.ok && result.code === 'insufficient_credits') ?? results[0]
+  return (
+    results.find(result => !result.ok && result.code === 'insufficient_credits')
+    ?? results.find(stillUnknown)
+    ?? results[0]
+  )
+}
+
+/** ENG-1984 — how long a cube keeps asking after a `processing` or unanswered submit. */
+const IMAGE_RECHECK_WAITS_MS = [2_000, 5_000, 10_000, 20_000, 30_000, 60_000, 60_000, 60_000]
+
+/**
+ * Runs the cube with the keys the caller saved on the block, and while the answer is "still being
+ * made" or never came back, asks again with the same keys. The server replays the first request's
+ * pictures for a known key and never charges it twice. Each replay itself waits up to ~4 minutes
+ * for the picture. If the answer is still unknown at the end, the caller keeps the keys so the
+ * next Run replays too.
+ */
+export async function runImageGenerationUntilSettled(
+  request: ResolvedImageRun,
+  submitKeys: string[],
+  deps: { fetchImpl?: typeof fetch; sleep?: (ms: number) => Promise<void> } = {},
+): Promise<RunImageGenerationResult> {
+  const fetchImpl = deps.fetchImpl ?? fetch
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)))
+  let result = await runImageGeneration(request, fetchImpl, submitKeys)
+  for (const wait of IMAGE_RECHECK_WAITS_MS) {
+    if (!stillUnknown(result)) return result
+    await sleep(wait)
+    result = await runImageGeneration(request, fetchImpl, submitKeys)
+  }
+  return result
 }
 
 async function postImageGeneration(
   request: ResolvedImageRun,
   fetchImpl: typeof fetch,
+  submitKey: string,
 ): Promise<RunImageGenerationResult> {
   try {
     const res = await postGenerationSubmit('/api/v1/ai-images', {
@@ -293,7 +388,7 @@ async function postImageGeneration(
       reference_image_urls: request.reference_image_urls.length
         ? request.reference_image_urls
         : undefined,
-    }, newSubmitKey(), { fetchImpl })
+    }, submitKey, { fetchImpl })
 
     const body = (await res.json().catch(() => ({}))) as {
       error?: string
@@ -303,6 +398,10 @@ async function postImageGeneration(
     if (!res.ok) {
       if (res.status === 402) {
         return { ok: false, message: body.error || 'Insufficient credits', code: 'insufficient_credits' }
+      }
+      // A gateway timeout or bad gateway can come after the charge: the run may still be going.
+      if (res.status === 502 || res.status === 504) {
+        return { ok: false, message: 'Lost contact while making this image.', code: 'unreachable' }
       }
       return { ok: false, message: body.error || 'Image generation failed' }
     }
@@ -317,15 +416,16 @@ async function postImageGeneration(
     )
     if (!images.length) {
       // A retried submit whose first try is still making the picture (ENG-1781): not a failure.
-      if (first.status === 'processing') {
-        return { ok: false, message: 'This image is still being made. It will appear in your library.' }
+      if (first.status === 'processing' || first.status === 'pending') {
+        return { ok: false, message: 'This image is still being made. It will appear in your library.', code: 'processing' }
       }
       return { ok: false, message: first.error_message || 'Image generation failed' }
     }
 
     return { ok: true, imageUrl: images[0].url, generationId: images[0].generationId, images }
   } catch {
-    return { ok: false, message: 'Image generation failed' }
+    // The submit retried and still got no answer: it may have started. Unknown is not failed.
+    return { ok: false, message: 'Lost contact while making this image.', code: 'unreachable' }
   }
 }
 

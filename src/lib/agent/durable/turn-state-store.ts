@@ -23,6 +23,9 @@ const persistedTurnStateSchema = z.strictObject({
     // below: an undeclared key fails the save and a rejected load wipes the turn. Optional so a row
     // persisted before the field existed still loads. Counts `watch_video` charges this turn.
     watchVideoCalls: z.number().int().min(0).max(1_000).optional(),
+    // ENG-1928 — declared HERE in the change that first writes it (same reason as above). Effect
+    // keys that already took a slot, so a retry of the same effect is not a new slot.
+    watchVideoClaims: z.array(z.string().trim().min(1).max(200)).max(8).optional(),
     // ENG-1936 — declared HERE in the change that first writes it (same reason as above): counts
     // `find_video_stills` charges this turn.
     videoStillsCalls: z.number().int().min(0).max(1_000).optional(),
@@ -174,6 +177,94 @@ export async function loadAgentTurnState(
   return parseState(await loadTaskInput(client, taskId, workspaceId))
 }
 
+/**
+ * ENG-1928 — `watchVideoCalls` is the one field two steps of the same turn race on: the model's
+ * parallel tool calls each run as their own durable step, and each loads the turn state, works for
+ * minutes, then saves it. Every write is therefore conditional on the count still being the one this
+ * write read (a PostgREST compare-and-swap); a lost race re-reads and tries again.
+ */
+const WATCH_VIDEO_CALLS_COLUMN = 'input->turnState->urls->>watchVideoCalls'
+const MAX_WRITE_ATTEMPTS = 8
+
+function urlsOf(input: TaskInput): { watchVideoCalls?: unknown; watchVideoClaims?: unknown } | null {
+  const turnState = input.turnState
+  if (!turnState || typeof turnState !== 'object') return null
+  const urls = (turnState as { urls?: unknown }).urls
+  if (!urls || typeof urls !== 'object') return null
+  return urls as { watchVideoCalls?: unknown; watchVideoClaims?: unknown }
+}
+
+function storedWatchVideoCalls(input: TaskInput): unknown {
+  return urlsOf(input)?.watchVideoCalls
+}
+
+function storedWatchClaims(input: TaskInput): string[] {
+  const claims = urlsOf(input)?.watchVideoClaims
+  if (!Array.isArray(claims)) return []
+  return claims.filter((key): key is string => typeof key === 'string' && key.trim().length > 0)
+}
+
+function countOf(value: unknown): number {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : 0
+}
+
+/** Stored keys win over a stale copy, so a late save cannot forget a slot this effect already holds. */
+function unionClaims(stored: readonly string[], parsed: readonly string[] | undefined): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const key of [...stored, ...(parsed ?? [])]) {
+    const trimmed = key.trim()
+    if (!trimmed || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    out.push(trimmed)
+    if (out.length >= 8) break
+  }
+  return out
+}
+
+function withWatchCeiling(
+  parsed: z.infer<typeof persistedTurnStateSchema>,
+  input: TaskInput,
+): z.infer<typeof persistedTurnStateSchema> {
+  const storedCount = storedWatchVideoCalls(input)
+  const claims = unionClaims(storedWatchClaims(input), parsed.urls.watchVideoClaims)
+  if (storedCount === undefined && parsed.urls.watchVideoCalls === undefined && claims.length === 0) return parsed
+  return {
+    ...parsed,
+    urls: {
+      ...parsed.urls,
+      watchVideoCalls: Math.max(countOf(storedCount), parsed.urls.watchVideoCalls ?? 0),
+      ...(claims.length > 0 ? { watchVideoClaims: claims } : {}),
+    },
+  }
+}
+
+/** Write `turnState` only if the stored count is still `storedCount`. True when the row was updated. */
+async function writeIfCountUnchanged(
+  client: SupabaseClient,
+  taskId: string,
+  workspaceId: string,
+  input: TaskInput,
+  turnState: unknown,
+  storedCount: unknown,
+): Promise<boolean> {
+  const update = client
+    .from('agent_tasks')
+    .update({ input: { ...input, turnState } })
+    .eq('id', taskId)
+    .eq('workspace_id', workspaceId)
+  const guarded = storedCount === undefined || storedCount === null
+    ? update.is(WATCH_VIDEO_CALLS_COLUMN, null)
+    : update.eq(WATCH_VIDEO_CALLS_COLUMN, String(storedCount))
+  const { data, error } = await guarded.select('id')
+  if (error) throw new Error('Agent turn state could not be saved.')
+  return Array.isArray(data) && data.length > 0
+}
+
+/**
+ * Save the turn state. The watch count is never lowered: a step that loaded the state before a
+ * parallel watch claimed its slot saves the higher of its count and the stored one.
+ */
 export async function saveAgentTurnState(
   client: SupabaseClient,
   taskId: string,
@@ -181,18 +272,56 @@ export async function saveAgentTurnState(
   state: PersistedAgentTurnState,
 ): Promise<void> {
   const parsed = persistedTurnStateSchema.parse(state)
+  for (let attempt = 0; attempt < MAX_WRITE_ATTEMPTS; attempt += 1) {
+    const input = await loadTaskInput(client, taskId, workspaceId)
+    const stored = storedWatchVideoCalls(input)
+    const turnState = persistedTurnStateSchema.parse(withWatchCeiling(parsed, input))
+    if (await writeIfCountUnchanged(client, taskId, workspaceId, input, turnState, stored)) return
+  }
+  // A lost race must not fail research or read_attachment, which share this save. One last write
+  // still keeps the higher watch count and every claimed key.
   const input = await loadTaskInput(client, taskId, workspaceId)
+  const turnState = persistedTurnStateSchema.parse(withWatchCeiling(parsed, input))
   const { error } = await client
     .from('agent_tasks')
-    .update({
-      input: {
-        ...input,
-        turnState: parsed,
-      },
-    })
+    .update({ input: { ...input, turnState } })
     .eq('id', taskId)
     .eq('workspace_id', workspaceId)
   if (error) throw new Error('Agent turn state could not be saved.')
+}
+
+/**
+ * ENG-1928 — take one of this turn's `watch_video` slots in the database, atomically, before the
+ * charge. Parallel watches each claim against the stored count, so at most `max` succeed whatever
+ * order their steps run in. `count` is the stored count after the call.
+ */
+export async function claimTurnWatchVideoSlot(
+  client: SupabaseClient,
+  taskId: string,
+  workspaceId: string,
+  max: number,
+  effectKey: string,
+): Promise<{ claimed: boolean; count: number }> {
+  const key = effectKey.trim().slice(0, 200)
+  if (!key) throw new Error('Agent turn state could not be saved.')
+  for (let attempt = 0; attempt < MAX_WRITE_ATTEMPTS; attempt += 1) {
+    const input = await loadTaskInput(client, taskId, workspaceId)
+    const stored = storedWatchVideoCalls(input)
+    const claims = storedWatchClaims(input)
+    const count = countOf(stored)
+    // Same effect again (a crash after the charge): the slot is already this key's.
+    if (claims.includes(key)) return { claimed: true, count }
+    if (count >= max) return { claimed: false, count }
+    const state = parseState(input)
+    const turnState = persistedTurnStateSchema.parse({
+      ...state,
+      urls: { ...state.urls, watchVideoCalls: count + 1, watchVideoClaims: unionClaims(claims, [key]) },
+    })
+    if (await writeIfCountUnchanged(client, taskId, workspaceId, input, turnState, stored)) {
+      return { claimed: true, count: count + 1 }
+    }
+  }
+  throw new Error('Agent turn state could not be saved.')
 }
 
 export function agentToolContextFromTurnState(

@@ -15,7 +15,7 @@ export type AdStyle = {
   camera: string
   texture: string
   setting: string
-  /** For product-only and hands-only templates: `silent` leaves room for music added after. Templates with a person always speak. */
+  /** For product-only and hands-only templates: `silent` means no speech; the clip still has its natural sound. Templates with a person always speak. */
   sound: 'spoken' | 'silent'
   /** `headline` holds one line in the middle of the frame; `word-by-word` follows the speech. */
   captions: 'headline' | 'word-by-word'

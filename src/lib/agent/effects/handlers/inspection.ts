@@ -14,6 +14,7 @@ import type {
 import { clientForAgentEffectHandler } from '@/lib/agent/effects/executor'
 import {
   agentToolContextFromTurnState,
+  claimTurnWatchVideoSlot,
   loadAgentTurnState,
   saveAgentTurnState,
   type PersistedAgentTurnState,
@@ -106,7 +107,18 @@ export const INSPECTION_EFFECT_HANDLERS = Object.freeze({
       { workspaceId: context.workspaceId, actorUserId: context.actorUserId },
       client,
       context.effect.providerIdempotencyKey,
-      agentToolContextFromTurnState(context.task.id, state),
+      {
+        ...agentToolContextFromTurnState(context.task.id, state),
+        // ENG-1928 — parallel watches in one message each run here with their own `state`; the
+        // ceiling is claimed against the stored count so at most three are charged.
+        claimWatchVideoSlot: (max) => claimTurnWatchVideoSlot(
+          client,
+          context.task.id,
+          context.workspaceId,
+          max,
+          context.effect.providerIdempotencyKey,
+        ),
+      },
     ))
   },
   // ENG-1936 — stills from a pasted video: an inspection's shape (charged first, settled once). The
