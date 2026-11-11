@@ -4,7 +4,7 @@ import { recordPlatformLearningSignal } from '@/lib/platform-learning'
 import { contentOutputSnippet } from './content-snippet'
 import { refreshLessonSheet } from './lessons'
 import { distillRejectionToLessons, learnedFromRejection, lessonKey, loadOpenLessons, saveLesson } from './propose-rule'
-import type { RejectedPieceContext } from './types'
+import type { LessonScope, RejectedPieceContext } from './types'
 
 export interface RecordRejectionParams {
   client: SupabaseClient
@@ -35,6 +35,11 @@ export interface RecordRejectionParams {
   rejectionKey?: string
   /** The whole capture finishes by this time; defaults to {@link LEARNING_BUDGET_MS} from now. */
   deadlineAt?: number
+  /**
+   * ENG-2006 — who reads the lessons it teaches. `ads` for an Ad review comment: only the video-ad
+   * paths read them, and they merge only with other ad lessons. Defaults to `all`.
+   */
+  scope?: LessonScope
 }
 
 /**
@@ -147,7 +152,7 @@ export async function recordRejectionLearning(params: RecordRejectionParams): Pr
     }
 
     const [open, reviewerIsStaff] = await Promise.all([
-      loadOpenLessons(client, workspaceId),
+      loadOpenLessons(client, workspaceId, params.scope ?? 'all'),
       reviewerIsStaffOrUnknown(client, createdBy),
     ])
     // Rows this rejection already saved to are never merge targets for its other lessons.
@@ -172,7 +177,8 @@ export async function recordRejectionLearning(params: RecordRejectionParams): Pr
     // The sheet rebuild is one more model call: it runs inside the same deadline, or waits for the
     // next capture or panel action (a stale sheet only means the lessons are compacted meanwhile).
     const left = deadlineAt - Date.now()
-    if (params.refreshSheet !== false && left >= SHEET_REFRESH_MIN_MS) {
+    // The sheet merges general lessons only (ENG-2006): an ad lesson never changes it.
+    if (params.refreshSheet !== false && (params.scope ?? 'all') === 'all' && left >= SHEET_REFRESH_MIN_MS) {
       await refreshLessonSheet(client, workspaceId, Math.min(SHEET_REFRESH_TIMEOUT_MS, left - 1_000))
     }
   } catch (err) {

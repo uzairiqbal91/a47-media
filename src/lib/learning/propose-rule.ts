@@ -26,15 +26,25 @@ import {
   inferLessonBans,
   inferLessonTargets,
   isMissingLessonColumnError,
+  isMissingScopeColumnError,
   learningCompletion,
+  LESSON_SCOPE_COLUMN,
   LESSON_TEXT_MAX_CHARS,
+  lessonScopeOf,
   mergeBans,
   normalizeLessonTargets,
   parseLessonBans,
   readModelJsonObject,
   unwrapVerbatimLesson,
 } from './lessons'
-import { LESSON_BAN_PATTERNS, type DistilledLesson, type LessonBan, type LessonTarget, type RejectionContext } from './types'
+import {
+  LESSON_BAN_PATTERNS,
+  type DistilledLesson,
+  type LessonBan,
+  type LessonScope,
+  type LessonTarget,
+  type RejectionContext,
+} from './types'
 
 const MAX_LESSONS_PER_REJECTION = 5
 /** Existing lessons shown to the distiller, most-repeated first, so it can name the one it restates. */
@@ -356,6 +366,11 @@ export interface OpenLessons {
   legacy: boolean
   /** Rows this rejection already inserted or merged into — never a merge target for its other lessons. */
   touched: Set<string>
+  /**
+   * ENG-2006 — the scope these rows were read in, and a new lesson is saved in. Null when the
+   * `scope` column is missing: every open lesson was read, and a new one is saved without it.
+   */
+  scope?: LessonScope | null
 }
 
 const STOPWORDS = new Set([
@@ -525,16 +540,36 @@ const OPEN_LESSON_COLUMNS = 'id, status, rule_text, rule_key, failure_signature,
 const LEGACY_OPEN_LESSON_COLUMNS = 'id, status, rule_text, failure_signature'
 
 /**
- * Every open lesson of the workspace, active first, most-repeated and most-recent first; paged over a
- * total order (`id` last), so no row is skipped or read twice across pages.
+ * Every open lesson of the workspace IN ONE SCOPE (ENG-2006), active first, most-repeated and
+ * most-recent first; paged over a total order (`id` last), so no row is skipped or read twice across
+ * pages. Only these rows are merge targets, so an Ad review comment never merges into a carousel
+ * lesson, nor the other way round. Without the `scope` column every open lesson is read, as before.
  */
-export async function loadOpenLessons(client: SupabaseClient, workspaceId: string): Promise<OpenLessons> {
+export async function loadOpenLessons(client: SupabaseClient, workspaceId: string, scope: LessonScope = 'all'): Promise<OpenLessons> {
+  const scoped = await loadOpenLessonsIn(client, workspaceId, scope)
+  if (scoped.ok) return scoped.open
+  if (!isMissingScopeColumnError(scoped.error)) throw new Error(scoped.error.message)
+  console.warn('[learning/propose-rule] lesson scope column missing: reading every open lesson', { workspaceId, scope })
+  const any = await loadOpenLessonsIn(client, workspaceId, null)
+  if (!any.ok) throw new Error(any.error.message)
+  return any.open
+}
+
+type ReadError = { code?: string | null; message: string }
+
+async function loadOpenLessonsIn(
+  client: SupabaseClient,
+  workspaceId: string,
+  scope: LessonScope | null,
+): Promise<{ ok: true; open: OpenLessons } | { ok: false; error: ReadError }> {
+  // The scope is read with each row and matched after paging, like `fetchActiveLessonRows`.
+  const inScope = (rows: OpenLessonRow[]) => (scope ? rows.filter((row) => lessonScopeOf(row as { scope?: unknown }) === scope) : rows)
   const readAll = async (columns: string, legacy: boolean) => {
     const rows: OpenLessonRow[] = []
     for (let from = 0; ; from += OPEN_LESSON_PAGE) {
       const base = client
         .from('workspace_learning_rules')
-        .select(columns)
+        .select(scope ? `${columns}, ${LESSON_SCOPE_COLUMN}` : columns)
         .eq('client_workspace_id', workspaceId)
         .in('status', ['proposed', 'applied'])
         .order('status', { ascending: true })
@@ -546,15 +581,15 @@ export async function loadOpenLessons(client: SupabaseClient, workspaceId: strin
       if (error) return { rows, error }
       const page = (data ?? []) as unknown as OpenLessonRow[]
       rows.push(...page)
-      if (page.length < OPEN_LESSON_PAGE) return { rows, error: null }
+      if (page.length < OPEN_LESSON_PAGE) return { rows: inScope(rows), error: null }
     }
   }
   const full = await readAll(OPEN_LESSON_COLUMNS, false)
-  if (!full.error) return { rows: full.rows, legacy: false, touched: new Set() }
-  if (!isMissingLessonColumnError(full.error)) throw new Error(full.error.message)
+  if (!full.error) return { ok: true, open: { rows: full.rows, legacy: false, touched: new Set(), scope } }
+  if (!isMissingLessonColumnError(full.error)) return { ok: false, error: full.error }
   const legacy = await readAll(LEGACY_OPEN_LESSON_COLUMNS, true)
-  if (legacy.error) throw new Error(legacy.error.message)
-  return { rows: legacy.rows, legacy: true, touched: new Set() }
+  if (legacy.error) return { ok: false, error: legacy.error }
+  return { ok: true, open: { rows: legacy.rows, legacy: true, touched: new Set(), scope } }
 }
 
 /**
@@ -872,7 +907,7 @@ export async function saveLesson(
     if (inserted.kind === 'failed') return null
     // A concurrent rejection inserted this lesson first: re-read, find it by its key, count this one.
     races += 1
-    const fresh = await loadOpenLessons(client, workspaceId).catch(() => null)
+    const fresh = await loadOpenLessons(client, workspaceId, open.scope ?? 'all').catch(() => null)
     if (!fresh) return null
     open.rows.splice(0, open.rows.length, ...fresh.rows)
   }
@@ -898,9 +933,11 @@ async function insertLesson(
     resolved_at: now,
   }
   const row = open.legacy
-    ? base
+    ? { ...base, ...(open.scope ? { scope: open.scope } : {}) }
     : {
         ...base,
+        // ENG-2006 — saved in the scope it was matched in; left out when the column is missing.
+        ...(open.scope ? { scope: open.scope } : {}),
         rule_key: lessonKey(lesson.text),
         targets: lesson.targets,
         check_spec: { bans: lesson.bans },

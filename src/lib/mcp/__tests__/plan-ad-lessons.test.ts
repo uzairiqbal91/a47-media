@@ -1,0 +1,100 @@
+// @vitest-environment node
+import type { SupabaseClient } from '@supabase/supabase-js'
+import { describe, expect, it, vi } from 'vitest'
+
+import { planAd, type AdImagePlan, type AdPlan } from '@/lib/ads/plan-ad'
+import type { WorkspaceLesson } from '@/lib/learning/types'
+import { applyAdLessonsToPlan, PLAN_AD_LESSONS_NOTE, planWithAdLessons } from '../plan-ad-lessons'
+
+const service = {} as SupabaseClient
+
+function videoPlan(): AdPlan {
+  const result = planAd({ template: 'motion', product: 'Cold brew can', offer: 'Free shipping!', cta: 'Grab yours now! 🔥', hook: 'Cold brew that hits different! ☕' })
+  if (!result.ok || result.plan.medium !== 'video') throw new Error('expected a video plan')
+  return result.plan
+}
+
+const lesson = (id: string, text: string, targets: WorkspaceLesson['targets'], bans: WorkspaceLesson['bans'] = []): WorkspaceLesson => ({
+  id, text, targets, bans, realPhotosOnly: false, failureSignature: 'x', hitCount: 1,
+})
+
+const adLessons = [
+  lesson('l-hook', 'Open on the product, not a face.', ['format']),
+  lesson('l-emoji', 'No emoji and no exclamation marks in the captions.', ['caption'], [
+    { field: 'caption', pattern: 'emoji' },
+    { field: 'caption', pattern: 'exclamation_marks' },
+  ]),
+]
+
+const owner = vi.fn(async () => ({ ok: true, via: 'owner' }) as never)
+const loadOk = vi.fn(async () => ({ ok: true as const, lessons: adLessons }))
+
+describe('applyAdLessonsToPlan', () => {
+  it('lists the lessons in notes, removes banned emoji and exclamation marks from the captions, and returns the ids', () => {
+    const plan = videoPlan()
+    expect(plan.captions.some((c) => /[!🔥☕]/u.test(c.text))).toBe(true)
+    const out = applyAdLessonsToPlan(plan, {
+      texts: ['Open on the product, not a face.', 'No emoji and no exclamation marks in the captions.'],
+      ids: ['l-hook', 'l-emoji'],
+      bans: adLessons[1].bans,
+    })
+    expect(out.lessonIds).toEqual(['l-hook', 'l-emoji'])
+    expect(out.notes).toContain(PLAN_AD_LESSONS_NOTE)
+    expect(out.notes).toContain('- Open on the product, not a face.')
+    expect(out.captions.every((c) => !/[!🔥☕]/u.test(c.text))).toBe(true)
+    expect(out.beats.every((b) => !b.onScreen || !/[!🔥☕]/u.test(b.onScreen))).toBe(true)
+    // The prompt is untouched: Enhance's quote still matches the plan.
+    expect(out.prompt).toBe(plan.prompt)
+  })
+
+  it('leaves a plan unchanged when there are no lessons', () => {
+    const plan = videoPlan()
+    expect(applyAdLessonsToPlan(plan, { texts: [], ids: [], bans: [] })).toBe(plan)
+  })
+})
+
+describe('planWithAdLessons', () => {
+  it('reads the brand’s AD lessons for an allowed workspace', async () => {
+    const plan = videoPlan()
+    const out = await planWithAdLessons(service, 'user-1', plan, 'ws-brand', { resolveActor: owner, loadLessons: loadOk })
+    expect(owner).toHaveBeenCalledWith('ws-brand', 'user-1', service)
+    expect(loadOk).toHaveBeenCalledWith(service, 'ws-brand')
+    expect('lessonIds' in out && out.lessonIds).toEqual(['l-hook', 'l-emoji'])
+  })
+
+  it('reads only ad-scope lessons by default', async () => {
+    vi.resetModules()
+    const loadWorkspaceLessons = vi.fn(async () => ({ ok: true as const, lessons: [] }))
+    vi.doMock('@/lib/learning/lessons', async (orig) => ({ ...(await orig<object>()), loadWorkspaceLessons }))
+    const { planWithAdLessons: fresh } = await import('../plan-ad-lessons')
+    await fresh(service, 'user-1', videoPlan(), 'ws-brand', { resolveActor: owner })
+    expect(loadWorkspaceLessons).toHaveBeenCalledWith(service, 'ws-brand', { scope: 'ads' })
+    vi.doUnmock('@/lib/learning/lessons')
+  })
+
+  it('is unchanged without a workspaceId, for a workspace the caller may not use, and when the read fails', async () => {
+    const plan = videoPlan()
+    const load = vi.fn(async () => ({ ok: true as const, lessons: adLessons }))
+    expect(await planWithAdLessons(service, 'user-1', plan, undefined, { resolveActor: owner, loadLessons: load })).toBe(plan)
+    const refused = vi.fn(async () => ({ ok: false, reason: 'not_found' }) as never)
+    expect(await planWithAdLessons(service, 'user-1', plan, 'ws-other', { resolveActor: refused, loadLessons: load })).toBe(plan)
+    const member = vi.fn(async () => ({ ok: true, via: 'member' }) as never)
+    expect(await planWithAdLessons(service, 'user-1', plan, 'ws-other', { resolveActor: member, loadLessons: load })).toBe(plan)
+    expect(load).not.toHaveBeenCalled()
+    const failed = vi.fn(async () => ({ ok: false as const, error: 'boom' }))
+    expect(await planWithAdLessons(service, 'user-1', plan, 'ws-brand', { resolveActor: owner, loadLessons: failed })).toBe(plan)
+    const thrown = vi.fn(async () => { throw new Error('network') })
+    expect(await planWithAdLessons(service, 'user-1', plan, 'ws-brand', { resolveActor: owner, loadLessons: thrown })).toBe(plan)
+  })
+
+  it('reads nothing for an image or slideshow plan', async () => {
+    const load = vi.fn(async () => ({ ok: true as const, lessons: adLessons }))
+    const image = planAd({ template: 'image', product: 'Cold brew can', offer: 'Free shipping!' })
+    const slideshow = planAd({ template: 'slideshow', product: 'Cold brew can', offer: 'Free shipping!' })
+    if (!image.ok || !slideshow.ok) throw new Error('expected plans')
+    expect((image.plan as AdImagePlan).medium).toBe('image')
+    expect(await planWithAdLessons(service, 'user-1', image.plan, 'ws-brand', { resolveActor: owner, loadLessons: load })).toBe(image.plan)
+    expect(await planWithAdLessons(service, 'user-1', slideshow.plan, 'ws-brand', { resolveActor: owner, loadLessons: load })).toBe(slideshow.plan)
+    expect(load).not.toHaveBeenCalled()
+  })
+})

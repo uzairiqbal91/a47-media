@@ -23,6 +23,7 @@ import {
   LESSON_TARGETS,
   type LessonBan,
   type LessonBanPattern,
+  type LessonScope,
   type LessonTarget,
   type WorkspaceLesson,
 } from './types'
@@ -510,6 +511,17 @@ function isMissingTableError(error: DbError): boolean {
   return error?.code === '42P01' || /relation .* does not exist/i.test(error?.message ?? '')
 }
 
+/**
+ * ENG-2006 — the `scope` column. A database without it yet (production before its migration) reads
+ * as it did before scopes existed: every active lesson for a general reader, so no client loses its
+ * lessons, and none for an ad reader, so no carousel lesson reaches an ad.
+ */
+export const LESSON_SCOPE_COLUMN = 'scope'
+
+export function isMissingScopeColumnError(error: DbError): boolean {
+  return isMissingLessonColumnError(error, [LESSON_SCOPE_COLUMN])
+}
+
 const LESSON_COLUMNS = 'id, rule_text, failure_signature, targets, check_spec, hit_count, last_seen_at'
 const LEGACY_LESSON_COLUMNS = 'id, rule_text, failure_signature'
 
@@ -521,18 +533,41 @@ const LESSONS_READ_LIMIT = 20_000
 /**
  * Every ACTIVE row of one workspace, in the loader's order, read page by page: the prompt, the
  * painter, the check and the lessons panel all see the SAME active set — none is cut at a page.
+ *
+ * ENG-2006 — the scope filter lives HERE, once, for every reader: `all` (the default: every non-ad
+ * reader), `ads` (the video-ad paths) or `any` (the lessons panel, so an ad lesson can still be seen
+ * and undone). Without the column, see {@link LESSON_SCOPE_COLUMN}.
  */
 export async function fetchActiveLessonRows(
   client: SupabaseClient,
   workspaceId: string,
   columns: string,
   order: 'full' | 'legacy',
+  scope: LessonScope | 'any' = 'all',
+): Promise<{ data: Array<Record<string, unknown>>; error: DbError }> {
+  const scoped = await readActiveLessonRows(client, workspaceId, columns, order, scope)
+  if (scope === 'any' || !isMissingScopeColumnError(scoped.error)) return scoped
+  console.warn('[learning/lessons] lesson scope column missing: reading as before scopes', { workspaceId, scope })
+  if (scope === 'ads') return { data: [], error: null }
+  return readActiveLessonRows(client, workspaceId, columns, order, 'any')
+}
+
+async function readActiveLessonRows(
+  client: SupabaseClient,
+  workspaceId: string,
+  columns: string,
+  order: 'full' | 'legacy',
+  scope: LessonScope | 'any',
 ): Promise<{ data: Array<Record<string, unknown>>; error: DbError }> {
   const rows: Array<Record<string, unknown>> = []
+  // The scope is read with the row and matched here, after paging, so every reader pages over the
+  // same order; selecting it is also what reports a missing column.
+  const select = scope === 'any' ? columns : `${columns}, ${LESSON_SCOPE_COLUMN}`
+  const inScope = (all: Array<Record<string, unknown>>) => (scope === 'any' ? all : all.filter((row) => lessonScopeOf(row) === scope))
   for (let from = 0; from < LESSONS_READ_LIMIT; from += LESSON_PAGE) {
     const base = client
       .from('workspace_learning_rules')
-      .select(columns)
+      .select(select)
       .eq('client_workspace_id', workspaceId)
       .eq('status', 'applied')
     const ordered = order === 'legacy'
@@ -542,10 +577,15 @@ export async function fetchActiveLessonRows(
     if (error) return { data: [], error }
     const page = (Array.isArray(data) ? data : []) as unknown as Array<Record<string, unknown>>
     rows.push(...page)
-    if (page.length < LESSON_PAGE) return { data: rows, error: null }
+    if (page.length < LESSON_PAGE) return { data: inScope(rows), error: null }
   }
   console.warn('[learning/lessons] workspace reached the lesson read limit', { workspaceId, limit: LESSONS_READ_LIMIT })
-  return { data: rows, error: null }
+  return { data: inScope(rows), error: null }
+}
+
+/** A row's scope. Anything but `ads` (including a row read without the column) is general. */
+export function lessonScopeOf(row: { scope?: unknown }): LessonScope {
+  return row.scope === 'ads' ? 'ads' : 'all'
 }
 
 export type LessonsLoad = { ok: true; lessons: WorkspaceLesson[] } | { ok: false; error: string }
@@ -554,12 +594,19 @@ export type LessonsLoad = { ok: true; lessons: WorkspaceLesson[] } | { ok: false
  * Every ACTIVE lesson of one workspace, most-repeated and most-recent first. A read never writes: a
  * row from before ENG-892 is inferred in memory here, and stored ONCE by the backfill script
  * (`scripts/eng892-store-lesson-inference.ts`), not on every load.
+ *
+ * ENG-2006 — general lessons only (`scope = 'all'`) unless an ad reader asks for `{ scope: 'ads' }`.
  */
-export async function loadWorkspaceLessons(client: SupabaseClient, workspaceId: string): Promise<LessonsLoad> {
+export async function loadWorkspaceLessons(
+  client: SupabaseClient,
+  workspaceId: string,
+  options: { scope?: LessonScope } = {},
+): Promise<LessonsLoad> {
+  const scope = options.scope ?? 'all'
   try {
-    let { data, error } = await fetchActiveLessonRows(client, workspaceId, LESSON_COLUMNS, 'full')
+    let { data, error } = await fetchActiveLessonRows(client, workspaceId, LESSON_COLUMNS, 'full', scope)
     if (error && isMissingLessonColumnError(error)) {
-      ;({ data, error } = await fetchActiveLessonRows(client, workspaceId, LEGACY_LESSON_COLUMNS, 'legacy'))
+      ;({ data, error } = await fetchActiveLessonRows(client, workspaceId, LEGACY_LESSON_COLUMNS, 'legacy', scope))
     }
     if (error) {
       if (isMissingTableError(error)) return { ok: true, lessons: [] }
@@ -878,6 +925,35 @@ export function readRunLessonRefs(metadata: unknown): { refs: RunLessonRef[]; un
     refs.push({ id, targets: normalizeLessonTargets((item as { targets?: unknown }).targets) })
   }
   return { refs, unavailable }
+}
+
+/** ENG-2006 — what a video ad plan takes from the brand's ad lessons: copy, caption and format. */
+export const AD_PLAN_LESSON_TARGETS: readonly LessonTarget[] = ['copy', 'caption', 'format']
+export const AD_PLAN_LESSON_CAP = 8
+export const AD_PLAN_LESSONS_BUDGET_CHARS = 1200
+
+/**
+ * ENG-2006 — the brand's ad lessons for a `plan_ad` video plan: those about the hook, captions, copy
+ * or format (most repeated first, at most {@link AD_PLAN_LESSON_CAP} within the budget), the ids used,
+ * and the mechanical bans of every ad lesson (a ban applies to the captions whatever its target).
+ * Plain text, never quoted: these become plan notes the calling assistant reads.
+ */
+export function adPlanLessonsFor(lessons: readonly WorkspaceLesson[]): { texts: string[]; ids: string[]; bans: LessonBan[] } {
+  const picked = lessons
+    .filter((lesson) => lesson.targets.some((target) => AD_PLAN_LESSON_TARGETS.includes(target)))
+    .slice(0, AD_PLAN_LESSON_CAP)
+  const texts: string[] = []
+  const ids: string[] = []
+  let used = 0
+  for (const lesson of picked) {
+    if (used + lesson.text.length + 3 > AD_PLAN_LESSONS_BUDGET_CHARS) break
+    texts.push(lesson.text)
+    ids.push(lesson.id)
+    used += lesson.text.length + 3
+  }
+  const banning = lessons.filter((lesson) => lesson.bans.length > 0)
+  for (const lesson of banning) if (!ids.includes(lesson.id)) ids.push(lesson.id)
+  return { texts, ids, bans: mergeBans(banning.flatMap((lesson) => lesson.bans)) }
 }
 
 /**
