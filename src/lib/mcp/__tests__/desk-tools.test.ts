@@ -3,9 +3,17 @@
  */
 import type { McpServer } from '@modelcontextprotocol/server'
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { getAgentToolRegistration, type AgentToolName } from '@/lib/agent/tool-registry'
-import { registerDeskTools, runDeskTool } from '@/lib/mcp/desk-tools'
+import {
+  GET_WATCH_RESULT_TOOL,
+  WATCH_GONE_TEXT,
+  WATCH_RUNNING_TEXT,
+  registerDeskTools,
+  runDeskTool,
+  runWatchResult,
+} from '@/lib/mcp/desk-tools'
+import { readMcpWatch, startMcpWatch } from '@/lib/mcp/watch-jobs'
 import { CANNOT_SPEND, RECONNECT_FOR_WRITE } from '@/lib/mcp/start-media'
 import { MCP_DESK_TOOLS } from '@/lib/mcp/public-tools'
 import { LINK_SERVER_ERROR } from '@/lib/mcp/b2c-media-links'
@@ -14,6 +22,17 @@ import { MCP_B2C_TOOL_NAMES, MCP_TOOL_ACCESS, mcpToolRoleRefusal } from '@/lib/m
 const WORKSPACE = '11111111-1111-4111-8111-111111111111'
 const ACTOR = '22222222-2222-4222-8222-222222222222'
 const staff = { role: 'staff' as const }
+const WATCH_ID = '33333333-3333-4333-8333-333333333333'
+
+vi.mock('@/lib/mcp/watch-jobs', () => ({
+  startMcpWatch: vi.fn(),
+  readMcpWatch: vi.fn(),
+}))
+
+beforeEach(() => {
+  vi.mocked(startMcpWatch).mockReset()
+  vi.mocked(readMcpWatch).mockReset()
+})
 
 describe('MCP desk tools', () => {
   it('uses each Mission Control tool schema, and spends only when that tool charges', () => {
@@ -37,15 +56,21 @@ describe('MCP desk tools', () => {
       },
     ) => {
       names.push(name)
+      if (name === GET_WATCH_RESULT_TOOL) {
+        expect(config.description).toContain('24 hours')
+        expect(config.inputSchema?.shape?.watch_id).toBeTruthy()
+        return
+      }
       expect(config.description).toContain('workspace_id')
       expect(config.description).toContain('does not publish')
       expect(config.inputSchema?.shape?.workspace_id).toBeTruthy()
+      if (name === 'watch_video') expect(config.description).toContain('get_watch_result')
     }) as unknown as McpServer['registerTool']
     registerDeskTools({ registerTool }, {
       actorFromAuth: () => null,
       externalSpendRefused: async () => false,
     })
-    expect(names).toEqual(MCP_DESK_TOOLS.map((tool) => tool.name))
+    expect(names).toEqual([...MCP_DESK_TOOLS.map((tool) => tool.name), GET_WATCH_RESULT_TOOL])
   })
 
   it('calls the Mission Control executor for this person and this workspace', async () => {
@@ -131,5 +156,86 @@ describe('MCP desk tools', () => {
     )
     expect(noWorkspace.content[0]?.text).toBe('Name the brand workspace.')
     expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('ENG-2034: runs watch_video as a kept watch, charged under the watch id', async () => {
+    const execute = vi.fn(async () => ({ success: true, data: { transcript: 'hello' } }))
+    vi.mocked(startMcpWatch).mockImplementation(async (input) => {
+      await input.run(WATCH_ID)
+      return { kind: 'running', id: WATCH_ID }
+    })
+    const result = await runDeskTool(
+      'watch_video',
+      { workspace_id: WORKSPACE, url: 'https://www.youtube.com/watch?v=abc' },
+      { publisherId: ACTOR, canSpend: true },
+      {
+        externalSpendRefused: async () => false,
+        execute,
+        serviceClient: {} as SupabaseClient,
+        toolActor: staff,
+        schedule: () => {},
+      },
+    )
+    expect(result.content[0]?.text).toBe(WATCH_RUNNING_TEXT(WATCH_ID))
+    expect(result.content[0]?.text).toContain('get_watch_result')
+    const input = vi.mocked(startMcpWatch).mock.calls[0]?.[0]
+    expect(input?.workspaceId).toBe(WORKSPACE)
+    expect(input?.publisherId).toBe(ACTOR)
+    expect(input?.args).toEqual({ url: 'https://www.youtube.com/watch?v=abc' })
+    expect(execute).toHaveBeenCalledWith(
+      'watch_video',
+      { url: 'https://www.youtube.com/watch?v=abc' },
+      WORKSPACE,
+      ACTOR,
+      expect.anything(),
+      null,
+      { watchIdempotencyKey: WATCH_ID },
+    )
+  })
+
+  it('ENG-2034: a read-only key still cannot start a watch', async () => {
+    const result = await runDeskTool(
+      'watch_video',
+      { workspace_id: WORKSPACE, url: 'https://www.youtube.com/watch?v=abc' },
+      { publisherId: ACTOR, canSpend: false },
+      { externalSpendRefused: async () => false, toolActor: staff },
+    )
+    expect(result.content[0]?.text).toBe(RECONNECT_FOR_WRITE)
+    expect(startMcpWatch).not.toHaveBeenCalled()
+  })
+
+  it('ENG-2034: get_watch_result is staff only, needs a watch id, and re-checks the workspace', async () => {
+    const b2c = await runWatchResult({ watch_id: WATCH_ID }, { publisherId: ACTOR, canSpend: true }, { toolActor: { role: 'b2c' } })
+    expect(b2c.isError).toBe(true)
+    expect(b2c.content[0]?.text).toBe(mcpToolRoleRefusal(GET_WATCH_RESULT_TOOL))
+
+    const noId = await runWatchResult({ watch_id: 'nope' }, { publisherId: ACTOR, canSpend: true }, { toolActor: staff })
+    expect(noId.content[0]?.text).toContain('watch_id')
+    expect(readMcpWatch).not.toHaveBeenCalled()
+
+    const canUseWorkspace = vi.fn(async () => ({ ok: false as const, message: 'no' }))
+    vi.mocked(readMcpWatch).mockImplementation(async (input) => (
+      (await input.canUse(WORKSPACE)) ? { kind: 'running', id: WATCH_ID } : { kind: 'gone' }
+    ))
+    const denied = await runWatchResult(
+      { watch_id: WATCH_ID },
+      { publisherId: ACTOR, canSpend: false },
+      { toolActor: staff, serviceClient: {} as SupabaseClient, canUseWorkspace },
+    )
+    expect(canUseWorkspace).toHaveBeenCalledWith(WORKSPACE, ACTOR, expect.anything())
+    expect(denied.content[0]?.text).toBe(WATCH_GONE_TEXT)
+
+    const signedOut = await runWatchResult({ watch_id: WATCH_ID }, null)
+    expect(signedOut.isError).toBe(true)
+  })
+
+  it('ENG-2034: get_watch_result returns a finished answer', async () => {
+    vi.mocked(readMcpWatch).mockResolvedValue({ kind: 'answer', id: WATCH_ID, data: { transcript: 'hello' } })
+    const done = await runWatchResult(
+      { watch_id: WATCH_ID },
+      { publisherId: ACTOR, canSpend: false },
+      { toolActor: staff, serviceClient: {} as SupabaseClient, canUseWorkspace: async () => ({ ok: true }) },
+    )
+    expect(done.content[0]?.text).toBe('{"transcript":"hello"}')
   })
 })

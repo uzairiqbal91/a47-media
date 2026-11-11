@@ -1,6 +1,8 @@
 import type { AuthInfo, McpServer } from '@modelcontextprotocol/server'
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { after } from 'next/server'
 import { z } from 'zod'
+import type { AgentToolContext } from '@/lib/agent/agent-tools'
 import type { AgentToolName } from '@/lib/agent/tool-registry'
 import { getAgentToolRegistration } from '@/lib/agent/tool-registry'
 import { LINK_SERVER_ERROR } from '@/lib/mcp/b2c-media-links'
@@ -12,7 +14,9 @@ import {
   McpToolAccessError,
   type McpToolActor,
 } from '@/lib/mcp/tool-access'
+import { readMcpWatch, startMcpWatch, type McpWatchOutcome } from '@/lib/mcp/watch-jobs'
 import { createServiceClient } from '@/lib/supabase/server'
+import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 
 const WORKSPACE_FIELD = 'The brand workspace. The signed-in person must own it or be A47 staff.'
 const RESULT_LIMIT = 12_000
@@ -30,7 +34,36 @@ type ExecuteDeskTool = (
   workspaceId: string,
   userId: string,
   serviceClient: SupabaseClient,
+  conversationId?: string | null,
+  context?: AgentToolContext,
 ) => Promise<{ success: boolean; data?: unknown; error?: string }>
+
+/** May this person use this workspace? The same check, and the same refusal, as the executor. */
+type CanUseWorkspace = (
+  workspaceId: string,
+  publisherId: string,
+  service: SupabaseClient,
+) => Promise<{ ok: true } | { ok: false; message: string }>
+
+const NO_WORKSPACE_ACCESS = 'Workspace not found or access denied.'
+
+const canUseWorkspace: CanUseWorkspace = async (workspaceId, publisherId, service) => {
+  const actor = await resolveWorkspaceActor(workspaceId, publisherId, service, { requireOnboarded: true })
+  if (actor.ok) return { ok: true }
+  return {
+    ok: false,
+    message: actor.reason === 'infra_error' ? 'Workspace access check failed. Try again.' : NO_WORKSPACE_ACCESS,
+  }
+}
+
+export const WATCH_RUNNING_TEXT = (id: string) =>
+  'Still watching. This video takes longer than the app waits, so the watch carries on and is charged once. '
+  + `Call get_watch_result with this watch_id in about a minute.\nwatch_id: ${id}`
+export const WATCH_LOST_TEXT = (id: string) =>
+  'This watch stopped before it saved an answer. It may have been charged: A47 has been told and will check it. '
+  + `You can start the watch again.\nwatch_id: ${id}`
+export const WATCH_GONE_TEXT =
+  'No watch with that id. Answers are kept for 24 hours, so an older watch is gone. Start the watch again.'
 
 function textResult(text: string, isError = false): DeskResult {
   return isError
@@ -64,9 +97,36 @@ async function executeDeskTool(
   publisherId: string,
   service: SupabaseClient,
   execute?: ExecuteDeskTool,
+  context?: AgentToolContext,
 ): Promise<{ success: boolean; data?: unknown; error?: string }> {
   const run = execute ?? (await import('@/lib/agent/agent-tools')).executeAgentTool
-  return run(name, toolArgs, workspaceId, publisherId, service)
+  return context
+    ? run(name, toolArgs, workspaceId, publisherId, service, null, context)
+    : run(name, toolArgs, workspaceId, publisherId, service)
+}
+
+function dataResult(data: unknown): DeskResult {
+  const body = data === undefined ? 'Done.' : JSON.stringify(data)
+  if (body.length <= RESULT_LIMIT) return textResult(body)
+  return textResult(`${body.slice(0, RESULT_LIMIT)}\n…cut off. Ask a smaller question.`)
+}
+
+/** ENG-2034 — what an MCP watch says, for each state of its saved row. */
+export function watchOutcomeResult(outcome: McpWatchOutcome): DeskResult {
+  switch (outcome.kind) {
+    case 'answer':
+      return dataResult(outcome.data)
+    case 'failed':
+      return textResult(outcome.message)
+    case 'running':
+      return textResult(WATCH_RUNNING_TEXT(outcome.id))
+    case 'lost':
+      return textResult(WATCH_LOST_TEXT(outcome.id))
+    case 'gone':
+      return textResult(WATCH_GONE_TEXT)
+    case 'refused':
+      return textResult(outcome.message)
+  }
 }
 
 export async function runDeskTool(
@@ -78,6 +138,10 @@ export async function runDeskTool(
     serviceClient?: SupabaseClient
     execute?: ExecuteDeskTool
     toolActor?: McpToolActor
+    /** ENG-2034 test seams for the kept watch. */
+    canUseWorkspace?: CanUseWorkspace
+    schedule?: (work: () => Promise<void>) => void
+    watchWaitMs?: number
   },
 ): Promise<DeskResult> {
   if (!actor) return textResult(LINK_SERVER_ERROR, true)
@@ -102,15 +166,75 @@ export async function runDeskTool(
   delete toolArgs.workspace_id
   try {
     const service = deps.serviceClient ?? await createServiceClient()
+    if (name === 'watch_video') {
+      // ENG-2034 — the app stops waiting long before a long watch ends: keep the answer for 24 hours.
+      const outcome = await startMcpWatch({
+        service,
+        workspaceId,
+        publisherId: actor.publisherId,
+        args: toolArgs,
+        canUse: () => (deps.canUseWorkspace ?? canUseWorkspace)(workspaceId, actor.publisherId, service),
+        run: (watchId) => executeDeskTool(
+          name, toolArgs, workspaceId, actor.publisherId, service, deps.execute, { watchIdempotencyKey: watchId },
+        ),
+        schedule: deps.schedule ?? ((work) => after(work)),
+        waitMs: deps.watchWaitMs,
+      })
+      return watchOutcomeResult(outcome)
+    }
     const result = await executeDeskTool(name, toolArgs, workspaceId, actor.publisherId, service, deps.execute)
     if (!result.success) {
       return textResult(result.error?.trim() || 'That did not work. Try again.')
     }
-    const body = result.data === undefined ? 'Done.' : JSON.stringify(result.data)
-    if (body.length <= RESULT_LIMIT) return textResult(body)
-    return textResult(`${body.slice(0, RESULT_LIMIT)}\n…cut off. Ask a smaller question.`)
+    return dataResult(result.data)
   } catch {
     console.error('[api/mcp] desk tool failed', name)
+    return textResult(LINK_SERVER_ERROR, true)
+  }
+}
+
+export const GET_WATCH_RESULT_TOOL = 'get_watch_result'
+
+const WATCH_VIDEO_MCP_LINE =
+  ' On MCP, a long watch answers "Still watching" with a watch_id: call get_watch_result with it, and do not start the same watch again.'
+  + ' The answer is kept for 24 hours, then deleted.'
+
+const GET_WATCH_RESULT_DESCRIPTION =
+  'The answer of a watch_video that said "Still watching", by its watch_id. Free. '
+  + 'It returns the transcript and breakdown when the watch is done, "Still watching" while it runs, or why it failed. '
+  + 'Answers are kept for 24 hours. Never start the same watch_video again to get the answer: call this instead.'
+
+/** ENG-2034 — `get_watch_result`: the kept answer of one MCP watch, for a person who may use its workspace. */
+export async function runWatchResult(
+  args: Record<string, unknown>,
+  actor: DeskActor | null,
+  deps: {
+    serviceClient?: SupabaseClient
+    toolActor?: McpToolActor
+    canUseWorkspace?: CanUseWorkspace
+  } = {},
+): Promise<DeskResult> {
+  if (!actor) return textResult(LINK_SERVER_ERROR, true)
+  try {
+    const toolActor = deps.toolActor ?? await mcpToolActorForPublisher(actor.publisherId, deps.serviceClient)
+    assertToolAllowed(GET_WATCH_RESULT_TOOL, toolActor)
+  } catch (error) {
+    if (error instanceof McpToolAccessError) return textResult(error.message, true)
+    throw error
+  }
+  const watchId = z.uuid().safeParse(args.watch_id)
+  if (!watchId.success) return textResult('Pass the watch_id from the "Still watching" reply.')
+  try {
+    const service = deps.serviceClient ?? await createServiceClient()
+    const check = deps.canUseWorkspace ?? canUseWorkspace
+    const outcome = await readMcpWatch({
+      service,
+      watchId: watchId.data,
+      canUse: async (workspaceId) => (await check(workspaceId, actor.publisherId, service)).ok,
+    })
+    return watchOutcomeResult(outcome)
+  } catch {
+    console.error('[api/mcp] get_watch_result failed')
     return textResult(LINK_SERVER_ERROR, true)
   }
 }
@@ -129,7 +253,7 @@ export function registerDeskTools(
       tool.name,
       {
         title: registration.label,
-        description: `${registration.description} Pass workspace_id for the brand. This calls the Mission Control tool. It does not publish.`,
+        description: `${registration.description}${tool.name === 'watch_video' ? WATCH_VIDEO_MCP_LINE : ''} Pass workspace_id for the brand. This calls the Mission Control tool. It does not publish.`,
         inputSchema: deskSchema(tool.name),
         annotations: { readOnlyHint: !tool.spends },
       },
@@ -141,4 +265,16 @@ export function registerDeskTools(
       ),
     )
   }
+  server.registerTool(
+    GET_WATCH_RESULT_TOOL,
+    {
+      title: 'Get watch result',
+      description: GET_WATCH_RESULT_DESCRIPTION,
+      inputSchema: z.object({
+        watch_id: z.uuid().describe('The watch_id from the "Still watching" reply.'),
+      }),
+      annotations: { readOnlyHint: true },
+    },
+    async (args, ctx) => runWatchResult(recordOf(args), auth.actorFromAuth(ctx.http?.authInfo)),
+  )
 }

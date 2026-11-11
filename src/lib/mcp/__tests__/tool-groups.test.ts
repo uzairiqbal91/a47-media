@@ -71,6 +71,23 @@ describe('ENG-1900 MCP tool groups', () => {
     ])
   })
 
+  it('ENG-2034: never hides get_watch_result behind a group, but a greeting still lists nothing', () => {
+    const withWatchResult = [...REGISTERED, 'get_watch_result']
+    expect(mcpToolsForMessage('Make a carousel about tea', withWatchResult)).toEqual([
+      'generate_full_pipeline',
+      'get_watch_result',
+    ])
+    expect(mcpToolsForMessage('Watch this https://www.youtube.com/watch?v=abc', withWatchResult)).toEqual([
+      'watch_video',
+      'read_social_account',
+      'read_social_post',
+      'get_watch_result',
+    ])
+    expect(mcpToolsForMessage('hi', withWatchResult)).toEqual([])
+    // Only when the caller may use it: a B2C list without it stays without it.
+    expect(mcpToolsForMessage('Make a carousel about tea', REGISTERED)).toEqual(['generate_full_pipeline'])
+  })
+
   it('keeps an unclear message on the full registered list', () => {
     expect(mcpToolsForMessage('Research tea and make a carousel about it', REGISTERED)).toEqual(
       REGISTERED,

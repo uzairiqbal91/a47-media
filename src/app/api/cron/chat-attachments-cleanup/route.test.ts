@@ -12,6 +12,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 let serviceClient: { client: unknown; removed: Array<{ bucket: string; paths: string[] }>; lists: string[] }
 vi.mock('@/lib/supabase/server', () => ({ createServiceClient: async () => serviceClient.client }))
+// ENG-2034 — the same run deletes MCP watch answers past their 24 hours.
+const deleteExpiredWatches = vi.fn(async () => 2 as number | null)
+vi.mock('@/lib/mcp/watch-jobs', () => ({ deleteExpiredWatches: () => deleteExpiredWatches() }))
 
 import { GET } from './route'
 import {
@@ -125,6 +128,20 @@ describe('GET chat-attachments-cleanup', () => {
     const res = await GET(req('Bearer nope'))
     expect(res.status).toBe(401)
     expect(serviceClient.removed).toHaveLength(0)
+  })
+
+  it('ENG-2034: also deletes MCP watch answers past their 24 hours, and reports a failure without failing the sweep', async () => {
+    serviceClient = makeServiceClient()
+    deleteExpiredWatches.mockResolvedValueOnce(2)
+    const ok = await GET(req(`Bearer ${SECRET}`))
+    expect(ok.status).toBe(200)
+    expect((await ok.json()).watchesDeleted).toBe(2)
+
+    serviceClient = makeServiceClient()
+    deleteExpiredWatches.mockResolvedValueOnce(null)
+    const failed = await GET(req(`Bearer ${SECRET}`))
+    expect(failed.status).toBe(200)
+    expect((await failed.json()).watchesDeleted).toBeNull()
   })
 
   it('deletes expired objects across workspace folders, keeps fresh ones', async () => {
