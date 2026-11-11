@@ -245,6 +245,67 @@ const toMadeClip = (c: DbClip): MadeClip => ({
   creditCost: num(c.credit_cost),
 })
 
+/** ENG-2015 — one saved AI check run (`ad_check_runs`): what it was given, what it said, and when. */
+export interface AdCheckRun {
+  id: string
+  createdAt: string
+  checkVersion: number
+  promptHash: string | null
+  model: string | null
+  costUsd: number | null
+  attempts: number
+  input: unknown
+  result: unknown
+  rawAnswers: string[]
+}
+
+export type AdCheckRuns = { available: true; runs: AdCheckRun[] } | { available: false; runs: [] }
+
+const RUN_COLUMNS = 'id, created_at, check_version, prompt_hash, model, cost_usd, attempts, input, result, raw_answers'
+
+interface DbRun {
+  id: string
+  created_at: string
+  check_version: number
+  prompt_hash: string | null
+  model: string | null
+  cost_usd: number | string | null
+  attempts: number | null
+  input: unknown
+  result: unknown
+  raw_answers: unknown
+}
+
+/**
+ * Every AI check run on one test video, newest first. The table is new (ENG-2015): when it is
+ * missing (production before its migration) or the read fails, the page still loads and says so.
+ */
+export async function loadCheckRuns(service: SupabaseClient, videoId: string): Promise<AdCheckRuns> {
+  const { data, error } = await service
+    .from('ad_check_runs')
+    .select(RUN_COLUMNS)
+    .eq('ad_test_video_id', videoId)
+    .order('created_at', { ascending: false })
+    .limit(50)
+  if (error) {
+    console.error('[ad-review] check runs read failed, showing the page without them:', error.message)
+    return { available: false, runs: [] }
+  }
+  const runs = ((data ?? []) as DbRun[]).map((r) => ({
+    id: r.id,
+    createdAt: r.created_at,
+    checkVersion: r.check_version,
+    promptHash: r.prompt_hash,
+    model: r.model,
+    costUsd: num(r.cost_usd),
+    attempts: r.attempts ?? 0,
+    input: r.input,
+    result: r.result,
+    rawAnswers: Array.isArray(r.raw_answers) ? r.raw_answers.filter((a): a is string => typeof a === 'string') : [],
+  }))
+  return { available: true, runs }
+}
+
 /**
  * ENG-1959 — "How it was made". The prompt, settings and references come from the clean clip: the
  * saved file's `parent_video_id` when it has one (the captioned file), else the saved file itself.

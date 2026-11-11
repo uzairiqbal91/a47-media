@@ -1,0 +1,106 @@
+/**
+ * ENG-2015 — the pure parts of an AI check trace: the plan pieces the checker is given, and reading
+ * a saved run's "what it was given" back for the page. No database, network or Node code here.
+ */
+
+/** The parts of a `plan_ad` plan the checker is given. */
+export interface AdReviewPlan {
+  hookLine: string | null
+  shots: Array<{ startSec: number; endSec: number; action: string | null; onScreen: string | null }>
+  captions: Array<{ startSec: number; endSec: number; text: string }>
+}
+
+/** What one run of the checker was given, as saved in `ad_check_runs.input`. */
+export interface AdCheckRunInput {
+  platform: string
+  durationSeconds: number | null
+  hasAudio: boolean | null
+  brandBlock: string
+  plan: AdReviewPlan | null
+  /** Lessons in force. None are passed to the checker in version 2. */
+  lessons: string[]
+  /** Product photos it compared against. None are passed to the checker in version 2. */
+  productPhotos: string[]
+  /** The exact user message sent with the video. */
+  userText: string
+}
+
+type Rec = Record<string, unknown>
+const rec = (v: unknown): Rec | null => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Rec) : null)
+const text = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null)
+const fin = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
+
+/**
+ * The hook line, shots and captions from a saved `ad_test_videos.plan` (the ENG-1959 shape:
+ * `{ brief: { hook, shots }, plan: { captions } }`). Null when none of them is there.
+ */
+export function planForReview(saved: unknown): AdReviewPlan | null {
+  const root = rec(saved)
+  if (!root) return null
+  const brief = rec(root.brief)
+  const plan = rec(root.plan)
+  const hookLine = text(brief?.hook) ?? text(rec(plan?.beats && Array.isArray(plan.beats) ? plan.beats[0] : null)?.onScreen)
+  const shots = (Array.isArray(brief?.shots) ? brief.shots : []).flatMap((s) => {
+    const r = rec(s)
+    const startSec = fin(r?.startSec)
+    const endSec = fin(r?.endSec)
+    if (!r || startSec == null || endSec == null) return []
+    return [{ startSec, endSec, action: text(r.action), onScreen: text(r.onScreen) }]
+  })
+  const captions = (Array.isArray(plan?.captions) ? plan.captions : []).flatMap((c) => {
+    const r = rec(c)
+    const startSec = fin(r?.startSec)
+    const endSec = fin(r?.endSec)
+    const t = text(r?.text)
+    if (startSec == null || endSec == null || !t) return []
+    return [{ startSec, endSec, text: t }]
+  })
+  if (!hookLine && shots.length === 0 && captions.length === 0) return null
+  return { hookLine, shots, captions }
+}
+
+/** The `ad_check_runs` row for one run. A new row every time: a re-run never replaces an old one. */
+export function checkRunRow(params: {
+  videoId: string
+  workspaceId: string
+  input: AdCheckRunInput
+  /** The parsed `AdReview` (or any stored result with `v`, `promptHash`, `model`, `costUsd`, `attempts`). */
+  result: { v: number; promptHash: string; model: string | null; costUsd: number | null; attempts: number }
+  rawAnswers: string[]
+}) {
+  return {
+    ad_test_video_id: params.videoId,
+    client_workspace_id: params.workspaceId,
+    check_version: params.result.v,
+    prompt_hash: params.result.promptHash,
+    model: params.result.model,
+    input: params.input,
+    result: params.result,
+    raw_answers: params.rawAnswers,
+    cost_usd: params.result.costUsd,
+    attempts: params.result.attempts,
+  }
+}
+
+/** A saved run's input, read defensively. Missing parts read as not given. */
+export function parseRunInput(value: unknown): AdCheckRunInput | null {
+  const r = rec(value)
+  if (!r) return null
+  const plan = rec(r.plan)
+  return {
+    platform: text(r.platform) ?? 'unknown',
+    durationSeconds: fin(r.durationSeconds),
+    hasAudio: typeof r.hasAudio === 'boolean' ? r.hasAudio : null,
+    brandBlock: text(r.brandBlock) ?? '',
+    plan: plan
+      ? {
+          hookLine: text(plan.hookLine),
+          shots: Array.isArray(plan.shots) ? (plan.shots as AdReviewPlan['shots']) : [],
+          captions: Array.isArray(plan.captions) ? (plan.captions as AdReviewPlan['captions']) : [],
+        }
+      : null,
+    lessons: Array.isArray(r.lessons) ? r.lessons.filter((l): l is string => typeof l === 'string') : [],
+    productPhotos: Array.isArray(r.productPhotos) ? r.productPhotos.filter((l): l is string => typeof l === 'string') : [],
+    userText: text(r.userText) ?? '',
+  }
+}

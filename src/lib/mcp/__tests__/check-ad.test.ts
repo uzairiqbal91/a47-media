@@ -39,6 +39,8 @@ function reviewFixture(over: Partial<AdReview['checks']['hook']> = {}): AdReview
   const pass = { pass: true, reason: 'Fine.' }
   const hook = { pass: false, reason: 'Open on a claim in the first 3 seconds.', ...over }
   return {
+    v: 2,
+    promptHash: 'test',
     checks: {
       brand: pass,
       hook,
@@ -46,6 +48,8 @@ function reviewFixture(over: Partial<AdReview['checks']['hook']> = {}): AdReview
       cta: pass,
       length: pass,
       captions: pass,
+      payoff: pass,
+      audio: pass,
     },
     overall: 'fail',
     reason: 'Failed hook.',
@@ -215,7 +219,7 @@ function quoteIdFrom(text: string): string {
 const staff = { role: 'staff' as const }
 
 describe('formatAdCheck', () => {
-  it('names all six checks and keeps one fix on each miss', () => {
+  it('names all eight checks and keeps one fix on each miss', () => {
     const text = formatAdCheck(reviewFixture(), 3)
     const body = adCheckData(reviewFixture(), 3)
     expect(text.startsWith('This ad did not pass.\nhook: Open on a claim in the first 3 seconds.')).toBe(true)
@@ -228,7 +232,10 @@ describe('formatAdCheck', () => {
       'call to action',
       'length',
       'captions',
+      'payoff',
+      'audio quality',
     ])
+    expect(body.version).toBe(2)
     expect(body.checks.filter((check) => check.pass === false)).toEqual([
       { check: 'hook', status: 'fail', pass: false, fix: 'Open on a claim in the first 3 seconds.' },
     ])
@@ -236,13 +243,33 @@ describe('formatAdCheck', () => {
     expect(body).not.toHaveProperty('note')
   })
 
-  it('adds a "No sound" note for a file with no audio track, without a seventh check (ENG-1960)', () => {
+  it('adds a "No sound" note for a file with no audio track, with no extra check (ENG-1960)', () => {
     const review = { ...reviewFixture(), hasAudio: false }
     const body = adCheckData(review, 3)
     expect(body.note).toBe('No sound: this video has no audio track.')
-    expect(body.checks).toHaveLength(6)
+    expect(body.checks).toHaveLength(8)
     const text = formatAdCheck(review, 3)
     expect(text.endsWith('\nNo sound: this video has no audio track.')).toBe(true)
+  })
+
+  it('reports a warning as not failed, so a reader that only knows pass and fail still works (ENG-2015)', () => {
+    const review = reviewFixture()
+    review.checks.hook = { pass: true, reason: 'Fine.' }
+    review.checks.audio = { pass: true, status: 'warn', reason: 'Music drowns the voice.', at: '0:02', whyNotFail: 'Still understood.' }
+    review.checks.payoff = { pass: false, reason: 'Nothing pays off after the hook.', at: '0:06' }
+    review.overall = 'fail'
+    const body = adCheckData(review, 3)
+    expect(body.checks.find((c) => c.check === 'audio quality')).toEqual({
+      check: 'audio quality', status: 'warn', pass: true, warning: 'Music drowns the voice.', at: '0:02',
+    })
+    expect(body.checks.find((c) => c.check === 'payoff')).toEqual({
+      check: 'payoff', status: 'fail', pass: false, fix: 'Nothing pays off after the hook.', at: '0:06',
+    })
+    // Only real fails carry `fix` or `pass: false`.
+    expect(body.checks.filter((c) => c.pass === false).map((c) => c.check)).toEqual(['payoff'])
+    expect(formatAdCheck(review, 3)).toBe(
+      'This ad did not pass.\npayoff: Nothing pays off after the hook. (at 0:06)\nWarning, audio quality: Music drowns the voice. (at 0:02)',
+    )
   })
 
   it('marks a missing brand as skipped and leaves it out of the verdict', () => {
@@ -482,7 +509,7 @@ describe('checkAd', () => {
     if (!mediaBody) throw new Error('missing ad check data')
     expect(media.error).toBeUndefined()
     expect(mediaBody.platform).toBe('reels')
-    expect(mediaBody.checks).toHaveLength(6)
+    expect(mediaBody.checks).toHaveLength(8)
     expect(mediaBody.checks.find((check) => check.check === 'hook')?.fix).toBe('Open on a claim in the first 3 seconds.')
     expect(mediaBody.usageCents).toBe(usageCents(0.012))
     expect(review).toHaveBeenCalledWith(expect.objectContaining({ platform: 'reels', videoPath: '/tmp/ad.mp4' }))

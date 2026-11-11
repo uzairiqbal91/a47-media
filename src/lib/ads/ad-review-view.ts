@@ -1,5 +1,9 @@
 import { z } from 'zod'
 
+import { AD_CHECK_LABELS, adCheckIdsFor, adCheckStatus, type AdCheckId, type AdCheckStatus } from './ad-review-checks'
+
+export { AD_CHECK_IDS, AD_CHECK_LABELS, type AdCheckId, type AdCheckStatus } from './ad-review-checks'
+
 /**
  * ENG-1891 — the Ad review page's pure parts: the brands and their slots, reading the stored ENG-1832
  * AI check, the verdict words, and checking the review form. No database or network here.
@@ -21,22 +25,6 @@ export const AD_VERDICTS = ['keep', 'fix', 'drop'] as const
 export type AdVerdict = (typeof AD_VERDICTS)[number]
 
 export const AD_VERDICT_LABELS: Record<AdVerdict, string> = { keep: 'Keep', fix: 'Fix', drop: 'Drop' }
-
-/**
- * The six ENG-1832 checks, in order. Kept here rather than imported from `ad-review.ts`, which loads
- * Node file and model code that the browser form must not bundle. A test keeps the two lists equal.
- */
-export const AD_CHECK_IDS = ['brand', 'hook', 'offer', 'cta', 'length', 'captions'] as const
-export type AdCheckId = (typeof AD_CHECK_IDS)[number]
-
-export const AD_CHECK_LABELS: Record<AdCheckId, string> = {
-  brand: 'Brand',
-  hook: 'Hook',
-  offer: 'Offer',
-  cta: 'Call to action',
-  length: 'Length',
-  captions: 'Captions',
-}
 
 export interface AdReviewRecord {
   id: string
@@ -68,32 +56,93 @@ export interface AdTestVideo {
   plan: unknown
 }
 
+export interface ParsedAiCheckItem {
+  id: AdCheckId
+  label: string
+  /** False only for a fail. A warning and a skipped check read as not failed. */
+  pass: boolean
+  status: AdCheckStatus
+  reason: string
+  /** ENG-2015 — the second or shot the reason refers to. */
+  at: string | null
+  /** ENG-2015 — for a warning, why it is not a fail. */
+  whyNotFail: string | null
+}
+
 export interface ParsedAiCheck {
   overall: 'pass' | 'fail'
   reason: string | null
-  checks: Array<{ id: AdCheckId; label: string; pass: boolean; reason: string }>
+  /** The check-list version that judged it. 1 for results saved before ENG-2015. */
+  version: number
+  checks: ParsedAiCheckItem[]
+  /** Checks that did not fail (pass, warn or skipped). */
   passed: number
+  warned: number
 }
 
+const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null)
+
 /**
- * The stored ENG-1832 `AdReview`, read defensively. Null when the check hasn't run or the shape is
- * wrong. A check that is missing counts as failed with "Not checked", never as passed.
+ * A stored ENG-1832 `AdReview`, read defensively. Null when the check hasn't run or the shape is
+ * wrong. It is judged only on the checks of its own version (ENG-2015): a result saved before payoff
+ * and audio existed keeps its six checks and its meaning. A check that is missing counts as failed
+ * with "Not checked", never as passed. A warning never fails it.
  */
 export function parseAiCheck(value: unknown): ParsedAiCheck | null {
   if (!value || typeof value !== 'object') return null
-  const v = value as { checks?: unknown; overall?: unknown; reason?: unknown }
+  const v = value as { checks?: unknown; overall?: unknown; reason?: unknown; v?: unknown }
   if (!v.checks || typeof v.checks !== 'object') return null
   const raw = v.checks as Record<string, unknown>
-  const checks = AD_CHECK_IDS.map((id) => {
-    const c = raw[id] as { pass?: unknown; reason?: unknown } | undefined
-    const pass = c?.pass === true
-    const reason = typeof c?.reason === 'string' && c.reason.trim() ? c.reason : 'Not checked.'
-    return { id, label: AD_CHECK_LABELS[id], pass, reason }
+  const version = typeof v.v === 'number' && Number.isFinite(v.v) ? v.v : 1
+  const checks = adCheckIdsFor(version).map((id): ParsedAiCheckItem => {
+    const c = raw[id] as { pass?: unknown; reason?: unknown; status?: unknown; at?: unknown; whyNotFail?: unknown } | undefined
+    const status = adCheckStatus(c)
+    return {
+      id,
+      label: AD_CHECK_LABELS[id],
+      pass: status !== 'fail',
+      status,
+      reason: str(c?.reason) ?? 'Not checked.',
+      at: str(c?.at),
+      whyNotFail: status === 'warn' ? str(c?.whyNotFail) : null,
+    }
   })
   const passed = checks.filter((c) => c.pass).length
-  // The overall result follows the six checks; a stored "pass" with a failed check still reads fail.
-  const overall = passed === AD_CHECK_IDS.length && v.overall !== 'fail' ? 'pass' : 'fail'
-  return { overall, reason: typeof v.reason === 'string' ? v.reason : null, checks, passed }
+  // The overall result follows the checks; a stored "pass" with a failed check still reads fail.
+  const overall = passed === checks.length && v.overall !== 'fail' ? 'pass' : 'fail'
+  return {
+    overall,
+    reason: typeof v.reason === 'string' ? v.reason : null,
+    version,
+    checks,
+    passed,
+    warned: checks.filter((c) => c.status === 'warn').length,
+  }
+}
+
+export type AiHumanAgreement = 'agree' | 'disagree' | 'no_review' | 'no_check'
+
+/**
+ * ENG-2015 — does the AI verdict match the reviewer's? Keep agrees with a pass; Fix and Drop agree
+ * with a fail.
+ */
+export function aiHumanAgreement(check: Pick<ParsedAiCheck, 'overall'> | null, verdict: AdVerdict | null): AiHumanAgreement {
+  if (!check) return 'no_check'
+  if (!verdict) return 'no_review'
+  return (verdict === 'keep') === (check.overall === 'pass') ? 'agree' : 'disagree'
+}
+
+/** One plain line for the Ad review page: the AI result, the human verdict, and whether they agree. */
+export function aiHumanLine(check: ParsedAiCheck | null, verdict: AdVerdict | null): string {
+  const agreement = aiHumanAgreement(check, verdict)
+  if (agreement === 'no_check') return 'The AI check has not run, so there is nothing to compare yet.'
+  const failed = check!.checks.filter((c) => c.status === 'fail').map((c) => c.label.toLowerCase())
+  const ai = check!.overall === 'pass'
+    ? `AI check: pass${check!.warned ? ` (${check!.warned === 1 ? '1 warning' : `${check!.warned} warnings`})` : ''}`
+    : `AI check: fail (${failed.join(', ')})`
+  if (agreement === 'no_review') return `${ai}. No human review yet.`
+  const human = `Human review: ${AD_VERDICT_LABELS[verdict!]}`
+  return `${ai}. ${human}. ${agreement === 'agree' ? 'They agree.' : 'They disagree.'}`
 }
 
 export type AdReviewSlot =
