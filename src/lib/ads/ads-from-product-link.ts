@@ -7,8 +7,11 @@
 
 import {
   AD_DURATION_DEFAULT,
+  REEL_DURATION_MAX,
+  REEL_DURATION_MIN,
   findAdTemplate,
   type AdFormatId,
+  type AdMode,
 } from '@/lib/ads/ad-templates'
 import { AD_HOOK_PATTERNS, type AdGoal, type AdHookPatternId } from '@/lib/ads/ad-hooks'
 import { findAdStyle } from '@/lib/ads/ad-styles'
@@ -116,7 +119,8 @@ export type AdSetQuote = {
 }
 
 export type MakeAdRequest =
-  | { ok: true; count: AdSetCount; durationSec: number }
+  /** `mode` is set only on a Reel, so an ad request reads as it did before ENG-2037. */
+  | { ok: true; count: AdSetCount; durationSec: number; mode?: 'reel' }
   | { ok: false; ask: string }
 
 function clip(value: string | undefined, max: number): string {
@@ -128,10 +132,16 @@ function optional(value: string | undefined, max: number): string | undefined {
   return next || undefined
 }
 
-export function resolveMakeAdRequest(input: { count?: number; durationSec?: number }): MakeAdRequest {
+export function resolveMakeAdRequest(input: { count?: number; durationSec?: number; mode?: AdMode }): MakeAdRequest {
   const count = input.count ?? 1
   if (count !== 1 && count !== 3) {
     return { ok: false, ask: 'Pick one ad or three. One is the usual choice.' }
+  }
+  // A Reel is 15–20 s (ENG-2037). The quote is priced on this length, so it shows the real total first.
+  if (input.mode === 'reel') {
+    const asked = Math.round(input.durationSec ?? REEL_DURATION_MIN)
+    const durationSec = Number.isFinite(asked) ? Math.min(REEL_DURATION_MAX, Math.max(REEL_DURATION_MIN, asked)) : REEL_DURATION_MIN
+    return { ok: true, count, durationSec, mode: 'reel' }
   }
   return { ok: true, count, durationSec: clampAdDuration(input.durationSec ?? AD_DURATION_DEFAULT) }
 }
@@ -197,6 +207,8 @@ function slotsFor(count: AdSetCount, look: AdLook, category: ProductAdCategory |
 export function chooseAdBriefs(input: {
   count: AdSetCount
   durationSec: number
+  /** `reel` plans the ENG-2037 Reel: no offer or shop line, it ends on the send line. Default `ad`. */
+  mode?: AdMode
   facts: AdProductFacts
   goal?: AdGoal
   styleSetId?: string | null
@@ -210,13 +222,16 @@ export function chooseAdBriefs(input: {
     style: input.style,
   })
   if ('error' in look) return look
-  const goal = input.goal ?? 'sales'
+  const reel = input.mode === 'reel'
+  // A Reel sells nothing, so its hook patterns are picked for awareness.
+  const goal = input.goal ?? (reel ? 'awareness' : 'sales')
   const claim = optional(input.facts.claim ?? input.claim, 200)
   const productImage = Boolean(input.facts.imageUrl)
   return slotsFor(input.count, look, input.facts.category ?? null).map((slot) => {
     const pattern = slot.hookPattern ? AD_HOOK_PATTERNS.find((item) => item.id === slot.hookPattern) : undefined
     const hookFits = pattern?.goals.includes(goal) && pattern.pairsWith.includes(slot.template)
     return {
+      ...(reel ? { mode: 'reel' as const } : {}),
       template: slot.template,
       ...(look.style ? { style: look.style } : {}),
       ...(hookFits && slot.hookPattern ? { hookPattern: slot.hookPattern } : {}),
@@ -226,9 +241,9 @@ export function chooseAdBriefs(input: {
       ...(productImage ? { productImage: true } : {}),
       ...(optional(input.facts.problem, 200) ? { problem: optional(input.facts.problem, 200) } : {}),
       ...(optional(input.facts.hook, 200) ? { hook: optional(input.facts.hook, 200) } : {}),
-      ...(optional(input.facts.offer, 200) ? { offer: optional(input.facts.offer, 200) } : {}),
+      ...(!reel && optional(input.facts.offer, 200) ? { offer: optional(input.facts.offer, 200) } : {}),
       ...(claim ? { claim } : {}),
-      ...(optional(input.facts.cta, 120) ? { cta: optional(input.facts.cta, 120) } : {}),
+      ...(!reel && optional(input.facts.cta, 120) ? { cta: optional(input.facts.cta, 120) } : {}),
       ...(optional(input.facts.person, 300) ? { person: optional(input.facts.person, 300) } : {}),
       ...(input.styleSetId ? { styleSetId: input.styleSetId } : {}),
     }
@@ -290,10 +305,11 @@ export function quoteAdPlans(plans: readonly AdPlan[]): AdSetQuote | { ok: false
 
 export function adSetQuoteText(
   quote: Pick<AdSetQuote, 'usageCents' | 'usageDollars' | 'jobs'>,
-  detail?: { product: string; category?: ProductAdCategory | null; imageUrl?: string; style?: string },
+  detail?: { product: string; category?: ProductAdCategory | null; imageUrl?: string; style?: string; reel?: { durationSec: number } },
 ): string {
   const count = quote.jobs.length
-  const what = count === 1 ? 'This ad would use' : `These ${count} ads would use`
+  const noun = detail?.reel ? 'Reel' : 'ad'
+  const what = count === 1 ? `This ${noun} would use` : `These ${count} ${noun}s would use`
   const price = `${what} ${quote.usageDollars}. Say yes to start. confirmedUsageCents: ${quote.usageCents}. Nothing is posted.`
   if (!detail) return price
   const identity = [
@@ -302,6 +318,7 @@ export function adSetQuoteText(
     detail.imageUrl ? `Image: ${detail.imageUrl}.` : '',
     `Template: ${quote.jobs.map((job) => job.templateId).join(', ')}.`,
     detail.style ? `Style: ${detail.style}.` : '',
+    detail.reel ? `Reel, ${detail.reel.durationSec} s: it ends on a send line, with no offer or shop line.` : '',
   ].filter(Boolean).join(' ')
   return `${identity} ${price}`
 }

@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { POST } from '@/app/api/mcp/route'
 import { planAd } from '@/lib/ads/plan-ad'
 import { PLAN_AD_ENHANCE_QUOTE_CENTS } from '@/lib/mcp/plan-ad-enhance'
+import { REEL_MODE_STAFF_ONLY } from '@/lib/mcp/reel-mode'
 import { createServiceClient } from '@/lib/supabase/server'
 import { PUBLISHER_ID, makeChain } from '../v1/test-helpers'
 
@@ -17,9 +18,10 @@ vi.mock('@/lib/ai/openrouter', async (original) => ({
 const RAW_KEY = 'personal-key-personal-key-personal'
 const rpcCalls: string[] = []
 
-function installClient(scopes: string[] = ['media:read', 'media:write']) {
+function installClient(scopes: string[] = ['media:read', 'media:write'], options: { staff?: boolean } = {}) {
   vi.mocked(createServiceClient).mockImplementation(async () => ({
     from: (name: string) => {
+      if (name === 'publishers' && options.staff) return makeChain({ data: { is_staff: true }, error: null })
       if (name === 'api_keys') return makeChain({ data: { publisher_id: PUBLISHER_ID, scopes, revoked_at: null }, error: null })
       if (name === 'external_workspace_allowlist_block') return makeChain({ data: null, error: null })
       if (name === 'plan_ad_enhance_quotes') return makeChain({ data: null, error: null })
@@ -96,5 +98,35 @@ describe('MCP plan_ad enhance charge', () => {
     const confirm = await callPlanAd({ ...BRIEF, confirmedUsageCents: PLAN_AD_ENHANCE_QUOTE_CENTS })
     expect(confirm.status).toBe(403)
     expect(rpcCalls.filter((name) => CHARGE_RPCS.includes(name))).toEqual([])
+  })
+})
+
+describe('MCP plan_ad Reel mode is staff only (ENG-2037)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    rpcCalls.length = 0
+  })
+
+  it('refuses a customer asking for a Reel, before any plan, quote or charge', async () => {
+    installClient()
+    const result = await toolResult(await callPlanAd({ ...BRIEF, mode: 'reel' }))
+    expect(result).toEqual({ isError: true, text: REEL_MODE_STAFF_ONLY })
+    expect(rpcCalls.filter((name) => CHARGE_RPCS.includes(name))).toEqual([])
+  })
+
+  it('gives staff the Reel plan', async () => {
+    installClient(undefined, { staff: true })
+    const result = await toolResult(await callPlanAd({ ...BRIEF, mode: 'reel', enhance: false }))
+    expect(result.isError).toBe(false)
+    const plan = planAd({ ...BRIEF, mode: 'reel' })
+    expect(result.text).toBe(JSON.stringify(plan.ok && plan.plan))
+    expect(JSON.parse(result.text)).toMatchObject({ mode: 'reel', durationSec: 15 })
+  })
+
+  it('still plans an ad for a customer', async () => {
+    installClient()
+    const result = await toolResult(await callPlanAd({ ...BRIEF, enhance: false }))
+    expect(result.isError).toBe(false)
+    expect(JSON.parse(result.text)).not.toHaveProperty('mode')
   })
 })

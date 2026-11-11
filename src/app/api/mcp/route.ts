@@ -66,6 +66,7 @@ import {
   toolsListBodyHasStaffTool,
   type McpToolActor,
 } from '@/lib/mcp/tool-access'
+import { reelModeRefusal } from '@/lib/mcp/reel-mode'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 import {
   MCP_IMAGE_PRICE_LINE,
@@ -81,13 +82,14 @@ import { applyBrandToAdBrief, loadPersonalBrand } from '@/lib/brand/load-persona
 import { AD_SHOTS_MAX, listAdLibrary, planAd } from '@/lib/ads/plan-ad'
 import { makeAd } from '@/lib/mcp/make-ad'
 import { AD_GOALS, AD_HOOK_PATTERN_IDS } from '@/lib/ads/ad-hooks'
-import { AD_AUDIENCES, AD_CATEGORIES, AD_DURATION_MAX, AD_DURATION_MIN, AD_PRODUCT_NEEDS } from '@/lib/ads/ad-templates'
+import { AD_AUDIENCES, AD_CATEGORIES, AD_DURATION_MAX, AD_DURATION_MIN, AD_MODES, AD_PRODUCT_NEEDS } from '@/lib/ads/ad-templates'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 300
 
 const mediaTypeSchema = z.enum(['image', 'video', 'voice'])
 const adBriefSchema = z.object({
+  mode: z.enum(AD_MODES).optional(),
   template: z.string().trim().min(1).max(40),
   style: z.string().trim().min(1).max(40).optional(),
   product: z.string().trim().min(1).max(120),
@@ -118,6 +120,9 @@ const adBriefSchema = z.object({
     .min(1)
     .max(AD_SHOTS_MAX)
     .optional(),
+  promise: z.string().trim().max(200).optional(),
+  rehook: z.string().trim().max(200).optional(),
+  send: z.string().trim().max(200).optional(),
   enhance: z.boolean().optional(),
   quoteId: z.string().uuid().optional(),
   confirmedUsageCents: z.number().int().min(0).max(1_000_000).optional(),
@@ -274,13 +279,15 @@ const handler = createMcpHandler(
       'plan_ad',
       {
         title: 'Plan an ad',
-        description: `Turns one ad template, one style and a short brief into a Seedance 2.5 prompt, the exact start_video arguments, the beats and the captions to burn in after. Under 10 seconds it makes a cut-down with the hook, the product and the offer with the call to action. Over 20 seconds, talking head and presenter use their 30 second beat list; other templates stop at 20, and a longer ask is clamped with a note. A length over 30 seconds is planned at 30 seconds. Nothing is stitched on. notes also says when the hook pattern or style does not suit the template. The image template returns startImage (shape Portrait, quality High) and three captions instead of startVideo and beats, and it is not enhanced: pass prompt and startImage to start_image. goal (awareness, sales or leads) sets the default call to action and the suggested hook patterns. hookPattern (H1–H9) swaps the template's opening; H2 puts the offer over the hook. A slideshow keeps its still photographs, so a hook pattern changes the caption only. A claim from the brief is the hook caption for every hook pattern, and hook is then left out of missing. A problem the brief does not give is left off the captions and the prompt. styleSetId names the brand's reel style set for the captions; without it, this account's chosen reel style is used when they have saved one. Every claim, number, price, review line and comparison must come from the client's brief or product page, word for word, or be left out: never write one from your own knowledge. Pass prompt and startVideo to estimate_video_cost, then to start_video with confirmedUsageCents. If the person or product is a library image, set personImage or productImage and pass those ids as reference_image in that order. missing lists brief fields that got a stand-in. shots (a competitor ad's measured shots: startSec, endSec, action, camera, onScreen, image) replace the template's timing, fitted to durationSec; the first shot needs on-screen text, the product or result by 3 s, and the last shot shows the product. If they break a rule, the template's beats are used and notes says why. Enhance is on unless enhance: false. Without confirmedUsageCents, enhanced.usage quotes it (it holds up to ${formatUsageDollars(PLAN_AD_ENHANCE_QUOTE_CENTS)} and keeps only what the rewrite costs) and nothing is charged; ask once, then call plan_ad again with the same arguments, that quoteId, and that confirmedUsageCents. The same quoteId again returns the first result and does not charge again. Always pass workspaceId when you plan for a client brand: it is a brand workspace you own or, for staff, any. With it, a video plan reads that brand's lessons from its ad reviews: hook, caption, copy and format lessons are listed in notes (apply them when you pick the hook pattern, hook line and claim), banned emoji, hashtags or exclamation marks are removed from the captions, and lessonIds lists the lessons used. Image and slideshow plans read no lessons. Enhance also uses that brand's look and its ad lessons, and enhanced.lessonIds lists them; without workspaceId Enhance uses your own brand and no lessons. A workspace you cannot use is refused before any quote or charge. Then enhanced.prompt is the prompt reworded by our Seedance enhancer with the brand's colours, setting and tone, keeping every time, @Image reference and rule; if anything was lost, enhanced.prompt is the plan's prompt, enhanced.lost says why and the usage is returned. Show both prompts and let the person choose. The plan itself is free and starts nothing. ${MCP_REPLY_GUIDE}`,
+        description: `Staff only: mode reel plans an organic Reel, an unpaid post meant to be watched and shared, 15 to 20 seconds, on the template's look: hook by 2 seconds, a promise, a change every 2 to 3 seconds, a rehook, the best moment late, a send line and a last frame that loops back to the first; promise, rehook and send are its lines, and offer, cta and shots are not used. With no mode it plans an ad, for clicks and sales. Turns one ad template, one style and a short brief into a Seedance 2.5 prompt, the exact start_video arguments, the beats and the captions to burn in after. Under 10 seconds it makes a cut-down with the hook, the product and the offer with the call to action. Over 20 seconds, talking head and presenter use their 30 second beat list; other templates stop at 20, and a longer ask is clamped with a note. A length over 30 seconds is planned at 30 seconds. Nothing is stitched on. notes also says when the hook pattern or style does not suit the template. The image template returns startImage (shape Portrait, quality High) and three captions instead of startVideo and beats, and it is not enhanced: pass prompt and startImage to start_image. goal (awareness, sales or leads) sets the default call to action and the suggested hook patterns. hookPattern (H1–H9) swaps the template's opening; H2 puts the offer over the hook. A slideshow keeps its still photographs, so a hook pattern changes the caption only. A claim from the brief is the hook caption for every hook pattern, and hook is then left out of missing. A problem the brief does not give is left off the captions and the prompt. styleSetId names the brand's reel style set for the captions; without it, this account's chosen reel style is used when they have saved one. Every claim, number, price, review line and comparison must come from the client's brief or product page, word for word, or be left out: never write one from your own knowledge. Pass prompt and startVideo to estimate_video_cost, then to start_video with confirmedUsageCents. If the person or product is a library image, set personImage or productImage and pass those ids as reference_image in that order. missing lists brief fields that got a stand-in. shots (a competitor ad's measured shots: startSec, endSec, action, camera, onScreen, image) replace the template's timing, fitted to durationSec; the first shot needs on-screen text, the product or result by 3 s, and the last shot shows the product. If they break a rule, the template's beats are used and notes says why. Enhance is on unless enhance: false. Without confirmedUsageCents, enhanced.usage quotes it (it holds up to ${formatUsageDollars(PLAN_AD_ENHANCE_QUOTE_CENTS)} and keeps only what the rewrite costs) and nothing is charged; ask once, then call plan_ad again with the same arguments, that quoteId, and that confirmedUsageCents. The same quoteId again returns the first result and does not charge again. Always pass workspaceId when you plan for a client brand: it is a brand workspace you own or, for staff, any. With it, a video plan reads that brand's lessons from its ad reviews: hook, caption, copy and format lessons are listed in notes (apply them when you pick the hook pattern, hook line and claim), banned emoji, hashtags or exclamation marks are removed from the captions, and lessonIds lists the lessons used. Image and slideshow plans read no lessons. Enhance also uses that brand's look and its ad lessons, and enhanced.lessonIds lists them; without workspaceId Enhance uses your own brand and no lessons. A workspace you cannot use is refused before any quote or charge. Then enhanced.prompt is the prompt reworded by our Seedance enhancer with the brand's colours, setting and tone, keeping every time, @Image reference and rule; if anything was lost, enhanced.prompt is the plan's prompt, enhanced.lost says why and the usage is returned. Show both prompts and let the person choose. The plan itself is free and starts nothing. ${MCP_REPLY_GUIDE}`,
         inputSchema: adBriefSchema,
         annotations: { readOnlyHint: false },
       },
       async ({ enhance = true, confirmedUsageCents, quoteId, workspaceId, ...input }, ctx) => {
         const publisherId = publisherIdFromAuth(ctx.http?.authInfo)
         if (!publisherId) return serverError()
+        const reelRefused = await reelModeRefusal(publisherId, input.mode)
+        if (reelRefused) return { isError: true as const, content: [{ type: 'text' as const, text: reelRefused }] }
         let brief = input
         if (!input.styleSetId) {
           try {
@@ -311,11 +318,12 @@ const handler = createMcpHandler(
       'make_ad',
       {
         title: 'Make an ad',
-        description: `Makes one Seedance 2.5 ad from a product link, or three when they ask. Optional template and style use the same names as plan_ad, such as reveal and bold-motion. When you leave them out, footwear and apparel use reveal, and skincare and beauty use talking head. 9:16, 15 seconds unless they name a length from 6 to 30. Ask only if they were unclear about one ad or three. The page's own product image is required. If none was read, nothing is quoted. The first call quotes the whole set, names the product, the image and the template, and returns confirmedUsageCents. Pass that same number to start. The ads save to this account's library. On-screen captions from the plan are burned in after the file is saved. Nothing is posted. Pass the same idempotencyKey on retry. ${MCP_REPLY_GUIDE}`,
+        description: `Makes one Seedance 2.5 ad from a product link, or three when they ask. Staff only: mode reel makes an unpaid post meant to be watched and shared instead: 15 to 20 seconds (15 unless they name a length), the second-by-second Reel timing, no offer or shop line, ending on a send line; the quote shows its real total first. With no mode it makes an ad for clicks and sales. Optional template and style use the same names as plan_ad, such as reveal and bold-motion. When you leave them out, footwear and apparel use reveal, and skincare and beauty use talking head. 9:16, 15 seconds unless they name a length from 6 to 30. Ask only if they were unclear about one ad or three. The page's own product image is required. If none was read, nothing is quoted. The first call quotes the whole set, names the product, the image and the template, and returns confirmedUsageCents. Pass that same number to start. The ads save to this account's library. On-screen captions from the plan are burned in after the file is saved. Nothing is posted. Pass the same idempotencyKey on retry. ${MCP_REPLY_GUIDE}`,
         inputSchema: z.object({
           productUrl: z.string().trim().min(1).max(2000),
           count: z.number().int().min(1).max(3).optional(),
           durationSec: z.number().int().min(AD_DURATION_MIN).max(AD_DURATION_MAX).optional(),
+          mode: z.enum(AD_MODES).optional(),
           template: z.string().trim().min(1).max(40).optional(),
           style: z.string().trim().min(1).max(40).optional(),
           confirmedUsageCents: z.number().int().min(0).max(1_000_000).optional(),

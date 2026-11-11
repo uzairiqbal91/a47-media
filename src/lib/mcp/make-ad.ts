@@ -26,9 +26,11 @@ import { resolvePersonalBrandKit } from '@/lib/brand/personal-brand-kit'
 import { resolveVideoKit } from '@/lib/clip-reel/video-kit-store'
 import type { MediaLinkResult } from '@/lib/mcp/b2c-media-links'
 import { saveProductReference } from '@/lib/mcp/product-reference'
+import { reelModeRefusal, type ActorLookup } from '@/lib/mcp/reel-mode'
 import { urlSafeToFetch } from '@/lib/net/safe-fetch'
 import { startVideo } from '@/lib/mcp/start-media'
 import type { McpVideoStartInput } from '@/lib/mcp/video-catalog'
+import type { AdMode } from '@/lib/ads/ad-templates'
 import { createServiceClient } from '@/lib/supabase/server'
 import { formatUsageDollars } from '@/lib/usage/prices'
 
@@ -39,6 +41,8 @@ export type MakeAdInput = {
   productUrl: string
   count?: number
   durationSec?: number
+  /** `reel` (ENG-2037) makes an organic Reel, 15–20 s, ending on a send line. Default `ad`. */
+  mode?: AdMode
   template?: string
   style?: string
   confirmedUsageCents?: number
@@ -57,6 +61,8 @@ export type MakeAdDeps = {
   startOne?: StartOne
   saveCaptions?: SaveCaptions
   saveProductImage?: SaveProductImage
+  /** Who the caller is. Reel mode is staff only (ENG-2037). */
+  lookupActor?: ActorLookup
 }
 
 function brandColours(value: unknown): string[] {
@@ -111,6 +117,7 @@ function idempotencyBase(
   input: MakeAdInput,
   count: number,
   durationSec: number,
+  mode: AdMode,
   usageCents: number,
   imageUrl: string,
   prompts: readonly string[],
@@ -123,6 +130,8 @@ function idempotencyBase(
       imageUrl,
       count,
       durationSec,
+      // Only a Reel adds the mode, so an ad's key is the key it had before ENG-2037.
+      ...(mode === 'reel' ? { mode } : {}),
       usageCents,
       template: input.template?.trim() ?? '',
       style: input.style?.trim() ?? '',
@@ -150,6 +159,8 @@ export async function makeAd(
 ): Promise<MediaLinkResult> {
   const request = resolveMakeAdRequest(input)
   if (!request.ok) return failed(request.ask)
+  const refused = await reelModeRefusal(publisherId, input.mode, deps.lookupActor)
+  if (refused) return failed(refused)
 
   const readFacts = deps.readFacts ?? readProductFacts
   const loadBrand = deps.loadBrand ?? loadAdBrand
@@ -170,6 +181,7 @@ export async function makeAd(
   const briefs = chooseAdBriefs({
     count: request.count,
     durationSec: request.durationSec,
+    mode: request.mode,
     facts: read.facts,
     styleSetId: brand?.styleSetId,
     claim: brand?.claim,
@@ -187,7 +199,7 @@ export async function makeAd(
   const charge = chargeInputsForAdSet(
     quote,
     input.confirmedUsageCents,
-    idempotencyBase(input, request.count, request.durationSec, quote.usageCents, imageUrl, coloured.map((plan) => plan.prompt)),
+    idempotencyBase(input, request.count, request.durationSec, request.mode ?? 'ad', quote.usageCents, imageUrl, coloured.map((plan) => plan.prompt)),
   )
   if (!charge.ready) {
     return failed(adSetQuoteText(quote, {
@@ -195,6 +207,7 @@ export async function makeAd(
       category: read.facts.category,
       imageUrl,
       style: briefs[0]?.style,
+      ...(request.mode === 'reel' ? { reel: { durationSec: request.durationSec } } : {}),
     }))
   }
 
