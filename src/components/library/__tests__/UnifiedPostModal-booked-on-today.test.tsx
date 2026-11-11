@@ -56,6 +56,23 @@ describe('UnifiedPostModal — booked on Today (ENG-1666)', () => {
     expect(sentBody(1).postNow).toBe(true)
   })
 
+  it('shows Posted and the link once the server has the webhook result', async () => {
+    const link = 'https://www.instagram.com/p/Dfl5xQxkXX_/'
+    fetchMock
+      .mockResolvedValueOnce(new Response(JSON.stringify({ success: true }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        socialPosts: [{ platform: 'instagram', status: 'completed', url: link }],
+      }), { status: 200 }))
+    renderModal()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Post to Instagram' }))
+
+    expect(await screen.findByText('Posted to Instagram!')).toBeTruthy()
+    const view = screen.getByRole('link', { name: 'View on Instagram →' })
+    expect(view.getAttribute('href')).toBe(link)
+    expect(String(fetchMock.mock.calls[1]?.[0])).toBe('/api/content-feed/reel-1/detail')
+  })
+
   it('offers no way past when the story has a video carousel chosen', async () => {
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ error: 'never both', code: 'scheduled_in_plan', canPostNow: false }), { status: 409 }))
     renderModal()

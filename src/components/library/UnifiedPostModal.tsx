@@ -8,7 +8,6 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { CheckCircle, AlertCircle, Loader2 } from 'lucide-react'
-import { createClient } from '@/lib/supabase/client'
 import {
   captionLength,
   fitCaption,
@@ -39,6 +38,27 @@ interface UnifiedPostModalProps {
 }
 
 type ModalState = 'idle' | 'posting' | 'success' | 'error'
+
+type PostedRow = {
+  platform?: string
+  status?: string
+  url?: string | null
+  error_message?: string | null
+}
+
+/** The webhook writes the result on the server. The popup reads that row through the detail route, which staff can open on a client workspace. */
+export function postedResultFromDetail(
+  detail: { socialPosts?: PostedRow[] } | null | undefined,
+  platform: string,
+): { status: string; url: string | null; errorMessage: string | null } | null {
+  const post = detail?.socialPosts?.find((row) => row.platform === platform)
+  if (!post?.status) return null
+  return {
+    status: post.status,
+    url: typeof post.url === 'string' && post.url ? post.url : null,
+    errorMessage: typeof post.error_message === 'string' && post.error_message ? post.error_message : null,
+  }
+}
 
 const YOUTUBE_TITLE_LIMIT = 100
 
@@ -211,45 +231,49 @@ export function UnifiedPostModal({
     setPostUrl(null)
   }, [open, defaultText, articleTitle, platform])
 
-  // Poll content_output_posts for status updates.
+  // The webhook marks the post done on the server. Ask that server, not the browser database:
+  // a staff member posting a client's piece cannot read the row directly.
   // After seeing 'completed', keep polling briefly for the URL (webhook may backfill it).
   const urlPollCountRef = useRef(0)
+  const announcedRef = useRef(false)
   const MAX_URL_POLLS = 6 // ~30s extra polling for URL after completion
+
+  const readServerPost = async () => {
+    try {
+      const res = await fetch(`/api/content-feed/${contentOutputId}/detail`)
+      if (!res.ok) return
+      const data = postedResultFromDetail(await res.json(), platform)
+      if (!data) return
+
+      if (data.status === 'completed') {
+        setModalState('success')
+        setPostUrl(data.url)
+        if (!announcedRef.current) {
+          announcedRef.current = true
+          onPosted?.()
+        }
+
+        if (data.url || urlPollCountRef.current >= MAX_URL_POLLS) {
+          if (pollIntervalRef.current) clearInterval(pollIntervalRef.current)
+        } else {
+          urlPollCountRef.current++
+        }
+      } else if (data.status === 'failed') {
+        setModalState('error')
+        setErrorMessage(data.errorMessage || 'Post failed')
+        if (pollIntervalRef.current) clearInterval(pollIntervalRef.current)
+      }
+    } catch {
+      // A missed read tries again on the next tick. The post itself is unchanged.
+    }
+  }
 
   const startPolling = () => {
     if (pollIntervalRef.current) clearInterval(pollIntervalRef.current)
     urlPollCountRef.current = 0
-    pollIntervalRef.current = setInterval(async () => {
-      try {
-        const supabase = createClient()
-        const { data } = await supabase
-          .from('content_output_posts')
-          .select('status, url, error_message')
-          .eq('content_output_id', contentOutputId)
-          .eq('platform', platform)
-          .single()
-
-        if (data?.status === 'completed') {
-          setModalState('success')
-          setPostUrl(data.url || null)
-          onPosted?.()
-
-          // If URL is already available, stop polling. Otherwise keep
-          // polling a few more times for the webhook to backfill it.
-          if (data.url || urlPollCountRef.current >= MAX_URL_POLLS) {
-            if (pollIntervalRef.current) clearInterval(pollIntervalRef.current)
-          } else {
-            urlPollCountRef.current++
-          }
-        } else if (data?.status === 'failed') {
-          setModalState('error')
-          setErrorMessage(data.error_message || 'Post failed')
-          if (pollIntervalRef.current) clearInterval(pollIntervalRef.current)
-        }
-      } catch {
-        // Silently continue polling
-      }
-    }, 5000)
+    announcedRef.current = false
+    void readServerPost()
+    pollIntervalRef.current = setInterval(() => void readServerPost(), 5000)
   }
 
   const handleSubmit = async (postNow = false) => {
