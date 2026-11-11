@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   isGreetingOrCapabilitiesText,
   isStandaloneGreeting,
+  isTalkOnlyMessage,
   shouldReplaceConversationTitle,
   usableGeneratedTitle,
 } from '../conversation-title'
@@ -79,6 +80,51 @@ describe('isStandaloneGreeting', () => {
     ['Make a 3-slide Instagram carousel about tea. Do not ask questions.'],
   ])('keeps %j on the full tool path', (text) => {
     expect(isStandaloneGreeting(text)).toBe(false)
+  })
+})
+
+describe('isTalkOnlyMessage', () => {
+  it.each([
+    ['hi'],
+    ['hello'],
+    ['thanks'],
+    ['Thank you!'],
+    ['who are you'],
+    ['what are you'],
+    ['hi, who are you'],
+    ['what is 2+3'],
+    ["what's 12 * 4?"],
+    ['2+3'],
+  ])('treats %j as talk', (text) => {
+    expect(isTalkOnlyMessage(text)).toBe(true)
+  })
+
+  it.each([
+    [''],
+    ['please'],
+    ['ok'],
+    ['okay'],
+    ["thanks, that's all"],
+    ['yes'],
+    ['help'],
+    ['what can you do?'],
+    ['hi, what can you do?'],
+    ['history of tea'],
+    ['what is happening in gaza'],
+    ['who is the president'],
+    ['who is elon musk'],
+    ['Who is Elon Musk?'],
+    ['make a carousel'],
+    ['Make a 3-slide carousel'],
+    ['hi, make a carousel'],
+    ['ok, make a reel about this'],
+    ['what did we just make?'],
+    ['please make a reel'],
+    ['what can you do about tariffs'],
+    ['https://example.com'],
+    ['who is elon musk\nmake a carousel'],
+  ])('keeps %j on the full path', (text) => {
+    expect(isTalkOnlyMessage(text)).toBe(false)
   })
 })
 

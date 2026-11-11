@@ -488,23 +488,67 @@ describe('production agent turn', () => {
       content: 'Done',
       conversationId,
     }))
+    expect(deps.loadHistory).not.toHaveBeenCalled()
+    expect(deps.loadPriorAttachments).not.toHaveBeenCalled()
+    // Talk still takes a compute slot so the task leaves `dispatching`.
+    expect(deps.acquireComputeSlot).toHaveBeenCalled()
+    expect(deps.generateConversationTitle).not.toHaveBeenCalled()
+    expect(deps.enqueuePreferenceNap).not.toHaveBeenCalled()
     expect(deps.runAgentStream).toHaveBeenCalledWith(expect.objectContaining({
       greetingFastPath: true,
       systemPrompt: GREETING_FAST_PATH_INSTRUCTION,
       enabledTools: [],
       userInstruction: 'hi',
+      messages: [{ role: 'user', content: 'hi' }],
     }))
   })
 
   it.each([
+    'who are you',
+    'what are you',
+    'what is 2+3',
+  ])('ENG-1838 — %j skips the brand prompt and history, and still takes the turn slot', async (message) => {
+    const deps = runtime({
+      loadTask: vi.fn(async () => ({
+        id: taskId,
+        triggerType: 'chat',
+        workspaceId,
+        actorUserId,
+        conversationId,
+        input: { message },
+        status: 'dispatching',
+      })),
+    })
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    expect(deps.resolveActor).toHaveBeenCalled()
+    expect(deps.buildSystemPrompt).not.toHaveBeenCalled()
+    expect(deps.loadHistory).not.toHaveBeenCalled()
+    expect(deps.acquireComputeSlot).toHaveBeenCalled()
+    expect(deps.generateConversationTitle).not.toHaveBeenCalled()
+    expect(deps.enqueuePreferenceNap).not.toHaveBeenCalled()
+    expect(deps.runAgentStream).toHaveBeenCalledWith(expect.objectContaining({
+      greetingFastPath: true,
+      systemPrompt: GREETING_FAST_PATH_INSTRUCTION,
+      enabledTools: [],
+      userInstruction: message,
+    }))
+  })
+
+  it.each([
+    'ok',
+    'okay',
+    'what can you do?',
+    'who is elon musk',
     'Make a 3-slide carousel',
     'hi, make a carousel',
     'hi, make me a reel',
     'hi, write me a short headline about tea',
-    'ok',
-    'what can you do?',
+    'ok, make a reel about this',
+    'what did we just make?',
     'Make a 3-slide Instagram carousel about tea. Do not ask questions.',
-  ])('ENG-1260 — %j keeps the system prompt and the tool list', async (message) => {
+  ])('ENG-1838 — %j keeps the system prompt, history, and the turn slot', async (message) => {
     const deps = runtime({
       loadTask: vi.fn(async () => ({
         id: taskId,
@@ -520,6 +564,8 @@ describe('production agent turn', () => {
     await runProductionAgent({ taskId, runtime: deps })
 
     expect(deps.buildSystemPrompt).toHaveBeenCalledWith(workspaceId, actorUserId)
+    expect(deps.loadHistory).toHaveBeenCalled()
+    expect(deps.acquireComputeSlot).toHaveBeenCalled()
     const sent = vi.mocked(deps.runAgentStream).mock.calls[0][0] as {
       greetingFastPath?: boolean
       systemPrompt: string

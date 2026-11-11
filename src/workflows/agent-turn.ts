@@ -4,7 +4,7 @@ import { FatalError, getWorkflowMetadata, getWritable, RetryableError, sleep } f
 import { start } from 'workflow/api'
 import { z } from 'zod'
 import { agentModelFor, executionPolicyFor, meterTagFor, previewStepBudget, assertWorkspaceExecutionTask, type AgentExecutionProfile } from '@/lib/agent/execution-profile'
-import { isStandaloneGreeting, shouldReplaceConversationTitle, usableGeneratedTitle } from '@/lib/agent/conversation-title'
+import { isTalkOnlyMessage, shouldReplaceConversationTitle, usableGeneratedTitle } from '@/lib/agent/conversation-title'
 import { toolsShownForMessage } from '@/lib/agent/tool-bundle'
 
 import {
@@ -217,9 +217,9 @@ export type LoadedAgentSystemPrompt = {
   enabledTools: AgentToolName[]
 }
 
-/** ENG-1260 — a hello skips House Lens and the tool list. Real briefs never use this. */
+/** ENG-1838 — talk skips House Lens and the tool list. A real brief never uses this. */
 export const GREETING_FAST_PATH_INSTRUCTION =
-  'Reply in one short friendly sentence. Do not call tools. Do not start work.'
+  'You are the Mission Control chat. Answer in one or two short sentences. Do not call tools. Do not start work.'
 
 export type LoadedProductionAgentTurn = {
   task: ProductionTaskRow
@@ -228,7 +228,7 @@ export type LoadedProductionAgentTurn = {
   messages: ModelMessage[]
   inputMessageCount: number
   userInstruction: string
-  /** Set only when the message is nothing but a greeting or thanks. */
+  /** Set when the message is talk only. The stream then gets no tools. */
   greetingFastPath?: boolean
 }
 
@@ -1034,7 +1034,7 @@ async function runWorkflowAgentStream(
     : formatMissing
       ? { hold: FORMAT_MISSING_HOLD, completionHold: FORMAT_MISSING_COMPLETION_HOLD }
       : undefined
-  // ENG-1260 — a greeting does not build the tool adapters. Every other turn keeps this list,
+  // ENG-1838 — talk does not build the tool adapters. Every other turn keeps this list,
   // in this order, so the cached prefix on a real brief stays stable.
   const tools = loaded.greetingFastPath
     ? {}
@@ -1959,7 +1959,15 @@ async function loadProductionAgentTurn(
   // style" — left the model with no path on the second turn, so it invented one, the workspace
   // guard refused it, and the run died. Only looked up when this message brought none of its own:
   // re-attaching is how the operator swaps the reference.
-  const prior = !policy.allowAttachments || ownAttachments.length > 0
+  // ENG-1838 — talk answers in words (greetings, thanks, who/what are you, simple maths).
+  // A brief, a confirmation ("ok"), a person/news question, an attachment, or an unattended
+  // run stays on the full prompt, the history, and the current tool list.
+  // Talk does not carry an earlier file forward. A follow-up brief still does.
+  const talkFastPath = !preview
+    && task.triggerType === 'chat'
+    && ownAttachments.length === 0
+    && isTalkOnlyMessage(persistedUserContent)
+  const prior = talkFastPath || !policy.allowAttachments || ownAttachments.length > 0
     ? null
     : await runtime.loadPriorAttachments(task.conversationId, task.id)
   const { attachments, carried } = attachmentsForTurn({
@@ -1969,25 +1977,22 @@ async function loadProductionAgentTurn(
   })
   const modelInstruction = policy.allowAttachments ? attachmentManifestFor(instruction, attachments, carried) : instruction
 
-  // ENG-1260 — a chat message that is only a greeting or thanks. A brief ("hi, make a reel"),
-  // a confirmation ("ok"), a capability question, an attachment, or an unattended run stays on
-  // the full prompt and the current tool list.
-  const greetingFastPath = !preview
-    && task.triggerType === 'chat'
-    && ownAttachments.length === 0
-    && isStandaloneGreeting(persistedUserContent)
   const [promptBundle, historyRows] = await Promise.all([
     preview
       ? Promise.resolve({ prompt: previewPrompt!, enabledTools: [] as AgentToolName[] })
-      : greetingFastPath
+      : talkFastPath
         ? Promise.resolve({ prompt: GREETING_FAST_PATH_INSTRUCTION, enabledTools: [] as AgentToolName[] })
         : runtime.buildSystemPrompt(task.workspaceId, task.actorUserId),
-    preview ? runtime.loadHistory(task.conversationId, policy.historyLimit) : runtime.loadHistory(task.conversationId),
+    talkFastPath
+      ? Promise.resolve([] as AgentHistoryRow[])
+      : preview
+        ? runtime.loadHistory(task.conversationId, policy.historyLimit)
+        : runtime.loadHistory(task.conversationId),
   ])
   const systemPrompt = promptBundle.prompt
   // ENG-1837. A clear chat message sees one group. Unclear messages, previews,
   // greetings, and unattended runs keep the list they already have.
-  const enabledTools = greetingFastPath || preview || task.triggerType !== 'chat'
+  const enabledTools = talkFastPath || preview || task.triggerType !== 'chat'
     ? promptBundle.enabledTools
     : [...toolsShownForMessage(persistedUserContent, promptBundle.enabledTools)]
   // `create_agent_turn` already inserts this turn's plain user row as `user:initial` before the
@@ -2030,7 +2035,7 @@ async function loadProductionAgentTurn(
     messages,
     inputMessageCount: messages.length,
     userInstruction: persistedUserContent,
-    ...(greetingFastPath ? { greetingFastPath: true } : {}),
+    ...(talkFastPath ? { greetingFastPath: true } : {}),
   }
 }
 
@@ -2427,6 +2432,9 @@ export async function runProductionAgent(input: {
   try {
     const loaded = await loadProductionAgentTurn(input.taskId, runtime)
     loadedTurn = loaded
+    // ENG-1838 — talk still takes a compute slot. `acquire_agent_compute_slot` is what
+    // moves the task from `dispatching` to `running`. Skipping it left a slow talk turn
+    // at `dispatching` until the reconciler marked it `agent_dispatch_stuck` (Andre review #2).
     if (!(await acquireComputeSlotInLine({ giveUp: true }))) {
       if (stopped) return await endStoppedTurn()
       computeSlotTimeout = 'before_start'
@@ -2615,7 +2623,12 @@ export async function runProductionAgent(input: {
       await runtime.releaseComputeSlot(input.taskId, claimOwner)
       computeSlotHeld = false
     }
-    if (executionPolicyFor(loaded.task.executionProfile ?? 'workspace').generateTitle && loaded.task.conversationId) {
+    // Talk turns stay untitled and skip the preference nap. They are not desk work.
+    if (
+      !loaded.greetingFastPath
+      && executionPolicyFor(loaded.task.executionProfile ?? 'workspace').generateTitle
+      && loaded.task.conversationId
+    ) {
       await runtime.generateConversationTitle(
         loaded.task.conversationId,
         loaded.userInstruction,
@@ -2628,7 +2641,11 @@ export async function runProductionAgent(input: {
       messages: result.messages,
       fingerprintSteps: rejectionFingerprintSteps,
     })
-    if (executionPolicyFor(loaded.task.executionProfile ?? 'workspace').distillPreferences && !rememberDeskHabitHandledInMessages(result.messages)) {
+    if (
+      !loaded.greetingFastPath
+      && executionPolicyFor(loaded.task.executionProfile ?? 'workspace').distillPreferences
+      && !rememberDeskHabitHandledInMessages(result.messages)
+    ) {
       await runtime.enqueuePreferenceNap({
         workspaceId: loaded.task.workspaceId,
         actorUserId: loaded.task.actorUserId,

@@ -54,8 +54,9 @@ export function isGreetingOrCapabilitiesText(text: string | null | undefined): b
 }
 
 /**
- * ENG-1260 — the chat fast path. Only a message that is nothing but a greeting or thanks.
+ * ENG-1260 — a message that is nothing but a greeting or thanks.
  * Confirmations ("ok", "please"), capability questions, and any leftover brief stay off it.
+ * The wider talk path is `isTalkOnlyMessage`.
  */
 export function isStandaloneGreeting(text: string | null | undefined): boolean {
   let rest = (text ?? '').trim()
@@ -66,6 +67,55 @@ export function isStandaloneGreeting(text: string | null | undefined): boolean {
     rest = next
     if (!rest) return true
   }
+  return false
+}
+
+/**
+ * A message the desk cannot act on. Work words, links, and words that point at
+ * this chat ("our", "this", "last") stay on the full path. Fail closed.
+ */
+const DESK_WORK =
+  /\b(?:carousels?|reels?|slideshows?|articles?|videos?|images?|posts?|publish(?:ing)?|workspaces?|brands?|feeds?|slides?|captions?|thumbnails?|research|search|find|scan|watch|trending|remember|schedul(?:e|ing)|drafts?|generat(?:e|ing)|creat(?:e|ing)|make|making|write|writing|edit|render|build|design|approv(?:e|al)|reject|instagram|tiktok|youtube|linkedin|newsroom|attachment|look\s+up)\b/i
+
+const NEEDS_CONTEXT =
+  /\b(?:we|our|ours|us|desk|workspace|chat|this|these|those|it|above|previous|last|latest|again|continue)\b|\bthat(?!['’])/i
+
+const HAS_LINK = /https?:\/\/|www\./i
+
+const IDENTITY_ONLY = new Set(['who are you', 'what are you'])
+
+function isIdentityQuestion(text: string): boolean {
+  let rest = text.trim()
+  for (let i = 0; i < 3; i += 1) {
+    const next = rest.replace(LEADING_GREETING, '').trim()
+    if (next === rest) break
+    rest = next
+  }
+  if (!rest) return false
+  return IDENTITY_ONLY.has(normalizeTitleText(rest))
+}
+
+function isShortMath(text: string): boolean {
+  const normalized = text.replace(/[?!.]/g, '').trim()
+  const body = normalized.replace(/^(?:what(?:'s|’s| is)|whats|calculate|compute)\s+/i, '')
+  if (!/\d/.test(body) || !/[+\-*/x×÷]/.test(body)) return false
+  return /^[\d\s+\-*/x×÷().]+$/.test(body)
+}
+
+/**
+ * ENG-1838 — answer in words, inside the same job, with no tools.
+ * Only greetings, thanks, "who are you" / "what are you", and simple maths.
+ * Bare "ok", "help", "what can you do", and "who is <person>" stay on the full
+ * path (Andre, 4 Nov): confirmations must see history, and news questions keep
+ * research.
+ */
+export function isTalkOnlyMessage(text: string | null | undefined): boolean {
+  const raw = (text ?? '').trim()
+  if (!raw || raw.length > 160 || raw.includes('\n')) return false
+  if (HAS_LINK.test(raw) || DESK_WORK.test(raw) || NEEDS_CONTEXT.test(raw)) return false
+  if (isStandaloneGreeting(raw)) return true
+  if (isIdentityQuestion(raw)) return true
+  if (isShortMath(raw)) return true
   return false
 }
 
