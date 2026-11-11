@@ -5,7 +5,10 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { AdTagKey, AdTags, AdThumb, ScoreBadge, fmtCount, fmtRate } from '@/components/mission-control/ads/AdBits'
 import { AdFiltersToggle } from '@/components/mission-control/ads/AdFiltersToggle'
+import { RecipeApprovalBadge } from '@/components/mission-control/ads/RecipeBits'
 import { loadAdLibrary, loadBreakdownIds, signAdFiles } from '@/lib/ads/ad-library-data'
+import { loadRecipeReviews } from '@/lib/ads/ad-library-recipe-data'
+import { approvalOf, latestRecipeReviewByAd, type RecipeApproval, type RecipeReview } from '@/lib/ads/ad-library-recipe-review'
 import { AD_TYPES, scoreAdLibrary, type AdScore } from '@/lib/ads/ad-library-score'
 import {
   AD_MEDIA_LABELS,
@@ -61,7 +64,8 @@ function FilterSelect({
   )
 }
 
-function AdRowItem({ row, score, thumb, hasRecipe }: { row: AdLibraryRow; score: AdScore; thumb: string | null; hasRecipe: boolean }) {
+/** `recipe`: the recipe's approval (ENG-1942), or null when the ad has no recipe. */
+function AdRowItem({ row, score, thumb, recipe }: { row: AdLibraryRow; score: AdScore; thumb: string | null; recipe: RecipeApproval | null }) {
   const hook = (row.labels?.hook as { description?: string } | undefined)?.description
   const format = typeof row.labels?.format === 'string' ? row.labels.format : null
   return (
@@ -78,7 +82,11 @@ function AdRowItem({ row, score, thumb, hasRecipe }: { row: AdLibraryRow; score:
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-medium text-foreground truncate">{row.advertiser ?? 'Unknown advertiser'}</span>
             <AdTags source={row.source} labels={row.labels} />
-            {hasRecipe && <span className="text-xs text-muted-foreground">Recipe</span>}
+            {recipe && (
+              <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+                Recipe <RecipeApprovalBadge approval={recipe} />
+              </span>
+            )}
           </div>
           <p className="text-xs text-muted-foreground">
             {row.category} · {AD_SOURCE_LABELS[row.source] ?? row.source} · {AD_MEDIA_LABELS[row.mediaType ?? ''] ?? 'Unknown'}
@@ -108,10 +116,17 @@ export default async function MissionControlAdsPage({
   const params = parseAdLibraryParams(await searchParams)
   const service = await createServiceClient()
   let rows: AdLibraryRow[] = []
-  let recipeIds = new Set<string>()
+  let recipeIds = new Map<string, string | null>()
+  let latestRecipeReview = new Map<string, RecipeReview>()
   let loadError: string | null = null
   try {
-    ;[rows, recipeIds] = await Promise.all([loadAdLibrary(service), loadBreakdownIds(service)])
+    let recipeReviews: RecipeReview[]
+    ;[rows, recipeIds, { reviews: recipeReviews }] = await Promise.all([
+      loadAdLibrary(service),
+      loadBreakdownIds(service),
+      loadRecipeReviews(service),
+    ])
+    latestRecipeReview = latestRecipeReviewByAd(recipeReviews)
   } catch (error) {
     console.error('[mission-control/ads] library failed:', error)
     loadError = 'The ad library could not be read. Try again in a minute.'
@@ -211,7 +226,11 @@ export default async function MissionControlAdsPage({
                 row={row}
                 score={scores.get(row.id)!}
                 thumb={thumbs.get(row.storagePaths[0]) ?? null}
-                hasRecipe={recipeIds.has(row.id)}
+                recipe={
+                  recipeIds.has(row.id)
+                    ? approvalOf(latestRecipeReview.get(row.id) ?? null, recipeIds.get(row.id) ?? null)
+                    : null
+                }
               />
             ))}
           </ul>

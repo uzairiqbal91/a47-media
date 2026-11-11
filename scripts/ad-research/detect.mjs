@@ -166,6 +166,24 @@ export async function probeSize(input) {
   }
 }
 
+/**
+ * ENG-2019: one JPEG frame, `width` px wide, at `atSec` of a video (or from a still image when
+ * `atSec` is null). Free, local ffmpeg. Returns the output path, or null when ffmpeg can't read it.
+ */
+export async function cutFrame(input, atSec, out, width = 240) {
+  const seek = atSec == null ? [] : ["-ss", String(Math.max(0, atSec))];
+  try {
+    await run(
+      FFMPEG,
+      ["-hide_banner", "-nostdin", "-y", ...seek, "-i", input, "-frames:v", "1", "-vf", `scale=${width}:-2`, "-q:v", "4", out],
+      { timeout: 60_000 },
+    );
+    return existsSync(out) ? out : null;
+  } catch {
+    return null;
+  }
+}
+
 async function sceneCuts(input, seconds) {
   const times = await sceneTimes(input, seconds);
   return times == null ? null : cutsPer10s(times, seconds);

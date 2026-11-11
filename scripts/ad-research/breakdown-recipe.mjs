@@ -796,7 +796,7 @@ export function buildRecipe(raw, row, measured) {
   // Test brands have no brief, so every claim and offer becomes a slot to fill from one.
   const claims = claimCheck(recipe.ourVersion, { brief: row.brief ?? "" });
   const { modelTemplate, ...rest } = recipe;
-  const built = { ...rest, ...(measured?.aspect ? { aspect: measured.aspect } : {}), template, ourVersion: { brand: `${row.category} test brand`, product: TEST_PRODUCTS[row.category] ?? null, ...claims.ourVersion }, claimCheck: claims.claimCheck };
+  const built = withBeatContext({ ...rest, ...(measured?.aspect ? { aspect: measured.aspect } : {}), template, ourVersion: { brand: `${row.category} test brand`, product: TEST_PRODUCTS[row.category] ?? null, ...claims.ourVersion }, claimCheck: claims.claimCheck });
   return { ...built, planAd: planAdBrief(built) };
 }
 
@@ -965,4 +965,50 @@ export function summariseRecipe(recipe, row) {
     lines.push(`plan_ad: none. ${plan.notes.join(" ")}`);
   }
   return lines.join("\n");
+}
+
+// ENG-2019: one frame per shot, and story beats with what was shown, said and written in them.
+
+/** Frames are small JPEGs in the private `ad-library` bucket, one per shot (video) or image (still). */
+export const FRAME_WIDTH = 240;
+export const framePath = (adItemId, n) => `frames/${adItemId}/${n}.jpg`;
+
+/** The middle of a shot, in seconds, where its frame is cut. */
+export function frameTimeSec(shot) {
+  const start = typeof shot?.startSec === "number" ? shot.startSec : 0;
+  const end = typeof shot?.endSec === "number" && shot.endSec > start ? shot.endSec : start;
+  return round((start + end) / 2, 2);
+}
+
+const inBeat = (t, beat, isLast) => typeof t === "number" && t >= beat.startSec && (t < beat.endSec || (isLast && t <= beat.endSec));
+
+/**
+ * Each story beat with the shots (numbers), spoken lines and on-screen text inside it, so the
+ * staff Ads page can show them per beat without working it out again. A shot belongs to the beat
+ * its middle falls in; a spoken line to the beat it starts in; on-screen text to every beat it is
+ * shown during. A beat with no timings (stills) gets empty lists. Free: no model call.
+ * @param {object} recipe
+ * @returns {Array<Record<string, unknown>>}
+ */
+export function beatContext(recipe) {
+  const beats = recipe?.structure?.beats ?? [];
+  return beats.map((b, i) => {
+    const { shots: _s, said: _w, onScreen: _o, ...beat } = b;
+    if (typeof beat.startSec !== "number" || typeof beat.endSec !== "number") return { ...beat, shots: [], said: [], onScreen: [] };
+    const isLast = i === beats.length - 1;
+    const shots = (recipe.shots ?? []).filter((s) => inBeat(frameTimeSec(s), beat, isLast)).map((s) => s.n);
+    const said = (recipe.transcript ?? []).filter((t) => inBeat(t.startSec, beat, isLast)).map((t) => t.text);
+    const shown = (recipe.onScreenText ?? []).filter((t) => {
+      if (typeof t.startSec !== "number") return false;
+      const end = typeof t.endSec === "number" ? t.endSec : t.startSec;
+      return t.startSec < beat.endSec ? end > beat.startSec || t.startSec === beat.startSec : isLast && t.startSec === beat.endSec;
+    });
+    return { ...beat, shots, said, onScreen: [...new Set(shown.map((t) => t.text))] };
+  });
+}
+
+/** The recipe with `structure.beats` rebuilt by beatContext. Every other field is kept as it was. */
+export function withBeatContext(recipe) {
+  if (!recipe?.structure) return recipe;
+  return { ...recipe, structure: { ...recipe.structure, beats: beatContext(recipe) } };
 }

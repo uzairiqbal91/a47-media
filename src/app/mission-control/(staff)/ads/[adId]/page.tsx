@@ -4,6 +4,9 @@ import { ArrowLeft, ExternalLink } from 'lucide-react'
 import { createServiceClient } from '@/lib/supabase/server'
 import { AdTags, ScoreBadge, fmtCount, fmtRate } from '@/components/mission-control/ads/AdBits'
 import { loadAdBreakdown, loadAdLibrary, signAdFiles, type AdBreakdown } from '@/lib/ads/ad-library-data'
+import { approvedBrief, loadRecipeReviews, signRecipeFrames } from '@/lib/ads/ad-library-recipe-data'
+import { approvalOf, type RecipeApproval } from '@/lib/ads/ad-library-recipe-review'
+import { BeatTable, RecipeApprovalBadge, RecipeTimeline, ShotStrip } from '@/components/mission-control/ads/RecipeBits'
 import { adKindOf, scoreAdLibrary } from '@/lib/ads/ad-library-score'
 import { AD_MEDIA_LABELS, AD_SOURCE_LABELS } from '@/lib/ads/ad-library-view'
 import { cn } from '@/lib/utils'
@@ -47,7 +50,58 @@ function Facts({ items }: { items: Array<[string, React.ReactNode]> }) {
   )
 }
 
-function Recipe({ breakdown }: { breakdown: AdBreakdown | null }) {
+/**
+ * ENG-1942 — only a kept recipe goes to the ad planner. A recipe that isn't kept says so and offers
+ * no brief; a kept one shows the plan_ad brief rebuilt from the approved lines.
+ */
+function PlannerBrief({ adId, approval, brief }: { adId: string; approval: RecipeApproval; brief: Record<string, unknown> | null }) {
+  const review = (
+    <Link href={`/mission-control/ads/review/recipes/${adId}`} className="text-primary underline-offset-4 hover:underline">
+      Recipe check
+    </Link>
+  )
+  if (approval !== 'kept') {
+    return (
+      <div className="space-y-1 rounded-sm border border-dashed p-3 text-sm" data-testid="planner-brief-blocked">
+        <div className="flex flex-wrap items-center gap-2">
+          <RecipeApprovalBadge approval={approval} />
+          <span className="font-medium text-foreground">Not approved for the ad planner</span>
+        </div>
+        <p className="text-muted-foreground">
+          {approval === 'drop'
+            ? 'This recipe was dropped. Don’t make an ad from it.'
+            : approval === 'stale'
+              ? 'The recipe was rebuilt after it was kept. Check it again in '
+              : 'Keep it in '}
+          {approval !== 'drop' && <>{review} before making an ad from it.</>}
+        </p>
+      </div>
+    )
+  }
+  return (
+    <div className="space-y-2 text-sm" data-testid="planner-brief">
+      <div className="flex flex-wrap items-center gap-2">
+        <RecipeApprovalBadge approval={approval} />
+        <span className="text-muted-foreground">Approved in {review}. This is what the ad planner (plan_ad) gets.</span>
+      </div>
+      {brief ? (
+        <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-sm bg-muted p-3 font-mono text-xs text-foreground">
+          {JSON.stringify(brief, null, 2)}
+        </pre>
+      ) : (
+        <p className="text-muted-foreground">This recipe has no brief for the ad planner (a still, or no close template).</p>
+      )}
+    </div>
+  )
+}
+
+/** The summary without its plan_ad lines (always last), for a recipe that isn't kept. */
+function withoutPlannerBrief(summary: string): string {
+  const at = summary.indexOf('\nplan_ad:')
+  return at === -1 ? summary : `${summary.slice(0, at)}\nplan_ad: shown once the recipe is kept.`
+}
+
+function Recipe({ breakdown, frameUrls, kept }: { breakdown: AdBreakdown | null; frameUrls: Map<string, string>; kept: boolean }) {
   if (!breakdown) {
     return <p className="text-sm text-muted-foreground">No recipe yet.</p>
   }
@@ -58,7 +112,6 @@ function Recipe({ breakdown }: { breakdown: AdBreakdown | null }) {
   const shots = asList(r.shots)
   const frames = asList(r.frames)
   const transcript = asList(r.transcript)
-  const howToMake = new Map(asList(r.howToMake).map((h) => [h.n, asText(h.with)]))
   return (
     <div className="space-y-4 text-sm">
       <Facts
@@ -74,35 +127,22 @@ function Recipe({ breakdown }: { breakdown: AdBreakdown | null }) {
           ['CTA', asText(asObj(structure.cta).what)],
         ]}
       />
-      {shots.length > 0 && (
+      {(shots.length > 0 || frames.length > 0) && (
         <div className="space-y-1">
-          <h3 className="font-medium text-foreground">Shots</h3>
-          <ol className="space-y-1">
-            {shots.map((s, i) => (
-              <li key={i} className="text-foreground">
-                <span className="tabular-nums text-muted-foreground">
-                  {String(s.n ?? i + 1)}. {sec(s.startSec)}–{sec(s.endSec)}
-                </span>{' '}
-                {asText(s.shows)}
-                {asText(s.camera) ? ` · ${s.camera}` : ''}
-                {howToMake.get(s.n) ? <span className="text-muted-foreground"> → {howToMake.get(s.n)}</span> : null}
-              </li>
-            ))}
-          </ol>
+          <h3 className="font-medium text-foreground">{shots.length > 0 ? 'Shots' : 'Images'}</h3>
+          <ShotStrip recipe={r} urls={frameUrls} />
         </div>
       )}
-      {frames.length > 0 && (
+      {r.kind === 'video' && (
         <div className="space-y-1">
-          <h3 className="font-medium text-foreground">Images</h3>
-          <ol className="space-y-1">
-            {frames.map((f, i) => (
-              <li key={i}>
-                {String(f.n ?? i + 1)}. {asText(f.layout)}
-              </li>
-            ))}
-          </ol>
+          <h3 className="font-medium text-foreground">Timeline</h3>
+          <RecipeTimeline recipe={r} />
         </div>
       )}
+      <div className="space-y-1">
+        <h3 className="font-medium text-foreground">Story beats</h3>
+        <BeatTable recipe={r} />
+      </div>
       {transcript.length > 0 && (
         <div className="space-y-1">
           <h3 className="font-medium text-foreground">Transcript</h3>
@@ -131,7 +171,9 @@ function Recipe({ breakdown }: { breakdown: AdBreakdown | null }) {
       </div>
       <details>
         <summary className="cursor-pointer text-muted-foreground">Full summary</summary>
-        <pre className="mt-2 whitespace-pre-wrap break-words font-sans text-sm text-foreground">{breakdown.summary}</pre>
+        <pre className="mt-2 whitespace-pre-wrap break-words font-sans text-sm text-foreground">
+          {kept ? breakdown.summary : withoutPlannerBrief(breakdown.summary)}
+        </pre>
       </details>
     </div>
   )
@@ -144,9 +186,17 @@ export default async function MissionControlAdDetailPage({ params }: { params: P
   if (!UUID_RE.test(adId)) notFound()
 
   const service = await createServiceClient()
-  const [rows, breakdown] = await Promise.all([loadAdLibrary(service), loadAdBreakdown(service, adId)])
+  const [rows, breakdown, { reviews }] = await Promise.all([
+    loadAdLibrary(service),
+    loadAdBreakdown(service, adId),
+    loadRecipeReviews(service, adId),
+  ])
   const row = rows.find((r) => r.id === adId)
   if (!row) notFound()
+  const latestReview = reviews[0] ?? null
+  const approval = approvalOf(latestReview, breakdown?.updatedAt ?? null)
+  const brief = breakdown ? approvedBrief(breakdown.recipe, latestReview, breakdown.updatedAt) : null
+  const frameUrls = breakdown ? await signRecipeFrames(service, breakdown.recipe) : new Map<string, string>()
 
   // Medians come from the whole library, so the detail shows the same score as the list.
   const score = scoreAdLibrary(rows).get(row.id)!
@@ -276,8 +326,14 @@ export default async function MissionControlAdDetailPage({ params }: { params: P
           </div>
         </div>
 
+        {breakdown && (
+          <Section title="Ad planner brief">
+            <PlannerBrief adId={row.id} approval={approval} brief={brief} />
+          </Section>
+        )}
+
         <Section title="Production recipe">
-          <Recipe breakdown={breakdown} />
+          <Recipe breakdown={breakdown} frameUrls={frameUrls} kept={approval === 'kept'} />
         </Section>
       </div>
     </div>

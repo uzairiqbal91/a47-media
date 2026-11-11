@@ -11,6 +11,11 @@
 //            --fix-saved (bring saved recipes up to the 10 Nov decisions with fixSavedRecipe: generated
 //                         shots only, restore lines the old copy check removed, rebuild planAd and
 //                         the summary. Free, no model call; with --dry-run it prints and saves nothing)
+//            --frames (ENG-2019: cut one frame per shot into frames/<ad id>/<n>.jpg and save the paths,
+//                      plus each beat's shots, spoken lines and on-screen text. Free: ffmpeg, no model)
+//            --beats (ENG-2019: only rebuild each beat's shots, spoken lines and on-screen text. Free)
+//            --all (every ad that has a saved recipe) --snapshot <file> (save the old recipes first)
+//   e.g. node scripts/ad-research/breakdown.mjs --all --frames --snapshot /tmp/recipes-before.json
 //
 // Per ad: reads the STORED file(s) from the private `ad-library` bucket (never the original link),
 // measures the cuts with ffmpeg, and asks the model on watch_video's route (detect.mjs callModel:
@@ -29,8 +34,8 @@ import { fileURLToPath } from "node:url";
 
 import { createClient } from "@supabase/supabase-js";
 
-import { applyHandChecks, aspectOf, buildRecipe, findCuts, fixSavedRecipe, planAdBrief, recipeUserPrompt, RECIPE_SYSTEM_PROMPT, shotsFromCuts, summariseRecipe } from "./breakdown-recipe.mjs";
-import { callModel, frameMeasures, MODEL_ID, prepare, probeSeconds, probeSize, sceneTimes, spentSoFar } from "./detect.mjs";
+import { applyHandChecks, aspectOf, buildRecipe, findCuts, fixSavedRecipe, FRAME_WIDTH, framePath, frameTimeSec, planAdBrief, recipeUserPrompt, RECIPE_SYSTEM_PROMPT, shotsFromCuts, summariseRecipe, withBeatContext } from "./breakdown-recipe.mjs";
+import { callModel, cutFrame, frameMeasures, MODEL_ID, prepare, probeSeconds, probeSize, sceneTimes, spentSoFar } from "./detect.mjs";
 import { extractJson } from "./detect-labels.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -63,6 +68,8 @@ const force = args.includes("--force");
 const cutsOnly = args.includes("--cuts-only");
 const briefOnly = args.includes("--brief-only");
 const fixSaved = args.includes("--fix-saved");
+const framesOnly = args.includes("--frames");
+const beatsOnly = args.includes("--beats");
 const maxUsd = Number(opt("max-usd") ?? 5);
 
 function stagingClient() {
@@ -90,6 +97,14 @@ async function ledger(db, externalId, costUsd, units) {
 
 async function rowsToRun(db) {
   const cols = "id, category, source, advertiser, link, media_type, text, cta, days_running, plays, likes, engagement_rate, length_seconds, storage_paths, labels, unreadable_reason";
+  if (args.includes("--all")) {
+    const { data: saved, error: savedError } = await db.from("ad_breakdowns").select("ad_item_id");
+    if (savedError) throw new Error(`read ad_breakdowns: ${savedError.message}`);
+    const ids = (saved ?? []).map((s) => s.ad_item_id);
+    const { data, error } = await db.from("ad_library_items").select(cols).in("id", ids);
+    if (error) throw new Error(`read ad_library_items: ${error.message}`);
+    return data ?? [];
+  }
   if (args.includes("--picks") || opt("ids")) {
     const ids = opt("ids") ? opt("ids").split(",") : PICKS.map((p) => p.id);
     const { data, error } = await db.from("ad_library_items").select(cols).in("id", ids);
@@ -115,8 +130,53 @@ async function savedTextTimes(db, adItemId) {
   return (data?.recipe?.onScreenText ?? []).flatMap((t) => [t.startSec, t.endSec]).filter((t) => typeof t === "number" && t > 0);
 }
 
-async function breakdownOne(db, row, dir) {
-  const paths = row.storage_paths ?? [];
+/**
+ * ENG-2019: cut one frame from the middle of each shot (video) or a small copy of each image
+ * (still), upload it to `frames/<ad id>/<n>.jpg` in the private bucket, and return the recipe with
+ * `shots[].frame` / `frames[].frame` set to that path. `local` are the ad's downloaded files, in
+ * order. A frame that can't be cut or uploaded is left out (no `frame`), never a broken path.
+ * Free: ffmpeg and storage only, no model call.
+ */
+export async function addFrames(db, adItemId, recipe, local, dir, { dryRun: dry = false } = {}) {
+  const items = recipe.kind === "video" ? recipe.shots ?? [] : recipe.frames ?? [];
+  const out = [];
+  let made = 0;
+  for (const item of items) {
+    const { frame: _old, ...rest } = item;
+    const file = path.join(dir, `frame-${item.n}.jpg`);
+    let cut = null;
+    if (recipe.kind === "video") {
+      const mid = frameTimeSec(item);
+      // A seek past the last decodable frame gives no picture: step back toward the shot's start.
+      for (const t of [mid, Math.max(item.startSec ?? 0, mid - 0.3), item.startSec ?? 0]) {
+        cut = await cutFrame(local[0], t, file, FRAME_WIDTH);
+        if (cut) break;
+      }
+    } else if (local[item.n - 1]) {
+      cut = await cutFrame(local[item.n - 1], null, file, FRAME_WIDTH);
+    }
+    if (!cut) {
+      out.push(rest);
+      continue;
+    }
+    const key = framePath(adItemId, item.n);
+    if (!dry) {
+      const { error } = await db.storage.from(BUCKET).upload(key, await readFile(cut), { contentType: "image/jpeg", upsert: true });
+      if (error) {
+        console.log(`  ! frame ${item.n} upload failed: ${error.message}`);
+        out.push(rest);
+        continue;
+      }
+    }
+    made += 1;
+    out.push({ ...rest, frame: key });
+  }
+  const next = recipe.kind === "video" ? { ...recipe, shots: out } : { ...recipe, frames: out };
+  return { recipe: next, made, of: items.length };
+}
+
+/** Downloads an ad's stored files (at most 10) into `dir`, in order. */
+async function downloadStored(db, paths, dir) {
   const local = [];
   for (const [i, p] of paths.slice(0, 10).entries()) {
     const { data, error } = await db.storage.from(BUCKET).download(p);
@@ -125,6 +185,12 @@ async function breakdownOne(db, row, dir) {
     await writeFile(f, Buffer.from(await data.arrayBuffer()));
     local.push(f);
   }
+  return local;
+}
+
+async function breakdownOne(db, row, dir) {
+  const paths = row.storage_paths ?? [];
+  const local = await downloadStored(db, paths, dir);
   const isVideo = local[0]?.endsWith(".mp4");
   let measured;
   let content;
@@ -167,7 +233,9 @@ async function breakdownOne(db, row, dir) {
     raw = extractJson(res.text);
   }
   if (!raw) throw new Error("the model's answer was not readable JSON (twice)");
-  const recipe = { ...applyHandChecks(buildRecipe(raw, row, measured), row.id), measured: { ...measured, shots: undefined }, source: { adItemId: row.id, link: row.link, advertiser: row.advertiser, analysedFrom: "stored file", storagePaths: paths } };
+  const built = { ...applyHandChecks(buildRecipe(raw, row, measured), row.id), measured: { ...measured, shots: undefined }, source: { adItemId: row.id, link: row.link, advertiser: row.advertiser, analysedFrom: "stored file", storagePaths: paths } };
+  // ENG-2019: one frame per shot, from the stored file already on disk. Free.
+  const { recipe } = await addFrames(db, row.id, built, local, dir);
   if (measured.fullLengthSeconds && measured.fullLengthSeconds > MAX_SECONDS) recipe.note = `Only the first ${MAX_SECONDS}s of ${measured.fullLengthSeconds}s were broken down.`;
   return { recipe, costUsd: Math.round(costUsd * 100000) / 100000, requestId };
 }
@@ -175,6 +243,46 @@ async function breakdownOne(db, row, dir) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const db = stagingClient();
   const rows = await rowsToRun(db);
+  if (framesOnly || beatsOnly) {
+    // ENG-2019 backfill. Free: ffmpeg + storage, no model call. Only `shots[].frame` /
+    // `frames[].frame` (--frames) and `structure.beats` context change; `updated_at` is not touched,
+    // so a recipe review stays current.
+    const { data: saved, error } = await db.from("ad_breakdowns").select("ad_item_id, recipe").in("ad_item_id", rows.map((r) => r.id));
+    if (error) throw new Error(`read recipes: ${error.message}`);
+    const snapshot = opt("snapshot");
+    if (snapshot && !dryRun) {
+      await writeFile(snapshot, JSON.stringify(saved, null, 2));
+      console.log(`Saved the old recipes of ${saved.length} rows to ${snapshot}.`);
+    }
+    let frames = 0;
+    for (const row of rows) {
+      const old = saved?.find((s) => s.ad_item_id === row.id)?.recipe;
+      if (!old) continue;
+      let recipe = withBeatContext(old);
+      let note = "";
+      if (framesOnly) {
+        const dir = await mkdtemp(path.join(tmpdir(), "a47-frames-"));
+        try {
+          const local = await downloadStored(db, row.storage_paths ?? [], dir);
+          const res = await addFrames(db, row.id, recipe, local, dir, { dryRun });
+          recipe = res.recipe;
+          frames += res.made;
+          note = ` ${res.made}/${res.of} frames.`;
+        } catch (e) {
+          console.log(`${row.id}: ! ${e.message.slice(0, 160)}`);
+          continue;
+        } finally {
+          await rm(dir, { recursive: true, force: true });
+        }
+      }
+      console.log(`${row.id} ${row.advertiser ?? ""}:${note} ${recipe.structure?.beats?.length ?? 0} beats.`);
+      if (dryRun) continue;
+      const { error: saveError } = await db.from("ad_breakdowns").update({ recipe }).eq("ad_item_id", row.id);
+      if (saveError) throw new Error(`save ${row.id}: ${saveError.message}`);
+    }
+    console.log(`${dryRun ? "Dry run: nothing saved." : "Saved."}${framesOnly ? ` ${frames} frames.` : ""} No model calls, $0.`);
+    process.exit(0);
+  }
   if (briefOnly || fixSaved) {
     const { data: saved, error } = await db.from("ad_breakdowns").select("ad_item_id, recipe").in("ad_item_id", rows.map((r) => r.id));
     if (error) throw new Error(`read recipes: ${error.message}`);
