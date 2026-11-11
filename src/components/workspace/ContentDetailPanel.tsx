@@ -802,6 +802,7 @@ function DetailBody({
       <ReviewChecksNotice lessonCheck={detail.lessonCheck} approvedAutomatically={detail.approvedAutomatically} />
       <CarouselDetail
         contentId={detail.id}
+        workspaceId={workspaceId}
         slides={slides}
         fallbackUrls={detail.generatedImageUrls}
         caption={caption}
@@ -1399,6 +1400,7 @@ function isLayeredVariantWorthShowing(variant: CarouselRenderVariant, expectedSl
 
 function CarouselDetail({
   contentId,
+  workspaceId,
   slides,
   fallbackUrls,
   caption,
@@ -1421,6 +1423,8 @@ function CarouselDetail({
   readOnly = false,
 }: {
   contentId: string
+  /** ENG-2038 — the workspace a reviewer's own slide photo is uploaded to. */
+  workspaceId?: string
   slides: DetailSlide[]
   fallbackUrls: string[]
   caption?: string
@@ -1972,6 +1976,7 @@ function CarouselDetail({
         <CarouselFixSlides
           key={openFixSlides ? 'opened' : 'closed'}
           contentId={contentId}
+          {...(workspaceId ? { workspaceId } : {})}
           slides={items.map((item, index) => ({
             position: index + 1,
             headline: String(copySlides[index]?.content?.headline ?? ''),

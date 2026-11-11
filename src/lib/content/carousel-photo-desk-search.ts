@@ -26,6 +26,7 @@ import type { CostAttribution } from '@/lib/ai/usage-meter'
 import type { CarouselSubjectRequirement } from '@/lib/content/carousel-subject-requirement'
 import { searchWikimediaCommonsPhotos, type CommonsPhotoSearchResult } from '@/lib/content/wikimedia-commons-photos'
 import { searchOpenversePhotos } from '@/lib/content/openverse-photos'
+import { searchPexelsPhotos } from '@/lib/content/pexels-photos'
 import { interleaveLibraryQueries, photoLibraryQueries, type PhotoLibraryQueriesResult } from '@/lib/content/photo-library-queries'
 
 /**
@@ -66,6 +67,8 @@ export interface PhotoDeskSearchResult {
   searchedFor: number[]
   /** ENG-1358 — the one wider round for the slides the first search left without a photo. */
   tryHarder?: TryHarderRecord
+  /** ENG-2038 — the Pexels round for the slides the web left without a photo. */
+  stock?: StockRoundRecord
 }
 
 /**
@@ -95,6 +98,45 @@ export const TRY_HARDER_MAX_CANDIDATES = 8
 export const TRY_HARDER_MAX_MS = 90_000
 /** ENG-1358 — the render's deadline must be at least this far off for the wider round to start (the painter keeps ≥ 210 s). */
 export const TRY_HARDER_MIN_LEFT_MS = 300_000
+
+/**
+ * ENG-2038 (Andre, 11 Nov: "web search for high-quality real images, then stock images from Pexels,
+ * then an AI image") — after the web and the free libraries (and the wider round), the picture slides
+ * still without a photo get ONE Pexels round, under the same desk checks. Pexels answers in about a
+ * second; the matcher's one call is what the time limit is for.
+ */
+export interface StockRoundRecord {
+  status: 'searched' | 'skipped' | 'timed_out' | 'failed'
+  reason?: string
+  slides: number[]
+  added: number
+  queries?: string[]
+  ms?: number
+}
+export const STOCK_MAX_CANDIDATES = 8
+export const STOCK_MAX_MS = 30_000
+/** The painter still needs most of the window after this round. */
+export const STOCK_MIN_LEFT_MS = 150_000
+
+/**
+ * The Pexels queries for the slides still without a photo, most wanted first: each slide's own note
+ * ("Photo wanted"), then the queries its reading gave, one slide at a time. PURE.
+ */
+export function stockQueriesFor(positions: readonly number[], bySlide: Map<number, string[]>, subjects?: ReadonlyMap<number, string>): string[] {
+  const notes = positions.map((position) => subjects?.get(position)?.trim() ?? '').filter(Boolean)
+  const lists = positions.map((position) => bySlide.get(position) ?? [])
+  const seen = new Set<string>()
+  const out: string[] = []
+  const push = (query: string) => {
+    const key = query.toLowerCase()
+    if (!query || seen.has(key)) return
+    seen.add(key)
+    out.push(query)
+  }
+  notes.forEach(push)
+  for (let round = 0; lists.some((list) => list.length > round); round++) for (const list of lists) if (list[round]) push(list[round])
+  return out
+}
 
 /** Two lists taken one from each in turn, the rest of the longer at the end. */
 function alternate<T>(first: T[], second: T[]): T[] {
@@ -137,6 +179,8 @@ export function commonsQueriesFor(params: {
 export interface PhotoDeskSearchAgain {
   /** What the photo should show, from the operator's words. */
   subject?: string
+  /** ENG-2038 — each slide's own note when a round carries several ("Fix slides"): all lead the searches. */
+  subjects?: string[]
   /** Page addresses the last search turned down for these slides: never candidates again. */
   excludePages: string[]
   /** The library queries the last search ran: other queries go first. */
@@ -149,7 +193,7 @@ export function searchAgainQueries(queries: string[], again: PhotoDeskSearchAgai
   const fresh = queries.filter((query) => !tried.has(query.toLowerCase()))
   const stale = queries.filter((query) => tried.has(query.toLowerCase()))
   const seen = new Set<string>()
-  return [...(again.subject ? [again.subject] : []), ...fresh, ...stale]
+  return [...(again.subject ? [again.subject] : []), ...(again.subjects ?? []), ...fresh, ...stale]
     .filter((query) => {
       const key = query.toLowerCase()
       if (seen.has(key)) return false
@@ -197,6 +241,15 @@ export async function runPhotoDeskSearch(params: {
    * already turned down left out). `coveredAfter` says which slides the whole pool covers, under the
    * desk's own checks. Absent, or on an operator's search-again: no second round.
    */
+  /**
+   * ENG-2038 — the Pexels round (see {@link StockRoundRecord}). `coveredAfter` says which slides the
+   * whole pool covers, under the desk's own checks; `subjects` are the operator's per-slide notes.
+   */
+  stock?: {
+    coveredAfter: (pool: { match: CarouselImageMatchResult; candidates: CarouselImageCandidate[]; measured: Map<string, MeasuredCandidate> }) => Set<number>
+    deadlineAt?: number
+    subjects?: ReadonlyMap<number, string>
+  }
   tryHarder?: {
     coveredAfter: (pool: { match: CarouselImageMatchResult; candidates: CarouselImageCandidate[]; measured: Map<string, MeasuredCandidate> }) => Set<number>
     /** Epoch ms the render must end by. */
@@ -360,14 +413,70 @@ export async function runPhotoDeskSearch(params: {
     measured,
     searchedFor: uncovered.map((slide) => slide.position),
   }
-  if (!params.tryHarder || again) return first
+  // ENG-2038 — Pexels, for what the web rounds left without a photo.
+  const stockRound = async (result: PhotoDeskSearchResult): Promise<PhotoDeskSearchResult> => {
+    const stock = params.stock
+    if (!stock) return result
+    const coveredNow = stock.coveredAfter({ match: result.imageMatch, candidates: result.candidates, measured: result.measured })
+    const bare = uncovered.filter((slide) => !coveredNow.has(slide.position))
+    const bareSlides = bare.map((slide) => slide.position)
+    if (bare.length === 0) return result
+    const leftMs = stock.deadlineAt === undefined ? Number.POSITIVE_INFINITY : stock.deadlineAt - Date.now()
+    if (leftMs < STOCK_MIN_LEFT_MS) return { ...result, stock: { status: 'skipped', reason: 'no_time_left', slides: bareSlides, added: 0 } }
+    const startedAt = Date.now()
+    let late = false
+    const queries = stockQueriesFor(bareSlides, result.libraryQueries.bySlide, stock.subjects)
+    const search = async () => {
+      const found = await searchPexelsPhotos({ queries, limit: Math.min(STOCK_MAX_CANDIDATES, Math.max(3, bare.length * 3)) })
+      if (found.status === 'skipped') return { skipped: found.queries.length === 0 ? 'no_queries' : 'no_key' }
+      if (found.status === 'failed') return { error: found.error ?? 'pexels failed' }
+      const added: CarouselImageCandidate[] = found.photos.filter(keep).slice(0, STOCK_MAX_CANDIDATES)
+        .map((row, index) => ({ ...row, id: `${params.webIdPrefix}pexels-${index + 1}` }))
+      if (added.length === 0 || late) return { added: [] as CarouselImageCandidate[], match: result.imageMatch, measuredMore: new Map<string, MeasuredCandidate>() }
+      const [match, measuredMore] = await Promise.all([
+        extendCarouselImageMatch({
+          slides: params.slides,
+          previous: result.imageMatch,
+          previousCandidates: result.candidates,
+          newCandidates: added,
+          requirements: params.requirements,
+          fetchPhoto: fetchBytes,
+          batchSize: MATCHER_BATCH_SIZE,
+          representative: true,
+          ...(params.ownMaterial ? { ownMaterial: true } : {}),
+          attribution: params.attribution,
+        }),
+        measurePhotoDeskCandidates({ candidates: added, fetchBytes, ...measureWindows }),
+      ])
+      return { added, match, measuredMore }
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const outcome = await Promise.race([
+      search().catch((error: unknown) => ({ error: error instanceof Error ? error.message.slice(0, 200) : String(error) })),
+      new Promise<'timed_out'>((resolve) => { timer = setTimeout(() => { late = true; resolve('timed_out') }, STOCK_MAX_MS) }),
+    ]).finally(() => clearTimeout(timer))
+    const ms = Date.now() - startedAt
+    if (outcome === 'timed_out') return { ...result, stock: { status: 'timed_out', slides: bareSlides, added: 0, queries, ms } }
+    if ('skipped' in outcome) return { ...result, stock: { status: 'skipped', reason: outcome.skipped, slides: bareSlides, added: 0, queries, ms } }
+    if ('error' in outcome) return { ...result, stock: { status: 'failed', reason: outcome.error, slides: bareSlides, added: 0, queries, ms } }
+    if (outcome.added.length === 0) return { ...result, stock: { status: 'searched', reason: 'nothing_new', slides: bareSlides, added: 0, queries, ms } }
+    const matched = outcome.match.status === 'matched' || result.imageMatch.status !== 'matched' ? outcome.match : result.imageMatch
+    return {
+      ...result,
+      imageMatch: matched,
+      candidates: [...result.candidates, ...outcome.added],
+      measured: new Map([...result.measured, ...outcome.measuredMore]),
+      stock: { status: 'searched', slides: bareSlides, added: outcome.added.length, queries, ms },
+    }
+  }
+  if (!params.tryHarder || again) return stockRound(first)
   // ENG-1358 — the slides the whole first pool still leaves without a photo.
   const stillCovered = params.tryHarder.coveredAfter({ match: imageMatch, candidates, measured })
   const bare = uncovered.filter((slide) => !stillCovered.has(slide.position))
   const bareSlides = bare.map((slide) => slide.position)
-  if (bare.length === 0) return { ...first, tryHarder: { status: 'skipped', reason: 'every_slide_has_a_photo', slides: [], added: 0 } }
+  if (bare.length === 0) return stockRound({ ...first, tryHarder: { status: 'skipped', reason: 'every_slide_has_a_photo', slides: [], added: 0 } })
   const leftMs = params.tryHarder.deadlineAt === undefined ? Number.POSITIVE_INFINITY : params.tryHarder.deadlineAt - Date.now()
-  if (leftMs < TRY_HARDER_MIN_LEFT_MS) return { ...first, tryHarder: { status: 'skipped', reason: 'no_time_left', slides: bareSlides, added: 0 } }
+  if (leftMs < TRY_HARDER_MIN_LEFT_MS) return stockRound({ ...first, tryHarder: { status: 'skipped', reason: 'no_time_left', slides: bareSlides, added: 0 } })
   const startedAt = Date.now()
   // The round's result is dropped after its time limit; its paid steps not yet started never start.
   let late = false
@@ -436,16 +545,16 @@ export async function runPhotoDeskSearch(params: {
     new Promise<'timed_out'>((resolve) => { timer = setTimeout(() => { late = true; resolve('timed_out') }, TRY_HARDER_MAX_MS) }),
   ]).finally(() => clearTimeout(timer))
   const ms = Date.now() - startedAt
-  if (outcome === 'timed_out') return { ...first, tryHarder: { status: 'timed_out', slides: bareSlides, added: 0, ms } }
-  if ('error' in outcome) return { ...first, tryHarder: { status: 'failed', reason: outcome.error, slides: bareSlides, added: 0, ms } }
-  if (outcome.added.length === 0) return { ...first, tryHarder: { status: 'searched', reason: 'nothing_new', slides: bareSlides, added: 0, queries: outcome.queries, ms } }
+  if (outcome === 'timed_out') return stockRound({ ...first, tryHarder: { status: 'timed_out', slides: bareSlides, added: 0, ms } })
+  if ('error' in outcome) return stockRound({ ...first, tryHarder: { status: 'failed', reason: outcome.error, slides: bareSlides, added: 0, ms } })
+  if (outcome.added.length === 0) return stockRound({ ...first, tryHarder: { status: 'searched', reason: 'nothing_new', slides: bareSlides, added: 0, queries: outcome.queries, ms } })
   // A matcher that failed on the new photos keeps the first round's matches.
   const matched = outcome.match.status === 'matched' || imageMatch.status !== 'matched' ? outcome.match : imageMatch
-  return {
+  return stockRound({
     ...first,
     imageMatch: matched,
     candidates: [...candidates, ...outcome.added],
     measured: new Map([...measured, ...outcome.measuredMore]),
     tryHarder: { status: 'searched', slides: bareSlides, added: outcome.added.length, queries: outcome.queries, ms },
-  }
+  })
 }

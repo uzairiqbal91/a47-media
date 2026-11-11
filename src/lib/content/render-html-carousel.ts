@@ -2159,7 +2159,11 @@ export async function loadHtmlCarouselContext(
   // ENG-917 — which of its uncovered slides may be painted as artwork instead (see the option).
   const noPhotoArtwork = noIllustrations ? options.noPhotoArtwork : undefined
   const chosenArtwork = new Set(noPhotoArtwork?.by === 'operator' ? noPhotoArtwork.positions : [])
-  const textOnlyFor = (position: number) => noIllustrations && noPhotoArtwork?.by !== 'unattended' && !chosenArtwork.has(position)
+  // ENG-2038 (Andre, 11 Nov: "No slide should be empty or have no images", everywhere) — a picture slide
+  // no real photo passed for is never text-only any more: under "no illustrations" too, it takes a
+  // photo-style AI picture (objects and setting, never a person the story names), as an unattended run
+  // already did (ENG-917). The operator's ENG-917 choice is kept on the record but no longer needed.
+  const textOnlyFor = (_position: number): boolean => false
   // ENG-890 review, finding 15 — the meaning policy the deck pass RESOLVED and stored, read back:
   // a layered re-render must not undo the slots the deck pass opened, nor check the cover against
   // different topic texts (its language included: the pipeline resolved it with
@@ -2259,10 +2263,16 @@ export async function loadHtmlCarouselContext(
         ...(searchAgainRequests.find((entry) => entry.request.subject)?.request.subject
           ? { subject: searchAgainRequests.find((entry) => entry.request.subject)!.request.subject }
           : {}),
+        // ENG-2038 — a "Fix slides" round carries one note per slide: every one leads the searches.
+        ...(searchAgainRequests.filter((entry) => entry.request.subject).length > 1
+          ? { subjects: Array.from(new Set(searchAgainRequests.flatMap((entry) => (entry.request.subject ? [entry.request.subject] : [])))) }
+          : {}),
         excludePages: Array.from(new Set(searchAgainRequests.flatMap((entry) => entry.request.excludePages))),
         triedQueries: Array.from(new Set(searchAgainRequests.flatMap((entry) => entry.request.triedQueries))),
       }
     : undefined
+  // ENG-2038 — each slide's own note, for the Pexels round.
+  const slideSubjects = new Map(searchAgainRequests.flatMap((entry) => (entry.request.subject ? [[entry.position, entry.request.subject] as const] : [])))
   // ENG-977 fix-up — the operator ruled out outside material ("no web search", "only my figures",
   // "no external images"): no web or photo-library search and no cited source's photo. Their own
   // photos are still placed; a slide none covers takes the style's artwork, or is text-only under
@@ -2920,6 +2930,13 @@ export async function loadHtmlCarouselContext(
             coveredAfter: slidesCoveredBy,
           },
         }),
+        // ENG-2038 (Andre, 11 Nov) — web first, then Pexels, then an AI picture: the slides the web
+        // rounds leave without a photo get one Pexels round, under the same desk checks.
+        stock: {
+          deadlineAt: options.deadlineAt,
+          coveredAfter: slidesCoveredBy,
+          ...(slideSubjects.size > 0 ? { subjects: slideSubjects } : {}),
+        },
       })
     : undefined
   const initialMatch = photoDesk?.initialMatch ?? await matchCarouselImages(matchSlides, verifiedCandidates, subjectRequirements, { attribution: matcherAttribution })
@@ -3402,7 +3419,10 @@ export async function loadHtmlCarouselContext(
       ?? artworkByDesk.get(slide.position)
       ?? textOnlyByRequest.get(slide.position)
       ?? noPictureByPosition.get(slide.position)
+    // ENG-2038 (review) — every uncovered slide now takes a picture; only the slides the operator chose
+    // (ENG-917) are recorded as their choice.
     const madeArtwork = Boolean(noPhotoArtworkCode && picked?.asset
+      && (noPhotoArtwork?.by !== 'operator' || chosenArtwork.has(slide.position))
       && (artworkByDesk.has(slide.position) || aiAssetsByPosition.has(slide.position) || repaintArtworkWithoutSearch.has(slide.position)))
     if (madeArtwork) noPhotoArtworkPositions.push(slide.position)
     const resolved = {
@@ -3549,8 +3569,10 @@ export async function loadHtmlCarouselContext(
               ? { extra_panels: Object.fromEntries([...extraPanelTrace].map(([position, trace]) => [String(position), trace])) }
               : {}),
             ...(searchAgain
-              ? { search_again: { slides: searchAgain.slides, ...(searchAgain.subject ? { subject: searchAgain.subject } : {}), excluded_pages: searchAgain.excludePages.length } }
+              ? { search_again: { slides: searchAgain.slides, ...(searchAgain.subject ? { subject: searchAgain.subject } : {}), ...(slideSubjects.size > 0 ? { subjects: Object.fromEntries([...slideSubjects].map(([position, subject]) => [String(position), subject])) } : {}), excluded_pages: searchAgain.excludePages.length } }
               : {}),
+            // ENG-2038 — the Pexels round.
+            ...(photoDesk?.stock ? { stock: photoDesk.stock } : {}),
             // ENG-1358 — the wider round for the slides the first search left without a photo.
             ...(photoDesk?.tryHarder ? { try_harder: photoDesk.tryHarder } : {}),
           },

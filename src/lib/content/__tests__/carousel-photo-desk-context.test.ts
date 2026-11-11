@@ -264,17 +264,20 @@ describe('ENG-891 — the photo desk in the context load', () => {
     expect(context!.photoDesk?.outside_ruled_out).toBeUndefined()
   })
 
-  it('ENG-856 — on a "no illustrations" ask, a slide no photo passed stays text-only (the operator\'s ask wins over artwork), with the desk\'s record', async () => {
+  it('ENG-2038 — on a "no illustrations" ask, a slide no photo passed is no longer text-only: the painter paints the set\'s picture, with the desk\'s record', async () => {
     const context = await loadHtmlCarouselContext('run-1', fakeClient({ photoPolicy: 'real_photos', noIllustrations: true }), undefined, {
       contentAssetModel: 'gpt-image-2.5-flare',
       photoDesk: true,
     })
     const [cover, second, third, fourth] = context!.input.slides
     expect(cover.asset).toMatchObject({ assetType: 'real_photo' })
+    // ENG-2038 (Andre, 11 Nov: "No slide should be empty") — the desk's own artwork, as on any photo ask.
     for (const slide of [second, third, fourth]) {
-      expect(slide.asset.reasonCodes).toContain(NO_REAL_PHOTO_TEXT_ONLY)
-      expect(slide.asset.reasonCodes ?? []).not.toContain(PHOTO_DESK_NO_PHOTO_ARTWORK)
+      expect(slide.asset.reasonCodes).toEqual([PHOTO_DESK_NO_PHOTO_ARTWORK])
+      expect(slide.asset.reasonCodes).not.toContain(NO_REAL_PHOTO_TEXT_ONLY)
     }
+    // No operator choice and no unattended run: nothing says artwork was "allowed".
+    expect(context!.noPhotoArtwork).toBeUndefined()
     expect(second.asset.photoDesk).toMatchObject({ outcome: 'no_photo_passed', rejected: [{ candidate_id: 'visual-search-image-1', failed: ['sharpness'] }] })
     expect(mocks.generateGraphicImage).not.toHaveBeenCalled()
   })
@@ -299,7 +302,7 @@ describe('ENG-891 — the photo desk in the context load', () => {
     expect(mocks.generateGraphicImage).not.toHaveBeenCalled()
   })
 
-  it('ENG-917 — the operator\'s choice paints ONLY the named slides as artwork; the others stay text-only', async () => {
+  it('ENG-2038 — every uncovered slide is artwork now, but only the slide the operator named (ENG-917) is recorded as their choice', async () => {
     const context = await loadHtmlCarouselContext('run-1', fakeClient({ photoPolicy: 'real_photos', noIllustrations: true }), undefined, {
       contentAssetModel: 'gpt-image-2.5-flare',
       photoDesk: true,
@@ -308,9 +311,11 @@ describe('ENG-891 — the photo desk in the context load', () => {
     const [cover, second, third, fourth] = context!.input.slides
     expect(cover.asset).toMatchObject({ assetType: 'real_photo' })
     expect(third.asset.reasonCodes).toEqual([PHOTO_DESK_NO_PHOTO_ARTWORK, NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE])
+    // ENG-2038 — the slides the operator did not name are no longer text-only: the desk's artwork,
+    // with no claim that the operator chose it (the chat and the visual lesson check read that code).
     for (const slide of [second, fourth]) {
-      expect(slide.asset.reasonCodes).toContain(NO_REAL_PHOTO_TEXT_ONLY)
-      expect(slide.asset.reasonCodes ?? []).not.toContain(PHOTO_DESK_NO_PHOTO_ARTWORK)
+      expect(slide.asset.reasonCodes).toEqual([PHOTO_DESK_NO_PHOTO_ARTWORK])
+      expect(slide.asset.reasonCodes).not.toContain(NO_REAL_PHOTO_TEXT_ONLY)
     }
     expect(context!.noPhotoArtwork).toEqual({ by: 'operator', positions: [3] })
   })
@@ -394,10 +399,13 @@ describe('ENG-891 — the photo desk in the context load', () => {
     expect([meta.width, meta.height]).toEqual([400, 600])
   })
 
-  it('the template renderer (no photoDesk option), and a deck with no photo ask whose set shows no photograph, keep today\'s path', async () => {
+  it('ENG-2038 — the template renderer (no photoDesk option) gives an uncovered slide a photo-style picture, and a deck with no photo ask whose set shows no photograph keeps today\'s path', async () => {
     const layered = await loadHtmlCarouselContext('run-1', fakeClient({ photoPolicy: 'real_photos', noIllustrations: true }), undefined, { contentAssetModel: 'gpt-image-2.5-flare' })
     expect(mocks.runPhotoDeskSearch).not.toHaveBeenCalled()
-    expect(layered!.input.slides.some((slide) => slide.asset.reasonCodes?.includes(NO_REAL_PHOTO_TEXT_ONLY))).toBe(true)
+    expect(layered!.input.slides.some((slide) => slide.asset.reasonCodes?.includes(NO_REAL_PHOTO_TEXT_ONLY))).toBe(false)
+    for (const slide of layered!.input.slides.filter((entry) => entry.asset.assetType !== 'real_photo')) {
+      expect(slide.asset).toMatchObject({ assetType: 'ai_fallback', imageRegister: 'photographic' })
+    }
     expect(layered!.photoDesk).toBeUndefined()
     const noAsk = await loadHtmlCarouselContext('run-1', fakeClient({}), undefined, { contentAssetModel: 'gpt-image-2.5-flare', photoDesk: true })
     expect(mocks.runPhotoDeskSearch).not.toHaveBeenCalled()

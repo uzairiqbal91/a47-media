@@ -297,3 +297,46 @@ export function rewrittenSlideProblems(copy: Copy, params: { position: number; w
   }
   return problems
 }
+
+/** ENG-2040 — a carousel keeps at least this many slides (Instagram's carousel minimum). */
+export const MIN_DECK_SLIDES = 2
+
+/**
+ * ENG-2040 (Andre, 11 Nov) — why these slides cannot be removed, or null: the cover stays, and at least
+ * {@link MIN_DECK_SLIDES} slides are left. PURE.
+ */
+export function slideRemovalProblem(total: number, positions: readonly number[]): string | null {
+  const unique = Array.from(new Set(positions))
+  if (unique.length === 0) return 'Choose a slide to remove.'
+  if (unique.some((position) => !Number.isInteger(position) || position < 1 || position > total)) return `This carousel has ${total} slides.`
+  if (unique.includes(1)) return 'The cover (slide 1) cannot be removed. Change its words or picture instead.'
+  if (total - unique.length < MIN_DECK_SLIDES) return `A carousel keeps at least ${MIN_DECK_SLIDES} slides, so ${unique.length === 1 ? 'that slide' : 'all of those slides'} cannot be removed.`
+  return null
+}
+
+/**
+ * ENG-2040 — the piece's copy without the slides at `positions`, every slide renumbered;
+ * `copy_meaning.totalSlides` follows the new count. Every other field is kept. PURE.
+ */
+export function copyWithoutSlides(copy: Copy, positions: readonly number[]): Copy {
+  const removed = new Set(positions)
+  const next = slidesOf(copy)
+    .filter((_, index) => !removed.has(index + 1))
+    .map((slide, index) => ({ ...slide, position: index + 1 }))
+  const meaning = copy.copy_meaning && typeof copy.copy_meaning === 'object' && !Array.isArray(copy.copy_meaning)
+    ? { copy_meaning: { ...(copy.copy_meaning as Record<string, unknown>), totalSlides: next.length } }
+    : {}
+  return { ...copy, slides: next, ...meaning }
+}
+
+/** ENG-2040 — per slide of the deck left after removing `positions`: the old position it keeps. PURE. */
+export function removalKeptFrom(total: number, positions: readonly number[]): number[] {
+  const removed = new Set(positions)
+  return Array.from({ length: total }, (_, index) => index + 1).filter((position) => !removed.has(position))
+}
+
+/** ENG-2040 — a fix's slide number in the deck before removal, read in the deck after it (null: removed). PURE. */
+export function positionAfterRemoval(position: number, removed: readonly number[]): number | null {
+  if (removed.includes(position)) return null
+  return position - removed.filter((gone) => gone < position).length
+}

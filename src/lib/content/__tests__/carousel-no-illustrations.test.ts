@@ -4,6 +4,10 @@
  * ask and shipped three AI illustrations on slides 1–3 (`ai_fallback`), because the intent had
  * nowhere to carry "no illustrations".
  *
+ * ENG-2038 (Andre, 11 Nov) reverses the text-only half: "No slide should be empty", everywhere, and AI
+ * pictures look like real photos (never a real person). An uncovered picture slide now takes a
+ * PHOTO-STYLE generated picture under "no illustrations" too; only "illustrations only" still draws.
+ *
  * The context loader runs for real over faked search, matcher and painter, so what is asserted is
  * what the render would place: which slides got a photo, which a picture, which went text-only.
  */
@@ -202,35 +206,41 @@ async function assetsFor(formatIntent: Record<string, unknown>) {
   return context!
 }
 
-describe('ENG-856 — "real photos, no illustrations" makes an uncovered slide text-only', () => {
-  it('the matching photo is still placed; every other picture slide is text-only, and nothing is drawn', async () => {
+describe('ENG-856 / ENG-2038 — "real photos, no illustrations": an uncovered slide is never text-only', () => {
+  it('ENG-2038 — the matching photo is still placed; every other picture slide takes a photo-style picture, never text-only', async () => {
     const context = await assetsFor({ photoPolicy: 'real_photos', noIllustrations: true })
     const byPosition = new Map(context.input.slides.map((slide) => [slide.position, slide]))
 
     expect(byPosition.get(1)!.asset).toMatchObject({ assetType: 'real_photo', reasonCode: 'verified_source_relevant_image' })
     expect(byPosition.get(1)!.resolvedImageUrl).toMatch(/^data:image\/png;base64,/)
 
-    // Each text-only slide keeps WHY no photo fitted: slide 2's photo was not this event, slide 3
-    // had none that fit.
+    // ENG-2038 (Andre, 11 Nov: "No slide should be empty") — each uncovered slide takes a photo-style
+    // picture, and keeps WHY no photo fitted: slide 2's photo was not this event, slide 3 had none that fit.
     expect(byPosition.get(2)!.asset).toMatchObject({
-      assetType: 'typographic_fallback',
+      assetType: 'ai_fallback',
       reasonCode: 'exact_event_photo_unavailable',
-      reasonCodes: [NO_REAL_PHOTO_TEXT_ONLY],
+      imageRegister: 'photographic',
       candidateCount: 1,
     })
     expect(byPosition.get(3)!.asset).toMatchObject({
-      assetType: 'typographic_fallback',
+      assetType: 'ai_fallback',
       reasonCode: 'no_semantic_image_match',
-      reasonCodes: [NO_REAL_PHOTO_TEXT_ONLY],
+      imageRegister: 'photographic',
     })
-    expect(byPosition.get(4)!.asset).toMatchObject({ assetType: 'typographic_fallback', reasonCodes: [NO_REAL_PHOTO_TEXT_ONLY] })
+    expect(byPosition.get(4)!.asset).toMatchObject({ assetType: 'ai_fallback', imageRegister: 'photographic' })
     for (const slide of context.input.slides) {
-      expect(slide.asset.assetType).not.toBe('ai_fallback')
-      if (slide.position !== 1) expect(slide.resolvedImageUrl).toBeUndefined()
+      expect(slide.asset.reasonCodes ?? []).not.toContain(NO_REAL_PHOTO_TEXT_ONLY)
+      expect(slide.resolvedImageUrl).toBeDefined()
     }
-    // No AI picture of any kind: the content-picture ladder was never called.
-    expect(mocks.generateGraphicImage).not.toHaveBeenCalled()
-    expect(context.contentStage).toBeUndefined()
+    // A photo-style picture of a thing (ENG-2038: never a drawing), with no people, writing or places.
+    expect(mocks.generateGraphicImage).toHaveBeenCalledTimes(3)
+    for (const call of mocks.generateGraphicImage.mock.calls) {
+      const prompt = (call[0] as { prompt: string }).prompt
+      expect(prompt).toContain('PHOTOGRAPHIC-STYLE')
+      expect(prompt).toContain('NO PEOPLE AT ALL')
+      expect(prompt).not.toContain('an ILLUSTRATION, not a photograph')
+    }
+    expect(context.contentStage).toBeDefined()
     expect(context.noIllustrations).toBe(true)
     // Photos are still searched for exactly as before.
     expect(mocks.matchCarouselImages).toHaveBeenCalledTimes(1)
@@ -273,7 +283,7 @@ describe('ENG-856 — "real photos, no illustrations" makes an uncovered slide t
     }
   })
 
-  it('ENG-1358 — a "no illustrations" slide painted as artwork (ENG-917, unattended) stays an illustration', async () => {
+  it('ENG-2038 — a "no illustrations" slide painted unattended (ENG-917) is now a photo-style picture, not an illustration', async () => {
     const context = await loadHtmlCarouselContext('run-1', fakeClient({ photoPolicy: 'real_photos', noIllustrations: true }), undefined, {
       contentAssetModel: 'gpt-image-2.5-flare',
       noPhotoArtwork: { by: 'unattended' },
@@ -281,11 +291,14 @@ describe('ENG-856 — "real photos, no illustrations" makes an uncovered slide t
     const drawn = context!.input.slides.filter((slide) => slide.asset.assetType === 'ai_fallback')
     expect(drawn.length).toBeGreaterThan(0)
     for (const slide of drawn) {
-      expect(slide.asset).toMatchObject({ imageRegister: 'illustration' })
+      expect(slide.asset).toMatchObject({ imageRegister: 'photographic' })
       expect(slide.asset.reasonCodes).toContain('no_real_photo_artwork_unattended')
     }
     for (const call of mocks.generateGraphicImage.mock.calls) {
-      expect((call[0] as { prompt: string }).prompt).not.toContain('PHOTOGRAPHIC-STYLE')
+      const prompt = (call[0] as { prompt: string }).prompt
+      expect(prompt).toContain('PHOTOGRAPHIC-STYLE')
+      expect(prompt).toContain('NO PEOPLE AT ALL')
+      expect(prompt).not.toContain('an ILLUSTRATION, not a photograph')
     }
   })
 
@@ -295,15 +308,15 @@ describe('ENG-856 — "real photos, no illustrations" makes an uncovered slide t
     expect(context.input.slides.some((slide) => slide.asset.reasonCodes?.includes(NO_REAL_PHOTO_TEXT_ONLY))).toBe(false)
   })
 
-  it('the record says so: the variant decisions carry the reason, and the QA summary names the slides for the chat', async () => {
+  it('ENG-2038 — the record says so: the variant decisions carry the picture and its reason, and the QA summary names no text-only slide', async () => {
     const context = await assetsFor({ photoPolicy: 'real_photos', noIllustrations: true })
     const decisions = carouselRenderDecisions(context.input.slides)
-    expect(decisions.filter((decision) => decision.assetType === 'ai_fallback')).toEqual([])
-    const textOnly = decisions.filter((decision) => decision.reasonCodes?.includes(NO_REAL_PHOTO_TEXT_ONLY))
-    expect(textOnly.map((decision) => [decision.position, decision.assetType, decision.reasonCode])).toEqual([
-      [2, 'typographic_fallback', 'exact_event_photo_unavailable'],
-      [3, 'typographic_fallback', 'no_semantic_image_match'],
-      [4, 'typographic_fallback', 'no_semantic_image_match'],
+    expect(decisions.filter((decision) => decision.reasonCodes?.includes(NO_REAL_PHOTO_TEXT_ONLY))).toEqual([])
+    const drawn = decisions.filter((decision) => decision.assetType === 'ai_fallback')
+    expect(drawn.map((decision) => [decision.position, decision.assetType, decision.reasonCode])).toEqual([
+      [2, 'ai_fallback', 'exact_event_photo_unavailable'],
+      [3, 'ai_fallback', 'no_semantic_image_match'],
+      [4, 'ai_fallback', 'no_semantic_image_match'],
     ])
     expect(decisions[0]).toMatchObject({ position: 1, assetType: 'real_photo' })
 
@@ -322,27 +335,31 @@ describe('ENG-856 — "real photos, no illustrations" makes an uncovered slide t
         })),
       },
     })
-    expect(snapshot.safeSummary.startsWith('No suitable real photo for slides 2, 3 and 4, so they are text-only (no illustrations, as asked).')).toBe(true)
-    expect(snapshot.reasonCodes).toContain(NO_REAL_PHOTO_TEXT_ONLY)
+    expect(snapshot.safeSummary).not.toContain('text-only')
+    expect(snapshot.reasonCodes).not.toContain(NO_REAL_PHOTO_TEXT_ONLY)
     expect(snapshot.reasonCodes).not.toContain('typographic_fallback_used')
     expect(snapshot.slides[0].reasonCodes).not.toContain(NO_REAL_PHOTO_TEXT_ONLY)
   })
 
-  it('a text card by layout stays a text card (and paints no picture), and a lone uncovered cover is named alone', async () => {
+  it('ENG-2038 — a text card by layout stays a text card (no story picture), and a lone uncovered cover takes a photo-style picture', async () => {
     profile = DEFAULT_CAROUSEL_STYLE_PROFILE
     try {
       mocks.matchCarouselImages.mockResolvedValue({ ...MATCH, scores: [], gateResults: [] })
       const context = await assetsFor({ photoPolicy: 'real_photos', noIllustrations: true })
       const [cover, ...rest] = context.input.slides
-      expect(cover.asset).toMatchObject({ assetType: 'typographic_fallback', reasonCode: 'no_semantic_image_match', reasonCodes: [NO_REAL_PHOTO_TEXT_ONLY] })
-      // ENG-981 (staging proof, variant b8732887 slide 3) — the painter carried STYLE's photo onto a
-      // text card as photoreal painted art. On a "no illustrations" deck a text card paints none, and
-      // it is not one of the slides the chat asks about (no photo was searched for it).
+      expect(cover.asset).toMatchObject({ assetType: 'ai_fallback', reasonCode: 'no_semantic_image_match', imageRegister: 'photographic' })
+      expect(cover.asset.reasonCodes ?? []).not.toContain(NO_REAL_PHOTO_TEXT_ONLY)
+      // A text card by layout is still a text card: no photo was searched for it and no story picture
+      // is generated for it. ENG-2038 — "no illustrations" no longer marks it no-picture (ENG-981's
+      // NO_ILLUSTRATIONS_TEXT_CARD_CODE): it reads exactly as an unattended run's text card did.
       for (const slide of rest) {
-        expect(slide.asset).toEqual({ assetType: 'typographic_fallback', reasonCode: 'layout_has_no_picture', reasonCodes: [NO_ILLUSTRATIONS_TEXT_CARD_CODE] })
-        expect(slide.asset.reasonCodes).not.toContain(NO_REAL_PHOTO_TEXT_ONLY)
+        expect(slide.asset).toEqual({ assetType: 'typographic_fallback', reasonCode: 'layout_has_no_picture' })
+        expect(slide.asset.reasonCodes ?? []).not.toContain(NO_ILLUSTRATIONS_TEXT_CARD_CODE)
+        expect(slide.asset.reasonCodes ?? []).not.toContain(NO_REAL_PHOTO_TEXT_ONLY)
+        expect(slide.resolvedImageUrl).toBeUndefined()
       }
-      expect(mocks.generateGraphicImage).not.toHaveBeenCalled()
+      // Only the cover's picture is generated.
+      expect(mocks.generateGraphicImage).toHaveBeenCalledTimes(1)
     } finally {
       profile = PICTURE_PROFILE
     }
@@ -415,7 +432,7 @@ describe('ENG-856 — "real photos, no illustrations" makes an uncovered slide t
 describe('ENG-977 fix-up — off the photo desk, "no external images" searches nothing and uses no cited photo', () => {
   const brief = (text: string) => ({ generation_context: { operatorBrief: `The operator's request:\n${text}` } })
 
-  it('no web search for photos, the cited photo is not a candidate, and an uncovered slide is text-only under "no illustrations"', async () => {
+  it('ENG-2038 — no web search for photos, the cited photo is not a candidate, and an uncovered slide takes a photo-style picture under "no illustrations"', async () => {
     const context = await loadHtmlCarouselContext('run-1', fakeClient({ photoPolicy: 'real_photos', noIllustrations: true }, {}, null, {}, brief('Make a carousel. Avoid external images.')), undefined, {
       contentAssetModel: 'gpt-image-2.5-flare',
     })
@@ -424,9 +441,10 @@ describe('ENG-977 fix-up — off the photo desk, "no external images" searches n
     expect(mocks.matchCarouselImages.mock.calls[0][1]).toEqual([])
     for (const slide of context!.input.slides) {
       expect(slide.asset.assetType).not.toBe('real_photo')
-      expect(slide.asset.assetType).not.toBe('ai_fallback')
+      expect(slide.asset).toMatchObject({ assetType: 'ai_fallback', imageRegister: 'photographic' })
+      expect(slide.asset.reasonCodes ?? []).not.toContain(NO_REAL_PHOTO_TEXT_ONLY)
     }
-    expect(mocks.generateGraphicImage).not.toHaveBeenCalled()
+    expect(mocks.generateGraphicImage).toHaveBeenCalledTimes(4)
   })
 
   it('the same deck without the ask is unchanged: the cited photo is matched and the web is asked for the rest', async () => {
@@ -474,7 +492,7 @@ describe('ENG-981 — a workspace lesson demanding real photos only switches the
     return context!
   }
 
-  it('without the operator saying "no illustrations", the uncovered slides are text-only and nothing is drawn', async () => {
+  it('ENG-2038 — without the operator saying "no illustrations", the rule is on and the uncovered slides take photo-style pictures', async () => {
     mocks.loadWorkspaceLessons.mockResolvedValue({ ok: true, lessons: [PREFERS_PHOTOS, PHOTO_ONLY] })
     const context = await contextFor({})
 
@@ -484,12 +502,16 @@ describe('ENG-981 — a workspace lesson demanding real photos only switches the
     expect(context.noIllustrationsLessonIds).toEqual(['l-photo'])
     expect(context.input.slides[0].asset.assetType).toBe('real_photo')
     for (const slide of context.input.slides.slice(1)) {
-      expect(slide.asset).toMatchObject({ assetType: 'typographic_fallback', reasonCodes: [NO_REAL_PHOTO_TEXT_ONLY] })
+      expect(slide.asset).toMatchObject({ assetType: 'ai_fallback', imageRegister: 'photographic' })
+      expect(slide.asset.reasonCodes ?? []).not.toContain(NO_REAL_PHOTO_TEXT_ONLY)
     }
-    expect(mocks.generateGraphicImage).not.toHaveBeenCalled()
+    expect(mocks.generateGraphicImage).toHaveBeenCalledTimes(3)
+    for (const call of mocks.generateGraphicImage.mock.calls) {
+      expect((call[0] as { prompt: string }).prompt).not.toContain('an ILLUSTRATION, not a photograph')
+    }
   })
 
-  it('the chat names the slides and says the rule came from the lessons, not the operator', async () => {
+  it('ENG-2038 — the chat names no text-only slide: every uncovered slide has a picture, even under the lessons\' rule', async () => {
     mocks.loadWorkspaceLessons.mockResolvedValue({ ok: true, lessons: [PHOTO_ONLY] })
     const context = await contextFor({})
     const snapshot = buildCarouselQaSnapshot({
@@ -505,9 +527,9 @@ describe('ENG-981 — a workspace lesson demanding real photos only switches the
         })),
       },
     })
-    expect(snapshot.safeSummary.startsWith(
-      "No suitable real photo for slides 2, 3 and 4, so they are text-only (no illustrations: this client's lessons ask for real photos only).",
-    )).toBe(true)
+    expect(context.noIllustrationsLessonIds).toEqual(['l-photo'])
+    expect(snapshot.safeSummary).not.toContain('text-only')
+    expect(snapshot.reasonCodes).not.toContain(NO_REAL_PHOTO_TEXT_ONLY)
   })
 
   it('a lesson that only prefers photos changes nothing: the uncovered slides take a picture as before', async () => {

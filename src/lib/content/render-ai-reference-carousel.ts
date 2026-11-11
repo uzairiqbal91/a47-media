@@ -137,6 +137,9 @@ import {
   type CarouselRenderSlide,
 } from '@/lib/content/carousel-render-contract'
 import { composeHtmlFallbackSlide, loadHtmlCarouselContext, type CarouselContentStageRecord, type HtmlFallbackSlideResult } from '@/lib/content/render-html-carousel'
+import { rescueSlidePicture } from '@/lib/content/carousel-rescue-picture'
+import { readSlidePhotoRequest } from '@/lib/content/carousel-slide-photo-request'
+import { referenceSlideHasPictureBox } from '@/lib/content/carousel-style-profile'
 import { referencePrewarmTimings } from '@/lib/content/carousel-reference-prewarm'
 import { carouselCopyFingerprint } from '@/lib/content/carousel-no-photo-slides'
 import { pictureFailureRecord } from '@/lib/ai/image-failure-class'
@@ -1455,6 +1458,15 @@ async function renderAiReferenceCarouselForRunInScope(params: {
   }
   // ENG-1141 — every paint of this deck is charged to its run and workspace.
   const paintAttribution = runCostAttribution(params.runId, { client_workspace_id: workspaceId })
+  // ENG-2038 (review) — a Pexels photo goes on one rescued slide only.
+  const rescuedStockPages = new Set<string>()
+  // ENG-2038 — each repainted slide's own picture note ("Fix slides"), for a rescue picture's search.
+  const slideNotes = new Map<number, string>()
+  for (const [index, raw] of (Array.isArray(params.repaint?.added?.carouselCopy?.slides) ? params.repaint!.added!.carouselCopy.slides as unknown[] : []).entries()) {
+    const request = readSlidePhotoRequest(raw)
+    const position = typeof (raw as { position?: unknown } | null)?.position === 'number' ? (raw as { position: number }).position : index + 1
+    if (request?.kind === 'search_again' && request.subject) slideNotes.set(position, request.subject)
+  }
 
   const promptVersion = referenceMode === 'raw'
     ? CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION
@@ -1828,7 +1840,28 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       typographyResolution: ReturnType<typeof resolveCarouselHeadingTypography> | undefined
       extra?: Record<string, unknown>
     }): Promise<void> => {
-      const { index, slide, manifest } = rescue
+      const { index, manifest } = rescue
+      let slide = rescue.slide
+      // ENG-2038 (Andre, 11 Nov: "No slide should be empty or have no images") — a picture slide the
+      // template would draw with no picture gets one first: a Pexels photo, else a photo-style AI picture.
+      // Before this it shipped as words on a bare page (Maserati Island, A47 News, slides 2, 3 and 6).
+      let rescued: Awaited<ReturnType<typeof rescueSlidePicture>> = null
+      if (!slide.resolvedImageUrl && !slide.endCard && rescue.causeCode !== END_CARD_TEMPLATE_AFTER_WORD_CHECK_CODE
+        && referenceSlideHasPictureBox(context.input.styleProfile, slide)) {
+        rescued = await rescueSlidePicture({
+          slide,
+          total: context.input.slides.length,
+          articleTitle: context.input.slides[0]?.headline ?? slide.headline,
+          queries: slideNotes.get(slide.position) ? [slideNotes.get(slide.position)!] : [],
+          ...(params.deadlineAt === undefined ? {} : { deadlineAt: params.deadlineAt }),
+          attribution: paintAttribution,
+          avoidStock: rescuedStockPages,
+        }).catch((error) => {
+          console.warn('[render-ai-reference-carousel] no rescue picture:', error instanceof Error ? error.message : error)
+          return null
+        })
+        if (rescued) slide = { ...slide, resolvedImageUrl: rescued.resolvedImageUrl, asset: rescued.asset }
+      }
       // Review, round 3 — a slide whose STYLE shows no mark ('none') gets none from the template
       // either: the pixels agree with its `workspace_logo_omitted_by_style`.
       const fallback = await composeHtmlFallbackSlide({
@@ -1880,6 +1913,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           ...(fallback.copyShortening ?? []),
           ...carouselBrandIsolationReasonCodes(manifest),
           ...contentAssetReviewCodes(slide),
+          ...(rescued ? [rescued.kind === 'stock' ? 'rescue_stock_photo' : 'rescue_ai_picture'] : []),
         ])),
         model: 'html',
         requested_model: requestedModel,
@@ -1896,6 +1930,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         ...(slide.resolvedImageUrl && slide.asset?.assetType === 'ai_fallback' && slide.asset.imageRegister === 'photographic'
           ? { picture_register: 'photographic' }
           : {}),
+        ...(rescued ? { rescue_picture: rescued.kind } : {}),
         // ENG-1731 — the template fitted the words to its box (smaller, or cut at a word): the
         // reviewer sees how, and the words the slide actually shows.
         ...(fallback.copyFitFallback

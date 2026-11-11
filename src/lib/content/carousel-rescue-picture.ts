@@ -1,0 +1,154 @@
+import type { CostAttribution } from '@/lib/ai/usage-meter'
+import { CAROUSEL_STORY_PICTURE_SETTINGS } from '@/lib/content/carousel-ai-models'
+import type { CarouselRenderSlide, CarouselSlideAssetDecision } from '@/lib/content/carousel-render-contract'
+import { searchPexelsPhotos } from '@/lib/content/pexels-photos'
+import { resolveAiAsset } from '@/lib/content/render-html-carousel'
+import { fetchSourcePhotoDetailed } from '@/lib/content/source-photo-validation'
+
+/**
+ * ENG-2038 (Andre, 11 Nov: "No slide should be empty or have no images. Either search online for
+ * high-quality real images, use stock images from Pexels, or use AI to generate them") — the picture
+ * for a slide the brand template is about to draw with none: a painted slide that failed, was refused,
+ * or whose picture could not be checked. Before this, that slide shipped as words on a bare page.
+ *
+ * Pexels first (about a second, free); then, with time left, a photo-style AI picture (GPT Image 2.5
+ * Flare) of objects and setting only, under the same figure rules as every story picture: it never
+ * shows a person the story names. Null when neither could be had; the caller then draws what it drew
+ * before.
+ */
+
+export const RESCUE_STOCK_PHOTO_CODE = 'rescue_stock_photo'
+export const RESCUE_AI_PICTURE_CODE = 'rescue_ai_picture'
+/** The AI picture is tried only with at least this long left before the render's deadline. */
+export const RESCUE_AI_MIN_LEFT_MS = 60_000
+const RESCUE_AI_MAX_MS = 90_000
+const RESCUE_RESERVE_MS = 20_000
+
+const STOP = new Set(['a', 'an', 'the', 'of', 'to', 'from', 'in', 'on', 'for', 'and', 'or', 'is', 'are', 'was', 'with', 'by', 'at', 'as', 'its', 'it', 'this', 'that', 'how', 'why', 'what', 'who', 'whos', 'new', 'will', 'be', 'has', 'have'])
+
+/** A short search phrase from a slide's words: its first few content words. PURE. */
+export function searchPhraseFrom(text: string, max = 5): string {
+  return text
+    .replace(/[’']s\b/gi, '')
+    .replace(/[^\p{L}\p{N}\s-]/gu, ' ')
+    .split(/\s+/)
+    .filter((word) => word && !STOP.has(word.toLowerCase()) && !/^\d+$/.test(word))
+    .slice(0, max)
+    .join(' ')
+}
+
+/** The Pexels queries for one slide, most wanted first: the reviewer's note, the desk's own queries, its words. PURE. */
+export function rescueQueriesFor(slide: Pick<CarouselRenderSlide, 'headline' | 'body'>, extra: readonly string[] = []): string[] {
+  const seen = new Set<string>()
+  return [...extra, searchPhraseFrom(slide.headline), searchPhraseFrom(slide.body ?? '')]
+    .map((query) => query.replace(/\s+/g, ' ').trim())
+    .filter((query) => {
+      const key = query.toLowerCase()
+      if (query.length < 3 || seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
+}
+
+export interface RescuedPicture {
+  kind: 'stock' | 'ai'
+  resolvedImageUrl: string
+  asset: CarouselSlideAssetDecision
+}
+
+/** The Pexels step's own limit: it runs when a paint has often used most of the window. */
+const RESCUE_STOCK_MAX_MS = 15_000
+const RESCUE_STOCK_MIN_LEFT_MS = 8_000
+
+/**
+ * Review — a stock photo is never put on a slide that names a person or one of the story's protected
+ * names: nothing checked it is them. PURE.
+ */
+export function stockPhotoAllowed(slide: Pick<CarouselRenderSlide, 'asset'>): boolean {
+  const kind = slide.asset.subjectKind as string | undefined
+  return slide.asset.figureBan !== 'slide' && kind !== 'named_person'
+}
+
+async function stockPicture(slide: CarouselRenderSlide, queries: string[], options: { maxMs: number; avoid?: Set<string> }): Promise<RescuedPicture | null> {
+  const signal = AbortSignal.timeout(options.maxMs)
+  const timedOut = new Promise<null>((resolve) => signal.addEventListener('abort', () => resolve(null), { once: true }))
+  const search = (async () => {
+    const found = await searchPexelsPhotos({ queries, limit: 4 }).catch(() => null)
+    const photos = (found?.photos ?? []).filter((photo) => !options.avoid?.has(photo.sourceUrl))
+    // All downloaded side by side; the first usable one in Pexels' order wins.
+    const fetched = await Promise.all(photos.map((photo) => fetchSourcePhotoDetailed(photo.imageUrl).catch(() => null)))
+    const index = fetched.findIndex((result) => result !== null && 'bytes' in result)
+    return index < 0 ? null : { photo: photos[index], bytes: (fetched[index] as { bytes: Buffer }).bytes }
+  })()
+  const picked = await Promise.race([search, timedOut])
+  if (!picked) return null
+  const { photo, bytes } = picked
+  options.avoid?.add(photo.sourceUrl)
+  return {
+    kind: 'stock',
+    resolvedImageUrl: `data:image/jpeg;base64,${bytes.toString('base64')}`,
+    asset: {
+      ...slide.asset,
+      assetType: 'real_photo',
+      reasonCode: 'web_search_relevant_image',
+      sourceUrl: photo.sourceUrl,
+      credit: `Photo: ${photo.outlet ?? 'Pexels'}`,
+      // Its own review code: a stock photo nothing matched to the slide, never a verified news photo.
+      reasonCodes: Array.from(new Set([...(slide.asset.reasonCodes ?? []), RESCUE_STOCK_PHOTO_CODE])),
+    },
+  }
+}
+
+export async function rescueSlidePicture(params: {
+  slide: CarouselRenderSlide
+  total: number
+  articleTitle: string
+  /** The reviewer's note for the slide and the desk's queries for it, most wanted first. */
+  queries?: readonly string[]
+  deadlineAt?: number
+  /** Some slide of the deck names someone: the AI picture gets the figure check. */
+  deckNamesPeople?: boolean
+  /** Pexels pages already on another slide of this render: never placed twice. */
+  avoidStock?: Set<string>
+  attribution?: CostAttribution
+  /** Tests: the two sources. */
+  deps?: { stock?: typeof stockPicture; ai?: typeof resolveAiAsset }
+}): Promise<RescuedPicture | null> {
+  const { slide } = params
+  const left = () => (params.deadlineAt === undefined ? RESCUE_AI_MAX_MS + RESCUE_RESERVE_MS : params.deadlineAt - Date.now())
+  if (stockPhotoAllowed(slide) && left() >= RESCUE_STOCK_MIN_LEFT_MS) {
+    const maxMs = Math.max(1_000, Math.min(RESCUE_STOCK_MAX_MS, left() - RESCUE_STOCK_MIN_LEFT_MS / 2))
+    const stock = await (params.deps?.stock ?? stockPicture)(slide, rescueQueriesFor(slide, params.queries), { maxMs, ...(params.avoidStock ? { avoid: params.avoidStock } : {}) }).catch(() => null)
+    if (stock) return stock
+  }
+  const leftMs = left()
+  if (leftMs < RESCUE_AI_MIN_LEFT_MS) return null
+  const budgetMs = Math.min(RESCUE_AI_MAX_MS, leftMs - RESCUE_RESERVE_MS)
+  const painted = await (params.deps?.ai ?? resolveAiAsset)({
+    position: slide.position,
+    total: params.total,
+    articleTitle: params.articleTitle,
+    headline: slide.headline,
+    body: slide.body ?? '',
+    brandContext: '',
+    referenceImageUrls: [],
+    ...(slide.asset.subjectKind ? { subjectKind: slide.asset.subjectKind } : {}),
+    personConfirmed: slide.asset.figureBan === 'slide',
+    deckNamesPeople: params.deckNamesPeople ?? true,
+    fallbackReason: 'no_eligible_real_image',
+    candidateCount: 0,
+    model: CAROUSEL_STORY_PICTURE_SETTINGS.model,
+    fallbackModels: [],
+    resolution: '1K',
+    budgetMs,
+    stageDeadlineAt: Date.now() + budgetMs,
+    pictureRegister: 'photographic',
+    ...(params.attribution ? { attribution: params.attribution } : {}),
+  }).catch(() => null)
+  if (!painted?.resolvedImageUrl) return null
+  return {
+    kind: 'ai',
+    resolvedImageUrl: painted.resolvedImageUrl,
+    asset: { ...painted.asset, reasonCodes: Array.from(new Set([...(painted.asset.reasonCodes ?? []), RESCUE_AI_PICTURE_CODE])) },
+  }
+}

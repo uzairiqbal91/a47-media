@@ -1041,23 +1041,31 @@ describe('ENG-891 — sets with no photo window', () => {
     expect(slides[0].photo_window).toMatchObject({ mode: 'window', outcome: 'window' })
   })
 
-  it('ENG-889 — an artwork slide naming a confirmed person paints no people at all', async () => {
+  it('ENG-889 / ENG-2038 — a no-photo slide naming a confirmed person paints no people at all, in the photo-style register', async () => {
     setup({ second: 'artwork', secondFigureBan: true })
     await render()
     const prompt = promptOf(mocks.generate.mock.calls.find((call) => promptOf(call).includes('Built for riders'))!)
-    expect(prompt).toContain('NO PEOPLE AT ALL in that picture')
+    // ENG-2038 — a "no illustrations" deck's no-photo slide is photo-style now: its rule bans every figure.
+    expect(prompt).toContain(PHOTO_DESK_PHOTOGRAPHIC_RULE)
+    expect(prompt).toContain('NO PEOPLE AT ALL: no person, face, hand, body, silhouette, crowd or figure')
+    expect(prompt).not.toContain('PAINTED ARTWORK, NOT A PHOTOGRAPH')
+    // The named-person ban still rides on top.
     expect(prompt).toContain('NAMED-PERSON SLIDE, NO VERIFIED PHOTOGRAPH')
   })
 
-  it('a slide no photo passed the desk for paints the set\'s picture as artwork, never text-only', async () => {
+  it('ENG-2038 — a slide no photo passed the desk for keeps the set\'s picture as a photo-style picture (even under "no illustrations"), never text-only', async () => {
     setup({ second: 'artwork' })
     const { completed, slides } = await render()
     const second = mocks.generate.mock.calls.find((call) => promptOf(call).includes('Built for riders'))!
     const prompt = promptOf(second)
     expect(prompt).toContain('KEEP STYLE\'S PICTURE')
-    expect(prompt).toContain('PAINTED ARTWORK, NOT A PHOTOGRAPH')
-    // No figure ban here: any people are anonymous and incidental.
-    expect(prompt).toContain('anonymous and incidental')
+    // ENG-2038 (Andre, 11 Nov: AI pictures look like real photos, never a real person).
+    expect(prompt).toContain(PHOTO_DESK_PHOTOGRAPHIC_RULE)
+    expect(prompt).not.toContain('PAINTED ARTWORK, NOT A PHOTOGRAPH')
+    expect((optionsOf(second) as PaintOptions & { closingNote?: string }).closingNote).toBe(PHOTO_DESK_PHOTOGRAPHIC_CLOSING_NOTE)
+    // No named person here, but the photo-style register bans every figure, anonymous ones too.
+    expect(prompt).toContain('NO PEOPLE AT ALL')
+    expect(prompt).not.toContain('anonymous and incidental')
     expect(prompt).not.toContain('TEXT-ONLY SLIDE')
     expect(slides[1].reason_codes).toContain(PHOTO_DESK_NO_PHOTO_ARTWORK)
     expect(completed.qaSnapshot.reasonCodes).toContain(PHOTO_DESK_NO_PHOTO_ARTWORK)
@@ -1297,26 +1305,38 @@ describe('staging 29 Sep — an artwork slide must read as made, photo ask or no
   const artworkCall = () => mocks.generate.mock.calls.find((call) => promptOf(call).includes('Built for riders'))!
   type WithNote = PaintOptions & { closingNote?: string }
 
-  for (const noAsk of [true, false]) {
-    it(`${noAsk ? 'no photo ask' : 'a photo ask'}: the painter is told again after the STYLE description, and a photoreal result is held for review`, async () => {
-      // ENG-1358 — the illustrated artwork register: "illustrations only", or a "no illustrations" ask.
-      setup({ second: 'artwork', ...(noAsk ? { noAsk: true as const, illustrationsOnly: true as const } : {}) })
-      // The probe calls it generated (run 3b546bef's slide 3 read `generated_illustration`), but photoreal.
-      mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'generated_illustration', confidence: 0.95, area: 0.53, photoreal: true })
-      const { completed, slides } = await render()
-      expect(promptOf(artworkCall())).toContain('PAINTED ARTWORK, NOT A PHOTOGRAPH')
-      expect(promptOf(artworkCall())).toContain('any photographic treatment its description names')
-      expect((optionsOf(artworkCall()) as WithNote).closingNote).toBe(PHOTO_DESK_ARTWORK_CLOSING_NOTE)
-      // The cover's window paint gets no closing note.
-      expect((optionsOf(coverCalls()[0]) as WithNote).closingNote).toBeUndefined()
-      // ENG-985 — the photoreal artwork bought one illustrated repaint; still photoreal, it went text-only.
-      expect(slides[1]).toMatchObject({ model: 'html', picture_repaint: { first: [PAINTED_ARTWORK_READS_AS_PHOTO_CODE], outcome: 'text_only' } })
-      expect(slides[1].reason_codes).toContain('painted_photoreal_text_only')
-      expect(slides[1].style_media).toMatchObject({ made_picture: { kind: 'artwork', reads_as_photo: true } })
-      expect(completed.qaSnapshot.reasonCodes).toEqual(expect.arrayContaining(['html_fallback', 'painted_photoreal_text_only']))
-      expect((completed.qaSnapshot as unknown as { safeSummary: string }).safeSummary).toContain('Slide 2 was painted to look like a real photograph')
-    })
-  }
+  it('ENG-2038 — a photo ask ("no illustrations"): the artwork slide is painted with the photo-style rules and last word, never the painted-artwork ones', async () => {
+    setup({ second: 'artwork' })
+    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'generated_illustration', confidence: 0.95, area: 0.53, photoreal: true })
+    const { slides } = await render()
+    expect(promptOf(artworkCall())).toContain(PHOTO_DESK_PHOTOGRAPHIC_RULE)
+    expect(promptOf(artworkCall())).not.toContain('PAINTED ARTWORK, NOT A PHOTOGRAPH')
+    expect((optionsOf(artworkCall()) as WithNote).closingNote).toBe(PHOTO_DESK_PHOTOGRAPHIC_CLOSING_NOTE)
+    // The cover's window paint gets no closing note.
+    expect((optionsOf(coverCalls()[0]) as WithNote).closingNote).toBeUndefined()
+    // A photoreal read is what this register asks for: never held as artwork that reads as a photo.
+    expect(slides[1].reason_codes).not.toContain(PAINTED_ARTWORK_READS_AS_PHOTO_CODE)
+    expect(slides[1].style_media).toMatchObject({ made_picture: { kind: 'photographic' } })
+  })
+
+  it('no photo ask ("illustrations only"): the painter is told again after the STYLE description, and a photoreal result is held for review', async () => {
+    // ENG-1358 / ENG-2038 — the illustrated artwork register is "illustrations only" alone now (no longer "no illustrations").
+    setup({ second: 'artwork', noAsk: true, illustrationsOnly: true })
+    // The probe calls it generated (run 3b546bef's slide 3 read `generated_illustration`), but photoreal.
+    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'generated_illustration', confidence: 0.95, area: 0.53, photoreal: true })
+    const { completed, slides } = await render()
+    expect(promptOf(artworkCall())).toContain('PAINTED ARTWORK, NOT A PHOTOGRAPH')
+    expect(promptOf(artworkCall())).toContain('any photographic treatment its description names')
+    expect((optionsOf(artworkCall()) as WithNote).closingNote).toBe(PHOTO_DESK_ARTWORK_CLOSING_NOTE)
+    // The cover's window paint gets no closing note.
+    expect((optionsOf(coverCalls()[0]) as WithNote).closingNote).toBeUndefined()
+    // ENG-985 — the photoreal artwork bought one illustrated repaint; still photoreal, it went text-only.
+    expect(slides[1]).toMatchObject({ model: 'html', picture_repaint: { first: [PAINTED_ARTWORK_READS_AS_PHOTO_CODE], outcome: 'text_only' } })
+    expect(slides[1].reason_codes).toContain('painted_photoreal_text_only')
+    expect(slides[1].style_media).toMatchObject({ made_picture: { kind: 'artwork', reads_as_photo: true } })
+    expect(completed.qaSnapshot.reasonCodes).toEqual(expect.arrayContaining(['html_fallback', 'painted_photoreal_text_only']))
+    expect((completed.qaSnapshot as unknown as { safeSummary: string }).safeSummary).toContain('Slide 2 was painted to look like a real photograph')
+  })
 
   it('an artwork slide the probe reads as an editorial photo is held too', async () => {
     setup({ second: 'artwork', noAsk: true, illustrationsOnly: true })
@@ -2423,20 +2443,21 @@ describe('ENG-917 — "no illustrations" slides with no photo: unattended artwor
     return { client, storageApi, filters }
   }
 
-  it('an unattended run asks the context load for artwork, and the review note names the slide and why', async () => {
+  it('ENG-2038 — an unattended run asks the context load for artwork, the review note names the slide and why, and the picture is photo-style', async () => {
     setup({ second: 'artwork', secondCodes: ['no_real_photo_artwork_unattended'] })
     const storage = repaintClient(null)
     await renderAiReferenceCarouselForRun({ runId: 'run-w', serviceClient: storage.client, expectedWorkspaceId: 'workspace-w', referenceMode: 'raw', deckAnchor: false, unattended: true })
     expect(mocks.loadContext.mock.calls[0][3]).toMatchObject({ noPhotoArtwork: { by: 'unattended' } })
     const completed = mocks.completeVariant.mock.calls.at(-1)![0] as { qaSnapshot: { safeSummary: string; reasonCodes: string[] }; renderMetadata: { slides: Array<Record<string, unknown>> } }
-    expect(completed.qaSnapshot.safeSummary).toContain('No real photo passed for slide 2; painted as artwork in the set\'s style (no operator to ask).')
+    expect(completed.qaSnapshot.safeSummary).toContain('No real photo passed for slide 2; given a photo-style AI picture in the set\'s style, with no person the story names (no operator to ask).')
     expect(completed.renderMetadata.slides[1].reason_codes).toContain('no_real_photo_artwork_unattended')
-    // Painted as the desk's artwork: its rule and last word, never a photograph.
+    // ENG-2038 (Andre, 11 Nov) — the unattended artwork on a "no illustrations" deck is photo-style now:
+    // the desk's photographic rule and last word, never the painted-artwork rule, and the label says so.
     const artworkCall = mocks.generate.mock.calls.find((call) => promptOf(call).includes('Built for riders'))!
-    expect(promptOf(artworkCall)).toContain('PAINTED ARTWORK, NOT A PHOTOGRAPH')
-    // ENG-1358 — a "no illustrations" deck's allowed artwork stays illustrated: no photographic rule, no label.
-    expect(promptOf(artworkCall)).not.toContain(PHOTO_DESK_PHOTOGRAPHIC_RULE)
-    expect(completed.renderMetadata.slides[1]).not.toHaveProperty('picture_register')
+    expect(promptOf(artworkCall)).toContain(PHOTO_DESK_PHOTOGRAPHIC_RULE)
+    expect(promptOf(artworkCall)).not.toContain('PAINTED ARTWORK, NOT A PHOTOGRAPH')
+    expect((optionsOf(artworkCall) as PaintOptions & { closingNote?: string }).closingNote).toBe(PHOTO_DESK_PHOTOGRAPHIC_CLOSING_NOTE)
+    expect(completed.renderMetadata.slides[1]).toMatchObject({ picture_register: 'photographic' })
   })
 
   it('a chat run leaves the context load as it was (text-only, and the chat asks)', async () => {
@@ -2477,7 +2498,7 @@ describe('ENG-917 — "no illustrations" slides with no photo: unattended artwor
     expect(completed.renderMetadata.slides[1].reason_codes).toEqual(expect.arrayContaining([PHOTO_DESK_NO_PHOTO_ARTWORK, 'no_real_photo_artwork_chosen']))
     expect(completed.renderMetadata.repaint_of).toEqual({ variant_id: SOURCE_VARIANT, positions: [2], artwork: true })
     expect(completed.renderMetadata.deck_anchor).toMatchObject({ enabled: true, used: true, anchored_slides: 1, kept_cover: { variant_id: SOURCE_VARIANT } })
-    expect(completed.qaSnapshot.safeSummary).toContain('No real photo passed for slide 2; painted as artwork in the set\'s style, as the operator chose.')
+    expect(completed.qaSnapshot.safeSummary).toContain('No real photo passed for slide 2; given a photo-style AI picture in the set\'s style, as the operator chose.')
     expect(completed.qaSnapshot.safeSummary).not.toContain('text-only')
   })
 
