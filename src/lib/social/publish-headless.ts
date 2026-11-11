@@ -45,6 +45,9 @@
  * at `uploading` with no `external_id`, the caller is told `submitted: 'unknown'`, and nothing here
  * retries.
  *
+ * A missing `POSTFORME_API_KEY` is not that case. The client throws before any request, so the
+ * provider cannot have accepted the post. ENG-1816 marks that row failed with a readable reason.
+ *
  * That is only half a design without an observer, so ENG-536 built one:
  * `reconcileLostSubmissions` (`src/lib/social/reconcile-lost-submissions.ts`), run every minute
  * from `/api/cron/poll-postforme-posts`, asks Post for Me for a post carrying OUR `external_id`
@@ -1092,6 +1095,35 @@ export async function submitPublish(prepared: PreparedPublish): Promise<PublishH
     const pfmError = extractPfmError(error)
     const postizError = extractPostizError(error)
     const providerError = pfmError ?? postizError
+
+    // ENG-1816 — the client throws this before fetch, after `submissionStarted` is set. No request
+    // left the server, so this is a known config failure, not a lost provider response.
+    if (getErrorMessage(error) === 'POSTFORME_API_KEY is not configured') {
+      console.error('[publish-headless] Post for Me key is missing — marking the row failed', {
+        contentOutputId,
+        platform,
+        workspaceId: gatedWorkspaceId,
+        ...describeReason(input.reason),
+      })
+      await handlePostFailure(service, {
+        userId: input.publisherUserId,
+        contentOutputId,
+        platform,
+        error: new Error('Post for Me is not set up on this server, so this post was not sent.'),
+        notificationTitle: `${platformName} post failed`,
+        notificationMessage: `Failed to post to ${platformName}.`,
+        logPrefix: 'publish-headless',
+        skipDisconnect: true,
+      })
+      return {
+        ok: false,
+        refusal: {
+          code: 'provider_error',
+          gate: 'provider',
+          reason: 'Post for Me is not set up on this server, so this post was not sent.',
+        },
+      }
+    }
 
     if (submissionStarted && providerError === null) {
       // INDETERMINATE. The request went out and no HTTP status came back, so the provider may well

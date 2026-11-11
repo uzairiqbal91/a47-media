@@ -1105,6 +1105,27 @@ describe('the submission', () => {
     expect(filters['social_connections']).not.toContainEqual(['client_workspace_id', null])
   })
 
+  it('ENG-1816 — a missing Post for Me key marks the row failed and does not leave it uploading', async () => {
+    vi.mocked(createPost).mockRejectedValue(new Error('POSTFORME_API_KEY is not configured'))
+    const { client, updates } = makeClient({ connection: { postforme_account_id: 'acct-1' } })
+
+    const result = await publishContentOutputHeadless(client as never, input())
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.submitted).toBeUndefined()
+    expect(result.refusal.reason).toBe(
+      'Post for Me is not set up on this server, so this post was not sent.',
+    )
+    const failedWrite = updates.find(
+      (u) => u.table === 'content_output_posts' && u.payload.status === 'failed',
+    )
+    expect(failedWrite?.payload.error_message).toBe(
+      'Post for Me is not set up on this server, so this post was not sent.',
+    )
+    expect(updates.some((u) => u.table === 'social_connections')).toBe(false)
+  })
+
   it('a LOST response leaves the row uploading, reports submitted:unknown, and never re-posts', async () => {
     // The durable-effect rule: `indeterminate` is not `failed`. No HTTP status came back, so Post
     // for Me may well have accepted the post. Marking it failed invites a retry, and a retry here is

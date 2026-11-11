@@ -48,6 +48,7 @@ Detailed subsystem rules live in [docs/engineering/critical-invariants.md](./doc
 - Unknown or indeterminate external effects are observed or escalated, never treated as failed, blindly retried, or automatically refunded.
 - Media charges use generation-specific refund paths; their idempotency guards are table-specific.
 - Any PRODUCTION migration that touches billing (credits, usage, plans, Stripe, workspace billing) needs Andre's explicit written OK first, even when it is already applied on staging. The weekly-limits switch went live on production unintended on 2026-10-07 (ENG-1139).
+- Never delete, remove, or edit `POSTFORME_API_KEY` on your own. That includes `vercel env rm`, replacing the value, and an edit that drops Production and leaves the key only on Preview. On 29 Oct 2026 that edit took the live key off Production (ENG-1816). Checking that the name exists is allowed. Never print the value. Change the key only when the person explicitly asks, in that message, to change `POSTFORME_API_KEY`.
 - Newsroom chat uses Workflow DevKit and the durable effect ledger. Never add Trigger.dev or a parallel request-bound agent runtime here.
 - Runtime-loaded prompt assets under `src/lib/ai/prompt-assets/**` must not be deleted or relocated.
 - A red `main` is a stop-the-line condition; compare failing test names rather than dismissing inherited failures.
