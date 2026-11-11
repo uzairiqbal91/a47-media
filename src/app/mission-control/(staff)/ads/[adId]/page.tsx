@@ -69,7 +69,6 @@ function Recipe({ breakdown }: { breakdown: AdBreakdown | null }) {
               ? `${template.name} (${breakdown.templateConfidence?.toFixed(2) ?? '?'})${asText(template.why) ? ` — ${template.why}` : ''}`
               : 'No template matched',
           ],
-          ['Copy check', breakdown.copyCheckPassed ? 'Passed' : 'Some lines were removed'],
           ['Hook', asText(asObj(structure.hook).what)],
           ['Offer', asText(asObj(structure.offer).what)],
           ['CTA', asText(asObj(structure.cta).what)],

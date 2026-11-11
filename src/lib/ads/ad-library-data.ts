@@ -121,7 +121,6 @@ export interface AdBreakdown {
   recipe: Record<string, unknown>
   templateId: string | null
   templateConfidence: number | null
-  copyCheckPassed: boolean
   createdAt: string
 }
 
@@ -139,7 +138,7 @@ export async function loadBreakdownIds(service: SupabaseClient): Promise<Set<str
 export async function loadAdBreakdown(service: SupabaseClient, adId: string): Promise<AdBreakdown | null> {
   const { data, error } = await service
     .from('ad_breakdowns')
-    .select('summary, recipe, template_id, template_confidence, copy_check_passed, created_at')
+    .select('summary, recipe, template_id, template_confidence, created_at')
     .eq('ad_item_id', adId)
     .maybeSingle()
   if (error) {
@@ -152,7 +151,6 @@ export async function loadAdBreakdown(service: SupabaseClient, adId: string): Pr
     recipe: (data.recipe ?? {}) as Record<string, unknown>,
     templateId: data.template_id,
     templateConfidence: n(data.template_confidence),
-    copyCheckPassed: Boolean(data.copy_check_passed),
     createdAt: data.created_at,
   }
 }
