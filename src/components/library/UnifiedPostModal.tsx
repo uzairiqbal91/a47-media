@@ -35,6 +35,8 @@ interface UnifiedPostModalProps {
    * the limit, so the approver sees the whole caption before it posts.
    */
   photoCredits?: string[]
+  /** Shown above the caption. Used when X will post only the first 4 slides. */
+  mediaNote?: string | null
 }
 
 type ModalState = 'idle' | 'posting' | 'success' | 'error'
@@ -116,6 +118,7 @@ export function UnifiedPostModal({
   onPosted,
   workspaceId,
   photoCredits = [],
+  mediaNote = null,
 }: UnifiedPostModalProps) {
   const [caption, setCaption] = useState('')
   const [title, setTitle] = useState('')
@@ -432,6 +435,12 @@ export function UnifiedPostModal({
               />
               <p className="text-xs text-muted-foreground">{title.length}/{YOUTUBE_TITLE_LIMIT}</p>
             </div>
+          )}
+
+          {mediaNote && (
+            <p role="note" className="rounded-md border border-warning/30 bg-warning/[0.08] px-3 py-2 text-xs text-warning">
+              {mediaNote}
+            </p>
           )}
 
           {/* Caption / text */}

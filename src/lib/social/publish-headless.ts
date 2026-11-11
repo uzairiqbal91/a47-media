@@ -114,7 +114,7 @@ import {
   resolveWorkspaceActor,
   type WorkspaceActorResult,
 } from '@/lib/workspace/resolve-workspace-actor'
-import { getPostablePlatforms, type PostType } from '@/lib/social/posting-registry'
+import { getPostablePlatforms, X_IMAGE_LIMIT, type PostType } from '@/lib/social/posting-registry'
 import {
   carouselQaHasHardBlocker,
   carouselRequiresQaEvidence,
@@ -1263,10 +1263,13 @@ export async function resolveMedia(
   }
   if (!IMAGE_POST_TYPES.has(postType)) return items
 
-  // Images (carousel/multi-image). The registry only offers combinations whose COMPLETE asset set
-  // fits the destination; never silently drop slides from a narrative carousel.
+  // Images (carousel/multi-image). Every destination gets the whole deck, except X: it allows
+  // 4 pictures, so an image post sends the first 4. The Publish screen says when slides stay off.
   if (output.generated_image_urls && output.generated_image_urls.length > 0) {
-    for (const imgUrl of output.generated_image_urls) {
+    const urls = postType === 'image_tweet'
+      ? output.generated_image_urls.slice(0, X_IMAGE_LIMIT)
+      : output.generated_image_urls
+    for (const imgUrl of urls) {
       items.push({ url: await prepareMediaForPostForMe(imgUrl) })
     }
   }

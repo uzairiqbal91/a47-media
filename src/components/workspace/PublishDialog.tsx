@@ -21,7 +21,7 @@ import {
   asOverridableRefusal,
   type ClaimCheckRefusal,
 } from '@/components/workspace/ClaimCheckOverrideDialog'
-import type { PostType, SocialPlatform } from '@/lib/social/posting-registry'
+import { xCarouselImageNote, type PostType, type SocialPlatform } from '@/lib/social/posting-registry'
 import { keepSignedLinks } from '@/lib/storage/keep-signed-links'
 import { useSignedLinkRefresh } from '@/hooks/use-signed-link-refresh'
 
@@ -54,6 +54,8 @@ interface PublishDetail {
   /** ENG-845 — "Photo: outlet" lines publishing appends for the web-found photos on the slides. */
   photoCredits?: string[]
   publishOptions: PublishOption[]
+  /** Slide pictures. Used to say when X will take only the first 4. */
+  generatedImageUrls?: string[]
   /** ENG-708 — the renders behind the picture; the selected one's canvas says whether it is story-size. */
   renderVariants?: Array<{ isSelected?: boolean; renderMetadata?: Record<string, unknown> | null }>
   socialConnections: Array<{
@@ -153,6 +155,10 @@ export function PublishDialog({
       .map((option) => PLATFORM_LABELS[option.platform])
     if (feedPlatforms.length === 0) return null
     return `This picture is story-size (9:16). ${feedPlatforms.join(', ')} feed posts crop it to their own frame — it is made for Stories and Reels covers. Post it anyway if that is what you want.`
+  }, [detail, socialOptions])
+  const xImageNote = useMemo(() => {
+    if (!socialOptions.some((option) => option.platform === 'x' && option.postType === 'image_tweet')) return null
+    return xCarouselImageNote(detail?.generatedImageUrls?.length ?? 0)
   }, [detail, socialOptions])
   // Server-computed by `composerDefaultText`: a video we made opens with the caption it posts with,
   // creator credits included (ENG-1214); blog, newsletter and thread shapes pre-fill exactly as
@@ -297,6 +303,11 @@ export function PublishDialog({
                 {storySizeNote && (
                   <p role="note" className="rounded-md border border-warning/30 bg-warning/[0.08] px-3 py-2 text-xs text-warning">
                     {storySizeNote}
+                  </p>
+                )}
+                {xImageNote && (
+                  <p role="note" className="rounded-md border border-warning/30 bg-warning/[0.08] px-3 py-2 text-xs text-warning">
+                    {xImageNote}
                   </p>
                 )}
                 {socialOptions.length > 0 ? (
@@ -476,6 +487,7 @@ export function PublishDialog({
           postType={activeSocial.postType}
           defaultText={defaultText}
           photoCredits={detail?.photoCredits ?? []}
+          mediaNote={activeSocial.platform === 'x' && activeSocial.postType === 'image_tweet' ? xImageNote : null}
           articleTitle={detail?.title}
           workspaceId={workspaceId}
           onPosted={() => void loadDetail(true)}

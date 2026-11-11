@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { getPostablePlatforms } from '../posting-registry'
+import { getPostablePlatforms, xCarouselImageNote } from '../posting-registry'
 import type { ContentOutputDetails } from '@/types/content-output'
 
 function output(overrides: Partial<ContentOutputDetails>): ContentOutputDetails {
@@ -81,8 +81,24 @@ describe('format-aware social publishing registry', () => {
       }),
     ).map((entry) => entry.platform)
 
-    expect(platforms).toEqual(['facebook', 'instagram', 'linkedin', 'tiktok'])
-    expect(platforms).not.toContain('x')
+    expect(platforms).toEqual(['facebook', 'instagram', 'linkedin', 'tiktok', 'x'])
+  })
+
+  it('a carousel of 2 to 4 pictures posts every picture to X', () => {
+    const option = getPostablePlatforms(
+      'graphic',
+      'Carousel 5',
+      output({ generated_image_urls: ['https://cdn.example/1.png', 'https://cdn.example/2.png', 'https://cdn.example/3.png', 'https://cdn.example/4.png'] }),
+    ).find((entry) => entry.platform === 'x')
+
+    expect(option).toEqual({ platform: 'x', postType: 'image_tweet', label: 'Post images to X' })
+    expect(xCarouselImageNote(4)).toBeNull()
+  })
+
+  it('a longer carousel still offers X and says only the first 4 pictures go', () => {
+    expect(xCarouselImageNote(7)).toBe(
+      'X takes 4 pictures in one post. This carousel has 7 slides, so X gets the first 4. The rest stay off that post.',
+    )
   })
 })
 

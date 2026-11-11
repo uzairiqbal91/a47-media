@@ -9,7 +9,7 @@ import { downloadAsZip, downloadFile, downloadText } from '@/lib/downloads'
 import { useSocialConnections } from '@/hooks/use-social-connections'
 import { fetchContentOutputPosts, indexPostsByPlatform } from '@/lib/social/content-output-posts'
 import { extractBestText } from '@/lib/social/post-capabilities'
-import { getPostablePlatforms } from '@/lib/social/posting-registry'
+import { getPostablePlatforms, xCarouselImageNote } from '@/lib/social/posting-registry'
 import { toast } from 'sonner'
 import { Copy, Download } from 'lucide-react'
 import { UnifiedPostModal } from '@/components/library/UnifiedPostModal'
@@ -323,6 +323,11 @@ export function PublishModal({
                 platform={activeModal.platform}
                 postType={activeModal.postType}
                 defaultText={bestText || undefined}
+                mediaNote={
+                  activeModal.platform === 'x' && activeModal.postType === 'image_tweet'
+                    ? xCarouselImageNote(details.generated_image_urls?.length ?? 0)
+                    : null
+                }
                 articleTitle={articleTitle || undefined}
                 onPosted={() => refresh({ background: true })}
               />
