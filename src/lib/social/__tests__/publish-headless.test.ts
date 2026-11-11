@@ -1209,6 +1209,32 @@ describe('ENG-1179 — a video carousel', () => {
   })
 })
 
+describe('ENG-2045 — X takes the first 4 carousel pictures', () => {
+  const slides = (count: number) => ({
+    generated_image_urls: Array.from({ length: count }, (_, index) => `https://cdn.example/${index + 1}.png`),
+  }) as never
+
+  it('sends every picture when there are 4 or fewer, and only the first 4 when there are more', async () => {
+    expect(await resolveMedia(slides(4), 'image_tweet')).toEqual([
+      { url: 'https://cdn.example/1.png?signed=1' },
+      { url: 'https://cdn.example/2.png?signed=1' },
+      { url: 'https://cdn.example/3.png?signed=1' },
+      { url: 'https://cdn.example/4.png?signed=1' },
+    ])
+    expect(await resolveMedia(slides(7), 'image_tweet')).toEqual([
+      { url: 'https://cdn.example/1.png?signed=1' },
+      { url: 'https://cdn.example/2.png?signed=1' },
+      { url: 'https://cdn.example/3.png?signed=1' },
+      { url: 'https://cdn.example/4.png?signed=1' },
+    ])
+  })
+
+  it('other destinations still get the whole carousel', async () => {
+    const sent = await resolveMedia(slides(5), 'multi_photo')
+    expect(sent).toHaveLength(5)
+  })
+})
+
 describe('ENG-1383 — a highlight reel of the operator\'s own pasted video', () => {
   const X_POST = [{ url: 'https://x.com/cb_doge/status/2110915288296575280', title: 'Here’s the full Tesla Roadster unveiling event.', source_name: '@cb_doge' }]
   const reel = (contentClass: string) => ({

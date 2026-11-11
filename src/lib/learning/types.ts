@@ -8,6 +8,14 @@
 
 export type LearningRuleStatus = 'proposed' | 'applied' | 'dismissed' | 'reverted'
 
+/**
+ * ENG-2006 — who reads a lesson (`workspace_learning_rules.scope`). `all`: every non-ad reader
+ * (carousels, captions, articles, the painter, chat, the morning pack, the lesson checks). `ads`: a
+ * lesson from an Ad review comment, read only by the video-ad paths (`plan_ad`, its Enhance step).
+ */
+export const LESSON_SCOPES = ['all', 'ads'] as const
+export type LessonScope = (typeof LESSON_SCOPES)[number]
+
 /** Which stage of the work a lesson is about — and so which stage is handed it. */
 export const LESSON_TARGETS = ['copy', 'caption', 'visual', 'topic', 'sourcing', 'format'] as const
 export type LessonTarget = (typeof LESSON_TARGETS)[number]

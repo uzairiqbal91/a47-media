@@ -20,6 +20,10 @@ import {
   AD_RATIO,
   AD_TEMPLATE_MAX_DEFAULT,
   AD_TEMPLATES,
+  REEL_BEATS,
+  REEL_DEFAULT_LINES,
+  REEL_DURATION_MAX,
+  REEL_DURATION_MIN,
   adTemplateMaxSec,
   findAdFormatAlias,
   findAdTemplate,
@@ -27,6 +31,7 @@ import {
   type AdBeat,
   type AdBeatJob,
   type AdCategory,
+  type AdMode,
   type AdProductNeed,
   type AdTemplate,
 } from '@/lib/ads/ad-templates'
@@ -128,6 +133,8 @@ export type AdShot = {
 }
 
 export type AdBrief = {
+  /** `ad` (default) sells with an offer and a call to action. `reel` plans the ENG-2037 Reel timing. */
+  mode?: AdMode
   template: string
   style?: string
   product: string
@@ -149,8 +156,12 @@ export type AdBrief = {
   /** Which library images will go in as references, in this order: person, then product. */
   personImage?: boolean
   productImage?: boolean
-  /** The competitor ad's measured shots. Used for the timeline when they keep plan_ad's rules. */
+  /** The competitor ad's measured shots. Used for the timeline when they keep plan_ad's rules. Not used for a Reel. */
   shots?: AdShot[]
+  /** Reel only: what the viewer gets if they stay (2–4 s), the reopening line, and the send line. */
+  promise?: string
+  rehook?: string
+  send?: string
 }
 
 export type AdPlanBeat = {
@@ -163,6 +174,8 @@ export type AdPlanBeat = {
 
 export type AdPlan = {
   medium: 'video'
+  /** Set only on a Reel (ENG-2037). An ad plan has no mode field, so its output is unchanged. */
+  mode?: 'reel'
   template: { id: string; name: string; evidence: string }
   style: { id: string; name: string }
   hookPattern: { id: string; name: string } | null
@@ -487,6 +500,135 @@ function fitShots(
   return { ok: true, shots: fitted }
 }
 
+/**
+ * A template beat's shot for a Reel beat. It prefers a matching beat the Reel has not used yet, so each
+ * new beat is a new shot; when every match is used, the one used longest ago repeats, never the last one.
+ * `used` maps a template beat to the Reel beat that last used it.
+ */
+function borrowedShot(beats: readonly AdBeat[], from: readonly AdBeatJob[], used: Map<AdBeat, number>, at: number): Pick<AdBeat, 'camera' | 'action'> {
+  const matches = from.flatMap((job) => beats.filter((beat) => beat.job === job))
+  const pool = matches.length ? matches : [beats[beats.length - 1]]
+  const beat = pool.find((candidate) => !used.has(candidate))
+    ?? [...pool].sort((a, b) => (used.get(a) ?? 0) - (used.get(b) ?? 0))[0]
+  used.set(beat, at)
+  return beat
+}
+
+/**
+ * ENG-2037: a Reel. The template keeps its cast, camera and look; the timeline is the second-by-second
+ * Reel (`REEL_BEATS`): hook by 2 s, a promise, something new every few seconds, a rehook, the best
+ * moment late, a send line and a last frame that loops back to the first. No offer and no shop line.
+ */
+function planReel(
+  brief: AdBrief,
+  template: AdTemplate,
+  style: AdStyle,
+  alias: ReturnType<typeof findAdFormatAlias>,
+  pattern: AdHookPattern | null,
+): AdPlanResult {
+  const product = clean(brief.product)
+  const goal: AdGoal = brief.goal ?? 'awareness'
+  const missing: string[] = []
+  const notes: string[] = []
+  const given = (key: 'hook' | 'problem' | 'person' | 'promise' | 'rehook' | 'send', fallback: string): string => {
+    const value = clean(brief[key])
+    if (value) return value
+    missing.push(key)
+    return fallback
+  }
+  const claim = clean(brief.claim)
+  const values: Record<string, string> = {
+    product,
+    hook: given('hook', DEFAULTS.hook),
+    problem: given('problem', DEFAULTS.problem),
+    promise: given('promise', REEL_DEFAULT_LINES.promise),
+    rehook: given('rehook', REEL_DEFAULT_LINES.rehook),
+    send: given('send', REEL_DEFAULT_LINES.send),
+    offer: '',
+    cta: '',
+    claim,
+  }
+  // A claim is the hook caption, so a missing hook line is not a gap.
+  if (claim && missing.includes('hook')) missing.splice(missing.indexOf('hook'), 1)
+  if (alias) {
+    notes.push(style.id === alias.style ? alias.note : `${alias.note.replace(/ in [\w-]+\.$/, '')} in ${style.id}.`)
+  }
+  if (pattern && !pattern.pairsWith.includes(template.id)) {
+    notes.push(`${pattern.id} ${pattern.name} pairs with ${pattern.pairsWith.join(', ')}, not ${template.id}. It runs, but check the opening fits.`)
+  }
+  if (!template.styles.includes(style.id)) {
+    notes.push(`${style.name} is not a style ${template.name} lists (${template.styles.join(', ')}). It runs, but check the look fits.`)
+  }
+  if (clean(brief.offer) || clean(brief.cta)) notes.push('A Reel has no offer or shop line, so offer and cta were not used. It ends on the send line.')
+  if (brief.shots?.length) notes.push(`A Reel uses its own second-by-second timing, so the ${brief.shots.length} shots were not used.`)
+  const asked = Math.round(brief.durationSec ?? REEL_DURATION_MIN)
+  const durationSec = Number.isFinite(asked) ? Math.min(REEL_DURATION_MAX, Math.max(REEL_DURATION_MIN, asked)) : REEL_DURATION_MIN
+  if (Number.isFinite(asked) && asked !== durationSec) {
+    notes.push(`A Reel runs ${REEL_DURATION_MIN} to ${REEL_DURATION_MAX} s. ${asked} s was planned at ${durationSec} s.`)
+  }
+  const person = template.cast === 'one person' || template.cast === 'two people' ? given('person', DEFAULTS.person) : ''
+  const spoken = Boolean(person)
+  const problemGiven = Boolean(clean(brief.problem))
+  const shots = withHookPattern(template, pattern).beats
+  const total = REEL_BEATS[REEL_BEATS.length - 1].endSec
+  const at = (sec: number) => Math.round((sec / total) * durationSec)
+
+  const beats: AdPlanBeat[] = []
+  const timeline: string[] = []
+  const used = new Map<AdBeat, number>()
+  for (const [index, reelBeat] of REEL_BEATS.entries()) {
+    const shot = borrowedShot(shots, reelBeat.from, used, index)
+    const line = spoken ? sentence(promptFill(reelBeat.line, values, problemGiven).replace(/^["']|["']$/g, '')) : ''
+    const onScreen = fill(briefCaption(reelBeat.onScreen, reelBeat.job, values, problemGiven), values)
+    const startSec = at(reelBeat.startSec)
+    const endSec = reelBeat === REEL_BEATS[REEL_BEATS.length - 1] ? durationSec : at(reelBeat.endSec)
+    beats.push({ startSec, endSec, job: reelBeat.job, ...(line ? { line } : {}), ...(onScreen ? { onScreen } : {}) })
+    const said = line ? ` They say: "${line}"` : ''
+    // The loop is the hook's shot again; its direction says so, so the hook's action is not repeated.
+    const action = reelBeat.job === 'loop' ? '' : sentence(promptFill(shot.action, values, problemGiven))
+    timeline.push(`${startSec}-${endSec}s: ${sentence(promptFill(shot.camera, values, problemGiven))} ${action} ${reelBeat.direction}${said}`.replace(/\s+/g, ' '))
+  }
+
+  const prompt = [
+    `Vertical ${AD_RATIO}, exactly ${durationSec} seconds. ${template.name} Reel for ${product}.`,
+    `${sentence(template.camera ?? style.camera)} ${sentence(style.texture)}`,
+    `Setting: ${sentence(style.setting)}`,
+    ...castLines(template, person, brief),
+    template.rule ? '' : 'Something changes every 2 to 3 seconds: a new shot, a zoom or a sound.',
+    ...timeline,
+    template.rule ?? '',
+    spoken ? AD_PROMPT_SOUND_SPOKEN : AD_PROMPT_SOUND_SILENT,
+    `${AD_PROMPT_NO_TEXT} No logos other than the product’s own. No floating product.`,
+    spoken ? AD_PROMPT_SPOKEN_CLAIMS : AD_PROMPT_SILENT_CLAIMS,
+  ].filter(Boolean).join(' ')
+
+  return {
+    ok: true,
+    plan: {
+      medium: 'video',
+      mode: 'reel',
+      template: { id: template.id, name: template.name, evidence: template.evidence },
+      style: { id: style.id, name: style.name },
+      hookPattern: pattern ? { id: pattern.id, name: pattern.name } : null,
+      goal,
+      suggestedHookPatterns: AD_HOOK_PATTERNS.filter((candidate) => candidate.pairsWith.includes(template.id)).map((candidate) => candidate.id),
+      notes,
+      claimRule: AD_CLAIM_RULE,
+      durationSec,
+      cutdown: false,
+      prompt,
+      startVideo: { model: AD_VIDEO_MODEL, duration: durationSec, ratio: AD_RATIO, resolution: AD_VIDEO_RESOLUTION, generateAudio: true },
+      beats,
+      captions: beats.filter((beat) => beat.onScreen).map((beat) => ({ startSec: beat.startSec, endSec: beat.endSec, text: beat.onScreen as string })),
+      captionStyle: style.captions,
+      hookCaptionStyle: pattern?.hookCaptions ?? style.captions,
+      captionPlacement: AD_CAPTION_PLACEMENT,
+      captionLook: captionLook(brief.styleSetId),
+      missing,
+    },
+  }
+}
+
 export function planAd(brief: AdBrief): AdPlanResult {
   const template = findAdTemplate(brief.template)
   if (!template) {
@@ -499,7 +641,11 @@ export function planAd(brief: AdBrief): AdPlanResult {
   }
   const product = clean(brief.product)
   if (!product) return { ok: false, error: 'Name the product.' }
-  if (template.medium === 'image') return planImageAd(brief, template, style, alias)
+  const mode: AdMode = brief.mode ?? 'ad'
+  if (template.medium === 'image') {
+    if (mode === 'reel') return { ok: false, error: 'A Reel is a video. Pick a video template, not image.' }
+    return planImageAd(brief, template, style, alias)
+  }
   const pattern = brief.hookPattern ? findAdHookPattern(brief.hookPattern) : null
   if (brief.hookPattern && !pattern) {
     return { ok: false, error: `No hook pattern called "${clean(brief.hookPattern)}". Call list_ad_templates.` }
@@ -507,6 +653,7 @@ export function planAd(brief: AdBrief): AdPlanResult {
   if (pattern?.needsPerson && template.cast !== 'one person' && template.cast !== 'two people') {
     return { ok: false, error: `${pattern.id} ${pattern.name} needs someone talking to the camera. ${template.name} has no one on camera.` }
   }
+  if (mode === 'reel') return planReel(brief, template, style, alias, pattern)
 
   const goal: AdGoal = brief.goal ?? 'sales'
   const missing: string[] = []

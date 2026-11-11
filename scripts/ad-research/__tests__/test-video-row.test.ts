@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import type { AdReview } from '../../../src/lib/ads/ad-review'
+import { AD_CHECK_VERSION } from '../../../src/lib/ads/ad-review-checks'
 import {
   adTestVideoRow,
   costGenerationId,
@@ -27,9 +28,11 @@ const input: SaveTestVideoInput = {
 
 const pass = { pass: true, reason: 'ok' }
 const review = (costUsd: number | null): AdReview => ({
-  checks: { brand: pass, hook: pass, offer: pass, cta: pass, length: pass, captions: pass },
+  v: AD_CHECK_VERSION,
+  promptHash: 'test',
+  checks: { brand: pass, hook: pass, offer: pass, cta: pass, length: pass, captions: pass, payoff: pass, audio: pass },
   overall: 'pass',
-  reason: 'All six checks pass.',
+  reason: 'All checks pass.',
   durationSeconds: 14.2,
   platform: 'tiktok',
   costUsd,

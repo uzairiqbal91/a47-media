@@ -88,7 +88,8 @@ export async function listLearningRules(workspaceId: string): Promise<Response> 
   const session = actor.session
   const readAll = async (columns: string, legacy: boolean) => {
     const [active, waiting, history] = await Promise.all([
-      fetchActiveLessonRows(session.client, workspaceId, columns, legacy ? 'legacy' : 'full'),
+      // Every scope (ENG-2006): an ad lesson is listed here too, so it can always be seen and undone.
+      fetchActiveLessonRows(session.client, workspaceId, columns, legacy ? 'legacy' : 'full', 'any'),
       readWaiting(session.client, workspaceId, columns),
       readHistory(session.client, workspaceId, columns),
     ])

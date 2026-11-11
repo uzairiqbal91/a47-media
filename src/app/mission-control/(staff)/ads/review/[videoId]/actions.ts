@@ -84,6 +84,8 @@ export async function saveAdReview(_prev: SaveAdReviewState, formData: FormData)
     piece: adVideoPiece(video),
     // One lesson capture per saved review: a replayed `after()` teaches once.
     rejectionKey: `ad-review:${review.id}`,
+    // ENG-2006 — an ad lesson: read only by the video-ad paths, never by carousels or chat.
+    scope: 'ads' as const,
   }
   try {
     after(async () => {

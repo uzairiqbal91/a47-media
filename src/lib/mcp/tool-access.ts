@@ -48,6 +48,8 @@ export const MCP_TOOL_ACCESS = {
   search_ad_library: STAFF_ONLY,
   setup_brand_from_store: STAFF_ONLY,
   resize_ad: MCP_DEFAULT_TOOL_ROLES,
+  // ENG-2034 — reads a kept `watch_video` answer, which is a staff-only tool.
+  get_watch_result: STAFF_ONLY,
   ...staffToolAccess(EXPECTED_AGENT_TOOLS),
 } satisfies Readonly<Record<string, readonly McpToolRole[]>>
 

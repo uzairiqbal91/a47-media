@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import { AD_CHECK_IDS as REVIEW_CHECK_IDS } from '../ad-review'
-import { AD_CHECK_IDS, fmtUsd, groupTestVideos, parseAiCheck, parseReviewForm, type AdTestVideo } from '../ad-review-view'
+import {
+  AD_CHECK_IDS,
+  aiHumanAgreement,
+  aiHumanLine,
+  fmtUsd,
+  groupTestVideos,
+  parseAiCheck,
+  parseReviewForm,
+  type AdTestVideo,
+} from '../ad-review-view'
+import { checkRunRow, parseRunInput, planForReview } from '../ad-review-trace'
 
 const VIDEO_ID = '0f3c1a52-2b6e-4f1e-9a51-6f1f0c9b1d2a'
 
@@ -62,6 +72,44 @@ describe('ad review view (ENG-1891)', () => {
     expect(parseAiCheck({ overall: 'pass' })).toBeNull()
   })
 
+  it('judges a stored result only on the checks of its own version (ENG-2015)', () => {
+    const pass = { pass: true, reason: 'ok' }
+    const six = { brand: pass, hook: pass, offer: pass, cta: pass, length: pass, captions: pass }
+    // A result saved before payoff and audio existed keeps its meaning: still a pass, on six checks.
+    const old = parseAiCheck({ checks: six, overall: 'pass', reason: 'All six checks passed.' })
+    expect(old).toMatchObject({ overall: 'pass', version: 1, passed: 6, warned: 0 })
+    expect(old!.checks.map((c) => c.id)).toEqual(['brand', 'hook', 'offer', 'cta', 'length', 'captions'])
+    // A version 2 result with the same six is missing payoff and audio, so it reads fail.
+    expect(parseAiCheck({ v: 2, checks: six, overall: 'pass' })).toMatchObject({ overall: 'fail', version: 2, passed: 6 })
+  })
+
+  it('reads a warning as not failed, with its evidence and why it is not a fail', () => {
+    const pass = { pass: true, reason: 'ok' }
+    const checks = {
+      ...Object.fromEntries(AD_CHECK_IDS.map((id) => [id, pass])),
+      payoff: { pass: true, reason: 'The pour lands.', at: '0:06' },
+      audio: { pass: true, status: 'warn', reason: 'No sound.', whyNotFail: 'No voice to misunderstand.' },
+    }
+    const parsed = parseAiCheck({ v: 2, checks, overall: 'pass' })!
+    expect(parsed).toMatchObject({ overall: 'pass', passed: 8, warned: 1 })
+    expect(parsed.checks.find((c) => c.id === 'audio')).toMatchObject({ status: 'warn', pass: true, whyNotFail: 'No voice to misunderstand.' })
+    expect(parsed.checks.find((c) => c.id === 'payoff')).toMatchObject({ status: 'pass', at: '0:06', whyNotFail: null })
+  })
+
+  it('compares the AI verdict with the human review', () => {
+    const pass = { pass: true, reason: 'ok' }
+    const all = Object.fromEntries(AD_CHECK_IDS.map((id) => [id, pass]))
+    const passed = parseAiCheck({ v: 2, checks: all, overall: 'pass' })
+    const failed = parseAiCheck({ v: 2, checks: { ...all, payoff: { pass: false, reason: 'Nothing pays off.' } }, overall: 'fail' })
+    expect(aiHumanAgreement(passed, 'keep')).toBe('agree')
+    expect(aiHumanAgreement(passed, 'drop')).toBe('disagree')
+    expect(aiHumanAgreement(failed, 'fix')).toBe('agree')
+    expect(aiHumanAgreement(failed, null)).toBe('no_review')
+    expect(aiHumanAgreement(null, 'keep')).toBe('no_check')
+    expect(aiHumanLine(failed, 'drop')).toBe('AI check: fail (payoff). Human review: Drop. They agree.')
+    expect(aiHumanLine(passed, 'drop')).toBe('AI check: pass. Human review: Drop. They disagree.')
+  })
+
   it('accepts only a valid verdict and a yes / no answer', () => {
     expect(parseReviewForm(form({ videoId: VIDEO_ID, verdict: 'fix', stopScrolling: 'no', comment: '  Slow start  ' }))).toEqual({
       ok: true,
@@ -77,5 +125,43 @@ describe('ad review view (ENG-1891)', () => {
     expect(fmtUsd(null)).toBe('Unknown')
     expect(fmtUsd(0.4213)).toBe('$0.421')
     expect(fmtUsd(2.5)).toBe('$2.50')
+  })
+})
+
+describe('AI check trace (ENG-2015)', () => {
+  const saved = {
+    brief: {
+      hook: 'the iced pour I wait all morning for',
+      shots: [
+        { startSec: 0, endSec: 5.7, action: 'A hand pours coffee over ice.', onScreen: 'the iced pour' },
+        { startSec: 'x', endSec: 9 },
+      ],
+    },
+    plan: { captions: [{ startSec: 0, endSec: 5.7, text: 'The iced pour' }, { startSec: 1, endSec: 2, text: '' }] },
+  }
+
+  it('reads the hook line, shots and captions from a saved plan', () => {
+    expect(planForReview(saved)).toEqual({
+      hookLine: 'the iced pour I wait all morning for',
+      shots: [{ startSec: 0, endSec: 5.7, action: 'A hand pours coffee over ice.', onScreen: 'the iced pour' }],
+      captions: [{ startSec: 0, endSec: 5.7, text: 'The iced pour' }],
+    })
+    expect(planForReview(null)).toBeNull()
+    expect(planForReview({ brief: {} })).toBeNull()
+  })
+
+  it('makes a new run row with the version, input, result and every raw answer', () => {
+    const input = {
+      platform: 'tiktok', durationSeconds: 13, hasAudio: false, brandBlock: 'BRAND: Ember', plan: planForReview(saved),
+      lessons: [], productPhotos: [], userText: 'BRAND: Ember',
+    }
+    const result = { v: 2, promptHash: 'abc123', model: 'google/gemini-4-argon', costUsd: 0.005, attempts: 2 }
+    const row = checkRunRow({ videoId: 'v1', workspaceId: 'w1', input, result, rawAnswers: ['{"brand":', '{}'] })
+    expect(row).toMatchObject({
+      ad_test_video_id: 'v1', client_workspace_id: 'w1', check_version: 2, prompt_hash: 'abc123',
+      model: 'google/gemini-4-argon', cost_usd: 0.005, attempts: 2, raw_answers: ['{"brand":', '{}'],
+    })
+    expect(parseRunInput(row.input)).toEqual(input)
+    expect(parseRunInput('nope')).toBeNull()
   })
 })

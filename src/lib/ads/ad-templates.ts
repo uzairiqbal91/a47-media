@@ -42,8 +42,57 @@ export const AD_LONG_OVER = 20
 export const AD_CUTDOWN_UNDER = 10
 export const AD_RATIO = '9:16' as const
 
-/** What a beat does for the ad. The ENG-1832 check looks for hook, offer and cta. */
-export type AdBeatJob = 'hook' | 'problem' | 'demo' | 'proof' | 'offer' | 'cta'
+/**
+ * What a beat does for the ad. The ENG-1832 check looks for hook, offer and cta in an ad. A Reel
+ * (ENG-2037) uses promise, rehook, payoff, send and loop in place of the offer and the cta.
+ */
+export type AdBeatJob = 'hook' | 'problem' | 'demo' | 'proof' | 'offer' | 'cta' | 'promise' | 'rehook' | 'payoff' | 'send' | 'loop'
+
+/**
+ * `ad` is a paid ad that sells (offer, then call to action). `reel` is an organic faceless Reel that has
+ * to be watched to the end and sent to a friend (ENG-2037, research ENG-2020). Default `ad`.
+ */
+export const AD_MODES = ['ad', 'reel'] as const
+export type AdMode = (typeof AD_MODES)[number]
+
+/** The Week 46 sprint rule for Reels: 15 to 20 seconds. The research found 15–22 s did best. */
+export const REEL_DURATION_MIN = 15
+export const REEL_DURATION_MAX = 20
+
+/**
+ * The second-by-second Reel, timed for 20 s (ENG-2020 recipe). Nothing runs longer than 3 s, so
+ * something changes every 3 to 5 seconds. `from` names the template beats whose camera and action this
+ * beat borrows, first match wins, so a texture Reel stays macro and a POV Reel stays first person.
+ * `loop` reuses the hook's shot so the last frame runs back into the first.
+ */
+export type ReelBeat = {
+  startSec: number
+  endSec: number
+  job: AdBeatJob
+  from: readonly AdBeatJob[]
+  /** Added after the borrowed action. */
+  direction: string
+  line?: string
+  onScreen?: string
+}
+
+export const REEL_BEATS: readonly ReelBeat[] = [
+  { startSec: 0, endSec: 2, job: 'hook', from: ['hook'], direction: 'Start mid-action. No logo, no empty shot.', line: '{hook}', onScreen: '{hook}' },
+  { startSec: 2, endSec: 4, job: 'promise', from: ['problem', 'demo'], direction: 'A new angle.', line: '{promise}', onScreen: '{promise}' },
+  { startSec: 4, endSec: 7, job: 'demo', from: ['demo', 'proof'], direction: 'Cut closer. The first small payoff.' },
+  { startSec: 7, endSec: 10, job: 'rehook', from: ['proof', 'demo', 'problem'], direction: 'A quick zoom or a new angle.', line: '{rehook}', onScreen: '{rehook}' },
+  { startSec: 10, endSec: 13, job: 'demo', from: ['demo', 'offer', 'proof'], direction: 'Build to the best moment.' },
+  { startSec: 13, endSec: 16, job: 'payoff', from: ['proof', 'offer', 'demo'], direction: 'The best moment of the video, the one the promise set up. A zoom or a sound lands on it.' },
+  { startSec: 16, endSec: 19, job: 'send', from: ['cta', 'offer'], direction: 'Hold on the finished result.', line: '{send}', onScreen: '{send}' },
+  { startSec: 19, endSec: 20, job: 'loop', from: ['hook'], direction: 'Ends on the same framing as the opening shot, so the end runs straight back into the start.' },
+]
+
+/** Reel lines when the brief gives none. They promise nothing about the product. */
+export const REEL_DEFAULT_LINES = {
+  promise: 'Watch till the end.',
+  rehook: 'But this is the part nobody does.',
+  send: 'Send this to someone who needs to see it.',
+} as const
 
 /**
  * One moment of the ad, timed for a 15 second cut. Longer cuts stretch every beat evenly.

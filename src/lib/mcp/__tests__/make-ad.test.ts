@@ -17,6 +17,7 @@ import {
 } from '@/lib/ads/ads-from-product-link'
 import { AD_VIDEO_MODEL, AD_VIDEO_RESOLUTION } from '@/lib/ads/plan-ad'
 import { makeAd, type MakeAdDeps } from '@/lib/mcp/make-ad'
+import { REEL_MODE_STAFF_ONLY } from '@/lib/mcp/reel-mode'
 import type { McpVideoStartInput } from '@/lib/mcp/video-catalog'
 import { prepareMcpVideoQuote } from '@/lib/mcp/video-quote'
 
@@ -428,5 +429,69 @@ describe('ad category defaults', () => {
       template: 'motion',
       style: 'bold-motion',
     })
+  })
+})
+
+describe('make_ad in reel mode (ENG-2037)', () => {
+  const staffOnly = { lookupActor: vi.fn(async () => ({ role: 'staff' as const })) }
+  function starter() {
+    return vi.fn(async (_publisherId: string, input: McpVideoStartInput) => ({
+      text: 'started',
+      item: { id: '66666666-6666-4666-8666-666666666661', type: 'video' as const, status: 'processing' as const, title: input.prompt },
+    }))
+  }
+
+  it('makes a 15–20 s Reel: 15 by default, a longer ask held to 20, a shorter one raised to 15', () => {
+    expect(resolveMakeAdRequest({ mode: 'reel' })).toEqual({ ok: true, count: 1, durationSec: 15, mode: 'reel' })
+    expect(resolveMakeAdRequest({ mode: 'reel', durationSec: 30 })).toMatchObject({ durationSec: 20 })
+    expect(resolveMakeAdRequest({ mode: 'reel', durationSec: 6 })).toMatchObject({ durationSec: 15 })
+    expect(resolveMakeAdRequest({})).toEqual({ ok: true, count: 1, durationSec: 15 })
+  })
+
+  it('quotes the real Reel total first, then starts it with no offer or shop line and ends the captions on the send line', async () => {
+    const startOne = starter()
+    const quoted = await makeAd('publisher', { productUrl: PRODUCT_URL, mode: 'reel', durationSec: 20 }, { ...deps(startOne), ...staffOnly })
+    expect(quoted.text).toMatch(/This Reel would use/)
+    expect(quoted.text).toContain('Reel, 20 s: it ends on a send line, with no offer or shop line.')
+    expect(startOne).not.toHaveBeenCalled()
+    const cents = centsFrom(quoted.text ?? '')
+    const ad = await makeAd('publisher', { productUrl: PRODUCT_URL, durationSec: 20 }, deps(starter()))
+    expect(cents).toBe(centsFrom(ad.text ?? ''))
+
+    const saveCaptions = vi.fn(async (_publisherId: string, _id: string, _beats: { role: string; text: string }[]) => {})
+    const started = await makeAd('publisher', { productUrl: PRODUCT_URL, mode: 'reel', durationSec: 20, confirmedUsageCents: cents }, { ...deps(startOne, saveCaptions), ...staffOnly })
+    expect(started.error).toBeUndefined()
+    const input = startOne.mock.calls[0]?.[1]
+    expect(input?.duration).toBe(20)
+    expect(input?.confirmedUsageCents).toBe(cents)
+    expect(input?.prompt).toContain('Reel for Cedar soap')
+    expect(input?.prompt).not.toContain(FACTS.offer as string)
+    const beats = saveCaptions.mock.calls[0]?.[2] ?? []
+    expect(beats.map((beat) => beat.role)).not.toContain('cta')
+    expect(beats.map((beat) => beat.role)).not.toContain('offer')
+    expect(beats.at(-1)).toMatchObject({ role: 'send', text: 'Send this to someone who needs to see it.' })
+  })
+
+  it('gives a Reel its own retry key, and leaves an ad key as it was', async () => {
+    async function key(mode?: 'reel') {
+      const startOne = starter()
+      const quoted = await makeAd('publisher', { productUrl: PRODUCT_URL, template: 'reveal', ...(mode ? { mode } : {}) }, { ...deps(startOne), ...staffOnly })
+      await makeAd('publisher', { productUrl: PRODUCT_URL, template: 'reveal', ...(mode ? { mode } : {}), confirmedUsageCents: centsFrom(quoted.text ?? '') }, { ...deps(startOne), ...staffOnly })
+      return startOne.mock.calls[0]?.[1].idempotencyKey
+    }
+    expect(await key('reel')).not.toBe(await key())
+  })
+
+  it('refuses a customer before it reads the link, quotes or charges, and leaves their ads alone', async () => {
+    const startOne = starter()
+    const customer = { ...deps(startOne), lookupActor: vi.fn(async () => ({ role: 'b2c' as const })) }
+    const refused = await makeAd('publisher', { productUrl: PRODUCT_URL, mode: 'reel', confirmedUsageCents: 500 }, customer)
+    expect(refused).toEqual({ text: REEL_MODE_STAFF_ONLY, error: true })
+    expect(customer.readFacts).not.toHaveBeenCalled()
+    expect(startOne).not.toHaveBeenCalled()
+
+    const ad = await makeAd('publisher', { productUrl: PRODUCT_URL }, customer)
+    expect(ad.text).toMatch(/This ad would use/)
+    expect(customer.lookupActor).toHaveBeenCalledTimes(1)
   })
 })

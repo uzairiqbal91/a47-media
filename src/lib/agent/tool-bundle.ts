@@ -59,7 +59,9 @@ export function messageToolOffer(text: string | null | undefined): MessageToolOf
       : REEL.test(raw)
         ? 'make_reel'
         : 'make_slideshow'
-    return { kind: 'group', tools: withControl([maker]) }
+    // ENG-2052 — a maker needs the article that research_topic returns in the same message
+    // ("make a carousel about X"), so research always comes with it.
+    return { kind: 'group', tools: withControl(['research_topic', maker]) }
   }
 
   if (wantsPublish) return { kind: 'group', tools: withControl(['publish_content']) }

@@ -116,30 +116,44 @@ export async function loadAdLibrary(service: SupabaseClient): Promise<AdLibraryR
   return ((data ?? []) as unknown as DbRow[]).map(toAdLibraryRow)
 }
 
+/** One competitor ad, or null when it isn't there (or the table can't be read). */
+export async function loadAdLibraryItem(service: SupabaseClient, adId: string): Promise<AdLibraryRow | null> {
+  const { data, error } = await service.from('ad_library_items').select(COLUMNS).eq('id', adId).maybeSingle()
+  if (error) {
+    console.warn('[ads] ad_library_items not readable:', error.message)
+    return null
+  }
+  return data ? toAdLibraryRow(data as unknown as DbRow) : null
+}
+
 export interface AdBreakdown {
   summary: string
   recipe: Record<string, unknown>
   templateId: string | null
   templateConfidence: number | null
-  copyCheckPassed: boolean
   createdAt: string
+  /** When the recipe was last rebuilt. A Keep given before this no longer counts (ENG-1942). */
+  updatedAt: string
 }
 
-/** Ids of ads that have a recipe. Empty when the ENG-1881 table isn't there yet. */
-export async function loadBreakdownIds(service: SupabaseClient): Promise<Set<string>> {
-  const { data, error } = await service.from('ad_breakdowns').select('ad_item_id').limit(MAX_ROWS)
+/**
+ * Ads that have a recipe, each with when the recipe was last rebuilt (ENG-1942 compares it with a
+ * Keep). Empty when the ENG-1881 table isn't there yet.
+ */
+export async function loadBreakdownIds(service: SupabaseClient): Promise<Map<string, string | null>> {
+  const { data, error } = await service.from('ad_breakdowns').select('ad_item_id, updated_at').limit(MAX_ROWS)
   if (error) {
     console.warn('[ads] ad_breakdowns not readable, showing no recipes:', error.message)
-    return new Set()
+    return new Map()
   }
-  return new Set((data ?? []).map((r: { ad_item_id: string }) => r.ad_item_id))
+  return new Map((data ?? []).map((r: { ad_item_id: string; updated_at?: string | null }) => [r.ad_item_id, r.updated_at ?? null]))
 }
 
 /** The ENG-1881 recipe for one ad, or null when there is none (or the table isn't there yet). */
 export async function loadAdBreakdown(service: SupabaseClient, adId: string): Promise<AdBreakdown | null> {
   const { data, error } = await service
     .from('ad_breakdowns')
-    .select('summary, recipe, template_id, template_confidence, copy_check_passed, created_at')
+    .select('summary, recipe, template_id, template_confidence, created_at, updated_at')
     .eq('ad_item_id', adId)
     .maybeSingle()
   if (error) {
@@ -152,8 +166,8 @@ export async function loadAdBreakdown(service: SupabaseClient, adId: string): Pr
     recipe: (data.recipe ?? {}) as Record<string, unknown>,
     templateId: data.template_id,
     templateConfidence: n(data.template_confidence),
-    copyCheckPassed: Boolean(data.copy_check_passed),
     createdAt: data.created_at,
+    updatedAt: data.updated_at ?? data.created_at,
   }
 }
 

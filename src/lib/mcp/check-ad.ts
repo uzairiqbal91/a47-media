@@ -49,6 +49,8 @@ const CHECK_NAMES: Record<AdCheckId, string> = {
   cta: 'call to action',
   length: 'length',
   captions: 'captions',
+  payoff: 'payoff',
+  audio: 'audio quality',
 }
 
 export const checkAdInputSchema = z.object({
@@ -122,17 +124,27 @@ export function checkAdQuoteText(quoteId: string): string {
   return `This would use up to ${dollars}. Say yes to check it. quoteId: ${quoteId}. confirmedUsageCents: ${AD_REVIEW_HOLD_CENTS}. What it did not use comes back.`
 }
 
+/**
+ * The structured `check_ad` result assistants read. ENG-2015 added `version`, `at` and the `warn`
+ * status. A warning row keeps `pass: true` and carries its text in `warning`, never in `fix`, so a
+ * reader that only knows pass and fail still treats it as not failed. `overall` is still pass or fail.
+ */
 export type AdCheckData = {
   overall: AdReview['overall']
   platform: AdReview['platform']
   durationSeconds: number | null
   usageCents: number
+  /** The check-list version that judged the ad. */
+  version?: number
   checks: {
     check: string
-    status: 'skipped' | 'pass' | 'fail'
+    status: 'skipped' | 'pass' | 'warn' | 'fail'
     reason?: string
     pass?: boolean
     fix?: string
+    warning?: string
+    /** Where it happens: a second or a shot. */
+    at?: string
   }[]
   note?: string
 }
@@ -143,30 +155,40 @@ export function adCheckData(review: AdReview, usageCents: number): AdCheckData {
     platform: review.platform,
     durationSeconds: review.durationSeconds,
     usageCents,
+    version: review.v,
     checks: AD_CHECK_IDS.map((id) => {
       const check = review.checks[id]
+      const at = check.at ? { at: check.at } : {}
       if (check.status === 'skipped') {
         return { check: CHECK_NAMES[id], status: 'skipped' as const, reason: check.reason }
+      }
+      if (check.status === 'warn') {
+        return { check: CHECK_NAMES[id], status: 'warn' as const, pass: true, warning: check.reason, ...at }
       }
       return {
         check: CHECK_NAMES[id],
         status: check.pass ? 'pass' as const : 'fail' as const,
         pass: check.pass,
-        ...(check.pass ? {} : { fix: check.reason }),
+        ...(check.pass ? {} : { fix: check.reason, ...at }),
       }
     }),
     ...(review.hasAudio === false ? { note: AD_REVIEW_NO_SOUND } : {}),
   }
 }
 
+const where = (at: string | undefined) => (at ? ` (at ${at})` : '')
+
 export function formatAdCheck(review: AdReview, _usageCents: number): string {
   const verdict = review.overall === 'pass' ? 'This ad passed.' : 'This ad did not pass.'
   const fixes = AD_CHECK_IDS
     .filter((id) => review.checks[id].status !== 'skipped' && !review.checks[id].pass)
-    .map((id) => `${CHECK_NAMES[id]}: ${review.checks[id].reason}`)
+    .map((id) => `${CHECK_NAMES[id]}: ${review.checks[id].reason}${where(review.checks[id].at)}`)
+  const warnings = AD_CHECK_IDS
+    .filter((id) => review.checks[id].status === 'warn')
+    .map((id) => `Warning, ${CHECK_NAMES[id]}: ${review.checks[id].reason}${where(review.checks[id].at)}`)
   const skipped = review.checks.brand.status === 'skipped' ? [review.checks.brand.reason] : []
   const sound = review.hasAudio === false ? [AD_REVIEW_NO_SOUND] : []
-  return [verdict, ...fixes, ...skipped, ...sound].join('\n')
+  return [verdict, ...fixes, ...warnings, ...skipped, ...sound].join('\n')
 }
 
 function text(body: string, error = false, structured?: AdCheckData): CheckAdResult {

@@ -7,6 +7,15 @@ export type { ContentOutputDetails }
 
 export type SocialPlatform = 'youtube' | 'tiktok' | 'facebook' | 'x' | 'instagram' | 'linkedin' | 'wordpress'
 
+/** X allows up to 4 photos in one post. A longer carousel still offers X; only the first 4 are sent. */
+export const X_IMAGE_LIMIT = 4
+
+/** Told before posting when a carousel has more slides than X will take. */
+export function xCarouselImageNote(imageCount: number): string | null {
+  if (!Number.isFinite(imageCount) || imageCount <= X_IMAGE_LIMIT) return null
+  return `X takes ${X_IMAGE_LIMIT} pictures in one post. This carousel has ${imageCount} slides, so X gets the first ${X_IMAGE_LIMIT}. The rest stay off that post.`
+}
+
 /**
  * The six OAuth social destinations served by Post for Me.
  *
@@ -157,6 +166,14 @@ export const POSTING_REGISTRY: Record<string, PostingRegistryEntry[]> = {
         platform: 'tiktok',
         postType: 'multi_photo',
         label: 'Post carousel to TikTok',
+        validator: hasCarouselImages,
+      },
+      // X takes at most 4 pictures, in a grid, not a swipe carousel. A longer deck still
+      // offers X. The publisher sends the first 4 and the Publish screen says the rest stay off.
+      {
+        platform: 'x',
+        postType: 'image_tweet',
+        label: 'Post images to X',
         validator: hasCarouselImages,
       },
     ]

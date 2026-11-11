@@ -2,6 +2,7 @@ import Link from 'next/link'
 import { ArrowLeft } from 'lucide-react'
 import { createServiceClient } from '@/lib/supabase/server'
 import { AdThumb, AiCheckBadge, VerdictBadge } from '@/components/mission-control/ads/AdBits'
+import { ReviewTabs } from '@/components/mission-control/ads/ReviewTabs'
 import { latestReviewByVideo, loadReviews, loadTestVideos, signTestVideos } from '@/lib/ads/ad-review-data'
 import { fmtUsd, groupTestVideos, parseAiCheck, type AdReviewBrandGroup, type AdReviewRecord, type AdTestVideo } from '@/lib/ads/ad-review-view'
 import { requireStaff } from '../require-staff'
@@ -115,6 +116,7 @@ export default async function MissionControlAdReviewPage() {
               Our test ads, 3 per test brand. Open one to watch it and choose keep, fix or drop. Staff only.
             </p>
           </div>
+          <ReviewTabs current="videos" />
           {!loadError && (
             <p className="text-sm text-muted-foreground" aria-live="polite">
               {videos.length} made · {reviewed} reviewed

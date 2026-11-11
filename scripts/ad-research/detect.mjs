@@ -39,6 +39,7 @@ import {
   videoUrlOf,
   vttSnippet,
 } from "./detect-labels.mjs";
+import { changedArea, parseSceneScores } from "./breakdown-recipe.mjs";
 
 const run = promisify(execFile);
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -102,7 +103,8 @@ export async function prepare(input, dir, maxSeconds = MAX_ANALYSED_SECONDS) {
   return out;
 }
 
-async function sceneCuts(input, seconds) {
+/** Every scene-change time (seconds) ffmpeg finds in the first `seconds`, or null when unreadable. */
+export async function sceneTimes(input, seconds) {
   try {
     const { stderr } = await run(
       FFMPEG,
@@ -113,14 +115,86 @@ async function sceneCuts(input, seconds) {
       ],
       { timeout: 180_000, maxBuffer: 32 * 1024 * 1024 },
     );
-    return cutsPer10s(parseSceneTimes(stderr), seconds);
+    return parseSceneTimes(stderr);
   } catch {
     return null;
   }
 }
 
-/** One OpenRouter call on the detector's model and route. `system` defaults to the detector's. */
-export async function callModel(content, system = SYSTEM_PROMPT) {
+/**
+ * Per-frame measures for ENG-1881 cut detection: ffmpeg's scene score for every frame, and the
+ * share of the picture that changed from the frame before (a 72x128 grey copy, see
+ * breakdown-recipe.mjs changedArea). Null when the file cannot be read.
+ */
+export async function frameMeasures(input, seconds, dir) {
+  const W = 72;
+  const H = 128;
+  const scoresFile = path.join(dir, "scene-scores.txt");
+  try {
+    await run(
+      FFMPEG,
+      [
+        "-hide_banner", "-nostdin", "-i", input, "-t", String(seconds), "-an",
+        "-vf", `scale=320:-2,select='gte(scene,0)',metadata=print:key=lavfi.scene_score:file=${scoresFile}`,
+        "-f", "null", "-",
+      ],
+      { timeout: 180_000, maxBuffer: 32 * 1024 * 1024 },
+    );
+    const { stdout } = await run(
+      FFMPEG,
+      ["-hide_banner", "-nostdin", "-v", "error", "-i", input, "-t", String(seconds), "-an", "-vf", `scale=${W}:${H},format=gray`, "-f", "rawvideo", "-"],
+      { timeout: 180_000, maxBuffer: 1024 * 1024 * 1024, encoding: "buffer" },
+    );
+    const scores = parseSceneScores(await readFile(scoresFile, "utf8"));
+    const size = W * H;
+    const count = Math.min(scores.length, Math.floor(stdout.length / size));
+    const frame = (i) => stdout.subarray(i * size, (i + 1) * size);
+    return scores.slice(0, count).map((s, i) => ({ ...s, area: i === 0 ? 0 : changedArea(frame(i - 1), frame(i), W, H) }));
+  } catch {
+    return null;
+  }
+}
+
+/** Width and height of the first video stream, or null. */
+export async function probeSize(input) {
+  try {
+    const { stdout } = await run(FFPROBE, ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", input], { timeout: 60_000 });
+    const [width, height] = stdout.trim().split(",").map(Number);
+    return width && height ? { width, height } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * ENG-2019: one JPEG frame, `width` px wide, at `atSec` of a video (or from a still image when
+ * `atSec` is null). Free, local ffmpeg. Returns the output path, or null when ffmpeg can't read it.
+ */
+export async function cutFrame(input, atSec, out, width = 240) {
+  const seek = atSec == null ? [] : ["-ss", String(Math.max(0, atSec))];
+  try {
+    await run(
+      FFMPEG,
+      ["-hide_banner", "-nostdin", "-y", ...seek, "-i", input, "-frames:v", "1", "-vf", `scale=${width}:-2`, "-q:v", "4", out],
+      { timeout: 60_000 },
+    );
+    return existsSync(out) ? out : null;
+  } catch {
+    return null;
+  }
+}
+
+async function sceneCuts(input, seconds) {
+  const times = await sceneTimes(input, seconds);
+  return times == null ? null : cutsPer10s(times, seconds);
+}
+
+/**
+ * One call on watch_video's route. `opts` is the system prompt (ENG-1892 classify) or
+ * `{ system, maxTokens }` (ENG-1881 breakdown: its own prompt and a larger answer budget).
+ */
+export async function callModel(content, opts = {}) {
+  const { system = SYSTEM_PROMPT, maxTokens = 2048 } = typeof opts === "string" ? { system: opts } : opts;
   const key = process.env.OPENROUTER_API_KEY;
   if (!key) throw new Error("Set OPENROUTER_API_KEY");
   const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
@@ -133,7 +207,7 @@ export async function callModel(content, system = SYSTEM_PROMPT) {
         { role: "user", content },
       ],
       temperature: 0.2,
-      max_tokens: 2048,
+      max_tokens: maxTokens,
       reasoning: { effort: "low" },
       response_format: { type: "json_object" },
       usage: { include: true },

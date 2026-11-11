@@ -607,7 +607,8 @@ describe('production agent turn', () => {
     await runProductionAgent({ taskId, runtime: deps })
 
     const sent = vi.mocked(deps.runAgentStream).mock.calls[0][0] as { enabledTools: string[] }
-    expect(sent.enabledTools).toEqual(['generate_full_pipeline', 'ask_operator', 'complete_task'])
+    // ENG-2052 — the maker comes with research_topic, which it needs for its article.
+    expect(sent.enabledTools).toEqual(['research_topic', 'generate_full_pipeline', 'ask_operator', 'complete_task'])
   })
 
   it('ENG-1260 — an unattended "hi" still loads the system prompt', async () => {

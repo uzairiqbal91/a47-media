@@ -853,6 +853,11 @@ export interface AgentToolContext {
    * the ceiling is counted on `urls.watchVideoCalls` alone, which is right for a single caller.
    */
   claimWatchVideoSlot?: (max: number) => Promise<{ claimed: boolean; count: number }>
+  /**
+   * ENG-2034 — the charge's dedupe key for a `watch_video` called from MCP: the `mcp_watch_results`
+   * row id, so a retry of the same watch is never charged twice. Absent for chat, which keeps its own.
+   */
+  watchIdempotencyKey?: string
 }
 
 // `isRegulatedWorkspace` moved to `@/lib/compliance/regulated` (imported above) so the human review
@@ -1129,7 +1134,9 @@ async function executeAgentToolInScope(
         return await executeReadAttachment(validatedArgs, scoped, serviceClient, context)
 
       case 'watch_video':
-        return await executeWatchVideo(validatedArgs, scoped, serviceClient, context)
+        return context?.watchIdempotencyKey
+          ? await executeWatchVideo(validatedArgs, scoped, serviceClient, context.watchIdempotencyKey, context)
+          : await executeWatchVideo(validatedArgs, scoped, serviceClient, context)
 
       case 'find_video_stills':
         return await executeFindVideoStills(validatedArgs, scoped, serviceClient, context)

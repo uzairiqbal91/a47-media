@@ -272,7 +272,8 @@ describe('enhancePlanForPublisher', () => {
       const call = vi.fn(async () => GOOD)
       const outcome = await confirm('user-1', call, 'ws-brand')
       expect(mocks.actor).toHaveBeenCalledWith('ws-brand', 'user-1', expect.anything())
-      expect(mocks.lessons).toHaveBeenCalledWith(expect.anything(), 'ws-brand')
+      // ENG-2006 — ad lessons only, never the brand's carousel or caption lessons.
+      expect(mocks.lessons).toHaveBeenCalledWith(expect.anything(), 'ws-brand', { scope: 'ads' })
       expect(mocks.brand).toHaveBeenCalledWith(expect.anything(), 'ws-brand')
       const prompt = userPromptOf(call)
       expect(prompt).toContain('Client corrections')

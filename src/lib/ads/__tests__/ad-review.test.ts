@@ -8,11 +8,18 @@ import type { BrandIdentity } from '@/lib/brand/brand-identity'
 import type { OpenRouterCompletion } from '@/lib/ai/openrouter'
 
 import {
+  AD_AUDIO_SILENT,
+  AD_CHECK_VERSION,
   AD_REVIEW_HEARD_ON_SILENT,
   AD_REVIEW_NO_SOUND,
+  AD_REVIEW_PROMPT_HASH,
+  AD_REVIEW_SYSTEM,
   adReviewBrandBlock,
+  adReviewPlanBlock,
   checkAdLength,
   checksDescribingSpeech,
+  PAYOFF_FAILS,
+  payoffCheck,
   reviewAdVideo,
   type AdReviewBrand,
 } from '../ad-review'
@@ -33,6 +40,8 @@ const allPass = {
   offer: { pass: true, reason: 'Shows the bag and "$0.80 a cup".' },
   cta: { pass: true, reason: 'Ends on "Shop the drop".' },
   captions: { pass: true, reason: 'Text on screen throughout.' },
+  payoff: { pass: true, reason: 'The pour fills the glass and the bag is shown.', at: '0:06' },
+  audio: { verdict: 'pass', reason: 'Clear voice over light music.' },
 }
 
 function completion(content: string, over: Partial<OpenRouterCompletion> = {}): OpenRouterCompletion {
@@ -63,12 +72,15 @@ describe('checkAdLength', () => {
 })
 
 describe('reviewAdVideo', () => {
-  it('returns six checks, an overall pass and the model cost', async () => {
+  it('returns eight checks, an overall pass, the version and the model cost', async () => {
     const callModel = vi.fn().mockResolvedValue(completion(JSON.stringify(allPass)))
     const review = await reviewAdVideo({ videoPath: video, brand, platform: 'tiktok', callModel, probeDuration: async () => 14.2 })
     expect(review.overall).toBe('pass')
-    expect(review.reason).toBe('All six checks passed.')
-    expect(Object.keys(review.checks).sort()).toEqual(['brand', 'captions', 'cta', 'hook', 'length', 'offer'])
+    expect(review.reason).toBe('All 8 checks passed.')
+    expect(Object.keys(review.checks).sort()).toEqual(['audio', 'brand', 'captions', 'cta', 'hook', 'length', 'offer', 'payoff'])
+    expect(review.v).toBe(AD_CHECK_VERSION)
+    expect(review.promptHash).toBe(AD_REVIEW_PROMPT_HASH)
+    expect(review.checks.payoff).toEqual({ pass: true, reason: 'The pour fills the glass and the bag is shown.', at: '0:06' })
     expect(review.checks.length.pass).toBe(true)
     expect(review.costUsd).toBe(0.012)
     const [, , userText] = callModel.mock.calls[0]
@@ -170,8 +182,10 @@ describe('reviewAdVideo on a file with no sound (ENG-1960)', () => {
     expect(system).toContain('never describe or quote a voiceover')
     expect(review.hasAudio).toBe(false)
     expect(review.overall).toBe('pass')
-    expect(review.reason).toBe(`All six checks passed. ${AD_REVIEW_NO_SOUND}`)
-    expect(Object.keys(review.checks)).toHaveLength(6)
+    // Audio quality on a silent file is measured, not heard: a warning that does not fail the ad.
+    expect(review.checks.audio).toEqual(AD_AUDIO_SILENT)
+    expect(review.reason).toBe(`Passed with a warning. Warning on audio quality: ${AD_AUDIO_SILENT.reason} ${AD_REVIEW_NO_SOUND}`)
+    expect(Object.keys(review.checks)).toHaveLength(8)
   })
 
   it('never returns a reason that mentions a voiceover for a silent file', async () => {
@@ -203,7 +217,7 @@ describe('reviewAdVideo on a file with no sound (ENG-1960)', () => {
     expect(callModel).toHaveBeenCalledOnce()
     expect(review.hasAudio).toBe(true)
     expect(review.checks.offer.pass).toBe(true)
-    expect(review.reason).toBe('All six checks passed.')
+    expect(review.reason).toBe('All 8 checks passed.')
     const [, , userText] = callModel.mock.calls[0]
     expect(userText).toContain('the video has an audio track')
   })
@@ -224,6 +238,95 @@ describe('reviewAdVideo on a file with no sound (ENG-1960)', () => {
     })
     expect(callModel).not.toHaveBeenCalled()
     expect(review.reason).toContain(AD_REVIEW_NO_SOUND)
+  })
+})
+
+describe('payoff and audio quality (ENG-2015)', () => {
+  const run = (reply: object, probeFile = async () => ({ durationSeconds: 14, isVideo: true, hasAudio: true })) =>
+    reviewAdVideo({
+      videoPath: video, brand, platform: 'tiktok', probeFile,
+      callModel: vi.fn().mockResolvedValue(completion(JSON.stringify(reply))),
+    })
+
+  it('asks for both in the same single call, and gives the plan when there is one', async () => {
+    const callModel = vi.fn().mockResolvedValue(completion(JSON.stringify(allPass)))
+    const plan = {
+      hookLine: 'the iced pour I wait all morning for',
+      shots: [{ startSec: 0, endSec: 5.7, action: 'A hand pours coffee over ice.', onScreen: 'the iced pour' }],
+      captions: [{ startSec: 5.7, endSec: 13, text: 'Buy 1, get 1 free.' }],
+    }
+    await reviewAdVideo({ videoPath: video, brand, platform: 'tiktok', callModel, probeDuration: async () => 13, plan })
+    expect(callModel).toHaveBeenCalledOnce()
+    const [system, , userText] = callModel.mock.calls[0]
+    expect(system).toContain('- payoff:')
+    expect(system).toContain('- audio:')
+    expect(userText).toContain('Hook line: the iced pour I wait all morning for')
+    expect(userText).toContain('Shot 1, 0s–5.7s: A hand pours coffee over ice.; on screen: the iced pour')
+    expect(userText).toContain('Caption 5.7s–13s: Buy 1, get 1 free.')
+    expect(adReviewPlanBlock(null)).toBe('')
+  })
+
+  it('warns by default on a weak payoff and names the second it stops delivering (Ken, 11 Nov)', async () => {
+    expect(PAYOFF_FAILS).toBe(false)
+    const review = await run({ ...allPass, payoff: { pass: false, reason: 'After the pour nothing happens.', at: '0:06' } })
+    expect(review.overall).toBe('pass')
+    expect(review.checks.payoff).toMatchObject({ pass: true, status: 'warn', reason: 'After the pour nothing happens.', at: '0:06' })
+    expect(review.reason).toBe('Passed with a warning. Warning on payoff: After the pour nothing happens.')
+  })
+
+  it('fails the ad on a weak payoff when payoff is switched to fail', () => {
+    expect(payoffCheck({ pass: false, reason: 'After the pour nothing happens.', at: '0:06' }, true))
+      .toEqual({ pass: false, reason: 'After the pour nothing happens.', at: '0:06' })
+  })
+
+  it('warns instead when payoff is switched to warn', () => {
+    const check = payoffCheck({ pass: false, reason: 'Nothing pays off.', at: '0:05' }, false)
+    expect(check).toMatchObject({ pass: true, status: 'warn', at: '0:05' })
+    expect(check.whyNotFail).toBeTruthy()
+    expect(payoffCheck({ pass: true, reason: 'Reveal at 0:08.' }, false)).toEqual({ pass: true, reason: 'Reveal at 0:08.' })
+  })
+
+  it('warns on audio without failing the ad, and fails only when the voice cannot be understood', async () => {
+    const warned = await run({ ...allPass, audio: { verdict: 'warn', reason: 'Music drowns the voice.', at: '0:02-0:05', whyNotFail: 'The words can still be made out.' } })
+    expect(warned.overall).toBe('pass')
+    expect(warned.checks.audio).toEqual({
+      pass: true, status: 'warn', reason: 'Music drowns the voice.', at: '0:02-0:05', whyNotFail: 'The words can still be made out.',
+    })
+    expect(warned.reason).toBe('Passed with a warning. Warning on audio quality: Music drowns the voice.')
+
+    const failed = await run({ ...allPass, audio: { verdict: 'fail', reason: 'The voice is garbled.', at: '0:03' } })
+    expect(failed.overall).toBe('fail')
+    expect(failed.checks.audio).toEqual({ pass: false, reason: 'The voice is garbled.', at: '0:03' })
+  })
+
+  it('never takes the model\'s audio answer on a silent file', async () => {
+    const review = await run(
+      { ...allPass, audio: { verdict: 'fail', reason: 'The voice is garbled.' } },
+      async () => ({ durationSeconds: 14, isVideo: true, hasAudio: false }),
+    )
+    expect(review.checks.audio).toEqual(AD_AUDIO_SILENT)
+    expect(review.overall).toBe('pass')
+  })
+
+  it('keeps an answer whose "at" is missing or odd', async () => {
+    const review = await run({ ...allPass, hook: { pass: true, reason: 'Bold claim.', at: 42 } })
+    expect(review.attempts).toBe(1)
+    expect(review.checks.hook).toEqual({ pass: true, reason: 'Bold claim.' })
+  })
+
+  it('throws the answer away when payoff or audio is missing, and asks again', async () => {
+    const { payoff: _p, ...noPayoff } = allPass
+    const callModel = vi.fn()
+      .mockResolvedValueOnce(completion(JSON.stringify(noPayoff)))
+      .mockResolvedValueOnce(completion(JSON.stringify(allPass)))
+    const review = await reviewAdVideo({ videoPath: video, brand, platform: 'tiktok', callModel, probeDuration: async () => 12 })
+    expect(review.attempts).toBe(2)
+    expect(review.overall).toBe('pass')
+  })
+
+  it('changes the prompt fingerprint whenever the wording changes', () => {
+    expect(AD_REVIEW_PROMPT_HASH).toMatch(/^[0-9a-f]{12}$/)
+    expect(AD_REVIEW_SYSTEM).toContain('"payoff"')
   })
 })
 

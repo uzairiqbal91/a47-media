@@ -196,7 +196,6 @@ describe('/mission-control/ads (ENG-1883)', () => {
         recipe: { template: { name: 'Reveal', why: 'Builds up' }, shots: [{ n: 1, startSec: 0, endSec: 2, shows: 'Donut close-up' }], ourVersion: { oneLiner: 'Our bag revealed' } },
         template_id: 'reveal',
         template_confidence: 0.6,
-        copy_check_passed: true,
         created_at: '2026-11-04T00:00:00Z',
       },
     ]
@@ -205,6 +204,8 @@ describe('/mission-control/ads (ENG-1883)', () => {
     expect(screen.getByText(/Donut close-up/)).toBeInTheDocument()
     expect(screen.getByText('Our bag revealed')).toBeInTheDocument()
     expect(screen.queryByText('No recipe yet.')).toBeNull()
+    // ENG-1881: the copy check was removed on 10 Nov, so the page no longer shows it.
+    expect(screen.queryByText('Copy check')).toBeNull()
   })
 
   it('names an unreadable file instead of showing a player', async () => {

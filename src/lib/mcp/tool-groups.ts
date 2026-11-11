@@ -34,7 +34,24 @@ function adTools(allowed: readonly string[]): string[] {
   return [...named, ...extras]
 }
 
+/**
+ * ENG-2034 — a follow-up to a watch that is still running. The message that asks for it ("is it
+ * done?") names no group, so a group must never hide it. It still has to be in `allowed`.
+ */
+const ALWAYS_LISTED = ['get_watch_result'] as const
+
 export function mcpToolsForMessage(
+  text: string | null | undefined,
+  allowed: readonly string[],
+): readonly string[] {
+  const grouped = groupedToolsForMessage(text, allowed)
+  // A greeting lists no tools at all, and that stays so.
+  if (grouped.length === 0) return grouped
+  const keep = ALWAYS_LISTED.filter((name) => allowed.includes(name) && !grouped.includes(name))
+  return keep.length > 0 ? [...grouped, ...keep] : grouped
+}
+
+function groupedToolsForMessage(
   text: string | null | undefined,
   allowed: readonly string[],
 ): readonly string[] {

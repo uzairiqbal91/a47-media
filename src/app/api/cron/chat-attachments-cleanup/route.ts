@@ -10,6 +10,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
+import { deleteExpiredWatches } from '@/lib/mcp/watch-jobs'
 import { createServiceClient } from '@/lib/supabase/server'
 import {
   TRANSIENT_ATTACHMENT_BUCKET,
@@ -175,14 +176,17 @@ export async function GET(request: NextRequest) {
     record(bucket, await sweepBucket(serviceClient, bucket, cutoff, remaining))
   }
 
+  // ENG-2034 — MCP watch answers are kept 24 hours on their own `expires_at`; this deletes the rest.
+  const watchesDeleted = await deleteExpiredWatches(serviceClient)
+
   // Only a total failure is a 500: one unlistable bucket is reported and the rest still ran.
   if (failures.length === buckets.length) {
-    return NextResponse.json({ error: perBucket[buckets[0]]?.error ?? 'sweep failed', buckets: perBucket }, { status: 500 })
+    return NextResponse.json({ error: perBucket[buckets[0]]?.error ?? 'sweep failed', buckets: perBucket, watchesDeleted }, { status: 500 })
   }
 
   console.log(
-    `[chat-attachments-cleanup] scanned=${scanned} deleted=${deleted} ttlHours=${TTL_MS / 3_600_000}`
+    `[chat-attachments-cleanup] scanned=${scanned} deleted=${deleted} ttlHours=${TTL_MS / 3_600_000} watchesDeleted=${watchesDeleted ?? 'failed'}`
     + (failures.length ? ` skipped=${failures.join(',')}` : ''),
   )
-  return NextResponse.json({ scanned, deleted, ttlHours: TTL_MS / 3_600_000, buckets: perBucket })
+  return NextResponse.json({ scanned, deleted, ttlHours: TTL_MS / 3_600_000, buckets: perBucket, watchesDeleted })
 }

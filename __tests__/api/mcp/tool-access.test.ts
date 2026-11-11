@@ -293,13 +293,15 @@ describe('POST /api/mcp tool access', () => {
     installClient(true)
     const staffBearer = await bearerFor(PUBLISHER_ID)
     const staffNames = await listNames(staffBearer)
-    expect(staffNames).toHaveLength(43)
+    expect(staffNames).toHaveLength(44)
     expect(staffNames).toEqual(expect.arrayContaining([
       ...MCP_B2C_TOOL_NAMES,
       'research_ad',
       'usage_left',
       'resize_ad',
       ...MCP_DESK_TOOLS.map((tool) => tool.name),
+      // ENG-2034 — reads a kept watch_video answer; staff only, like watch_video.
+      'get_watch_result',
     ]))
     expect(staffNames).not.toContain('publish_content')
     const staffCall = await callResearchAd(staffBearer)
@@ -312,6 +314,7 @@ describe('POST /api/mcp tool access', () => {
     expect(b2cNames).toHaveLength(28)
     expect(b2cNames).toEqual(expect.arrayContaining([...MCP_B2C_TOOL_NAMES]))
     expect(b2cNames).not.toContain('research_ad')
+    expect(b2cNames).not.toContain('get_watch_result')
     const b2cCall = await callResearchAd(b2cBearer)
     expect(b2cCall.result?.isError).toBe(true)
     expect(b2cCall.result?.content?.[0]?.text).toBe(`research_ad ${MCP_TOOL_ROLE_REFUSAL_SUFFIX}`)
