@@ -63,8 +63,9 @@ export function TallVideoPopup({ open, onOpenChange, src, poster, title, note, s
       {/* The whole window, see-through: the clip sits on the dark overlay; a click beside it closes. */}
       <DialogContent
         overlayClassName="bg-black/85"
-        // `animate-none`: the base slides in by half its own size, which is the whole window here.
-        className="theme-creator left-0 top-0 flex h-dvh w-screen max-w-none translate-x-0 translate-y-0 flex-col items-center justify-center gap-2 border-0 bg-transparent p-4 shadow-none data-[state=closed]:animate-none data-[state=open]:animate-none sm:rounded-none"
+        // `animate-none`: the base slides in by half its own size, which is the whole window here. The last
+        // child is the dialog's own ✕, drawn for a light card: light on the dark overlay here.
+        className="theme-creator left-0 top-0 flex h-dvh w-screen max-w-none translate-x-0 translate-y-0 flex-col items-center justify-center gap-2 border-0 bg-transparent p-4 shadow-none data-[state=closed]:animate-none data-[state=open]:animate-none sm:rounded-none [&>button:last-child]:rounded-full [&>button:last-child]:bg-white/15 [&>button:last-child]:text-white [&>button:last-child]:opacity-100 [&>button:last-child:hover]:bg-white/25"
         data-popup-backdrop
         onPointerDown={(e) => { pressedBackdrop.current = isBackdrop(e.target) }}
         onClick={(e) => { if (isBackdrop(e.target) && pressedBackdrop.current) onOpenChange(false) }}
