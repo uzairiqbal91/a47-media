@@ -10,13 +10,14 @@
  * piece) and changed through its POST; the finished video is approved through the review route.
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AlertTriangle, ExternalLink, Film, Image as ImageIcon, Loader2, Type } from 'lucide-react'
+import { AlertTriangle, ExternalLink, Film, Image as ImageIcon, Loader2, Maximize2, Type } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { ShowcaseStableVideo } from '@/components/dashboard/ShowcaseStableVideo'
 import { AskCreatorPermission } from './AskCreatorPermission'
+import { TallVideoPopup } from './TallVideoPopup'
 import { reelContextLine } from '@/lib/clip-reel/reel-limits'
 import { isNewsHandle } from '@/lib/content/official-account'
 
@@ -281,6 +282,7 @@ function PlanRow({ page, pages, editable, ownPostSource, storyCount, send }: {
 }) {
   const [editing, setEditing] = useState(false)
   const [swapOpen, setSwapOpen] = useState(false)
+  const [bigOpen, setBigOpen] = useState(false)
   const [headline, setHeadline] = useState(page.headline)
   const [body, setBody] = useState(page.body)
   const insideNumber = pages.slice(0, page.index + 1).filter((p) => p.role === 'inside').length
@@ -293,7 +295,14 @@ function PlanRow({ page, pages, editable, ownPostSource, storyCount, send }: {
     <li className="flex gap-3 p-3">
       <div className="relative h-[120px] w-[96px] shrink-0 overflow-hidden rounded-lg border bg-muted">
         {clip?.previewUrl
-          ? <video src={`${clip.previewUrl}#t=${clip.startSeconds},${clip.endSeconds}`} className="h-full w-full object-cover" controls muted playsInline preload="metadata" />
+          // ENG-2039 — the box is a still of the outlet's clip; a click opens it big, whole and with sound.
+          ? (
+            <Button type="button" variant="ghost" className="group h-full w-full rounded-none p-0 hover:bg-transparent focus-visible:ring-inset focus-visible:ring-offset-0" onClick={() => setBigOpen(true)} aria-label={`Watch the original clip from ${clip.account} big`}>
+              <video src={`${clip.previewUrl}#t=${clip.startSeconds},${clip.endSeconds}`} className="pointer-events-none h-full w-full object-cover" muted playsInline preload="metadata" tabIndex={-1} aria-hidden />
+              <span className="absolute right-1 top-1 flex h-6 w-6 items-center justify-center rounded-full bg-black/60 text-white transition-colors group-hover:bg-black/80"><Maximize2 className="h-3.5 w-3.5" aria-hidden /></span>
+              <span className="absolute inset-x-0 bottom-0 bg-black/65 px-1 py-0.5 text-center type-micro text-white" data-testid="plan-original-clip-tag">Original clip</span>
+            </Button>
+          )
           : page.photo && page.kind !== 'video'
             // eslint-disable-next-line @next/next/no-img-element -- a news photo from its publisher, shown as found
             ? <img src={page.photo.url} alt={page.photo.shows || 'The photo for this page'} className="h-full w-full object-cover" referrerPolicy="no-referrer" />
@@ -384,6 +393,17 @@ function PlanRow({ page, pages, editable, ownPostSource, storyCount, send }: {
           </ul>
         )}
       </div>
+      {clip?.previewUrl && (
+        <TallVideoPopup
+          open={bigOpen}
+          onOpenChange={setBigOpen}
+          src={clip.previewUrl}
+          startSeconds={clip.startSeconds}
+          endSeconds={clip.endSeconds}
+          title={`Original clip from ${clip.account}`}
+          note="Your headline goes on after you approve. This is the part the plan uses."
+        />
+      )}
     </li>
   )
 }
@@ -477,6 +497,7 @@ function MadeVideo({ pieceId, reviewStatus, content, canReview, onApproved, onCh
   const [drafts, setDrafts] = useState<Record<number, PageDraft>>({})
   const [subtitlesOff, setSubtitlesOff] = useState(false)
   const [editing, setEditing] = useState<Set<number>>(() => new Set())
+  const [bigPage, setBigPage] = useState<number | null>(null)
   const pages = content.pages ?? []
   const changing = content.plan_status === 'remaking'
   // ENG-1848 review — "I've checked this" is for the video on screen: a remake starting, or a new video
@@ -642,7 +663,14 @@ function MadeVideo({ pieceId, reviewStatus, content, canReview, onApproved, onCh
       <div className={cn('grid gap-2', content.format === 'reel' ? 'grid-cols-1 justify-items-center' : 'grid-cols-2 sm:grid-cols-3')}>
         {pages.map((page, i) => (
           <figure key={i} className={cn('space-y-1', content.format === 'reel' && 'w-[280px]')}>
-            <div className={cn('overflow-hidden rounded-lg border bg-black', content.format === 'reel' ? 'aspect-[9/16]' : 'aspect-[4/5]')}>
+            <div className={cn('relative overflow-hidden rounded-lg border bg-black', content.format === 'reel' ? 'aspect-[9/16]' : 'aspect-[4/5]')}>
+              {/* ENG-2039 — open the made video big, to read the words on it. */}
+              {page.kind === 'video' && page.url && (
+                <Button type="button" variant="ghost" size="icon" onClick={(e) => { e.currentTarget.parentElement?.querySelector('video')?.pause(); setBigPage(i) }} aria-label={content.format === 'reel' ? 'Watch your reel big' : `Watch slide ${i + 1} big`}
+                  className="absolute right-1.5 top-1.5 z-10 h-8 w-8 rounded-full bg-black/60 text-white hover:bg-black/80 hover:text-white">
+                  <Maximize2 aria-hidden />
+                </Button>
+              )}
               {page.kind === 'video' && page.url
                 ? <ShowcaseStableVideo src={page.url} poster={page.posterUrl} className="h-full w-full object-contain" playsInline />
                 // eslint-disable-next-line @next/next/no-img-element
@@ -686,6 +714,16 @@ function MadeVideo({ pieceId, reviewStatus, content, canReview, onApproved, onCh
           </figure>
         ))}
       </div>
+      {bigPage != null && pages[bigPage]?.url && (
+        <TallVideoPopup
+          open
+          onOpenChange={(open) => { if (!open) setBigPage(null) }}
+          src={pages[bigPage].url!}
+          poster={pages[bigPage].posterUrl}
+          title={content.format === 'reel' ? 'Your reel' : `Slide ${bigPage + 1} of your carousel`}
+          note="The made video, shown whole so you can read the words on it."
+        />
+      )}
       {changeable && waiting > 0 && (
         <div className="space-y-2 rounded-xl border p-3" data-testid="made-changes-bar">
           <p className="text-xs" data-testid="made-changes-summary" aria-live="polite">
