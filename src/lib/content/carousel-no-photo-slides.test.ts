@@ -112,8 +112,8 @@ describe('ENG-917 — the chat is told which slides had no usable real photo, an
   })
 
   it('the unattended review note names the slides and says why', () => {
-    expect(noRealPhotoArtworkNote([2, 3], 'unattended')).toBe('No real photo passed for slides 2 and 3; painted as artwork in the set\'s style (no operator to ask).')
-    expect(noRealPhotoArtworkNote([2], 'operator')).toBe('No real photo passed for slide 2; painted as artwork in the set\'s style, as the operator chose.')
+    expect(noRealPhotoArtworkNote([2, 3], 'unattended')).toBe('No real photo passed for slides 2 and 3; given a photo-style AI picture in the set\'s style, with no person the story names (no operator to ask).')
+    expect(noRealPhotoArtworkNote([2], 'operator')).toBe('No real photo passed for slide 2; given a photo-style AI picture in the set\'s style, as the operator chose.')
     expect(noRealPhotoArtworkNote([], 'unattended')).toBeUndefined()
   })
 })

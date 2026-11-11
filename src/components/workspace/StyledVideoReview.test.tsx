@@ -76,6 +76,32 @@ describe('StyledVideoReview — the plan', () => {
     expect(screen.queryByRole('button', { name: /Approve plan/ })).toBeNull()
     expect(screen.queryByRole('button', { name: /Swap clip/ })).toBeNull()
   })
+
+  it('ENG-2039 — a plan clip is labelled the original and opens big, whole, with sound, playing only the part used', async () => {
+    const withPreview = { ...plan, pages: plan.pages.map((p) => (p.index === 1 ? { ...p, clip: { ...p.clip!, startSeconds: 3, endSeconds: 9, previewUrl: 'https://s/src.mp4' } } : p)) }
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(withPreview), { status: 200 })))
+    render(<StyledVideoReview pieceId="p1" reviewStatus="draft" content={{ kind: 'styled_video', plan_status: 'awaiting_approval' }} canReview onApproved={vi.fn()} onPlanChanged={vi.fn()} />)
+    await screen.findByText('Apple sets a launch')
+    // Page 1 borrows page 2's clip, so both rows show it.
+    expect(screen.getAllByTestId('plan-original-clip-tag').map((t) => t.textContent)).toEqual(['Original clip', 'Original clip'])
+    expect(screen.queryByTestId('tall-video-popup')).toBeNull()
+    fireEvent.click(screen.getAllByRole('button', { name: 'Watch the original clip from @DigitalTrends big' })[1])
+    const popup = await screen.findByTestId('tall-video-popup')
+    expect(popup.textContent).toContain('Original clip from @DigitalTrends')
+    expect(popup.textContent).toContain('Your headline goes on after you approve.')
+    const video = popup.querySelector('video')!
+    expect(video.getAttribute('src')).toBe('https://s/src.mp4#t=3,9')
+    expect(video.muted).toBe(false)
+    expect(video.className).toContain('object-contain')
+    expect(video.className).not.toContain('object-cover')
+    // A drag of the bar that lets go beside the video does not close it; a click beside it does.
+    fireEvent.pointerDown(video)
+    fireEvent.click(popup)
+    expect(screen.queryByTestId('tall-video-popup')).not.toBeNull()
+    fireEvent.pointerDown(popup)
+    fireEvent.click(popup)
+    await waitFor(() => expect(screen.queryByTestId('tall-video-popup')).toBeNull())
+  })
 })
 
 describe('StyledVideoReview — the finished video', () => {
@@ -103,6 +129,17 @@ describe('StyledVideoReview — the finished video', () => {
     unmount()
     render(<StyledVideoReview pieceId="p1" reviewStatus="pending_review" canReview={false} onApproved={vi.fn()} onPlanChanged={vi.fn()} content={reel(false)} />)
     expect(screen.getByTestId('made-context-line').textContent).toMatch(/is not on the video/)
+  })
+
+  it('ENG-2039 — the finished reel opens big, whole and with sound', async () => {
+    render(<StyledVideoReview pieceId="p1" reviewStatus="pending_review" canReview={false} onApproved={vi.fn()} onPlanChanged={vi.fn()}
+      content={{ kind: 'styled_video', format: 'reel', plan_status: 'made', pages: [{ kind: 'video', url: 'https://s/reel.mp4', posterUrl: 'https://s/reel.jpg', headline: 'Falcons' }] }} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Watch your reel big' }))
+    const popup = await screen.findByTestId('tall-video-popup')
+    expect(popup.textContent).toContain('Your reel')
+    const video = popup.querySelector('video')!
+    expect(video.getAttribute('src')).toBe('https://s/reel.mp4')
+    expect(video.muted).toBe(false)
   })
 })
 

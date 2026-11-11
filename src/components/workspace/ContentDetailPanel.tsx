@@ -802,6 +802,7 @@ function DetailBody({
       <ReviewChecksNotice lessonCheck={detail.lessonCheck} approvedAutomatically={detail.approvedAutomatically} />
       <CarouselDetail
         contentId={detail.id}
+        workspaceId={workspaceId}
         slides={slides}
         fallbackUrls={detail.generatedImageUrls}
         caption={caption}
@@ -1399,6 +1400,7 @@ function isLayeredVariantWorthShowing(variant: CarouselRenderVariant, expectedSl
 
 function CarouselDetail({
   contentId,
+  workspaceId,
   slides,
   fallbackUrls,
   caption,
@@ -1421,6 +1423,8 @@ function CarouselDetail({
   readOnly = false,
 }: {
   contentId: string
+  /** ENG-2038 — the workspace a reviewer's own slide photo is uploaded to. */
+  workspaceId?: string
   slides: DetailSlide[]
   fallbackUrls: string[]
   caption?: string
@@ -1972,6 +1976,7 @@ function CarouselDetail({
         <CarouselFixSlides
           key={openFixSlides ? 'opened' : 'closed'}
           contentId={contentId}
+          {...(workspaceId ? { workspaceId } : {})}
           slides={items.map((item, index) => ({
             position: index + 1,
             headline: String(copySlides[index]?.content?.headline ?? ''),
@@ -3747,6 +3752,10 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
   cover_words_hard_to_read: {
     label: 'Cover words hard to read',
     detail: 'Some of the cover\'s words sit on a part of the picture almost the same colour as the letters (a dark headline over a dark part of the photo), and they measured too faint to read on a phone. Retry the cover, or approve knowingly.',
+  },
+  slide_words_hard_to_read: {
+    label: 'Words hard to read',
+    detail: 'Some of this slide\'s words sit on a part of the picture almost the same colour as the letters (a dark line over a dark part of the photo), and they measured too faint to read on a phone. It is repainted once when there is time; this one still does not read. Retry the slide, or approve knowingly.',
   },
   artwork_off_copy: {
     label: 'Picture unrelated to the words',

@@ -26,6 +26,12 @@ import { measureFlaggedLines } from '@/lib/brand/text-contrast'
 
 /** The cover's review code: words on it a reader would struggle to read on their ground. A publish hold. */
 export const COVER_WORDS_HARD_TO_READ_CODE = 'cover_words_hard_to_read'
+/**
+ * ENG-2036 — the same, on any other painted slide, still so after its one repaint. A publish hold.
+ * Every painted slide is looked at now, not only the cover: a photo slide's painted headline went
+ * near-black over the dark part of its photo (A47 News `b5c7dbd3`, 11 Nov, slide 4).
+ */
+export const SLIDE_WORDS_HARD_TO_READ_CODE = 'slide_words_hard_to_read'
 /** The check's whole ceiling (the look, then the finding look the measure needs), and the least time worth starting it with. */
 export const COVER_READABILITY_TIMEOUT_MS = 30_000
 export const COVER_READABILITY_MIN_MS = 12_000

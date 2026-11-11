@@ -4,7 +4,7 @@ import sharp from 'sharp'
 import { PreconditionRefusal } from '@/lib/agent/effects/precondition-refusal'
 import { onContentEdited } from '@/lib/compliance/gate'
 import { activeNoPhotoClaim, carouselCopyFingerprint, NO_PHOTO_CLAIM_EXPIRY_SECONDS } from '@/lib/content/carousel-no-photo-slides'
-import { updateCarouselRenderVariantMetadataIf } from '@/lib/content/carousel-render-variants'
+import { completeCarouselRenderVariant, createCarouselRenderVariant, updateCarouselRenderVariantMetadataIf, type StoredCarouselRenderMethod } from '@/lib/content/carousel-render-variants'
 import {
   NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE,
   NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE,
@@ -16,12 +16,16 @@ import {
   addedSlideProblems,
   copyWithAddedSlides,
   copyWithRewrittenSlide,
+  copyWithoutSlides,
   defaultInsertAfter,
   insertionKeptFrom,
   MAX_CHANGED_SLIDES,
   operatorNamedPlace,
   MAX_DECK_SLIDES,
+  positionAfterRemoval,
+  removalKeptFrom,
   rewrittenSlideProblems,
+  slideRemovalProblem,
   type AddedSlideCopy,
   type CarouselSlideChangeAction,
   type RewrittenSlideCopy,
@@ -119,7 +123,12 @@ export interface SlideFix {
    * ENG-1936 step 6 — the reviewer chose this photo for the slide (another still of the deck's video,
    * resolved and signed server-side from the run's own stored stills): placed as it is, like a kept photo.
    */
-  photo?: Extract<SlidePhotoRequest, { kind: 'keep_photo' }>
+  photo?: Extract<SlidePhotoRequest, { kind: 'keep_photo' }> | Extract<SlidePhotoRequest, { kind: 'operator_photo' }>
+  /**
+   * ENG-2038 — what the reviewer wants the slide's new picture to show (keywords or a note): it leads
+   * the web search, then Pexels, and guides the AI picture when neither passes.
+   */
+  pictureNote?: string
 }
 
 export interface CarouselSlideChangeTarget {
@@ -153,7 +162,16 @@ export interface CarouselSlideChangeTarget {
    * ENG-1849 — a "Fix slides" round: the slides whose picture must not come back (the others keep theirs),
    * and the slides given new words.
    */
-  fixes?: { newPicture: number[]; newWords: number[]; chosenPhoto?: number[]; chosenSources?: Array<{ position: number; sourceUrl: string }> }
+  fixes?: {
+    newPicture: number[]
+    newWords: number[]
+    chosenPhoto?: number[]
+    chosenSources?: Array<{ position: number; sourceUrl: string }>
+    /** ENG-2038 — the reviewer's own uploaded photo per slide (`bucket/path`): it must be on its slide. */
+    uploaded?: Array<{ position: number; ref: string }>
+    /** ENG-2038 — the reviewer's picture note per slide, as sent. */
+    notes?: Array<{ position: number; note: string }>
+  }
 }
 
 export type CarouselSlideChangeOutcome =
@@ -307,6 +325,25 @@ async function checkOperatorSlidePhoto(client: SupabaseClient, raw: string, work
   const shortSide = Math.min(metadata.width ?? 0, metadata.height ?? 0)
   if (shortSide < PHOTO_DESK_MIN_SHORT_SIDE_PX) {
     throw new CarouselSlideChangeRefusal(`The operator's photo is too small for a slide (${metadata.width ?? 0}×${metadata.height ?? 0} pixels; its shorter side needs at least ${PHOTO_DESK_MIN_SHORT_SIDE_PX}), so it would look blurry and nothing was painted. Ask them for a larger copy of it.`)
+  }
+  return `${reference.bucket}/${reference.path}`
+}
+
+/**
+ * ENG-2038 (Andre, 11 Nov: "everything the user does manually here overrides any of the standing
+ * rules") — the reviewer's own photo uploaded in the Fix slides panel. Only what the render needs is
+ * checked: it is one of this workspace's own uploads (so the render can sign it) and an image file.
+ * No size, relevance or person check: they chose it.
+ */
+export async function checkUploadedSlidePhoto(client: SupabaseClient, raw: string, workspaceId: string): Promise<string> {
+  const checked = resolveWorkspaceReferences([raw.trim()], workspaceId)
+  if (!checked.ok) throw new CarouselSlideChangeRefusal('That photo is not one of this workspace\'s uploads. Attach it again.')
+  const [reference] = checked.refs
+  const { data, error } = await client.storage.from(reference.bucket).download(reference.path)
+  if (error || !data) throw new CarouselSlideChangeRefusal('The uploaded photo could not be read. Attach it again.')
+  const metadata = await sharp(Buffer.from(await data.arrayBuffer())).metadata().catch(() => null)
+  if (!metadata?.format || !OPERATOR_PHOTO_FORMATS.has(metadata.format)) {
+    throw new CarouselSlideChangeRefusal('That file is not a photo a slide can show. Attach a JPEG, PNG or WebP image.')
   }
   return `${reference.bucket}/${reference.path}`
 }
@@ -522,7 +559,7 @@ async function prepareSlideFixes(
   const { slides, copy, variant, base } = context
   const fixes = [...(request.slideFixes ?? [])].sort((a, b) => a.position - b.position)
   const hasWords = (fix: SlideFix) => Boolean(fix.words) && (['headline', 'body'] as const).some((field) => fix.words![field] !== undefined)
-  const empty = fixes.filter((fix) => !hasWords(fix) && fix.newPicture !== true && !fix.photo).map((fix) => fix.position)
+  const empty = fixes.filter((fix) => !hasWords(fix) && fix.newPicture !== true && !fix.photo && !fix.pictureNote?.trim()).map((fix) => fix.position)
   if (empty.length > 0) throw new CarouselSlideChangeRefusal(`Nothing was painted: say what changes on ${label(empty)} (new words, a new picture, or both).`)
   const worded = fixes.filter(hasWords)
   const problems = worded.flatMap((fix) => rewrittenSlideProblems(copy, { position: fix.position, words: fix.words!, operatorWords: request.operatorWords })
@@ -566,17 +603,26 @@ async function prepareSlideFixes(
       if (saved) next = { ...next, number_check: saved.record }
     }
     const chosen = fixes.filter((fix) => fix.photo !== undefined)
-    const newPicture = fixes.filter((fix) => fix.newPicture === true && !fix.photo).map((fix) => fix.position)
+    // ENG-2038 — a picture note asks for a new picture, searched for with the note (web, Pexels, then AI).
+    const noted = fixes.flatMap((fix) => {
+      const note = fix.photo ? undefined : cleanPhotoSubject(fix.pictureNote)
+      return note ? [{ position: fix.position, note }] : []
+    })
+    const notedAt = new Set(noted.map((entry) => entry.position))
+    const newPicture = fixes.filter((fix) => (fix.newPicture === true || notedAt.has(fix.position)) && !fix.photo).map((fix) => fix.position)
     // A slide with new words and no new picture shows its own real photo again (ENG-1500, staging 21 Oct);
     // ENG-1936 step 6 — a slide whose still the reviewer chose shows that one instead.
-    const kept = new Map([
+    const kept = new Map<number, SlidePhotoRequest>([
       ...worded
-        .filter((fix) => fix.newPicture !== true && !fix.photo)
+        .filter((fix) => fix.newPicture !== true && !fix.photo && !notedAt.has(fix.position))
         .map((fix) => [fix.position, slideRealPhoto(variant.render_metadata, fix.position)] as const)
         .filter((entry): entry is readonly [number, Extract<SlidePhotoRequest, { kind: 'keep_photo' }>] => entry[1] !== undefined),
       ...chosen.map((fix) => [fix.position, fix.photo!] as const),
+      ...noted.map(({ position, note }) => [position, { kind: 'search_again' as const, subject: note, ...lastSearchForSlide(variant.render_metadata, position) }] as const),
     ])
     const renderCopy = kept.size > 0 ? copyWithSlidePhotoRequests(next, kept) : undefined
+    const stills = chosen.flatMap((fix) => (fix.photo?.kind === 'keep_photo' ? [{ position: fix.position, photo: fix.photo }] : []))
+    const uploads = chosen.flatMap((fix) => (fix.photo?.kind === 'operator_photo' ? [{ position: fix.position, photo: fix.photo }] : []))
     const artwork = slidesCarrying(variant.render_metadata, [NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE, NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE])
       .filter((position) => slides.includes(position) && !kept.has(position))
     return {
@@ -585,11 +631,13 @@ async function prepareSlideFixes(
       positions: slides,
       differentPicture: newPicture.length > 0,
       ...(artwork.length > 0 ? { artworkPositions: artwork } : {}),
-      ...(worded.length > 0 || chosen.length > 0 ? { rewritten: { carouselCopy: next, ...(renderCopy ? { renderCopy } : {}) } } : {}),
+      ...(worded.length > 0 || chosen.length > 0 || noted.length > 0 ? { rewritten: { carouselCopy: next, ...(renderCopy ? { renderCopy } : {}) } } : {}),
       fixes: {
         newPicture,
         newWords: wordedAt,
-        ...(chosen.length > 0 ? { chosenPhoto: chosen.map((fix) => fix.position), chosenSources: chosen.map((fix) => ({ position: fix.position, sourceUrl: fix.photo!.sourceUrl })) } : {}),
+        ...(stills.length > 0 ? { chosenPhoto: stills.map((fix) => fix.position), chosenSources: stills.map((fix) => ({ position: fix.position, sourceUrl: fix.photo.sourceUrl })) } : {}),
+        ...(uploads.length > 0 ? { uploaded: uploads.map((fix) => ({ position: fix.position, ref: fix.photo.ref })) } : {}),
+        ...(noted.length > 0 ? { notes: noted } : {}),
       },
     }
   } catch (error) {
@@ -902,6 +950,18 @@ async function paintAndApply(
     await retireUnapplied(client, variant, why)
     return failed(`${why} Nothing was changed: the carousel the operator had is still selected. Do not say the photo is on the slide.`)
   }
+  // ENG-2038 — the reviewer's uploaded photo must be on its slide, or nothing is applied.
+  const uploadedAt = new Map((target.fixes?.uploaded ?? []).map((entry) => [entry.position, entry.ref]))
+  if (uploadedAt.size > 0) {
+    const missed = slidePhotoResults(variant.renderMetadata, [...uploadedAt.keys()])
+      .filter((result) => !(result.placed && result.operatorSupplied && result.sourceUrl === uploadedAt.get(result.position)))
+      .map((result) => result.position)
+    if (missed.length > 0) {
+      const why = `Your photo could not be placed on ${label(missed)}, so this render was not applied.`
+      await retireUnapplied(client, variant, why)
+      return failed(`${why} Nothing was changed: the carousel is as it was.`)
+    }
+  }
   // ENG-1936 step 6 — a still the reviewer chose must be on its slide, or nothing is applied (staging,
   // 5 Nov: the desk refused it as a kept slide's photo and slide 2 came back as artwork, unannounced).
   const missedStills = (target.fixes?.chosenSources ?? []).filter(({ position, sourceUrl }) => {
@@ -1018,7 +1078,7 @@ async function paintAndApply(
   await appendPieceVersion(client, logBefore, {
     createdBy: maker.createdBy,
     createdByKind: maker.createdByKind,
-    changed: target.action === 'add' ? `Added ${named}.` : target.fixes ? `Fixed ${named}.` : target.rewritten ? `Changed the words on ${named}.` : `Redid ${named}.`,
+    changed: target.action === 'add' ? `Added ${named}.` : target.fixes ? `Fixed ${named}.${fixRoundDetail(target.fixes)}` : target.rewritten ? `Changed the words on ${named}.` : `Redid ${named}.`,
     key: `variant:${variant.id}`,
     previousVariantId: target.sourceVariantId,
   })
@@ -1140,5 +1200,256 @@ export function carouselSlideChangeResultData(target: CarouselSlideChangeTarget,
     expectedCount: outcome.expectedCount,
     // Both contract layers cap the note at 1,000 characters (ENG-921: a search again's adds to it).
     note: outcome.note.slice(0, 1_000),
+  }
+}
+
+/**
+ * ENG-2038 (Andre, 11 Nov: the note is logged "to log complete changes for the regeneration") — what a
+ * "Fix slides" round asked for the pictures, for the version list. PURE.
+ */
+export function fixRoundDetail(fixes: NonNullable<CarouselSlideChangeTarget['fixes']>): string {
+  const parts = [
+    ...(fixes.notes ?? []).map((entry) => `slide ${entry.position} picture note: "${entry.note}"`),
+    ...(fixes.uploaded ?? []).map((entry) => `slide ${entry.position}: your own photo`),
+  ]
+  return parts.length > 0 ? ` (${parts.join('; ')})` : ''
+}
+
+/** ENG-2040 — a list of per-slide records with the removed slides left out and the rest renumbered. */
+function withoutRemovedSlides(value: unknown, removed: readonly number[], sourceVariantId?: string): unknown {
+  if (!Array.isArray(value)) return value
+  return value.flatMap((entry) => {
+    const position = (entry as { position?: unknown } | null)?.position
+    if (typeof position !== 'number') return [entry]
+    const next = positionAfterRemoval(position, removed)
+    if (next === null) return []
+    return [{ ...(entry as Record<string, unknown>), position: next, ...(sourceVariantId ? { kept_from_variant: sourceVariantId } : {}) }]
+  })
+}
+
+/** Keys that describe a prepared export of the old deck: dropped, so the export is prepared again. */
+const STALE_EXPORT_KEY = /^editable_reconstruction$|canva/i
+const POSITION_KEYS = new Set(['position', 'slidePosition', 'slide_position'])
+
+/**
+ * ENG-2040 (review) — every per-slide record of a render, read in the shorter deck: a record keyed by a
+ * removed slide is dropped, the others renumbered — lists of `{ position }` (layout metrics, semantic
+ * assignments, subject requirements, photo windows, gate results), `positions` / `slides` number lists,
+ * and objects keyed by slide number (`photo_desk.windows`). A prepared export of the old deck is dropped.
+ * PURE.
+ */
+export function renumberAfterRemoval(value: unknown, removed: readonly number[], depth = 0): unknown {
+  if (depth > 8 || value === null || typeof value !== 'object') return value
+  if (Array.isArray(value)) {
+    return value.flatMap((entry) => {
+      if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+        const key = Object.keys(entry).find((name) => POSITION_KEYS.has(name) && typeof (entry as Record<string, unknown>)[name] === 'number')
+        if (key) {
+          const next = positionAfterRemoval((entry as Record<string, number>)[key], removed)
+          if (next === null) return []
+          return [{ ...(renumberAfterRemoval(entry, removed, depth + 1) as Record<string, unknown>), [key]: next }]
+        }
+      }
+      return [renumberAfterRemoval(entry, removed, depth + 1)]
+    })
+  }
+  const record = value as Record<string, unknown>
+  const keys = Object.keys(record)
+  const keyedBySlide = keys.length > 0 && keys.every((key) => /^[1-9]\d?$/.test(key))
+  const out: Record<string, unknown> = {}
+  for (const key of keys) {
+    if (STALE_EXPORT_KEY.test(key)) continue
+    const entry = record[key]
+    if (keyedBySlide) {
+      const next = positionAfterRemoval(Number(key), removed)
+      if (next !== null) out[String(next)] = renumberAfterRemoval(entry, removed, depth + 1)
+      continue
+    }
+    if ((key === 'positions' || key === 'slides') && Array.isArray(entry) && entry.every((item) => typeof item === 'number')) {
+      out[key] = (entry as number[]).flatMap((position) => {
+        const next = positionAfterRemoval(position, removed)
+        return next === null ? [] : [next]
+      })
+      continue
+    }
+    out[key] = renumberAfterRemoval(entry, removed, depth + 1)
+  }
+  return out
+}
+
+/**
+ * ENG-2040 (review) — the deck-level QA codes after a removal: a code some slide carried is kept only
+ * while a remaining slide carries it (removing the bad slide lifts its hold); a deck-only code stays. PURE.
+ */
+export function deckCodesAfterRemoval(deckCodes: readonly string[], before: ReadonlyArray<readonly string[]>, after: ReadonlyArray<readonly string[]>): string[] {
+  const onSlidesBefore = new Set(before.flat())
+  const onSlidesAfter = new Set(after.flat())
+  return deckCodes.filter((code) => !onSlidesBefore.has(code) || onSlidesAfter.has(code))
+}
+
+function slideCodes(slides: unknown): string[][] {
+  return (Array.isArray(slides) ? slides : []).map((slide) => {
+    const record = (slide && typeof slide === 'object' ? slide : {}) as { reason_codes?: unknown; reasonCodes?: unknown }
+    const codes = Array.isArray(record.reason_codes) ? record.reason_codes : Array.isArray(record.reasonCodes) ? record.reasonCodes : []
+    return codes.filter((code): code is string => typeof code === 'string')
+  })
+}
+
+export type CarouselSlideRemovalOutcome =
+  | { status: 'removed'; variantId: string; slideCount: number }
+  | { status: 'refused'; message: string }
+
+/**
+ * ENG-2040 (Andre, 11 Nov: "an option to delete one slide entirely … sometimes the content can be
+ * condensed") — remove slides from the selected render of a carousel. Nothing is painted: the new
+ * render is the source render's slides without the removed ones, the piece's words follow, and the new
+ * render is selected as a new version (the earlier one stays in the versions list). Free.
+ */
+export async function removeCarouselSlides(client: SupabaseClient, input: {
+  workspaceId: string
+  contentOutputId: string
+  positions: readonly number[]
+  actorUserId: string
+  owner: string
+  /** False when a repaint follows at once (it reads the lessons again itself). */
+  refreshLessons?: boolean
+}): Promise<CarouselSlideRemovalOutcome> {
+  const refused = (message: string): CarouselSlideRemovalOutcome => ({ status: 'refused', message })
+  const piece = await loadPiece(client, input)
+  const copy = (piece?.carousel_copy && typeof piece.carousel_copy === 'object' ? piece.carousel_copy : null) as Copy | null
+  const total = slidesOf(copy).length
+  if (!piece || !copy || total === 0) return refused('This post has no slides to remove.')
+  if (piece.is_current === false) return refused('This is an earlier version of the post. Open the current one to remove slides.')
+  if (piece.review_status === 'published') return refused('This post is already published, so its slides cannot be removed.')
+  const positions = Array.from(new Set(input.positions)).sort((a, b) => a - b)
+  const problem = slideRemovalProblem(total, positions)
+  if (problem) return refused(problem)
+
+  const { data, error } = await client.from('content_render_variants')
+    .select('id,run_id,method,status,is_selected,image_urls,render_metadata,qa_snapshot,model,prompt_version')
+    .eq('content_output_id', input.contentOutputId)
+    .eq('client_workspace_id', input.workspaceId)
+    .eq('is_selected', true)
+    .maybeSingle()
+  if (error) throw new Error(`Could not read the carousel render: ${postgrestErrorText(error)}`)
+  const source = data as (VariantRow & { qa_snapshot: unknown; model: string | null; prompt_version: string | null }) | null
+  if (!source) return refused('This post has no finished slides yet.')
+  if (source.status !== 'pass' && source.status !== 'needs_review') return refused('The slides are not finished yet. Wait for them, then remove the slide.')
+  if (activeNoPhotoClaim(source.render_metadata)) return refused(BUSY)
+  const painted = (source.render_metadata as { copy_fingerprint?: unknown } | null)?.copy_fingerprint
+  if (typeof painted === 'string' && painted !== carouselCopyFingerprint(copy)) return refused(COPY_CHANGED)
+  const imageUrls = Array.isArray(source.image_urls) ? source.image_urls as unknown[] : []
+  if (imageUrls.length !== total || imageUrls.some((url) => typeof url !== 'string' || !url)) {
+    return refused('The current slides are missing a picture, so a slide cannot be removed. Re-render the carousel first.')
+  }
+
+  try {
+    await claimRender(client, source.id, input.owner)
+  } catch (claimError) {
+    if (claimError instanceof CarouselSlideChangeRefusal) return refused(claimError.message)
+    throw claimError
+  }
+  try {
+    // Review — a change applied between the read above and the hold: nothing is removed from a stale deck.
+    const [{ data: still }, fresh] = await Promise.all([
+      client.from('content_render_variants').select('is_selected').eq('id', source.id).maybeSingle(),
+      loadPiece(client, input),
+    ])
+    if ((still as { is_selected?: boolean } | null)?.is_selected !== true || carouselCopyFingerprint(fresh?.carousel_copy) !== carouselCopyFingerprint(copy)) {
+      return refused('The post changed while the slide was being removed. Nothing was removed. Look at the slides again, then remove it.')
+    }
+    const keep = removalKeptFrom(total, positions)
+    const nextCopy = copyWithoutSlides(copy, positions)
+    if (nextCopy.render_metadata && typeof nextCopy.render_metadata === 'object') {
+      nextCopy.render_metadata = renumberAfterRemoval(nextCopy.render_metadata, positions)
+    }
+    const sourceMetadata = asRecord(source.render_metadata)
+    const { [CLAIM_KEY]: _claim, slide_fix_result: _result, repaint_of: _repaint, ...carried } = sourceMetadata
+    const renderMetadata: Record<string, unknown> = {
+      ...(renumberAfterRemoval({ ...carried, slides: undefined }, positions) as Record<string, unknown>),
+      slides: withoutRemovedSlides(sourceMetadata.slides, positions, source.id),
+      expected_count: keep.length,
+      copy_fingerprint: carouselCopyFingerprint(nextCopy),
+      slides_removed: { from_variant: source.id, positions, by: input.actorUserId, at: new Date().toISOString() },
+    }
+    const qa = asRecord(source.qa_snapshot)
+    const qaSlides = renumberAfterRemoval(qa.slides, positions)
+    const qaSnapshot = source.qa_snapshot && typeof source.qa_snapshot === 'object'
+      ? {
+          ...(renumberAfterRemoval({ ...qa, slides: undefined, safeSummary: undefined }, positions) as Record<string, unknown>),
+          slides: qaSlides,
+          // A summary that names slides by number would name the old ones.
+          safeSummary: typeof qa.safeSummary === 'string' && !/\bslides? \d/i.test(qa.safeSummary) ? qa.safeSummary : `The carousel has ${keep.length} slides.`,
+          expectedCount: keep.length,
+          renderedCount: keep.length,
+          ...(Array.isArray(qa.reasonCodes)
+            ? { reasonCodes: deckCodesAfterRemoval((qa.reasonCodes as unknown[]).filter((code): code is string => typeof code === 'string'), slideCodes(qa.slides), slideCodes(qaSlides)) }
+            : {}),
+        }
+      : source.qa_snapshot
+    const created = await createCarouselRenderVariant({
+      client,
+      contentOutputId: input.contentOutputId,
+      runId: source.run_id,
+      clientWorkspaceId: input.workspaceId,
+      method: source.method as StoredCarouselRenderMethod,
+      ...(source.prompt_version ? { promptVersion: source.prompt_version } : {}),
+    })
+    let variant: Awaited<ReturnType<typeof completeCarouselRenderVariant>>
+    try {
+      variant = await completeCarouselRenderVariant({
+        client,
+        variantId: created.id,
+        status: source.status as 'pass' | 'needs_review',
+        imageUrls: keep.map((position) => imageUrls[position - 1] as string),
+        qaSnapshot,
+        renderMetadata,
+        model: source.model,
+      })
+    } catch (writeError) {
+      // Review — never a render left `rendering` for ever.
+      await client.from('content_render_variants').update({ status: 'failed', updated_at: new Date().toISOString() }).eq('id', created.id)
+      throw writeError
+    }
+    // The words first, then the selection (its count check reads them), as a slide change applies.
+    const { error: copyError } = await client.from('content_outputs')
+      .update({ carousel_copy: nextCopy })
+      .eq('id', input.contentOutputId)
+      .eq('client_workspace_id', input.workspaceId)
+    if (copyError) {
+      await retireUnapplied(client, variant, `The shorter carousel could not be saved (${copyError.message}).`)
+      return refused('The slide could not be removed. Nothing was changed. Try again in a minute.')
+    }
+    const logBefore = await readPieceLogSnapshot(client, input.contentOutputId).catch(() => null)
+    // rpc-trycatch-ok: the enclosing try only releases the hold (finally); the rpc's { error } is checked here.
+    const { error: selectError } = await client.rpc('select_content_render_variant', { p_variant_id: variant.id })
+    if (selectError) {
+      const { error: restoreError } = await client.from('content_outputs')
+        .update({ carousel_copy: copy })
+        .eq('id', input.contentOutputId)
+        .eq('client_workspace_id', input.workspaceId)
+      if (restoreError) console.error('[remove-carousel-slides] could not put the words back:', restoreError.message)
+      await retireUnapplied(client, variant, `This render could not be selected (${selectError.message}).`)
+      return refused('The slide could not be removed. Nothing was changed. Try again in a minute.')
+    }
+    try {
+      await onContentEdited(client, input.contentOutputId, input.actorUserId)
+    } catch (hookError) {
+      console.warn('[remove-carousel-slides] compliance edit hook failed after the selection:', hookError instanceof Error ? hookError.message : hookError)
+    }
+    const maker = await resolveCreator(client, input.actorUserId).catch(() => ({ createdBy: 'The agent' as const, createdByKind: 'agent' as const }))
+    await appendPieceVersion(client, logBefore, {
+      createdBy: maker.createdBy,
+      createdByKind: maker.createdByKind,
+      changed: `Removed ${label(positions)}.`,
+      key: `variant:${variant.id}`,
+      previousVariantId: source.id,
+    })
+    if (input.refreshLessons !== false) {
+      await refreshLessonCheckAfterRender(client, { contentOutputId: input.contentOutputId, workspaceId: input.workspaceId })
+    }
+    return { status: 'removed', variantId: variant.id, slideCount: keep.length }
+  } finally {
+    await releaseRender(client, source.id, input.owner).catch(() => undefined)
   }
 }

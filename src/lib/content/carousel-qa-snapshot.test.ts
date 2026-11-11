@@ -742,10 +742,12 @@ describe('ENG-1358 — the register of a no-photo slide\'s AI picture', () => {
     expect(noPhotoPictureRegister({ photoPolicy: photoPolicyAfterLatestAsk('illustrations_only', 1), reasonCodes: [ILLUSTRATIONS_BY_REQUEST_CODE] })).toBe('photographic')
   })
 
-  it('ENG-856 / ENG-917 — a "no illustrations" deck keeps today\'s artwork or text-only', () => {
-    expect(noPhotoPictureRegister({ photoPolicy: 'real_photos', noIllustrations: true })).toBe('illustration')
-    expect(noPhotoPictureRegister({ reasonCodes: [NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE] })).toBe('illustration')
-    expect(noPhotoPictureRegister({ reasonCodes: [NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE] })).toBe('illustration')
+  it('ENG-2038 — a "no illustrations" deck and the ENG-917 artwork slides take the photo-style picture', () => {
+    expect(noPhotoPictureRegister({ photoPolicy: 'real_photos', noIllustrations: true })).toBe('photographic')
+    expect(noPhotoPictureRegister({ reasonCodes: [NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE] })).toBe('photographic')
+    expect(noPhotoPictureRegister({ reasonCodes: [NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE] })).toBe('photographic')
+    // Only an explicit "illustrations only" ask still draws artwork.
+    expect(noPhotoPictureRegister({ photoPolicy: 'illustrations_only' })).toBe('illustration')
     expect(noPhotoPictureRegister({ reasonCodes: [NO_REAL_PHOTO_TEXT_ONLY_CODE] })).toBe('illustration')
     // A layered story picture the check swapped for an illustration stays one on the painted path.
     expect(noPhotoPictureRegister({ reasonCodes: [PHOTO_STYLE_PICTURE_ILLUSTRATED_CODE] })).toBe('illustration')

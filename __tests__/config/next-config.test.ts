@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module'
-import { readFileSync, readdirSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import type { NextConfig } from 'next'
 import { describe, expect, it } from 'vitest'
 
@@ -56,6 +56,65 @@ describe('Next.js server package configuration', () => {
     expect(captionExcludes).toContain('./node_modules/ffmpeg-static/ffmpeg')
     expect(captionExcludes).toContain('**/ffmpeg-static/**')
     expect(captionExcludes).toContain('**/ffmpeg-static-*')
+  })
+
+  /**
+   * ENG-2032. The caption route strips the `ffmpeg-static` package (and Turbopack's
+   * `ffmpeg-static-<hash>` link) from its function. A static import chain that reaches the
+   * package then crashes the route on load in production: "Cannot find module ffmpeg-static-…".
+   * Any route that strips the package must reach it only through a dynamic import.
+   */
+  it('never statically imports ffmpeg-static from a route that strips the package', async () => {
+    const config = await buildConfig('phase-production-server', { defaultConfig: {} })
+    const root = resolve(__dirname, '../..')
+    const stripping = Object.entries(config.outputFileTracingExcludes ?? {})
+      .filter(([, globs]) => globs.some(glob => glob === '**/ffmpeg-static/**' || glob === '**/ffmpeg-static-*'))
+      .map(([route]) => route)
+    expect(stripping).toContain('/api/internal/ad-captions')
+
+    const routeFile = (route: string): string => {
+      let dir = join(root, 'src/app')
+      for (const segment of route.split('/').filter(Boolean)) {
+        const next = segment === '*'
+          ? readdirSync(dir).find(name => name.startsWith('[') && statSync(join(dir, name)).isDirectory())
+          : segment
+        expect(next, `${route} has no folder for ${segment}`).toBeTruthy()
+        dir = join(dir, next!)
+      }
+      return join(dir, 'route.ts')
+    }
+    const resolveImport = (spec: string, from: string): string | null => {
+      const base = spec.startsWith('@/') ? join(root, 'src', spec.slice(2)) : spec.startsWith('.') ? resolve(dirname(from), spec) : null
+      if (!base) return null
+      for (const candidate of [base, `${base}.ts`, `${base}.tsx`, `${base}.js`, join(base, 'index.ts'), join(base, 'index.tsx')]) {
+        if (existsSync(candidate) && statSync(candidate).isFile()) return candidate
+      }
+      return null
+    }
+    const staticImport = /^\s*(?:import|export)\s+(?!type\b)[^'"]*?from\s+['"]([^'"]+)['"]|^\s*import\s+['"]([^'"]+)['"]/gm
+    const chainsToPackage = (entry: string): string[] => {
+      const seen = new Set<string>()
+      const found: string[] = []
+      const walk = (file: string, chain: string[]) => {
+        if (seen.has(file)) return
+        seen.add(file)
+        for (const match of readFileSync(file, 'utf8').matchAll(staticImport)) {
+          const spec = match[1] ?? match[2]
+          const path = [...chain, file].map(item => item.slice(root.length + 1))
+          if (spec === 'ffmpeg-static') found.push(path.join(' -> '))
+          const next = resolveImport(spec, file)
+          if (next) walk(next, [...chain, file])
+        }
+      }
+      walk(entry, [])
+      return found
+    }
+
+    for (const route of stripping) {
+      const entry = routeFile(route)
+      expect(existsSync(entry), entry).toBe(true)
+      expect(chainsToPackage(entry), route).toEqual([])
+    }
   })
 
   /**

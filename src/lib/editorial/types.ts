@@ -485,6 +485,8 @@ export const HELD_REASONS = {
   paintedPictureRepeated: 'painted_picture_repeated',
   /** ENG-1804 — words on a painted cover sit on a ground too close to their own colour. */
   coverWordsHardToRead: 'cover_words_hard_to_read',
+  /** ENG-2036 — words on another painted slide, still so after its one repaint. */
+  slideWordsHardToRead: 'slide_words_hard_to_read',
   /**
    * ENG-1893 — a slide shows a still from the piece's own video of the person it names, but the face
    * could not be confirmed (another person in the frame, or no name read): a person checks it first.
@@ -575,6 +577,7 @@ export const PUBLISH_REVIEW_HOLDS = [
   HELD_REASONS.paintedPictureUnchecked,
   HELD_REASONS.paintedPictureRepeated,
   HELD_REASONS.coverWordsHardToRead,
+  HELD_REASONS.slideWordsHardToRead,
   HELD_REASONS.sourceVideoFrameNeedsCheck,
   HELD_REASONS.inventedNumbers,
   HELD_REASONS.lessonReview,

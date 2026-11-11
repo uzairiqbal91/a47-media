@@ -79,7 +79,7 @@ describe('ENG-1849 — fix-slides', () => {
     const res = await call({ fixes: [{ slide: 2, headline: ' Prices rose again ' }, { slide: 3, newPicture: true }] })
     expect(res.status).toBe(202)
     const answer = await res.json()
-    expect(answer).toEqual({ painting: true, round: expect.stringMatching(/^fix-slides:/), slides: [2, 3] })
+    expect(answer).toEqual({ painting: true, round: expect.stringMatching(/^fix-slides:/), slides: [2, 3], fromVariant: expect.any(String) })
     expect(state.prepare).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       workspaceId: 'ws-1',
       contentOutputId: 'piece-1',

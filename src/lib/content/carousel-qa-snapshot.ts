@@ -369,8 +369,8 @@ export function noRealPhotoArtworkNote(positions: readonly number[], by: NoPhoto
   const list = slideListLabel(positions)
   if (!list) return undefined
   return by === 'unattended'
-    ? `No real photo passed for ${list.label}; painted as artwork in the set's style (no operator to ask).`
-    : `No real photo passed for ${list.label}; painted as artwork in the set's style, as the operator chose.`
+    ? `No real photo passed for ${list.label}; given a photo-style AI picture in the set's style, with no person the story names (no operator to ask).`
+    : `No real photo passed for ${list.label}; given a photo-style AI picture in the set's style, as the operator chose.`
 }
 
 /**
@@ -405,14 +405,15 @@ export function noPhotoPictureRegister(params: {
   noIllustrations?: boolean
   reasonCodes?: readonly string[]
 }): NoPhotoPictureRegister {
-  if (params.photoPolicy === 'illustrations_only' || params.noIllustrations === true) return 'illustration'
+  // ENG-2038 (Andre, 11 Nov: AI pictures look like real photos everywhere, never a real person) — only
+  // an explicit "illustrations only" ask still gets drawn artwork; "no illustrations" and the ENG-917
+  // artwork codes now take the photo-style picture (objects and setting, no people the story names).
+  if (params.photoPolicy === 'illustrations_only') return 'illustration'
   const codes = params.reasonCodes ?? []
   // The current policy wins over a stale slide code: a slide kept from an "illustrations only" render
   // still carries it after ENG-1162's later photo ask made the policy a photo-placing one.
   const placesPhotos = params.photoPolicy === 'real_photos' || params.photoPolicy === 'real_photos_with_people'
   if ((codes.includes(ILLUSTRATIONS_BY_REQUEST_CODE) && !placesPhotos)
-    || codes.includes(NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE)
-    || codes.includes(NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE)
     // The layered check swapped this slide's story picture for an illustration: it stays one.
     || codes.includes(PHOTO_STYLE_PICTURE_ILLUSTRATED_CODE)
     || paintsNoPictureByRequest(codes)) return 'illustration'

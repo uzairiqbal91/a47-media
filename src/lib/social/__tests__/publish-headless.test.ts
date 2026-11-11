@@ -467,6 +467,8 @@ describe('every gate refuses with its own code', () => {
     ['artwork_repeats_cover_subject', 'painted_picture_repeated', 'Two slides show the same picture'],
     ['artwork_repeats_other_slide', 'painted_picture_repeated', 'Two slides show the same picture'],
     ['cover_words_hard_to_read', 'cover_words_hard_to_read', 'Some words on the cover are hard to read'],
+    // ENG-2036 — the same on another painted slide, still so after its one repaint.
+    ['slide_words_hard_to_read', 'slide_words_hard_to_read', 'Some words on one slide are hard to read'],
     // ENG-1893 — a still from the piece's own video on a slide naming a person, its face unconfirmed.
     ['source_video_frame_unconfirmed', 'source_video_frame_needs_check', 'check the photo before it publishes'],
   ])('ENG-889 / ENG-1005 — a routine publish of a carousel carrying %s is held for a human as %s', async (code, held, sentence) => {
@@ -1103,6 +1105,27 @@ describe('the submission', () => {
     expect(filters['social_connections']).toContainEqual(['client_workspace_id', WORKSPACE])
     expect(filters['social_connections']).not.toContainEqual(['publisher_id', OWNER])
     expect(filters['social_connections']).not.toContainEqual(['client_workspace_id', null])
+  })
+
+  it('ENG-1816 — a missing Post for Me key marks the row failed and does not leave it uploading', async () => {
+    vi.mocked(createPost).mockRejectedValue(new Error('POSTFORME_API_KEY is not configured'))
+    const { client, updates } = makeClient({ connection: { postforme_account_id: 'acct-1' } })
+
+    const result = await publishContentOutputHeadless(client as never, input())
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.submitted).toBeUndefined()
+    expect(result.refusal.reason).toBe(
+      'Post for Me is not set up on this server, so this post was not sent.',
+    )
+    const failedWrite = updates.find(
+      (u) => u.table === 'content_output_posts' && u.payload.status === 'failed',
+    )
+    expect(failedWrite?.payload.error_message).toBe(
+      'Post for Me is not set up on this server, so this post was not sent.',
+    )
+    expect(updates.some((u) => u.table === 'social_connections')).toBe(false)
   })
 
   it('a LOST response leaves the row uploading, reports submitted:unknown, and never re-posts', async () => {

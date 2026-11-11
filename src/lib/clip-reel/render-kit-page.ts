@@ -20,6 +20,7 @@ import sharp from 'sharp'
 import { renderAbsoluteTextLayer, type AbsoluteTextItem } from '@/lib/content/overlay-text-layer'
 import { measureLineWidth } from '@/lib/content/text-metrics'
 import { ensureCarouselDisplayFonts } from '@/lib/content/carousel-satori-fonts'
+import { haloedLogoLayer } from '@/lib/content/logo-halo'
 
 import { resolveKitColour, VIDEO_CANVAS, type KitBrandColours, type KitPage, type KitTextContent, type KitTextSlot, type VideoFormat } from './video-kit'
 import { ensureVideoKitFonts, kitFontFace } from './video-kit-fonts'
@@ -166,7 +167,10 @@ export function scrimDarknessAt(page: KitPage, format: VideoFormat, y: number, s
   return 1 - through
 }
 
-/** What is drawn over the footage: scrims, borders, rules and the logo's backing. PURE. */
+/**
+ * What is drawn over the footage: scrims, borders and rules. PURE. ENG-2035 — never a tile or circle
+ * behind the logo, whatever the style says (Andre, 10 Nov, every brand): the logo gets a soft halo.
+ */
 export function kitOverlaySvg(page: KitPage, format: VideoFormat, colours: KitBrandColours): string {
   const { width: W, height: H } = VIDEO_CANVAS[format]
   const defs: string[] = []
@@ -185,13 +189,6 @@ export function kitOverlaySvg(page: KitPage, format: VideoFormat, colours: KitBr
   for (const rule of page.rules) {
     const b = pixelBox(rule.box, W, H)
     parts.push(`<rect x="${b.x}" y="${b.y}" width="${b.width}" height="${Math.max(1, b.height)}" fill="${hexOf(rule.colour, colours)}"/>`)
-  }
-  if (page.logo && page.logo.shape !== 'none' && page.logo.backing) {
-    const b = pixelBox(page.logo.box, W, H)
-    const fill = hexOf(page.logo.backing, colours, '#ffffff')
-    parts.push(page.logo.shape === 'circle'
-      ? `<circle cx="${b.x + b.width / 2}" cy="${b.y + b.height / 2}" r="${Math.min(b.width, b.height) / 2}" fill="${fill}"/>`
-      : `<path d="${roundedRectPath(b, Math.round(Math.min(b.width, b.height) * 0.15))}" fill="${fill}"/>`)
   }
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}"><defs>${defs.join('')}</defs>${parts.join('')}</svg>`
 }
@@ -594,15 +591,17 @@ export async function renderKitPage(params: RenderKitPageParams): Promise<Render
   const holes = kitHolesSvg(page, format)
   const layers: sharp.OverlayOptions[] = []
   if (holes) layers.push({ input: Buffer.from(holes), left: 0, top: 0, blend: 'dest-out' })
-  // No logo, no backing: an empty tile or circle reads as a broken picture.
-  layers.push({ input: Buffer.from(kitOverlaySvg(params.logo ? page : { ...page, logo: undefined }, format, colours)), left: 0, top: 0 })
+  layers.push({ input: Buffer.from(kitOverlaySvg(page, format, colours)), left: 0, top: 0 })
 
   if (page.logo && params.logo) {
     const b = pixelBox(page.logo.box, W, H)
-    // A circle holds a square logo whole only inside its inscribed square (≈0.707 of the diameter).
+    // The size the logo had inside the style's tile or circle (a circle holds a square logo whole only
+    // inside its inscribed square), so dropping the shape (ENG-2035) doesn't make the logo jump in size.
     const inset = page.logo.shape === 'none' ? 1 : page.logo.shape === 'circle' ? 0.66 : 0.78
     const fitted = await sharp(params.logo).resize({ width: Math.max(1, Math.round(b.width * inset)), height: Math.max(1, Math.round(b.height * inset)), fit: 'inside' }).png().toBuffer({ resolveWithObject: true })
-    layers.push({ input: fitted.data, left: b.x + Math.round((b.width - fitted.info.width) / 2), top: b.y + Math.round((b.height - fitted.info.height) / 2) })
+    const left = b.x + Math.round((b.width - fitted.info.width) / 2)
+    const top = b.y + Math.round((b.height - fitted.info.height) / 2)
+    layers.push(await haloedLogoLayer(fitted.data, left, top, { width: W, height: H }))
   }
 
   const items: AbsoluteTextItem[] = []

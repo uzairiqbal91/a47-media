@@ -18,6 +18,7 @@ import {
 } from '@/lib/content/overlay-text-layer'
 import { carouselFamilyFor, registerUploadedHeadingFont } from '@/lib/content/carousel-satori-fonts'
 import { contrastRatio, relativeLuminance } from '@/lib/content/carousel-photo-full-bleed'
+import { LOGO_HALO_COLOURS, LOGO_PLATE_MIN_CONTRAST, logoHalo, logoHaloPad } from '@/lib/content/logo-halo'
 import { measureLineWidth, wrapAndClampLines, wrapTextToWidth } from '@/lib/content/text-metrics'
 import {
   DEFAULT_CAROUSEL_LOGO_BOX,
@@ -1152,12 +1153,9 @@ export async function brandLogoOverlay(params: {
  * pixels under it: WCAG's 3:1 for graphics. When more than {@link LOGO_PLATE_LOW_INK_SHARE} of the
  * logo's ink falls below it, the logo gets a backing plate.
  */
-export const LOGO_PLATE_MIN_CONTRAST = 3
+export { LOGO_PLATE_MIN_CONTRAST }
 export const LOGO_PLATE_LOW_INK_SHARE = 0.2
-const LOGO_PLATE_COLOURS = [
-  { hex: '#FFFFFF', rgb: [255, 255, 255] },
-  { hex: '#111111', rgb: [17, 17, 17] },
-] as const
+const LOGO_PLATE_COLOURS = LOGO_HALO_COLOURS
 
 export interface LogoBackingPlate {
   color: string
@@ -1216,7 +1214,7 @@ export async function logoBackingPlate(
   if (lowShare <= LOGO_PLATE_LOW_INK_SHARE) return null
   const best = readsOnPlate[0] >= readsOnPlate[1] ? 0 : 1
   if (readsOnPlate[best] <= inkCount - lowOnSlide) return null
-  const fullPad = Math.max(6, Math.round(fitted.height * 0.2))
+  const fullPad = logoHaloPad(fitted.height)
   const overlapsText = avoid.some((box) => {
     const x0 = box.x * canvas.width - fullPad
     const y0 = box.y * canvas.height - fullPad
@@ -1240,47 +1238,6 @@ export async function logoBackingPlate(
     .png()
     .toBuffer()
   return { input: kept, left, top, plate: { color: color.hex, low_ink_share: Math.round(lowShare * 100) / 100, style: 'shadow' } }
-}
-
-/**
- * ENG-2011 — the logo over a blurred, strengthened copy of its own silhouette in `rgb`, padded by `pad`
- * on every side. The halo is strongest right at the logo's edge and fades out by `pad`.
- */
-const HALO_GAIN = 2.6
-const HALO_MAX_ALPHA = 225
-
-async function logoHalo(
-  logo: Buffer,
-  fitted: { width: number; height: number },
-  pad: number,
-  rgb: readonly [number, number, number],
-): Promise<Buffer> {
-  const width = fitted.width + pad * 2
-  const height = fitted.height + pad * 2
-  const sigma = Math.max(1.5, pad / 2.5)
-  // The logo on a transparent canvas of the padded size, then its alpha: padding is empty, never filled.
-  const padded = await sharp({ create: { width, height, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
-    .composite([{ input: logo, left: pad, top: pad }])
-    .png()
-    .toBuffer()
-  const alpha = await sharp(padded)
-    .extractChannel(3)
-    .blur(sigma)
-    .raw()
-    .toBuffer({ resolveWithObject: true })
-  const halo = Buffer.alloc(width * height * 4)
-  for (let pixel = 0; pixel < width * height; pixel += 1) {
-    halo[pixel * 4] = rgb[0]
-    halo[pixel * 4 + 1] = rgb[1]
-    halo[pixel * 4 + 2] = rgb[2]
-    // Strengthen the blurred edge so the halo reads, then cap it: soft, never a solid fill. Done here,
-    // after the blur: sharp runs `linear` BEFORE `blur` whatever the chain order (review r1).
-    halo[pixel * 4 + 3] = Math.min(HALO_MAX_ALPHA, Math.round(alpha.data[pixel * alpha.info.channels] * HALO_GAIN))
-  }
-  return sharp(halo, { raw: { width, height, channels: 4 } })
-    .composite([{ input: logo, left: pad, top: pad }])
-    .png()
-    .toBuffer()
 }
 
 export async function composeSatoriCarouselSlide(params: ComposeSatoriSlideParams): Promise<ComposeSatoriSlideResult> {

@@ -20,6 +20,7 @@ import sharp from 'sharp'
 
 import { colorContrastRatio, isBrandHex } from '@/lib/brand/brand-color-overrides'
 import { renderAbsoluteTextLayer, type AbsoluteTextItem } from '@/lib/content/overlay-text-layer'
+import { haloedLogoLayer } from '@/lib/content/logo-halo'
 import { wrapTextToWidth } from '@/lib/content/text-metrics'
 
 import type { ReelLayout, ReelTemplateId } from './brand-reel-layout'
@@ -265,7 +266,8 @@ export async function renderReelOverlay(params: RenderReelOverlayParams): Promis
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${REEL_FRAME.width}" height="${REEL_FRAME.height}">${shapes.join('')}</svg>`
   const layers: sharp.OverlayOptions[] = []
   if (textLayer) layers.push({ input: textLayer, left: 0, top: 0 })
-  if (params.logoPng && layout.logo) layers.push({ input: params.logoPng, left: layout.logo.x, top: layout.logo.y })
+  // ENG-2035 — the logo with a soft halo, so a white logo still reads on pale footage (never a box).
+  if (params.logoPng && layout.logo) layers.push(await haloedLogoLayer(params.logoPng, layout.logo.x, layout.logo.y, REEL_FRAME))
 
   const png = await sharp(Buffer.from(svg)).composite(layers).png().toBuffer()
   return { ok: true, png, textBounds }

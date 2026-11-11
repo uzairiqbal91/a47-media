@@ -4,7 +4,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, waitFor } from '@testing-library/react'
 
-import { CarouselFixSlides, slideFixes } from '../CarouselFixSlides'
+import { CarouselFixSlides, draftsAfterRemoval, slideFixes } from '../CarouselFixSlides'
+
+vi.mock('@/app/w/[workspaceId]/actions', () => ({ uploadChatAttachment: vi.fn(async () => ({ ok: true, path: 'agent-chat-attachments/ws-1/photo.jpg', signedUrl: 'https://s/photo.jpg', name: 'photo.jpg', size: 10 })) }))
 
 const SLIDES = [1, 2, 3, 4].map((position) => ({ position, headline: `Headline ${position}`, body: `Body ${position}.`, image: null }))
 const HOLD = { slide_change_claim: { owner: 'fix-slides:1', expires_at: new Date(Date.now() + 5 * 60_000).toISOString() } }
@@ -97,7 +99,7 @@ describe('ENG-1849 — the "Fix slides" panel', () => {
   it('new words on slide 2 and a new picture on slide 3: ONE request with only those', async () => {
     const view = render(panel())
     fireEvent.change(headline(view, 2), { target: { value: 'Prices rose again' } })
-    fireEvent.click(view.getAllByLabelText('Paint a new picture for this slide')[2])
+    fireEvent.click(view.getAllByLabelText('Find a new picture for this slide')[2])
     expect(view.getByTestId('fix-slides-summary').textContent).toBe('2 slides to fix: slides 2 and 3.')
     fireEvent.click(make(view))
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
@@ -170,5 +172,74 @@ describe('ENG-1849 — the "Fix slides" panel', () => {
   it('an old failure from before this round is not shown', () => {
     const view = render(panel({ selectedRenderMetadata: { slide_fix_result: { status: 'failed', slides: [3], message: 'Old failure.', at: '2026-10-01T00:00:00.000Z' } } }))
     expect(view.queryByText('Old failure.')).toBeNull()
+  })
+})
+
+describe('ENG-2038 — a picture note and the reviewer\'s own photo', () => {
+  it('slideFixes: a note asks for a new picture and carries the note; an upload is the picture, alone', () => {
+    expect(slideFixes(SLIDES, { 2: { pictureNote: '  aerial view of the island  ' } })).toEqual([{ slide: 2, newPicture: true, pictureNote: 'aerial view of the island' }])
+    expect(slideFixes(SLIDES, { 3: { upload: { path: 'agent-chat-attachments/ws-1/a.jpg', previewUrl: 'https://s/a.jpg', name: 'a.jpg' }, newPicture: true, pictureNote: 'x' } }))
+      .toEqual([{ slide: 3, upload: 'agent-chat-attachments/ws-1/a.jpg' }])
+  })
+
+  it('typing a note ticks the new picture and sends it', async () => {
+    const view = render(panel())
+    fireEvent.change(view.getByTestId('fix-slide-2-picture-note'), { target: { value: 'luxury villa by the sea' } })
+    expect((view.getAllByLabelText('Find a new picture for this slide')[1] as HTMLInputElement).checked).toBe(true)
+    fireEvent.click(make(view))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    expect(JSON.parse((fetchMock.mock.calls[0][1] as { body: string }).body)).toEqual({ fixes: [{ slide: 2, newPicture: true, pictureNote: 'luxury villa by the sea' }] })
+  })
+
+  it('attaching a photo uploads it to the workspace and sends its path', async () => {
+    const view = render(panel({ workspaceId: 'ws-1' }))
+    const input = view.getByTestId('fix-slide-3-attach').querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [new File(['x'], 'photo.jpg', { type: 'image/jpeg' })] } })
+    expect(await view.findByAltText('Your photo for slide 3')).toBeTruthy()
+    fireEvent.click(make(view))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    expect(JSON.parse((fetchMock.mock.calls[0][1] as { body: string }).body)).toEqual({ fixes: [{ slide: 3, upload: 'agent-chat-attachments/ws-1/photo.jpg' }] })
+  })
+
+  it('no workspace: no attach button', () => {
+    const view = render(panel())
+    expect(view.queryByTestId('fix-slide-2-attach')).toBeNull()
+  })
+})
+
+describe('ENG-2040 — remove a slide, and a note for the whole post', () => {
+  it('the cover has no remove button; the others do', () => {
+    const view = render(panel())
+    expect(view.queryByTestId('fix-slide-1-remove')).toBeNull()
+    expect(view.getByTestId('fix-slide-2-remove')).toBeTruthy()
+  })
+
+  it('removing sends only the removal, not counted as a repaint, and keeps two slides', async () => {
+    fetchMock = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ removed: [3], slideCount: 3 }) }))
+    const view = render(panel())
+    fireEvent.change(headline(view, 3), { target: { value: 'Changed' } })
+    fireEvent.click(view.getByTestId('fix-slide-3-remove'))
+    fireEvent.click(view.getByTestId('fix-slide-2-remove'))
+    // Two removed of four: two are left, so no further slide can be removed.
+    expect(view.queryByTestId('fix-slide-4-remove')).toBeNull()
+    expect(view.getByTestId('fix-slides-summary').textContent).toBe('2 slides to remove: slides 2 and 3.')
+    fireEvent.click(view.getByRole('button', { name: 'Remove these slides' }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    expect(JSON.parse((fetchMock.mock.calls[0][1] as { body: string }).body)).toEqual({ fixes: [{ slide: 2, remove: true }, { slide: 3, remove: true }] })
+  })
+
+  it('draftsAfterRemoval renumbers the drafts and drops the removed', () => {
+    expect(draftsAfterRemoval({ 2: { remove: true }, 3: { headline: 'a' }, 4: { newPicture: true } }, [2])).toEqual({ 2: { headline: 'a' }, 3: { newPicture: true } })
+  })
+
+  it('a note for the whole post is sent on its own', async () => {
+    fetchMock = vi.fn(async () => ({ ok: true, status: 202, json: async () => ({ started: true }) }))
+    const view = render(panel())
+    fireEvent.change(view.getByLabelText('Note for the whole post'), { target: { value: 'Make it shorter' } })
+    fireEvent.click(view.getByRole('button', { name: 'Send note' }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/content-feed/piece-1/whole-note')
+    expect(JSON.parse((fetchMock.mock.calls[0][1] as { body: string }).body)).toEqual({ note: 'Make it shorter' })
+    expect(await view.findByText(/being fixed from your note/)).toBeTruthy()
   })
 })
