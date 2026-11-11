@@ -34,10 +34,14 @@ describe('ENG-1837 tool groups', () => {
     expect(workTools('thanks')).toEqual([])
   })
 
-  it('shows one maker for a clear make request', () => {
-    expect(workTools('Make a carousel about tea')).toEqual(['generate_full_pipeline'])
-    expect(workTools('Make a reel about the port delay')).toEqual(['make_reel'])
-    expect(workTools('Make a slideshow about the storm')).toEqual(['make_slideshow'])
+  it('shows one maker, with research, for a clear make request', () => {
+    // ENG-2052 — the maker needs research_topic's article from the same message.
+    expect(workTools('Make a carousel about tea')).toEqual(['research_topic', 'generate_full_pipeline'])
+    expect(workTools('Make a reel about the port delay')).toEqual(['research_topic', 'make_reel'])
+    expect(workTools('Make a slideshow about the storm')).toEqual(['research_topic', 'make_slideshow'])
+    expect(
+      workTools('Make one 5-slide Instagram carousel about the Dubai Metro extension to Al Maktoum Airport.'),
+    ).toEqual(['research_topic', 'generate_full_pipeline'])
   })
 
   it('shows one lookup pack', () => {

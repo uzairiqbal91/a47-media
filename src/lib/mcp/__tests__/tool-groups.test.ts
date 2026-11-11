@@ -40,14 +40,18 @@ describe('ENG-1900 MCP tool groups', () => {
     expect(mcpToolsForMessage('thanks', REGISTERED)).toEqual([])
   })
 
-  it('offers one maker for a clear make request', () => {
+  it('offers one maker, with research, for a clear make request', () => {
+    // ENG-2052 — the maker needs research_topic's article from the same message.
     expect(mcpToolsForMessage('Make a carousel about tea', REGISTERED)).toEqual([
+      'research_topic',
       'generate_full_pipeline',
     ])
     expect(mcpToolsForMessage('Make a reel about the port delay', REGISTERED)).toEqual([
+      'research_topic',
       'make_reel',
     ])
     expect(mcpToolsForMessage('Make a slideshow about the storm', REGISTERED)).toEqual([
+      'research_topic',
       'make_slideshow',
     ])
   })
@@ -81,7 +85,7 @@ describe('ENG-1900 MCP tool groups', () => {
 
   it('drops a maker the server has not registered', () => {
     const withoutCarousel = REGISTERED.filter((name) => name !== 'generate_full_pipeline')
-    expect(mcpToolsForMessage('Make a carousel about tea', withoutCarousel)).toEqual([])
+    expect(mcpToolsForMessage('Make a carousel about tea', withoutCarousel)).toEqual(['research_topic'])
   })
 
   it('offers the ads group and never a tool that was not already allowed', () => {
