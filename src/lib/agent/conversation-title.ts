@@ -95,9 +95,20 @@ function isIdentityQuestion(text: string): boolean {
   return IDENTITY_ONLY.has(normalizeTitleText(rest))
 }
 
+const MATH_PREFIX = /^(?:what(?:'s|’s| is)|whats|calculate|compute)\s+/i
+
+/**
+ * ENG-2033 — without "what is" / "calculate" in front, only a plain sum such as "2+3" or
+ * "6 * 7" counts. A bare "12/11", "3-5", "2026-11-12", "3x" or a phone number is usually the
+ * answer to a question the agent just asked (a date, a range, a count), and it needs the
+ * history and tools of the full path.
+ */
+const BARE_SUM = /^\d+(?:\.\d+)?(?:\s*[+*×÷]\s*\d+(?:\.\d+)?)+$/
+
 function isShortMath(text: string): boolean {
-  const normalized = text.replace(/[?!.]/g, '').trim()
-  const body = normalized.replace(/^(?:what(?:'s|’s| is)|whats|calculate|compute)\s+/i, '')
+  const normalized = text.replace(/[?!]/g, '').replace(/\.+$/, '').trim()
+  if (!MATH_PREFIX.test(normalized)) return BARE_SUM.test(normalized)
+  const body = normalized.replace(MATH_PREFIX, '')
   if (!/\d/.test(body) || !/[+\-*/x×÷]/.test(body)) return false
   return /^[\d\s+\-*/x×÷().]+$/.test(body)
 }

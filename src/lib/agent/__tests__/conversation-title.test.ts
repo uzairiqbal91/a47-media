@@ -95,6 +95,9 @@ describe('isTalkOnlyMessage', () => {
     ['what is 2+3'],
     ["what's 12 * 4?"],
     ['2+3'],
+    ['6 * 7'],
+    ['what is 12/11'],
+    ['calculate 10 - 4'],
   ])('treats %j as talk', (text) => {
     expect(isTalkOnlyMessage(text)).toBe(true)
   })
@@ -123,6 +126,16 @@ describe('isTalkOnlyMessage', () => {
     ['what can you do about tariffs'],
     ['https://example.com'],
     ['who is elon musk\nmake a carousel'],
+    // ENG-2033: answers to "Which date?" / "How many?" are not sums.
+    ['12/11'],
+    ['12/11?'],
+    ['3-5'],
+    ['10 - 12'],
+    ['2026-11-12'],
+    ['-5'],
+    ['3x'],
+    ['1.5x'],
+    ['+60 12-345 6789'],
   ])('keeps %j on the full path', (text) => {
     expect(isTalkOnlyMessage(text)).toBe(false)
   })
