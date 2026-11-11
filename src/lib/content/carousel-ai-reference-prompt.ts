@@ -1469,6 +1469,16 @@ export function typefaceRepaintClosingNote(note?: string): string {
   return `TYPEFACE: this slide's first paint set its words in a different typeface family from the DECK ANCHOR${said}. Set EVERY word on this slide in the DECK ANCHOR's typefaces: its headline face for the headline, its body face for the body, with the same serif or sans, width and character. This slide's STYLE reference gives layout and composition only — never its lettering where it differs from the anchor's. Keep this slide's words, picture and layout as they are.`
 }
 
+/**
+ * ENG-2036 (A47 News `b5c7dbd3`, 11 Nov: slide 4's second headline line, "the airport district", painted
+ * near-black over the dark lower half of its photo) — the last word on a slide repainted because some of
+ * its words measured too close in colour to what is behind them.
+ */
+export function legibilityRepaintClosingNote(words: readonly string[]): string {
+  const named = words.map((word) => `"${word.replace(/\s+/g, ' ').trim().slice(0, 80)}"`).join(', ')
+  return `READABLE WORDS: on this slide's first paint, ${named} sat on a part of the picture almost the same colour as the letters, so they could not be read on a phone. Paint EVERY word on a ground it stands out from: light letters over a dark part of the picture, dark letters over a light part, or on the same highlight, band or panel as the words next to it. A headline that runs onto a second line keeps the first line's treatment on every line. Keep this slide's words, picture, typefaces and layout as they are.`
+}
+
 export function repeatRepaintClosingNote(subject: Pick<CarouselPictureSubject, 'avoid' | 'otherPictures' | 'target' | 'siblingTargets'>): string | undefined {
   // ENG-1579 (production 6ef34692, 23 Oct) — the other repaints' targets too: six repaints side by side,
   // each told only "not coins", all drew documents.

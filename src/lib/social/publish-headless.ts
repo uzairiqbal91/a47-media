@@ -395,6 +395,8 @@ const ROUTINE_SLIDE_REVIEW_HOLDS: ReadonlyArray<{
   { qaCode: 'artwork_repeats_other_slide', hold: HELD_REASONS.paintedPictureRepeated, carouselOnly: true, message: 'Two slides show the same picture — have a look before it publishes.' },
   // ENG-1804 — words on the painted cover too close in colour to the picture behind them, measured.
   { qaCode: 'cover_words_hard_to_read', hold: HELD_REASONS.coverWordsHardToRead, carouselOnly: true, message: 'Some words on the cover are hard to read against the picture behind them — have a look before it publishes.' },
+  // ENG-2036 — the same on another painted slide, still so after its one repaint.
+  { qaCode: 'slide_words_hard_to_read', hold: HELD_REASONS.slideWordsHardToRead, carouselOnly: true, message: 'Some words on one slide are hard to read against the picture behind them — have a look before it publishes.' },
   { qaCode: 'painted_text_mismatch', hold: HELD_REASONS.paintedWordsMismatch, carouselOnly: true, message: 'The words painted on one slide do not match its copy — have a look before it publishes.' },
   { qaCode: 'style_text_only_slide', hold: HELD_REASONS.textOnlySlideNeedsReview, carouselOnly: true, message: 'One slide came out as text only where the style shows a picture — have a look before it publishes.' },
   { qaCode: 'word_check_unavailable', hold: HELD_REASONS.wordCheckUnavailable, carouselOnly: true, message: 'The words painted on one slide could not be checked against its copy — have a look before it publishes.' },

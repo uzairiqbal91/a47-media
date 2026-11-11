@@ -105,7 +105,7 @@ import {
   renderAiReferenceCarouselForRun,
 } from '@/lib/content/render-ai-reference-carousel'
 import { PHOTO_DESK_NO_PHOTO_ARTWORK } from '@/lib/content/carousel-photo-desk'
-import { COVER_WORDS_HARD_TO_READ_CODE } from '@/lib/content/carousel-cover-readability'
+import { COVER_WORDS_HARD_TO_READ_CODE, SLIDE_WORDS_HARD_TO_READ_CODE } from '@/lib/content/carousel-cover-readability'
 import { PHOTO_DESK_ARTWORK_CLOSING_NOTE, PHOTO_DESK_PHOTOGRAPHIC_CLOSING_NOTE, PHOTO_DESK_PHOTOGRAPHIC_RULE } from '@/lib/content/carousel-photo-window'
 import { NO_PICTURE_CLOSING_NOTE } from '@/lib/content/carousel-ai-reference-prompt'
 import { photoWindowFit, withPixelReadPhotoSpots } from '@/lib/content/carousel-photo-window-render'
@@ -163,7 +163,8 @@ function setup(options: {
   profile?: CarouselStyleProfile
   treatment?: string
   cover?: 'photo' | 'photo_named_person'
-  second?: 'artwork' | 'story'
+  /** ENG-2036 — `photo`: slide 2 carries a real photo too, in its own window (never a painted picture). */
+  second?: 'artwork' | 'story' | 'photo'
   /** The artwork slide names a CONFIRMED person: ENG-889's figure ban, set by the context load. */
   secondFigureBan?: true
   /** The brand's logo is stamped (ENG-803): a mark and a placement. */
@@ -216,8 +217,14 @@ function setup(options: {
     {
       position: 2, kind: 'body', headline: 'Built for riders', body: 'Body copy for slide 2.',
       // ENG-1501 — a story picture the content step GENERATED (no real photo), handed over as CONTENT.
-      ...(options.second === 'story' ? { resolvedImageUrl: photoData } : {}),
-      asset: options.second === 'story'
+      ...(options.second === 'story' || options.second === 'photo' ? { resolvedImageUrl: photoData } : {}),
+      asset: options.second === 'photo'
+        ? {
+            assetType: 'real_photo', reasonCode: 'web_search_relevant_image', sourceUrl: 'https://news.example/blue-line-2', credit: 'Photo: news.example',
+            candidateId: 'visual-search-image-2', reasonCodes: ['web_photo_placed'],
+            photoDesk: { outcome: 'placed', candidate_id: 'visual-search-image-2', source_url: 'https://news.example/blue-line-2', scores: { total: 0.9, semantic: 0.9, entity: 0.2, same_event: true }, checks: {}, checks_passed: ['size', 'sharpness'] },
+          }
+        : options.second === 'story'
         ? { assetType: 'ai_fallback', reasonCode: 'no_semantic_image_match', imageRegister: 'illustration' }
         : options.second === 'artwork'
         ? { assetType: 'typographic_fallback', reasonCode: 'no_semantic_image_match', reasonCodes: [PHOTO_DESK_NO_PHOTO_ARTWORK, ...(options.secondCodes ?? [])], ...(options.secondFigureBan ? { figureBan: 'slide' } : {}) }
@@ -261,7 +268,7 @@ function setup(options: {
     ...(options.noAsk ? (options.illustrationsOnly ? { photoPolicy: 'illustrations_only' } : {}) : { photoPolicy: 'real_photos', noIllustrations: true }),
     // The loader's one reading of the ask (`carouselPhotoAsk`): the operator's own photos count too.
     ...(options.operatorAsk ? { photoAsk: true } : {}),
-    photoDesk: { scope: options.noAsk ? 'photo_spots' : 'photo_ask', desk_slides: [1], windows: {}, candidates: 3, measured: 3, web_searches: [], commons: { status: 'completed', queries: [], photos: 1 }, pairs_checked: 3, pairs_passed: 1, duplicate_groups: 0, subject_repeat_penalties: [] },
+    photoDesk: { scope: options.noAsk ? 'photo_spots' : 'photo_ask', desk_slides: options.second === 'photo' ? [1, 2] : [1], windows: {}, candidates: 3, measured: 3, web_searches: [], commons: { status: 'completed', queries: [], photos: 1 }, pairs_checked: 3, pairs_passed: 1, duplicate_groups: 0, subject_repeat_penalties: [] },
     referencePrewarm: {
       warm: () => {},
       take: (url: string) => (styleUrls.includes(url) && !options.referenceNotReady ? Promise.resolve(prepared) : undefined),
@@ -1462,12 +1469,15 @@ describe('staging 29 Sep (item 16) — no two slides show the cover\'s picture s
     setup({ second: 'artwork', noAsk: true })
     mocks.coverReadable.mockResolvedValueOnce({ status: 'checked', looked: ['drives face', 'Blue Line', 'over the crowd'], hardToRead: ['drives face'], unmeasured: ['over the crowd'] })
     const { completed, slides, uploaded } = await render({ deckAnchor: true })
-    expect(mocks.coverReadable).toHaveBeenCalledTimes(1)
+    // ENG-2036 — every painted slide is looked at, the cover first.
+    expect(mocks.coverReadable).toHaveBeenCalledTimes(2)
     // The cover's shipped pixels are what is looked at.
     expect(Buffer.isBuffer(mocks.coverReadable.mock.calls[0][0])).toBe(true)
     expect(slides[0].reason_codes).toContain(COVER_WORDS_HARD_TO_READ_CODE)
     expect(slides[0].cover_readability).toEqual({ status: 'checked', hard_to_read: ['drives face'], unmeasured: ['over the crowd'], cleared: ['Blue Line'] })
     expect(slides[1].reason_codes).not.toContain(COVER_WORDS_HARD_TO_READ_CODE)
+    expect(slides[1].reason_codes).not.toContain(SLIDE_WORDS_HARD_TO_READ_CODE)
+    expect(slides[1].readability).toEqual({ status: 'checked', hard_to_read: [] })
     expect(completed.qaSnapshot.reasonCodes).toContain(COVER_WORDS_HARD_TO_READ_CODE)
 
     // The cover's own shipped file is what was looked at.
@@ -1480,6 +1490,78 @@ describe('staging 29 Sep (item 16) — no two slides show the cover\'s picture s
     // An unread look is no verdict: recorded, nothing flagged.
     expect(unread.slides[0].reason_codes).not.toContain(COVER_WORDS_HARD_TO_READ_CODE)
     expect(unread.slides[0].cover_readability).toEqual({ status: 'unavailable', reason: 'timeout' })
+  })
+
+  it('ENG-2036 — a slide whose words do not read is repainted once, told those words; the repaint ships when its own look clears it', async () => {
+    mocks.coverReadable.mockReset()
+    setup({ second: 'photo', noAsk: true })
+    const hard = { status: 'checked' as const, looked: ['the airport district'], hardToRead: ['the airport district'], unmeasured: [] }
+    mocks.coverReadable
+      .mockResolvedValueOnce({ status: 'checked', looked: [], hardToRead: [], unmeasured: [] })
+      .mockResolvedValueOnce(hard)
+      .mockResolvedValueOnce({ status: 'checked', looked: [], hardToRead: [], unmeasured: [] })
+    const { completed, slides, uploadedAt } = await render({ deckAnchor: true })
+    expect(mocks.coverReadable).toHaveBeenCalledTimes(3)
+    const [firstPaint, repaint] = secondCalls()
+    expect((optionsOf(firstPaint) as { closingNote?: string }).closingNote ?? '').not.toContain('READABLE WORDS')
+    expect((optionsOf(repaint) as { closingNote?: string }).closingNote).toContain('READABLE WORDS: on this slide\'s first paint, "the airport district" sat on a part of the picture')
+    // The repaint ships under its own name, and its own pixels were looked at again.
+    expect(uploadedAt('slide-2-legible.png')).toBeDefined()
+    expect(mocks.coverReadable.mock.calls[2][0]).toEqual(uploadedAt('slide-2-legible.png'))
+    expect((completed as unknown as { imageUrls: string[] }).imageUrls[1]).toBe('https://storage.example/CarouselVariants/run-w/variant-w/slide-2-legible.png')
+    expect(slides[1].reason_codes).not.toContain(SLIDE_WORDS_HARD_TO_READ_CODE)
+    expect(slides[1].readability).toEqual({ status: 'checked', hard_to_read: [], repaint: { status: 'kept', words: ['the airport district'] } })
+    expect(completed.qaSnapshot.reasonCodes).not.toContain(SLIDE_WORDS_HARD_TO_READ_CODE)
+  })
+
+  it('ENG-2036 — a repaint whose words still do not read is undone: the first paint ships, flagged, and holds an unattended publish', async () => {
+    mocks.coverReadable.mockReset()
+    setup({ second: 'photo', noAsk: true })
+    const hard = { status: 'checked' as const, looked: ['the airport district'], hardToRead: ['the airport district'], unmeasured: [] }
+    mocks.coverReadable
+      .mockResolvedValueOnce({ status: 'checked', looked: [], hardToRead: [], unmeasured: [] })
+      .mockResolvedValueOnce(hard)
+      .mockResolvedValueOnce(hard)
+    const { completed, slides, uploadedAt } = await render({ deckAnchor: true })
+    expect(secondCalls()).toHaveLength(2)
+    expect(uploadedAt('slide-2-legible.png')).toBeDefined()
+    // Back to the first paint, never overwritten.
+    expect((completed as unknown as { imageUrls: string[] }).imageUrls[1]).toBe('https://storage.example/CarouselVariants/run-w/variant-w/slide-2.png')
+    expect(slides[1].reason_codes).toContain(SLIDE_WORDS_HARD_TO_READ_CODE)
+    expect(slides[1].readability).toEqual({
+      status: 'checked',
+      hard_to_read: ['the airport district'],
+      repaint: { status: 'not_kept', reason: 'still_hard_to_read', words: ['the airport district'], still: ['the airport district'] },
+    })
+    expect(completed.qaSnapshot.reasonCodes).toContain(SLIDE_WORDS_HARD_TO_READ_CODE)
+    // The cover is never repainted for its words: flagged only (ENG-1804).
+    expect(slides[0].reason_codes).not.toContain(SLIDE_WORDS_HARD_TO_READ_CODE)
+  })
+
+  it('ENG-2036 — a slide look that cannot run is no verdict: no repaint, nothing flagged', async () => {
+    mocks.coverReadable.mockReset()
+    setup({ second: 'photo', noAsk: true })
+    mocks.coverReadable
+      .mockResolvedValueOnce({ status: 'checked', looked: [], hardToRead: [], unmeasured: [] })
+      .mockResolvedValueOnce({ status: 'unavailable', reason: 'timeout' })
+    const { slides } = await render({ deckAnchor: true })
+    expect(secondCalls()).toHaveLength(1)
+    expect(slides[1].reason_codes).not.toContain(SLIDE_WORDS_HARD_TO_READ_CODE)
+    expect(slides[1].readability).toEqual({ status: 'unavailable', reason: 'timeout' })
+  })
+
+  it('ENG-2036 (review) — a slide with a painted picture of its own is flagged, never repainted for its words (its new picture would go unchecked)', async () => {
+    mocks.coverReadable.mockReset()
+    setup({ second: 'artwork', noAsk: true })
+    mocks.coverReadable
+      .mockResolvedValueOnce({ status: 'checked', looked: [], hardToRead: [], unmeasured: [] })
+      .mockResolvedValueOnce({ status: 'checked', looked: ['Built for riders'], hardToRead: ['Built for riders'], unmeasured: [] })
+    const { completed, slides } = await render({ deckAnchor: true })
+    expect(secondCalls()).toHaveLength(1)
+    expect(mocks.coverReadable).toHaveBeenCalledTimes(2)
+    expect(slides[1].reason_codes).toContain(SLIDE_WORDS_HARD_TO_READ_CODE)
+    expect(slides[1].readability).toEqual({ status: 'checked', hard_to_read: ['Built for riders'], repaint: { status: 'skipped', reason: 'painted_picture' } })
+    expect(completed.qaSnapshot.reasonCodes).toContain(SLIDE_WORDS_HARD_TO_READ_CODE)
   })
 
   it('ENG-1501 — a repeat that survives its repaint is flagged on the slide and the summary, which holds an unattended publish', async () => {
@@ -2377,8 +2459,10 @@ describe('ENG-917 — "no illustrations" slides with no photo: unattended artwor
     // Only slide 2 was painted: no paint of the cover, and no new deck anchor uploaded.
     expect(mocks.generate.mock.calls.every((call) => promptOf(call).includes('Built for riders'))).toBe(true)
     expect(storage.storageApi.upload.mock.calls.some((call) => String(call[0]).endsWith('/slide-1.png'))).toBe(false)
-    // ENG-1804 — the kept cover is not looked at again: its record stays as it was.
-    expect(mocks.coverReadable).not.toHaveBeenCalled()
+    // ENG-1804 — the kept cover is not looked at again: its record stays as it was. ENG-2036 — the
+    // repainted slide is.
+    expect(mocks.coverReadable).toHaveBeenCalledTimes(1)
+    expect(mocks.coverReadable.mock.calls[0][0]).toEqual(storage.storageApi.upload.mock.calls.find((call) => String(call[0]).endsWith('/slide-2.png'))?.[1])
     expect(storage.storageApi.upload.mock.calls.some((call) => String(call[0]).includes('deck-anchor'))).toBe(false)
     // ENG-976 / ENG-453 — the source deck's own stored anchor (never the shipped cover) anchors the repainted slide.
     for (const call of mocks.generate.mock.calls) {

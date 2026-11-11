@@ -30,6 +30,7 @@ import {
   assignRepaintTargets,
   repeatRepaintClosingNote,
   typefaceRepaintClosingNote,
+  legibilityRepaintClosingNote,
   slidePictureSubject,
   paintedLogoArea,
   spilledCopyLines,
@@ -234,7 +235,7 @@ import {
   type CarouselTypographyMode,
 } from '@/lib/content/carousel-typography-mode'
 import { withCostAttribution } from '@/lib/ai/cost-attribution-context'
-import { COVER_READABILITY_MIN_MS, COVER_READABILITY_TIMEOUT_MS, COVER_WORDS_HARD_TO_READ_CODE, coverWordsHardToRead } from '@/lib/content/carousel-cover-readability'
+import { COVER_READABILITY_MIN_MS, COVER_READABILITY_TIMEOUT_MS, COVER_WORDS_HARD_TO_READ_CODE, coverWordsHardToRead, SLIDE_WORDS_HARD_TO_READ_CODE, type CoverReadability } from '@/lib/content/carousel-cover-readability'
 import { runCostAttribution } from '@/lib/costs/attribution'
 
 export const WIDTH = CAROUSEL_RENDER_WIDTH
@@ -795,6 +796,7 @@ const PAINTED_SLIDE_REVIEW_CODES = [
   PHOTO_STYLE_UNREAD_TEXT_ONLY_CODE,
   PAINTED_PICTURE_UNCHECKED_CODE,
   COVER_WORDS_HARD_TO_READ_CODE,
+  SLIDE_WORDS_HARD_TO_READ_CODE,
 ]
 
 /**
@@ -806,9 +808,13 @@ const REPEAT_REPAINT_PROBLEM_CODES: ReadonlySet<string> = new Set([
     // ENG-1822 — a spill is a note: it never costs a repeat repaint the publish hold depends on.
     && code !== PAINTED_TEXT_OUTSIDE_SHAPE_CODE
     // ENG-1804 — written after the repeat check, on the cover only: never a repeat repaint's problem.
-    && code !== COVER_WORDS_HARD_TO_READ_CODE),
+    && code !== COVER_WORDS_HARD_TO_READ_CODE && code !== SLIDE_WORDS_HARD_TO_READ_CODE),
   'text_outside_safe_area',
 ])
+
+/** ENG-2036 (review) — what the deck's repeat/typeface check flags on a slide: carried onto a legibility repaint. */
+const DECK_CHECK_CODES = [ARTWORK_REPEATS_COVER_SUBJECT_CODE, ARTWORK_REPEATS_OTHER_SLIDE_CODE, ARTWORK_OFF_COPY_CODE, TYPEFACE_DIFFERS_FROM_COVER_CODE]
+const DECK_CHECK_FIELDS = ['picture_repeats', 'picture_off_copy', 'typeface_mismatch'] as const
 
 /**
  * ENG-889 — the word check's review codes for the paint that shipped, as the Graphic writes them: a
@@ -1599,8 +1605,11 @@ async function renderAiReferenceCarouselForRunInScope(params: {
   const typeRepaintable = new Set<number>()
   /** ENG-1822 — per slide repainted for its lettering: what the check said about it. */
   const typeRepaints = new Map<number, { note?: string }>()
+  /** ENG-2036 — per slide repainted because some of its words did not read on their ground: those words. */
+  const legibilityRepaints = new Map<number, string[]>()
   // ENG-1822 — a repaint for lettering alone is a repaint too: its files never overwrite the first paint's.
-  const repeatSuffix = (index: number) => (secondRepaints.has(index) ? '-repeat2' : repeatRepaints.has(index) || typeRepaints.has(index) ? '-repeat' : '')
+  // ENG-2036 — nor does a legibility repaint overwrite the paint it may be undone back to (a kept repeat repaint's).
+  const repeatSuffix = (index: number) => (legibilityRepaints.has(index) ? '-legible' : secondRepaints.has(index) ? '-repeat2' : repeatRepaints.has(index) || typeRepaints.has(index) ? '-repeat' : '')
   let pictureRepeatsRecord: Record<string, unknown> | null = null
   try {
     // ENG-615 — the workspace brand mark for an HTML fallback, downloaded LAZILY: a render with no
@@ -2515,7 +2524,10 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         // ENG-1822 — the last word on a slide repainted because its lettering left the deck's typeface.
         const typeRepaint = typeRepaints.get(index)
         const typeNote = typeRepaint ? typefaceRepaintClosingNote(typeRepaint.note) : undefined
-        const closingNote = [endingNote, repeatNote, typeNote].filter(Boolean).join('\n\n') || undefined
+        // ENG-2036 — the last word on a slide repainted because some of its words did not read on their ground.
+        const legibleWords = legibilityRepaints.get(index)
+        const legibleNote = legibleWords?.length ? legibilityRepaintClosingNote(legibleWords) : undefined
+        const closingNote = [endingNote, repeatNote, typeNote, legibleNote].filter(Boolean).join('\n\n') || undefined
         return providerCalls.run(() => generateGraphicImage({
         // ENG-616 — built PER RUNG, not once for the primary: the prompt states the canvas
         // (ENG-711 — GPT paints its own shape with rows trimmed; Nano and Seedream paint the slide's exactly),
@@ -3876,22 +3888,111 @@ async function renderAiReferenceCarouselForRunInScope(params: {
      * The repaint ships only when it painted (not the template) and is checked again; a repeat still
      * standing holds an unattended publish for a person (`publish-headless`). Unread is no verdict.
      */
-    const checkCoverReadability = async (): Promise<void> => {
-      // A repaint that keeps the cover keeps its record as it was: only a cover painted now is looked at.
-      if (repaintIndexes && !repaintIndexes.includes(0)) return
-      const png = shippedSlidePngs.get(0)
-      const record = slideMetadata[0]
-      if (!png || !urls[0] || !record || record.model === 'html') return
-      const timeoutMs = carouselAiSlideBudgetMs({ planBudgetMs: COVER_READABILITY_TIMEOUT_MS, deadlineAt: params.deadlineAt })
-      const readability = timeoutMs < COVER_READABILITY_MIN_MS
-        ? { status: 'unavailable' as const, reason: 'no time left before the deadline' }
-        : await coverWordsHardToRead(png, { timeoutMs, attribution: paintAttribution })
-      const codes = Array.isArray(record.reason_codes) ? record.reason_codes as string[] : []
-      const hard = readability.status === 'checked' && readability.hardToRead.length > 0
-      slideMetadata[0] = {
-        ...record,
-        ...(hard ? { reason_codes: Array.from(new Set([...codes, COVER_WORDS_HARD_TO_READ_CODE])) } : {}),
-        cover_readability: readability.status === 'checked'
+    /**
+     * ENG-1804 — the cover as it ships, looked at for words too close in colour to what is behind them.
+     * ENG-2036 (A47 News `b5c7dbd3`, 11 Nov: slide 4's second headline line painted near-black over the
+     * dark half of its photo) — every painted slide now, side by side. A slide other than the cover with
+     * words MEASURED below their bar is repainted ONCE, told those words, when the deadline leaves a
+     * slide's time; the repaint ships only when it painted (not the template), brings no new problem and
+     * its own look clears it. Otherwise the first paint stays, flagged, and holds an unattended publish.
+     * The cover is the deck's anchor: flagged, never repainted here. Unread is no verdict.
+     * Review — a slide with a painted picture of its own is flagged, never repainted here: a repaint
+     * redraws its picture, which the deck's repeat check (run before this) would never see again.
+     */
+    const checkSlideReadability = async (): Promise<void> => {
+      // A repaint that keeps a slide keeps its record as it was: only slides painted now are looked at.
+      const indexes = (repaintIndexes ?? context.input.slides.map((_, index) => index))
+        .filter((index) => shippedSlidePngs.has(index) && urls[index] && slideMetadata[index] && slideMetadata[index].model !== 'html')
+      if (indexes.length === 0) return
+      const look = async (index: number): Promise<CoverReadability> => {
+        const png = shippedSlidePngs.get(index)
+        if (!png) return { status: 'unavailable', reason: 'no shipped slide to look at' }
+        const timeoutMs = carouselAiSlideBudgetMs({ planBudgetMs: COVER_READABILITY_TIMEOUT_MS, deadlineAt: params.deadlineAt })
+        return timeoutMs < COVER_READABILITY_MIN_MS
+          ? { status: 'unavailable', reason: 'no time left before the deadline' }
+          : coverWordsHardToRead(png, { timeoutMs, attribution: paintAttribution })
+      }
+      const hardWords = (readability: CoverReadability | undefined) => (readability?.status === 'checked' ? readability.hardToRead : [])
+      const verdicts = new Map(await Promise.all(indexes.map(async (index) => [index, await look(index)] as const)))
+      /** Per slide repainted for its words: what happened to the repaint. */
+      const repaints = new Map<number, Record<string, unknown>>()
+      const toRepaint = indexes.filter((index) => index > 0 && !aiPictureSlides.has(index) && hardWords(verdicts.get(index)).length > 0)
+      for (const index of indexes) {
+        if (index > 0 && aiPictureSlides.has(index) && hardWords(verdicts.get(index)).length > 0) repaints.set(index, { status: 'skipped', reason: 'painted_picture' })
+      }
+      const templateBefore = models.has('html')
+      await Promise.all(toRepaint.map(async (index) => {
+        const before = { url: urls[index], record: slideMetadata[index], png: shippedSlidePngs.get(index) }
+        const words = hardWords(verdicts.get(index))
+        let started = false
+        await paintSlots.hold()
+        try {
+          // The repaint's time, and its own look's after it.
+          const leftMs = carouselAiSlideBudgetMs({ planBudgetMs: slidePlan?.budgetMs ?? 0, deadlineAt: params.deadlineAt })
+          if (leftMs < PICTURE_REPEAT_REPAINT_MIN_MS + COVER_READABILITY_MIN_MS) {
+            repaints.set(index, { status: 'skipped', reason: 'no_time_left', left_ms: leftMs })
+            return
+          }
+          started = true
+          legibilityRepaints.set(index, words)
+          // Review — what an earlier repeat or typeface repaint was told is not this repaint's brief: only
+          // its words are. Put back afterwards, as it was.
+          const repeatBrief = repeatRepaints.get(index)
+          const typeBrief = typeRepaints.get(index)
+          repeatRepaints.delete(index)
+          typeRepaints.delete(index)
+          try {
+            await renderSlide(index)
+          } finally {
+            if (repeatBrief) repeatRepaints.set(index, repeatBrief)
+            if (typeBrief) typeRepaints.set(index, typeBrief)
+          }
+        } catch (error) {
+          console.warn('[ai-reference-carousel] legibility repaint failed', { runId: params.runId, position: context.input.slides[index].position, error: error instanceof Error ? error.message : String(error) })
+        } finally {
+          paintSlots.release()
+        }
+        if (!started) return
+        const record = slideMetadata[index]
+        const problems = (value: Record<string, unknown> | undefined) => new Set((Array.isArray(value?.reason_codes) ? value.reason_codes as string[] : []).filter((code) => REPEAT_REPAINT_PROBLEM_CODES.has(code)))
+        const firstProblems = problems(before.record)
+        const painted = Boolean(urls[index]) && urls[index] !== before.url && record?.status === 'needs_review' && record.model !== 'html'
+          && [...problems(record)].every((code) => firstProblems.has(code))
+        const again = painted ? await look(index) : null
+        if (again?.status === 'checked' && again.hardToRead.length === 0) {
+          // Review — the deck checks' findings on the first paint (a repeat, a picture off its words, another
+          // typeface) stand on the repaint: it was told to keep its picture and type, and nothing reads it again.
+          const carried = DECK_CHECK_CODES.filter((code) => Array.isArray(before.record?.reason_codes) && (before.record.reason_codes as string[]).includes(code))
+          const carriedFields = Object.fromEntries(DECK_CHECK_FIELDS.filter((field) => before.record && field in before.record).map((field) => [field, before.record![field]]))
+          const repaintCodes = Array.isArray(record.reason_codes) ? record.reason_codes as string[] : []
+          slideMetadata[index] = { ...record, ...carriedFields, ...(carried.length > 0 ? { reason_codes: Array.from(new Set([...repaintCodes, ...carried])) } : {}) }
+          verdicts.set(index, again)
+          repaints.set(index, { status: 'kept', words })
+          return
+        }
+        const reason = !painted
+          ? (record?.model === 'html' ? 'template' : urls[index] !== before.url && record?.status === 'needs_review' ? 'new_problem' : 'not_painted')
+          : again?.status === 'checked' ? 'still_hard_to_read' : 'unverified'
+        // Back to the first paint: its files were never overwritten (`repeatSuffix`), and its layout record
+        // is the one that ships.
+        const repaintBackground = `/slide-${index + 1}-legible-bg.png`
+        fallbackLayoutMetrics.splice(0, fallbackLayoutMetrics.length, ...fallbackLayoutMetrics.filter((metric) => metric.position !== context.input.slides[index].position || !metric.backgroundUrl.includes(repaintBackground)))
+        urls[index] = before.url
+        slideMetadata[index] = before.record
+        if (before.png) shippedSlidePngs.set(index, before.png)
+        repaints.set(index, { status: 'not_kept', reason, words, ...(again?.status === 'checked' ? { still: again.hardToRead } : {}) })
+      }))
+      // A template repaint that was not kept leaves no template slide behind: no `html_fallback` hold.
+      if (!templateBefore && toRepaint.length > 0 && !toRepaint.some((index) => slideMetadata[index]?.model === 'html')) models.delete('html')
+      for (const index of indexes) {
+        const record = slideMetadata[index]
+        const readability = verdicts.get(index)
+        if (!record || !readability) continue
+        const codes = Array.isArray(record.reason_codes) ? record.reason_codes as string[] : []
+        const hard = hardWords(readability).length > 0
+        const code = index === 0 ? COVER_WORDS_HARD_TO_READ_CODE : SLIDE_WORDS_HARD_TO_READ_CODE
+        const repaint = repaints.get(index)
+        const entry = readability.status === 'checked'
           ? {
               status: 'checked',
               hard_to_read: readability.hardToRead,
@@ -3899,8 +4000,15 @@ async function renderAiReferenceCarouselForRunInScope(params: {
               ...(readability.looked.some((line) => !readability.hardToRead.includes(line) && !readability.unmeasured.includes(line))
                 ? { cleared: readability.looked.filter((line) => !readability.hardToRead.includes(line) && !readability.unmeasured.includes(line)) }
                 : {}),
+              ...(repaint ? { repaint } : {}),
             }
-          : readability,
+          : { ...readability, ...(repaint ? { repaint } : {}) }
+        slideMetadata[index] = {
+          ...record,
+          ...(hard ? { reason_codes: Array.from(new Set([...codes, code])) } : {}),
+          // The cover's record keeps its ENG-1804 name; every other slide's is `readability`.
+          ...(index === 0 ? { cover_readability: entry } : { readability: entry }),
+        }
       }
     }
     const repaintRepeatedPictures = async (): Promise<void> => {
@@ -4206,11 +4314,11 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       console.warn('[ai-reference-carousel] picture repeat check failed', { runId: params.runId, error: message })
       pictureRepeatsRecord = { ...(pictureRepeatsRecord ?? {}), error: message }
     })
-    // ENG-1804 — the cover as it ships, looked at for words too close in colour to what is behind
-    // them (the navy headline over a dark road sign in the photo). Words the pixels do not clear are
-    // flagged and hold an unattended publish. The template's cover sets its own colours: not looked at.
-    await checkCoverReadability().catch((error: unknown) => {
-      console.warn('[ai-reference-carousel] cover readability check failed', { runId: params.runId, error: error instanceof Error ? error.message.slice(0, 200) : String(error) })
+    // ENG-1804 / ENG-2036 — every painted slide as it ships, looked at for words too close in colour to
+    // what is behind them. A slide other than the cover is repainted once for them; words the pixels
+    // still do not clear are flagged and hold an unattended publish. Template slides set their own colours.
+    await checkSlideReadability().catch((error: unknown) => {
+      console.warn('[ai-reference-carousel] slide readability check failed', { runId: params.runId, error: error instanceof Error ? error.message.slice(0, 200) : String(error) })
     })
     paintingMs = Date.now() - paintingStartedAt
     await paintProgress.close()

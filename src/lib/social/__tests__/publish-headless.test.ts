@@ -467,6 +467,8 @@ describe('every gate refuses with its own code', () => {
     ['artwork_repeats_cover_subject', 'painted_picture_repeated', 'Two slides show the same picture'],
     ['artwork_repeats_other_slide', 'painted_picture_repeated', 'Two slides show the same picture'],
     ['cover_words_hard_to_read', 'cover_words_hard_to_read', 'Some words on the cover are hard to read'],
+    // ENG-2036 — the same on another painted slide, still so after its one repaint.
+    ['slide_words_hard_to_read', 'slide_words_hard_to_read', 'Some words on one slide are hard to read'],
     // ENG-1893 — a still from the piece's own video on a slide naming a person, its face unconfirmed.
     ['source_video_frame_unconfirmed', 'source_video_frame_needs_check', 'check the photo before it publishes'],
   ])('ENG-889 / ENG-1005 — a routine publish of a carousel carrying %s is held for a human as %s', async (code, held, sentence) => {
