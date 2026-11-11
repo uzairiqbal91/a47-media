@@ -22,7 +22,6 @@ import { promisify } from 'node:util'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import type { AdPlanBeat } from '@/lib/ads/plan-ad'
-import { ffmpegBinaryPath, FFMPEG_TIMEOUT_MS } from '@/lib/clip-reel/compose-seventy-thirty'
 import { REEL_FRAME, REEL_SAFE_RECT } from '@/lib/clip-reel/reel-safe-zone'
 import {
   claimIsFresh,
@@ -36,6 +35,13 @@ import { buildTosPublicUrl } from '@/lib/storage/tos-client'
 import { deleteVideoFromStorage, uploadVideoToStorage } from '@/lib/storage/upload-video'
 
 const execFileAsync = promisify(execFile)
+
+/**
+ * Same value as the reel compositor's FFMPEG_TIMEOUT_MS. Kept here because importing that
+ * module loads `ffmpeg-static`, which `/api/internal/ad-captions` excludes from its bundle
+ * (ENG-2032: the route crashed on load in production).
+ */
+const CAPTION_FFMPEG_TIMEOUT_MS = 120_000
 
 export const AD_CAPTIONS_KEY = 'adCaptions'
 export const CAPTIONS_PENDING_NOTE = 'Captions are still being added.'
@@ -320,8 +326,10 @@ function filterPath(path: string): string {
   return path.replace(/\\/g, '\\\\').replace(/:/g, '\\:').replace(/'/g, '\\\'')
 }
 
-function usableBinary(explicit?: string | null): string | null {
+async function usableBinary(explicit?: string | null): Promise<string | null> {
   if (typeof explicit === 'string') return existsSync(explicit) ? explicit : null
+  // Loaded only when no binary was handed in. A static import crashes the caption route (ENG-2032).
+  const { ffmpegBinaryPath } = await import('@/lib/clip-reel/compose-seventy-thirty')
   return ffmpegBinaryPath()
 }
 
@@ -489,11 +497,11 @@ async function drawCaptions(
     ]
     const tail = ['-movflags', '+faststart', dest]
     try {
-      await execFileAsync(binary, [...args, '-c:a', 'aac', '-b:a', '128k', ...tail], { timeout: FFMPEG_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 })
+      await execFileAsync(binary, [...args, '-c:a', 'aac', '-b:a', '128k', ...tail], { timeout: CAPTION_FFMPEG_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 })
     } catch (error) {
       const message = error instanceof Error ? error.message : ''
       if (!/audio|stream map|matches no streams/i.test(message)) throw error
-      await execFileAsync(binary, [...args, '-an', ...tail], { timeout: FFMPEG_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 })
+      await execFileAsync(binary, [...args, '-an', ...tail], { timeout: CAPTION_FFMPEG_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 })
     }
     return await readFile(dest)
   } finally {
@@ -624,7 +632,7 @@ export async function burnStoredAdCaptions(
   }
   if (!record) return { state: 'skipped' }
   if (row.reupload_status !== REUPLOAD_COMPLETED) return { state: 'pending' }
-  const ffmpeg = usableBinary(binary)
+  const ffmpeg = await usableBinary(binary)
   if (!ffmpeg) {
     console.warn('[ad-captions] ffmpeg is not in this function', generationId)
     return { state: 'pending' }
