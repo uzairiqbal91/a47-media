@@ -170,6 +170,15 @@ const CAVEAT_TEXT: Record<string, string> = {
   depicts_unverified_person: 'Check it: the person in it is not one the story mentions.',
   exact_event_not_confirmed: 'Check it: it could not be confirmed to show this exact event.',
 }
+/**
+ * ENG-2061 — the slide's picture note could not be followed (written by the painted renderer; defined
+ * here, as `carousel-slide-photo-request.ts` imports this module and re-exports it).
+ */
+export const PHOTO_NOTE_NOT_FOLLOWED_CODE = 'photo_note_not_followed'
+const PHOTO_NOTE_NOT_FOLLOWED_TEXT = 'Your picture note for this slide could not be followed: no photo or AI picture of what it asked for could be made. Try a different note, or attach your own photo.'
+/** A slide whose layout or style has no picture: a different note or photo cannot help there. */
+const PHOTO_NOTE_NO_PICTURE_TEXT = 'Your picture note can\'t be used on this slide: its layout has no picture.'
+
 /** Said of a placed photo whose own gate verdict is a refusal: a photo policy let it through. */
 const PLACED_DESPITE_GATE = 'Placed although the checks could not confirm it shows this exact event or person. Check it.'
 
@@ -428,9 +437,11 @@ export function slidePhotoReasons(
   const slides = Array.isArray(snapshot.slides) ? snapshot.slides : []
   const gates = gateByPosition(snapshot, selected)
   const out: SlidePhotoReason[] = []
+  const noteNotFollowed = new Set<number>()
   slides.forEach((value, index) => {
     const slide = readSlide(value, index)
     if (!slide) return
+    if (slide.codes.includes(PHOTO_NOTE_NOT_FOLLOWED_CODE)) noteNotFollowed.add(slide.position)
     const gate = gates.get(slide.position)
 
     // ENG-1358 — the picture that ships is a photo-style AI picture: labelled so, whatever else the record says.
@@ -477,5 +488,9 @@ export function slidePhotoReasons(
       why: noPhotoWhy(slide, gate && !gate.passed ? gate.codes : []),
     })
   })
-  return out.sort((a, b) => a.position - b.position)
+  return out
+    .map((reason) => (noteNotFollowed.has(reason.position)
+      ? { ...reason, why: `${reason.why} ${reason.outcome === 'no_picture_by_design' ? PHOTO_NOTE_NO_PICTURE_TEXT : PHOTO_NOTE_NOT_FOLLOWED_TEXT}` }
+      : reason))
+    .sort((a, b) => a.position - b.position)
 }

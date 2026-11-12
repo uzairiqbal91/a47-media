@@ -466,3 +466,19 @@ describe('ENG-1893 — "Why each photo" names every photo a several-panel slide 
     expect(slide.why).toContain('Its other 2 panels show further photos that passed the same checks for this slide.')
   })
 })
+
+describe('slidePhotoReasons — a picture note that could not be followed (ENG-2061)', () => {
+  it('says so on that slide only', () => {
+    const slides = structuredClone(PAINTED_SLIDES)
+    slides[0].reason_codes = [...(slides[0].reason_codes ?? []), 'photo_note_not_followed']
+    const reasons = slidePhotoReasons(painted(slides))
+    expect(reasons.find((reason) => reason.position === 1)!.why).toContain('Your picture note for this slide could not be followed')
+    expect(reasons.filter((reason) => reason.position !== 1).every((reason) => !reason.why.includes('picture note'))).toBe(true)
+  })
+  it('on a slide whose design has no picture, says the note cannot be used there (no "try a different note")', () => {
+    const slide = { position: 2, reason_codes: ['photo_note_not_followed'], content_asset: { asset_type: 'typographic_fallback', reason_code: 'layout_has_no_picture' } }
+    const [reason] = slidePhotoReasons(painted([slide]))
+    expect(reason.why).toContain('can\'t be used on this slide')
+    expect(reason.why).not.toContain('Try a different note')
+  })
+})

@@ -8,6 +8,7 @@ import {
   compositePhotoWindows,
   detectPhotoWindows,
   fitPhotoToWindow,
+  OPERATOR_PHOTO_CENTRE,
   hardCompositePhoto,
   personKeepBoxes,
   photoWindowGate,
@@ -835,5 +836,40 @@ describe('ENG-1889 — a photo window keeps the person, not the busiest corner',
     expect(kept.edits).toContain('text_safe_crop')
     // The face is 160 x 162 px at 1600 x 900; at the window's scale (600/900) that is ~11.5k pixels, all kept.
     expect(await showsFace(kept.raw, 450, 600)).toBeGreaterThan(11_000)
+  })
+})
+
+describe('ENG-2062 — the operator\'s own photo is framed as the Fix slides preview shows it', () => {
+  // Prod 12 Nov (Amna): a 1536 x 864 premiere photo on a 1080 x 1440 full-bleed cover. The preview
+  // (`object-fit: cover`, centred) showed both people; saliency kept the left part instead.
+  const photo = async () => {
+    const W = 1536, H = 864
+    const third = (r: number, g: number, b: number) => sharp({ create: { width: W / 3, height: H, channels: 3, background: { r, g, b } } }).png().toBuffer()
+    // Left third loud (what saliency picks), middle a flat grey (the two people), right dark.
+    const stripes = Buffer.from(`<svg width="${W / 3}" height="${H}" xmlns="http://www.w3.org/2000/svg">${Array.from({ length: 26 }, (_, i) => `<rect x="${i * 20}" y="0" width="10" height="${H}" fill="${['#e11d48', '#facc15', '#2563eb'][i % 3]}"/>`).join('')}</svg>`)
+    return sharp({ create: { width: W, height: H, channels: 3, background: { r: 0, g: 0, b: 0 } } })
+      .composite([
+        { input: await sharp(stripes).png().toBuffer(), left: 0, top: 0 },
+        { input: await third(128, 128, 128), left: W / 3, top: 0 },
+        { input: await third(20, 20, 30), left: (2 * W) / 3, top: 0 },
+      ])
+      .png().toBuffer()
+  }
+
+  it('crops on the centre, the same columns the preview shows', async () => {
+    const fitted = await fitPhotoToWindow(await photo(), 1080, 1440, { protect: [OPERATOR_PHOTO_CENTRE] })
+    // Cover scale 1440/864 = 1.667: the photo is 2560 wide, the window keeps x 740..1820 of it — the
+    // whole middle third (853..1707) with a strip either side.
+    const px = (x: number) => fitted.raw.subarray((720 * 1080 + x) * 3, (720 * 1080 + x) * 3 + 3)
+    expect([...px(540)]).toEqual([128, 128, 128])
+    expect(px(0)[0]).toBeGreaterThan(150)
+    expect(Math.max(...px(1079))).toBeLessThan(40)
+    expect(fitted.edits).toContain('text_safe_crop')
+  })
+
+  it('without it, saliency crops to the loud edge (the bug)', async () => {
+    const fitted = await fitPhotoToWindow(await photo(), 1080, 1440)
+    const mid = fitted.raw.subarray((720 * 1080 + 540) * 3, (720 * 1080 + 540) * 3 + 3)
+    expect([...mid]).not.toEqual([128, 128, 128])
   })
 })

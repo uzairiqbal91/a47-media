@@ -1220,6 +1220,15 @@ export function personKeepBoxes(faces: readonly NormalizedBox[]): NormalizedBox[
 }
 
 /**
+ * ENG-2062 (Amna, 12 Nov: her own wide photo of Peter Safran and James Gunn showed both in the Fix
+ * slides preview, but the full-bleed cover kept the left part and cut James Gunn off) — the keep box
+ * for a photo the operator uploaded: a point at the photo's middle, so the crop is centred exactly as
+ * the preview shows it (`object-fit: cover`, centred). Their photo is framed as they saw it, never by
+ * saliency, its lettering or its faces.
+ */
+export const OPERATOR_PHOTO_CENTRE: NormalizedBox = { x: 0.5, y: 0.5, width: 0, height: 0 }
+
+/**
  * ENG-1822 — the cover crop that keeps the photo's prominent text whole, or (text wider than the
  * window) the whole photo contained over a blurred, darkened cover of itself. Null when the text sits
  * on no cropped axis (nothing is cut either way): the salient crop then stands.

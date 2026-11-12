@@ -60,6 +60,7 @@ import {
   GRAPHIC_MODEL_SELECTED_CEILING_MS,
   MAX_REFERENCE_BYTES,
   MAX_REFERENCES,
+  FALLBACK_RUNG_RESERVE_MS,
   MIN_LADDER_RUNG_MS,
   namedFallbackReserveMs,
   type GraphicModel,
@@ -86,8 +87,12 @@ export interface GraphicImageResult {
     label?: string
     host?: string
     status: 'loaded' | 'dropped'
-    reason?: 'fetch_failed' | 'unsupported_type' | 'reference_limit'
-    /** ENG-422 face masking. Present only on the roles that are masked — see {@link inlineReferences}. */
+    /**
+     * `reference_deadline` (ENG-2060): still being prepared when the slide had to start painting, so it
+     * was painted without this one (see `references` in {@link generateGraphicImage}).
+     */
+    reason?: 'fetch_failed' | 'unsupported_type' | 'reference_limit' | 'reference_deadline'
+    /** ENG-422 face masking. Present only on the roles that are masked — see {@link startInliningReferences}. */
     facesDetected?: number
     facesMasked?: number
     /** Vision could not answer, so this reference was passed through UNCHECKED. Never inferred from
@@ -447,6 +452,8 @@ export type PreparedReference = Awaited<ReturnType<typeof prepareReference>>
 /** The only thing a label changes about preparation: a style/layout reference is face-masked, and
  *  described when asked. Every other label (content, logo, none) is prepared the same way. */
 const isStyleLike = (label: string | undefined) => label === 'style' || label === 'layout'
+/** ENG-2060 — how often the last rung looks again at whether the ready references are enough. */
+const REFERENCE_CUT_POLL_MS = 1_000
 
 function prewarmKey(url: string, label: string | undefined, describeStyle: boolean): string {
   const role = isStyleLike(label) ? (describeStyle ? 'style+described' : 'style') : 'plain'
@@ -538,6 +545,13 @@ export function createReferencePrewarm(): ReferencePrewarm {
   }
 }
 
+type InlinedReferences = {
+  images: Array<{ base64: string; mimeType: string }>
+  trace: GraphicImageResult['referenceTrace']
+  /** ENG-527 — assembled style prose, one entry per described reference. Empty unless asked for. */
+  styleDescriptions: string[]
+}
+
 /**
  * Fetch reference images and inline them as base64, downscaling anything over the per-reference cap.
  *
@@ -550,7 +564,7 @@ export function createReferencePrewarm(): ReferencePrewarm {
  * fan-out. The images, the trace and the style descriptions keep the references' own order — the
  * prompt names them by position — whatever order the preparations finish in.
  */
-async function inlineReferences(
+function startInliningReferences(
   urls: string[],
   labels: string[],
   describeStyle = false,
@@ -559,58 +573,90 @@ async function inlineReferences(
   /** ENG-1141 — the run and workspace the reference reads are spent on. */
   attribution?: CostAttribution,
   maskText?: GenerateGraphicImageOptions['maskReferenceText'],
-): Promise<{
-  images: Array<{ base64: string; mimeType: string }>
-  trace: GraphicImageResult['referenceTrace']
-  /** ENG-527 — assembled style prose, one entry per described reference. Empty unless asked for. */
-  styleDescriptions: string[]
-}> {
+): {
+  done: Promise<InlinedReferences>
+  /**
+   * ENG-2060 — the references ready right now, in the same shape: one still being prepared is
+   * dropped (`reference_deadline`). The preparation goes on; `done` still settles with all of them.
+   */
+  readySoFar: () => InlinedReferences
+} {
   const host = (url: string) => {
     try { return new URL(url).hostname } catch { return undefined }
   }
-  const trace: GraphicImageResult['referenceTrace'] = urls.slice(MAX_REFERENCES).map((url, offset) => {
+  const overLimit: GraphicImageResult['referenceTrace'] = urls.slice(MAX_REFERENCES).map((url, offset) => {
     const index = MAX_REFERENCES + offset
     return { index, label: labels[index], host: host(url), status: 'dropped' as const, reason: 'reference_limit' as const }
   })
-  const prepared = await Promise.all(
-    urls.slice(0, MAX_REFERENCES).map(async (url, index) => {
-      // ENG-808 — the render may already be preparing this reference; its trace is re-stamped with
-      // THIS call's position and label (a style-warmed reference can be this call's layout anchor).
-      // ENG-863 — a story picture to be fitted is never taken warm: the warm-up prepares style
-      // references only, and a warmed copy would not have been fitted.
-      const fitsContent = labels[index] === 'content' && Boolean(contentMaxEdgePx)
-      const warmed = fitsContent ? undefined : prewarm?.take(url, labels[index], describeStyle)
-      if (!warmed) return prepareReference(url, index, labels[index], host(url), describeStyle, contentMaxEdgePx, attribution)
-      const joined = await warmed
-      if (joined.trace.status !== 'dropped') return { ...joined, trace: { ...joined.trace, index, label: labels[index] } }
-      // A shared preparation that was dropped was never THIS call's own attempt: it makes one, a
-      // moment later (still inside the rung's reference deadline).
-      await new Promise((resolve) => setTimeout(resolve, SHARED_DROP_RETRY_DELAY_MS))
-      const own = await prepareReference(url, index, labels[index], host(url), describeStyle, contentMaxEdgePx, attribution)
-      return { ...own, trace: { ...own.trace, index, label: labels[index], retriedAfterSharedDrop: true as const } }
-    }),
-  )
-  // ENG-1822 — words blurred last: the description and the face scan read the reference as it is.
-  const masked = maskText?.indexes.length
-    ? await Promise.all(prepared.map(async (reference, index) => {
-      if (!reference.image || !maskText.indexes.includes(index)) return reference
-      try {
-        const out = await maskText.mask(Buffer.from(reference.image.base64, 'base64'), reference.image.mimeType, index)
-        const capped = await capReferenceBytes(Buffer.from(out.bytes), out.mimeType)
-        return { ...reference, image: { base64: capped.buf.toString('base64'), mimeType: capped.mimeType }, trace: { ...reference.trace, textMasked: out.masked, ...(out.cleaned ? { referenceCleaned: out.cleaned } : {}) } }
-      } catch {
-        return { ...reference, trace: { ...reference.trace, textMaskFailed: true as const } }
-      }
-    }))
-    : prepared
-  const out: Array<{ base64: string; mimeType: string }> = []
-  const styleDescriptions: string[] = []
-  for (const reference of masked) {
-    if (reference.image) out.push(reference.image)
-    if (reference.styleSummary) styleDescriptions.push(reference.styleSummary)
-    trace.push(reference.trace)
+  const kept = urls.slice(0, MAX_REFERENCES)
+  const settled: Array<PreparedReference | undefined> = kept.map(() => undefined)
+  const prepare = async (url: string, index: number): Promise<PreparedReference> => {
+    // ENG-808 — the render may already be preparing this reference; its trace is re-stamped with
+    // THIS call's position and label (a style-warmed reference can be this call's layout anchor).
+    // ENG-863 — a story picture to be fitted is never taken warm: the warm-up prepares style
+    // references only, and a warmed copy would not have been fitted.
+    const fitsContent = labels[index] === 'content' && Boolean(contentMaxEdgePx)
+    const warmed = fitsContent ? undefined : prewarm?.take(url, labels[index], describeStyle)
+    if (!warmed) return prepareReference(url, index, labels[index], host(url), describeStyle, contentMaxEdgePx, attribution)
+    const joined = await warmed
+    if (joined.trace.status !== 'dropped') return { ...joined, trace: { ...joined.trace, index, label: labels[index] } }
+    // A shared preparation that was dropped was never THIS call's own attempt: it makes one, a
+    // moment later (still inside the rung's reference deadline).
+    await new Promise((resolve) => setTimeout(resolve, SHARED_DROP_RETRY_DELAY_MS))
+    const own = await prepareReference(url, index, labels[index], host(url), describeStyle, contentMaxEdgePx, attribution)
+    return { ...own, trace: { ...own.trace, index, label: labels[index], retriedAfterSharedDrop: true as const } }
   }
-  return { images: out, trace: trace.sort((a, b) => a.index - b.index), styleDescriptions }
+  // ENG-1822 — words blurred last: the description and the face scan read the reference as it is.
+  const masked = async (reference: PreparedReference, index: number): Promise<PreparedReference> => {
+    if (!maskText?.indexes.length || !reference.image || !maskText.indexes.includes(index)) return reference
+    try {
+      const out = await maskText.mask(Buffer.from(reference.image.base64, 'base64'), reference.image.mimeType, index)
+      const capped = await capReferenceBytes(Buffer.from(out.bytes), out.mimeType)
+      return { ...reference, image: { base64: capped.buf.toString('base64'), mimeType: capped.mimeType }, trace: { ...reference.trace, textMasked: out.masked, ...(out.cleaned ? { referenceCleaned: out.cleaned } : {}) } }
+    } catch {
+      return { ...reference, trace: { ...reference.trace, textMaskFailed: true as const } }
+    }
+  }
+  const assemble = (references: Array<PreparedReference | undefined>): InlinedReferences => {
+    const images: Array<{ base64: string; mimeType: string }> = []
+    const styleDescriptions: string[] = []
+    const trace = [...overLimit]
+    references.forEach((reference, index) => {
+      if (!reference) {
+        trace.push({ index, label: labels[index], host: host(kept[index]), status: 'dropped', reason: 'reference_deadline' })
+        return
+      }
+      if (reference.image) images.push(reference.image)
+      if (reference.styleSummary) styleDescriptions.push(reference.styleSummary)
+      trace.push(reference.trace)
+    })
+    return { images, trace: trace.sort((a, b) => a.index - b.index), styleDescriptions }
+  }
+  // ENG-808 — the references are prepared at the same time, not one after another. The images, the
+  // trace and the style descriptions keep the references' own order whatever order they finish in.
+  const done = Promise.all(kept.map(async (url, index) => {
+    const reference = await masked(await prepare(url, index), index)
+    settled[index] = reference
+    return reference
+  })).then(assemble)
+  return { done, readySoFar: () => assemble(settled) }
+}
+
+/**
+ * ENG-2060 — the prompt numbers its references in the order they were handed over; when a slow one is
+ * left out (`reference_deadline`), every image after it moves up one. This says which of the prompt's
+ * references the attached images are, in order. Null when none was left out. PURE.
+ */
+export function attachedReferencesNote(trace: GraphicImageResult['referenceTrace']): string | null {
+  const inOrder = [...trace].sort((a, b) => a.index - b.index)
+  const missing = inOrder.filter((entry) => entry.reason === 'reference_deadline')
+  if (missing.length === 0) return null
+  const attached = inOrder.filter((entry) => entry.status === 'loaded')
+  const name = (entry: (typeof trace)[number]) => `Reference ${entry.index + 1}${entry.label ? ` (${entry.label})` : ''}`
+  return [
+    `ATTACHED REFERENCES: ${missing.map(name).join(', ')} could not be attached; ignore what this prompt says about ${missing.length === 1 ? 'it' : 'them'}.`,
+    `The images attached are, in order: ${attached.map((entry, position) => `image ${position + 1} is ${name(entry)}`).join('; ')}.`,
+  ].join(' ')
 }
 
 /** One rung. Returns bytes or throws; the ladder decides what a throw means. */
@@ -692,9 +738,43 @@ export async function generateGraphicImage(
   // one describe pass and one face-mask pass instead of paying for each twice.
   let inlined: Array<{ base64: string; mimeType: string }> | undefined
   let inlining: Promise<void> | undefined
+  let started: ReturnType<typeof startInliningReferences> | undefined
+  let referencesStartedAt = 0
+  /** ENG-2060 — the ladder painted with the references that were ready; the rest finish unused. */
+  let referencesCut = false
   let referenceTrace: GraphicImageResult['referenceTrace'] = []
   let styleDescriptions: string[] = []
   let referencesMs: number | null = null
+  const settle = (result: InlinedReferences) => {
+    inlined = result.images
+    referenceTrace = result.trace
+    styleDescriptions = result.styleDescriptions
+    referencesMs = Date.now() - referencesStartedAt
+  }
+  /** Whether the inlining finished within `ms`; rejects with its own error if it failed. */
+  const settledWithin = (pending: Promise<void>, ms: number) => new Promise<boolean>((resolve, reject) => {
+    const timer = setTimeout(() => resolve(false), ms)
+    pending.then(() => { clearTimeout(timer); resolve(true) }, (error: unknown) => { clearTimeout(timer); reject(error) })
+  })
+  /**
+   * ENG-2060 (production, 12 Nov) — paint with the references that are ready: every reference that is
+   * not a style reference (the story picture, the brand mark), every LAYOUT reference (the slide's own
+   * look), and at least one style reference (or none was asked for). One-rung carousel slides waited
+   * the whole budget on a slow face scan or style description ("references exceeded the image budget")
+   * and went to the html template. False, and nothing taken, when what is ready is not enough.
+   */
+  const takeReadyReferences = (): boolean => {
+    const ready = started?.readySoFar()
+    if (!ready) return false
+    const loaded = (index: number) => ready.trace.some((entry) => entry.index === index && entry.status === 'loaded')
+    const wanted = refUrls.map((_, index) => index).filter((index) => index < MAX_REFERENCES)
+    const required = wanted.filter((index) => !isStyleLike(referenceLabels[index]) || referenceLabels[index] === 'layout')
+    const styles = wanted.filter((index) => referenceLabels[index] === 'style')
+    if (!required.every(loaded) || (styles.length > 0 && required.every((index) => referenceLabels[index] !== 'layout') && !styles.some(loaded))) return false
+    referencesCut = true
+    settle(ready)
+    return true
+  }
   /**
    * The inlined references, waited for within THIS rung's window (`forModel`): reference work —
    * fetching, resizing, describing, face-masking, each with the vision providers' own retries —
@@ -702,21 +782,23 @@ export async function generateGraphicImage(
    * was judged. A rung that runs out of its window here fails like any other availability
    * failure and the next rung waits for the SAME inlining, within its own window; the work is
    * never started twice. A rejection of the inlining itself is not cached, so a later rung may
-   * retry it.
+   * retry it. ENG-2060 — on the LAST rung (no later rung to wait on its behalf), once only one real
+   * attempt is left in the window, the rung paints as soon as the references that are ready are
+   * enough (`takeReadyReferences`, checked again every second) instead of waiting to the end of it.
    */
   const references = async (forModel: GraphicModel) => {
     // Settled: no deadline to arm, no timer to leave behind.
     if (inlined === undefined) {
       if (inlining === undefined) {
+        referencesStartedAt = Date.now()
+        const current = refUrls.length
+          ? startInliningReferences(refUrls, referenceLabels, opts.describeStyleReferences === true, opts.referencePrewarm, opts.contentReferenceMaxEdgePx, opts.referenceAttribution ?? opts.attribution, opts.maskReferenceText)
+          : undefined
+        started = current
         inlining = (async () => {
-          const referencesStartedAt = Date.now()
-          const result = refUrls.length
-            ? await inlineReferences(refUrls, referenceLabels, opts.describeStyleReferences === true, opts.referencePrewarm, opts.contentReferenceMaxEdgePx, opts.referenceAttribution ?? opts.attribution, opts.maskReferenceText)
-            : { images: [], trace: [], styleDescriptions: [] }
-          inlined = result.images
-          referenceTrace = result.trace
-          styleDescriptions = result.styleDescriptions
-          referencesMs = Date.now() - referencesStartedAt
+          const result = current ? await current.done : { images: [], trace: [], styleDescriptions: [] }
+          // A ladder that already painted with what was ready keeps that record.
+          if (!referencesCut) settle(result)
         })().catch((error: unknown) => {
           inlining = undefined
           throw error
@@ -728,11 +810,18 @@ export async function generateGraphicImage(
       // Bounded by what the LADDER leaves this rung — the remainder less the later rungs'
       // reserves — not by the rung's provider ceiling: a slow-but-healthy reference stage must
       // not evict a rung the ladder still has room for once the references arrive.
-      await withDeadline(
-        inlining,
-        Math.max(1_000, remainingMs() - reservePerLaterRungMs * fallbacksAfter(forModel)),
-        `${forModel} references`,
-      )
+      const windowMs = Math.max(1_000, remainingMs() - reservePerLaterRungMs * fallbacksAfter(forModel))
+      if (fallbacksAfter(forModel) > 0) {
+        await withDeadline(inlining, windowMs, `${forModel} references`)
+      } else {
+        const windowEndsAt = Date.now() + windowMs
+        const cutAfterMs = windowMs - FALLBACK_RUNG_RESERVE_MS
+        if (cutAfterMs <= 0 || !(await settledWithin(inlining, cutAfterMs))) {
+          while (inlined === undefined && !takeReadyReferences()) {
+            await withDeadline(settledWithin(inlining, REFERENCE_CUT_POLL_MS), Math.max(1, windowEndsAt - Date.now()), `${forModel} references`)
+          }
+        }
+      }
     }
     // Read through a call: the assignment above happens inside a closure, which the type
     // checker's narrowing of `inlined` cannot see.
@@ -763,14 +852,16 @@ export async function generateGraphicImage(
     const closed = closing ? `${told}\n\n${closing}` : told
     // ENG-1822 — the blurred-words note only when words were blurred (OCR may find none to blur).
     const maskNote = opts.maskReferenceText?.note?.trim()
-    return maskNote && referenceTrace.some((entry) => (entry.textMasked ?? 0) > 0) ? `${closed}\n\n${maskNote}` : closed
+    const masked = maskNote && referenceTrace.some((entry) => (entry.textMasked ?? 0) > 0) ? `${closed}\n\n${maskNote}` : closed
+    const cutNote = referencesCut ? attachedReferencesNote(referenceTrace) : null
+    return cutNote ? `${masked}\n\n${cutNote}` : masked
   }
 
   /**
    * The same masked bytes the GPT and Gemini rungs get, shaped for Seedream.
    *
    * BytePlus takes `image: [...]` as URLs, so this rung used to hand over `refUrls` untouched and
-   * let BytePlus fetch them — which meant it never ran `inlineReferences`, and therefore never ran
+   * let BytePlus fetch them — which meant it never ran `startInliningReferences`, and therefore never ran
    * face masking (ENG-422). A `data:` URI IS a URL, and BytePlus accepts one: probed 2026-08-31,
    * Seedream Lite accepted a real 697 KB masked reference in 25.7s. Bare base64 is rejected — the
    * `data:` prefix is load-bearing.

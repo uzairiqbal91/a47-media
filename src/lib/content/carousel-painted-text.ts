@@ -607,37 +607,98 @@ function readAsDigitGroups(word: string, read: Set<string>): boolean {
 /** ENG-1949 — this many copy words of four or more letters in a row that OCR never read are a painted line it lost. */
 export const UNREAD_COPY_RUN_MIN_WORDS = 3
 
+/** Copy words split the way OCR splits them: hyphens and slashes split both sides. */
+const copyTokensOf = (text: string) => text.split(/[\s\-‐-―/]+/u).map(normalizeToken).filter(Boolean)
+
+/** How many times each OCR token was read, two adjacent tokens also counting as one ("LIGHT-" "VEHICLE"). */
+function readCounts(paintedTokens: string[]): Map<string, number> {
+  const counts = new Map<string, number>()
+  const add = (token: string) => counts.set(token, (counts.get(token) ?? 0) + 1)
+  paintedTokens.forEach(add)
+  for (let i = 0; i + 1 < paintedTokens.length; i++) add(paintedTokens[i] + paintedTokens[i + 1])
+  return counts
+}
+
 /**
- * ENG-1949 (production a69e3372, 6 Nov) — the copy OCR never read: the first run of
- * {@link UNREAD_COPY_RUN_MIN_WORDS} or more copy words of four or more letters in a row, none of them
+ * ENG-1949 (production a69e3372, 6 Nov) — the copy OCR never read: the first run of `minRun` (by default
+ * {@link UNREAD_COPY_RUN_MIN_WORDS}) or more copy words of four or more letters in a row, none of them
  * among the OCR words. The full-bleed composite lifts only the words OCR boxed back over the photo, so
  * a painted line OCR lost (small caps on a busy paint) is drawn over: the cover's second subtitle line
  * shipped cut in half. One misread word is OCR's noise; a run of them is a line. Lenient on how OCR
  * splits words: hyphens and slashes split both sides, and two adjacent OCR words also count as one
  * ("LIGHT-" "VEHICLE"). The brand's own words never decide. Returns the run's words, or [] when none.
+ *
+ * ENG-2060 (production 56924e02, 12 Nov) — `countRepeats`: each time a copy word appears it needs its
+ * own read. The headline "West Terminal links…" counted as read because the body says "West Terminal"
+ * too, and the headline's pair shipped half-covered by the photo.
  */
-export function copyWordsUnread(paintedWords: string[], copyLines: string[], brandTokens: Set<string> = new Set()): string[] {
-  const tokensOf = (text: string) => text.split(/[\s\-‐-―/]+/u).map(normalizeToken).filter(Boolean)
-  const paintedTokens = paintedWords.flatMap(tokensOf)
-  const read = new Set(paintedTokens)
-  for (let i = 0; i + 1 < paintedTokens.length; i++) read.add(paintedTokens[i] + paintedTokens[i + 1])
+export function copyWordsUnread(
+  paintedWords: string[],
+  copyLines: string[],
+  brandTokens: Set<string> = new Set(),
+  options: { minRun?: number; countRepeats?: boolean } = {},
+): string[] {
+  const minRun = Math.max(1, options.minRun ?? UNREAD_COPY_RUN_MIN_WORDS)
+  const paintedTokens = paintedWords.flatMap(copyTokensOf)
+  const left = readCounts(paintedTokens)
+  const read = (token: string) => (left.get(token) ?? 0) > 0
+  const spend = (tokens: string[]) => {
+    if (options.countRepeats) for (const token of tokens) left.set(token, (left.get(token) ?? 0) - 1)
+  }
+  const asSet = new Set(left.keys())
   for (const line of copyLines) {
     let run: string[] = []
     for (const word of line.split(/\s+/)) {
-      const parts = tokensOf(word)
+      const parts = copyTokensOf(word)
       const joined = normalizeToken(word)
       const meaningful = parts.filter((part) => part.length >= REPEATED_LINE_MIN_LETTERS && !brandTokens.has(part))
       if (meaningful.length === 0) continue
-      if (read.has(joined) || meaningful.every((part) => read.has(part) || misreadOf(part, paintedTokens)) || readAsContraction(word, read) || readAsDigitGroups(word, read)) {
-        if (run.length >= UNREAD_COPY_RUN_MIN_WORDS) return run
+      const asWhole = read(joined)
+      const asParts = !asWhole && meaningful.every((part) => read(part))
+      // Counted: an exact read already spent on another appearance is not a misread of this one.
+      const misread = (part: string) => misreadOf(part, options.countRepeats ? paintedTokens.filter((token) => token !== part) : paintedTokens)
+      if (asWhole || asParts || meaningful.every((part) => read(part) || misread(part)) || readAsContraction(word, asSet) || readAsDigitGroups(word, asSet)) {
+        if (asWhole) spend([joined])
+        else if (asParts) spend(meaningful)
+        if (run.length >= minRun) return run
         run = []
         continue
       }
       run.push(word.replace(/[^\p{L}\p{N}\-‐-―/]+/gu, ''))
     }
-    if (run.length >= UNREAD_COPY_RUN_MIN_WORDS) return run
+    if (run.length >= minRun) return run
   }
   return []
+}
+
+/**
+ * ENG-2060 (production 56924e02, 12 Nov, Dubai Metro slide 4) — the copy words OCR read on the paint
+ * but no longer reads once the photo is pasted under the copy: a word the composite covered, or lifted
+ * so faintly it ghosts over the photo ("West Terminal" shipped half-erased, and the vision word check,
+ * told the expected words, read it as a match). Counted per appearance, copy words of four or more
+ * letters only (the photo's own texture can read as short words), the brand's never. PURE.
+ */
+export function copyWordsLostInPaste(
+  paintedWords: string[],
+  pastedWords: string[],
+  copyLines: string[],
+  brandTokens: Set<string> = new Set(),
+): string[] {
+  const copy = new Set(copyLines.flatMap(copyTokensOf).filter((token) => token.length >= REPEATED_LINE_MIN_LETTERS && !brandTokens.has(token)))
+  // Lenient on how OCR splits a word, as `copyWordsUnread` is: two adjacent OCR words count as one.
+  const count = (words: string[]) => new Map([...readCounts(words.flatMap(copyTokensOf))].filter(([token]) => copy.has(token)))
+  const before = count(paintedWords)
+  const after = count(pastedWords)
+  const pastedTokens = pastedWords.flatMap(copyTokensOf)
+  const lost: string[] = []
+  for (const [token, times] of before) {
+    const missing = times - (after.get(token) ?? 0)
+    // A word the composite reads with one letter swapped is still there.
+    if (missing > 0 && !misreadOf(token, pastedTokens.filter((candidate) => candidate !== token))) {
+      for (let i = 0; i < missing; i++) lost.push(token)
+    }
+  }
+  return lost
 }
 
 /** Shift measured words into the kept window's coordinates. Words that left the window stay

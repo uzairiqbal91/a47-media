@@ -16,7 +16,7 @@ vi.mock('@/lib/content/carousel-copy-fit', async (importActual) => {
   return { ...actual, rewriteCarouselCopyRemembering: (...args: unknown[]) => rewriteMock(...args) }
 })
 
-import { composeHtmlFallbackSlide, coverHeadlineInEmptyPanel } from '@/lib/content/render-html-carousel'
+import { composeHtmlFallbackSlide, coverHeadlineInEmptyPanel, underTintFallbackLayout } from '@/lib/content/render-html-carousel'
 import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
 
 function context(): { input: CarouselRenderInput } {
@@ -541,5 +541,128 @@ describe('composeHtmlFallbackSlide — a painted slide\'s rescue keeps its headl
     expect(call.slide.headline).toContain(HEADLINE)
     expect(call.slide.headline).toContain('150-plus vendors')
     expect(call.slide.body ?? '').toBe('')
+  })
+})
+
+/**
+ * ENG-2060 (A47 News, prod 12 Nov, Maserati Island slides 3 and 6) — the style's photo runs on under a
+ * dark tint (`photoUnderTint`), but the analysis measured a photo box over a solid panel, and the
+ * template drew that: a hard photo edge over a flat black block beside painted slides that fade.
+ */
+describe('composeHtmlFallbackSlide — a photo under a tint is drawn full-bleed with a fade (ENG-2060)', () => {
+  const slot = (y: number, height: number, presence = 'required') => ({
+    box: { x: 0.054, y, width: 0.85, height }, align: 'left', maxLines: 3, maxWords: 20, minLines: 1, minWords: 1,
+    overflow: 'fit', presence, targetLines: 2, verticalAlign: 'top',
+  })
+  const analysed = { x: 0, y: 0, width: 1, height: 0.688 }
+  /** The A47 News content reference as compiled, with the render's pixel reading applied. */
+  const a47Layout = (underTint: boolean) => ({
+    source: 'reconciled_component_analysis',
+    confidence: 0.9,
+    mediaBox: analysed,
+    backgroundTreatment: { type: 'solid_panel', box: { x: 0, y: 0.688, width: 1, height: 0.312 }, color: '#332a28', opacity: 1, confidence: 0.77, source: 'pixel_measurement' },
+    overlayTreatments: [],
+    headlineSlot: slot(0.738, 0.06),
+    bodySlot: slot(0.824, 0.096, 'optional'),
+    warnings: [],
+    photoSpots: [underTint
+      ? { box: { x: 0, y: 0, width: 1, height: 1 }, overlayRoles: ['headline', 'body'], scrims: [{ side: 'bottom', extent: 0.453, opacity: 0.86 }], pixelReading: { analysedBox: analysed, runOn: 0, underTint: true } }
+      : { box: analysed, overlayRoles: [] }],
+  })
+  const a47Set = (underTint: boolean) => ({
+    ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+    referenceKind: 'reference_set',
+    referenceCount: 2,
+    referenceSequence: [
+      { position: 1, slideClass: 'cover', layout: a47Layout(underTint) },
+      { position: 2, slideClass: 'content', layout: a47Layout(underTint) },
+    ],
+  })
+  const contextFor = (underTint: boolean) => ({ input: { ...context().input, styleProfile: a47Set(underTint) } }) as never
+  const photoSlide = {
+    position: 3, kind: 'news', headline: '840 residences planned', body: 'The initial master plan also includes seven water villas.',
+    resolvedImageUrl: `data:image/png;base64,${Buffer.from('photo').toString('base64')}`,
+    asset: { assetType: 'real_photo', reasonCode: 'verified_source_relevant_image' },
+  } as unknown as CarouselRenderSlide
+
+  it('fills the slide with the photo, drops the panel and fades to dark where the words start', async () => {
+    composeMock.mockReset()
+    composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+    await composeHtmlFallbackSlide({ context: contextFor(true), slide: photoSlide })
+    const layout = composeMock.mock.calls[0][0].referenceLayout
+    expect(layout.mediaBox).toEqual({ x: 0, y: 0, width: 1, height: 1 })
+    expect(layout.backgroundTreatment).toBeUndefined()
+    expect(layout.overlayTreatments).toHaveLength(1)
+    const [fade] = layout.overlayTreatments
+    // The scrim carries no colour: the fade takes the measured tint's (the panel the analysis drew).
+    expect(fade).toMatchObject({ type: 'linear_fade', direction: 'top_to_bottom', color: '#332a28', opacity: 0.86 })
+    const copyTop = composeMock.mock.calls[0][0].safeArea.slots.headline.box.y
+    // Starts above the words and is at full strength by the time they start.
+    expect(fade.box.y).toBeLessThan(copyTop)
+    expect(fade.box.y + fade.box.height).toBe(1)
+    expect(fade.box.y + (fade.endPercent / 100) * fade.box.height).toBeCloseTo(copyTop, 2)
+  })
+
+  it('leaves a style with a real panel as it was', async () => {
+    composeMock.mockReset()
+    composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+    await composeHtmlFallbackSlide({ context: contextFor(false), slide: photoSlide })
+    const layout = composeMock.mock.calls[0][0].referenceLayout
+    expect(layout.mediaBox).toEqual(analysed)
+    expect(layout.backgroundTreatment).toMatchObject({ type: 'solid_panel' })
+  })
+
+  it('a slide with no picture still takes the page', async () => {
+    composeMock.mockReset()
+    composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+    await composeHtmlFallbackSlide({ context: contextFor(true), slide: { ...photoSlide, resolvedImageUrl: undefined } })
+    const call = composeMock.mock.calls[0][0]
+    expect(call.background).toBeUndefined()
+    expect(call.referenceLayout.mediaBox).toBeUndefined()
+  })
+
+  it('draws from the reference the slide was painted from, not one re-picked by slide class', async () => {
+    composeMock.mockReset()
+    composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+    const profile = a47Set(false)
+    profile.referenceSequence[0].layout = { ...profile.referenceSequence[0].layout, headlineSlot: slot(0.6, 0.1) }
+    // A content slide routes to the content reference (headline at 0.738) unless its paint used the cover's.
+    await composeHtmlFallbackSlide({ context: { input: { ...context().input, styleProfile: profile } } as never, slide: { ...photoSlide, routedReferencePosition: 1 } })
+    expect(composeMock.mock.calls[0][0].headlineSlot.box.y).toBeCloseTo(0.6, 3)
+  })
+})
+
+describe('underTintFallbackLayout (ENG-2060)', () => {
+  const spot = (side: 'top' | 'bottom', analysedBox: { x: number; y: number; width: number; height: number }) => ({
+    box: { x: 0, y: 0, width: 1, height: 1 }, overlayRoles: [],
+    scrims: [{ side, extent: 0.5, opacity: 0.8, color: 'not-a-colour' }],
+    pixelReading: { analysedBox, runOn: 0, underTint: true },
+  })
+  const layout = (photoSpots: unknown[]) => ({ source: 'reconciled_component_analysis', confidence: 1, warnings: [], overlayTreatments: [], photoSpots }) as never
+
+  it('mirrors for a photo at the foot with the tint at the top', () => {
+    const out = underTintFallbackLayout(layout([spot('top', { x: 0, y: 0.4, width: 1, height: 0.6 })]), [{ x: 0.05, y: 0.08, width: 0.9, height: 0.12 }])!
+    const [fade] = out.overlayTreatments!
+    expect(fade).toMatchObject({ direction: 'bottom_to_top', color: '#000000', opacity: 0.8 })
+    expect(fade.box).toMatchObject({ y: 0, height: 0.65 })
+    // Full strength from the bottom of the words up.
+    expect(fade.box!.height - (fade.endPercent! / 100) * fade.box!.height).toBeCloseTo(0.2, 2)
+  })
+
+  it('a headline straddling the middle that sits on the tint is the copy the fade reaches full strength at', () => {
+    // Tint starts at 0.45; the headline spans 0.40–0.55 (centre above 0.5 would have dropped it).
+    const out = underTintFallbackLayout(layout([spot('bottom', { x: 0, y: 0, width: 1, height: 0.45 })]), [
+      { x: 0.05, y: 0.4, width: 0.9, height: 0.15 },
+      { x: 0.05, y: 0.7, width: 0.9, height: 0.1 },
+    ])!
+    const [fade] = out.overlayTreatments!
+    expect(fade.box!.y + (fade.endPercent! / 100) * fade.box!.height).toBeCloseTo(0.4, 2)
+  })
+
+  it('is null without an under-tint reading or with several spots', () => {
+    expect(underTintFallbackLayout(undefined, [])).toBeNull()
+    expect(underTintFallbackLayout(layout([{ box: { x: 0, y: 0, width: 1, height: 0.6 }, overlayRoles: [] }]), [])).toBeNull()
+    const s = spot('bottom', { x: 0, y: 0, width: 1, height: 0.6 })
+    expect(underTintFallbackLayout(layout([s, s]), [])).toBeNull()
   })
 })

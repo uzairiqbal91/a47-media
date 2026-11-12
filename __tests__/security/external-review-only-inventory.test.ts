@@ -68,6 +68,8 @@ const STAFF_ONLY: Record<string, string> = {
   'api/w/[workspaceId]/today/review/run-now/route.ts': 'isStaffActor',
   // ENG-1143 — builds the Stripe catalog + portal configuration; staff only.
   'api/billing/catalog/route.ts': 'is_staff RPC',
+  // ENG-2040 — Fix slides' "Note for the whole post" starts a paid fix turn; isStaffActor runs before it.
+  'api/content-feed/[id]/whole-note/route.ts': 'isStaffActor',
 }
 
 /** Refused inside a shared handler module; the module must carry the gate. */
@@ -153,6 +155,10 @@ const SERVER_ACTIONS_EXEMPT: Record<string, string> = {
   'mission-control/abuse-watch/actions.ts': 'Abuse watch reviewers only (canOpenAbuseWatch on every call); tags block nothing',
   // ENG-1783 — the showcase's staff list: requireStudioStaff on every call, and an external user is never staff.
   'internal/portfolio/actions.ts': 'staff only (requireStudioStaff on every call): edit, hide, reorder and star showcase pieces',
+  // ENG-1891 / ENG-2006 — Ad review keep / fix / drop; requireStaff (is_staff RPC, fails closed) runs first.
+  'mission-control/(staff)/ads/review/[videoId]/actions.ts': 'staff only (requireStaff on every call): save an ad review, and its comment may become an ads lesson',
+  // ENG-1942 — Recipe check keep / fix / drop; requireStaff runs before any read or write.
+  'mission-control/(staff)/ads/review/recipes/[adId]/actions.ts': 'staff only (requireStaff on every call): save a recipe review',
 }
 
 const MUTATING_EXPORT =

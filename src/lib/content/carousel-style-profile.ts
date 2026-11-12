@@ -609,8 +609,13 @@ export function resolveCarouselReferenceEntry(
     kind: string
     styleArchetypeId?: string
     styleArchetypeRole?: CarouselArchetypeRole
+    routedReferencePosition?: number
   },
 ): CarouselStyleProfile['referenceSequence'][number] | undefined {
+  if (slide.routedReferencePosition !== undefined) {
+    const routed = profile.referenceSequence.find((entry) => entry.position === slide.routedReferencePosition)
+    if (routed) return routed
+  }
   if (profile.referenceKind === 'multi_seed_set') {
     const slideClass = resolveSlideClassForReferenceSlide(profile, slide)
     return profile.referenceSequence.find((entry) => entry.slideClass === slideClass)

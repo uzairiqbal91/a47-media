@@ -175,3 +175,25 @@ export function searchAgainNote(results: readonly SlidePhotoResult[]): string {
   }
   return parts.join(' ')
 }
+
+/** ENG-2061 — the slide's picture note could not be followed: its review line says so. */
+export { PHOTO_NOTE_NOT_FOLLOWED_CODE } from '@/lib/content/piece-review-sources'
+
+/**
+ * ENG-2061 (production 6982aaae, 12 Nov) — did the shipped slide follow the operator's picture note?
+ * Yes when its picture was made from the note: a real photo (the matcher refuses one that does not show
+ * what the note asks, `photoWanted`), a rescue photo or AI picture found or drawn from the note, a story
+ * picture drawn from it, or artwork painted to it (`picture_subject.target`, or `picture_note` on a
+ * slide painted before the deck had an anchor). No when the slide shipped
+ * with no picture, or with one made from its words alone. Read off the slide's render record. PURE.
+ */
+export function photoNoteFollowed(record: Record<string, unknown>, note: string): boolean {
+  const codes = Array.isArray(record.reason_codes) ? record.reason_codes as string[] : []
+  const asset = record.content_asset && typeof record.content_asset === 'object' ? record.content_asset as Record<string, unknown> : {}
+  if (asset.rendered === false) return false
+  if (asset.asset_type === 'real_photo' || asset.asset_type === 'ai_fallback') return true
+  if (codes.includes('rescue_stock_photo') || codes.includes('rescue_ai_picture')) return true
+  if (record.picture_note === note) return true
+  const subject = record.picture_subject && typeof record.picture_subject === 'object' ? record.picture_subject as Record<string, unknown> : {}
+  return subject.target === note && subject.style_picture !== false
+}

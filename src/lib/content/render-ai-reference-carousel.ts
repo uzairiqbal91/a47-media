@@ -29,6 +29,7 @@ import {
   type CarouselPictureSubject,
   assignRepaintTargets,
   repeatRepaintClosingNote,
+  pictureNoteClosingNote,
   typefaceRepaintClosingNote,
   legibilityRepaintClosingNote,
   slidePictureSubject,
@@ -82,6 +83,7 @@ import {
   paintedNumbersNotInCopy,
   copyLinesPaintedTwice,
   copyWordsUnread,
+  copyWordsLostInPaste,
   paintedNumberWords,
   paintedTextBoxes,
   paintedTextSafeArea,
@@ -138,7 +140,7 @@ import {
 } from '@/lib/content/carousel-render-contract'
 import { composeHtmlFallbackSlide, loadHtmlCarouselContext, type CarouselContentStageRecord, type HtmlFallbackSlideResult } from '@/lib/content/render-html-carousel'
 import { rescueSlidePicture } from '@/lib/content/carousel-rescue-picture'
-import { readSlidePhotoRequest } from '@/lib/content/carousel-slide-photo-request'
+import { PHOTO_NOTE_NOT_FOLLOWED_CODE, photoNoteFollowed, readSlidePhotoRequest } from '@/lib/content/carousel-slide-photo-request'
 import { referenceSlideHasPictureBox } from '@/lib/content/carousel-style-profile'
 import { referencePrewarmTimings } from '@/lib/content/carousel-reference-prewarm'
 import { carouselCopyFingerprint } from '@/lib/content/carousel-no-photo-slides'
@@ -184,7 +186,7 @@ import { PHOTO_DESK_NO_PHOTO_ARTWORK } from '@/lib/content/carousel-photo-desk'
 import { carouselPhotoAsk } from '@/lib/content/format-intent'
 import { dataImagePayload } from '@/lib/content/data-image-payload'
 import { carouselSetHasPhotoSpot, photosForSpots, type CarouselPhotoSpot } from '@/lib/content/carousel-photo-spots'
-import { personKeepBoxes, PHOTOGRAPHIC_REPAINT_CLOSING_NOTE, PHOTOREAL_REPAINT_CLOSING_NOTE, SIMPLIFIED_REPAINT_CLOSING_NOTE, slideWindowBox, type PhotoWindowKey, type PixelBox } from '@/lib/content/carousel-photo-window'
+import { OPERATOR_PHOTO_CENTRE, personKeepBoxes, PHOTOGRAPHIC_REPAINT_CLOSING_NOTE, PHOTOREAL_REPAINT_CLOSING_NOTE, SIMPLIFIED_REPAINT_CLOSING_NOTE, slideWindowBox, type PhotoWindowKey, type PixelBox } from '@/lib/content/carousel-photo-window'
 import { detectReferenceFaces } from '@/lib/ai/mask-reference-faces'
 import { isFullBleedSpot } from '@/lib/content/carousel-photo-full-bleed'
 import {
@@ -1581,7 +1583,11 @@ async function renderAiReferenceCarouselForRunInScope(params: {
   const referenceTextMask = createReferenceTextMask(() => ocr?.worker ?? null)
   /** ENG-1822 — each approved photo's prominent text, read once by this render's OCR, kept whole by the crop. */
   const photoTexts = new Map<Buffer, Promise<NormalizedBox[]>>()
-  const photoTextOf = (photo: Buffer, candidateId?: string): Promise<NormalizedBox[]> => {
+  const photoTextOf = (photo: Buffer, asset?: { candidateId?: string; reasonCode?: string }): Promise<NormalizedBox[]> => {
+    // ENG-2062 — the operator's own uploaded photo is cropped on its centre, as the Fix slides preview
+    // shows it. A kept web photo (`web_search_relevant_image`) keeps the smart crop it was placed with.
+    if (asset?.reasonCode === 'operator_upload_selected') return Promise.resolve([OPERATOR_PHOTO_CENTRE])
+    const candidateId = asset?.candidateId
     let pending = photoTexts.get(photo)
     if (!pending) {
       // ENG-1822 (staging 136dde9a) — the matcher's read of the scene's lettering first: OCR cannot read a
@@ -1841,7 +1847,14 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       extra?: Record<string, unknown>
     }): Promise<void> => {
       const { index, manifest } = rescue
-      let slide = rescue.slide
+      // ENG-2060 — a story slide's template draws from the STYLE reference it was painted from (its type
+      // sizes and picture box), not one re-picked by slide class: its LAYOUT anchor first, else its own
+      // style reference. Only a brand style set's reference (one with an asset id: the profile's
+      // positions are that set's); an operator's attached style keeps today's routing. End cards keep
+      // their own look.
+      const ownReference = (role: 'layout' | 'style') => manifest.entries.find((entry) => entry.role === role && !isDeckReference(entry) && Boolean(entry.sourceAssetId))
+      const referencePosition = rescue.slide.endCard ? undefined : (ownReference('layout') ?? ownReference('style'))?.position
+      let slide: CarouselRenderSlide = referencePosition === undefined ? rescue.slide : { ...rescue.slide, routedReferencePosition: referencePosition }
       // ENG-2038 (Andre, 11 Nov: "No slide should be empty or have no images") — a picture slide the
       // template would draw with no picture gets one first: a Pexels photo, else a photo-style AI picture.
       // Before this it shipped as words on a bare page (Maserati Island, A47 News, slides 2, 3 and 6).
@@ -1853,6 +1866,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           total: context.input.slides.length,
           articleTitle: context.input.slides[0]?.headline ?? slide.headline,
           queries: slideNotes.get(slide.position) ? [slideNotes.get(slide.position)!] : [],
+          ...(slideNotes.get(slide.position) ? { pictureWanted: slideNotes.get(slide.position)! } : {}),
           ...(params.deadlineAt === undefined ? {} : { deadlineAt: params.deadlineAt }),
           attribution: paintAttribution,
           avoidStock: rescuedStockPages,
@@ -2298,11 +2312,11 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         ? { photo: approvedPhoto, spots: photoPlan.spots, more: morePhotos }
         : null
       // ENG-1822 (review) — the photo's text is read now, while the slide paints, never at composite time.
-      if (windowPlan) void photoTextOf(windowPlan.photo, slide.asset?.candidateId)
-      if (spotPlan) void photoTextOf(spotPlan.photo, slide.asset?.candidateId)
-      if (windowPlan || spotPlan) for (const extra of morePhotos) void photoTextOf(extra.photo, extra.candidateId)
+      if (windowPlan) void photoTextOf(windowPlan.photo, slide.asset)
+      if (spotPlan) void photoTextOf(spotPlan.photo, slide.asset)
+      if (windowPlan || spotPlan) for (const extra of morePhotos) void photoTextOf(extra.photo, extra)
       /** ENG-1893 — the further photos with their text, for the composite (cached reads). */
-      const morePhotosWithText = () => Promise.all(morePhotos.map(async (extra) => ({ photo: extra.photo, photoText: await photoTextOf(extra.photo, extra.candidateId) })))
+      const morePhotosWithText = () => Promise.all(morePhotos.map(async (extra) => ({ photo: extra.photo, photoText: await photoTextOf(extra.photo, extra) })))
       /** ENG-1893 — the further photos the shipped composite placed (credits and the "Why each photo" panel). */
       let placedExtraPhotos: WindowPhoto[] = []
       // ENG-1501 (staging, 21 Oct: the same woman at a desk on slides 1 and 2) — a GENERATED story picture
@@ -2339,6 +2353,9 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       /** A generated (not real) story picture the painter is handed as CONTENT. */
       const aiStoryPicture = !windowPlan && !spotPlan && slide.asset?.assetType === 'ai_fallback' && slideCarriesStoryPicture(manifest)
       let pictureSubject: CarouselPictureSubject | undefined
+      // ENG-2061 — a slide painting its own picture with no deck anchor yet (the cover, say) has no
+      // subject rule to carry the operator's picture note: it is told the note as its last word.
+      const unanchoredNote = paintedOwnPicture && !ownPicture ? slideNotes.get(slide.position) : undefined
       if (ownPicture) {
         const ownStyleUrl = ownStyleReferenceUrl(manifest)
         const [subjects, reference] = await Promise.all([
@@ -2352,6 +2369,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           ...(reference && reference.status !== 'unavailable' ? { stylePicture: slideMediaIsPicture(reference) } : {}),
           ...(photographic ? { register: 'photographic' as const } : {}),
           ...repeatRepaints.get(index),
+          // ENG-2061 — the operator's picture note is what this slide's picture shows, when no photo did.
+          ...(slideNotes.get(slide.position) ? { target: slideNotes.get(slide.position)! } : {}),
         }
       }
       // ENG-1501 — the repeat check flags such a slide, or one carrying a generated story picture; one
@@ -2562,7 +2581,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         // ENG-2036 — the last word on a slide repainted because some of its words did not read on their ground.
         const legibleWords = legibilityRepaints.get(index)
         const legibleNote = legibleWords?.length ? legibilityRepaintClosingNote(legibleWords) : undefined
-        const closingNote = [endingNote, repeatNote, typeNote, legibleNote].filter(Boolean).join('\n\n') || undefined
+        const noteNote = unanchoredNote && !window ? pictureNoteClosingNote(unanchoredNote) : undefined
+        const closingNote = [endingNote, repeatNote, noteNote, typeNote, legibleNote].filter(Boolean).join('\n\n') || undefined
         return providerCalls.run(() => generateGraphicImage({
         // ENG-616 — built PER RUNG, not once for the primary: the prompt states the canvas
         // (ENG-711 — GPT paints its own shape with rows trimmed; Nano and Seedream paint the slide's exactly),
@@ -2750,8 +2770,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             if (!windowPlan) return null
             const check = await checkWindowOf(slidePaint, windowPlan.window, model)
             const treatment = await windowTreatmentOf(windowPlan.spots[0])
-            if (check.gate.usable) return compositeApprovedPhoto({ png: slidePaint.png, check, photo: windowPlan.photo, photoText: await photoTextOf(windowPlan.photo, slide.asset?.candidateId), morePhotos: await morePhotosWithText(), spots: windowPlan.spots, treatment })
-            const hard = await hardCompositeApprovedPhoto({ png: slidePaint.png, check, photo: windowPlan.photo, photoText: await photoTextOf(windowPlan.photo, slide.asset?.candidateId), morePhotos: await morePhotosWithText(), textBoxes: slidePaint.textBoxes, treatment, ocrUnavailable: slidePaint.geometry.status === 'unmeasured', spots: windowPlan.spots, ...(windowPlan.spots[0]?.shape ? { shape: windowPlan.spots[0].shape } : {}), ...(windowPlan.spots.length > 1 ? { shapes: windowPlan.spots.map((spot) => spot.shape) } : {}) })
+            if (check.gate.usable) return compositeApprovedPhoto({ png: slidePaint.png, check, photo: windowPlan.photo, photoText: await photoTextOf(windowPlan.photo, slide.asset), morePhotos: await morePhotosWithText(), spots: windowPlan.spots, treatment })
+            const hard = await hardCompositeApprovedPhoto({ png: slidePaint.png, check, photo: windowPlan.photo, photoText: await photoTextOf(windowPlan.photo, slide.asset), morePhotos: await morePhotosWithText(), textBoxes: slidePaint.textBoxes, treatment, ocrUnavailable: slidePaint.geometry.status === 'unmeasured', spots: windowPlan.spots, ...(windowPlan.spots[0]?.shape ? { shape: windowPlan.spots[0].shape } : {}), ...(windowPlan.spots.length > 1 ? { shapes: windowPlan.spots.map((spot) => spot.shape) } : {}) })
             return 'refused' in hard ? null : hard
           })()
           windowFinishes.set(slidePaint, pending)
@@ -3225,7 +3245,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             png: normalized.png,
             spots: spotPlan.spots,
             photo: spotPlan.photo,
-            photoText: await photoTextOf(spotPlan.photo, slide.asset?.candidateId),
+            photoText: await photoTextOf(spotPlan.photo, slide.asset),
             morePhotos: await morePhotosWithText(),
             textBoxes: normalized.textBoxes,
             treatment: await windowTreatmentOf(spotPlan.spots[0]),
@@ -3284,9 +3304,12 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             // ENG-1949 (production a69e3372) — only the words OCR boxed are lifted over the photo: a
             // painted line OCR lost would be drawn over (the second subtitle line shipped cut in half,
             // and the pasted read cannot tell a covered line from a cut one, ENG-1499).
+            // ENG-2060 — each appearance counted, and two unread copy words in a row are a line (one is
+            // still OCR's noise): the headline's "West Terminal" passed as read because the body says it
+            // too, and shipped half-covered.
             const unread = paint.geometry.status === 'unmeasured'
               ? []
-              : copyWordsUnread(paint.paintedWords, expectedLines, await brandWordTokens())
+              : copyWordsUnread(paint.paintedWords, expectedLines, await brandWordTokens(), { minRun: 2, countRepeats: true })
             if (unread.length > 0) {
               attempts.push({ attempt: 'full_bleed_composite', refused: 'copy_not_located', unread })
               return null
@@ -3295,7 +3318,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
               png: paint.png,
               check,
               photo: windowPlan.photo,
-              photoText: await photoTextOf(windowPlan.photo, slide.asset?.candidateId),
+              photoText: await photoTextOf(windowPlan.photo, slide.asset),
               morePhotos: await morePhotosWithText(),
               spots: windowPlan.spots,
               textBoxes: paint.wordBoxes,
@@ -3306,6 +3329,21 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             if ('refused' in finish) {
               attempts.push({ attempt: 'full_bleed_composite', refused: finish.refused, ...(finish.detail ?? {}) })
               return null
+            }
+            // ENG-2060 (production 56924e02) — the composite read again by OCR: a copy word the paint read
+            // and the composite no longer does was covered or lifted too faintly to read (it ghosts over the
+            // photo). The vision word check, told the expected words, reads such a line as a match. An OCR
+            // fault on this second read decides nothing: the vision word check below still judges the paste.
+            const worker = ocr?.worker
+            if (worker && paint.geometry.status !== 'unmeasured') {
+              const brand = await brandWordTokens()
+              const lost = await worker.recognize(finish.png, {}, { blocks: true })
+                .then((read) => copyWordsLostInPaste(paint.paintedWords, collectPaintedWords(read).map((word) => word.text), expectedLines, brand))
+                .catch(() => null)
+              if (lost && lost.length > 0) {
+                attempts.push({ attempt: 'full_bleed_composite', refused: 'copy_lost_in_paste', lost })
+                return null
+              }
             }
             const pasted = await checkWords({ ...paint, png: finish.png })
             recordWordAttempt('full_bleed_composite', pasted)
@@ -3382,7 +3420,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             }
             // The same composite the cover's DECK ANCHOR was, when this is the cover's first paint.
             windowFinish = heightRepaintKept
-              ? await compositeApprovedPhoto({ png: normalized.png, check: kept.check, photo: windowPlan.photo, photoText: await photoTextOf(windowPlan.photo, slide.asset?.candidateId), morePhotos: await morePhotosWithText(), spots: windowPlan.spots, treatment })
+              ? await compositeApprovedPhoto({ png: normalized.png, check: kept.check, photo: windowPlan.photo, photoText: await photoTextOf(windowPlan.photo, slide.asset), morePhotos: await morePhotosWithText(), spots: windowPlan.spots, treatment })
               : await windowFinishOf(normalized, result.model)
             outcome = heightRepaintKept ? 'window_height_repainted' : 'window'
             if (kept.reach?.short) {
@@ -3441,7 +3479,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
               painted = result
               wordCheck = repaint.words!.check
               wordChecked = normalized
-              windowFinish = await compositeApprovedPhoto({ png: normalized.png, check: repaint.check, photo: windowPlan.photo, photoText: await photoTextOf(windowPlan.photo, slide.asset?.candidateId), morePhotos: await morePhotosWithText(), spots: windowPlan.spots, treatment })
+              windowFinish = await compositeApprovedPhoto({ png: normalized.png, check: repaint.check, photo: windowPlan.photo, photoText: await photoTextOf(windowPlan.photo, slide.asset), morePhotos: await morePhotosWithText(), spots: windowPlan.spots, treatment })
               outcome = 'window_repainted'
               // Review, round 2 — this repaint's window can be short too: recorded, never repainted
               // again (one repaint per slide).
@@ -3467,7 +3505,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
                 png: base.normalized.png,
                 check: base.check,
                 photo: windowPlan.photo,
-                photoText: await photoTextOf(windowPlan.photo, slide.asset?.candidateId),
+                photoText: await photoTextOf(windowPlan.photo, slide.asset),
                 morePhotos: await morePhotosWithText(),
                 spots: windowPlan.spots,
                 textBoxes: base.normalized.textBoxes,
@@ -3837,6 +3875,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           ...(styleMedia.record ? { style_media: styleMedia.record } : {}),
           ...(pictureRepaintRecord ? { picture_repaint: pictureRepaintRecord } : {}),
           ...(photoStylePicture ? { picture_register: 'photographic' } : {}),
+          ...(unanchoredNote ? { picture_note: unanchoredNote } : {}),
           ...(pictureSubject ? { picture_subject: { own: pictureSubject.own, cover_subjects: pictureSubject.cover.subjects, ...(pictureSubject.stylePicture !== undefined ? { style_picture: pictureSubject.stylePicture } : {}), ...(pictureSubject.avoid ? { avoid: pictureSubject.avoid } : {}), ...(pictureSubject.offCopy ? { off_copy: pictureSubject.offCopy } : {}), ...(pictureSubject.target ? { target: pictureSubject.target } : {}), ...(pictureSubject.siblingTargets?.length ? { sibling_targets: pictureSubject.siblingTargets } : {}) } } : {}),
         }
       } catch (error) {
@@ -4102,8 +4141,9 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         })
         : [])
       /** What a slide may be repainted for: its picture (its own painted one) or its lettering. */
+      // ENG-2061 — nor, for its picture, a slide whose picture the operator named in a picture note.
       const repaintable = (index: number, check: CarouselPictureRepeats) => index > 0
-        && ((ownPictureSlides.has(index) && (repeatedSlides(check).has(index) || offCopySlides(check).has(index))) || typeMismatchSlides(check).has(index))
+        && ((ownPictureSlides.has(index) && !slideNotes.has(positionOf(index)) && (repeatedSlides(check).has(index) || offCopySlides(check).has(index))) || typeMismatchSlides(check).has(index))
       const first = await checkShipped()
       const firstRepeats = repeatedSlides(first)
       const firstOffCopy = offCopySlides(first)
@@ -4423,6 +4463,14 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       ? Array.isArray(slideMetadata[index]?.reason_codes) && (slideMetadata[index].reason_codes as string[]).includes(code)
       : slide.asset?.reasonCodes?.includes(code) === true))
     .map((slide) => slide.position)
+  // ENG-2061 — a slide whose picture note could not be followed says so on its review line.
+  for (const [position, note] of slideNotes) {
+    const index = context.input.slides.findIndex((slide) => slide.position === position)
+    const record = slideMetadata[index]
+    if (!record || photoNoteFollowed(record, note)) continue
+    const codes = Array.isArray(record.reason_codes) ? record.reason_codes as string[] : []
+    slideMetadata[index] = { ...record, reason_codes: Array.from(new Set([...codes, PHOTO_NOTE_NOT_FOLLOWED_CODE])) }
+  }
   // ENG-712 — the summary says what the per-slide text gate found, so the publish gate and the QA
   // panel can read it without opening every slide: pending only while some slide is unmeasured,
   // inside only when every painted slide measured inside, outside when any word left the area.
