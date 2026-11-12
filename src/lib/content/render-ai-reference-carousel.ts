@@ -184,7 +184,7 @@ import { PHOTO_DESK_NO_PHOTO_ARTWORK } from '@/lib/content/carousel-photo-desk'
 import { carouselPhotoAsk } from '@/lib/content/format-intent'
 import { dataImagePayload } from '@/lib/content/data-image-payload'
 import { carouselSetHasPhotoSpot, photosForSpots, type CarouselPhotoSpot } from '@/lib/content/carousel-photo-spots'
-import { personKeepBoxes, PHOTOGRAPHIC_REPAINT_CLOSING_NOTE, PHOTOREAL_REPAINT_CLOSING_NOTE, SIMPLIFIED_REPAINT_CLOSING_NOTE, slideWindowBox, type PhotoWindowKey, type PixelBox } from '@/lib/content/carousel-photo-window'
+import { OPERATOR_PHOTO_CENTRE, personKeepBoxes, PHOTOGRAPHIC_REPAINT_CLOSING_NOTE, PHOTOREAL_REPAINT_CLOSING_NOTE, SIMPLIFIED_REPAINT_CLOSING_NOTE, slideWindowBox, type PhotoWindowKey, type PixelBox } from '@/lib/content/carousel-photo-window'
 import { detectReferenceFaces } from '@/lib/ai/mask-reference-faces'
 import { isFullBleedSpot } from '@/lib/content/carousel-photo-full-bleed'
 import {
@@ -1581,7 +1581,11 @@ async function renderAiReferenceCarouselForRunInScope(params: {
   const referenceTextMask = createReferenceTextMask(() => ocr?.worker ?? null)
   /** ENG-1822 — each approved photo's prominent text, read once by this render's OCR, kept whole by the crop. */
   const photoTexts = new Map<Buffer, Promise<NormalizedBox[]>>()
-  const photoTextOf = (photo: Buffer, candidateId?: string): Promise<NormalizedBox[]> => {
+  const photoTextOf = (photo: Buffer, asset?: { candidateId?: string; reasonCode?: string }): Promise<NormalizedBox[]> => {
+    // ENG-2062 — the operator's own uploaded photo is cropped on its centre, as the Fix slides preview
+    // shows it. A kept web photo (`web_search_relevant_image`) keeps the smart crop it was placed with.
+    if (asset?.reasonCode === 'operator_upload_selected') return Promise.resolve([OPERATOR_PHOTO_CENTRE])
+    const candidateId = asset?.candidateId
     let pending = photoTexts.get(photo)
     if (!pending) {
       // ENG-1822 (staging 136dde9a) — the matcher's read of the scene's lettering first: OCR cannot read a
@@ -2298,11 +2302,11 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         ? { photo: approvedPhoto, spots: photoPlan.spots, more: morePhotos }
         : null
       // ENG-1822 (review) — the photo's text is read now, while the slide paints, never at composite time.
-      if (windowPlan) void photoTextOf(windowPlan.photo, slide.asset?.candidateId)
-      if (spotPlan) void photoTextOf(spotPlan.photo, slide.asset?.candidateId)
-      if (windowPlan || spotPlan) for (const extra of morePhotos) void photoTextOf(extra.photo, extra.candidateId)
+      if (windowPlan) void photoTextOf(windowPlan.photo, slide.asset)
+      if (spotPlan) void photoTextOf(spotPlan.photo, slide.asset)
+      if (windowPlan || spotPlan) for (const extra of morePhotos) void photoTextOf(extra.photo, extra)
       /** ENG-1893 — the further photos with their text, for the composite (cached reads). */
-      const morePhotosWithText = () => Promise.all(morePhotos.map(async (extra) => ({ photo: extra.photo, photoText: await photoTextOf(extra.photo, extra.candidateId) })))
+      const morePhotosWithText = () => Promise.all(morePhotos.map(async (extra) => ({ photo: extra.photo, photoText: await photoTextOf(extra.photo, extra) })))
       /** ENG-1893 — the further photos the shipped composite placed (credits and the "Why each photo" panel). */
       let placedExtraPhotos: WindowPhoto[] = []
       // ENG-1501 (staging, 21 Oct: the same woman at a desk on slides 1 and 2) — a GENERATED story picture
@@ -2750,8 +2754,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             if (!windowPlan) return null
             const check = await checkWindowOf(slidePaint, windowPlan.window, model)
             const treatment = await windowTreatmentOf(windowPlan.spots[0])
-            if (check.gate.usable) return compositeApprovedPhoto({ png: slidePaint.png, check, photo: windowPlan.photo, photoText: await photoTextOf(windowPlan.photo, slide.asset?.candidateId), morePhotos: await morePhotosWithText(), spots: windowPlan.spots, treatment })
-            const hard = await hardCompositeApprovedPhoto({ png: slidePaint.png, check, photo: windowPlan.photo, photoText: await photoTextOf(windowPlan.photo, slide.asset?.candidateId), morePhotos: await morePhotosWithText(), textBoxes: slidePaint.textBoxes, treatment, ocrUnavailable: slidePaint.geometry.status === 'unmeasured', spots: windowPlan.spots, ...(windowPlan.spots[0]?.shape ? { shape: windowPlan.spots[0].shape } : {}), ...(windowPlan.spots.length > 1 ? { shapes: windowPlan.spots.map((spot) => spot.shape) } : {}) })
+            if (check.gate.usable) return compositeApprovedPhoto({ png: slidePaint.png, check, photo: windowPlan.photo, photoText: await photoTextOf(windowPlan.photo, slide.asset), morePhotos: await morePhotosWithText(), spots: windowPlan.spots, treatment })
+            const hard = await hardCompositeApprovedPhoto({ png: slidePaint.png, check, photo: windowPlan.photo, photoText: await photoTextOf(windowPlan.photo, slide.asset), morePhotos: await morePhotosWithText(), textBoxes: slidePaint.textBoxes, treatment, ocrUnavailable: slidePaint.geometry.status === 'unmeasured', spots: windowPlan.spots, ...(windowPlan.spots[0]?.shape ? { shape: windowPlan.spots[0].shape } : {}), ...(windowPlan.spots.length > 1 ? { shapes: windowPlan.spots.map((spot) => spot.shape) } : {}) })
             return 'refused' in hard ? null : hard
           })()
           windowFinishes.set(slidePaint, pending)
@@ -3225,7 +3229,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             png: normalized.png,
             spots: spotPlan.spots,
             photo: spotPlan.photo,
-            photoText: await photoTextOf(spotPlan.photo, slide.asset?.candidateId),
+            photoText: await photoTextOf(spotPlan.photo, slide.asset),
             morePhotos: await morePhotosWithText(),
             textBoxes: normalized.textBoxes,
             treatment: await windowTreatmentOf(spotPlan.spots[0]),
@@ -3295,7 +3299,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
               png: paint.png,
               check,
               photo: windowPlan.photo,
-              photoText: await photoTextOf(windowPlan.photo, slide.asset?.candidateId),
+              photoText: await photoTextOf(windowPlan.photo, slide.asset),
               morePhotos: await morePhotosWithText(),
               spots: windowPlan.spots,
               textBoxes: paint.wordBoxes,
@@ -3382,7 +3386,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             }
             // The same composite the cover's DECK ANCHOR was, when this is the cover's first paint.
             windowFinish = heightRepaintKept
-              ? await compositeApprovedPhoto({ png: normalized.png, check: kept.check, photo: windowPlan.photo, photoText: await photoTextOf(windowPlan.photo, slide.asset?.candidateId), morePhotos: await morePhotosWithText(), spots: windowPlan.spots, treatment })
+              ? await compositeApprovedPhoto({ png: normalized.png, check: kept.check, photo: windowPlan.photo, photoText: await photoTextOf(windowPlan.photo, slide.asset), morePhotos: await morePhotosWithText(), spots: windowPlan.spots, treatment })
               : await windowFinishOf(normalized, result.model)
             outcome = heightRepaintKept ? 'window_height_repainted' : 'window'
             if (kept.reach?.short) {
@@ -3441,7 +3445,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
               painted = result
               wordCheck = repaint.words!.check
               wordChecked = normalized
-              windowFinish = await compositeApprovedPhoto({ png: normalized.png, check: repaint.check, photo: windowPlan.photo, photoText: await photoTextOf(windowPlan.photo, slide.asset?.candidateId), morePhotos: await morePhotosWithText(), spots: windowPlan.spots, treatment })
+              windowFinish = await compositeApprovedPhoto({ png: normalized.png, check: repaint.check, photo: windowPlan.photo, photoText: await photoTextOf(windowPlan.photo, slide.asset), morePhotos: await morePhotosWithText(), spots: windowPlan.spots, treatment })
               outcome = 'window_repainted'
               // Review, round 2 — this repaint's window can be short too: recorded, never repainted
               // again (one repaint per slide).
@@ -3467,7 +3471,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
                 png: base.normalized.png,
                 check: base.check,
                 photo: windowPlan.photo,
-                photoText: await photoTextOf(windowPlan.photo, slide.asset?.candidateId),
+                photoText: await photoTextOf(windowPlan.photo, slide.asset),
                 morePhotos: await morePhotosWithText(),
                 spots: windowPlan.spots,
                 textBoxes: base.normalized.textBoxes,
