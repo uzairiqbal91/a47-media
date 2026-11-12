@@ -173,9 +173,11 @@ describe('ENG-2034: MCP watch_video keeps its answer for 24 hours', () => {
   it('returns the finished answer to a repeat, free', async () => {
     const now = Date.parse('2026-11-11T10:00:00Z')
     const { rows, service } = fakeTable(() => now)
-    await start(service, async () => answer).promise
+    // Both calls read the table's clock: on the real clock the expiry cleanup deletes a row that is
+    // stamped 11 Nov, once that is over 24 hours ago (red from 12 Nov 10:00 UTC, ENG-2063).
+    await start(service, async () => answer, { now: () => now }).promise
     const again = vi.fn(async () => answer)
-    const repeat = await start(service, again).promise
+    const repeat = await start(service, again, { now: () => now }).promise
     expect(repeat.kind).toBe('answer')
     expect(again).not.toHaveBeenCalled()
     expect(rows).toHaveLength(1)
@@ -184,11 +186,11 @@ describe('ENG-2034: MCP watch_video keeps its answer for 24 hours', () => {
   it('lets a failed watch be tried again as a new watch (it was refunded, so the next is charged)', async () => {
     const now = Date.parse('2026-11-11T10:00:00Z')
     const { rows, service } = fakeTable(() => now)
-    const failed = await start(service, async () => ({ success: false, error: 'That video is private.' })).promise
+    const failed = await start(service, async () => ({ success: false, error: 'That video is private.' }), { now: () => now }).promise
     expect(failed).toEqual({ kind: 'failed', id: rows[0]?.id, message: 'That video is private.' })
 
     const retry = vi.fn(async () => answer)
-    const second = await start(service, retry).promise
+    const second = await start(service, retry, { now: () => now }).promise
     expect(second.kind).toBe('answer')
     expect(rows).toHaveLength(2)
     expect(retry).toHaveBeenCalledWith(rows[1]?.id)
