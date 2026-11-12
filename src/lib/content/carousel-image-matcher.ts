@@ -47,7 +47,21 @@ export interface CarouselImageMatchSlide {
   position: number
   headline: string
   body?: string
+  /**
+   * ENG-2061 — what an operator asked this slide's picture to show ("Fix slides" picture note, or chat).
+   * A frame the matcher does not see it in scores at most {@link PHOTO_WANTED_MISS_MAX_SCORE}.
+   */
+  photoWanted?: string
 }
+
+/**
+ * ENG-2061 (production 6982aaae, 12 Nov) — the score a frame that does not show the operator's asked-for
+ * picture can reach: under every pass mark, however well it fits the slide's words. Asked for "an
+ * airplane taking off from the runway", the desk placed the story's Dubai Metro photo at 0.72.
+ */
+export const PHOTO_WANTED_MISS_MAX_SCORE = 0.3
+/** ENG-2061 — the reason code on a frame capped because it does not show the slide's picture note. */
+export const NOT_PHOTO_WANTED_CODE = 'not_photo_wanted'
 
 export interface CarouselImageCandidate extends ResolvedSourceImage {
   id: string
@@ -135,6 +149,8 @@ export interface CarouselSlideImageScore {
    * on a match that asked (`ownMaterial`): scored and checked as a photo. Absent: not asked, or not.
    */
   ownMaterial?: boolean
+  /** ENG-2061 — the slide asked for a picture (`photoWanted`) this frame does not show: score capped. */
+  notPhotoWanted?: boolean
   totalScore: number
   rationale: string
   reasonCodes: string[]
@@ -200,6 +216,8 @@ const responseSchema = z.object({
       representative: z.boolean().nullish().catch(false),
       // Asked only when the caller allows a product's own material; omitted or unreadable is false.
       own_material: z.boolean().nullish().catch(false),
+      // ENG-2061 — asked only for a slide with `photoWanted`; omitted or unreadable is false (not shown).
+      shows_photo_wanted: z.boolean().nullish().catch(false),
       rationale: z.string().max(300),
     })),
   })),
@@ -275,6 +293,11 @@ function isWatermarked(
 function clamp01(value: number): number {
   return Math.max(0, Math.min(1, value))
 }
+
+/** ENG-2061 — the matcher's extra instruction when a slide carries the operator's picture note. */
+const PHOTO_WANTED_RULE = `- shows_photo_wanted (per slide, only for a slide with "photoWanted"): an editor asked for exactly
+  that picture on this slide. True only when the frame clearly shows what they asked for; false when
+  it shows something else, however well it fits the slide's words.`
 
 /**
  * ENG-982 — the matcher's extra instruction on the photo desk: what a representative photo is. Kept
@@ -506,6 +529,7 @@ async function scoreCandidates(
   if (attached.length === 0) return EMPTY_SCORED
   const attachedCandidates = attached.map((row) => row.candidate)
 
+  const photoWanted = new Set(slides.filter((slide) => slide.photoWanted?.trim()).map((slide) => slide.position))
   const userText = `Slides:
 ${JSON.stringify(slides)}
 
@@ -518,11 +542,11 @@ ${JSON.stringify(attachedCandidates.map((candidate, candidate_index) => ({
 })))}
 
 Return:
-{"candidates":[{"candidate_index":0,"visual_summary":"...","subjects":[],"entities":[],"depicts_identifiable_people":false,"prominent_people":0,"text_density":0,"editorial_photo":true,"crop_suitability":0,"scene_text_box":null,"slide_scores":[{"slide_position":1,"semantic_relevance":0,"entity_match":0,"same_event":false,"place_mismatch":false,"contradicts_slide":false,${representativeFor ? '"representative":false,' : ''}${ownMaterial ? '"own_material":false,' : ''}"rationale":"..."}]}]}`
+{"candidates":[{"candidate_index":0,"visual_summary":"...","subjects":[],"entities":[],"depicts_identifiable_people":false,"prominent_people":0,"text_density":0,"editorial_photo":true,"crop_suitability":0,"scene_text_box":null,"slide_scores":[{"slide_position":1,"semantic_relevance":0,"entity_match":0,"same_event":false,"place_mismatch":false,"contradicts_slide":false,${representativeFor ? '"representative":false,' : ''}${ownMaterial ? '"own_material":false,' : ''}${photoWanted.size > 0 ? '"shows_photo_wanted":false,' : ''}"rationale":"..."}]}]}`
 
   try {
     const completion = await callOpenRouterVisionWithFinishReason(
-      [MATCHER_SYSTEM, representativeFor ? REPRESENTATIVE_RULE : '', ownMaterial ? OWN_MATERIAL_RULE : ''].filter(Boolean).join('\n'),
+      [MATCHER_SYSTEM, representativeFor ? REPRESENTATIVE_RULE : '', ownMaterial ? OWN_MATERIAL_RULE : '', photoWanted.size > 0 ? PHOTO_WANTED_RULE : ''].filter(Boolean).join('\n'),
       attached.map((row) => row.image),
       userText,
       {
@@ -598,6 +622,7 @@ Return:
           isCover: score.slide_position === 1,
           representative,
         })
+        const notPhotoWanted = photoWanted.has(score.slide_position) && score.shows_photo_wanted !== true
         const scored = {
           slidePosition: score.slide_position,
           candidateId: candidate.id,
@@ -608,10 +633,15 @@ Return:
           ...(score.contradicts_slide ? { contradictsSlide: true } : {}),
           ...(representative ? { representative: true } : {}),
           ...(own ? { ownMaterial: true } : {}),
-          totalScore,
+          ...(notPhotoWanted ? { notPhotoWanted: true } : {}),
+          totalScore: notPhotoWanted ? Math.min(totalScore, PHOTO_WANTED_MISS_MAX_SCORE) : totalScore,
           rationale: score.rationale,
         }
-        scores.push({ ...scored, reasonCodes: scoreReasonCodes(scored, analysis) })
+        const codes = scoreReasonCodes(scored, analysis)
+        scores.push({
+          ...scored,
+          reasonCodes: notPhotoWanted ? [...codes.filter((code) => code !== 'strong_semantic_match'), NOT_PHOTO_WANTED_CODE] : codes,
+        })
       }
     }
     return { ok: true, attachedCandidates, analyses, scores }

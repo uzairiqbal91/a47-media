@@ -859,7 +859,8 @@ describe('ENG-921 — a photo asked for in chat, on the slides a repaint paints'
     expect(search.verifiedCandidates.map((candidate) => candidate.sourceUrl)).not.toContain('https://news.example/story')
     expect(context!.photoDesk).toMatchObject({ search_again: { slides: [2], subject: 'Blue Line train', excluded_pages: 1 } })
     // Review round 1 — the matcher reads their subject on the slide too.
-    expect((search as unknown as { slides: Array<{ position: number; body?: string }> }).slides).toEqual([{ position: 2, headline: 'Headline 2', body: 'Body copy for slide 2.\nPhoto wanted: Blue Line train' }])
+    // ENG-2061 — and a frame that does not show it cannot cover the slide.
+    expect((search as unknown as { slides: Array<{ position: number; body?: string }> }).slides).toEqual([{ position: 2, headline: 'Headline 2', body: 'Body copy for slide 2.\nPhoto wanted: Blue Line train', photoWanted: 'Blue Line train' }])
   })
 
   it('ENG-977 fix-up — on a deck whose operator said "no web search", asking in chat to search again is their newer word: the desk searches', async () => {

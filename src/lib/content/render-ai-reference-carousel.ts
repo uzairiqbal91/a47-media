@@ -29,6 +29,7 @@ import {
   type CarouselPictureSubject,
   assignRepaintTargets,
   repeatRepaintClosingNote,
+  pictureNoteClosingNote,
   typefaceRepaintClosingNote,
   legibilityRepaintClosingNote,
   slidePictureSubject,
@@ -139,7 +140,7 @@ import {
 } from '@/lib/content/carousel-render-contract'
 import { composeHtmlFallbackSlide, loadHtmlCarouselContext, type CarouselContentStageRecord, type HtmlFallbackSlideResult } from '@/lib/content/render-html-carousel'
 import { rescueSlidePicture } from '@/lib/content/carousel-rescue-picture'
-import { readSlidePhotoRequest } from '@/lib/content/carousel-slide-photo-request'
+import { PHOTO_NOTE_NOT_FOLLOWED_CODE, photoNoteFollowed, readSlidePhotoRequest } from '@/lib/content/carousel-slide-photo-request'
 import { referenceSlideHasPictureBox } from '@/lib/content/carousel-style-profile'
 import { referencePrewarmTimings } from '@/lib/content/carousel-reference-prewarm'
 import { carouselCopyFingerprint } from '@/lib/content/carousel-no-photo-slides'
@@ -1865,6 +1866,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           total: context.input.slides.length,
           articleTitle: context.input.slides[0]?.headline ?? slide.headline,
           queries: slideNotes.get(slide.position) ? [slideNotes.get(slide.position)!] : [],
+          ...(slideNotes.get(slide.position) ? { pictureWanted: slideNotes.get(slide.position)! } : {}),
           ...(params.deadlineAt === undefined ? {} : { deadlineAt: params.deadlineAt }),
           attribution: paintAttribution,
           avoidStock: rescuedStockPages,
@@ -2351,6 +2353,9 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       /** A generated (not real) story picture the painter is handed as CONTENT. */
       const aiStoryPicture = !windowPlan && !spotPlan && slide.asset?.assetType === 'ai_fallback' && slideCarriesStoryPicture(manifest)
       let pictureSubject: CarouselPictureSubject | undefined
+      // ENG-2061 — a slide painting its own picture with no deck anchor yet (the cover, say) has no
+      // subject rule to carry the operator's picture note: it is told the note as its last word.
+      const unanchoredNote = paintedOwnPicture && !ownPicture ? slideNotes.get(slide.position) : undefined
       if (ownPicture) {
         const ownStyleUrl = ownStyleReferenceUrl(manifest)
         const [subjects, reference] = await Promise.all([
@@ -2364,6 +2369,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           ...(reference && reference.status !== 'unavailable' ? { stylePicture: slideMediaIsPicture(reference) } : {}),
           ...(photographic ? { register: 'photographic' as const } : {}),
           ...repeatRepaints.get(index),
+          // ENG-2061 — the operator's picture note is what this slide's picture shows, when no photo did.
+          ...(slideNotes.get(slide.position) ? { target: slideNotes.get(slide.position)! } : {}),
         }
       }
       // ENG-1501 — the repeat check flags such a slide, or one carrying a generated story picture; one
@@ -2574,7 +2581,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         // ENG-2036 — the last word on a slide repainted because some of its words did not read on their ground.
         const legibleWords = legibilityRepaints.get(index)
         const legibleNote = legibleWords?.length ? legibilityRepaintClosingNote(legibleWords) : undefined
-        const closingNote = [endingNote, repeatNote, typeNote, legibleNote].filter(Boolean).join('\n\n') || undefined
+        const noteNote = unanchoredNote && !window ? pictureNoteClosingNote(unanchoredNote) : undefined
+        const closingNote = [endingNote, repeatNote, noteNote, typeNote, legibleNote].filter(Boolean).join('\n\n') || undefined
         return providerCalls.run(() => generateGraphicImage({
         // ENG-616 — built PER RUNG, not once for the primary: the prompt states the canvas
         // (ENG-711 — GPT paints its own shape with rows trimmed; Nano and Seedream paint the slide's exactly),
@@ -3867,6 +3875,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           ...(styleMedia.record ? { style_media: styleMedia.record } : {}),
           ...(pictureRepaintRecord ? { picture_repaint: pictureRepaintRecord } : {}),
           ...(photoStylePicture ? { picture_register: 'photographic' } : {}),
+          ...(unanchoredNote ? { picture_note: unanchoredNote } : {}),
           ...(pictureSubject ? { picture_subject: { own: pictureSubject.own, cover_subjects: pictureSubject.cover.subjects, ...(pictureSubject.stylePicture !== undefined ? { style_picture: pictureSubject.stylePicture } : {}), ...(pictureSubject.avoid ? { avoid: pictureSubject.avoid } : {}), ...(pictureSubject.offCopy ? { off_copy: pictureSubject.offCopy } : {}), ...(pictureSubject.target ? { target: pictureSubject.target } : {}), ...(pictureSubject.siblingTargets?.length ? { sibling_targets: pictureSubject.siblingTargets } : {}) } } : {}),
         }
       } catch (error) {
@@ -4132,8 +4141,9 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         })
         : [])
       /** What a slide may be repainted for: its picture (its own painted one) or its lettering. */
+      // ENG-2061 — nor, for its picture, a slide whose picture the operator named in a picture note.
       const repaintable = (index: number, check: CarouselPictureRepeats) => index > 0
-        && ((ownPictureSlides.has(index) && (repeatedSlides(check).has(index) || offCopySlides(check).has(index))) || typeMismatchSlides(check).has(index))
+        && ((ownPictureSlides.has(index) && !slideNotes.has(positionOf(index)) && (repeatedSlides(check).has(index) || offCopySlides(check).has(index))) || typeMismatchSlides(check).has(index))
       const first = await checkShipped()
       const firstRepeats = repeatedSlides(first)
       const firstOffCopy = offCopySlides(first)
@@ -4453,6 +4463,14 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       ? Array.isArray(slideMetadata[index]?.reason_codes) && (slideMetadata[index].reason_codes as string[]).includes(code)
       : slide.asset?.reasonCodes?.includes(code) === true))
     .map((slide) => slide.position)
+  // ENG-2061 — a slide whose picture note could not be followed says so on its review line.
+  for (const [position, note] of slideNotes) {
+    const index = context.input.slides.findIndex((slide) => slide.position === position)
+    const record = slideMetadata[index]
+    if (!record || photoNoteFollowed(record, note)) continue
+    const codes = Array.isArray(record.reason_codes) ? record.reason_codes as string[] : []
+    slideMetadata[index] = { ...record, reason_codes: Array.from(new Set([...codes, PHOTO_NOTE_NOT_FOLLOWED_CODE])) }
+  }
   // ENG-712 — the summary says what the per-slide text gate found, so the publish gate and the QA
   // panel can read it without opening every slide: pending only while some slide is unmeasured,
   // inside only when every painted slide measured inside, outside when any word left the area.

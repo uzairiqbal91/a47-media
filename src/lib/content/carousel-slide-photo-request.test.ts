@@ -4,6 +4,7 @@ import {
   cleanPhotoSubject,
   copyWithSlidePhotoRequests,
   lastSearchForSlide,
+  photoNoteFollowed,
   readSlidePhotoRequest,
   searchAgainNote,
   slidePhotoRequestsFor,
@@ -71,5 +72,24 @@ describe('ENG-1500 — a kept photo request', () => {
   })
   it('refuses a photo that is not an https address', () => {
     expect(readSlidePhotoRequest({ photo_request: { kind: 'keep_photo', imageUrl: 'data:image/png;base64,AAAA', sourceUrl: 'x' } })).toBeUndefined()
+  })
+})
+
+describe('photoNoteFollowed (ENG-2061)', () => {
+  const note = 'an airplane taking off from the runway'
+  it('a real photo (the matcher held it to the note), a rescue picture or a story picture made from it follows it', () => {
+    expect(photoNoteFollowed({ content_asset: { asset_type: 'real_photo' } }, note)).toBe(true)
+    expect(photoNoteFollowed({ content_asset: { asset_type: 'ai_fallback' } }, note)).toBe(true)
+    expect(photoNoteFollowed({ reason_codes: ['html_fallback', 'rescue_stock_photo'], content_asset: { asset_type: 'typographic_fallback' } }, note)).toBe(true)
+  })
+  it('artwork painted to the note follows it; artwork from the slide\'s words, no picture, or a dropped photo does not', () => {
+    expect(photoNoteFollowed({ content_asset: { asset_type: 'typographic_fallback' }, picture_subject: { own: 'x', target: note } }, note)).toBe(true)
+    expect(photoNoteFollowed({ content_asset: { asset_type: 'typographic_fallback' }, picture_subject: { own: 'the metro line' } }, note)).toBe(false)
+    expect(photoNoteFollowed({ content_asset: { asset_type: 'typographic_fallback' }, picture_subject: { own: 'x', target: note, style_picture: false } }, note)).toBe(false)
+    expect(photoNoteFollowed({ content_asset: { asset_type: 'real_photo', rendered: false } }, note)).toBe(false)
+  })
+  it('a slide painted before the deck had an anchor, told the note as its last word, follows it', () => {
+    expect(photoNoteFollowed({ content_asset: { asset_type: 'typographic_fallback' }, picture_note: note }, note)).toBe(true)
+    expect(photoNoteFollowed({ content_asset: { asset_type: 'typographic_fallback' }, picture_note: 'a train' }, note)).toBe(false)
   })
 })

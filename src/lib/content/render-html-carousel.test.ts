@@ -18,6 +18,14 @@ import {
 } from './carousel-style-profile'
 
 describe('buildAiImagePrompt', () => {
+  it('ENG-2061 — the operator\'s picture note is in the prompt, in both registers', () => {
+    const params = { position: 4, total: 6, articleTitle: 'Metro extension', headline: 'West Terminal links three networks', body: 'The Metro extension connects the airport.', brandContext: '', pictureWanted: 'an airplane taking off from the runway' }
+    for (const register of ['photographic', 'illustration'] as const) {
+      expect(buildAiImagePrompt({ ...params, register })).toContain("Picture to show (an editor asked for this; it comes before the slide's words): an airplane taking off from the runway")
+    }
+    expect(buildAiImagePrompt({ ...params, pictureWanted: undefined })).not.toContain('Picture to show')
+  })
+
   it('ENG-1358 — the photographic register: a photo-style picture of a thing, with no people, writing or places', () => {
     const params = {
       position: 2,
@@ -510,6 +518,18 @@ describe('selectContentReferenceUrls', () => {
       candidates,
     })
     expect(selected.get(1)).toEqual(['https://cdn.example/building.jpg'])
+  })
+
+  it('ENG-2061 — does not offer a frame that does not show the slide\'s picture note', () => {
+    const selected = selectContentReferenceUrls({
+      match: {
+        analyses,
+        scores: [{ ...score('building', 0.3), notPhotoWanted: true }],
+        gateResults: [gate('building', true)],
+      },
+      candidates,
+    })
+    expect(selected.get(1)).toBeUndefined()
   })
 
   it('does not offer a candidate its subject gate refused', () => {

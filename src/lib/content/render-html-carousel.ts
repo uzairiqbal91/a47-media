@@ -809,6 +809,9 @@ export function storyPictureTextBand(
   return { top: Math.round(top * 100), bottom: Math.round(bottom * 100) }
 }
 
+/** ENG-2061 — the picture note's line in both AI picture prompts (illustration and photographic). */
+const PICTURE_WANTED_LINE = 'Picture to show (an editor asked for this; it comes before the slide\'s words):'
+
 export function buildAiImagePrompt(params: {
   position: number
   total: number
@@ -816,6 +819,8 @@ export function buildAiImagePrompt(params: {
   headline: string
   body: string
   brandContext: string
+  /** ENG-2061 — what the operator asked this slide's picture to show (a "Fix slides" picture note). */
+  pictureWanted?: string
   /** ENG-857 — where the slide's text sits over this picture (`storyPictureTextBand`). */
   textBand?: { top: number; bottom: number } | 'outside'
   /**
@@ -918,6 +923,7 @@ export function buildAiImagePrompt(params: {
     `Article: ${redact(params.articleTitle)}`,
     `Slide headline: ${redact(params.headline)}`,
     params.body ? `Slide meaning: ${redact(params.body)}` : '',
+    params.pictureWanted ? `${PICTURE_WANTED_LINE} ${redact(params.pictureWanted)}` : '',
     params.brandContext,
   ].filter(Boolean).join('\n')
 }
@@ -958,6 +964,7 @@ function buildPhotographicImagePrompt(params: Parameters<typeof buildAiImageProm
     `Article: ${redact(params.articleTitle)}`,
     `Slide headline: ${redact(params.headline)}`,
     params.body ? `Slide meaning: ${redact(params.body)}` : '',
+    params.pictureWanted ? `${PICTURE_WANTED_LINE} ${redact(params.pictureWanted)}` : '',
     params.brandContext,
   ].filter(Boolean).join('\n')
 }
@@ -1157,6 +1164,8 @@ export function operatorPhotoAssignments(params: {
       .sort((a, b) => b.totalScore - a.totalScore)
     for (const score of scored) {
       if (takenSlides.has(score.slidePosition) || usedCandidates.has(score.candidateId)) continue
+      // ENG-2061 — an unpinned photo that does not show a slide's picture note is not placed there.
+      if (score.notPhotoWanted) continue
       takenSlides.add(score.slidePosition)
       usedCandidates.add(score.candidateId)
       assignments.push({
@@ -1168,7 +1177,7 @@ export function operatorPhotoAssignments(params: {
   }
   // Unscored photos (matcher down, or a photo the matcher never returned a row for) in the order
   // the operator gave them, onto the story slides still open, in order.
-  const openSlides = params.slides.filter((slide) => !takenSlides.has(slide.position))
+  const openSlides = params.slides.filter((slide) => !takenSlides.has(slide.position) && !slide.photoWanted)
   let next = 0
   for (const candidate of operatorCandidates) {
     if (usedCandidates.has(candidate.id)) continue
@@ -1380,6 +1389,8 @@ export function selectContentReferenceUrls(params: {
     if (!gatePassed.has(`${score.slidePosition}:${score.candidateId}`)) continue
     if (!personFree.has(score.candidateId)) continue
     if (params.exclude?.has(score.candidateId)) continue
+    // ENG-2061 — a frame that does not show the slide's picture note never steers its AI picture.
+    if (score.notPhotoWanted) continue
     const group = params.sameAs?.get(score.candidateId) ?? score.candidateId
     if (usedGroups.has(group)) continue
     const imageUrl = candidateById.get(score.candidateId)?.imageUrl
@@ -1461,6 +1472,8 @@ export async function resolveAiAsset(params: {
   headline: string
   body: string
   brandContext: string
+  /** ENG-2061 — the operator's picture note for this slide: the picture shows it. */
+  pictureWanted?: string
   referenceImageUrls: string[]
   /**
    * Researched photographs approved for this slide, carried as CONTENT references. Kept in a
@@ -2762,6 +2775,8 @@ export async function loadHtmlCarouselContext(
     position: slide.position,
     headline: slide.headline,
     body: subjectFor(slide.position) ? `${slide.body ?? ''}\nPhoto wanted: ${subjectFor(slide.position)}`.trim() : slide.body,
+    // ENG-2061 — and a frame that does not show it never covers the slide, however well it fits the words.
+    ...(subjectFor(slide.position) ? { photoWanted: subjectFor(slide.position) } : {}),
   }))
   const operatorCandidates: CarouselImageCandidate[] = [...operatorPhotoRows, ...pinnedPhotoRows.map((entry) => entry.row)].map((candidate, index) => ({
     ...candidate,
@@ -2920,7 +2935,10 @@ export async function loadHtmlCarouselContext(
         ...(outsidePhotosOff ? { outsideSearch: false as const } : {}),
         // The web and Commons are searched only for the picture slides the operator's and the cited
         // sources' photos leave uncovered — none at all when they cover every one (review, 1 Oct).
-        coveredSlides: ({ match, measured }) => slidesCoveredBy({ match, candidates: verifiedCandidates, measured }),
+        // ENG-2061 (production 6982aaae) — a slide with a picture note is always searched for it: the
+        // story's own Metro photo "covered" the slide asked for an airplane, so nothing was searched.
+        coveredSlides: ({ match, measured }) => new Set([...slidesCoveredBy({ match, candidates: verifiedCandidates, measured })]
+          .filter((position) => !slideSubjects.has(position))),
         // ENG-1358 (Andre, 16 Oct) — "try harder for real photos": the slides the whole first pool
         // leaves without a photo get one wider, bounded round before any of them goes to artwork or
         // to the operator's choice (ENG-917). Same desk checks decide what covers a slide.
@@ -3087,7 +3105,8 @@ export async function loadHtmlCarouselContext(
             candidates: verifiedCandidates.filter((candidate) => !isOperatorPhotoCandidate(candidate) && !takenPhotos.has(candidate.id)),
             requirements: subjectRequirements,
             // A photo the desk refuses for this slide is passed over for the next verified one.
-            accepts: deskPassesUnscored,
+            // ENG-2061 — unscored, nothing says it shows the slide's picture note: that slide gets none.
+            accepts: (slide, candidate) => !slide.photoWanted && deskPassesUnscored(slide, candidate),
             sameAs: photoGroups,
           })
         : []
@@ -3345,6 +3364,7 @@ export async function loadHtmlCarouselContext(
       articleTitle,
       headline: slide.headline,
       body: slide.body || '',
+      ...(subjectFor(slide.position) ? { pictureWanted: subjectFor(slide.position) } : {}),
       brandContext: brand.paletteDirective,
       referenceImageUrls: brand.referenceImageUrls,
       // The slide names people and no verified photograph of them survived the gate. Naming them to

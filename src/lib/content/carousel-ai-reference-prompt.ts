@@ -1479,6 +1479,14 @@ export function legibilityRepaintClosingNote(words: readonly string[]): string {
   return `READABLE WORDS: on this slide's first paint, ${named} sat on a part of the picture almost the same colour as the letters, so they could not be read on a phone. Paint EVERY word on a ground it stands out from: light letters over a dark part of the picture, dark letters over a light part, or on the same highlight, band or panel as the words next to it. A headline that runs onto a second line keeps the first line's treatment on every line. Keep this slide's words, picture, typefaces and layout as they are.`
 }
 
+/**
+ * ENG-2061 — the last word on a slide painting its own picture with no deck anchor yet (no subject
+ * rule to carry it): what the operator's picture note asked this slide's picture to show.
+ */
+export function pictureNoteClosingNote(note: string): string {
+  return `PICTURE TO SHOW: an editor asked for this slide's picture to show ${subjectText(note, 160)}. Where STYLE shows a picture, it shows that, before anything the slide's words suggest. Keep this slide's words, typefaces and layout as STYLE sets them.`
+}
+
 export function repeatRepaintClosingNote(subject: Pick<CarouselPictureSubject, 'avoid' | 'otherPictures' | 'target' | 'siblingTargets'>): string | undefined {
   // ENG-1579 (production 6ef34692, 23 Oct) — the other repaints' targets too: six repaints side by side,
   // each told only "not coins", all drew documents.

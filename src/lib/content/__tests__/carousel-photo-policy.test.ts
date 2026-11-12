@@ -350,6 +350,15 @@ describe('ENG-757 B — the operator\'s own photos (slide_photos)', () => {
     expect(out[0].reasonCodes).toEqual([OPERATOR_SUPPLIED_PHOTO, 'source_order_fallback'])
   })
 
+  it('ENG-2061 — an unpinned photo never lands on a picture-note slide it does not show', () => {
+    const noted = slides.map((slide) => (slide.position === 2 ? { ...slide, photoWanted: 'an airplane' } : slide))
+    const match = { status: 'matched' as const, scores: [{ ...score(2, 'operator-photo-1', 0.3), notPhotoWanted: true }, score(3, 'operator-photo-1', 0.2)] }
+    expect(operatorPhotoAssignments({ match, slides: noted, candidates: operator.slice(0, 1) }).map((a) => [a.slidePosition, a.candidateId]))
+      .toEqual([[3, 'operator-photo-1']])
+    const down = { status: 'vision_unavailable' as const, scores: [] }
+    expect(operatorPhotoAssignments({ match: down, slides: noted, candidates: pool }).map((a) => a.slidePosition)).not.toContain(2)
+  })
+
   it('no operator photos in the pool → nothing, whatever the matcher said', () => {
     expect(operatorPhotoAssignments({ match: { status: 'matched', scores: [score(1, 'verified-source-image-1', 0.9)] }, slides, candidates })).toEqual([])
   })

@@ -519,3 +519,51 @@ describe('a product story may show the product\'s own logo or screenshots (Andre
     expect(notOwn.scores[0].reasonCodes).toContain('not_editorial_photo')
   })
 })
+
+/**
+ * ENG-2061 (production 6982aaae, 12 Nov) — asked for "an airplane taking off from the runway", the desk
+ * placed the story's own Dubai Metro photo: it fitted the slide's words at 0.72. A frame the matcher does
+ * not see the asked-for picture in can no longer cover the slide.
+ */
+describe('matchCarouselImages — a slide with a picture note (ENG-2061)', () => {
+  const metro = (shows: boolean | undefined) => JSON.stringify({
+    candidates: [{
+      candidate_index: 0, visual_summary: 'A Dubai Metro train on an elevated track', subjects: ['metro train'], entities: ['Dubai Metro'],
+      depicts_identifiable_people: false, text_density: 0.02, editorial_photo: true, crop_suitability: 0.9,
+      slide_scores: [{ slide_position: 4, semantic_relevance: 0.8, entity_match: 0.7, same_event: false, ...(shows === undefined ? {} : { shows_photo_wanted: shows }), rationale: 'The metro the slide names.' }],
+    }],
+  })
+  const slide = { position: 4, headline: 'West Terminal links three transport networks', body: 'The Metro extension connects the airport.\nPhoto wanted: an airplane taking off from the runway', photoWanted: 'an airplane taking off from the runway' }
+  const candidate = [{ id: 'metro', imageUrl: 'https://cdn/metro.jpg', sourceUrl: 'https://news/metro' }]
+
+  it('caps a frame that does not show it below every pass mark, and asks the question', async () => {
+    visionMock.mockResolvedValue(metro(false))
+    const result = await matchCarouselImages([slide], candidate, [])
+    expect(result.assignments).toHaveLength(0)
+    const score = result.scores.find((entry) => entry.slidePosition === 4)!
+    expect(score.totalScore).toBeLessThanOrEqual(0.3)
+    expect(score.notPhotoWanted).toBe(true)
+    expect(String(visionMock.mock.calls[0][0])).toContain('shows_photo_wanted')
+    // Its reason codes say why, and never call the capped frame a strong match.
+    expect(score.reasonCodes).toContain('not_photo_wanted')
+    expect(score.reasonCodes).not.toContain('strong_semantic_match')
+  })
+
+  it('an answer left out counts as not shown', async () => {
+    visionMock.mockResolvedValue(metro(undefined))
+    const result = await matchCarouselImages([slide], candidate, [])
+    expect(result.scores.find((entry) => entry.slidePosition === 4)!.totalScore).toBeLessThanOrEqual(0.3)
+  })
+
+  it('a frame that shows it keeps its score; a slide with no note is not asked', async () => {
+    visionMock.mockResolvedValue(metro(true))
+    const shown = await matchCarouselImages([slide], candidate, [])
+    expect(shown.scores.find((entry) => entry.slidePosition === 4)!.notPhotoWanted).toBeUndefined()
+    expect(shown.assignments).toHaveLength(1)
+    visionMock.mockClear()
+    visionMock.mockResolvedValue(metro(undefined))
+    const { photoWanted: _omit, ...plain } = slide
+    await matchCarouselImages([{ ...plain, body: 'The Metro extension connects the airport.' }], candidate, [])
+    expect(String(visionMock.mock.calls[0][0])).not.toContain('shows_photo_wanted')
+  })
+})

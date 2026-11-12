@@ -105,6 +105,8 @@ export async function rescueSlidePicture(params: {
   articleTitle: string
   /** The reviewer's note for the slide and the desk's queries for it, most wanted first. */
   queries?: readonly string[]
+  /** ENG-2061 — the reviewer's picture note: the AI picture shows it. */
+  pictureWanted?: string
   deadlineAt?: number
   /** Some slide of the deck names someone: the AI picture gets the figure check. */
   deckNamesPeople?: boolean
@@ -130,6 +132,7 @@ export async function rescueSlidePicture(params: {
     articleTitle: params.articleTitle,
     headline: slide.headline,
     body: slide.body ?? '',
+    ...(params.pictureWanted ? { pictureWanted: params.pictureWanted } : {}),
     brandContext: '',
     referenceImageUrls: [],
     ...(slide.asset.subjectKind ? { subjectKind: slide.asset.subjectKind } : {}),
