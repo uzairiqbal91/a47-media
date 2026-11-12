@@ -191,14 +191,31 @@ export function buildEditableCarouselDocument(params: {
         reasonCodes.add('post_render_reconstruction_invalid')
       }
     }
-    const layout = selectedReferenceLayout(input, slide)
-    const { headline, body } = resolveCarouselSlideTextSlots(input.styleProfile, slide)
+    // U4: the satori renderer persists each slide's CLEAN text-free background and records it on
+    // layout metrics. It is DURABLE (uploaded public URL) where resolvedImageUrl is ephemeral
+    // (data URLs never persisted), so stored_only exports prefer it — the flattened-artwork
+    // fallback remains only for legacy/ai_reference variants.
+    const metricsList = Array.isArray(variant.renderMetadata?.layout_metrics)
+      ? variant.renderMetadata.layout_metrics as Array<Record<string, unknown>>
+      : []
+    const storedMetric = metricsList.find((candidate) => Number(candidate?.position) === slide.position)
+    const persistedBackground = typeof storedMetric?.backgroundUrl === 'string'
+      ? storedMetric.backgroundUrl.trim() || undefined
+      : undefined
+    // ENG-2064 — a template (backup) slide records the STYLE reference it was drawn from: its layout
+    // and text boxes come from that one, not one re-picked by slide class (the render does the same).
+    const storedReference = storedMetric?.referencePosition
+    const routedSlide = typeof storedReference === 'number' && Number.isInteger(storedReference)
+      ? { ...slide, routedReferencePosition: storedReference }
+      : slide
+    const layout = selectedReferenceLayout(input, routedSlide)
+    const { headline, body } = resolveCarouselSlideTextSlots(input.styleProfile, routedSlide)
     // ENG-416: the export ships the SAME resolved geometry the renderer painted. Every editable
     // text box below is clamped inside the safe area, so a Canva/PowerPoint import cannot carry a
     // box the render never used.
     const safeArea = resolveCarouselSafeAreaContract({
       profile: input.styleProfile,
-      slide,
+      slide: routedSlide,
       canvas: { width: input.width, height: input.height },
       hasBrandMark: Boolean(input.theme.brandMarkUrl?.trim()),
       logoPlacement: input.theme.logoPlacement,
@@ -222,17 +239,6 @@ export function buildEditableCarouselDocument(params: {
       : detectedHeadingFont.toLocaleLowerCase() !== selectedHeadingFont.toLocaleLowerCase()
     if (headingSubstituted) warnings.add('heading_font_substitution')
     const cleanPhoto = slide.resolvedImageUrl?.trim()
-    // U4: the satori renderer persists each slide's CLEAN text-free background and records it on
-    // layout metrics. It is DURABLE (uploaded public URL) where resolvedImageUrl is ephemeral
-    // (data URLs never persisted), so stored_only exports prefer it — the flattened-artwork
-    // fallback remains only for legacy/ai_reference variants.
-    const metricsList = Array.isArray(variant.renderMetadata?.layout_metrics)
-      ? variant.renderMetadata.layout_metrics as Array<Record<string, unknown>>
-      : []
-    const storedMetric = metricsList.find((candidate) => Number(candidate?.position) === slide.position)
-    const persistedBackground = typeof storedMetric?.backgroundUrl === 'string'
-      ? storedMetric.backgroundUrl.trim() || undefined
-      : undefined
     const selectedAiArtwork = variant.method === 'ai_reference' ? variant.imageUrls[index]?.trim() : undefined
     const useFlattenedFallback = !cleanPhoto && !persistedBackground && Boolean(selectedAiArtwork)
     if (!cleanPhoto && !persistedBackground) reasonCodes.add('clean_source_photo_missing')
@@ -242,7 +248,11 @@ export function buildEditableCarouselDocument(params: {
     for (const warning of layout?.warnings ?? []) warnings.add(warning)
 
     const mediaBox = layout?.mediaBox ?? DEFAULT_MEDIA_BOX
-    const detectedPanel = layout?.backgroundTreatment?.type === 'none'
+    // ENG-2064 (A47 News) — the template slide's background already carries what keeps its words
+    // readable (the style's panel, its fade over a full-bleed photo, or a plain page). A second
+    // panel laid over it would hide the photo or add a block the shipped slide never had.
+    const backdropInBackground = Boolean(persistedBackground) && storedMetric?.textBackdropPainted === true
+    const detectedPanel = backdropInBackground || layout?.backgroundTreatment?.type === 'none'
       ? null
       : layout?.backgroundTreatment?.box
         ? { box: layout.backgroundTreatment.box, fill: layout.backgroundTreatment.color ?? input.theme.background }

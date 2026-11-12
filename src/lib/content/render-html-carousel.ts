@@ -3,6 +3,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import {
   composeSatoriCarouselSlide,
   layoutSatoriSlideText,
+  legibilityTreatmentsFor,
   resolveArchetypeRenderTheme,
   type ComposeSatoriSlideParams,
 } from '@/lib/content/carousel-satori-compositor'
@@ -3823,6 +3824,13 @@ export interface HtmlFallbackSlideResult {
    * desk's minimum side), so the words took the page instead. The photo is neither shown nor credited.
    */
   photoDropped?: true
+  /**
+   * ENG-2064 — `background` already carries what keeps the words readable: the style's panel or fade
+   * (the under-tint fade over a full-bleed photo included), or the plain page a slide with no picture
+   * takes. The editable export lays no text panel of its own over it. Absent when the background has
+   * none of these (the words then rely on the composite's scrim, so the export keeps its panel).
+   */
+  textBackdropPainted?: true
 }
 
 /** ENG-2060 — how far above the copy the under-tint fade starts, as a share of the slide's height. */
@@ -3991,8 +3999,12 @@ export async function composeHtmlFallbackSlide(params: {
   const photoDropped = Boolean(background && mediaBox
     && !isUsablePhotoSpace(mediaBox, { width: context.input.width, height: context.input.height }))
   let composeParams: ComposeSatoriSlideParams
+  let underTintLayout: CarouselReferenceLayout | null = null
+  let textBackdropPainted = false
   if ((!background || photoDropped) && referenceSlideHasPictureBox(styleProfile, slide)) {
     const page = textOnlyPageSlots(copySlots.headline, copySlots.body, context.input.height)
+    // The words take a plain page in the brand's background: nothing for a panel to sit over.
+    textBackdropPainted = true
     composeParams = {
       // No eyebrow: with no eyebrow slot the compositor sets it a fixed step above the headline BOX,
       // which a bottom-aligned headline does not fill — it would float far above its headline
@@ -4020,6 +4032,7 @@ export async function composeHtmlFallbackSlide(params: {
       copySlots.body.presence !== 'forbidden' && slide.body?.trim() ? (copySlots.safeArea?.slots.body.box ?? copySlots.body.box) : null,
       copySlots.secondaryBody && copySlots.secondaryBody.presence !== 'forbidden' && slide.secondaryBody?.trim() ? copySlots.secondaryBody.box : null,
     ].filter((box): box is NonNullable<typeof box> => Boolean(box))
+    underTintLayout = underTintFallbackLayout(referenceLayout, copyBoxes)
     composeParams = {
       slide: {
         headline: slide.headline,
@@ -4038,9 +4051,11 @@ export async function composeHtmlFallbackSlide(params: {
       height: context.input.height,
       background,
       logo,
-      referenceLayout: underTintFallbackLayout(referenceLayout, copyBoxes) ?? referenceLayout,
+      referenceLayout: underTintLayout ?? referenceLayout,
       safeArea: copySlots.safeArea,
     }
+    // The clean background is painted with exactly these treatments (`composeCleanBackground`).
+    textBackdropPainted = legibilityTreatmentsFor(composeParams).length > 0
   }
 
   // ENG-1731 (27 Oct, Torchlight 10, Dubai Fitness Challenge) — a cover whose photo window failed was
@@ -4115,7 +4130,10 @@ export async function composeHtmlFallbackSlide(params: {
     planned: writerCopy(storedSlide?.source_content),
     deadlineAt: params.deadlineAt,
   })
-  const dropped = photoDropped ? { photoDropped: true as const } : {}
+  const layoutFlags = {
+    ...(photoDropped ? { photoDropped: true as const } : {}),
+    ...(textBackdropPainted ? { textBackdropPainted: true as const } : {}),
+  }
   // ENG-1955 — whatever path the words took, a quotation the slide carried is drawn, or the slide says so.
   const quoteLost = (drawn: Pick<CarouselRenderSlide, 'headline' | 'body'>) =>
     quoteBody && !drawnCopyKeepsQuotation(originalBody, drawn)
@@ -4123,7 +4141,7 @@ export async function composeHtmlFallbackSlide(params: {
     const composedAsIs = await composeSatoriCarouselSlide(composeParams)
     return {
       ...composedAsIs,
-      ...dropped,
+      ...layoutFlags,
       ...(quoteLost({ headline: composeParams.slide.headline, body: composeParams.slide.body }) ? { copyShortening: ['copy_did_not_fit' as const] } : {}),
     }
   }
@@ -4138,7 +4156,7 @@ export async function composeHtmlFallbackSlide(params: {
   ]
   return {
     ...composed,
-    ...dropped,
+    ...layoutFlags,
     ...(Object.keys(fit.fallback).length > 0 ? { copyFitFallback: fit.fallback, drawnCopy: fit.copy } : {}),
     ...(shortening.length > 0 ? { copyShortening: shortening } : {}),
   }

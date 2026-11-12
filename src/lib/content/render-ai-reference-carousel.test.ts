@@ -973,6 +973,25 @@ describe('ENG-615 — a refused slide falls back to the HTML template', () => {
     const layoutMetrics = lastVariant().renderMetadata.layout_metrics as Array<{ backgroundUrl: string }>
     expect(layoutMetrics).toHaveLength(1)
     expect(layoutMetrics[0].backgroundUrl).toContain('-bg.png')
+    // ENG-2064 — nothing painted in: the export keeps its panel.
+    expect(layoutMetrics[0]).not.toHaveProperty('textBackdropPainted')
+  })
+
+  it('ENG-2064: records that the template background already carries the backdrop for its words', async () => {
+    const { serviceClient } = harness()
+    composeFallbackMock.mockResolvedValue({ composite: onePixelPng, background: onePixelPng, textBackdropPainted: true })
+    let call = 0
+    generateImageMock.mockImplementation(async (options: { usageTag?: string }) => {
+      call += 1
+      if (call === 1 || options?.usageTag === 'carousel.refusal-repaint') {
+        throw Object.assign(new Error('rejected by the safety system'), { name: 'GraphicModerationError', model: 'gpt-image-2.5-flare' })
+      }
+      return { bytes: onePixelPng, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }
+    })
+    await renderAiReferenceCarouselForRun({ runId: 'run-615', serviceClient, expectedWorkspaceId: 'ws-615', referenceMode: 'raw' })
+    const layoutMetrics = lastVariant().renderMetadata.layout_metrics as Array<Record<string, unknown>>
+    expect(layoutMetrics).toHaveLength(1)
+    expect(layoutMetrics[0]).toMatchObject({ textBackdropPainted: true })
   })
 
   it('still marks the variant html_fallback when only the cosmetic background upload fails', async () => {
