@@ -871,6 +871,24 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
       expect(slides[0].photo_window).not.toMatchObject({ outcome: 'full_bleed_composite' })
     })
 
+    it('ENG-2060 — a copy word the paint read but the composite no longer does (covered, or ghosting over the photo) refuses the composite', async () => {
+      setup({ profile: profileWithSpots([FULL_BLEED]) })
+      const paint = await copyOnPanel()
+      mocks.generate.mockImplementation(async () => ({ bytes: paint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))
+      // Production 56924e02: the headline's first words were lifted too faintly to read over the photo.
+      mocks.recognize.mockImplementation(async (input: Buffer) => {
+        const read = wordsInWindow()
+        const { width, height } = await sharp(input).metadata()
+        const pasted = width === 1080 && height === 1440 && !(await pixel(input, 100, 900)).every((value, index) => value === [18, 18, 22][index])
+        if (pasted) read.data.blocks[0].paragraphs[0].lines[0].words = read.data.blocks[0].paragraphs[0].lines[0].words.filter((word) => word.text !== 'Blue')
+        return read
+      })
+      const { slides } = await render()
+      expect((slides[0].photo_window as { attempts: Array<Record<string, unknown>> }).attempts)
+        .toContainEqual({ attempt: 'full_bleed_composite', refused: 'copy_lost_in_paste', lost: ['blue'] })
+      expect(slides[0].photo_window).not.toMatchObject({ outcome: 'full_bleed_composite' })
+    })
+
     it('no OCR on the paint: the copy cannot be kept, so no full-bleed composite is made', async () => {
       setup({ profile: profileWithSpots([FULL_BLEED]) })
       mocks.generate.mockImplementation(async () => ({ bytes: plainPaint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))

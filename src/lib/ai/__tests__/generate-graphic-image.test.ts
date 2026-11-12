@@ -317,6 +317,118 @@ describe('a fallback rung gets a real share of the budget (ENG-616)', () => {
     }
   })
 
+  it('ENG-2060 — a one-rung slide paints with the references that are ready while one real attempt is left, not after its whole budget', async () => {
+    // Production 12 Nov: one style reference's description hung; the slide waited 180 s and went to the template.
+    vi.useFakeTimers()
+    try {
+      describeMock
+        .mockImplementationOnce(() => new Promise(() => {}))
+        .mockResolvedValue({ summary: 'DECK ANCHOR, DESCRIBED', palette: [], typography: '', composition: '', treatment: '', excludedSubjects: [] })
+      const pending = generateGraphicImage({
+        prompt: 'a doodle', model: 'gpt-image-2.5-flare', fallbackModels: [], budgetMs: 180_000,
+        referenceImageUrls: ['https://refs.example/style.png', 'https://refs.example/anchor.png', 'https://refs.example/story.png'],
+        referenceLabels: ['style', 'style', 'content'], describeStyleReferences: true,
+      })
+      // Not before one real attempt's worth of time is all that is left.
+      await vi.advanceTimersByTimeAsync(130_000)
+      expect(imageGenMock).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(6_000)
+      const result = await pending
+      expect(result.model).toBe('gpt-image-2.5-flare')
+      expect(result.referenceTrace.find((entry) => entry.index === 0)).toMatchObject({ status: 'dropped', reason: 'reference_deadline' })
+      expect(result.referenceTrace.filter((entry) => entry.status === 'loaded').map((entry) => entry.index)).toEqual([1, 2])
+      const gpt = imageGenMock.mock.calls[0][1] as { timeoutMs?: number; referenceImageBase64s?: unknown[] }
+      expect(gpt.timeoutMs).toBeGreaterThanOrEqual(44_000)
+      // The prompt says which of its references the two attached images are.
+      expect(JSON.stringify(imageGenMock.mock.calls[0])).toContain('image 1 is Reference 2 (style); image 2 is Reference 3 (content)')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('ENG-2060 (review) — a style reference that lands after the cut point is still taken: the cut is checked again', async () => {
+    vi.useFakeTimers()
+    try {
+      describeMock
+        .mockImplementationOnce(() => new Promise(() => {}))
+        .mockImplementation(() => new Promise((resolve) => setTimeout(() => resolve({
+          summary: 'DECK ANCHOR, DESCRIBED', palette: [], typography: '', composition: '', treatment: '', excludedSubjects: [],
+        }), 140_000)))
+      const pending = generateGraphicImage({
+        prompt: 'a doodle', model: 'gpt-image-2.5-flare', fallbackModels: [], budgetMs: 180_000,
+        referenceImageUrls: ['https://refs.example/style.png', 'https://refs.example/anchor.png', 'https://refs.example/story.png'],
+        referenceLabels: ['style', 'style', 'content'], describeStyleReferences: true,
+      })
+      await vi.advanceTimersByTimeAsync(138_000)
+      expect(imageGenMock).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(4_000)
+      const result = await pending
+      expect(result.model).toBe('gpt-image-2.5-flare')
+      expect(result.referenceTrace.filter((entry) => entry.status === 'loaded').map((entry) => entry.index)).toEqual([1, 2])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('ENG-2060 (review) — never paints without the slide\'s own LAYOUT reference or its brand mark', async () => {
+    vi.useFakeTimers()
+    try {
+      // The layout reference's description hangs; the deck anchor (style) is ready.
+      describeMock
+        .mockImplementationOnce(() => new Promise(() => {}))
+        .mockResolvedValue({ summary: 'DECK ANCHOR, DESCRIBED', palette: [], typography: '', composition: '', treatment: '', excludedSubjects: [] })
+      const pending = generateGraphicImage({
+        prompt: 'a doodle', model: 'gpt-image-2.5-flare', fallbackModels: [], budgetMs: 180_000,
+        referenceImageUrls: ['https://refs.example/layout.png', 'https://refs.example/anchor.png', 'https://refs.example/story.png'],
+        referenceLabels: ['layout', 'style', 'content'], describeStyleReferences: true,
+      }).catch((e: unknown) => e)
+      await vi.advanceTimersByTimeAsync(181_000)
+      expect(String(await pending)).toContain('references exceeded the image budget')
+      expect(imageGenMock).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('ENG-2060 (review) — a rung with a later rung behind it waits its window, as before (no cut)', async () => {
+    vi.useFakeTimers()
+    try {
+      describeMock
+        .mockImplementationOnce(() => new Promise(() => {}))
+        .mockResolvedValue({ summary: 'DECK ANCHOR, DESCRIBED', palette: [], typography: '', composition: '', treatment: '', excludedSubjects: [] })
+      const pending = generateGraphicImage({
+        prompt: 'a doodle', model: 'gpt-image-2.5-flare', fallbackModels: ['nano-banana-pro'], budgetMs: 225_000,
+        referenceImageUrls: ['https://refs.example/style.png', 'https://refs.example/anchor.png', 'https://refs.example/story.png'],
+        referenceLabels: ['style', 'style', 'content'], describeStyleReferences: true,
+      }).catch((e: unknown) => e)
+      await vi.advanceTimersByTimeAsync(170_000)
+      // GPT never painted with a partial set; it waited its window.
+      expect(imageGenMock).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(60_000)
+      await pending
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('ENG-2060 — with no style reference ready, the rung still waits its whole window, as before', async () => {
+    vi.useFakeTimers()
+    try {
+      describeMock.mockImplementation(() => new Promise(() => {}))
+      const pending = generateGraphicImage({
+        prompt: 'a doodle', model: 'gpt-image-2.5-flare', fallbackModels: [], budgetMs: 180_000,
+        referenceImageUrls: ['https://refs.example/style.png', 'https://refs.example/story.png'],
+        referenceLabels: ['style', 'content'], describeStyleReferences: true,
+      }).catch((e: unknown) => e)
+      await vi.advanceTimersByTimeAsync(181_000)
+      const failure = await pending
+      expect(String(failure)).toContain('gpt-image-2.5-flare references exceeded the image budget')
+      expect(imageGenMock).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('a slow-but-healthy reference stage does not evict a rung the ladder still has room for', async () => {
     // Round-11 finding: bounding the reference wait by the rung's PROVIDER cap (45 s for auto's
     // GPT) evicted GPT when references took 50 s, although the ladder had 160 s left for it.
@@ -702,7 +814,7 @@ describe('the style reference reaches whichever rung runs', () => {
 
   /**
    * ENG-422. Seedream used to receive `refUrls` verbatim and let BytePlus fetch them, which meant
-   * this rung never ran `inlineReferences` and therefore never ran face masking. The carousel's
+   * this rung never ran `startInliningReferences` and therefore never ran face masking. The carousel's
    * Stage-1 content asset is pinned to Seedream, so the step that DRAWS the photograph was the one
    * step with no protection.
    *

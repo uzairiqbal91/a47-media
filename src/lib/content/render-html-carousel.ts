@@ -3805,6 +3805,61 @@ export interface HtmlFallbackSlideResult {
   photoDropped?: true
 }
 
+/** ENG-2060 — how far above the copy the under-tint fade starts, as a share of the slide's height. */
+const UNDER_TINT_FADE_LEAD = 0.25
+const HEX_COLOUR = /^#[0-9a-f]{6}$/i
+
+/**
+ * ENG-2060 (A47 News, prod 12 Nov, Maserati Island slides 3 and 6) — the template's layout for a style
+ * whose photo runs on under a dark tint to the slide's edge (`photoUnderTint`, ENG-1358). The analysis
+ * measured that tint as a solid panel below a photo box, and the template drew exactly that: the photo
+ * stopping at a hard edge over a flat dark block, where every painted slide shows one photo fading to
+ * dark behind the words. The pixel reading already knows better (`pixelReading.underTint`); the
+ * template now follows it: the photo fills the slide, the panel goes, and one fade in the tint's colour
+ * runs from just above the copy to full strength where the copy starts, then holds to the edge, so the
+ * words stay readable. Null for any other layout (kept as it is). PURE.
+ */
+export function underTintFallbackLayout(
+  layout: CarouselReferenceLayout | undefined,
+  textBoxes: Array<{ x: number; y: number; width: number; height: number }>,
+): CarouselReferenceLayout | null {
+  const spot = layout?.photoSpots?.length === 1 ? layout.photoSpots[0] : undefined
+  const analysed = spot?.pixelReading?.underTint ? spot.pixelReading.analysedBox : undefined
+  const scrim = spot?.scrims?.at(-1)
+  if (!layout || !analysed || !scrim) return null
+  // The scrim's colour, else the measured tint's (the panel the analysis drew), else black.
+  const measured = layout.backgroundTreatment?.color
+  const color = scrim.color && HEX_COLOUR.test(scrim.color) ? scrim.color
+    : measured && HEX_COLOUR.test(measured) ? measured : '#000000'
+  const round = (value: number) => Math.round(value * 1000) / 1000
+  let fade: NonNullable<CarouselReferenceLayout['overlayTreatments']>[number]
+  if (scrim.side === 'bottom') {
+    const tintStart = analysed.y + analysed.height
+    // The copy on the tint: every box reaching below where the photo meets it.
+    const below = textBoxes.filter((box) => box.y + box.height > tintStart).map((box) => box.y)
+    const copyTop = below.length ? Math.min(...below) : tintStart
+    const top = Math.max(0, Math.min(tintStart, copyTop) - UNDER_TINT_FADE_LEAD)
+    const solidFrom = Math.max(top + 0.05, Math.min(copyTop, 1))
+    fade = {
+      type: 'linear_fade', box: { x: 0, y: round(top), width: 1, height: round(1 - top) }, color, opacity: scrim.opacity,
+      direction: 'top_to_bottom', startPercent: 0, endPercent: Math.min(100, Math.round(((solidFrom - top) / (1 - top)) * 100)),
+      confidence: 1, source: 'pixel_measurement',
+    }
+  } else {
+    const tintEnd = analysed.y
+    const above = textBoxes.filter((box) => box.y < tintEnd).map((box) => box.y + box.height)
+    const copyBottom = above.length ? Math.max(...above) : tintEnd
+    const bottom = Math.min(1, Math.max(tintEnd, copyBottom) + UNDER_TINT_FADE_LEAD)
+    const solidTo = Math.min(bottom - 0.05, Math.max(copyBottom, 0))
+    fade = {
+      type: 'linear_fade', box: { x: 0, y: 0, width: 1, height: round(bottom) }, color, opacity: scrim.opacity,
+      direction: 'bottom_to_top', startPercent: 0, endPercent: Math.min(100, Math.round(((bottom - solidTo) / bottom) * 100)),
+      confidence: 1, source: 'pixel_measurement',
+    }
+  }
+  return { ...layout, mediaBox: { x: 0, y: 0, width: 1, height: 1 }, backgroundTreatment: undefined, overlayTreatments: [fade] }
+}
+
 /**
  * ENG-615 — compose ONE slide with the satori template, writing nothing.
  *
@@ -3940,6 +3995,11 @@ export async function composeHtmlFallbackSlide(params: {
         : {}),
     }
   } else {
+    const copyBoxes = [
+      copySlots.headline.presence !== 'forbidden' ? (copySlots.safeArea?.slots.headline.box ?? copySlots.headline.box) : null,
+      copySlots.body.presence !== 'forbidden' && slide.body?.trim() ? (copySlots.safeArea?.slots.body.box ?? copySlots.body.box) : null,
+      copySlots.secondaryBody && copySlots.secondaryBody.presence !== 'forbidden' && slide.secondaryBody?.trim() ? copySlots.secondaryBody.box : null,
+    ].filter((box): box is NonNullable<typeof box> => Boolean(box))
     composeParams = {
       slide: {
         headline: slide.headline,
@@ -3958,7 +4018,7 @@ export async function composeHtmlFallbackSlide(params: {
       height: context.input.height,
       background,
       logo,
-      referenceLayout,
+      referenceLayout: underTintFallbackLayout(referenceLayout, copyBoxes) ?? referenceLayout,
       safeArea: copySlots.safeArea,
     }
   }

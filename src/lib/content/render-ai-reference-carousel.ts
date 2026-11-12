@@ -82,6 +82,7 @@ import {
   paintedNumbersNotInCopy,
   copyLinesPaintedTwice,
   copyWordsUnread,
+  copyWordsLostInPaste,
   paintedNumberWords,
   paintedTextBoxes,
   paintedTextSafeArea,
@@ -1845,7 +1846,14 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       extra?: Record<string, unknown>
     }): Promise<void> => {
       const { index, manifest } = rescue
-      let slide = rescue.slide
+      // ENG-2060 — a story slide's template draws from the STYLE reference it was painted from (its type
+      // sizes and picture box), not one re-picked by slide class: its LAYOUT anchor first, else its own
+      // style reference. Only a brand style set's reference (one with an asset id: the profile's
+      // positions are that set's); an operator's attached style keeps today's routing. End cards keep
+      // their own look.
+      const ownReference = (role: 'layout' | 'style') => manifest.entries.find((entry) => entry.role === role && !isDeckReference(entry) && Boolean(entry.sourceAssetId))
+      const referencePosition = rescue.slide.endCard ? undefined : (ownReference('layout') ?? ownReference('style'))?.position
+      let slide: CarouselRenderSlide = referencePosition === undefined ? rescue.slide : { ...rescue.slide, routedReferencePosition: referencePosition }
       // ENG-2038 (Andre, 11 Nov: "No slide should be empty or have no images") — a picture slide the
       // template would draw with no picture gets one first: a Pexels photo, else a photo-style AI picture.
       // Before this it shipped as words on a bare page (Maserati Island, A47 News, slides 2, 3 and 6).
@@ -3288,9 +3296,12 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             // ENG-1949 (production a69e3372) — only the words OCR boxed are lifted over the photo: a
             // painted line OCR lost would be drawn over (the second subtitle line shipped cut in half,
             // and the pasted read cannot tell a covered line from a cut one, ENG-1499).
+            // ENG-2060 — each appearance counted, and two unread copy words in a row are a line (one is
+            // still OCR's noise): the headline's "West Terminal" passed as read because the body says it
+            // too, and shipped half-covered.
             const unread = paint.geometry.status === 'unmeasured'
               ? []
-              : copyWordsUnread(paint.paintedWords, expectedLines, await brandWordTokens())
+              : copyWordsUnread(paint.paintedWords, expectedLines, await brandWordTokens(), { minRun: 2, countRepeats: true })
             if (unread.length > 0) {
               attempts.push({ attempt: 'full_bleed_composite', refused: 'copy_not_located', unread })
               return null
@@ -3310,6 +3321,21 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             if ('refused' in finish) {
               attempts.push({ attempt: 'full_bleed_composite', refused: finish.refused, ...(finish.detail ?? {}) })
               return null
+            }
+            // ENG-2060 (production 56924e02) — the composite read again by OCR: a copy word the paint read
+            // and the composite no longer does was covered or lifted too faintly to read (it ghosts over the
+            // photo). The vision word check, told the expected words, reads such a line as a match. An OCR
+            // fault on this second read decides nothing: the vision word check below still judges the paste.
+            const worker = ocr?.worker
+            if (worker && paint.geometry.status !== 'unmeasured') {
+              const brand = await brandWordTokens()
+              const lost = await worker.recognize(finish.png, {}, { blocks: true })
+                .then((read) => copyWordsLostInPaste(paint.paintedWords, collectPaintedWords(read).map((word) => word.text), expectedLines, brand))
+                .catch(() => null)
+              if (lost && lost.length > 0) {
+                attempts.push({ attempt: 'full_bleed_composite', refused: 'copy_lost_in_paste', lost })
+                return null
+              }
             }
             const pasted = await checkWords({ ...paint, png: finish.png })
             recordWordAttempt('full_bleed_composite', pasted)

@@ -8,6 +8,7 @@ import {
   collectPaintedWords,
   copyLinesPaintedTwice,
   copyWordsUnread,
+  copyWordsLostInPaste,
   isBrandText,
   isPaintedCopyText,
   numberValuesIn,
@@ -635,5 +636,42 @@ describe('copyWordsUnread (ENG-1949)', () => {
     it('still names a lost quote line when OCR read none of it', () => {
       expect(copyWordsUnread(['Kenn', 'Ricci,'], [quote])).toEqual(['dont', 'sell', 'jets', 'youre', 'selling', 'time'])
     })
+  })
+})
+
+describe('copyWordsUnread — one word, each appearance counted (ENG-2060)', () => {
+  const headline = 'West Terminal links three transport networks'
+  const body = "The Metro extension connects Al Maktoum Airport's West Terminal to an airport express line."
+  const bodyRead = ['The', 'Metro', 'extension', 'connects', 'Al', 'Maktoum', "Airport's", 'West', 'Terminal', 'to', 'an', 'airport', 'express', 'line.']
+
+  it("production 56924e02: the headline's pair, unread, is not covered by the body's", () => {
+    const ocr = ['links', 'three', 'transport', 'networks', ...bodyRead]
+    expect(copyWordsUnread(ocr, [headline, body])).toEqual([])
+    expect(copyWordsUnread(ocr, [headline, body], new Set(), { minRun: 1, countRepeats: true })).toEqual(['West', 'Terminal'])
+  })
+
+  it('passes when every appearance was read', () => {
+    const ocr = ['West', 'Terminal', 'links', 'three', 'transport', 'networks', ...bodyRead]
+    expect(copyWordsUnread(ocr, [headline, body], new Set(), { minRun: 1, countRepeats: true })).toEqual([])
+  })
+})
+
+describe('copyWordsLostInPaste (ENG-2060)', () => {
+  const copy = ['West Terminal links three transport networks', 'The Metro extension connects West Terminal.']
+  const painted = ['West', 'Terminal', 'links', 'three', 'transport', 'networks', 'The', 'Metro', 'extension', 'connects', 'West', 'Terminal.']
+
+  it('names a copy word the composite no longer reads, per appearance', () => {
+    const pasted = painted.slice(2)
+    expect(copyWordsLostInPaste(painted, pasted, copy)).toEqual(['west', 'terminal'])
+  })
+
+  it('a word OCR splits in two on the composite is still read (review)', () => {
+    const pasted = painted.map((word) => (word === 'transport' ? 'trans port' : word)).flatMap((word) => word.split(' '))
+    expect(copyWordsLostInPaste(painted, pasted, copy)).toEqual([])
+  })
+
+  it('ignores short words, words outside the copy, and a one-letter misread', () => {
+    const pasted = ['West', 'Termlnal', 'links', 'three', 'transport', 'networks', 'Metro', 'extension', 'connects', 'West', 'Terminal.', 'il', 'Za)']
+    expect(copyWordsLostInPaste([...painted, 'SALE'], pasted, copy)).toEqual([])
   })
 })

@@ -235,6 +235,12 @@ export interface CarouselRenderSlide {
   styleArchetypeRole?: import('@/lib/content/carousel-style-profile').CarouselArchetypeRole
   styleArchetypeReason?: string
   /**
+   * ENG-2060 — the position of the STYLE reference this slide was painted from (its manifest). A
+   * template rescue sets it so the slide is drawn from that same reference
+   * (`resolveCarouselReferenceEntry`), not one re-picked by slide class. Absent everywhere else.
+   */
+  routedReferencePosition?: number
+  /**
    * ENG-1539 — a video page inside a carousel. The Instagram zone then keeps the bottom 120 px
    * clear for the mute button and tag icons. Absent on an image slide.
    */
