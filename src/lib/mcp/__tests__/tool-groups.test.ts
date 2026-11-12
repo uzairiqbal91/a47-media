@@ -72,20 +72,18 @@ describe('ENG-1900 MCP tool groups', () => {
   })
 
   it('ENG-2034: never hides get_watch_result behind a group, but a greeting still lists nothing', () => {
+    // Compared with the group itself, so a group that gains or loses a tool (ENG-2052 added
+    // research_topic to "make a carousel") does not break this test: it only checks the follow-up.
     const withWatchResult = [...REGISTERED, 'get_watch_result']
-    expect(mcpToolsForMessage('Make a carousel about tea', withWatchResult)).toEqual([
-      'generate_full_pipeline',
-      'get_watch_result',
-    ])
-    expect(mcpToolsForMessage('Watch this https://www.youtube.com/watch?v=abc', withWatchResult)).toEqual([
-      'watch_video',
-      'read_social_account',
-      'read_social_post',
-      'get_watch_result',
-    ])
+    for (const message of ['Make a carousel about tea', 'Watch this https://www.youtube.com/watch?v=abc']) {
+      const group = mcpToolsForMessage(message, REGISTERED)
+      expect(group.length).toBeGreaterThan(0)
+      expect(group).not.toContain('get_watch_result')
+      expect(mcpToolsForMessage(message, withWatchResult)).toEqual([...group, 'get_watch_result'])
+    }
     expect(mcpToolsForMessage('hi', withWatchResult)).toEqual([])
     // Only when the caller may use it: a B2C list without it stays without it.
-    expect(mcpToolsForMessage('Make a carousel about tea', REGISTERED)).toEqual(['generate_full_pipeline'])
+    expect(mcpToolsForMessage('Make a carousel about tea', REGISTERED)).not.toContain('get_watch_result')
   })
 
   it('keeps an unclear message on the full registered list', () => {
