@@ -38,6 +38,7 @@ import {
 import { AD_STYLES, findAdStyle, type AdStyle } from '@/lib/ads/ad-styles'
 import { REEL_FRAME, REEL_SAFE_RECT } from '@/lib/clip-reel/reel-safe-zone'
 import { AD_HOOK_PATTERNS, AD_HOOK_VAULT_SOURCE, findAdHookPattern, type AdGoal, type AdHookPattern } from '@/lib/ads/ad-hooks'
+import { checkAdPlan, planCheckNotes, type PlanCheck } from '@/lib/ads/plan-check'
 
 export const AD_VIDEO_MODEL = 'seedance-2-5' as const
 export const AD_VIDEO_RESOLUTION = '720p' as const
@@ -215,6 +216,11 @@ export type AdPlan = {
    * the template's beats (`notes` says why). `averageShotSec` is the source ad's measured pace.
    */
   timing?: { source: 'shots' | 'template'; shotCount: number; averageShotSec: number; jumpCuts: boolean }
+  /**
+   * ENG-2015 part 4: the free plan check (`plan-check.ts`). What check_ad would fail or warn on that the
+   * plan already shows, each with its check id, where and a fix. Not on a slideshow plan.
+   */
+  planCheck?: PlanCheck
 }
 
 /**
@@ -629,7 +635,27 @@ function planReel(
   }
 }
 
-export function planAd(brief: AdBrief): AdPlanResult {
+/**
+ * Plans the ad, then runs the free plan check on a video plan (ENG-2015 part 4). The check's one fix
+ * (a spoken beat with no caption gets its line as the caption) is applied here, so make_ad gets it
+ * too. Image and slideshow plans are not checked.
+ *
+ * `cleanCaption` is the brand's caption bans (plan_ad's ad lessons, ENG-2006). They are applied to the
+ * on-screen text before the check, and to any caption the fix makes, so `planCheck` describes the
+ * captions the brand really gets. The prompt and the spoken lines are not changed.
+ */
+export function planAd(brief: AdBrief, options: { cleanCaption?: (text: string) => string } = {}): AdPlanResult {
+  const result = draftAdPlan(brief)
+  if (!result.ok || result.plan.medium !== 'video' || result.plan.template.id === 'slideshow') return result
+  const { cleanCaption } = options
+  const draft = cleanCaption
+    ? { ...result.plan, beats: result.plan.beats.map((beat) => (beat.onScreen ? { ...beat, onScreen: cleanCaption(beat.onScreen) } : beat)) }
+    : result.plan
+  const { plan, planCheck } = checkAdPlan(draft, { offer: brief.offer, cleanCaption })
+  return { ok: true, plan: { ...plan, notes: [...plan.notes, ...planCheckNotes(planCheck)], planCheck } }
+}
+
+function draftAdPlan(brief: AdBrief): AdPlanResult {
   const template = findAdTemplate(brief.template)
   if (!template) {
     return { ok: false, error: `No template called "${clean(brief.template)}". Call list_ad_templates.` }

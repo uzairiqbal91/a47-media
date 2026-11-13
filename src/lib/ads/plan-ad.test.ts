@@ -4,6 +4,9 @@ import { AD_STYLES, findAdStyle } from '@/lib/ads/ad-styles'
 import { AD_GOALS, AD_HOOK_PATTERN_IDS, AD_HOOK_PATTERNS, findAdHookPattern } from '@/lib/ads/ad-hooks'
 import { AD_CAPTION_LOOK_RULE, AD_CAPTION_SAFE_AREA, AD_CLAIM_RULE, AD_SOUND_SPOKEN, AD_SOUND_WORDLESS, listAdLibrary, planAd } from '@/lib/ads/plan-ad'
 
+/** The plan's own notes, without the plan check's (ENG-2015 part 4; `plan-check.test.ts` covers those). */
+const ownNotes = (plan: { notes: string[] }) => plan.notes.filter((note) => !note.startsWith('Plan check'))
+
 describe('ad template library', () => {
   it('has one template per ENG-1829 format, in the same order', () => {
     expect(AD_TEMPLATES.map((template) => template.id)).toEqual([...AD_FORMAT_IDS])
@@ -169,8 +172,11 @@ describe('planAd', () => {
     const result = planAd(brief)
     if (!result.ok) throw new Error(result.error)
     if (result.plan.medium !== 'video') throw new Error('image plan')
+    // ENG-2015 part 4: the spoken problem and demo beats had no caption; the plan check captions them.
     expect(result.plan.captions.map((caption) => caption.text)).toEqual([
       'My skin used to look like a cracker by lunch.',
+      'I was so done with dry skin by noon.',
+      'This fixed it.',
       '20% off this week',
       'Tap shop now.',
     ])
@@ -432,9 +438,9 @@ describe('planAd', () => {
     if (!sales.ok || !awareness.ok) throw new Error('plan failed')
     if (sales.plan.medium !== 'video' || awareness.plan.medium !== 'video') throw new Error('image plan')
     expect(sales.plan.suggestedHookPatterns).toEqual(['H2', 'H4'])
-    expect(sales.plan.notes).toEqual([])
+    expect(ownNotes(sales.plan)).toEqual([])
     expect(awareness.plan.suggestedHookPatterns).toEqual(['H1'])
-    expect(awareness.plan.notes).toEqual([
+    expect(ownNotes(awareness.plan)).toEqual([
       'H2 Offer first suits sales ads; this one is for awareness.',
       'H2 Offer first pairs with talking-head, presenter, motion, not pov. It runs, but check the opening fits.',
     ])
@@ -445,7 +451,7 @@ describe('planAd', () => {
     const result = planAd({ ...brief, template: 'talking-head', style: 'desk-flatlay', hookPattern: 'H3' })
     if (!result.ok) throw new Error(result.error)
     if (result.plan.medium !== 'video') throw new Error('image plan')
-    expect(result.plan.notes).toEqual([
+    expect(ownNotes(result.plan)).toEqual([
       'H3 Result first pairs with before-and-after, texture, not talking-head. It runs, but check the opening fits.',
       'Desk flat lay is not a style Talking head lists (phone-ugc, golden-hour, green-screen). It runs, but check the look fits.',
       'Desk flat lay is a silent style, but Talking head has someone talking, so the lines are spoken.',
@@ -454,7 +460,7 @@ describe('planAd', () => {
     const listed = planAd({ ...brief, template: 'talking-head', style: 'phone-ugc', hookPattern: 'H2' })
     if (!listed.ok) throw new Error(listed.error)
     if (listed.plan.medium !== 'video') throw new Error('image plan')
-    expect(listed.plan.notes).toEqual([])
+    expect(ownNotes(listed.plan)).toEqual([])
   })
 
   // Staging (#2400) makes a brief claim the hook caption for every pattern, so no plan drops it in silence.
@@ -464,13 +470,13 @@ describe('planAd', () => {
     const presenter = planAd({ ...brief, template: 'presenter', claim: 'Dermatologist tested' })
     if (!unused.ok || !h5.ok || !presenter.ok) throw new Error('plan failed')
     if (unused.plan.medium !== 'video' || h5.plan.medium !== 'video' || presenter.plan.medium !== 'video') throw new Error('image plan')
-    expect(unused.plan.notes).toEqual([])
+    expect(ownNotes(unused.plan)).toEqual([])
     expect(unused.plan.captions[0].text).toBe('Dermatologist tested')
     expect(unused.plan.missing).not.toContain('hook')
     expect(unused.plan.prompt).not.toContain('Dermatologist tested')
-    expect(h5.plan.notes).toEqual([])
+    expect(ownNotes(h5.plan)).toEqual([])
     expect(h5.plan.captions[0].text).toBe('Dermatologist tested')
-    expect(presenter.plan.notes).toEqual([])
+    expect(ownNotes(presenter.plan)).toEqual([])
     expect(presenter.plan.prompt).toContain('Two: Dermatologist tested.')
   })
 
@@ -491,18 +497,25 @@ describe('planAd', () => {
       expect(long.plan.durationSec).toBe(30)
       expect(long.plan.beats.at(-1)?.endSec).toBe(30)
       expect(long.plan.beats.length, id).toBeGreaterThan(short.plan.beats.length)
-      expect(long.plan.notes).toEqual([])
+      expect(ownNotes(long.plan)).toEqual([])
       expect(long.plan.prompt).toContain('exactly 30 seconds')
       expect(long.plan.prompt).not.toMatch(/\{\w+\}/)
-      expect(long.plan.captions.map((caption) => caption.text)).toEqual(short.plan.captions.map((caption) => caption.text))
+      // The hook, offer and cta captions match. Since ENG-2015 part 4 the spoken middle is captioned
+      // too, and the long list says more there.
+      const texts = (plan: typeof long.plan) => plan.captions.map((caption) => caption.text)
+      expect(texts(long.plan)[0]).toBe(texts(short.plan)[0])
+      expect(texts(long.plan).slice(-2)).toEqual(texts(short.plan).slice(-2))
+      expect(long.plan.beats.filter((beat) => beat.line && !beat.onScreen)).toEqual([])
     }
     // 21 to 30 s uses the long list; 20 s still uses the 15 s beats stretched.
     const twenty = planAd({ ...brief, template: 'talking-head', durationSec: 20 })
     const twentyOne = planAd({ ...brief, template: 'talking-head', durationSec: 21 })
     if (!twenty.ok || !twentyOne.ok) throw new Error('plan failed')
     if (twenty.plan.medium !== 'video' || twentyOne.plan.medium !== 'video') throw new Error('image plan')
-    expect(twenty.plan.beats).toHaveLength(5)
-    expect(twentyOne.plan.beats).toHaveLength(7)
+    // Counted on the prompt's timeline: the plan check splits a long spoken beat into caption pieces.
+    const shots = (prompt: string) => prompt.match(/\d+-\d+s: /g) ?? []
+    expect(shots(twenty.plan.prompt)).toHaveLength(5)
+    expect(shots(twentyOne.plan.prompt)).toHaveLength(7)
   })
 
   it('keeps the hook pattern on a 30 second cut', () => {
@@ -520,9 +533,9 @@ describe('planAd', () => {
     if (texture.plan.medium !== 'video' || head.plan.medium !== 'video') throw new Error('image plan')
     expect(adTemplateMaxSec(findAdTemplate('texture')!)).toBe(20)
     expect(texture.plan.durationSec).toBe(20)
-    expect(texture.plan.notes).toEqual(['Texture plans up to 20 s. Planned at 20 s; talking-head and presenter go to 30 s.'])
+    expect(ownNotes(texture.plan)).toEqual(['Texture plans up to 20 s. Planned at 20 s; talking-head and presenter go to 30 s.'])
     expect(head.plan.durationSec).toBe(30)
-    expect(head.plan.notes).toEqual(['45 s is longer than one Seedance 2.5 render (30 s). Planned at 30 s. Nothing is stitched on.'])
+    expect(ownNotes(head.plan)).toEqual(['45 s is longer than one Seedance 2.5 render (30 s). Planned at 30 s. Nothing is stitched on.'])
     expect(AD_DURATION_MAX).toBe(30)
   })
 
@@ -577,7 +590,7 @@ describe('planAd', () => {
     expect(result.plan.captionStyle).toBe('headline')
     expect(result.plan.captionPlacement).toContain('REEL_SAFE_RECT')
     expect(result.plan.captionPlacement).toContain('shape Square')
-    expect(result.plan.notes).toEqual([])
+    expect(ownNotes(result.plan)).toEqual([])
     expect(result.plan.missing).toEqual([])
     expect('beats' in result.plan).toBe(false)
     expect('startVideo' in result.plan).toBe(false)
@@ -592,7 +605,7 @@ describe('planAd', () => {
       { slot: 'cta', text: 'Sign up now.' },
     ])
     expect(result.plan.missing).toEqual(['hook', 'cta', 'offer'])
-    expect(result.plan.notes).toEqual([
+    expect(ownNotes(result.plan)).toEqual([
       'H2 Offer first times an opening shot. A still has none, so it was not used.',
       'An image has no length; durationSec was not used.',
     ])
@@ -605,9 +618,9 @@ describe('planAd', () => {
     if (!h5.ok || !plain.ok || !bare.ok) throw new Error('plan failed')
     if (h5.plan.medium !== 'image' || plain.plan.medium !== 'image' || bare.plan.medium !== 'image') throw new Error('video plan')
     expect(h5.plan.captions[0]).toEqual({ slot: 'headline', text: 'Dermatologist tested' })
-    expect(h5.plan.notes).toEqual([])
+    expect(ownNotes(h5.plan)).toEqual([])
     expect(plain.plan.captions[0]).toEqual({ slot: 'headline', text: 'Dermatologist tested' })
-    expect(plain.plan.notes).toEqual([])
+    expect(ownNotes(plain.plan)).toEqual([])
     expect(plain.plan.missing).not.toContain('hook')
     expect(bare.plan.captions[0].text).toBe('Wait, you need to see this.')
     expect(bare.plan.missing).toContain('claim')
@@ -626,7 +639,7 @@ describe('planAd', () => {
         if (result.plan.medium !== 'image') throw new Error('video plan')
         expect(result.plan.prompt).not.toMatch(/\{\w+\}/)
         expect(result.plan.captions.map((caption) => caption.text).join(' '), `${style} ${goal}`).not.toMatch(invented)
-        expect(result.plan.notes, `${style} ${goal}`).toEqual([])
+        expect(ownNotes(result.plan), `${style} ${goal}`).toEqual([])
       }
     }
   })
@@ -642,13 +655,13 @@ describe('planAd', () => {
     if (result.plan.medium !== 'video') throw new Error('image plan')
     expect(result.plan.template.id).toBe('talking-head')
     expect(result.plan.style.id).toBe('phone-ugc')
-    expect(result.plan.notes).toEqual(['ugc-creator is the detector’s label for a creator talking to their phone. Planned as talking-head in phone-ugc.'])
+    expect(ownNotes(result.plan)).toEqual(['ugc-creator is the detector’s label for a creator talking to their phone. Planned as talking-head in phone-ugc.'])
     const golden = planAd({ ...brief, template: 'ugc-creator', style: 'golden-hour' })
     if (!golden.ok) throw new Error(golden.error)
     if (golden.plan.medium !== 'video') throw new Error('image plan')
     expect(golden.plan.style.id).toBe('golden-hour')
     if (golden.plan.medium !== 'video') throw new Error('image plan')
-    expect(golden.plan.notes).toEqual(['ugc-creator is the detector’s label for a creator talking to their phone. Planned as talking-head in golden-hour.'])
+    expect(ownNotes(golden.plan)).toEqual(['ugc-creator is the detector’s label for a creator talking to their phone. Planned as talking-head in golden-hour.'])
   })
 
   it('lists maxSec on every template and the aliases', () => {
@@ -701,7 +714,7 @@ describe('planAd', () => {
           const result = planAd({ ...brief, template: template.id, style, durationSec })
           if (!result.ok) throw new Error(result.error)
     if (result.plan.medium !== 'video') throw new Error('image plan')
-          expect(result.plan.notes, `${template.id} ${style} ${durationSec}`).toEqual([])
+          expect(ownNotes(result.plan), `${template.id} ${style} ${durationSec}`).toEqual([])
           expect(result.plan.prompt).not.toMatch(/\{\w+\}/)
           expect(result.plan.prompt.length).toBeLessThanOrEqual(5000)
         }

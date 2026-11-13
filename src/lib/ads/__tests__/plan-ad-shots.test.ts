@@ -71,7 +71,9 @@ describe('planAd with shots (ENG-1944)', () => {
     // The rules lines are unchanged.
     expect(result.prompt).toContain('No subtitles or on-screen text.')
     expect(result.captions.map((caption) => caption.text)).toEqual(['My morning coffee, done right', 'Step 2', 'Free shipping this week. Shop now'])
-    expect(result.notes).toEqual([])
+    // ENG-2015 part 4: three captions cover 4.8 of 15 s. check_ad wants captions for most of the video.
+    expect(result.notes.filter((note) => !note.startsWith('Plan check'))).toEqual([])
+    expect(result.planCheck?.issues.map((issue) => [issue.check, issue.severity, issue.at])).toEqual([['captions', 'fail', '0:02.7–0:08.6']])
     expect(result.cutdown).toBe(false)
   })
 

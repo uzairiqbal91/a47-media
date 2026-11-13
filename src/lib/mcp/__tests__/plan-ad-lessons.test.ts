@@ -47,6 +47,36 @@ describe('applyAdLessonsToPlan', () => {
     expect(out.prompt).toBe(plan.prompt)
   })
 
+  it('re-plans with the bans applied before the plan check, so planCheck matches the captions it returns', () => {
+    const plan = videoPlan()
+    expect(plan.planCheck).toBeDefined()
+    const replan = vi.fn((cleanCaption: (text: string) => string) => {
+      const again = planAd({ template: 'motion', product: 'Cold brew can', offer: 'Free shipping!', cta: 'Grab yours now! 🔥', hook: 'Cold brew that hits different! ☕' }, { cleanCaption })
+      return again.ok && again.plan.medium === 'video' ? again.plan : null
+    })
+    const out = applyAdLessonsToPlan(plan, { texts: [], ids: ['l-emoji'], bans: adLessons[1].bans }, replan)
+    expect(replan).toHaveBeenCalledTimes(1)
+    expect(replan.mock.calls[0][0]('Go! 🔥')).toBe('Go.')
+    expect(out.captions.every((c) => c.text.trim() !== '' && !/[!🔥☕]/u.test(c.text))).toBe(true)
+    expect(out.planCheck).toEqual(replan.mock.results[0].value?.planCheck)
+    expect(out.notes).toContain('Removed from the captions, as this brand’s lessons ask: emoji, exclamation marks.')
+    expect(out.prompt).toBe(plan.prompt)
+  })
+
+  it('falls back to cleaning the finished plan when it cannot be made again', () => {
+    const plan = videoPlan()
+    const out = applyAdLessonsToPlan(plan, { texts: [], ids: ['l-emoji'], bans: adLessons[1].bans }, () => null)
+    expect(out.captions.every((c) => !/[!🔥☕]/u.test(c.text))).toBe(true)
+    expect(out.lessonIds).toEqual(['l-emoji'])
+  })
+
+  it('passes replan through from planWithAdLessons', async () => {
+    const plan = videoPlan()
+    const replan = vi.fn(() => null)
+    await planWithAdLessons(service, 'user-1', plan, 'ws-brand', { resolveActor: owner, loadLessons: loadOk, replan })
+    expect(replan).toHaveBeenCalledTimes(1)
+  })
+
   it('leaves a plan unchanged when there are no lessons', () => {
     const plan = videoPlan()
     expect(applyAdLessonsToPlan(plan, { texts: [], ids: [], bans: [] })).toBe(plan)
