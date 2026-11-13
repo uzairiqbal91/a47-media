@@ -1,3 +1,4 @@
+import { notifyFinishedAutomationTurn } from '@/lib/automation/finish-notify'
 import { createServiceClient } from '@/lib/supabase/service'
 
 import {
@@ -231,13 +232,20 @@ export function createTaskStore(client?: AgentTaskStoreClient) {
       }
       if (input.errorCode && input.errorCode.length > 128) throw new Error('errorCode is too long')
       if (input.errorMessage && input.errorMessage.length > 1000) throw new Error('errorMessage is too long')
-      return service().then(async (db) => assertRpc(await db.rpc('mark_agent_task_terminal', {
-        p_task_id: input.taskId,
-        p_terminal_status: input.status,
-        p_output: input.output ?? null,
-        p_error_code: input.errorCode ?? null,
-        p_error_message: input.errorMessage ?? null,
-      }) as RpcResult<boolean>, 'mark task terminal'))
+      return service().then(async (db) => {
+        const won = assertRpc(await db.rpc('mark_agent_task_terminal', {
+          p_task_id: input.taskId,
+          p_terminal_status: input.status,
+          p_output: input.output ?? null,
+          p_error_code: input.errorCode ?? null,
+          p_error_message: input.errorMessage ?? null,
+        }) as RpcResult<boolean>, 'mark task terminal')
+        // A retry of an already-finished task loses the compare-and-swap, so the bell is written once.
+        if (won && (input.status === 'completed' || input.status === 'failed')) {
+          await notifyFinishedAutomationTurn(db, input.taskId)
+        }
+        return won
+      })
     },
 
     requestCancellation(taskId: string, requestedBy: string, reason?: string): Promise<boolean> {

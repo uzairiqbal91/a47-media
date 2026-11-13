@@ -74,6 +74,8 @@ export interface RunWorkspaceAgentTurnParams {
   runOnA47ConfirmedBy?: string
   /** ENG-1359 — the automation's "Evergreen beat" switch (`evergreen-beat.ts`). */
   evergreenBeat?: boolean
+  /** Stored on the task at the start of the run so the finish bell and the result tool can find it. */
+  automationId?: string
 }
 
 /**
@@ -125,6 +127,37 @@ export const HEADLESS_DIRECTIVE = [
 
 function buildHeadlessMessage(instruction: string): string {
   return `${instruction}\n\n${HEADLESS_DIRECTIVE}`
+}
+
+/** Best-effort. A missing id costs the finish bell, not the turn. */
+async function stampAutomationId(
+  client: SupabaseClient,
+  taskId: string,
+  automationId: string,
+): Promise<void> {
+  try {
+    const { data: task } = await client
+      .from('agent_tasks')
+      .select('input')
+      .eq('id', taskId)
+      .maybeSingle()
+    const input = task?.input && typeof task.input === 'object' && !Array.isArray(task.input)
+      ? task.input as Record<string, unknown>
+      : {}
+    if (input.automationId === automationId) return
+    const { error } = await client
+      .from('agent_tasks')
+      .update({ input: { ...input, automationId } })
+      .eq('id', taskId)
+    if (error) {
+      console.warn('[automation] automation id not stamped on the task', { taskId, error: error.message })
+    }
+  } catch (error) {
+    console.warn('[automation] automation id not stamped on the task', {
+      taskId,
+      error: error instanceof Error ? error.message : 'unknown_error',
+    })
+  }
 }
 
 /**
@@ -222,6 +255,7 @@ export async function runWorkspaceAgentTurn(
       forbiddenTools: HEADLESS_FORBIDDEN_TOOLS,
     })
     await persistClientVisibleUserMessage(serviceClient, task.messageId, fullInstruction)
+    if (params.automationId) await stampAutomationId(serviceClient, task.id, params.automationId)
     if (params.runOnA47ConfirmedBy) {
       await recordStaffConfirmedTurn(serviceClient, {
         workspaceId: params.workspaceId,

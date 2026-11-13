@@ -7,10 +7,10 @@
  * drops ONE unpublished draft into the workspace content feed for review. The legacy article-selection
  * + lens + format pipeline (`executeAutomation`) is retired.
  *
- * Re-fire protection (KTD4): `getDueAutomations` dedupes ONLY on `last_run_at`, which the retired
- * `executeAutomation` used to stamp. The runner has no automation id, so the CRON stamps `last_run_at`
- * (and bumps `run_count`) at CLAIM TIME — before invoking the runner — so an in-flight run (up to the
- * wall-clock cap) is not re-selected on the next minute's tick.
+ * Re-fire protection (KTD4): `getDueAutomations` dedupes ONLY on `last_run_at`. The CRON stamps
+ * `last_run_at` (and bumps `run_count`) at CLAIM TIME, before invoking the runner, and stores the
+ * automation id on the task. The finish bell is written when that task completes or fails, so an
+ * in-flight run is not re-selected on the next minute's tick.
  *
  * Auth: Vercel sends Authorization: Bearer <CRON_SECRET> automatically.
  * All DB operations use createServiceClient() to bypass RLS.
@@ -136,6 +136,7 @@ export async function GET(request: NextRequest) {
           ownerUserId: automation.publisher_id,
           instruction,
           serviceClient: client,
+          automationId: automation.id,
           evergreenBeat: isEvergreenBeat(automation.selection_criteria),
         })
 

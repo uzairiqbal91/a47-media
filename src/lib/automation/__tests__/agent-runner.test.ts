@@ -147,6 +147,24 @@ describe('runWorkspaceAgentTurn', () => {
     expect(dispatchTask).toHaveBeenCalledWith(TASK)
   })
 
+  it('stores the automation id on the task before dispatch', async () => {
+    actorOk()
+    const c = client()
+    await runWorkspaceAgentTurn({
+      workspaceId: WS,
+      ownerUserId: OWNER,
+      instruction: 'write a roundup',
+      serviceClient: c.value,
+      automationId: '99999999-9999-4999-8999-999999999999',
+      dispatchTask: vi.fn().mockResolvedValue({ taskId: TASK, started: true, won: true }),
+    })
+    expect(c.updates).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        input: expect.objectContaining({ automationId: '99999999-9999-4999-8999-999999999999' }),
+      }),
+    ]))
+  })
+
   /**
    * The nine-hour Shahroz outage (2026-08-30): a topic-less automation instruction, an agent that
    * went straight to `generate`, a refusal it reissued unchanged, and "I'm experiencing a technical

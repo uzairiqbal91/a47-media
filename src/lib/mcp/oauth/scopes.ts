@@ -62,8 +62,12 @@ export function grantedMediaScopes(requested: readonly string[], createMedia: bo
   return [...approved, MEDIA_WRITE_SCOPE]
 }
 
-/** Free unless the call confirms a quote: `plan_ad` quotes its Enhance with media:read and charges only with confirmedUsageCents (ENG-1945). */
-const SPEND_WHEN_CONFIRMED_TOOL_NAMES = new Set(['plan_ad'])
+/**
+ * Free until the call confirms a spend.
+ * `plan_ad` quotes Enhance with media:read and charges only with confirmedUsageCents.
+ * `run_automation` explains the cost until `confirm_spend` is true.
+ */
+const SPEND_WHEN_CONFIRMED_TOOL_NAMES = new Set(['plan_ad', 'run_automation'])
 
 export function spendToolName(body: unknown): string | null {
   if (!body || typeof body !== 'object') return null
@@ -73,8 +77,20 @@ export function spendToolName(body: unknown): string | null {
   if (typeof name !== 'string') return null
   if (SPEND_TOOL_NAMES.has(name)) return name
   const args = message.params?.arguments
-  const confirms = !!args && typeof args === 'object' && (args as { confirmedUsageCents?: unknown }).confirmedUsageCents !== undefined
-  return SPEND_WHEN_CONFIRMED_TOOL_NAMES.has(name) && confirms ? name : null
+  return SPEND_WHEN_CONFIRMED_TOOL_NAMES.has(name) && confirmsSpend(name, args) ? name : null
+}
+
+function confirmsSpend(name: string, args: unknown): boolean {
+  if (!args || typeof args !== 'object') return false
+  const record = args as { confirmedUsageCents?: unknown; confirm_spend?: unknown }
+  switch (name) {
+    case 'plan_ad':
+      return record.confirmedUsageCents !== undefined
+    case 'run_automation':
+      return record.confirm_spend === true
+    default:
+      return false
+  }
 }
 
 /** MCP authorization spec scope step-up. Clients re-authorize with this scope set. */

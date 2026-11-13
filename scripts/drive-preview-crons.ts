@@ -24,6 +24,10 @@
  *   npx tsx scripts/drive-preview-crons.ts <preview-url> --only /api/cron/reap-stranded-tasks
  *   npx tsx scripts/drive-preview-crons.ts <preview-url> --timeout=60     # per-request seconds
  *
+ * Staging, without changing any Vercel cron setting (production still owns the schedule):
+ *   npx tsx scripts/drive-preview-crons.ts https://stg.a47media.com --only /api/cron/automation
+ * The script reads CRON_SECRET from .env.local and sends it as the bearer. Do not print that value.
+ *
  * Requires CRON_SECRET in .env.local (already there; the same value is scoped to Preview on Vercel).
  *
  * Historical plan: preview smoke-test enablement in Linear and git history (U6).

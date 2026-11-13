@@ -141,6 +141,33 @@ When the person wants a video or image from a picture already in the library, th
 
 Sources: [Claude MCP connector](https://platform.claude.com/docs/en/agents-and-tools/mcp-connector), [MCP Apps on Claude](https://claude.com/docs/connectors/building/mcp-apps/getting-started), [ChatGPT Apps SDK file params](https://developers.openai.com/apps-sdk/llms-full.txt), [plugin reference](https://developers.openai.com/plugins/reference), [SEP-1865](https://modelcontextprotocol.io/seps/1865-mcp-apps-interactive-user-interfaces-for-mcp), [MCP Apps spec](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx).
 
+## Staff automations
+
+These eight tools are staff only. A B2C account does not see them and a call is refused. Each one takes `workspace_id`. The person must own that workspace or be A47 staff. Nothing here publishes.
+
+| Tool | You give it | You get back |
+|---|---|---|
+| `list_automations` | `workspace_id`. | Each automation's id, name, status, schedule, last run and run count. |
+| `get_automation` | `workspace_id`, `automation_id`. | Those same fields for one automation. |
+| `create_automation` | `workspace_id` and `instruction` (required, 10,000 characters max). Optional `name`, `schedule_type` (`hourly`, `daily`, `weekly`), `schedule_time`, `schedule_days` (0 is Sunday), `timezone`, `evergreen_beat`, `status` (`active` or `paused`). | The new row's id, name, status, schedule, last run and run count. Defaults match the website dialog: name "Untitled automation", daily at 09:00, evergreen off, weekdays when the schedule is weekly. Timezone uses the value you pass, then the workspace routine timezone, then the workspace owner's timezone, then UTC. When UTC is the fallback, the reply says `Timezone UTC was used.` A workspace can hold 10 automations. Pass `status: "paused"` to create one that does not run. |
+| `update_automation` | `workspace_id`, `automation_id`, and only the fields to change. | The same summary. |
+| `set_automation_status` | `workspace_id`, `automation_id`, `status` (`active` or `paused`). | The same summary. Turning it on needs an instruction. An archived workspace stays paused. |
+| `delete_automation` | `workspace_id`, `automation_id`, `confirm: true`. | `{ deleted: true, id }`. Without `confirm: true`, nothing is deleted. |
+| `run_automation` | `workspace_id`, `automation_id`, `confirm_spend: true`. Optional `run_on_a47` after the client is out of usage. | Without `confirm_spend: true`, one line: this uses workspace usage, the same as a chat turn, and a yes is required. Nothing starts. With it, `{ started: true, task_id }`. A second run within 2 minutes is refused. Out of usage returns the same choice as the website. Needs `media:write` only once `confirm_spend` is true. |
+| `get_automation_result` | `workspace_id`, `automation_id`. | Last run, task status, error code and draft id. |
+
+The website routes (`/api/automations`) call the same module, `src/lib/automation/manage.ts`. A run stores the automation id on the agent task when it starts. The notification bell is written once, when that task reaches completed or failed (`src/lib/automation/finish-notify.ts`). A queued start does not ring the bell.
+
+### Drive the automation cron on staging
+
+Vercel runs crons on production only. Do not change the Vercel cron settings to point them at staging. From this repo, with `CRON_SECRET` in `.env.local`:
+
+```bash
+npx tsx scripts/drive-preview-crons.ts https://stg.a47media.com --only /api/cron/automation
+```
+
+The script sends that secret as the bearer. Do not print it. One call ticks `GET /api/cron/automation`. Add `--watch` to tick every 60 seconds. This does not start a paid run by itself: it only claims automations that are already due.
+
 ## What it does not do
 
 [ENG-745](https://linear.app/a47-media/issue/ENG-745/mcp-add-the-mcp-server) is the larger goal: one tool per live `/api/v1` route.

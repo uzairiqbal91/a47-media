@@ -9,6 +9,7 @@ import {
   assertToolAllowed,
   filterMcpToolsForActor,
   filterMcpToolsListBody,
+  MCP_AUTOMATION_TOOL_NAMES,
   MCP_B2C_TOOL_NAMES,
   MCP_TOOL_ACCESS,
   MCP_TOOL_ROLE_REFUSAL_SUFFIX,
@@ -68,6 +69,14 @@ describe('MCP tool access', () => {
       expect(mcpToolRequiresStaff(name)).toBe(true)
     }
     for (const name of EXPECTED_AGENT_TOOLS) {
+      expect(MCP_TOOL_ACCESS[name]).toEqual(['staff'])
+      expect(mcpToolRequiresStaff(name)).toBe(true)
+      expect(MCP_B2C_TOOL_NAMES as readonly string[]).not.toContain(name)
+      expect(() => assertToolAllowed(name, b2c)).toThrow(McpToolAccessError)
+      expect(() => assertToolAllowed(name, staff)).not.toThrow()
+    }
+    expect(MCP_AUTOMATION_TOOL_NAMES).toHaveLength(8)
+    for (const name of MCP_AUTOMATION_TOOL_NAMES) {
       expect(MCP_TOOL_ACCESS[name]).toEqual(['staff'])
       expect(mcpToolRequiresStaff(name)).toBe(true)
       expect(MCP_B2C_TOOL_NAMES as readonly string[]).not.toContain(name)

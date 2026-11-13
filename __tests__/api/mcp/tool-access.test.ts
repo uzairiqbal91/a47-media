@@ -6,7 +6,7 @@ import { POST } from '@/app/api/mcp/route'
 import { signAccessToken } from '@/lib/mcp/oauth/crypto'
 import { MCP_DESK_TOOLS, MCP_PUBLIC_TOOLS } from '@/lib/mcp/public-tools'
 import { LINK_NOT_FOUND } from '@/lib/mcp/b2c-media-links'
-import { MCP_B2C_TOOL_NAMES, MCP_TOOL_ROLE_REFUSAL_SUFFIX } from '@/lib/mcp/tool-access'
+import { MCP_AUTOMATION_TOOL_NAMES, MCP_B2C_TOOL_NAMES, MCP_TOOL_ROLE_REFUSAL_SUFFIX } from '@/lib/mcp/tool-access'
 import { createServiceClient } from '@/lib/supabase/server'
 import { PUBLISHER_ID, makeChain } from '../v1/test-helpers'
 
@@ -293,7 +293,7 @@ describe('POST /api/mcp tool access', () => {
     installClient(true)
     const staffBearer = await bearerFor(PUBLISHER_ID)
     const staffNames = await listNames(staffBearer)
-    expect(staffNames).toHaveLength(44)
+    expect(staffNames).toHaveLength(52)
     expect(staffNames).toEqual(expect.arrayContaining([
       ...MCP_B2C_TOOL_NAMES,
       'research_ad',
@@ -302,6 +302,7 @@ describe('POST /api/mcp tool access', () => {
       ...MCP_DESK_TOOLS.map((tool) => tool.name),
       // ENG-2034 — reads a kept watch_video answer; staff only, like watch_video.
       'get_watch_result',
+      ...MCP_AUTOMATION_TOOL_NAMES,
     ]))
     expect(staffNames).not.toContain('publish_content')
     const staffCall = await callResearchAd(staffBearer)
@@ -315,6 +316,9 @@ describe('POST /api/mcp tool access', () => {
     expect(b2cNames).toEqual(expect.arrayContaining([...MCP_B2C_TOOL_NAMES]))
     expect(b2cNames).not.toContain('research_ad')
     expect(b2cNames).not.toContain('get_watch_result')
+    for (const name of MCP_AUTOMATION_TOOL_NAMES) {
+      expect(b2cNames).not.toContain(name)
+    }
     const b2cCall = await callResearchAd(b2cBearer)
     expect(b2cCall.result?.isError).toBe(true)
     expect(b2cCall.result?.content?.[0]?.text).toBe(`research_ad ${MCP_TOOL_ROLE_REFUSAL_SUFFIX}`)

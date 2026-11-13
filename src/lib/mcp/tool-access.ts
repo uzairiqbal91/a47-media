@@ -42,6 +42,18 @@ function staffToolAccess<const T extends readonly string[]>(
   return access
 }
 
+/** Staff Mission Control automations. Not on the B2C allowlist. */
+export const MCP_AUTOMATION_TOOL_NAMES = [
+  'list_automations',
+  'get_automation',
+  'create_automation',
+  'update_automation',
+  'set_automation_status',
+  'delete_automation',
+  'run_automation',
+  'get_automation_result',
+] as const
+
 export const MCP_TOOL_ACCESS = {
   research_ad: STAFF_ONLY,
   check_ad: STAFF_ONLY,
@@ -50,6 +62,7 @@ export const MCP_TOOL_ACCESS = {
   resize_ad: MCP_DEFAULT_TOOL_ROLES,
   // ENG-2034 — reads a kept `watch_video` answer, which is a staff-only tool.
   get_watch_result: STAFF_ONLY,
+  ...staffToolAccess(MCP_AUTOMATION_TOOL_NAMES),
   ...staffToolAccess(EXPECTED_AGENT_TOOLS),
 } satisfies Readonly<Record<string, readonly McpToolRole[]>>
 
