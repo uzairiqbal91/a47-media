@@ -2,7 +2,15 @@
  * @vitest-environment node
  */
 import { describe, expect, it, vi } from 'vitest'
-import { readProductFacts } from '@/lib/ads/read-product-link'
+
+const httpsProbe = vi.hoisted(() => vi.fn())
+
+vi.mock('@/lib/net/safe-fetch', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/net/safe-fetch')>()),
+  safeFetch: httpsProbe,
+}))
+
+import { httpsImageCandidate, httpsProbeUpgrades, preferHttpsProductImage, readProductFacts } from '@/lib/ads/read-product-link'
 import type { ProxiedPageRead } from '@/lib/ingest/proxied-page-read'
 
 const ALLBIRDS = `<html><head>
@@ -155,5 +163,69 @@ describe('readProductFacts', () => {
     expect(read.facts.imageUrl).toBeUndefined()
     expect(JSON.stringify(read)).not.toContain('127.0.0.1')
     expect(JSON.stringify(read)).not.toContain('169.254.169.254')
+  })
+
+  it('reads skincare from the title and meta, and does not call a bare glossier page beauty', async () => {
+    const serum = `<html><head>
+      <title>Futuredew Oil Serum | Glossier</title>
+      <meta property="og:title" content="Futuredew">
+      <meta name="description" content="Oil serum hybrid for dewy skin.">
+      <meta property="og:image" content="https://www.glossier.com/futuredew.jpg">
+    </head></html>`
+    const bare = `<html><head>
+      <meta property="og:title" content="Futuredew">
+      <meta property="og:image" content="http://www.glossier.com/futuredew.jpg">
+    </head></html>`
+    const skincare = await readProductFacts('https://www.glossier.com/products/futuredew', 'publisher-skin', {
+      fetchHtml: async () => ({ html: serum, url: 'https://www.glossier.com/products/futuredew' }),
+      scrape: vi.fn(),
+      readJina: vi.fn(),
+      writeBrief: async () => null,
+    })
+    const beauty = await readProductFacts('https://www.glossier.com/products/futuredew', 'publisher-beauty', {
+      fetchHtml: async () => ({ html: bare, url: 'https://www.glossier.com/products/futuredew' }),
+      scrape: vi.fn(),
+      readJina: vi.fn(),
+      writeBrief: async () => null,
+      supportsHttps: async () => true,
+    })
+    expect(skincare.ok && skincare.facts.category).toBe('skincare')
+    expect(beauty.ok && beauty.facts.category).toBeUndefined()
+    if (!beauty.ok) return
+    expect(beauty.facts.imageUrl).toBe('https://www.glossier.com/futuredew.jpg')
+  })
+})
+
+describe('https product images', () => {
+  it('rewrites http to https only when the host answers', async () => {
+    expect(httpsImageCandidate('http://cdn.shopify.com/futuredew.jpg')).toBe('https://cdn.shopify.com/futuredew.jpg')
+    expect(httpsImageCandidate('https://cdn.shopify.com/futuredew.jpg')).toBeNull()
+    expect(httpsImageCandidate('http://127.0.0.1/secret.jpg')).toBeNull()
+    expect(await preferHttpsProductImage('http://cdn.shopify.com/futuredew.jpg', async () => true)).toBe('https://cdn.shopify.com/futuredew.jpg')
+    expect(await preferHttpsProductImage('http://cdn.shopify.com/futuredew.jpg', async () => false)).toBe('http://cdn.shopify.com/futuredew.jpg')
+    expect(httpsProbeUpgrades(200)).toBe(true)
+    expect(httpsProbeUpgrades(301)).toBe(true)
+    expect(httpsProbeUpgrades(403)).toBe(false)
+    expect(httpsProbeUpgrades(404)).toBe(false)
+    expect(httpsProbeUpgrades(500)).toBe(false)
+  })
+
+  it('keeps the http image when the https probe is 403 or 404', async () => {
+    const html = `<html><head>
+      <meta property="og:title" content="Futuredew">
+      <meta property="og:image" content="http://cdn.shopify.com/futuredew.jpg">
+    </head></html>`
+    for (const status of [403, 404]) {
+      httpsProbe.mockResolvedValue(new Response(null, { status }))
+      const read = await readProductFacts('https://cdn.shopify.com/products/futuredew', `publisher-https-${status}`, {
+        fetchHtml: async () => ({ html, url: 'https://cdn.shopify.com/products/futuredew' }),
+        scrape: vi.fn(),
+        readJina: vi.fn(),
+        writeBrief: async () => null,
+      })
+      expect(read.ok).toBe(true)
+      if (!read.ok) return
+      expect(read.facts.imageUrl).toBe('http://cdn.shopify.com/futuredew.jpg')
+    }
   })
 })

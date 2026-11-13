@@ -48,13 +48,36 @@ export type ProductAdCategory = keyof typeof AD_CATEGORY_LOOK
 
 const FOOTWEAR = /\b(shoe|shoes|sneaker|sneakers|runner|runners|boot|boots|sandal|sandals|footwear|cleat|cleats|loafer|loafers|trainer|trainers|slipper|slippers)\b/i
 const APPAREL = /\b(apparel|clothing|shirt|shirts|hoodie|hoodies|jacket|jackets|pants|shorts|dress|dresses|skirt|skirts|sock|socks|t-shirt|tee|jeans|sweater|sweatshirt)\b/i
-const SKINCARE = /\b(skincare|skin care|serum|moisturizer|moisturiser|cleanser|sunscreen|retinol|toner|lotion|cream|balm)\b/i
+const SKINCARE = /\b(skincare|skin[\s-]?care|serum|moisturizer|moisturiser|cleanser|sunscreen|retinol|toner|lotion|cream|balm|face oil|facial oil|oil serum|ampoule|hyaluronic|niacinamide)\b/i
+/** A skincare essence. A food essence ("vanilla essence", "essence of coffee") is not one. */
+const SKIN_ESSENCE = /\bessence\b/i
+const FOOD_ESSENCE = /\b(?:vanilla|coffee|almond|peppermint|lemon|orange|rose|mint|rum)\s+essence\b|\bessence\s+of\b|\bessence\s+(?:coffee|beans)\b/i
+/** Product words only. A shop host such as sephora.com or glossier.com is not enough. */
 const BEAUTY = /\b(beauty|makeup|make-up|lipstick|mascara|foundation|cosmetic|cosmetics|fragrance|perfume|gloss)\b/i
+
+/** Title, meta, JSON-LD, the page URL, and the domain, in one string for `inferProductAdCategory`. */
+export function productCategoryCorpus(parts: {
+  title?: string | null
+  name?: string | null
+  meta?: string | null
+  jsonLd?: string | null
+  pageUrl?: string | null
+}): string {
+  let host = ''
+  if (parts.pageUrl) {
+    try {
+      host = new URL(parts.pageUrl).hostname
+    } catch {
+      host = ''
+    }
+  }
+  return [parts.title, parts.name, parts.meta, parts.jsonLd, parts.pageUrl, host].filter((part) => part && part.trim()).join(' ')
+}
 
 export function inferProductAdCategory(text: string): ProductAdCategory | null {
   if (FOOTWEAR.test(text)) return 'footwear'
   if (APPAREL.test(text)) return 'apparel'
-  if (SKINCARE.test(text)) return 'skincare'
+  if (SKINCARE.test(text) || (SKIN_ESSENCE.test(text) && !FOOD_ESSENCE.test(text))) return 'skincare'
   if (BEAUTY.test(text)) return 'beauty'
   return null
 }
@@ -152,14 +175,18 @@ export function factsFromPageTitle(title: string): AdProductFacts | null {
   return { product }
 }
 
+/**
+ * Page facts for the template plan. The brief's spoken lines and character note
+ * are not the hook or the problem: those became burned captions. Captions are
+ * `adPlanCaptions` in `plan-ad.ts`.
+ */
 export function factsFromUgcBrief(brief: UgcAdBrief): AdProductFacts | null {
   const product = clip(brief.productName, 120)
   if (!product) return null
+  const person = optional(brief.personCard, 300)
   return {
     product,
-    problem: optional(brief.character.note || brief.reason, 200),
-    hook: optional(brief.slices[0]?.line, 200),
-    person: optional(brief.personCard, 300),
+    ...(person ? { person } : {}),
   }
 }
 

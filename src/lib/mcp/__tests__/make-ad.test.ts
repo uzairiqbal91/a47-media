@@ -7,15 +7,18 @@ import {
   adLookFor,
   chargeInputsForAdSet,
   chooseAdBriefs,
+  factsFromUgcBrief,
   inferProductAdCategory,
   planAdSet,
+  productCategoryCorpus,
   quoteAdPlans,
   requoteChargeInput,
   resolveMakeAdRequest,
   withBrandColours,
   type AdProductFacts,
 } from '@/lib/ads/ads-from-product-link'
-import { AD_VIDEO_MODEL, AD_VIDEO_RESOLUTION } from '@/lib/ads/plan-ad'
+import { AD_PRODUCT_LABEL_RULE, AD_VIDEO_MODEL, AD_VIDEO_RESOLUTION } from '@/lib/ads/plan-ad'
+import type { UgcAdBrief } from '@/lib/ai/ugc-ad-brief'
 import { makeAd, type MakeAdDeps } from '@/lib/mcp/make-ad'
 import { REEL_MODE_STAFF_ONLY } from '@/lib/mcp/reel-mode'
 import type { McpVideoStartInput } from '@/lib/mcp/video-catalog'
@@ -190,6 +193,8 @@ describe('make_ad quote and confirmation', () => {
     expect(input?.model).toBe('seedance-2-5')
     expect(input?.ratio).toBe('9:16')
     expect(input?.duration).toBe(15)
+    expect(input?.prompt).toContain(AD_PRODUCT_LABEL_RULE)
+    expect(input?.references).toEqual([{ id: PRODUCT_IMAGE_ID, role: 'reference_image' }])
     const again = requoteChargeInput(input as McpVideoStartInput)
     expect(again.ok && again.usageCents).toBe(cents)
   })
@@ -421,6 +426,31 @@ describe('ad category defaults', () => {
     expect(inferProductAdCategory('daily serum')).toBe('skincare')
     expect(inferProductAdCategory('Futuredew serum')).toBe('skincare')
     expect(inferProductAdCategory('soft glam makeup')).toBe('beauty')
+    expect(inferProductAdCategory('Vanilla essence coffee beans')).toBeNull()
+    expect(inferProductAdCategory('Snail mucin essence')).toBe('skincare')
+    expect(inferProductAdCategory(productCategoryCorpus({
+      title: 'Canvas tote bag',
+      pageUrl: 'https://www.sephora.com/product/canvas-tote',
+    }))).toBeNull()
+    expect(inferProductAdCategory(productCategoryCorpus({
+      title: 'Futuredew',
+      pageUrl: 'https://www.glossier.com/products/futuredew',
+    }))).toBeNull()
+    expect(inferProductAdCategory(productCategoryCorpus({
+      title: 'Futuredew',
+      meta: 'Oil serum hybrid for dewy skin.',
+      pageUrl: 'https://www.glossier.com/products/futuredew',
+    }))).toBe('skincare')
+    const spoken = factsFromUgcBrief({
+      productName: 'Glossier Futuredew',
+      reason: 'I just want my skin to look good',
+      personCard: 'A person with bare skin',
+      slices: [{ line: 'My morning routine takes forever.' }],
+      character: { note: 'I just want my skin to look good' },
+    } as UgcAdBrief)
+    expect(spoken?.hook).toBeUndefined()
+    expect(spoken?.problem).toBeUndefined()
+    expect(spoken?.product).toBe('Glossier Futuredew')
     expect(adLookFor({ category: 'footwear' })).toMatchObject({ template: 'reveal', style: 'bold-motion' })
     expect(adLookFor({ category: 'apparel' })).toMatchObject({ template: 'reveal', style: 'bold-motion' })
     expect(adLookFor({ category: 'skincare' })).toMatchObject({ template: 'talking-head', style: 'phone-ugc' })

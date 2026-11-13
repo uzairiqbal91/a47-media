@@ -97,6 +97,10 @@ export const AD_PROMPT_SILENT_CLAIMS = 'No claims, numbers, prices, ratings or r
 export const AD_PROMPT_SOUND_SPOKEN = AD_SOUND_SPOKEN
 export const AD_PROMPT_SOUND_SILENT = AD_SOUND_WORDLESS
 
+/** Seedance must copy the pack shot. Used when a product image is the reference. */
+export const AD_PRODUCT_LABEL_RULE =
+  'Keep the product label and packaging text exactly as in the reference image.'
+
 /** The call to action when the brief has none. */
 export const AD_GOAL_CTA: Record<AdGoal, string> = {
   awareness: 'Learn more.',
@@ -254,6 +258,15 @@ function clean(value: string | undefined): string {
   return (value ?? '').replace(/\s+/g, ' ').trim()
 }
 
+/** The product name beside the label rule. Quotes and control characters are not part of the pack name. */
+function productReferenceName(value: string | undefined): string {
+  return (value ?? '')
+    .replace(/\p{Cc}/gu, '')
+    .replace(/['"‘’“”`]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
 function sentence(value: string): string {
   const trimmed = clean(value)
   if (!trimmed) return ''
@@ -284,6 +297,26 @@ function baseBeats(template: AdTemplate, durationSec: number): readonly AdBeat[]
 }
 
 /**
+ * `adPlanCaptions`: the only burned-in caption text.
+ * Word for word the plan's on-screen lines, with those timings.
+ * Spoken lines, voiceover, and a page brief's generated speech are not captions.
+ */
+export function adPlanCaptions(beats: readonly AdPlanBeat[]): { job: AdBeatJob; startSec: number; endSec: number; text: string }[] {
+  const captions: { job: AdBeatJob; startSec: number; endSec: number; text: string }[] = []
+  for (const beat of beats) {
+    const text = beat.onScreen?.replace(/\s+/g, ' ').trim().slice(0, 180) ?? ''
+    if (!text || beat.endSec <= beat.startSec) continue
+    captions.push({ job: beat.job, startSec: beat.startSec, endSec: beat.endSec, text })
+  }
+  return captions
+}
+
+/** The `captions` array on a video plan, including a Reel. Always `adPlanCaptions`, so the burn cannot diverge. */
+function planCaptions(beats: readonly AdPlanBeat[]): { startSec: number; endSec: number; text: string }[] {
+  return adPlanCaptions(beats).map(({ startSec, endSec, text }) => ({ startSec, endSec, text }))
+}
+
+/**
  * Brief captions, in one place. A claim is the hook caption for every hook pattern.
  * A problem the brief did not give is left blank, never a stand-in.
  */
@@ -298,15 +331,20 @@ function briefCaption(
   return next
 }
 
-/** Prompt text. A problem the brief did not give is left out, never a stand-in. */
+/**
+ * Prompt text. A problem the brief did not give is left out, never a stand-in.
+ * A result sentence that depends on `{problem}` is dropped, not blanked.
+ */
+function withoutEmptyProblem(text: string): string {
+  return text
+    .replace(/[^.!?]*\bresult\b[^.!?]*\{problem\}[^.!?]*[.!?]?\s*/gi, ' ')
+    .replace(/:\s*\{problem\}\.\s*/g, '. ')
+    .replace(/\s+(with|for)\s+\{problem\}/gi, '')
+    .replace(/\{problem\}/g, '')
+}
+
 function promptFill(text: string | undefined, values: Record<string, string>, problemGiven: boolean): string {
-  let source = text
-  if (!problemGiven && source?.includes('{problem}')) {
-    source = source
-      .replace(/:\s*\{problem\}\.\s*/g, '. ')
-      .replace(/\s+(with|for)\s+\{problem\}/gi, '')
-      .replace(/\{problem\}/g, '')
-  }
+  const source = !problemGiven && text?.includes('{problem}') ? withoutEmptyProblem(text) : text
   return fill(source, values)
 }
 
@@ -376,7 +414,7 @@ function castLines(template: AdTemplate, person: string, brief: AdBrief): string
     lines.push(`@Image ${images.person} supplies the person’s face and clothes.`)
   }
   if (images.product) {
-    lines.push(`@Image ${images.product} (${clean(brief.product)}) supplies the product. Keep its exact packaging, label, colours and proportions.`)
+    lines.push(`@Image ${images.product} (${productReferenceName(brief.product)}) supplies the product. ${AD_PRODUCT_LABEL_RULE} Keep its exact packaging, colours and proportions.`)
   }
   return lines
 }
@@ -625,7 +663,7 @@ function planReel(
       prompt,
       startVideo: { model: AD_VIDEO_MODEL, duration: durationSec, ratio: AD_RATIO, resolution: AD_VIDEO_RESOLUTION, generateAudio: true },
       beats,
-      captions: beats.filter((beat) => beat.onScreen).map((beat) => ({ startSec: beat.startSec, endSec: beat.endSec, text: beat.onScreen as string })),
+      captions: planCaptions(beats),
       captionStyle: style.captions,
       hookCaptionStyle: pattern?.hookCaptions ?? style.captions,
       captionPlacement: AD_CAPTION_PLACEMENT,
@@ -652,7 +690,15 @@ export function planAd(brief: AdBrief, options: { cleanCaption?: (text: string) 
     ? { ...result.plan, beats: result.plan.beats.map((beat) => (beat.onScreen ? { ...beat, onScreen: cleanCaption(beat.onScreen) } : beat)) }
     : result.plan
   const { plan, planCheck } = checkAdPlan(draft, { offer: brief.offer, cleanCaption })
-  return { ok: true, plan: { ...plan, notes: [...plan.notes, ...planCheckNotes(planCheck)], planCheck } }
+  return {
+    ok: true,
+    plan: {
+      ...plan,
+      captions: planCaptions(plan.beats),
+      notes: [...plan.notes, ...planCheckNotes(planCheck)],
+      planCheck,
+    },
+  }
 }
 
 function draftAdPlan(brief: AdBrief): AdPlanResult {
@@ -889,7 +935,7 @@ function draftAdPlan(brief: AdBrief): AdPlanResult {
         generateAudio: true,
       },
       beats,
-      captions: beats.filter((beat) => beat.onScreen).map((beat) => ({ startSec: beat.startSec, endSec: beat.endSec, text: beat.onScreen as string })),
+      captions: planCaptions(beats),
       captionStyle: style.captions,
       hookCaptionStyle: pattern?.hookCaptions ?? style.captions,
       captionPlacement: AD_CAPTION_PLACEMENT,

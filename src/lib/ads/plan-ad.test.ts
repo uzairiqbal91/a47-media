@@ -214,6 +214,18 @@ describe('planAd', () => {
     expect(result.plan.prompt).toContain('@Image 2 (Dew Drop serum) supplies the product.')
   })
 
+  it('strips quotes and control characters from the product name beside the label rule', () => {
+    const result = planAd({
+      template: 'texture',
+      product: '  "Glossier\u0007 Futuredew"  ',
+      productImage: true,
+    })
+    if (!result.ok) throw new Error(result.error)
+    if (result.plan.medium !== 'video') throw new Error('image plan')
+    const imageLine = result.plan.prompt.match(/@Image 1 \([^)]*\) supplies the product\./)?.[0] ?? ''
+    expect(imageLine).toBe('@Image 1 (Glossier Futuredew) supplies the product.')
+  })
+
   it('flags a missing offer, which the AI check would fail', () => {
     const result = planAd({ template: 'problem', product: 'Grip sneakers' })
     if (!result.ok) throw new Error(result.error)

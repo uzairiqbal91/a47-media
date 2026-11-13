@@ -1,10 +1,10 @@
 /**
  * Burns the plan_ad caption lines onto a stored ad.
  *
- * The wording comes from the plan's on-screen beats, which already ran through
- * `briefCaption`. This module does not invent a second caption rule. Empty beats
- * are left out. The encode runs after the clip is in A47 storage. A failed encode
- * leaves the original file in place.
+ * The wording comes from `adPlanCaptions` in `plan-ad.ts`: the plan's on-screen
+ * lines and timings, word for word. This module does not invent a second caption
+ * rule. Empty beats are left out. The encode runs after the clip is in A47 storage.
+ * A failed encode leaves the original file in place.
  *
  * The binary this repo ships (`ffmpeg-static`, the same file staged for the logo
  * worker) has libass and does not have `drawtext`. A binary that has `drawtext`
@@ -21,7 +21,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-import type { AdPlanBeat } from '@/lib/ads/plan-ad'
+import { adPlanCaptions, type AdPlanBeat } from '@/lib/ads/plan-ad'
 import { REEL_FRAME, REEL_SAFE_RECT } from '@/lib/clip-reel/reel-safe-zone'
 import {
   claimIsFresh,
@@ -57,8 +57,28 @@ export const CAPTION_CLAIM_STALE_MS = REUPLOAD_CLAIM_STALE_MS
 /** A source larger than this is failed instead of copied into the function. */
 export const CAPTION_SOURCE_MAX_BYTES = 200 * 1024 * 1024
 
-/** Text sits just above the bottom 35% Reels UI strip. See AD_CAPTION_SAFE_AREA. */
-export const CAPTION_Y_EXPR = 'h*0.62-text_h'
+/**
+ * `AD_CAPTION_BURN_STYLE`: the only burn look.
+ * White type, a black stroke, and a semi-opaque box, in the upper third of the
+ * frame (below the 14% top UI strip, clear of a product centred in the shot).
+ */
+export const AD_CAPTION_BURN_STYLE = {
+  fontName: 'Inter',
+  fontSize: 68,
+  fontColor: 'white',
+  outlinePx: 4,
+  outlineColor: 'black',
+  boxColor: 'black@0.62',
+  boxPadPx: 16,
+  /** Top of the caption, as a fraction of frame height. Upper third, inside the safe area. */
+  yFraction: 0.18,
+} as const
+
+/** Top margin in the 1080×1920 play space. Same fraction as `AD_CAPTION_BURN_STYLE.yFraction`. */
+export const CAPTION_TOP_PX = Math.round(REEL_FRAME.height * AD_CAPTION_BURN_STYLE.yFraction)
+
+/** drawtext y. The top of the line, not the centre of the frame. */
+export const CAPTION_Y_EXPR = `h*${AD_CAPTION_BURN_STYLE.yFraction}`
 
 const CAPTION_STATUSES = ['pending', 'burning', 'ready', 'failed'] as const
 export type AdCaptionStatus = (typeof CAPTION_STATUSES)[number]
@@ -115,21 +135,14 @@ function finite(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null
 }
 
-/** On-screen beats only. An empty proof line (no problem in the brief) is dropped. */
+/** On-screen beats only, from `adPlanCaptions`. Spoken lines are not captions. */
 export function captionBeatsFromPlan(plan: { beats: readonly AdPlanBeat[] }): AdCaptionBeat[] {
-  const beats: AdCaptionBeat[] = []
-  for (const beat of plan.beats) {
-    const text = beat.onScreen?.replace(/\s+/g, ' ').trim() ?? ''
-    if (!text) continue
-    if (beat.endSec <= beat.startSec) continue
-    beats.push({
-      role: beat.job,
-      startSec: beat.startSec,
-      endSec: beat.endSec,
-      text: text.slice(0, 180),
-    })
-  }
-  return beats
+  return adPlanCaptions(plan.beats).map((caption) => ({
+    role: caption.job,
+    startSec: caption.startSec,
+    endSec: caption.endSec,
+    text: caption.text,
+  }))
 }
 
 export function readCaptionRecord(options: unknown): AdCaptionRecord | null {
@@ -259,13 +272,13 @@ export function buildCaptionDrawtextFilter(beats: readonly AdCaptionBeat[]): str
       const end = beat.endSec.toFixed(2)
       return [
         `drawtext=text='${text}'`,
-        'fontsize=42',
-        'fontcolor=white',
-        'borderw=3',
-        'bordercolor=black',
+        `fontsize=${AD_CAPTION_BURN_STYLE.fontSize}`,
+        `fontcolor=${AD_CAPTION_BURN_STYLE.fontColor}`,
+        `borderw=${AD_CAPTION_BURN_STYLE.outlinePx}`,
+        `bordercolor=${AD_CAPTION_BURN_STYLE.outlineColor}`,
         'box=1',
-        'boxcolor=black@0.55',
-        'boxborderw=14',
+        `boxcolor=${AD_CAPTION_BURN_STYLE.boxColor}`,
+        `boxborderw=${AD_CAPTION_BURN_STYLE.boxPadPx}`,
         'x=(w-text_w)/2',
         `y=${CAPTION_Y_EXPR}`,
         `enable='between(t\\,${start}\\,${end})'`,
@@ -274,8 +287,8 @@ export function buildCaptionDrawtextFilter(beats: readonly AdCaptionBeat[]): str
     .join(',')
 }
 
-/** Bottom of the safe rect, in the 1080×1920 play space. Text sits above the 35% UI strip. */
-export const CAPTION_MARGIN_V = REEL_FRAME.height - REEL_SAFE_RECT.y - REEL_SAFE_RECT.height
+/** Top margin for libass alignment 8. Same band as `CAPTION_Y_EXPR`. */
+export const CAPTION_MARGIN_V = CAPTION_TOP_PX
 
 function assClock(seconds: number): string {
   const centiseconds = Math.max(0, Math.round(seconds * 100))
@@ -296,7 +309,7 @@ function assText(text: string): string {
 
 /**
  * Timed captions for the bundled ffmpeg, which burns text with libass.
- * White type, black box, centred, above the bottom UI strip.
+ * Same look as drawtext: `AD_CAPTION_BURN_STYLE`.
  */
 export function buildCaptionAss(beats: readonly AdCaptionBeat[]): string {
   const lines = beats
@@ -311,7 +324,7 @@ export function buildCaptionAss(beats: readonly AdCaptionBeat[]): string {
     '',
     '[V4+ Styles]',
     'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
-    `Style: Caption,Inter,64,&H00FFFFFF,&H00FFFFFF,&H00000000,&H8C000000,-1,0,0,0,100,100,0,0,3,0,0,2,${REEL_SAFE_RECT.x},${REEL_SAFE_RECT.x},${CAPTION_MARGIN_V},1`,
+    `Style: Caption,${AD_CAPTION_BURN_STYLE.fontName},${AD_CAPTION_BURN_STYLE.fontSize},&H00FFFFFF,&H00FFFFFF,&H00000000,&H8C000000,-1,0,0,0,100,100,0,0,3,${AD_CAPTION_BURN_STYLE.boxPadPx},0,8,${REEL_SAFE_RECT.x},${REEL_SAFE_RECT.x},${CAPTION_MARGIN_V},1`,
     '',
     '[Events]',
     'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',

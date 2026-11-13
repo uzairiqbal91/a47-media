@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import { planAd } from '@/lib/ads/plan-ad'
+import { captionBeatsFromPlan } from '@/lib/ads/burn-ad-captions'
+import { AD_PRODUCT_LABEL_RULE, planAd } from '@/lib/ads/plan-ad'
 
 describe('plan_ad captions', () => {
   it('leaves the proof caption empty when the brief has no problem', () => {
@@ -64,6 +65,34 @@ describe('plan_ad captions', () => {
     expect(h1.plan.prompt).not.toMatch(/usual hassle/i)
     expect(problem.plan.prompt).toContain('Dew Drop serum')
     expect(h1.plan.prompt).toContain('Dew Drop serum')
+  })
+
+  it('drops the result clause when the brief has no problem', () => {
+    const result = planAd({
+      template: 'texture',
+      style: 'clean-studio',
+      product: 'Glossier Futuredew oil serum',
+      durationSec: 15,
+      hookPattern: 'H3',
+      productImage: true,
+    })
+    if (!result.ok) throw new Error(result.error)
+    if (result.plan.medium !== 'video') throw new Error('image plan')
+    expect(result.plan.captions).toEqual([
+      { startSec: 0, endSec: 3, text: 'Wait, you need to see this.' },
+      { startSec: 13, endSec: 15, text: 'Shop now.' },
+    ])
+    expect(result.plan.prompt).not.toMatch(/already there:\s*gone/i)
+    expect(result.plan.prompt).not.toMatch(/usual hassle/i)
+    expect(result.plan.prompt).toContain('Glossier Futuredew oil serum sits in frame.')
+    expect(result.plan.prompt).toContain(AD_PRODUCT_LABEL_RULE)
+    expect(result.plan.prompt).toContain('@Image 1')
+    const burned = captionBeatsFromPlan(result.plan)
+    expect(burned.map((beat) => beat.text)).toEqual(result.plan.captions.map((caption) => caption.text))
+    expect(burned.map((beat) => [beat.startSec, beat.endSec])).toEqual(
+      result.plan.captions.map((caption) => [caption.startSec, caption.endSec]),
+    )
+    expect(burned.map((beat) => beat.text).join(' ')).not.toMatch(/morning routine|just want my skin/i)
   })
 
   it('drops hook from missing when a claim fills the hook caption', () => {

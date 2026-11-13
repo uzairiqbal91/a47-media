@@ -3,6 +3,7 @@
  * `plan-ad-baseline.json` is the hash of every plan without `shots`. It moved for the ENG-1960
  * sound lines and again for ENG-1951 (30 s talking head and presenter, slideshow, image, `medium`).
  * A later prompt change has to update it on purpose.
+ * The label rule and caption trim in this branch move every hash. That update is intended.
  * ENG-2015 part 4: the plan check's own report (`planCheck` and the "Plan check" notes) is left out of
  * the hash, so the baseline moves only where the check's one fix changed the captions: the spoken
  * templates (talking head, reaction, presenter, versus, problem), whose middle beats were spoken with no caption.

@@ -193,13 +193,14 @@ describe('drawtext filter', () => {
       { role: 'hook', startSec: 0, endSec: 3, text: "It's 50% off: today" },
       ...beats.slice(1),
     ])
-    expect(filter).toContain('fontsize=42')
-    expect(filter).toContain('borderw=3')
+    expect(filter).toContain('fontsize=68')
+    expect(filter).toContain('borderw=4')
     expect(filter).toContain('bordercolor=black')
     expect(filter).toContain('box=1')
-    expect(filter).toContain('boxcolor=black@0.55')
+    expect(filter).toContain('boxcolor=black@0.62')
     expect(filter).toContain('x=(w-text_w)/2')
-    expect(filter).toContain('y=h*0.62-text_h')
+    expect(filter).toContain('y=h*0.18')
+    expect(filter).not.toContain('y=h*0.5')
     expect(filter).toContain("enable='between(t\\,0.00\\,3.00)'")
     expect(filter).toContain("enable='between(t\\,7.00\\,11.00)'")
     expect(filter).toContain("enable='between(t\\,13.00\\,15.00)'")
@@ -220,7 +221,7 @@ describe('ass script', () => {
       ...beats.slice(1),
     ])
     expect(script).toContain('BorderStyle, Outline')
-    expect(script).toContain(',3,0,0,2,65,65,672,1')
+    expect(script).toContain(',3,16,0,8,65,65,346,1')
     expect(script).toContain('Dialogue: 0,0:00:00.00,0:00:03.00,Caption,,0,0,0,,It\'s 50% off: today')
     expect(script).toContain('Dialogue: 0,0:00:07.00,0:00:11.00,Caption,,0,0,0,,Made for dull skin')
     expect(script).toContain('Dialogue: 0,0:00:13.00,0:00:15.00,Caption,,0,0,0,,Shop now.')
