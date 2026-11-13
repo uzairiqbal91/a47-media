@@ -77,8 +77,164 @@ export const AD_CAPTION_BURN_STYLE = {
 /** Top margin in the 1080×1920 play space. Same fraction as `AD_CAPTION_BURN_STYLE.yFraction`. */
 export const CAPTION_TOP_PX = Math.round(REEL_FRAME.height * AD_CAPTION_BURN_STYLE.yFraction)
 
-/** drawtext y. The top of the line, not the centre of the frame. */
+/** drawtext y. The top of the line, not the centre of the frame. Upper third. */
 export const CAPTION_Y_EXPR = `h*${AD_CAPTION_BURN_STYLE.yFraction}`
+
+/**
+ * `lower` is the top of the caption in the lower third.
+ * On a 1920-tall frame the box (type plus its pad) then sits between 68% and 80% of the height,
+ * below the face and above the bottom UI. `upper` is the product default.
+ */
+export const AD_CAPTION_Y_FRACTION = { upper: AD_CAPTION_BURN_STYLE.yFraction, lower: 0.72 } as const
+export type CaptionPlacement = keyof typeof AD_CAPTION_Y_FRACTION
+export type CaptionBurnStyle = 'headline' | 'word-by-word'
+
+export type SpeechWord = { text: string; startSec: number; endSec: number }
+
+export type CaptionBurnOptions = {
+  placement?: CaptionPlacement
+  style?: CaptionBurnStyle
+  hookStyle?: CaptionBurnStyle
+  /** Word times from a transcription. Empty or a poor match keeps the planned beat times. */
+  words?: readonly SpeechWord[] | null
+}
+
+export type CaptionBurnMeta = {
+  captionStyle: CaptionBurnStyle
+  hookCaptionStyle: CaptionBurnStyle
+  placement: CaptionPlacement
+}
+
+function captionYFraction(placement: CaptionPlacement): number {
+  return AD_CAPTION_Y_FRACTION[placement]
+}
+
+function normalizeCaptionWord(text: string): string {
+  return text.toLowerCase().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')
+}
+
+function roundCaptionTime(value: number): number {
+  return Math.round(value * 1000) / 1000
+}
+
+/**
+ * Move each caption onto the words that were actually spoken.
+ * The caption text stays the planned words. A transcript that does not match falls back to the beats.
+ */
+export function timeCaptionsToSpeech(beats: readonly AdCaptionBeat[], words?: readonly SpeechWord[] | null): AdCaptionBeat[] {
+  const copy = () => beats.map((beat) => ({ ...beat }))
+  if (!words || words.length === 0) return copy()
+  const speech = words.filter((word) => word.text.trim() && word.endSec > word.startSec)
+  if (speech.length === 0) return copy()
+  let cursor = 0
+  let matched = 0
+  let total = 0
+  const next = beats.map((beat) => {
+    const tokens = beat.text.split(/\s+/).filter(Boolean)
+    total += tokens.length
+    const hits: SpeechWord[] = []
+    for (const token of tokens) {
+      const want = normalizeCaptionWord(token)
+      if (!want) continue
+      let found = -1
+      for (let index = cursor; index < speech.length; index += 1) {
+        if (normalizeCaptionWord(speech[index].text) === want) {
+          found = index
+          break
+        }
+      }
+      if (found === -1) continue
+      hits.push(speech[found])
+      cursor = found + 1
+      matched += 1
+    }
+    if (hits.length === 0) return { ...beat }
+    return { ...beat, startSec: hits[0].startSec, endSec: hits[hits.length - 1].endSec }
+  })
+  if (total === 0 || matched * 2 < total) return copy()
+  return next
+}
+
+function alignedWordTimes(tokens: readonly string[], words: readonly SpeechWord[] | null | undefined): { text: string; startSec: number; endSec: number }[] | null {
+  if (!words || words.length === 0) return null
+  const speech = words.filter((word) => word.text.trim() && word.endSec > word.startSec)
+  let cursor = 0
+  let matched = 0
+  const hits: { text: string; startSec: number; endSec: number }[] = []
+  for (const token of tokens) {
+    const want = normalizeCaptionWord(token)
+    let found = -1
+    for (let index = cursor; index < speech.length; index += 1) {
+      if (want && normalizeCaptionWord(speech[index].text) === want) {
+        found = index
+        break
+      }
+    }
+    if (found === -1) {
+      hits.push({ text: token, startSec: -1, endSec: -1 })
+      continue
+    }
+    hits.push({ text: token, startSec: speech[found].startSec, endSec: speech[found].endSec })
+    cursor = found + 1
+    matched += 1
+  }
+  if (matched * 2 < tokens.length) return null
+  // An unmatched word takes the gap before the next matched word, still showing the planned word.
+  for (let index = 0; index < hits.length; index += 1) {
+    if (hits[index].startSec >= 0) continue
+    const previous = hits.slice(0, index).reverse().find((hit) => hit.endSec >= 0)
+    const following = hits.slice(index + 1).find((hit) => hit.startSec >= 0)
+    const startSec = previous ? previous.endSec : (following ? Math.max(0, following.startSec - 0.2) : 0)
+    const endSec = following ? following.startSec : startSec + 0.2
+    hits[index] = { text: hits[index].text, startSec, endSec: Math.max(startSec + 0.05, endSec) }
+  }
+  return hits
+}
+
+function splitCaptionWords(beat: AdCaptionBeat, words?: readonly SpeechWord[] | null): AdCaptionBeat[] {
+  const tokens = beat.text.split(/\s+/).filter(Boolean)
+  if (tokens.length <= 1) return [{ ...beat, text: tokens[0] ?? beat.text }]
+  const aligned = alignedWordTimes(tokens, words)
+  if (aligned) {
+    return aligned
+      .filter((item) => item.endSec > item.startSec)
+      .map((item) => ({ role: beat.role, startSec: item.startSec, endSec: item.endSec, text: item.text }))
+  }
+  const span = beat.endSec - beat.startSec
+  const slice = span / tokens.length
+  return tokens.map((text, index) => ({
+    role: beat.role,
+    startSec: roundCaptionTime(beat.startSec + index * slice),
+    endSec: index === tokens.length - 1 ? beat.endSec : roundCaptionTime(beat.startSec + (index + 1) * slice),
+    text,
+  })).filter((item) => item.endSec > item.startSec)
+}
+
+/** Planned captions, timed to speech when the words match, then one cue per word when the style says so. */
+export function captionCuesForBurn(beats: readonly AdCaptionBeat[], options: CaptionBurnOptions = {}): AdCaptionBeat[] {
+  const timed = timeCaptionsToSpeech(beats, options.words)
+  return timed.flatMap((beat) => {
+    const style = beat.role === 'hook' ? (options.hookStyle ?? options.style) : options.style
+    if (style !== 'word-by-word') return [beat]
+    return splitCaptionWords(beat, options.words)
+  })
+}
+
+export function captionBurnFromPlan(plan: {
+  beats: readonly AdPlanBeat[]
+  captionStyle: CaptionBurnStyle
+  hookCaptionStyle: CaptionBurnStyle
+  captionAnchor: CaptionPlacement
+}): { beats: AdCaptionBeat[]; meta: CaptionBurnMeta } {
+  return {
+    beats: captionBeatsFromPlan(plan),
+    meta: {
+      captionStyle: plan.captionStyle,
+      hookCaptionStyle: plan.hookCaptionStyle,
+      placement: plan.captionAnchor,
+    },
+  }
+}
 
 const CAPTION_STATUSES = ['pending', 'burning', 'ready', 'failed'] as const
 export type AdCaptionStatus = (typeof CAPTION_STATUSES)[number]
@@ -93,6 +249,10 @@ export type AdCaptionBeat = {
 export type AdCaptionRecord = {
   status: AdCaptionStatus
   beats: AdCaptionBeat[]
+  /** From the plan. Missing on older rows: headline boxes in the upper third. */
+  captionStyle?: CaptionBurnStyle
+  hookCaptionStyle?: CaptionBurnStyle
+  placement?: CaptionPlacement
   claimedAt?: string
   /** Run that holds status burning. Compared on every later write. */
   token?: string
@@ -165,9 +325,17 @@ export function readCaptionRecord(options: unknown): AdCaptionRecord | null {
   }
   if (beats.length === 0) return null
   const textField = (key: string) => (typeof raw[key] === 'string' && raw[key] ? raw[key] as string : undefined)
+  const styleField = (key: string): CaptionBurnStyle | undefined => {
+    const value = raw[key]
+    return value === 'headline' || value === 'word-by-word' ? value : undefined
+  }
+  const placement = raw.placement === 'upper' || raw.placement === 'lower' ? raw.placement : undefined
   return {
     status: status as AdCaptionStatus,
     beats,
+    captionStyle: styleField('captionStyle'),
+    hookCaptionStyle: styleField('hookCaptionStyle'),
+    placement,
     claimedAt: textField('claimedAt'),
     token: textField('token'),
     originalStoragePath: textField('originalStoragePath'),
@@ -263,8 +431,9 @@ export function wrapCaption(text: string): string {
   return `${clean.slice(0, split).trim()}\n${clean.slice(split).trim()}`
 }
 
-export function buildCaptionDrawtextFilter(beats: readonly AdCaptionBeat[]): string {
-  return beats
+export function buildCaptionDrawtextFilter(beats: readonly AdCaptionBeat[], options: CaptionBurnOptions = {}): string {
+  const y = `h*${captionYFraction(options.placement ?? 'upper')}`
+  return captionCuesForBurn(beats, options)
     .filter((beat) => beat.text.trim() && beat.endSec > beat.startSec)
     .map((beat) => {
       const text = escapeDrawtext(wrapCaption(beat.text))
@@ -280,7 +449,7 @@ export function buildCaptionDrawtextFilter(beats: readonly AdCaptionBeat[]): str
         `boxcolor=${AD_CAPTION_BURN_STYLE.boxColor}`,
         `boxborderw=${AD_CAPTION_BURN_STYLE.boxPadPx}`,
         'x=(w-text_w)/2',
-        `y=${CAPTION_Y_EXPR}`,
+        `y=${y}`,
         `enable='between(t\\,${start}\\,${end})'`,
       ].join(':')
     })
@@ -311,8 +480,9 @@ function assText(text: string): string {
  * Timed captions for the bundled ffmpeg, which burns text with libass.
  * Same look as drawtext: `AD_CAPTION_BURN_STYLE`.
  */
-export function buildCaptionAss(beats: readonly AdCaptionBeat[]): string {
-  const lines = beats
+export function buildCaptionAss(beats: readonly AdCaptionBeat[], options: CaptionBurnOptions = {}): string {
+  const margin = Math.round(REEL_FRAME.height * captionYFraction(options.placement ?? 'upper'))
+  const lines = captionCuesForBurn(beats, options)
     .filter((beat) => beat.text.trim() && beat.endSec > beat.startSec)
     .map((beat) => `Dialogue: 0,${assClock(beat.startSec)},${assClock(beat.endSec)},Caption,,0,0,0,,${assText(beat.text)}`)
   return [
@@ -324,7 +494,7 @@ export function buildCaptionAss(beats: readonly AdCaptionBeat[]): string {
     '',
     '[V4+ Styles]',
     'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
-    `Style: Caption,${AD_CAPTION_BURN_STYLE.fontName},${AD_CAPTION_BURN_STYLE.fontSize},&H00FFFFFF,&H00FFFFFF,&H00000000,&H8C000000,-1,0,0,0,100,100,0,0,3,${AD_CAPTION_BURN_STYLE.boxPadPx},0,8,${REEL_SAFE_RECT.x},${REEL_SAFE_RECT.x},${CAPTION_MARGIN_V},1`,
+    `Style: Caption,${AD_CAPTION_BURN_STYLE.fontName},${AD_CAPTION_BURN_STYLE.fontSize},&H00FFFFFF,&H00FFFFFF,&H00000000,&H8C000000,-1,0,0,0,100,100,0,0,3,${AD_CAPTION_BURN_STYLE.boxPadPx},0,8,${REEL_SAFE_RECT.x},${REEL_SAFE_RECT.x},${margin},1`,
     '',
     '[Events]',
     'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
@@ -391,13 +561,20 @@ export async function saveAdCaptionPlan(
   publisherId: string,
   generationId: string,
   beats: readonly AdCaptionBeat[],
+  meta?: CaptionBurnMeta,
 ): Promise<void> {
   if (beats.length === 0) return
   const row = await loadRow(client, generationId)
   if (!row || row.publisher_id !== publisherId) return
   const existing = readCaptionRecord(row.options)
   if (existing?.status === 'ready' || existing?.status === 'burning') return
-  const record: AdCaptionRecord = { status: 'pending', beats: [...beats] }
+  const record: AdCaptionRecord = {
+    status: 'pending',
+    beats: [...beats],
+    ...(meta
+      ? { captionStyle: meta.captionStyle, hookCaptionStyle: meta.hookCaptionStyle, placement: meta.placement }
+      : {}),
+  }
   await client
     .from('ai_video_generations')
     .update({ options: withRecord(row.options, record) })
@@ -470,13 +647,51 @@ async function binaryHasDrawtext(binary: string): Promise<boolean> {
   }
 }
 
-async function captionFilter(binary: string, beats: readonly AdCaptionBeat[], dir: string): Promise<string> {
+function burnOptionsFromRecord(record: AdCaptionRecord): CaptionBurnOptions {
+  return {
+    ...(record.captionStyle ? { style: record.captionStyle } : {}),
+    ...(record.hookCaptionStyle ? { hookStyle: record.hookCaptionStyle } : {}),
+    ...(record.placement ? { placement: record.placement } : {}),
+  }
+}
+
+/**
+ * Word times from a local whisper binary, when one is configured.
+ * No binary means the burn keeps the planned beat times. This never calls a paid transcription API.
+ */
+export async function localSpeechWords(mediaPath: string): Promise<SpeechWord[] | null> {
+  const binary = process.env.AD_CAPTION_WHISPER_BIN?.trim()
+  if (!binary || !existsSync(binary) || !existsSync(mediaPath)) return null
+  const jsonPath = `${mediaPath}.json`
+  try {
+    await execFileAsync(binary, ['-oj', '-of', mediaPath, mediaPath], { timeout: 120_000, maxBuffer: 8 * 1024 * 1024 })
+    if (!existsSync(jsonPath)) return null
+    const parsed = JSON.parse(await readFile(jsonPath, 'utf8')) as {
+      transcription?: { tokens?: { text?: string; offsets?: { from?: number; to?: number } }[] }[]
+    }
+    const words: SpeechWord[] = []
+    for (const part of parsed.transcription ?? []) {
+      for (const token of part.tokens ?? []) {
+        const text = token.text?.trim() ?? ''
+        const from = token.offsets?.from
+        const to = token.offsets?.to
+        if (!text || typeof from !== 'number' || typeof to !== 'number' || to <= from) continue
+        words.push({ text, startSec: from / 1000, endSec: to / 1000 })
+      }
+    }
+    return words.length > 0 ? words : null
+  } catch {
+    return null
+  }
+}
+
+async function captionFilter(binary: string, beats: readonly AdCaptionBeat[], dir: string, options: CaptionBurnOptions = {}): Promise<string> {
   if (await binaryHasDrawtext(binary)) {
-    const filter = buildCaptionDrawtextFilter(beats)
+    const filter = buildCaptionDrawtextFilter(beats, options)
     if (!filter) throw new Error('no caption text')
     return filter
   }
-  const script = buildCaptionAss(beats)
+  const script = buildCaptionAss(beats, options)
   if (!script.includes('Dialogue:')) throw new Error('no caption text')
   const assPath = join(dir, 'captions.ass')
   await writeFile(assPath, script)
@@ -495,13 +710,15 @@ async function drawCaptions(
   client: SupabaseClient,
   row: CaptionRow,
   beats: readonly AdCaptionBeat[],
+  options: CaptionBurnOptions = {},
 ): Promise<Buffer> {
   const dir = await mkdtemp(join(tmpdir(), 'ad-captions-'))
   const source = join(dir, 'in.mp4')
   const dest = join(dir, 'out.mp4')
   try {
     await writeSourceFile(client, row, source)
-    const filter = await captionFilter(binary, beats, dir)
+    const words = await localSpeechWords(source)
+    const filter = await captionFilter(binary, beats, dir, words ? { ...options, words } : options)
     const args = [
       '-hide_banner', '-loglevel', 'error', '-y',
       '-i', source,
@@ -663,7 +880,7 @@ export async function burnStoredAdCaptions(
   if (!won) return { state: 'busy' }
   const held = { ...row, options: withRecord(row.options, burning) }
   try {
-    const burned = await drawCaptions(ffmpeg, client, held, burning.beats)
+    const burned = await drawCaptions(ffmpeg, client, held, burning.beats, burnOptionsFromRecord(burning))
     const ready = await publishCaption(client, held, burning, burned)
     return { state: 'ready', videoUrl: ready.captionedVideoUrl }
   } catch (error) {

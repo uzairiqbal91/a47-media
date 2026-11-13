@@ -24,6 +24,8 @@ vi.mock('@/lib/clip-reel/compose-seventy-thirty', () => ({
 
 import { planAd } from '@/lib/ads/plan-ad'
 import {
+  AD_CAPTION_BURN_STYLE,
+  AD_CAPTION_Y_FRACTION,
   CAPTION_CLAIM_STALE_MS,
   CAPTION_SOURCE_MAX_BYTES,
   CAPTIONS_FAILED_NOTE,
@@ -32,6 +34,8 @@ import {
   buildCaptionDrawtextFilter,
   burnStoredAdCaptions,
   captionBeatsFromPlan,
+  captionCuesForBurn,
+  timeCaptionsToSpeech,
   captionDecision,
   captionLink,
   captionStorageTarget,
@@ -230,6 +234,76 @@ describe('ass script', () => {
       { role: 'hook', startSec: 0, endSec: 3, text: 'Who has time for a twelve step routine in the morning?' },
     ])
     expect(wrapped).toContain('\\N')
+  })
+
+  it('burns phone-ugc one word at a time in the lower third, timed to the spoken words', () => {
+    const beats = [
+      { role: 'hook', startSec: 0, endSec: 3, text: 'Look at this glow' },
+      { role: 'demo', startSec: 3, endSec: 8, text: 'This is Futuredew' },
+    ]
+    const words = [
+      { text: 'Look', startSec: 0.2, endSec: 0.5 },
+      { text: 'at', startSec: 0.5, endSec: 0.7 },
+      { text: 'this', startSec: 0.7, endSec: 0.9 },
+      { text: 'glow', startSec: 0.9, endSec: 1.3 },
+      { text: 'This', startSec: 3.4, endSec: 3.7 },
+      { text: 'is', startSec: 3.7, endSec: 3.9 },
+      { text: 'Futuredew', startSec: 3.9, endSec: 4.6 },
+    ]
+    const cues = captionCuesForBurn(beats, { style: 'word-by-word', placement: 'lower', words })
+    expect(cues.map((cue) => cue.text)).toEqual(['Look', 'at', 'this', 'glow', 'This', 'is', 'Futuredew'])
+    expect(cues[0]).toMatchObject({ startSec: 0.2, endSec: 0.5 })
+    expect(cues[3]).toMatchObject({ startSec: 0.9, endSec: 1.3 })
+    expect(cues[6]).toMatchObject({ startSec: 3.9, endSec: 4.6 })
+    const script = buildCaptionAss(beats, { style: 'word-by-word', placement: 'lower', words })
+    expect(script).toContain(',3,16,0,8,65,65,1382,1')
+    expect(script).toContain('Dialogue: 0,0:00:00.20,0:00:00.50,Caption,,0,0,0,,Look')
+    expect(script).not.toContain('Look at this glow')
+    const filter = buildCaptionDrawtextFilter(beats, { style: 'word-by-word', placement: 'lower', words })
+    expect(filter).toContain('y=h*0.72')
+    expect(filter).toContain("text='Look'")
+    expect(filter).not.toContain("text='Look at this glow'")
+    const missed = timeCaptionsToSpeech(beats, [{ text: 'bonjour', startSec: 0, endSec: 1 }])
+    expect(missed).toEqual(beats)
+    const headline = captionCuesForBurn(beats, { style: 'word-by-word', hookStyle: 'headline', words })
+    expect(headline[0].text).toBe('Look at this glow')
+    expect(headline[0].startSec).toBe(0.2)
+    expect(headline[0].endSec).toBe(1.3)
+  })
+
+  it('keeps a lower-third caption inside 68 to 80 percent of the frame', () => {
+    const top = AD_CAPTION_Y_FRACTION.lower
+    const boxBottom = top + (AD_CAPTION_BURN_STYLE.fontSize + AD_CAPTION_BURN_STYLE.boxPadPx * 2) / 1920
+    expect(top).toBeGreaterThan(0.58)
+    expect(top).toBeGreaterThanOrEqual(0.68)
+    expect(boxBottom).toBeGreaterThanOrEqual(0.68)
+    expect(boxBottom).toBeLessThanOrEqual(0.8)
+    expect(buildCaptionDrawtextFilter(
+      [{ role: 'hook', startSec: 0, endSec: 2, text: 'Look' }],
+      { placement: 'lower' },
+    )).toContain(`y=h*${top}`)
+  })
+
+  it('times words to the transcript when speech starts late, and to the beat when there is none', () => {
+    const beats = [{ role: 'hook', startSec: 0, endSec: 4, text: 'Look at this glow' }]
+    const words = [
+      { text: 'Look', startSec: 2.1, endSec: 2.4 },
+      { text: 'at', startSec: 2.4, endSec: 2.6 },
+      { text: 'this', startSec: 2.6, endSec: 2.9 },
+      { text: 'glow', startSec: 2.9, endSec: 3.4 },
+    ]
+    const cues = captionCuesForBurn(beats, { style: 'word-by-word', words })
+    expect(cues.map((cue) => cue.text)).toEqual(['Look', 'at', 'this', 'glow'])
+    expect(cues[0].startSec).toBe(2.1)
+    expect(cues[0].startSec).toBeGreaterThanOrEqual(2)
+    expect(cues[3]).toMatchObject({ startSec: 2.9, endSec: 3.4 })
+    const held = captionCuesForBurn(beats, { style: 'headline', words })
+    expect(held[0]).toMatchObject({ text: 'Look at this glow', startSec: 2.1, endSec: 3.4 })
+    const fallback = captionCuesForBurn(beats, { style: 'word-by-word' })
+    expect(fallback[0].startSec).toBe(0)
+    expect(fallback[3].endSec).toBe(4)
+    const missed = timeCaptionsToSpeech(beats, [{ text: 'unrelated', startSec: 2, endSec: 3 }])
+    expect(missed).toEqual(beats)
   })
 })
 

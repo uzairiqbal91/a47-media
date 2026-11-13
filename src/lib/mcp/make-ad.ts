@@ -8,7 +8,7 @@
 
 import { createHash } from 'node:crypto'
 import { AUTO_CHECK_QUEUED_NOTE, autoCheckMode, autoCheckStartInput, enqueueAutoCheck, type AutoCheckMode } from '@/lib/ads/auto-check-ad'
-import { captionBeatsFromPlan, saveAdCaptionPlan, type AdCaptionBeat } from '@/lib/ads/burn-ad-captions'
+import { captionBurnFromPlan, saveAdCaptionPlan, type AdCaptionBeat, type CaptionBurnMeta } from '@/lib/ads/burn-ad-captions'
 import {
   adLookFor,
   adSetQuoteText,
@@ -53,7 +53,7 @@ export type MakeAdInput = {
 type FactRead = (url: string, publisherId: string) => Promise<{ ok: true; facts: AdProductFacts } | { ok: false; message: string }>
 type BrandRead = (publisherId: string) => Promise<AdBrandLook | null>
 type StartOne = (publisherId: string, input: McpVideoStartInput) => Promise<MediaLinkResult>
-type SaveCaptions = (publisherId: string, generationId: string, beats: AdCaptionBeat[]) => Promise<void>
+type SaveCaptions = (publisherId: string, generationId: string, beats: AdCaptionBeat[], meta?: CaptionBurnMeta) => Promise<void>
 type QueueCheck = (ad: { generationId: string; publisherId: string; startInput: Record<string, unknown>; beats: AdCaptionBeat[] }) => Promise<boolean>
 type SaveProductImage = (publisherId: string, imageUrl: string) => Promise<{ ok: true; id: string } | { ok: false; message: string }>
 
@@ -149,9 +149,14 @@ function idempotencyBase(
   return `make-ad.${scope.slice(0, 32)}`
 }
 
-async function saveStartedCaptions(publisherId: string, generationId: string, beats: AdCaptionBeat[]): Promise<void> {
+async function saveStartedCaptions(
+  publisherId: string,
+  generationId: string,
+  beats: AdCaptionBeat[],
+  meta?: CaptionBurnMeta,
+): Promise<void> {
   const service = await createServiceClient()
-  await saveAdCaptionPlan(service, publisherId, generationId, beats)
+  await saveAdCaptionPlan(service, publisherId, generationId, beats, meta)
 }
 
 async function queueStartedCheck(ad: Parameters<QueueCheck>[0]): Promise<boolean> {
@@ -245,9 +250,12 @@ export async function makeAd(
       if (started.length === 0) return result.error ? result : failed(result.text || 'The ad did not start.')
       break
     }
-    const beats = captionBeatsFromPlan(coloured[index] ?? { beats: [] })
+    const source = coloured[index]
+    const burn = source && source.medium === 'video'
+      ? captionBurnFromPlan(source)
+      : { beats: [] as AdCaptionBeat[], meta: undefined }
     try {
-      await saveCaptions(publisherId, result.item.id, beats)
+      await saveCaptions(publisherId, result.item.id, burn.beats, burn.meta)
     } catch (error) {
       console.error('[mcp/make-ad] caption plan was not saved', {
         publisherId,
@@ -262,7 +270,7 @@ export async function makeAd(
         generationId: result.item.id,
         publisherId,
         startInput: autoCheckStartInput({ ...video, references: [reference] }),
-        beats,
+        beats: burn.beats,
       }).catch((error: unknown) => {
         console.error('[mcp/make-ad] automatic check was not queued', {
           publisherId,

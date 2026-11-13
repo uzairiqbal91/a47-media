@@ -45,8 +45,9 @@ describe('the free plan check (ENG-2015 part 4)', () => {
     expect(coveredBy(plan.captions, 0, 15)).toBe(true)
     expect(plan.captions.map((caption) => caption.text)).toEqual([
       'Nothing but cedar and oil.',
-      'I was so done with dry hands after washing.',
-      'This fixed it.',
+      'Dry hands after washing.',
+      'This is Cedar soap.',
+      'Stay with me and watch this part up close.',
       'A free tin this week.',
       'Shop now.',
     ])
@@ -91,10 +92,9 @@ describe('the free plan check (ENG-2015 part 4)', () => {
     for (const piece of captionPieces(long)) expect(piece.length).toBeLessThanOrEqual(64)
     const plan = video({ ...TALKING_HEAD, durationSec: 30 })
     const proof = plan.beats.filter((beat) => beat.job === 'proof')
-    expect(proof.map((beat) => beat.onScreen)).toEqual(['I’ve used it every day since.', 'This is the one I keep coming back to.'])
+    expect(proof.map((beat) => beat.onScreen).join(' ')).not.toMatch(/I['’]ve used it|coming back/)
     expect(proof[0].startSec).toBe(17)
-    expect(proof[0].endSec).toBe(proof[1].startSec)
-    expect(proof[1].endSec).toBe(22)
+    expect(proof[proof.length - 1].endSec).toBe(22)
     for (let i = 1; i < plan.beats.length; i += 1) expect(plan.beats[i].startSec).toBe(plan.beats[i - 1].endSec)
   })
 
@@ -248,9 +248,9 @@ describe('make_ad gets the plan check’s fix', () => {
     const started = await makeAd('publisher', { productUrl: 'https://shop.example/cedar-soap', confirmedUsageCents: cents }, deps)
     expect(started.error).toBeUndefined()
     const beats = saveCaptions.mock.calls[0]?.[2] ?? []
-    expect(beats.map((beat) => beat.role)).toEqual(['hook', 'problem', 'demo', 'offer', 'cta'])
+    expect(beats.map((beat) => beat.role)).toEqual(['hook', 'problem', 'demo', 'demo', 'offer', 'cta'])
     expect(coveredBy(beats, 0, 15)).toBe(true)
     // Before the plan check only the hook, offer and cta beats had captions (the 12 Nov production fail).
-    expect(beats.find((beat) => beat.role === 'problem')).toMatchObject({ startSec: 3, endSec: 6, text: 'I was so done with dry hands after washing.' })
+    expect(beats.find((beat) => beat.role === 'problem')).toMatchObject({ startSec: 3, endSec: 6, text: 'Dry hands after washing.' })
   })
 })

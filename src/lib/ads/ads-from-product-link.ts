@@ -119,6 +119,8 @@ export type AdProductFacts = {
   claim?: string
   cta?: string
   person?: string
+  /** Exact pack wording from the product page. Not a description sentence. */
+  labelText?: string
 }
 
 export type AdBrandLook = {
@@ -272,6 +274,7 @@ export function chooseAdBriefs(input: {
       ...(claim ? { claim } : {}),
       ...(!reel && optional(input.facts.cta, 120) ? { cta: optional(input.facts.cta, 120) } : {}),
       ...(optional(input.facts.person, 300) ? { person: optional(input.facts.person, 300) } : {}),
+      ...(optional(input.facts.labelText, 80) ? { labelText: optional(input.facts.labelText, 80) } : {}),
       ...(input.styleSetId ? { styleSetId: input.styleSetId } : {}),
     }
   })

@@ -53,9 +53,51 @@ export const AD_CAPTION_SAFE_AREA = {
   side: REEL_SAFE_RECT.x / REEL_FRAME.width,
 } as const
 
-/** Where captions go and how fast they run (Meta Reels safe zone, TikTok 5–10 words a second). */
-export const AD_CAPTION_PLACEMENT =
-  'Inside REEL_SAFE_RECT, centred: keep the top 14%, the bottom 35% and 6% each side clear. 5 to 10 words a second at most.'
+/**
+ * Where captions go and how fast they run (Meta Reels safe zone, TikTok 5–10 words a second).
+ * A face uses the lower third so the box stays off the eyes. Hands-only and product shots keep the upper third.
+ */
+export const AD_CAPTION_PLACEMENT_UPPER =
+  'Inside REEL_SAFE_RECT, upper third: keep the top 14%, the bottom 35% and 6% each side clear. Captions sit in the upper third, clear of the product. 5 to 10 words a second at most.'
+export const AD_CAPTION_PLACEMENT_LOWER =
+  'Lower third, about 70% down the frame: clear of the face and of the bottom UI, 6% each side clear. Captions sit in the lower third, below the face. 5 to 10 words a second at most.'
+export const AD_CAPTION_PLACEMENT = AD_CAPTION_PLACEMENT_UPPER
+
+/** Spoken lines on a talking template fill about this much of the ad, at this pace. */
+export const AD_SPEECH_FILL = 0.9
+/**
+ * When the brief cannot fill {@link AD_SPEECH_FILL} without repeating a sentence,
+ * natural speech still has to cover at least this much of the length.
+ */
+export const AD_SPEECH_FILL_MIN = 0.75
+export const AD_SPEECH_WORDS_PER_SEC = 2.5
+/** Talking templates. The video model is told not to leave a gap between these lines. */
+export const AD_PROMPT_CONTINUOUS_SPEECH =
+  'They speak continuously from the first moment to the last, with no pauses between lines.'
+
+const SPEAKING_TEMPLATE_IDS = new Set(['talking-head', 'presenter', 'reaction', 'problem', 'versus'])
+
+/** A person talks for the whole ad: talking head, presenter, and the phone-UGC talkers. */
+export function templateSpeaksToCamera(templateId: string): boolean {
+  return SPEAKING_TEMPLATE_IDS.has(templateId)
+}
+
+export function speechWordBudget(durationSec: number): number {
+  return Math.max(1, Math.round(durationSec * AD_SPEECH_FILL * AD_SPEECH_WORDS_PER_SEC))
+}
+
+/** The shortest natural read: 75% of the length, when 90% would mean repeating a line. */
+export function speechWordFloor(durationSec: number): number {
+  return Math.max(1, Math.round(durationSec * AD_SPEECH_FILL_MIN * AD_SPEECH_WORDS_PER_SEC))
+}
+
+export function adCaptionAnchor(cast: AdTemplate['cast']): 'upper' | 'lower' {
+  return cast === 'one person' || cast === 'two people' ? 'lower' : 'upper'
+}
+
+export function adCaptionPlacement(cast: AdTemplate['cast']): typeof AD_CAPTION_PLACEMENT_UPPER | typeof AD_CAPTION_PLACEMENT_LOWER {
+  return adCaptionAnchor(cast) === 'lower' ? AD_CAPTION_PLACEMENT_LOWER : AD_CAPTION_PLACEMENT_UPPER
+}
 
 /** An image ad's three captions share one frame: the headline at the top of the safe box, the offer and the call to action at the bottom. */
 export const AD_IMAGE_CAPTION_PLACEMENT =
@@ -161,6 +203,8 @@ export type AdBrief = {
   /** Which library images will go in as references, in this order: person, then product. */
   personImage?: boolean
   productImage?: boolean
+  /** Exact words printed on the pack, copied from the product page. The prompt asks the model to render these and no other writing. */
+  labelText?: string
   /** The competitor ad's measured shots. Used for the timeline when they keep plan_ad's rules. Not used for a Reel. */
   shots?: AdShot[]
   /** Reel only: what the viewer gets if they stay (2–4 s), the reopening line, and the send line. */
@@ -210,7 +254,9 @@ export type AdPlan = {
   captionStyle: AdStyle['captions']
   /** The hook caption's style. A hook pattern can differ from the rest of the ad (H4 runs word by word). */
   hookCaptionStyle: AdStyle['captions']
-  captionPlacement: typeof AD_CAPTION_PLACEMENT
+  captionPlacement: typeof AD_CAPTION_PLACEMENT_UPPER | typeof AD_CAPTION_PLACEMENT_LOWER
+  /** `lower` when a person is on camera, so the burn stays off the face. `upper` for hands and product. */
+  captionAnchor: 'upper' | 'lower'
   /** Where the captions' font, colours and layout come from. Passed through, never loaded here. */
   captionLook: { styleSetId: string | null; source: 'style set' | 'brand default'; note: string }
   /** Brief fields the plan filled with a stand-in. The AI check (ENG-1832) fails an ad with no offer or cta. */
@@ -258,11 +304,27 @@ function clean(value: string | undefined): string {
   return (value ?? '').replace(/\s+/g, ' ').trim()
 }
 
-/** The product name beside the label rule. Quotes and control characters are not part of the pack name. */
-function productReferenceName(value: string | undefined): string {
+/**
+ * The product name inside the prompt's parentheses.
+ * A `)` would close that parenthesis early. A line break is a space, not a deleted character,
+ * so "Dew\\nDrop" stays two words.
+ */
+export function productReferenceName(value: string | undefined): string {
   return (value ?? '')
+    .replace(/\r\n|\n|\r/g, ' ')
     .replace(/\p{Cc}/gu, '')
     .replace(/['"‘’“”`]/g, '')
+    .replace(/[()[\]{}]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/** Pack copy for the prompt. The words stay as read. Quotes and line breaks cannot break the sentence. */
+export function packLabelText(value: string | undefined): string {
+  return (value ?? '')
+    .replace(/\r\n|\n|\r/g, ' ')
+    .replace(/\p{Cc}/gu, '')
+    .replace(/["“”]/g, '')
     .replace(/\s+/g, ' ')
     .trim()
 }
@@ -271,6 +333,205 @@ function sentence(value: string): string {
   const trimmed = clean(value)
   if (!trimmed) return ''
   return /[.!?"]$/.test(trimmed) ? trimmed : `${trimmed}.`
+}
+
+type SpeechFacts = {
+  product: string
+  hook: string
+  problem?: string
+  offer?: string
+  claim?: string
+  cta: string
+  label?: string
+}
+
+/** Template lines that state a personal result the brief did not give. */
+const INVENTED_SPEECH =
+  /\bI was so done\b|\bThis fixed it\b|\bit fixes\b|\bI['’]ve used it\b|\bcoming back to\b|\bI had tried\b|\bI started using\b|\bhow I use it\b|\bThis one\? Done\b|\bthe whole routine\b|\bLet me show you\b/i
+
+function wordCount(text: string): number {
+  return text.split(/\s+/).filter(Boolean).length
+}
+
+export function spokenWordCount(beats: readonly { line?: string }[]): number {
+  return beats.reduce((sum, beat) => sum + wordCount(beat.line ?? ''), 0)
+}
+
+function leadCapital(text: string): string {
+  return text.replace(/^([a-z])/, (letter) => letter.toUpperCase())
+}
+
+function groundSentence(text: string, facts: SpeechFacts): string {
+  const trimmed = text.trim()
+  if (!trimmed || !INVENTED_SPEECH.test(trimmed)) return trimmed
+  const productLine = `This is ${facts.product}.`
+  const head = trimmed.match(/^(One:|Two:|Three:|This one\?)\s*/i)?.[1].toLowerCase() ?? ''
+  if (head.startsWith('one') && facts.problem) return `One: ${leadCapital(sentence(facts.problem))}`
+  if (head.startsWith('two') && facts.claim) return `Two: ${leadCapital(sentence(facts.claim))}`
+  if (head.startsWith('three') && facts.offer) return `Three: ${leadCapital(sentence(facts.offer))}`
+  if (head.startsWith('this one') && facts.problem) return `This one? ${leadCapital(sentence(facts.problem))}`
+  if (facts.problem && /\b(fixes|done with)\b/i.test(trimmed)) return leadCapital(sentence(facts.problem))
+  return productLine
+}
+
+function groundSpokenLine(line: string, facts: SpeechFacts): string {
+  // A "?" inside "This one?" is not the end of the line when more words follow.
+  const parts = line.split(/(?<=[.!])\s+/).map((part) => groundSentence(part, facts)).filter(Boolean)
+  const unique: string[] = []
+  for (const part of parts) {
+    if (unique[unique.length - 1] !== part) unique.push(part)
+  }
+  return unique.join(' ')
+}
+
+function withLine(beat: AdPlanBeat, line: string): AdPlanBeat {
+  if (!line) {
+    const { line: _dropped, ...rest } = beat
+    return rest
+  }
+  return { ...beat, line }
+}
+
+function withSaid(entry: string, line: string): string {
+  const stripped = entry.replace(/ They say: "[^"]*"/g, '').replace(/\s+/g, ' ').trim()
+  return line ? `${stripped} They say: "${line}"` : stripped
+}
+
+function withTimes(entry: string, startSec: number, endSec: number): string {
+  return entry.replace(/^\d+(?:\.\d+)?-\d+(?:\.\d+)?s:/, `${startSec}-${endSec}s:`)
+}
+
+/** Natural lines used once when the brief is too short to fill the ad. They state no product fact. */
+const NATURAL_FILLERS = [
+  'Stay with me and watch this part up close.',
+  'Here is the part I want you to notice.',
+  'Take a second and look at what I have.',
+  'That is what I wanted to show you today.',
+] as const
+
+function sentenceKey(text: string): string {
+  return text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').replace(/\s+/g, ' ').trim()
+}
+
+function splitSpoken(text: string): string[] {
+  return text.split(/(?<=[.!?])\s+/).map((part) => part.trim()).filter(Boolean)
+}
+
+function productMentions(text: string, product: string): number {
+  const name = product.trim()
+  if (name.length < 2) return 0
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return text.match(new RegExp(escaped, 'gi'))?.length ?? 0
+}
+
+/** The pack line is a picture instruction. It is never a spoken sentence. */
+function speaksPackLabel(text: string, label: string | undefined): boolean {
+  const pack = label?.trim().toLowerCase()
+  if (pack && text.toLowerCase().includes(pack)) return true
+  return /\bthe label reads\b/i.test(text)
+}
+
+type SpeechState = { used: Set<string>; productUses: number }
+
+function acceptSpoken(part: string, facts: SpeechFacts, state: SpeechState): boolean {
+  if (!part || speaksPackLabel(part, facts.label)) return false
+  const key = sentenceKey(part)
+  if (!key || state.used.has(key)) return false
+  return state.productUses + productMentions(part, facts.product) <= 2
+}
+
+function keepSpoken(line: string, facts: SpeechFacts, state: SpeechState): string {
+  const kept: string[] = []
+  for (const part of splitSpoken(line)) {
+    if (!acceptSpoken(part, facts, state)) continue
+    kept.push(part)
+    state.used.add(sentenceKey(part))
+    state.productUses += productMentions(part, facts.product)
+  }
+  return kept.join(' ')
+}
+
+function nextFiller(facts: SpeechFacts, state: SpeechState): string {
+  for (const filler of NATURAL_FILLERS) {
+    if (!acceptSpoken(filler, facts, state)) continue
+    state.used.add(sentenceKey(filler))
+    state.productUses += productMentions(filler, facts.product)
+    return filler
+  }
+  return ''
+}
+
+function beatForNaturalLine(beats: readonly AdPlanBeat[]): number {
+  let target = -1
+  let best = -Infinity
+  beats.forEach((beat, index) => {
+    if (beat.job === 'hook' || beat.job === 'cta') return
+    if (/^(One:|This one\?)/i.test(beat.line ?? '')) return
+    if (splitSpoken(beat.line ?? '').length >= 2) return
+    const room = (beat.endSec - beat.startSec) * AD_SPEECH_WORDS_PER_SEC - wordCount(beat.line ?? '')
+    if (room > best) {
+      best = room
+      target = index
+    }
+  })
+  return target
+}
+
+/**
+ * Talking templates: one grounded line on each beat, and no beat where nobody speaks.
+ * A beat with no line and no caption is dropped and the rest is retimed. Lines that invent a
+ * first-person result are replaced with the brief's own facts. Sentences are not repeated, the
+ * product name is said at most twice, and the pack label is never spoken. A thin brief stops at
+ * natural speech covering 75% of the length instead of repeating lines to reach 90%.
+ */
+export function paceSpeakingTimeline(
+  beats: readonly AdPlanBeat[],
+  timeline: readonly string[],
+  durationSec: number,
+  facts: SpeechFacts,
+  dropSilent = true,
+): { beats: AdPlanBeat[]; timeline: string[] } {
+  const drafted = beats.map((beat, index) => {
+    let line = beat.line ? groundSpokenLine(beat.line, facts) : ''
+    const drop = dropSilent && !line && !beat.onScreen && beat.job !== 'hook'
+    if (!line && !drop && beat.job === 'hook') line = sentence(facts.hook)
+    return { beat: withLine(beat, line), entry: timeline[index] ?? '', drop }
+  }).filter((item) => !item.drop)
+
+  let nextBeats = drafted.map((item) => item.beat)
+  let nextTimeline = drafted.map((item) => item.entry)
+  if (nextBeats.length !== beats.length && nextBeats.length > 0) {
+    const weights = nextBeats.map((beat) => Math.max(1, beat.endSec - beat.startSec))
+    const total = weights.reduce((sum, weight) => sum + weight, 0)
+    let elapsed = 0
+    nextBeats = nextBeats.map((beat, index) => {
+      const startSec = index === 0 ? 0 : Math.round((elapsed / total) * durationSec)
+      elapsed += weights[index]
+      const endSec = index === nextBeats.length - 1 ? durationSec : Math.max(startSec + 1, Math.round((elapsed / total) * durationSec))
+      return { ...beat, startSec, endSec }
+    })
+    nextTimeline = nextTimeline.map((entry, index) => withTimes(entry, nextBeats[index].startSec, nextBeats[index].endSec))
+  }
+
+  const state: SpeechState = { used: new Set(), productUses: 0 }
+  nextBeats = nextBeats.map((beat) => withLine(beat, keepSpoken(beat.line ?? '', facts, state)))
+  nextBeats = nextBeats.map((beat) => (beat.line ? beat : withLine(beat, nextFiller(facts, state))))
+  const floor = speechWordFloor(durationSec)
+  let guard = 0
+  while (spokenWordCount(nextBeats) < floor && guard < NATURAL_FILLERS.length) {
+    const target = beatForNaturalLine(nextBeats)
+    if (target === -1) break
+    const filler = nextFiller(facts, state)
+    if (!filler) break
+    const current = nextBeats[target].line ?? ''
+    nextBeats[target] = { ...nextBeats[target], line: current ? `${current} ${filler}` : filler }
+    guard += 1
+  }
+
+  return {
+    beats: nextBeats,
+    timeline: nextBeats.map((beat, index) => withSaid(withTimes(nextTimeline[index] ?? '', beat.startSec, beat.endSec), beat.line ?? '')),
+  }
 }
 
 /** Rounds and clamps to the library's range, or to a template's own cap when one is given. */
@@ -414,7 +675,12 @@ function castLines(template: AdTemplate, person: string, brief: AdBrief): string
     lines.push(`@Image ${images.person} supplies the person’s face and clothes.`)
   }
   if (images.product) {
-    lines.push(`@Image ${images.product} (${productReferenceName(brief.product)}) supplies the product. ${AD_PRODUCT_LABEL_RULE} Keep its exact packaging, colours and proportions.`)
+    const name = productReferenceName(brief.product)
+    const label = packLabelText(brief.labelText)
+    const framing = label
+      ? `The label reads exactly: ${label}. Show the front of the pack, large in frame, with no extra writing.`
+      : 'Show the front of the pack, large in frame, with no extra writing.'
+    lines.push(`@Image ${images.product} (${name}) supplies the product. ${AD_PRODUCT_LABEL_RULE} ${framing} Keep its exact packaging, colours and proportions.`)
   }
   return lines
 }
@@ -666,7 +932,8 @@ function planReel(
       captions: planCaptions(beats),
       captionStyle: style.captions,
       hookCaptionStyle: pattern?.hookCaptions ?? style.captions,
-      captionPlacement: AD_CAPTION_PLACEMENT,
+      captionPlacement: adCaptionPlacement(template.cast),
+      captionAnchor: adCaptionAnchor(template.cast),
       captionLook: captionLook(brief.styleSetId),
       missing,
     },
@@ -899,14 +1166,31 @@ function draftAdPlan(brief: AdBrief): AdPlanResult {
       : 0
   const jumpCuts = Boolean(shotPlan?.ok && shotPlan.shots.length > 1 && averageShotSec < AD_JUMP_CUT_UNDER_SEC)
 
+  const speaks = templateSpeaksToCamera(template.id) && spoken
+  const label = packLabelText(brief.labelText)
+  const paced = speaks
+    ? paceSpeakingTimeline(beats, timeline, durationSec, {
+      product,
+      hook: values.hook,
+      ...(problemGiven ? { problem: values.problem } : {}),
+      ...(values.offer ? { offer: values.offer } : {}),
+      ...(values.claim ? { claim: values.claim } : {}),
+      cta: values.cta,
+      ...(label ? { label } : {}),
+    }, !shotPlan?.ok)
+    : { beats, timeline }
+  const plannedBeats = paced.beats
+  const plannedTimeline = paced.timeline
+
   const prompt = [
     `Vertical ${AD_RATIO}, exactly ${durationSec} seconds. ${template.name} ad for ${product}.`,
     `${sentence(template.camera ?? style.camera)} ${sentence(style.texture)}`,
     `Setting: ${sentence(style.setting)}`,
     ...castLines(template, person, brief),
     jumpCuts ? 'Quick jump cuts: a hard cut at every shot change below, no slow transitions.' : '',
-    ...timeline,
+    ...plannedTimeline,
     template.rule ?? '',
+    speaks ? AD_PROMPT_CONTINUOUS_SPEECH : '',
     spoken ? AD_PROMPT_SOUND_SPOKEN : AD_PROMPT_SOUND_SILENT,
     `${AD_PROMPT_NO_TEXT} No logos other than the product’s own. No floating product.`,
     spoken ? AD_PROMPT_SPOKEN_CLAIMS : AD_PROMPT_SILENT_CLAIMS,
@@ -934,11 +1218,12 @@ function draftAdPlan(brief: AdBrief): AdPlanResult {
         // Always on: nothing adds sound later, and Seedance 2.5 costs the same either way (ENG-1960).
         generateAudio: true,
       },
-      beats,
-      captions: planCaptions(beats),
+      beats: plannedBeats,
+      captions: planCaptions(plannedBeats),
       captionStyle: style.captions,
       hookCaptionStyle: pattern?.hookCaptions ?? style.captions,
-      captionPlacement: AD_CAPTION_PLACEMENT,
+      captionPlacement: adCaptionPlacement(template.cast),
+      captionAnchor: adCaptionAnchor(template.cast),
       captionLook: captionLook(brief.styleSetId),
       missing,
       ...(brief.shots

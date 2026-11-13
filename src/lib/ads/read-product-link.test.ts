@@ -10,7 +10,7 @@ vi.mock('@/lib/net/safe-fetch', async (importOriginal) => ({
   safeFetch: httpsProbe,
 }))
 
-import { httpsImageCandidate, httpsProbeUpgrades, preferHttpsProductImage, readProductFacts } from '@/lib/ads/read-product-link'
+import { httpsImageCandidate, httpsProbeUpgrades, preferHttpsProductImage, readPackLabel, readProductFacts } from '@/lib/ads/read-product-link'
 import type { ProxiedPageRead } from '@/lib/ingest/proxied-page-read'
 
 const ALLBIRDS = `<html><head>
@@ -227,5 +227,15 @@ describe('https product images', () => {
       if (!read.ok) return
       expect(read.facts.imageUrl).toBe('http://cdn.shopify.com/futuredew.jpg')
     }
+  })
+
+  it('copies exact pack text and ignores a description sentence', () => {
+    expect(readPackLabel(GLOSSIER)).toBeUndefined()
+    expect(readPackLabel(ALLBIRDS)).toBeUndefined()
+    const labelled = GLOSSIER.replace(
+      '"description":"A face serum."',
+      '"description":"A face serum.","alternateName":"serum huile hybride"',
+    )
+    expect(readPackLabel(labelled)).toBe('serum huile hybride')
   })
 })

@@ -42,7 +42,55 @@ export type ProductReadDeps = {
   supportsHttps?: (url: string) => Promise<boolean>
 }
 
-type ProductCard = ProductPageMeta & { pageUrl: string; excerpt: string; jsonLd: string }
+type ProductCard = ProductPageMeta & { pageUrl: string; excerpt: string; jsonLd: string; labelText?: string }
+
+const PACK_LABEL_MAX = 80
+
+function shortPackLabel(value: string | undefined): string | undefined {
+  const text = (value ?? '').replace(/\s+/g, ' ').trim()
+  if (!text || text.length > PACK_LABEL_MAX) return undefined
+  if (/[.!?]$/.test(text)) return undefined
+  return text
+}
+
+/**
+ * Exact short text printed on the pack, when the page states it.
+ * A description sentence ("A face serum.") is not a label.
+ */
+export function readPackLabel(html: string): string | undefined {
+  const meta = html.match(/<meta\b[^>]*(?:name|property)=["'](?:product:label|pack-label)["'][^>]*>/i)?.[0]
+  const fromMeta = shortPackLabel(meta?.match(/\bcontent=["']([^"']+)["']/i)?.[1])
+  if (fromMeta) return fromMeta
+  const itemprop = html.match(/itemprop=["']alternateName["'][^>]*>\s*([^<]{1,80})</i)?.[1]
+  const fromItem = shortPackLabel(itemprop)
+  if (fromItem) return fromItem
+  const found: string[] = []
+  const take = (node: unknown) => {
+    if (!node || typeof node !== 'object') return
+    if (Array.isArray(node)) {
+      node.forEach(take)
+      return
+    }
+    const record = node as Record<string, unknown>
+    for (const key of ['alternateName', 'slogan']) {
+      if (typeof record[key] === 'string') {
+        const label = shortPackLabel(record[key])
+        if (label) found.push(label)
+      }
+    }
+    for (const value of Object.values(record)) {
+      if (value && typeof value === 'object') take(value)
+    }
+  }
+  for (const script of html.matchAll(/<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
+    try {
+      take(JSON.parse(script[1]))
+    } catch {
+      // A broken script is not a label.
+    }
+  }
+  return found[0]
+}
 
 /** An http image URL rewritten to https, or null when it should stay as given. */
 export function httpsImageCandidate(imageUrl: string): string | null {
@@ -121,7 +169,8 @@ function cardFrom(page: PageHtml): ProductCard {
   const jsonLd = [product?.name, product?.category, ...(product?.details ?? [])].filter(Boolean).join(' ')
   const text = pageText(page.html).replace(/\s+/g, ' ').trim().slice(0, 3500)
   const excerpt = [meta.description, text].filter(Boolean).join('\n').slice(0, 4000)
-  return { ...meta, pageUrl: page.url, excerpt, jsonLd }
+  const labelText = readPackLabel(page.html)
+  return { ...meta, pageUrl: page.url, excerpt, jsonLd, ...(labelText ? { labelText } : {}) }
 }
 
 function complete(card: ProductCard | null): boolean {
@@ -258,6 +307,7 @@ export async function readProductFacts(
       product: card.name,
       ...(category ? { category } : {}),
       ...(card.imageUrl ? { imageUrl: card.imageUrl } : {}),
+      ...(card.labelText ? { labelText: card.labelText } : {}),
     },
   }
 }

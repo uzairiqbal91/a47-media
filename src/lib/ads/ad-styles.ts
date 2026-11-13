@@ -17,7 +17,7 @@ export type AdStyle = {
   setting: string
   /** For product-only and hands-only templates: `silent` means no speech; the clip still has its natural sound. Templates with a person always speak. */
   sound: 'spoken' | 'silent'
-  /** `headline` holds one line in the middle of the frame; `word-by-word` follows the speech. */
+  /** `headline` holds one line; `word-by-word` follows the speech, one word at a time. */
   captions: 'headline' | 'word-by-word'
   source: string
   /** Tag set A, category only: audience and product needs belong to the template. */
