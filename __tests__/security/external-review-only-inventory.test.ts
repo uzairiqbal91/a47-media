@@ -115,6 +115,11 @@ const DELEGATED: Record<string, string> = {
   'api/mission-control/batch/route.ts': 'src/lib/mission-control/batch-actions.ts',
   'api/clients/[workspaceId]/learning/rules/[id]/dismiss/route.ts': 'src/lib/learning/rule-route.ts',
   'api/clients/[workspaceId]/learning/rules/[id]/revert/route.ts': 'src/lib/learning/rule-route.ts',
+  // ENG-2082 — create, edit, run, and pause are thin routes. assertCanGenerate lives in the shared service.
+  'api/automations/route.ts': 'src/lib/automation/manage.ts',
+  'api/automations/[id]/route.ts': 'src/lib/automation/manage.ts',
+  'api/automations/[id]/run/route.ts': 'src/lib/automation/manage.ts',
+  'api/automations/[id]/toggle/route.ts': 'src/lib/automation/manage.ts',
 }
 
 /** No user session: provider webhooks and the internal effect executor authenticate a machine. */

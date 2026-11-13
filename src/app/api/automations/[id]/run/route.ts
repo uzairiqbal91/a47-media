@@ -24,11 +24,12 @@ export async function POST(
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    const body = (await request.json().catch(() => null)) as { runOnA47?: unknown } | null
+    const body = (await request.json().catch(() => null)) as { runOnA47?: unknown; confirm_spend?: unknown } | null
     const prepared = await prepareAutomationRun({
       userId: user.id,
       automationId: id,
       runOnA47: body?.runOnA47 === true,
+      confirmSpend: body?.confirm_spend === true,
     })
     if (!prepared.ok) return prepared.response
 

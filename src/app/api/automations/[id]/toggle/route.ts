@@ -14,7 +14,12 @@ export async function POST(
     if (!user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
-    return await setAutomationStatus({ userId: user.id, automationId: id })
+    const body = (await request.json().catch(() => null)) as { confirm_spend?: unknown } | null
+    return await setAutomationStatus({
+      userId: user.id,
+      automationId: id,
+      confirmSpend: body?.confirm_spend === true,
+    })
   } catch (error) {
     console.error('Error in POST /api/automations/[id]/toggle:', error)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })

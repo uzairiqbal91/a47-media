@@ -5,6 +5,20 @@ import { isEvergreenBeat } from '@/lib/automation/evergreen-beat'
 import { notifyAutomationOutcome } from '@/lib/automation/notify'
 import { runWorkspaceAgentTurn, type AgentTurnOutcome } from '@/lib/automation/agent-runner'
 import { draftIdForAgentTask } from '@/lib/automation/finish-notify'
+import {
+  automationPageUrl,
+  makesLabel,
+  outputFromBody,
+  quoteAdAutomation,
+  readAutomationOutput,
+  resultUrlFor,
+} from '@/lib/automation/output-type'
+import {
+  AD_UNPRICED_MESSAGE,
+  assessAdUsage,
+  executeAdAutomation,
+  refuseAdAutomation,
+} from '@/lib/automation/run-ad'
 import { assertCanGenerate } from '@/lib/workspace/mc-capability-gates'
 import {
   resolveWorkspaceActor,
@@ -58,6 +72,8 @@ export type AutomationSummary = {
   id: string
   name: string
   status: string
+  output_type: 'post' | 'ad'
+  makes: string
   schedule: {
     type: string
     time: string | null
@@ -66,6 +82,9 @@ export type AutomationSummary = {
   }
   last_run_at: string | null
   run_count: number
+  automation_url: string | null
+  product_url?: string
+  confirmed_run_cents?: number | null
 }
 
 type Row = Record<string, unknown>
@@ -74,10 +93,15 @@ export function automationSummary(row: Row): AutomationSummary {
   const days = Array.isArray(row.schedule_days)
     ? row.schedule_days.filter((day): day is number => typeof day === 'number')
     : null
+  const output = readAutomationOutput(row)
+  const id = String(row.id ?? '')
+  const workspaceId = typeof row.client_workspace_id === 'string' ? row.client_workspace_id : ''
   return {
-    id: String(row.id ?? ''),
+    id,
     name: typeof row.name === 'string' ? row.name : '',
     status: typeof row.status === 'string' ? row.status : '',
+    output_type: output.type,
+    makes: makesLabel(output),
     schedule: {
       type: typeof row.schedule_type === 'string' ? row.schedule_type : '',
       time: typeof row.schedule_time === 'string' ? row.schedule_time : null,
@@ -86,6 +110,10 @@ export function automationSummary(row: Row): AutomationSummary {
     },
     last_run_at: typeof row.last_run_at === 'string' ? row.last_run_at : null,
     run_count: typeof row.run_count === 'number' ? row.run_count : 0,
+    automation_url: automationPageUrl(workspaceId, id),
+    ...(output.type === 'ad'
+      ? { product_url: output.productUrl, confirmed_run_cents: output.confirmedRunCents }
+      : {}),
   }
 }
 
@@ -167,6 +195,12 @@ export function buildMcpCreateBody(input: {
   scheduleDays?: number[] | null
   timezone: string
   evergreenBeat?: boolean | null
+  outputType?: 'post' | 'ad' | null
+  productUrl?: string | null
+  template?: string | null
+  style?: string | null
+  durationSec?: number | null
+  confirmSpend?: boolean | null
 }): Record<string, unknown> {
   const scheduleType = input.scheduleType ?? 'daily'
   const name = input.name?.trim() ? input.name.trim() : DEFAULT_AUTOMATION_NAME
@@ -181,6 +215,16 @@ export function buildMcpCreateBody(input: {
     timezone: input.timezone,
     evergreen_beat: input.evergreenBeat === true,
     client_workspace_id: input.workspaceId,
+    ...(input.outputType ? { output_type: input.outputType } : {}),
+    ...(input.outputType === 'ad'
+      ? {
+          product_url: input.productUrl ?? null,
+          template: input.template ?? null,
+          style: input.style ?? null,
+          duration_sec: input.durationSec ?? null,
+          confirm_spend: input.confirmSpend === true,
+        }
+      : {}),
   }
 }
 
@@ -284,8 +328,13 @@ export async function createAutomation(input: {
     }
   }
 
+  const parsedOutput = outputFromBody(body)
+  if (!parsedOutput.ok) {
+    return NextResponse.json({ error: parsedOutput.error }, { status: 400 })
+  }
+
   const instruction = typeof body.instruction === 'string' ? body.instruction.trim() : ''
-  if (!instruction) {
+  if (parsedOutput.output.type === 'post' && !instruction) {
     return NextResponse.json({ error: 'An instruction is required' }, { status: 400 })
   }
   if (instruction.length > MAX_INSTRUCTION_LENGTH) {
@@ -322,6 +371,17 @@ export async function createAutomation(input: {
     }, { status: 400 })
   }
 
+  let confirmedRunCents: number | null = null
+  if (parsedOutput.output.type === 'ad') {
+    const quote = quoteAdAutomation(parsedOutput.output)
+    if (!quote.ok) return NextResponse.json({ error: quote.error }, { status: 400 })
+    if (body.confirm_spend !== true) {
+      return NextResponse.json({ needs_confirm: true, line: quote.line, usage_cents: quote.usageCents })
+    }
+    confirmedRunCents = quote.usageCents
+  }
+
+  const savingAd = parsedOutput.output.type === 'ad' ? parsedOutput.output : null
   const { data: automation, error } = await userClient
     .from('automations')
     .insert({
@@ -334,11 +394,17 @@ export async function createAutomation(input: {
       schedule_days: body.schedule_type === 'weekly' ? body.schedule_days : null,
       timezone: body.timezone || 'UTC',
       selection_criteria: {
-        instruction,
+        ...(instruction ? { instruction } : {}),
         ...(body.evergreen_beat === true ? { evergreen_beat: true } : {}),
       },
       format_spec_id: null,
       lens_id: null,
+      output_type: parsedOutput.output.type,
+      ad_product_url: savingAd?.productUrl ?? null,
+      ad_template: savingAd?.template ?? null,
+      ad_style: savingAd?.style ?? null,
+      ad_duration_sec: savingAd?.durationSec ?? null,
+      confirmed_run_cents: confirmedRunCents,
     })
     .select(AUTOMATION_WITH_RELATIONS)
     .single()
@@ -375,6 +441,15 @@ export async function updateAutomation(input: {
   if (capabilityDenial) return capabilityDenial
 
   const { client } = auth
+  const { data: currentRow, error: currentError } = await client
+    .from('automations')
+    .select('selection_criteria, output_type, ad_product_url, ad_template, ad_style, ad_duration_sec, confirmed_run_cents, last_result_id, status')
+    .eq('id', automationId)
+    .single()
+  if (currentError || !currentRow) {
+    return NextResponse.json({ error: 'Automation not found' }, { status: 404 })
+  }
+  const currentOutput = readAutomationOutput(currentRow as Row)
   const updates: Record<string, unknown> = { updated_at: new Date().toISOString() }
 
   if (body.name !== undefined) {
@@ -409,12 +484,7 @@ export async function updateAutomation(input: {
   if (body.timezone !== undefined) updates.timezone = body.timezone
 
   if (body.instruction !== undefined || body.evergreen_beat !== undefined) {
-    const { data: current } = await client
-      .from('automations')
-      .select('selection_criteria')
-      .eq('id', automationId)
-      .single()
-    const existing = current?.selection_criteria
+    const existing = (currentRow as Row).selection_criteria
     const criteria = existing && typeof existing === 'object' && !Array.isArray(existing)
       ? { ...(existing as Record<string, unknown>) }
       : {}
@@ -476,6 +546,31 @@ export async function updateAutomation(input: {
     updates.lens_id = body.lens_id
   }
 
+  const parsedOutput = outputFromBody(body, currentOutput)
+  if (!parsedOutput.ok) return NextResponse.json({ error: parsedOutput.error }, { status: 400 })
+  if (parsedOutput.changed) {
+    if (parsedOutput.output.type === 'ad') {
+      const quote = quoteAdAutomation(parsedOutput.output)
+      if (!quote.ok) return NextResponse.json({ error: quote.error }, { status: 400 })
+      if (body.confirm_spend !== true) {
+        return NextResponse.json({ needs_confirm: true, line: quote.line, usage_cents: quote.usageCents })
+      }
+      updates.output_type = 'ad'
+      updates.ad_product_url = parsedOutput.output.productUrl
+      updates.ad_template = parsedOutput.output.template
+      updates.ad_style = parsedOutput.output.style
+      updates.ad_duration_sec = parsedOutput.output.durationSec
+      updates.confirmed_run_cents = quote.usageCents
+    } else {
+      updates.output_type = 'post'
+      updates.ad_product_url = null
+      updates.ad_template = null
+      updates.ad_style = null
+      updates.ad_duration_sec = null
+      updates.confirmed_run_cents = null
+    }
+  }
+
   const { data: automation, error } = await client
     .from('automations')
     .update(updates)
@@ -499,6 +594,17 @@ function activationRefusal(existing: Row): Response | null {
       { error: 'Cannot activate: this client workspace has been archived. Unarchive the client first.' },
       { status: 400 },
     )
+  }
+
+  const output = readAutomationOutput(existing)
+  if (output.type === 'ad') {
+    if (!output.productUrl) {
+      return NextResponse.json(
+        { error: 'Cannot activate: add a product link before turning this ad on.' },
+        { status: 400 },
+      )
+    }
+    return null
   }
 
   const instruction = instructionText(existing.selection_criteria)
@@ -530,6 +636,8 @@ export async function setAutomationStatus(input: {
   /** Omit to flip, which is what the website pause button does. */
   status?: 'active' | 'paused'
   workspaceId?: string
+  /** Required before an ad is turned on. The reply is the per-run price until this is true. */
+  confirmSpend?: boolean
 }): Promise<Response> {
   const auth = await authorizeAutomationById(input.automationId, input.userId)
   if (!auth.ok) return auth.response
@@ -543,7 +651,7 @@ export async function setAutomationStatus(input: {
   const { client } = auth
   const { data: existing, error: fetchError } = await client
     .from('automations')
-    .select('status, selection_criteria, format_spec_id, lens_id, lenses (archived_at), client_workspaces (archived_at)')
+    .select('status, selection_criteria, format_spec_id, lens_id, lenses (archived_at), client_workspaces (archived_at), output_type, ad_product_url, ad_template, ad_style, ad_duration_sec, confirmed_run_cents')
     .eq('id', input.automationId)
     .single()
 
@@ -553,14 +661,28 @@ export async function setAutomationStatus(input: {
 
   const current = (existing as Row).status === 'active' ? 'active' : 'paused'
   const next = input.status ?? (current === 'active' ? 'paused' : 'active')
+  let confirmedRunCents: number | null = null
   if (next === 'active') {
     const refusal = activationRefusal(existing as Row)
     if (refusal) return refusal
+    const output = readAutomationOutput(existing as Row)
+    if (output.type === 'ad') {
+      const quote = quoteAdAutomation(output)
+      if (!quote.ok) return NextResponse.json({ error: quote.error }, { status: 400 })
+      if (input.confirmSpend !== true) {
+        return NextResponse.json({ needs_confirm: true, line: quote.line, usage_cents: quote.usageCents })
+      }
+      confirmedRunCents = quote.usageCents
+    }
   }
 
   const { data: automation, error } = await client
     .from('automations')
-    .update({ status: next, updated_at: new Date().toISOString() })
+    .update({
+      status: next,
+      updated_at: new Date().toISOString(),
+      ...(confirmedRunCents != null ? { confirmed_run_cents: confirmedRunCents } : {}),
+    })
     .eq('id', input.automationId)
     .select(`
       *,
@@ -605,8 +727,50 @@ export type PreparedAutomationRun =
   | { ok: false; response: Response }
   | {
       ok: true
-      execute: () => Promise<{ taskId: string | null; error: string | null }>
+      execute: () => Promise<{ taskId: string | null; generationId?: string | null; error: string | null }>
     }
+
+async function claimAutomation(
+  serviceClient: SupabaseClient,
+  automationId: string,
+): Promise<{ ok: true; claimedAt: string } | { ok: false; response: Response }> {
+  const claimedAt = new Date().toISOString()
+  const twoMinutesAgo = new Date(Date.now() - TWO_MINUTES_MS)
+  const { data: fresh } = await serviceClient
+    .from('automations')
+    .select('last_run_at, run_count')
+    .eq('id', automationId)
+    .single()
+  if (fresh?.last_run_at && new Date(fresh.last_run_at) > twoMinutesAgo) {
+    return {
+      ok: false,
+      response: NextResponse.json(
+        { error: 'This automation just ran within the last 2 minutes. Please wait before running again.' },
+        { status: 409 },
+      ),
+    }
+  }
+
+  const observedLastRun = fresh?.last_run_at ?? null
+  let claimQuery = serviceClient
+    .from('automations')
+    .update({ last_run_at: claimedAt, run_count: (fresh?.run_count ?? 0) + 1 })
+    .eq('id', automationId)
+  claimQuery = observedLastRun === null
+    ? claimQuery.is('last_run_at', null)
+    : claimQuery.eq('last_run_at', observedLastRun)
+  const { data: claimedRows } = await claimQuery.select('id')
+  if (!claimedRows || claimedRows.length === 0) {
+    return {
+      ok: false,
+      response: NextResponse.json(
+        { error: 'This automation just started running. Please wait before running again.' },
+        { status: 409 },
+      ),
+    }
+  }
+  return { ok: true, claimedAt }
+}
 
 function taskIdOf(outcome: AgentTurnOutcome): string | null {
   if (outcome.ok) return outcome.taskId
@@ -623,6 +787,8 @@ export async function prepareAutomationRun(input: {
   automationId: string
   runOnA47?: boolean
   workspaceId?: string
+  /** Required on every manual ad run. A matching stored price is not a yes. */
+  confirmSpend?: boolean
 }): Promise<PreparedAutomationRun> {
   const auth = await authorizeAutomationById(input.automationId, input.userId, { requireOnboarded: true })
   if (!auth.ok) return { ok: false, response: auth.response }
@@ -646,11 +812,87 @@ export async function prepareAutomationRun(input: {
 
   const { data: automation } = await serviceClient
     .from('automations')
-    .select('name, selection_criteria')
+    .select('name, selection_criteria, output_type, ad_product_url, ad_template, ad_style, ad_duration_sec, confirmed_run_cents')
     .eq('id', input.automationId)
     .single()
 
+  const output = readAutomationOutput(automation as Row | null)
   const instruction = instructionText(automation?.selection_criteria)
+  const automationName = (automation?.name as string | undefined) ?? 'Automation'
+  const criteria = automation?.selection_criteria
+
+  if (output.type === 'ad') {
+    if (!output.productUrl) {
+      return {
+        ok: false,
+        response: NextResponse.json(
+          { error: 'This automation has no product link. Edit it before running.' },
+          { status: 400 },
+        ),
+      }
+    }
+    if (input.confirmSpend !== true) {
+      const quote = quoteAdAutomation(output)
+      if (!quote.ok) {
+        return { ok: false, response: NextResponse.json({ error: quote.error }, { status: 400 }) }
+      }
+      return {
+        ok: false,
+        response: NextResponse.json({ needs_confirm: true, line: quote.line, usage_cents: quote.usageCents }),
+      }
+    }
+    const usage = await assessAdUsage(serviceClient, {
+      workspaceId,
+      ownerUserId,
+      cents: output.confirmedRunCents,
+    })
+    if (!usage.ok) {
+      await refuseAdAutomation(serviceClient, {
+        automationId: input.automationId,
+        ownerUserId,
+        name: automationName,
+        decision: usage,
+      })
+      return {
+        ok: false,
+        response: NextResponse.json(
+          { error: usage.message, reason: usage.kind },
+          { status: usage.kind === 'out_of_usage' ? 402 : 400 },
+        ),
+      }
+    }
+    const confirmedRunCents = output.confirmedRunCents ?? null
+    if (confirmedRunCents == null) {
+      return {
+        ok: false,
+        response: NextResponse.json({ error: AD_UNPRICED_MESSAGE, reason: 'unpriced' }, { status: 400 }),
+      }
+    }
+    const claimed = await claimAutomation(serviceClient, input.automationId)
+    if (!claimed.ok) return claimed
+    const publisherId = usage.publisherId
+    return {
+      ok: true,
+      execute: async () => {
+        try {
+          const result = await executeAdAutomation(serviceClient, {
+            automationId: input.automationId,
+            ownerUserId,
+            name: automationName,
+            publisherId,
+            claimedAt: claimed.claimedAt,
+            fields: { ...output, confirmedRunCents },
+          })
+          if (!result.ok) return { taskId: null, generationId: null, error: result.message }
+          return { taskId: null, generationId: result.generationId, error: null }
+        } catch (err) {
+          console.error('[RunNow] Ad run failed:', err)
+          return { taskId: null, generationId: null, error: 'Failed to start automation run' }
+        }
+      },
+    }
+  }
+
   if (!instruction) {
     return {
       ok: false,
@@ -660,8 +902,6 @@ export async function prepareAutomationRun(input: {
       ),
     }
   }
-  const automationName = (automation?.name as string | undefined) ?? 'Automation'
-  const criteria = automation?.selection_criteria
 
   let runOnA47ConfirmedBy: string | undefined
   try {
@@ -687,40 +927,8 @@ export async function prepareAutomationRun(input: {
     console.error('[RunNow] billing check failed — running', billingError)
   }
 
-  const twoMinutesAgo = new Date(Date.now() - TWO_MINUTES_MS)
-  const { data: fresh } = await serviceClient
-    .from('automations')
-    .select('last_run_at, run_count')
-    .eq('id', input.automationId)
-    .single()
-  if (fresh?.last_run_at && new Date(fresh.last_run_at) > twoMinutesAgo) {
-    return {
-      ok: false,
-      response: NextResponse.json(
-        { error: 'This automation just ran within the last 2 minutes. Please wait before running again.' },
-        { status: 409 },
-      ),
-    }
-  }
-
-  const observedLastRun = fresh?.last_run_at ?? null
-  let claimQuery = serviceClient
-    .from('automations')
-    .update({ last_run_at: new Date().toISOString(), run_count: (fresh?.run_count ?? 0) + 1 })
-    .eq('id', input.automationId)
-  claimQuery = observedLastRun === null
-    ? claimQuery.is('last_run_at', null)
-    : claimQuery.eq('last_run_at', observedLastRun)
-  const { data: claimedRows } = await claimQuery.select('id')
-  if (!claimedRows || claimedRows.length === 0) {
-    return {
-      ok: false,
-      response: NextResponse.json(
-        { error: 'This automation just started running. Please wait before running again.' },
-        { status: 409 },
-      ),
-    }
-  }
+  const claimed = await claimAutomation(serviceClient, input.automationId)
+  if (!claimed.ok) return claimed
 
   const automationId = input.automationId
   return {
@@ -753,6 +961,7 @@ export async function prepareAutomationRun(input: {
 }
 
 export type AutomationRunView = AutomationSummary & {
+  result_url: string | null
   task: {
     id: string
     status: string
@@ -793,8 +1002,10 @@ export async function readAutomationResult(input: {
 
   const taskRow = task as { id?: string; status?: string; last_error_code?: string | null } | null
   const draftId = taskRow?.id ? await draftIdForAgentTask(auth.client, taskRow.id) : null
+  const output = readAutomationOutput(automation)
   const result: AutomationRunView = {
     ...automationSummary(automation),
+    result_url: resultUrlFor(input.workspaceId, output, draftId),
     task: taskRow?.id
       ? {
           id: taskRow.id,

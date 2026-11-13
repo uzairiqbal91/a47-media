@@ -16,6 +16,12 @@ import {
   UTC_TIMEZONE_NOTE,
   type AutomationSummary,
 } from '@/lib/automation/manage'
+import {
+  adResultUrl,
+  automationPageUrl,
+  quoteAdAutomation,
+  readAutomationOutput,
+} from '@/lib/automation/output-type'
 import { LINK_SERVER_ERROR } from '@/lib/mcp/b2c-media-links'
 import { CANNOT_SPEND, RECONNECT_FOR_WRITE } from '@/lib/mcp/start-media'
 import {
@@ -81,10 +87,37 @@ function summaryLine(summary: AutomationSummary, note?: string): string {
 }
 
 async function summaryFrom(response: Response, note?: string): Promise<ToolResult> {
-  if (response.status >= 400) return textResult(await errorText(response), true)
-  const body = await response.json() as { automation?: Record<string, unknown> }
+  let body: { automation?: Record<string, unknown>; needs_confirm?: unknown; line?: unknown; error?: unknown }
+  try {
+    body = await response.json()
+  } catch {
+    return textResult('That did not work. Try again.', true)
+  }
+  if (body.needs_confirm === true && typeof body.line === 'string') return textResult(body.line)
+  if (response.status >= 400) {
+    const message = typeof body.error === 'string' && body.error.trim() ? body.error : 'That did not work. Try again.'
+    return textResult(message, true)
+  }
   if (!body.automation) return textResult('That did not work. Try again.', true)
   return textResult(summaryLine(automationSummary(body.automation), note))
+}
+
+async function adRunConfirmLine(
+  service: SupabaseClient,
+  workspaceId: string,
+  automationId: string,
+): Promise<string | null> {
+  const { data } = await service
+    .from('automations')
+    .select('output_type, ad_template, ad_style, ad_duration_sec, client_workspace_id')
+    .eq('id', automationId)
+    .maybeSingle()
+  const row = data as Record<string, unknown> | null
+  if (!row || row.client_workspace_id !== workspaceId) return null
+  const output = readAutomationOutput(row)
+  if (output.type !== 'ad') return null
+  const quote = quoteAdAutomation(output)
+  return quote.ok ? quote.line : null
 }
 
 function passed(args: Record<string, unknown>, key: string): boolean {
@@ -113,6 +146,16 @@ export async function runAutomationTool(
     return textResult(DELETE_AUTOMATION_CONFIRM_LINE)
   }
   if (name === 'run_automation' && args.confirm_spend !== true) {
+    const id = z.uuid().safeParse(args.automation_id)
+    if (id.success) {
+      try {
+        const service = deps.serviceClient ?? await createServiceClient()
+        const line = await adRunConfirmLine(service, workspace.data, id.data)
+        if (line) return textResult(line)
+      } catch (error) {
+        console.error('[api/mcp] ad run price failed', error instanceof Error ? error.message : 'unknown')
+      }
+    }
     return textResult(RUN_AUTOMATION_CONFIRM_LINE)
   }
   if (name === 'run_automation') {
@@ -168,6 +211,12 @@ export async function runAutomationTool(
               : null,
             timezone: zone.timezone,
             evergreenBeat: args.evergreen_beat === true,
+            outputType: args.output_type === 'ad' ? 'ad' : args.output_type === 'post' ? 'post' : null,
+            productUrl: typeof args.product_url === 'string' ? args.product_url : null,
+            template: typeof args.template === 'string' ? args.template : null,
+            style: typeof args.style === 'string' ? args.style : null,
+            durationSec: typeof args.duration_sec === 'number' ? args.duration_sec : null,
+            confirmSpend: args.confirm_spend === true,
           }),
         })
         return summaryFrom(response, zone.usedUtcFallback ? UTC_TIMEZONE_NOTE : undefined)
@@ -183,6 +232,12 @@ export async function runAutomationTool(
         if (passed(args, 'schedule_days')) body.schedule_days = args.schedule_days
         if (passed(args, 'timezone')) body.timezone = args.timezone
         if (passed(args, 'evergreen_beat')) body.evergreen_beat = args.evergreen_beat
+        if (passed(args, 'output_type')) body.output_type = args.output_type
+        if (passed(args, 'product_url')) body.product_url = args.product_url
+        if (passed(args, 'template')) body.template = args.template
+        if (passed(args, 'style')) body.style = args.style
+        if (passed(args, 'duration_sec')) body.duration_sec = args.duration_sec
+        if (passed(args, 'confirm_spend')) body.confirm_spend = args.confirm_spend
         const response = await updateAutomation({
           userId,
           userClient: service,
@@ -202,6 +257,7 @@ export async function runAutomationTool(
           automationId: id.data,
           workspaceId: workspaceIdValue,
           status,
+          confirmSpend: args.confirm_spend === true,
         })
         return summaryFrom(response)
       }
@@ -214,7 +270,11 @@ export async function runAutomationTool(
           workspaceId: workspaceIdValue,
         })
         if (response.status >= 400) return textResult(await errorText(response), true)
-        return textResult(JSON.stringify({ deleted: true, id: id.data }))
+        return textResult(JSON.stringify({
+          deleted: true,
+          id: id.data,
+          automation_url: automationPageUrl(workspaceIdValue, id.data),
+        }))
       }
       case 'run_automation': {
         const id = z.uuid().safeParse(args.automation_id)
@@ -224,13 +284,19 @@ export async function runAutomationTool(
           automationId: id.data,
           workspaceId: workspaceIdValue,
           runOnA47: args.run_on_a47 === true,
+          confirmSpend: args.confirm_spend === true,
         })
         if (!prepared.ok) return textResult(await errorText(prepared.response), true)
         const started = await prepared.execute()
-        if (!started.taskId) {
+        if (!started.taskId && !started.generationId) {
           return textResult(started.error ?? 'That did not work. Try again.', true)
         }
-        return textResult(JSON.stringify({ started: true, task_id: started.taskId }))
+        return textResult(JSON.stringify({
+          started: true,
+          ...(started.taskId ? { task_id: started.taskId } : {}),
+          ...(started.generationId ? { generation_id: started.generationId, result_url: adResultUrl(started.generationId) } : {}),
+          automation_url: automationPageUrl(workspaceIdValue, id.data),
+        }))
       }
       case 'get_automation_result': {
         const id = z.uuid().safeParse(args.automation_id)
@@ -278,7 +344,7 @@ export function registerAutomationTools(
     'list_automations',
     {
       title: 'List automations',
-      description: `Lists this workspace's automations. Returns id, name, status, schedule, last run and run count.${SHARED}`,
+      description: `Lists this workspace's automations. Each one includes id, name, status, what it makes, schedule, last run, run count and automation_url.${SHARED}`,
       inputSchema: z.object({ workspace_id: workspaceId }),
       annotations: { readOnlyHint: true },
     },
@@ -288,7 +354,7 @@ export function registerAutomationTools(
     'get_automation',
     {
       title: 'Get automation',
-      description: `Reads one automation. Returns id, name, status, schedule, last run and run count.${SHARED}`,
+      description: `Reads one automation. Returns id, name, status, what it makes, schedule, last run, run count and automation_url.${SHARED}`,
       inputSchema: z.object({ workspace_id: workspaceId, automation_id: automationId }),
       annotations: { readOnlyHint: true },
     },
@@ -298,14 +364,17 @@ export function registerAutomationTools(
     'create_automation',
     {
       title: 'Create automation',
-      description: 'Creates one automation. Instruction is required, 10,000 characters max. '
+      description: 'Creates one automation. output_type is post (one unpublished feed draft) or ad (one video saved to the library, never posted). '
+        + 'A post needs an instruction, 10,000 characters max. An ad needs a product link. Template, style and length are optional '
+        + '(Seedance 2.5, 9:16, 15 seconds, and the category picks the template and style when you leave them out). '
+        + 'An ad returns its per-run price and saves nothing until confirm_spend is true. '
         + 'Name defaults to "Untitled automation". Schedule defaults to daily at 09:00. '
         + 'Weekly defaults to weekdays. Evergreen beat defaults to off. '
         + 'Timezone uses the one you pass, then the workspace timezone, then UTC. '
-        + `Status defaults to active. Pass paused to leave it off.${SHARED}`,
+        + `Status defaults to active. Pass paused to leave it off. The reply includes automation_url.${SHARED}`,
       inputSchema: z.object({
         workspace_id: workspaceId,
-        instruction: z.string().min(1).max(10000).describe('What the agent should make each run.'),
+        instruction: z.string().max(10000).optional().describe('What a post run should make. Required for a post.'),
         name: z.string().optional(),
         schedule_type: scheduleType.optional(),
         schedule_time: z.string().optional().describe('HH:MM or HH:MM:SS. Daily and weekly default to 09:00.'),
@@ -313,6 +382,12 @@ export function registerAutomationTools(
         timezone: z.string().optional(),
         evergreen_beat: z.boolean().optional(),
         status: z.enum(['active', 'paused']).optional(),
+        output_type: z.enum(['post', 'ad']).optional().describe('post or ad. Defaults to post.'),
+        product_url: z.string().optional().describe('Product page for an ad.'),
+        template: z.string().optional().describe('Optional ad template. Leave empty for the category default.'),
+        style: z.string().optional().describe('Optional ad style. Leave empty for the category default.'),
+        duration_sec: z.number().int().min(6).max(30).optional().describe('Ad length in seconds. Defaults to 15.'),
+        confirm_spend: z.boolean().optional().describe('Required before an ad is saved.'),
       }),
       annotations: { readOnlyHint: false },
     },
@@ -322,7 +397,9 @@ export function registerAutomationTools(
     'update_automation',
     {
       title: 'Update automation',
-      description: `Edits one automation. Pass only the fields to change.${SHARED}`,
+      description: 'Edits one automation. Pass only the fields to change. '
+        + 'Changing an ad product link, template, style, length, or switching to an ad, returns the per-run price and saves nothing until confirm_spend is true. '
+        + `The reply includes automation_url.${SHARED}`,
       inputSchema: z.object({
         workspace_id: workspaceId,
         automation_id: automationId,
@@ -333,6 +410,12 @@ export function registerAutomationTools(
         schedule_days: scheduleDays.nullable().optional(),
         timezone: z.string().optional(),
         evergreen_beat: z.boolean().optional(),
+        output_type: z.enum(['post', 'ad']).optional(),
+        product_url: z.string().optional(),
+        template: z.string().nullable().optional(),
+        style: z.string().nullable().optional(),
+        duration_sec: z.number().int().min(6).max(30).nullable().optional(),
+        confirm_spend: z.boolean().optional(),
       }),
       annotations: { readOnlyHint: false },
     },
@@ -342,11 +425,14 @@ export function registerAutomationTools(
     'set_automation_status',
     {
       title: 'Set automation status',
-      description: `Sets one automation to active or paused. Turning it on needs an instruction.${SHARED}`,
+      description: 'Sets one automation to active or paused. Turning a post on needs an instruction. '
+        + 'Turning an ad on returns the per-run price and stays paused until confirm_spend is true. '
+        + `The reply includes automation_url.${SHARED}`,
       inputSchema: z.object({
         workspace_id: workspaceId,
         automation_id: automationId,
         status: z.enum(['active', 'paused']),
+        confirm_spend: z.boolean().optional(),
       }),
       annotations: { readOnlyHint: false },
     },
@@ -370,10 +456,10 @@ export function registerAutomationTools(
     'run_automation',
     {
       title: 'Run automation',
-      description: 'Runs one automation now and returns the task id. '
-        + 'Without confirm_spend: true it only says this uses workspace usage, the same as a chat turn. '
-        + 'A second run within 2 minutes is refused. Out of usage returns the same choice as the website. '
-        + `It does not publish.${SHARED}`,
+      description: 'Runs one automation now. A post returns the task id. An ad returns the generation id and result_url. '
+        + 'Without confirm_spend: true a post says this uses workspace usage, the same as a chat turn. An ad says its per-run price. Nothing starts. '
+        + 'A second run within 2 minutes is refused. An ad that finds the workspace out of usage fails, pauses, and rings the bell. It does not keep retrying. '
+        + `Nothing is posted. The reply includes automation_url.${SHARED}`,
       inputSchema: z.object({
         workspace_id: workspaceId,
         automation_id: automationId,
@@ -388,7 +474,8 @@ export function registerAutomationTools(
     'get_automation_result',
     {
       title: 'Get automation result',
-      description: 'The latest run of one automation: last run, task status, error code and draft id. '
+      description: 'The latest run of one automation: last run, task status, error code, draft id, automation_url and result_url. '
+        + 'result_url is the feed draft for a post, or the library Check link for an ad. '
         + `Free.${SHARED}`,
       inputSchema: z.object({ workspace_id: workspaceId, automation_id: automationId }),
       annotations: { readOnlyHint: true },

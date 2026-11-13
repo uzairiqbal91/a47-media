@@ -34,6 +34,41 @@ export async function draftIdForAgentTask(
   return typeof id === 'string' ? id : null
 }
 
+async function automationIdOnMessages(
+  client: SupabaseClient,
+  conversationId: string,
+): Promise<string> {
+  const { data, error } = await client
+    .from('agent_messages')
+    .select('metadata')
+    .eq('conversation_id', conversationId)
+    .order('created_at', { ascending: false })
+    .limit(8)
+  if (error || !data) return ''
+  for (const message of data) {
+    const metadata = (message as { metadata?: unknown }).metadata
+    if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) continue
+    const id = (metadata as Record<string, unknown>).automationId
+    if (typeof id === 'string' && id.length > 0) return id
+  }
+  return ''
+}
+
+async function parkedBellAlreadySent(
+  client: SupabaseClient,
+  automationId: string,
+  taskId: string,
+): Promise<boolean> {
+  const { data, error } = await client
+    .from('notifications')
+    .select('id')
+    .eq('related_automation_id', automationId)
+    .contains('preview_data', { agentTaskId: taskId })
+    .limit(1)
+  if (error) return false
+  return Array.isArray(data) && data.length > 0
+}
+
 function finishOutcome(input: {
   status: 'completed' | 'failed'
   draftId: string | null
@@ -80,9 +115,12 @@ export async function notifyFinishedAutomationTurn(
     const stored = row.input && typeof row.input === 'object' && !Array.isArray(row.input)
       ? row.input as Record<string, unknown>
       : null
-    const automationId = typeof stored?.automationId === 'string' ? stored.automationId : ''
+    const stamped = typeof stored?.automationId === 'string' ? stored.automationId : ''
+    const conversationId = typeof row.conversation_id === 'string' ? row.conversation_id : ''
+    const automationId = stamped || (conversationId ? await automationIdOnMessages(client, conversationId) : '')
     if (!automationId) return
     if (row.status !== 'completed' && row.status !== 'failed') return
+    if (await parkedBellAlreadySent(client, automationId, taskId)) return
 
     const { data: automation } = await client
       .from('automations')

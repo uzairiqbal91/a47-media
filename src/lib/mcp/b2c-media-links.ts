@@ -25,6 +25,7 @@ import { buildTosPublicUrl } from '@/lib/storage/tos-client'
 import { createServiceClient } from '@/lib/supabase/server'
 import { ITEM_META_KEY, MEDIA_ITEM_URI } from '@/lib/mcp/gallery/constants'
 import { isAllowedMediaPreviewUrl } from '@/lib/mcp/preview-fetch'
+import { libraryCheckPath } from '@/lib/mcp/library-check-path'
 import { requestCaptionBurn } from '@/lib/storage/kick-owned-video'
 import { persistProviderVideo, SOURCE_EXPIRED } from '@/lib/storage/persist-provider-video'
 import {
@@ -173,18 +174,17 @@ function typeLabel(type: string): string {
   }
 }
 
-const ITEM_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
-
 /** App page for this job. Opens the library with that item when the person is signed in. */
 export function libraryCheckUrl(headerStore: Headers, id: string): string | null {
-  if (!ITEM_ID.test(id)) return null
+  const path = libraryCheckPath(id)
+  if (!path) return null
   const host = getRequestHost(headerStore)
   if (!host || host.includes(',') || /[\s\\/]/.test(host)) return null
   const forwarded = headerStore.get('x-forwarded-proto')?.split(',')[0]?.trim()
   const proto = forwarded === 'http' || forwarded === 'https'
     ? forwarded
     : host.startsWith('localhost') || host.startsWith('127.0.0.1') ? 'http' : 'https'
-  return `${proto}://${host}/dashboard/library?item=${id}`
+  return `${proto}://${host}${path}`
 }
 
 export async function withCheckLink(text: string, id: string): Promise<string> {

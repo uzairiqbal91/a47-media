@@ -8,9 +8,11 @@
  * + lens + format pipeline (`executeAutomation`) is retired.
  *
  * Re-fire protection (KTD4): `getDueAutomations` dedupes ONLY on `last_run_at`. The CRON stamps
- * `last_run_at` (and bumps `run_count`) at CLAIM TIME, before invoking the runner, and stores the
- * automation id on the task. The finish bell is written when that task completes or fails, so an
- * in-flight run is not re-selected on the next minute's tick.
+ * `last_run_at` at CLAIM TIME, before invoking the runner, and stores the
+ * automation id on the task. `run_count` moves only when a run actually starts.
+ * A run that starts rings when that task completes or fails. A run that
+ * parks before the workflow starts rings immediately, so the owner is not
+ * left with silence. Either way the row is not re-selected on the next tick.
  *
  * Auth: Vercel sends Authorization: Bearer <CRON_SECRET> automatically.
  * All DB operations use createServiceClient() to bypass RLS.
@@ -22,6 +24,8 @@ import { getDueAutomations } from '@/lib/automation/scheduler'
 import { runWorkspaceAgentTurn, DEFAULT_AGENT_TURN_CAPS } from '@/lib/automation/agent-runner'
 import { notifyAutomationOutcome } from '@/lib/automation/notify'
 import { isEvergreenBeat } from '@/lib/automation/evergreen-beat'
+import { readAutomationOutput } from '@/lib/automation/output-type'
+import { assessAdUsage, executeAdAutomation, refuseAdAutomation } from '@/lib/automation/run-ad'
 
 // 300: the per-run wall-clock cap is sized well under this, so the cron's sequential loop over
 // multiple due automations makes progress within one function invocation.
@@ -69,14 +73,16 @@ export async function GET(request: NextRequest) {
           ? automation.selection_criteria.instruction.trim()
           : ''
       const workspaceId = automation.client_workspace_id
-      const runnable = Boolean(instruction && workspaceId)
+      const output = readAutomationOutput(automation)
+      // An ad has no instruction. It still takes a full turn, so it uses the same budget as a post.
+      const takesATurn = output.type === 'ad' ? Boolean(workspaceId) : Boolean(instruction && workspaceId)
 
-      // Whole-cycle budget: for a runnable row, don't even claim it if a full turn can't finish inside
-      // the function ceiling — leave it UNSTAMPED so the next minute's tick (a fresh invocation) picks
-      // it up. Later rows would also exceed, so stop the cycle. (Deferring an already-claimed row would
+      // Whole-cycle budget: for a row that will run, don't even claim it if a full turn can't finish
+      // inside the function ceiling — leave it UNSTAMPED so the next minute's tick picks it up.
+      // Later rows would also exceed, so stop the cycle. (Deferring an already-claimed row would
       // strand it: stamped-but-not-run → not re-selected until its next natural schedule window.)
       if (
-        runnable &&
+        takesATurn &&
         Date.now() - cycleStart + DEFAULT_AGENT_TURN_CAPS.maxWallClockMs > CRON_TIME_BUDGET_MS
       ) {
         console.log(
@@ -94,7 +100,7 @@ export async function GET(request: NextRequest) {
       const observedLastRun = automation.last_run_at ?? null
       let claimQuery = client
         .from('automations')
-        .update({ last_run_at: new Date().toISOString(), run_count: (automation.run_count ?? 0) + 1 })
+        .update({ last_run_at: new Date().toISOString() })
         .eq('id', automation.id)
       claimQuery =
         observedLastRun === null
@@ -116,10 +122,65 @@ export async function GET(request: NextRequest) {
       // Skip legacy / malformed rows the new engine can't run (already claimed above, so they aren't
       // re-selected every minute): no instruction, or no workspace to run the agent against. Written as
       // the explicit disjunction (not `!runnable`) so TypeScript narrows `workspaceId` to non-null below.
-      if (!instruction || !workspaceId) {
+      if (output.type === 'post' && (!instruction || !workspaceId)) {
         console.warn(
           `[AutomationExecute] Skipping automation ${automation.id}: ${!instruction ? 'no instruction' : 'no workspace'}`,
         )
+        results.push({
+          automationId: automation.id,
+          ok: false,
+          reason: !instruction ? 'no_instruction' : 'no_workspace',
+        })
+        continue
+      }
+      if (output.type === 'ad' && !workspaceId) {
+        results.push({ automationId: automation.id, ok: false, reason: 'no_workspace' })
+        continue
+      }
+
+      if (output.type === 'ad' && workspaceId) {
+        try {
+          const usage = await assessAdUsage(client, {
+            workspaceId,
+            ownerUserId: automation.publisher_id,
+            cents: output.confirmedRunCents,
+          })
+          if (!usage.ok) {
+            await refuseAdAutomation(client, {
+              automationId: automation.id,
+              ownerUserId: automation.publisher_id,
+              name: automation.name,
+              decision: usage,
+            })
+            // Already claimed, so a failed check is not retried every minute.
+            // Out of usage also pauses the row, so the next scheduled day does not loop.
+            results.push({ automationId: automation.id, ok: false, reason: usage.kind })
+          } else if (output.confirmedRunCents == null) {
+            results.push({ automationId: automation.id, ok: false, reason: 'unpriced' })
+          } else {
+            const started = await executeAdAutomation(client, {
+              automationId: automation.id,
+              ownerUserId: automation.publisher_id,
+              name: automation.name,
+              publisherId: usage.publisherId,
+              claimedAt: new Date().toISOString(),
+              fields: { ...output, confirmedRunCents: output.confirmedRunCents },
+            })
+            if (started.ok) await countActualRun(client, automation.id, automation.run_count)
+            results.push(started.ok
+              ? { automationId: automation.id, ok: true, status: 'started' }
+              : { automationId: automation.id, ok: false, reason: 'ad_failed' })
+          }
+        } catch (err) {
+          // refuseAdAutomation and executeAdAutomation each write the one bell.
+          // A throw here must not write a second row.
+          console.error(`[AutomationExecute] Ad run threw for automation ${automation.id}:`, err)
+          results.push({ automationId: automation.id, ok: false, reason: 'infra_error' })
+        }
+        continue
+      }
+
+      if (!instruction || !workspaceId) {
         results.push({
           automationId: automation.id,
           ok: false,
@@ -140,13 +201,14 @@ export async function GET(request: NextRequest) {
           evergreenBeat: isEvergreenBeat(automation.selection_criteria),
         })
 
-        // Owner-facing signal so a failing unattended run isn't silent (best-effort, never throws).
+        // A parked start (needs_reconciliation) rings here. The finish bell sees that row and stays quiet.
         await notifyAutomationOutcome(client, {
           automationId: automation.id,
           ownerUserId: automation.publisher_id,
           automationName: automation.name,
           outcome,
         })
+        if (outcome.ok) await countActualRun(client, automation.id, automation.run_count)
 
         results.push(
           outcome.ok
@@ -159,7 +221,7 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    const successCount = results.filter((r) => r.ok && r.status === 'queued').length
+    const successCount = results.filter((r) => r.ok && (r.status === 'queued' || r.status === 'started')).length
     console.log(`[AutomationExecute] Cycle complete: ${successCount}/${results.length} durable turn(s) queued`)
 
     return NextResponse.json({
@@ -175,4 +237,16 @@ export async function GET(request: NextRequest) {
       { status: 500 }
     )
   }
+}
+
+async function countActualRun(
+  client: Awaited<ReturnType<typeof createServiceClient>>,
+  automationId: string,
+  runCount: number | null | undefined,
+): Promise<void> {
+  const { error } = await client
+    .from('automations')
+    .update({ run_count: (runCount ?? 0) + 1 })
+    .eq('id', automationId)
+  if (error) console.error(`[AutomationExecute] run count was not saved for ${automationId}:`, error.message)
 }

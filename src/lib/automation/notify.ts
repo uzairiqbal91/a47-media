@@ -16,6 +16,10 @@ import type { AgentTurnOutcome } from './agent-runner'
  * they are expected or transient, not something the owner must act on.
  *
  * Best-effort: never throws (a failed notification must never fail the run).
+ *
+ * A start that parks the task at needs_reconciliation never reaches completed or failed,
+ * so this bell is the one the owner hears. `preview_data.agentTaskId` lets the finish
+ * bell stay quiet if that task is marked terminal later.
  */
 export async function notifyAutomationOutcome(
   client: SupabaseClient,
@@ -56,6 +60,7 @@ export async function notifyAutomationOutcome(
 
   if (!type) return // benign non-run — nothing worth notifying
 
+  const taskId = !outcome.ok ? outcome.taskId : undefined
   try {
     const { error } = await client.from('notifications').insert({
       publisher_id: ownerUserId,
@@ -63,6 +68,9 @@ export async function notifyAutomationOutcome(
       title,
       message,
       related_automation_id: automationId,
+      ...(typeof taskId === 'string' && taskId.length > 0
+        ? { preview_data: { agentTaskId: taskId } }
+        : {}),
     })
     if (error) {
       console.error('[notifyAutomationOutcome] failed to write notification:', error)
