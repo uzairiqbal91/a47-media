@@ -1606,6 +1606,11 @@ export interface CallOpenRouterVideoOptions {
   workspaceId?: string | null
   /** ENG-1141 — the run / task / plan item / user this call served. */
   attribution?: CostAttribution
+  /**
+   * ENG-2015 — more parts sent after the video in the same message, e.g. close-together frames as
+   * pictures with a line saying which seconds they cover. Base64 images only.
+   */
+  extraParts?: Array<{ type: 'text'; text: string } | { type: 'image'; base64: string; mimeType: string }>
 }
 
 /**
@@ -1621,7 +1626,7 @@ export async function callOpenRouterVideoDetailed(
   userText: string,
   options: CallOpenRouterVideoOptions = {}
 ): Promise<OpenRouterCompletion> {
-  const { temperature = 0.3, maxTokens = 4096, model, timeout = 240_000, provider, maxRetries = 1, reasoning, tag, workspaceId, attribution } = options
+  const { temperature = 0.3, maxTokens = 4096, model, timeout = 240_000, provider, maxRetries = 1, reasoning, tag, workspaceId, attribution, extraParts = [] } = options
 
   // ENG-1929 — raw bytes are encoded into the body as it streams, never held as one big string.
   let inline: InlineBytes | undefined
@@ -1638,7 +1643,15 @@ export async function callOpenRouterVideoDetailed(
 
   const messages: OpenRouterVisionMessage[] = [
     { role: 'system', content: systemPrompt },
-    { role: 'user', content: [videoPart, { type: 'text' as const, text: userText }] },
+    {
+      role: 'user',
+      content: [
+        videoPart,
+        ...extraParts.map((p): VisionContentPart =>
+          p.type === 'text' ? p : { type: 'image_url', image_url: { url: `data:${p.mimeType};base64,${p.base64}` } }),
+        { type: 'text' as const, text: userText },
+      ],
+    },
   ]
 
   const payload = {

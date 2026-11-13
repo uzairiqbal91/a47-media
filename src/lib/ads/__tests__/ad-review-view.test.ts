@@ -161,7 +161,7 @@ describe('AI check trace (ENG-2015)', () => {
       ad_test_video_id: 'v1', client_workspace_id: 'w1', check_version: 2, prompt_hash: 'abc123',
       model: 'google/gemini-4-argon', cost_usd: 0.005, attempts: 2, raw_answers: ['{"brand":', '{}'],
     })
-    expect(parseRunInput(row.input)).toEqual(input)
+    expect(parseRunInput(row.input)).toEqual({ ...input, motion: null })
     expect(parseRunInput('nope')).toBeNull()
   })
 })

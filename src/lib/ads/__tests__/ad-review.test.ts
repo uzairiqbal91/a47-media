@@ -42,6 +42,7 @@ const allPass = {
   captions: { pass: true, reason: 'Text on screen throughout.' },
   payoff: { pass: true, reason: 'The pour fills the glass and the bag is shown.', at: '0:06' },
   audio: { verdict: 'pass', reason: 'Clear voice over light music.' },
+  visual: { pass: true, reason: 'Hands, cup and bag stay solid and consistent.', issues: [] },
 }
 
 function completion(content: string, over: Partial<OpenRouterCompletion> = {}): OpenRouterCompletion {
@@ -72,12 +73,12 @@ describe('checkAdLength', () => {
 })
 
 describe('reviewAdVideo', () => {
-  it('returns eight checks, an overall pass, the version and the model cost', async () => {
+  it('returns nine checks, an overall pass, the version and the model cost', async () => {
     const callModel = vi.fn().mockResolvedValue(completion(JSON.stringify(allPass)))
     const review = await reviewAdVideo({ videoPath: video, brand, platform: 'tiktok', callModel, probeDuration: async () => 14.2 })
     expect(review.overall).toBe('pass')
-    expect(review.reason).toBe('All 8 checks passed.')
-    expect(Object.keys(review.checks).sort()).toEqual(['audio', 'brand', 'captions', 'cta', 'hook', 'length', 'offer', 'payoff'])
+    expect(review.reason).toBe('All 9 checks passed.')
+    expect(Object.keys(review.checks).sort()).toEqual(['audio', 'brand', 'captions', 'cta', 'hook', 'length', 'offer', 'payoff', 'visual'])
     expect(review.v).toBe(AD_CHECK_VERSION)
     expect(review.promptHash).toBe(AD_REVIEW_PROMPT_HASH)
     expect(review.checks.payoff).toEqual({ pass: true, reason: 'The pour fills the glass and the bag is shown.', at: '0:06' })
@@ -185,7 +186,7 @@ describe('reviewAdVideo on a file with no sound (ENG-1960)', () => {
     // Audio quality on a silent file is measured, not heard: a warning that does not fail the ad.
     expect(review.checks.audio).toEqual(AD_AUDIO_SILENT)
     expect(review.reason).toBe(`Passed with a warning. Warning on audio quality: ${AD_AUDIO_SILENT.reason} ${AD_REVIEW_NO_SOUND}`)
-    expect(Object.keys(review.checks)).toHaveLength(8)
+    expect(Object.keys(review.checks)).toHaveLength(9)
   })
 
   it('never returns a reason that mentions a voiceover for a silent file', async () => {
@@ -217,7 +218,7 @@ describe('reviewAdVideo on a file with no sound (ENG-1960)', () => {
     expect(callModel).toHaveBeenCalledOnce()
     expect(review.hasAudio).toBe(true)
     expect(review.checks.offer.pass).toBe(true)
-    expect(review.reason).toBe('All 8 checks passed.')
+    expect(review.reason).toBe('All 9 checks passed.')
     const [, , userText] = callModel.mock.calls[0]
     expect(userText).toContain('the video has an audio track')
   })

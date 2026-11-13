@@ -23,6 +23,8 @@ export interface AdCheckRunInput {
   productPhotos: string[]
   /** The exact user message sent with the video. */
   userText: string
+  /** ENG-2015 — the close-together frames sent with the video for visual quality. Null: none. */
+  motion?: { fps: number; sheets: number } | null
 }
 
 type Rec = Record<string, unknown>
@@ -102,5 +104,13 @@ export function parseRunInput(value: unknown): AdCheckRunInput | null {
     lessons: Array.isArray(r.lessons) ? r.lessons.filter((l): l is string => typeof l === 'string') : [],
     productPhotos: Array.isArray(r.productPhotos) ? r.productPhotos.filter((l): l is string => typeof l === 'string') : [],
     userText: text(r.userText) ?? '',
+    motion: motionOf(r.motion),
   }
+}
+
+function motionOf(value: unknown): { fps: number; sheets: number } | null {
+  const m = rec(value)
+  const fps = fin(m?.fps)
+  const sheets = fin(m?.sheets)
+  return fps != null && sheets != null ? { fps, sheets } : null
 }

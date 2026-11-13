@@ -118,6 +118,12 @@ function Given({ input }: { input: unknown }) {
       </dd>
       <dt className="text-muted-foreground">Lessons in force</dt>
       <dd className="text-foreground break-words">{given.lessons.length ? given.lessons.join(' · ') : 'None given to the checker'}</dd>
+      <dt className="text-muted-foreground">Close-up frames</dt>
+      <dd className="text-foreground break-words">
+        {given.motion
+          ? `${given.motion.sheets} picture${given.motion.sheets === 1 ? '' : 's'} of 8 frames, ${given.motion.fps} a second`
+          : 'None given to the checker'}
+      </dd>
       <dt className="text-muted-foreground">Product photos</dt>
       <dd className="text-foreground break-words">
         {given.productPhotos.length ? given.productPhotos.join(', ') : 'None given to the checker'}

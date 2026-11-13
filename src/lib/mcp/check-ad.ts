@@ -51,6 +51,7 @@ const CHECK_NAMES: Record<AdCheckId, string> = {
   captions: 'captions',
   payoff: 'payoff',
   audio: 'audio quality',
+  visual: 'visual quality',
 }
 
 export const checkAdInputSchema = z.object({

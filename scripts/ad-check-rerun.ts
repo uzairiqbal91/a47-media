@@ -1,6 +1,7 @@
 /**
  * ENG-2015 — re-run the AI ad check on the Ad review test videos and keep a trace of each run.
- * Staging only. Paid: about $0.005–$0.01 per video (one Gemini call, two at most).
+ * Staging only. Paid: about $0.01–$0.03 per video (one Gemini call, two at most; since check
+ * version 4 the call also carries close-together frames for visual quality).
  *
  *   npx tsx scripts/ad-check-rerun.ts                    # dry run: lists what it would check, no call
  *   npx tsx scripts/ad-check-rerun.ts --apply --cap 1.00 [--spent 0.05] [--video <ad_test_videos.id>]
@@ -22,8 +23,8 @@ import { recordOpenRouterCost } from '../src/lib/ai/openrouter-cost-ledger'
 
 const STAGING_HOST = 'tizwxetsanhgrwuzldim.supabase.co'
 const VIDEO_BUCKET = 'ai_videos'
-/** The most one video can cost: two calls at well over today's ~$0.005 each. */
-const WORST_CASE_PER_VIDEO_USD = 0.03
+/** The most one video can cost: two calls at well over today's cost each (version 4 adds frames). */
+const WORST_CASE_PER_VIDEO_USD = 0.06
 
 function arg(name: string): string | null {
   const i = process.argv.indexOf(`--${name}`)
@@ -119,7 +120,8 @@ async function main() {
         plan,
         lessons: [],
         productPhotos: [],
-        userText: adReviewUserText({ brand, platform: review.platform, durationSeconds: review.durationSeconds, hasAudio: review.hasAudio, plan }),
+        userText: adReviewUserText({ brand, platform: review.platform, durationSeconds: review.durationSeconds, hasAudio: review.hasAudio, plan, motion: review.motion }),
+        motion: review.motion ?? null,
       }
       const { data: saved, error: insertError } = await service
         .from('ad_check_runs')
@@ -131,7 +133,7 @@ async function main() {
         .map(([id, c]) => `${id} ${c.status === 'warn' ? 'WARN' : c.status === 'skipped' ? 'SKIP' : c.pass ? 'PASS' : 'FAIL'}`)
         .join(' | ')
       console.log(
-        `${label} → ${review.overall.toUpperCase()} ($${review.costUsd?.toFixed(4) ?? 'unknown'}, ${review.attempts} call) run ${saved?.id ?? 'not saved'}\n  ${marks}\n  payoff: ${review.checks.payoff.reason}${review.checks.payoff.at ? ` [at ${review.checks.payoff.at}]` : ''}\n  audio: ${review.checks.audio.reason}`,
+        `${label} → ${review.overall.toUpperCase()} ($${review.costUsd?.toFixed(4) ?? 'unknown'}, ${review.attempts} call) run ${saved?.id ?? 'not saved'}\n  ${marks}\n  payoff: ${review.checks.payoff.reason}${review.checks.payoff.at ? ` [at ${review.checks.payoff.at}]` : ''}\n  audio: ${review.checks.audio.reason}\n  visual: ${review.checks.visual.reason}${review.checks.visual.at ? ` [at ${review.checks.visual.at}]` : ''}`,
       )
     } catch (err) {
       console.error(`${label}: ${err instanceof Error ? err.message : err}`)

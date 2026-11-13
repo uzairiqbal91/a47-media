@@ -50,6 +50,7 @@ function reviewFixture(over: Partial<AdReview['checks']['hook']> = {}): AdReview
       captions: pass,
       payoff: pass,
       audio: pass,
+      visual: pass,
     },
     overall: 'fail',
     reason: 'Failed hook.',
@@ -219,7 +220,7 @@ function quoteIdFrom(text: string): string {
 const staff = { role: 'staff' as const }
 
 describe('formatAdCheck', () => {
-  it('names all eight checks and keeps one fix on each miss', () => {
+  it('names all nine checks and keeps one fix on each miss', () => {
     const text = formatAdCheck(reviewFixture(), 3)
     const body = adCheckData(reviewFixture(), 3)
     expect(text.startsWith('This ad did not pass.\nhook: Open on a claim in the first 3 seconds.')).toBe(true)
@@ -234,6 +235,7 @@ describe('formatAdCheck', () => {
       'captions',
       'payoff',
       'audio quality',
+      'visual quality',
     ])
     expect(body.version).toBe(2)
     expect(body.checks.filter((check) => check.pass === false)).toEqual([
@@ -247,7 +249,7 @@ describe('formatAdCheck', () => {
     const review = { ...reviewFixture(), hasAudio: false }
     const body = adCheckData(review, 3)
     expect(body.note).toBe('No sound: this video has no audio track.')
-    expect(body.checks).toHaveLength(8)
+    expect(body.checks).toHaveLength(9)
     const text = formatAdCheck(review, 3)
     expect(text.endsWith('\nNo sound: this video has no audio track.')).toBe(true)
   })
@@ -509,7 +511,7 @@ describe('checkAd', () => {
     if (!mediaBody) throw new Error('missing ad check data')
     expect(media.error).toBeUndefined()
     expect(mediaBody.platform).toBe('reels')
-    expect(mediaBody.checks).toHaveLength(8)
+    expect(mediaBody.checks).toHaveLength(9)
     expect(mediaBody.checks.find((check) => check.check === 'hook')?.fix).toBe('Open on a claim in the first 3 seconds.')
     expect(mediaBody.usageCents).toBe(usageCents(0.012))
     expect(review).toHaveBeenCalledWith(expect.objectContaining({ platform: 'reels', videoPath: '/tmp/ad.mp4' }))
