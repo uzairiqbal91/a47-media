@@ -29,6 +29,7 @@ const STAFF_ONLY = ['staff'] as const
  * `search_ad_library` is the competitor ad library (ENG-1880).
  * `setup_brand_from_store` is brand setup from a store link (ENG-1843).
  * `my_brand` is not here. It is on the B2C allowlist, so B2C can read and edit.
+ * `list_workspaces` is on the B2C allowlist. It lists workspaces the account belongs to.
  * Every Mission Control tool is registered here as staff-only. None of them
  * are on the B2C allowlist. `MCP_DESK_TOOLS` is spend metadata, not this map.
  * `make_ad`, `check_ad` and `usage_left` are not here. They are on `MCP_B2C_TOOL_NAMES`, open to B2C and staff.
@@ -81,6 +82,7 @@ export const MCP_B2C_TOOL_NAMES = [
   'check_ad',
   'my_brand',
   'usage_left',
+  'list_workspaces',
   'save_chat_photo',
   'latest_chat_photo',
   'pick_reference',

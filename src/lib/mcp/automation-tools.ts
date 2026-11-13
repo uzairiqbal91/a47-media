@@ -22,6 +22,12 @@ import {
   quoteAdAutomation,
   readAutomationOutput,
 } from '@/lib/automation/output-type'
+import {
+  noteResult,
+  WORKSPACE_ID_FIELD,
+  workspaceForToolCall,
+  type PickAccountWorkspace,
+} from '@/lib/mcp/account-workspaces'
 import { LINK_SERVER_ERROR } from '@/lib/mcp/b2c-media-links'
 import { CANNOT_SPEND, RECONNECT_FOR_WRITE } from '@/lib/mcp/start-media'
 import {
@@ -33,7 +39,7 @@ import {
 } from '@/lib/mcp/tool-access'
 import { createServiceClient } from '@/lib/supabase/server'
 
-const WORKSPACE_FIELD = 'The brand workspace. The signed-in person must own it or be A47 staff.'
+const WORKSPACE_FIELD = WORKSPACE_ID_FIELD
 
 export const RUN_AUTOMATION_CONFIRM_LINE =
   'This uses workspace usage, the same as a chat turn. Say yes to run it.'
@@ -54,9 +60,11 @@ type ToolDeps = {
   serviceClient?: SupabaseClient
   toolActor?: McpToolActor
   externalSpendRefused?: (publisherId: string) => Promise<boolean>
+  origin?: string
+  pickWorkspace?: PickAccountWorkspace
 }
 
-const workspaceId = z.uuid().describe(WORKSPACE_FIELD)
+const workspaceId = z.uuid().optional().describe(WORKSPACE_FIELD)
 const automationId = z.uuid().describe('The automation id.')
 
 const scheduleType = z.enum(['hourly', 'daily', 'weekly'])
@@ -321,7 +329,33 @@ export async function runAutomationTool(
   }
 }
 
-const SHARED = ' Staff only. Pass workspace_id. It does not publish.'
+const SHARED = ' Staff only. Leave workspace_id out when this account has one workspace, or a personal one. It does not publish.'
+
+/** Fills a missing workspace id, then runs the tool. An explicit id is unchanged. */
+export async function dispatchAutomationTool(
+  name: AutomationToolName,
+  args: Record<string, unknown>,
+  actor: ToolActor | null,
+  deps: ToolDeps = {},
+): Promise<ToolResult> {
+  if (!actor) return runAutomationTool(name, args, null, deps)
+  const chosen = await workspaceForToolCall({
+    raw: args.workspace_id,
+    userId: actor.publisherId,
+    client: deps.serviceClient,
+    origin: deps.origin,
+    pickWorkspace: deps.pickWorkspace,
+  })
+  if (!chosen.ok) return textResult(chosen.message, chosen.isError)
+  const nextDeps = chosen.client ? { ...deps, serviceClient: chosen.client } : deps
+  const result = await runAutomationTool(
+    name,
+    { ...args, workspace_id: chosen.workspaceId },
+    actor,
+    nextDeps,
+  )
+  return noteResult(result, chosen.line)
+}
 
 export function registerAutomationTools(
   server: Pick<McpServer, 'registerTool'>,
@@ -333,7 +367,7 @@ export function registerAutomationTools(
   const run = (name: AutomationToolName) => async (
     args: object,
     ctx: { http?: { authInfo?: AuthInfo } },
-  ) => runAutomationTool(
+  ) => dispatchAutomationTool(
     name,
     recordOf(args),
     auth.actorFromAuth(ctx.http?.authInfo),

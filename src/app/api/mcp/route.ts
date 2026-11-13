@@ -43,6 +43,7 @@ import { CHAT_PHOTO_GUIDE, registerChatPhoto } from '@/lib/mcp/chat-photo-tools'
 import { mcpImageReferencesSchema } from '@/lib/mcp/image-references'
 import { listVoices, speechStartSchema, startSpeech } from '@/lib/mcp/speech'
 import { checkAd, checkAdInputSchema } from '@/lib/mcp/check-ad'
+import { registerListWorkspaces } from '@/lib/mcp/account-workspaces'
 import { registerAutomationTools } from '@/lib/mcp/automation-tools'
 import { registerDeskTools } from '@/lib/mcp/desk-tools'
 import { resizeAd, resizeAdInputSchema } from '@/lib/mcp/resize-ad'
@@ -614,6 +615,7 @@ const handler = createMcpHandler(
         }
       },
     )
+    registerListWorkspaces(server, { publisherIdFromAuth })
     registerDeskTools(server, { actorFromAuth, externalSpendRefused })
     registerAutomationTools(server, { actorFromAuth, externalSpendRefused })
     for (const name of STAFF_STUB_NAMES) {

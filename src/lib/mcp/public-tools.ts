@@ -64,6 +64,7 @@ export const MCP_PUBLIC_TOOLS = [
   { name: 'check_ad', line: `Checks an ad in your library before you post it: brand, hook, offer, call to action, length, captions, payoff, sound and AI-video mistakes, with one short fix for each miss. Pass adId or mediaId. The first call quotes and holds up to ${formatUsageDollars(AD_REVIEW_HOLD_CENTS)}. Pass that quoteId to run it. What it did not use comes back. A brand with no saved rules is skipped.` },
   { name: 'my_brand', line: 'Reads this account\'s colours, logo, fonts, voice and chosen style. Pass colors, logoUrl or voice to change those. Free.' },
   { name: 'usage_left', line: 'How much usage this account has left this week, and how much it has used. Free. This account only.' },
+  { name: 'list_workspaces', line: 'Lists the workspaces on this account: id, name, timezone, onboarded (yes or no) and a link to open each one. Free. Leave workspace_id out of a tool when this account has one workspace, or one personal workspace.' },
   { name: 'save_chat_photo', line: 'Opens a card for the photo attached in this turn, including the first message of a new chat. The card continues. Do not ask for an id. Free until a generation starts.' },
   { name: 'latest_chat_photo', line: 'The photo saved for one drop token. Never another library image. Do not show the token. Free.' },
   { name: 'pick_reference', line: 'Opens a card of recent library pictures. They tap one or drop a new photo, then Generate. If the card is not visible, pass the number as referenceChoice. Do not show an id. Free until Generate.' },
@@ -124,6 +125,10 @@ description: >-
 Use only the connected A47 tools. The MCP server name is \`a47\`. The account is whoever owns the key. A publisher id in the question does not switch accounts.
 
 ${tools}
+
+## Workspaces
+
+Call \`list_workspaces\` when you need a workspace id. It is free and lists only the workspaces on this account. Leave \`workspace_id\` out of a tool that asks for it when this account has one workspace, or one personal workspace. The reply names the workspace it used.
 
 ## Library gallery
 

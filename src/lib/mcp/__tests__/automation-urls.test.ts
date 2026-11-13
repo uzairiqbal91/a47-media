@@ -60,6 +60,8 @@ function textOf(result: { content: Array<{ text: string }> }): string {
 
 describe('automation tool links', () => {
   it('keeps automations off the B2C list', () => {
+    // 30: staging B2C 29, plus list_workspaces.
+    expect(MCP_B2C_TOOL_NAMES).toHaveLength(30)
     expect(MCP_AUTOMATION_TOOL_NAMES).toHaveLength(8)
     for (const name of MCP_AUTOMATION_TOOL_NAMES) {
       expect(MCP_B2C_TOOL_NAMES as readonly string[]).not.toContain(name)

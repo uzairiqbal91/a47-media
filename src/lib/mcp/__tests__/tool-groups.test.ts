@@ -82,6 +82,11 @@ describe('ENG-1900 MCP tool groups', () => {
       expect(mcpToolsForMessage(message, withWatchResult)).toEqual([...group, 'get_watch_result'])
     }
     expect(mcpToolsForMessage('hi', withWatchResult)).toEqual([])
+    const withWorkspaces = [...REGISTERED, 'list_workspaces']
+    expect(mcpToolsForMessage('Make a carousel about tea', withWorkspaces)).toEqual([
+      ...mcpToolsForMessage('Make a carousel about tea', REGISTERED),
+      'list_workspaces',
+    ])
     // Only when the caller may use it: a B2C list without it stays without it.
     expect(mcpToolsForMessage('Make a carousel about tea', REGISTERED)).not.toContain('get_watch_result')
   })

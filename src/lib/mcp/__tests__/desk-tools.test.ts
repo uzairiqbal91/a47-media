@@ -16,6 +16,7 @@ import {
 import { readMcpWatch, startMcpWatch } from '@/lib/mcp/watch-jobs'
 import { CANNOT_SPEND, RECONNECT_FOR_WRITE } from '@/lib/mcp/start-media'
 import { MCP_DESK_TOOLS } from '@/lib/mcp/public-tools'
+import { NAME_THE_WORKSPACE } from '@/lib/mcp/account-workspaces'
 import { LINK_SERVER_ERROR } from '@/lib/mcp/b2c-media-links'
 import { MCP_B2C_TOOL_NAMES, MCP_TOOL_ACCESS, mcpToolRoleRefusal } from '@/lib/mcp/tool-access'
 
@@ -150,12 +151,135 @@ describe('MCP desk tools', () => {
 
     const noWorkspace = await runDeskTool(
       'get_workspace_status',
-      {},
+      { workspace_id: 'not-a-workspace' },
       { publisherId: ACTOR, canSpend: true },
       { externalSpendRefused: async () => false, execute, toolActor: staff },
     )
-    expect(noWorkspace.content[0]?.text).toBe('Name the brand workspace.')
+    expect(noWorkspace.isError).toBeUndefined()
+    expect(noWorkspace.content[0]?.text).toBe(NAME_THE_WORKSPACE)
     expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('does not pick a workspace or spend when the user lookup fails', async () => {
+    const client = {
+      from() {
+        const chain = {
+          select() { return chain },
+          eq() { return chain },
+          is() { return chain },
+          in() { return chain },
+          then(onFulfilled: (value: { data: unknown[]; error: null }) => unknown) {
+            return Promise.resolve({
+              data: [{
+                id: WORKSPACE,
+                name: 'Tea',
+                onboarding_status: 'onboarded',
+                is_personal: true,
+              }],
+              error: null,
+            }).then(onFulfilled)
+          },
+        }
+        return chain
+      },
+      auth: {
+        admin: {
+          getUserById: async () => ({ data: { user: null }, error: { message: 'lookup down' } }),
+        },
+      },
+    }
+    const result = await runDeskTool(
+      'watch_video',
+      { url: 'https://www.youtube.com/watch?v=abc' },
+      { publisherId: ACTOR, canSpend: true },
+      {
+        externalSpendRefused: async () => false,
+        serviceClient: client as unknown as SupabaseClient,
+        toolActor: staff,
+        origin: 'http://localhost:3000',
+      },
+    )
+    expect(result.isError).toBe(true)
+    expect(result.content[0]?.text).toBe('Could not read workspaces. Try again.')
+    expect(startMcpWatch).not.toHaveBeenCalled()
+  })
+
+  it('says a spend key cannot spend before it asks for a bad workspace id', async () => {
+    const readOnly = await runDeskTool(
+      'watch_video',
+      { workspace_id: 'not-a-workspace', url: 'https://www.youtube.com/watch?v=abc' },
+      { publisherId: ACTOR, canSpend: false },
+      { externalSpendRefused: async () => false, toolActor: staff },
+    )
+    expect(readOnly.content[0]?.text).toBe(RECONNECT_FOR_WRITE)
+    expect(startMcpWatch).not.toHaveBeenCalled()
+
+    const reviewOnly = await runDeskTool(
+      'watch_video',
+      { workspace_id: 'not-a-workspace', url: 'https://www.youtube.com/watch?v=abc' },
+      { publisherId: ACTOR, canSpend: true },
+      { externalSpendRefused: async () => true, toolActor: staff },
+    )
+    expect(reviewOnly.content[0]?.text).toBe(CANNOT_SPEND)
+    expect(startMcpWatch).not.toHaveBeenCalled()
+
+    const named = await runDeskTool(
+      'watch_video',
+      { workspace_id: 'not-a-workspace', url: 'https://www.youtube.com/watch?v=abc' },
+      { publisherId: ACTOR, canSpend: true },
+      { externalSpendRefused: async () => false, toolActor: staff },
+    )
+    expect(named.isError).toBeUndefined()
+    expect(named.content[0]?.text).toBe(NAME_THE_WORKSPACE)
+    expect(startMcpWatch).not.toHaveBeenCalled()
+  })
+
+  it('uses the account workspace when workspace_id is left out', async () => {
+    const execute = vi.fn<(
+      toolName: AgentToolName,
+      toolArgs: Record<string, unknown>,
+      workspaceId: string,
+      userId: string,
+      serviceClient: SupabaseClient,
+    ) => Promise<{ success: boolean; data?: unknown; error?: string }>>(
+      async () => ({ success: true, data: { status: 'ok' } }),
+    )
+    const result = await runDeskTool(
+      'get_workspace_status',
+      {},
+      { publisherId: ACTOR, canSpend: true },
+      {
+        externalSpendRefused: async () => false,
+        execute,
+        serviceClient: {} as SupabaseClient,
+        toolActor: staff,
+        origin: 'http://localhost:3000',
+        pickWorkspace: async () => ({ ok: true, workspaceId: WORKSPACE, line: `Using Tea (${WORKSPACE}).` }),
+      },
+    )
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(execute.mock.calls[0]?.[2]).toBe(WORKSPACE)
+    expect(result.content[0]?.text).toBe(`Using Tea (${WORKSPACE}).\n{"status":"ok"}`)
+  })
+
+  it('asks which workspace when several have no personal default', async () => {
+    const execute = vi.fn()
+    const message = `This account is on more than one workspace. Which one?\n- North (${WORKSPACE})`
+    const result = await runDeskTool(
+      'get_workspace_status',
+      {},
+      { publisherId: ACTOR, canSpend: true },
+      {
+        externalSpendRefused: async () => false,
+        execute,
+        serviceClient: {} as SupabaseClient,
+        toolActor: staff,
+        pickWorkspace: async () => ({ ok: false, message, isError: false }),
+      },
+    )
+    expect(execute).not.toHaveBeenCalled()
+    expect(result.isError).toBeUndefined()
+    expect(result.content[0]?.text).toBe(message)
   })
 
   it('ENG-2034: runs watch_video as a kept watch, charged under the watch id', async () => {
