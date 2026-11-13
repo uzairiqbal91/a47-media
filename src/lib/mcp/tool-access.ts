@@ -31,7 +31,7 @@ const STAFF_ONLY = ['staff'] as const
  * `my_brand` is not here. It is on the B2C allowlist, so B2C can read and edit.
  * Every Mission Control tool is registered here as staff-only. None of them
  * are on the B2C allowlist. `MCP_DESK_TOOLS` is spend metadata, not this map.
- * `make_ad` and `usage_left` are not here. They are on `MCP_B2C_TOOL_NAMES`, open to B2C and staff.
+ * `make_ad`, `check_ad` and `usage_left` are not here. They are on `MCP_B2C_TOOL_NAMES`, open to B2C and staff.
  * `resize_ad` is here and on the B2C allowlist, open to B2C and staff.
  */
 function staffToolAccess<const T extends readonly string[]>(
@@ -56,7 +56,6 @@ export const MCP_AUTOMATION_TOOL_NAMES = [
 
 export const MCP_TOOL_ACCESS = {
   research_ad: STAFF_ONLY,
-  check_ad: STAFF_ONLY,
   search_ad_library: STAFF_ONLY,
   setup_brand_from_store: STAFF_ONLY,
   resize_ad: MCP_DEFAULT_TOOL_ROLES,
@@ -79,6 +78,7 @@ export const MCP_B2C_TOOL_NAMES = [
   'plan_ad',
   'make_ad',
   'resize_ad',
+  'check_ad',
   'my_brand',
   'usage_left',
   'save_chat_photo',

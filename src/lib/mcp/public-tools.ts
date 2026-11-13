@@ -1,5 +1,6 @@
 import { DEFAULT_GPT_IMAGE_MODEL } from '@/lib/ai/graphic-ladder-limits'
 import {
+  AD_REVIEW_HOLD_CENTS,
   FLARE_TYPICAL_COST_USD,
   formatUsageDollars,
   imageUsageCents,
@@ -58,8 +59,9 @@ export const MCP_PUBLIC_TOOLS = [
   { name: 'start_video', line: `A prompt alone is Kling 3.0, ${MCP_VIDEO.seconds}s, 720p, 16:9, silent. ${MCP_VIDEO_PRICE_LINE}. Any other option needs confirmedUsageCents.` },
   { name: 'list_ad_templates', line: 'Lists the nine hook patterns, the ad templates (one per format, slideshow and image included) and the styles they run in, tagged by category, audience and product needs. 9:16, 15 seconds by default, 6 to 20; talking head and presenter to 30. Free.' },
   { name: 'plan_ad', line: 'Turns a template, a style, a hook pattern and a short brief into a prompt, the start_video arguments (start_image for the image template) and the captions. The plan is free and starts nothing. Enhancing a video prompt is on by default: it quotes first, then charges with confirmedUsageCents (enhance: false skips it). The image template is not enhanced.' },
-  { name: 'make_ad', line: 'Makes one Seedance 2.5 ad from a product link, or three. 9:16, 15 seconds unless you name a length from 6 to 30. Optional template and style, the same names as plan_ad. Footwear and apparel default to reveal. Skincare and beauty default to talking head. One quote names the product, the image and the template. Pass confirmedUsageCents to start. Saves to your library. Nothing is posted.' },
+  { name: 'make_ad', line: 'Makes one Seedance 2.5 ad from a product link, or three. 9:16, 15 seconds unless you name a length from 6 to 30. Optional template and style, the same names as plan_ad. Footwear and apparel default to reveal. Skincare and beauty default to talking head. One quote names the product, the image and the template. Pass confirmedUsageCents to start. Saves to your library. When the automatic check is on, each ad is then checked at no charge; get_generation_link shows the result. Nothing is posted.' },
   { name: 'resize_ad', line: 'Reframes or sharpens an ad from make_ad. 9:16, 1:1, 16:9 or 4:5, and 1080p when you ask to upscale. An explicit shape is up to 10 seconds. With no options, a longer clip is sharpened (up to 60.5 seconds). One quote. Pass quoteId and confirmedUsageCents to start. Saves to your library. Nothing is posted.' },
+  { name: 'check_ad', line: `Checks an ad in your library before you post it: brand, hook, offer, call to action, length, captions, payoff, sound and AI-video mistakes, with one short fix for each miss. Pass adId or mediaId. The first call quotes and holds up to ${formatUsageDollars(AD_REVIEW_HOLD_CENTS)}. Pass that quoteId to run it. What it did not use comes back. A brand with no saved rules is skipped.` },
   { name: 'my_brand', line: 'Reads this account\'s colours, logo, fonts, voice and chosen style. Pass colors, logoUrl or voice to change those. Free.' },
   { name: 'usage_left', line: 'How much usage this account has left this week, and how much it has used. Free. This account only.' },
   { name: 'save_chat_photo', line: 'Opens a card for the photo attached in this turn, including the first message of a new chat. The card continues. Do not ask for an id. Free until a generation starts.' },

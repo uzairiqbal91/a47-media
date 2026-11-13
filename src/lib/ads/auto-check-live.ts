@@ -1,0 +1,69 @@
+/**
+ * ENG-2049: the real services behind the automatic ad check (`auto-check-ad.ts`). Kept apart so the
+ * loop's tests run on fakes and never call a paid model or start a video.
+ */
+
+import type { SupabaseClient } from '@supabase/supabase-js'
+
+import { requoteChargeInput } from '@/lib/ads/ads-from-product-link'
+import { autoCheckMode, supabaseAutoCheckStore, type AutoCheckDeps, type ClipState } from '@/lib/ads/auto-check-ad'
+import { readCaptionRecord, saveAdCaptionPlan } from '@/lib/ads/burn-ad-captions'
+import { adCheckData, formatAdCheck, reviewStoredAd } from '@/lib/mcp/check-ad'
+import { startVideo } from '@/lib/mcp/start-media'
+import { mcpToolActorForPublisher } from '@/lib/mcp/tool-access'
+import { mcpVideoStartSchema } from '@/lib/mcp/video-catalog'
+import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
+import { REUPLOAD_COMPLETED } from '@/lib/storage/reupload-claim'
+
+const FAILED_STATUSES = new Set(['failed', 'cancelled', 'canceled'])
+
+/** Ready once the file is stored and its captions are done (burned, or failed and left without). */
+export async function readAutoCheckClip(client: SupabaseClient, generationId: string): Promise<ClipState> {
+  const { data, error } = await client
+    .from('ai_video_generations')
+    .select('status, reupload_status, storage_path, options')
+    .eq('id', generationId)
+    .maybeSingle()
+  if (error || !data) return { state: 'waiting' }
+  const row = data as { status?: unknown; reupload_status?: unknown; storage_path?: unknown; options?: unknown }
+  if (typeof row.status === 'string' && FAILED_STATUSES.has(row.status)) return { state: 'failed' }
+  if (row.reupload_status !== REUPLOAD_COMPLETED || typeof row.storage_path !== 'string' || !row.storage_path.trim()) {
+    return { state: 'waiting' }
+  }
+  const captions = readCaptionRecord(row.options)
+  if (captions && (captions.status === 'pending' || captions.status === 'burning')) return { state: 'waiting' }
+  return { state: 'ready' }
+}
+
+export function liveAutoCheckDeps(client: SupabaseClient): AutoCheckDeps {
+  return {
+    mode: autoCheckMode(),
+    store: supabaseAutoCheckStore(client),
+    readClip: (generationId) => readAutoCheckClip(client, generationId),
+    review: (publisherId, generationId, platform) => reviewStoredAd(client, publisherId, generationId, platform),
+    format: (review, cents) => ({ text: formatAdCheck(review, cents), data: adCheckData(review, cents) }),
+    isStaff: async (publisherId) => (await mcpToolActorForPublisher(publisherId, client)).role === 'staff',
+    quoteRemake: (input) => {
+      const parsed = mcpVideoStartSchema.safeParse(input)
+      if (!parsed.success) return null
+      const quote = requoteChargeInput(parsed.data)
+      return quote.ok ? quote.usageCents : null
+    },
+    startRemake: async (publisherId, input, usageCents, idempotencyKey) => {
+      const parsed = mcpVideoStartSchema.safeParse({ ...input, confirmedUsageCents: usageCents, idempotencyKey })
+      if (!parsed.success) return { ok: false, unknown: false, message: 'the remake input is not valid' }
+      try {
+        // Staff brands only: a staff account is never decremented, so A47 pays (critical invariants).
+        const started = await startVideo(publisherId, parsed.data)
+        if (started.error || !started.item?.id) return { ok: false, unknown: false, message: started.text.slice(0, 200) }
+        return { ok: true, generationId: started.item.id }
+      } catch (error) {
+        return { ok: false, unknown: true, message: error instanceof Error ? error.message.slice(0, 200) : 'unknown' }
+      }
+    },
+    saveCaptions: (publisherId, generationId, beats) => saveAdCaptionPlan(client, publisherId, generationId, beats),
+    alert: async (alert) => {
+      await reportOpsAlert(client, alert)
+    },
+  }
+}

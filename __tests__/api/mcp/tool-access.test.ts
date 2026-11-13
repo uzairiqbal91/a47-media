@@ -107,9 +107,10 @@ describe('POST /api/mcp tool access', () => {
     installClient(false)
     const listed = await rpcPayload(await post({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }))
     const names = (listed.result?.tools ?? []).map((tool) => tool.name)
+    // ENG-2049: check_ad is open to B2C.
+    expect(names).toContain('check_ad')
     expect(names).not.toEqual(expect.arrayContaining([
       'research_ad',
-      'check_ad',
       'search_ad_library',
       'setup_brand_from_store',
       'watch_video',
@@ -123,7 +124,7 @@ describe('POST /api/mcp tool access', () => {
       [...MCP_PUBLIC_TOOLS].map((tool) => tool.name).sort(),
     )
 
-    for (const name of ['research_ad', 'check_ad', 'search_ad_library', 'setup_brand_from_store', 'watch_video', 'future_unlisted_tool']) {
+    for (const name of ['research_ad', 'search_ad_library', 'setup_brand_from_store', 'watch_video', 'future_unlisted_tool']) {
       const refused = await rpcPayload(await post({
         jsonrpc: '2.0',
         id: 2,
@@ -134,7 +135,8 @@ describe('POST /api/mcp tool access', () => {
       expect(refused.result?.content?.[0]?.text).toBe(`${name} ${MCP_TOOL_ROLE_REFUSAL_SUFFIX}`)
     }
 
-    const refusedWithId = await rpcPayload(await post({
+    // A B2C call reaches the check. A clip that is not in this account's library is "not found".
+    const b2cCheck = await rpcPayload(await post({
       jsonrpc: '2.0',
       id: 6,
       method: 'tools/call',
@@ -143,8 +145,9 @@ describe('POST /api/mcp tool access', () => {
         arguments: { mediaId: '99999999-9999-4999-8999-999999999999' },
       },
     }))
-    expect(refusedWithId.result?.isError).toBe(true)
-    expect(refusedWithId.result?.content?.[0]?.text).toBe(`check_ad ${MCP_TOOL_ROLE_REFUSAL_SUFFIX}`)
+    const b2cCheckText = b2cCheck.result?.content?.map((part) => part.text).join('\n') ?? ''
+    expect(b2cCheckText).toBe(LINK_NOT_FOUND)
+    expect(b2cCheckText).not.toContain(MCP_TOOL_ROLE_REFUSAL_SUFFIX)
 
     const existing = await rpcPayload(await post({
       jsonrpc: '2.0',
@@ -163,8 +166,7 @@ describe('POST /api/mcp tool access', () => {
       params: { message: 'Make an ad for this tea' },
     }))
     const groupedNames = (grouped.result?.tools ?? []).map((tool) => tool.name)
-    expect(groupedNames).toEqual(expect.arrayContaining(['make_ad', 'my_brand', 'plan_ad', 'list_ad_templates']))
-    expect(groupedNames).not.toContain('check_ad')
+    expect(groupedNames).toEqual(expect.arrayContaining(['make_ad', 'my_brand', 'check_ad', 'plan_ad', 'list_ad_templates']))
     expect(groupedNames).not.toContain('watch_video')
     expect(groupedNames).not.toContain('start_image')
     expect(groupedNames).not.toContain('research_ad')
@@ -312,7 +314,7 @@ describe('POST /api/mcp tool access', () => {
     installClient(false)
     const b2cBearer = await bearerFor('44444444-4444-4444-8444-444444444444')
     const b2cNames = await listNames(b2cBearer)
-    expect(b2cNames).toHaveLength(28)
+    expect(b2cNames).toHaveLength(29)
     expect(b2cNames).toEqual(expect.arrayContaining([...MCP_B2C_TOOL_NAMES]))
     expect(b2cNames).not.toContain('research_ad')
     expect(b2cNames).not.toContain('get_watch_result')
@@ -326,7 +328,7 @@ describe('POST /api/mcp tool access', () => {
     installClient(true, PUBLISHER_ID, { publisherMissing: true })
     const missingBearer = await bearerFor('55555555-5555-4555-8555-555555555555')
     const missingNames = await listNames(missingBearer)
-    expect(missingNames).toHaveLength(28)
+    expect(missingNames).toHaveLength(29)
     expect(missingNames).not.toContain('research_ad')
     const missingCall = await callResearchAd(missingBearer)
     expect(missingCall.result?.isError).toBe(true)

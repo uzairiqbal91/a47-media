@@ -16,7 +16,8 @@ const b2c = { role: 'b2c' as const }
 
 describe('staff automation tools', () => {
   it('refuses B2C and keeps the tools off the B2C list', async () => {
-    expect(MCP_B2C_TOOL_NAMES).toHaveLength(28)
+    // 29 since ENG-2049 opened check_ad to customers. None of them is an automation tool.
+    expect(MCP_B2C_TOOL_NAMES).toHaveLength(29)
     for (const name of MCP_AUTOMATION_TOOL_NAMES) {
       expect(MCP_B2C_TOOL_NAMES as readonly string[]).not.toContain(name)
       const result = await runAutomationTool(name, { workspace_id: WS }, actor, { toolActor: b2c })

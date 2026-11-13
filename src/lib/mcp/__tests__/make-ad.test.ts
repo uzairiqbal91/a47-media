@@ -68,6 +68,8 @@ function deps(startOne: MakeAdDeps['startOne'], saveCaptions: MakeAdDeps['saveCa
     startOne,
     saveCaptions,
     saveProductImage: vi.fn(async () => ({ ok: true as const, id: PRODUCT_IMAGE_ID })),
+    queueCheck: vi.fn(async () => true),
+    autoCheckMode: () => 'check' as const,
   }
 }
 
@@ -333,6 +335,7 @@ describe('make_ad does not carry one product into the next', () => {
       loadBrand: vi.fn(async () => null),
       startOne,
       saveProductImage,
+      queueCheck: vi.fn(async () => true),
     }
 
     const first = await makeAd('publisher', { productUrl: 'https://www.allbirds.com/products/mens-tree-runners' }, shared)
@@ -523,5 +526,95 @@ describe('make_ad in reel mode (ENG-2037)', () => {
     const ad = await makeAd('publisher', { productUrl: PRODUCT_URL }, customer)
     expect(ad.text).toMatch(/This ad would use/)
     expect(customer.lookupActor).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('make_ad queues the automatic check (ENG-2049)', () => {
+  it('off (AD_AUTO_CHECK_ENABLED unset): adds no row and promises no check', async () => {
+    const startOne = starter()
+    const quoted = await makeAd('publisher', { productUrl: PRODUCT_URL }, deps(startOne))
+    const queueCheck = vi.fn(async () => true)
+    const started = await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: centsFrom(quoted.text ?? '') }, {
+      ...deps(startOne),
+      queueCheck,
+      autoCheckMode: () => 'off',
+    })
+    expect(started.error).toBeUndefined()
+    expect(queueCheck).not.toHaveBeenCalled()
+    expect(started.text).not.toContain('checked automatically')
+  })
+
+  it('reads the real switch when none is passed: unset is off', async () => {
+    const startOne = starter()
+    const quoted = await makeAd('publisher', { productUrl: PRODUCT_URL }, deps(startOne))
+    const queueCheck = vi.fn(async () => true)
+    const { autoCheckMode: _mode, ...rest } = deps(startOne)
+    const before = process.env.AD_AUTO_CHECK_ENABLED
+    delete process.env.AD_AUTO_CHECK_ENABLED
+    try {
+      await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: centsFrom(quoted.text ?? '') }, { ...rest, queueCheck })
+    } finally {
+      if (before !== undefined) process.env.AD_AUTO_CHECK_ENABLED = before
+    }
+    expect(queueCheck).not.toHaveBeenCalled()
+  })
+
+
+  function starter() {
+    return vi.fn(async (_publisherId: string, input: McpVideoStartInput) => ({
+      text: 'started',
+      item: { id: '77777777-7777-4777-8777-777777777771', type: 'video' as const, status: 'processing' as const, title: input.prompt },
+    }))
+  }
+
+  it('queues each started ad with its start input and captions, and says the check comes at no charge', async () => {
+    const startOne = starter()
+    const quoted = await makeAd('publisher', { productUrl: PRODUCT_URL }, deps(startOne))
+    const queueCheck = vi.fn(async () => true)
+    const started = await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: centsFrom(quoted.text ?? '') }, {
+      ...deps(startOne),
+      queueCheck,
+    })
+    expect(started.text).toContain('checked automatically once it is ready, at no charge')
+    expect(queueCheck).toHaveBeenCalledTimes(1)
+    const queued = (queueCheck.mock.calls[0] as unknown as [{ generationId: string; publisherId: string; startInput: Record<string, unknown>; beats: unknown[] }])[0]
+    expect(queued.generationId).toBe('77777777-7777-4777-8777-777777777771')
+    expect(queued.publisherId).toBe('publisher')
+    expect(queued.startInput.prompt).toBe(startOne.mock.calls[0]?.[1].prompt)
+    expect(queued.startInput.references).toEqual([{ id: PRODUCT_IMAGE_ID, role: 'reference_image' }])
+    // The charge fields are not kept: a remake is priced and keyed again.
+    expect(queued.startInput).not.toHaveProperty('confirmedUsageCents')
+    expect(queued.startInput).not.toHaveProperty('idempotencyKey')
+    expect(queued.beats.length).toBeGreaterThan(0)
+  })
+
+  it('still delivers the ad when the check cannot be queued (table missing on production)', async () => {
+    const startOne = starter()
+    const quoted = await makeAd('publisher', { productUrl: PRODUCT_URL }, deps(startOne))
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const started = await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: centsFrom(quoted.text ?? '') }, {
+      ...deps(startOne),
+      queueCheck: vi.fn(async () => {
+        throw new Error('relation "ad_auto_checks" does not exist')
+      }),
+    })
+    error.mockRestore()
+    expect(started.error).toBeUndefined()
+    expect(started.text).toContain('Saved to your library')
+    expect(started.text).not.toContain('checked automatically')
+  })
+
+  it('does not queue a Reel: it has no offer by design', async () => {
+    const staffOnly = { lookupActor: vi.fn(async () => ({ role: 'staff' as const })) }
+    const startOne = starter()
+    const quoted = await makeAd('publisher', { productUrl: PRODUCT_URL, mode: 'reel' }, { ...deps(startOne), ...staffOnly })
+    const queueCheck = vi.fn(async () => true)
+    await makeAd('publisher', { productUrl: PRODUCT_URL, mode: 'reel', confirmedUsageCents: centsFrom(quoted.text ?? '') }, {
+      ...deps(startOne),
+      ...staffOnly,
+      queueCheck,
+    })
+    expect(startOne).toHaveBeenCalledTimes(1)
+    expect(queueCheck).not.toHaveBeenCalled()
   })
 })

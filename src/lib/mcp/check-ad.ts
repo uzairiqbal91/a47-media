@@ -1,7 +1,7 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { z } from 'zod'
 
@@ -21,6 +21,8 @@ import { isAllowedClientVideoDownloadUrl } from '@/lib/ai/ai-video-providers'
 import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
 import { LINK_NOT_FOUND, LINK_NOT_READY, LINK_SERVER_ERROR } from '@/lib/mcp/b2c-media-links'
 import { assertToolAllowed, mcpToolActorForPublisher, type McpToolActor } from '@/lib/mcp/tool-access'
+import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
+import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 import { createServiceClient } from '@/lib/supabase/server'
 import { AD_REVIEW_HOLD_CENTS, formatUsageDollars } from '@/lib/usage/prices'
 import { settleExactCost } from '@/lib/usage/settle-exact-cost'
@@ -41,6 +43,12 @@ const MISMATCHED_QUOTE = 'That quote does not match this ad.'
 const EXPIRED_QUOTE = 'That quote expired. Ask for a new quote.'
 const REUSED_QUOTE = 'That quote was already used. Ask for a new quote.'
 const FOREIGN_FILE = 'That video is not in this account.'
+const NOT_CHARGED = 'The usage charge did not go through, so nothing was used and this was not checked. Try again with the same quoteId.'
+const CHARGE_UNKNOWN = 'We could not tell whether the usage charge went through, so this was not checked. Try again with the same quoteId: it is never charged twice.'
+const TOO_MANY_TRIES = 'That quote was tried too many times. Ask for a new quote.'
+/** Charge ids one quote may use. A refunded attempt keeps its id for good, so a retry after a refund moves on to the next. */
+const MAX_CHARGE_ATTEMPTS = 5
+export const CHECK_AD_UNKNOWN_CHARGE_ALERT = 'check_ad_unknown_charge'
 
 const CHECK_NAMES: Record<AdCheckId, string> = {
   brand: 'brand',
@@ -436,37 +444,194 @@ async function defaultPrepare(client: SupabaseClient, clip: OwnedClip): Promise<
   }
 }
 
-type Hold = 'ok' | 'insufficient' | 'duplicate' | 'failed'
+function uuidFromHex(hex: string): string {
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
+}
 
-async function holdUsage(client: SupabaseClient, publisherId: string, dedupeId: string): Promise<Hold> {
+/**
+ * ENG-2049 (ENG-1983 finding 19): the charge id is fixed per quote and attempt, never random, so a
+ * retry of the same quote after a charge that threw sends the same id. `deduct_credits` refuses an id
+ * it already charged, so a charge that landed is never taken twice.
+ */
+export function checkAdChargeId(quoteId: string, attempt: number): string {
+  return uuidFromHex(createHash('sha256').update(`check_ad:${quoteId}:${attempt}`).digest('hex'))
+}
+
+/** The key the full refund of a failed check is sent with. One per charge id. */
+function returnKey(chargeId: string): string {
+  return `${chargeId}:returned`
+}
+
+/** The `credit_transactions.dedupe_id` that `refund_usage_difference` stores for a key: md5('usage-difference:' || key)::uuid. */
+export function usageDifferenceDedupeId(key: string): string {
+  return uuidFromHex(createHash('md5').update(`usage-difference:${key}`).digest('hex'))
+}
+
+type LedgerRow = { type: string; dedupe_id: string; amount?: number }
+
+async function ledgerRows(client: SupabaseClient, publisherId: string, dedupeIds: string[]): Promise<LedgerRow[] | 'error'> {
+  try {
+    const { data, error } = await client
+      .from('credit_transactions')
+      .select('type, dedupe_id, amount')
+      .eq('publisher_id', publisherId)
+      .in('dedupe_id', dedupeIds)
+    if (error || !Array.isArray(data)) return 'error'
+    const rows: LedgerRow[] = []
+    for (const row of data as Array<Record<string, unknown> | null>) {
+      if (typeof row?.type !== 'string' || typeof row?.dedupe_id !== 'string') continue
+      rows.push({ type: row.type, dedupe_id: row.dedupe_id, amount: typeof row.amount === 'number' ? row.amount : undefined })
+    }
+    return rows
+  } catch {
+    return 'error'
+  }
+}
+
+/**
+ * `settledCents`: this hold was already settled by an earlier try of the same quote (the check
+ * finished, kept its cost and returned the rest, then died before the person got the result).
+ * The retry keeps that settle and charges nothing more.
+ */
+type ChargeAttempt = { chargeId: string; held: boolean; settledCents?: number }
+
+/**
+ * The charge id this claim uses. The first attempt never charged is used fresh. An attempt that was
+ * charged and never given back (its charge threw, but landed; or it settled, then died before its
+ * result was stored) is used again as already held, so the retry is not charged again. Only a
+ * give-back (`<charge id>:returned`) closes an attempt for good: a settle alone means the person
+ * paid for a check whose result they may never have got.
+ */
+async function chargeAttempt(
+  client: SupabaseClient,
+  publisherId: string,
+  quoteId: string,
+): Promise<ChargeAttempt | 'exhausted' | 'error'> {
+  const attempts = Array.from({ length: MAX_CHARGE_ATTEMPTS }, (_, n) => checkAdChargeId(quoteId, n))
+  const giveBack = (chargeId: string) => usageDifferenceDedupeId(returnKey(chargeId))
+  const settle = (chargeId: string) => usageDifferenceDedupeId(chargeId)
+  const rows = await ledgerRows(client, publisherId, attempts.flatMap((id) => [id, giveBack(id), settle(id)]))
+  if (rows === 'error') return 'error'
+  const charged = new Set(rows.filter((row) => row.type === 'deduction').map((row) => row.dedupe_id))
+  const refunds = rows.filter((row) => row.type === 'refund')
+  for (const chargeId of attempts) {
+    if (!charged.has(chargeId)) return { chargeId, held: false }
+    if (refunds.some((row) => row.dedupe_id === giveBack(chargeId))) continue
+    const settleRows = refunds.filter((row) => row.dedupe_id === settle(chargeId))
+    if (settleRows.length === 0) return { chargeId, held: true }
+    const settledCents = settleRows.reduce((sum, row) => sum + (typeof row.amount === 'number' && row.amount > 0 ? row.amount : 0), 0)
+    return { chargeId, held: true, settledCents }
+  }
+  return 'exhausted'
+}
+
+type Hold = 'ok' | 'insufficient' | 'duplicate' | 'unknown'
+
+async function holdUsage(client: SupabaseClient, publisherId: string, chargeId: string): Promise<Hold> {
   try { // rpc-trycatch-ok: { error } checked below; try guards a network throw
     const { data, error } = await client.rpc('deduct_credits', {
       p_publisher_id: publisherId,
       p_amount: AD_REVIEW_HOLD_CENTS,
       p_description: 'Ad check',
-      p_dedupe_id: dedupeId,
+      p_dedupe_id: chargeId,
     })
     if (error) {
       if (error.message?.includes('Insufficient credits')) return 'insufficient'
-      console.error('[mcp/check-ad] charge failed')
-      return 'failed'
+      console.error('[mcp/check-ad] charge returned an error')
+      return 'unknown'
     }
     if (data === -1) return 'duplicate'
     return 'ok'
   } catch {
-    console.error('[mcp/check-ad] charge failed')
-    return 'failed'
+    console.error('[mcp/check-ad] charge threw')
+    return 'unknown'
   }
 }
 
-async function refundHold(client: SupabaseClient, publisherId: string, dedupeId: string): Promise<void> {
-  const { error } = await client.rpc('refund_credits', {
-    p_publisher_id: publisherId,
-    p_amount: AD_REVIEW_HOLD_CENTS,
-    p_description: 'Ad check returned',
-    p_usage_ref: dedupeUsageRef(dedupeId),
-  })
-  if (error) console.error('[mcp/check-ad] refund failed')
+/**
+ * A charge that threw or errored may still have landed ("indeterminate is not failed"). Read the
+ * ledger by its id before deciding. Never refund here: an unreadable outcome is escalated.
+ */
+async function confirmCharge(
+  client: SupabaseClient,
+  publisherId: string,
+  chargeId: string,
+): Promise<'held' | 'none' | 'unknown'> {
+  const rows = await ledgerRows(client, publisherId, [chargeId])
+  if (rows === 'error') return 'unknown'
+  return rows.some((row) => row.type === 'deduction' && row.dedupe_id === chargeId) ? 'held' : 'none'
+}
+
+async function escalateUnknownCharge(
+  client: SupabaseClient,
+  publisherId: string,
+  quoteId: string,
+  chargeId: string,
+): Promise<void> {
+  try {
+    await reportOpsAlert(client, {
+      kind: CHECK_AD_UNKNOWN_CHARGE_ALERT,
+      dedupeKey: chargeId,
+      message: `check_ad: could not tell whether a ${AD_REVIEW_HOLD_CENTS}-cent hold went through. Not refunded. A retry of the same quote reuses the charge id.`,
+      context: { publisherId, quoteId, chargeId, usageRef: dedupeUsageRef(chargeId), holdCents: AD_REVIEW_HOLD_CENTS },
+    })
+  } catch {
+    console.error('[mcp/check-ad] unknown-charge alert failed')
+  }
+}
+
+/**
+ * What is left of this charge's hold to give back: the hold, less what the settle of a finished
+ * check already returned on it. When the ledger cannot be read, the whole hold is tried, and
+ * `refund_usage_difference` still refuses anything above what is left.
+ */
+async function holdLeft(client: SupabaseClient, publisherId: string, chargeId: string): Promise<number> {
+  const rows = await ledgerRows(client, publisherId, [usageDifferenceDedupeId(chargeId)])
+  if (rows === 'error') return AD_REVIEW_HOLD_CENTS
+  const settled = rows
+    .filter((row) => row.type === 'refund')
+    .reduce((sum, row) => sum + (typeof row.amount === 'number' && row.amount > 0 ? row.amount : 0), 0)
+  return Math.max(0, AD_REVIEW_HOLD_CENTS - settled)
+}
+
+/** What a give-back did. `failed`: not given back, or not known; the hold is still charged. */
+type HoldReturn = 'returned' | 'nothing_left' | 'failed'
+
+/**
+ * Gives back what is left of the hold of a check that did not finish. Keyed, so it runs at most once
+ * per charge id. A check that failed after its settle already returned the unused part gives back
+ * only the rest, so the person is never left paying for a check they did not get.
+ */
+async function refundHold(client: SupabaseClient, publisherId: string, chargeId: string): Promise<HoldReturn> {
+  const amount = await holdLeft(client, publisherId, chargeId)
+  if (amount <= 0) return 'nothing_left'
+  let message: string | null = null
+  try { // rpc-trycatch-ok: { error } checked below; try guards a network throw
+    // An answer of -1 means this hold was already given back.
+    const { error } = await client.rpc('refund_usage_difference', {
+      p_publisher_id: publisherId,
+      p_dedupe_id: returnKey(chargeId),
+      p_amount: amount,
+      p_description: 'Ad check returned',
+      p_usage_ref: dedupeUsageRef(chargeId),
+    })
+    if (error) message = error.message ?? 'refund error'
+  } catch (error) {
+    message = error instanceof Error ? error.message : 'refund threw'
+  }
+  if (message == null) return 'returned'
+  console.error('[mcp/check-ad] refund failed')
+  // Not refunded yet, or not known. The ledger still shows the charge held, so a retry of the same quote reuses it.
+  try {
+    await reportRefundFailure(client, {
+      dedupeKey: chargeId,
+      message: `check_ad: ${amount} cents of the ${AD_REVIEW_HOLD_CENTS}-cent hold of a check that did not finish were not given back`,
+      context: { rpc: 'refund_usage_difference', publisherId, holdCents: AD_REVIEW_HOLD_CENTS, refundCents: amount, error: message },
+    })
+  } catch {
+    console.error('[mcp/check-ad] refund-failure alert failed')
+  }
+  return 'failed'
 }
 
 function asQuoteRow(data: unknown): QuoteRow | null {
@@ -605,22 +770,96 @@ async function takeQuote(
   return { kind: 'reply', result: text(REUSED_QUOTE, true) }
 }
 
+/** The workspace a staff test ad was made for (`ad_test_videos`), when the clip is one. */
+async function testAdWorkspace(client: SupabaseClient, generationId: string): Promise<string | null> {
+  const { data, error } = await client
+    .from('ad_test_videos')
+    .select('client_workspace_id')
+    .eq('video_generation_id', generationId)
+    .maybeSingle()
+  if (error) throw new Error('workspace')
+  const id = asRow(data)?.client_workspace_id
+  return typeof id === 'string' ? id : null
+}
+
+/**
+ * ENG-2049: judge the ad against the brand it was made for. In order: the clip's own workspace, the
+ * workspace a test ad was saved for, then the person's personal workspace. A workspace is used only
+ * when this person may use it (`created_by = actor OR is_staff(actor)`); otherwise the next one is tried.
+ */
+async function brandWorkspaceFor(client: SupabaseClient, publisherId: string, clip: OwnedClip): Promise<string | null> {
+  // A library ad's workspace was access-checked when it was loaded.
+  if (clip.source === 'ad' && clip.workspaceId) return clip.workspaceId
+  const candidates = [clip.workspaceId, await testAdWorkspace(client, clip.id)]
+  for (const workspaceId of new Set(candidates)) {
+    if (!workspaceId) continue
+    const allowed = await workspaceAccess(client, workspaceId, publisherId)
+    if (allowed === 'error') throw new Error('workspace')
+    if (allowed === 'ok') return workspaceId
+  }
+  return findPersonalWorkspaceId(client, publisherId)
+}
+
 async function brandFor(
   client: SupabaseClient,
   publisherId: string,
   clip: OwnedClip,
   loadBrand: CheckAdOptions['loadBrand'],
 ): Promise<{ brand: AdReviewBrand; workspaceId: string | null }> {
-  let workspaceId = clip.workspaceId
-  if (workspaceId && clip.source === 'media') {
-    const allowed = await workspaceAccess(client, workspaceId, publisherId)
-    if (allowed === 'error') throw new Error('workspace')
-    if (allowed === 'no') workspaceId = null
-  }
-  if (!workspaceId) workspaceId = await findPersonalWorkspaceId(client, publisherId)
+  const workspaceId = await brandWorkspaceFor(client, publisherId, clip)
   if (!workspaceId) return { brand: accountBrand(), workspaceId: null }
   const brand = await (loadBrand ?? loadAdReviewBrand)(client, workspaceId)
   return { brand, workspaceId }
+}
+
+/** Thrown by `reviewStoredAd` when the ad cannot be read yet. The automatic check treats it as unknown. */
+export class StoredAdUnavailable extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'StoredAdUnavailable'
+  }
+}
+
+/**
+ * ENG-2049: the automatic check on a `make_ad` ad. The same loaders, brand and checks as `checkAd`,
+ * with no quote and no usage charge: A47 pays (Andre, Q32). The model spend is still recorded on the
+ * brand's workspace ledger. Any failure throws, so the caller can treat it as unknown, never failed.
+ */
+export async function reviewStoredAd(
+  client: SupabaseClient,
+  publisherId: string,
+  generationId: string,
+  platform: AdPlatform,
+  options: Pick<CheckAdOptions, 'review' | 'loadBrand' | 'prepareVideo'> = {},
+): Promise<AdReview> {
+  const loaded = await loadMedia(client, publisherId, generationId)
+  if (loaded === 'error') throw new StoredAdUnavailable('the ad could not be read')
+  if (!loaded) throw new StoredAdUnavailable('the ad was not found')
+  const file = await clipFile(client, loaded)
+  if (file !== 'ok') throw new StoredAdUnavailable(file === 'foreign' ? 'the file is not in this account' : 'the file is not stored yet')
+  const { brand, workspaceId } = await brandFor(client, publisherId, loaded, options.loadBrand)
+  const prepare = options.prepareVideo ?? ((clip: OwnedClip) => defaultPrepare(client, clip))
+  const prepared = await prepare(loaded)
+  try {
+    return await (options.review ?? reviewAdVideo)({
+      videoPath: prepared.path,
+      brand,
+      platform,
+      workspaceId,
+      onCompletion: workspaceId
+        ? (completion) => {
+            void recordOpenRouterCost(client, {
+              workspaceId,
+              actorUserId: publisherId,
+              operation: AD_REVIEW_LEDGER_OPERATION,
+              completion,
+            }).catch(() => undefined)
+          }
+        : undefined,
+    })
+  } finally {
+    await prepared.cleanup().catch(() => undefined)
+  }
 }
 
 export async function checkAd(
@@ -667,26 +906,34 @@ export async function checkAd(
   const gate = await takeQuote(client, input, binding, new Date(now).toISOString(), options.createId)
   if (gate.kind === 'reply') return gate.result
   const quoteId = gate.quoteId
-  // A refunded attempt leaves its deduction row. deduct_credits refuses that id forever,
-  // so each claim uses a new id. The quote id still decides who may run.
-  const dedupeId = randomUUID()
 
+  let dedupeId: string | null = null
   let deducted = false
   let finished = false
   let unreadable: AdReviewUnreadable | null = null
   let cleanup: (() => Promise<void>) | null = null
   try {
     const { brand, workspaceId } = await brandFor(client, publisherId, loaded, options.loadBrand)
-    const held = await holdUsage(client, publisherId, dedupeId)
-    if (held === 'insufficient') {
-      return text('Your weekly usage is used up, so this was not checked. It comes back when your week resets, or add extra usage.', true)
+    const attempt = await chargeAttempt(client, publisherId, quoteId)
+    if (attempt === 'error') return text(LINK_SERVER_ERROR, true)
+    if (attempt === 'exhausted') return text(TOO_MANY_TRIES, true)
+    dedupeId = attempt.chargeId
+    if (!attempt.held) {
+      const held = await holdUsage(client, publisherId, dedupeId)
+      if (held === 'insufficient') {
+        return text('Your weekly usage is used up, so this was not checked. It comes back when your week resets, or add extra usage.', true)
+      }
+      if (held === 'unknown') {
+        const confirmed = await confirmCharge(client, publisherId, dedupeId)
+        if (confirmed === 'none') return text(NOT_CHARGED, true)
+        if (confirmed === 'unknown') {
+          // Indeterminate is not failed: no refund. The claim goes back to quoted, and a retry reuses this id.
+          await escalateUnknownCharge(client, publisherId, quoteId, dedupeId)
+          return text(CHARGE_UNKNOWN, true)
+        }
+      }
+      // 'duplicate': an earlier attempt's charge with this id landed after all. It is this check's hold.
     }
-    if (held === 'duplicate') {
-      // This attempt's id was already charged and not refunded. Leave the claim so a new id cannot charge again.
-      finished = true
-      return text(REUSED_QUOTE, true)
-    }
-    if (held === 'failed') return text('The usage charge failed. Try again.', true)
     deducted = true
 
     const prepare = options.prepareVideo ?? ((clip: OwnedClip) => defaultPrepare(client, clip))
@@ -708,17 +955,24 @@ export async function checkAd(
           }
         : undefined,
     })
-    const settled = await settleExactCost(client, {
-      publisherId,
-      dedupeKey: dedupeId,
-      holdCents: AD_REVIEW_HOLD_CENTS,
-      costUsd: review.costUsd ?? 0,
-      complete: review.costUsd != null,
-      description: 'Ad check unused usage',
-      usageRef: dedupeUsageRef(dedupeId),
-    })
+    // An earlier try of this quote already settled this hold: keep what it kept, charge nothing more.
+    const settled = attempt.settledCents != null
+      ? { chargedCents: Math.max(0, AD_REVIEW_HOLD_CENTS - attempt.settledCents) }
+      : await settleExactCost(client, {
+        publisherId,
+        dedupeKey: dedupeId,
+        holdCents: AD_REVIEW_HOLD_CENTS,
+        costUsd: review.costUsd ?? 0,
+        complete: review.costUsd != null,
+        description: 'Ad check unused usage',
+        usageRef: dedupeUsageRef(dedupeId),
+      })
     const resultText = formatAdCheck(review, settled.chargedCents)
-    await saveQuoteResult(client, quoteId, packStoredResult(resultText, adCheckData(review, settled.chargedCents)))
+    const saved = await saveQuoteResult(client, quoteId, packStoredResult(resultText, adCheckData(review, settled.chargedCents)))
+    // A false save did not throw, but the result is not stored. Leave `finished` false so the
+    // finally block gives the hold back and returns the quote to quoted, the same as a throw
+    // before the result is stored. A retry then cannot take a second hold on top of this one.
+    if (!saved) return text(LINK_SERVER_ERROR, true)
     finished = true
     return text(resultText, false, adCheckData(review, settled.chargedCents))
   } catch (error) {
@@ -726,8 +980,10 @@ export async function checkAd(
     else return text(LINK_SERVER_ERROR, true)
   } finally {
     // One exit for every failure after the claim. Refund first, then put the row back to quoted.
-    if (deducted && !finished) await refundHold(client, publisherId, dedupeId)
-    if (unreadable) {
+    const refund: HoldReturn = deducted && !finished && dedupeId ? await refundHold(client, publisherId, dedupeId) : 'nothing_left'
+    // An unreadable video is stored as done only once its hold is back. If the give-back failed, the
+    // quote goes back to quoted, so a retry reuses the same hold and tries the give-back again.
+    if (unreadable && refund !== 'failed') {
       const saved = await saveQuoteResult(client, quoteId, unreadable.message)
       if (saved) finished = true
     }

@@ -1,4 +1,5 @@
 import { headers } from 'next/headers'
+import { autoCheckLineFor } from '@/lib/ads/auto-check-ad'
 import { readPublisherMediaJob } from '@/lib/api/v1/desk-reads'
 import { readPublisherGeneration } from '@/lib/api/v1/generation-status'
 import { readPublisherMediaLibrary } from '@/lib/api/v1/read-publisher-media-library'
@@ -607,7 +608,10 @@ export async function getGenerationLink(
   }
   // Video links are already signed for 7 days. openable signs again for 1 hour.
   const openUrl = input.kind === 'video' ? url : await openable(url)
-  const text = await withCheckLink(formatFile(input.kind, input.id, openUrl, true, note), input.id)
+  const linkText = await withCheckLink(formatFile(input.kind, input.id, openUrl, true, note), input.id)
+  // ENG-2049: the automatic ad check result, also on a resize_ad copy (carried over, never re-checked).
+  const adCheck = input.kind === 'video' ? await autoCheckLineFor(supabase, publisherId, input.id) : null
+  const text = adCheck ? `${linkText}\n${adCheck}` : linkText
   const item = generationViewItem({
     id: input.id,
     type: kind,

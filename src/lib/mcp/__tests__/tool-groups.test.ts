@@ -110,6 +110,7 @@ describe('ENG-1900 MCP tool groups', () => {
       'make_ad',
       'resize_ad',
       'my_brand',
+      'check_ad',
       'plan_ad',
       'list_ad_templates',
     ])
