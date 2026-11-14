@@ -161,7 +161,7 @@ describe('planAd', () => {
     expect(plan.prompt).toContain('Vertical 9:16, exactly 15 seconds. Talking head ad for Dew Drop serum.')
     expect(plan.prompt).toContain('0-3s:')
     expect(plan.prompt).toContain('They say: "My skin used to look like a cracker by lunch."')
-    expect(plan.prompt).toContain('Dry skin by noon.')
+    expect(plan.prompt).toContain('The problem is dry skin by noon.')
     expect(plan.prompt).toContain(AD_PROMPT_CONTINUOUS_SPEECH)
     expect(plan.prompt).not.toContain('I was so done')
     expect(plan.prompt).not.toContain('This fixed it.')
@@ -178,9 +178,8 @@ describe('planAd', () => {
     // ENG-2015 part 4: the spoken problem and demo beats had no caption; the plan check captions them.
     expect(result.plan.captions.map((caption) => caption.text)).toEqual([
       'My skin used to look like a cracker by lunch.',
-      'Dry skin by noon.',
+      'The problem is dry skin by noon.',
       'This is Dew Drop serum.',
-      'Stay with me and watch this part up close.',
       '20% off this week',
       'Tap shop now.',
     ])
@@ -269,6 +268,8 @@ describe('planAd', () => {
     const spoken = lines.join(' ')
     expect(spoken.toLowerCase()).not.toContain('serum huile hybride')
     expect(spoken.toLowerCase()).not.toContain('the label reads')
+    expect(spoken).not.toMatch(/Stay with me|I want you to notice|what I have|I wanted to show/)
+    expect(lines.filter((line) => line.toLowerCase().includes('take a look')).length).toBeLessThanOrEqual(1)
     expect(spoken.toLowerCase().split('glossier futuredew').length - 1).toBeLessThanOrEqual(2)
     expect(spokenWordCount(result.plan.beats)).toBeGreaterThanOrEqual(speechWordFloor(15))
     const longest = Math.max(...lines.map((line) => line.split(/\s+/).filter(Boolean).length))
@@ -359,7 +360,7 @@ describe('planAd', () => {
     if (!result.ok) throw new Error(result.error)
     if (result.plan.medium !== 'video') throw new Error('image plan')
     expect(result.plan.startVideo.generateAudio).toBe(true)
-    expect(result.plan.prompt).toContain('They say: "One: Dry skin by noon."')
+    expect(result.plan.prompt).toContain('They say: "One: the problem is dry skin by noon."')
   })
 
   it('turns sound and background music on for every template, spoken or not (ENG-1960)', () => {

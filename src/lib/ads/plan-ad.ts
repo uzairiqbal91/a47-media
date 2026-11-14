@@ -401,88 +401,164 @@ function withTimes(entry: string, startSec: number, endSec: number): string {
   return entry.replace(/^\d+(?:\.\d+)?-\d+(?:\.\d+)?s:/, `${startSec}-${endSec}s:`)
 }
 
-/** Natural lines used once when the brief is too short to fill the ad. They state no product fact. */
-const NATURAL_FILLERS = [
-  'Stay with me and watch this part up close.',
-  'Here is the part I want you to notice.',
-  'Take a second and look at what I have.',
-  'That is what I wanted to show you today.',
-] as const
-
-function sentenceKey(text: string): string {
-  return text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').replace(/\s+/g, ' ').trim()
+/** One spoken sentence, for the "said twice" check. Trailing punctuation does not make a new sentence. */
+export function spokenSentenceKey(text: string): string {
+  return text.toLowerCase().replace(/[.!?]+$/g, '').replace(/\s+/g, ' ').trim()
 }
 
-function splitSpoken(text: string): string[] {
-  return text.split(/(?<=[.!?])\s+/).map((part) => part.trim()).filter(Boolean)
+function spokenSentenceKeys(text: string): string[] {
+  return text.split(/(?<=[.!])\s+/).map(spokenSentenceKey).filter(Boolean)
 }
 
 function productMentions(text: string, product: string): number {
   const name = product.trim()
-  if (name.length < 2) return 0
+  if (!name) return 0
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  return text.match(new RegExp(escaped, 'gi'))?.length ?? 0
+  return (text.match(new RegExp(escaped, 'gi')) ?? []).length
 }
 
-/** The pack line is a picture instruction. It is never a spoken sentence. */
-function speaksPackLabel(text: string, label: string | undefined): boolean {
-  const pack = label?.trim().toLowerCase()
-  if (pack && text.toLowerCase().includes(pack)) return true
-  return /\bthe label reads\b/i.test(text)
-}
+/** Clauses a longer line already used, so a later beat cannot say them again as their own sentence. */
+const SPENT_CLAUSES = [
+  'you use it once',
+  'hold it up beside your face',
+  'take a closer look',
+  'take a look',
+  'keep it in your hand',
+  'turn it toward the light',
+  'open it and show it',
+] as const
 
-type SpeechState = { used: Set<string>; productUses: number }
-
-function acceptSpoken(part: string, facts: SpeechFacts, state: SpeechState): boolean {
-  if (!part || speaksPackLabel(part, facts.label)) return false
-  const key = sentenceKey(part)
-  if (!key || state.used.has(key)) return false
-  return state.productUses + productMentions(part, facts.product) <= 2
-}
-
-function keepSpoken(line: string, facts: SpeechFacts, state: SpeechState): string {
-  const kept: string[] = []
-  for (const part of splitSpoken(line)) {
-    if (!acceptSpoken(part, facts, state)) continue
-    kept.push(part)
-    state.used.add(sentenceKey(part))
-    state.productUses += productMentions(part, facts.product)
+function keysFor(line: string): string[] {
+  const keys = spokenSentenceKeys(line)
+  const whole = spokenSentenceKey(line)
+  for (const clause of SPENT_CLAUSES) {
+    if (whole.includes(clause)) keys.push(clause)
   }
-  return kept.join(' ')
+  return keys
 }
 
-function nextFiller(facts: SpeechFacts, state: SpeechState): string {
-  for (const filler of NATURAL_FILLERS) {
-    if (!acceptSpoken(filler, facts, state)) continue
-    state.used.add(sentenceKey(filler))
-    state.productUses += productMentions(filler, facts.product)
-    return filler
+type SpeechState = { keys: Set<string>; names: number }
+
+function remembers(line: string, facts: SpeechFacts, state: SpeechState): void {
+  for (const key of keysFor(line)) state.keys.add(key)
+  state.names += productMentions(line, facts.product)
+}
+
+function canSay(line: string, facts: SpeechFacts, state: SpeechState): boolean {
+  const trimmed = line.trim()
+  if (!trimmed) return false
+  const keys = keysFor(trimmed)
+  if (keys.length === 0 || keys.some((key) => state.keys.has(key))) return false
+  if (facts.label && trimmed.toLowerCase().includes(facts.label.toLowerCase())) return false
+  if (INVENTED_SPEECH.test(trimmed)) return false
+  if (state.names + productMentions(trimmed, facts.product) > 2) return false
+  return true
+}
+
+function problemSentence(problem: string): string {
+  const body = sentence(problem).replace(/[.!?]+$/g, '')
+  return `The problem is ${body.charAt(0).toLowerCase()}${body.slice(1)}.`
+}
+
+function productUseSentence(product: string): string {
+  return `This is ${product}, and you use it once.`
+}
+
+function ctaLookSentence(cta: string): string {
+  const body = sentence(cta).replace(/[.!?]+$/g, '')
+  return `Take a closer look, then ${body.charAt(0).toLowerCase()}${body.slice(1)}.`
+}
+
+/** Show-and-use lines. They name no result, and they do not read the pack. */
+const SHOW_LINES = [
+  'Hold it up beside your face.',
+  'You use it once.',
+  'Take a closer look.',
+  'Keep it in your hand.',
+  'Turn it toward the light.',
+  'Open it and show it.',
+] as const
+
+function briefBodies(facts: SpeechFacts): string[] {
+  return [facts.hook, facts.problem, facts.offer, facts.claim, facts.cta]
+    .filter((item): item is string => Boolean(item))
+    .map((item) => spokenSentenceKey(sentence(item)))
+}
+
+function isBriefSentence(line: string, facts: SpeechFacts): boolean {
+  const body = spokenSentenceKey(line.replace(/^(One:|Two:|Three:|This one\?)\s*/i, ''))
+  if (briefBodies(facts).includes(body) || briefBodies(facts).includes(spokenSentenceKey(line))) return true
+  return ['two: look at this', 'okay, first time trying this', 'no way'].includes(spokenSentenceKey(line))
+}
+
+/** Several brief facts in one beat become one sentence, so the plan check does not split the beat. */
+function asOneSentence(line: string): string {
+  const parts = line.split(/(?<=[.!])\s+/).map((part) => part.trim()).filter(Boolean)
+  if (parts.length <= 1) return line.trim()
+  const bodies = parts.map((part) => part.replace(/[.!?]+$/g, ''))
+  const rest = bodies.slice(1).join(', ')
+  return `${bodies[0]}, ${rest.charAt(0).toLowerCase()}${rest.slice(1)}.`
+}
+
+function take(line: string, facts: SpeechFacts, state: SpeechState): string {
+  const next = line.trim()
+  if (!canSay(next, facts, state)) return ''
+  remembers(next, facts, state)
+  return next
+}
+
+function firstLine(options: readonly string[], facts: SpeechFacts, state: SpeechState): string {
+  for (const option of options) {
+    const taken = take(option, facts, state)
+    if (taken) return taken
   }
   return ''
 }
 
-function beatForNaturalLine(beats: readonly AdPlanBeat[]): number {
-  let target = -1
-  let best = -Infinity
-  beats.forEach((beat, index) => {
-    if (beat.job === 'hook' || beat.job === 'cta') return
-    if (/^(One:|This one\?)/i.test(beat.line ?? '')) return
-    if (splitSpoken(beat.line ?? '').length >= 2) return
-    const room = (beat.endSec - beat.startSec) * AD_SPEECH_WORDS_PER_SEC - wordCount(beat.line ?? '')
-    if (room > best) {
-      best = room
-      target = index
-    }
-  })
-  return target
+function lineForBeat(job: AdPlanBeat['job'], grounded: string, facts: SpeechFacts, state: SpeechState): string {
+  const one = grounded ? asOneSentence(grounded) : ''
+  const prefix = /^(One:|Two:|Three:|This one\?)/i.test(one)
+  const partsAreBrief = grounded
+    ? spokenSentenceKeys(grounded).every((key) => briefBodies(facts).includes(key) || isBriefSentence(key, facts))
+    : false
+  if (one && (prefix || isBriefSentence(one, facts) || partsAreBrief)) {
+    const kept = take(one, facts, state)
+    if (kept) return kept
+  }
+  if (job === 'hook') return firstLine([sentence(facts.hook)], facts, state)
+  if (job === 'problem' && facts.problem) return firstLine([problemSentence(facts.problem), leadCapital(sentence(facts.problem))], facts, state)
+  if (job === 'offer') return firstLine([leadCapital(sentence(facts.offer ?? ''))], facts, state)
+  if (job === 'cta') return firstLine([leadCapital(sentence(facts.cta)), ...SHOW_LINES], facts, state)
+  const intro = state.names === 0 ? [`This is ${facts.product}.`] : []
+  return firstLine([...intro, ...SHOW_LINES], facts, state)
+}
+
+/** Longer single sentences for a short line. The first one that has not been said yet is used. */
+function longerOptions(line: string, facts: SpeechFacts): string[] {
+  const options: string[] = []
+  if (facts.problem && spokenSentenceKey(line) === spokenSentenceKey(leadCapital(sentence(facts.problem)))) options.push(problemSentence(facts.problem))
+  if (facts.problem && spokenSentenceKey(line) === spokenSentenceKey(`One: ${leadCapital(sentence(facts.problem))}`)) {
+    const body = sentence(facts.problem).replace(/[.!?]+$/g, '')
+    options.push(`One: the problem is ${body.charAt(0).toLowerCase()}${body.slice(1)}.`)
+  }
+  if (spokenSentenceKey(line) === spokenSentenceKey(`This is ${facts.product}.`)) options.push(productUseSentence(facts.product))
+  if (line === 'Hold it up beside your face.') options.push('Hold it up beside your face and take a look.')
+  if (line === 'Hold it up beside your face and take a look.') options.push('Hold it up beside your face and take a look at it.')
+  if (line === 'You use it once.') {
+    options.push('You use it once, then take a closer look.')
+    options.push('You use it once, then turn it toward the light.')
+  }
+  if (line === 'Take a closer look.') options.push('Take a closer look at it in your hand.')
+  if (line === 'Keep it in your hand.') options.push('Keep it in your hand and turn it toward the light.')
+  if (line === 'Turn it toward the light.') options.push('Turn it toward the light and open it.')
+  if (facts.cta && spokenSentenceKey(line) === spokenSentenceKey(leadCapital(sentence(facts.cta)))) options.push(ctaLookSentence(facts.cta))
+  return options
 }
 
 /**
- * Talking templates: one grounded line on each beat, and no beat where nobody speaks.
- * A beat with no line and no caption is dropped and the rest is retimed. Lines that invent a
- * first-person result are replaced with the brief's own facts. Sentences are not repeated, the
- * product name is said at most twice, and the pack label is never spoken. A thin brief stops at
- * natural speech covering 75% of the length instead of repeating lines to reach 90%.
+ * Talking templates: one distinct spoken line per beat.
+ * Lines stay inside the brief. A sentence is never reused to fill the word budget, and the pack
+ * text is never read aloud. A thin brief stops short of 90% rather than invent a personal line.
  */
 export function paceSpeakingTimeline(
   beats: readonly AdPlanBeat[],
@@ -491,10 +567,11 @@ export function paceSpeakingTimeline(
   facts: SpeechFacts,
   dropSilent = true,
 ): { beats: AdPlanBeat[]; timeline: string[] } {
+  const state: SpeechState = { keys: new Set(), names: 0 }
   const drafted = beats.map((beat, index) => {
-    let line = beat.line ? groundSpokenLine(beat.line, facts) : ''
+    const grounded = beat.line ? groundSpokenLine(beat.line, facts) : ''
+    const line = lineForBeat(beat.job, grounded, facts, state)
     const drop = dropSilent && !line && !beat.onScreen && beat.job !== 'hook'
-    if (!line && !drop && beat.job === 'hook') line = sentence(facts.hook)
     return { beat: withLine(beat, line), entry: timeline[index] ?? '', drop }
   }).filter((item) => !item.drop)
 
@@ -513,19 +590,30 @@ export function paceSpeakingTimeline(
     nextTimeline = nextTimeline.map((entry, index) => withTimes(entry, nextBeats[index].startSec, nextBeats[index].endSec))
   }
 
-  const state: SpeechState = { used: new Set(), productUses: 0 }
-  nextBeats = nextBeats.map((beat) => withLine(beat, keepSpoken(beat.line ?? '', facts, state)))
-  nextBeats = nextBeats.map((beat) => (beat.line ? beat : withLine(beat, nextFiller(facts, state))))
-  const floor = speechWordFloor(durationSec)
-  let guard = 0
-  while (spokenWordCount(nextBeats) < floor && guard < NATURAL_FILLERS.length) {
-    const target = beatForNaturalLine(nextBeats)
+  const budget = speechWordBudget(durationSec)
+  const skipped = new Set<number>()
+  while (spokenWordCount(nextBeats) < budget && skipped.size < nextBeats.length) {
+    let target = -1
+    for (let index = 0; index < nextBeats.length; index += 1) {
+      if (skipped.has(index)) continue
+      const line = nextBeats[index].line ?? ''
+      if (longerOptions(line, facts).length === 0) continue
+      if (target === -1 || wordCount(line) < wordCount(nextBeats[target].line ?? '')) target = index
+    }
     if (target === -1) break
-    const filler = nextFiller(facts, state)
-    if (!filler) break
     const current = nextBeats[target].line ?? ''
-    nextBeats[target] = { ...nextBeats[target], line: current ? `${current} ${filler}` : filler }
-    guard += 1
+    // Judge the longer line against the other beats. Forgetting this line's keys would also
+    // forget a clause another beat still says, and the same words would come back.
+    const others: SpeechState = { keys: new Set(), names: 0 }
+    nextBeats.forEach((beat, index) => {
+      if (index !== target && beat.line) remembers(beat.line, facts, others)
+    })
+    const next = longerOptions(current, facts).find((option) => canSay(option, facts, others)) ?? ''
+    if (!next) {
+      skipped.add(target)
+      continue
+    }
+    nextBeats[target] = { ...nextBeats[target], line: next }
   }
 
   return {

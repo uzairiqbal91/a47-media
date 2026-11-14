@@ -45,9 +45,8 @@ describe('the free plan check (ENG-2015 part 4)', () => {
     expect(coveredBy(plan.captions, 0, 15)).toBe(true)
     expect(plan.captions.map((caption) => caption.text)).toEqual([
       'Nothing but cedar and oil.',
-      'Dry hands after washing.',
-      'This is Cedar soap.',
-      'Stay with me and watch this part up close.',
+      'The problem is dry hands after washing.',
+      'This is Cedar soap, and you use it once.',
       'A free tin this week.',
       'Shop now.',
     ])
@@ -248,9 +247,9 @@ describe('make_ad gets the plan check’s fix', () => {
     const started = await makeAd('publisher', { productUrl: 'https://shop.example/cedar-soap', confirmedUsageCents: cents }, deps)
     expect(started.error).toBeUndefined()
     const beats = saveCaptions.mock.calls[0]?.[2] ?? []
-    expect(beats.map((beat) => beat.role)).toEqual(['hook', 'problem', 'demo', 'demo', 'offer', 'cta'])
+    expect(beats.map((beat) => beat.role)).toEqual(['hook', 'problem', 'demo', 'offer', 'cta'])
     expect(coveredBy(beats, 0, 15)).toBe(true)
     // Before the plan check only the hook, offer and cta beats had captions (the 12 Nov production fail).
-    expect(beats.find((beat) => beat.role === 'problem')).toMatchObject({ startSec: 3, endSec: 6, text: 'Dry hands after washing.' })
+    expect(beats.find((beat) => beat.role === 'problem')).toMatchObject({ startSec: 3, endSec: 6, text: 'The problem is dry hands after washing.' })
   })
 })

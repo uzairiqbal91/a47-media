@@ -7,6 +7,7 @@
  * Talking-template pacing, lower-third captions for a person, the front-of-pack label line,
  * and product-name sanitization move every hash again. That update is intended.
  * Distinct lines (no repeated sentences, pack text not spoken) move the speaking templates again.
+ * Product-grounded lines, with no invented "stay with me" filler, move those hashes once more.
  * ENG-2015 part 4: the plan check's own report (`planCheck` and the "Plan check" notes) is left out of
  * the hash, so the baseline moves only where the check's one fix changed the captions: the spoken
  * templates (talking head, reaction, presenter, versus, problem), whose middle beats were spoken with no caption.
