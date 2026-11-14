@@ -20,7 +20,7 @@ import {
   resolveVideoPosterUrl,
 } from '@/lib/mcp/video-preview'
 import { getRequestHost } from '@/lib/net/request-host'
-import { captionStorageTarget, CAPTIONS_PENDING_NOTE } from '@/lib/ads/burn-ad-captions'
+import { captionStorageTarget, closeCaptionsForFailedVideo, CAPTIONS_PENDING_NOTE } from '@/lib/ads/burn-ad-captions'
 import { buildTosPublicUrl } from '@/lib/storage/tos-client'
 import { createServiceClient } from '@/lib/supabase/server'
 import { ITEM_META_KEY, MEDIA_ITEM_URI } from '@/lib/mcp/gallery/constants'
@@ -45,6 +45,26 @@ export const LINK_OPEN_FAILED = 'Could not open this clip right now. Try again i
 export const LINK_FILE_EXPIRES = 'The Check link is the lasting link. This file link expires in 7 days.'
 export const LINK_NONE = 'No ready files.'
 export const LINK_SERVER_ERROR = 'Something went wrong. Try again.'
+
+/** ENG-2066: a generation in one of these states will never have a file. */
+const ENDED_WITHOUT_FILE = new Set(['failed', 'cancelled'])
+
+/** ENG-2066: the provider's refusal in plain words. Unknown text gets a generic reason, never the raw error. */
+export function failedVideoReason(errorMessage: string | null | undefined): string {
+  const message = errorMessage ?? ''
+  if (/copyright/i.test(message)) return 'the video provider refused it because its sound may match copyrighted audio'
+  // The provider's own refusal codes, not any text that mentions a "policy" (e.g. "retry policy exhausted").
+  if (/PolicyViolation|SensitiveContent|content policy|content moderation|safety filter/i.test(message)) return "the video provider refused it under its content rules"
+  if (/time[d ]?\s?out|timeout/i.test(message)) return 'it took too long and was stopped'
+  return 'the video provider could not make it'
+}
+
+/** ENG-2066: what the link tools say for a video that failed or was cancelled, instead of "Not ready". */
+export function failedVideoText(status: string, errorMessage: string | null | undefined): string {
+  const what = status === 'cancelled' ? 'This video was cancelled.' : `This video failed: ${failedVideoReason(errorMessage)}.`
+  // Not "was returned": this reply doesn't read the refund ledger, and a refund can fail or expire.
+  return `${what} No file was made. Usage held for a failed video is refunded automatically; Settings → Usage shows it. Make it again to try once more.`
+}
 
 /**
  * MCP tool payload. Text is always present.
@@ -260,9 +280,13 @@ type OwnedPlayback =
   | { kind: 'expired' }
   | { kind: 'failed' }
   | { kind: 'unavailable' }
+  /** ENG-2066: the generation itself failed or was cancelled; there will never be a file. */
+  | { kind: 'video_failed'; status: string; errorMessage: string | null }
 
-function holdReply(kind: 'copying' | 'expired' | 'failed' | 'unavailable'): { text: string; status: string } {
-  switch (kind) {
+type OwnedHold = Exclude<OwnedPlayback, { kind: 'ready' }>
+
+function holdReply(hold: OwnedHold): { text: string; status: string } {
+  switch (hold.kind) {
     case 'copying':
       return { text: LINK_STILL_COPYING, status: 'copying' }
     case 'expired':
@@ -271,9 +295,11 @@ function holdReply(kind: 'copying' | 'expired' | 'failed' | 'unavailable'): { te
       return { text: LINK_COPY_FAILED, status: 'failed' }
     case 'unavailable':
       return { text: LINK_OPEN_FAILED, status: 'failed' }
+    case 'video_failed':
+      return { text: failedVideoText(hold.status, hold.errorMessage), status: hold.status }
     default: {
-      const neverKind: never = kind
-      return neverKind
+      const neverHold: never = hold
+      return neverHold
     }
   }
 }
@@ -304,6 +330,13 @@ async function ownedVideoPlaybackUrl(
   if (stored && 'failed' in stored) return { kind: 'unavailable' }
   if (stored && 'url' in stored && !isProviderMediaHost(stored.url)) {
     return { kind: 'ready', url: stored.url, note: signedStorageNote() }
+  }
+  if (ENDED_WITHOUT_FILE.has(row.status)) {
+    // A caption plan on it would otherwise wait for a file for ever. Best effort: the reply stands either way.
+    await closeCaptionsForFailedVideo(supabase, id).catch((error: unknown) => {
+      console.error('[mcp] failed video caption close failed', id, error instanceof Error ? error.message : 'unknown')
+    })
+    return { kind: 'video_failed', status: row.status, errorMessage: row.error_message }
   }
   if (row.reupload_status === 'failed') {
     return { kind: row.error_message === SOURCE_EXPIRED ? 'expired' : 'failed' }
@@ -553,7 +586,7 @@ export async function getGenerationLink(
   if (input.kind === 'video') {
     const captions = await captionOwnedPlayback(supabase, publisherId, input.id)
     if (captions.kind === 'unavailable') {
-      const held = holdReply('unavailable')
+      const held = holdReply({ kind: 'unavailable' })
       return {
         text: await withCheckLink(held.text, input.id),
         item: generationViewItem({
@@ -571,7 +604,7 @@ export async function getGenerationLink(
     } else {
       const playback = await ownedVideoPlaybackUrl(supabase, publisherId, input.id)
       if (playback && playback.kind !== 'ready') {
-        const held = holdReply(playback.kind)
+        const held = holdReply(playback)
         return {
           text: await withCheckLink(held.text, input.id),
           item: generationViewItem({
@@ -655,7 +688,7 @@ export async function getVideoJobLink(publisherId: string, id: string): Promise<
   let note: string | null = null
   const captions = await captionOwnedPlayback(supabase, publisherId, id)
   if (captions.kind === 'unavailable') {
-    const held = holdReply('unavailable')
+    const held = holdReply({ kind: 'unavailable' })
     return {
       text: await withCheckLink(held.text, id),
       item: generationViewItem({ ...pending, status: held.status }),
@@ -668,7 +701,7 @@ export async function getVideoJobLink(publisherId: string, id: string): Promise<
   } else {
     const playback = await ownedVideoPlaybackUrl(supabase, publisherId, id)
     if (playback && playback.kind !== 'ready') {
-      const held = holdReply(playback.kind)
+      const held = holdReply(playback)
       return {
         text: await withCheckLink(held.text, id),
         item: generationViewItem({ ...pending, status: held.status }),

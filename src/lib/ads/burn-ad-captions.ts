@@ -556,6 +556,30 @@ async function writeRecord(
   return Boolean(data)
 }
 
+/** ENG-2066: why a failed video's caption plan was closed. */
+export const CAPTIONS_VIDEO_FAILED = 'the video failed, so there is nothing to caption'
+
+/**
+ * ENG-2066: a video that failed or was cancelled will never have a file, so a caption plan still
+ * `pending` on it would stay pending for ever. Close it as failed. Only a `pending` plan is touched
+ * (the write is conditional on that status), so a burn in progress or a finished one is left alone.
+ * Returns whether this call closed it.
+ */
+export async function closeCaptionsForFailedVideo(client: SupabaseClient, generationId: string): Promise<boolean> {
+  const row = await loadRow(client, generationId)
+  if (!row) return false
+  const record = readCaptionRecord(row.options)
+  if (!record || record.status !== 'pending') return false
+  const closed: AdCaptionRecord = {
+    ...record,
+    status: 'failed',
+    claimedAt: undefined,
+    token: undefined,
+    failure: CAPTIONS_VIDEO_FAILED,
+  }
+  return writeRecord(client, row.id, row.options, closed, 'pending')
+}
+
 export async function saveAdCaptionPlan(
   client: SupabaseClient,
   publisherId: string,
