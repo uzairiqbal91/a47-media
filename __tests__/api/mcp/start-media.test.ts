@@ -293,6 +293,37 @@ describe('start media', () => {
       expect(result.text).toContain('Video started. This used')
     })
 
+    it('ENG-2097: a start refused for lack of usage says so plainly, never the bare database text', async () => {
+      vi.mocked(runPublisherVideoPost).mockResolvedValue(NextResponse.json(
+        { error: 'Insufficient credits' },
+        { status: 402 },
+      ))
+      const result = await startVideo(PUBLISHER_ID, 'a red paper boat')
+      expect(result.error).toBe(true)
+      expect(result.text).toMatch(/^Not enough usage to start this\. It needs \$\d+\.\d{2}/)
+      expect(result.text).toContain('Nothing was charged.')
+      expect(result.text).toContain('Settings → Usage')
+      expect(result.text).not.toMatch(/insufficient credits/i)
+    })
+
+    it('ENG-2097: uses the amount the route refused on when it sends one', async () => {
+      vi.mocked(runPublisherVideoPost).mockResolvedValue(NextResponse.json(
+        { error: 'Insufficient credits', required: 1234 },
+        { status: 402 },
+      ))
+      const result = await startVideo(PUBLISHER_ID, 'a red paper boat')
+      expect(result.text).toMatch(/^Not enough usage to start this\. It needs \$12\.34/)
+    })
+
+    it('keeps any other route refusal as the route worded it', async () => {
+      vi.mocked(runPublisherVideoPost).mockResolvedValue(NextResponse.json(
+        { error: 'That prompt is too long.' },
+        { status: 400 },
+      ))
+      const result = await startVideo(PUBLISHER_ID, 'a red paper boat')
+      expect(result).toMatchObject({ text: 'That prompt is too long.', error: true })
+    })
+
     it('does not report a charge for a fresh start the route already failed', async () => {
       vi.mocked(runPublisherVideoPost).mockResolvedValue(NextResponse.json(
         { ids: [VIDEO_ID], status: 'failed' },

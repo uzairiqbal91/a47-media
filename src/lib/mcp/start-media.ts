@@ -44,6 +44,7 @@ import { REFERENCE_ONE_PICTURE, referenceImageAt } from '@/lib/mcp/reference-ima
 import type { McpOpenAiFile } from '@/lib/mcp/chat-photo-file'
 import { resolveMcpVideoReferences } from '@/lib/mcp/video-references'
 import { estimateQuoteText, freshQuoteText, prepareMcpVideoQuote } from '@/lib/mcp/video-quote'
+import { isInsufficientUsage, notEnoughUsageText, readUsageSnapshot } from '@/lib/mcp/usage-left'
 import { isMcpV1VideoModel, listVideoModelsText, validateReferenceRoles, type McpVideoStartInput } from '@/lib/mcp/video-catalog'
 import { createServiceClient } from '@/lib/supabase/server'
 import { lookupMediaIdempotency, parseIdempotencyKey, replayFromLookup } from '@/lib/ai/media-request-claim'
@@ -542,7 +543,15 @@ export async function startVideo(
   if (prior?.replay) return replayedVideo(prior.replay.ids[0], prior.replay.status, input.prompt)
   const started = await runPublisherVideoPost(requestFor(quote.body), publisherId)
   const { status, body } = await readResponse(started)
-  if (status >= 400) return startText(errorText(body) ?? 'The video did not start.', true)
+  if (status >= 400) {
+    const refused = errorText(body)
+    if (isInsufficientUsage(status, refused)) {
+      // The route's 402 carries the amount it actually refused on; the quote is the fallback.
+      const needed = typeof body?.required === 'number' && body.required > 0 ? body.required : quote.usageCents
+      return startText(notEnoughUsageText(needed, await readUsageSnapshot(publisherId)), true)
+    }
+    return startText(refused ?? 'The video did not start.', true)
+  }
   const ids = Array.isArray(body?.ids) ? body.ids.filter((id): id is string => typeof id === 'string') : []
   const id = ids[0]
   if (!id) return startText('The video did not start.', true)
