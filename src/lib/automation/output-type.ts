@@ -1,0 +1,309 @@
+/**
+ * What an automation makes. Post and ad rules live here, and nowhere else.
+ * A post run is one unpublished feed draft. An ad run is one make_ad video
+ * (Seedance 2.5, 9:16, 15s unless a length is saved) saved to the library.
+ * Nothing is posted to a platform.
+ */
+
+import {
+  AD_DURATION_DEFAULT,
+  AD_DURATION_MAX,
+  AD_DURATION_MIN,
+  findAdTemplate,
+} from '@/lib/ads/ad-templates'
+import { findAdStyle } from '@/lib/ads/ad-styles'
+import {
+  chooseAdBriefs,
+  planAdSet,
+  quoteAdPlans,
+} from '@/lib/ads/ads-from-product-link'
+import { clampAdDuration } from '@/lib/ads/plan-ad'
+import { libraryCheckPath } from '@/lib/mcp/library-check-path'
+import { workspaceLibraryPieceHref } from '@/components/workspace/open-piece-param'
+
+export const AUTOMATION_OUTPUT_TYPES = ['post', 'ad'] as const
+export type AutomationOutputType = (typeof AUTOMATION_OUTPUT_TYPES)[number]
+
+export const AUTOMATION_QUERY_PARAM = 'automation'
+
+const URL_MAX = 2000
+
+export type AdAutomationFields = {
+  productUrl: string
+  template: string | null
+  style: string | null
+  durationSec: number | null
+}
+
+export type AutomationOutput =
+  | { type: 'post' }
+  | ({
+      type: 'ad'
+      confirmedRunCents: number | null
+      lastResultId: string | null
+    } & AdAutomationFields)
+
+export type AdAutomationQuote = {
+  ok: true
+  usageCents: number
+  usageDollars: string
+  /** One short line. The same words on the website and in the MCP reply. */
+  line: string
+  durationSec: number
+}
+
+type Row = {
+  output_type?: unknown
+  ad_product_url?: unknown
+  ad_template?: unknown
+  ad_style?: unknown
+  ad_duration_sec?: unknown
+  confirmed_run_cents?: unknown
+  last_result_id?: unknown
+  [key: string]: unknown
+}
+
+function text(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed ? trimmed : null
+}
+
+function optionalId(value: unknown, kind: 'template' | 'style'): { ok: true; id: string | null } | { ok: false; error: string } {
+  const raw = text(value)
+  if (!raw) return { ok: true, id: null }
+  if (kind === 'template') {
+    const template = findAdTemplate(raw)
+    if (!template) return { ok: false, error: `No template called "${raw}".` }
+    if (template.id === 'image') {
+      return { ok: false, error: 'An automation ad is a video. The image template is not available here.' }
+    }
+    return { ok: true, id: template.id }
+  }
+  const style = findAdStyle(raw)
+  if (!style) return { ok: false, error: `No style called "${raw}".` }
+  return { ok: true, id: style.id }
+}
+
+/** A missing or unknown type is a post, so a row from before this column still makes a draft. */
+export function readAutomationOutput(row: object | null | undefined): AutomationOutput {
+  const record = row as Row | null | undefined
+  if (record?.output_type !== 'ad') return { type: 'post' }
+  const cents = record.confirmed_run_cents
+  return {
+    type: 'ad',
+    productUrl: text(record.ad_product_url) ?? '',
+    template: text(record.ad_template),
+    style: text(record.ad_style),
+    durationSec: typeof record.ad_duration_sec === 'number' && Number.isInteger(record.ad_duration_sec)
+      ? record.ad_duration_sec
+      : null,
+    confirmedRunCents: typeof cents === 'number' && Number.isInteger(cents) ? cents : null,
+    lastResultId: text(record.last_result_id),
+  }
+}
+
+export function sameAdFields(left: AdAutomationFields, right: AdAutomationFields): boolean {
+  return left.productUrl === right.productUrl
+    && left.template === right.template
+    && left.style === right.style
+    && left.durationSec === right.durationSec
+}
+
+export function makesLabel(output: AutomationOutput): string {
+  return output.type === 'ad' ? 'Makes an ad' : 'Makes a post'
+}
+
+function productUrl(value: unknown): { ok: true; url: string } | { ok: false; error: string } {
+  const raw = text(value)
+  if (!raw || raw.length > URL_MAX) return { ok: false, error: 'A product link is required.' }
+  let parsed: URL
+  try {
+    parsed = new URL(raw)
+  } catch {
+    return { ok: false, error: 'The product link must be a web address.' }
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return { ok: false, error: 'The product link must start with http or https.' }
+  }
+  const host = parsed.hostname.toLowerCase()
+  if (!host || host === 'localhost' || host.endsWith('.local') || /^[\d.]+$/.test(host) || host.includes(':')) {
+    return { ok: false, error: 'The product link must be a public web address.' }
+  }
+  return { ok: true, url: parsed.toString() }
+}
+
+function durationSec(value: unknown): { ok: true; durationSec: number | null } | { ok: false; error: string } {
+  if (value === undefined || value === null || value === '') return { ok: true, durationSec: null }
+  const number = typeof value === 'number' ? value : Number(value)
+  if (!Number.isInteger(number) || number < AD_DURATION_MIN || number > AD_DURATION_MAX) {
+    return { ok: false, error: `Length must be ${AD_DURATION_MIN} to ${AD_DURATION_MAX} seconds.` }
+  }
+  return { ok: true, durationSec: number }
+}
+
+function provided(body: Row, keys: string[]): { present: true; value: unknown } | { present: false } {
+  for (const key of keys) {
+    if (Object.prototype.hasOwnProperty.call(body, key) && body[key] !== undefined) {
+      return { present: true, value: body[key] }
+    }
+  }
+  return { present: false }
+}
+
+function touched(body: Row, keys: string[]): boolean {
+  return provided(body, keys).present
+}
+
+/**
+ * Read an output choice off a create or update body.
+ * When `current` is set and the body does not mention output fields, the saved choice stays.
+ */
+export function outputFromBody(
+  body: Row,
+  current?: AutomationOutput,
+): { ok: true; output: AutomationOutput; changed: boolean } | { ok: false; error: string } {
+  const keys = [
+    'output_type', 'product_url', 'ad_product_url', 'template', 'ad_template',
+    'style', 'ad_style', 'duration_sec', 'ad_duration_sec',
+  ]
+  if (current && !touched(body, keys)) return { ok: true, output: current, changed: false }
+
+  const requested = provided(body, ['output_type'])
+  const requestedType = requested.present ? requested.value : undefined
+  let type: AutomationOutputType
+  if (requestedType === undefined || requestedType === null || requestedType === '') {
+    type = current?.type ?? 'post'
+  } else if (requestedType === 'post' || requestedType === 'ad') {
+    type = requestedType
+  } else {
+    return { ok: false, error: 'Output must be post or ad.' }
+  }
+
+  if (type === 'post') {
+    return { ok: true, output: { type: 'post' }, changed: current?.type === 'ad' }
+  }
+
+  const saved = current?.type === 'ad' ? current : null
+  const urlField = provided(body, ['product_url', 'ad_product_url'])
+  const url = productUrl(urlField.present ? urlField.value : saved?.productUrl)
+  if (!url.ok) return url
+  const templateField = provided(body, ['template', 'ad_template'])
+  const template = optionalId(templateField.present ? templateField.value : saved?.template, 'template')
+  if (!template.ok) return template
+  const styleField = provided(body, ['style', 'ad_style'])
+  const style = optionalId(styleField.present ? styleField.value : saved?.style, 'style')
+  if (!style.ok) return style
+  const durationField = provided(body, ['duration_sec', 'ad_duration_sec'])
+  const duration = durationSec(durationField.present ? durationField.value : saved?.durationSec)
+  if (!duration.ok) return duration
+
+  const next: AutomationOutput = {
+    type: 'ad',
+    productUrl: url.url,
+    template: template.id,
+    style: style.id,
+    durationSec: duration.durationSec,
+    confirmedRunCents: current?.type === 'ad' ? current.confirmedRunCents : null,
+    lastResultId: current?.type === 'ad' ? current.lastResultId : null,
+  }
+  const previous: AdAutomationFields | null = current?.type === 'ad' ? current : null
+  const changed = !previous || !sameAdFields(previous, next)
+  return { ok: true, output: next, changed }
+}
+
+/** The per-run price `make_ad` would quote for these choices. One ad, the saved length or 15 seconds. */
+export function quoteAdAutomation(fields: {
+  template?: string | null
+  style?: string | null
+  durationSec?: number | null
+}): AdAutomationQuote | { ok: false; error: string } {
+  const duration = fields.durationSec == null ? AD_DURATION_DEFAULT : clampAdDuration(fields.durationSec)
+  const briefs = chooseAdBriefs({
+    count: 1,
+    durationSec: duration,
+    facts: { product: 'Product' },
+    ...(fields.template ? { template: fields.template } : {}),
+    ...(fields.style ? { style: fields.style } : {}),
+  })
+  if (!Array.isArray(briefs)) return { ok: false, error: briefs.error }
+  const planned = planAdSet(briefs)
+  if (!planned.ok) return { ok: false, error: planned.error }
+  const quote = quoteAdPlans(planned.plans)
+  if (!quote.ok) return { ok: false, error: quote.message }
+  return {
+    ok: true,
+    usageCents: quote.usageCents,
+    usageDollars: quote.usageDollars,
+    line: `This ad uses ${quote.usageDollars} each run. Say yes to continue.`,
+    durationSec: duration,
+  }
+}
+
+const STAGING_ORIGIN = 'https://stg.a47media.com'
+const PRODUCTION_ORIGIN = 'https://a47media.com'
+
+/** A public link host. A deployment URL is never one of these. */
+function stableOrigin(value: string | undefined): string | null {
+  const raw = value?.trim()
+  if (!raw) return null
+  try {
+    const url = new URL(raw.includes('://') ? raw : `https://${raw}`)
+    const host = url.hostname.toLowerCase()
+    if (host === 'stg.a47media.com') return STAGING_ORIGIN
+    if (host === 'a47media.com' || host === 'www.a47media.com') return PRODUCTION_ORIGIN
+    if (host === 'localhost' || host === '127.0.0.1') return `${url.protocol}//${url.host}`
+    return null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Where an automation link should open.
+ * Staging is stg.a47media.com. Production is a47media.com.
+ * A local dev server may use its own origin. A Vercel deployment host is never used.
+ */
+export function automationLinkOrigin(): string {
+  const configured = stableOrigin(process.env.NEXT_PUBLIC_APP_URL)
+  if (configured) return configured
+  if (process.env.VERCEL_ENV === 'production') return PRODUCTION_ORIGIN
+  if (process.env.VERCEL_ENV === 'preview') return STAGING_ORIGIN
+  return 'http://localhost:3000'
+}
+
+function automationLink(path: string): string {
+  const suffix = path.startsWith('/') ? path : `/${path}`
+  return `${automationLinkOrigin()}${suffix}`
+}
+
+export function automationPageUrl(workspaceId: string, automationId: string): string | null {
+  if (!workspaceId || !automationId) return null
+  return automationLink(
+    `/w/${workspaceId}/automations?${AUTOMATION_QUERY_PARAM}=${encodeURIComponent(automationId)}`,
+  )
+}
+
+export function postResultUrl(workspaceId: string, draftId: string): string | null {
+  if (!workspaceId || !draftId) return null
+  return automationLink(workspaceLibraryPieceHref(workspaceId, draftId))
+}
+
+/** The ad's library Check link, on the stable app origin for this environment. */
+export function adResultUrl(generationId: string): string | null {
+  const path = libraryCheckPath(generationId)
+  return path ? automationLink(path) : null
+}
+
+export function resultUrlFor(workspaceId: string, output: AutomationOutput, draftId: string | null): string | null {
+  switch (output.type) {
+    case 'post':
+      return draftId ? postResultUrl(workspaceId, draftId) : null
+    case 'ad':
+      return output.lastResultId ? adResultUrl(output.lastResultId) : null
+    default: {
+      const _exhaustive: never = output
+      return _exhaustive
+    }
+  }
+}

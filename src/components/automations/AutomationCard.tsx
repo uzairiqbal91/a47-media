@@ -11,6 +11,7 @@ interface AutomationCardProps {
   onEdit?: (id: string) => void
   onRunNow?: (id: string) => void
   isRunning?: boolean
+  highlighted?: boolean
 }
 
 /**
@@ -18,9 +19,10 @@ interface AutomationCardProps {
  * instruction + a schedule, fully managed inside the workspace Automations tab — there is no
  * dashboard-level detail page anymore, so the card is self-contained (run / toggle / delete).
  */
-export function AutomationCard({ automation, onToggle, onDelete, onEdit, onRunNow, isRunning }: AutomationCardProps) {
+export function AutomationCard({ automation, onToggle, onDelete, onEdit, onRunNow, isRunning, highlighted }: AutomationCardProps) {
   const isActive = automation.status === 'active'
   const instruction = automation.selection_criteria?.instruction?.trim()
+  const makesAd = automation.output_type === 'ad'
 
   // Format schedule display
   const getScheduleText = () => {
@@ -54,7 +56,10 @@ export function AutomationCard({ automation, onToggle, onDelete, onEdit, onRunNo
   }
 
   return (
-    <div className="relative block rounded-lg border bg-card overflow-hidden hover:border-foreground/30 transition-colors group">
+    <div
+      id={`automation-${automation.id}`}
+      className={`relative block rounded-lg border bg-card overflow-hidden hover:border-foreground/30 transition-colors group ${highlighted ? 'border-primary ring-2 ring-primary' : ''}`}
+    >
       {/* Running Overlay */}
       {isRunning && (
         <div className="absolute inset-0 z-10 bg-card/80 flex flex-col items-center justify-center gap-2">
@@ -110,10 +115,14 @@ export function AutomationCard({ automation, onToggle, onDelete, onEdit, onRunNo
         <div className="flex items-center gap-2 text-sm text-muted-foreground mb-3">
           <Clock className="w-4 h-4" />
           {getScheduleText()}
+          <span className="rounded-full bg-muted px-2 py-0.5 text-xs">{makesAd ? 'Makes an ad' : 'Makes a post'}</span>
           {isEvergreenBeat(automation.selection_criteria) && (
             <span className="rounded-full bg-muted px-2 py-0.5 text-xs">Evergreen beat</span>
           )}
         </div>
+        {makesAd && automation.ad_product_url && (
+          <p className="mb-3 truncate text-xs text-muted-foreground">{automation.ad_product_url}</p>
+        )}
 
         {/* Instruction */}
         <p className="text-sm text-foreground line-clamp-3">

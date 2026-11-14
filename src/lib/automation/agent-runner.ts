@@ -55,7 +55,10 @@ export type AgentTurnOutcome =
          */
         | 'task_needs_attention'
       message: string
-      /** ENG-1292 — the task that needs a person (`task_needs_attention` only). */
+      /**
+       * Set when a task row exists. `task_needs_attention` always has one.
+       * `infra_error` has one only after the turn was created, so the finish bell can own that outcome.
+       */
       taskId?: string
     }
 
@@ -74,6 +77,8 @@ export interface RunWorkspaceAgentTurnParams {
   runOnA47ConfirmedBy?: string
   /** ENG-1359 — the automation's "Evergreen beat" switch (`evergreen-beat.ts`). */
   evergreenBeat?: boolean
+  /** Stored on the task at the start of the run so the finish bell and the result tool can find it. */
+  automationId?: string
 }
 
 /**
@@ -128,6 +133,42 @@ function buildHeadlessMessage(instruction: string): string {
 }
 
 /**
+ * Best-effort. A missing id costs the finish bell, not the turn.
+ * A failed or empty read must not write `{ automationId }` on its own: that replaces
+ * the instruction and timezone already stored on the task.
+ */
+async function stampAutomationId(
+  client: SupabaseClient,
+  taskId: string,
+  automationId: string,
+): Promise<void> {
+  try {
+    const { data: task, error: readError } = await client
+      .from('agent_tasks')
+      .select('input')
+      .eq('id', taskId)
+      .maybeSingle()
+    if (readError || !task) return
+    const raw = task.input
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return
+    const input = raw as Record<string, unknown>
+    if (input.automationId === automationId) return
+    const { error } = await client
+      .from('agent_tasks')
+      .update({ input: { ...input, automationId } })
+      .eq('id', taskId)
+    if (error) {
+      console.warn('[automation] automation id not stamped on the task', { taskId, error: error.message })
+    }
+  } catch (error) {
+    console.warn('[automation] automation id not stamped on the task', {
+      taskId,
+      error: error instanceof Error ? error.message : 'unknown_error',
+    })
+  }
+}
+
+/**
  * ENG-492 — the agent still receives `fullInstruction` on `agent_tasks.input.message`.
  * The user bubble is rewritten to the brief only, plus `metadata.fromAutomation` for chrome.
  * Failure here must not block dispatch: the messages API strips at render for history.
@@ -136,6 +177,7 @@ async function persistClientVisibleUserMessage(
   client: SupabaseClient,
   messageId: string,
   fullInstruction: string,
+  automationId?: string,
 ): Promise<void> {
   const visible = clientVisibleUserContent(fullInstruction)
   if (!visible.fromAutomation) return
@@ -151,6 +193,7 @@ async function persistClientVisibleUserMessage(
         ? existing as Record<string, unknown>
         : {}),
       fromAutomation: true,
+      ...(automationId ? { automationId } : {}),
     }
     const { error } = await client
       .from('agent_messages')
@@ -211,6 +254,7 @@ export async function runWorkspaceAgentTurn(
     if (!gate.run) return { ok: false, reason: 'out_of_usage', message: gate.message }
   }
 
+  let createdTaskId: string | undefined
   try {
     const fullInstruction = buildHeadlessMessage(params.evergreenBeat ? withEvergreenBeatNote(instruction) : instruction)
     const task = await createTaskStore(serviceClient as never).createAgentTurn({
@@ -221,7 +265,9 @@ export async function runWorkspaceAgentTurn(
       triggerType: 'automation',
       forbiddenTools: HEADLESS_FORBIDDEN_TOOLS,
     })
-    await persistClientVisibleUserMessage(serviceClient, task.messageId, fullInstruction)
+    createdTaskId = task.id
+    await persistClientVisibleUserMessage(serviceClient, task.messageId, fullInstruction, params.automationId)
+    if (params.automationId) await stampAutomationId(serviceClient, task.id, params.automationId)
     if (params.runOnA47ConfirmedBy) {
       await recordStaffConfirmedTurn(serviceClient, {
         workspaceId: params.workspaceId,
@@ -246,6 +292,7 @@ export async function runWorkspaceAgentTurn(
       ok: false,
       reason: 'infra_error',
       message: error instanceof Error ? error.message : 'Failed to dispatch automation.',
+      ...(createdTaskId ? { taskId: createdTaskId } : {}),
     }
   }
 }

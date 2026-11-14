@@ -52,7 +52,10 @@ function client() {
     select: vi.fn(() => ({
       eq: vi.fn(() => ({
         maybeSingle: vi.fn().mockResolvedValue({
-          data: { metadata: { clientRequestId: REQUEST } },
+          data: {
+            metadata: { clientRequestId: REQUEST },
+            input: { instruction: 'write a roundup', timezone: 'Asia/Dubai' },
+          },
           error: null,
         }),
       })),
@@ -145,6 +148,65 @@ describe('runWorkspaceAgentTurn', () => {
       p_forbidden_tools: HEADLESS_FORBIDDEN_TOOLS,
     }))
     expect(dispatchTask).toHaveBeenCalledWith(TASK)
+  })
+
+  it('stores the automation id on the task before dispatch', async () => {
+    actorOk()
+    const c = client()
+    await runWorkspaceAgentTurn({
+      workspaceId: WS,
+      ownerUserId: OWNER,
+      instruction: 'write a roundup',
+      serviceClient: c.value,
+      automationId: '99999999-9999-4999-8999-999999999999',
+      dispatchTask: vi.fn().mockResolvedValue({ taskId: TASK, started: true, won: true }),
+    })
+    expect(c.updates).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        input: {
+          instruction: 'write a roundup',
+          timezone: 'Asia/Dubai',
+          automationId: '99999999-9999-4999-8999-999999999999',
+        },
+      }),
+    ]))
+  })
+
+  it('does not replace the task input when the read fails or comes back empty', async () => {
+    for (const read of [
+      { data: null, error: { message: 'pooler down' } },
+      { data: null, error: null },
+      { data: { input: null }, error: null },
+      { data: { input: ['not-an-object'] }, error: null },
+    ]) {
+      actorOk()
+      const taskUpdates: unknown[] = []
+      const from = vi.fn((table: string) => ({
+        select: vi.fn(() => ({
+          eq: vi.fn(() => ({
+            maybeSingle: vi.fn().mockResolvedValue(
+              table === 'agent_tasks' ? read : { data: { metadata: { clientRequestId: REQUEST } }, error: null },
+            ),
+          })),
+        })),
+        update: vi.fn((payload: unknown) => {
+          if (table === 'agent_tasks') taskUpdates.push(payload)
+          return { eq: vi.fn().mockResolvedValue({ error: null }) }
+        }),
+      }))
+      await runWorkspaceAgentTurn({
+        workspaceId: WS,
+        ownerUserId: OWNER,
+        instruction: 'write a roundup',
+        serviceClient: { rpc: vi.fn().mockResolvedValue({
+          data: [{ task_id: TASK, conversation_id: CONVERSATION, message_id: 'message-1', created: false }],
+          error: null,
+        }), from } as never,
+        automationId: '99999999-9999-4999-8999-999999999999',
+        dispatchTask: vi.fn().mockResolvedValue({ taskId: TASK, started: true, won: true }),
+      })
+      expect(taskUpdates).toEqual([])
+    }
   })
 
   /**
@@ -271,6 +333,24 @@ describe('runWorkspaceAgentTurn', () => {
       ok: false,
       reason: 'infra_error',
       message: 'workflow unavailable',
+      taskId: TASK,
+    })
+  })
+
+  it('does not attach a task id when the turn is never created', async () => {
+    actorOk()
+    const c = client()
+    c.rpc.mockRejectedValueOnce(new Error('create failed'))
+    await expect(runWorkspaceAgentTurn({
+      workspaceId: WS,
+      ownerUserId: OWNER,
+      instruction: 'write a roundup',
+      serviceClient: c.value,
+      dispatchTask: vi.fn(),
+    })).resolves.toEqual({
+      ok: false,
+      reason: 'infra_error',
+      message: 'create failed',
     })
   })
 })

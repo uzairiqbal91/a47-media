@@ -7,7 +7,8 @@
  */
 
 import { createHash } from 'node:crypto'
-import { captionBeatsFromPlan, saveAdCaptionPlan, type AdCaptionBeat } from '@/lib/ads/burn-ad-captions'
+import { AUTO_CHECK_QUEUED_NOTE, autoCheckMode, autoCheckStartInput, enqueueAutoCheck, type AutoCheckMode } from '@/lib/ads/auto-check-ad'
+import { captionBurnFromPlan, saveAdCaptionPlan, type AdCaptionBeat, type CaptionBurnMeta } from '@/lib/ads/burn-ad-captions'
 import {
   adLookFor,
   adSetQuoteText,
@@ -52,7 +53,8 @@ export type MakeAdInput = {
 type FactRead = (url: string, publisherId: string) => Promise<{ ok: true; facts: AdProductFacts } | { ok: false; message: string }>
 type BrandRead = (publisherId: string) => Promise<AdBrandLook | null>
 type StartOne = (publisherId: string, input: McpVideoStartInput) => Promise<MediaLinkResult>
-type SaveCaptions = (publisherId: string, generationId: string, beats: AdCaptionBeat[]) => Promise<void>
+type SaveCaptions = (publisherId: string, generationId: string, beats: AdCaptionBeat[], meta?: CaptionBurnMeta) => Promise<void>
+type QueueCheck = (ad: { generationId: string; publisherId: string; startInput: Record<string, unknown>; beats: AdCaptionBeat[] }) => Promise<boolean>
 type SaveProductImage = (publisherId: string, imageUrl: string) => Promise<{ ok: true; id: string } | { ok: false; message: string }>
 
 export type MakeAdDeps = {
@@ -61,6 +63,10 @@ export type MakeAdDeps = {
   startOne?: StartOne
   saveCaptions?: SaveCaptions
   saveProductImage?: SaveProductImage
+  /** ENG-2049: queue the automatic check. Best effort: a miss never stops the ad. */
+  queueCheck?: QueueCheck
+  /** The off switch (`AD_AUTO_CHECK_ENABLED`). Off: no row is added and the reply promises no check. */
+  autoCheckMode?: () => AutoCheckMode
   /** Who the caller is. Reel mode is staff only (ENG-2037). */
   lookupActor?: ActorLookup
 }
@@ -143,9 +149,19 @@ function idempotencyBase(
   return `make-ad.${scope.slice(0, 32)}`
 }
 
-async function saveStartedCaptions(publisherId: string, generationId: string, beats: AdCaptionBeat[]): Promise<void> {
+async function saveStartedCaptions(
+  publisherId: string,
+  generationId: string,
+  beats: AdCaptionBeat[],
+  meta?: CaptionBurnMeta,
+): Promise<void> {
   const service = await createServiceClient()
-  await saveAdCaptionPlan(service, publisherId, generationId, beats)
+  await saveAdCaptionPlan(service, publisherId, generationId, beats, meta)
+}
+
+async function queueStartedCheck(ad: Parameters<QueueCheck>[0]): Promise<boolean> {
+  const service = await createServiceClient()
+  return enqueueAutoCheck(service, ad)
 }
 
 function failed(text: string): MediaLinkResult {
@@ -167,6 +183,8 @@ export async function makeAd(
   const startOne = deps.startOne ?? startVideo
   const saveCaptions = deps.saveCaptions ?? saveStartedCaptions
   const saveImage = deps.saveProductImage ?? saveProductReference
+  const queueCheck = deps.queueCheck ?? queueStartedCheck
+  const checking = (deps.autoCheckMode ?? autoCheckMode)() !== 'off'
   const look = adLookFor({ template: input.template, style: input.style })
   if ('error' in look) return failed(look.error)
 
@@ -215,7 +233,7 @@ export async function makeAd(
   if (!saved.ok) return failed(saved.message)
   const reference = { id: saved.id, role: 'reference_image' as const }
 
-  const started: { name: string; id: string; cents: number; item: NonNullable<MediaLinkResult['item']> }[] = []
+  const started: { queued: boolean; name: string; id: string; cents: number; item: NonNullable<MediaLinkResult['item']> }[] = []
   for (const [index, video] of charge.inputs.entries()) {
     let result: MediaLinkResult
     try {
@@ -232,9 +250,12 @@ export async function makeAd(
       if (started.length === 0) return result.error ? result : failed(result.text || 'The ad did not start.')
       break
     }
-    const beats = captionBeatsFromPlan(coloured[index] ?? { beats: [] })
+    const source = coloured[index]
+    const burn = source && source.medium === 'video'
+      ? captionBurnFromPlan(source)
+      : { beats: [] as AdCaptionBeat[], meta: undefined }
     try {
-      await saveCaptions(publisherId, result.item.id, beats)
+      await saveCaptions(publisherId, result.item.id, burn.beats, burn.meta)
     } catch (error) {
       console.error('[mcp/make-ad] caption plan was not saved', {
         publisherId,
@@ -242,7 +263,24 @@ export async function makeAd(
         message: error instanceof Error ? error.message : 'unknown',
       })
     }
+    // A Reel (ENG-2037) has no offer or shop line by design, so the ad check would fail it.
+    const queued = request.mode === 'reel' || !checking
+      ? false
+      : await queueCheck({
+        generationId: result.item.id,
+        publisherId,
+        startInput: autoCheckStartInput({ ...video, references: [reference] }),
+        beats: burn.beats,
+      }).catch((error: unknown) => {
+        console.error('[mcp/make-ad] automatic check was not queued', {
+          publisherId,
+          id: result.item?.id,
+          message: error instanceof Error ? error.message : 'unknown',
+        })
+        return false
+      })
     started.push({
+      queued,
       name: quote.jobs[index]?.templateName ?? 'Ad',
       id: result.item.id,
       cents: video.confirmedUsageCents ?? 0,
@@ -255,8 +293,9 @@ export async function makeAd(
   const library = started.length === charge.inputs.length
     ? `Started ${started.length === 1 ? '1 ad' : `${started.length} ads`}. This used ${formatUsageDollars(usedCents)}.`
     : `Started ${started.length} of ${charge.inputs.length}. This used ${formatUsageDollars(usedCents)}. The rest did not start.`
+  const checkNote = started.some((job) => job.queued) ? `\n${AUTO_CHECK_QUEUED_NOTE}` : ''
   return {
-    text: `${library} Saved to your library. Nothing was posted.\n${lines.join('\n')}`,
+    text: `${library} Saved to your library. Nothing was posted.\n${lines.join('\n')}${checkNote}`,
     item: started[0]?.item,
   }
 }

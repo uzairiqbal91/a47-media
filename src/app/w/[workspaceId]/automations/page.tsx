@@ -35,6 +35,9 @@ export default function WorkspaceAutomationsPage() {
   const [runningId, setRunningId] = useState<string | null>(null)
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editTarget, setEditTarget] = useState<AutomationWithRelations | null>(null)
+  const [highlightId, setHighlightId] = useState<string | null>(null)
+  const [activateTarget, setActivateTarget] = useState<{ id: string; line: string } | null>(null)
+  const [runTarget, setRunTarget] = useState<{ id: string; line: string } | null>(null)
 
   const fetchAutomations = useCallback(async () => {
     try {
@@ -58,16 +61,34 @@ export default function WorkspaceAutomationsPage() {
     fetchAutomations()
   }, [fetchAutomations])
 
-  const handleToggle = async (id: string) => {
+  useEffect(() => {
+    const id = new URLSearchParams(window.location.search).get('automation')
+    setHighlightId(id)
+  }, [])
+
+  useEffect(() => {
+    if (!highlightId || loading) return
+    document.getElementById(`automation-${highlightId}`)?.scrollIntoView({ block: 'center' })
+  }, [highlightId, loading, automations])
+
+  const handleToggle = async (id: string, confirmSpend = false) => {
     try {
       const response = await fetch(`/api/automations/${id}/toggle`, {
         method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(confirmSpend ? { confirm_spend: true } : {}),
       })
       const data = await response.json()
+
+      if (data?.needs_confirm === true && typeof data.line === 'string') {
+        setActivateTarget({ id, line: data.line })
+        return
+      }
 
       if (!response.ok) {
         throw new Error(data.error || 'Failed to toggle automation')
       }
+      setActivateTarget(null)
 
       setAutomations(prev =>
         prev.map(a => (a.id === id ? data.automation : a))
@@ -107,7 +128,7 @@ export default function WorkspaceAutomationsPage() {
 
   // "Run now" is a BACKGROUND job (U11): the route returns 202 immediately and the agent turn runs
   // out-of-request. We surface a started→done state rather than blocking on the multi-minute turn.
-  const handleRunNow = async (id: string) => {
+  const handleRunNow = async (id: string, confirmSpend = false) => {
     setRunningId(id)
     setError(null)
     setSuccessMessage(null)
@@ -115,10 +136,18 @@ export default function WorkspaceAutomationsPage() {
     try {
       const start = (runOnA47: boolean) => fetch(`/api/automations/${id}/run`, {
         method: 'POST',
-        ...(runOnA47 ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ runOnA47: true }) } : {}),
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          runOnA47,
+          ...(confirmSpend ? { confirm_spend: true } : {}),
+        }),
       })
       let response = await start(false)
       let result = await response.json().catch(() => ({}))
+      if (result?.needs_confirm === true && typeof result.line === 'string') {
+        setRunTarget({ id, line: result.line })
+        return
+      }
       // ENG-1144 — the client is out of usage. Staff may choose to run it on A47; everyone else is told.
       if (response.status === 402 && result.canRunOnA47 && window.confirm(result.error || 'Run anyway on A47?')) {
         response = await start(true)
@@ -126,7 +155,11 @@ export default function WorkspaceAutomationsPage() {
       }
 
       if (response.ok && result.started) {
-        setSuccessMessage('Run started — the agent is drafting in the background. Check the Content feed shortly.')
+        setRunTarget(null)
+        const row = automations.find((item) => item.id === id)
+        setSuccessMessage(row?.output_type === 'ad'
+          ? 'Run started. The ad is saving to the library. Nothing is posted.'
+          : 'Run started — the agent is drafting in the background. Check the Content feed shortly.')
         // Refresh so last_run_at reflects the claim stamp.
         fetchAutomations()
       } else {
@@ -182,7 +215,7 @@ export default function WorkspaceAutomationsPage() {
       <div className="px-4 py-6">
         <DesktopHandoffScreen
           title="Automations need a bigger screen"
-          body="A schedule, its sources, its formats and its run history sit in one wide table — the point is seeing them together. A phone can show you one column at a time."
+          body="A schedule, what it makes, and its run history sit on one wide page. A phone can show you one column at a time."
           resumeHref={`/w/${workspace.id}/automations`}
         />
       </div>
@@ -274,6 +307,7 @@ export default function WorkspaceAutomationsPage() {
             <AutomationCard
               key={automation.id}
               automation={automation}
+              highlighted={highlightId === automation.id}
               onToggle={handleToggle}
               onDelete={handleDeleteClick}
               onEdit={openEdit}
@@ -291,9 +325,9 @@ export default function WorkspaceAutomationsPage() {
             <div>
               <p className="text-sm font-semibold text-foreground">How Automations Work</p>
               <p className="text-sm text-muted-foreground mt-1">
-                Active automations run your instruction on schedule. The workspace agent works against this
-                client&apos;s own approved brand, and drops one draft into the Content feed for review. Nothing
-                is published without you.
+                A post automation drops one unpublished draft in the feed. An ad automation makes one
+                video from a product link and saves it in the library. Run now on an ad asks you to
+                confirm the price before it starts. Nothing is posted on its own.
               </p>
             </div>
           </div>
@@ -307,6 +341,36 @@ export default function WorkspaceAutomationsPage() {
         onSaved={handleSaved}
         automation={editTarget}
       />
+
+      <Dialog open={!!runTarget} onOpenChange={(open) => !open && setRunTarget(null)}>
+        <DialogContent className="theme-creator theme-a47 sm:max-w-md bg-card border-border">
+          <DialogHeader>
+            <DialogTitle className="text-xl font-bold text-foreground">Run this ad?</DialogTitle>
+            <DialogDescription className="font-sans text-foreground">
+              {runTarget?.line}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="flex gap-3 sm:justify-end">
+            <Button variant="outline" onClick={() => setRunTarget(null)}>Cancel</Button>
+            <Button onClick={() => runTarget && handleRunNow(runTarget.id, true)}>Run</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!activateTarget} onOpenChange={(open) => !open && setActivateTarget(null)}>
+        <DialogContent className="theme-creator theme-a47 sm:max-w-md bg-card border-border">
+          <DialogHeader>
+            <DialogTitle className="text-xl font-bold text-foreground">Turn this ad on?</DialogTitle>
+            <DialogDescription className="font-sans text-foreground">
+              {activateTarget?.line}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="flex gap-3 sm:justify-end">
+            <Button variant="outline" onClick={() => setActivateTarget(null)}>Cancel</Button>
+            <Button onClick={() => activateTarget && handleToggle(activateTarget.id, true)}>Turn on</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={!!deleteTargetId} onOpenChange={(open) => !open && !isDeleting && setDeleteTargetId(null)}>
         <DialogContent className="theme-creator theme-a47 sm:max-w-md bg-card border-border">

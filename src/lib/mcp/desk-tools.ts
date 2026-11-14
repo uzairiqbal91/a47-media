@@ -5,6 +5,13 @@ import { z } from 'zod'
 import type { AgentToolContext } from '@/lib/agent/agent-tools'
 import type { AgentToolName } from '@/lib/agent/tool-registry'
 import { getAgentToolRegistration } from '@/lib/agent/tool-registry'
+import {
+  noteResult,
+  readPassedWorkspaceId,
+  WORKSPACE_ID_FIELD,
+  workspaceForToolCall,
+  type PickAccountWorkspace,
+} from '@/lib/mcp/account-workspaces'
 import { LINK_SERVER_ERROR } from '@/lib/mcp/b2c-media-links'
 import { MCP_DESK_TOOLS, type McpDeskToolName } from '@/lib/mcp/public-tools'
 import { CANNOT_SPEND, RECONNECT_FOR_WRITE } from '@/lib/mcp/start-media'
@@ -18,7 +25,7 @@ import { readMcpWatch, startMcpWatch, type McpWatchOutcome } from '@/lib/mcp/wat
 import { createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 
-const WORKSPACE_FIELD = 'The brand workspace. The signed-in person must own it or be A47 staff.'
+const WORKSPACE_FIELD = WORKSPACE_ID_FIELD
 const RESULT_LIMIT = 12_000
 
 export type DeskActor = { publisherId: string; canSpend: boolean }
@@ -81,7 +88,7 @@ function deskSchema(name: McpDeskToolName) {
     throw new Error(`ENG-1867: ${name} is not an object schema`)
   }
   return schema.extend({
-    workspace_id: z.uuid().describe(WORKSPACE_FIELD),
+    workspace_id: z.uuid().optional().describe(WORKSPACE_FIELD),
   })
 }
 
@@ -140,6 +147,8 @@ export async function runDeskTool(
     toolActor?: McpToolActor
     /** ENG-2034 test seams for the kept watch. */
     canUseWorkspace?: CanUseWorkspace
+    origin?: string
+    pickWorkspace?: PickAccountWorkspace
     schedule?: (work: () => Promise<void>) => void
     watchWaitMs?: number
   },
@@ -154,18 +163,29 @@ export async function runDeskTool(
     if (error instanceof McpToolAccessError) return textResult(error.message, true)
     throw error
   }
-  if (tool.spends) {
+  const passedId = readPassedWorkspaceId(args.workspace_id)
+  if (tool.spends && passedId.state === 'invalid') {
     if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
     if (await deps.externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
   }
-  const workspaceId = args.workspace_id
-  if (typeof workspaceId !== 'string' || !z.uuid().safeParse(workspaceId).success) {
-    return textResult('Name the brand workspace.')
+  const chosen = await workspaceForToolCall({
+    raw: args.workspace_id,
+    userId: actor.publisherId,
+    client: deps.serviceClient,
+    origin: deps.origin,
+    pickWorkspace: deps.pickWorkspace,
+  })
+  if (!chosen.ok) return textResult(chosen.message, chosen.isError)
+  const workspaceId = chosen.workspaceId
+  const say = (body: string, isError = false): DeskResult => noteResult(textResult(body, isError), chosen.line)
+  if (tool.spends) {
+    if (!actor.canSpend) return say(RECONNECT_FOR_WRITE)
+    if (await deps.externalSpendRefused(actor.publisherId)) return say(CANNOT_SPEND)
   }
   const toolArgs = { ...args }
   delete toolArgs.workspace_id
   try {
-    const service = deps.serviceClient ?? await createServiceClient()
+    const service = chosen.client ?? deps.serviceClient ?? await createServiceClient()
     if (name === 'watch_video') {
       // ENG-2034 — the app stops waiting long before a long watch ends: keep the answer for 24 hours.
       const outcome = await startMcpWatch({
@@ -180,16 +200,16 @@ export async function runDeskTool(
         schedule: deps.schedule ?? ((work) => after(work)),
         waitMs: deps.watchWaitMs,
       })
-      return watchOutcomeResult(outcome)
+      return noteResult(watchOutcomeResult(outcome), chosen.line)
     }
     const result = await executeDeskTool(name, toolArgs, workspaceId, actor.publisherId, service, deps.execute)
     if (!result.success) {
-      return textResult(result.error?.trim() || 'That did not work. Try again.')
+      return say(result.error?.trim() || 'That did not work. Try again.')
     }
-    return dataResult(result.data)
+    return noteResult(dataResult(result.data), chosen.line)
   } catch {
     console.error('[api/mcp] desk tool failed', name)
-    return textResult(LINK_SERVER_ERROR, true)
+    return say(LINK_SERVER_ERROR, true)
   }
 }
 
@@ -253,7 +273,7 @@ export function registerDeskTools(
       tool.name,
       {
         title: registration.label,
-        description: `${registration.description}${tool.name === 'watch_video' ? WATCH_VIDEO_MCP_LINE : ''} Pass workspace_id for the brand. This calls the Mission Control tool. It does not publish.`,
+        description: `${registration.description}${tool.name === 'watch_video' ? WATCH_VIDEO_MCP_LINE : ''} workspace_id is optional when this account has one workspace, or a personal one. This calls the Mission Control tool. It does not publish.`,
         inputSchema: deskSchema(tool.name),
         annotations: { readOnlyHint: !tool.spends },
       },

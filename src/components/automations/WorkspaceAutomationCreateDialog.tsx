@@ -23,8 +23,11 @@ import {
 } from '@/components/ui/select'
 import { Loader2 } from 'lucide-react'
 import { GuidedQuestionFlow } from '@/components/workspace/GuidedQuestionFlow'
+import { Segmented } from '@/components/creation/segmented'
 import type { AutomationWithRelations } from '@/types/database'
 import { isEvergreenBeat } from '@/lib/automation/evergreen-beat'
+import { AD_DURATION_DEFAULT, AD_TEMPLATES } from '@/lib/ads/ad-templates'
+import { AD_STYLES } from '@/lib/ads/ad-styles'
 
 /**
  * In-workspace automation create/edit flow (dashboard-consolidation Phase 2, U11 / R12, R13).
@@ -57,6 +60,10 @@ const MAX_INSTRUCTION_LENGTH = 10000
 const DAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 
 type ScheduleType = 'hourly' | 'daily' | 'weekly'
+type OutputType = 'post' | 'ad'
+
+const VIDEO_TEMPLATES = AD_TEMPLATES.filter((template) => template.id !== 'image')
+const LENGTHS = ['6', '15', '30'] as const
 
 function detectTimezone(): string {
   try {
@@ -103,6 +110,13 @@ export function WorkspaceAutomationCreateDialog({
   const [timezone, setTimezone] = useState(detectTimezone())
   /** ENG-1359 — "Evergreen beat": older dated sources allowed, and the piece is background, never news. */
   const [evergreenBeat, setEvergreenBeat] = useState(false)
+  const [outputType, setOutputType] = useState<OutputType>('post')
+  const [productUrl, setProductUrl] = useState('')
+  const [template, setTemplate] = useState('')
+  const [style, setStyle] = useState('')
+  const [durationSec, setDurationSec] = useState('')
+  const [priceLine, setPriceLine] = useState<string | null>(null)
+  const [priceError, setPriceError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [instructionError, setInstructionError] = useState<string | null>(null)
@@ -130,6 +144,11 @@ export function WorkspaceAutomationCreateDialog({
       setScheduleDays(automation.schedule_days?.length ? automation.schedule_days : [1, 2, 3, 4, 5])
       setTimezone(automation.timezone ?? detectTimezone())
       setEvergreenBeat(isEvergreenBeat(automation.selection_criteria))
+      setOutputType(automation.output_type === 'ad' ? 'ad' : 'post')
+      setProductUrl(automation.ad_product_url ?? '')
+      setTemplate(automation.ad_template ?? '')
+      setStyle(automation.ad_style ?? '')
+      setDurationSec(automation.ad_duration_sec ? String(automation.ad_duration_sec) : '')
     } else {
       setName('')
       setInstruction('')
@@ -138,13 +157,47 @@ export function WorkspaceAutomationCreateDialog({
       setScheduleDays([1, 2, 3, 4, 5])
       setTimezone(detectTimezone())
       setEvergreenBeat(false)
+      setOutputType('post')
+      setProductUrl('')
+      setTemplate('')
+      setStyle('')
+      setDurationSec('')
     }
+    setPriceLine(null)
+    setPriceError(null)
     setError(null)
     setInstructionError(null)
     setMode(automation ? 'form' : 'guided')
     setGuidedAvailable(true)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, automation?.id])
+
+  useEffect(() => {
+    if (!open || outputType !== 'ad') {
+      setPriceLine(null)
+      setPriceError(null)
+      return
+    }
+    const controller = new AbortController()
+    const params = new URLSearchParams()
+    if (template) params.set('template', template)
+    if (style) params.set('style', style)
+    if (durationSec) params.set('duration_sec', durationSec)
+    setPriceLine(null)
+    fetch(`/api/automations/ad-quote?${params.toString()}`, { signal: controller.signal })
+      .then(async (res) => {
+        const data = await res.json() as { line?: unknown; error?: unknown }
+        if (!res.ok) throw new Error(typeof data.error === 'string' ? data.error : 'Could not load the price.')
+        setPriceLine(typeof data.line === 'string' ? data.line : null)
+        setPriceError(null)
+      })
+      .catch((err: unknown) => {
+        if (err instanceof Error && err.name === 'AbortError') return
+        setPriceLine(null)
+        setPriceError(err instanceof Error ? err.message : 'Could not load the price.')
+      })
+    return () => controller.abort()
+  }, [open, outputType, template, style, durationSec])
 
   function toggleDay(day: number) {
     setScheduleDays((prev) =>
@@ -157,8 +210,16 @@ export function WorkspaceAutomationCreateDialog({
     setInstructionError(null)
 
     const trimmedInstruction = instruction.trim()
-    if (!trimmedInstruction) {
+    if (outputType === 'post' && !trimmedInstruction) {
       setInstructionError('An instruction is required — tell the agent what to make each run.')
+      return
+    }
+    if (outputType === 'ad' && !productUrl.trim()) {
+      setError('A product link is required.')
+      return
+    }
+    if (outputType === 'ad' && !priceLine) {
+      setError(priceError || 'The price is still loading.')
       return
     }
     if (trimmedInstruction.length > MAX_INSTRUCTION_LENGTH) {
@@ -179,14 +240,28 @@ export function WorkspaceAutomationCreateDialog({
         timezone,
       }
 
+      const outputFields = outputType === 'ad'
+        ? {
+            output_type: 'ad' as const,
+            product_url: productUrl.trim(),
+            template: template || null,
+            style: style || null,
+            duration_sec: durationSec ? Number(durationSec) : null,
+            confirm_spend: true,
+          }
+        : { output_type: 'post' as const }
       const res = isEdit
         ? await fetch(`/api/automations/${automation!.id}`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               name: name.trim() || 'Untitled automation',
-              selection_criteria: { instruction: trimmedInstruction, ...(evergreenBeat ? { evergreen_beat: true } : {}) },
+              selection_criteria: {
+                ...(trimmedInstruction ? { instruction: trimmedInstruction } : {}),
+                ...(outputType === 'post' && evergreenBeat ? { evergreen_beat: true } : {}),
+              },
               ...schedule,
+              ...outputFields,
             }),
           })
         : await fetch('/api/automations', {
@@ -194,14 +269,20 @@ export function WorkspaceAutomationCreateDialog({
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               name: name.trim() || 'Untitled automation',
-              instruction: trimmedInstruction,
-              ...(evergreenBeat ? { evergreen_beat: true } : {}),
+              ...(trimmedInstruction ? { instruction: trimmedInstruction } : {}),
+              ...(outputType === 'post' && evergreenBeat ? { evergreen_beat: true } : {}),
               ...schedule,
               client_workspace_id: workspaceId,
+              ...outputFields,
             }),
           })
 
       const data = await res.json()
+      if (data?.needs_confirm === true) {
+        if (typeof data.line === 'string') setPriceLine(data.line)
+        setError('Look at the price, then save again.')
+        return
+      }
       if (!res.ok) {
         throw new Error(data.error || `Failed to ${isEdit ? 'update' : 'create'} automation`)
       }
@@ -222,11 +303,26 @@ export function WorkspaceAutomationCreateDialog({
             {isEdit ? 'Edit automation' : 'New automation'}
           </DialogTitle>
           <DialogDescription className="font-sans text-muted-foreground">
-            {mode === 'guided'
-              ? 'Answer a few questions and we\u2019ll write the instruction. You can edit it before it saves.'
-              : 'The agent runs your instruction on schedule, against this client\u2019s own brand, and drops one draft into the feed for review.'}
+            {outputType === 'ad'
+              ? 'Each run makes one video ad from the product link and saves it in the library. Nothing is posted.'
+              : mode === 'guided'
+                ? 'Answer a few questions and we\u2019ll write the instruction. You can edit it before it saves.'
+                : 'The agent runs your instruction on schedule, against this client\u2019s own brand, and drops one draft into the feed for review.'}
           </DialogDescription>
         </DialogHeader>
+
+        <div className="space-y-1.5">
+          <Label>What it makes</Label>
+          <Segmented
+            label="What it makes"
+            options={[{ value: 'post', label: 'Post' }, { value: 'ad', label: 'Ad' }]}
+            value={outputType}
+            onChange={(value) => {
+              setOutputType(value)
+              if (value === 'ad') setMode('form')
+            }}
+          />
+        </div>
 
         {mode === 'guided' ? (
           <>
@@ -267,7 +363,7 @@ export function WorkspaceAutomationCreateDialog({
           </div>
 
           <div className="space-y-1.5">
-            <Label htmlFor="auto-instruction">Instruction</Label>
+            <Label htmlFor="auto-instruction">{outputType === 'ad' ? 'Instruction (optional)' : 'Instruction'}</Label>
             <Textarea
               id="auto-instruction"
               value={instruction}
@@ -291,6 +387,69 @@ export function WorkspaceAutomationCreateDialog({
             </div>
           </div>
 
+          {outputType === 'ad' && (
+            <div className="space-y-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="auto-product">Product link</Label>
+                <Input
+                  id="auto-product"
+                  value={productUrl}
+                  onChange={(e) => setProductUrl(e.target.value)}
+                  placeholder="https://example.com/product"
+                  inputMode="url"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <Label htmlFor="auto-template">Template</Label>
+                  <Select value={template || 'default'} onValueChange={(value) => setTemplate(value === 'default' ? '' : value)}>
+                    <SelectTrigger id="auto-template">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent className="theme-creator theme-a47">
+                      <SelectItem value="default">Smart default</SelectItem>
+                      {VIDEO_TEMPLATES.map((item) => (
+                        <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="auto-style">Style</Label>
+                  <Select value={style || 'default'} onValueChange={(value) => setStyle(value === 'default' ? '' : value)}>
+                    <SelectTrigger id="auto-style">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent className="theme-creator theme-a47">
+                      <SelectItem value="default">Smart default</SelectItem>
+                      {AD_STYLES.map((item) => (
+                        <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="auto-length">Length</Label>
+                <Select value={durationSec || 'default'} onValueChange={(value) => setDurationSec(value === 'default' ? '' : value)}>
+                  <SelectTrigger id="auto-length">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent className="theme-creator theme-a47">
+                    <SelectItem value="default">Default ({AD_DURATION_DEFAULT} seconds)</SelectItem>
+                    {(durationSec && !LENGTHS.includes(durationSec as typeof LENGTHS[number]) ? [durationSec, ...LENGTHS] : [...LENGTHS]).map((seconds) => (
+                      <SelectItem key={seconds} value={seconds}>{seconds} seconds</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <p className="text-sm text-foreground" data-testid="ad-run-price">
+                {priceLine || priceError || 'Checking the price…'}
+              </p>
+            </div>
+          )}
+
+          {outputType === 'post' && (
           <div className="flex items-start justify-between gap-4 rounded-md border border-border p-3">
             <div className="space-y-1">
               <Label htmlFor="auto-evergreen">Evergreen beat (not daily news)</Label>
@@ -301,6 +460,7 @@ export function WorkspaceAutomationCreateDialog({
             </div>
             <Switch id="auto-evergreen" checked={evergreenBeat} onCheckedChange={setEvergreenBeat} />
           </div>
+          )}
 
           <div className="grid grid-cols-2 gap-4">
             <div className="space-y-1.5">
@@ -393,7 +553,7 @@ export function WorkspaceAutomationCreateDialog({
             <Button variant="outline" onClick={() => onOpenChange(false)} disabled={submitting}>
               Cancel
             </Button>
-            <Button onClick={handleSubmit} disabled={submitting}>
+            <Button onClick={handleSubmit} disabled={submitting || (outputType === 'ad' && !priceLine)}>
               {submitting ? (
                 <><Loader2 className="w-4 h-4 mr-2 animate-spin" />{isEdit ? 'Saving…' : 'Creating…'}</>
               ) : (

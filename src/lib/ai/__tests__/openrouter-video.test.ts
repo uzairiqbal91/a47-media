@@ -52,6 +52,23 @@ describe('callOpenRouterVideo', () => {
     expect(firstPayload(fetchMock)).not.toHaveProperty('reasoning')
   })
 
+  it('ENG-2015: sends extra text and image parts after the video and before the user text', async () => {
+    const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>
+    await callOpenRouterVideoDetailed('sys', { base64: 'VIDEO', mimeType: 'video/mp4' }, 'go', {
+      extraParts: [{ type: 'text', text: 'frames 0-2s' }, { type: 'image', base64: 'IMG', mimeType: 'image/jpeg' }],
+    })
+    const messages = firstPayload(fetchMock).messages as Array<{ content: unknown }>
+    expect(messages[1].content).toEqual([
+      { type: 'video_url', video_url: { url: 'data:video/mp4;base64,VIDEO' } },
+      { type: 'text', text: 'frames 0-2s' },
+      { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,IMG' } },
+      { type: 'text', text: 'go' },
+    ])
+    fetchMock.mockClear()
+    await callOpenRouterVideoDetailed('sys', { base64: 'VIDEO', mimeType: 'video/mp4' }, 'go')
+    expect((firstPayload(fetchMock).messages as Array<{ content: unknown[] }>)[1].content).toHaveLength(2)
+  })
+
   it('ENG-778: the detailed variant returns finish_reason with the content', async () => {
     vi.stubGlobal('fetch', vi.fn(async () =>
       new Response(JSON.stringify({ choices: [{ message: { content: 'half a transcript' }, finish_reason: 'length' }] }), {

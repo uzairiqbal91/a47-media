@@ -603,13 +603,38 @@ describe('composeHtmlFallbackSlide — a photo under a tint is drawn full-bleed 
     expect(fade.box.y + (fade.endPercent / 100) * fade.box.height).toBeCloseTo(copyTop, 2)
   })
 
+  it('says the fade is painted into the background, so the Canva export lays no panel over it (ENG-2064)', async () => {
+    composeMock.mockReset()
+    composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+    const result = await composeHtmlFallbackSlide({ context: contextFor(true), slide: photoSlide })
+    expect(result.textBackdropPainted).toBe(true)
+  })
+
   it('leaves a style with a real panel as it was', async () => {
     composeMock.mockReset()
     composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
-    await composeHtmlFallbackSlide({ context: contextFor(false), slide: photoSlide })
+    const result = await composeHtmlFallbackSlide({ context: contextFor(false), slide: photoSlide })
     const layout = composeMock.mock.calls[0][0].referenceLayout
     expect(layout.mediaBox).toEqual(analysed)
     expect(layout.backgroundTreatment).toMatchObject({ type: 'solid_panel' })
+    // ENG-2064 — the panel is painted into the clean background too, so the export adds none of its own.
+    expect(result.textBackdropPainted).toBe(true)
+  })
+
+  it('a slide whose words take the plain page says its backdrop is painted in (ENG-2064)', async () => {
+    composeMock.mockReset()
+    composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+    const result = await composeHtmlFallbackSlide({ context: contextFor(true), slide: { ...photoSlide, resolvedImageUrl: undefined } })
+    expect(result.textBackdropPainted).toBe(true)
+  })
+
+  it('a background with no panel or fade leaves the export its panel (ENG-2064)', async () => {
+    composeMock.mockReset()
+    composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+    const bare = { ...a47Layout(false), backgroundTreatment: undefined, overlayTreatments: [] }
+    const profile = { ...a47Set(false), referenceSequence: [{ position: 1, slideClass: 'cover', layout: bare }, { position: 2, slideClass: 'content', layout: bare }] }
+    const result = await composeHtmlFallbackSlide({ context: { input: { ...context().input, styleProfile: profile } } as never, slide: photoSlide })
+    expect(result.textBackdropPainted).toBeUndefined()
   })
 
   it('a slide with no picture still takes the page', async () => {

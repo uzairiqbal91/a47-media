@@ -1,0 +1,1019 @@
+import type { SupabaseClient } from '@supabase/supabase-js'
+import { NextResponse } from 'next/server'
+import { authorizeAutomationById } from '@/lib/automation/authorize-automation'
+import { isEvergreenBeat } from '@/lib/automation/evergreen-beat'
+import { notifyAutomationOutcome } from '@/lib/automation/notify'
+import { runWorkspaceAgentTurn, type AgentTurnOutcome } from '@/lib/automation/agent-runner'
+import { draftIdForAgentTask } from '@/lib/automation/finish-notify'
+import {
+  automationPageUrl,
+  makesLabel,
+  outputFromBody,
+  quoteAdAutomation,
+  readAutomationOutput,
+  resultUrlFor,
+} from '@/lib/automation/output-type'
+import {
+  AD_UNPRICED_MESSAGE,
+  assessAdUsage,
+  executeAdAutomation,
+  refuseAdAutomation,
+} from '@/lib/automation/run-ad'
+import { assertCanGenerate } from '@/lib/workspace/mc-capability-gates'
+import {
+  resolveWorkspaceActor,
+  workspaceActorErrorResponse,
+} from '@/lib/workspace/resolve-workspace-actor'
+import { createServiceClient } from '@/lib/supabase/server'
+import {
+  noteWorkspaceOutOfUsageSafely,
+  resolveWorkspaceBilling,
+  workspaceCanPay,
+} from '@/lib/usage/workspace-billing'
+import { CLIENT_OUT_OF_USAGE_QUESTION, OUT_OF_USAGE_NOTICE } from '@/lib/agent/client/chat-send-errors'
+
+/**
+ * Create, list, edit, pause, delete and run-now for one automation.
+ * The website routes and the staff MCP tools both call this module, so the rules stay in one place.
+ */
+
+/** Same cap as the agent chat message. The instruction is the message each run sends. */
+export const MAX_INSTRUCTION_LENGTH = 10000
+
+/** One client workspace, not one person. Two staff cannot stack two budgets. */
+export const MAX_AUTOMATIONS_PER_CLIENT = 10
+
+export const DEFAULT_AUTOMATION_NAME = 'Untitled automation'
+export const DEFAULT_SCHEDULE_TIME = '09:00:00'
+/** Monday to Friday. The create dialog starts a weekly automation here. */
+export const DEFAULT_WEEKDAYS = [1, 2, 3, 4, 5] as const
+
+export const UTC_TIMEZONE_NOTE = 'Timezone UTC was used.'
+
+const AUTOMATION_WITH_RELATIONS = `
+  *,
+  format_specs (
+    id,
+    format,
+    spec_name
+  ),
+  lenses (
+    id,
+    name
+  )
+`
+
+const SCHEDULE_TYPES = ['hourly', 'daily', 'weekly'] as const
+type ScheduleType = (typeof SCHEDULE_TYPES)[number]
+
+const TWO_MINUTES_MS = 2 * 60 * 1000
+
+export type AutomationSummary = {
+  id: string
+  name: string
+  status: string
+  output_type: 'post' | 'ad'
+  makes: string
+  schedule: {
+    type: string
+    time: string | null
+    days: number[] | null
+    timezone: string
+  }
+  last_run_at: string | null
+  run_count: number
+  automation_url: string | null
+  product_url?: string
+  confirmed_run_cents?: number | null
+}
+
+type Row = Record<string, unknown>
+
+export function automationSummary(row: Row): AutomationSummary {
+  const days = Array.isArray(row.schedule_days)
+    ? row.schedule_days.filter((day): day is number => typeof day === 'number')
+    : null
+  const output = readAutomationOutput(row)
+  const id = String(row.id ?? '')
+  const workspaceId = typeof row.client_workspace_id === 'string' ? row.client_workspace_id : ''
+  return {
+    id,
+    name: typeof row.name === 'string' ? row.name : '',
+    status: typeof row.status === 'string' ? row.status : '',
+    output_type: output.type,
+    makes: makesLabel(output),
+    schedule: {
+      type: typeof row.schedule_type === 'string' ? row.schedule_type : '',
+      time: typeof row.schedule_time === 'string' ? row.schedule_time : null,
+      days,
+      timezone: typeof row.timezone === 'string' && row.timezone ? row.timezone : 'UTC',
+    },
+    last_run_at: typeof row.last_run_at === 'string' ? row.last_run_at : null,
+    run_count: typeof row.run_count === 'number' ? row.run_count : 0,
+    automation_url: automationPageUrl(workspaceId, id),
+    ...(output.type === 'ad'
+      ? { product_url: output.productUrl, confirmed_run_cents: output.confirmedRunCents }
+      : {}),
+  }
+}
+
+function isIanaTimezone(value: string): boolean {
+  try {
+    new Intl.DateTimeFormat('en-CA', { timeZone: value })
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function readWorkspaceTimezone(
+  client: SupabaseClient,
+  workspaceId: string,
+): Promise<string | null> {
+  try {
+    const routine = await client
+      .from('editorial_routines')
+      .select('timezone')
+      .eq('client_workspace_id', workspaceId)
+      .limit(1)
+      .maybeSingle()
+    const routineZone = (routine.data as { timezone?: unknown } | null)?.timezone
+    if (typeof routineZone === 'string' && routineZone.trim()) return routineZone.trim()
+
+    const workspace = await client
+      .from('client_workspaces')
+      .select('created_by')
+      .eq('id', workspaceId)
+      .maybeSingle()
+    const ownerId = (workspace.data as { created_by?: unknown } | null)?.created_by
+    if (typeof ownerId !== 'string') return null
+    const publisher = await client
+      .from('publishers')
+      .select('timezone')
+      .eq('id', ownerId)
+      .maybeSingle()
+    const zone = (publisher.data as { timezone?: unknown } | null)?.timezone
+    return typeof zone === 'string' && zone.trim() ? zone.trim() : null
+  } catch (error) {
+    console.error('[automation] workspace timezone read failed', error)
+    return null
+  }
+}
+
+/**
+ * Input, then the workspace (its routine zone, then the owner's zone), then UTC.
+ * `usedUtcFallback` is true only when neither the input nor the workspace supplied a real zone.
+ */
+export async function resolveAutomationTimezone(
+  client: SupabaseClient,
+  workspaceId: string,
+  requested: unknown,
+): Promise<{ timezone: string; usedUtcFallback: boolean }> {
+  const raw = typeof requested === 'string' ? requested.trim() : ''
+  if (raw && isIanaTimezone(raw)) return { timezone: raw, usedUtcFallback: false }
+  const workspaceZone = await readWorkspaceTimezone(client, workspaceId)
+  if (workspaceZone && isIanaTimezone(workspaceZone)) {
+    return { timezone: workspaceZone, usedUtcFallback: false }
+  }
+  return { timezone: 'UTC', usedUtcFallback: true }
+}
+
+function normalizeScheduleTime(value: string | null | undefined): string {
+  const raw = (value ?? '').trim()
+  if (!raw) return DEFAULT_SCHEDULE_TIME
+  if (/^\d{2}:\d{2}$/.test(raw)) return `${raw}:00`
+  return raw
+}
+
+/** Fills the create dialog's defaults. The website still sends every field itself. */
+export function buildMcpCreateBody(input: {
+  workspaceId: string
+  instruction: string
+  name?: string | null
+  scheduleType?: ScheduleType | null
+  scheduleTime?: string | null
+  scheduleDays?: number[] | null
+  timezone: string
+  evergreenBeat?: boolean | null
+  outputType?: 'post' | 'ad' | null
+  productUrl?: string | null
+  template?: string | null
+  style?: string | null
+  durationSec?: number | null
+  confirmSpend?: boolean | null
+}): Record<string, unknown> {
+  const scheduleType = input.scheduleType ?? 'daily'
+  const name = input.name?.trim() ? input.name.trim() : DEFAULT_AUTOMATION_NAME
+  return {
+    name,
+    instruction: input.instruction,
+    schedule_type: scheduleType,
+    schedule_time: scheduleType === 'hourly' ? null : normalizeScheduleTime(input.scheduleTime),
+    schedule_days: scheduleType === 'weekly'
+      ? (input.scheduleDays ?? [...DEFAULT_WEEKDAYS])
+      : null,
+    timezone: input.timezone,
+    evergreen_beat: input.evergreenBeat === true,
+    client_workspace_id: input.workspaceId,
+    ...(input.outputType ? { output_type: input.outputType } : {}),
+    ...(input.outputType === 'ad'
+      ? {
+          product_url: input.productUrl ?? null,
+          template: input.template ?? null,
+          style: input.style ?? null,
+          duration_sec: input.durationSec ?? null,
+          confirm_spend: input.confirmSpend === true,
+        }
+      : {}),
+  }
+}
+
+async function requireGenerate(userId: string): Promise<Response | null> {
+  return assertCanGenerate(await createServiceClient(), userId)
+}
+
+function instructionText(criteria: unknown): string {
+  if (!criteria || typeof criteria !== 'object') return ''
+  const instruction = (criteria as { instruction?: unknown }).instruction
+  return typeof instruction === 'string' ? instruction.trim() : ''
+}
+
+function oneRecord<T>(value: T | T[] | null | undefined): T | null {
+  if (Array.isArray(value)) return value[0] ?? null
+  return value ?? null
+}
+
+export async function listAutomations(input: {
+  userId: string
+  userClient: SupabaseClient
+  workspaceId: string | null
+}): Promise<Response> {
+  const { userId, userClient, workspaceId } = input
+  let query
+  if (workspaceId) {
+    const actor = await resolveWorkspaceActor(workspaceId, userId)
+    if (!actor.ok) return workspaceActorErrorResponse(actor)
+    query = actor.client
+      .from('automations')
+      .select(AUTOMATION_WITH_RELATIONS)
+      .eq('client_workspace_id', workspaceId)
+  } else {
+    query = userClient
+      .from('automations')
+      .select(AUTOMATION_WITH_RELATIONS)
+      .eq('publisher_id', userId)
+  }
+
+  const { data: automations, error } = await query.order('created_at', { ascending: false })
+  if (error) {
+    console.error('Error fetching automations:', error)
+    return NextResponse.json({ error: 'Failed to fetch automations' }, { status: 500 })
+  }
+  return NextResponse.json({ success: true, automations: automations || [] })
+}
+
+export async function getAutomation(input: {
+  userId: string
+  automationId: string
+  workspaceId?: string
+}): Promise<Response> {
+  const auth = await authorizeAutomationById(input.automationId, input.userId)
+  if (!auth.ok) return auth.response
+  if (input.workspaceId && auth.workspaceId !== input.workspaceId) {
+    return NextResponse.json({ error: 'Automation not found' }, { status: 404 })
+  }
+
+  const { data: automation, error } = await auth.client
+    .from('automations')
+    .select(AUTOMATION_WITH_RELATIONS)
+    .eq('id', input.automationId)
+    .single()
+
+  if (error || !automation) {
+    return NextResponse.json({ error: 'Automation not found' }, { status: 404 })
+  }
+  return NextResponse.json({ success: true, automation })
+}
+
+export async function createAutomation(input: {
+  userId: string
+  userClient: SupabaseClient
+  body: Record<string, unknown>
+  /** MCP may create a paused row. The website leaves this unset and the row is active. */
+  status?: 'active' | 'paused'
+}): Promise<Response> {
+  const { userId, userClient, body } = input
+
+  if (!body.name || !(body.name as string).trim()) {
+    return NextResponse.json({ error: 'Name is required' }, { status: 400 })
+  }
+
+  if (!body.schedule_type || !SCHEDULE_TYPES.includes(body.schedule_type as ScheduleType)) {
+    return NextResponse.json({ error: 'Invalid schedule type' }, { status: 400 })
+  }
+
+  if ((body.schedule_type === 'daily' || body.schedule_type === 'weekly') && !body.schedule_time) {
+    return NextResponse.json({ error: 'Schedule time is required for daily/weekly automations' }, { status: 400 })
+  }
+
+  if (body.schedule_type === 'weekly') {
+    if (!Array.isArray(body.schedule_days) || body.schedule_days.length === 0) {
+      return NextResponse.json({ error: 'At least one day must be selected for weekly automations' }, { status: 400 })
+    }
+    const validDays = body.schedule_days.every(
+      (day) => typeof day === 'number' && Number.isInteger(day) && day >= 0 && day <= 6,
+    )
+    if (!validDays) {
+      return NextResponse.json({ error: 'Invalid day values in schedule_days' }, { status: 400 })
+    }
+  }
+
+  const parsedOutput = outputFromBody(body)
+  if (!parsedOutput.ok) {
+    return NextResponse.json({ error: parsedOutput.error }, { status: 400 })
+  }
+
+  const instruction = typeof body.instruction === 'string' ? body.instruction.trim() : ''
+  if (parsedOutput.output.type === 'post' && !instruction) {
+    return NextResponse.json({ error: 'An instruction is required' }, { status: 400 })
+  }
+  if (instruction.length > MAX_INSTRUCTION_LENGTH) {
+    return NextResponse.json(
+      { error: `Instruction must be ${MAX_INSTRUCTION_LENGTH.toLocaleString()} characters or less` },
+      { status: 400 },
+    )
+  }
+
+  if (!body.client_workspace_id) {
+    return NextResponse.json({ error: 'A client workspace is required' }, { status: 400 })
+  }
+
+  const actor = await resolveWorkspaceActor(
+    String(body.client_workspace_id),
+    userId,
+    undefined,
+    { requireOnboarded: true },
+  )
+  if (!actor.ok) return workspaceActorErrorResponse(actor)
+
+  const capabilityDenial = await requireGenerate(userId)
+  if (capabilityDenial) return capabilityDenial
+
+  const clientWorkspaceId = actor.workspaceId
+  const { count } = await userClient
+    .from('automations')
+    .select('*', { count: 'exact', head: true })
+    .eq('client_workspace_id', clientWorkspaceId)
+
+  if ((count || 0) >= MAX_AUTOMATIONS_PER_CLIENT) {
+    return NextResponse.json({
+      error: `This client already has the maximum of ${MAX_AUTOMATIONS_PER_CLIENT} automations. Delete one first.`,
+    }, { status: 400 })
+  }
+
+  let confirmedRunCents: number | null = null
+  if (parsedOutput.output.type === 'ad') {
+    const quote = quoteAdAutomation(parsedOutput.output)
+    if (!quote.ok) return NextResponse.json({ error: quote.error }, { status: 400 })
+    if (body.confirm_spend !== true) {
+      return NextResponse.json({ needs_confirm: true, line: quote.line, usage_cents: quote.usageCents })
+    }
+    confirmedRunCents = quote.usageCents
+  }
+
+  const savingAd = parsedOutput.output.type === 'ad' ? parsedOutput.output : null
+  const { data: automation, error } = await userClient
+    .from('automations')
+    .insert({
+      publisher_id: userId,
+      client_workspace_id: clientWorkspaceId,
+      name: (body.name as string).trim(),
+      status: input.status === 'paused' ? 'paused' : 'active',
+      schedule_type: body.schedule_type,
+      schedule_time: body.schedule_time || null,
+      schedule_days: body.schedule_type === 'weekly' ? body.schedule_days : null,
+      timezone: body.timezone || 'UTC',
+      selection_criteria: {
+        ...(instruction ? { instruction } : {}),
+        ...(body.evergreen_beat === true ? { evergreen_beat: true } : {}),
+      },
+      format_spec_id: null,
+      lens_id: null,
+      output_type: parsedOutput.output.type,
+      ad_product_url: savingAd?.productUrl ?? null,
+      ad_template: savingAd?.template ?? null,
+      ad_style: savingAd?.style ?? null,
+      ad_duration_sec: savingAd?.durationSec ?? null,
+      confirmed_run_cents: confirmedRunCents,
+    })
+    .select(AUTOMATION_WITH_RELATIONS)
+    .single()
+
+  if (error) {
+    console.error('Error creating automation:', error)
+    if ((error as { code?: string }).code === '23502') {
+      return NextResponse.json(
+        { error: 'The automations engine is not fully cut over yet (a database migration is pending). Please try again shortly.' },
+        { status: 503 },
+      )
+    }
+    return NextResponse.json({ error: 'Failed to create automation' }, { status: 500 })
+  }
+
+  return NextResponse.json({ success: true, automation })
+}
+
+export async function updateAutomation(input: {
+  userId: string
+  userClient: SupabaseClient
+  automationId: string
+  body: Record<string, unknown>
+  workspaceId?: string
+}): Promise<Response> {
+  const { userId, userClient, automationId, body } = input
+  const auth = await authorizeAutomationById(automationId, userId)
+  if (!auth.ok) return auth.response
+  if (input.workspaceId && auth.workspaceId !== input.workspaceId) {
+    return NextResponse.json({ error: 'Automation not found' }, { status: 404 })
+  }
+
+  const capabilityDenial = await requireGenerate(userId)
+  if (capabilityDenial) return capabilityDenial
+
+  const { client } = auth
+  const { data: currentRow, error: currentError } = await client
+    .from('automations')
+    .select('selection_criteria, output_type, ad_product_url, ad_template, ad_style, ad_duration_sec, confirmed_run_cents, last_result_id, status')
+    .eq('id', automationId)
+    .single()
+  if (currentError || !currentRow) {
+    return NextResponse.json({ error: 'Automation not found' }, { status: 404 })
+  }
+  const currentOutput = readAutomationOutput(currentRow as Row)
+  const updates: Record<string, unknown> = { updated_at: new Date().toISOString() }
+
+  if (body.name !== undefined) {
+    if (!(body.name as string).trim()) {
+      return NextResponse.json({ error: 'Name is required' }, { status: 400 })
+    }
+    updates.name = (body.name as string).trim()
+  }
+
+  if (body.schedule_type !== undefined) {
+    if (!SCHEDULE_TYPES.includes(body.schedule_type as ScheduleType)) {
+      return NextResponse.json({ error: 'Invalid schedule type' }, { status: 400 })
+    }
+    updates.schedule_type = body.schedule_type
+  }
+
+  if (body.schedule_time !== undefined) updates.schedule_time = body.schedule_time
+  if (body.schedule_days !== undefined) {
+    if (body.schedule_days !== null) {
+      if (
+        !Array.isArray(body.schedule_days)
+        || !body.schedule_days.every(
+          (day) => typeof day === 'number' && Number.isInteger(day) && day >= 0 && day <= 6,
+        )
+      ) {
+        return NextResponse.json({ error: 'Invalid day values in schedule_days' }, { status: 400 })
+      }
+    }
+    updates.schedule_days = body.schedule_days
+  }
+
+  if (body.timezone !== undefined) updates.timezone = body.timezone
+
+  if (body.instruction !== undefined || body.evergreen_beat !== undefined) {
+    const existing = (currentRow as Row).selection_criteria
+    const criteria = existing && typeof existing === 'object' && !Array.isArray(existing)
+      ? { ...(existing as Record<string, unknown>) }
+      : {}
+    if (body.instruction !== undefined) {
+      const instruction = typeof body.instruction === 'string' ? body.instruction.trim() : ''
+      if (!instruction) {
+        return NextResponse.json({ error: 'An instruction is required' }, { status: 400 })
+      }
+      if (instruction.length > MAX_INSTRUCTION_LENGTH) {
+        return NextResponse.json(
+          { error: `Instruction must be ${MAX_INSTRUCTION_LENGTH.toLocaleString()} characters or less` },
+          { status: 400 },
+        )
+      }
+      criteria.instruction = instruction
+    }
+    if (body.evergreen_beat !== undefined) {
+      if (body.evergreen_beat === true) criteria.evergreen_beat = true
+      else delete criteria.evergreen_beat
+    }
+    updates.selection_criteria = criteria
+  }
+
+  if (body.selection_criteria !== undefined) {
+    const criteria = body.selection_criteria as { topic_description?: unknown } | null
+    if (
+      criteria?.topic_description
+      && typeof criteria.topic_description === 'string'
+      && criteria.topic_description.length > 500
+    ) {
+      return NextResponse.json({ error: 'Topic description must be 500 characters or less' }, { status: 400 })
+    }
+    updates.selection_criteria = body.selection_criteria
+  }
+
+  if (body.format_spec_id !== undefined) {
+    const { data: formatSpec } = await userClient
+      .from('format_specs')
+      .select('id')
+      .eq('id', body.format_spec_id as string)
+      .single()
+    if (!formatSpec) {
+      return NextResponse.json({ error: 'Invalid format specification' }, { status: 400 })
+    }
+    updates.format_spec_id = body.format_spec_id
+  }
+
+  if (body.lens_id !== undefined) {
+    const { data: lens } = await userClient
+      .from('lenses')
+      .select('id')
+      .eq('id', body.lens_id as string)
+      .eq('publisher_id', userId)
+      .is('archived_at', null)
+      .single()
+    if (!lens) {
+      return NextResponse.json({ error: 'Invalid or archived House Lens' }, { status: 400 })
+    }
+    updates.lens_id = body.lens_id
+  }
+
+  const parsedOutput = outputFromBody(body, currentOutput)
+  if (!parsedOutput.ok) return NextResponse.json({ error: parsedOutput.error }, { status: 400 })
+  if (parsedOutput.changed) {
+    if (parsedOutput.output.type === 'ad') {
+      const quote = quoteAdAutomation(parsedOutput.output)
+      if (!quote.ok) return NextResponse.json({ error: quote.error }, { status: 400 })
+      if (body.confirm_spend !== true) {
+        return NextResponse.json({ needs_confirm: true, line: quote.line, usage_cents: quote.usageCents })
+      }
+      updates.output_type = 'ad'
+      updates.ad_product_url = parsedOutput.output.productUrl
+      updates.ad_template = parsedOutput.output.template
+      updates.ad_style = parsedOutput.output.style
+      updates.ad_duration_sec = parsedOutput.output.durationSec
+      updates.confirmed_run_cents = quote.usageCents
+    } else {
+      updates.output_type = 'post'
+      updates.ad_product_url = null
+      updates.ad_template = null
+      updates.ad_style = null
+      updates.ad_duration_sec = null
+      updates.confirmed_run_cents = null
+    }
+  }
+
+  const { data: automation, error } = await client
+    .from('automations')
+    .update(updates)
+    .eq('id', automationId)
+    .select(AUTOMATION_WITH_RELATIONS)
+    .single()
+
+  if (error) {
+    console.error('Error updating automation:', error)
+    return NextResponse.json({ error: 'Failed to update automation' }, { status: 500 })
+  }
+  return NextResponse.json({ success: true, automation })
+}
+
+function activationRefusal(existing: Row): Response | null {
+  const workspaceRecord = oneRecord(
+    existing.client_workspaces as { archived_at: string | null } | { archived_at: string | null }[] | null,
+  )
+  if (workspaceRecord?.archived_at) {
+    return NextResponse.json(
+      { error: 'Cannot activate: this client workspace has been archived. Unarchive the client first.' },
+      { status: 400 },
+    )
+  }
+
+  const output = readAutomationOutput(existing)
+  if (output.type === 'ad') {
+    if (!output.productUrl) {
+      return NextResponse.json(
+        { error: 'Cannot activate: add a product link before turning this ad on.' },
+        { status: 400 },
+      )
+    }
+    return null
+  }
+
+  const instruction = instructionText(existing.selection_criteria)
+  const hasLegacyPipeline = Boolean(existing.format_spec_id && existing.lens_id)
+  if (!instruction && !hasLegacyPipeline) {
+    return NextResponse.json(
+      { error: 'Cannot activate: add an instruction for this automation before enabling it.' },
+      { status: 400 },
+    )
+  }
+
+  if (!instruction && hasLegacyPipeline) {
+    const lensRecord = oneRecord(
+      existing.lenses as { archived_at: string | null } | { archived_at: string | null }[] | null,
+    )
+    if (lensRecord?.archived_at) {
+      return NextResponse.json(
+        { error: 'Cannot activate: the selected House Lens has been archived. Edit this automation to choose a different lens.' },
+        { status: 400 },
+      )
+    }
+  }
+  return null
+}
+
+export async function setAutomationStatus(input: {
+  userId: string
+  automationId: string
+  /** Omit to flip, which is what the website pause button does. */
+  status?: 'active' | 'paused'
+  workspaceId?: string
+  /** Required before an ad is turned on. The reply is the per-run price until this is true. */
+  confirmSpend?: boolean
+}): Promise<Response> {
+  const auth = await authorizeAutomationById(input.automationId, input.userId)
+  if (!auth.ok) return auth.response
+  if (input.workspaceId && auth.workspaceId !== input.workspaceId) {
+    return NextResponse.json({ error: 'Automation not found' }, { status: 404 })
+  }
+
+  const capabilityDenial = await requireGenerate(input.userId)
+  if (capabilityDenial) return capabilityDenial
+
+  const { client } = auth
+  const { data: existing, error: fetchError } = await client
+    .from('automations')
+    .select('status, selection_criteria, format_spec_id, lens_id, lenses (archived_at), client_workspaces (archived_at), output_type, ad_product_url, ad_template, ad_style, ad_duration_sec, confirmed_run_cents')
+    .eq('id', input.automationId)
+    .single()
+
+  if (fetchError || !existing) {
+    return NextResponse.json({ error: 'Automation not found' }, { status: 404 })
+  }
+
+  const current = (existing as Row).status === 'active' ? 'active' : 'paused'
+  const next = input.status ?? (current === 'active' ? 'paused' : 'active')
+  let confirmedRunCents: number | null = null
+  if (next === 'active') {
+    const refusal = activationRefusal(existing as Row)
+    if (refusal) return refusal
+    const output = readAutomationOutput(existing as Row)
+    if (output.type === 'ad') {
+      const quote = quoteAdAutomation(output)
+      if (!quote.ok) return NextResponse.json({ error: quote.error }, { status: 400 })
+      if (input.confirmSpend !== true) {
+        return NextResponse.json({ needs_confirm: true, line: quote.line, usage_cents: quote.usageCents })
+      }
+      confirmedRunCents = quote.usageCents
+    }
+  }
+
+  const { data: automation, error } = await client
+    .from('automations')
+    .update({
+      status: next,
+      updated_at: new Date().toISOString(),
+      ...(confirmedRunCents != null ? { confirmed_run_cents: confirmedRunCents } : {}),
+    })
+    .eq('id', input.automationId)
+    .select(`
+      *,
+      format_specs (
+        id,
+        format,
+        spec_name
+      )
+    `)
+    .single()
+
+  if (error) {
+    console.error('Error toggling automation:', error)
+    return NextResponse.json({ error: 'Failed to toggle automation' }, { status: 500 })
+  }
+  return NextResponse.json({ success: true, automation })
+}
+
+export async function deleteAutomation(input: {
+  userId: string
+  automationId: string
+  workspaceId?: string
+}): Promise<Response> {
+  const auth = await authorizeAutomationById(input.automationId, input.userId)
+  if (!auth.ok) return auth.response
+  if (input.workspaceId && auth.workspaceId !== input.workspaceId) {
+    return NextResponse.json({ error: 'Automation not found' }, { status: 404 })
+  }
+
+  const capabilityDenial = await requireGenerate(input.userId)
+  if (capabilityDenial) return capabilityDenial
+
+  const { error } = await auth.client.from('automations').delete().eq('id', input.automationId)
+  if (error) {
+    console.error('Error deleting automation:', error)
+    return NextResponse.json({ error: 'Failed to delete automation' }, { status: 500 })
+  }
+  return NextResponse.json({ success: true })
+}
+
+export type PreparedAutomationRun =
+  | { ok: false; response: Response }
+  | {
+      ok: true
+      execute: () => Promise<{ taskId: string | null; generationId?: string | null; error: string | null }>
+    }
+
+async function claimAutomation(
+  serviceClient: SupabaseClient,
+  automationId: string,
+): Promise<{ ok: true; claimedAt: string } | { ok: false; response: Response }> {
+  const claimedAt = new Date().toISOString()
+  const twoMinutesAgo = new Date(Date.now() - TWO_MINUTES_MS)
+  const { data: fresh } = await serviceClient
+    .from('automations')
+    .select('last_run_at, run_count')
+    .eq('id', automationId)
+    .single()
+  if (fresh?.last_run_at && new Date(fresh.last_run_at) > twoMinutesAgo) {
+    return {
+      ok: false,
+      response: NextResponse.json(
+        { error: 'This automation just ran within the last 2 minutes. Please wait before running again.' },
+        { status: 409 },
+      ),
+    }
+  }
+
+  const observedLastRun = fresh?.last_run_at ?? null
+  let claimQuery = serviceClient
+    .from('automations')
+    .update({ last_run_at: claimedAt, run_count: (fresh?.run_count ?? 0) + 1 })
+    .eq('id', automationId)
+  claimQuery = observedLastRun === null
+    ? claimQuery.is('last_run_at', null)
+    : claimQuery.eq('last_run_at', observedLastRun)
+  const { data: claimedRows } = await claimQuery.select('id')
+  if (!claimedRows || claimedRows.length === 0) {
+    return {
+      ok: false,
+      response: NextResponse.json(
+        { error: 'This automation just started running. Please wait before running again.' },
+        { status: 409 },
+      ),
+    }
+  }
+  return { ok: true, claimedAt }
+}
+
+function taskIdOf(outcome: AgentTurnOutcome): string | null {
+  if (outcome.ok) return outcome.taskId
+  if (outcome.reason === 'task_needs_attention') return outcome.taskId ?? null
+  return null
+}
+
+/**
+ * Authorize, check usage, and claim the row. The caller starts the turn.
+ * The website does that in `after` so the page returns immediately. MCP waits for the task id.
+ */
+export async function prepareAutomationRun(input: {
+  userId: string
+  automationId: string
+  runOnA47?: boolean
+  workspaceId?: string
+  /** Required on every manual ad run. A matching stored price is not a yes. */
+  confirmSpend?: boolean
+}): Promise<PreparedAutomationRun> {
+  const auth = await authorizeAutomationById(input.automationId, input.userId, { requireOnboarded: true })
+  if (!auth.ok) return { ok: false, response: auth.response }
+  if (input.workspaceId && auth.workspaceId !== input.workspaceId) {
+    return { ok: false, response: NextResponse.json({ error: 'Automation not found' }, { status: 404 }) }
+  }
+
+  const capabilityDenial = await requireGenerate(input.userId)
+  if (capabilityDenial) return { ok: false, response: capabilityDenial }
+
+  const { client: serviceClient, ownerUserId, workspaceId } = auth
+  if (!workspaceId) {
+    return {
+      ok: false,
+      response: NextResponse.json(
+        { error: 'This automation is not attached to a client workspace and cannot run in the new engine.' },
+        { status: 400 },
+      ),
+    }
+  }
+
+  const { data: automation } = await serviceClient
+    .from('automations')
+    .select('name, selection_criteria, output_type, ad_product_url, ad_template, ad_style, ad_duration_sec, confirmed_run_cents')
+    .eq('id', input.automationId)
+    .single()
+
+  const output = readAutomationOutput(automation as Row | null)
+  const instruction = instructionText(automation?.selection_criteria)
+  const automationName = (automation?.name as string | undefined) ?? 'Automation'
+  const criteria = automation?.selection_criteria
+
+  if (output.type === 'ad') {
+    if (!output.productUrl) {
+      return {
+        ok: false,
+        response: NextResponse.json(
+          { error: 'This automation has no product link. Edit it before running.' },
+          { status: 400 },
+        ),
+      }
+    }
+    if (input.confirmSpend !== true) {
+      const quote = quoteAdAutomation(output)
+      if (!quote.ok) {
+        return { ok: false, response: NextResponse.json({ error: quote.error }, { status: 400 }) }
+      }
+      return {
+        ok: false,
+        response: NextResponse.json({ needs_confirm: true, line: quote.line, usage_cents: quote.usageCents }),
+      }
+    }
+    const usage = await assessAdUsage(serviceClient, {
+      workspaceId,
+      ownerUserId,
+      cents: output.confirmedRunCents,
+    })
+    if (!usage.ok) {
+      await refuseAdAutomation(serviceClient, {
+        automationId: input.automationId,
+        ownerUserId,
+        name: automationName,
+        decision: usage,
+      })
+      return {
+        ok: false,
+        response: NextResponse.json(
+          { error: usage.message, reason: usage.kind },
+          { status: usage.kind === 'out_of_usage' ? 402 : 400 },
+        ),
+      }
+    }
+    const confirmedRunCents = output.confirmedRunCents ?? null
+    if (confirmedRunCents == null) {
+      return {
+        ok: false,
+        response: NextResponse.json({ error: AD_UNPRICED_MESSAGE, reason: 'unpriced' }, { status: 400 }),
+      }
+    }
+    const claimed = await claimAutomation(serviceClient, input.automationId)
+    if (!claimed.ok) return claimed
+    const publisherId = usage.publisherId
+    return {
+      ok: true,
+      execute: async () => {
+        try {
+          const result = await executeAdAutomation(serviceClient, {
+            automationId: input.automationId,
+            ownerUserId,
+            name: automationName,
+            publisherId,
+            claimedAt: claimed.claimedAt,
+            fields: { ...output, confirmedRunCents },
+          })
+          if (!result.ok) return { taskId: null, generationId: null, error: result.message }
+          return { taskId: null, generationId: result.generationId, error: null }
+        } catch (err) {
+          console.error('[RunNow] Ad run failed:', err)
+          return { taskId: null, generationId: null, error: 'Failed to start automation run' }
+        }
+      },
+    }
+  }
+
+  if (!instruction) {
+    return {
+      ok: false,
+      response: NextResponse.json(
+        { error: 'This automation has no instruction. Edit it to add one before running.' },
+        { status: 400 },
+      ),
+    }
+  }
+
+  let runOnA47ConfirmedBy: string | undefined
+  try {
+    const billing = await resolveWorkspaceBilling(serviceClient, { workspaceId, actorUserId: input.userId })
+    if (billing.paidBy === 'client' && !(await workspaceCanPay(serviceClient, billing))) {
+      await noteWorkspaceOutOfUsageSafely(serviceClient, billing)
+      if (!(billing.actorIsStaff && input.runOnA47 === true)) {
+        return {
+          ok: false,
+          response: NextResponse.json(
+            {
+              error: billing.actorIsStaff ? CLIENT_OUT_OF_USAGE_QUESTION : OUT_OF_USAGE_NOTICE,
+              reason: 'client_out_of_usage',
+              canRunOnA47: billing.actorIsStaff,
+            },
+            { status: 402 },
+          ),
+        }
+      }
+      runOnA47ConfirmedBy = input.userId
+    }
+  } catch (billingError) {
+    console.error('[RunNow] billing check failed — running', billingError)
+  }
+
+  const claimed = await claimAutomation(serviceClient, input.automationId)
+  if (!claimed.ok) return claimed
+
+  const automationId = input.automationId
+  return {
+    ok: true,
+    execute: async () => {
+      try {
+        const outcome = await runWorkspaceAgentTurn({
+          workspaceId,
+          ownerUserId,
+          instruction,
+          serviceClient,
+          automationId,
+          ...(runOnA47ConfirmedBy ? { runOnA47ConfirmedBy } : {}),
+          evergreenBeat: isEvergreenBeat(criteria),
+        })
+        await notifyAutomationOutcome(serviceClient, {
+          automationId,
+          ownerUserId,
+          automationName,
+          outcome,
+        })
+        if (!outcome.ok) return { taskId: taskIdOf(outcome), error: outcome.message }
+        return { taskId: outcome.taskId, error: null }
+      } catch (err) {
+        console.error('[RunNow] Background run failed:', err)
+        return { taskId: null, error: 'Failed to start automation run' }
+      }
+    },
+  }
+}
+
+export type AutomationRunView = AutomationSummary & {
+  result_url: string | null
+  task: {
+    id: string
+    status: string
+    error_code: string | null
+    draft_id: string | null
+  } | null
+}
+
+export async function readAutomationResult(input: {
+  userId: string
+  automationId: string
+  workspaceId: string
+}): Promise<Response> {
+  const loaded = await getAutomation({
+    userId: input.userId,
+    automationId: input.automationId,
+    workspaceId: input.workspaceId,
+  })
+  if (loaded.status !== 200) return loaded
+  const body = await loaded.json() as { automation?: Row }
+  const automation = body.automation
+  if (!automation) {
+    return NextResponse.json({ error: 'Automation not found' }, { status: 404 })
+  }
+
+  const auth = await authorizeAutomationById(input.automationId, input.userId)
+  if (!auth.ok) return auth.response
+
+  const { data: task } = await auth.client
+    .from('agent_tasks')
+    .select('id, status, last_error_code')
+    .eq('workspace_id', input.workspaceId)
+    .eq('trigger_type', 'automation')
+    .eq('input->>automationId', input.automationId)
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle()
+
+  const taskRow = task as { id?: string; status?: string; last_error_code?: string | null } | null
+  const draftId = taskRow?.id ? await draftIdForAgentTask(auth.client, taskRow.id) : null
+  const output = readAutomationOutput(automation)
+  const result: AutomationRunView = {
+    ...automationSummary(automation),
+    result_url: resultUrlFor(input.workspaceId, output, draftId),
+    task: taskRow?.id
+      ? {
+          id: taskRow.id,
+          status: typeof taskRow.status === 'string' ? taskRow.status : '',
+          error_code: typeof taskRow.last_error_code === 'string' ? taskRow.last_error_code : null,
+          draft_id: draftId,
+        }
+      : null,
+  }
+  return NextResponse.json({ success: true, result })
+}

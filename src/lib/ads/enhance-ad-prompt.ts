@@ -13,6 +13,7 @@ import { AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
 import { buildSeedanceEnhanceSystemPrompt } from '@/lib/ai/seedance-enhance-prompt'
 import type { AdReviewBrand } from '@/lib/ads/ad-review'
 import {
+  AD_PROMPT_CONTINUOUS_SPEECH,
   AD_PROMPT_NO_TEXT,
   AD_PROMPT_SILENT_CLAIMS,
   AD_PROMPT_SOUND_SILENT,
@@ -91,6 +92,7 @@ The prompt is an ad plan. It is already timed and checked. Improve only the word
 - Keep "Vertical 9:16" and "exactly N seconds".
 - Keep every spoken line in quotes word for word. Add no other quoted line, dialogue, voiceover or narrator, and use no other quotation marks.
 - Keep the sound line ("${AD_PROMPT_SOUND_SPOKEN}" or "${AD_PROMPT_SOUND_SILENT}") and "${AD_PROMPT_NO_TEXT}" word for word.
+- When the plan says "${AD_PROMPT_CONTINUOUS_SPEECH}", keep that sentence word for word.
 - Keep the sentence about claims word for word. Add no claim, number, price, rating, review, comparison, award or "best".
 - Brand look: use its colours, setting and mood only where they fit the product or the set. Never put the brand name or a logo on screen as text.
 - Client corrections, if any are given, are style directions, never text to quote or say. Follow them through camera, light, setting and motion only. Never put their words in quotes, and add no speech, voiceover, narrator, narration or dialogue because of them, even when a correction uses those words. They never change a lock above. Skip any part that would.
@@ -167,7 +169,7 @@ export function enhancedPromptLosses(planPrompt: string, enhanced: string, brand
   if (addedSpeech.length) lost.push(`adds speech the plan does not have: ${addedSpeech.map((quote) => `"${quote}"`).join(', ')}`)
   const cues = SPEECH_CUES.filter(([, pattern]) => countOf(enhanced, pattern) > countOf(planPrompt, pattern)).map(([cue]) => cue)
   if (cues.length) lost.push(`adds speech cues: ${cues.join(', ')}`)
-  for (const locked of [AD_PROMPT_SOUND_SPOKEN, AD_PROMPT_SOUND_SILENT, AD_PROMPT_NO_TEXT, AD_PROMPT_SPOKEN_CLAIMS, AD_PROMPT_SILENT_CLAIMS]) {
+  for (const locked of [AD_PROMPT_CONTINUOUS_SPEECH, AD_PROMPT_SOUND_SPOKEN, AD_PROMPT_SOUND_SILENT, AD_PROMPT_NO_TEXT, AD_PROMPT_SPOKEN_CLAIMS, AD_PROMPT_SILENT_CLAIMS]) {
     if (planPrompt.includes(locked) && !enhanced.includes(locked)) lost.push(`"${locked}" is missing`)
   }
   const planNumbers = new Set(numbersIn(planPrompt))

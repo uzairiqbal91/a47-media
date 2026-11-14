@@ -809,6 +809,14 @@ export interface Automation {
   // `selection_criteria`. Legacy article-selection automations still carry non-null values.
   format_spec_id: string | null
   lens_id: string | null
+  /** Missing on rows loaded before ENG-2082. Read it through `readAutomationOutput`, which treats that as a post. */
+  output_type?: 'post' | 'ad'
+  ad_product_url?: string | null
+  ad_template?: string | null
+  ad_style?: string | null
+  ad_duration_sec?: number | null
+  confirmed_run_cents?: number | null
+  last_result_id?: string | null
   created_at: string
   updated_at: string
   last_run_at?: string
@@ -857,6 +865,8 @@ export interface NotificationPreview {
   href?: string
   /** The `daily_plans` row this notification is about, so a surface need not parse `href`. */
   plan_id?: string | null
+  /** The agent task this automation bell already covered, so a later finish does not write a second row. */
+  agentTaskId?: string
 }
 
 export interface Notification {
@@ -2729,6 +2739,13 @@ export type Database = {
           timezone: string | null
           updated_at: string | null
           video_type_id: string | null
+          output_type: string
+          ad_product_url: string | null
+          ad_template: string | null
+          ad_style: string | null
+          ad_duration_sec: number | null
+          confirmed_run_cents: number | null
+          last_result_id: string | null
         }
         Insert: {
           client_workspace_id?: string | null
@@ -2749,6 +2766,13 @@ export type Database = {
           timezone?: string | null
           updated_at?: string | null
           video_type_id?: string | null
+          output_type?: string
+          ad_product_url?: string | null
+          ad_template?: string | null
+          ad_style?: string | null
+          ad_duration_sec?: number | null
+          confirmed_run_cents?: number | null
+          last_result_id?: string | null
         }
         Update: {
           client_workspace_id?: string | null
@@ -2769,6 +2793,13 @@ export type Database = {
           timezone?: string | null
           updated_at?: string | null
           video_type_id?: string | null
+          output_type?: string
+          ad_product_url?: string | null
+          ad_template?: string | null
+          ad_style?: string | null
+          ad_duration_sec?: number | null
+          confirmed_run_cents?: number | null
+          last_result_id?: string | null
         }
         Relationships: [
           {

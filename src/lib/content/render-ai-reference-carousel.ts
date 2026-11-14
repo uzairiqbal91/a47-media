@@ -1153,6 +1153,27 @@ export function imageMimeOf(bytes: Buffer): string {
   return 'image/jpeg'
 }
 
+/**
+ * ENG-615 — a template (backup) slide's stored clean background, read off
+ * `render_metadata.layout_metrics[]` by slide position. ENG-2064 — with the STYLE reference it was
+ * drawn from, and whether that background already carries the words' panel, fade or plain page.
+ */
+type StoredLayoutMetric = { position: number; backgroundUrl: string; referencePosition?: number; textBackdropPainted?: true }
+
+/** ENG-2064 — a stored metric as read back from jsonb: only the fields this code wrote, well formed. */
+function readStoredLayoutMetric(entry: unknown): StoredLayoutMetric | null {
+  const row = entry as Record<string, unknown> | null
+  if (!row || typeof row.position !== 'number' || typeof row.backgroundUrl !== 'string') return null
+  const { referencePosition, textBackdropPainted, ...rest } = row
+  return {
+    ...rest,
+    position: row.position,
+    backgroundUrl: row.backgroundUrl,
+    ...(typeof referencePosition === 'number' && Number.isInteger(referencePosition) ? { referencePosition } : {}),
+    ...(textBackdropPainted === true ? { textBackdropPainted: true as const } : {}),
+  }
+}
+
 interface RepaintSource {
   variantId: string
   /** The slides this repaint paints, numbered as the deck it renders. */
@@ -1165,7 +1186,7 @@ interface RepaintSource {
   keptFrom: Array<number | null>
   imageUrls: string[]
   slides: Array<Record<string, unknown> & { position: number }>
-  layoutMetrics: Array<{ position: number; backgroundUrl: string }>
+  layoutMetrics: StoredLayoutMetric[]
   /** ENG-983 — each slide's real photo address (`semantic_image_assignments`), desk-placed or not. */
   photoUrls?: Array<{ position: number; imageUrl: string }>
   /**
@@ -1297,7 +1318,7 @@ export async function loadRepaintSource(
   const slides = (Array.isArray(metadata.slides) ? metadata.slides : [])
     .filter((entry): entry is Record<string, unknown> & { position: number } => Boolean(entry) && typeof (entry as { position?: unknown }).position === 'number')
   const layoutMetrics = (Array.isArray(metadata.layout_metrics) ? metadata.layout_metrics : [])
-    .filter((entry): entry is { position: number; backgroundUrl: string } => typeof (entry as { position?: unknown })?.position === 'number' && typeof (entry as { backgroundUrl?: unknown })?.backgroundUrl === 'string')
+    .flatMap((entry) => readStoredLayoutMetric(entry) ?? [])
   const semantic = metadata.semantic_image_assignments as { assignments?: unknown } | undefined
   const photoUrls = (Array.isArray(semantic?.assignments) ? semantic.assignments : [])
     .flatMap((entry) => {
@@ -1517,7 +1538,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
   const urls = new Array<string>(context.input.slides.length).fill('')
   const slideMetadata = new Array<Record<string, unknown>>(context.input.slides.length)
   // ENG-917 — the kept slides: the source render's image and record, marked as kept.
-  const keptLayoutMetrics: Array<{ position: number; backgroundUrl: string }> = []
+  const keptLayoutMetrics: StoredLayoutMetric[] = []
   if (repaintSource) {
     context.input.slides.forEach((slide, index) => {
       // ENG-976 — the source slide this one keeps: its own number there, which an added slide may have moved.
@@ -1546,7 +1567,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
   // that already has the text baked in. Read off `render_metadata.layout_metrics[position].backgroundUrl`.
   // ENG-1731 review — and how the template fitted the words, which the QA snapshot turns into
   // `copy_fit_fallback_used` / `operator_words_kept_over_box`, as it does for the html loop's slides.
-  const fallbackLayoutMetrics: Array<{ position: number; backgroundUrl: string } & Pick<HtmlFallbackSlideResult, 'copyFitFallback' | 'copyShortening'>> = [...keptLayoutMetrics]
+  const fallbackLayoutMetrics: Array<StoredLayoutMetric & Pick<HtmlFallbackSlideResult, 'copyFitFallback' | 'copyShortening'>> = [...keptLayoutMetrics]
   let manifests: CarouselReferenceManifest[] = []
   /** ENG-1904 — STYLE URLs of a saved set's painted samples: their photo colour is ours, not a treatment. */
   let paintedSampleStyleUrls = new Set<string>()
@@ -1906,6 +1927,10 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         fallbackLayoutMetrics.push({
           position: slide.position,
           backgroundUrl: params.serviceClient.storage.from('A47').getPublicUrl(bgPath).data.publicUrl,
+          // ENG-2064 — the export lays its text boxes from the same STYLE reference this slide was
+          // drawn from, and lays no panel of its own over a background that already carries one.
+          ...(referencePosition === undefined ? {} : { referencePosition }),
+          ...(fallback.textBackdropPainted ? { textBackdropPainted: true as const } : {}),
           ...(fallback.copyFitFallback ? { copyFitFallback: fallback.copyFitFallback } : {}),
           ...(fallback.copyShortening ? { copyShortening: fallback.copyShortening } : {}),
         })

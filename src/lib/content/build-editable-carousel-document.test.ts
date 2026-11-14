@@ -151,6 +151,53 @@ describe('buildEditableCarouselDocument', () => {
     expect(doc.reasonCodes ?? []).not.toContain('clean_source_photo_missing')
   })
 
+  it('ENG-2064: lays no text panel over a template background whose fade is already painted in', () => {
+    const base = input('', '')
+    base.slides[0].resolvedImageUrl = undefined
+    base.styleProfile.referenceSequence = [{
+      position: 1, archetypeId: 'cover',
+      layout: {
+        source: 'reconciled_component_analysis', confidence: 0.9, warnings: [],
+        mediaBox: { x: 0, y: 0, width: 1, height: 0.688 },
+        backgroundTreatment: { type: 'solid_panel', box: { x: 0, y: 0.688, width: 1, height: 0.312 }, color: '#332a28', opacity: 1, confidence: 0.77, source: 'pixel_measurement' },
+      },
+    }] as unknown as CarouselRenderInput['styleProfile']['referenceSequence']
+    const metric = { position: 1, backgroundUrl: 'https://assets.example/slide-1-bg.png' }
+    const exportWith = (extra: Record<string, unknown>) => buildEditableCarouselDocument({
+      input: base,
+      variant: { id: 'variant-3', method: 'ai_reference' as const, imageUrls: ['https://assets.example/composite.png'], renderMetadata: { layout_metrics: [{ ...metric, ...extra }] } },
+    })
+    const faded = exportWith({ textBackdropPainted: true })
+    expect(faded.slides[0].elements.map((element) => element.name)).not.toContain('Text panel')
+    expect(faded.slides[0].elements[0]).toMatchObject({ name: 'Clean background', box: { x: 0, y: 0, width: 1, height: 1 } })
+    // Without the flag (older renders, or a style with a real panel) the panel stays, as before.
+    expect(exportWith({}).slides[0].elements.find((element) => element.name === 'Text panel')).toMatchObject({ fill: '#332a28' })
+  })
+
+  it('ENG-2064: a template slide keeps the STYLE reference it was drawn from', () => {
+    const base = input('', '')
+    base.slides[0].resolvedImageUrl = undefined
+    const layoutWithPanelAt = (y: number) => ({
+      source: 'reconciled_component_analysis', confidence: 0.9, warnings: [],
+      backgroundTreatment: { type: 'solid_panel', box: { x: 0, y, width: 1, height: 1 - y }, color: '#111111', opacity: 1, confidence: 0.9, source: 'pixel_measurement' },
+    })
+    base.styleProfile.referenceSequence = [
+      { position: 1, archetypeId: 'cover', layout: layoutWithPanelAt(0.5) },
+      { position: 2, archetypeId: 'cover', layout: layoutWithPanelAt(0.7) },
+    ] as unknown as CarouselRenderInput['styleProfile']['referenceSequence']
+    const panelY = (metric: Record<string, unknown>) => {
+      const document = buildEditableCarouselDocument({
+        input: base,
+        variant: { id: 'variant-4', method: 'ai_reference' as const, imageUrls: ['https://assets.example/composite.png'], renderMetadata: { layout_metrics: [metric] } },
+      })
+      const panel = document.slides[0].elements.find((element) => element.name === 'Text panel')
+      return panel?.box.y
+    }
+    const metric = { position: 1, backgroundUrl: 'https://assets.example/slide-1-bg.png' }
+    expect(panelY({ ...metric, referencePosition: 2 })).toBeCloseTo(0.7, 3)
+    expect(panelY(metric)).toBeCloseTo(0.5, 3)
+  })
+
   it('builds a layered document from structured copy and clean brand assets', () => {
     const document = buildEditableCarouselDocument({ input: input(), variant })
     expect(document.classification).toBe('layered')

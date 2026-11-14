@@ -35,10 +35,11 @@ function adTools(allowed: readonly string[]): string[] {
 }
 
 /**
- * ENG-2034 — a follow-up to a watch that is still running. The message that asks for it ("is it
- * done?") names no group, so a group must never hide it. It still has to be in `allowed`.
+ * A follow-up the group would hide, kept when the caller may already use it.
+ * `get_watch_result` answers a watch that is still running (ENG-2034).
+ * `list_workspaces` is how a caller learns a workspace id.
  */
-const ALWAYS_LISTED = ['get_watch_result'] as const
+const ALWAYS_LISTED = ['get_watch_result', 'list_workspaces'] as const
 
 export function mcpToolsForMessage(
   text: string | null | undefined,

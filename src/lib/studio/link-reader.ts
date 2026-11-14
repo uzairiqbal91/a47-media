@@ -184,6 +184,8 @@ export function parseProductJsonLd(html: string): ProductData | null {
  */
 function pageMeta(html: string): {
   title: string | null
+  shareTitle: string | null
+  documentTitle: string | null
   description: string | null
   itemImages: string[]
   namedImages: string[]
@@ -202,6 +204,8 @@ function pageMeta(html: string): {
   return {
     // A photo named after the item confirms the name without the shop's " - Site Name" suffix.
     title: item.name ?? (namedImages.length > 0 ? name : title),
+    shareTitle: title,
+    documentTitle: ($('title').first().text().trim() || null),
     description: content('meta[property="og:description"]') ?? content('meta[name="description"]'),
     itemImages: item.images,
     namedImages,
@@ -318,6 +322,8 @@ export type ProductPageMeta = {
   imageUrl: string | null
   categoryText: string | null
   description: string | null
+  /** og:title, twitter:title, or the document title. Used for category signals. */
+  pageTitle: string | null
 }
 
 /** Name, category text and one product image from this page's own HTML. No shared cache. */
@@ -338,11 +344,16 @@ export function readProductMeta(html: string, pageUrl: string): ProductPageMeta 
     const shareUrl = share ? absoluteImage(share, pageUrl) : null
     imageUrl = fromProduct ?? (shareUrl && !looksLikeLogoUrl(shareUrl) ? shareUrl : null)
   }
+  const pageTitle = clip(
+    [meta.shareTitle, meta.documentTitle, meta.title].filter((part, index, all) => part && all.indexOf(part) === index).join(' '),
+    240,
+  )
   return {
     name: clip(name, 120),
     imageUrl,
     categoryText: product?.category ?? null,
     description: clip(description, 500),
+    pageTitle,
   }
 }
 

@@ -38,6 +38,7 @@ import {
 import { AD_STYLES, findAdStyle, type AdStyle } from '@/lib/ads/ad-styles'
 import { REEL_FRAME, REEL_SAFE_RECT } from '@/lib/clip-reel/reel-safe-zone'
 import { AD_HOOK_PATTERNS, AD_HOOK_VAULT_SOURCE, findAdHookPattern, type AdGoal, type AdHookPattern } from '@/lib/ads/ad-hooks'
+import { checkAdPlan, planCheckNotes, type PlanCheck } from '@/lib/ads/plan-check'
 
 export const AD_VIDEO_MODEL = 'seedance-2-5' as const
 export const AD_VIDEO_RESOLUTION = '720p' as const
@@ -52,9 +53,51 @@ export const AD_CAPTION_SAFE_AREA = {
   side: REEL_SAFE_RECT.x / REEL_FRAME.width,
 } as const
 
-/** Where captions go and how fast they run (Meta Reels safe zone, TikTok 5–10 words a second). */
-export const AD_CAPTION_PLACEMENT =
-  'Inside REEL_SAFE_RECT, centred: keep the top 14%, the bottom 35% and 6% each side clear. 5 to 10 words a second at most.'
+/**
+ * Where captions go and how fast they run (Meta Reels safe zone, TikTok 5–10 words a second).
+ * A face uses the lower third so the box stays off the eyes. Hands-only and product shots keep the upper third.
+ */
+export const AD_CAPTION_PLACEMENT_UPPER =
+  'Inside REEL_SAFE_RECT, upper third: keep the top 14%, the bottom 35% and 6% each side clear. Captions sit in the upper third, clear of the product. 5 to 10 words a second at most.'
+export const AD_CAPTION_PLACEMENT_LOWER =
+  'Lower third, about 70% down the frame: clear of the face and of the bottom UI, 6% each side clear. Captions sit in the lower third, below the face. 5 to 10 words a second at most.'
+export const AD_CAPTION_PLACEMENT = AD_CAPTION_PLACEMENT_UPPER
+
+/** Spoken lines on a talking template fill about this much of the ad, at this pace. */
+export const AD_SPEECH_FILL = 0.9
+/**
+ * When the brief cannot fill {@link AD_SPEECH_FILL} without repeating a sentence,
+ * natural speech still has to cover at least this much of the length.
+ */
+export const AD_SPEECH_FILL_MIN = 0.75
+export const AD_SPEECH_WORDS_PER_SEC = 2.5
+/** Talking templates. The video model is told not to leave a gap between these lines. */
+export const AD_PROMPT_CONTINUOUS_SPEECH =
+  'They speak continuously from the first moment to the last, with no pauses between lines.'
+
+const SPEAKING_TEMPLATE_IDS = new Set(['talking-head', 'presenter', 'reaction', 'problem', 'versus'])
+
+/** A person talks for the whole ad: talking head, presenter, and the phone-UGC talkers. */
+export function templateSpeaksToCamera(templateId: string): boolean {
+  return SPEAKING_TEMPLATE_IDS.has(templateId)
+}
+
+export function speechWordBudget(durationSec: number): number {
+  return Math.max(1, Math.round(durationSec * AD_SPEECH_FILL * AD_SPEECH_WORDS_PER_SEC))
+}
+
+/** The shortest natural read: 75% of the length, when 90% would mean repeating a line. */
+export function speechWordFloor(durationSec: number): number {
+  return Math.max(1, Math.round(durationSec * AD_SPEECH_FILL_MIN * AD_SPEECH_WORDS_PER_SEC))
+}
+
+export function adCaptionAnchor(cast: AdTemplate['cast']): 'upper' | 'lower' {
+  return cast === 'one person' || cast === 'two people' ? 'lower' : 'upper'
+}
+
+export function adCaptionPlacement(cast: AdTemplate['cast']): typeof AD_CAPTION_PLACEMENT_UPPER | typeof AD_CAPTION_PLACEMENT_LOWER {
+  return adCaptionAnchor(cast) === 'lower' ? AD_CAPTION_PLACEMENT_LOWER : AD_CAPTION_PLACEMENT_UPPER
+}
 
 /** An image ad's three captions share one frame: the headline at the top of the safe box, the offer and the call to action at the bottom. */
 export const AD_IMAGE_CAPTION_PLACEMENT =
@@ -95,6 +138,10 @@ export const AD_PROMPT_SILENT_CLAIMS = 'No claims, numbers, prices, ratings or r
 /** The sound line, also kept word for word by the enhancer: with someone speaking, and without. */
 export const AD_PROMPT_SOUND_SPOKEN = AD_SOUND_SPOKEN
 export const AD_PROMPT_SOUND_SILENT = AD_SOUND_WORDLESS
+
+/** Seedance must copy the pack shot. Used when a product image is the reference. */
+export const AD_PRODUCT_LABEL_RULE =
+  'Keep the product label and packaging text exactly as in the reference image.'
 
 /** The call to action when the brief has none. */
 export const AD_GOAL_CTA: Record<AdGoal, string> = {
@@ -156,6 +203,8 @@ export type AdBrief = {
   /** Which library images will go in as references, in this order: person, then product. */
   personImage?: boolean
   productImage?: boolean
+  /** Exact words printed on the pack, copied from the product page. The prompt asks the model to render these and no other writing. */
+  labelText?: string
   /** The competitor ad's measured shots. Used for the timeline when they keep plan_ad's rules. Not used for a Reel. */
   shots?: AdShot[]
   /** Reel only: what the viewer gets if they stay (2–4 s), the reopening line, and the send line. */
@@ -205,7 +254,9 @@ export type AdPlan = {
   captionStyle: AdStyle['captions']
   /** The hook caption's style. A hook pattern can differ from the rest of the ad (H4 runs word by word). */
   hookCaptionStyle: AdStyle['captions']
-  captionPlacement: typeof AD_CAPTION_PLACEMENT
+  captionPlacement: typeof AD_CAPTION_PLACEMENT_UPPER | typeof AD_CAPTION_PLACEMENT_LOWER
+  /** `lower` when a person is on camera, so the burn stays off the face. `upper` for hands and product. */
+  captionAnchor: 'upper' | 'lower'
   /** Where the captions' font, colours and layout come from. Passed through, never loaded here. */
   captionLook: { styleSetId: string | null; source: 'style set' | 'brand default'; note: string }
   /** Brief fields the plan filled with a stand-in. The AI check (ENG-1832) fails an ad with no offer or cta. */
@@ -215,6 +266,11 @@ export type AdPlan = {
    * the template's beats (`notes` says why). `averageShotSec` is the source ad's measured pace.
    */
   timing?: { source: 'shots' | 'template'; shotCount: number; averageShotSec: number; jumpCuts: boolean }
+  /**
+   * ENG-2015 part 4: the free plan check (`plan-check.ts`). What check_ad would fail or warn on that the
+   * plan already shows, each with its check id, where and a fix. Not on a slideshow plan.
+   */
+  planCheck?: PlanCheck
 }
 
 /**
@@ -248,10 +304,322 @@ function clean(value: string | undefined): string {
   return (value ?? '').replace(/\s+/g, ' ').trim()
 }
 
+/**
+ * The product name inside the prompt's parentheses.
+ * A `)` would close that parenthesis early. A line break is a space, not a deleted character,
+ * so "Dew\\nDrop" stays two words.
+ */
+export function productReferenceName(value: string | undefined): string {
+  return (value ?? '')
+    .replace(/\r\n|\n|\r/g, ' ')
+    .replace(/\p{Cc}/gu, '')
+    .replace(/['"‘’“”`]/g, '')
+    .replace(/[()[\]{}]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/** Pack copy for the prompt. The words stay as read. Quotes and line breaks cannot break the sentence. */
+export function packLabelText(value: string | undefined): string {
+  return (value ?? '')
+    .replace(/\r\n|\n|\r/g, ' ')
+    .replace(/\p{Cc}/gu, '')
+    .replace(/["“”]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
 function sentence(value: string): string {
   const trimmed = clean(value)
   if (!trimmed) return ''
   return /[.!?"]$/.test(trimmed) ? trimmed : `${trimmed}.`
+}
+
+type SpeechFacts = {
+  product: string
+  hook: string
+  problem?: string
+  offer?: string
+  claim?: string
+  cta: string
+  label?: string
+}
+
+/** Template lines that state a personal result the brief did not give. */
+const INVENTED_SPEECH =
+  /\bI was so done\b|\bThis fixed it\b|\bit fixes\b|\bI['’]ve used it\b|\bcoming back to\b|\bI had tried\b|\bI started using\b|\bhow I use it\b|\bThis one\? Done\b|\bthe whole routine\b|\bLet me show you\b/i
+
+function wordCount(text: string): number {
+  return text.split(/\s+/).filter(Boolean).length
+}
+
+export function spokenWordCount(beats: readonly { line?: string }[]): number {
+  return beats.reduce((sum, beat) => sum + wordCount(beat.line ?? ''), 0)
+}
+
+function leadCapital(text: string): string {
+  return text.replace(/^([a-z])/, (letter) => letter.toUpperCase())
+}
+
+function groundSentence(text: string, facts: SpeechFacts): string {
+  const trimmed = text.trim()
+  if (!trimmed || !INVENTED_SPEECH.test(trimmed)) return trimmed
+  const productLine = `This is ${facts.product}.`
+  const head = trimmed.match(/^(One:|Two:|Three:|This one\?)\s*/i)?.[1].toLowerCase() ?? ''
+  if (head.startsWith('one') && facts.problem) return `One: ${leadCapital(sentence(facts.problem))}`
+  if (head.startsWith('two') && facts.claim) return `Two: ${leadCapital(sentence(facts.claim))}`
+  if (head.startsWith('three') && facts.offer) return `Three: ${leadCapital(sentence(facts.offer))}`
+  if (head.startsWith('this one') && facts.problem) return `This one? ${leadCapital(sentence(facts.problem))}`
+  if (facts.problem && /\b(fixes|done with)\b/i.test(trimmed)) return leadCapital(sentence(facts.problem))
+  return productLine
+}
+
+function groundSpokenLine(line: string, facts: SpeechFacts): string {
+  // A "?" inside "This one?" is not the end of the line when more words follow.
+  const parts = line.split(/(?<=[.!])\s+/).map((part) => groundSentence(part, facts)).filter(Boolean)
+  const unique: string[] = []
+  for (const part of parts) {
+    if (unique[unique.length - 1] !== part) unique.push(part)
+  }
+  return unique.join(' ')
+}
+
+function withLine(beat: AdPlanBeat, line: string): AdPlanBeat {
+  if (!line) {
+    const { line: _dropped, ...rest } = beat
+    return rest
+  }
+  return { ...beat, line }
+}
+
+function withSaid(entry: string, line: string): string {
+  const stripped = entry.replace(/ They say: "[^"]*"/g, '').replace(/\s+/g, ' ').trim()
+  return line ? `${stripped} They say: "${line}"` : stripped
+}
+
+function withTimes(entry: string, startSec: number, endSec: number): string {
+  return entry.replace(/^\d+(?:\.\d+)?-\d+(?:\.\d+)?s:/, `${startSec}-${endSec}s:`)
+}
+
+/** One spoken sentence, for the "said twice" check. Trailing punctuation does not make a new sentence. */
+export function spokenSentenceKey(text: string): string {
+  return text.toLowerCase().replace(/[.!?]+$/g, '').replace(/\s+/g, ' ').trim()
+}
+
+function spokenSentenceKeys(text: string): string[] {
+  return text.split(/(?<=[.!])\s+/).map(spokenSentenceKey).filter(Boolean)
+}
+
+function productMentions(text: string, product: string): number {
+  const name = product.trim()
+  if (!name) return 0
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return (text.match(new RegExp(escaped, 'gi')) ?? []).length
+}
+
+/** Clauses a longer line already used, so a later beat cannot say them again as their own sentence. */
+const SPENT_CLAUSES = [
+  'you use it once',
+  'hold it up beside your face',
+  'take a closer look',
+  'take a look',
+  'keep it in your hand',
+  'turn it toward the light',
+  'open it and show it',
+] as const
+
+function keysFor(line: string): string[] {
+  const keys = spokenSentenceKeys(line)
+  const whole = spokenSentenceKey(line)
+  for (const clause of SPENT_CLAUSES) {
+    if (whole.includes(clause)) keys.push(clause)
+  }
+  return keys
+}
+
+type SpeechState = { keys: Set<string>; names: number }
+
+function remembers(line: string, facts: SpeechFacts, state: SpeechState): void {
+  for (const key of keysFor(line)) state.keys.add(key)
+  state.names += productMentions(line, facts.product)
+}
+
+function canSay(line: string, facts: SpeechFacts, state: SpeechState): boolean {
+  const trimmed = line.trim()
+  if (!trimmed) return false
+  const keys = keysFor(trimmed)
+  if (keys.length === 0 || keys.some((key) => state.keys.has(key))) return false
+  if (facts.label && trimmed.toLowerCase().includes(facts.label.toLowerCase())) return false
+  if (INVENTED_SPEECH.test(trimmed)) return false
+  if (state.names + productMentions(trimmed, facts.product) > 2) return false
+  return true
+}
+
+function problemSentence(problem: string): string {
+  const body = sentence(problem).replace(/[.!?]+$/g, '')
+  return `The problem is ${body.charAt(0).toLowerCase()}${body.slice(1)}.`
+}
+
+function productUseSentence(product: string): string {
+  return `This is ${product}, and you use it once.`
+}
+
+function ctaLookSentence(cta: string): string {
+  const body = sentence(cta).replace(/[.!?]+$/g, '')
+  return `Take a closer look, then ${body.charAt(0).toLowerCase()}${body.slice(1)}.`
+}
+
+/** Show-and-use lines. They name no result, and they do not read the pack. */
+const SHOW_LINES = [
+  'Hold it up beside your face.',
+  'You use it once.',
+  'Take a closer look.',
+  'Keep it in your hand.',
+  'Turn it toward the light.',
+  'Open it and show it.',
+] as const
+
+function briefBodies(facts: SpeechFacts): string[] {
+  return [facts.hook, facts.problem, facts.offer, facts.claim, facts.cta]
+    .filter((item): item is string => Boolean(item))
+    .map((item) => spokenSentenceKey(sentence(item)))
+}
+
+function isBriefSentence(line: string, facts: SpeechFacts): boolean {
+  const body = spokenSentenceKey(line.replace(/^(One:|Two:|Three:|This one\?)\s*/i, ''))
+  if (briefBodies(facts).includes(body) || briefBodies(facts).includes(spokenSentenceKey(line))) return true
+  return ['two: look at this', 'okay, first time trying this', 'no way'].includes(spokenSentenceKey(line))
+}
+
+/** Several brief facts in one beat become one sentence, so the plan check does not split the beat. */
+function asOneSentence(line: string): string {
+  const parts = line.split(/(?<=[.!])\s+/).map((part) => part.trim()).filter(Boolean)
+  if (parts.length <= 1) return line.trim()
+  const bodies = parts.map((part) => part.replace(/[.!?]+$/g, ''))
+  const rest = bodies.slice(1).join(', ')
+  return `${bodies[0]}, ${rest.charAt(0).toLowerCase()}${rest.slice(1)}.`
+}
+
+function take(line: string, facts: SpeechFacts, state: SpeechState): string {
+  const next = line.trim()
+  if (!canSay(next, facts, state)) return ''
+  remembers(next, facts, state)
+  return next
+}
+
+function firstLine(options: readonly string[], facts: SpeechFacts, state: SpeechState): string {
+  for (const option of options) {
+    const taken = take(option, facts, state)
+    if (taken) return taken
+  }
+  return ''
+}
+
+function lineForBeat(job: AdPlanBeat['job'], grounded: string, facts: SpeechFacts, state: SpeechState): string {
+  const one = grounded ? asOneSentence(grounded) : ''
+  const prefix = /^(One:|Two:|Three:|This one\?)/i.test(one)
+  const partsAreBrief = grounded
+    ? spokenSentenceKeys(grounded).every((key) => briefBodies(facts).includes(key) || isBriefSentence(key, facts))
+    : false
+  if (one && (prefix || isBriefSentence(one, facts) || partsAreBrief)) {
+    const kept = take(one, facts, state)
+    if (kept) return kept
+  }
+  if (job === 'hook') return firstLine([sentence(facts.hook)], facts, state)
+  if (job === 'problem' && facts.problem) return firstLine([problemSentence(facts.problem), leadCapital(sentence(facts.problem))], facts, state)
+  if (job === 'offer') return firstLine([leadCapital(sentence(facts.offer ?? ''))], facts, state)
+  if (job === 'cta') return firstLine([leadCapital(sentence(facts.cta)), ...SHOW_LINES], facts, state)
+  const intro = state.names === 0 ? [`This is ${facts.product}.`] : []
+  return firstLine([...intro, ...SHOW_LINES], facts, state)
+}
+
+/** Longer single sentences for a short line. The first one that has not been said yet is used. */
+function longerOptions(line: string, facts: SpeechFacts): string[] {
+  const options: string[] = []
+  if (facts.problem && spokenSentenceKey(line) === spokenSentenceKey(leadCapital(sentence(facts.problem)))) options.push(problemSentence(facts.problem))
+  if (facts.problem && spokenSentenceKey(line) === spokenSentenceKey(`One: ${leadCapital(sentence(facts.problem))}`)) {
+    const body = sentence(facts.problem).replace(/[.!?]+$/g, '')
+    options.push(`One: the problem is ${body.charAt(0).toLowerCase()}${body.slice(1)}.`)
+  }
+  if (spokenSentenceKey(line) === spokenSentenceKey(`This is ${facts.product}.`)) options.push(productUseSentence(facts.product))
+  if (line === 'Hold it up beside your face.') options.push('Hold it up beside your face and take a look.')
+  if (line === 'Hold it up beside your face and take a look.') options.push('Hold it up beside your face and take a look at it.')
+  if (line === 'You use it once.') {
+    options.push('You use it once, then take a closer look.')
+    options.push('You use it once, then turn it toward the light.')
+  }
+  if (line === 'Take a closer look.') options.push('Take a closer look at it in your hand.')
+  if (line === 'Keep it in your hand.') options.push('Keep it in your hand and turn it toward the light.')
+  if (line === 'Turn it toward the light.') options.push('Turn it toward the light and open it.')
+  if (facts.cta && spokenSentenceKey(line) === spokenSentenceKey(leadCapital(sentence(facts.cta)))) options.push(ctaLookSentence(facts.cta))
+  return options
+}
+
+/**
+ * Talking templates: one distinct spoken line per beat.
+ * Lines stay inside the brief. A sentence is never reused to fill the word budget, and the pack
+ * text is never read aloud. A thin brief stops short of 90% rather than invent a personal line.
+ */
+export function paceSpeakingTimeline(
+  beats: readonly AdPlanBeat[],
+  timeline: readonly string[],
+  durationSec: number,
+  facts: SpeechFacts,
+  dropSilent = true,
+): { beats: AdPlanBeat[]; timeline: string[] } {
+  const state: SpeechState = { keys: new Set(), names: 0 }
+  const drafted = beats.map((beat, index) => {
+    const grounded = beat.line ? groundSpokenLine(beat.line, facts) : ''
+    const line = lineForBeat(beat.job, grounded, facts, state)
+    const drop = dropSilent && !line && !beat.onScreen && beat.job !== 'hook'
+    return { beat: withLine(beat, line), entry: timeline[index] ?? '', drop }
+  }).filter((item) => !item.drop)
+
+  let nextBeats = drafted.map((item) => item.beat)
+  let nextTimeline = drafted.map((item) => item.entry)
+  if (nextBeats.length !== beats.length && nextBeats.length > 0) {
+    const weights = nextBeats.map((beat) => Math.max(1, beat.endSec - beat.startSec))
+    const total = weights.reduce((sum, weight) => sum + weight, 0)
+    let elapsed = 0
+    nextBeats = nextBeats.map((beat, index) => {
+      const startSec = index === 0 ? 0 : Math.round((elapsed / total) * durationSec)
+      elapsed += weights[index]
+      const endSec = index === nextBeats.length - 1 ? durationSec : Math.max(startSec + 1, Math.round((elapsed / total) * durationSec))
+      return { ...beat, startSec, endSec }
+    })
+    nextTimeline = nextTimeline.map((entry, index) => withTimes(entry, nextBeats[index].startSec, nextBeats[index].endSec))
+  }
+
+  const budget = speechWordBudget(durationSec)
+  const skipped = new Set<number>()
+  while (spokenWordCount(nextBeats) < budget && skipped.size < nextBeats.length) {
+    let target = -1
+    for (let index = 0; index < nextBeats.length; index += 1) {
+      if (skipped.has(index)) continue
+      const line = nextBeats[index].line ?? ''
+      if (longerOptions(line, facts).length === 0) continue
+      if (target === -1 || wordCount(line) < wordCount(nextBeats[target].line ?? '')) target = index
+    }
+    if (target === -1) break
+    const current = nextBeats[target].line ?? ''
+    // Judge the longer line against the other beats. Forgetting this line's keys would also
+    // forget a clause another beat still says, and the same words would come back.
+    const others: SpeechState = { keys: new Set(), names: 0 }
+    nextBeats.forEach((beat, index) => {
+      if (index !== target && beat.line) remembers(beat.line, facts, others)
+    })
+    const next = longerOptions(current, facts).find((option) => canSay(option, facts, others)) ?? ''
+    if (!next) {
+      skipped.add(target)
+      continue
+    }
+    nextBeats[target] = { ...nextBeats[target], line: next }
+  }
+
+  return {
+    beats: nextBeats,
+    timeline: nextBeats.map((beat, index) => withSaid(withTimes(nextTimeline[index] ?? '', beat.startSec, beat.endSec), beat.line ?? '')),
+  }
 }
 
 /** Rounds and clamps to the library's range, or to a template's own cap when one is given. */
@@ -278,6 +646,26 @@ function baseBeats(template: AdTemplate, durationSec: number): readonly AdBeat[]
 }
 
 /**
+ * `adPlanCaptions`: the only burned-in caption text.
+ * Word for word the plan's on-screen lines, with those timings.
+ * Spoken lines, voiceover, and a page brief's generated speech are not captions.
+ */
+export function adPlanCaptions(beats: readonly AdPlanBeat[]): { job: AdBeatJob; startSec: number; endSec: number; text: string }[] {
+  const captions: { job: AdBeatJob; startSec: number; endSec: number; text: string }[] = []
+  for (const beat of beats) {
+    const text = beat.onScreen?.replace(/\s+/g, ' ').trim().slice(0, 180) ?? ''
+    if (!text || beat.endSec <= beat.startSec) continue
+    captions.push({ job: beat.job, startSec: beat.startSec, endSec: beat.endSec, text })
+  }
+  return captions
+}
+
+/** The `captions` array on a video plan, including a Reel. Always `adPlanCaptions`, so the burn cannot diverge. */
+function planCaptions(beats: readonly AdPlanBeat[]): { startSec: number; endSec: number; text: string }[] {
+  return adPlanCaptions(beats).map(({ startSec, endSec, text }) => ({ startSec, endSec, text }))
+}
+
+/**
  * Brief captions, in one place. A claim is the hook caption for every hook pattern.
  * A problem the brief did not give is left blank, never a stand-in.
  */
@@ -292,15 +680,20 @@ function briefCaption(
   return next
 }
 
-/** Prompt text. A problem the brief did not give is left out, never a stand-in. */
+/**
+ * Prompt text. A problem the brief did not give is left out, never a stand-in.
+ * A result sentence that depends on `{problem}` is dropped, not blanked.
+ */
+function withoutEmptyProblem(text: string): string {
+  return text
+    .replace(/[^.!?]*\bresult\b[^.!?]*\{problem\}[^.!?]*[.!?]?\s*/gi, ' ')
+    .replace(/:\s*\{problem\}\.\s*/g, '. ')
+    .replace(/\s+(with|for)\s+\{problem\}/gi, '')
+    .replace(/\{problem\}/g, '')
+}
+
 function promptFill(text: string | undefined, values: Record<string, string>, problemGiven: boolean): string {
-  let source = text
-  if (!problemGiven && source?.includes('{problem}')) {
-    source = source
-      .replace(/:\s*\{problem\}\.\s*/g, '. ')
-      .replace(/\s+(with|for)\s+\{problem\}/gi, '')
-      .replace(/\{problem\}/g, '')
-  }
+  const source = !problemGiven && text?.includes('{problem}') ? withoutEmptyProblem(text) : text
   return fill(source, values)
 }
 
@@ -370,7 +763,12 @@ function castLines(template: AdTemplate, person: string, brief: AdBrief): string
     lines.push(`@Image ${images.person} supplies the person’s face and clothes.`)
   }
   if (images.product) {
-    lines.push(`@Image ${images.product} (${clean(brief.product)}) supplies the product. Keep its exact packaging, label, colours and proportions.`)
+    const name = productReferenceName(brief.product)
+    const label = packLabelText(brief.labelText)
+    const framing = label
+      ? `The label reads exactly: ${label}. Show the front of the pack, large in frame, with no extra writing.`
+      : 'Show the front of the pack, large in frame, with no extra writing.'
+    lines.push(`@Image ${images.product} (${name}) supplies the product. ${AD_PRODUCT_LABEL_RULE} ${framing} Keep its exact packaging, colours and proportions.`)
   }
   return lines
 }
@@ -619,17 +1017,46 @@ function planReel(
       prompt,
       startVideo: { model: AD_VIDEO_MODEL, duration: durationSec, ratio: AD_RATIO, resolution: AD_VIDEO_RESOLUTION, generateAudio: true },
       beats,
-      captions: beats.filter((beat) => beat.onScreen).map((beat) => ({ startSec: beat.startSec, endSec: beat.endSec, text: beat.onScreen as string })),
+      captions: planCaptions(beats),
       captionStyle: style.captions,
       hookCaptionStyle: pattern?.hookCaptions ?? style.captions,
-      captionPlacement: AD_CAPTION_PLACEMENT,
+      captionPlacement: adCaptionPlacement(template.cast),
+      captionAnchor: adCaptionAnchor(template.cast),
       captionLook: captionLook(brief.styleSetId),
       missing,
     },
   }
 }
 
-export function planAd(brief: AdBrief): AdPlanResult {
+/**
+ * Plans the ad, then runs the free plan check on a video plan (ENG-2015 part 4). The check's one fix
+ * (a spoken beat with no caption gets its line as the caption) is applied here, so make_ad gets it
+ * too. Image and slideshow plans are not checked.
+ *
+ * `cleanCaption` is the brand's caption bans (plan_ad's ad lessons, ENG-2006). They are applied to the
+ * on-screen text before the check, and to any caption the fix makes, so `planCheck` describes the
+ * captions the brand really gets. The prompt and the spoken lines are not changed.
+ */
+export function planAd(brief: AdBrief, options: { cleanCaption?: (text: string) => string } = {}): AdPlanResult {
+  const result = draftAdPlan(brief)
+  if (!result.ok || result.plan.medium !== 'video' || result.plan.template.id === 'slideshow') return result
+  const { cleanCaption } = options
+  const draft = cleanCaption
+    ? { ...result.plan, beats: result.plan.beats.map((beat) => (beat.onScreen ? { ...beat, onScreen: cleanCaption(beat.onScreen) } : beat)) }
+    : result.plan
+  const { plan, planCheck } = checkAdPlan(draft, { offer: brief.offer, cleanCaption })
+  return {
+    ok: true,
+    plan: {
+      ...plan,
+      captions: planCaptions(plan.beats),
+      notes: [...plan.notes, ...planCheckNotes(planCheck)],
+      planCheck,
+    },
+  }
+}
+
+function draftAdPlan(brief: AdBrief): AdPlanResult {
   const template = findAdTemplate(brief.template)
   if (!template) {
     return { ok: false, error: `No template called "${clean(brief.template)}". Call list_ad_templates.` }
@@ -827,14 +1254,31 @@ export function planAd(brief: AdBrief): AdPlanResult {
       : 0
   const jumpCuts = Boolean(shotPlan?.ok && shotPlan.shots.length > 1 && averageShotSec < AD_JUMP_CUT_UNDER_SEC)
 
+  const speaks = templateSpeaksToCamera(template.id) && spoken
+  const label = packLabelText(brief.labelText)
+  const paced = speaks
+    ? paceSpeakingTimeline(beats, timeline, durationSec, {
+      product,
+      hook: values.hook,
+      ...(problemGiven ? { problem: values.problem } : {}),
+      ...(values.offer ? { offer: values.offer } : {}),
+      ...(values.claim ? { claim: values.claim } : {}),
+      cta: values.cta,
+      ...(label ? { label } : {}),
+    }, !shotPlan?.ok)
+    : { beats, timeline }
+  const plannedBeats = paced.beats
+  const plannedTimeline = paced.timeline
+
   const prompt = [
     `Vertical ${AD_RATIO}, exactly ${durationSec} seconds. ${template.name} ad for ${product}.`,
     `${sentence(template.camera ?? style.camera)} ${sentence(style.texture)}`,
     `Setting: ${sentence(style.setting)}`,
     ...castLines(template, person, brief),
     jumpCuts ? 'Quick jump cuts: a hard cut at every shot change below, no slow transitions.' : '',
-    ...timeline,
+    ...plannedTimeline,
     template.rule ?? '',
+    speaks ? AD_PROMPT_CONTINUOUS_SPEECH : '',
     spoken ? AD_PROMPT_SOUND_SPOKEN : AD_PROMPT_SOUND_SILENT,
     `${AD_PROMPT_NO_TEXT} No logos other than the product’s own. No floating product.`,
     spoken ? AD_PROMPT_SPOKEN_CLAIMS : AD_PROMPT_SILENT_CLAIMS,
@@ -862,11 +1306,12 @@ export function planAd(brief: AdBrief): AdPlanResult {
         // Always on: nothing adds sound later, and Seedance 2.5 costs the same either way (ENG-1960).
         generateAudio: true,
       },
-      beats,
-      captions: beats.filter((beat) => beat.onScreen).map((beat) => ({ startSec: beat.startSec, endSec: beat.endSec, text: beat.onScreen as string })),
+      beats: plannedBeats,
+      captions: planCaptions(plannedBeats),
       captionStyle: style.captions,
       hookCaptionStyle: pattern?.hookCaptions ?? style.captions,
-      captionPlacement: AD_CAPTION_PLACEMENT,
+      captionPlacement: adCaptionPlacement(template.cast),
+      captionAnchor: adCaptionAnchor(template.cast),
       captionLook: captionLook(brief.styleSetId),
       missing,
       ...(brief.shots

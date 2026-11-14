@@ -1,0 +1,136 @@
+/**
+ * The minute cron claims a row so it is not picked again, but run_count moves only when
+ * a run starts. An ad with no instruction still waits for the time budget.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { NextRequest } from 'next/server'
+
+const due = vi.hoisted(() => ({ rows: [] as Array<Record<string, unknown>> }))
+const ads = vi.hoisted(() => ({
+  usage: { ok: false, pause: true, kind: 'out_of_usage', message: 'out', billing: {} } as Record<string, unknown>,
+  started: { ok: false, message: 'no' } as Record<string, unknown>,
+}))
+
+vi.mock('@/lib/supabase/server', () => ({ createServiceClient: vi.fn() }))
+vi.mock('@/lib/automation/scheduler', () => ({
+  getDueAutomations: vi.fn(async () => due.rows),
+}))
+vi.mock('@/lib/automation/agent-runner', () => ({
+  runWorkspaceAgentTurn: vi.fn(async () => ({ ok: true, status: 'queued', draftProduced: false, taskId: 't', conversationId: 'c' })),
+  DEFAULT_AGENT_TURN_CAPS: { maxWallClockMs: 30_000 },
+}))
+vi.mock('@/lib/automation/notify', () => ({ notifyAutomationOutcome: vi.fn() }))
+vi.mock('@/lib/automation/run-ad', () => ({
+  assessAdUsage: vi.fn(async () => ads.usage),
+  executeAdAutomation: vi.fn(async () => ads.started),
+  refuseAdAutomation: vi.fn(async () => undefined),
+}))
+
+import { createServiceClient } from '@/lib/supabase/server'
+import { executeAdAutomation, refuseAdAutomation } from '@/lib/automation/run-ad'
+import { GET } from '@/app/api/cron/automation/route'
+
+const AUTO = '99999999-9999-4999-8999-999999999999'
+const WS = '22222222-2222-4222-8222-222222222222'
+
+function client() {
+  const updates: Array<Record<string, unknown>> = []
+  const from = () => {
+    const b: Record<string, unknown> = {}
+    Object.assign(b, {
+      update: (payload: Record<string, unknown>) => { updates.push(payload); return b },
+      eq: () => b,
+      is: () => b,
+      select: async () => ({ data: [{ id: AUTO }], error: null }),
+    })
+    return b
+  }
+  return { value: { from } as never, updates }
+}
+
+function adRow(): Record<string, unknown> {
+  return {
+    id: AUTO,
+    name: 'Morning ad',
+    publisher_id: '11111111-1111-4111-8111-111111111111',
+    client_workspace_id: WS,
+    selection_criteria: {},
+    output_type: 'ad',
+    ad_product_url: 'https://shop.example/shoe',
+    confirmed_run_cents: 858,
+    last_run_at: null,
+    run_count: 2,
+  }
+}
+
+const send = () => GET(new NextRequest('http://localhost/api/cron/automation', {
+  headers: { authorization: 'Bearer cron-test' },
+}))
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  process.env.CRON_SECRET = 'cron-test'
+  vi.spyOn(Date, 'now').mockReturnValue(1_000)
+  ads.usage = { ok: false, pause: true, kind: 'out_of_usage', message: 'out', billing: {} }
+  ads.started = { ok: false, message: 'no' }
+  const svc = client()
+  vi.mocked(createServiceClient).mockResolvedValue(svc.value)
+  due.rows = [adRow()]
+  return svc
+})
+
+describe('automation cron cycle', () => {
+  it('does not count a run that stops at the usage check', async () => {
+    const svc = client()
+    vi.mocked(createServiceClient).mockResolvedValue(svc.value)
+    ads.usage = { ok: false, pause: true, kind: 'out_of_usage', message: 'out', billing: {} }
+    const res = await send()
+    expect(res.status).toBe(200)
+    expect(svc.updates).toEqual([expect.objectContaining({ last_run_at: expect.any(String) })])
+    expect(svc.updates[0]).not.toHaveProperty('run_count')
+    expect(refuseAdAutomation).toHaveBeenCalledOnce()
+    expect(executeAdAutomation).not.toHaveBeenCalled()
+  })
+
+  it('counts a run only after the ad starts', async () => {
+    const svc = client()
+    vi.mocked(createServiceClient).mockResolvedValue(svc.value)
+    ads.usage = { ok: true, publisherId: 'payer' }
+    ads.started = { ok: true, generationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' }
+    const res = await send()
+    expect(res.status).toBe(200)
+    expect(svc.updates[0]).not.toHaveProperty('run_count')
+    expect(svc.updates[1]).toMatchObject({ run_count: 3 })
+  })
+
+  it('leaves an ad unclaimed when the time budget is already spent', async () => {
+    const svc = client()
+    vi.mocked(createServiceClient).mockResolvedValue(svc.value)
+    const now = vi.spyOn(Date, 'now')
+    now.mockReset()
+    let cycleClock = false
+    // Vitest's console wrapper also calls Date.now. Only a call whose first frame is the route
+    // moves the clock: the cycle start stays at 0 and the budget check sees 300s already elapsed.
+    now.mockImplementation(() => {
+      const caller = (new Error().stack ?? '')
+        .split('\n')
+        .slice(2)
+        .find((line) => !line.includes('@vitest') && !line.includes('node_modules'))
+      if (!caller?.includes('api/cron/automation/route.ts')) return 0
+      if (!cycleClock) {
+        cycleClock = true
+        return 0
+      }
+      return 300_000
+    })
+    const res = await send()
+    expect(res.status).toBe(200)
+    await expect(res.json()).resolves.toMatchObject({ executed: 0 })
+    expect(svc.updates).toHaveLength(0)
+    expect(executeAdAutomation).not.toHaveBeenCalled()
+  })
+})

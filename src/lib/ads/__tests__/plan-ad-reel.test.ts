@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { AD_VIDEO_TEMPLATES, REEL_DEFAULT_LINES } from '../ad-templates'
-import { planAd, type AdBrief, type AdPlan } from '../plan-ad'
+import { adPlanCaptions, planAd, type AdBrief, type AdPlan } from '../plan-ad'
 
 function reel(brief: Partial<AdBrief> = {}): AdPlan {
   const result = planAd({ mode: 'reel', template: 'texture', product: 'Kettle & Co cold brew', hook: 'Cold brew, the slow way', ...brief })
@@ -97,6 +97,13 @@ describe('planAd in reel mode (ENG-2037)', () => {
       expect(plan.beats).toHaveLength(8)
       expect(plan.prompt).toContain(`${template.name} Reel for Kettle & Co cold brew`)
     }
+  })
+
+  it('lists the same captions adPlanCaptions would burn', () => {
+    const plan = reel()
+    expect(plan.captions).toEqual(
+      adPlanCaptions(plan.beats).map(({ startSec, endSec, text }) => ({ startSec, endSec, text })),
+    )
   })
 
   it('leaves an ad plan without a mode field', () => {

@@ -63,6 +63,8 @@ describe('MCP OAuth scopes', () => {
     expect(spendToolName({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'cancel_generation' } })).toBe('cancel_generation')
     expect(spendToolName({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'plan_ad', arguments: { confirmedUsageCents: 27 } } })).toBe('plan_ad')
     expect(spendToolName({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'plan_ad', arguments: { template: 'x' } } })).toBeNull()
+    expect(spendToolName({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'run_automation', arguments: { confirm_spend: true } } })).toBe('run_automation')
+    expect(spendToolName({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'run_automation', arguments: {} } })).toBeNull()
     expect(spendToolName({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'make_ad' } })).toBe('make_ad')
     expect(spendToolName({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'check_ad' } })).toBe('check_ad')
     expect(spendToolName({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'resize_ad' } })).toBe('resize_ad')

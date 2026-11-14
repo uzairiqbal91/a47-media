@@ -9,6 +9,7 @@ import {
   assertToolAllowed,
   filterMcpToolsForActor,
   filterMcpToolsListBody,
+  MCP_AUTOMATION_TOOL_NAMES,
   MCP_B2C_TOOL_NAMES,
   MCP_TOOL_ACCESS,
   MCP_TOOL_ROLE_REFUSAL_SUFFIX,
@@ -22,7 +23,7 @@ import {
   toolsListBodyHasStaffTool,
 } from '@/lib/mcp/tool-access'
 
-const UPCOMING = ['research_ad', 'check_ad', 'search_ad_library', 'setup_brand_from_store'] as const
+const UPCOMING = ['research_ad', 'search_ad_library', 'setup_brand_from_store'] as const
 const b2c = { role: 'b2c' as const }
 const staff = { role: 'staff' as const }
 
@@ -39,19 +40,23 @@ describe('MCP tool access', () => {
     expect([...MCP_B2C_TOOL_NAMES].sort()).toEqual(
       [...MCP_PUBLIC_TOOLS.map((tool) => tool.name), ...appOnly].sort(),
     )
-    expect(MCP_B2C_TOOL_NAMES).toHaveLength(28)
+    expect(MCP_B2C_TOOL_NAMES).toHaveLength(30)
     expect(MCP_B2C_TOOL_NAMES).toContain('make_ad')
+    expect(MCP_B2C_TOOL_NAMES).toContain('check_ad')
     expect(MCP_B2C_TOOL_NAMES).toContain('resize_ad')
     expect(MCP_B2C_TOOL_NAMES).toContain('my_brand')
     expect(MCP_B2C_TOOL_NAMES).toContain('usage_left')
+    expect(MCP_B2C_TOOL_NAMES).toContain('list_workspaces')
     expect(Object.hasOwn(MCP_TOOL_ACCESS, 'make_ad')).toBe(false)
     expect(Object.hasOwn(MCP_TOOL_ACCESS, 'my_brand')).toBe(false)
     expect(Object.hasOwn(MCP_TOOL_ACCESS, 'usage_left')).toBe(false)
+    expect(Object.hasOwn(MCP_TOOL_ACCESS, 'check_ad')).toBe(false)
     expect(MCP_TOOL_ACCESS.resize_ad).toEqual(['b2c', 'staff'])
     expect(mcpToolRequiresStaff('make_ad')).toBe(false)
     expect(mcpToolRequiresStaff('my_brand')).toBe(false)
     expect(mcpToolRequiresStaff('usage_left')).toBe(false)
     expect(mcpToolRequiresStaff('resize_ad')).toBe(false)
+    expect(mcpToolRequiresStaff('check_ad')).toBe(false)
     for (const name of MCP_B2C_TOOL_NAMES) {
       if (name !== 'resize_ad') {
         expect(MCP_TOOL_ACCESS[name as keyof typeof MCP_TOOL_ACCESS]).toBeUndefined()
@@ -68,6 +73,14 @@ describe('MCP tool access', () => {
       expect(mcpToolRequiresStaff(name)).toBe(true)
     }
     for (const name of EXPECTED_AGENT_TOOLS) {
+      expect(MCP_TOOL_ACCESS[name]).toEqual(['staff'])
+      expect(mcpToolRequiresStaff(name)).toBe(true)
+      expect(MCP_B2C_TOOL_NAMES as readonly string[]).not.toContain(name)
+      expect(() => assertToolAllowed(name, b2c)).toThrow(McpToolAccessError)
+      expect(() => assertToolAllowed(name, staff)).not.toThrow()
+    }
+    expect(MCP_AUTOMATION_TOOL_NAMES).toHaveLength(8)
+    for (const name of MCP_AUTOMATION_TOOL_NAMES) {
       expect(MCP_TOOL_ACCESS[name]).toEqual(['staff'])
       expect(mcpToolRequiresStaff(name)).toBe(true)
       expect(MCP_B2C_TOOL_NAMES as readonly string[]).not.toContain(name)
@@ -119,6 +132,7 @@ describe('MCP tool access', () => {
     expect(filterMcpToolsForActor(tools, b2c).map((tool) => tool.name)).toEqual([
       'start_image',
       'plan_ad',
+      'check_ad',
     ])
     expect(filterMcpToolsForActor(tools, staff).map((tool) => tool.name)).toEqual(tools.map((tool) => tool.name))
 
@@ -126,7 +140,7 @@ describe('MCP tool access', () => {
     const sse = `event: message\ndata: ${JSON.stringify(listed)}\n\n`
     const b2cList = filterMcpToolsListBody(sse, b2c)
     const b2cTools = JSON.parse(b2cList.split('data: ')[1]).result.tools.map((tool: { name: string }) => tool.name)
-    expect(b2cTools).toEqual(['start_image', 'plan_ad'])
+    expect(b2cTools).toEqual(['start_image', 'plan_ad', 'check_ad'])
     expect(filterMcpToolsListBody(sse, staff)).toBe(sse)
     const grouped = filterMcpToolsListBody(sse, staff, 'Make an ad for this tea')
     const groupedNames = JSON.parse(grouped.split('data: ')[1]).result.tools.map((tool: { name: string }) => tool.name)
