@@ -15,7 +15,6 @@ export const MCP_AD_GROUP_NAMES = [
   'check_ad',
   'plan_ad',
   'list_ad_templates',
-  'research_ad',
   'search_ad_library',
 ] as const
 

@@ -141,14 +141,12 @@ const FILE_ITEM_UI = {
   'openai/fileParams': ['photo'],
 }
 const ITEM_VIEW_LINE = 'App hosts show this file in the chat.'
-const STAFF_STUB_NAMES = ['research_ad', 'search_ad_library'] as const
+const STAFF_STUB_NAMES = ['search_ad_library'] as const
 type StaffStubName = (typeof STAFF_STUB_NAMES)[number]
 const STAFF_TOOL_TITLES = {
-  research_ad: 'Research an ad',
   search_ad_library: 'Search the competitor ad library',
 } as const satisfies Record<StaffStubName, string>
 const STAFF_TOOL_LINES = {
-  research_ad: 'Staff only. What makes an ad work, or what is trending.',
   search_ad_library: 'Staff only. Search the competitor ad library.',
 } as const satisfies Record<StaffStubName, string>
 /** start_image keeps the reply guide except the id line, which fights "Do not show an id". */

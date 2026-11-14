@@ -23,7 +23,7 @@ import {
   toolsListBodyHasStaffTool,
 } from '@/lib/mcp/tool-access'
 
-const UPCOMING = ['research_ad', 'search_ad_library', 'setup_brand_from_store'] as const
+const UPCOMING = ['search_ad_library', 'setup_brand_from_store'] as const
 const b2c = { role: 'b2c' as const }
 const staff = { role: 'staff' as const }
 
@@ -122,7 +122,6 @@ describe('MCP tool access', () => {
     const tools = [
       { name: 'start_image', description: 'Make an image' },
       { name: 'plan_ad' },
-      { name: 'research_ad' },
       { name: 'check_ad' },
       { name: 'search_ad_library' },
       { name: 'setup_brand_from_store' },
@@ -144,7 +143,7 @@ describe('MCP tool access', () => {
     expect(filterMcpToolsListBody(sse, staff)).toBe(sse)
     const grouped = filterMcpToolsListBody(sse, staff, 'Make an ad for this tea')
     const groupedNames = JSON.parse(grouped.split('data: ')[1]).result.tools.map((tool: { name: string }) => tool.name)
-    expect(groupedNames).toEqual(['check_ad', 'plan_ad', 'research_ad', 'search_ad_library'])
+    expect(groupedNames).toEqual(['check_ad', 'plan_ad', 'search_ad_library'])
     expect(groupedNames).not.toContain('watch_video')
     expect(groupedNames).not.toContain('start_image')
     expect(toolsListBodyHasStaffTool(sse)).toBe(true)
@@ -156,9 +155,9 @@ describe('MCP tool access', () => {
       jsonrpc: '2.0',
       id: 7,
       method: 'tools/call',
-      params: { name: 'research_ad', arguments: {} },
+      params: { name: 'search_ad_library', arguments: {} },
     }
-    expect(mcpToolCalls(body)).toEqual([{ id: 7, name: 'research_ad' }])
+    expect(mcpToolCalls(body)).toEqual([{ id: 7, name: 'search_ad_library' }])
     expect(mcpToolCalls({
       jsonrpc: '2.0',
       id: 1,
@@ -173,8 +172,8 @@ describe('MCP tool access', () => {
       { id: 2, name: 'check_ad' },
     ])
     expect(() => assertToolAllowed('start_image', b2c)).not.toThrow()
-    expect(() => assertToolAllowed('research_ad', b2c)).toThrow(`research_ad ${MCP_TOOL_ROLE_REFUSAL_SUFFIX}`)
-    expect(() => assertToolAllowed('research_ad', staff)).not.toThrow()
+    expect(() => assertToolAllowed('search_ad_library', b2c)).toThrow(`search_ad_library ${MCP_TOOL_ROLE_REFUSAL_SUFFIX}`)
+    expect(() => assertToolAllowed('search_ad_library', staff)).not.toThrow()
     expect(mcpRequestListsTools({ jsonrpc: '2.0', id: 1, method: 'tools/list' })).toBe(true)
     expect(mcpRequestListsTools(body)).toBe(false)
   })

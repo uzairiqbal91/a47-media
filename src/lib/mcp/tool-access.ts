@@ -56,7 +56,6 @@ export const MCP_AUTOMATION_TOOL_NAMES = [
 ] as const
 
 export const MCP_TOOL_ACCESS = {
-  research_ad: STAFF_ONLY,
   search_ad_library: STAFF_ONLY,
   setup_brand_from_store: STAFF_ONLY,
   resize_ad: MCP_DEFAULT_TOOL_ROLES,
