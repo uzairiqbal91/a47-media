@@ -107,10 +107,26 @@ export function imageIdFromCaption(caption: string | null | undefined): string |
 /** Only ever the staging project. */
 export const STAGING_PROJECT_REF = 'tizwxetsanhgrwuzldim'
 
+/** ENG-1943 — the production project, reachable only through `save-test-video.ts --production`. */
+export const PRODUCTION_PROJECT_REF = 'cfsktcwxalknmohpuocg'
+
 export function assertStagingUrl(url: string | undefined): string {
   if (!url) throw new Error('NEXT_PUBLIC_SUPABASE_URL is not set.')
   if (new URL(url).hostname !== `${STAGING_PROJECT_REF}.supabase.co`) {
     throw new Error(`Refusing to run: ${new URL(url).hostname} is not the staging project.`)
+  }
+  return url
+}
+
+/**
+ * ENG-1943 (Andre's "OK B", 12 Nov): staging by default; production only when the caller passed
+ * `--production`, and then only the production project. Any other project is refused either way.
+ */
+export function assertSaveTargetUrl(url: string | undefined, production: boolean): string {
+  if (!production) return assertStagingUrl(url)
+  if (!url) throw new Error('NEXT_PUBLIC_SUPABASE_URL is not set.')
+  if (new URL(url).hostname !== `${PRODUCTION_PROJECT_REF}.supabase.co`) {
+    throw new Error(`Refusing to run: --production was passed but ${new URL(url).hostname} is not the production project.`)
   }
   return url
 }

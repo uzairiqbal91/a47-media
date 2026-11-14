@@ -4,9 +4,13 @@ import type { AdReview } from '../../../src/lib/ads/ad-review'
 import { AD_CHECK_VERSION } from '../../../src/lib/ads/ad-review-checks'
 import {
   adTestVideoRow,
+  assertProductionTestWorkspace,
+  brandCategoryOf,
   costGenerationId,
   generationCostFromLedger,
   parsePlanJson,
+  productionConfirmationAllowed,
+  productionConfirmed,
   saveTestVideo,
   totalCostUsd,
   type SaveTestVideoDeps,
@@ -211,5 +215,37 @@ describe('parsePlanJson (--plan)', () => {
     expect(() => parsePlanJson('[]')).toThrow(/one JSON object/)
     expect(() => parsePlanJson('null')).toThrow(/one JSON object/)
     expect(() => parsePlanJson(JSON.stringify({ x: 'a'.repeat(300_000) }))).toThrow(/256 KB/)
+  })
+})
+
+describe('ENG-1943 production save guards', () => {
+  it('accepts only the categories the table allows', () => {
+    expect(brandCategoryOf('skincare')).toBe('skincare')
+    expect(brandCategoryOf(' Coffee ')).toBe('coffee')
+    expect(() => brandCategoryOf('candles')).toThrow(/--category coffee \| sneakers \| skincare/)
+    expect(() => brandCategoryOf(undefined)).toThrow(/--category/)
+  })
+
+  it('saves to a production workspace only when staff marked it test and staff own it', () => {
+    expect(assertProductionTestWorkspace({ name: 'andre-trungphan (test)', isTest: true, staffOwned: true })).toBe('andre-trungphan (test)')
+    // A name that merely says "test" is not enough: the stored flag decides.
+    expect(() => assertProductionTestWorkspace({ name: 'My test brand', isTest: false, staffOwned: true })).toThrow(/not marked as a test workspace/)
+    expect(() => assertProductionTestWorkspace({ name: 'Everflask', isTest: true, staffOwned: false })).toThrow(/not owned by staff/)
+    expect(assertProductionTestWorkspace({ name: null, isTest: true, staffOwned: true })).toBe('unnamed workspace')
+  })
+
+  it('takes a typed answer only from a person at a terminal, never a pipe', () => {
+    expect(productionConfirmationAllowed(true)).toBe(true)
+    expect(productionConfirmationAllowed(false)).toBe(false)
+    expect(productionConfirmationAllowed(undefined)).toBe(false)
+  })
+
+  it('writes to production only after the exact word', () => {
+    expect(productionConfirmed('production')).toBe(true)
+    expect(productionConfirmed(' production \n')).toBe(true)
+    expect(productionConfirmed('yes')).toBe(false)
+    expect(productionConfirmed('Production')).toBe(false)
+    expect(productionConfirmed('')).toBe(false)
+    expect(productionConfirmed(null)).toBe(false)
   })
 })

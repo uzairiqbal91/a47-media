@@ -7,7 +7,47 @@
  */
 import type { AdReview } from '../../src/lib/ads/ad-review'
 
-export type BrandCategory = 'coffee' | 'sneakers' | 'skincare'
+/** The categories `ad_test_videos.brand_category` accepts (its check constraint). */
+export const BRAND_CATEGORIES = ['coffee', 'sneakers', 'skincare'] as const
+
+export type BrandCategory = (typeof BRAND_CATEGORIES)[number]
+
+export function brandCategoryOf(value: string | undefined): BrandCategory {
+  const category = BRAND_CATEGORIES.find((name) => name === value?.trim().toLowerCase())
+  if (!category) throw new Error(`Pass --category ${BRAND_CATEGORIES.join(' | ')}.`)
+  return category
+}
+
+/**
+ * ENG-1943: on production a test video may only be saved to a workspace staff marked as test data
+ * (`client_workspaces.is_test`, the flag that exists for exactly this; a name can say "test" by
+ * accident) and that staff own, so a real client's Ad review page never shows one.
+ */
+export function assertProductionTestWorkspace(workspace: { name: string | null; isTest: boolean; staffOwned: boolean }): string {
+  const name = workspace.name?.trim() || 'unnamed workspace'
+  if (!workspace.isTest) {
+    throw new Error(`Refusing to save to "${name}" on production: it is not marked as a test workspace.`)
+  }
+  if (!workspace.staffOwned) {
+    throw new Error(`Refusing to save to "${name}" on production: it is not owned by staff.`)
+  }
+  return name
+}
+
+/** What the person types to let `--production --apply` write. */
+export const PRODUCTION_CONFIRM_WORD = 'production'
+
+export function productionConfirmed(answer: string | null | undefined): boolean {
+  return answer?.trim() === PRODUCTION_CONFIRM_WORD
+}
+
+/**
+ * ENG-1943: the confirmation is a person typing, never a pipe. `echo production | …` would otherwise
+ * let a script or an agent pass the gate, so a non-interactive stdin is a no before anything is asked.
+ */
+export function productionConfirmationAllowed(stdinIsTty: boolean | undefined): boolean {
+  return stdinIsTty === true
+}
 
 export type SaveTestVideoInput = {
   videoGenerationId: string

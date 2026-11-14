@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { parseIdempotencyKey } from '../../../src/lib/ai/media-request-claim'
 import {
   WEEK45_TEST_BRANDS,
+  assertSaveTargetUrl,
   assertStagingUrl,
   brandColorsOf,
   fontFamilyOf,
@@ -71,5 +72,16 @@ describe('Week 45 test brands', () => {
     expect(assertStagingUrl('https://tizwxetsanhgrwuzldim.supabase.co')).toContain('tizwxetsanhgrwuzldim')
     expect(() => assertStagingUrl('https://someotherproject.supabase.co')).toThrow(/not the staging project/)
     expect(() => assertStagingUrl(undefined)).toThrow()
+  })
+
+  it('ENG-1943: allows production only with --production, and then only production', () => {
+    const staging = 'https://tizwxetsanhgrwuzldim.supabase.co'
+    const production = 'https://cfsktcwxalknmohpuocg.supabase.co'
+    expect(assertSaveTargetUrl(staging, false)).toBe(staging)
+    expect(() => assertSaveTargetUrl(production, false)).toThrow(/not the staging project/)
+    expect(assertSaveTargetUrl(production, true)).toBe(production)
+    expect(() => assertSaveTargetUrl(staging, true)).toThrow(/not the production project/)
+    expect(() => assertSaveTargetUrl('https://someotherproject.supabase.co', true)).toThrow(/not the production project/)
+    expect(() => assertSaveTargetUrl(undefined, true)).toThrow(/not set/)
   })
 })
