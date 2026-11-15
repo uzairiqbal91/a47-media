@@ -46,29 +46,38 @@ export async function setupPersonalBrandFromStore(
     return { ok: false, error: 'The store page could not be read.' }
   }
 
-  const persisted = persistedWebsiteSignal(signal)
-  const logoUrl = persisted.logoUrl
-  if (persisted.colors.length === 0 && !logoUrl && persisted.fonts.length === 0) {
+  const current = await resolvePersonalBrandKit(service, userId, 'visual_identity')
+  const look = websiteLookPatch(current.kit?.visual_identity, signal)
+  if (!look) {
     return { ok: false, error: 'That store page did not include colours, a logo, or fonts.' }
   }
-
-  const current = await resolvePersonalBrandKit(service, userId, 'visual_identity')
-  const existing = asPartialIdentity(current.kit?.visual_identity)
-  const derived = mergeWebsiteIntoIdentity(existing, visualIdentityFromWebsite(persisted))
-  const saved = await savePersonalBrandFields(service, userId, {
-    ...(persisted.colors.length > 0 ? { colors: brandColorsFromHexes(persisted.colors) } : {}),
-    ...(logoUrl ? { avatar_url: logoUrl } : {}),
-    visual_identity: {
-      ...derived,
-      website_signal: persisted,
-    },
-  })
+  const saved = await savePersonalBrandFields(service, userId, look)
   if (!saved.ok) {
     console.error('[setupPersonalBrandFromStore] save failed', saved.reason)
     return { ok: false, error: 'The brand could not be saved.' }
   }
 
   return { ok: true, brand: await loadPersonalBrand(service, userId) }
+}
+
+/**
+ * The brand-kit fields a website read sets: colours, logo and the derived visual identity (with the
+ * raw `website_signal`). Null when the page had no colours, logo or fonts. Shared by the store-link
+ * setup and the chat voice setup (ENG-2106), so both write a page's look the same way.
+ */
+export function websiteLookPatch(
+  existingVisualIdentity: unknown,
+  signal: WebsiteBrandSignal,
+): { colors?: ReturnType<typeof brandColorsFromHexes>; avatar_url?: string; visual_identity: Record<string, unknown> } | null {
+  const persisted = persistedWebsiteSignal(signal)
+  const logoUrl = persisted.logoUrl
+  if (persisted.colors.length === 0 && !logoUrl && persisted.fonts.length === 0) return null
+  const derived = mergeWebsiteIntoIdentity(asPartialIdentity(existingVisualIdentity), visualIdentityFromWebsite(persisted))
+  return {
+    ...(persisted.colors.length > 0 ? { colors: brandColorsFromHexes(persisted.colors) } : {}),
+    ...(logoUrl ? { avatar_url: logoUrl } : {}),
+    visual_identity: { ...derived, website_signal: persisted },
+  }
 }
 
 function persistedWebsiteSignal(signal: WebsiteBrandSignal): WebsiteBrandSignal {

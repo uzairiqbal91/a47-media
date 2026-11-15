@@ -55,6 +55,7 @@ import {
   setupBrandFromStoreInputSchema,
 } from '@/lib/mcp/my-brand'
 import { addBrand, BRAND_NAME_MAX } from '@/lib/mcp/add-brand'
+import { runBrandVoice, VOICE_ANSWER_MAX } from '@/lib/mcp/brand-voice'
 import { automationLinkOrigin } from '@/lib/automation/output-type'
 import { readUsageLeft } from '@/lib/mcp/usage-left'
 import {
@@ -527,6 +528,37 @@ const handler = createMcpHandler(
           return textResult(outcome.text, { workspaceId: outcome.workspaceId })
         } catch (error) {
           console.error('[api/mcp] add_brand failed', error instanceof Error ? error.message : 'unknown')
+          return serverError()
+        }
+      },
+    )
+    server.registerTool(
+      'set_up_brand_voice',
+      {
+        title: 'Set up a brand voice',
+        description: 'Staff only for now. Sets up the voice of a brand made with add_brand, which stays locked until its voice is approved. Pass workspaceId. With no answers it returns three short questions: ask them, then call again with answers (audience, sound, avoid) and link if the brand has a website or shop page (the website saved with add_brand is used otherwise). It drafts the voice and returns it with a versionId: show the draft and ask if it sounds right. Only when they say yes, call again with approveVersionId; that makes it the brand voice and unlocks the brand so make_ad can use it. New answers make a new draft. A brand whose voice is already set cannot be set up again here. Free. It does not publish.',
+        inputSchema: z.object({
+          workspaceId: z.uuid(),
+          link: z.string().max(2000).optional(),
+          answers: z.object({
+            audience: z.string().max(VOICE_ANSWER_MAX).optional(),
+            sound: z.string().max(VOICE_ANSWER_MAX).optional(),
+            avoid: z.string().max(VOICE_ANSWER_MAX).optional(),
+          }).optional(),
+          approveVersionId: z.uuid().optional(),
+        }),
+        annotations: { readOnlyHint: false },
+      },
+      async (input, ctx) => {
+        const actor = actorFromAuth(ctx.http?.authInfo)
+        if (!actor) return serverError()
+        if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
+        try {
+          const outcome = await runBrandVoice(await createServiceClient(), actor.publisherId, input)
+          if (outcome.isError) return { isError: true as const, content: [{ type: 'text' as const, text: outcome.text }] }
+          return textResult(outcome.text, outcome.versionId ? { versionId: outcome.versionId } : undefined)
+        } catch (error) {
+          console.error('[api/mcp] set_up_brand_voice failed', error instanceof Error ? error.message : 'unknown')
           return serverError()
         }
       },

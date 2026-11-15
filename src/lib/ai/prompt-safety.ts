@@ -261,6 +261,13 @@ export const STRIPPED_TAG_NAMES = [
   'operator_brief',
   'operator_context',
   'operator_copy',
+  // ENG-2106 (mcp/brand-voice.ts) — a brand's name, the title and description read from its website,
+  // and the owner's three answers, wrapped before the voice-draft prompt. The page is attacker-chosen
+  // text, so its wrapper must not be closable from inside it. `voice_answer` is a base name: the
+  // trailing `[^>]*` also strips `voice_answer_audience` and its siblings.
+  'brand_name',
+  'brand_page',
+  'voice_answer',
 ]
 
 /**
