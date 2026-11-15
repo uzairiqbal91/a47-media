@@ -303,7 +303,7 @@ describe('POST /api/mcp tool access', () => {
     installClient(true)
     const staffBearer = await bearerFor(PUBLISHER_ID)
     const staffNames = await listNames(staffBearer)
-    expect(staffNames).toHaveLength(54)
+    expect(staffNames).toHaveLength(55)
     expect(staffNames).toEqual(expect.arrayContaining([
       ...MCP_B2C_TOOL_NAMES,
       'search_ad_library',

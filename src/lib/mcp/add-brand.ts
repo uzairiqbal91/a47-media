@@ -40,7 +40,7 @@ export const CUSTOMER_ADD_NOT_YET =
   'Adding a brand from chat is not open to customers yet. Nothing was created.'
 export const REVIEW_ONLY_CANNOT_ADD = 'This account is review-only, so it cannot add a brand. Nothing was created.'
 export const BRAND_LIMIT_TEXT =
-  `This account already has ${BRAND_LIMIT} brands, the most it can have. Archiving a brand frees a slot. Nothing was created.`
+  `This account already has ${BRAND_LIMIT} brands, the most it can have. Archiving one with archive_brand frees a slot. Nothing was created.`
 const TRY_AGAIN = 'The brand could not be created just now. Try again. Nothing was created.'
 
 /** A website the person typed, as an http(s) URL, or null when it is not one. */

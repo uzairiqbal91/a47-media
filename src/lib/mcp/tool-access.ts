@@ -62,6 +62,8 @@ export const MCP_TOOL_ACCESS = {
   add_brand: STAFF_ONLY,
   // ENG-2106: same rule as add_brand.
   set_up_brand_voice: STAFF_ONLY,
+  // ENG-2110: same rule as add_brand.
+  archive_brand: STAFF_ONLY,
   resize_ad: MCP_DEFAULT_TOOL_ROLES,
   // ENG-2034 — reads a kept `watch_video` answer, which is a staff-only tool.
   get_watch_result: STAFF_ONLY,

@@ -56,6 +56,7 @@ import {
 } from '@/lib/mcp/my-brand'
 import { addBrand, BRAND_NAME_MAX } from '@/lib/mcp/add-brand'
 import { runBrandVoice, VOICE_ANSWER_MAX } from '@/lib/mcp/brand-voice'
+import { archiveBrand } from '@/lib/mcp/archive-brand'
 import { automationLinkOrigin } from '@/lib/automation/output-type'
 import { readUsageLeft } from '@/lib/mcp/usage-left'
 import {
@@ -533,10 +534,35 @@ const handler = createMcpHandler(
       },
     )
     server.registerTool(
+      'archive_brand',
+      {
+        title: 'Archive a brand',
+        description: 'Staff only for now. Archives a brand made with add_brand, for example when they say "remove Kettle & Co". Pass workspaceId. The first call says what archiving does and asks: tell them, and only if they say yes call again with confirm: true. Archiving removes the brand from their brands and frees one of their brand slots; its ads, posts and voice are kept and its automations stop. Nothing is deleted. Brands made in Mission Control are archived there, not here. Free. It does not publish.',
+        inputSchema: z.object({
+          workspaceId: z.uuid(),
+          confirm: z.boolean().optional(),
+        }),
+        annotations: { readOnlyHint: false, destructiveHint: true },
+      },
+      async (input, ctx) => {
+        const actor = actorFromAuth(ctx.http?.authInfo)
+        if (!actor) return serverError()
+        if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
+        try {
+          const outcome = await archiveBrand(await createServiceClient(), actor.publisherId, input)
+          if (outcome.isError) return { isError: true as const, content: [{ type: 'text' as const, text: outcome.text }] }
+          return textResult(outcome.text)
+        } catch (error) {
+          console.error('[api/mcp] archive_brand failed', error instanceof Error ? error.message : 'unknown')
+          return serverError()
+        }
+      },
+    )
+    server.registerTool(
       'set_up_brand_voice',
       {
         title: 'Set up a brand voice',
-        description: 'Staff only for now. Sets up the voice of a brand made with add_brand, which stays locked until its voice is approved. Pass workspaceId. With no answers it returns three short questions: ask them, then call again with answers (audience, sound, avoid) and link if the brand has a website or shop page (the website saved with add_brand is used otherwise). It drafts the voice and returns it with a versionId: show the draft and ask if it sounds right. Only when they say yes, call again with approveVersionId; that makes it the brand voice and unlocks the brand so make_ad can use it. New answers make a new draft. A brand whose voice is already set cannot be set up again here. Free. It does not publish.',
+        description: 'Staff only for now. Sets up the voice of a brand made with add_brand, which stays locked until its voice is approved. Pass workspaceId. With no answers it returns three short questions: ask them, then call again with answers (audience, sound, avoid) and link if the brand has a website or shop page (the website saved with add_brand is used otherwise). It drafts the voice and returns it with a versionId: show the draft and ask if it sounds right. Only when they say yes, call again with approveVersionId; that makes it the brand voice and unlocks the brand so make_ad can use it. New answers make a new draft. To change the voice of a live brand made with add_brand, call it with only workspaceId: it returns the answers behind the current voice; ask what to change, then call again with all three answers. Approving that draft replaces the voice (the old one is kept); until then ads keep the current voice. Free. It does not publish.',
         inputSchema: z.object({
           workspaceId: z.uuid(),
           link: z.string().max(2000).optional(),
