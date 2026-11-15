@@ -13,6 +13,9 @@
 -- (ENG-2107), so the payer does not change. It touches columns the billing rules read, so production
 -- needs Andre's written OK (AGENTS.md).
 --
+-- `add_brand` calls it for customers only: staff personal workspaces were converted by ENG-2111, and a staff
+-- client brand must never take a staffer's own look.
+--
 -- Returns the workspace id, or null when the person has no open personal workspace (the caller then makes a
 -- new brand with `create_brand_workspace`).
 
@@ -86,7 +89,10 @@ begin
             is_personal = false,
             is_test = coalesce(p_is_test, false),
             origin = case when v_staff and not coalesce(p_is_test, false) then 'mission_control' else 'chat' end,
-            am_user_id = case when v_staff then p_owner else am_user_id end,
+            -- As create_brand_workspace: a staff owner is its account manager, a customer's brand has none,
+            -- and no payer is picked, so the customer pays for their own brand (ENG-2107).
+            am_user_id = case when v_staff then p_owner end,
+            billing_publisher_id = null,
             lens_id = null,
             onboarding_status = 'onboarding',
             website_url = coalesce(nullif(btrim(coalesce(p_website, '')), ''), website_url)

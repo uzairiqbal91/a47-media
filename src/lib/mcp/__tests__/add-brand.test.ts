@@ -184,4 +184,22 @@ describe('addBrand from an old personal workspace (ENG-2119)', () => {
     expect(rpc).toHaveBeenCalled()
     vi.unstubAllEnvs()
   })
+
+  it('never converts for staff: a staff brand is always new', async () => {
+    as('staff')
+    const { client, rpc } = service({ data: NEW_ID }, { data: PERSONAL })
+    const outcome = await addBrand(client, USER, { name: 'Acme', kind: 'client' }, ORIGIN)
+    expect(rpc).not.toHaveBeenCalledWith('claim_personal_workspace_as_brand', expect.anything())
+    expect(rpc).toHaveBeenCalledWith('create_brand_workspace', expect.objectContaining({ p_name: 'Acme' }))
+    expect(outcome).toMatchObject({ ok: true, workspaceId: NEW_ID })
+  })
+
+  it('if the claim function is not deployed yet, makes a new brand as before', async () => {
+    as('none')
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { client, rpc } = service({ data: NEW_ID }, { error: { message: 'Could not find the function public.claim_personal_workspace_as_brand' } })
+    const outcome = await addBrand(client, USER, { name: 'Kettle & Co' }, ORIGIN, { customersCanAdd: true })
+    expect(rpc).toHaveBeenCalledWith('create_brand_workspace', expect.objectContaining({ p_name: 'Kettle & Co' }))
+    expect(outcome).toMatchObject({ ok: true, workspaceId: NEW_ID })
+  })
 })

@@ -66,6 +66,11 @@ function lockedText(name: string, id: string, origin: string, kind: 'client' | '
   ].join('\n')
 }
 
+/** PostgREST / Postgres "no such function": the migration has not reached this database yet. */
+function isMissingFunction(error: { code?: string; message?: string }): boolean {
+  return error.code === 'PGRST202' || error.code === '42883' || /could not find the function/i.test(error.message ?? '')
+}
+
 export async function addBrand(
   service: SupabaseClient,
   publisherId: string,
@@ -99,11 +104,17 @@ export async function addBrand(
     p_is_test: staff && input.kind === 'test',
     p_limit: staff ? null : BRAND_LIMIT,
   }
-  // ENG-2119: by here this person's own brand is retired (staff, or a customer with the launch switch on).
-  // A personal workspace left from before becomes this brand, with its saved colours, logo and voice.
-  const claimed = await service.rpc('claim_personal_workspace_as_brand', args)
-  const fromPersonal = !claimed.error && typeof claimed.data === 'string'
-  const { data, error } = claimed.error || fromPersonal ? claimed : await service.rpc('create_brand_workspace', args)
+  // ENG-2119: a customer here has the launch switch on. A personal workspace left from before becomes their
+  // brand, with its saved colours, logo and voice. Never for staff: their personal workspaces were converted
+  // (ENG-2111), and a staff client brand must never take a staffer's own look. If the claim function is not
+  // deployed yet, a new brand is made as before.
+  const claimed = staff ? null : await service.rpc('claim_personal_workspace_as_brand', args)
+  const claimMissing = Boolean(claimed?.error && isMissingFunction(claimed.error))
+  if (claimMissing) console.error('[mcp/add-brand] claim_personal_workspace_as_brand is not deployed; making a new brand')
+  const fromPersonal = Boolean(claimed && !claimed.error && typeof claimed.data === 'string')
+  const { data, error } = claimed && !claimMissing && (claimed.error || fromPersonal)
+    ? claimed
+    : await service.rpc('create_brand_workspace', args)
   if (error) {
     const message = error.message ?? ''
     if (message.includes('brand_limit')) return { ok: false, text: BRAND_LIMIT_TEXT, isError: false }

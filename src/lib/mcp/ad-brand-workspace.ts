@@ -13,7 +13,9 @@
  * reads the clip's own workspace first, so the video and its check follow the same brand.
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
+import { isStaffActor, resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
+import { personalBrandRetired } from '@/lib/workspace/brand-launch'
+import { FIRST_BRAND_FROM_PERSONAL_TEXT } from '@/lib/mcp/pick-brand'
 import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
 
 export type AdBrandWorkspace =
@@ -33,6 +35,7 @@ export function lockedBrandText(name: string): string {
 
 export type AdBrandDeps = {
   resolveActor?: typeof resolveWorkspaceActor
+  isStaff?: typeof isStaffActor
 }
 
 export async function chooseAdBrandWorkspace(
@@ -53,9 +56,12 @@ export async function chooseAdBrandWorkspace(
   // exactly as before, and stays untagged: a tagged video is hidden from dashboard posting and the
   // library's posting filters. Nobody else may make ads for someone's personal workspace.
   if (actor.workspace.is_personal === true) {
-    return actor.workspace.created_by === publisherId
-      ? { ok: true, workspaceId: null, name: null }
-      : { ok: false, text: AD_WORKSPACE_REFUSAL, isError: false, reason: 'refused' }
+    if (actor.workspace.created_by !== publisherId) return { ok: false, text: AD_WORKSPACE_REFUSAL, isError: false, reason: 'refused' }
+    // ENG-2119: once their own brand is retired, the old personal workspace becomes a brand with add_brand.
+    if (personalBrandRetired(await (deps.isStaff ?? isStaffActor)(service, publisherId))) {
+      return { ok: false, text: FIRST_BRAND_FROM_PERSONAL_TEXT, isError: false, reason: 'refused' }
+    }
+    return { ok: true, workspaceId: null, name: null }
   }
   if (!isWorkspaceUnlocked(actor.workspace.onboarding_status)) {
     return { ok: false, text: lockedBrandText(actor.workspace.name), isError: false, reason: 'locked', name: actor.workspace.name }
