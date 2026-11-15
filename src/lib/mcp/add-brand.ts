@@ -1,0 +1,122 @@
+/**
+ * ENG-2105 — `add_brand`: create a brand workspace from chat.
+ *
+ * The workspace belongs to the caller and is created on the server only (the `create_brand_workspace`
+ * function, service role). Access to it is the usual owner arm of `created_by = actor OR is_staff(actor)`.
+ * It starts locked until its voice is set up and approved (ENG-2106), so nothing can be made in it yet.
+ *
+ * Staff say whether it is an A47 client or a test brand (`is_test`). Either way no billing account is set,
+ * so A47 pays until one is picked, as for any workspace made in Mission Control. Staff are its account
+ * manager, so its Master Lens can be promoted. Staff have no brand limit.
+ *
+ * Customers are refused until {@link CUSTOMERS_CAN_ADD_BRANDS} is turned on. That waits for ENG-2106
+ * (setting up the voice in chat) and ENG-2107 (the customer pays for their own brand, which needs
+ * Andre's written OK). The database function already caps a customer at {@link BRAND_LIMIT}.
+ * Review-only (external) accounts cannot create one.
+ */
+import type { SupabaseClient } from '@supabase/supabase-js'
+import { getMcCapabilities } from '@/lib/workspace/mc-capabilities'
+import { generateSlug } from '@/lib/workspace/workspace-types'
+
+export const BRAND_LIMIT = 5
+/** Off until ENG-2106 and ENG-2107: see the module comment. */
+export const CUSTOMERS_CAN_ADD_BRANDS = false
+export const BRAND_NAME_MAX = 80
+
+export type AddBrandInput = {
+  name: string
+  website?: string
+  /** Staff only: an A47 client, or a test brand. */
+  kind?: 'client' | 'test'
+}
+
+export type AddBrandOutcome =
+  | { ok: true; text: string; workspaceId: string }
+  | { ok: false; text: string; isError: boolean }
+
+export const ASK_CLIENT_OR_TEST =
+  'Is this an A47 client or a test brand? Call add_brand again with kind client or kind test. Nothing was created.'
+export const CUSTOMER_ADD_NOT_YET =
+  'Adding a brand from chat is not open to customers yet. Nothing was created.'
+export const REVIEW_ONLY_CANNOT_ADD = 'This account is review-only, so it cannot add a brand. Nothing was created.'
+export const BRAND_LIMIT_TEXT =
+  `This account already has ${BRAND_LIMIT} brands, the most it can have. Archiving a brand frees a slot. Nothing was created.`
+const TRY_AGAIN = 'The brand could not be created just now. Try again. Nothing was created.'
+
+/** A website the person typed, as an http(s) URL, or null when it is not one. */
+export function normalizeWebsite(raw: string | undefined): string | null | 'invalid' {
+  const value = raw?.trim()
+  if (!value) return null
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : `https://${value}`
+  try {
+    const url = new URL(withScheme)
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return 'invalid'
+    if (!url.hostname.includes('.') || url.username || url.password) return 'invalid'
+    return url.toString()
+  } catch {
+    return 'invalid'
+  }
+}
+
+function lockedText(name: string, id: string, origin: string, kind: 'client' | 'test' | 'customer'): string {
+  const who = kind === 'test' ? ' It is a test brand, so A47 pays for it.' : kind === 'client' ? ' It is an A47 client brand. A47 pays until a client account is picked for it.' : ''
+  return [
+    `Created the brand ${name}.${who}`,
+    'Its voice is not set up yet, so it cannot make anything until its voice is set up and approved.',
+    `id: ${id}`,
+    `Open: ${origin.replace(/\/$/, '')}/w/${id}`,
+  ].join('\n')
+}
+
+export async function addBrand(
+  service: SupabaseClient,
+  publisherId: string,
+  input: AddBrandInput,
+  origin: string,
+  options: { customersCanAdd?: boolean } = {},
+): Promise<AddBrandOutcome> {
+  const name = input.name.trim().replace(/\s+/g, ' ')
+  if (!name || name.length > BRAND_NAME_MAX) {
+    return { ok: false, text: `Give the brand a name of 1 to ${BRAND_NAME_MAX} characters. Nothing was created.`, isError: false }
+  }
+  const website = normalizeWebsite(input.website)
+  if (website === 'invalid') {
+    return { ok: false, text: 'That website is not a link I can use. Give a link such as kettleandco.com, or leave it out. Nothing was created.', isError: false }
+  }
+
+  const capabilities = await getMcCapabilities(service, publisherId)
+  if (capabilities.kind === 'unknown') return { ok: false, text: TRY_AGAIN, isError: true }
+  if (capabilities.kind === 'external') return { ok: false, text: REVIEW_ONLY_CANNOT_ADD, isError: false }
+  const staff = capabilities.kind === 'staff'
+  if (!staff && !(options.customersCanAdd ?? CUSTOMERS_CAN_ADD_BRANDS)) {
+    return { ok: false, text: CUSTOMER_ADD_NOT_YET, isError: false }
+  }
+  if (staff && !input.kind) return { ok: false, text: ASK_CLIENT_OR_TEST, isError: false }
+
+  const { data, error } = await service.rpc('create_brand_workspace', {
+    p_owner: publisherId,
+    p_name: name,
+    p_slug_base: generateSlug(name) || 'brand',
+    p_website: website,
+    p_is_test: staff && input.kind === 'test',
+    p_limit: staff ? null : BRAND_LIMIT,
+  })
+  if (error) {
+    const message = error.message ?? ''
+    if (message.includes('brand_limit')) return { ok: false, text: BRAND_LIMIT_TEXT, isError: false }
+    if (message.includes('brand_exists')) {
+      return { ok: false, text: `This account already has a brand called ${name}. Nothing was created.`, isError: false }
+    }
+    console.error('[mcp/add-brand] create failed', { publisherId, message })
+    return { ok: false, text: TRY_AGAIN, isError: true }
+  }
+  if (typeof data !== 'string') {
+    console.error('[mcp/add-brand] create returned no id', { publisherId })
+    return { ok: false, text: TRY_AGAIN, isError: true }
+  }
+  return {
+    ok: true,
+    workspaceId: data,
+    text: lockedText(name, data, origin, staff ? (input.kind ?? 'client') : 'customer'),
+  }
+}

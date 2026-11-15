@@ -54,6 +54,8 @@ import {
   setupBrandFromStoreForActor,
   setupBrandFromStoreInputSchema,
 } from '@/lib/mcp/my-brand'
+import { addBrand, BRAND_NAME_MAX } from '@/lib/mcp/add-brand'
+import { automationLinkOrigin } from '@/lib/automation/output-type'
 import { readUsageLeft } from '@/lib/mcp/usage-left'
 import {
   assertToolAllowed,
@@ -494,6 +496,36 @@ const handler = createMcpHandler(
           return textResult(outcome.text)
         } catch (error) {
           console.error('[api/mcp] my_brand failed', error instanceof Error ? error.message : 'unknown')
+          return serverError()
+        }
+      },
+    )
+    server.registerTool(
+      'add_brand',
+      {
+        title: 'Add a brand',
+        description: 'Staff only for now. Creates a brand workspace for this account. Before the first ad for a brand that is not on list_workspaces, ask "Which brand is this for? What\'s its website?", then pass name and website (leave website out if they have none). Staff pass kind: client for an A47 client, or test for a test brand; without kind it asks and creates nothing. A customer can have up to 5 brands. The new brand is locked until its voice is set up and approved, so it cannot make anything yet. Free. It does not publish.',
+        inputSchema: z.object({
+          name: z.string().min(1).max(BRAND_NAME_MAX),
+          website: z.string().max(2000).optional(),
+          kind: z.enum(['client', 'test']).optional(),
+        }),
+        annotations: { readOnlyHint: false },
+      },
+      async (input, ctx) => {
+        const actor = actorFromAuth(ctx.http?.authInfo)
+        if (!actor) return serverError()
+        if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
+        try {
+          const outcome = await addBrand(await createServiceClient(), actor.publisherId, input, automationLinkOrigin())
+          if (!outcome.ok) {
+            return outcome.isError
+              ? { isError: true as const, content: [{ type: 'text' as const, text: outcome.text }] }
+              : textResult(outcome.text)
+          }
+          return textResult(outcome.text, { workspaceId: outcome.workspaceId })
+        } catch (error) {
+          console.error('[api/mcp] add_brand failed', error instanceof Error ? error.message : 'unknown')
           return serverError()
         }
       },

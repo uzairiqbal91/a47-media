@@ -303,7 +303,7 @@ describe('POST /api/mcp tool access', () => {
     installClient(true)
     const staffBearer = await bearerFor(PUBLISHER_ID)
     const staffNames = await listNames(staffBearer)
-    expect(staffNames).toHaveLength(52)
+    expect(staffNames).toHaveLength(53)
     expect(staffNames).toEqual(expect.arrayContaining([
       ...MCP_B2C_TOOL_NAMES,
       'search_ad_library',
@@ -313,6 +313,8 @@ describe('POST /api/mcp tool access', () => {
       // ENG-2034 — reads a kept watch_video answer; staff only, like watch_video.
       'get_watch_result',
       ...MCP_AUTOMATION_TOOL_NAMES,
+      // ENG-2105 — create a brand workspace; staff only until ENG-2106.
+      'add_brand',
     ]))
     expect(staffNames).not.toContain('publish_content')
     const staffCall = await callSearchAdLibrary(staffBearer)

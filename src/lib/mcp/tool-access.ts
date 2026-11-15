@@ -58,6 +58,8 @@ export const MCP_AUTOMATION_TOOL_NAMES = [
 export const MCP_TOOL_ACCESS = {
   search_ad_library: STAFF_ONLY,
   setup_brand_from_store: STAFF_ONLY,
+  // ENG-2105: staff only until a brand's voice can be set up in chat (ENG-2106), then open to B2C.
+  add_brand: STAFF_ONLY,
   resize_ad: MCP_DEFAULT_TOOL_ROLES,
   // ENG-2034 — reads a kept `watch_video` answer, which is a staff-only tool.
   get_watch_result: STAFF_ONLY,
