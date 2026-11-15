@@ -68,6 +68,8 @@ const RETRY = 'The brand could not be read just now. Try again. Nothing was chan
 
 /** ENG-2114: "Kettle & Co's", but "Runners'" for a name ending in s. */
 export function possessive(name: string): string {
+  // A name that is already possessive ("Joe's", "Joe’s") stays as it is, never "Joe's'".
+  if (/['’]s$/i.test(name)) return name
   return /s$/i.test(name) ? `${name}'` : `${name}'s`
 }
 

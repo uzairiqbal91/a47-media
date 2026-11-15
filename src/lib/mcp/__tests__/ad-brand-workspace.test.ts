@@ -46,6 +46,21 @@ describe('chooseAdBrandWorkspace (ENG-2071)', () => {
     })
   })
 
+  describe('a personal workspace (ENG-2114 review)', () => {
+    const personal = (createdBy: string) => ({ ...row(), is_personal: true, created_by: createdBy })
+
+    it('its owner gets their own brand, untagged, as before (ad automations in a personal workspace)', async () => {
+      const resolveActor = actor({ ok: true, via: 'owner', workspace: personal(USER) })
+      await expect(chooseAdBrandWorkspace(service(), USER, A, { resolveActor })).resolves.toEqual({ ok: true, workspaceId: null, name: null })
+    })
+
+    it('anyone else, staff included, is refused', async () => {
+      const resolveActor = actor({ ok: true, via: 'staff', workspace: personal('someone-else') })
+      await expect(chooseAdBrandWorkspace(service(), USER, A, { resolveActor }))
+        .resolves.toMatchObject({ ok: false, reason: 'refused' })
+    })
+  })
+
   it('no workspaceId: the caller\'s own brand, as before, with no database call', async () => {
     const db = service()
     const resolveActor = actor({ ok: true, via: 'owner', workspace: row() })

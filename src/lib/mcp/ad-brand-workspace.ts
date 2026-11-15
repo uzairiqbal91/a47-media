@@ -49,6 +49,14 @@ export async function chooseAdBrandWorkspace(
       : { ok: false, text: AD_WORKSPACE_REFUSAL, isError: false, reason: 'refused' }
   }
   if (actor.via !== 'owner' && actor.via !== 'staff') return { ok: false, text: AD_WORKSPACE_REFUSAL, isError: false, reason: 'refused' }
+  // ENG-2114 review: a personal workspace is not a brand workspace. Its owner's ad uses their own brand,
+  // exactly as before, and stays untagged: a tagged video is hidden from dashboard posting and the
+  // library's posting filters. Nobody else may make ads for someone's personal workspace.
+  if (actor.workspace.is_personal === true) {
+    return actor.workspace.created_by === publisherId
+      ? { ok: true, workspaceId: null, name: null }
+      : { ok: false, text: AD_WORKSPACE_REFUSAL, isError: false, reason: 'refused' }
+  }
   if (!isWorkspaceUnlocked(actor.workspace.onboarding_status)) {
     return { ok: false, text: lockedBrandText(actor.workspace.name), isError: false, reason: 'locked', name: actor.workspace.name }
   }

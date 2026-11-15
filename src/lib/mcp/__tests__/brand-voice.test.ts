@@ -228,4 +228,9 @@ describe('possessive (ENG-2114)', () => {
     expect(possessive('Kettle & Co')).toBe("Kettle & Co's")
     expect(questionsText('Test Runners')).toContain("To set up Test Runners' voice")
   })
+
+  it('leaves a name that is already possessive alone', () => {
+    expect(possessive("Joe's")).toBe("Joe's")
+    expect(possessive('Joe’s')).toBe('Joe’s')
+  })
 })
