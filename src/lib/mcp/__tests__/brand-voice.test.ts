@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { draftPrompt, parseDraft, questionsText, runBrandVoice, voicePayload, type BrandVoiceDeps } from '../brand-voice'
+import { draftPrompt, parseDraft, possessive, questionsText, runBrandVoice, voicePayload, type BrandVoiceDeps } from '../brand-voice'
 
 const USER = '11111111-1111-4111-8111-111111111111'
 const WS = '22222222-2222-4222-8222-222222222222'
@@ -219,5 +219,13 @@ describe('missionControlVoice (ENG-2106 review)', () => {
 
   it('a failed read is an error, never "not in Mission Control"', async () => {
     await expect(detect(null, { message: 'down' })).resolves.toBe('error')
+  })
+})
+
+describe('possessive (ENG-2114)', () => {
+  it('adds only an apostrophe after a name ending in s', () => {
+    expect(possessive('ENG2106 Test Runners')).toBe("ENG2106 Test Runners'")
+    expect(possessive('Kettle & Co')).toBe("Kettle & Co's")
+    expect(questionsText('Test Runners')).toContain("To set up Test Runners' voice")
   })
 })

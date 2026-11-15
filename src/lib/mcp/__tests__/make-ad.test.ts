@@ -681,7 +681,7 @@ describe('make_ad for a brand workspace (ENG-2071)', () => {
       ...deps(startOne),
       readFacts,
       loadBrand,
-      chooseBrand: async () => ({ ok: false, text: 'That workspaceId is not a brand workspace you can use.', isError: false }),
+      chooseBrand: async () => ({ ok: false, text: 'That workspaceId is not a brand workspace you can use.', isError: false, reason: 'refused' }),
     })
     expect(refused).toEqual({ text: 'That workspaceId is not a brand workspace you can use.', error: true })
     expect(readFacts).not.toHaveBeenCalled()

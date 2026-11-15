@@ -175,6 +175,7 @@ export async function GET(request: NextRequest) {
             const started = await executeAdAutomation(client, {
               automationId: automation.id,
               ownerUserId: automation.publisher_id,
+              workspaceId,
               name: automation.name,
               publisherId: usage.publisherId,
               claimedAt: new Date().toISOString(),

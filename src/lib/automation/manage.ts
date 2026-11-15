@@ -903,6 +903,7 @@ export async function prepareAutomationRun(input: {
           const result = await executeAdAutomation(serviceClient, {
             automationId: input.automationId,
             ownerUserId,
+            workspaceId,
             name: automationName,
             publisherId,
             claimedAt: claimed.claimedAt,

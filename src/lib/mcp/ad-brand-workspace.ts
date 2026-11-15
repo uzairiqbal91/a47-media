@@ -19,7 +19,9 @@ import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
 export type AdBrandWorkspace =
   /** `workspaceId: null` is the caller's own (personal) brand, as before brand workspaces. */
   | { ok: true; workspaceId: string | null; name: string | null }
-  | { ok: false; text: string; isError: boolean }
+  /** `reason`: `refused` (not a brand this caller may use), `locked` (voice not approved yet), `unread` (try again). */
+  | { ok: false; text: string; isError: boolean; reason: 'refused' | 'unread' }
+  | { ok: false; text: string; isError: false; reason: 'locked'; name: string }
 
 export const AD_WORKSPACE_REFUSAL =
   'That workspaceId is not a brand workspace you can use. Nothing was quoted or charged. Leave workspaceId out to use your own brand.'
@@ -43,12 +45,12 @@ export async function chooseAdBrandWorkspace(
   const actor = await (deps.resolveActor ?? resolveWorkspaceActor)(requested, publisherId, service)
   if (!actor.ok) {
     return actor.reason === 'infra_error'
-      ? { ok: false, text: RETRY, isError: true }
-      : { ok: false, text: AD_WORKSPACE_REFUSAL, isError: false }
+      ? { ok: false, text: RETRY, isError: true, reason: 'unread' }
+      : { ok: false, text: AD_WORKSPACE_REFUSAL, isError: false, reason: 'refused' }
   }
-  if (actor.via !== 'owner' && actor.via !== 'staff') return { ok: false, text: AD_WORKSPACE_REFUSAL, isError: false }
+  if (actor.via !== 'owner' && actor.via !== 'staff') return { ok: false, text: AD_WORKSPACE_REFUSAL, isError: false, reason: 'refused' }
   if (!isWorkspaceUnlocked(actor.workspace.onboarding_status)) {
-    return { ok: false, text: lockedBrandText(actor.workspace.name), isError: false }
+    return { ok: false, text: lockedBrandText(actor.workspace.name), isError: false, reason: 'locked', name: actor.workspace.name }
   }
   return { ok: true, workspaceId: actor.workspace.id, name: actor.workspace.name }
 }

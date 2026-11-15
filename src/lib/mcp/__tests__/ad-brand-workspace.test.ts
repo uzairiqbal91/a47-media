@@ -30,19 +30,19 @@ describe('chooseAdBrandWorkspace (ENG-2071)', () => {
     it('refuses a review-only (allowlisted) workspace and one the caller may not use', async () => {
       for (const result of [{ ok: true, via: 'allowlist', workspace: row() }, { ok: false, reason: 'not_authorized' }, { ok: false, reason: 'workspace_not_found' }]) {
         await expect(chooseAdBrandWorkspace(service(), USER, A, { resolveActor: actor(result) }))
-          .resolves.toEqual({ ok: false, text: AD_WORKSPACE_REFUSAL, isError: false })
+          .resolves.toEqual({ ok: false, text: AD_WORKSPACE_REFUSAL, isError: false, reason: 'refused' })
       }
     })
 
     it('refuses a brand whose voice is not set up yet', async () => {
       const resolveActor = actor({ ok: true, via: 'owner', workspace: row('onboarding') })
       await expect(chooseAdBrandWorkspace(service(), USER, A, { resolveActor }))
-        .resolves.toEqual({ ok: false, text: lockedBrandText('Kettle & Co'), isError: false })
+        .resolves.toEqual({ ok: false, text: lockedBrandText('Kettle & Co'), isError: false, reason: 'locked', name: 'Kettle & Co' })
     })
 
     it('says try again when access could not be checked', async () => {
       const resolveActor = actor({ ok: false, reason: 'infra_error', error: 'down' })
-      await expect(chooseAdBrandWorkspace(service(), USER, A, { resolveActor })).resolves.toMatchObject({ ok: false, isError: true })
+      await expect(chooseAdBrandWorkspace(service(), USER, A, { resolveActor })).resolves.toMatchObject({ ok: false, isError: true, reason: 'unread' })
     })
   })
 

@@ -66,9 +66,14 @@ export type BrandVoiceDeps = {
 const NOT_YOURS = 'That is not a brand you can set up. Nothing was changed.'
 const RETRY = 'The brand could not be read just now. Try again. Nothing was changed.'
 
+/** ENG-2114: "Kettle & Co's", but "Runners'" for a name ending in s. */
+export function possessive(name: string): string {
+  return /s$/i.test(name) ? `${name}'` : `${name}'s`
+}
+
 export function questionsText(name: string): string {
   return [
-    `To set up ${name}'s voice, answer three short questions:`,
+    `To set up ${possessive(name)} voice, answer three short questions:`,
     ...VOICE_QUESTIONS.map((q, i) => `${i + 1}. ${q.text}`),
     'Then call set_up_brand_voice again with answers (audience, sound, avoid). Add link if the brand has a website or shop page. Nothing was charged.',
   ].join('\n')
@@ -215,7 +220,7 @@ export async function missionControlVoice(service: SupabaseClient, workspaceId: 
 }
 
 const MISSION_CONTROL_TEXT = (name: string) =>
-  `${name}'s voice is being set up in Mission Control, so it cannot be set up or approved from chat. Nothing was changed.`
+  `${possessive(name)} voice is being set up in Mission Control, so it cannot be set up or approved from chat. Nothing was changed.`
 
 export async function runBrandVoice(
   service: SupabaseClient,
@@ -252,9 +257,9 @@ export async function runBrandVoice(
       case 'ok':
       case 'already_definitive':
         if (result.unlock === 'unlocked' || result.unlock === 'already_unlocked') {
-          return { ok: true, text: `${name}'s voice is set. ${name} can make ads now (pass its workspaceId to make_ad).` }
+          return { ok: true, text: `${possessive(name)} voice is set. ${name} can make ads now (pass its workspaceId to make_ad).` }
         }
-        return { ok: false, isError: true, text: `${name}'s voice is saved, but the brand could not be unlocked just now. A47 staff were alerted.` }
+        return { ok: false, isError: true, text: `${possessive(name)} voice is saved, but the brand could not be unlocked just now. A47 staff were alerted.` }
       case 'stale':
         return { ok: false, text: `That draft was replaced by a newer one. Show the newest draft and approve that one. Nothing was changed.` }
       case 'no_am':

@@ -98,6 +98,14 @@ export function approvalAppNames(redirectUri: string, clientName: string | null 
   return { label, claimedName: claimed && !sameAsLabel ? claimed : null }
 }
 
+/**
+ * ENG-2113: a label inside a sentence ("Allow an app on your computer to …"). The generic labels
+ * ("An app on your computer", "An unknown app") start lower-case; named hosts keep their capitals.
+ */
+export function labelInSentence(label: string): string {
+  return /^An? /.test(label) ? label.charAt(0).toLowerCase() + label.slice(1) : label
+}
+
 export function registeredRedirectMatches(registered: string[], requested: string): boolean {
   return registered.some((uri) => redirectUriMatches(uri, requested))
 }
