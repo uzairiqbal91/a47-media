@@ -17,7 +17,8 @@ import type { OpsAlertList } from '@/lib/mission-control/ops-alerts'
 import { isUrgentAlert } from '@/lib/ops/urgent-alerts'
 
 /**
- * The four collapsed rows below the tile grid: Needs you, Onboarding, Test clients, Platform alerts.
+ * The collapsed rows below the tile grid: Needs you, Onboarding, Test clients, Self-serve brands (ENG-2109),
+ * Platform alerts.
  *
  * ─── Why the state is read in an effect, not during render ───
  *
@@ -37,6 +38,7 @@ export function LaunchpadFolds({
   needsYou,
   onboarding,
   testClients,
+  selfServeBrands = [],
   opsAlerts,
   registerOpenNeedsYou,
   isExternal = false,
@@ -46,6 +48,8 @@ export function LaunchpadFolds({
   needsYou: NeedsYouModel
   onboarding: LaunchpadClient[]
   testClients: LaunchpadClient[]
+  /** ENG-2109: brands made in chat. Staff only; never agency clients. */
+  selfServeBrands?: LaunchpadClient[]
   opsAlerts: OpsAlertList
   registerOpenNeedsYou?: (open: () => void) => void
   isExternal?: boolean
@@ -191,6 +195,21 @@ export function LaunchpadFolds({
           </ul>
         )}
       </FoldItem>
+
+      {/* ENG-2109 — brands customers (and staff testers) made in chat. Absent at zero: before launch
+          there are none, and an empty section would only add noise. */}
+      {selfServeBrands.length > 0 && (
+        <FoldItem id="self-serve-brands" title="Self-serve brands" count={selfServeBrands.length}>
+          <p className="px-5 pb-3 text-sm text-muted-foreground">
+            Brands made in Claude or ChatGPT with add_brand: customers&rsquo; own brands and staff test brands. Not agency clients.
+          </p>
+          <ul className="border-t border-border">
+            {selfServeBrands.map((client) => (
+              <ClientRow key={client.id} client={client} isExternal={false} canReview />
+            ))}
+          </ul>
+        </FoldItem>
+      )}
 
       {/*
         Absent at zero: nothing operational is broken, so the page says nothing. But an alert read

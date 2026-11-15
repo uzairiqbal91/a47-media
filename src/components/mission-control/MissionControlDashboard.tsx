@@ -146,6 +146,7 @@ export function MissionControlDashboard({
         needsYou={needsYou}
         onboarding={model?.onboarding ?? []}
         testClients={model?.test ?? []}
+        selfServeBrands={isExternal ? [] : model?.selfServe ?? []}
         opsAlerts={opsAlerts}
         registerOpenNeedsYou={registerOpenNeedsYou}
         isExternal={isExternal}

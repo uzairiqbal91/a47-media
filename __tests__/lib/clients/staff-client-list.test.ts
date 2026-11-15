@@ -166,6 +166,16 @@ describe('listStaffClientWorkspaces', () => {
     expect(result.workspaces.map((w) => w.id)).toEqual(['w-1'])
   })
 
+  it('ENG-2109: never lists a brand made in chat as an agency client', async () => {
+    const service = makeService({
+      workspaces: [ws({ id: 'w-1' }), ws({ id: 'w-chat', name: 'Kettle', slug: 'kettle', origin: 'chat' })],
+      definitiveLensIds: [LENS_DEFINITIVE],
+    })
+    vi.mocked(createServiceClient).mockResolvedValue(service as never)
+    const result = await listStaffClientWorkspaces(USER)
+    expect(result.workspaces.map((w) => w.id)).toEqual(['w-1'])
+  })
+
   it('HIDES a client whose voice guide is settled but who has not gone live', async () => {
     // The ENG-477 regression, exactly: onboarding screen 4 promotes the lens, so this workspace has
     // a Definitive one while sitting three screens from go-live. Under the old Definitive gate it

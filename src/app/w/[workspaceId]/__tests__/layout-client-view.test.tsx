@@ -173,7 +173,7 @@ describe('workspace layout — a customer on their own brand (ENG-2108)', () => 
 
   it('gets the client shell, may review, and never the staff chrome', async () => {
     mocks.getViewerCapabilities.mockResolvedValue({ kind: 'none', workspaceIds: [] })
-    mocks.resolveWorkspaceActor.mockResolvedValue({ ok: true, via: 'owner', workspace: { id: WS, created_by: USER, is_personal: false }, client: { from: () => table(brandRow) } })
+    mocks.resolveWorkspaceActor.mockResolvedValue({ ok: true, via: 'owner', workspace: { id: WS, created_by: USER, is_personal: false, origin: 'chat' }, client: { from: () => table(brandRow) } })
     const tree = await WorkspaceLayout(props)
     const shells = findAll(tree, ClientWorkspaceShell)
     expect(shells).toHaveLength(1)

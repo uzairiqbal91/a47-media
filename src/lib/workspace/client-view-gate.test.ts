@@ -44,7 +44,7 @@ beforeEach(() => {
 
 /** ENG-2108: the workspace the access check returns for a customer. */
 function brand(createdBy: string, isPersonal = false) {
-  mocks.resolveActor.mockResolvedValue({ ok: true, via: 'owner', workspace: { id: WS, created_by: createdBy, is_personal: isPersonal } })
+  mocks.resolveActor.mockResolvedValue({ ok: true, via: 'owner', workspace: { id: WS, created_by: createdBy, is_personal: isPersonal, origin: 'chat' } })
 }
 
 describe('requireClientViewer', () => {
@@ -84,6 +84,13 @@ describe('requireClientViewer', () => {
     brand('customer-1', true)
     await expect(requireClientViewer(WS)).rejects.toThrow(`REDIRECT:/w/${WS}`)
     mocks.resolveActor.mockResolvedValue({ ok: false, reason: 'not_authorized' })
+    await expect(requireClientViewer(WS)).rejects.toThrow(`REDIRECT:/w/${WS}`)
+  })
+
+  it('ENG-2109: an agency workspace whose creator is not staff is not a customer brand', async () => {
+    signedIn('customer-1')
+    mocks.getMcCapabilities.mockResolvedValue({ kind: 'none', workspaceIds: [] })
+    mocks.resolveActor.mockResolvedValue({ ok: true, via: 'owner', workspace: { id: WS, created_by: 'customer-1', is_personal: false, origin: 'mission_control' } })
     await expect(requireClientViewer(WS)).rejects.toThrow(`REDIRECT:/w/${WS}`)
   })
 

@@ -16,7 +16,7 @@
  * product than one that forgets.
  */
 
-export const FOLD_IDS = ['needs-you', 'onboarding', 'test-clients', 'platform-alerts'] as const
+export const FOLD_IDS = ['needs-you', 'onboarding', 'test-clients', 'self-serve-brands', 'platform-alerts'] as const
 
 export type FoldId = (typeof FOLD_IDS)[number]
 

@@ -40,7 +40,7 @@ function db(opts: { website?: string | null; versionLens?: Record<string, unknow
 
 function deps(over: Partial<BrandVoiceDeps> = {}, status = 'onboarding'): BrandVoiceDeps {
   return {
-    resolveActor: vi.fn(async () => ({ ok: true, via: 'owner', workspace: { id: WS, name: 'Kettle & Co', onboarding_status: status, brand_kit_id: 'kit-1' } })) as never,
+    resolveActor: vi.fn(async () => ({ ok: true, via: 'owner', workspace: { id: WS, name: 'Kettle & Co', onboarding_status: status, brand_kit_id: 'kit-1', origin: 'chat' } })) as never,
     missionControl: vi.fn(async () => false),
     readSite: vi.fn(async (url: string) => ({ url, title: 'Kettle & Co', description: 'Running shoes for slow mornings.', colors: ['#0B6E4F'], fonts: ['Inter'], logoUrl: null, tokens: {}, extracted_at: 'now' })),
     draft: vi.fn(async () => GOOD_DRAFT),
@@ -227,6 +227,16 @@ describe('a customer on their own brand (ENG-2115)', () => {
     const asking = customer({ claimDraft: vi.fn(async () => false) })
     await expect(runBrandVoice(db().client, USER, { workspaceId: WS }, asking)).resolves.toMatchObject({ ok: true })
     expect(asking.claimDraft).not.toHaveBeenCalled()
+  })
+
+  it('ENG-2109: a customer cannot set up or approve the voice of a workspace not made in chat', async () => {
+    const d = customer({
+      resolveActor: vi.fn(async () => ({ ok: true, via: 'owner', workspace: { id: WS, name: 'Agency Co', onboarding_status: 'onboarding', brand_kit_id: 'kit-1', origin: 'mission_control' } })) as never,
+    })
+    expect((await runBrandVoice(db().client, USER, { workspaceId: WS, approveVersionId: VERSION }, d)).ok).toBe(false)
+    expect((await runBrandVoice(db().client, USER, { workspaceId: WS, answers: ANSWERS }, d)).ok).toBe(false)
+    expect(d.approve).not.toHaveBeenCalled()
+    expect(d.draft).not.toHaveBeenCalled()
   })
 
   it('a staff member working in someone else\'s brand is not checked as a customer', async () => {

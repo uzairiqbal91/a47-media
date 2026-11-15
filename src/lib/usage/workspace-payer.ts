@@ -70,6 +70,8 @@ export interface WorkspaceBillingRow {
   is_personal: boolean | null
   workspace_kind: string | null
   billing_publisher_id: string | null
+  /** ENG-2109: 'chat' for a brand made with add_brand. */
+  origin?: string | null
 }
 
 /**
@@ -120,12 +122,15 @@ export function decideWorkspaceBilling(
 
   const picked = row.billing_publisher_id
 
-  // ENG-2107 (Andre, 15 Nov): a brand a customer created for themselves (not staff-owned, not their
-  // personal workspace, no payer picked) is always paid by its creator. Before this it fell through to
+  // ENG-2107 (Andre, 15 Nov): a brand a customer created for themselves in chat (made with add_brand,
+  // not staff-owned, no payer picked) is always paid by its creator. ENG-2109: keyed on the 'chat' marker,
+  // so an agency workspace whose creator is not (or no longer) staff keeps the usual rules. Before this it fell through to
   // `no_billing_account`, so customer brands would have been free. A staff "run on A47" never applies,
   // and an owner-set `is_test` means nothing here. A picked payer is a staff decision (customers cannot
   // write `billing_publisher_id`: `client_workspaces_block_client_writes`), so it keeps the rules below.
-  if (!ownerIsStaff && row.is_personal !== true && !picked) return { ...client(row.created_by), selfServe: true }
+  if (row.origin === 'chat' && !ownerIsStaff && row.is_personal !== true && !picked) {
+    return { ...client(row.created_by), selfServe: true }
+  }
 
   if (picked) {
     // `is_test` is owner-writable, so it only means "test client" on a staff-run workspace.
@@ -173,7 +178,7 @@ export async function loadWorkspaceBillingRow(
 ): Promise<WorkspaceBillingRow> {
   const { data, error } = await service
     .from('client_workspaces')
-    .select('id, created_by, is_test, is_personal, workspace_kind, billing_publisher_id')
+    .select('id, created_by, is_test, is_personal, workspace_kind, billing_publisher_id, origin')
     .eq('id', workspaceId)
     .maybeSingle()
   if (error) throw new WorkspaceBillingLookupError(`Workspace billing lookup failed: ${error.message}`)

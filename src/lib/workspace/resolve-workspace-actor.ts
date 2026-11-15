@@ -92,10 +92,12 @@ export interface WorkspaceActorRow {
   content_languages: string[] | null
   /** ENG-2114: a person's hidden personal workspace (their own brand), not a brand workspace. */
   is_personal?: boolean | null
+  /** ENG-2109: 'chat' for a brand made with add_brand; 'mission_control' for everything else. */
+  origin?: string | null
 }
 
 const WORKSPACE_COLUMNS =
-  'id, workspace_kind, name, slug, created_by, lens_id, brand_kit_id, agent_config, archived_at, onboarding_status, content_language, content_languages, is_personal'
+  'id, workspace_kind, name, slug, created_by, lens_id, brand_kit_id, agent_config, archived_at, onboarding_status, content_language, content_languages, is_personal, origin'
 
 /**
  * @returns

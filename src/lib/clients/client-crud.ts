@@ -94,7 +94,7 @@ export function computeLensStatus(
 // ────────────────────────────────────────────────────────────
 
 const LIST_COLUMNS =
-  'id, name, slug, am_user_id, lens_id, next_refresh_due, updated_at, updated_by, version, archived_at'
+  'id, name, slug, am_user_id, lens_id, next_refresh_due, updated_at, updated_by, version, archived_at, origin'
 
 interface RawWorkspaceRow {
   id: string
@@ -107,6 +107,8 @@ interface RawWorkspaceRow {
   updated_by: string | null
   version: number
   archived_at: string | null
+  /** ENG-2109: 'chat' for a brand made with add_brand. */
+  origin?: string | null
 }
 
 /**
@@ -138,7 +140,9 @@ export async function listClientWorkspaces(
   }
   if (!workspaces || workspaces.length === 0) return []
 
-  const rows = workspaces as RawWorkspaceRow[]
+  // ENG-2109: brands made in chat are not agency clients; Mission Control lists them on their own.
+  const rows = (workspaces as RawWorkspaceRow[]).filter((row) => row.origin !== 'chat')
+  if (rows.length === 0) return []
 
   // ─── Batch lookup #1: publisher names (AM + last editor) ───
   const publisherIds = new Set<string>()

@@ -49,7 +49,8 @@ async function brandPoster(workspaceId: string): Promise<{ userId: string } | { 
   if (actor.via !== 'owner' && actor.via !== 'staff') {
     return { response: NextResponse.json({ error: 'Only the brand owner can post its ads.' }, { status: 403 }) }
   }
-  if (actor.workspace.is_personal === true) {
+  // ENG-2109: only a brand made in chat.
+  if (actor.workspace.is_personal === true || actor.workspace.origin !== 'chat') {
     return { response: NextResponse.json({ error: 'Only the brand owner can post its ads.' }, { status: 403 }) }
   }
   // Fails closed: if we cannot tell whether a staff member made this workspace, nothing is posted.

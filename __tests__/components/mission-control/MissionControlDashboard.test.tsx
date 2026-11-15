@@ -29,6 +29,7 @@ const EMPTY_MODEL: LaunchpadModel = {
   live: [],
   onboarding: [],
   test: [],
+  selfServe: [],
   totals: { draft: 0, awaitingReview: 0, approved: 0, published: 0, produced: 0, clients: 0 },
   needsYou: { groups: [], shown: 0, total: 0, partial: false },
 }

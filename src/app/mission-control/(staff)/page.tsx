@@ -79,7 +79,7 @@ export default async function MissionControlPage() {
   let query = service
     .from('client_workspaces')
     .select(`
-      id, name, onboarding_status, am_user_id, updated_at, is_personal, is_test,
+      id, name, onboarding_status, am_user_id, updated_at, is_personal, is_test, origin,
       workspace_content_stats (
         draft_count,
         pending_review_count,

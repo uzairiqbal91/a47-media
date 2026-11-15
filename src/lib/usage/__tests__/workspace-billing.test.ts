@@ -122,7 +122,7 @@ describe('who pays — decideWorkspaceBilling', () => {
 
 describe('ENG-2107: a brand a customer created for themselves', () => {
   const customerBrand = (over: Partial<WorkspaceBillingRow> = {}) =>
-    row({ created_by: 'customer-1', is_personal: false, billing_publisher_id: null, ...over })
+    row({ created_by: 'customer-1', is_personal: false, billing_publisher_id: null, origin: 'chat', ...over })
 
   it('is paid by its creator, not A47 (it used to fall through to no_billing_account)', () => {
     expect(decideWorkspaceBilling(customerBrand(), STAFF, 'customer-1')).toMatchObject({
@@ -153,6 +153,12 @@ describe('ENG-2107: a brand a customer created for themselves', () => {
     const picked = decideWorkspaceBilling(customerBrand({ billing_publisher_id: 'client-9' }), STAFF, 'customer-1')
     expect(picked).toMatchObject({ paidBy: 'client', chargeTo: 'client-9' })
     expect(picked.selfServe).toBeUndefined()
+  })
+
+  it('ENG-2109: an agency workspace whose creator is not (or no longer) staff keeps the usual rules', () => {
+    const agency = decideWorkspaceBilling(customerBrand({ origin: 'mission_control' }), STAFF, 'customer-1')
+    expect(agency).toMatchObject({ paidBy: 'a47', a47Reason: 'no_billing_account' })
+    expect(agency.selfServe).toBeUndefined()
   })
 
   it('staff-created brands and personal workspaces are unchanged', () => {

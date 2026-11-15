@@ -19,6 +19,7 @@ export async function listOwnBrands(service: SupabaseClient, userId: string): Pr
     .eq('workspace_kind', 'standard')
     .is('archived_at', null)
     .eq('is_personal', false)
+    .eq('origin', 'chat')
     .order('created_at', { ascending: true })
     .limit(MAX_LISTED)
   if (error) throw new Error(`Brand list read failed: ${error.message}`)
@@ -43,6 +44,7 @@ export async function hasOwnBrands(service: SupabaseClient, userId: string): Pro
       .eq('workspace_kind', 'standard')
       .is('archived_at', null)
       .eq('is_personal', false)
+    .eq('origin', 'chat')
     if (error) throw new Error(error.message)
     return (count ?? 0) > 0
   } catch (error) {

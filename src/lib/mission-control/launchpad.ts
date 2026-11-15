@@ -42,6 +42,8 @@ export interface LaunchpadWorkspaceRow {
   onboarding_status?: string | null
   is_personal?: boolean | null
   is_test?: boolean | null
+  /** ENG-2109: 'chat' for a brand made with add_brand; 'mission_control' (or absent) for an agency client. */
+  origin?: string | null
   am_user_id?: string | null
   updated_at?: string | null
   /** PostgREST returns an embedded one-to-one as either the object or a one-element array. */
@@ -77,6 +79,8 @@ export interface LaunchpadPartitions {
   live: LaunchpadClient[]
   onboarding: LaunchpadClient[]
   test: LaunchpadClient[]
+  /** ENG-2109: brands made in chat (customers' own, and staff test brands). Never agency clients. */
+  selfServe: LaunchpadClient[]
 }
 
 export interface LaunchpadTotals extends ClientCounts {
@@ -120,6 +124,7 @@ export interface LaunchpadModel {
   live: LaunchpadClient[]
   onboarding: LaunchpadClient[]
   test: LaunchpadClient[]
+  selfServe: LaunchpadClient[]
   totals: LaunchpadTotals
   needsYou: NeedsYouModel
 }
@@ -215,6 +220,7 @@ export function partitionClients({
   const live: LaunchpadClient[] = []
   const onboarding: LaunchpadClient[] = []
   const test: LaunchpadClient[] = []
+  const selfServe: LaunchpadClient[] = []
 
   for (const row of rows) {
     if (row.is_personal === true) continue
@@ -239,7 +245,9 @@ export function partitionClients({
       compliance: complianceById.get(row.id) ?? { status: 'unknown' },
     }
 
-    if (client.isTest) test.push(client)
+    // ENG-2109: a brand made in chat is never an agency client, live or not, test or not.
+    if (row.origin === 'chat') selfServe.push(client)
+    else if (client.isTest) test.push(client)
     else if (isLiveClientWorkspace(row)) live.push(client)
     else onboarding.push(client)
   }
@@ -248,6 +256,7 @@ export function partitionClients({
     live: live.sort(byActivityThenName),
     onboarding: onboarding.sort(byActivityThenName),
     test: test.sort(byActivityThenName),
+    selfServe: selfServe.sort(byActivityThenName),
   }
 }
 
@@ -388,19 +397,22 @@ export function buildLaunchpadModel({
   exceptionTotal,
   exceptionsPartial,
 }: BuildLaunchpadModelInput): LaunchpadModel {
-  const { live, onboarding, test } = partitionClients({
+  const { live, onboarding, test, selfServe } = partitionClients({
     rows: rows ?? [],
     amNameById,
     complianceById,
   })
 
-  const testIds = new Set(test.map((c) => c.id))
+  // ENG-2109: a customer brand's exceptions still reach staff, grouped after the agency clients like a test
+  // client's, never as an agency client group.
+  const testIds = new Set([...test, ...selfServe].map((c) => c.id))
 
   return {
     queryFailed,
     live,
     onboarding,
     test,
+    selfServe,
     totals: computeTotals(live),
     needsYou: {
       groups: groupExceptionsByClient(exceptions, testIds),

@@ -47,7 +47,7 @@ const ctx = { params: Promise.resolve({ workspaceId: WS, id: AD }) }
 function actorAs(via: string, workspace: Record<string, unknown> = {}) {
   return {
     ok: true, via,
-    workspace: { id: WS, created_by: 'owner-1', is_personal: false, ...workspace },
+    workspace: { id: WS, created_by: 'owner-1', is_personal: false, origin: 'chat', ...workspace },
     client: { rpc: async () => mocks.creatorIsStaff },
   }
 }
@@ -80,6 +80,12 @@ describe('brand ad posting route (ENG-2116)', () => {
   it('an agency client workspace (made by staff) is refused: its posts go through approval', async () => {
     mocks.actor = actorAs('staff', { created_by: 'staff-1' })
     mocks.creatorIsStaff = { data: true, error: null }
+    expect((await POST(post({ draft: {}, platforms: ['instagram'] }), ctx)).status).toBe(403)
+    expect(mocks.claim).not.toHaveBeenCalled()
+  })
+
+  it('ENG-2109: a workspace not made in chat is refused', async () => {
+    mocks.actor = actorAs('owner', { origin: 'mission_control' })
     expect((await POST(post({ draft: {}, platforms: ['instagram'] }), ctx)).status).toBe(403)
     expect(mocks.claim).not.toHaveBeenCalled()
   })

@@ -247,6 +247,9 @@ export async function runBrandVoice(
   // ENG-2115: a customer working on a brand they created. Their yes makes the voice live (staff are told
   // afterwards), and their free drafts are capped. A failed staff check counts as a customer: the cap applies.
   const selfServe = actor.via === 'owner' && !(await (deps.isStaff ?? isStaffActor)(service, publisherId))
+  // ENG-2109: a customer may only set up a brand made in chat. A non-staff owner of an agency workspace
+  // (made in Mission Control) gets its voice through Mission Control, never by approving it here.
+  if (selfServe && workspace.origin !== 'chat') return { ok: false, text: NOT_YOURS }
 
   if (isWorkspaceUnlocked(workspace.onboarding_status)) {
     return { ok: false, text: `${name} already has its voice set, so it cannot be set up again here. Nothing was changed.` }

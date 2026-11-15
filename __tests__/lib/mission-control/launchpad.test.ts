@@ -44,7 +44,7 @@ function partition(rows: LaunchpadWorkspaceRow[]) {
 /** Which partition a client landed in — `undefined` when it landed in none. */
 function homeOf(rows: LaunchpadWorkspaceRow[], id: string): string[] {
   const p = partition(rows)
-  return (['live', 'onboarding', 'test'] as const).filter((key) =>
+  return (['live', 'onboarding', 'test', 'selfServe'] as const).filter((key) =>
     p[key].some((c) => c.id === id),
   )
 }
@@ -109,6 +109,40 @@ describe('partitionClients — one home per client', () => {
     expect(p.live.map((c) => c.id).sort()).toEqual(['live-1', 'live-2'])
     expect(p.onboarding.map((c) => c.id)).toEqual(['onb-1'])
     expect(p.test.map((c) => c.id).sort()).toEqual(['test-1', 'test-2'])
+  })
+})
+
+describe('partitionClients — brands made in chat (ENG-2109)', () => {
+  it('a brand made in chat lands only under Self-serve brands, live or not, test or not', () => {
+    for (const extra of [{ onboarding_status: 'onboarded' }, { onboarding_status: 'onboarding' }, { is_test: true }]) {
+      expect(homeOf([row({ id: 'chat-1', origin: 'chat', ...extra })], 'chat-1')).toEqual(['selfServe'])
+    }
+  })
+
+  it('agency clients are unchanged, and chat brands stay out of the live totals', () => {
+    const rows = [
+      row({ id: 'live-1', origin: 'mission_control' }),
+      row({ id: 'chat-1', origin: 'chat', workspace_content_stats: { draft_count: 9, pending_review_count: 9, approved_count: 9, published_count: 9 } as never }),
+    ]
+    const p = partition(rows)
+    expect(p.live.map((c) => c.id)).toEqual(['live-1'])
+    expect(p.selfServe.map((c) => c.id)).toEqual(['chat-1'])
+    expect(homeOf(rows, 'live-1')).toEqual(['live'])
+  })
+})
+
+describe('buildLaunchpadModel — a customer brand in Needs you (ENG-2109)', () => {
+  it('groups its exceptions after the agency clients, like a test client', () => {
+    const model = buildLaunchpadModel({
+      rows: [row({ id: 'agency' }), row({ id: 'chat-1', origin: 'chat' })],
+      queryFailed: false, amNameById: NO_AMS, complianceById: NO_COMPLIANCE,
+      exceptions: [
+        { workspaceId: 'chat-1', workspaceName: 'Kettle', kind: 'content_review' } as never,
+        { workspaceId: 'agency', workspaceName: 'Zed', kind: 'content_review' } as never,
+      ],
+      exceptionTotal: 2, exceptionsPartial: false,
+    })
+    expect(model.needsYou.groups.map((g) => [g.workspaceId, g.isTest])).toEqual([['agency', false], ['chat-1', true]])
   })
 })
 

@@ -27,6 +27,7 @@ describe('listOwnBrands (ENG-2108)', () => {
     expect(calls).toContainEqual(['eq', ['workspace_kind', 'standard']])
     expect(calls).toContainEqual(['is', ['archived_at', null]])
     expect(calls).toContainEqual(['eq', ['is_personal', false]])
+    expect(calls).toContainEqual(['eq', ['origin', 'chat']])
   })
 
   it('throws on a failed read; hasOwnBrands hides the row instead', async () => {
@@ -46,7 +47,7 @@ describe('listOwnBrands (ENG-2108)', () => {
 })
 
 describe('isOwnBrandClientView (ENG-2108)', () => {
-  const ws = (createdBy: string, isPersonal: boolean | null = false) => ({ created_by: createdBy, is_personal: isPersonal })
+  const ws = (createdBy: string, isPersonal: boolean | null = false, origin = 'chat') => ({ created_by: createdBy, is_personal: isPersonal, origin })
 
   it('a customer on a brand they created gets the client view', () => {
     expect(isOwnBrandClientView({ kind: 'none' }, ws('u1'), 'u1')).toBe(true)
@@ -59,5 +60,7 @@ describe('isOwnBrandClientView (ENG-2108)', () => {
     expect(isOwnBrandClientView({ kind: 'staff' }, ws('u1'), 'u1')).toBe(false)
     expect(isOwnBrandClientView({ kind: 'external' }, ws('u1'), 'u1')).toBe(false)
     expect(isOwnBrandClientView({ kind: 'unknown' }, ws('u1'), 'u1')).toBe(false)
+    // ENG-2109: an agency workspace whose creator is not staff is not a customer brand.
+    expect(isOwnBrandClientView({ kind: 'none' }, ws('u1', false, 'mission_control'), 'u1')).toBe(false)
   })
 })

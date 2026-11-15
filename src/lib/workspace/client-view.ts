@@ -23,10 +23,13 @@ export function isClientView(capabilities: Pick<McCapabilities, 'kind'>): boolea
  */
 export function isOwnBrandClientView(
   capabilities: Pick<McCapabilities, 'kind'>,
-  workspace: { created_by: string; is_personal?: boolean | null },
+  workspace: { created_by: string; is_personal?: boolean | null; origin?: string | null },
   userId: string,
 ): boolean {
+  // ENG-2109: only a brand made in chat. A creator who is not staff is not enough on its own (an agency
+  // workspace whose creator lost staff, or older staging rows, would qualify).
   return capabilities.kind === 'none' && workspace.created_by === userId && workspace.is_personal !== true
+    && workspace.origin === 'chat'
 }
 
 /**
