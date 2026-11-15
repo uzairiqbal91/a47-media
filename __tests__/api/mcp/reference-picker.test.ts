@@ -2,6 +2,7 @@
  * @vitest-environment node
  */
 import { describe, expect, it } from 'vitest'
+import { pictureRequestKey } from '@/lib/mcp/picture-request-key'
 import {
   autoContinues,
   costLine,
@@ -126,7 +127,6 @@ describe('picker plan', () => {
       prompt: 'float',
       confirmedUsageCents: 62,
       references: [{ id: OLDER, role: 'first_frame' }],
-      idempotencyKey: OLDER,
     })
     expect(generateArgs({
       kind: 'video',
@@ -144,5 +144,29 @@ describe('picker plan', () => {
       photoToken: '',
       dropped: false,
     })).toEqual({ prompt: 'float', references: [{ id: OLDER }] })
+  })
+})
+
+describe('ENG-1983 finding 2: the retry key for a video from one picture', () => {
+  const PICTURE = '11111111-1111-4111-8111-111111111111'
+
+  it('replays a true retry but starts a new video for a new request', () => {
+    const first = pictureRequestKey(PICTURE, { prompt: 'float', model: 'kling-3', duration: 3 })
+    expect(pictureRequestKey(PICTURE, { duration: 3, model: 'kling-3', prompt: 'float' })).toBe(first)
+    expect(pictureRequestKey(PICTURE, { prompt: 'spin', model: 'kling-3', duration: 3 })).not.toBe(first)
+    expect(pictureRequestKey(PICTURE, { prompt: 'float', model: 'kling-3', duration: 5 })).not.toBe(first)
+    expect(pictureRequestKey('22222222-2222-4222-8222-222222222222', { prompt: 'float', model: 'kling-3', duration: 3 })).not.toBe(first)
+    expect(pictureRequestKey(PICTURE, { prompt: 'float', extra: undefined })).toBe(pictureRequestKey(PICTURE, { prompt: 'float' }))
+  })
+
+  it('always fits the claim key rule', () => {
+    const key = pictureRequestKey(PICTURE, { prompt: 'x'.repeat(5000), references: [{ id: PICTURE, role: 'first_frame' }] })
+    expect(key).toMatch(/^[A-Za-z0-9_.:-]{8,200}$/)
+    expect(key.startsWith(`${PICTURE}:`)).toBe(true)
+  })
+
+  it('the card sends no key of its own, so the server keys it like any other picture start', () => {
+    const args = generateArgs({ kind: 'video', prompt: 'float', cents: 62, imageId: PICTURE, photoToken: '', dropped: false })
+    expect(args).not.toHaveProperty('idempotencyKey')
   })
 })
