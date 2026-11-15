@@ -35,6 +35,7 @@ import {
 import { a47SkillFile, MCP_PUBLIC_TOOLS, type McpHarness } from '@/lib/mcp/public-tools'
 import { cn } from '@/lib/utils'
 import { PlainButton } from '@/components/ui/plain-button'
+import { ConnectedApps } from '@/components/settings/ConnectedApps'
 
 export { KEY_ENV, MCP_PATH }
 
@@ -514,6 +515,9 @@ export function ApiKeysTab() {
           )}
         </div>
       </section>
+
+      {/* ── Connected apps (ENG-1986) ────────────────────────────────────────── */}
+      <ConnectedApps />
 
       {/* ── Connect with MCP ─────────────────────────────────────────────────── */}
       <section aria-labelledby="mcp-heading" className="flex flex-col gap-4">

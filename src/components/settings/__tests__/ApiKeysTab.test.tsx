@@ -3,6 +3,8 @@ import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { cursorInstallHref, claudeConnectorHref } from '@/lib/mcp/connect'
 import { a47SkillFile, MCP_PUBLIC_TOOLS } from '@/lib/mcp/public-tools'
+// ENG-1986: Connected apps has its own fetch and its own tests (ConnectedApps.test.tsx).
+vi.mock('../ConnectedApps', () => ({ ConnectedApps: () => null }))
 import { ApiKeysTab } from '../ApiKeysTab'
 import type { StudioApiKeyPublic } from '@/lib/api-keys/types'
 

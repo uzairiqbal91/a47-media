@@ -12,6 +12,10 @@ vi.mock('@/lib/supabase/server', () => ({
   createServiceClient: vi.fn(),
   createClient: vi.fn(),
 }))
+// ENG-1986: registration is rate limited first; the limiter has its own tests.
+vi.mock('@/lib/api/db-rate-limit', () => ({
+  checkDbRateLimit: vi.fn(async () => ({ allowed: true })),
+}))
 
 const CLIENT_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const PUBLISHER_ID = '33333333-3333-4333-8333-333333333333'
@@ -133,6 +137,10 @@ describe('MCP OAuth register and token', () => {
     expect(body.scope).toBe('media:read media:write')
     const claims = JSON.parse(Buffer.from(body.access_token.split('.')[1], 'base64url').toString('utf8')) as { scope: string }
     expect(claims.scope).toBe('media:read media:write')
+    // ENG-1986: a fresh sign-in starts its own token family.
+    expect(refresh.insert).toHaveBeenCalledWith(expect.objectContaining({
+      family_id: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
+    }))
   })
 
   it('keeps a read-only code read-only', async () => {

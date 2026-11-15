@@ -7,6 +7,7 @@ import { consentCreateDefault, MCP_CONSENT_CREATE_LABEL } from '@/lib/mcp/oauth/
 import { pageSearchParams, parseAuthorizeRequest } from '@/lib/mcp/oauth/authorize'
 import { signConsent } from '@/lib/mcp/oauth/crypto'
 import { mcpIssuer } from '@/lib/mcp/oauth/metadata'
+import { approvalAppNames } from '@/lib/mcp/oauth/redirect'
 import { originFromHeaderList } from '@/lib/net/request-origin'
 
 export const dynamic = 'force-dynamic'
@@ -60,14 +61,21 @@ export default async function McpAuthorizePage({
     scopes: parsed.value.scopes,
   })
   const createDefault = consentCreateDefault(parsed.value.scopes)
+  // ENG-1986: name the app by where it sends people back, never by the name it gave itself.
+  const app = approvalAppNames(parsed.value.redirectUri, parsed.value.client.clientName)
 
   return (
     <main className="theme-creator theme-a47 flex min-h-screen items-center justify-center bg-card px-6">
       <div className="w-full max-w-[400px] space-y-6">
         <div className="space-y-2">
           <h1 className="type-heading-lg text-foreground">
-            Allow {parsed.value.client.clientName} to use your A47 media?
+            Allow {app.label} to use your A47 media?
           </h1>
+          {app.claimedName && (
+            <p className="type-body-sm text-muted-foreground">
+              It calls itself “{app.claimedName}”. A47 hasn’t checked that name.
+            </p>
+          )}
           <p className="type-body-md text-muted-foreground">
             This connection can list your files. Create starts an image, video, or sound scene and uses usage.
           </p>
