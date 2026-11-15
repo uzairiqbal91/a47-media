@@ -8,6 +8,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { makeAd, type MakeAdDeps } from '@/lib/mcp/make-ad'
 import type { AdAutomationFields } from '@/lib/automation/output-type'
 import {
+  chargeWorkspaceUsage,
   noteWorkspaceOutOfUsageSafely,
   resolveWorkspaceBilling,
   workspaceCanPay,
@@ -30,7 +31,7 @@ export const AD_NO_PAYER_MESSAGE =
   'This ad did not run. There is no usage account to charge, so the automation is paused. Nothing was charged.'
 
 export type AdUsageDecision =
-  | { ok: true; publisherId: string }
+  | { ok: true; publisherId: string; billing: WorkspaceBilling }
   | {
       ok: false
       pause: true
@@ -43,6 +44,7 @@ export type AdUsageDecision =
 type UsageDeps = {
   resolveBilling?: typeof resolveWorkspaceBilling
   canPay?: typeof workspaceCanPay
+  chargeUsage?: typeof chargeWorkspaceUsage
 }
 
 function runKey(automationId: string, claimedAt: string): string {
@@ -78,11 +80,16 @@ export async function assessAdUsage(
       console.error('[automation] ad usage check failed', error instanceof Error ? error.message : 'unknown')
       return { ok: false, pause: false, kind: 'unread', message: AD_USAGE_UNREAD_MESSAGE }
     }
+    // A client workspace always has an account to charge; null here is a broken row.
+    if (!billing.chargeTo) {
+      return { ok: false, pause: true, kind: 'no_payer', message: AD_NO_PAYER_MESSAGE }
+    }
+    return { ok: true, publisherId: billing.chargeTo, billing }
   }
-  if (!billing.chargeTo) {
-    return { ok: false, pause: true, kind: 'no_payer', message: AD_NO_PAYER_MESSAGE }
-  }
-  return { ok: true, publisherId: billing.chargeTo }
+  // ENG-2082 (Andre 14 Nov): A47-paid workspaces run even when chargeTo is null. The library row
+  // is owned by the charge account when one exists (unlimited actor), otherwise the workspace owner.
+  // paid_by: a47 is recorded after a successful start (see executeAdAutomation).
+  return { ok: true, publisherId: billing.chargeTo ?? input.ownerUserId, billing }
 }
 
 export async function pauseAdAutomation(client: SupabaseClient, automationId: string): Promise<void> {
@@ -174,10 +181,13 @@ export async function executeAdAutomation(
     publisherId: string
     claimedAt: string
     fields: AdAutomationFields & { confirmedRunCents: number }
+    /** From assessAdUsage — used to record paid_by: a47 after a successful start. */
+    billing?: WorkspaceBilling
   },
-  deps: { makeAd?: typeof makeAd; makeAdDeps?: MakeAdDeps } = {},
+  deps: { makeAd?: typeof makeAd; makeAdDeps?: MakeAdDeps; chargeUsage?: typeof chargeWorkspaceUsage } = {},
 ): Promise<AdRunResult> {
   const run = deps.makeAd ?? makeAd
+  const key = runKey(input.automationId, input.claimedAt)
   let started: Awaited<ReturnType<typeof makeAd>>
   try {
     started = await run(input.publisherId, {
@@ -187,7 +197,7 @@ export async function executeAdAutomation(
       ...(input.fields.template ? { template: input.fields.template } : {}),
       ...(input.fields.style ? { style: input.fields.style } : {}),
       confirmedUsageCents: input.fields.confirmedRunCents,
-      idempotencyKey: runKey(input.automationId, input.claimedAt),
+      idempotencyKey: key,
     }, deps.makeAdDeps)
   } catch (error) {
     const message = 'This ad did not run. The ad could not be started. Nothing was posted.'
@@ -221,6 +231,21 @@ export async function executeAdAutomation(
       message: `"${input.name}" ${message.charAt(0).toLowerCase()}${message.slice(1)}`,
     })
     return { ok: false, message }
+  }
+
+  // ENG-2082: A47-paid runs are recorded on workspace_usage_events (paid_by: a47). chargeTo is
+  // forced null so this write never double-deducts — make_ad already moved money when a charge
+  // account existed; when chargeTo was null, chargeWorkspaceUsage only records (ENG-1144).
+  if (input.billing?.paidBy === 'a47') {
+    const charge = deps.chargeUsage ?? chargeWorkspaceUsage
+    await charge(service, {
+      billing: { ...input.billing, chargeTo: null },
+      kind: 'media',
+      cents: input.fields.confirmedRunCents,
+      dedupeKey: key,
+      description: `Ad automation: ${input.name.trim() || 'Automation'}`,
+      relatedId: generationId,
+    })
   }
 
   const { error } = await service

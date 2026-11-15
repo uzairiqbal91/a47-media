@@ -907,6 +907,7 @@ export async function prepareAutomationRun(input: {
             publisherId,
             claimedAt: claimed.claimedAt,
             fields: { ...output, confirmedRunCents },
+            billing: usage.billing,
           })
           if (!result.ok) return { taskId: null, generationId: null, error: result.message }
           return { taskId: null, generationId: result.generationId, error: null }

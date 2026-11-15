@@ -179,6 +179,7 @@ export async function GET(request: NextRequest) {
               publisherId: usage.publisherId,
               claimedAt: new Date().toISOString(),
               fields: { ...output, confirmedRunCents: output.confirmedRunCents },
+              billing: usage.billing,
             })
             if (started.ok) await countActualRun(client, automation.id, automation.run_count)
             results.push(started.ok
