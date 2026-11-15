@@ -5,9 +5,9 @@
  * an allowlisted review-only workspace, and only once it is unlocked (a brand stays locked until its voice
  * is approved, ENG-2106). Anything else is refused before any quote or charge.
  *
- * With none named, the ad uses the caller's own brand, exactly as before, with no extra lookup. Asking
- * "which brand?" when a customer has brand workspaces waits for ENG-2106, when customers can have them:
- * a brand-tagged video is hidden from the dashboard library's posting today, so it is not picked silently.
+ * With none named, `make_ad` first picks with `pickBrandWhenNoneNamed` (ENG-2119: the only brand, or a
+ * question), then calls this with the pick. `requested` empty still means the caller's own brand, for a
+ * customer before the launch. Brand ads are seen and posted on the brand's Ads page (ENG-2116).
  *
  * `make_ad` saves the chosen workspace on the video row (`client_workspace_id`), and check_ad's brand rule
  * reads the clip's own workspace first, so the video and its check follow the same brand.
@@ -24,7 +24,7 @@ export type AdBrandWorkspace =
   | { ok: false; text: string; isError: false; reason: 'locked'; name: string }
 
 export const AD_WORKSPACE_REFUSAL =
-  'That workspaceId is not a brand workspace you can use. Nothing was quoted or charged. Leave workspaceId out to use your own brand.'
+  'That workspaceId is not a brand workspace you can use. Nothing was quoted or charged. Leave workspaceId out to be asked which brand.'
 const RETRY = 'Could not read that brand just now. Try again. Nothing was quoted or charged.'
 
 export function lockedBrandText(name: string): string {

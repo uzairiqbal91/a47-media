@@ -3,10 +3,10 @@
  * server-managed insert payload (is_personal=true + onboarding_status='onboarded'), anchor-lens
  * preference (definitive over merely-current), lens-less tolerance, and the 23505 race → return-winner.
  */
-import { describe, it, expect } from 'vitest'
+import { afterEach, describe, it, expect, vi } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { provisionPersonalWorkspace } from '@/lib/workspace/provision-personal-workspace'
-import { BRAND_NEEDED, BRANDS_OPEN_TO_CUSTOMERS, mayCreatePersonalWorkspace } from '@/lib/workspace/brand-launch'
+import { BRAND_NEEDED, brandsOpenToCustomers, mayCreatePersonalWorkspace } from '@/lib/workspace/brand-launch'
 
 type InsertError = { code?: string; message: string; details?: string }
 
@@ -81,6 +81,8 @@ function makeClient(cfg: MockCfg) {
 }
 
 describe('provisionPersonalWorkspace', () => {
+  afterEach(() => vi.unstubAllEnvs())
+
   it('ENG-2111: makes no new personal workspace for staff, who create a brand instead', async () => {
     const { client, inserts } = makeClient({ existingPersonal: null, staff: true, publisher: { display_name: 'Chyi' } })
     expect(await provisionPersonalWorkspace('user-1', client)).toEqual({ ok: false, reason: BRAND_NEEDED })
@@ -94,9 +96,18 @@ describe('provisionPersonalWorkspace', () => {
   })
 
   it('ENG-2111: customers keep getting one until the brand tools open to them', () => {
-    expect(BRANDS_OPEN_TO_CUSTOMERS).toBe(false)
+    vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', '')
+    expect(brandsOpenToCustomers()).toBe(false)
     expect(mayCreatePersonalWorkspace(false)).toBe(true)
     expect(mayCreatePersonalWorkspace(true)).toBe(false)
+  })
+
+  it('ENG-2119: with the launch switch on, nobody gets a new personal workspace', async () => {
+    vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', 'true')
+    expect(mayCreatePersonalWorkspace(false)).toBe(false)
+    const { client, inserts } = makeClient({ existingPersonal: null, staff: false })
+    expect(await provisionPersonalWorkspace('user-1', client)).toEqual({ ok: false, reason: BRAND_NEEDED })
+    expect(inserts).toHaveLength(0)
   })
 
   it('is idempotent — returns the existing personal workspace without inserting', async () => {

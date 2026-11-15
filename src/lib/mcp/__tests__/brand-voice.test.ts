@@ -161,7 +161,7 @@ describe('set_up_brand_voice (ENG-2106)', () => {
     await expect(runBrandVoice(db().client, USER, { workspaceId: WS, approveVersionId: VERSION }, stale)).resolves.toMatchObject({ ok: false })
     const noAm = deps({ approve: vi.fn(async () => ({ status: 'no_am', unlock: 'not_applicable' })) as never })
     const outcome = await runBrandVoice(db().client, USER, { workspaceId: WS, approveVersionId: VERSION }, noAm)
-    expect(outcome.text).toContain('no account manager')
+    expect(outcome.text).toContain("Only Kettle & Co's owner or its account manager can approve its voice")
   })
 
   it('refuses a review-only workspace and one the caller may not use', async () => {

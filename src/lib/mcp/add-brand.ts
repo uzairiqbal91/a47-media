@@ -9,18 +9,16 @@
  * so A47 pays until one is picked, as for any workspace made in Mission Control. Staff are its account
  * manager, so its Master Lens can be promoted. Staff have no brand limit.
  *
- * Customers are refused until {@link CUSTOMERS_CAN_ADD_BRANDS} is turned on. That waits for ENG-2106
- * (setting up the voice in chat) and ENG-2107 (the customer pays for their own brand, which needs
- * Andre's written OK). The database function already caps a customer at {@link BRAND_LIMIT}.
+ * Customers are refused until the launch switch is on (`brandsOpenToCustomers`, ENG-2119). The database
+ * function caps a customer at {@link BRAND_LIMIT}.
  * Review-only (external) accounts cannot create one.
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { getMcCapabilities } from '@/lib/workspace/mc-capabilities'
 import { generateSlug } from '@/lib/workspace/workspace-types'
+import { brandsOpenToCustomers } from '@/lib/workspace/brand-launch'
 
 export const BRAND_LIMIT = 5
-/** Off until ENG-2106 and ENG-2107: see the module comment. */
-export const CUSTOMERS_CAN_ADD_BRANDS = false
 export const BRAND_NAME_MAX = 80
 
 export type AddBrandInput = {
@@ -88,19 +86,24 @@ export async function addBrand(
   if (capabilities.kind === 'unknown') return { ok: false, text: TRY_AGAIN, isError: true }
   if (capabilities.kind === 'external') return { ok: false, text: REVIEW_ONLY_CANNOT_ADD, isError: false }
   const staff = capabilities.kind === 'staff'
-  if (!staff && !(options.customersCanAdd ?? CUSTOMERS_CAN_ADD_BRANDS)) {
+  if (!staff && !(options.customersCanAdd ?? brandsOpenToCustomers())) {
     return { ok: false, text: CUSTOMER_ADD_NOT_YET, isError: false }
   }
   if (staff && !input.kind) return { ok: false, text: ASK_CLIENT_OR_TEST, isError: false }
 
-  const { data, error } = await service.rpc('create_brand_workspace', {
+  const args = {
     p_owner: publisherId,
     p_name: name,
     p_slug_base: generateSlug(name) || 'brand',
     p_website: website,
     p_is_test: staff && input.kind === 'test',
     p_limit: staff ? null : BRAND_LIMIT,
-  })
+  }
+  // ENG-2119: by here this person's own brand is retired (staff, or a customer with the launch switch on).
+  // A personal workspace left from before becomes this brand, with its saved colours, logo and voice.
+  const claimed = await service.rpc('claim_personal_workspace_as_brand', args)
+  const fromPersonal = !claimed.error && typeof claimed.data === 'string'
+  const { data, error } = claimed.error || fromPersonal ? claimed : await service.rpc('create_brand_workspace', args)
   if (error) {
     const message = error.message ?? ''
     if (message.includes('brand_limit')) return { ok: false, text: BRAND_LIMIT_TEXT, isError: false }
@@ -114,9 +117,12 @@ export async function addBrand(
     console.error('[mcp/add-brand] create returned no id', { publisherId })
     return { ok: false, text: TRY_AGAIN, isError: true }
   }
+  const text = lockedText(name, data, origin, staff ? (input.kind ?? 'client') : 'customer')
   return {
     ok: true,
     workspaceId: data,
-    text: lockedText(name, data, origin, staff ? (input.kind ?? 'client') : 'customer'),
+    text: fromPersonal
+      ? text.replace(`Created the brand ${name}.`, `Created the brand ${name} from this account's saved brand: its colours, logo and saved voice came with it.`)
+      : text,
   }
 }

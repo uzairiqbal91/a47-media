@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   claudeConnectorHref,
   codexAddCommand,
@@ -67,6 +67,21 @@ describe('client snippets', () => {
 })
 
 describe('llms.txt', () => {
+  it('ENG-2119: explains brands only once the launch switch opens them to customers', () => {
+    vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', '')
+    const before = llmsTxt(origin)
+    expect(before).not.toContain('`add_brand`')
+    expect(before).toContain("the ad uses the person's own brand")
+    vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', 'true')
+    const after = llmsTxt(origin)
+    expect(after).toContain('`add_brand`')
+    expect(after).toContain('`set_up_brand_voice`')
+    expect(after).toContain('`archive_brand`')
+    expect(after).toContain('asks which brand')
+    expect(after).not.toContain("the ad uses the person's own brand")
+    vi.unstubAllEnvs()
+  })
+
   it('uses the live origin and does not embed a key', () => {
     const text = llmsTxt(origin)
     expect(text).toContain(serverUrl)
