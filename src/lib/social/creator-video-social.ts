@@ -3,6 +3,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { z } from 'zod'
 import { ownAiVideoStoragePath } from '@/lib/ai/upload-url-guard'
 import { videoObjectPathForSign } from '@/lib/storage/studio-signed-playback'
+import { CAPTIONS_PENDING_NOTE, captionStorageTarget } from '@/lib/ads/burn-ad-captions'
 import { prepareMediaForPostForMe } from './prepare-media'
 import { captionLength, platformCaptionLimit } from './fit-caption'
 import {
@@ -46,6 +47,10 @@ export interface CreatorVideoPostSnapshot {
   coverSeconds: number
   coverUrl: string | null
   settings: CreatorVideoSocialDraftInput['settings']
+  /** ENG-2116: a brand's ad, posted to that brand's own connected accounts. Absent for a person's own video. */
+  workspaceId?: string
+  /** ENG-2116: who posted a brand ad (told the result); the ad's maker may be someone else. */
+  posterId?: string
 }
 
 export interface ClaimedCreatorVideoPost extends CreatorVideoSocialPost {
@@ -91,6 +96,40 @@ export async function loadCreatorVideoSource(service: SupabaseClient, generation
     throw new CreatorSocialError('Only finished videos can be posted. Complete the final video first.', 409)
   }
   return source
+}
+
+/**
+ * ENG-2116 — a brand's finished ad, for posting to that brand's own accounts. Only a video filed under
+ * this brand (`client_workspace_id`); the route has already checked the caller may post for it.
+ */
+export async function loadBrandAdSource(service: SupabaseClient, generationId: string, workspaceId: string): Promise<CreatorVideoSource> {
+  if (!z.uuid().safeParse(generationId).success || !z.uuid().safeParse(workspaceId).success) throw new CreatorSocialError('Not found', 404)
+  const { data, error } = await service.from('ai_video_generations').select(SOURCE_COLUMNS)
+    .eq('id', generationId).eq('client_workspace_id', workspaceId).maybeSingle()
+  if (error) throw new CreatorSocialError('Could not load this ad. Please try again.', 503)
+  if (!data) throw new CreatorSocialError('Not found', 404)
+  const source = data as CreatorVideoSource
+  if (source.status !== 'completed' || !source.video_url || source.seedance_draft_role === 'preview') {
+    throw new CreatorSocialError('Only finished ads can be posted.', 409)
+  }
+  return source
+}
+
+/**
+ * ENG-2116 — the file a brand's ad posts: its captioned version once captions are burned in, otherwise
+ * the stored clip. Null for a video with no caption record (the stored clip is used as before).
+ */
+function brandAdMediaPath(source: CreatorVideoSource): string | null {
+  const target = captionStorageTarget(source.options, source.storage_path)
+  if (target.kind === 'none') return null
+  if (target.kind !== 'file' || !safeOwnerPath(target.path, source.publisher_id)) {
+    throw new CreatorSocialError('This ad is still being saved. Try again in a minute.', 409)
+  }
+  // Never post an ad before its captions are on it. A failed caption burn posts the clip without them.
+  if (target.note === CAPTIONS_PENDING_NOTE) {
+    throw new CreatorSocialError('Captions are still being added to this ad. Try again in a few minutes.', 409)
+  }
+  return target.path
 }
 
 function canonicalStorageUrl(path: string): string {
@@ -216,6 +255,8 @@ export function creatorVideoPlatformConfiguration(platform: CreatorSocialPlatfor
 
 export async function claimCreatorVideoSocialPosts(
   service: SupabaseClient, source: CreatorVideoSource, draft: CreatorVideoSocialDraftInput, requested?: unknown,
+  /** ENG-2116: the person posting a brand ad, who is told the result. */
+  posterId?: string,
 ): Promise<ClaimedCreatorVideoPost[]> {
   const parsed = z.array(z.enum(CREATOR_SOCIAL_PLATFORMS)).min(1).max(3).safeParse(requested ?? draft.platforms)
   if (!parsed.success || new Set(parsed.data).size !== parsed.data.length || parsed.data.some(p => !draft.platforms.includes(p))) {
@@ -234,11 +275,22 @@ export async function claimCreatorVideoSocialPosts(
   if (platforms.includes('youtube') && (!draft.settings.youtube.title.trim() || Array.from(draft.settings.youtube.title).length > 100)) {
     throw new CreatorSocialError('YouTube needs a title of 1–100 characters.', 422)
   }
-  const mediaUrl = draft.vertical_path ? canonicalStorageUrl(draft.vertical_path) : sourceStorageUrl(source)
-  const path = videoObjectPathForSign(source)
+  // ENG-2116: a brand's ad posts its captioned file to the brand's own accounts. Its maker's cover
+  // uploads and vertical crops are not used: the brand page sends neither.
+  const brandId = source.client_workspace_id
+  if (brandId && (draft.cover_path || draft.vertical_path)) {
+    throw new CreatorSocialError('A brand ad posts as it is, without a custom cover or crop.', 422)
+  }
+  const brandPath = brandId ? brandAdMediaPath(source) : null
+  const mediaUrl = draft.vertical_path
+    ? canonicalStorageUrl(draft.vertical_path)
+    : brandPath ? canonicalStorageUrl(brandPath) : sourceStorageUrl(source)
+  const path = brandPath ?? videoObjectPathForSign(source)
   if (!draft.vertical_path && path) await verifyStoredAsset(service, path, 'video/', 100 * 1024 * 1024)
-  const { data: connections, error } = await service.from('social_connections')
-    .select('platform,postforme_account_id').eq('publisher_id', source.publisher_id).is('client_workspace_id', null)
+  const accounts = service.from('social_connections').select('platform,postforme_account_id')
+  const { data: connections, error } = await (brandId
+    ? accounts.eq('client_workspace_id', brandId)
+    : accounts.eq('publisher_id', source.publisher_id).is('client_workspace_id', null))
     .eq('connected', true).in('platform', platforms)
   if (error) throw new CreatorSocialError('Could not check connected accounts. Please try again.', 503)
   const posts = platforms.map(platform => {
@@ -248,12 +300,17 @@ export async function claimCreatorVideoSocialPosts(
       caption: draft.caption, accountId: matching[0].postforme_account_id,
       mediaUrl, coverSeconds: draft.cover_seconds,
       coverUrl: draft.cover_path ? canonicalStorageUrl(draft.cover_path) : null, settings: draft.settings,
+      ...(brandId ? { workspaceId: brandId, ...(posterId ? { posterId } : {}) } : {}),
     }
     return { platform, payload }
   })
-  const { data, error: claimError } = await service.rpc('claim_creator_video_social_posts', {
-    p_generation_id: source.id, p_publisher_id: source.publisher_id, p_posts: posts,
-  })
+  const { data, error: claimError } = brandId
+    ? await service.rpc('claim_brand_ad_social_posts', {
+      p_generation_id: source.id, p_publisher_id: source.publisher_id, p_workspace_id: brandId, p_posts: posts,
+    })
+    : await service.rpc('claim_creator_video_social_posts', {
+      p_generation_id: source.id, p_publisher_id: source.publisher_id, p_posts: posts,
+    })
   if (claimError) throw new CreatorSocialError('Could not start posting. Refresh this video and try again.', 409)
   return (data ?? []) as ClaimedCreatorVideoPost[]
 }
@@ -308,6 +365,21 @@ export async function settleCreatorVideoSocialPost(service: SupabaseClient, inpu
   return false
 }
 
+/**
+ * A post that failed on the account's sign-in marks that account disconnected: the brand's own account
+ * for a brand ad (ENG-2116), the person's own otherwise.
+ */
+export async function markPostingAccountDisconnected(
+  service: SupabaseClient,
+  row: { publisher_id: string; platform: string; payload: { accountId: string; workspaceId?: string } },
+): Promise<void> {
+  const update = service.from('social_connections').update({ connected: false, connected_at: null })
+  const scoped = row.payload.workspaceId
+    ? update.eq('client_workspace_id', row.payload.workspaceId)
+    : update.eq('publisher_id', row.publisher_id).is('client_workspace_id', null)
+  await scoped.eq('platform', row.platform).eq('postforme_account_id', row.payload.accountId)
+}
+
 export async function submitCreatorVideoSocialPosts(service: SupabaseClient, posts: ClaimedCreatorVideoPost[]): Promise<void> {
   await Promise.allSettled(posts.map(async row => {
     let providerStarted = false
@@ -347,9 +419,7 @@ export async function submitCreatorVideoSocialPosts(service: SupabaseClient, pos
         attemptId: row.attempt_id, platform: row.platform, status: 'failed', errorMessage: rawMessage,
       })
       if (settled && pfmError && (pfmError.isAuthError || matchesAuthPattern(row.platform, rawMessage))) {
-        await service.from('social_connections').update({ connected: false, connected_at: null })
-          .eq('publisher_id', row.publisher_id).is('client_workspace_id', null).eq('platform', row.platform)
-          .eq('postforme_account_id', row.payload.accountId)
+        await markPostingAccountDisconnected(service, row)
       }
     }
   }))

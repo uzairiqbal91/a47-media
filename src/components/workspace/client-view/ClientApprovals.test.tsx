@@ -4,8 +4,9 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { routerMockState, routerPrefetch, routerReplace } from '../__tests__/fixtures/router-mock'
 
 vi.mock('next/navigation', async () => (await import('../__tests__/fixtures/router-mock')).makeRouterMock())
+const view = vi.hoisted(() => ({ ownBrand: false }))
 vi.mock('./ClientViewProvider', () => ({
-  useClientView: () => ({ workspaceId: 'ws-1', workspaceName: 'Pandan Lane', canReview: true, refreshCounts: vi.fn() }),
+  useClientView: () => ({ workspaceId: 'ws-1', workspaceName: 'Pandan Lane', canReview: true, ownBrand: view.ownBrand, refreshCounts: vi.fn() }),
 }))
 
 import { workbenchTitle } from '@/lib/workspace/workbench-title'
@@ -192,6 +193,15 @@ describe('ClientApprovals', () => {
     expect(document.title).toBe(approvalsDocumentTitle('changes'))
     expect(tab(/^Changes requested/)).toHaveAttribute('aria-selected', 'true')
     expect(await screen.findByRole('link', { name: 'View: Reworked' })).toBeInTheDocument()
+  })
+
+  it('ENG-2116: a customer on their own brand is told their chat posts show up here', async () => {
+    view.ownBrand = true
+    routes({ pending_review: { items: [] }, rejected: { items: [] }, approved: { items: [] } })
+    render(<ClientApprovals />)
+    expect(await screen.findByText('Posts you make for this brand in chat show up here.')).toBeInTheDocument()
+    expect(screen.queryByText(/editor-in-chief/)).not.toBeInTheDocument()
+    view.ownBrand = false
   })
 
   it('shows the caught-up state when nothing is waiting', async () => {

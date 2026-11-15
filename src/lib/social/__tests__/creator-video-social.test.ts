@@ -4,7 +4,7 @@ const { prepare, create } = vi.hoisted(() => ({ prepare: vi.fn(), create: vi.fn(
 vi.mock('../prepare-media', () => ({ prepareMediaForPostForMe: prepare }))
 vi.mock('../postforme-client', async original => ({ ...await original<typeof import('../postforme-client')>(), createPost: create }))
 import {
-  loadCreatorVideoSource, validatedCreatorVideoSocialDraft, parseCreatorVideoSocialDraft, getCreatorVideoSocialState,
+  loadBrandAdSource, loadCreatorVideoSource, validatedCreatorVideoSocialDraft, parseCreatorVideoSocialDraft, getCreatorVideoSocialState,
   claimCreatorVideoSocialPosts, creatorVideoPlatformConfiguration, submitCreatorVideoSocialPosts,
   settleCreatorVideoSocialPost, type CreatorVideoSource, type ClaimedCreatorVideoPost,
 } from '../creator-video-social'
@@ -189,6 +189,70 @@ describe('claim and provider submission', () => {
     expect(queries[0].filters).toEqual([['attempt_id', 'old-attempt'], ['status', 'uploading']])
   })
 })
+describe('ENG-2116: a brand ad posts to the brand\'s own accounts', () => {
+  const brand = '7d1e7d6a-5f0a-4b8e-9a51-0c5a1b2c3d4e'
+  const captioned = `${owner}/${id}-captions-1.mp4`
+  const beats = [{ role: 'hook', startSec: 0, endSec: 2, text: 'Hook line' }]
+  const brandSource = (options: Record<string, unknown> = {}): CreatorVideoSource => ({
+    ...source(), client_workspace_id: brand,
+    options: { duration: 8, adCaptions: { status: 'ready', beats, captionedStoragePath: captioned, originalStoragePath: `${owner}/video.mp4` }, ...options },
+  })
+
+  it('loads only an ad filed under this brand, from any maker', async () => {
+    const { client, queries } = mockService({ ai_video_generations: brandSource() })
+    expect(await loadBrandAdSource(client, id, brand)).toEqual(brandSource())
+    expect(queries[0].filters).toEqual([['id', id], ['client_workspace_id', brand]])
+    await expect(loadBrandAdSource(mockService().client, 'invalid', brand)).rejects.toMatchObject({ status: 404 })
+    await expect(loadBrandAdSource(mockService({ ai_video_generations: { ...brandSource(), status: 'processing' } }).client, id, brand)).rejects.toMatchObject({ status: 409 })
+  })
+
+  it('claims with the brand\'s accounts, the captioned file and the brand RPC', async () => {
+    const { client, queries, rpc } = mockService({ social_connections: [{ platform: 'instagram', postforme_account_id: 'brand-account' }] })
+    await claimCreatorVideoSocialPosts(client, brandSource(), { ...draft(), caption: 'Caption' }, undefined, 'poster-1')
+    const accounts = queries.find((q) => q.table === 'social_connections')!
+    expect(accounts.filters).toEqual(expect.arrayContaining([['client_workspace_id', brand], ['connected', true]]))
+    expect(accounts.filters).not.toContainEqual(['publisher_id', owner])
+    expect(rpc).toHaveBeenCalledWith('claim_brand_ad_social_posts', expect.objectContaining({
+      p_generation_id: id, p_publisher_id: owner, p_workspace_id: brand,
+      p_posts: [expect.objectContaining({ payload: expect.objectContaining({
+        accountId: 'brand-account', workspaceId: brand, posterId: 'poster-1',
+        mediaUrl: `https://project.test/storage/v1/object/public/ai_videos/${owner}/${id}-captions-1.mp4`,
+      }) })],
+    }))
+    expect(rpc).not.toHaveBeenCalledWith('claim_creator_video_social_posts', expect.anything())
+  })
+
+  it('waits for captions; a failed caption burn posts the clip; one still saving is refused', async () => {
+    const pending = mockService({ social_connections: [{ platform: 'instagram', postforme_account_id: 'brand-account' }] })
+    await expect(claimCreatorVideoSocialPosts(pending.client, brandSource({ adCaptions: { status: 'pending', beats, originalStoragePath: `${owner}/video.mp4` } }), { ...draft(), caption: 'C' }))
+      .rejects.toMatchObject({ status: 409 })
+    expect(pending.rpc).not.toHaveBeenCalled()
+    const failedBurn = mockService({ social_connections: [{ platform: 'instagram', postforme_account_id: 'brand-account' }] })
+    await claimCreatorVideoSocialPosts(failedBurn.client, brandSource({ adCaptions: { status: 'failed', beats, originalStoragePath: `${owner}/video.mp4` } }), { ...draft(), caption: 'C' })
+    expect(failedBurn.rpc).toHaveBeenCalledWith('claim_brand_ad_social_posts', expect.objectContaining({
+      p_posts: [expect.objectContaining({ payload: expect.objectContaining({ mediaUrl: source().video_url }) })],
+    }))
+    const saving = mockService({ social_connections: [{ platform: 'instagram', postforme_account_id: 'brand-account' }] })
+    await expect(claimCreatorVideoSocialPosts(saving.client, brandSource({ adCaptions: { status: 'ready', beats, captionedStoragePath: 'someone-else/x.mp4' } }), { ...draft(), caption: 'C' }))
+      .rejects.toMatchObject({ status: 409 })
+    expect(saving.rpc).not.toHaveBeenCalled()
+  })
+
+  it('a brand ad posts as it is: no custom cover or crop from the maker\'s files', async () => {
+    const { client, rpc } = mockService({ social_connections: [{ platform: 'instagram', postforme_account_id: 'brand-account' }] })
+    await expect(claimCreatorVideoSocialPosts(client, brandSource(), { ...draft(), caption: 'C', cover_path: `${owner}/uploads/c.png` })).rejects.toMatchObject({ status: 422 })
+    expect(rpc).not.toHaveBeenCalled()
+  })
+
+  it('a rejected sign-in disconnects the brand\'s account, not the person\'s', async () => {
+    create.mockRejectedValue(Object.assign(new Error('Expired OAuth'), { pfmError: { status: 401, message: 'Expired OAuth', isAuthError: true } }))
+    const { client, queries } = mockService({ creator_video_social_posts: [{ id: 'row' }] })
+    const row = claimed(); row.payload = { ...row.payload, workspaceId: brand }
+    await submitCreatorVideoSocialPosts(client, [row])
+    expect(queries[1].filters).toEqual([['client_workspace_id', brand], ['platform', 'instagram'], ['postforme_account_id', 'account']])
+  })
+})
+
 describe('creator posting error copy', () => {
   const quota = `Failed to start YouTube resumable upload session: 429 Too Many Requests. Quota exceeded for quota metric 'Video Uploads' and limit 'Video Uploads per day'. consumer project_number:823315471809. ${'shared bucket '.repeat(20)}`
   it('maps a long YouTube quota failure to the daily limit sentence', () => {

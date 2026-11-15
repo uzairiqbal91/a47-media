@@ -15,7 +15,7 @@ type RecordValue = Record<string, unknown>
 interface PostRow {
   generation_id: string; publisher_id: string; platform: SocialPlatform; attempt_id: string
   provider_post_id: string | null; status: string; url: string | null; submitted_at: string; updated_at: string
-  payload: { accountId?: string }
+  payload: { accountId?: string; workspaceId?: string; posterId?: string }
 }
 export interface CreatorSocialReconcileSummary { scanned: number; completed: number; failed: number; adopted: number; errors: number }
 const empty = (): CreatorSocialReconcileSummary => ({ scanned: 0, completed: 0, failed: 0, adopted: 0, errors: 0 })
@@ -73,14 +73,22 @@ async function finish(service: SupabaseClient, row: PostRow, data: RecordValue, 
   if (!changed) return null
   if (failed && matchesAuthPattern(row.platform, rawError) && row.payload.accountId) {
     // The operator may have connected a different account since this attempt began.
-    await service.from('social_connections').update({ connected: false, connected_at: null })
-      .eq('publisher_id', row.publisher_id).is('client_workspace_id', null).eq('platform', row.platform)
+    // ENG-2116: a brand ad's account is the brand's own; a person's video uses their own account.
+    const update = service.from('social_connections').update({ connected: false, connected_at: null })
+    const scoped = row.payload.workspaceId
+      ? update.eq('client_workspace_id', row.payload.workspaceId)
+      : update.eq('publisher_id', row.publisher_id).is('client_workspace_id', null)
+    await scoped.eq('platform', row.platform)
       .eq('postforme_account_id', row.payload.accountId).abortSignal(signal ?? AbortSignal.timeout(5000))
   }
+  // ENG-2116: a brand ad tells the person who posted it, and points at the brand's Ads page.
+  const brandAd = Boolean(row.payload.workspaceId)
   await notifyPublisher(service, {
-    signal, publisherId: row.publisher_id,
-    title: completed ? `${NAMES[row.platform]} video published` : `${NAMES[row.platform]} posting failed`,
-    message: completed ? 'Your video is live. Open your library to view the post.' : errorMessage,
+    signal, publisherId: (brandAd && row.payload.posterId) || row.publisher_id,
+    title: completed ? `${NAMES[row.platform]} ${brandAd ? 'ad' : 'video'} published` : `${NAMES[row.platform]} posting failed`,
+    message: completed
+      ? brandAd ? 'Your ad is live. Open the brand\'s Ads page to see where it posted.' : 'Your video is live. Open your library to view the post.'
+      : errorMessage,
     previewData: { generationId: row.generation_id, ...(url ? { url } : {}) },
   })
   return status

@@ -89,7 +89,7 @@ async function fetchPage(workspaceId: string, reviewStatus: string): Promise<Fee
 }
 
 export function ClientApprovals() {
-  const { workspaceId } = useClientView()
+  const { workspaceId, ownBrand } = useClientView()
   const router = useRouter()
   const pathname = usePathname()
   const searchParams = useSearchParams()
@@ -249,7 +249,9 @@ export function ClientApprovals() {
             <CheckCircle2 className="size-[30px]" />
           </span>
           <h2 className="font-heading text-lg font-normal text-foreground">You&apos;re all caught up</h2>
-          <p className="max-w-[44ch] text-muted-foreground">Your editor-in-chief is drafting the next posts.</p>
+          <p className="max-w-[44ch] text-muted-foreground">
+            {ownBrand ? 'Posts you make for this brand in chat show up here.' : 'Your editor-in-chief is drafting the next posts.'}
+          </p>
           <Button asChild variant="outline" className="mt-2 h-11 rounded-control border-input">
             <Link href={`/w/${workspaceId}/calendar`}>Open calendar</Link>
           </Button>

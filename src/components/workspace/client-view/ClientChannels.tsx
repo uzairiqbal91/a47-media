@@ -46,7 +46,7 @@ type LoadState =
   | { status: 'ready'; rows: SocialConnectionRow[] }
 
 export function ClientChannels() {
-  const { workspaceId } = useClientView()
+  const { workspaceId, ownBrand } = useClientView()
   const router = useRouter()
   const searchParams = useSearchParams()
   const [state, setState] = useState<LoadState>({ status: 'loading' })
@@ -84,7 +84,7 @@ export function ClientChannels() {
   const footnote = (
     <p className="mt-4 flex max-w-[760px] items-start gap-2 text-sm text-muted-foreground">
       <Info className="mt-0.5 size-4 shrink-0" aria-hidden />
-      <span>You can connect or reconnect any time. To disconnect a channel, ask A47.</span>
+      <span>{ownBrand ? 'You can connect or reconnect any time.' : 'You can connect or reconnect any time. To disconnect a channel, ask A47.'}</span>
     </p>
   )
 

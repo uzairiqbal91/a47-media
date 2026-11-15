@@ -3,7 +3,7 @@
 import { Suspense, useEffect, type ReactNode } from 'react'
 import Link from 'next/link'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
-import { CalendarDays, CircleUserRound, Inbox, Link2, Palette, type LucideIcon } from 'lucide-react'
+import { CalendarDays, CircleUserRound, Clapperboard, Inbox, Link2, Palette, type LucideIcon } from 'lucide-react'
 import { Wordmark } from '@/components/landing/LandingMarks'
 import { Skeleton } from '@/components/ui/skeleton'
 import { fraunces } from '@/app/fonts'
@@ -18,14 +18,23 @@ import { WorkspacePage } from '../WorkspacePage'
  */
 
 interface NavItem {
-  segment: 'approvals' | 'calendar' | 'brand' | 'channels'
+  segment: 'approvals' | 'calendar' | 'ads' | 'brand' | 'channels'
   label: string
   icon: LucideIcon
+}
+
+/** ENG-2116: Ads is a customer's own-brand page; invited agency reviewers do not get it. */
+const OWN_BRAND_ONLY: ReadonlySet<NavItem['segment']> = new Set(['ads'])
+
+/** The pages this viewer gets: Ads only on a customer's own brand. */
+function navFor(ownBrand: boolean): NavItem[] {
+  return NAV.filter((item) => ownBrand || !OWN_BRAND_ONLY.has(item.segment))
 }
 
 const NAV: NavItem[] = [
   { segment: 'approvals', label: 'Approvals', icon: Inbox },
   { segment: 'calendar', label: 'Calendar', icon: CalendarDays },
+  { segment: 'ads', label: 'Ads', icon: Clapperboard },
   { segment: 'brand', label: 'Brand', icon: Palette },
   { segment: 'channels', label: 'Channels', icon: Link2 },
 ]
@@ -66,11 +75,11 @@ function Badge({ count, className }: { count: number; className?: string }) {
   )
 }
 
-function SidebarNav({ workspaceId, pendingCount }: { workspaceId: string; pendingCount: number }) {
+function SidebarNav({ workspaceId, pendingCount, ownBrand }: { workspaceId: string; pendingCount: number; ownBrand: boolean }) {
   const active = useActiveSegment(workspaceId)
   return (
     <nav aria-label="Main" className="flex flex-col gap-1.5">
-      {NAV.map(({ segment, label, icon: Icon }) => {
+      {navFor(ownBrand).map(({ segment, label, icon: Icon }) => {
         const isActive = active === segment
         return (
           <Link
@@ -100,15 +109,16 @@ function SidebarNav({ workspaceId, pendingCount }: { workspaceId: string; pendin
   )
 }
 
-function TabBar({ workspaceId, pendingCount }: { workspaceId: string; pendingCount: number }) {
+function TabBar({ workspaceId, pendingCount, ownBrand }: { workspaceId: string; pendingCount: number; ownBrand: boolean }) {
   const active = useActiveSegment(workspaceId)
+  const items = navFor(ownBrand)
   return (
     <nav
       aria-label="Main"
       className="fixed inset-x-0 bottom-0 z-40 border-t border-border bg-card lg:hidden safe-bottom-inset"
     >
-      <div className="grid h-16 grid-cols-4">
-        {NAV.map(({ segment, label, icon: Icon }) => {
+      <div className="grid h-16" style={{ gridTemplateColumns: `repeat(${items.length}, minmax(0, 1fr))` }}>
+        {items.map(({ segment, label, icon: Icon }) => {
           const isActive = active === segment
           return (
             <Link
@@ -194,7 +204,7 @@ export function ClientWorkspaceShell({
   children,
 }: ClientWorkspaceShellProps) {
   return (
-    <ClientViewProvider workspaceId={workspaceId} workspaceName={workspaceName} canReview={canReview}>
+    <ClientViewProvider workspaceId={workspaceId} workspaceName={workspaceName} canReview={canReview} ownBrand={ownBrand}>
       <div className={cn('theme-creator theme-a47 flex h-dvh w-full overflow-hidden bg-background text-foreground', fraunces.variable)}>
         <aside
           aria-label={workspaceName}
@@ -209,7 +219,7 @@ export function ClientWorkspaceShell({
           </Link>
           <WorkspaceLabel name={workspaceName} />
           <Suspense fallback={null}>
-            <SidebarNav workspaceId={workspaceId} pendingCount={pendingCount} />
+            <SidebarNav workspaceId={workspaceId} pendingCount={pendingCount} ownBrand={ownBrand} />
           </Suspense>
           <div className="flex-1" />
           {ownBrand ? (
@@ -291,7 +301,7 @@ export function ClientWorkspaceShell({
 
         {/* Outside the flex row: a fixed tab bar must not become a flex item (same rule as MobileTabBar). */}
         <Suspense fallback={null}>
-          <TabBar workspaceId={workspaceId} pendingCount={pendingCount} />
+          <TabBar workspaceId={workspaceId} pendingCount={pendingCount} ownBrand={ownBrand} />
         </Suspense>
       </div>
     </ClientViewProvider>

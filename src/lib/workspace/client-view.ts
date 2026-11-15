@@ -7,7 +7,8 @@ import type { McCapabilities } from './mc-capabilities'
  * their own shell with four pages. Staff and owners keep the existing workspace view. Never branch on
  * `actor.via === 'allowlist'`: the owner check short-circuits first, so it is not a role check.
  */
-export const CLIENT_VIEW_SEGMENTS = ['approvals', 'calendar', 'channels', 'brand'] as const
+// ENG-2116: `ads` — the brand's ads made in chat (play, download, post).
+export const CLIENT_VIEW_SEGMENTS = ['approvals', 'calendar', 'ads', 'channels', 'brand'] as const
 export type ClientViewSegment = (typeof CLIENT_VIEW_SEGMENTS)[number]
 
 export function isClientView(capabilities: Pick<McCapabilities, 'kind'>): boolean {
