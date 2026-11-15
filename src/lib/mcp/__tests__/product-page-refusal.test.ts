@@ -41,6 +41,7 @@ async function readShop(url: string) {
       readJina,
       writeBrief: async () => null,
     }),
+    chooseBrand: async () => ({ ok: true, workspaceId: null, name: null }),
     loadBrand: async () => null,
     startOne,
   })

@@ -168,6 +168,12 @@ export async function refusePostAutomationNoHouseLens(
   })
 }
 
+/**
+ * ENG-2071 keeps automation ads exactly as before: the payer's own brand, never a "which brand?" question
+ * that no one is there to answer. Making them in the automation's own workspace brand is a follow-up.
+ */
+const ownBrandAsBefore: NonNullable<MakeAdDeps['chooseBrand']> = async () => ({ ok: true, workspaceId: null, name: null })
+
 export type AdRunResult =
   | { ok: true; generationId: string }
   | { ok: false; message: string }
@@ -198,7 +204,7 @@ export async function executeAdAutomation(
       ...(input.fields.style ? { style: input.fields.style } : {}),
       confirmedUsageCents: input.fields.confirmedRunCents,
       idempotencyKey: key,
-    }, deps.makeAdDeps)
+    }, { chooseBrand: ownBrandAsBefore, ...deps.makeAdDeps })
   } catch (error) {
     const message = 'This ad did not run. The ad could not be started. Nothing was posted.'
     console.error('[automation] ad run failed', error instanceof Error ? error.message : 'unknown')

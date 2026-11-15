@@ -1,3 +1,4 @@
+import type { MakeAdDeps } from '@/lib/mcp/make-ad'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/lib/usage/workspace-billing', () => ({
@@ -127,7 +128,11 @@ describe('ad automation run', () => {
       durationSec: 15,
       confirmedUsageCents: 450,
       idempotencyKey: expect.stringMatching(/^ad-auto\./),
-    }), undefined)
+    }), expect.objectContaining({ chooseBrand: expect.any(Function) }))
+    // ENG-2071: an automation ad keeps the payer's own brand, as before, and is never asked "which brand?".
+    const passed = (makeAd.mock.calls[0] as unknown[] | undefined)?.[2] as MakeAdDeps | undefined
+    const chooseBrand = passed?.chooseBrand
+    await expect(chooseBrand?.(PAYER, undefined)).resolves.toEqual({ ok: true, workspaceId: null, name: null })
     expect(updates[0]).toMatchObject({ last_result_id: GEN })
     expect(notes).toHaveLength(1)
     expect(notes[0]).toMatchObject({ type: 'automation_complete', title: 'Ad started' })

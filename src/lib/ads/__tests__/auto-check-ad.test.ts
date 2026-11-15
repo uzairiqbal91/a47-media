@@ -268,8 +268,8 @@ describe('the remake loop (Tests required, ENG-2049)', () => {
     h.db.add()
     const realStart = h.deps.startRemake
     let crashOnce = true
-    h.deps.startRemake = async (publisher, input, cents, key) => {
-      const started = await realStart(publisher, input, cents, key)
+    h.deps.startRemake = async (publisher, input, cents, key, original) => {
+      const started = await realStart(publisher, input, cents, key, original)
       if (crashOnce && key === remakeIdempotencyKey(AD, 2)) {
         // The function dies after the video started but before it was linked to the ad.
         crashOnce = false
@@ -391,11 +391,11 @@ describe('the re-check rules', () => {
     const h = harness({ reviews: (_id, call) => review(order[call - 1]) })
     const inputs: string[] = []
     const realStart = h.deps.startRemake
-    h.deps.startRemake = async (publisher, input, cents, key) => {
+    h.deps.startRemake = async (publisher, input, cents, key, original) => {
       // The row with the fix was written before the start.
       expect(h.db.remakeRows.at(-1)?.input.prompt).toBe(input.prompt)
       inputs.push(String(input.prompt))
-      return realStart(publisher, input, cents, key)
+      return realStart(publisher, input, cents, key, original)
     }
     h.db.add()
     await runToEnd(h)
@@ -744,14 +744,14 @@ describe('a refused database write (Ken, 13 Nov)', () => {
     h.db.add()
     let die = true
     const realStart = h.deps.startRemake
-    h.deps.startRemake = async (publisher, input, cents, key) => {
+    h.deps.startRemake = async (publisher, input, cents, key, original) => {
       if (die) {
         // Killed during the start call.
         die = false
         h.db.crashed = true
         throw new Error('function killed')
       }
-      return realStart(publisher, input, cents, key)
+      return realStart(publisher, input, cents, key, original)
     }
     await expect(runAutoCheck(h.deps, AD)).rejects.toThrow('function killed')
     h.db.crashed = false

@@ -24,6 +24,7 @@ import {
 } from '@/lib/ads/ads-from-product-link'
 import { NO_PRODUCT_IMAGE, readProductFacts } from '@/lib/ads/read-product-link'
 import { resolvePersonalBrandKit } from '@/lib/brand/personal-brand-kit'
+import { chooseAdBrandWorkspace, type AdBrandWorkspace } from '@/lib/mcp/ad-brand-workspace'
 import { resolveVideoKit } from '@/lib/clip-reel/video-kit-store'
 import type { MediaLinkResult } from '@/lib/mcp/b2c-media-links'
 import { saveProductReference } from '@/lib/mcp/product-reference'
@@ -48,14 +49,18 @@ export type MakeAdInput = {
   style?: string
   confirmedUsageCents?: number
   idempotencyKey?: string
+  /** ENG-2071: the brand workspace the ad is for. Left out: the caller's own brand, as before. */
+  workspaceId?: string
 }
 
 type FactRead = (url: string, publisherId: string) => Promise<{ ok: true; facts: AdProductFacts } | { ok: false; message: string }>
-type BrandRead = (publisherId: string) => Promise<AdBrandLook | null>
+type BrandRead = (publisherId: string, workspaceId: string | null) => Promise<AdBrandLook | null>
 type StartOne = (publisherId: string, input: McpVideoStartInput) => Promise<MediaLinkResult>
 type SaveCaptions = (publisherId: string, generationId: string, beats: AdCaptionBeat[], meta?: CaptionBurnMeta) => Promise<void>
 type QueueCheck = (ad: { generationId: string; publisherId: string; startInput: Record<string, unknown>; beats: AdCaptionBeat[] }) => Promise<boolean>
 type SaveProductImage = (publisherId: string, imageUrl: string) => Promise<{ ok: true; id: string } | { ok: false; message: string }>
+type ChooseBrand = (publisherId: string, requested: string | undefined) => Promise<AdBrandWorkspace>
+type SaveWorkspace = (publisherId: string, generationId: string, workspaceId: string) => Promise<void>
 
 export type MakeAdDeps = {
   readFacts?: FactRead
@@ -69,6 +74,10 @@ export type MakeAdDeps = {
   autoCheckMode?: () => AutoCheckMode
   /** Who the caller is. Reel mode is staff only (ENG-2037). */
   lookupActor?: ActorLookup
+  /** ENG-2071: which brand workspace the ad is for (the named one, or the personal brand). */
+  chooseBrand?: ChooseBrand
+  /** ENG-2071: records the brand workspace on the video row, so check_ad judges the same brand. */
+  saveWorkspace?: SaveWorkspace
 }
 
 function brandColours(value: unknown): string[] {
@@ -85,10 +94,27 @@ function firstClaim(value: unknown): string | undefined {
   return typeof claim === 'string' ? claim.trim() : undefined
 }
 
-export async function loadAdBrand(publisherId: string): Promise<AdBrandLook | null> {
+/** The brand kit a workspace owns (`brand_kits.client_workspace_id`), the same row Mission Control edits. */
+async function workspaceBrandKit(
+  service: Awaited<ReturnType<typeof createServiceClient>>,
+  workspaceId: string,
+): Promise<{ kit: Record<string, unknown> | null; workspaceId: string }> {
+  const { data, error } = await service
+    .from('brand_kits')
+    .select('colors, brand_claims')
+    .eq('client_workspace_id', workspaceId)
+    .maybeSingle()
+  if (error) throw new Error(error.message)
+  return { kit: (data as Record<string, unknown> | null) ?? null, workspaceId }
+}
+
+/** The video's look: the named brand workspace's kit, or (no workspace) the caller's own brand, as before. */
+export async function loadAdBrand(publisherId: string, workspaceId: string | null = null): Promise<AdBrandLook | null> {
   try {
     const service = await createServiceClient()
-    const resolved = await resolvePersonalBrandKit(service, publisherId, 'colors, brand_claims')
+    const resolved = workspaceId
+      ? await workspaceBrandKit(service, workspaceId)
+      : await resolvePersonalBrandKit(service, publisherId, 'colors, brand_claims')
     if (!resolved.kit) return null
     const colours = brandColours(resolved.kit.colors)
     const claim = firstClaim(resolved.kit.brand_claims)
@@ -127,6 +153,7 @@ function idempotencyBase(
   usageCents: number,
   imageUrl: string,
   prompts: readonly string[],
+  workspaceId: string | null,
 ): string {
   // Seedance 2.5 prices reveal and talking-head the same, so the price alone cannot tell them apart.
   // The key binds the plan that will actually be sent: template, style, and each final prompt.
@@ -138,6 +165,8 @@ function idempotencyBase(
       durationSec,
       // Only a Reel adds the mode, so an ad's key is the key it had before ENG-2037.
       ...(mode === 'reel' ? { mode } : {}),
+      // Only a named brand adds it, so an ad with no brand workspace keeps the key it had before ENG-2071.
+      ...(workspaceId ? { workspaceId } : {}),
       usageCents,
       template: input.template?.trim() ?? '',
       style: input.style?.trim() ?? '',
@@ -147,6 +176,16 @@ function idempotencyBase(
   const given = input.idempotencyKey?.trim()
   if (given && KEY.test(given)) return `${given}.${scope.slice(0, 16)}`
   return `make-ad.${scope.slice(0, 32)}`
+}
+
+async function saveVideoWorkspace(publisherId: string, generationId: string, workspaceId: string): Promise<void> {
+  const service = await createServiceClient()
+  const { error } = await service
+    .from('ai_video_generations')
+    .update({ client_workspace_id: workspaceId })
+    .eq('id', generationId)
+    .eq('publisher_id', publisherId)
+  if (error) throw new Error(error.message)
 }
 
 async function saveStartedCaptions(
@@ -162,6 +201,12 @@ async function saveStartedCaptions(
 async function queueStartedCheck(ad: Parameters<QueueCheck>[0]): Promise<boolean> {
   const service = await createServiceClient()
   return enqueueAutoCheck(service, ad)
+}
+
+async function defaultChooseBrand(publisherId: string, requested: string | undefined): Promise<AdBrandWorkspace> {
+  // No brand named: the caller's own brand, as before, with no database call.
+  if (!requested) return { ok: true, workspaceId: null, name: null }
+  return chooseAdBrandWorkspace(await createServiceClient(), publisherId, requested)
 }
 
 function failed(text: string): MediaLinkResult {
@@ -184,13 +229,20 @@ export async function makeAd(
   const saveCaptions = deps.saveCaptions ?? saveStartedCaptions
   const saveImage = deps.saveProductImage ?? saveProductReference
   const queueCheck = deps.queueCheck ?? queueStartedCheck
+  const saveWorkspace = deps.saveWorkspace ?? saveVideoWorkspace
   const checking = (deps.autoCheckMode ?? autoCheckMode)() !== 'off'
   const look = adLookFor({ template: input.template, style: input.style })
   if ('error' in look) return failed(look.error)
 
+  // Checked before any quote or charge: a brand the caller may not use, or one still locked, stops here.
+  const chosen = await (deps.chooseBrand ?? defaultChooseBrand)(publisherId, input.workspaceId)
+  if (!chosen.ok) return failed(chosen.text)
+  const workspaceId = chosen.workspaceId
+  const brandLine = chosen.name ? `Brand: ${chosen.name}.\n` : ''
+
   const [read, brand] = await Promise.all([
     readFacts(input.productUrl, publisherId),
-    loadBrand(publisherId),
+    loadBrand(publisherId, workspaceId),
   ])
   if (!read.ok) return failed(read.message)
   const imageUrl = read.facts.imageUrl
@@ -217,10 +269,10 @@ export async function makeAd(
   const charge = chargeInputsForAdSet(
     quote,
     input.confirmedUsageCents,
-    idempotencyBase(input, request.count, request.durationSec, request.mode ?? 'ad', quote.usageCents, imageUrl, coloured.map((plan) => plan.prompt)),
+    idempotencyBase(input, request.count, request.durationSec, request.mode ?? 'ad', quote.usageCents, imageUrl, coloured.map((plan) => plan.prompt), workspaceId),
   )
   if (!charge.ready) {
-    return failed(adSetQuoteText(quote, {
+    return failed(brandLine + adSetQuoteText(quote, {
       product: read.facts.product,
       category: read.facts.category,
       imageUrl,
@@ -250,6 +302,20 @@ export async function makeAd(
       if (started.length === 0) return result.error ? result : failed(result.text || 'The ad did not start.')
       break
     }
+    // Without the brand on the row the check would judge the personal brand, so a failed save skips it.
+    let brandSaved = true
+    if (workspaceId) {
+      try {
+        await saveWorkspace(publisherId, result.item.id, workspaceId)
+      } catch (error) {
+        brandSaved = false
+        console.error('[mcp/make-ad] brand workspace was not saved on the video', {
+          publisherId,
+          id: result.item.id,
+          message: error instanceof Error ? error.message : 'unknown',
+        })
+      }
+    }
     const source = coloured[index]
     const burn = source && source.medium === 'video'
       ? captionBurnFromPlan(source)
@@ -264,7 +330,7 @@ export async function makeAd(
       })
     }
     // A Reel (ENG-2037) has no offer or shop line by design, so the ad check would fail it.
-    const queued = request.mode === 'reel' || !checking
+    const queued = request.mode === 'reel' || !checking || !brandSaved
       ? false
       : await queueCheck({
         generationId: result.item.id,
@@ -295,7 +361,7 @@ export async function makeAd(
     : `Started ${started.length} of ${charge.inputs.length}. This used ${formatUsageDollars(usedCents)}. The rest did not start.`
   const checkNote = started.some((job) => job.queued) ? `\n${AUTO_CHECK_QUEUED_NOTE}` : ''
   return {
-    text: `${library} Saved to your library. Nothing was posted.\n${lines.join('\n')}${checkNote}`,
+    text: `${brandLine}${library} Saved to your library. Nothing was posted.\n${lines.join('\n')}${checkNote}`,
     item: started[0]?.item,
   }
 }

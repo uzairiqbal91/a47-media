@@ -1,0 +1,57 @@
+import { describe, expect, it, vi } from 'vitest'
+import type { SupabaseClient } from '@supabase/supabase-js'
+import { AD_WORKSPACE_REFUSAL, chooseAdBrandWorkspace, lockedBrandText } from '../ad-brand-workspace'
+
+const USER = '11111111-1111-4111-8111-111111111111'
+const A = '22222222-2222-4222-8222-222222222222'
+
+function service() {
+  return { rpc: vi.fn(), from: vi.fn() } as unknown as SupabaseClient & { rpc: ReturnType<typeof vi.fn>; from: ReturnType<typeof vi.fn> }
+}
+
+function actor(result: Record<string, unknown>) {
+  return vi.fn(async () => result) as never
+}
+
+const row = (status = 'onboarded') => ({ id: A, name: 'Kettle & Co', onboarding_status: status })
+
+describe('chooseAdBrandWorkspace (ENG-2071)', () => {
+  describe('a named workspaceId', () => {
+    it('uses a brand the caller owns', async () => {
+      const resolveActor = actor({ ok: true, via: 'owner', workspace: row() })
+      await expect(chooseAdBrandWorkspace(service(), USER, A, { resolveActor })).resolves.toEqual({ ok: true, workspaceId: A, name: 'Kettle & Co' })
+    })
+
+    it('lets staff use any brand', async () => {
+      const resolveActor = actor({ ok: true, via: 'staff', workspace: row() })
+      await expect(chooseAdBrandWorkspace(service(), USER, A, { resolveActor })).resolves.toMatchObject({ ok: true, workspaceId: A })
+    })
+
+    it('refuses a review-only (allowlisted) workspace and one the caller may not use', async () => {
+      for (const result of [{ ok: true, via: 'allowlist', workspace: row() }, { ok: false, reason: 'not_authorized' }, { ok: false, reason: 'workspace_not_found' }]) {
+        await expect(chooseAdBrandWorkspace(service(), USER, A, { resolveActor: actor(result) }))
+          .resolves.toEqual({ ok: false, text: AD_WORKSPACE_REFUSAL, isError: false })
+      }
+    })
+
+    it('refuses a brand whose voice is not set up yet', async () => {
+      const resolveActor = actor({ ok: true, via: 'owner', workspace: row('onboarding') })
+      await expect(chooseAdBrandWorkspace(service(), USER, A, { resolveActor }))
+        .resolves.toEqual({ ok: false, text: lockedBrandText('Kettle & Co'), isError: false })
+    })
+
+    it('says try again when access could not be checked', async () => {
+      const resolveActor = actor({ ok: false, reason: 'infra_error', error: 'down' })
+      await expect(chooseAdBrandWorkspace(service(), USER, A, { resolveActor })).resolves.toMatchObject({ ok: false, isError: true })
+    })
+  })
+
+  it('no workspaceId: the caller\'s own brand, as before, with no database call', async () => {
+    const db = service()
+    const resolveActor = actor({ ok: true, via: 'owner', workspace: row() })
+    await expect(chooseAdBrandWorkspace(db, USER, undefined, { resolveActor })).resolves.toEqual({ ok: true, workspaceId: null, name: null })
+    expect(db.rpc).not.toHaveBeenCalled()
+    expect(db.from).not.toHaveBeenCalled()
+    expect(resolveActor).not.toHaveBeenCalled()
+  })
+})

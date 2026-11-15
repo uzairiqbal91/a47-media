@@ -172,8 +172,17 @@ export type AutoCheckDeps = {
   isStaff: (publisherId: string) => Promise<boolean>
   /** Usage cents a remake with this input would cost. Null when it cannot be priced. */
   quoteRemake: (input: Record<string, unknown>) => number | null
-  /** Starts the remake. The key is fixed per ad and attempt, so a resent start replays, never charges twice. */
-  startRemake: (publisherId: string, input: Record<string, unknown>, usageCents: number, idempotencyKey: string) => Promise<RemakeStart>
+  /**
+   * Starts the remake. The key is fixed per ad and attempt, so a resent start replays, never charges twice.
+   * `originalGenerationId` is the ad being remade: the remake keeps its brand workspace (ENG-2071).
+   */
+  startRemake: (
+    publisherId: string,
+    input: Record<string, unknown>,
+    usageCents: number,
+    idempotencyKey: string,
+    originalGenerationId: string,
+  ) => Promise<RemakeStart>
   saveCaptions: (publisherId: string, generationId: string, beats: AdCaptionBeat[]) => Promise<void>
   alert: (alert: AutoCheckAlert) => Promise<void>
   now?: () => number
@@ -298,6 +307,7 @@ async function startWrittenRemake(
     remake.input,
     remake.cost_cents,
     remakeIdempotencyKey(row.generation_id, remake.attempt),
+    row.generation_id,
   )
   if (!started.ok) {
     // An unknown start is never retried blindly or refunded here: a person looks (critical invariants).
