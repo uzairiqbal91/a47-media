@@ -6,6 +6,7 @@
 --   uzair iqbal — Personal   (staff)  → "Uzair Test Brand" staff test brand
 --   Andre — Personal         (Andre's customer test account, not staff) → archived, not converted, so no
 --                                        billing change
+-- Andre gave written OK for production on 16 Nov (it touches columns the billing rules read).
 --
 -- A converted workspace becomes what `add_brand` makes for a staff test brand (20261115_06): not personal,
 -- `is_test`, `origin = 'chat'`, the owner as account manager. Its House Lens link is cleared and it goes
@@ -94,6 +95,17 @@ do $$
 declare
   r record;
 begin
+  -- Chyi already has an empty Mission Control test client named "Vale & Loom" (made 13 Nov, still
+  -- onboarding, no ads, no voice). Andre, 16 Nov: archive it (nothing is deleted), so her personal
+  -- workspace, which holds the Vale & Loom voice and logo, takes the name.
+  update public.client_workspaces
+    set archived_at = now()
+    where id = '86806c30-74d4-4d6b-bb3b-cb85756c0e38'
+      and created_by = 'e7382bdd-c6c7-4028-a61f-13688b9c789a'
+      and name = 'Vale & Loom'
+      and onboarding_status = 'onboarding'
+      and archived_at is null;
+
   for r in
     select * from (values
       ('811b3bad-a359-4f38-9c07-36fda38a549d'::uuid, 'e7382bdd-c6c7-4028-a61f-13688b9c789a'::uuid, 'Vale & Loom'),
