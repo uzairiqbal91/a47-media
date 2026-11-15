@@ -5,7 +5,13 @@ import { ownAiVideoStoragePath } from '@/lib/ai/upload-url-guard'
 import { videoObjectPathForSign } from '@/lib/storage/studio-signed-playback'
 import { prepareMediaForPostForMe } from './prepare-media'
 import { captionLength, platformCaptionLimit } from './fit-caption'
-import { createPost, extractPfmError, type PlatformConfigurations } from './postforme-client'
+import {
+  createPost,
+  extractPfmError,
+  isPostformeKeyMissing,
+  POSTFORME_NOT_SET_UP_MESSAGE,
+  type PlatformConfigurations,
+} from './postforme-client'
 import { sanitizeErrorForUser, matchesAuthPattern } from './post-helpers'
 import {
   CREATOR_SOCIAL_PLATFORMS, defaultCreatorVideoSocialDraft,
@@ -321,6 +327,15 @@ export async function submitCreatorVideoSocialPosts(service: SupabaseClient, pos
         generationId: row.generation_id, platform: row.platform, attemptId: row.attempt_id, providerPostId: post.id,
       })
     } catch (error) {
+      // ENG-1816: the client throws this before any request, after providerStarted is set. Nothing was
+      // sent, so the post is failed with a plain reason instead of waiting for ever as "uploading".
+      if (isPostformeKeyMissing(error)) {
+        console.error('[creator-video-social] Post for Me key is missing; marking the post failed', { attemptId: row.attempt_id })
+        await settleCreatorVideoSocialPost(service, {
+          attemptId: row.attempt_id, platform: row.platform, status: 'failed', errorMessage: POSTFORME_NOT_SET_UP_MESSAGE,
+        })
+        return
+      }
       const pfmError = extractPfmError(error)
       // A lost response or 5xx says nothing about whether a post landed. The poller observes it.
       if (providerStarted && (!pfmError || ![400, 401, 403, 404, 405, 413, 415, 422, 429].includes(pfmError.status))) {

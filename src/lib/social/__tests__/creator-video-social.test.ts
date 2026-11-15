@@ -10,7 +10,9 @@ import {
 } from '../creator-video-social'
 import { defaultCreatorVideoSocialDraft } from '../creator-video-contract'
 import { POST_VALIDATION_MESSAGE, YOUTUBE_DAILY_LIMIT_MESSAGE, sanitizeErrorForUser } from '../post-helpers'
-import { accountNeedsReconnect, collectStalePlatforms } from '../postforme-client'
+import {
+  accountNeedsReconnect, collectStalePlatforms, isPostformeKeyMissing, POSTFORME_KEY_MISSING, POSTFORME_NOT_SET_UP_MESSAGE,
+} from '../postforme-client'
 
 const owner = '03404dfe-8092-4620-9c09-e025a3d00892'
 const id = 'c390cf29-fb2d-4f20-b7a3-e7db79dd1de4'
@@ -126,6 +128,19 @@ describe('claim and provider submission', () => {
     await submitCreatorVideoSocialPosts(client, [claimed()])
     expect(queries[0].update).toMatchObject({ status: 'failed' })
     expect(queries[1].filters).toEqual([['publisher_id', owner], ['client_workspace_id', null], ['platform', 'instagram'], ['postforme_account_id', 'account']])
+  })
+  it('ENG-1816: a missing Post for Me key fails the post plainly instead of leaving it uploading', async () => {
+    create.mockRejectedValue(new Error(POSTFORME_KEY_MISSING))
+    const { client, queries } = mockService({ creator_video_social_posts: [{ id: 'row' }] })
+    await submitCreatorVideoSocialPosts(client, [claimed()])
+    expect(queries).toHaveLength(1)
+    expect(queries[0].update).toMatchObject({ status: 'failed', error_message: POSTFORME_NOT_SET_UP_MESSAGE })
+    expect(JSON.stringify(queries[0].update)).not.toContain('POSTFORME_API_KEY')
+  })
+  it('ENG-1816: only the exact missing-key error counts, never a lookalike', () => {
+    expect(isPostformeKeyMissing(new Error(POSTFORME_KEY_MISSING))).toBe(true)
+    expect(isPostformeKeyMissing(new Error('Response lost'))).toBe(false)
+    expect(isPostformeKeyMissing(POSTFORME_KEY_MISSING)).toBe(false)
   })
   it('makes pre-provider preparation errors retryable without a provider call', async () => {
     prepare.mockRejectedValue(new Error('Unable to sign private media'))

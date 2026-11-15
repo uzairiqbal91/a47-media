@@ -93,8 +93,10 @@ import {
 } from '@/lib/social/post-helpers'
 import {
   createPost,
+  isPostformeKeyMissing,
   isTokenExpiredError,
   extractPfmError,
+  POSTFORME_NOT_SET_UP_MESSAGE,
   type PlatformConfigurations,
 } from '@/lib/social/postforme-client'
 import { extractPostizError, isPostizTokenError } from '@/lib/social/postiz-client'
@@ -1100,7 +1102,7 @@ export async function submitPublish(prepared: PreparedPublish): Promise<PublishH
 
     // ENG-1816 — the client throws this before fetch, after `submissionStarted` is set. No request
     // left the server, so this is a known config failure, not a lost provider response.
-    if (getErrorMessage(error) === 'POSTFORME_API_KEY is not configured') {
+    if (isPostformeKeyMissing(error)) {
       console.error('[publish-headless] Post for Me key is missing — marking the row failed', {
         contentOutputId,
         platform,
@@ -1111,7 +1113,7 @@ export async function submitPublish(prepared: PreparedPublish): Promise<PublishH
         userId: input.publisherUserId,
         contentOutputId,
         platform,
-        error: new Error('Post for Me is not set up on this server, so this post was not sent.'),
+        error: new Error(POSTFORME_NOT_SET_UP_MESSAGE),
         notificationTitle: `${platformName} post failed`,
         notificationMessage: `Failed to post to ${platformName}.`,
         logPrefix: 'publish-headless',
@@ -1122,7 +1124,7 @@ export async function submitPublish(prepared: PreparedPublish): Promise<PublishH
         refusal: {
           code: 'provider_error',
           gate: 'provider',
-          reason: 'Post for Me is not set up on this server, so this post was not sent.',
+          reason: POSTFORME_NOT_SET_UP_MESSAGE,
         },
       }
     }

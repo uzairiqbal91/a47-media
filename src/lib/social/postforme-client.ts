@@ -26,9 +26,20 @@
 
 const POSTFORME_BASE_URL = 'https://api.postforme.dev/v1'
 
+/** ENG-1816: thrown before any request when the key is missing. Nothing was sent, so a caller may fail the post. */
+export const POSTFORME_KEY_MISSING = 'POSTFORME_API_KEY is not configured'
+
+/** ENG-1816: what a person is told when a post was not sent because the key is missing. */
+export const POSTFORME_NOT_SET_UP_MESSAGE = 'Post for Me is not set up on this server, so this post was not sent.'
+
+/** The one test for "the key was missing, so no request left the server". Every caller uses this, not its own string compare. */
+export function isPostformeKeyMissing(error: unknown): boolean {
+  return error instanceof Error && error.message === POSTFORME_KEY_MISSING
+}
+
 function getApiKey(): string {
   const key = process.env.POSTFORME_API_KEY?.trim()
-  if (!key) throw new Error('POSTFORME_API_KEY is not configured')
+  if (!key) throw new Error(POSTFORME_KEY_MISSING)
   return key
 }
 
