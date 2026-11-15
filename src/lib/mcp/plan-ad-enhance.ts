@@ -74,7 +74,7 @@ type QuoteRow = {
   result: PlanAdEnhanced | null
 }
 
-export const PLAN_AD_WORKSPACE_REFUSAL = 'That workspaceId is not a brand workspace you can use. Nothing was enhanced or charged. Leave workspaceId out to use your own brand.'
+export const PLAN_AD_WORKSPACE_REFUSAL = 'That workspaceId is not a brand workspace you can use. Nothing was enhanced or charged. Leave workspaceId out to be asked which brand.'
 
 /**
  * The brand's AD lessons only (ENG-2006): never a carousel or caption lesson. A failed or thrown

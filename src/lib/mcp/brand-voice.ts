@@ -358,7 +358,7 @@ export async function runBrandVoice(
       case 'stale':
         return { ok: false, text: `That draft was replaced by a newer one. Show the newest draft and approve that one. Nothing was changed.` }
       case 'no_am':
-        return { ok: false, text: `${name} has no account manager yet, so its voice cannot be approved from chat. Ask A47 staff. Nothing was changed.` }
+        return { ok: false, text: `Only ${possessive(name)} owner or its account manager can approve its voice, so it was not approved. Nothing was changed.` }
       case 'not_found':
         return { ok: false, text: `That versionId is not a draft voice for ${name}. Nothing was changed.` }
     }

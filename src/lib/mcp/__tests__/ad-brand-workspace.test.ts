@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { AD_WORKSPACE_REFUSAL, chooseAdBrandWorkspace, lockedBrandText } from '../ad-brand-workspace'
+import { FIRST_BRAND_FROM_PERSONAL_TEXT } from '../pick-brand'
 
 const USER = '11111111-1111-4111-8111-111111111111'
 const A = '22222222-2222-4222-8222-222222222222'
@@ -50,8 +51,21 @@ describe('chooseAdBrandWorkspace (ENG-2071)', () => {
     const personal = (createdBy: string) => ({ ...row(), is_personal: true, created_by: createdBy })
 
     it('its owner gets their own brand, untagged, as before (ad automations in a personal workspace)', async () => {
+      vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', '')
       const resolveActor = actor({ ok: true, via: 'owner', workspace: personal(USER) })
-      await expect(chooseAdBrandWorkspace(service(), USER, A, { resolveActor })).resolves.toEqual({ ok: true, workspaceId: null, name: null })
+      await expect(chooseAdBrandWorkspace(service(), USER, A, { resolveActor, isStaff: vi.fn(async () => false) }))
+        .resolves.toEqual({ ok: true, workspaceId: null, name: null })
+      vi.unstubAllEnvs()
+    })
+
+    it('ENG-2119: once their own brand is retired, it is refused and add_brand is offered instead', async () => {
+      const resolveActor = actor({ ok: true, via: 'owner', workspace: personal(USER) })
+      await expect(chooseAdBrandWorkspace(service(), USER, A, { resolveActor, isStaff: vi.fn(async () => true) }))
+        .resolves.toEqual({ ok: false, text: FIRST_BRAND_FROM_PERSONAL_TEXT, isError: false, reason: 'refused' })
+      vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', 'true')
+      await expect(chooseAdBrandWorkspace(service(), USER, A, { resolveActor, isStaff: vi.fn(async () => false) }))
+        .resolves.toMatchObject({ ok: false, reason: 'refused' })
+      vi.unstubAllEnvs()
     })
 
     it('anyone else, staff included, is refused', async () => {

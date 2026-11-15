@@ -1,0 +1,99 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { SupabaseClient } from '@supabase/supabase-js'
+import {
+  FIRST_BRAND_FROM_PERSONAL_TEXT,
+  NO_BRAND_TEXT,
+  PICK_RETRY,
+  pickBrandWhenNoneNamed,
+  whichBrandText,
+  type PickBrandDeps,
+} from '../pick-brand'
+import { rolesForMcpTool } from '../tool-access'
+
+const USER = '11111111-1111-4111-8111-111111111111'
+const service = {} as SupabaseClient
+const KETTLE = { id: 'ws-kettle', name: 'Kettle & Co', live: true, href: '/w/ws-kettle/approvals' }
+const LOOM = { id: 'ws-loom', name: 'Vale & Loom', live: false, href: '/w/ws-loom/approvals' }
+
+function deps(over: { staff?: boolean; brands?: typeof KETTLE[] | Error; personal?: string | null } = {}): PickBrandDeps {
+  return {
+    isStaff: vi.fn(async () => over.staff ?? false),
+    listBrands: vi.fn(async () => {
+      if (over.brands instanceof Error) throw over.brands
+      return over.brands ?? []
+    }),
+    findPersonal: vi.fn(async () => over.personal ?? null),
+  }
+}
+
+afterEach(() => vi.unstubAllEnvs())
+
+describe('pickBrandWhenNoneNamed (ENG-2119)', () => {
+  it('before the launch, a customer keeps their own brand and nothing is read', async () => {
+    vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', '')
+    const d = deps({ brands: [KETTLE] })
+    expect(await pickBrandWhenNoneNamed(service, USER, d)).toEqual({ kind: 'own' })
+    expect(d.listBrands).not.toHaveBeenCalled()
+  })
+
+  it('staff never fall back to an own brand, even before the launch', async () => {
+    vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', '')
+    expect(await pickBrandWhenNoneNamed(service, USER, deps({ staff: true, brands: [KETTLE] }))).toEqual({
+      kind: 'brand', workspaceId: 'ws-kettle', name: 'Kettle & Co',
+    })
+  })
+
+  describe('with the launch switch on', () => {
+    it('one brand: uses it', async () => {
+      vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', 'true')
+      expect(await pickBrandWhenNoneNamed(service, USER, deps({ brands: [KETTLE] }))).toEqual({
+        kind: 'brand', workspaceId: 'ws-kettle', name: 'Kettle & Co',
+      })
+    })
+
+    it('several brands: asks which, listing each with its id, and quotes nothing', async () => {
+      vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', 'true')
+      const pick = await pickBrandWhenNoneNamed(service, USER, deps({ brands: [KETTLE, LOOM] }))
+      expect(pick).toEqual({ kind: 'ask', text: whichBrandText([KETTLE, LOOM]) })
+      const text = (pick as { text: string }).text
+      expect(text).toContain('- Kettle & Co (ws-kettle)')
+      expect(text).toContain('- Vale & Loom (ws-loom), voice not set up yet')
+      expect(text).toContain('Nothing was quoted or charged.')
+    })
+
+    it('no brand: offers add_brand', async () => {
+      vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', 'true')
+      expect(await pickBrandWhenNoneNamed(service, USER, deps())).toEqual({ kind: 'ask', text: NO_BRAND_TEXT })
+    })
+
+    it('no brand but an old personal workspace: says their saved look and voice move into the brand they add', async () => {
+      vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', 'true')
+      expect(await pickBrandWhenNoneNamed(service, USER, deps({ personal: 'ws-personal' }))).toEqual({
+        kind: 'ask', text: FIRST_BRAND_FROM_PERSONAL_TEXT,
+      })
+    })
+
+    it('a failed brand read says try again and picks nothing', async () => {
+      vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', 'true')
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      expect(await pickBrandWhenNoneNamed(service, USER, deps({ brands: new Error('down') }))).toEqual({ kind: 'unread', text: PICK_RETRY })
+    })
+  })
+})
+
+describe('the launch switch opens the brand tools (ENG-2119)', () => {
+  it('staff only while it is off, open to customers once it is on', () => {
+    for (const tool of ['add_brand', 'set_up_brand_voice', 'archive_brand']) {
+      vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', '')
+      expect(rolesForMcpTool(tool)).toEqual(['staff'])
+      vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', 'true')
+      expect(rolesForMcpTool(tool)).toEqual(['b2c', 'staff'])
+    }
+  })
+
+  it('opens nothing else', () => {
+    vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', 'true')
+    expect(rolesForMcpTool('search_ad_library')).toEqual(['staff'])
+    expect(rolesForMcpTool('setup_brand_from_store')).toEqual(['staff'])
+  })
+})

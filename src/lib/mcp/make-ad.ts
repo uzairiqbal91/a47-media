@@ -25,6 +25,7 @@ import {
 import { NO_PRODUCT_IMAGE, readProductFacts } from '@/lib/ads/read-product-link'
 import { resolvePersonalBrandKit } from '@/lib/brand/personal-brand-kit'
 import { chooseAdBrandWorkspace, type AdBrandWorkspace } from '@/lib/mcp/ad-brand-workspace'
+import { pickBrandWhenNoneNamed } from '@/lib/mcp/pick-brand'
 import { resolveVideoKit } from '@/lib/clip-reel/video-kit-store'
 import type { MediaLinkResult } from '@/lib/mcp/b2c-media-links'
 import { saveProductReference } from '@/lib/mcp/product-reference'
@@ -204,9 +205,21 @@ async function queueStartedCheck(ad: Parameters<QueueCheck>[0]): Promise<boolean
 }
 
 async function defaultChooseBrand(publisherId: string, requested: string | undefined): Promise<AdBrandWorkspace> {
-  // No brand named: the caller's own brand, as before, with no database call.
-  if (!requested) return { ok: true, workspaceId: null, name: null }
-  return chooseAdBrandWorkspace(await createServiceClient(), publisherId, requested)
+  const service = await createServiceClient()
+  if (requested) return chooseAdBrandWorkspace(service, publisherId, requested)
+  // ENG-2119: no brand named. Their only brand (named in the quote), or a question; a customer before the
+  // launch keeps their own brand, as before.
+  const pick = await pickBrandWhenNoneNamed(service, publisherId)
+  switch (pick.kind) {
+    case 'own':
+      return { ok: true, workspaceId: null, name: null }
+    case 'brand':
+      return chooseAdBrandWorkspace(service, publisherId, pick.workspaceId)
+    case 'ask':
+      return { ok: false, text: pick.text, isError: false, reason: 'refused' }
+    case 'unread':
+      return { ok: false, text: pick.text, isError: true, reason: 'unread' }
+  }
 }
 
 function failed(text: string): MediaLinkResult {

@@ -1,7 +1,7 @@
 /**
  * @vitest-environment node
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { NextResponse } from 'next/server'
 import { loadAdReviewBrand } from '@/lib/ads/ad-review-brand'
@@ -9,7 +9,6 @@ import { extractWebsiteBrand } from '@/lib/ingest/website'
 import { applyBrandToAdBrief } from '@/lib/brand/load-personal-brand'
 import { runMyBrand, setupBrandFromStoreForActor } from '@/lib/mcp/my-brand'
 import { forbidIfLimited } from '@/lib/workspace/mc-capability-gates'
-import { BRAND_NEEDED_TEXT } from '@/lib/workspace/brand-launch'
 
 vi.mock('@/lib/ads/ad-review-brand', () => ({
   loadAdReviewBrand: vi.fn(),
@@ -57,6 +56,8 @@ function brandClient(kits: Kit[], workspaceByUser: Record<string, string>) {
         inserts.push({ table, vals: { ...vals } })
         return { data: null, error: null }
       }
+      // ENG-2119: the brand list (`listOwnBrands` filters on origin): these users have no brands.
+      if (table === 'client_workspaces' && 'origin' in filters) return { data: [], error: null }
       if (table === 'client_workspaces') {
         const id = workspaceByUser[String(filters.created_by)]
         return { data: id ? { id, lens_id: null } : null, error: null }
@@ -169,6 +170,8 @@ function fixture() {
 }
 
 describe('my_brand', () => {
+  afterEach(() => vi.unstubAllEnvs())
+
   beforeEach(() => {
     vi.mocked(loadAdReviewBrand).mockReset()
     vi.mocked(loadAdReviewBrand).mockResolvedValue(EMPTY_REVIEW)
@@ -251,12 +254,24 @@ describe('my_brand', () => {
     expect(body.voice).toBe('Calm.')
   })
 
-  it('ENG-2111: staff with no brand of their own are told to create a brand, and nothing is written', async () => {
+  it('ENG-2119: staff (own brand retired) with no brand are told to add one, and nothing is written', async () => {
     const { client, updates, inserts } = fixture()
     const edited = await runMyBrand(client, 'user-staff', { voice: 'Calm.' })
-    expect(edited).toEqual({ ok: false, text: BRAND_NEEDED_TEXT })
+    expect(edited.ok).toBe(false)
+    expect(edited.text).toContain('This account has no brand yet')
+    expect(edited.text).toContain('add_brand')
+    expect(edited.text).toContain('Nothing was changed.')
     expect(updates).toEqual([])
     expect(inserts).toEqual([])
+  })
+
+  it('ENG-2119: with the launch switch on, a customer reading my_brand gets their brands, not the old own brand', async () => {
+    vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', 'true')
+    const { client, updates } = fixture()
+    const read = await runMyBrand(client, 'user-a', {})
+    expect(read.ok).toBe(true)
+    expect(read.text).not.toContain('Warm and short.')
+    expect(updates).toEqual([])
   })
 
   it('refuses a bad colour or logo without writing', async () => {

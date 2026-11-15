@@ -18,8 +18,15 @@ const USER = '11111111-1111-4111-8111-111111111111'
 const NEW_ID = '22222222-2222-4222-8222-222222222222'
 const ORIGIN = 'https://stg.a47media.com'
 
-function service(result: { data?: unknown; error?: { message: string } | null } = { data: NEW_ID, error: null }) {
-  const rpc = vi.fn(async () => ({ data: result.data ?? null, error: result.error ?? null }))
+/** `claimed`: what claim_personal_workspace_as_brand returns (default: no personal workspace, null). */
+function service(
+  result: { data?: unknown; error?: { message: string } | null } = { data: NEW_ID, error: null },
+  claimed: { data?: unknown; error?: { message: string } | null } = { data: null, error: null },
+) {
+  const rpc = vi.fn(async (fn: string) => {
+    const r = fn === 'claim_personal_workspace_as_brand' ? claimed : result
+    return { data: r.data ?? null, error: r.error ?? null }
+  })
   return { client: { rpc } as unknown as SupabaseClient, rpc }
 }
 
@@ -131,5 +138,68 @@ describe('addBrand (ENG-2105)', () => {
     as('none')
     const { client } = service({ error: { message: 'connection reset' } })
     await expect(addBrand(client, USER, { name: 'Kettle' }, ORIGIN, { customersCanAdd: true })).resolves.toMatchObject({ ok: false, isError: true })
+  })
+})
+
+describe('addBrand from an old personal workspace (ENG-2119)', () => {
+  beforeEach(() => vi.mocked(getMcCapabilities).mockReset())
+  const PERSONAL = '33333333-3333-4333-8333-333333333333'
+
+  it('turns the personal workspace into the brand, with its saved look and voice, and makes no new one', async () => {
+    as('none')
+    const { client, rpc } = service({ data: NEW_ID }, { data: PERSONAL })
+    const outcome = await addBrand(client, USER, { name: 'Kettle & Co', website: 'kettleandco.com' }, ORIGIN, { customersCanAdd: true })
+    expect(rpc).toHaveBeenCalledWith('claim_personal_workspace_as_brand', expect.objectContaining({ p_owner: USER, p_name: 'Kettle & Co', p_limit: BRAND_LIMIT }))
+    expect(rpc).not.toHaveBeenCalledWith('create_brand_workspace', expect.anything())
+    expect(outcome).toMatchObject({ ok: true, workspaceId: PERSONAL })
+    expect((outcome as { text: string }).text).toContain("from this account's saved brand: its colours, logo and saved voice came with it.")
+  })
+
+  it('with no personal workspace, makes a new brand as before', async () => {
+    as('none')
+    const { client, rpc } = service({ data: NEW_ID }, { data: null })
+    const outcome = await addBrand(client, USER, { name: 'Kettle & Co' }, ORIGIN, { customersCanAdd: true })
+    expect(rpc).toHaveBeenCalledWith('create_brand_workspace', expect.objectContaining({ p_name: 'Kettle & Co' }))
+    expect(outcome).toMatchObject({ ok: true, workspaceId: NEW_ID })
+    expect((outcome as { text: string }).text).not.toContain('saved brand')
+  })
+
+  it('a name clash or the 5-brand limit while converting is refused like a new brand, and nothing else is tried', async () => {
+    as('none')
+    const clash = service({ data: NEW_ID }, { error: { message: 'brand_exists' } })
+    expect(await addBrand(clash.client, USER, { name: 'Kettle & Co' }, ORIGIN, { customersCanAdd: true })).toMatchObject({ ok: false })
+    expect(clash.rpc).not.toHaveBeenCalledWith('create_brand_workspace', expect.anything())
+    const full = service({ data: NEW_ID }, { error: { message: 'brand_limit' } })
+    expect(await addBrand(full.client, USER, { name: 'Kettle & Co' }, ORIGIN, { customersCanAdd: true })).toEqual({ ok: false, text: BRAND_LIMIT_TEXT, isError: false })
+  })
+
+  it('customers are still refused while the launch switch is off', async () => {
+    vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', '')
+    as('none')
+    const { client, rpc } = service()
+    expect(await addBrand(client, USER, { name: 'Kettle & Co' }, ORIGIN)).toEqual({ ok: false, text: CUSTOMER_ADD_NOT_YET, isError: false })
+    expect(rpc).not.toHaveBeenCalled()
+    vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', 'true')
+    await addBrand(client, USER, { name: 'Kettle & Co' }, ORIGIN)
+    expect(rpc).toHaveBeenCalled()
+    vi.unstubAllEnvs()
+  })
+
+  it('never converts for staff: a staff brand is always new', async () => {
+    as('staff')
+    const { client, rpc } = service({ data: NEW_ID }, { data: PERSONAL })
+    const outcome = await addBrand(client, USER, { name: 'Acme', kind: 'client' }, ORIGIN)
+    expect(rpc).not.toHaveBeenCalledWith('claim_personal_workspace_as_brand', expect.anything())
+    expect(rpc).toHaveBeenCalledWith('create_brand_workspace', expect.objectContaining({ p_name: 'Acme' }))
+    expect(outcome).toMatchObject({ ok: true, workspaceId: NEW_ID })
+  })
+
+  it('if the claim function is not deployed yet, makes a new brand as before', async () => {
+    as('none')
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { client, rpc } = service({ data: NEW_ID }, { error: { message: 'Could not find the function public.claim_personal_workspace_as_brand' } })
+    const outcome = await addBrand(client, USER, { name: 'Kettle & Co' }, ORIGIN, { customersCanAdd: true })
+    expect(rpc).toHaveBeenCalledWith('create_brand_workspace', expect.objectContaining({ p_name: 'Kettle & Co' }))
+    expect(outcome).toMatchObject({ ok: true, workspaceId: NEW_ID })
   })
 })

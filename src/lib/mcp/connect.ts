@@ -7,6 +7,7 @@
  */
 
 import { a47SkillFile, type McpHarness } from '@/lib/mcp/public-tools'
+import { brandsOpenToCustomers } from '@/lib/workspace/brand-launch'
 
 export const MCP_PATH = '/api/mcp'
 export const KEY_ENV = 'A47_API_KEY'
@@ -86,6 +87,9 @@ export function skillPaths(): Record<McpHarness, string> {
 }
 
 /** Public instructions. Never includes a real key. */
+/** ENG-2119: how brands work in chat, shown once the launch switch opens them to customers. */
+const BRANDS_GUIDE = `Each brand this account makes is its own workspace, with its own voice, look, ads and connected social accounts. Before the first ad for a brand that is not on \`list_workspaces\`, ask "Which brand is this for? What's its website?", then call \`add_brand\` with its name and website (up to 5 brands; free). A new brand is locked until its voice is set up: \`set_up_brand_voice\` asks three short questions, drafts the voice, and the person approves it (free; 5 drafts a day per brand). To change a brand's voice later, call \`set_up_brand_voice\` with only its \`workspaceId\`. To remove one, \`archive_brand\` asks first, then archives it and frees a slot; nothing is deleted. Ads for a brand are paid from this account's usage. Each brand's ads, posts and social accounts are on a47media.com under Brands.`
+
 export function llmsTxt(origin: string): string {
   const serverUrl = mcpServerUrl(origin)
   const skills = skillPaths()
@@ -141,8 +145,10 @@ ChatGPT on the web: turn on developer mode, then Settings → Connectors → Add
 A prompt-only \`start_video\` stays Kling 3.0, 3 seconds, 720p, 16:9, silent. \`estimate_video_cost\` returns one line and \`confirmedUsageCents\`. Any other option needs that quote. \`list_video_models\` is there when they ask which models exist. A picture already in the library is \`pick_reference\`. The card shows recent pictures, the price, and Generate. If the card is not visible, pass the number as \`referenceChoice\`. A photo attached in ChatGPT is the \`photo\` argument on \`start_video\` and \`start_image\`. On any other host, including when the photo is the first message of a new chat, call \`save_chat_photo\` on that same turn. The card continues. The tool text includes the generation id and a Check link. Show both when the card is not visible. When the card is visible, do not repeat the id. Pass the same \`idempotencyKey\` when retrying a start.
 
 ## Ads
-
-\`my_brand\` reads this account's colours, logo, fonts, written voice and chosen style. Pass \`colors\`, \`logoUrl\` or \`voice\` to change only those. Leave a field out to keep it.
+${brandsOpenToCustomers() ? `
+${BRANDS_GUIDE}
+` : ''}
+\`my_brand\` reads this account's colours, logo, fonts, written voice and chosen style. Pass \`colors\`, \`logoUrl\` or \`voice\` to change only those. Leave a field out to keep it.${brandsOpenToCustomers() ? ' Once this account makes brands, it lists them instead and changes nothing.' : ''}
 
 \`usage_left\` says how much usage this account has left this week, and how much it has used. Free. It reads this account only.
 
@@ -150,7 +156,7 @@ A prompt-only \`start_video\` stays Kling 3.0, 3 seconds, 720p, 16:9, silent. \`
 
 \`list_ad_templates\` lists nine hook patterns (H1–H9, the kinds of opening), one template per ad format (talking head, unboxing, reaction, before and after, presenter, motion, versus, problem, reveal, POV, texture) and the styles they run in. Filter it by \`category\`, \`audience\` or \`needs\`. Every ad is 9:16, 15 seconds by default. Under 10 seconds \`plan_ad\` makes a cut-down. \`plan_ad\` takes a template, an optional style, a \`goal\` (awareness, sales or leads), an optional \`hookPattern\` and a short brief (product, problem, hook, offer, cta, claim) and returns the prompt, the \`start_video\` arguments and the captions to burn in after. It starts nothing. Quote with \`estimate_video_cost\`, then start with \`confirmedUsageCents\`. If \`missing\` lists offer or cta, ask for them first. Every claim, number, price, review line and comparison in an ad comes from the client's brief or product page, or it is left out. A claim in the brief is the hook caption, whatever the hook pattern, and hook is then left out of missing. A problem the brief does not give is left off the captions and the prompt. Never write one from your own knowledge. It also offers to enhance the prompt with the brand's look. That is quoted in \`enhanced.usage\` and charged only when \`plan_ad\` is called again with \`confirmedUsageCents\`. \`enhance: false\` skips it.
 
-\`make_ad\` takes a product link and makes one Seedance 2.5 ad, 9:16, 15 seconds, or three ads and a length when they ask. Optional \`template\` and \`style\` use the same names as \`plan_ad\`, such as reveal and bold-motion. When they are left out, footwear and apparel use reveal, and skincare and beauty use talking head. The quote names the product, the image read from that page, and the template. If the page had no product image, nothing is quoted. Pass \`confirmedUsageCents\` to start. The ads save to the library. On-screen captions from the plan are burned in after the file is saved. Nothing is posted. If a brand kit exists, the ad uses it. Pass \`workspaceId\` when the ad is for a brand workspace (from \`list_workspaces\`): the video, its captions and its check use that brand, and a workspace the person cannot use, or a brand whose voice is not set up yet, is refused before any quote. Without it, the ad uses the person's own brand. Pass the same \`idempotencyKey\` on retry. Staff only: \`mode: "reel"\` makes an unpaid post meant to be watched and shared instead: 15 to 20 seconds, no offer or shop line, ending on a send line. When the automatic ad check is on, each ad (not a Reel) is checked once it is ready, at no charge, the reply says so, and \`get_generation_link\` shows the result.
+\`make_ad\` takes a product link and makes one Seedance 2.5 ad, 9:16, 15 seconds, or three ads and a length when they ask. Optional \`template\` and \`style\` use the same names as \`plan_ad\`, such as reveal and bold-motion. When they are left out, footwear and apparel use reveal, and skincare and beauty use talking head. The quote names the product, the image read from that page, and the template. If the page had no product image, nothing is quoted. Pass \`confirmedUsageCents\` to start. The ads save to the library. On-screen captions from the plan are burned in after the file is saved. Nothing is posted. If a brand kit exists, the ad uses it. Pass \`workspaceId\` when the ad is for a brand workspace (from \`list_workspaces\`): the video, its captions and its check use that brand, and a workspace the person cannot use, or a brand whose voice is not set up yet, is refused before any quote. Without it, ${brandsOpenToCustomers() ? "it uses the person's only brand and names it in the quote, or asks which brand when they have several or none (nothing is quoted then)" : "the ad uses the person's own brand"}. Pass the same \`idempotencyKey\` on retry. Staff only: \`mode: "reel"\` makes an unpaid post meant to be watched and shared instead: 15 to 20 seconds, no offer or shop line, ending on a send line. When the automatic ad check is on, each ad (not a Reel) is checked once it is ready, at no charge, the reply says so, and \`get_generation_link\` shows the result.
 
 \`check_ad\` checks an ad in this library before it is posted. Pass \`adId\` or \`mediaId\`. It only checks this account's own ads. The first call quotes. Pass that \`quoteId\` to run the check. The reply leads with one sentence, pass or fail, then a short fix for each miss. A brand with no saved rules is skipped and does not fail the ad.
 

@@ -3,6 +3,7 @@ import { EXPECTED_AGENT_TOOLS } from '@/lib/agent/tool-registry-types'
 import { mcpToolsForMessage } from '@/lib/mcp/tool-groups'
 import { createServiceClient } from '@/lib/supabase/server'
 import type { McCapabilityKind } from '@/lib/workspace/mc-capabilities'
+import { BRAND_TOOLS, brandsOpenToCustomers } from '@/lib/workspace/brand-launch'
 
 /**
  * Who may list and call a tool on the one a47 MCP server.
@@ -58,11 +59,10 @@ export const MCP_AUTOMATION_TOOL_NAMES = [
 export const MCP_TOOL_ACCESS = {
   search_ad_library: STAFF_ONLY,
   setup_brand_from_store: STAFF_ONLY,
-  // ENG-2105: staff only until a brand's voice can be set up in chat (ENG-2106), then open to B2C.
+  // ENG-2105/2106/2110: staff only here; `rolesForMcpTool` opens them to B2C when the launch switch is on
+  // (ENG-2119, `brandsOpenToCustomers`).
   add_brand: STAFF_ONLY,
-  // ENG-2106: same rule as add_brand.
   set_up_brand_voice: STAFF_ONLY,
-  // ENG-2110: same rule as add_brand.
   archive_brand: STAFF_ONLY,
   resize_ad: MCP_DEFAULT_TOOL_ROLES,
   // ENG-2034 — reads a kept `watch_video` answer, which is a staff-only tool.
@@ -127,8 +127,12 @@ export class McpToolAccessError extends Error {
   }
 }
 
+const BRAND_TOOL_NAMES: ReadonlySet<string> = new Set(BRAND_TOOLS)
+
 /** Roles that may list and call `name`. One rule for the list filter and for calls. */
 export function rolesForMcpTool(name: string): readonly McpToolRole[] {
+  // ENG-2119: the brand tools open to customers with the launch switch, read per call.
+  if (BRAND_TOOL_NAMES.has(name) && brandsOpenToCustomers()) return MCP_DEFAULT_TOOL_ROLES
   if (Object.hasOwn(MCP_TOOL_ACCESS, name)) {
     return MCP_TOOL_ACCESS[name as keyof typeof MCP_TOOL_ACCESS]
   }
