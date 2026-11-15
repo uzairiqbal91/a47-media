@@ -3,7 +3,7 @@ import { getClientUsageDisplay } from '@/lib/usage/workspace-billing-display'
 import { getRequestAuth } from '@/lib/auth/request-auth'
 import { resolveWorkspaceActorForRender } from '@/lib/workspace/render-workspace-actor'
 import { canReviewWorkspace } from '@/lib/workspace/mc-capabilities'
-import { isClientView } from '@/lib/workspace/client-view'
+import { isClientView, isOwnBrandClientView } from '@/lib/workspace/client-view'
 import { getViewerCapabilities } from '@/lib/workspace/client-view-gate'
 import { loadClientShellData } from '@/lib/workspace/client-shell-data'
 import { ClientWorkspaceShell } from '@/components/workspace/client-view/ClientWorkspaceShell'
@@ -85,7 +85,10 @@ export default async function WorkspaceLayout({
   // ENG-1073 — invited clients get their own shell and return here, before the staff query below.
   // That query selects the whole `client_workspaces` row (agent config included) and hands it to a
   // client component, so a client must never reach it. Staff and owners continue unchanged.
-  if (isClientView(capabilities)) {
+  // ENG-2108: a customer on a brand they created for themselves gets the client view too, and reviews
+  // its posts as its owner. Making things stays in chat.
+  const ownBrand = isOwnBrandClientView(capabilities, actor.workspace, user.id)
+  if (isClientView(capabilities) || ownBrand) {
     const shell = await loadClientShellData(actor.client, supabase, workspaceId, user.id)
     if (!shell) notFound()
     return (
@@ -96,7 +99,8 @@ export default async function WorkspaceLayout({
           viewerName={shell.viewerName}
           pendingCount={shell.pendingCount}
           waitingForLive={shell.waitingForLive}
-          canReview={canReview}
+          canReview={canReview || ownBrand}
+          ownBrand={ownBrand}
         >
           {children}
         </ClientWorkspaceShell>

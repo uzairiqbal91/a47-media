@@ -11,4 +11,6 @@ export const ALLOWED_ROUTES_FOR_GATED_USERS = [
   '/dashboard/settings',
   '/dashboard/help',
   '/dashboard/showcase-review',
+  // ENG-2108: a customer's brands made in chat (the page lists only their own).
+  '/dashboard/brands',
 ]

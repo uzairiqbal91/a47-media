@@ -15,6 +15,20 @@ export function isClientView(capabilities: Pick<McCapabilities, 'kind'>): boolea
 }
 
 /**
+ * ENG-2108 — a customer (no Mission Control role) opening a brand they created for themselves gets the
+ * same client view, and may approve or reject its posts. Making things stays in chat. Their hidden
+ * personal workspace is not a brand. `unknown` capabilities never qualify (a blip is not a role).
+ * Access itself is still `resolveWorkspaceActor` (`created_by = actor`), so nobody sees another's brand.
+ */
+export function isOwnBrandClientView(
+  capabilities: Pick<McCapabilities, 'kind'>,
+  workspace: { created_by: string; is_personal?: boolean | null },
+  userId: string,
+): boolean {
+  return capabilities.kind === 'none' && workspace.created_by === userId && workspace.is_personal !== true
+}
+
+/**
  * Where a client should be sent from `pathname`, or null when the page belongs to the client view.
  * `/connectors` maps to `/channels` and keeps its query so an OAuth return still lands with its result.
  * Every other workspace page (chat, library, today, automations, config, video) goes to Approvals.

@@ -37,6 +37,8 @@ interface ClientWorkspaceShellProps {
   pendingCount: number
   waitingForLive: boolean
   canReview: boolean
+  /** ENG-2108: a customer on a brand they created themselves (not an invited agency client). */
+  ownBrand?: boolean
   children: ReactNode
 }
 
@@ -188,6 +190,7 @@ export function ClientWorkspaceShell({
   pendingCount,
   waitingForLive,
   canReview,
+  ownBrand = false,
   children,
 }: ClientWorkspaceShellProps) {
   return (
@@ -209,10 +212,20 @@ export function ClientWorkspaceShell({
             <SidebarNav workspaceId={workspaceId} pendingCount={pendingCount} />
           </Suspense>
           <div className="flex-1" />
-          <div className="rounded-card bg-muted p-3 type-label-sm text-muted-foreground">
-            <p className="mb-0.5 text-sm font-semibold text-foreground">Your editor-in-chief</p>
-            Writes and schedules {workspaceName}&rsquo;s posts. You approve each one.
-          </div>
+          {ownBrand ? (
+            <div className="rounded-card bg-muted p-3 type-label-sm text-muted-foreground">
+              <p className="mb-0.5 text-sm font-semibold text-foreground">Make it in chat</p>
+              Ask A47 in Claude or ChatGPT to make posts and ads for {workspaceName}. Review them here.
+              <Link href="/dashboard/brands" className="mt-2 block font-semibold text-foreground underline-offset-4 hover:underline">
+                All your brands
+              </Link>
+            </div>
+          ) : (
+            <div className="rounded-card bg-muted p-3 type-label-sm text-muted-foreground">
+              <p className="mb-0.5 text-sm font-semibold text-foreground">Your editor-in-chief</p>
+              Writes and schedules {workspaceName}&rsquo;s posts. You approve each one.
+            </div>
+          )}
           <div className="flex items-center gap-3 border-t border-border pt-3">
             <span className="grid size-10 shrink-0 place-items-center rounded-full bg-muted font-semibold" aria-hidden>
               {initialOf(viewerName)}
@@ -232,6 +245,11 @@ export function ClientWorkspaceShell({
             <div className="min-w-0 flex-1">
               <WorkspaceLabel name={workspaceName} compact />
             </div>
+            {ownBrand && (
+              <Link href="/dashboard/brands" className="shrink-0 text-sm font-semibold text-foreground underline-offset-4 hover:underline">
+                All brands
+              </Link>
+            )}
             <span
               className="grid size-11 shrink-0 place-items-center rounded-full bg-muted font-semibold"
               aria-label={viewerName ?? 'You'}
@@ -243,12 +261,25 @@ export function ClientWorkspaceShell({
           <main id="main" className="min-h-0 flex-1 overflow-y-auto mobile-nav-clearance">
             <WorkspacePage>
               {waitingForLive ? (
-                <div className="max-w-lg space-y-3">
-                  <h1 className="type-heading-sm text-foreground">A47 is still setting this up</h1>
-                  <p className="text-sm text-muted-foreground">
-                    You will be able to approve posts here once it is live. Nothing to do yet.
-                  </p>
-                </div>
+                ownBrand ? (
+                  <div className="max-w-lg space-y-3">
+                    <h1 className="type-heading-sm text-foreground">Set up {workspaceName}&rsquo;s voice first</h1>
+                    <p className="text-sm text-muted-foreground">
+                      In Claude or ChatGPT, ask A47 to set up {workspaceName}&rsquo;s brand voice and approve the draft. This page opens
+                      once the voice is approved.
+                    </p>
+                    <Link href="/dashboard/brands" className="inline-block text-sm font-semibold text-foreground underline-offset-4 hover:underline">
+                      All your brands
+                    </Link>
+                  </div>
+                ) : (
+                  <div className="max-w-lg space-y-3">
+                    <h1 className="type-heading-sm text-foreground">A47 is still setting this up</h1>
+                    <p className="text-sm text-muted-foreground">
+                      You will be able to approve posts here once it is live. Nothing to do yet.
+                    </p>
+                  </div>
+                )
               ) : (
                 <Suspense fallback={<PageSkeleton />}>
                   <ClientRouteGate workspaceId={workspaceId}>{children}</ClientRouteGate>

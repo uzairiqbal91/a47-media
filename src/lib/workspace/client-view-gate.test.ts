@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   createClient: vi.fn(),
   createServiceClient: vi.fn(),
   getMcCapabilities: vi.fn(),
+  resolveActor: vi.fn(),
 }))
 
 vi.mock('next/navigation', () => ({
@@ -23,6 +24,7 @@ vi.mock('@/lib/supabase/server', () => ({
   createServiceClient: mocks.createServiceClient,
 }))
 vi.mock('./mc-capabilities', () => ({ getMcCapabilities: mocks.getMcCapabilities }))
+vi.mock('./render-workspace-actor', () => ({ resolveWorkspaceActorForRender: mocks.resolveActor }))
 
 import { redirectClientViewer, requireClientViewer } from './client-view-gate'
 
@@ -37,7 +39,13 @@ function signedIn(id: string | null) {
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.createServiceClient.mockResolvedValue({})
+  mocks.resolveActor.mockResolvedValue({ ok: false, reason: 'not_authorized' })
 })
+
+/** ENG-2108: the workspace the access check returns for a customer. */
+function brand(createdBy: string, isPersonal = false) {
+  mocks.resolveActor.mockResolvedValue({ ok: true, via: 'owner', workspace: { id: WS, created_by: createdBy, is_personal: isPersonal } })
+}
 
 describe('requireClientViewer', () => {
   it('sends a signed-out visitor to login', async () => {
@@ -63,6 +71,37 @@ describe('requireClientViewer', () => {
     await expect(requireClientViewer(WS)).rejects.toThrow(`REDIRECT:/w/${WS}`)
   })
 
+  it('ENG-2108: lets a customer into a brand they created themselves', async () => {
+    signedIn('customer-1')
+    mocks.getMcCapabilities.mockResolvedValue({ kind: 'none', workspaceIds: [] })
+    brand('customer-1')
+    await expect(requireClientViewer(WS)).resolves.toMatchObject({ userId: 'customer-1' })
+  })
+
+  it('ENG-2108: a customer\'s personal workspace, or a brand they cannot open, is not their client view', async () => {
+    signedIn('customer-1')
+    mocks.getMcCapabilities.mockResolvedValue({ kind: 'none', workspaceIds: [] })
+    brand('customer-1', true)
+    await expect(requireClientViewer(WS)).rejects.toThrow(`REDIRECT:/w/${WS}`)
+    mocks.resolveActor.mockResolvedValue({ ok: false, reason: 'not_authorized' })
+    await expect(requireClientViewer(WS)).rejects.toThrow(`REDIRECT:/w/${WS}`)
+  })
+
+  it('ENG-2108: a failed access read fails closed for a customer', async () => {
+    signedIn('customer-1')
+    mocks.getMcCapabilities.mockResolvedValue({ kind: 'none', workspaceIds: [] })
+    mocks.resolveActor.mockResolvedValue({ ok: false, reason: 'infra_error' })
+    await expect(requireClientViewer(WS)).rejects.toThrow('Unable to verify workspace access')
+  })
+
+  it('ENG-2108: staff on a customer\'s brand keep the staff view (the access read is not consulted)', async () => {
+    signedIn('staff-1')
+    mocks.getMcCapabilities.mockResolvedValue({ kind: 'staff', workspaceIds: [] })
+    brand('customer-1')
+    await expect(requireClientViewer(WS)).rejects.toThrow(`REDIRECT:/w/${WS}`)
+    expect(mocks.resolveActor).not.toHaveBeenCalled()
+  })
+
   it('fails closed when the capability lookup is unavailable', async () => {
     signedIn('user-unknown')
     mocks.getMcCapabilities.mockResolvedValue({ kind: 'unknown', workspaceIds: [] })
@@ -83,6 +122,13 @@ describe('redirectClientViewer', () => {
     signedIn(`user-${kind}-2`)
     mocks.getMcCapabilities.mockResolvedValue({ kind, workspaceIds: [] })
     await expect(redirectClientViewer(WS, 'approvals')).resolves.toBeUndefined()
+  })
+
+  it('ENG-2108: sends a customer on their own brand to the client page', async () => {
+    signedIn('customer-1')
+    mocks.getMcCapabilities.mockResolvedValue({ kind: 'none', workspaceIds: [] })
+    brand('customer-1')
+    await expect(redirectClientViewer(WS, 'approvals')).rejects.toThrow(`REDIRECT:/w/${WS}/approvals`)
   })
 
   it('does nothing for a signed-out visitor (the layout handles login)', async () => {

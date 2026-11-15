@@ -55,6 +55,8 @@ export interface SidebarProps {
   /** Staff and allowlisted externals get a Mission Control row. */
   isStaff?: boolean
   isExternal?: boolean
+  /** ENG-2108: a customer with brands made in chat. Adds Brands after Library. */
+  hasBrands?: boolean
   /** Named showcase reviewers. Adds Showcase after Library. */
   showcaseReview?: boolean
   /** The account menu, e.g. <DashboardAccountMenu trigger={<AccountTrigger name=… />} />. CODE.md › Shell. */
@@ -125,6 +127,7 @@ export function Sidebar({
   explore = false,
   isStaff = false,
   isExternal = false,
+  hasBrands = false,
   showcaseReview = false,
   account,
   onNavigate,
@@ -216,7 +219,7 @@ export function Sidebar({
         {/* The only part that scrolls. -mx-1 px-1 pb-1 leaves room for the focus rings. */}
         <div className="shell-nav-list">
           <ul role="list" className="shell-nav-items">
-            {navItemsFor(product, explore, { isStaff, isExternal }, showcaseReview).map((item) => {
+            {navItemsFor(product, explore, { isStaff, isExternal, hasBrands }, showcaseReview).map((item) => {
               // A studio row is current on its own studio only; every other row uses the dashboard route match.
               const studio = SHELL_TOOLS.some((tool) => tool.href === item.href)
               const active = studio ? isToolActive(pathname, item.href) : isNavActive(pathname, item.href)
@@ -263,7 +266,7 @@ export function Sidebar({
 function navItemsFor(
   product: ShellProduct | undefined,
   explore: boolean,
-  role: { isStaff?: boolean; isExternal?: boolean },
+  role: { isStaff?: boolean; isExternal?: boolean; hasBrands?: boolean },
   showcaseReview: boolean,
 ) {
   if (product === 'mission-control') return []
