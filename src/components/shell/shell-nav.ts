@@ -8,7 +8,7 @@
  * so /mission-control and its children highlight and /w/* does not (that extra match is mobile-tab-only).
  */
 
-import { Clapperboard, Compass, GalleryHorizontalEnd, Image as ImageIcon, Music, SquarePlay, Workflow, type LucideIcon } from 'lucide-react'
+import { Clapperboard, Compass, GalleryHorizontalEnd, Image as ImageIcon, Music, SquarePlay, Store, Workflow, type LucideIcon } from 'lucide-react'
 import { navItemsForRole } from '@/lib/dashboard/nav-items'
 import { SHOWCASE_REVIEW_HREF } from '@/lib/dashboard/showcase-reviewers'
 import { isCreateRoute, isDashboardRouteActive } from '@/lib/dashboard/routes'
@@ -28,6 +28,9 @@ export type ShellNavEntry = {
 /** The staff page behind a47media.com/showcase (ENG-1783): add, edit, hide, reorder and star its pieces. */
 export const WEBSITE_SHOWCASE_HREF = '/internal/portfolio'
 
+/** ENG-2108: a customer's brands made in chat. */
+export const BRANDS_HREF = '/dashboard/brands'
+
 /** TBC: Explore's route. The thin-Explore call is open (README open question 1); off by default. */
 export const EXPLORE_HREF = '/dashboard/explore'
 
@@ -38,7 +41,7 @@ export const EXPLORE_HREF = '/dashboard/explore'
  */
 export function shellNavItems(
   explore = false,
-  role: boolean | { isStaff?: boolean; isExternal?: boolean } = {},
+  role: boolean | { isStaff?: boolean; isExternal?: boolean; hasBrands?: boolean } = {},
   showcaseReview = false,
 ): ShellNavEntry[] {
   const flags = typeof role === 'boolean' ? { isStaff: role } : role
@@ -47,6 +50,11 @@ export function shellNavItems(
   )
   const createIndex = items.findIndex(isCreateNavItem)
   if (createIndex >= 0) items.splice(createIndex, 1, ...SHELL_TOOLS)
+  // ENG-2108: right after Library, for a customer who has brands. Staff and invited clients use Mission Control.
+  if (flags.hasBrands && !flags.isStaff && !flags.isExternal) {
+    const libraryIndex = items.findIndex((item) => item.href === '/dashboard/library')
+    items.splice(libraryIndex + 1, 0, { label: 'Brands', href: BRANDS_HREF, icon: Store })
+  }
   if (showcaseReview) {
     const libraryIndex = items.findIndex((item) => item.href === '/dashboard/library')
     items.splice(libraryIndex + 1, 0, { label: 'Showcase', href: SHOWCASE_REVIEW_HREF, icon: Clapperboard })

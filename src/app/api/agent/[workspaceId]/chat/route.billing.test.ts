@@ -37,7 +37,8 @@ vi.mock('@/lib/agent/durable/dispatcher', () => ({
 vi.mock('@/lib/agent/durable/ui-stream-response', () => ({
   createDurableUIStreamResponse: vi.fn(async () => new Response('stream')),
 }))
-vi.mock('@/lib/usage/workspace-billing', () => ({
+vi.mock('@/lib/usage/workspace-billing', async () => ({
+  staffMayRunOnA47: (await vi.importActual<typeof import('@/lib/usage/workspace-payer')>('@/lib/usage/workspace-payer')).staffMayRunOnA47,
   resolveWorkspaceBilling: vi.fn(async () => mocks.billing),
   workspaceCanPay: vi.fn(async () => mocks.canPay),
   noteWorkspaceOutOfUsageSafely: (...args: unknown[]) => mocks.noteWorkspaceOutOfUsageSafely(...args),
@@ -128,6 +129,19 @@ describe('chat — client out of usage', () => {
     const response = await send({ runOnA47: true })
     expect(response.status).toBe(402)
     await expect(response.json()).resolves.toMatchObject({ code: 'out_of_usage' })
+    expect(mocks.createAgentTurn).not.toHaveBeenCalled()
+    expect(mocks.recordStaffConfirmedTurn).not.toHaveBeenCalled()
+  })
+
+  it('ENG-2107: in a customer\'s own brand staff are told, not offered A47, even if they ask', async () => {
+    mocks.canPay = false
+    mocks.billing = { ...clientBilling(true), selfServe: true }
+    const response = await send({ runOnA47: true })
+    expect(response.status).toBe(402)
+    const body = await response.json()
+    expect(body).toMatchObject({ code: 'customer_brand_out_of_usage' })
+    expect(body.error).toContain("A47 does not cover a customer's own brand")
+    expect(body.canRunOnA47).toBeUndefined()
     expect(mocks.createAgentTurn).not.toHaveBeenCalled()
     expect(mocks.recordStaffConfirmedTurn).not.toHaveBeenCalled()
   })

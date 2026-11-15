@@ -5,6 +5,7 @@ import {
 } from '@/lib/ingest/visual-identity-from-website'
 import { extractWebsiteBrand, type WebsiteBrandSignal } from '@/lib/ingest/website'
 import type { VisualIdentity } from '@/lib/ingest/visual-identity'
+import { contrastRatio, READABLE_CONTRAST } from '@/lib/brand/text-contrast'
 import { httpLogoUrl, loadPersonalBrand, type PersonalBrand } from '@/lib/brand/load-personal-brand'
 import {
   brandColorsFromHexes,
@@ -46,29 +47,58 @@ export async function setupPersonalBrandFromStore(
     return { ok: false, error: 'The store page could not be read.' }
   }
 
-  const persisted = persistedWebsiteSignal(signal)
-  const logoUrl = persisted.logoUrl
-  if (persisted.colors.length === 0 && !logoUrl && persisted.fonts.length === 0) {
+  const current = await resolvePersonalBrandKit(service, userId, 'visual_identity')
+  const look = websiteLookPatch(current.kit?.visual_identity, signal)
+  if (!look) {
     return { ok: false, error: 'That store page did not include colours, a logo, or fonts.' }
   }
-
-  const current = await resolvePersonalBrandKit(service, userId, 'visual_identity')
-  const existing = asPartialIdentity(current.kit?.visual_identity)
-  const derived = mergeWebsiteIntoIdentity(existing, visualIdentityFromWebsite(persisted))
-  const saved = await savePersonalBrandFields(service, userId, {
-    ...(persisted.colors.length > 0 ? { colors: brandColorsFromHexes(persisted.colors) } : {}),
-    ...(logoUrl ? { avatar_url: logoUrl } : {}),
-    visual_identity: {
-      ...derived,
-      website_signal: persisted,
-    },
-  })
+  const saved = await savePersonalBrandFields(service, userId, look)
   if (!saved.ok) {
     console.error('[setupPersonalBrandFromStore] save failed', saved.reason)
     return { ok: false, error: 'The brand could not be saved.' }
   }
 
   return { ok: true, brand: await loadPersonalBrand(service, userId) }
+}
+
+/**
+ * The brand-kit fields a website read sets: colours, logo and the derived visual identity (with the
+ * raw `website_signal`). Null when the page had no colours, logo or fonts. Shared by the store-link
+ * setup and the chat voice setup (ENG-2106), so both write a page's look the same way.
+ */
+const DARK_TEXT = '#111111'
+const LIGHT_TEXT = '#ffffff'
+
+function rgb(hex: string): number[] {
+  return [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16))
+}
+
+/**
+ * ENG-2114: a site's colours can come out as near-white text on a near-white background (allbirds.com:
+ * #e8e8e8 on #e3e3e3). When text and background contrast less than WCAG's 4.5, the text becomes dark or
+ * light, whichever reads better on that background. Everything else is kept.
+ */
+export function withReadableText<T extends { text: string; background: string }>(colors: T): T {
+  const background = rgb(colors.background)
+  if (contrastRatio(rgb(colors.text), background) >= READABLE_CONTRAST) return colors
+  const dark = contrastRatio(rgb(DARK_TEXT), background)
+  const light = contrastRatio(rgb(LIGHT_TEXT), background)
+  return { ...colors, text: dark >= light ? DARK_TEXT : LIGHT_TEXT }
+}
+
+export function websiteLookPatch(
+  existingVisualIdentity: unknown,
+  signal: WebsiteBrandSignal,
+): { colors?: ReturnType<typeof brandColorsFromHexes>; avatar_url?: string; visual_identity: Record<string, unknown> } | null {
+  const persisted = persistedWebsiteSignal(signal)
+  const logoUrl = persisted.logoUrl
+  if (persisted.colors.length === 0 && !logoUrl && persisted.fonts.length === 0) return null
+  const derived = mergeWebsiteIntoIdentity(asPartialIdentity(existingVisualIdentity), visualIdentityFromWebsite(persisted))
+  return {
+    ...(persisted.colors.length > 0 ? { colors: withReadableText(brandColorsFromHexes(persisted.colors)) } : {}),
+    ...(logoUrl ? { avatar_url: logoUrl } : {}),
+    visual_identity: { ...derived, website_signal: persisted },
+  }
 }
 
 function persistedWebsiteSignal(signal: WebsiteBrandSignal): WebsiteBrandSignal {

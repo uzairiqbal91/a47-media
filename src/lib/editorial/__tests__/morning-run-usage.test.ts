@@ -69,6 +69,16 @@ describe('runMorningPlan — the client account is out of usage', () => {
     expect(runs[0].summary).toMatchObject({ plan_date: '2026-09-07', reason: 'client_out_of_usage' })
   })
 
+  it('ENG-2107: a customer\'s own brand stays paused even when staff chose "run on A47"', async () => {
+    billing.gate = { run: false, reason: 'client_out_of_usage', message: 'Paused', billing: { selfServe: true, paidBy: 'client' } }
+    const assemblePack = vi.fn()
+    const result = await runMorningPlan(fakeClient(db), { routine: routine(), now: NOW, runOnA47ConfirmedBy: 'staff-1', deps: { assemblePack } })
+    expect(result).toMatchObject({ outcome: 'skipped_no_usage', summary: { customerBrand: true } })
+    expect(assemblePack).not.toHaveBeenCalled()
+    expect(db.rows('daily_plans')).toHaveLength(0)
+    expect(billing.charges).toHaveLength(0)
+  })
+
   it('resumes by itself once usage is back: the same morning is claimed and charged 198 cents once', async () => {
     billing.gate = { run: false, reason: 'client_out_of_usage', message: 'Paused' }
     await runMorningPlan(fakeClient(db), { routine: routine(), now: NOW, deps: { assemblePack: vi.fn() } })

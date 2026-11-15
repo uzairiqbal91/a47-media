@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse, after } from 'next/server'
-import { CLIENT_OUT_OF_USAGE_CODE, CLIENT_OUT_OF_USAGE_QUESTION } from '@/lib/agent/client/chat-send-errors'
+import {
+  CLIENT_OUT_OF_USAGE_CODE,
+  CLIENT_OUT_OF_USAGE_QUESTION,
+  CUSTOMER_BRAND_OUT_OF_USAGE_NOTICE,
+} from '@/lib/agent/client/chat-send-errors'
 import { BRAND_RESEARCH_CENTS } from '@/lib/usage/prices'
 import {
   asA47Paid,
@@ -360,6 +364,13 @@ export async function POST(req: NextRequest, { params }: Params) {
       billing = asA47Paid(billing, 'first_brand_setup')
     } else if (billing.paidBy === 'client' && !(await workspaceCanPay(client, billing, BRAND_RESEARCH_CENTS))) {
       await noteWorkspaceOutOfUsageSafely(client, billing, 'a brand research refresh')
+      // ENG-2107: A47 never covers a customer's own brand, so there is nothing to ask.
+      if (billing.selfServe === true) {
+        return NextResponse.json(
+          { error: CLIENT_OUT_OF_USAGE_CODE, detail: CUSTOMER_BRAND_OUT_OF_USAGE_NOTICE, canRunOnA47: false },
+          { status: 402 },
+        )
+      }
       if (body?.runOnA47 !== true) {
         return NextResponse.json(
           { error: CLIENT_OUT_OF_USAGE_CODE, detail: CLIENT_OUT_OF_USAGE_QUESTION, canRunOnA47: true },

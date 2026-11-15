@@ -8,6 +8,8 @@ export interface ClientViewContextValue {
   workspaceName: string
   /** Whether this client may approve or request changes on this workspace. */
   canReview: boolean
+  /** ENG-2108: a customer on a brand they created (they make things in chat; no A47 editor). */
+  ownBrand: boolean
   /** Re-reads the server shell (waiting badge) after an approve or a request for changes. */
   refreshCounts: () => void
 }
@@ -18,11 +20,13 @@ export function ClientViewProvider({
   workspaceId,
   workspaceName,
   canReview,
+  ownBrand = false,
   children,
 }: {
   workspaceId: string
   workspaceName: string
   canReview: boolean
+  ownBrand?: boolean
   children: ReactNode
 }) {
   const router = useRouter()
@@ -45,8 +49,8 @@ export function ClientViewProvider({
   }, [router])
 
   const value = useMemo(
-    () => ({ workspaceId, workspaceName, canReview, refreshCounts }),
-    [workspaceId, workspaceName, canReview, refreshCounts],
+    () => ({ workspaceId, workspaceName, canReview, ownBrand, refreshCounts }),
+    [workspaceId, workspaceName, canReview, ownBrand, refreshCounts],
   )
   return <ClientViewContext.Provider value={value}>{children}</ClientViewContext.Provider>
 }

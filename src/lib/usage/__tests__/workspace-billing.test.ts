@@ -10,6 +10,7 @@ import {
   currentWindowStart,
   decideWorkspaceBilling,
   noteWorkspaceOutOfUsage,
+  outOfUsageMessage,
   recordStaffConfirmedTurn,
   resolveWorkspaceBilling,
   staffConfirmedTurnKey,
@@ -116,6 +117,63 @@ describe('who pays — decideWorkspaceBilling', () => {
   it('asA47Paid moves one action off the client', () => {
     const billing = asA47Paid(decideWorkspaceBilling(row(), STAFF, 'staff-actor', false, UNLIMITED), 'first_brand_setup')
     expect(billing).toMatchObject({ paidBy: 'a47', a47Reason: 'first_brand_setup', chargeTo: 'staff-actor' })
+  })
+})
+
+describe('ENG-2107: a brand a customer created for themselves', () => {
+  const customerBrand = (over: Partial<WorkspaceBillingRow> = {}) =>
+    row({ created_by: 'customer-1', is_personal: false, billing_publisher_id: null, origin: 'chat', ...over })
+
+  it('is paid by its creator, not A47 (it used to fall through to no_billing_account)', () => {
+    expect(decideWorkspaceBilling(customerBrand(), STAFF, 'customer-1')).toMatchObject({
+      paidBy: 'client', billingPublisherId: 'customer-1', chargeTo: 'customer-1', a47Reason: null, selfServe: true,
+    })
+  })
+
+  it('a staff member working in it still charges the customer', () => {
+    expect(decideWorkspaceBilling(customerBrand(), STAFF, 'staff-actor', false, UNLIMITED)).toMatchObject({ paidBy: 'client', chargeTo: 'customer-1' })
+  })
+
+  it('a staff "run on A47" never moves it to A47', () => {
+    expect(decideWorkspaceBilling(customerBrand(), STAFF, 'staff-actor', true, UNLIMITED)).toMatchObject({ paidBy: 'client', chargeTo: 'customer-1' })
+    const billing = decideWorkspaceBilling(customerBrand(), STAFF, 'staff-actor', false, UNLIMITED)
+    expect(asA47Paid(billing, 'staff_confirmed')).toMatchObject({ paidBy: 'client', chargeTo: 'customer-1' })
+  })
+
+  it('free brand setup is still on A47', () => {
+    const billing = asA47Paid(decideWorkspaceBilling(customerBrand(), STAFF, 'customer-1'), 'first_brand_setup')
+    expect(billing).toMatchObject({ paidBy: 'a47', a47Reason: 'first_brand_setup' })
+  })
+
+  it('ignores an owner-set is_test: the creator pays', () => {
+    expect(decideWorkspaceBilling(customerBrand({ is_test: true }), STAFF, 'customer-1')).toMatchObject({ paidBy: 'client', chargeTo: 'customer-1', selfServe: true })
+  })
+
+  it('a payer staff picked (customers cannot write it) keeps the usual picked-payer rules', () => {
+    const picked = decideWorkspaceBilling(customerBrand({ billing_publisher_id: 'client-9' }), STAFF, 'customer-1')
+    expect(picked).toMatchObject({ paidBy: 'client', chargeTo: 'client-9' })
+    expect(picked.selfServe).toBeUndefined()
+  })
+
+  it('ENG-2109: an agency workspace whose creator is not (or no longer) staff keeps the usual rules', () => {
+    const agency = decideWorkspaceBilling(customerBrand({ origin: 'mission_control' }), STAFF, 'customer-1')
+    expect(agency).toMatchObject({ paidBy: 'a47', a47Reason: 'no_billing_account' })
+    expect(agency.selfServe).toBeUndefined()
+  })
+
+  it('staff-created brands and personal workspaces are unchanged', () => {
+    expect(decideWorkspaceBilling(row({ billing_publisher_id: null }), STAFF, 'staff-actor').a47Reason).toBe('no_billing_account')
+    expect(decideWorkspaceBilling(row({ is_test: true, billing_publisher_id: null }), STAFF, 'staff-actor').a47Reason).toBe('test_workspace')
+    const personal = decideWorkspaceBilling(customerBrand({ is_personal: true }), STAFF, 'customer-1')
+    expect(personal.selfServe).toBeUndefined()
+    expect(decideWorkspaceBilling(customerBrand({ is_personal: true }), STAFF, 'staff-actor', true).a47Reason).toBe('staff_confirmed')
+  })
+
+  it('out of usage: staff are not offered "Run on A47"', () => {
+    const billing = decideWorkspaceBilling(customerBrand(), STAFF, 'staff-actor')
+    expect(outOfUsageMessage(billing)).not.toContain('Run on A47')
+    expect(outOfUsageMessage(billing)).toContain('A47 does not cover')
+    expect(outOfUsageMessage(decideWorkspaceBilling(row(), STAFF, 'staff-actor'))).toContain('Run on A47')
   })
 })
 

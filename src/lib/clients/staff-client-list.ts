@@ -62,6 +62,8 @@ function toLiveClientList(
   rows: Array<Record<string, unknown>> | null,
 ): StaffClientWorkspace[] {
   return (rows ?? [])
+    // ENG-2109: brands made in chat are not agency clients; Mission Control lists them on their own.
+    .filter((w) => (w as { origin?: string | null }).origin !== 'chat')
     .filter((w) =>
       isLiveClientWorkspace({
         onboarding_status: (w as { onboarding_status?: string | null }).onboarding_status,
@@ -87,7 +89,7 @@ async function loadLiveStandardWorkspaces(
 ): Promise<{ rows: Array<Record<string, unknown>> | null; error: { message?: string } | null }> {
   let query = service
     .from('client_workspaces')
-    .select('id, name, slug, lens_id, onboarding_status, is_personal, is_test')
+    .select('id, name, slug, lens_id, onboarding_status, is_personal, is_test, origin')
     .eq('workspace_kind', 'standard')
     .is('archived_at', null)
     .order('created_at', { ascending: false })

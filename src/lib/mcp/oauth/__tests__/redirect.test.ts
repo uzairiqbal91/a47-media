@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isAllowedRedirectUri, redirectUriMatches, registeredRedirectMatches } from '../redirect'
+import { isAllowedRedirectUri, labelInSentence, redirectAppLabel, redirectUriMatches, registeredRedirectMatches } from '../redirect'
 
 describe('MCP OAuth redirect URIs', () => {
   it('allows Claude and ChatGPT callbacks', () => {
@@ -31,5 +31,18 @@ describe('MCP OAuth redirect URIs', () => {
       ['https://claude.ai/api/mcp/auth_callback'],
       'https://claude.ai/api/mcp/auth_callback',
     )).toBe(true)
+  })
+})
+
+describe('labelInSentence (ENG-2113)', () => {
+  it('lower-cases a generic label inside a sentence, and keeps it capitalised on its own', () => {
+    const label = redirectAppLabel('http://localhost:60166/callback')
+    expect(label).toBe('An app on your computer')
+    expect(`Allow ${labelInSentence(label)} to use your A47 media?`).toBe('Allow an app on your computer to use your A47 media?')
+    expect(labelInSentence('An unknown app')).toBe('an unknown app')
+  })
+
+  it('keeps named hosts as they are', () => {
+    for (const name of ['Claude', 'ChatGPT', 'Cursor']) expect(labelInSentence(name)).toBe(name)
   })
 })

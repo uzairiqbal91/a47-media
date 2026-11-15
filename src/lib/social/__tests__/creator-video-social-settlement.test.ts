@@ -38,6 +38,15 @@ describe('creator video settlement', () => {
     ]))
     expect(notify).toHaveBeenCalledTimes(1)
   })
+  it('ENG-2116: a brand ad tells the person who posted it and disconnects the brand\'s account', async () => {
+    const row = { ...sample(), payload: { accountId: 'account-1', workspaceId: 'brand-1', posterId: 'customer-1' } }
+    const { client, queries } = service(row as ReturnType<typeof sample>)
+    expect(await handleCreatorVideoSocialWebhook(client, { post_id: 'pfm-1', social_account_id: 'account-1', success: false, error: { message: 'OAuth token expired' } })).toBe(true)
+    expect(queries.find(query => query.table === 'social_connections')?.filters).toEqual(expect.arrayContaining([
+      ['client_workspace_id', 'brand-1'], ['postforme_account_id', 'account-1'],
+    ]))
+    expect(notify).toHaveBeenCalledWith(client, expect.objectContaining({ publisherId: 'customer-1' }))
+  })
   it('turns a long YouTube quota result into the daily limit sentence', async () => {
     const quota = `Failed to start YouTube resumable upload session: 429 Too Many Requests. Quota exceeded for quota metric 'Video Uploads' and limit 'Video Uploads per day'. consumer project_number:823315471809. ${'shared bucket '.repeat(20)}`
     const row = sample(); row.platform = 'youtube'

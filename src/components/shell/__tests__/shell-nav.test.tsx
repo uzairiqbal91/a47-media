@@ -123,6 +123,15 @@ describe('isNavActive for Mission Control', () => {
 })
 
 describe('SHELL_TOOLS', () => {
+  it('ENG-2108: adds Brands after Library only for a customer with brands', () => {
+    const hrefs = (role: Parameters<typeof shellNavItems>[1]) => shellNavItems(false, role).map((item) => item.href)
+    const withBrands = hrefs({ hasBrands: true })
+    expect(withBrands[withBrands.indexOf('/dashboard/library') + 1]).toBe('/dashboard/brands')
+    expect(hrefs({})).not.toContain('/dashboard/brands')
+    expect(hrefs({ hasBrands: true, isStaff: true })).not.toContain('/dashboard/brands')
+    expect(hrefs({ hasBrands: true, isExternal: true })).not.toContain('/dashboard/brands')
+  })
+
   it('lists Video, Image, Audio, Power in the media-tab order', () => {
     expect(SHELL_TOOLS.map((tool) => tool.label)).toEqual(TOOL_LABELS)
     expect(SHELL_TOOLS.find((tool) => tool.label === 'Power')?.href).toBe('/dashboard/power-studio')

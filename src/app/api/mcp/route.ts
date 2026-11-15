@@ -54,6 +54,9 @@ import {
   setupBrandFromStoreForActor,
   setupBrandFromStoreInputSchema,
 } from '@/lib/mcp/my-brand'
+import { addBrand, BRAND_NAME_MAX } from '@/lib/mcp/add-brand'
+import { runBrandVoice, VOICE_ANSWER_MAX } from '@/lib/mcp/brand-voice'
+import { automationLinkOrigin } from '@/lib/automation/output-type'
 import { readUsageLeft } from '@/lib/mcp/usage-left'
 import {
   assertToolAllowed,
@@ -317,7 +320,7 @@ const handler = createMcpHandler(
       'make_ad',
       {
         title: 'Make an ad',
-        description: `Makes one Seedance 2.5 ad from a product link, or three when they ask. Staff only: mode reel makes an unpaid post meant to be watched and shared instead: 15 to 20 seconds (15 unless they name a length), the second-by-second Reel timing, no offer or shop line, ending on a send line; the quote shows its real total first. With no mode it makes an ad for clicks and sales. Optional template and style use the same names as plan_ad, such as reveal and bold-motion. When you leave them out, footwear and apparel use reveal, and skincare and beauty use talking head. 9:16, 15 seconds unless they name a length from 6 to 30. Ask only if they were unclear about one ad or three. The page's own product image is required. If none was read, nothing is quoted. The first call quotes the whole set, names the product, the image and the template, and returns confirmedUsageCents. Pass that same number to start. The ads save to this account's library. On-screen captions from the plan are burned in after the file is saved. When the automatic ad check is on, each ad (not a Reel) is then checked like check_ad, at no charge, and the reply says so; get_generation_link shows the result with one fix for each miss. Nothing is posted. Pass the same idempotencyKey on retry. ${MCP_REPLY_GUIDE}`,
+        description: `Makes one Seedance 2.5 ad from a product link, or three when they ask. Staff only: mode reel makes an unpaid post meant to be watched and shared instead: 15 to 20 seconds (15 unless they name a length), the second-by-second Reel timing, no offer or shop line, ending on a send line; the quote shows its real total first. With no mode it makes an ad for clicks and sales. Optional template and style use the same names as plan_ad, such as reveal and bold-motion. When you leave them out, footwear and apparel use reveal, and skincare and beauty use talking head. 9:16, 15 seconds unless they name a length from 6 to 30. Ask only if they were unclear about one ad or three. The page's own product image is required. If none was read, nothing is quoted. The first call quotes the whole set, names the product, the image and the template, and returns confirmedUsageCents. Pass that same number to start. The ads save to this account's library. On-screen captions from the plan are burned in after the file is saved. When the automatic ad check is on, each ad (not a Reel) is then checked like check_ad, at no charge, and the reply says so; get_generation_link shows the result with one fix for each miss. Nothing is posted. Pass the same idempotencyKey on retry. Pass workspaceId when the ad is for a brand workspace (from list_workspaces): one this person owns, or for staff any. The video, its captions and its check then use that brand, the quote starts with the brand's name, and a workspace they cannot use, or a brand whose voice is not set up yet, is refused before any quote or charge. Without workspaceId, the ad uses this account's own brand. ${MCP_REPLY_GUIDE}`,
         inputSchema: z.object({
           productUrl: z.string().trim().min(1).max(2000),
           count: z.number().int().min(1).max(3).optional(),
@@ -327,6 +330,7 @@ const handler = createMcpHandler(
           style: z.string().trim().min(1).max(40).optional(),
           confirmedUsageCents: z.number().int().min(0).max(1_000_000).optional(),
           idempotencyKey: z.string().trim().min(8).max(180).regex(/^[A-Za-z0-9_.:-]+$/).optional(),
+          workspaceId: z.uuid().optional(),
         }),
         annotations: { readOnlyHint: false },
         _meta: ITEM_UI,
@@ -494,6 +498,67 @@ const handler = createMcpHandler(
           return textResult(outcome.text)
         } catch (error) {
           console.error('[api/mcp] my_brand failed', error instanceof Error ? error.message : 'unknown')
+          return serverError()
+        }
+      },
+    )
+    server.registerTool(
+      'add_brand',
+      {
+        title: 'Add a brand',
+        description: 'Staff only for now. Creates a brand workspace for this account. Before the first ad for a brand that is not on list_workspaces, ask "Which brand is this for? What\'s its website?", then pass name and website (leave website out if they have none). Staff pass kind: client for an A47 client, or test for a test brand; without kind it asks and creates nothing. A customer can have up to 5 brands. The new brand is locked until its voice is set up and approved, so it cannot make anything yet. Free. It does not publish.',
+        inputSchema: z.object({
+          name: z.string().min(1).max(BRAND_NAME_MAX),
+          website: z.string().max(2000).optional(),
+          kind: z.enum(['client', 'test']).optional(),
+        }),
+        annotations: { readOnlyHint: false },
+      },
+      async (input, ctx) => {
+        const actor = actorFromAuth(ctx.http?.authInfo)
+        if (!actor) return serverError()
+        if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
+        try {
+          const outcome = await addBrand(await createServiceClient(), actor.publisherId, input, automationLinkOrigin())
+          if (!outcome.ok) {
+            return outcome.isError
+              ? { isError: true as const, content: [{ type: 'text' as const, text: outcome.text }] }
+              : textResult(outcome.text)
+          }
+          return textResult(outcome.text, { workspaceId: outcome.workspaceId })
+        } catch (error) {
+          console.error('[api/mcp] add_brand failed', error instanceof Error ? error.message : 'unknown')
+          return serverError()
+        }
+      },
+    )
+    server.registerTool(
+      'set_up_brand_voice',
+      {
+        title: 'Set up a brand voice',
+        description: 'Staff only for now. Sets up the voice of a brand made with add_brand, which stays locked until its voice is approved. Pass workspaceId. With no answers it returns three short questions: ask them, then call again with answers (audience, sound, avoid) and link if the brand has a website or shop page (the website saved with add_brand is used otherwise). It drafts the voice and returns it with a versionId: show the draft and ask if it sounds right. Only when they say yes, call again with approveVersionId; that makes it the brand voice and unlocks the brand so make_ad can use it. New answers make a new draft. A brand whose voice is already set cannot be set up again here. Free. It does not publish.',
+        inputSchema: z.object({
+          workspaceId: z.uuid(),
+          link: z.string().max(2000).optional(),
+          answers: z.object({
+            audience: z.string().max(VOICE_ANSWER_MAX).optional(),
+            sound: z.string().max(VOICE_ANSWER_MAX).optional(),
+            avoid: z.string().max(VOICE_ANSWER_MAX).optional(),
+          }).optional(),
+          approveVersionId: z.uuid().optional(),
+        }),
+        annotations: { readOnlyHint: false },
+      },
+      async (input, ctx) => {
+        const actor = actorFromAuth(ctx.http?.authInfo)
+        if (!actor) return serverError()
+        if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
+        try {
+          const outcome = await runBrandVoice(await createServiceClient(), actor.publisherId, input)
+          if (outcome.isError) return { isError: true as const, content: [{ type: 'text' as const, text: outcome.text }] }
+          return textResult(outcome.text, outcome.versionId ? { versionId: outcome.versionId } : undefined)
+        } catch (error) {
+          console.error('[api/mcp] set_up_brand_voice failed', error instanceof Error ? error.message : 'unknown')
           return serverError()
         }
       },

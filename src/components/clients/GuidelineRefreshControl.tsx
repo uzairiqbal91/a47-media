@@ -177,6 +177,11 @@ export function GuidelineRefreshControl({ workspaceId, onCompleted }: GuidelineR
       // ENG-1144 — the client is out of usage: staff decide whether A47 pays for this re-run.
       if (res.status === 402) {
         const refusal = await res.json().catch(() => ({}))
+        // ENG-2107: a customer's own brand is never run on A47, so there is nothing to confirm.
+        if (refusal.canRunOnA47 === false) {
+          toast.error(typeof refusal.detail === 'string' ? refusal.detail : 'This customer’s weekly usage is used up.')
+          return
+        }
         const question = typeof refusal.detail === 'string' ? refusal.detail : 'The client’s weekly usage is used up — run anyway on A47?'
         if (!window.confirm(question)) return
         res = await start(true)

@@ -61,9 +61,13 @@ function centsFrom(text: string): number {
   return Number(match[1])
 }
 
+/** No brand workspace: the caller's own brand, as before ENG-2071. */
+const personalBrand: NonNullable<MakeAdDeps['chooseBrand']> = async () => ({ ok: true, workspaceId: null, name: null })
+
 function deps(startOne: MakeAdDeps['startOne'], saveCaptions: MakeAdDeps['saveCaptions'] = vi.fn(async () => {})): MakeAdDeps {
   return {
     readFacts: vi.fn(async () => ({ ok: true as const, facts: FACTS })),
+    chooseBrand: personalBrand,
     loadBrand: vi.fn(async () => ({ styleSetId: STYLE_SET, colours: COLOURS, claim: CLAIM })),
     startOne,
     saveCaptions,
@@ -238,6 +242,7 @@ describe('make_ad quote and confirmation', () => {
     const startOne = vi.fn()
     const asked = await makeAd('publisher', { productUrl: PRODUCT_URL, count: 2 }, {
       readFacts,
+      chooseBrand: personalBrand,
       loadBrand: vi.fn(async () => null),
       startOne,
     })
@@ -254,6 +259,7 @@ describe('make_ad quote and confirmation', () => {
         ok: true as const,
         facts: { product: 'Cedar soap', imageUrl: 'http://169.254.169.254/latest/meta-data' },
       })),
+      chooseBrand: personalBrand,
       loadBrand: vi.fn(async () => null),
       startOne,
     })
@@ -268,6 +274,7 @@ describe('make_ad quote and confirmation', () => {
     const saveProductImage = vi.fn()
     const refused = await makeAd('publisher', { productUrl: PRODUCT_URL }, {
       readFacts: vi.fn(async () => ({ ok: true as const, facts: { product: 'Cedar soap' } })),
+      chooseBrand: personalBrand,
       loadBrand: vi.fn(async () => null),
       startOne,
       saveProductImage,
@@ -290,6 +297,7 @@ describe('make_ad quote and confirmation', () => {
         ok: true as const,
         facts: { product: "Men's Tree Runners", category: 'footwear' as const, imageUrl: 'https://www.allbirds.com/runners.jpg' },
       })),
+      chooseBrand: personalBrand,
       loadBrand: vi.fn(async () => null),
       startOne,
     })
@@ -332,6 +340,7 @@ describe('make_ad does not carry one product into the next', () => {
     const readFacts = vi.fn(async () => ({ ok: true as const, facts: pages[cursor++] ?? serum }))
     const shared: MakeAdDeps = {
       readFacts,
+      chooseBrand: personalBrand,
       loadBrand: vi.fn(async () => null),
       startOne,
       saveProductImage,
@@ -616,5 +625,79 @@ describe('make_ad queues the automatic check (ENG-2049)', () => {
     })
     expect(startOne).toHaveBeenCalledTimes(1)
     expect(queueCheck).not.toHaveBeenCalled()
+  })
+})
+
+describe('make_ad for a brand workspace (ENG-2071)', () => {
+  const BRAND_ID = '33333333-3333-4333-8333-333333333333'
+  const VIDEO_ID = '44444444-4444-4444-8444-444444444444'
+  const brand: NonNullable<MakeAdDeps['chooseBrand']> = async () => ({ ok: true, workspaceId: BRAND_ID, name: 'Kettle & Co' })
+
+  function started() {
+    return vi.fn(async (_publisherId: string, input: McpVideoStartInput) => ({
+      text: 'started',
+      item: { id: VIDEO_ID, type: 'video' as const, status: 'processing', title: 'Cedar soap', key: input.idempotencyKey },
+    }))
+  }
+
+  it("uses the brand's kit, names the brand, and saves the brand on the video before the check is queued", async () => {
+    const startOne = started()
+    const order: string[] = []
+    const loadBrand = vi.fn(async () => ({ styleSetId: STYLE_SET, colours: COLOURS, claim: CLAIM }))
+    const saveWorkspace = vi.fn(async () => { order.push('workspace') })
+    const queueCheck = vi.fn(async () => { order.push('check'); return true })
+    const brandDeps = { ...deps(startOne), chooseBrand: brand, loadBrand, saveWorkspace, queueCheck }
+
+    const quoted = await makeAd('publisher', { productUrl: PRODUCT_URL, workspaceId: BRAND_ID }, brandDeps)
+    expect(quoted.text).toMatch(/^Brand: Kettle & Co\./)
+    expect(loadBrand).toHaveBeenCalledWith('publisher', BRAND_ID)
+
+    const done = await makeAd('publisher', { productUrl: PRODUCT_URL, workspaceId: BRAND_ID, confirmedUsageCents: centsFrom(quoted.text ?? '') }, brandDeps)
+    expect(done.error).toBeUndefined()
+    expect(done.text).toMatch(/^Brand: Kettle & Co\./)
+    expect(saveWorkspace).toHaveBeenCalledWith('publisher', VIDEO_ID, BRAND_ID)
+    expect(order).toEqual(['workspace', 'check'])
+  })
+
+  it('gives a brand ad its own retry key, and leaves a personal ad key as it was', async () => {
+    const personalStart = started()
+    const brandStart = started()
+    const quoted = await makeAd('publisher', { productUrl: PRODUCT_URL }, deps(personalStart))
+    const cents = centsFrom(quoted.text ?? '')
+    await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: cents }, deps(personalStart))
+    await makeAd('publisher', { productUrl: PRODUCT_URL, workspaceId: BRAND_ID, confirmedUsageCents: cents }, { ...deps(brandStart), chooseBrand: brand, saveWorkspace: vi.fn(async () => {}) })
+    const personalKey = personalStart.mock.calls[0]?.[1].idempotencyKey
+    const brandKey = brandStart.mock.calls[0]?.[1].idempotencyKey
+    expect(personalKey).toBeTruthy()
+    expect(brandKey).toBeTruthy()
+    expect(brandKey).not.toBe(personalKey)
+  })
+
+  it('refuses a brand it may not use before reading the link, quoting or charging', async () => {
+    const startOne = started()
+    const readFacts = vi.fn(async () => ({ ok: true as const, facts: FACTS }))
+    const loadBrand = vi.fn(async () => null)
+    const refused = await makeAd('publisher', { productUrl: PRODUCT_URL, workspaceId: BRAND_ID, confirmedUsageCents: 900 }, {
+      ...deps(startOne),
+      readFacts,
+      loadBrand,
+      chooseBrand: async () => ({ ok: false, text: 'That workspaceId is not a brand workspace you can use.', isError: false, reason: 'refused' }),
+    })
+    expect(refused).toEqual({ text: 'That workspaceId is not a brand workspace you can use.', error: true })
+    expect(readFacts).not.toHaveBeenCalled()
+    expect(loadBrand).not.toHaveBeenCalled()
+    expect(startOne).not.toHaveBeenCalled()
+  })
+
+  it('still delivers the ad when the brand could not be saved, and skips a check that would judge the wrong brand', async () => {
+    const startOne = started()
+    const queueCheck = vi.fn(async () => true)
+    const brandDeps = { ...deps(startOne), chooseBrand: brand, queueCheck, saveWorkspace: vi.fn(async () => { throw new Error('db down') }) }
+    const quoted = await makeAd('publisher', { productUrl: PRODUCT_URL, workspaceId: BRAND_ID }, brandDeps)
+    const done = await makeAd('publisher', { productUrl: PRODUCT_URL, workspaceId: BRAND_ID, confirmedUsageCents: centsFrom(quoted.text ?? '') }, brandDeps)
+    expect(done.error).toBeUndefined()
+    expect(done.item?.id).toBe(VIDEO_ID)
+    expect(queueCheck).not.toHaveBeenCalled()
+    expect(done.text).not.toContain('check')
   })
 })

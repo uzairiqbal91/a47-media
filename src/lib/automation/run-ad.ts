@@ -6,6 +6,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { makeAd, type MakeAdDeps } from '@/lib/mcp/make-ad'
+import { chooseAdBrandWorkspace, type AdBrandWorkspace } from '@/lib/mcp/ad-brand-workspace'
 import type { AdAutomationFields } from '@/lib/automation/output-type'
 import {
   chargeWorkspaceUsage,
@@ -26,6 +27,17 @@ export const AD_PRICE_CHANGED_MESSAGE =
 
 export const AD_USAGE_UNREAD_MESSAGE =
   'This ad did not run. Usage could not be checked, so nothing was started.'
+
+/** ENG-2114: the automation's workspace can't make ads yet. Paused, so the next run doesn't repeat it. */
+export function adBrandLockedMessage(name: string): string {
+  return `This ad did not run. ${name} is not set up yet: its voice has to be set up and approved before it can make ads, so the automation is paused. Nothing was charged.`
+}
+
+export const AD_BRAND_REFUSED_MESSAGE =
+  'This ad did not run. The automation\'s owner can no longer make ads in this workspace, so the automation is paused. Nothing was charged.'
+
+export const AD_BRAND_UNREAD_MESSAGE =
+  'This ad did not run. The brand could not be read just now, so nothing was started. Nothing was charged.'
 
 export const AD_NO_PAYER_MESSAGE =
   'This ad did not run. There is no usage account to charge, so the automation is paused. Nothing was charged.'
@@ -177,6 +189,8 @@ export async function executeAdAutomation(
   input: {
     automationId: string
     ownerUserId: string
+    /** ENG-2114: the automation's own workspace. The ad is made for, and filed under, that brand. */
+    workspaceId: string
     name: string
     publisherId: string
     claimedAt: string
@@ -184,10 +198,44 @@ export async function executeAdAutomation(
     /** From assessAdUsage — used to record paid_by: a47 after a successful start. */
     billing?: WorkspaceBilling
   },
-  deps: { makeAd?: typeof makeAd; makeAdDeps?: MakeAdDeps; chargeUsage?: typeof chargeWorkspaceUsage } = {},
+  deps: {
+    makeAd?: typeof makeAd
+    makeAdDeps?: MakeAdDeps
+    chargeUsage?: typeof chargeWorkspaceUsage
+    chooseBrand?: typeof chooseAdBrandWorkspace
+  } = {},
 ): Promise<AdRunResult> {
   const run = deps.makeAd ?? makeAd
   const key = runKey(input.automationId, input.claimedAt)
+
+  // ENG-2114: the ad is for the automation's own workspace brand, checked as its owner (owner or staff),
+  // before any quote or charge. The payer can be a client account that doesn't own the workspace.
+  let brand: AdBrandWorkspace
+  try {
+    brand = await (deps.chooseBrand ?? chooseAdBrandWorkspace)(service, input.ownerUserId, input.workspaceId)
+  } catch (error) {
+    console.error('[automation] ad brand check failed', error instanceof Error ? error.message : 'unknown')
+    brand = { ok: false, text: AD_BRAND_UNREAD_MESSAGE, isError: true, reason: 'unread' }
+  }
+  if (!brand.ok) {
+    const message = brand.reason === 'locked'
+      ? adBrandLockedMessage(brand.name)
+      : brand.reason === 'refused'
+        ? AD_BRAND_REFUSED_MESSAGE
+        : AD_BRAND_UNREAD_MESSAGE
+    // A read error is not the automation's fault: the next run tries again. A refusal would repeat.
+    if (brand.reason !== 'unread') await pauseAdAutomation(service, input.automationId)
+    await bell(service, {
+      automationId: input.automationId,
+      ownerUserId: input.ownerUserId,
+      failed: true,
+      title: 'Ad automation did not run',
+      message: `"${input.name.trim() || 'Automation'}" ${message.charAt(0).toLowerCase()}${message.slice(1)}`,
+    })
+    return { ok: false, message }
+  }
+  const chosen = brand
+
   let started: Awaited<ReturnType<typeof makeAd>>
   try {
     started = await run(input.publisherId, {
@@ -198,7 +246,8 @@ export async function executeAdAutomation(
       ...(input.fields.style ? { style: input.fields.style } : {}),
       confirmedUsageCents: input.fields.confirmedRunCents,
       idempotencyKey: key,
-    }, deps.makeAdDeps)
+      ...(chosen.workspaceId ? { workspaceId: chosen.workspaceId } : {}),
+    }, { chooseBrand: async () => chosen, ...deps.makeAdDeps })
   } catch (error) {
     const message = 'This ad did not run. The ad could not be started. Nothing was posted.'
     console.error('[automation] ad run failed', error instanceof Error ? error.message : 'unknown')

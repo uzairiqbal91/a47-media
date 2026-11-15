@@ -28,9 +28,14 @@ import { createServiceClient } from '@/lib/supabase/server'
 import {
   noteWorkspaceOutOfUsageSafely,
   resolveWorkspaceBilling,
+  staffMayRunOnA47,
   workspaceCanPay,
 } from '@/lib/usage/workspace-billing'
-import { CLIENT_OUT_OF_USAGE_QUESTION, OUT_OF_USAGE_NOTICE } from '@/lib/agent/client/chat-send-errors'
+import {
+  CLIENT_OUT_OF_USAGE_QUESTION,
+  CUSTOMER_BRAND_OUT_OF_USAGE_NOTICE,
+  OUT_OF_USAGE_NOTICE,
+} from '@/lib/agent/client/chat-send-errors'
 import {
   findWorkspaceMasterLensId,
   HOUSE_LENS_UNREADABLE_MESSAGE,
@@ -903,6 +908,7 @@ export async function prepareAutomationRun(input: {
           const result = await executeAdAutomation(serviceClient, {
             automationId: input.automationId,
             ownerUserId,
+            workspaceId,
             name: automationName,
             publisherId,
             claimedAt: claimed.claimedAt,
@@ -937,14 +943,18 @@ export async function prepareAutomationRun(input: {
     const billing = await resolveWorkspaceBilling(serviceClient, { workspaceId, actorUserId: input.userId })
     if (billing.paidBy === 'client' && !(await workspaceCanPay(serviceClient, billing))) {
       await noteWorkspaceOutOfUsageSafely(serviceClient, billing)
-      if (!(billing.actorIsStaff && input.runOnA47 === true)) {
+      // ENG-2107: staff are offered "Run on A47" except in a customer's own brand.
+      const mayRunOnA47 = staffMayRunOnA47(billing)
+      if (!(mayRunOnA47 && input.runOnA47 === true)) {
         return {
           ok: false,
           response: NextResponse.json(
             {
-              error: billing.actorIsStaff ? CLIENT_OUT_OF_USAGE_QUESTION : OUT_OF_USAGE_NOTICE,
+              error: mayRunOnA47
+                ? CLIENT_OUT_OF_USAGE_QUESTION
+                : billing.actorIsStaff ? CUSTOMER_BRAND_OUT_OF_USAGE_NOTICE : OUT_OF_USAGE_NOTICE,
               reason: 'client_out_of_usage',
-              canRunOnA47: billing.actorIsStaff,
+              canRunOnA47: mayRunOnA47,
             },
             { status: 402 },
           ),

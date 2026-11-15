@@ -49,6 +49,11 @@ export interface WorkspaceBilling {
   actorIsStaff: boolean
   /** The acting human has `publishers.unlimited_usage` (separate from staff since 14 Oct 2026). */
   actorHasUnlimitedUsage: boolean
+  /**
+   * ENG-2107: a brand a customer (non-staff) created for themselves. Its creator always pays, and A47
+   * never steps in ("run on A47" does not apply). Absent means false.
+   */
+  selfServe?: boolean
 }
 
 export class WorkspaceBillingLookupError extends Error {
@@ -65,6 +70,8 @@ export interface WorkspaceBillingRow {
   is_personal: boolean | null
   workspace_kind: string | null
   billing_publisher_id: string | null
+  /** ENG-2109: 'chat' for a brand made with add_brand. */
+  origin?: string | null
 }
 
 /**
@@ -114,6 +121,17 @@ export function decideWorkspaceBilling(
   if ((row.workspace_kind ?? 'standard') !== 'standard') return a47('preview_workspace', null)
 
   const picked = row.billing_publisher_id
+
+  // ENG-2107 (Andre, 15 Nov): a brand a customer created for themselves in chat (made with add_brand,
+  // not staff-owned, no payer picked) is always paid by its creator. ENG-2109: keyed on the 'chat' marker,
+  // so an agency workspace whose creator is not (or no longer) staff keeps the usual rules. Before this it fell through to
+  // `no_billing_account`, so customer brands would have been free. A staff "run on A47" never applies,
+  // and an owner-set `is_test` means nothing here. A picked payer is a staff decision (customers cannot
+  // write `billing_publisher_id`: `client_workspaces_block_client_writes`), so it keeps the rules below.
+  if (row.origin === 'chat' && !ownerIsStaff && row.is_personal !== true && !picked) {
+    return { ...client(row.created_by), selfServe: true }
+  }
+
   if (picked) {
     // `is_test` is owner-writable, so it only means "test client" on a staff-run workspace.
     if (row.is_test === true && ownerIsStaff) return a47('test_workspace', picked)
@@ -131,11 +149,21 @@ export function decideWorkspaceBilling(
 }
 
 /**
+ * ENG-2107: whether this actor may be offered "Run on A47" when the client is out of usage. Staff only,
+ * and never in a brand a customer created for themselves (A47 does not cover a customer's own brand).
+ */
+export function staffMayRunOnA47(billing: WorkspaceBilling): boolean {
+  return billing.actorIsStaff && billing.selfServe !== true
+}
+
+/**
  * The same workspace, with A47 paying for this one action (the free first brand setup, or staff
  * choosing "run anyway on A47"). The client is not charged; an unlimited actor's ledger keeps the cost.
  */
 export function asA47Paid(billing: WorkspaceBilling, reason: A47PaysReason): WorkspaceBilling {
   if (billing.paidBy === 'a47') return billing
+  // ENG-2107: A47 never pays for a customer's own brand on staff request. Free brand setup still is.
+  if (billing.selfServe === true && reason !== 'first_brand_setup') return billing
   return {
     ...billing,
     paidBy: 'a47',
@@ -150,7 +178,7 @@ export async function loadWorkspaceBillingRow(
 ): Promise<WorkspaceBillingRow> {
   const { data, error } = await service
     .from('client_workspaces')
-    .select('id, created_by, is_test, is_personal, workspace_kind, billing_publisher_id')
+    .select('id, created_by, is_test, is_personal, workspace_kind, billing_publisher_id, origin')
     .eq('id', workspaceId)
     .maybeSingle()
   if (error) throw new WorkspaceBillingLookupError(`Workspace billing lookup failed: ${error.message}`)

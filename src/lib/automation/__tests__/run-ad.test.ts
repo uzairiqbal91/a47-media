@@ -1,3 +1,4 @@
+import type { MakeAdDeps } from '@/lib/mcp/make-ad'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/lib/usage/workspace-billing', () => ({
@@ -7,13 +8,21 @@ vi.mock('@/lib/usage/workspace-billing', () => ({
   chargeWorkspaceUsage: vi.fn(async () => ({ status: 'ok', paidBy: 'a47', a47Reason: 'test_workspace', chargedTo: null, cents: 0, alreadyCharged: false, usageRef: null })),
 }))
 
+vi.mock('@/lib/mcp/ad-brand-workspace', () => ({
+  chooseAdBrandWorkspace: vi.fn(),
+}))
+
+import { chooseAdBrandWorkspace } from '@/lib/mcp/ad-brand-workspace'
 import { chargeWorkspaceUsage, noteWorkspaceOutOfUsageSafely } from '@/lib/usage/workspace-billing'
 import type { WorkspaceBilling } from '@/lib/usage/workspace-payer'
 import {
+  AD_BRAND_REFUSED_MESSAGE,
+  AD_BRAND_UNREAD_MESSAGE,
   AD_NO_PAYER_MESSAGE,
   AD_OUT_OF_USAGE_MESSAGE,
   AD_PRICE_CHANGED_MESSAGE,
   AD_USAGE_UNREAD_MESSAGE,
+  adBrandLockedMessage,
   assessAdUsage,
   executeAdAutomation,
   refuseAdAutomation,
@@ -65,7 +74,12 @@ const fields = {
   confirmedRunCents: 450,
 }
 
-beforeEach(() => vi.clearAllMocks())
+const BRAND = { ok: true as const, workspaceId: WS, name: 'Kettle & Co' }
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  vi.mocked(chooseAdBrandWorkspace).mockResolvedValue(BRAND)
+})
 
 describe('ad automation run', () => {
   it('pauses and rings the bell when the workspace is out of usage, and does not start the ad', async () => {
@@ -115,6 +129,7 @@ describe('ad automation run', () => {
     const started = await executeAdAutomation(client as never, {
       automationId: AUTO,
       ownerUserId: USER,
+      workspaceId: WS,
       name: 'Morning ad',
       publisherId: PAYER,
       claimedAt: '2026-11-13T09:00:00.000Z',
@@ -127,7 +142,12 @@ describe('ad automation run', () => {
       durationSec: 15,
       confirmedUsageCents: 450,
       idempotencyKey: expect.stringMatching(/^ad-auto\./),
-    }), undefined)
+      workspaceId: WS,
+    }), expect.objectContaining({ chooseBrand: expect.any(Function) }))
+    // ENG-2114: the ad is for the automation's own workspace brand, checked as its owner, not the payer.
+    expect(chooseAdBrandWorkspace).toHaveBeenCalledWith(client, USER, WS)
+    const passed = (makeAd.mock.calls[0] as unknown[] | undefined)?.[2] as MakeAdDeps | undefined
+    await expect(passed?.chooseBrand?.(PAYER, undefined)).resolves.toEqual(BRAND)
     expect(updates[0]).toMatchObject({ last_result_id: GEN })
     expect(notes).toHaveLength(1)
     expect(notes[0]).toMatchObject({ type: 'automation_complete', title: 'Ad started' })
@@ -142,6 +162,7 @@ describe('ad automation run', () => {
     const started = await executeAdAutomation(client as never, {
       automationId: AUTO,
       ownerUserId: USER,
+      workspaceId: WS,
       name: 'Morning ad',
       publisherId: PAYER,
       claimedAt: '2026-11-13T09:00:00.000Z',
@@ -159,6 +180,7 @@ describe('ad automation run', () => {
     const started = await executeAdAutomation(client as never, {
       automationId: AUTO,
       ownerUserId: USER,
+      workspaceId: WS,
       name: 'Morning ad',
       publisherId: PAYER,
       claimedAt: '2026-11-13T09:00:00.000Z',
@@ -243,6 +265,7 @@ describe('ad automation run', () => {
       const started = await executeAdAutomation(client as never, {
         automationId: AUTO,
         ownerUserId: USER,
+        workspaceId: WS,
         name: 'Morning ad',
         publisherId: USER,
         claimedAt: '2026-11-13T09:00:00.000Z',
@@ -266,6 +289,7 @@ describe('ad automation run', () => {
       await executeAdAutomation(client as never, {
         automationId: AUTO,
         ownerUserId: USER,
+        workspaceId: WS,
         name: 'Morning ad',
         publisherId: PAYER,
         claimedAt: '2026-11-13T09:00:00.000Z',
@@ -279,6 +303,52 @@ describe('ad automation run', () => {
         chargeUsage,
       })
       expect(chargeUsage).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('ENG-2114 the automation workspace brand', () => {
+    const run = (client: unknown, makeAd: ReturnType<typeof vi.fn>) => executeAdAutomation(client as never, {
+      automationId: AUTO,
+      ownerUserId: USER,
+      workspaceId: WS,
+      name: 'Morning ad',
+      publisherId: PAYER,
+      claimedAt: '2026-11-13T09:00:00.000Z',
+      fields,
+    }, { makeAd: makeAd as never })
+
+    it('pauses a locked brand with a plain message, before make_ad and with no charge', async () => {
+      vi.mocked(chooseAdBrandWorkspace).mockResolvedValueOnce({ ok: false, text: 'x', isError: false, reason: 'locked', name: 'Kettle & Co' })
+      const { client, updates, notes } = store()
+      const makeAd = vi.fn()
+      await expect(run(client, makeAd)).resolves.toEqual({ ok: false, message: adBrandLockedMessage('Kettle & Co') })
+      expect(makeAd).not.toHaveBeenCalled()
+      expect(updates[0]).toMatchObject({ status: 'paused' })
+      expect(notes).toHaveLength(1)
+      expect(notes[0]).toMatchObject({ type: 'automation_failed', message: expect.stringContaining('Kettle & Co is not set up yet') })
+    })
+
+    it('pauses when the owner may no longer use the workspace', async () => {
+      vi.mocked(chooseAdBrandWorkspace).mockResolvedValueOnce({ ok: false, text: 'x', isError: false, reason: 'refused' })
+      const { client, updates } = store()
+      const makeAd = vi.fn()
+      await expect(run(client, makeAd)).resolves.toEqual({ ok: false, message: AD_BRAND_REFUSED_MESSAGE })
+      expect(makeAd).not.toHaveBeenCalled()
+      expect(updates[0]).toMatchObject({ status: 'paused' })
+    })
+
+    it('does not pause when the brand could not be read, or the check throws', async () => {
+      vi.mocked(chooseAdBrandWorkspace)
+        .mockResolvedValueOnce({ ok: false, text: 'x', isError: true, reason: 'unread' })
+        .mockRejectedValueOnce(new Error('pooler down'))
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const { client, updates, notes } = store()
+        const makeAd = vi.fn()
+        await expect(run(client, makeAd)).resolves.toEqual({ ok: false, message: AD_BRAND_UNREAD_MESSAGE })
+        expect(makeAd).not.toHaveBeenCalled()
+        expect(updates).toHaveLength(0)
+        expect(notes).toHaveLength(1)
+      }
     })
   })
 })

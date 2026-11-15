@@ -183,7 +183,9 @@ export async function runMorningPlan(
     action: 'the morning brief',
   })
   // Staff chose "run on A47": honoured only when the client really cannot pay (else the client does).
-  if (!gate.run && input.runOnA47ConfirmedBy) {
+  // ENG-2107: never for a customer's own brand. Decided from the gate's own read, so a failed second
+  // read (which falls back to A47 below) cannot move it to A47.
+  if (!gate.run && input.runOnA47ConfirmedBy && gate.billing?.selfServe !== true) {
     gate = { run: true, billing: await a47PaidBilling(client, routine.client_workspace_id, input.runOnA47ConfirmedBy) }
   }
   if (!gate.run) {
@@ -191,7 +193,7 @@ export async function runMorningPlan(
     return {
       outcome: 'skipped_no_usage',
       planDate,
-      summary: { reason: gate.reason, message: gate.message },
+      summary: { reason: gate.reason, message: gate.message, ...(gate.billing?.selfServe === true ? { customerBrand: true } : {}) },
     }
   }
 

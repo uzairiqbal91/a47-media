@@ -11,6 +11,7 @@ import { NextRequest } from 'next/server'
 const usage = vi.hoisted(() => ({
   canPay: false,
   actorIsStaff: true,
+  selfServe: false,
   note: vi.fn(),
 }))
 
@@ -23,9 +24,10 @@ vi.mock('@/lib/automation/authorize-automation', () => ({ authorizeAutomationByI
 vi.mock('@/lib/automation/agent-runner', () => ({ runWorkspaceAgentTurn: vi.fn(async () => ({ ok: true, status: 'queued' })) }))
 vi.mock('@/lib/automation/notify', () => ({ notifyAutomationOutcome: vi.fn() }))
 vi.mock('@/lib/workspace/mc-capability-gates', () => ({ assertCanGenerate: vi.fn(async () => null) }))
-vi.mock('@/lib/usage/workspace-billing', () => ({
+vi.mock('@/lib/usage/workspace-billing', async () => ({
+  staffMayRunOnA47: (await vi.importActual<typeof import('@/lib/usage/workspace-payer')>('@/lib/usage/workspace-payer')).staffMayRunOnA47,
   resolveWorkspaceBilling: vi.fn(async () => ({
-    workspaceId: 'ws', paidBy: 'client', a47Reason: null, billingPublisherId: 'client-1', chargeTo: 'client-1', actorUserId: 'u', actorIsStaff: usage.actorIsStaff,
+    workspaceId: 'ws', paidBy: 'client', a47Reason: null, billingPublisherId: 'client-1', chargeTo: 'client-1', actorUserId: 'u', actorIsStaff: usage.actorIsStaff, selfServe: usage.selfServe,
   })),
   workspaceCanPay: vi.fn(async () => usage.canPay),
   noteWorkspaceOutOfUsageSafely: usage.note,
@@ -70,6 +72,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   usage.canPay = false
   usage.actorIsStaff = true
+  usage.selfServe = false
   svc = service()
   vi.mocked(createClient).mockResolvedValue({ auth: { getUser: async () => ({ data: { user: { id: USER } } }) } } as never)
   vi.mocked(authorizeAutomationById).mockResolvedValue({ ok: true, client: svc.client, ownerUserId: 'owner', workspaceId: 'ws' } as never)
@@ -96,6 +99,16 @@ describe('Run Now — client out of usage', () => {
     const res = await send({ runOnA47: true })
     expect(res.status).toBe(402)
     await expect(res.json()).resolves.toMatchObject({ canRunOnA47: false })
+    expect(runWorkspaceAgentTurn).not.toHaveBeenCalled()
+  })
+
+  it('ENG-2107: staff in a customer\'s own brand get no A47 option, even if they ask', async () => {
+    usage.selfServe = true
+    const res = await send({ runOnA47: true })
+    expect(res.status).toBe(402)
+    const body = await res.json()
+    expect(body).toMatchObject({ reason: 'client_out_of_usage', canRunOnA47: false })
+    expect(body.error).toContain("A47 does not cover a customer's own brand")
     expect(runWorkspaceAgentTurn).not.toHaveBeenCalled()
   })
 

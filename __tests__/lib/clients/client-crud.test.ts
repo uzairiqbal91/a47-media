@@ -129,6 +129,16 @@ describe('listClientWorkspaces', () => {
     expect(spies.lvIn).not.toHaveBeenCalled()
   })
 
+  it('ENG-2109: leaves brands made in chat out of the client list', async () => {
+    const { client } = makeListMock({
+      workspaces: [{
+        id: WORKSPACE_ID, name: 'Kettle', slug: 'kettle', am_user_id: null, lens_id: null, next_refresh_due: null,
+        updated_at: '2026-05-01T00:00:00Z', updated_by: null, version: 1, archived_at: null, origin: 'chat',
+      }],
+    })
+    await expect(listClientWorkspaces(client as never)).resolves.toEqual([])
+  })
+
   it('resolves AM + updated_by display names from publishers', async () => {
     const { client } = makeListMock({
       workspaces: [

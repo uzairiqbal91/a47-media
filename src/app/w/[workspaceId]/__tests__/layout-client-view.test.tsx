@@ -152,17 +152,41 @@ describe('workspace layout — invited client', () => {
 })
 
 describe('workspace layout — staff and owners are unchanged', () => {
+  // A 'none' owner here is a personal workspace: a customer's own brand gets the client view (below).
   it.each(['staff', 'none'])('renders the staff chrome for a %s viewer', async (kind) => {
     mocks.getViewerCapabilities.mockResolvedValue({ kind, workspaceIds: [] })
     mocks.resolveWorkspaceActor.mockResolvedValue({
       ok: true,
       via: 'owner',
+      workspace: { id: WS, created_by: USER, is_personal: kind === 'none' },
       client: { from: () => table({ id: WS, name: 'Pandan Lane', onboarding_status: 'onboarded', workspace_content_stats: [] }) },
     })
     const tree = await WorkspaceLayout(props)
     expect(findAll(tree, ClientWorkspaceShell)).toHaveLength(0)
     expect(findAll(tree, MissionControlFrame)).toHaveLength(1)
     expect(mocks.selects.some((s) => s.includes('*'))).toBe(true)
+  })
+})
+
+describe('workspace layout — a customer on their own brand (ENG-2108)', () => {
+  const brandRow = { id: WS, name: 'Kettle & Co', onboarding_status: 'onboarded', workspace_content_stats: [{ pending_review_count: 2 }] }
+
+  it('gets the client shell, may review, and never the staff chrome', async () => {
+    mocks.getViewerCapabilities.mockResolvedValue({ kind: 'none', workspaceIds: [] })
+    mocks.resolveWorkspaceActor.mockResolvedValue({ ok: true, via: 'owner', workspace: { id: WS, created_by: USER, is_personal: false, origin: 'chat' }, client: { from: () => table(brandRow) } })
+    const tree = await WorkspaceLayout(props)
+    const shells = findAll(tree, ClientWorkspaceShell)
+    expect(shells).toHaveLength(1)
+    expect(shells[0].props).toMatchObject({ canReview: true, ownBrand: true, workspaceName: 'Kettle & Co' })
+    expect(findAll(tree, MissionControlFrame)).toHaveLength(0)
+    expect(mocks.selects.some((s) => s.includes('*'))).toBe(false)
+  })
+
+  it('a staff member on that brand keeps the staff chrome', async () => {
+    mocks.getViewerCapabilities.mockResolvedValue({ kind: 'staff', workspaceIds: [] })
+    mocks.resolveWorkspaceActor.mockResolvedValue({ ok: true, via: 'staff', workspace: { id: WS, created_by: 'customer-1', is_personal: false }, client: { from: () => table(brandRow) } })
+    const tree = await WorkspaceLayout(props)
+    expect(findAll(tree, ClientWorkspaceShell)).toHaveLength(0)
   })
 })
 
@@ -187,7 +211,7 @@ describe('workspace layout — first paint (ENG-1219)', () => {
     await vi.waitFor(() => expect(mocks.resolveWorkspaceActor).toHaveBeenCalled())
     expect(mocks.getViewerCapabilities).toHaveBeenCalledWith(USER)
 
-    authorize({ ok: true, via: 'owner', client: { from: () => table(ownerRow) } })
+    authorize({ ok: true, via: 'owner', workspace: { id: WS, created_by: USER, is_personal: true }, client: { from: () => table(ownerRow) } })
     await pending
   })
 
@@ -225,7 +249,7 @@ describe('workspace layout — first paint (ENG-1219)', () => {
   it('does not read client usage for a non-staff owner', async () => {
     staffClient(false)
     mocks.getViewerCapabilities.mockResolvedValue({ kind: 'none', workspaceIds: [] })
-    mocks.resolveWorkspaceActor.mockResolvedValue({ ok: true, via: 'owner', client: { from: () => table(ownerRow) } })
+    mocks.resolveWorkspaceActor.mockResolvedValue({ ok: true, via: 'owner', workspace: { id: WS, created_by: USER, is_personal: true }, client: { from: () => table(ownerRow) } })
 
     await WorkspaceLayout(props)
     expect(mocks.getClientUsageDisplay).not.toHaveBeenCalled()

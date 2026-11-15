@@ -237,6 +237,7 @@ describe('make_ad gets the plan check’s fix', () => {
         ok: true as const,
         facts: { product: 'Cedar soap', imageUrl: 'https://www.allbirds.com/cedar.jpg', problem: 'dry hands after washing', hook: 'Look at this bar.', offer: 'A free tin this week.', person: 'A person in a grey sweater' },
       })),
+      chooseBrand: async () => ({ ok: true as const, workspaceId: null, name: null }),
       loadBrand: vi.fn(async () => ({ styleSetId: null, colours: [], claim: TALKING_HEAD.claim })),
       startOne,
       saveCaptions,

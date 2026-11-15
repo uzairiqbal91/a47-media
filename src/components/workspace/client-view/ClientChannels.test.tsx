@@ -5,8 +5,9 @@ import { routerMockState, routerPush, routerReplace } from '../__tests__/fixture
 
 vi.mock('next/navigation', async () => (await import('../__tests__/fixtures/router-mock')).makeRouterMock())
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
+const view = vi.hoisted(() => ({ ownBrand: false }))
 vi.mock('./ClientViewProvider', () => ({
-  useClientView: () => ({ workspaceId: 'ws-1', workspaceName: 'Pandan Lane', canReview: true, refreshCounts: vi.fn() }),
+  useClientView: () => ({ workspaceId: 'ws-1', workspaceName: 'Pandan Lane', canReview: true, ownBrand: view.ownBrand, refreshCounts: vi.fn() }),
 }))
 
 import { toast } from 'sonner'
@@ -126,5 +127,14 @@ describe('ClientChannels', () => {
     render(<ClientChannels />)
     expect(await screen.findByText('Nothing connected yet.')).toBeInTheDocument()
     expect(within(screen.getByRole('list', { name: 'Channels to add' })).getAllByRole('button')).toHaveLength(6)
+  })
+
+  it('ENG-2116: a customer on their own brand is not told to ask A47', async () => {
+    view.ownBrand = true
+    routes({ success: true, connections: [] })
+    render(<ClientChannels />)
+    expect(await screen.findByText('You can connect or reconnect any time.')).toBeInTheDocument()
+    expect(screen.queryByText(/ask A47/)).not.toBeInTheDocument()
+    view.ownBrand = false
   })
 })

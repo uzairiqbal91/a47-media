@@ -91,6 +91,14 @@ describe('<LaunchpadFolds /> — the four rows', () => {
     }
   })
 
+  it('ENG-2109: Self-serve brands has its own row only when there are any', () => {
+    const { unmount } = renderFolds()
+    expect(screen.queryByRole('button', { name: /Self-serve brands/ })).toBeNull()
+    unmount()
+    renderFolds({ selfServeBrands: [client({ id: 's1' }), client({ id: 's2' })] })
+    expect(screen.getByRole('button', { name: /Self-serve brands\s*2/ })).toBeTruthy()
+  })
+
   it('shows a count in each header', () => {
     renderFolds({
       needsYou: needsYou({ total: 12 }),

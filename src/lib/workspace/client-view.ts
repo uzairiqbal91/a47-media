@@ -7,11 +7,29 @@ import type { McCapabilities } from './mc-capabilities'
  * their own shell with four pages. Staff and owners keep the existing workspace view. Never branch on
  * `actor.via === 'allowlist'`: the owner check short-circuits first, so it is not a role check.
  */
-export const CLIENT_VIEW_SEGMENTS = ['approvals', 'calendar', 'channels', 'brand'] as const
+// ENG-2116: `ads` — the brand's ads made in chat (play, download, post).
+export const CLIENT_VIEW_SEGMENTS = ['approvals', 'calendar', 'ads', 'channels', 'brand'] as const
 export type ClientViewSegment = (typeof CLIENT_VIEW_SEGMENTS)[number]
 
 export function isClientView(capabilities: Pick<McCapabilities, 'kind'>): boolean {
   return capabilities.kind === 'external'
+}
+
+/**
+ * ENG-2108 — a customer (no Mission Control role) opening a brand they created for themselves gets the
+ * same client view, and may approve or reject its posts. Making things stays in chat. Their hidden
+ * personal workspace is not a brand. `unknown` capabilities never qualify (a blip is not a role).
+ * Access itself is still `resolveWorkspaceActor` (`created_by = actor`), so nobody sees another's brand.
+ */
+export function isOwnBrandClientView(
+  capabilities: Pick<McCapabilities, 'kind'>,
+  workspace: { created_by: string; is_personal?: boolean | null; origin?: string | null },
+  userId: string,
+): boolean {
+  // ENG-2109: only a brand made in chat. A creator who is not staff is not enough on its own (an agency
+  // workspace whose creator lost staff, or older staging rows, would qualify).
+  return capabilities.kind === 'none' && workspace.created_by === userId && workspace.is_personal !== true
+    && workspace.origin === 'chat'
 }
 
 /**

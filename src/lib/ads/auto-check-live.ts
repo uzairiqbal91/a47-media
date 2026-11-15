@@ -35,6 +35,40 @@ export async function readAutoCheckClip(client: SupabaseClient, generationId: st
   return { state: 'ready' }
 }
 
+/**
+ * ENG-2071: a remake keeps the brand workspace of the ad it remakes, so it is checked against the same
+ * brand and lands in the same feed. Best effort: a miss is logged and the remake still stands.
+ */
+export async function keepBrandWorkspace(
+  client: SupabaseClient,
+  publisherId: string,
+  originalGenerationId: string,
+  remakeGenerationId: string,
+): Promise<void> {
+  try {
+    const { data, error } = await client
+      .from('ai_video_generations')
+      .select('client_workspace_id')
+      .eq('id', originalGenerationId)
+      .eq('publisher_id', publisherId)
+      .maybeSingle()
+    if (error) throw new Error(error.message)
+    const workspaceId = (data as { client_workspace_id?: unknown } | null)?.client_workspace_id
+    if (typeof workspaceId !== 'string') return
+    const { error: saveError } = await client
+      .from('ai_video_generations')
+      .update({ client_workspace_id: workspaceId })
+      .eq('id', remakeGenerationId)
+      .eq('publisher_id', publisherId)
+    if (saveError) throw new Error(saveError.message)
+  } catch (error) {
+    console.error('[ads/auto-check] remake did not keep the brand workspace', {
+      remakeGenerationId,
+      message: error instanceof Error ? error.message : 'unknown',
+    })
+  }
+}
+
 export function liveAutoCheckDeps(client: SupabaseClient): AutoCheckDeps {
   return {
     mode: autoCheckMode(),
@@ -49,13 +83,14 @@ export function liveAutoCheckDeps(client: SupabaseClient): AutoCheckDeps {
       const quote = requoteChargeInput(parsed.data)
       return quote.ok ? quote.usageCents : null
     },
-    startRemake: async (publisherId, input, usageCents, idempotencyKey) => {
+    startRemake: async (publisherId, input, usageCents, idempotencyKey, originalGenerationId) => {
       const parsed = mcpVideoStartSchema.safeParse({ ...input, confirmedUsageCents: usageCents, idempotencyKey })
       if (!parsed.success) return { ok: false, unknown: false, message: 'the remake input is not valid' }
       try {
         // Staff brands only: a staff account is never decremented, so A47 pays (critical invariants).
         const started = await startVideo(publisherId, parsed.data)
         if (started.error || !started.item?.id) return { ok: false, unknown: false, message: started.text.slice(0, 200) }
+        await keepBrandWorkspace(client, publisherId, originalGenerationId, started.item.id)
         return { ok: true, generationId: started.item.id }
       } catch (error) {
         return { ok: false, unknown: true, message: error instanceof Error ? error.message.slice(0, 200) : 'unknown' }
