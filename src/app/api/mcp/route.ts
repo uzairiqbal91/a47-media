@@ -83,6 +83,7 @@ import { planWithAdLessons } from '@/lib/mcp/plan-ad-lessons'
 import { applyBrandToAdBrief, loadPersonalBrand } from '@/lib/brand/load-personal-brand'
 import { AD_SHOTS_MAX, listAdLibrary, planAd } from '@/lib/ads/plan-ad'
 import { makeAd } from '@/lib/mcp/make-ad'
+import { searchAdLibrary, searchAdLibraryInputSchema } from '@/lib/mcp/search-ad-library'
 import { AD_GOALS, AD_HOOK_PATTERN_IDS } from '@/lib/ads/ad-hooks'
 import { AD_AUDIENCES, AD_CATEGORIES, AD_DURATION_MAX, AD_DURATION_MIN, AD_MODES, AD_PRODUCT_NEEDS } from '@/lib/ads/ad-templates'
 
@@ -141,14 +142,6 @@ const FILE_ITEM_UI = {
   'openai/fileParams': ['photo'],
 }
 const ITEM_VIEW_LINE = 'App hosts show this file in the chat.'
-const STAFF_STUB_NAMES = ['search_ad_library'] as const
-type StaffStubName = (typeof STAFF_STUB_NAMES)[number]
-const STAFF_TOOL_TITLES = {
-  search_ad_library: 'Search the competitor ad library',
-} as const satisfies Record<StaffStubName, string>
-const STAFF_TOOL_LINES = {
-  search_ad_library: 'Staff only. Search the competitor ad library.',
-} as const satisfies Record<StaffStubName, string>
 /** start_image keeps the reply guide except the id line, which fights "Do not show an id". */
 const IMAGE_REPLY_GUIDE = MCP_REPLY_GUIDE.replace('Put the id on the next line. ', '')
 
@@ -613,21 +606,42 @@ const handler = createMcpHandler(
         }
       },
     )
+    server.registerTool(
+      'search_ad_library',
+      {
+        title: 'Search the competitor ad library',
+        description:
+          'Staff only. Search the competitor ad library (other brands\' ads). Filter by category, source, media, advertiser, type (paid_ad, brand_post, trend_post), format, hook, offer, trend, or free-text q. Sort by type, score, plays, engagement, days, versions, or newest. Returns advertiser, text, CTA, labels, signals, the original link, and a short-lived signed file link. Never save competitor text into any brand Knowledge or own-copy grounding.',
+        inputSchema: searchAdLibraryInputSchema,
+        annotations: { readOnlyHint: true },
+      },
+      async (input, ctx) => {
+        const publisherId = publisherIdFromAuth(ctx.http?.authInfo)
+        if (!publisherId) return serverError()
+        try {
+          const actor = await mcpToolActorForPublisher(publisherId)
+          const outcome = await searchAdLibrary(actor, input)
+          if (!outcome.ok) {
+            return { isError: true as const, content: [{ type: 'text' as const, text: outcome.text }] }
+          }
+          return textResult(outcome.text, {
+            total: outcome.total,
+            page: outcome.page,
+            pageCount: outcome.pageCount,
+            hits: outcome.hits,
+          })
+        } catch (error) {
+          if (error instanceof McpToolAccessError) {
+            return { isError: true as const, content: [{ type: 'text' as const, text: error.message }] }
+          }
+          console.error('[api/mcp] search_ad_library failed', error instanceof Error ? error.message : 'unknown')
+          return serverError()
+        }
+      },
+    )
     registerListWorkspaces(server, { publisherIdFromAuth })
     registerDeskTools(server, { actorFromAuth, externalSpendRefused })
     registerAutomationTools(server, { actorFromAuth, externalSpendRefused })
-    for (const name of STAFF_STUB_NAMES) {
-      server.registerTool(
-        name,
-        {
-          title: STAFF_TOOL_TITLES[name],
-          description: STAFF_TOOL_LINES[name],
-          inputSchema: z.object({}),
-          annotations: { readOnlyHint: true },
-        },
-        async (_input, ctx) => staffToolResult(name, ctx.http?.authInfo),
-      )
-    }
   },
   {
     serverInfo: { name: 'a47', version: '0.1.0' },
@@ -658,21 +672,6 @@ function actorFromAuth(authInfo: AuthInfo | undefined): { publisherId: string; c
 function textResult(text: string, structuredContent?: object) {
   if (!structuredContent) return { content: [{ type: 'text' as const, text }] }
   return { content: [{ type: 'text' as const, text }], structuredContent }
-}
-
-/** The route checks first. The handler checks again so a skipped gate cannot run the stub. */
-async function staffToolResult(name: StaffStubName, authInfo: AuthInfo | undefined) {
-  try {
-    const publisherId = actorFromAuth(authInfo)?.publisherId
-    if (!publisherId) throw new McpToolAccessError(name)
-    assertToolAllowed(name, await mcpToolActorForPublisher(publisherId))
-  } catch (error) {
-    if (error instanceof McpToolAccessError) {
-      return { isError: true as const, content: [{ type: 'text' as const, text: error.message }] }
-    }
-    throw error
-  }
-  return textResult(STAFF_TOOL_LINES[name])
 }
 
 function serverError() {
