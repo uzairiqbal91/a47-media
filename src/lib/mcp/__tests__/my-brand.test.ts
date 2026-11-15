@@ -9,6 +9,7 @@ import { extractWebsiteBrand } from '@/lib/ingest/website'
 import { applyBrandToAdBrief } from '@/lib/brand/load-personal-brand'
 import { runMyBrand, setupBrandFromStoreForActor } from '@/lib/mcp/my-brand'
 import { forbidIfLimited } from '@/lib/workspace/mc-capability-gates'
+import { BRAND_NEEDED_TEXT } from '@/lib/workspace/brand-launch'
 
 vi.mock('@/lib/ads/ad-review-brand', () => ({
   loadAdReviewBrand: vi.fn(),
@@ -106,8 +107,10 @@ function brandClient(kits: Kit[], workspaceByUser: Record<string, string>) {
       Promise.resolve(run()).then(onFulfilled, onRejected)
     return chain
   }
+  // ENG-2111: the is_staff RPC. user-staff is staff; everyone else is a customer.
+  const rpc = async (fn: string, args: { uid?: string }) => ({ data: fn === 'is_staff' ? args.uid === 'user-staff' : null, error: null })
   return {
-    client: { from } as unknown as SupabaseClient,
+    client: { from, rpc } as unknown as SupabaseClient,
     updates,
     inserts,
   }
@@ -246,6 +249,14 @@ describe('my_brand', () => {
     expect(body.colors.primary).toBe('#aabbcc')
     expect(body.logoUrl).toBe('https://cdn.example/new.png')
     expect(body.voice).toBe('Calm.')
+  })
+
+  it('ENG-2111: staff with no brand of their own are told to create a brand, and nothing is written', async () => {
+    const { client, updates, inserts } = fixture()
+    const edited = await runMyBrand(client, 'user-staff', { voice: 'Calm.' })
+    expect(edited).toEqual({ ok: false, text: BRAND_NEEDED_TEXT })
+    expect(updates).toEqual([])
+    expect(inserts).toEqual([])
   })
 
   it('refuses a bad colour or logo without writing', async () => {

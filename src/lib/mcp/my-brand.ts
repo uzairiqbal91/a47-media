@@ -8,6 +8,7 @@ import {
   type PersonalBrand,
 } from '@/lib/brand/load-personal-brand'
 import { resolvePersonalBrandKit, savePersonalBrandFields } from '@/lib/brand/personal-brand-kit'
+import { BRAND_NEEDED, BRAND_NEEDED_TEXT } from '@/lib/workspace/brand-launch'
 import { setupPersonalBrandFromStore } from '@/lib/brand/setup-brand-from-store'
 import {
   assertToolAllowed,
@@ -106,6 +107,7 @@ export async function runMyBrand(
 
   const saved = await savePersonalBrandFields(service, userId, patch)
   if (!saved.ok) {
+    if (saved.reason === BRAND_NEEDED) return { ok: false, text: BRAND_NEEDED_TEXT }
     console.error('[my_brand] save failed', saved.reason)
     return { ok: false, text: 'The brand could not be saved.' }
   }

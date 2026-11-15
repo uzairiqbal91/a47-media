@@ -3,6 +3,7 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { forbidIfLimited } from '@/lib/workspace/mc-capability-gates'
 import { durableDisplayLinks } from '@/lib/storage/durable-display-links'
 import { resolvePersonalBrandKit, getOrCreatePersonalBrandKitId } from '@/lib/brand/personal-brand-kit'
+import { BRAND_NEEDED, BRAND_NEEDED_TEXT } from '@/lib/workspace/brand-launch'
 import type { BrandKitUpdateRequest, BrandColors } from '@/types/brand-kit'
 import { DEFAULT_BRAND_COLORS, MAX_TEMPLATES, MAX_GUIDELINES_LENGTH } from '@/types/brand-kit'
 
@@ -92,6 +93,7 @@ export async function POST(request: NextRequest) {
     const service = await createServiceClient()
     const target = await getOrCreatePersonalBrandKitId(service, user.id)
     if (!target.ok) {
+      if (target.reason === BRAND_NEEDED) return NextResponse.json({ error: BRAND_NEEDED_TEXT, code: BRAND_NEEDED }, { status: 409 })
       console.error('Error preparing brand kit:', target.reason)
       return NextResponse.json({ error: 'Failed to prepare brand kit' }, { status: 500 })
     }
