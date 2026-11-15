@@ -23,7 +23,8 @@ import {
   toolsListBodyHasStaffTool,
 } from '@/lib/mcp/tool-access'
 
-const UPCOMING = ['search_ad_library', 'setup_brand_from_store'] as const
+/** Staff-only ads tools (implemented; not on the B2C allowlist). */
+const STAFF_ADS = ['search_ad_library', 'setup_brand_from_store'] as const
 const b2c = { role: 'b2c' as const }
 const staff = { role: 'staff' as const }
 
@@ -67,8 +68,8 @@ describe('MCP tool access', () => {
     }
   })
 
-  it('keeps upcoming ads tools and every Mission Control tool staff-only', () => {
-    for (const name of UPCOMING) {
+  it('keeps staff ads tools and every Mission Control tool staff-only', () => {
+    for (const name of STAFF_ADS) {
       expect(MCP_TOOL_ACCESS[name]).toEqual(['staff'])
       expect(mcpToolRequiresStaff(name)).toBe(true)
     }

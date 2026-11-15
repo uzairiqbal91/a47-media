@@ -25,8 +25,8 @@ export const MCP_DEFAULT_TOOL_ROLES: readonly McpToolRole[] = ['b2c', 'staff']
 const STAFF_ONLY = ['staff'] as const
 
 /**
- * Upcoming ads tools.
- * `search_ad_library` is the competitor ad library (ENG-1880).
+ * Staff-only ads tools (not on the B2C allowlist).
+ * `search_ad_library` is the competitor ad library reader (ENG-1880).
  * `setup_brand_from_store` is brand setup from a store link (ENG-1843).
  * `my_brand` is not here. It is on the B2C allowlist, so B2C can read and edit.
  * `list_workspaces` is on the B2C allowlist. It lists workspaces the account belongs to.

@@ -39,8 +39,13 @@ function installClient(
           error: null,
         })
       }
-      if (name === 'external_workspace_allowlist_block' || name === 'ai_video_generations' || name === 'content_outputs') {
-        return makeChain({ data: null, error: null })
+      if (
+        name === 'external_workspace_allowlist_block' ||
+        name === 'ai_video_generations' ||
+        name === 'content_outputs' ||
+        name === 'ad_library_items'
+      ) {
+        return makeChain({ data: name === 'ad_library_items' ? [] : null, error: null })
       }
       throw new Error(`unexpected table ${name}`)
     },
@@ -48,6 +53,11 @@ function installClient(
       if (name === 'is_staff') return { data: staff, error: null }
       if (name === 'get_allowlisted_workspaces') return { data: [], error: null }
       return { data: null, error: null }
+    },
+    storage: {
+      from: () => ({
+        createSignedUrls: async () => ({ data: [], error: null }),
+      }),
     },
     auth: {
       admin: {
@@ -283,7 +293,7 @@ describe('POST /api/mcp tool access', () => {
       ))
       return (listed.result?.tools ?? []).map((tool) => tool.name)
     }
-    const callStaffStub = async (authorization: string) => rpcPayload(await post({
+    const callSearchAdLibrary = async (authorization: string) => rpcPayload(await post({
       jsonrpc: '2.0',
       id: 2,
       method: 'tools/call',
@@ -305,9 +315,10 @@ describe('POST /api/mcp tool access', () => {
       ...MCP_AUTOMATION_TOOL_NAMES,
     ]))
     expect(staffNames).not.toContain('publish_content')
-    const staffCall = await callStaffStub(staffBearer)
+    const staffCall = await callSearchAdLibrary(staffBearer)
     expect(staffCall.result?.isError).not.toBe(true)
-    expect(staffCall.result?.content?.[0]?.text).toBe('Staff only. Search the competitor ad library.')
+    // ENG-1880: real reader; empty library in this mock returns the empty sentence, not a stub.
+    expect(staffCall.result?.content?.[0]?.text).toBe('No competitor ads matched those filters.')
 
     installClient(false)
     const b2cBearer = await bearerFor('44444444-4444-4444-8444-444444444444')
@@ -319,7 +330,7 @@ describe('POST /api/mcp tool access', () => {
     for (const name of MCP_AUTOMATION_TOOL_NAMES) {
       expect(b2cNames).not.toContain(name)
     }
-    const b2cCall = await callStaffStub(b2cBearer)
+    const b2cCall = await callSearchAdLibrary(b2cBearer)
     expect(b2cCall.result?.isError).toBe(true)
     expect(b2cCall.result?.content?.[0]?.text).toBe(`search_ad_library ${MCP_TOOL_ROLE_REFUSAL_SUFFIX}`)
 
@@ -328,7 +339,7 @@ describe('POST /api/mcp tool access', () => {
     const missingNames = await listNames(missingBearer)
     expect(missingNames).toHaveLength(30)
     expect(missingNames).not.toContain('research_ad')
-    const missingCall = await callStaffStub(missingBearer)
+    const missingCall = await callSearchAdLibrary(missingBearer)
     expect(missingCall.result?.isError).toBe(true)
     expect(missingCall.result?.content?.[0]?.text).toBe(`search_ad_library ${MCP_TOOL_ROLE_REFUSAL_SUFFIX}`)
   })
