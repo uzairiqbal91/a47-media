@@ -51,6 +51,8 @@ function service() {
       eq: () => b,
       is: () => b,
       single: async () => ({ data: { name: 'US markets', selection_criteria: { instruction: 'Write.' }, last_run_at: STALE, run_count: 1 }, error: null }),
+      // ENG-2094: the House Lens read before a post run. One lens, so the post may run.
+      maybeSingle: async () => ({ data: { id: 'lens-1', name: 'House Lens' }, error: null }),
     })
     return b
   }
