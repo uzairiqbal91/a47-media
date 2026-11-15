@@ -1,5 +1,6 @@
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { getOrCreatePersonalBrandKitId } from '@/lib/brand/personal-brand-kit'
+import { BRAND_NEEDED, BRAND_NEEDED_WEB_TEXT } from '@/lib/workspace/brand-launch'
 import { NextResponse } from 'next/server'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
@@ -49,6 +50,7 @@ export async function PATCH(
   // PERSONAL dashboard voice link — the workspace/client voice link lives in the /w/ brand-kit route.)
   const target = await getOrCreatePersonalBrandKitId(service, user.id)
   if (!target.ok) {
+    if (target.reason === BRAND_NEEDED) return NextResponse.json({ error: BRAND_NEEDED_WEB_TEXT, code: BRAND_NEEDED }, { status: 409 })
     console.error('[voices/link] Prepare error:', target.reason)
     return NextResponse.json({ error: 'Failed to update brand kit' }, { status: 500 })
   }

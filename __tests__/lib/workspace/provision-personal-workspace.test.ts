@@ -6,6 +6,7 @@
 import { describe, it, expect } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { provisionPersonalWorkspace } from '@/lib/workspace/provision-personal-workspace'
+import { BRAND_NEEDED, BRANDS_OPEN_TO_CUSTOMERS, mayCreatePersonalWorkspace } from '@/lib/workspace/brand-launch'
 
 type InsertError = { code?: string; message: string; details?: string }
 
@@ -19,6 +20,8 @@ interface MockCfg {
   /** Per-attempt insert outcomes (index N is attempt N); a null entry = that attempt SUCCEEDS. Lets a
    *  test drive the slug-collision retry loop (fail once on a slug 23505, then succeed). */
   insertErrorsSeq?: Array<InsertError | null>
+  /** ENG-2111: what the is_staff RPC answers (default: not staff, a customer). */
+  staff?: boolean
 }
 
 function makeClient(cfg: MockCfg) {
@@ -73,10 +76,29 @@ function makeClient(cfg: MockCfg) {
     b.then = (onF: (v: unknown) => unknown) => Promise.resolve(resolve()).then(onF)
     return b
   }
-  return { client: { from } as unknown as SupabaseClient, inserts }
+  const rpc = async (fn: string) => ({ data: fn === 'is_staff' ? cfg.staff === true : null, error: null })
+  return { client: { from, rpc } as unknown as SupabaseClient, inserts }
 }
 
 describe('provisionPersonalWorkspace', () => {
+  it('ENG-2111: makes no new personal workspace for staff, who create a brand instead', async () => {
+    const { client, inserts } = makeClient({ existingPersonal: null, staff: true, publisher: { display_name: 'Chyi' } })
+    expect(await provisionPersonalWorkspace('user-1', client)).toEqual({ ok: false, reason: BRAND_NEEDED })
+    expect(inserts).toHaveLength(0)
+  })
+
+  it('ENG-2111: still returns a personal workspace staff already have', async () => {
+    const { client, inserts } = makeClient({ existingPersonal: { id: 'ws-existing', lens_id: null }, staff: true })
+    expect(await provisionPersonalWorkspace('user-1', client)).toMatchObject({ ok: true, workspaceId: 'ws-existing', created: false })
+    expect(inserts).toHaveLength(0)
+  })
+
+  it('ENG-2111: customers keep getting one until the brand tools open to them', () => {
+    expect(BRANDS_OPEN_TO_CUSTOMERS).toBe(false)
+    expect(mayCreatePersonalWorkspace(false)).toBe(true)
+    expect(mayCreatePersonalWorkspace(true)).toBe(false)
+  })
+
   it('is idempotent — returns the existing personal workspace without inserting', async () => {
     const { client, inserts } = makeClient({ existingPersonal: { id: 'ws-existing', lens_id: 'lens-1' } })
     const res = await provisionPersonalWorkspace('user-1', client)

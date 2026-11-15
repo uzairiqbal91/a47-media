@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { forbidIfLimited } from '@/lib/workspace/mc-capability-gates'
 import { resolvePersonalBrandKit, getOrCreatePersonalBrandKitId } from '@/lib/brand/personal-brand-kit'
+import { BRAND_NEEDED, BRAND_NEEDED_WEB_TEXT } from '@/lib/workspace/brand-launch'
 import { MAX_AVATAR_SIZE, ALLOWED_AVATAR_TYPES } from '@/types/brand-kit'
 import { sniffRasterImage } from '@/lib/agent/chat-attachments'
 
@@ -68,6 +69,7 @@ export async function POST(request: NextRequest) {
     // user has none (retires the per-user create path).
     const target = await getOrCreatePersonalBrandKitId(service, user.id)
     if (!target.ok) {
+      if (target.reason === BRAND_NEEDED) return NextResponse.json({ error: BRAND_NEEDED_WEB_TEXT, code: BRAND_NEEDED }, { status: 409 })
       console.error('Error preparing brand kit for avatar:', target.reason)
       return NextResponse.json({ error: 'Failed to save avatar' }, { status: 500 })
     }

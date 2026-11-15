@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { forbidIfLimited } from '@/lib/workspace/mc-capability-gates'
 import { brandColorsFromHexes, resolvePersonalBrandKit, getOrCreatePersonalBrandKitId } from '@/lib/brand/personal-brand-kit'
+import { BRAND_NEEDED, BRAND_NEEDED_WEB_TEXT } from '@/lib/workspace/brand-launch'
 import type { BrandColors } from '@/types/brand-kit'
 import { extractDocumentSignals } from '@/lib/brand/parseDocumentAnalysis'
 import { extractFontsFromText } from '@/lib/brand/known-fonts'
@@ -144,6 +145,9 @@ export async function POST(req: Request) {
         }
         if (result.guidelines) updateData.guidelines = result.guidelines
         await service.from('brand_kits').update(updateData).eq('id', target.brandKitId)
+      } else if (target.reason === BRAND_NEEDED) {
+        // ENG-2111: staff have no own brand to save to. Return the read, but say it was not saved.
+        return NextResponse.json({ ...result, saved: false, error: BRAND_NEEDED_WEB_TEXT, code: BRAND_NEEDED })
       }
     }
 
