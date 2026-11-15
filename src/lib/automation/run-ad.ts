@@ -141,6 +141,26 @@ export async function refuseAdAutomation(
   })
 }
 
+/**
+ * ENG-2094: a scheduled POST automation whose workspace has no House Lens can never write a draft.
+ * Pause it and tell the owner once, the same way an ad that can't be paid for is refused, so it
+ * doesn't skip silently every day. Turning it back on is refused until Brand Setup is done.
+ */
+export async function refusePostAutomationNoHouseLens(
+  client: SupabaseClient,
+  input: { automationId: string; ownerUserId: string; name: string; message: string },
+): Promise<void> {
+  await pauseAdAutomation(client, input.automationId)
+  const name = input.name.trim() || 'Automation'
+  await bell(client, {
+    automationId: input.automationId,
+    ownerUserId: input.ownerUserId,
+    failed: true,
+    title: 'Automation paused',
+    message: `"${name}" did not run and is paused. ${input.message}`,
+  })
+}
+
 export type AdRunResult =
   | { ok: true; generationId: string }
   | { ok: false; message: string }

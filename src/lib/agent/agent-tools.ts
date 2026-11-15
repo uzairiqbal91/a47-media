@@ -32,7 +32,7 @@ import { selectArticle } from '@/lib/automation/article-selector'
 import { resolveGenerationLanguage } from '@/lib/i18n/resolve-generation-language'
 import { resolveStandingWriterInputs } from '@/lib/agent/standing-writer-inputs'
 import { prepareRun, routeByFormat } from '@/lib/automation/orchestrator'
-import { findWorkspaceMasterLensId } from '@/lib/lens/approved-lens'
+import { findWorkspaceMasterLensId, NO_HOUSE_LENS_MESSAGE } from '@/lib/lens/approved-lens'
 import {
   isContentModality,
   presetSpecNameForMediaModality,
@@ -2485,7 +2485,7 @@ async function executeGenerateFullPipeline(
     return { success: false, error: 'Workspace Master Lens could not be read; retry generation.' }
   }
   if (!masterLens.lensId) {
-    return { success: false, error: 'No House Lens configured for this workspace' }
+    return { success: false, error: NO_HOUSE_LENS_MESSAGE }
   }
 
   // ENG-404 U3 (R3, R28) — resolve the piece's ONE language server-side before the run exists.

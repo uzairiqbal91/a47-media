@@ -25,7 +25,8 @@ import { runWorkspaceAgentTurn, DEFAULT_AGENT_TURN_CAPS } from '@/lib/automation
 import { notifyAutomationOutcome } from '@/lib/automation/notify'
 import { isEvergreenBeat } from '@/lib/automation/evergreen-beat'
 import { readAutomationOutput } from '@/lib/automation/output-type'
-import { assessAdUsage, executeAdAutomation, refuseAdAutomation } from '@/lib/automation/run-ad'
+import { assessAdUsage, executeAdAutomation, refuseAdAutomation, refusePostAutomationNoHouseLens } from '@/lib/automation/run-ad'
+import { findWorkspaceMasterLensId, NO_HOUSE_LENS_MESSAGE } from '@/lib/lens/approved-lens'
 
 // 300: the per-run wall-clock cap is sized well under this, so the cron's sequential loop over
 // multiple due automations makes progress within one function invocation.
@@ -89,6 +90,19 @@ export async function GET(request: NextRequest) {
           '[AutomationExecute] Time budget reached; deferring remaining due automations to the next tick',
         )
         break
+      }
+
+      // ENG-2094: a post needs the workspace's House Lens. Read it BEFORE the claim: a failed read
+      // leaves the row unstamped so the next minute retries, rather than losing the day's run.
+      let postHasNoLens = false
+      if (output.type === 'post' && instruction && workspaceId) {
+        const lens = await findWorkspaceMasterLensId(client, workspaceId)
+        if (!lens.ok) {
+          console.warn(`[AutomationExecute] House Lens unreadable for automation ${automation.id}; retrying next tick`)
+          results.push({ automationId: automation.id, ok: false, reason: 'house_lens_unreadable' })
+          continue
+        }
+        postHasNoLens = !lens.lensId
       }
 
       // CLAIM atomically (CAS on last_run_at). A plain unconditional stamp let two overlapping cron
@@ -186,6 +200,20 @@ export async function GET(request: NextRequest) {
           ok: false,
           reason: !instruction ? 'no_instruction' : 'no_workspace',
         })
+        continue
+      }
+
+      // ENG-2094: no House Lens (read before the claim, above) means this post can never write a
+      // draft. It is claimed, so it isn't re-selected every minute; pause it and tell the owner once.
+      if (postHasNoLens) {
+        console.warn(`[AutomationExecute] Pausing automation ${automation.id}: no House Lens`)
+        await refusePostAutomationNoHouseLens(client, {
+          automationId: automation.id,
+          ownerUserId: automation.publisher_id,
+          name: automation.name,
+          message: NO_HOUSE_LENS_MESSAGE,
+        })
+        results.push({ automationId: automation.id, ok: false, reason: 'no_house_lens' })
         continue
       }
 

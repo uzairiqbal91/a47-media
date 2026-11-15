@@ -12,7 +12,7 @@ import { assembleLensText } from '@/lib/lens/lens-assembly'
 import type { LengthChoice } from '@/lib/content/article-length'
 import { NO_LENS_SENTINEL, type ResearchPosture } from '@/lib/lens/writer-constraints'
 import { resolveWriterConstraints } from '@/lib/clients/lens-writer-constraints'
-import { resolveApprovedLensVersion } from '@/lib/lens/approved-lens'
+import { NO_HOUSE_LENS_MESSAGE, resolveApprovedLensVersion } from '@/lib/lens/approved-lens'
 import { loadApprovedEditorialGuideline } from '@/lib/brand/brand-identity'
 import { styleChoiceForNewRun } from '@/lib/brand/style-choice'
 import { selectArticle } from './article-selector'
@@ -563,6 +563,10 @@ export async function prepareRun(
       return { skipped: true, reason: 'run already in progress' }
     }
   }
+
+  // ENG-2094: no lens is not a read error. Without this, `.eq('id', '')` errored and landed in the
+  // "could not be read; retry" branch below, so a lens-less workspace retried a run that can never work.
+  if (!lensId) throw new Error(NO_HOUSE_LENS_MESSAGE)
 
   // The lens row still gates on `archived_at` — an archived lens cannot back a run.
   const { data: lensData, error: lensError } = await client
