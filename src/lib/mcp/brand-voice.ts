@@ -14,6 +14,9 @@
  * Only a brand that is still locked can be set up here: a live brand's approved voice is never replaced
  * from chat (changing a voice later is ENG-2110). The caller must own the brand or be staff; an
  * allowlisted review-only account cannot. The AI step is A47's cost (metered, never charged).
+ *
+ * ENG-2115: on a brand a customer created themselves, their own yes approves the voice (no account
+ * manager needed; staff get a bell notice), and they get 5 free drafts a day (brand-voice-self-serve.ts).
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { callOpenRouter, wrapUserContent } from '@/lib/ai'
@@ -22,7 +25,8 @@ import { insertLensVersion, upsertLensForType } from '@/lib/clients/lens-persist
 import { markMasterDefinitive } from '@/lib/clients/master-lens-definitive'
 import { extractWebsiteBrand, type WebsiteBrandSignal } from '@/lib/ingest/website'
 import { normalizeWebsite } from '@/lib/mcp/add-brand'
-import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
+import { claimFreeDraft, draftLimitText, notifyStaffOfSelfApprovedVoice } from '@/lib/mcp/brand-voice-self-serve'
+import { isStaffActor, resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
 
 export const VOICE_QUESTIONS = [
@@ -61,6 +65,9 @@ export type BrandVoiceDeps = {
   saveLens?: typeof saveDraftLens
   approve?: typeof markMasterDefinitive
   missionControl?: typeof missionControlVoice
+  isStaff?: typeof isStaffActor
+  claimDraft?: typeof claimFreeDraft
+  notifyStaff?: typeof notifyStaffOfSelfApprovedVoice
 }
 
 const NOT_YOURS = 'That is not a brand you can set up. Nothing was changed.'
@@ -237,6 +244,9 @@ export async function runBrandVoice(
   if (actor.via !== 'owner' && actor.via !== 'staff') return { ok: false, text: NOT_YOURS }
   const workspace = actor.workspace
   const name = workspace.name
+  // ENG-2115: a customer working on a brand they created. Their yes makes the voice live (staff are told
+  // afterwards), and their free drafts are capped. A failed staff check counts as a customer: the cap applies.
+  const selfServe = actor.via === 'owner' && !(await (deps.isStaff ?? isStaffActor)(service, publisherId))
 
   if (isWorkspaceUnlocked(workspace.onboarding_status)) {
     return { ok: false, text: `${name} already has its voice set, so it cannot be set up again here. Nothing was changed.` }
@@ -258,6 +268,9 @@ export async function runBrandVoice(
     switch (result.status) {
       case 'ok':
       case 'already_definitive':
+        if (selfServe && result.unlock === 'unlocked') {
+          await (deps.notifyStaff ?? notifyStaffOfSelfApprovedVoice)(service, { id: workspace.id, name })
+        }
         if (result.unlock === 'unlocked' || result.unlock === 'already_unlocked') {
           return { ok: true, text: `${possessive(name)} voice is set. ${name} can make ads now (pass its workspaceId to make_ad).` }
         }
@@ -280,6 +293,14 @@ export async function runBrandVoice(
 
   const link = normalizeWebsite(input.link) ?? null
   if (link === 'invalid') return { ok: false, text: 'That link is not one I can read. Give a website or shop link, or leave it out. Nothing was changed.' }
+
+  // ENG-2115: a customer's attempt claims one of today's free drafts before any read or AI call, so a
+  // failed draft and parallel calls count too.
+  if (selfServe) {
+    const claimed = await (deps.claimDraft ?? claimFreeDraft)(service, workspace.id, publisherId)
+    if (claimed === 'error') return { ok: false, text: RETRY, isError: true }
+    if (!claimed) return { ok: false, text: draftLimitText(name) }
+  }
   const siteUrl = link ?? (await savedWebsite(service, workspace.id))
 
   let site: WebsiteBrandSignal | null = null

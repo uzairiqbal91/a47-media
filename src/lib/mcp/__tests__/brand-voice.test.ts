@@ -46,6 +46,10 @@ function deps(over: Partial<BrandVoiceDeps> = {}, status = 'onboarding'): BrandV
     draft: vi.fn(async () => GOOD_DRAFT),
     saveLens: vi.fn(async () => ({ versionId: VERSION })),
     approve: vi.fn(async () => ({ status: 'ok', definitiveVersionId: VERSION, definitiveAt: 'now', amName: 'A', unlock: 'unlocked' })) as never,
+    // The ENG-2106 cases below are a staff owner; the ENG-2115 cases pass isStaff false (a customer).
+    isStaff: vi.fn(async () => true),
+    claimDraft: vi.fn(async () => true),
+    notifyStaff: vi.fn(async () => {}),
     ...over,
   }
 }
@@ -159,6 +163,80 @@ describe('set_up_brand_voice (ENG-2106)', () => {
       expect(outcome.ok).toBe(false)
       expect(d.draft).not.toHaveBeenCalled()
     }
+  })
+})
+
+describe('a customer on their own brand (ENG-2115)', () => {
+  const customer = (over: Partial<BrandVoiceDeps> = {}) => deps({ isStaff: vi.fn(async () => false), ...over })
+
+  it('their yes approves the voice and unlocks the brand, and staff get a bell notice', async () => {
+    const d = customer()
+    const outcome = await runBrandVoice(db().client, USER, { workspaceId: WS, approveVersionId: VERSION }, d)
+    expect(outcome.ok).toBe(true)
+    expect(outcome.text).toContain('can make ads now')
+    expect(d.approve).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ changedByUserId: USER, targetVersionId: VERSION }))
+    expect(d.notifyStaff).toHaveBeenCalledWith(expect.anything(), { id: WS, name: 'Kettle & Co' })
+  })
+
+  it('no staff notice when nothing was unlocked (already live, or a staff owner)', async () => {
+    const already = customer({ approve: vi.fn(async () => ({ status: 'already_definitive', definitiveVersionId: VERSION, amName: null, unlock: 'already_unlocked' })) as never })
+    await runBrandVoice(db().client, USER, { workspaceId: WS, approveVersionId: VERSION }, already)
+    expect(already.notifyStaff).not.toHaveBeenCalled()
+    const staff = deps()
+    await runBrandVoice(db().client, USER, { workspaceId: WS, approveVersionId: VERSION }, staff)
+    expect(staff.notifyStaff).not.toHaveBeenCalled()
+  })
+
+  it('gets 5 free drafts a day: once claimed out, refused before any read or AI call, nothing charged', async () => {
+    const d = customer({ claimDraft: vi.fn(async () => false) })
+    const outcome = await runBrandVoice(db().client, USER, { workspaceId: WS, link: 'kettleandco.com', answers: ANSWERS }, d)
+    expect(outcome).toMatchObject({ ok: false })
+    expect(outcome.text).toContain('5 free voice drafts')
+    expect(outcome.text).toContain('Nothing was charged')
+    expect(d.claimDraft).toHaveBeenCalledWith(expect.anything(), WS, USER)
+    expect(d.readSite).not.toHaveBeenCalled()
+    expect(d.draft).not.toHaveBeenCalled()
+    expect(d.saveLens).not.toHaveBeenCalled()
+  })
+
+  it('a claimed slot drafts as usual; a failed claim says try again and runs nothing', async () => {
+    const ok = customer()
+    await expect(runBrandVoice(db().client, USER, { workspaceId: WS, answers: ANSWERS }, ok)).resolves.toMatchObject({ ok: true, versionId: VERSION })
+    expect(ok.claimDraft).toHaveBeenCalledTimes(1)
+    const broken = customer({ claimDraft: vi.fn(async () => 'error' as const) })
+    await expect(runBrandVoice(db().client, USER, { workspaceId: WS, answers: ANSWERS }, broken)).resolves.toMatchObject({ ok: false, isError: true })
+    expect(broken.draft).not.toHaveBeenCalled()
+  })
+
+  it('a failed draft still used its slot (claimed before the AI call)', async () => {
+    const d = customer({ draft: vi.fn(async () => 'not json') })
+    await expect(runBrandVoice(db().client, USER, { workspaceId: WS, answers: ANSWERS }, d)).resolves.toMatchObject({ ok: false })
+    expect(d.claimDraft).toHaveBeenCalledTimes(1)
+  })
+
+  it('a link that cannot be read is refused without using a slot', async () => {
+    const d = customer()
+    await runBrandVoice(db().client, USER, { workspaceId: WS, link: 'not a link', answers: ANSWERS }, d)
+    expect(d.claimDraft).not.toHaveBeenCalled()
+  })
+
+  it('staff are not limited, and the questions step is never counted', async () => {
+    const staff = deps({ claimDraft: vi.fn(async () => false) })
+    await expect(runBrandVoice(db().client, USER, { workspaceId: WS, answers: ANSWERS }, staff)).resolves.toMatchObject({ ok: true })
+    expect(staff.claimDraft).not.toHaveBeenCalled()
+    const asking = customer({ claimDraft: vi.fn(async () => false) })
+    await expect(runBrandVoice(db().client, USER, { workspaceId: WS }, asking)).resolves.toMatchObject({ ok: true })
+    expect(asking.claimDraft).not.toHaveBeenCalled()
+  })
+
+  it('a staff member working in someone else\'s brand is not checked as a customer', async () => {
+    const d = deps({
+      resolveActor: vi.fn(async () => ({ ok: true, via: 'staff', workspace: { id: WS, name: 'Kettle & Co', onboarding_status: 'onboarding', brand_kit_id: 'kit-1' } })) as never,
+      isStaff: vi.fn(async () => false),
+    })
+    await runBrandVoice(db().client, USER, { workspaceId: WS, answers: ANSWERS }, d)
+    expect(d.isStaff).not.toHaveBeenCalled()
+    expect(d.claimDraft).not.toHaveBeenCalled()
   })
 })
 

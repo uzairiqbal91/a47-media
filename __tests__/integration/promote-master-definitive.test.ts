@@ -67,10 +67,13 @@ interface MasterLensFixture {
  */
 async function seedMasterLens(
   db: PoolClient,
-  opts: { withAm?: boolean; isCurrent?: boolean } = {},
+  opts: { withAm?: boolean; isCurrent?: boolean; creatorIsStaff?: boolean; isPersonal?: boolean } = {},
 ): Promise<MasterLensFixture> {
-  const userId = await seedUser(db, { isStaff: true })
+  const userId = await seedUser(db, { isStaff: opts.creatorIsStaff ?? true })
   const workspaceId = await seedWorkspace(db, userId)
+  if (opts.isPersonal) {
+    await db.query(`UPDATE client_workspaces SET is_personal = true WHERE id = $1`, [workspaceId])
+  }
 
   if (opts.withAm ?? true) {
     await db.query(`UPDATE client_workspaces SET am_user_id = $1 WHERE id = $2`, [
@@ -226,6 +229,41 @@ describe('promote_master_to_definitive — the sibling guards survived the verba
 
     expect(row.status).toBe('no_am')
     expect(row.definitive_version_id).toBeNull()
+  })
+})
+
+describe('promote_master_to_definitive — a customer approves their own brand (ENG-2115)', () => {
+  it('the customer who created the brand (no account manager) gets ok', async () => {
+    const row = await inRolledBackTxn(async (db) => {
+      const fixture = await seedMasterLens(db, { withAm: false, creatorIsStaff: false })
+      return (await promote(db, fixture)).rows[0]
+    })
+    expect(row.status).toBe('ok')
+  })
+
+  it('another customer approving it gets no_am', async () => {
+    const row = await inRolledBackTxn(async (db) => {
+      const fixture = await seedMasterLens(db, { withAm: false, creatorIsStaff: false })
+      const stranger = await seedUser(db, { isStaff: false })
+      return (await promote(db, { ...fixture, userId: stranger })).rows[0]
+    })
+    expect(row.status).toBe('no_am')
+  })
+
+  it('a personal workspace is not a self-serve brand: no_am', async () => {
+    const row = await inRolledBackTxn(async (db) => {
+      const fixture = await seedMasterLens(db, { withAm: false, creatorIsStaff: false, isPersonal: true })
+      return (await promote(db, fixture)).rows[0]
+    })
+    expect(row.status).toBe('no_am')
+  })
+
+  it('a staff-created brand still needs an account manager, even when its creator approves', async () => {
+    const row = await inRolledBackTxn(async (db) => {
+      const fixture = await seedMasterLens(db, { withAm: false, creatorIsStaff: true })
+      return (await promote(db, fixture)).rows[0]
+    })
+    expect(row.status).toBe('no_am')
   })
 })
 
